@@ -26,6 +26,14 @@ or faking its work:
   a model quietly loaded here. The check of the server is reported at the start, the
   wells done stay in the checkpoint, and a resume goes on from them on either place
   and says so. Nothing recorded holds the server's address (FM-50).
+* **What was detected while the scan went is used, never trusted.** A worker beside
+  the scan (``live.LiveCells``, inference.md §10) leaves one line a frame in
+  ``cells/live/``, keyed by the digest of the frame's pixels. The stage reads every
+  frame from its TIFF as ever, digests it, and uses a line only when its digest, the
+  model's identity and the threshold are the stage's own; any other frame is detected
+  here. The result is the one the stage would have computed, and says how many frames
+  came from the worker. A name is not the key: a scan resumed in a well writes new
+  pixels under the same names (FM-278).
 * **A frame is checked before it is detected on.** The matrix of the scan is
   only right on the scan's own frame shape (FM-73), and a missing, corrupt or
   foreign frame is told by its file name with what to do.
@@ -66,6 +74,7 @@ from smc.plugins.cells.algorithm import (
     suppress_in_frame,
     to_cells,
 )
+from smc.plugins.cells.store import LiveHit, frame_digest, read_live
 from smc.plugins.errors import PluginRunError
 from smc.plugins.slots import (
     Cell,
@@ -86,7 +95,7 @@ from smc.run.files import (
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
 
-__all__ = ["CellsCheckpoint", "CellsParams", "CellsPlugin"]
+__all__ = ["CellsCheckpoint", "CellsParams", "CellsPlugin", "resolve_model"]
 
 _NAME = "cells"
 #: What the result says of a run of the blob detector: a count of spots is not a
@@ -328,7 +337,11 @@ class CellsPlugin:
                 "failed); run scan again without --dry-run",
             )
 
-        resolved = _resolve(params, scan)
+        resolved = resolve_model(
+            params,
+            frame_shape_px=scan.image_shape_px,
+            frame_um_per_px=scan.pixel_size_um,
+        )
         detector = resolved.detector
         if isinstance(detector, ServedDetector):
             _report_check(ctx, detector, len(scan.frames))
@@ -340,9 +353,23 @@ class CellsPlugin:
         partial = ctx.run_dir / "cells" / f"{token}.partial.json"
         done = sum(len(index[well]) for well in wells_done)
         resumed = done
-        places = _places(earlier, resolved.runs_on)
+        live = read_live(
+            ctx.run_dir,
+            identity=resolved.identity,
+            score_threshold=params.score_threshold,
+            classes=detector.classes,
+        )
+        for unreadable in live.unreadable:
+            ctx.logger.warning(
+                "%s could not be read whole: its frames are detected again", unreadable
+            )
+        # Where the frames of the wells done were detected: the earlier attempts' places,
+        # then each place a frame of this one was detected at, on the first frame that
+        # was (a stage whose every frame came from the store never called its own).
+        places = earlier
 
         seconds: list[float] = []
+        used: list[LiveHit] = []
         for well, positions in index.items():
             if well in wells_done:
                 continue
@@ -351,16 +378,24 @@ class CellsPlugin:
                 ctx.raise_if_stopped()
                 frame = scan.frames[position]
                 pixels = _read_frame(ctx.run_dir, frame, scan.image_shape_px)
-                started = time.perf_counter()
-                try:
-                    detections = detector.detect(pixels)
-                except ModelError as exc:
-                    # A call that fails is a finding, never a frame with no cell: the
-                    # stage ends `failed`, the checkpoint keeps the wells done, and
-                    # `--resume` goes on from them (inference.md §8.7). The text is
-                    # the server's diagnosis, which holds no address.
-                    raise PluginRunError(_NAME, str(exc)) from exc
-                seconds.append(time.perf_counter() - started)
+                # No store, no digest: a stage with nothing to look up pays nothing.
+                hit = live.hits.get(frame_digest(pixels)) if live.hits else None
+                if hit is not None:
+                    detections = list(hit.detections)
+                    used.append(hit)
+                    places = _places(places, hit.runs_on)
+                else:
+                    started = time.perf_counter()
+                    try:
+                        detections = detector.detect(pixels)
+                    except ModelError as exc:
+                        # A call that fails is a finding, never a frame with no cell:
+                        # the stage ends `failed`, the checkpoint keeps the wells done,
+                        # and `--resume` goes on from them (inference.md §8.7). The
+                        # text is the server's diagnosis, which holds no address.
+                        raise PluginRunError(_NAME, str(exc)) from exc
+                    seconds.append(time.perf_counter() - started)
+                    places = _places(places, resolved.runs_on)
                 unknown = {d.label for d in detections} - set(detector.classes)
                 if unknown:
                     raise PluginRunError(
@@ -407,20 +442,24 @@ class CellsPlugin:
         for cell in cells:
             counts[cell.well][cell.label] += 1
         radius = params.merge_radius_um
+        detected = [*seconds, *(hit.seconds for hit in used)]
+        # Where this attempt's frames were detected, which is also what "the others
+        # ran on" says of them: a stage that called nothing ran nothing here.
+        model_runs_on = _runs_on(resolved, used, called=bool(seconds))
         return CellsResult(
             file=relative_to_run(ctx.run_dir, final),
             model=resolved.name,
             model_sha256=resolved.weights_sha256,
             model_identity=resolved.identity,
-            model_runs_on=resolved.runs_on,
+            model_runs_on=model_runs_on,
             classes=detector.classes,
-            device=detector.device,
+            device=detector.device if seconds or not used else used[-1].device,
             score_threshold=params.score_threshold,
             merge_radius_um=radius,
             frames=len(scan.frames),
             counts=counts,
             merged=merged,
-            seconds_per_frame=sum(seconds) / len(seconds) if seconds else None,
+            seconds_per_frame=sum(detected) / len(detected) if detected else None,
             assumed=(
                 *(
                     _BLOB_ASSUMED
@@ -436,17 +475,24 @@ class CellsPlugin:
                     else ()
                 ),
                 *_served_timings(resolved, seconds),
-                *_other_place(earlier, resolved.runs_on, resumed, len(scan.frames)),
+                *_live_line(used, frames=len(seconds) + len(used)),
+                *_other_place(earlier, model_runs_on, resumed, len(scan.frames)),
             ),
         )
 
 
-def _resolve(params: CellsParams, scan: ScanResult) -> ResolvedModel:
+def resolve_model(
+    params: CellsParams, *, frame_shape_px: tuple[int, int], frame_um_per_px: float
+) -> ResolvedModel:
     """The model the run uses: the blob detector, or a card's model with this run's rule.
 
-    The frame's pixel size is ``scan.pixel_size_um``, the scan plan's, and not one
-    derived from the matrix. ``load_model`` and ``model_card`` are called through
-    this module's names, which is where a test replaces them.
+    Public because two callers resolve it for one set of parameters: the stage with the
+    scan's frame shape and pixel size, and the worker that detects while the scan goes
+    (``live.LiveCells``) with the plan's, so that the identity a stored detection
+    carries is the one the stage compares (inference.md §10.4). The frame's pixel size
+    is the scan plan's, and not one derived from the matrix. ``load_model`` and
+    ``model_card`` are called through this module's names, which is where a test
+    replaces them, for both callers.
 
     Raises:
         PluginRunError: The model name is unknown, its card or its weights are
@@ -463,8 +509,8 @@ def _resolve(params: CellsParams, scan: ScanResult) -> ResolvedModel:
         return load_model(
             card,
             preprocessing=_rule(card, params),
-            frame_shape_px=scan.image_shape_px,
-            frame_um_per_px=scan.pixel_size_um,
+            frame_shape_px=frame_shape_px,
+            frame_um_per_px=frame_um_per_px,
             device=params.device,
             score_threshold=params.score_threshold,
             weights=params.model_path,
@@ -654,6 +700,53 @@ def _other_place(
     return (
         f"{resumed} of {frames} frames were detected by an earlier attempt that ran "
         f"on {earlier}; the others ran on {now}",
+    )
+
+
+def _runs_on(resolved: ResolvedModel, used: Sequence[LiveHit], *, called: bool) -> str:
+    """Where this attempt's frames were detected: the model's place, or the places of the hits, then its own if it called.
+
+    A stage that used no hit says what it always said. One that used some says where
+    they were detected, in the order of their first use, and its own place after them
+    when it also called the detector: a stage whose every frame came from the store
+    never ran the model it resolved, and must not claim its place (inference.md §10.4).
+    """
+    if not used:
+        return resolved.runs_on
+    places = used[0].runs_on
+    for hit in used[1:]:
+        places = _places(places, hit.runs_on)
+    return _places(places, resolved.runs_on) if called else places
+
+
+def _live_line(used: Sequence[LiveHit], *, frames: int) -> tuple[str, ...]:
+    """The line that says how many frames came from the store, and what they took, or none.
+
+    ``frames`` are the frames this attempt went through, so that "the other n" is what
+    this stage detected: the wells a resumed stage kept are not in it. The first hit's
+    time is told apart from the mean as the served line tells the first call, because
+    the first frame of a worker carries the model's start-up work (measured, §10.1).
+    With one hit only that time is given. Hits are named by place in the order of their
+    first use.
+    """
+    if not used:
+        return ()
+    places: list[str] = []
+    for hit in used:
+        if hit.runs_on not in places:
+            places.append(hit.runs_on)
+    first = used[0].seconds
+    mean = sum(hit.seconds for hit in used) / len(used)
+    timing = (
+        f"{mean:.2f} s a frame on average, the first {first:.2f} s"
+        if len(used) > 1
+        else f"{first:.2f} s"
+    )
+    rest = frames - len(used)
+    return (
+        f"{len(used)} of {frames} frames were detected during the scan, as they were "
+        f"written ({' and '.join(places)}: {timing}); this stage detected "
+        f"{'the other ' + str(rest) if rest else 'none'}",
     )
 
 

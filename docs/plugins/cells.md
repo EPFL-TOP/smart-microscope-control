@@ -442,6 +442,84 @@ At the end `cells/<token>.json` is written, then the partial file is removed. A
 partial file that cannot be removed (Windows, a file another program holds) is a
 WARNING that names it; the stage is `done` and the result is whole.
 
+## Detection while the scan goes
+
+On a stand the model takes 0.5 to 0.8 s a frame, and a well at the 40× is 15 to 25
+minutes of `cells` after the scan. `LiveCells` (`smc.plugins.cells.live`) moves that
+work beside the scan: it is a callable for the `on_frame` of `run_plugin` (the frame
+channel of the plate page, m3 §25), it takes each frame the scan has written, and a
+worker thread detects it while the scan goes to the next field. The scan does not
+change, and a scan run without it is the scan of today. Design: `docs/design/inference.md`
+§10.
+
+```python
+from smc.plugins.cells.live import LiveCells
+
+# plan is the scan-plan's result, params the CellsParams that cells will run with.
+live = LiveCells(run_dir, plan, params).start()
+try:
+    run_plugin(ScanPlugin(), stand, scan_params, run_doc, on_frame=live.put)
+finally:
+    # On every path: it waits for the backlog and closes the store. Then run cells with
+    # the same params.
+    snapshot = live.finish(timeout_s=600)
+```
+
+- **The scan never waits.** `put` takes a lock for a few appends and returns: no model, no
+  digest, no file on the scan's thread. Frames wait in a backlog held in memory, bounded at
+  256 MiB (`LIVE_MAX_BACKLOG_BYTES`, assumed: 64 Prime 95B frames); a frame that would pass the
+  bound is not held and is named missed (`full`). When the detector is slower than the scan
+  the backlog is finished after it: `finish()` stops taking frames and waits for it, up to a
+  timeout or a stop its caller gives (give one: with neither it waits for as long as a
+  call lasts). Run it in a `finally` around the scan: it is what closes the store, and on
+  Windows a file left open keeps the run folder from being deleted or moved.
+- **What it finds is a memo in the run folder**, `cells/live/<token>.jsonl`, one line a frame:
+  the frame's name, the **digest of its pixels**, the model's identity and score threshold,
+  the detections as the detector gave them, and the time the call took. smc never removes
+  a store. The key is the pixels and not the name: a scan resumed in the middle of a well
+  scans the well again whole and writes new pixels under the same file names, and a memo
+  keyed by the name would hand the old frame's cells to the new one.
+- **`cells` uses it and detects the rest.** It reads every frame from its TIFF as before,
+  digests it, and uses a line whose digest, model identity and threshold are its own. Any
+  other frame (a miss, a line of another model, a frame rewritten since) is detected by the
+  stage. The suppression, the merge across fields and the file are the same, so `density`,
+  `route` and a selector read the result unchanged. The stage still resolves the model, so
+  a model that cannot be resolved still fails it. A store with a line cut by a crash, a line
+  of another schema or a file that cannot be read is a WARNING that names the file
+  (`cells/live/<token>.jsonl could not be read whole: its frames are detected again`): the
+  worst a damaged store costs is time. A stage with nothing in any store digests no frame.
+- **What the result says.** `assumed` gains `2 of 4 frames were detected during the scan, as
+  they were written (local:cpu: 0.20 s a frame on average, the first 0.30 s); this stage
+  detected the other 2` (`none` when every frame had a line, and only the time of the
+  first when one did): the time per frame of the detector, measured, the first told apart
+  because it carries the model's start-up work. `seconds_per_frame` is the mean over the
+  stage's own calls and the lines it used; `model_runs_on` lists where the used lines were
+  detected, then the stage's own place if it called the detector, and `device` is the
+  stage's when it called it and the last line's otherwise. The checkpoint's place names
+  only places that detected a frame.
+- **Failures are findings and never end the scan.** A frame whose call fails is named
+  missed with its kind (`unreachable`, `timeout`, `error`, `identity`, `malformed` for a
+  served model; `error` for a local one; `failed` for any other exception; `label` for a
+  class the detector does not declare) and the next frame is tried. After three failures
+  in a row (`LIVE_MAX_FAILED_IN_ROW`, chosen) the worker stops calling, so that a server
+  that does not answer is not paid a timeout on every frame, and names every later frame
+  `stopped`. A model that cannot be resolved names every frame `no-model`; a store that
+  cannot be written, `store`. Frames not detected when `finish()` returns are
+  `unfinished`, and nothing is written for them afterwards, even if a call in flight comes
+  back. The misses are in `finish()`'s snapshot, its one log line (a WARNING when any) and
+  the store; `cells` detects those frames after the scan. A line holds no server address.
+- **What the page can read** while it goes: `snapshot()` (the state, the counts, the
+  misses, the model's place and device) and `cells_since(index)` (the cells found since,
+  in stage µm, suppressed within their frame and **not merged across fields**: a cell two
+  fields saw is there twice until `cells` merges it).
+
+**Not here:** the page's toggle, STOP during `finish()`, and the cells on the plate view
+(#716), and the model server's set-up (#686). No command of `smc` scans with the listener:
+`smc run scan` detects nothing while it goes. Not measured on a stand: whether the worker
+keeps up with a Prime 95B frame every 2 to 3 s, and a store appended on Windows while
+`cells` reads it. On the demo stand a scan of 50 fields took 1.64, 1.63 and 1.62 s alone and
+1.57, 1.57 and 1.56 s with the worker (the blob detector, 5 ms a frame).
+
 ## What it leaves
 
 The slot `cells` holds a `CellsResult` (`smc.plugins.slots`):
@@ -456,8 +534,8 @@ The slot `cells` holds a `CellsResult` (`smc.plugins.slots`):
 | `frames` | The number of frames of the scan. |
 | `counts` | Well to label to count, every well of the scan and every label, **zeros included**. A well whose every field failed is absent, as in the scan. |
 | `merged` | How many views were removed as the second sight of a cell, over every well, a resumed run's included. |
-| `seconds_per_frame` | The mean time of `detect` in this attempt; `null` when it detected no frame. |
-| `assumed` | What the counts rest on without a measurement, one line each, in this order. With `detector=model`, first a line when the model was not measured at this scan's pixel size: `the model's detections were not measured on frames of this stand: checked_um_per_px is not set (docs/plugins/cells.md)` when it is unset, or `the frames are at 0.2756 µm per pixel and the model was checked at 0.49 µm per pixel: its counts at this pixel size are not measured` when the scan's pixel size is more than 5 % from it (relative to the checked one, on either side); within 5 % there is no such line. With `detector=blobs`, instead, the line that says its counts are of bright round spots and not cells. Then `cells within 5 µm seen by two fields are counted once: a chosen radius, not measured`, absent when `merge_radius_um` is 0. For a served run with a frame timed in this attempt: `the model ran on the server: the first frame took 2.31 s and the next 11 frames 0.12 s on average, network included (the first can carry the server's start-up work); the server's device was cuda` (only the first part for one frame). For a resume that found some frames detected on another place than the rest: `2 of 4 frames were detected by an earlier attempt that ran on served; the others ran on local:cpu`. Neither line is there for a run that stayed on this PC. |
+| `seconds_per_frame` | The mean time of `detect` in this attempt, over the stage's own calls and the lines it used from the scan's worker ([above](#detection-while-the-scan-goes)); `null` when it detected no frame and used none. |
+| `assumed` | What the counts rest on without a measurement, one line each, in this order. With `detector=model`, first a line when the model was not measured at this scan's pixel size: `the model's detections were not measured on frames of this stand: checked_um_per_px is not set (docs/plugins/cells.md)` when it is unset, or `the frames are at 0.2756 µm per pixel and the model was checked at 0.49 µm per pixel: its counts at this pixel size are not measured` when the scan's pixel size is more than 5 % from it (relative to the checked one, on either side); within 5 % there is no such line. With `detector=blobs`, instead, the line that says its counts are of bright round spots and not cells. Then `cells within 5 µm seen by two fields are counted once: a chosen radius, not measured`, absent when `merge_radius_um` is 0. For a served run with a frame timed in this attempt: `the model ran on the server: the first frame took 2.31 s and the next 11 frames 0.12 s on average, network included (the first can carry the server's start-up work); the server's device was cuda` (only the first part for one frame). For a resume that found some frames detected on another place than the rest: `2 of 4 frames were detected by an earlier attempt that ran on served; the others ran on local:cpu`. Neither line is there for a run that stayed on this PC. When some frames came from the store of the scan's worker: `2 of 4 frames were detected during the scan, as they were written (local:cpu: 0.20 s a frame on average, the first 0.30 s); this stage detected the other 2` ([above](#detection-while-the-scan-goes)). |
 
 The cells are in the file, not in the run document: a 96-well plate at 40× is
 about 300 frames per well and thousands of cells per well. `load_cells` reads the

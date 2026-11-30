@@ -51,6 +51,12 @@ from smc.plugins import (
 )
 from smc.plugins.cells import plugin as plugin_mod
 from smc.plugins.cells.plugin import CellsParams, CellsPlugin
+from smc.plugins.cells.store import (
+    LIVE_FOLDER,
+    LiveRecord,
+    encode_record,
+    frame_digest,
+)
 from smc.plugins.slots import (
     Cell,
     CellsFile,
@@ -2165,3 +2171,470 @@ def test_a_model_error_during_detect_is_a_plugin_run_error_with_its_text(
     # The wells done before it are kept.
     assert failed.checkpoint is not None
     assert failed.checkpoint["wells_done"] == ["A1"]
+
+
+# ------------------------------- what was detected while the scan went (#635, inference.md §10)
+
+#: What ``_run`` resolves: the weights' hash and the card's own rule, as ``_install`` works it out.
+TRAINED = ModelPreprocessing(percentiles=(0.5, 99.5), model_um_per_px=None)
+IDENTITY = model_identity(hashlib.sha256(WEIGHTS).hexdigest(), TRAINED)
+
+
+def _boxes(
+    detections: Sequence[Detection],
+) -> tuple[tuple[float, float, float, float, str, float], ...]:
+    return tuple(
+        (d.row0_px, d.col0_px, d.row1_px, d.col1_px, d.label, d.score)
+        for d in detections
+    )
+
+
+def _live_hit(
+    position: int,
+    *,
+    identity: str = IDENTITY,
+    threshold: float = 0.5,
+    seconds: float = 0.25,
+    runs_on: str = "local:cpu",
+    device: str = "cpu",
+    pixels: int | None = None,
+) -> LiveRecord:
+    """The line the worker would have written for frame ``position`` of ``SCRIPT``.
+
+    ``pixels`` is the value the frame had when the worker saw it, when it is not the
+    one it has now (a well scanned again).
+    """
+    shown = position if pixels is None else pixels
+    return LiveRecord(
+        frame=_frame_name(position),
+        digest=frame_digest(np.full(SHAPE, shown, dtype=np.uint16)),
+        model="cell-classes-v2",
+        identity=identity,
+        runs_on=runs_on,
+        device=device,
+        score_threshold=threshold,
+        seconds=seconds,
+        detections=_boxes(SCRIPT[position]),
+    )
+
+
+def _live_store(tmp_path: Path, *records: LiveRecord, name: str = "w1.jsonl") -> Path:
+    folder = tmp_path / LIVE_FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_bytes("".join(encode_record(r) for r in records).encode("ascii"))
+    return path
+
+
+def _cells_of(tmp_path: Path, record: StageRecord) -> set[tuple[str, str, int, float]]:
+    return {(c.well, c.label, c.frame, c.x_um) for c in _cells(tmp_path, record)}
+
+
+def test_cells_uses_a_live_hit_and_calls_the_detector_for_the_other_frames(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for folder in ("alone", "live"):
+        _seed_scan(tmp_path / folder)
+        _weights(tmp_path / folder)
+    _live_store(tmp_path / "live", _live_hit(0), _live_hit(1))
+    _install(monkeypatch, StubDetector(SCRIPT))
+    alone = _run(demo_microscope, tmp_path / "alone")
+    stub = StubDetector(SCRIPT)
+    _install(monkeypatch, stub)
+
+    record = _run(demo_microscope, tmp_path / "live")
+
+    assert stub.seen == [2, 3]  # A1's frames came from the store
+    assert _result(record).counts == _result(alone).counts
+    assert _result(record).merged == _result(alone).merged == 2
+    assert _cells_of(tmp_path / "live", record) == _cells_of(tmp_path / "alone", alone)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["another weights", "another rule", "another threshold", "a frame rewritten"],
+)
+def test_a_live_hit_of_another_identity_threshold_or_frame_is_not_used(
+    demo_microscope: Microscope,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """The memo is keyed by what the answer depends on, not by the frame's name (FM-260, FM-278)."""
+    _seed_scan(tmp_path)
+    _weights(tmp_path)
+    kwargs: dict[str, Any] = {}
+    stored: dict[str, Any] = {}
+    if case == "another weights":
+        stored["identity"] = model_identity("f" * 64, TRAINED)
+    elif case == "another rule":
+        # The stage runs with the 1st percentile as black: its identity is not the trained one.
+        kwargs["low_percentile"] = 1.0
+    elif case == "another threshold":
+        stored["threshold"] = 0.6
+    else:
+        # The well was scanned again: the files are f0 and f1 as before, with other pixels.
+        stored["pixels"] = 90
+    _live_store(
+        tmp_path,
+        _live_hit(0, **stored),
+        _live_hit(1, **{**stored, "pixels": 91 if "pixels" in stored else None}),
+    )
+    stub = StubDetector(SCRIPT)
+    _install(monkeypatch, stub)
+
+    record = _run(demo_microscope, tmp_path, **kwargs)
+
+    assert stub.seen == [0, 1, 2, 3], case
+    assert not [line for line in _result(record).assumed if "during the scan" in line]
+
+
+def test_a_live_hit_is_used_for_the_frame_whose_pixels_it_names_and_not_for_its_name(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A line of a frame that was rewritten (f0) next to one that was not (f1)."""
+    _seed_scan(tmp_path)
+    _weights(tmp_path)
+    _live_store(tmp_path, _live_hit(0, pixels=90), _live_hit(1))
+    stub = StubDetector(SCRIPT)
+    _install(monkeypatch, stub)
+
+    _run(demo_microscope, tmp_path)
+
+    assert stub.seen == [0, 2, 3]
+
+
+def test_a_stage_with_no_live_hit_digests_no_frame(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_scan(tmp_path)
+    _weights(tmp_path)
+    _install(monkeypatch, StubDetector(SCRIPT))
+
+    def refused(pixels: Any) -> str:
+        raise AssertionError("a stage with nothing in the store digests no frame")
+
+    monkeypatch.setattr(plugin_mod, "frame_digest", refused)
+
+    record = _run(demo_microscope, tmp_path)
+
+    assert record.status is StageStatus.done
+
+
+def test_the_result_says_how_many_frames_were_detected_during_the_scan(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_scan(tmp_path)
+    _weights(tmp_path)
+    _live_store(tmp_path, _live_hit(0, seconds=0.30), _live_hit(1, seconds=0.10))
+    _install(monkeypatch, StubDetector(SCRIPT))
+    # The stage's own two calls last 1 s and 3 s.
+    ticks = iter([0.0, 1.0, 10.0, 13.0])
+    monkeypatch.setattr(
+        plugin_mod, "time", SimpleNamespace(perf_counter=lambda: next(ticks))
+    )
+
+    result = _result(_run(demo_microscope, tmp_path))
+
+    assert (
+        "2 of 4 frames were detected during the scan, as they were written "
+        "(local:cpu: 0.20 s a frame on average, the first 0.30 s); this stage "
+        "detected the other 2"
+    ) in result.assumed
+    # The mean of the four times, the live ones included: (0.3 + 0.1 + 1 + 3) / 4.
+    assert result.seconds_per_frame == pytest.approx(1.1)
+
+
+def test_the_line_for_one_live_hit_gives_its_time_only(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_scan(tmp_path)
+    _weights(tmp_path)
+    _live_store(tmp_path, _live_hit(0, seconds=0.30))
+    _install(monkeypatch, StubDetector(SCRIPT))
+
+    result = _result(_run(demo_microscope, tmp_path))
+
+    assert (
+        "1 of 4 frames were detected during the scan, as they were written "
+        "(local:cpu: 0.30 s); this stage detected the other 3"
+    ) in result.assumed
+
+
+def test_a_stage_with_a_hit_for_every_frame_detected_none_and_says_so(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_scan(tmp_path)
+    _weights(tmp_path)
+    _live_store(
+        tmp_path,
+        _live_hit(0, seconds=0.5),
+        _live_hit(1, seconds=0.25),
+        _live_hit(2, seconds=0.5),
+        _live_hit(3, seconds=0.25),
+    )
+    stub = StubDetector(SCRIPT)
+    _install(monkeypatch, stub)
+
+    record = _run(demo_microscope, tmp_path)
+
+    result = _result(record)
+    assert stub.seen == []
+    assert (
+        "4 of 4 frames were detected during the scan, as they were written "
+        "(local:cpu: 0.38 s a frame on average, the first 0.50 s); this stage "
+        "detected none"
+    ) in result.assumed
+    assert result.seconds_per_frame == pytest.approx(0.375)
+    assert result.counts["A2"] == {"single": 1, "doublet": 1, "debris": 0}
+    assert result.merged == 2
+
+
+def test_the_line_lists_the_places_of_the_hits_in_the_order_of_their_first_use(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_scan(tmp_path)
+    _weights(tmp_path)
+    _live_store(
+        tmp_path,
+        _live_hit(0, runs_on="served", device="cuda"),
+        _live_hit(1, runs_on="local:cpu"),
+        _live_hit(2, runs_on="served", device="cuda"),
+    )
+    _install(monkeypatch, StubDetector(SCRIPT))
+
+    result = _result(_run(demo_microscope, tmp_path))
+
+    (line,) = [x for x in result.assumed if "during the scan" in x]
+    assert "(served and local:cpu: " in line
+    assert line.startswith("3 of 4 frames were detected during the scan")
+
+
+def test_model_runs_on_and_device_name_the_live_place_when_the_stage_called_nothing(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_scan(tmp_path)
+    _weights(tmp_path)
+    _live_store(
+        tmp_path,
+        *(_live_hit(k, runs_on="served", device="cuda") for k in range(3)),
+        _live_hit(3, runs_on="served", device="cuda:1"),  # the last one used says it
+    )
+    # The stage's own model would have been the local cpu one.
+    _install(monkeypatch, StubDetector(SCRIPT, device="cpu"))
+
+    result = _result(_run(demo_microscope, tmp_path))
+
+    assert result.model_runs_on == "served"
+    assert result.device == "cuda:1"
+
+
+def test_model_runs_on_lists_the_live_place_then_the_stage_place(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_scan(tmp_path)
+    _weights(tmp_path)
+    _live_store(
+        tmp_path,
+        _live_hit(0, runs_on="served", device="cuda"),
+        _live_hit(1, runs_on="served", device="cuda"),
+    )
+    _install(monkeypatch, StubDetector(SCRIPT, device="cpu"))
+
+    result = _result(_run(demo_microscope, tmp_path))
+
+    assert result.model_runs_on == "served+local:cpu"
+    assert result.device == "cpu"  # the stage called the detector: its own device
+
+
+def test_a_stage_with_no_hit_says_what_it_said_before(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_scan(tmp_path)
+    _weights(tmp_path)
+    _install(monkeypatch, StubDetector(SCRIPT, device="cuda"))
+
+    result = _result(_run(demo_microscope, tmp_path, device="cuda"))
+
+    assert result.model_runs_on == "local:cuda"
+    assert result.device == "cuda"
+    assert not [x for x in result.assumed if "during the scan" in x]
+
+
+def test_the_checkpoint_names_the_place_of_the_hits_and_not_a_place_that_detected_nothing(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A1 came whole from the store of a served model: the checkpoint says served, not served+local:cpu."""
+    _seed_scan(tmp_path)
+    _weights(tmp_path)
+    _live_store(
+        tmp_path,
+        _live_hit(0, runs_on="served", device="cuda"),
+        _live_hit(1, runs_on="served", device="cuda"),
+    )
+
+    stopped = _stop_in_the_second_well(demo_microscope, tmp_path, monkeypatch)
+
+    assert stopped.status is StageStatus.stopped
+    assert stopped.checkpoint is not None
+    assert stopped.checkpoint["wells_done"] == ["A1"]
+    assert stopped.checkpoint["runs_on"] == "served"
+
+
+def test_a_resume_reads_the_stores_again_and_does_not_redo_a_frame_they_hold(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hits are a memo, not state: a stage stopped before A2 finds A2's lines on the resume."""
+    _seed_scan(tmp_path)
+    _weights(tmp_path)
+    _live_store(tmp_path, _live_hit(0), _live_hit(1))
+    stopped = _stop_in_the_second_well(demo_microscope, tmp_path, monkeypatch)
+    assert stopped.status is StageStatus.stopped
+    # The worker finished A2's frames meanwhile (a second listener of a resumed scan).
+    _live_store(tmp_path, _live_hit(2), _live_hit(3), name="w2.jsonl")
+    counting = StubDetector(SCRIPT)
+    _install(monkeypatch, counting)
+
+    record = _run(demo_microscope, tmp_path, resume=True)
+
+    assert counting.seen == []
+    result = _result(record)
+    assert result.counts["A2"] == {"single": 1, "doublet": 1, "debris": 0}
+    # "The other n" is what this attempt went through: A1 was done by the first one.
+    assert (
+        "2 of 2 frames were detected during the scan, as they were written "
+        "(local:cpu: 0.25 s a frame on average, the first 0.25 s); this stage "
+        "detected none"
+    ) in result.assumed
+
+
+def test_an_unreadable_store_is_warned_and_its_frames_detected(
+    demo_microscope: Microscope,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _seed_scan(tmp_path)
+    _weights(tmp_path)
+    _live_store(tmp_path, _live_hit(0), _live_hit(1), name="good.jsonl")
+    (tmp_path / LIVE_FOLDER / "bad.jsonl").write_bytes(b"\xff\xfe\x80")
+    stub = StubDetector(SCRIPT)
+    _install(monkeypatch, stub)
+
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        record = _run(demo_microscope, tmp_path)
+
+    assert stub.seen == [2, 3]  # the good store still serves A1
+    messages = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == LOGGER and r.levelno == logging.WARNING
+    ]
+    assert messages == [
+        "cells/live/bad.jsonl could not be read whole: its frames are detected again"
+    ]
+    assert record.status is StageStatus.done
+
+
+def test_a_store_with_a_torn_last_line_serves_the_frames_before_it(
+    demo_microscope: Microscope,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The scan's crash cut the worker's last line (FM-194): the frames before it are not lost."""
+    _seed_scan(tmp_path)
+    _weights(tmp_path)
+    whole = encode_record(_live_hit(1))
+    path = _live_store(tmp_path, _live_hit(0))
+    path.write_bytes(path.read_bytes() + whole[: len(whole) // 2].encode("ascii"))
+    stub = StubDetector(SCRIPT)
+    _install(monkeypatch, stub)
+
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        _run(demo_microscope, tmp_path)
+
+    assert stub.seen == [1, 2, 3]
+    assert [r for r in caplog.records if "could not be read whole" in r.getMessage()]
+
+
+def test_a_live_hit_is_used_only_at_the_stages_own_threshold(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The operator changes the threshold: the lines found at the old one are another answer (FM-260)."""
+    _seed_scan(tmp_path)
+    _weights(tmp_path)
+    _live_store(
+        tmp_path,
+        _live_hit(0, threshold=0.5),
+        _live_hit(1, threshold=0.7),
+        _live_hit(2, threshold=0.5),
+        _live_hit(3, threshold=0.7),
+    )
+    stub = StubDetector(SCRIPT)
+    _install(monkeypatch, stub)
+
+    result = _result(_run(demo_microscope, tmp_path, score_threshold=0.7))
+
+    assert stub.seen == [0, 2]  # the lines of 0.7 served frames 1 and 3
+    assert (
+        "2 of 4 frames were detected during the scan, as they were written "
+        "(local:cpu: 0.25 s a frame on average, the first 0.25 s); this stage "
+        "detected the other 2"
+    ) in result.assumed
+
+
+def test_a_resume_whose_frames_all_came_from_the_store_says_nothing_of_the_stages_own_place(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A served stage stopped after A1; the operator goes local, and A2 comes from the store of a served worker.
+
+    The stage ran no model, so "the others ran on local:cpu" would be false.
+    """
+    _seed_scan(tmp_path)
+    stopped = _stopped_served_in_the_second_well(demo_microscope, tmp_path, monkeypatch)
+    assert stopped.checkpoint is not None
+    assert stopped.checkpoint["runs_on"] == "served"
+    card = model_card(DEFAULT_MODEL_NAME)
+    identity = model_identity(card.weights_sha256, card.preprocessing)
+    _live_store(
+        tmp_path,
+        _live_hit(2, identity=identity, runs_on="served", device="cuda"),
+        _live_hit(3, identity=identity, runs_on="served", device="cuda"),
+    )
+    monkeypatch.delenv("SMC_MODEL_SERVER")
+    local = StubDetector(SCRIPT)
+    _local_standin(monkeypatch, local)
+
+    record = _run(
+        demo_microscope, tmp_path, model_path=None, device="auto", resume=True
+    )
+
+    result = _result(record)
+    assert local.seen == []
+    assert result.model_runs_on == "served"
+    assert not [line for line in result.assumed if "earlier attempt" in line]
+
+
+def test_a_resume_that_called_the_local_model_for_some_frames_names_both_places(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_scan(tmp_path)
+    _stopped_served_in_the_second_well(demo_microscope, tmp_path, monkeypatch)
+    card = model_card(DEFAULT_MODEL_NAME)
+    identity = model_identity(card.weights_sha256, card.preprocessing)
+    _live_store(tmp_path, _live_hit(2, identity=identity, runs_on="served"))
+    monkeypatch.delenv("SMC_MODEL_SERVER")
+    local = StubDetector(SCRIPT)
+    _local_standin(monkeypatch, local)
+
+    result = _result(
+        _run(demo_microscope, tmp_path, model_path=None, device="auto", resume=True)
+    )
+
+    assert local.seen == [3]
+    assert result.model_runs_on == "served+local:cpu"
+    assert (
+        "2 of 4 frames were detected by an earlier attempt that ran on served; the "
+        "others ran on served+local:cpu"
+    ) in result.assumed
