@@ -191,9 +191,10 @@ def read_live(
 
     The files are read in name order, each whole (``retry_on_permission_error``: the
     worker's own process holds the last one open, and an antivirus may hold it for a
-    moment, FM-24), decoded as UTF-8 and split into lines, and each line is validated
-    alone, so that one bad line costs only its own frame (FM-194). A line that does not
-    parse, does not validate or is of another ``schema_version`` is skipped; a file that
+    moment, FM-24), split into lines, and each line is decoded as UTF-8 and validated
+    alone, so that one bad line costs only its own frame (FM-194). A line that is not
+    UTF-8, does not parse, does not validate or is of another ``schema_version`` is
+    skipped; a file that
     cannot be read is skipped whole; each is named in ``unreadable``. A hit is kept
     when its ``identity`` and ``score_threshold`` are the ones asked for (``==``: both
     come from the same parameter, through JSON's ``repr``, so the same float reads
@@ -210,17 +211,19 @@ def read_live(
     for path in files:
         where = relative_to_run(run_dir, path)
         try:
-            text = retry_on_permission_error(path.read_bytes).decode("utf-8")
-        except (OSError, UnicodeDecodeError):
+            data = retry_on_permission_error(path.read_bytes)
+        except OSError:
             unreadable.append(where)
             continue
         skipped = False
-        for line in text.split("\n"):
-            if not line:
+        # Each line is decoded alone: a byte that is not UTF-8 (a bad sector, a copy
+        # tool) costs the frame of its line and not the file's other lines (FM-194).
+        for raw in data.split(b"\n"):
+            if not raw:
                 continue
             try:
-                record = LiveRecord.model_validate_json(line)
-            except ValidationError:
+                record = LiveRecord.model_validate_json(raw.decode("utf-8"))
+            except (ValidationError, UnicodeDecodeError):
                 skipped = True
                 continue
             kept = _kept(record, identity, score_threshold, classes)

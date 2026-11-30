@@ -457,9 +457,12 @@ from smc.plugins.cells.live import LiveCells
 
 # plan is the scan-plan's result, params the CellsParams that cells will run with.
 live = LiveCells(run_dir, plan, params).start()
-run_plugin(ScanPlugin(), stand, scan_params, run_doc, on_frame=live.put)
-# When the scan has ended: wait for the backlog, then run cells with the same params.
-snapshot = live.finish(timeout_s=600)
+try:
+    run_plugin(ScanPlugin(), stand, scan_params, run_doc, on_frame=live.put)
+finally:
+    # On every path: it waits for the backlog and closes the store. Then run cells with
+    # the same params.
+    snapshot = live.finish(timeout_s=600)
 ```
 
 - **The scan never waits.** `put` takes a lock for a few appends and returns: no model, no
@@ -467,7 +470,9 @@ snapshot = live.finish(timeout_s=600)
   256 MiB (`LIVE_MAX_BACKLOG_BYTES`, assumed: 64 Prime 95B frames); a frame that would pass the
   bound is not held and is named missed (`full`). When the detector is slower than the scan
   the backlog is finished after it: `finish()` stops taking frames and waits for it, up to a
-  timeout or a stop its caller gives.
+  timeout or a stop its caller gives (give one: with neither it waits for as long as a
+  call lasts). Run it in a `finally` around the scan: it is what closes the store, and on
+  Windows a file left open keeps the run folder from being deleted or moved.
 - **What it finds is a memo in the run folder**, `cells/live/<token>.jsonl`, one line a frame:
   the frame's name, the **digest of its pixels**, the model's identity and score threshold,
   the detections as the detector gave them, and the time the call took. smc never removes

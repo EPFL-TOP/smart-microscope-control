@@ -443,12 +443,15 @@ class CellsPlugin:
             counts[cell.well][cell.label] += 1
         radius = params.merge_radius_um
         detected = [*seconds, *(hit.seconds for hit in used)]
+        # Where this attempt's frames were detected, which is also what "the others
+        # ran on" says of them: a stage that called nothing ran nothing here.
+        model_runs_on = _runs_on(resolved, used, called=bool(seconds))
         return CellsResult(
             file=relative_to_run(ctx.run_dir, final),
             model=resolved.name,
             model_sha256=resolved.weights_sha256,
             model_identity=resolved.identity,
-            model_runs_on=_runs_on(resolved, used, called=bool(seconds)),
+            model_runs_on=model_runs_on,
             classes=detector.classes,
             device=detector.device if seconds or not used else used[-1].device,
             score_threshold=params.score_threshold,
@@ -473,7 +476,7 @@ class CellsPlugin:
                 ),
                 *_served_timings(resolved, seconds),
                 *_live_line(used, frames=len(seconds) + len(used)),
-                *_other_place(earlier, resolved.runs_on, resumed, len(scan.frames)),
+                *_other_place(earlier, model_runs_on, resumed, len(scan.frames)),
             ),
         )
 

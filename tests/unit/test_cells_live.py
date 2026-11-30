@@ -9,9 +9,13 @@ time shorter than half a second. Expected values are written out here (FM-124).
 
 from __future__ import annotations
 
+import gc
 import logging
 import threading
 import time
+import weakref
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -39,6 +43,10 @@ from smc.testing import FakeModelServer, ServedCall, StubDetector, stub_model
 SHAPE = (60, 80)
 MATRIX: Matrix2 = ((0.5, 0.0), (0.0, -0.5))
 LOGGER = "smc.plugins.cells"
+#: How long a test lets ``finish`` wait for a backlog that is not blocked: ample for a few
+#: stub calls, and a bound, so that a worker that never ends fails the test with the
+#: frames it did not reach named, instead of hanging the suite (FM-44).
+PATIENCE_S = 10.0
 SINGLE = Detection(25.0, 65.0, 35.0, 75.0, "single", 0.9)
 DOUBLET = Detection(25.0, 15.0, 35.0, 25.0, "doublet", 0.8)
 #: Used where a test says nothing of the model's answer: one box a frame.
@@ -112,8 +120,14 @@ def _shown(
     return ShownFrame(**{**given, **overrides})
 
 
-def _install(monkeypatch: pytest.MonkeyPatch, stub: Any) -> None:
-    """Make ``load_model`` give ``stub``: what ``cells`` and the worker both resolve through."""
+def _install(monkeypatch: pytest.MonkeyPatch, stub: Any) -> list[dict[str, Any]]:
+    """Make ``load_model`` give ``stub``: what ``cells`` and the worker both resolve through.
+
+    The calls it received are returned, so that a test sees what the worker asked the
+    model for (the identity of the stand-in does not depend on the frame's shape or
+    pixel size, so nothing else would show a worker that gave another).
+    """
+    calls: list[dict[str, Any]] = []
 
     def fake(
         card: ModelCard,
@@ -125,9 +139,46 @@ def _install(monkeypatch: pytest.MonkeyPatch, stub: Any) -> None:
         score_threshold: float,
         weights: Path | None = None,
     ) -> ResolvedModel:
+        calls.append(
+            {
+                "frame_shape_px": frame_shape_px,
+                "frame_um_per_px": frame_um_per_px,
+                "device": device,
+                "threshold": score_threshold,
+            }
+        )
         return stub_model(stub, name=card.name, preprocessing=preprocessing)
 
     monkeypatch.setattr(plugin_mod, "load_model", fake)
+    return calls
+
+
+class _Said(logging.Handler):
+    """Sets an event when the worker's logger says a phrase: a sync point on what follows a state.
+
+    The worker sets its state and then logs, so a test that has seen the line can read
+    the state without sleeping or polling (FM-44).
+    """
+
+    def __init__(self, phrase: str) -> None:
+        super().__init__(level=logging.INFO)
+        self.phrase = phrase
+        self.said = threading.Event()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if self.phrase in record.getMessage():
+            self.said.set()
+
+
+@contextmanager
+def _watching(phrase: str) -> Iterator[threading.Event]:
+    handler = _Said(phrase)
+    logger = logging.getLogger(LOGGER)
+    logger.addHandler(handler)
+    try:
+        yield handler.said
+    finally:
+        logger.removeHandler(handler)
 
 
 class _Gate:
@@ -213,7 +264,7 @@ def test_frames_are_detected_in_the_order_they_were_handed(
     live = _live(tmp_path, plan).start()
 
     _put_all(live, plan)
-    snapshot = live.finish()
+    snapshot = live.finish(timeout_s=PATIENCE_S)
 
     assert stub.seen == [0, 1, 2, 3]
     assert [r.frame for r in _records(tmp_path)] == [f.name for f in plan.fields]
@@ -235,7 +286,7 @@ def test_a_frame_of_another_plugin_an_unplanned_name_or_no_position_is_ignored(
     live.put(_shown(plan, 0, label="Z9_0000"))  # not a field of the plan
     live.put(_shown(plan, 0, xy_um=None))  # not placeable
     live.put(_shown(plan, 1))  # the one frame that counts
-    snapshot = live.finish()
+    snapshot = live.finish(timeout_s=PATIENCE_S)
 
     assert stub.seen == [1]
     assert (snapshot.handed, snapshot.detected, snapshot.missed) == (1, 1, ())
@@ -255,7 +306,7 @@ def test_put_never_raises(
         live.put(_shown(plan, 0, image="not an array"))
         live.put(_shown(plan, 1, image=object()))  # nor is an object
         live.put(_shown(plan, 2))
-    snapshot = live.finish()
+    snapshot = live.finish(timeout_s=PATIENCE_S)
 
     warned = [r for r in caplog.records if "could not be taken" in r.getMessage()]
     assert len(warned) == 1  # once, by its text
@@ -280,7 +331,7 @@ def test_a_model_error_on_one_frame_is_a_miss_and_the_next_frame_is_detected(
     live = _live(tmp_path, plan).start()
 
     _put_all(live, plan)
-    snapshot = live.finish()
+    snapshot = live.finish(timeout_s=PATIENCE_S)
 
     assert snapshot.missed == (
         LiveMiss("A1_0001", "error", "the model fell over on this frame"),
@@ -311,7 +362,7 @@ def test_a_served_error_is_missed_with_its_kind(
     live = _live(tmp_path, plan).start()
 
     _put_all(live, plan, 2)
-    snapshot = live.finish()
+    snapshot = live.finish(timeout_s=PATIENCE_S)
 
     assert snapshot.missed == (
         LiveMiss("A1_0000", "timeout", "the model server did not answer in 60 s"),
@@ -336,7 +387,7 @@ def test_three_failures_in_a_row_stop_the_detection_and_name_every_later_frame(
 
     with caplog.at_level(logging.WARNING, logger=LOGGER):
         _put_all(live, plan)
-        snapshot = live.finish()
+        snapshot = live.finish(timeout_s=PATIENCE_S)
 
     assert stub.seen == [0, 1, 2]  # the detector was called exactly three times
     assert _names(snapshot, "unreachable") == ["A1_0000", "A1_0001", "A1_0002"]
@@ -364,7 +415,7 @@ def test_a_failure_between_successes_does_not_count_toward_the_stop(
     live = _live(tmp_path, plan).start()
 
     _put_all(live, plan)
-    snapshot = live.finish()
+    snapshot = live.finish(timeout_s=PATIENCE_S)
 
     assert stub.seen == [0, 1, 2, 3, 4, 5]  # never stopped
     assert _names(snapshot, "stopped") == []
@@ -387,7 +438,7 @@ def test_a_detector_that_raises_something_else_is_a_miss_failed_with_its_type(
     live = _live(tmp_path, plan).start()
 
     _put_all(live, plan, 2)
-    snapshot = live.finish()
+    snapshot = live.finish(timeout_s=PATIENCE_S)
 
     (miss,) = snapshot.missed
     assert (miss.frame, miss.kind) == ("A1_0000", "failed")
@@ -415,7 +466,7 @@ def test_a_model_that_cannot_be_resolved_names_every_frame_no_model(
 
     with caplog.at_level(logging.WARNING, logger=LOGGER):
         live.put(_shown(plan, 2))
-        snapshot = live.finish()
+        snapshot = live.finish(timeout_s=PATIENCE_S)
 
     assert asked == [1]  # resolved once
     assert _names(snapshot, "no-model") + _names(snapshot, "unfinished") == [
@@ -449,7 +500,7 @@ def test_every_frame_of_a_model_that_cannot_be_resolved_is_missed_no_model(
     assert live.snapshot().state == "starting"
     release.set()
 
-    snapshot = live.finish()
+    snapshot = live.finish(timeout_s=PATIENCE_S)
 
     assert _names(snapshot, "no-model") == [f.name for f in plan.fields]
     assert snapshot.state == "finished"
@@ -467,7 +518,7 @@ def test_an_undeclared_label_is_a_miss_label(
     live = _live(tmp_path, plan).start()
 
     _put_all(live, plan, 1)
-    snapshot = live.finish()
+    snapshot = live.finish(timeout_s=PATIENCE_S)
 
     (miss,) = snapshot.missed
     assert (miss.frame, miss.kind) == ("A1_0000", "label")
@@ -494,7 +545,7 @@ def test_the_detector_is_given_a_read_only_view(
     pixels = np.full(SHAPE, 7, dtype=np.uint16)
 
     live.put(_shown(plan, 0, image=pixels))
-    snapshot = live.finish()
+    snapshot = live.finish(timeout_s=PATIENCE_S)
 
     (miss,) = snapshot.missed
     assert (miss.frame, miss.kind) == ("A1_0000", "failed")
@@ -518,7 +569,7 @@ def test_a_store_that_cannot_be_written_fails_the_detection(
 
     with caplog.at_level(logging.WARNING, logger=LOGGER):
         _put_all(live, plan)
-        snapshot = live.finish()
+        snapshot = live.finish(timeout_s=PATIENCE_S)
 
     assert stub.seen == []  # a worker that cannot keep what it finds does not look
     assert _names(snapshot, "store") == [f.name for f in plan.fields]
@@ -555,7 +606,7 @@ def test_a_store_that_fails_while_writing_misses_that_frame_and_the_later_ones(
     live = _live(tmp_path, plan).start()
 
     _put_all(live, plan)
-    snapshot = live.finish()
+    snapshot = live.finish(timeout_s=PATIENCE_S)
 
     assert snapshot.detected == 2
     assert _names(snapshot, "store") == ["A2_0000", "A2_0001"]
@@ -589,6 +640,11 @@ def test_a_frame_past_the_backlog_bound_is_missed_full_without_waiting(
     assert snapshot.missed[0].message.startswith("the backlog held 2 frames (")
     assert snapshot.missed[0].message.endswith(" MiB) waiting for the detector")
     live.finish(timeout_s=0.0)
+    # The worker never got to the lines of the frames `put` missed: `finish` wrote them.
+    assert [r.frame for r in _records(tmp_path) if r.missed == "full"] == [
+        "A2_0000",
+        "A2_0001",
+    ]
     _end(live, gate.release)
 
 
@@ -608,7 +664,7 @@ def test_the_frames_held_are_detected_and_the_full_ones_get_their_line(
         live.put(_shown(plan, position))
     gate.release.set()
 
-    snapshot = live.finish()
+    snapshot = live.finish(timeout_s=PATIENCE_S)
 
     assert stub.seen == [0, 1, 2]
     assert snapshot.detected == 3
@@ -634,13 +690,15 @@ def test_finish_waits_for_the_backlog_and_returns_the_counts(
     releaser = threading.Timer(0.3, gate.release.set)
     releaser.start()
 
-    snapshot = live.finish()  # no timeout: it waits for the backlog
+    snapshot = live.finish(timeout_s=PATIENCE_S)  # it waits for the backlog
 
     releaser.join()
     assert (snapshot.detected, snapshot.waiting, snapshot.missed) == (4, 0, ())
     assert snapshot.cells == 4  # one, one, two and none: no two boxes overlap
-    assert snapshot.seconds_per_frame is not None
-    assert snapshot.seconds_per_frame >= 0.0
+    times = [r.seconds for r in _records(tmp_path) if r.seconds is not None]
+    assert len(times) == 4
+    assert snapshot.seconds_per_frame == pytest.approx(sum(times) / 4)
+    assert snapshot.seconds_per_frame > 0.0  # the call waited for the gate
     assert live.wait_ended(5.0)
 
 
@@ -714,7 +772,7 @@ def test_finish_says_in_one_info_line_when_nothing_was_missed(
     _put_all(live, plan)
 
     with caplog.at_level(logging.INFO, logger=LOGGER):
-        live.finish()
+        live.finish(timeout_s=PATIENCE_S)
 
     (line,) = [r for r in caplog.records if r.getMessage().startswith("cells during")]
     assert line.levelno == logging.INFO
@@ -752,7 +810,7 @@ def test_a_second_finish_returns_the_same_snapshot(
     live = _live(tmp_path, plan).start()
     _put_all(live, plan)
 
-    first = live.finish()
+    first = live.finish(timeout_s=PATIENCE_S)
     second = live.finish(timeout_s=0.0)
 
     assert second is first
@@ -769,7 +827,7 @@ def test_a_frame_handed_after_finish_is_ignored_and_warned_once(
     _install(monkeypatch, stub)
     live = _live(tmp_path, plan).start()
     live.put(_shown(plan, 0))
-    finished = live.finish()
+    finished = live.finish(timeout_s=PATIENCE_S)
 
     with caplog.at_level(logging.WARNING, logger=LOGGER):
         live.put(_shown(plan, 1))
@@ -794,9 +852,13 @@ def test_finish_without_a_worker_names_every_frame_and_does_not_hang(
     live = _live(tmp_path, plan)  # never started
     _put_all(live, plan, 2)
 
-    snapshot = live.finish()
+    snapshot = live.finish(timeout_s=PATIENCE_S)
 
     assert _names(snapshot, "unfinished") == ["A1_0000", "A1_0001"]
+    # It ended because nobody was there to wait for, not because the bound ran out.
+    assert {m.message for m in snapshot.missed} == {
+        "not detected when the detection was finished"
+    }
     assert live.wait_ended(0.0)
 
 
@@ -819,7 +881,7 @@ def test_start_twice_is_refused(
     with pytest.raises(RuntimeError, match="started already"):
         live.start()
 
-    live.finish()
+    live.finish(timeout_s=PATIENCE_S)
     assert live.wait_ended(5.0)
 
 
@@ -843,6 +905,8 @@ def test_cells_since_gives_the_new_cells_in_stage_um(
         5.0
     )  # frame 0 is detected and committed; frame 1 is in flight
 
+    # The line of frame 0 is on disk already, with the store still open: it was flushed.
+    assert [r.frame for r in _records(tmp_path)] == ["A1_0000"]
     first, index = live.cells_since(0)
 
     # SINGLE: box centre (row 30, col 70) of a 60 x 80 frame at 0.5 um, taken at
@@ -853,7 +917,7 @@ def test_cells_since_gives_the_new_cells_in_stage_um(
     assert (cell.x_um, cell.y_um) == pytest.approx((1015.25, -500.25))
     assert cell.box_px == (25.0, 65.0, 35.0, 75.0)
     gate.release.set()
-    live.finish()
+    live.finish(timeout_s=PATIENCE_S)
     rest, end = live.cells_since(index)
     assert end == 3
     # DOUBLET of frame 1 (x 1030), then SINGLE and DOUBLET of frame 2 (x 10000, A2).
@@ -877,7 +941,7 @@ def test_the_cells_of_a_frame_are_suppressed_within_it(
     live = _live(tmp_path, plan).start()
 
     _put_all(live, plan, 1)
-    snapshot = live.finish()
+    snapshot = live.finish(timeout_s=PATIENCE_S)
 
     assert snapshot.cells == 1
     (cell,), _ = live.cells_since(0)
@@ -898,7 +962,7 @@ def test_the_line_of_a_hit_is_what_cells_reads_back(
     live = _live(tmp_path, plan, score_threshold=0.6).start()
 
     _put_all(live, plan)
-    snapshot = live.finish()
+    snapshot = live.finish(timeout_s=PATIENCE_S)
 
     card = model_card(DEFAULT_MODEL_NAME)
     resolved = stub_model(
@@ -985,7 +1049,7 @@ def test_a_served_models_check_is_the_message(
         assert entered.wait(5.0)
         running = live.snapshot()
         release.set()
-        snapshot = live.finish()
+        snapshot = live.finish(timeout_s=PATIENCE_S)
 
     assert running.state == "running"
     assert running.message == CHECK_OK
@@ -1016,13 +1080,20 @@ def test_a_server_that_does_not_answer_is_missed_unreachable_and_stopped_after_t
     with caplog.at_level(logging.INFO, logger=LOGGER):
         live.start()
         _put_all(live, plan)
-        snapshot = live.finish()
+        snapshot = live.finish(timeout_s=PATIENCE_S)
 
     assert _names(snapshot, "unreachable") == ["A1_0000", "A1_0001", "A1_0002"]
     assert _names(snapshot, "stopped") == ["A2_0000", "A2_0001", "A2_0002"]
     assert fake.calls == []  # the server never saw a call
-    check = [r for r in caplog.records if "does not answer" in r.getMessage()]
-    assert check[0].levelno == logging.WARNING  # the check, said as `cells` says it
+    # The worker's own line of the check, said as `cells` says it: a WARNING when it is not ok
+    # (the served client logs the same text on its own logger).
+    check = [
+        r
+        for r in caplog.records
+        if r.name == LOGGER and r.getMessage().startswith("model server: ")
+    ]
+    assert [r.levelno for r in check] == [logging.WARNING]
+    assert "does not answer" in check[0].getMessage()
     assert "does not answer" in snapshot.missed[0].message
     assert live.wait_ended(5.0)
 
@@ -1038,7 +1109,7 @@ def test_the_check_of_a_server_that_does_not_answer_is_the_running_message(
     live = _served(tmp_path, plan).start()
 
     _put_all(live, plan, 2)
-    snapshot = live.finish()
+    snapshot = live.finish(timeout_s=PATIENCE_S)
 
     assert "does not answer" in snapshot.message
     assert _names(snapshot, "unreachable") == ["A1_0000", "A1_0001"]
@@ -1057,7 +1128,7 @@ def test_a_line_holds_no_server_address(
     live = _served(tmp_path, plan).start()
 
     _put_all(live, plan)
-    snapshot = live.finish()
+    snapshot = live.finish(timeout_s=PATIENCE_S)
 
     stores = sorted((tmp_path / LIVE_FOLDER).glob("*.jsonl"))
     assert stores
@@ -1081,9 +1152,264 @@ def test_a_served_run_gives_the_hits_the_server_place(
     live = _served(tmp_path, plan).start()
 
     _put_all(live, plan)
-    snapshot = live.finish()
+    snapshot = live.finish(timeout_s=PATIENCE_S)
 
     assert snapshot.detected == 4
     assert {r.runs_on for r in _records(tmp_path)} == {"served"}
     assert len([c for c in fake.calls if c.path == "/detect/process"]) == 4
+    assert live.wait_ended(5.0)
+
+
+# ----------------------------------- found by the adversarial review of #635
+
+
+ALIEN = Detection(1.0, 2.0, 3.0, 4.0, "alien", 0.9)
+
+
+def _raising(error: BaseException) -> Callable[[int], None]:
+    def raise_it(key: int) -> None:
+        raise error
+
+    return raise_it
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "unreachable",
+        "timeout",
+        "error",
+        "identity",
+        "malformed",
+        "failed",
+        "label",
+    ],
+)
+def test_every_kind_of_failed_call_counts_toward_the_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """A model that raises on every frame, or a server that times out on each, is called three times."""
+    plan = _plan(fields_per_well=3)
+    stub: StubDetector
+    if kind == "error":
+        stub = StubDetector(SCRIPT, on_frame=_raising(ModelError("no")))
+    elif kind == "failed":
+        stub = StubDetector(SCRIPT, on_frame=_raising(RuntimeError("no")))
+    elif kind == "label":
+        stub = StubDetector(default=[ALIEN])
+    else:
+        stub = StubDetector(SCRIPT, on_frame=_raising(ServedError(kind, "no")))  # type: ignore[arg-type]
+    _install(monkeypatch, stub)
+    live = _live(tmp_path, plan).start()
+
+    _put_all(live, plan)
+    snapshot = live.finish(timeout_s=PATIENCE_S)
+
+    assert len(stub.seen) == 3, kind  # the stop kept the other three frames from it
+    assert [m.kind for m in snapshot.missed] == [kind] * 3 + ["stopped"] * 3
+    assert live.wait_ended(5.0)
+
+
+def test_the_state_is_stopped_after_the_failures_in_a_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = _plan(fields_per_well=3)
+    _install(monkeypatch, StubDetector(SCRIPT, on_frame=_raising(ModelError("no"))))
+    live = _live(tmp_path, plan).start()
+
+    with _watching("stopped after 3 failures") as said:
+        _put_all(live, plan, 3)
+        assert said.wait(5.0)
+    running = live.snapshot()
+    live.finish(timeout_s=PATIENCE_S)
+
+    assert running.state == "stopped"
+    assert running.message.startswith("the detection stopped after 3 failures in a row")
+    assert live.wait_ended(5.0)
+
+
+def test_the_state_is_failed_when_the_model_cannot_be_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: object, **kwargs: object) -> ResolvedModel:
+        raise ModelError("torch is not installed")
+
+    monkeypatch.setattr(plugin_mod, "load_model", refuse)
+    live = _live(tmp_path, _plan())
+
+    with _watching("the model cannot be used") as said:
+        live.start()
+        assert said.wait(5.0)
+    failed = live.snapshot()
+    live.finish(timeout_s=PATIENCE_S)
+
+    assert (failed.state, failed.message) == ("failed", "torch is not installed")
+    assert live.wait_ended(5.0)
+
+
+def test_the_state_is_failed_when_the_store_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = _plan()
+    (tmp_path / "cells").mkdir()
+    (tmp_path / "cells" / "live").write_text("a file where the folder should be")
+    _install(monkeypatch, StubDetector(SCRIPT))
+    live = _live(tmp_path, plan).start()
+
+    with _watching("cannot write") as said:
+        _put_all(live, plan, 1)
+        assert said.wait(5.0)
+    failed = live.snapshot()
+    live.finish(timeout_s=PATIENCE_S)
+
+    assert failed.state == "failed"
+    assert failed.message.startswith("cannot write cells/live/")
+    assert live.wait_ended(5.0)
+
+
+def test_the_worker_resolves_the_model_for_the_plans_frames_and_the_params(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The identity of a model does not say what size of frame it was made for: the call does."""
+    plan = _plan()
+    calls = _install(monkeypatch, StubDetector(SCRIPT))
+    live = _live(tmp_path, plan, score_threshold=0.8).start()
+    _put_all(live, plan, 1)  # `finish` waits for it, so the model is resolved by then
+
+    live.finish(timeout_s=PATIENCE_S)
+
+    assert calls == [
+        {
+            "frame_shape_px": SHAPE,
+            "frame_um_per_px": 0.5,
+            "device": "cpu",
+            "threshold": 0.8,
+        }
+    ]
+    assert live.wait_ended(5.0)
+
+
+def test_the_worker_suppresses_with_the_stages_max_overlap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two boxes sharing 0.8 of the smaller one are one object at the default 0.7, two at 0.9."""
+    plan = _plan()
+    single = Detection(25.0, 15.0, 35.0, 25.0, "single", 0.6)
+    doublet = Detection(25.0, 17.0, 35.0, 27.0, "doublet", 0.9)
+    _install(monkeypatch, StubDetector({0: [single, doublet]}))
+    default = _live(tmp_path / "default", plan).start()
+    default.put(_shown(plan, 0))
+    default_snapshot = default.finish(timeout_s=PATIENCE_S)
+    _install(monkeypatch, StubDetector({0: [single, doublet]}))
+    lax = _live(tmp_path / "lax", plan, max_overlap=0.9).start()
+    lax.put(_shown(plan, 0))
+
+    lax_snapshot = lax.finish(timeout_s=PATIENCE_S)
+
+    assert default_snapshot.cells == 1
+    assert lax_snapshot.cells == 2
+    assert default.wait_ended(5.0)
+    assert lax.wait_ended(5.0)
+
+
+def test_a_second_finish_with_a_stop_is_not_queued_behind_a_first_that_waits_for_ever(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A STOP pressed while ``finish()`` waits without a limit must be heard (the page's, #716)."""
+    plan = _plan()
+    gate = _Gate()
+    _install(monkeypatch, StubDetector(SCRIPT, on_frame=gate))
+    live = _live(tmp_path, plan).start()
+    _put_all(live, plan)
+    assert gate.entered.wait(5.0)
+    first: list[LiveSnapshot] = []
+    waiting = threading.Thread(target=lambda: first.append(live.finish()), daemon=True)
+    waiting.start()
+    stop = threading.Event()
+    stop.set()
+
+    second = live.finish(stop=stop)
+
+    assert {m.message for m in second.missed} == {
+        "not detected when the detection was finished: stopped"
+    }
+    gate.release.set()
+    waiting.join(5.0)
+    assert not waiting.is_alive()
+    assert first == [second]  # the first caller gets the snapshot that was fixed
+    assert live.wait_ended(5.0)
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_detector_that_ends_the_thread_is_not_left_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``SystemExit`` of a library is no ``Exception``: the thread ends, and the state says so."""
+    plan = _plan()
+    _install(monkeypatch, StubDetector(SCRIPT, on_frame=_raising(SystemExit(3))))
+    live = _live(tmp_path, plan).start()
+
+    _put_all(live, plan)
+    assert live.wait_ended(5.0)  # the thread is gone
+    ended = live.snapshot()
+    final = live.finish(timeout_s=PATIENCE_S)
+
+    assert ended.state == "failed"
+    assert ended.message == (
+        "the detection ended on SystemExit: cells detects the frames after the scan"
+    )
+    assert sorted(_names(final, "unfinished")) == [f.name for f in plan.fields]
+
+
+def test_a_finished_worker_lets_go_of_its_detector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page keeps the finished ``LiveCells`` for its snapshot: a model's weights must not stay with it."""
+    plan = _plan()
+    made: list[weakref.ref[StubDetector]] = []
+
+    def fake(card: ModelCard, **kwargs: Any) -> ResolvedModel:
+        detector = StubDetector(SCRIPT)
+        made.append(weakref.ref(detector))
+        return stub_model(
+            detector, name=card.name, preprocessing=kwargs["preprocessing"]
+        )
+
+    monkeypatch.setattr(plugin_mod, "load_model", fake)
+    live = _live(tmp_path, plan).start()
+    _put_all(live, plan)
+
+    live.finish(timeout_s=PATIENCE_S)
+    assert live.wait_ended(5.0)
+    gc.collect()
+
+    assert len(made) == 1
+    assert made[0]() is None
+
+
+def test_a_store_refused_to_an_open_once_is_still_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Windows an antivirus or a sync agent can hold a new file for a moment (FM-24)."""
+    plan = _plan()
+    _install(monkeypatch, StubDetector(SCRIPT))
+    real = Path.open
+    refused: list[str] = []
+
+    def locked_once(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.suffix == ".jsonl" and not refused:
+            refused.append(self.name)
+            raise PermissionError(13, "in use")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", locked_once)
+    monkeypatch.setattr("smc.run.files._LOCK_WAIT_S", 0.0)
+    live = _live(tmp_path, plan).start()
+
+    _put_all(live, plan)
+    snapshot = live.finish(timeout_s=PATIENCE_S)
+
+    assert refused
+    assert (snapshot.detected, snapshot.missed) == (4, ())
+    assert [r.frame for r in _records(tmp_path)] == [f.name for f in plan.fields]
     assert live.wait_ended(5.0)

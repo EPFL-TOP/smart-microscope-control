@@ -55,6 +55,8 @@ from smc.testing import stub_model
 pytestmark = pytest.mark.demo
 
 LOGGER = "smc.plugins.cells"
+#: The bound of every ``finish`` that waits for a backlog that is not blocked (FM-44).
+PATIENCE_S = 30.0
 #: B2 and B3 at 5 x 5 fields: 50 frames, as the design measured (§10.1).
 FIELDS = 50
 
@@ -247,7 +249,7 @@ def test_a_scan_with_live_cells_ends_with_the_cells_of_a_scan_followed_by_cells(
     live = _live(rig, _blobs())
 
     scan = _scan(rig, live)
-    snapshot = live.finish()
+    snapshot = live.finish(timeout_s=PATIENCE_S)
     assert scan.status is StageStatus.done, scan.error
     assert (snapshot.handed, snapshot.detected, snapshot.missed) == (FIELDS, FIELDS, ())
     assert counted.calls == FIELDS  # the worker detected every frame, once
@@ -285,7 +287,7 @@ def test_the_cells_result_gives_the_measured_time_of_the_live_detection(
     """AC3: the time per frame of the detector is in ``assumed``, measured, and counted in ``seconds_per_frame``."""
     live = _live(rig, _blobs())
     _scan(rig, live)
-    live.finish()
+    live.finish(timeout_s=PATIENCE_S)
     seconds = [line.seconds for line in _store_lines(rig.folder) if line.seconds]
 
     result = _result(_cells(rig))
@@ -318,7 +320,7 @@ def test_a_detector_that_raises_on_one_frame_leaves_the_scan_done_and_names_the_
 
     with caplog.at_level(logging.INFO, logger=LOGGER):
         scan = _scan(rig, live)
-        snapshot = live.finish()
+        snapshot = live.finish(timeout_s=PATIENCE_S)
 
     seventh = rig.plan.fields[6].name
     assert scan.status is StageStatus.done, scan.error
@@ -402,14 +404,14 @@ def test_a_resumed_scan_resumes_its_detections(rig: Rig) -> None:
     stopped = _scan(
         rig, first, stop=stop, on_progress=stop_five_fields_into_the_second_well
     )
-    first_snapshot = first.finish()
+    first_snapshot = first.finish(timeout_s=PATIENCE_S)
     assert stopped.status is StageStatus.stopped
     assert first_snapshot.handed >= 30
     assert first.wait_ended(5.0)
 
     second = _live(rig, _blobs())
     resumed = _scan(rig, second, resume=True)
-    second_snapshot = second.finish()
+    second_snapshot = second.finish(timeout_s=PATIENCE_S)
     assert resumed.status is StageStatus.done, resumed.error
     assert second.wait_ended(5.0)
     # The second listener saw B3 again, whole, and none of B2 (kept from the first attempt).
@@ -458,7 +460,7 @@ def test_the_scan_takes_no_longer_with_live_cells(
             assert record.status is StageStatus.done, record.error
             seconds = (record.finished_utc - record.started_utc).total_seconds()
             if live is not None:
-                snapshot = live.finish()
+                snapshot = live.finish(timeout_s=PATIENCE_S)
                 assert snapshot.detected == FIELDS  # the worker did its work beside it
                 assert live.wait_ended(5.0)
             (with_live if listened else without).append(seconds)

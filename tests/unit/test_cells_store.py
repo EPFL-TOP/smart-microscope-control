@@ -407,6 +407,37 @@ def test_a_folder_that_cannot_be_listed_is_named(
 
 def test_only_jsonl_files_are_stores(tmp_path: Path) -> None:
     _store(tmp_path, "a.jsonl", _hit("A1_0000", "d1"))
-    (tmp_path / LIVE_FOLDER / "notes.txt").write_bytes(encode_record(_hit()).encode())
+    (tmp_path / LIVE_FOLDER / "notes.txt").write_bytes(
+        encode_record(_hit("B1_0000", "not-a-store")).encode()
+    )
 
     assert set(_read(tmp_path).hits) == {"d1"}
+
+
+def test_a_byte_that_is_not_utf8_costs_its_own_line_and_not_the_files(
+    tmp_path: Path,
+) -> None:
+    """A bad sector or a copy tool damages one byte (FM-194): the frames of the other lines are kept."""
+    lines = [encode_record(_hit(f"A1_{k:04d}", f"d{k}")).encode() for k in range(5)]
+    lines[2] = lines[2].replace(b"A1_0002", b"A1_\xff\xfe02")
+    _store(tmp_path, "one.jsonl")
+    (tmp_path / LIVE_FOLDER / "one.jsonl").write_bytes(b"".join(lines))
+
+    index = _read(tmp_path)
+
+    assert set(index.hits) == {"d0", "d1", "d3", "d4"}
+    assert index.unreadable == ("cells/live/one.jsonl",)
+
+
+def test_a_line_with_a_key_this_smc_does_not_know_is_skipped(tmp_path: Path) -> None:
+    """A newer smc's line is not read as if it were this one's (FM-107)."""
+    newer = encode_record(_hit("A1_0001", "d2")).replace(
+        '{"schema_version":1,', '{"schema_version":1,"also":"something",'
+    )
+    assert '"also"' in newer
+    _store(tmp_path, "one.jsonl", _hit("A1_0000", "d1"), newer)
+
+    index = _read(tmp_path)
+
+    assert set(index.hits) == {"d1"}
+    assert index.unreadable == ("cells/live/one.jsonl",)

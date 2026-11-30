@@ -61,7 +61,7 @@ from smc.plugins.cells.store import (
 )
 from smc.plugins.errors import PluginRunError
 from smc.plugins.slots import Cell, PlannedField, ScanFrame, ScanPlanResult
-from smc.run.files import new_token, relative_to_run
+from smc.run.files import new_token, relative_to_run, retry_on_permission_error
 
 __all__ = [
     "LIVE_MAX_BACKLOG_BYTES",
@@ -164,6 +164,11 @@ class LiveCells:
     of ``run_plugin``; when the scan's stage has ended its caller runs ``finish()``, then
     ``cells``. Nothing is written until the worker has a line to write, and the store is
     ``cells/live/<token>.jsonl`` of the run folder.
+
+    ``finish()`` is what closes the store, so its caller runs it on every path, in a
+    ``finally`` around the scan: a scan that raised or was stopped included. A store left
+    open keeps its file held for the life of the process, and Windows will not delete or
+    move a run folder that holds one.
     """
 
     def __init__(
@@ -342,14 +347,24 @@ class LiveCells:
             raise ValueError(
                 f"timeout_s must be finite and 0 or more, got {timeout_s!r}"
             )
+        done = self._final_snapshot()
+        if done is not None:
+            return done
+        # Each caller waits on its own timeout and stop: a second caller whose STOP is
+        # set must not be queued behind a first whose wait has no end.
+        reason = self._wait_for_the_backlog(timeout_s, stop)
         with self._finish_lock:
-            if self._final is not None:
-                return self._final
-            reason = self._wait_for_the_backlog(timeout_s, stop)
+            done = self._final_snapshot()
+            if done is not None:
+                return done
             snapshot = self._close(reason)
             self._final = snapshot
         self._log_the_end(snapshot)
         return snapshot
+
+    def _final_snapshot(self) -> LiveSnapshot | None:
+        """The snapshot ``finish`` fixed, or ``None`` before it has (a method so that a second read is a read)."""
+        return self._final
 
     def _wait_for_the_backlog(
         self, timeout_s: float | None, stop: threading.Event | None
@@ -444,7 +459,35 @@ class LiveCells:
     # ---------------------------------------------------------------- the worker's side
 
     def _work(self) -> None:
-        """The thread: resolve the model, then detect the backlog's frames, oldest first, until closed."""
+        """The thread: resolve the model, then detect the backlog's frames, oldest first, until closed.
+
+        The detector is let go when the thread ends: a page keeps the finished
+        ``LiveCells`` for its snapshot, and a local model's weights (a GPU's memory)
+        must not stay reserved while ``cells`` loads its own copy.
+        """
+        try:
+            self._detect_until_closed()
+        except BaseException as exc:
+            # Not an `Exception` (a `SystemExit` of a library, a Ctrl-C): the thread
+            # ends, and the snapshot must not go on saying `running` for it.
+            self._ended_on(exc)
+            raise
+        finally:
+            self._detector = None
+
+    def _ended_on(self, exc: BaseException) -> None:
+        text = (
+            f"the detection ended on {type(exc).__name__}: cells detects the frames "
+            f"after the scan"
+        )
+        with self._lock:
+            if self._closed or self._state in ("failed", "stopped"):
+                return
+            self._state = "failed"
+            self._message = text
+        log.warning("cells during the scan: %s", text)
+
+    def _detect_until_closed(self) -> None:
         self._resolve()
         while True:
             with self._lock:
@@ -687,7 +730,12 @@ class LiveCells:
             self._store_path.parent.mkdir(parents=True, exist_ok=True)
             # ASCII with "\n": one line is one write on every OS, and the reader splits
             # on "\n" (a Windows "\r\n" would be a character of the line).
-            self._store = self._store_path.open("a", encoding="ascii", newline="\n")
+            # A file that an antivirus or a sync agent holds for a moment is refused on
+            # Windows to an open as to a read (FM-24): the first line is not lost to it,
+            # and a failure that stays is permanent for the rest of the scan.
+            self._store = retry_on_permission_error(
+                lambda: self._store_path.open("a", encoding="ascii", newline="\n")
+            )
         except OSError as exc:
             return self._cannot_write(exc)
         return None

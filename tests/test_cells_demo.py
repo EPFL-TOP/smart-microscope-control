@@ -2417,7 +2417,8 @@ def test_model_runs_on_and_device_name_the_live_place_when_the_stage_called_noth
     _weights(tmp_path)
     _live_store(
         tmp_path,
-        *(_live_hit(k, runs_on="served", device="cuda") for k in range(4)),
+        *(_live_hit(k, runs_on="served", device="cuda") for k in range(3)),
+        _live_hit(3, runs_on="served", device="cuda:1"),  # the last one used says it
     )
     # The stage's own model would have been the local cpu one.
     _install(monkeypatch, StubDetector(SCRIPT, device="cpu"))
@@ -2425,7 +2426,7 @@ def test_model_runs_on_and_device_name_the_live_place_when_the_stage_called_noth
     result = _result(_run(demo_microscope, tmp_path))
 
     assert result.model_runs_on == "served"
-    assert result.device == "cuda"
+    assert result.device == "cuda:1"
 
 
 def test_model_runs_on_lists_the_live_place_then_the_stage_place(
@@ -2497,7 +2498,14 @@ def test_a_resume_reads_the_stores_again_and_does_not_redo_a_frame_they_hold(
     record = _run(demo_microscope, tmp_path, resume=True)
 
     assert counting.seen == []
-    assert _result(record).counts["A2"] == {"single": 1, "doublet": 1, "debris": 0}
+    result = _result(record)
+    assert result.counts["A2"] == {"single": 1, "doublet": 1, "debris": 0}
+    # "The other n" is what this attempt went through: A1 was done by the first one.
+    assert (
+        "2 of 2 frames were detected during the scan, as they were written "
+        "(local:cpu: 0.25 s a frame on average, the first 0.25 s); this stage "
+        "detected none"
+    ) in result.assumed
 
 
 def test_an_unreadable_store_is_warned_and_its_frames_detected(
@@ -2548,3 +2556,85 @@ def test_a_store_with_a_torn_last_line_serves_the_frames_before_it(
 
     assert stub.seen == [1, 2, 3]
     assert [r for r in caplog.records if "could not be read whole" in r.getMessage()]
+
+
+def test_a_live_hit_is_used_only_at_the_stages_own_threshold(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The operator changes the threshold: the lines found at the old one are another answer (FM-260)."""
+    _seed_scan(tmp_path)
+    _weights(tmp_path)
+    _live_store(
+        tmp_path,
+        _live_hit(0, threshold=0.5),
+        _live_hit(1, threshold=0.7),
+        _live_hit(2, threshold=0.5),
+        _live_hit(3, threshold=0.7),
+    )
+    stub = StubDetector(SCRIPT)
+    _install(monkeypatch, stub)
+
+    result = _result(_run(demo_microscope, tmp_path, score_threshold=0.7))
+
+    assert stub.seen == [0, 2]  # the lines of 0.7 served frames 1 and 3
+    assert (
+        "2 of 4 frames were detected during the scan, as they were written "
+        "(local:cpu: 0.25 s a frame on average, the first 0.25 s); this stage "
+        "detected the other 2"
+    ) in result.assumed
+
+
+def test_a_resume_whose_frames_all_came_from_the_store_says_nothing_of_the_stages_own_place(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A served stage stopped after A1; the operator goes local, and A2 comes from the store of a served worker.
+
+    The stage ran no model, so "the others ran on local:cpu" would be false.
+    """
+    _seed_scan(tmp_path)
+    stopped = _stopped_served_in_the_second_well(demo_microscope, tmp_path, monkeypatch)
+    assert stopped.checkpoint is not None
+    assert stopped.checkpoint["runs_on"] == "served"
+    card = model_card(DEFAULT_MODEL_NAME)
+    identity = model_identity(card.weights_sha256, card.preprocessing)
+    _live_store(
+        tmp_path,
+        _live_hit(2, identity=identity, runs_on="served", device="cuda"),
+        _live_hit(3, identity=identity, runs_on="served", device="cuda"),
+    )
+    monkeypatch.delenv("SMC_MODEL_SERVER")
+    local = StubDetector(SCRIPT)
+    _local_standin(monkeypatch, local)
+
+    record = _run(
+        demo_microscope, tmp_path, model_path=None, device="auto", resume=True
+    )
+
+    result = _result(record)
+    assert local.seen == []
+    assert result.model_runs_on == "served"
+    assert not [line for line in result.assumed if "earlier attempt" in line]
+
+
+def test_a_resume_that_called_the_local_model_for_some_frames_names_both_places(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_scan(tmp_path)
+    _stopped_served_in_the_second_well(demo_microscope, tmp_path, monkeypatch)
+    card = model_card(DEFAULT_MODEL_NAME)
+    identity = model_identity(card.weights_sha256, card.preprocessing)
+    _live_store(tmp_path, _live_hit(2, identity=identity, runs_on="served"))
+    monkeypatch.delenv("SMC_MODEL_SERVER")
+    local = StubDetector(SCRIPT)
+    _local_standin(monkeypatch, local)
+
+    result = _result(
+        _run(demo_microscope, tmp_path, model_path=None, device="auto", resume=True)
+    )
+
+    assert local.seen == [3]
+    assert result.model_runs_on == "served+local:cpu"
+    assert (
+        "2 of 4 frames were detected by an earlier attempt that ran on served; the "
+        "others ran on served+local:cpu"
+    ) in result.assumed
