@@ -8849,9 +8849,10 @@ costs.
   as markup (FM-139). A box with a corner that is not finite, or with `row1 <= row0` or `col1 <= col0`,
   is not drawn, and the title says how many were not (`; <n> boxes not drawn`): a cells file is data
   (FM-125), and one bad cell must not hide a field.
-- **D7 Smoothing** (owner, #679). A select *Smoothing* on the image's bar, per tab: `Off`, `2 frames`,
-  `4 frames`, `8 frames`, **Off by default**. On, the view shows the mean of the last N frames of
-  Live's **series** (§24.4): a series starts with each Live and after every drive action the live
+- **D7 Smoothing** (owner, #679). A select on the image's bar, per tab, whose options carry its name:
+  `Smoothing: off`, `Smoothing: 2 frames`, `Smoothing: 4 frames`, `Smoothing: 8 frames` (no label above
+  it, §24.4), **off by default**. On, the view shows the mean of the last N frames of Live's
+  **series** (§24.4): a series starts with each Live and after every drive action the live
   worker runs (an arrow, Z, the objective, the light), so a move is shown sharp at once. A snap and a
   plugin's frame are shown alone. The title says it (`<summary>; mean of <k> frames`, k the frames in
   the mean, up to N). It never changes `PlatePage.frame()`, a snap, a scan or what a tool reads: the
@@ -8944,7 +8945,8 @@ enlargeable=True, title=NO_FRAME_TEXT)`; `image_figure` and `image_source` stay 
 `figure` and `source` (the tests and `/ui-check` read them); `_draw_image(frame)` calls `show(frame.image,
 bit_depth=frame.bit_depth, pixel_size_um=frame.pixel_size_um, title=frame.summary, max_side_px=LIVE_MAX_SIDE_PX
 if self.page.is_live else STILL_MAX_SIDE_PX)`, with no flip; the image column is `image_view.panel(toolbar=[
-self.image_stop_button, self.snap_button, self.live_button, self.snap_note], below=[self._drive_bar()])`.
+self.image_stop_button, self.snap_button, self.live_button, self.snap_note], below=[self._drive_bar()])`
+(§24.4 moves `snap_note` from the toolbar to the head of `below`, and adds *Smoothing* to the toolbar).
 `image_stop_button` (new, label `STOP`, `color="danger"`) goes through `_handler(self.on_stop)`, as
 `stop_button` does, and is visible only while enlarged. No box is drawn on the page in #631: a snap has
 no cells, and a scanned field's frame comes with #680.
@@ -8983,12 +8985,47 @@ class FrameMean:
   series, shape or dtype, or with `series=None`, starts again from that frame. It returns the mean
   rounded to the frame's dtype (`np.rint`), so that `display_image` takes it as it is; `count` is the
   number of frames in it.
-- The view (`plate_page.py`): `smoothing_select` (`pn.widgets.Select`, name `Smoothing`, options
-  `Off` and `<n> frames` for each of `SMOOTHING_FRAMES`, value `Off`), on the image's bar after *Live*;
-  a change makes a new `FrameMean` (or none) for this tab. `_draw_image` shows `mean.add(frame)` when
-  smoothing is on, and the title is `frame.summary` then `; mean of <count> frames` when `count > 1`.
-  `frame_hint` (the saturation note) reads the camera's frame, as before.
+- The view (`plate_page.py`): `smoothing_select` (`pn.widgets.Select` with no label, options
+  `Smoothing: off` (value `0`) and `Smoothing: <n> frames` (value `n`) for each of `SMOOTHING_FRAMES`,
+  value `0`), on the image's bar after *Live*; a change makes a new `FrameMean` (or none) for this tab
+  and has the next tick draw the frame it holds again, so that *off* shows the camera's frame at once and
+  the title stops saying `mean of` with it. `_draw_image` shows `mean.add(frame)` when smoothing is on,
+  and the title is `frame.summary` then `; mean of <count> frames` when `count > 1`. `frame_hint` (the
+  saturation note) reads the camera's frame, as before.
 - The enlarged bar carries the select too (it is in the image's toolbar).
+
+**Decided at #679's plan (2026-11-30)**, each measured with a throwaway prototype on Panel 1.11.1 /
+Bokeh 3.10.2 / numpy 2.5.5 (Python 3.13) and headless Chromium at 1280 x 800 and 1280 x 620:
+
+- **The frame note leaves the bar** (it changes where §17.12 D22 draws the hint, *beside* Snap and Live).
+  *Smoothing* takes 150 px of the 440 px bar: a labelled select of 110 px left the wrapped dark-frame
+  note (`The frame is dark: ...`, 70 characters) a column about 60 px wide and about twelve lines high,
+  and pushed the figure down by about 150 px. The note is the first of the image view's `below`
+  (`below=[self.snap_note, self._drive_bar()]`, toolbar `[image_stop_button, snap_button, live_button,
+  smoothing_select]`), under the figure and above the arrows, wrapped at the column's width (two lines
+  at 440 px), and it is an outcome line (`_outcome_line`, `_hide_when_empty`): an empty pane under the
+  figure took 27 px (the enlarged canvas went from 253 px to 226 at 1280 x 620), and hidden while empty
+  it takes none (253 px and 433 px, as before, at 620 and at 800).
+- **The mean is not a measurement, and costs little.** The mean of 8 uint16 frames in uint32 sums, then
+  `np.rint` of the quotient: 4.8 ms at 1200 x 1200 and 13.7 ms at 2048 x 2048 (warm, 30 runs), once per
+  frame drawn and per tab, on the loop (6 frames a second at the Ti2-E). The mean then the stride equals
+  the stride then the mean (`np.array_equal`, both sizes), so `display_image` strides the mean as it
+  strides a frame. `np.rint` rounds half to even (the mean of 1 and 2 is 2, of 2 and 3 is 2): the tests
+  say it, with the one place it matters. The view keeps up to N references to the controller's read-only
+  frames, no copy: 67 MB for 8 frames at 2048 x 2048, per tab with smoothing on, freed with *off* or the
+  tab.
+- **Series are the controller's and never repeat** (`PlatePage._series`, under `_lock`), so that two
+  Lives with nothing between them never share one. A frame the tab did not draw (a slow tab) is not in
+  its mean: the mean is of the last N frames the tab drew, and `count` says how many.
+- **The scale bar's box is translucent** (#631's follow-up): `SCALE_BAR_BACKGROUND_ALPHA = 0.6`
+  (Bokeh's own box is nearly opaque white, about 110 x 45 px in the frame's bottom-right corner: a third
+  of the frame's width and about 5 % of its area at the page's size). Read over the demo's noise it keeps the
+  figures legible and the frame shows through; the owner judges it on a real frame, where one constant
+  changes it.
+- **Enlarge in a short window** (#631's second follow-up) is **not** decided here: measured at
+  1280 x 800 the frame drawn is 374 px against 308 in the page, and at 1280 x 620 **210 px**, smaller
+  than in the page (the drive bar under the figure is 326 px high). It changes D3's layout, so it is the
+  owner's: #719 has the numbers and three options.
 
 ### 24.5 The plate map as a component (#680)
 
@@ -9038,6 +9075,8 @@ reaches what a tool reads* (#679).
 - It does not decide #632 (a notebook as a front of smc): it only makes the views display there.
 - It does not make the view a second live client: a notebook shows a run folder; a live stand is the
   page's (one process holds a stand, #632).
+- It does not smooth what a tool, a snap or a scan reads or saves, and it does not see a focus turned by
+  hand at the stand (D7); and it does not decide the enlarged layout of a short window (#719).
 - It promises no key to close the enlarged view, and no browser full screen (the strip's STOP would be
   hidden).
 
