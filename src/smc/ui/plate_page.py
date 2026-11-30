@@ -86,7 +86,7 @@ from smc.ui.controller import (
     plan_calibration,
     stand_calibration,
 )
-from smc.ui.frames import Frame
+from smc.ui.frames import SMOOTHING_FRAMES, Frame, FrameMean
 from smc.ui.guide import (
     AUTOFOCUS_WORDS,
     CALIBRATE_LEAD,
@@ -391,6 +391,12 @@ _STEP_WIDTH_PX = 170
 #: guide's, which ``busy_note`` quotes: the note and the button cannot differ (m5 §11.2).
 _LIVE_LABEL = "Live"
 _END_LIVE_LABEL = END_LIVE_LABEL
+
+#: The *Smoothing* select's width (m5 §24.4): the options carry its name, so it has no label above
+#: it, and 150 px of the image bar's 440 leave *Snap*, *Live* and *Enlarge* in one row. A labelled
+#: select of 110 px left the dark-frame note a column 60 px wide and twelve lines high (measured,
+#: #679).
+_SMOOTHING_WIDTH_PX = 150
 
 #: What the captures' note says while the buttons name no well (m5 §11.1).
 _NO_WELL_NOTE = (
@@ -828,8 +834,12 @@ class PlatePageView:
         # Whether Live ran when that frame was drawn: the view's stride and the cross follow it.
         self._frame_live = False
         # What the frame last drawn says of its light (``frame_hint``): dark, saturated or
-        # nothing, computed when the frame's number changes and drawn beside *Snap* and *Live*.
+        # nothing, computed when the frame's number changes and drawn under the image (m5 §24.4).
         self._frame_hint = ""
+        # This tab's mean of Live's last frames, or ``None`` with smoothing off (m5 §24.4): the
+        # view's own, made from the frames this tab draws and never given back to the controller,
+        # whose frame is the camera's (FM-281). Built by ``_on_smoothing``.
+        self._mean: FrameMean | None = None
         self._camera_lacks: str | None = None
         self._stand: str | None = None
         # The cross has two writers (m5 §15 D1): the tick, from the stand's status once a
@@ -1254,13 +1264,24 @@ class PlatePageView:
         self.walls_touches_note = _wrapped_text()
         self.snap_button = pn.widgets.Button(label="Snap")
         self.live_button = pn.widgets.Button(label=_LIVE_LABEL)
-        # A note on the frame (the dark and saturated hints are 43 to 70 characters) shares the
-        # image's bar with *Enlarge*, which sits after it: unwrapped, the note ran 560 px from the
-        # *Live* button at the image column's 440 and put *Enlarge* at x 1452 of a 1280 px window,
-        # out of reach exactly when the light is off (measured, #631). Wrapped and stretched, as
-        # the strip's status line shares its row with the buttons, it takes what the bar leaves.
-        self.snap_note = _wrapped_text(extra={"color": _WARNING}, width=None)
-        self.snap_note.sizing_mode = "stretch_width"
+        # The mean of Live's last frames, for the screen only (m5 §24.4): off by default, this
+        # tab's own. The options carry the name (no label), and the value is the number of
+        # frames, 0 for off. Not in ``_layout``: its watcher is registered below, with the others.
+        self.smoothing_select = pn.widgets.Select(
+            options={
+                "Smoothing: off": 0,
+                **{f"Smoothing: {n} frames": n for n in SMOOTHING_FRAMES},
+            },
+            value=0,
+            width=_SMOOTHING_WIDTH_PX,
+        )
+        # A note on the frame (the dark and saturated hints are 43 to 70 characters) is the first
+        # line under the figure, above the drive bar: beside *Snap* and *Live* it shared the bar
+        # with *Smoothing* and *Enlarge* and was left a column 60 px wide and twelve lines high,
+        # which pushed the figure down by 150 px (measured, #679; before that, unwrapped, it put
+        # *Enlarge* at x 1452 of a 1280 px window, #631). An outcome line takes no height while
+        # it is empty: an empty pane under the figure took 27 px of the enlarged canvas.
+        self.snap_note = self._outcome_line({"color": _WARNING})
         # ADR-0006's *Connect* (m5 §7.3): the one line that says why every control
         # that needs the stand is disabled while it is closed.
         self.connect_button = pn.widgets.Button(label="Connect")
@@ -1273,6 +1294,7 @@ class PlatePageView:
             self.message,
             self.problems_text,
             self.goto_text,
+            self.snap_note,
         ):
             pane.param.watch(self._handler(self._hide_when_empty), "object")
         self.connect_button.on_click(self._handler(lambda event: self.on_connect()))
@@ -1334,6 +1356,9 @@ class PlatePageView:
         self.walls_forget_button.on_click(self._handler(lambda event: self.on_forget()))
         self.snap_button.on_click(self._handler(lambda event: self.on_snap()))
         self.live_button.on_click(self._handler(lambda event: self.on_live()))
+        self.smoothing_select.param.watch(
+            self._handler(lambda event: self._on_smoothing(event.new)), "value"
+        )
         self._build_drive()
         self._build_presets()
         self._build_stand_plate()
@@ -2367,17 +2392,18 @@ class PlatePageView:
             pn.pane.Bokeh(self.figure, sizing_mode="stretch_width"),
             sizing_mode="stretch_width",
         )
-        # The image view's own root: its bar (the second STOP, *Snap*, *Live*, then *Enlarge*),
-        # the figure, and the drive bar under it, so that the arrows, Z and the light work
-        # while the view is enlarged over the window (m5 §24.2 D3). One root, built once.
+        # The image view's own root: its bar (the second STOP, *Snap*, *Live*, *Smoothing*, then
+        # *Enlarge*), the figure, the note on the frame and the drive bar under it, so that the
+        # arrows, Z and the light work while the view is enlarged over the window (m5 §24.2 D3,
+        # §24.4). One root, built once.
         image_column = self.image_view.panel(
             toolbar=[
                 self.image_stop_button,
                 self.snap_button,
                 self.live_button,
-                self.snap_note,
+                self.smoothing_select,
             ],
-            below=[self._drive_bar()],
+            below=[self.snap_note, self._drive_bar()],
         )
         centre = pn.Row(map_column, image_column, sizing_mode="stretch_width")
         # One sticky header (m5 §17.2 D12): the strip, the outcome lines and the step bar
@@ -4141,14 +4167,37 @@ class PlatePageView:
         Whether Live runs is read at the draw (``_draw_frame``): a frame drawn just after
         Live ends may still be strided, which the next snap redraws (m5 §24.3). The page
         draws no box: a snap has no cells.
+
+        With smoothing on, what is drawn is the mean of the last frames of this frame's
+        series that this tab drew, and the title says how many (m5 §24.4). The mean is made
+        here, into a new array, and goes to the view alone: the controller's frame, which a
+        tool reads, is never touched (FM-281). It is called once for each frame number, so
+        the mean is of distinct frames.
         """
+        image = frame.image
+        title = frame.summary
+        if self._mean is not None:
+            image = self._mean.add(frame)
+            if self._mean.count > 1:
+                title = f"{title}; mean of {self._mean.count} frames"
         self.image_view.show(
-            frame.image,
+            image,
             bit_depth=frame.bit_depth,
             pixel_size_um=frame.pixel_size_um,
-            title=frame.summary,
+            title=title,
             max_side_px=LIVE_MAX_SIDE_PX if self._frame_live else STILL_MAX_SIDE_PX,
         )
+
+    def _on_smoothing(self, frames: int) -> None:
+        """A new mean for this tab (or none, with ``0``), drawn again at the next tick from the frame held.
+
+        ``_seen_frame`` is forgotten so that the next tick draws the frame the controller holds
+        again under the new setting: *off* shows the camera's frame at once, and a title that
+        said ``mean of 4 frames`` stops saying it, instead of both waiting for a frame that
+        may be a second away (m5 §24.4).
+        """
+        self._mean = FrameMean(frames) if frames else None
+        self._seen_frame = None
 
     def _on_image_enlarged(self, enlarged: bool) -> None:
         """Show the enlarged bar's STOP while the view covers the window, where the strip's is not in view (m5 §24.2 D3)."""
