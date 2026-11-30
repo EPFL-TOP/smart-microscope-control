@@ -47,6 +47,7 @@ from smc.ui.frames import Box, display_image
 __all__ = [
     "BOX_TEXT_CHARS",
     "ENLARGE_LABEL",
+    "IMAGE_FIGURE_NAME",
     "LIVE_MAX_SIDE_PX",
     "NO_SCALE_TEXT",
     "REDUCE_LABEL",
@@ -69,6 +70,9 @@ BOX_TEXT_CHARS = 60
 
 ENLARGE_LABEL = "Enlarge"
 REDUCE_LABEL = "Reduce"
+
+#: The figure's name, by which a browser script finds it (``/ui-check`` reads its title, m5 §24.6).
+IMAGE_FIGURE_NAME = "smc-image-view"
 
 #: What the title says when the pixel size is unknown and the view is in pixels (D4).
 NO_SCALE_TEXT = "no scale bar: pixel size unknown"
@@ -154,6 +158,7 @@ class ImageView:
         self.source = ColumnDataSource(dict(_EMPTY_FRAME))
         self.boxes_source = ColumnDataSource(dict(_EMPTY_BOXES))
         self.figure = figure(
+            name=IMAGE_FIGURE_NAME,
             match_aspect=True,
             sizing_mode="stretch_both",
             title=title,
