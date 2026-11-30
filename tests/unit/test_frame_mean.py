@@ -6,6 +6,7 @@ Every frame is non-square (3 x 5 or 6 x 10), so that a transposed axis cannot pa
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 
 import numpy as np
@@ -226,10 +227,14 @@ def test_the_mean_of_more_frames_than_it_holds_forgets_the_oldest() -> None:
 def test_a_mean_of_no_frames_or_of_more_than_the_bound_is_refused(
     frames: int,
 ) -> None:
-    with pytest.raises(ValueError, match=str(frames)):
+    # The whole message (FM-45): a bare number would be found in the bound's own text.
+    text = f"a mean of {frames} frames is refused: it takes 1 to 1024 frames"
+    with pytest.raises(ValueError, match=f"^{re.escape(text)}$"):
         FrameMean(frames)
 
 
 def test_the_bound_itself_is_accepted() -> None:
+    # 1024 is the documented bound (the sum is exact up to 65 537 frames of 16 bits).
+    assert MAX_MEAN_FRAMES == 1024
     assert FrameMean(MAX_MEAN_FRAMES).count == 0
     assert FrameMean(1).count == 0

@@ -154,6 +154,14 @@ def test_the_select_offers_off_and_two_four_and_eight_frames_and_starts_off(
         select,
         view.image_view.enlarge_toggle,
     ]
+    # Enlarged, the bar is the same row: the select is still there and still shown, so that
+    # the mean can be changed while the image covers the window (m5 §24.2 D3, §24.4).
+    view.image_view.enlarge_toggle.value = True
+    assert select.visible
+    assert select in bar.objects
+    assert view.image_view.panel().css_classes == ["smc-image-enlarged"]
+    view.image_view.enlarge_toggle.value = False
+    assert select.visible
 
 
 def test_with_smoothing_on_the_view_shows_the_mean_of_the_last_frames_and_says_how_many(
@@ -354,17 +362,16 @@ def test_nothing_but_the_page_view_reads_the_pages_frame_or_builds_a_mean() -> N
     # A display transform must not reach what a tool reads (FM-281): the controller's frame
     # is read by the page's view alone, and a mean is built there alone. A text walk of the
     # source, so that a new reader is a failure here and a conversation in review.
-    readers: list[str] = []
-    builders: list[str] = []
+    readers: set[str] = set()
+    builders: set[str] = set()
     for path in sorted(SOURCE.rglob("*.py")):
         text = path.read_text(encoding="utf-8")
         name = path.relative_to(SOURCE).as_posix()
-        if re.search(r"\.frame\(\)", text) and name not in {
-            "ui/controller.py",
-            "ui/plate_page.py",
-        }:
-            readers.append(name)
-        if "FrameMean" in text and name not in {"ui/frames.py", "ui/plate_page.py"}:
-            builders.append(name)
-    assert readers == []
-    assert builders == []
+        if re.search(r"\.frame\(\)", text):
+            readers.add(name)
+        if "FrameMean" in text:
+            builders.add(name)
+    # Whole sets, so that the walk proves it found what it guards: an empty walk (a moved
+    # test, a renamed folder) or a pattern that matches nothing is a failure, not a pass.
+    assert readers == {"ui/plate_page.py"}
+    assert builders == {"ui/frames.py", "ui/plate_page.py"}
