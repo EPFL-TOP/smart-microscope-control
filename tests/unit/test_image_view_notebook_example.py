@@ -15,6 +15,7 @@ import json
 import os
 import re
 from pathlib import Path, PurePath, PureWindowsPath
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -25,6 +26,7 @@ else:
     pn = pytest.importorskip("panel")
 
 from select_fields_seed import PIXEL_UM, SHAPE, cell_at, seed_run
+from smc.plugins.slots import Cell
 from smc.ui.image_view import NO_SCALE_TEXT
 
 pytestmark = pytest.mark.filterwarnings(
@@ -46,8 +48,8 @@ def _example(run_doc: PurePath) -> str:
     """
     text = PAGE.read_text(encoding="utf-8")
     blocks = _BLOCK.findall(text)
-    assert len(blocks) == 2, (
-        "the page's example is two blocks: the document, then the view"
+    assert len(blocks) == 3, (
+        "the page's example is three blocks: the document, the image view, the plate map"
     )
     code = "\n".join(blocks)
     line = f"RUN_DOC = Path({str(run_doc)!r})"
@@ -117,10 +119,55 @@ def test_the_example_shows_no_box_for_a_scan_with_no_cells_stage(
 def test_the_examples_last_line_is_the_panel_object_a_cell_displays() -> None:
     # Jupyter shows the value of a cell's last expression: the page says so, and an example
     # that ended on an assignment would show nothing (`exec` in the test above would not mind).
-    tree = ast.parse(_example(Path("run.json")))
-    last = tree.body[-1]
-    assert isinstance(last, ast.Expr)
-    assert ast.unparse(last.value) == "view.panel()"
+    # Each cell's: the image view's cell, then the map's.
+    text = PAGE.read_text(encoding="utf-8")
+    image_cell, map_cell = _BLOCK.findall(text)[1:]
+    for cell, expected in (
+        (image_cell, "view.panel()"),
+        (map_cell, "pn.Row(plate_map.panel(), field_view.panel())"),
+    ):
+        last = ast.parse(cell).body[-1]
+        assert isinstance(last, ast.Expr)
+        assert ast.unparse(last.value) == expected
+
+
+def test_the_notebook_map_shows_a_clicked_fields_frame(tmp_path: Path) -> None:
+    # The map's cell on the seeded scan: a click at a frame's readback shows that frame, its
+    # own size in micrometres, with the cells of that frame as boxes.
+    seed = seed_run(
+        tmp_path,
+        cells=lambda scan: [
+            Cell(
+                well="A1",
+                x_um=scan.frames[2].x_um,
+                y_um=scan.frames[2].y_um,
+                label="doublet",
+                score=0.8,
+                frame=2,
+                box_px=(10, 20, 40, 60),
+            ),
+            cell_at("A1", 0.0, 0.0, box_px=(1, 2, 3, 4)),
+        ],
+    )
+    namespace = _run(_example(seed.path))
+    plate_map = namespace["plate_map"]
+    field_view = namespace["field_view"]
+    frames = seed.scan.frames
+    assert len(plate_map.imaged_source.data["x"]) == len(frames) == 4
+    assert list(plate_map.imaged_source.data["frame"]) == [0, 1, 2, 3]
+    clicked = frames[2]
+    namespace["show_field"](SimpleNamespace(x=clicked.x_um, y=clicked.y_um))
+    assert field_view.figure.title.text == f"{clicked.well} {clicked.name}"
+    assert list(field_view.source.data["dw"]) == pytest.approx([SHAPE[1] * PIXEL_UM])
+    data = field_view.boxes_source.data
+    assert list(data["text"]) == ["doublet 0.80"]
+    assert list(data["colour"]) == ["#00c8ff"]
+    # A click on no field leaves the view as it was.
+    namespace["show_field"](SimpleNamespace(x=1e9, y=1e9))
+    assert field_view.figure.title.text == f"{clicked.well} {clicked.name}"
+    # The cell's value is a Panel object that builds with no server.
+    root = pn.Row(plate_map.panel(), field_view.panel())
+    assert root.get_root() is not None
 
 
 def test_the_pages_first_block_is_the_two_lines_the_test_replaces() -> None:

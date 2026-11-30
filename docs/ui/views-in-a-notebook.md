@@ -2,8 +2,7 @@
 
 The plate page's views are components of their own: a notebook shows the same object the page
 does, fed from a run folder with **no stand and no microscope**. This page is the image view
-([m5 §24](../design/m5-web-ui.md), `smc.ui.image_view`); the plate map comes with its own issue
-and will be added here.
+(`smc.ui.image_view`) and the plate map (`smc.ui.plate_map`), [m5 §24](../design/m5-web-ui.md).
 
 It needs the `ui` extra (Panel and Bokeh) and `smc.data`, which reads a run folder:
 
@@ -85,6 +84,51 @@ zoom.
 - **It is a view of a folder, not a second live client.** A stand is held by one process, the
   page's; a notebook shows what a run left.
 
-The example's code is run by `tests/unit/test_image_view_notebook_example.py` on a seeded scan, so
-that it cannot rot. **Not verified:** the example opened in Jupyter (the venv has none): the first
-person to open it says what the output cell looks like.
+## The plate map
+
+The map the page draws, from the same scan: the plan's wells, the plan's fields in orange, the
+scan's frames in green **at the stage's readback and at the camera's real size** (a turned camera
+draws turned frames), and the route's stops in their order when the run document has a usable
+`route`. A click on a green field shows that field's frame, with its cells' boxes, in an image
+view beside the map. In the next cell:
+
+```python
+from smc.ui.plate_map import PlateMap
+from smc.ui.scan_drawing import cell_boxes, scan_drawing
+
+plate_map = PlateMap()
+plate_map.draw(scan_drawing(scan))
+field_view = ImageView()
+
+
+def show_field(event):
+    field = plate_map.field_at(event.x, event.y)
+    if field is None or field.frame is None:
+        return
+    clicked = scan.result.frames[field.frame]
+    cells = scan.cells_of(frame=field.frame) if scan.cells is not None else ()
+    field_view.show(
+        scan.image(clicked),
+        bit_depth=0,
+        pixel_size_um=scan.pixel_size_um,
+        boxes=cell_boxes(cells, classes),
+        title=f"{clicked.well} {clicked.name}",
+    )
+
+
+plate_map.on_tap(show_field)
+pn.Row(plate_map.panel(), field_view.panel())
+```
+
+- **Double-click a well** to zoom to it; **Whole plate**, above the map, frames the plan's wells
+  again. The wheel zooms as in any Bokeh figure.
+- **`field_at` finds a field with a frame**: of the green fields that hold the point, the one whose
+  centre is nearest. A planned field with no frame (one that failed) is never one.
+- **`cell_boxes` colours a cell by its class's place in the `cells` record**, in `smc dataset draw`'s
+  colours, as the first example does by hand.
+- **The map draws no stage and no side of the stand**: those are the page's, which knows the stand.
+
+The examples' code is run by `tests/unit/test_image_view_notebook_example.py` on a seeded scan, so
+that it cannot rot; the test calls `show_field` at a frame's readback. **Not verified:** the
+examples opened in Jupyter (the venv has none): the first person to open them says what the output
+cells look like, and whether a click on the map reaches `show_field` there.

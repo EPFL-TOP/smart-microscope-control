@@ -256,6 +256,15 @@ the outcome line (always its height); the connection, message and problems lines
 - **The wheel over a figure zooms that figure** (Bokeh's `wheel_zoom`), as it always did; the
   page scrolls with the wheel anywhere else. To scroll the page with the pointer over the map or
   the image, move it off the figure. **Reset** in a figure's toolbar frames it again.
+- **Double-click a well to zoom the map to it**: the scanned fields are drawn at the camera's real
+  size and turn, the planned ones under them, the route in its order. The selection is left as it
+  was (the double-click's first click is undone); with *Drive* armed, the first click drives once,
+  as one click does, and the map frames the well. The well stays framed through a refresh and a
+  change of screen; **Whole plate**, beside *Refresh*, frames the plate (or the plan's wells)
+  again, and undoes a wheel zoom too.
+- **A click on a scanned (green) field shows its frame** in the image view, read from the run
+  folder with its cells' boxes, and selects nothing; *Live* or a *Snap* replaces it. A click
+  elsewhere on a well selects it as before, and with *Drive* armed a click on a field drives.
 - **The step panel (400 px) scrolls on its own** when a screen is taller than the window;
   the header and the figures do not scroll with it. **A screen opens at its top**: a click
   on a step (or *Continue*, or the expert switch) shows the new screen scrolled to its
