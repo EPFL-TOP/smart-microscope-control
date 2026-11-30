@@ -86,7 +86,7 @@ from smc.run.files import (
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
 
-__all__ = ["CellsCheckpoint", "CellsParams", "CellsPlugin"]
+__all__ = ["CellsCheckpoint", "CellsParams", "CellsPlugin", "resolve_model"]
 
 _NAME = "cells"
 #: What the result says of a run of the blob detector: a count of spots is not a
@@ -328,7 +328,11 @@ class CellsPlugin:
                 "failed); run scan again without --dry-run",
             )
 
-        resolved = _resolve(params, scan)
+        resolved = resolve_model(
+            params,
+            frame_shape_px=scan.image_shape_px,
+            frame_um_per_px=scan.pixel_size_um,
+        )
         detector = resolved.detector
         if isinstance(detector, ServedDetector):
             _report_check(ctx, detector, len(scan.frames))
@@ -441,12 +445,18 @@ class CellsPlugin:
         )
 
 
-def _resolve(params: CellsParams, scan: ScanResult) -> ResolvedModel:
+def resolve_model(
+    params: CellsParams, *, frame_shape_px: tuple[int, int], frame_um_per_px: float
+) -> ResolvedModel:
     """The model the run uses: the blob detector, or a card's model with this run's rule.
 
-    The frame's pixel size is ``scan.pixel_size_um``, the scan plan's, and not one
-    derived from the matrix. ``load_model`` and ``model_card`` are called through
-    this module's names, which is where a test replaces them.
+    Public because two callers resolve it for one set of parameters: the stage with the
+    scan's frame shape and pixel size, and the worker that detects while the scan goes
+    (``live.LiveCells``) with the plan's, so that the identity a stored detection
+    carries is the one the stage compares (inference.md §10.4). The frame's pixel size
+    is the scan plan's, and not one derived from the matrix. ``load_model`` and
+    ``model_card`` are called through this module's names, which is where a test
+    replaces them, for both callers.
 
     Raises:
         PluginRunError: The model name is unknown, its card or its weights are
@@ -463,8 +473,8 @@ def _resolve(params: CellsParams, scan: ScanResult) -> ResolvedModel:
         return load_model(
             card,
             preprocessing=_rule(card, params),
-            frame_shape_px=scan.image_shape_px,
-            frame_um_per_px=scan.pixel_size_um,
+            frame_shape_px=frame_shape_px,
+            frame_um_per_px=frame_um_per_px,
             device=params.device,
             score_threshold=params.score_threshold,
             weights=params.model_path,
