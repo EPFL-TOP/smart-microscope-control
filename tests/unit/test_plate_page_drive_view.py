@@ -1038,7 +1038,7 @@ def test_the_live_image_says_when_the_frame_is_dark(
     dark = np.full((60, 80), 100, dtype=np.uint16)
     view = _snapped(page, stand, _ConstantCamera(dark))
     assert view.snap_note.object == FRAME_DARK
-    # The same pane that says the camera is gone, beside *Snap* and *Live*.
+    # The same pane that says the camera is gone, under the image (m5 §24.4).
     assert view.snap_note.styles["color"] == plate_page_warning()
 
     # A saturated frame has its own remedy, and says it before dark.
@@ -1065,6 +1065,42 @@ def plate_page_warning() -> str:
     from smc.ui.plate_page import _WARNING
 
     return _WARNING
+
+
+def test_the_frame_note_takes_no_height_while_it_is_empty(
+    page: PlatePage, stand: Microscope
+) -> None:
+    from smc.ui.guide import FRAME_DARK, FRAME_SATURATED
+
+    # An empty pane under the figure took 27 px of the enlarged canvas (measured, #679): as
+    # an outcome line it is hidden while its text is empty, as the strip's lines are.
+    view = PlatePageView(page)
+    assert view.snap_note.object == ""
+    assert not view.snap_note.visible
+
+    # A stand with no camera says why Snap is disabled, and is seen.
+    with _replaced(stand, "has", lambda capability: capability is not Camera):
+        lacking = PlatePageView(page)
+        assert lacking.snap_note.object == "this stand has no Camera"
+        assert lacking.snap_note.visible
+
+    view = _snapped(page, stand, _ConstantCamera(np.full((60, 80), 100, np.uint16)))
+    assert view.snap_note.object == FRAME_DARK
+    assert view.snap_note.visible
+    stand.override(Camera, _ConstantCamera(np.full((60, 80), 65535, np.uint16)))
+    page.snap()
+    assert page.join(10.0)
+    view.frame_tick()
+    assert view.snap_note.object == FRAME_SATURATED
+    assert view.snap_note.visible
+
+    # A lit frame says nothing: the line is hidden again and takes no height.
+    stand.override(Camera, _ConstantCamera(_lit_frame()))
+    page.snap()
+    assert page.join(10.0)
+    view.frame_tick()
+    assert view.snap_note.object == ""
+    assert not view.snap_note.visible
 
 
 def test_the_hint_is_computed_when_the_frame_changes_and_not_at_every_tick(

@@ -8,17 +8,36 @@ never rescaled and no session's drawing changes what another session sees.
 from __future__ import annotations
 
 import math
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
+from typing import cast
 
 import numpy as np
 import numpy.typing as npt
 
-__all__ = ["Box", "Frame", "display_image"]
+__all__ = [
+    "MAX_MEAN_FRAMES",
+    "SMOOTHING_FRAMES",
+    "Box",
+    "Frame",
+    "FrameMean",
+    "display_image",
+]
 
 #: The percentiles of the stretch: a hot pixel or a dead one must not decide the contrast.
 _LOW_PERCENTILE = 0.5
 _HIGH_PERCENTILE = 99.5
+
+#: What the page's *Smoothing* select offers besides *off* (m5 §24.4): the number of
+#: frames of Live a mean is made of. About a second and a half of the past at 8 frames
+#: and the Ti2-E's six frames a second.
+SMOOTHING_FRAMES = (2, 4, 8)
+
+#: The most frames a ``FrameMean`` takes. The sum is kept in ``uint32``, exact up to
+#: 65 537 frames of 16 bits; 1024 is a bound the page never nears and that keeps a
+#: mistaken argument from holding gigabytes of references.
+MAX_MEAN_FRAMES = 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +55,12 @@ class Frame:
     guessed: ``bit_depth`` is ``0`` (``display_image`` then stretches a flat
     frame against the dtype's range), ``exposure_ms`` is ``None`` and
     ``pixel_size_um`` is ``0.0``.
+
+    ``series`` is ``None`` for a snap and for a plugin's frame; a frame of Live
+    carries the controller's series number: the frames of one series were taken
+    with nothing moved between them from the page, so that a view may average
+    them for the screen (m5 §24.4). It is the controller's note on how the frame
+    was taken, never a property of the image.
     """
 
     number: int
@@ -46,6 +71,7 @@ class Frame:
     xy_um: tuple[float, float] | None
     taken_utc: datetime
     summary: str
+    series: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +93,78 @@ class Box:
     col1: float
     colour: str
     text: str = ""
+
+
+class FrameMean:
+    """The mean of the last frames of one series, for the screen only (m5 §24.2 D7).
+
+    Live's frames differ by the camera's noise, and a screen that shows them as
+    they come shows pixels changing for ever. A view that wants it calmer holds
+    one of these: **the mean is the view's own**, made from the frame the view
+    is given into a new array, never kept on the ``Frame`` and never written
+    into it, so that what a snap, a scan or a tool reads stays the camera's
+    (FM-281, "a display transform that reaches what a tool reads").
+
+    It averages only frames of one series (``Frame.series``): a move from the
+    page, a new Live, a snap or a frame of another shape or dtype starts it again
+    from that frame, so that a move is shown sharp at once and never as a blur
+    of where the stage was. It keeps references to the frames' read-only arrays,
+    not copies: eight frames of 2048 x 2048 cost no memory of their own.
+
+    Not thread-safe, and it need not be: a view calls it on the server's loop,
+    once per frame it draws.
+    """
+
+    def __init__(self, frames: int) -> None:
+        """A mean of up to ``frames`` frames.
+
+        Raises:
+            ValueError: ``frames`` is below 1 or above ``MAX_MEAN_FRAMES``; the
+                message names it.
+        """
+        if not 1 <= frames <= MAX_MEAN_FRAMES:
+            raise ValueError(
+                f"a mean of {frames} frames is refused: it takes 1 to "
+                f"{MAX_MEAN_FRAMES} frames"
+            )
+        self._images: deque[npt.NDArray[np.uint8] | npt.NDArray[np.uint16]] = deque(
+            maxlen=frames
+        )
+        self._series: int | None = None
+
+    @property
+    def count(self) -> int:
+        """How many frames the mean is of now: up to the most it takes, 0 before the first."""
+        return len(self._images)
+
+    def add(self, frame: Frame) -> npt.NDArray[np.uint8] | npt.NDArray[np.uint16]:
+        """Take ``frame`` and return the mean of the frames held, in the frame's dtype and shape.
+
+        With one frame held the mean is that frame's own array; with more it is
+        a new array: the sum in ``uint32`` (exact: no 16-bit sum of eight frames
+        fits in 16 bits), divided by the count and rounded half to even by
+        ``np.rint``, so that ``display_image`` takes it as it takes a frame.
+        """
+        image = frame.image
+        held = self._images[-1] if self._images else None
+        if (
+            frame.series is None
+            or frame.series != self._series
+            or held is None
+            or held.shape != image.shape
+            or held.dtype != image.dtype
+        ):
+            self._images.clear()
+        self._series = frame.series
+        self._images.append(image)
+        count = len(self._images)
+        if count == 1:
+            return image
+        total = np.zeros(image.shape, dtype=np.uint32)
+        for each in self._images:
+            total += each
+        mean = np.rint(total / count).astype(image.dtype)
+        return cast("npt.NDArray[np.uint8] | npt.NDArray[np.uint16]", mean)
 
 
 def display_image(

@@ -2254,6 +2254,10 @@ class PlatePage:
         # that another process made (``_note_plate_attempt``).
         self._plate_attempt: tuple[str, str] | object | None = _UNSEEN
         self._frame: Frame | None = None
+        # The last series number a live frame carried, under ``_lock`` (m5 §24.4): a
+        # view averages only the frames of one series, and a series begins with each
+        # live and after every drive action its worker ran. Never repeats.
+        self._series = 0
         # The newest frame a run handed (m3 §25.5): its own lock, taken inside
         # ``_lock`` and never around it.
         self._shown = _LatestShown()
@@ -4707,10 +4711,16 @@ class PlatePage:
         Its text is live's own, then ``; <outcome of the last action it ran>`` when
         there was one (#295): the earlier ones were on the strip while live went,
         and the log has every one.
+
+        Every frame carries a series number (m5 §24.4): a new one at the start and
+        right after each action this loop ran, so that a view's mean never blends
+        the frames before a move with the ones after it. The switch-off ``_live``
+        runs when the loop has ended takes none: no frame follows it.
         """
         started = time.monotonic()
         frames = 0
         last: str | None = None
+        series = self._next_series()
         while not event.is_set():
             began = time.monotonic()
             with self._lock:
@@ -4721,11 +4731,15 @@ class PlatePage:
                         self._drive_running = waiting.name
             if waiting is not None:
                 last = self._run_handed(waiting)
+                # A new series whatever the outcome says: a refusal or a failure
+                # may have moved the stand part of the way, and the view's mean must
+                # not blend the frames from before the action with the ones after it.
+                series = self._next_series()
                 if event.is_set():
                     # STOP during the action: the stand is halted, and a frame now
                     # would end live with the halt's refusal instead of the stop.
                     break
-            taken = self._take_frame()
+            taken = self._take_frame(series=series)
             if isinstance(taken, str):
                 return _then(f"live ended after {frames} frames: {taken}", last)
             frames += 1
@@ -4742,6 +4756,17 @@ class PlatePage:
             f"live ended: {frames} frames in {time.monotonic() - started:.1f} s", last
         )
 
+    def _next_series(self) -> int:
+        """The next series number for a live's frames (m5 §24.4); the lock is held for the integer only.
+
+        Numbers are the controller's and never repeat, so two lives with nothing
+        between them never share one and a view never averages the end of the
+        first with the start of the second.
+        """
+        with self._lock:
+            self._series += 1
+            return self._series
+
     def _snap(self, event: threading.Event) -> str:
         """One snap on the worker, and its outcome as text: no exception is kept (FM-98)."""
         log.info("snap: started from the plate page")
@@ -4750,10 +4775,11 @@ class PlatePage:
             return f"snap: {taken}"
         return f"snap: {taken.summary}"
 
-    def _take_frame(self) -> Frame | str:
+    def _take_frame(self, series: int | None = None) -> Frame | str:
         """One frame, kept as ``frame()`` and returned; or the failure as text, with no prefix.
 
-        The step a snap and a live view share. Read as ``smc snap`` reads: the
+        The step a snap and a live view share; ``series`` is the live's (m5 §24.4)
+        and ``None`` for a snap. Read as ``smc snap`` reads: the
         exposure, the frame, then the stand's position and pixel size. The camera's
         array is copied: MMCore may hand out a view of its own buffer, and the page
         keeps the frame for as long as a session draws it. It logs nothing: a live
@@ -4798,6 +4824,7 @@ class PlatePage:
                     xy_um=xy_um,
                     taken_utc=taken_utc,
                     summary=summary,
+                    series=series,
                 )
                 self._frame = taken
         except Exception as exc:

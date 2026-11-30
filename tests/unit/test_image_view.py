@@ -37,6 +37,7 @@ from smc.ui.image_view import (
     LIVE_MAX_SIDE_PX,
     NO_SCALE_TEXT,
     REDUCE_LABEL,
+    SCALE_BAR_BACKGROUND_ALPHA,
     STILL_MAX_SIDE_PX,
     Box,
     ImageView,
@@ -411,6 +412,10 @@ def test_the_figure_is_drawn_as_the_design_says() -> None:
     assert bar.range is view.figure.x_range
     assert isinstance(bar.dimensional, MetricLength)
     assert bar.location == "bottom_right"
+    # Bokeh's own box is nearly opaque white and hides about 5 % of a frame at the
+    # page's size (#631's follow-up): its default is not 0.6.
+    assert bar.background_fill_alpha == SCALE_BAR_BACKGROUND_ALPHA
+    assert pytest.approx(0.6) == SCALE_BAR_BACKGROUND_ALPHA
     assert view.figure.match_aspect is True
 
 

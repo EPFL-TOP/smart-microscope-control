@@ -464,6 +464,7 @@ def test_the_image_is_in_the_model_tree_with_its_bar_and_its_drive_bar(
         view.image_stop_button,
         view.snap_button,
         view.live_button,
+        view.smoothing_select,
         view.snap_note,
         view.image_view.enlarge_toggle,
         view.jog_buttons["up"],
@@ -478,22 +479,30 @@ def test_the_image_is_in_the_model_tree_with_its_bar_and_its_drive_bar(
     assert view.image_view.enlarge_toggle.visible
 
 
-def test_the_frame_note_wraps_so_that_enlarge_stays_in_the_window(
+def test_the_frame_note_is_under_the_figure_and_the_bar_keeps_its_buttons_in_one_row(
     page: PlatePage,
 ) -> None:
-    # An unwrapped note of 70 characters ran 560 px from *Live* in a 440 px column and put
-    # *Enlarge*, which sits after it on the bar, at x 1452 of a 1280 px window (measured with
-    # Chromium, #631): the pane wraps and stretches, as the strip's status line does.
+    # Beside *Snap* and *Live* the note shared the bar with *Smoothing* and *Enlarge* and was
+    # left a column 60 px wide and twelve lines high (measured with Chromium, #679; before that,
+    # unwrapped, it put *Enlarge* at x 1452 of a 1280 px window, #631). It is the first line
+    # under the figure now, wrapped at the column's width, and the bar is one row of buttons.
     view = PlatePageView(page)
-    assert view.snap_note.sizing_mode == "stretch_width"
-    assert view.snap_note.styles["white-space"] == "pre-wrap"
-    assert view.snap_note.width is None
-    row = next(
-        o
-        for o in view.layout.select(pn.Row)
-        if view.snap_note in o.objects and view.image_view.enlarge_toggle in o.objects
-    )
-    assert list(row.objects)[-1] is view.image_view.enlarge_toggle
+    root = view.image_view.panel()
+    bar, figure_box, note, drive_bar = list(root.objects)
+    assert isinstance(bar, pn.Row)
+    assert list(bar.objects) == [
+        view.image_stop_button,
+        view.snap_button,
+        view.live_button,
+        view.smoothing_select,
+        view.image_view.enlarge_toggle,
+    ]
+    assert "smc-image-box" in figure_box.css_classes
+    assert note is view.snap_note
+    assert id(view.jog_buttons["up"]) in {id(o) for o in drive_bar.select()}
+    assert note.sizing_mode == "stretch_width"
+    assert note.styles["white-space"] == "pre-wrap"
+    assert note.width is None
 
 
 def test_the_enlarged_stop_is_the_strips_stop_and_shows_only_when_enlarged(
