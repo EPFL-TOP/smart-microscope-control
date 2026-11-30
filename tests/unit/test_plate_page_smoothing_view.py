@@ -141,7 +141,8 @@ def test_the_select_offers_off_and_two_four_and_eight_frames_and_starts_off(
     assert select.value == 0
     # The options carry the name: no label above the select (the bar has no room for one).
     assert select.name == ""
-    assert select.width == 150
+    # 150 px cut `Smoothing: 4 frames` to `4 frame` under the arrow in Chromium (#679's session).
+    assert select.width == 170
     # In the image's bar, after Live and before Enlarge, so it is on the enlarged bar too.
     (bar,) = [
         row

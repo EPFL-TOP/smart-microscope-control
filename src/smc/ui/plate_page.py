@@ -393,10 +393,11 @@ _LIVE_LABEL = "Live"
 _END_LIVE_LABEL = END_LIVE_LABEL
 
 #: The *Smoothing* select's width (m5 §24.4): the options carry its name, so it has no label above
-#: it, and 150 px of the image bar's 440 leave *Snap*, *Live* and *Enlarge* in one row. A labelled
-#: select of 110 px left the dark-frame note a column 60 px wide and twelve lines high (measured,
-#: #679).
-_SMOOTHING_WIDTH_PX = 150
+#: it, and 170 px of the image bar's 440 leave *Snap*, *Live* (or *End live*) and *Enlarge* in one
+#: row. A labelled select of 110 px left the dark-frame note a column 60 px wide and twelve lines
+#: high (measured, #679). 150 px, which fits `Smoothing: off`, cut `Smoothing: 4 frames` to
+#: `Smoothing: 4 frame` under the arrow (Chromium 1255, macOS, ``/ui-check``-style session).
+_SMOOTHING_WIDTH_PX = 170
 
 #: What the captures' note says while the buttons name no well (m5 §11.1).
 _NO_WELL_NOTE = (
