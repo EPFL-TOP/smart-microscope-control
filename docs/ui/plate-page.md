@@ -221,12 +221,13 @@ the outcome line (always its height); the connection, message and problems lines
 [1. Stand ✓][2. Plate ✓][3. Wells][4. Scan][5. Results]                       [Expert view]   the step bar
  demo-sample   96-well, registered   next                                                    its summaries
 ┌ step panel (400 px) ┬ map ──────────────────────┬ image ─────────────────────────────┐
-│ title: a question   │ [Refresh] (Density of ▾)  │ [Snap] [Live] [Enlarge] a note     │
+│ title: a question   │ [Refresh] (Density of ▾)  │ [Snap][Live][Smoothing ▾][Enlarge] │
 │ a sentence          │ the map's title, wrapped  │ the frame                          │
-│ the step's regions  │ the plate map             │ the drive bar: two columns (the    │
-│ [Continue to …]     │                           │ pad and its step | Z, autofocus,   │
+│ the step's regions  │ the plate map             │ a note on the frame, if any        │
+│ [Continue to …]     │                           │ the drive bar: two columns (the    │
+│                     │                           │ pad and its step | Z, autofocus,   │
 │                     │                           │ light), then objective, Drive to   │
-│                     │                           │ and the Drive toggle on one row each│
+│                     │                           │ and the Drive toggle, a row each   │
 └─────────────────────┴───────────────────────────┴────────────────────────────────────┘
 ```
 
@@ -1223,7 +1224,8 @@ grey, stretched between the 0.5 and 99.5 percentiles of the frame, so a hot pixe
 not decide the contrast; a **flat** frame is shown against the camera's range instead, so
 a saturated frame is white and a dark one black and not a stretched grey. The image has
 **no axes**: it takes the whole of its box, with the toolbar's pan, wheel zoom, box zoom, reset
-and save, and **a scale bar** at the bottom right that follows the zoom. The view is drawn in
+and save, and **a scale bar** at the bottom right that follows the zoom, in a box that is
+translucent (60 % opaque), so that a cell behind it shows through. The view is drawn in
 **micrometres** when the camera knows its pixel size, so the bar reads a length; when it does
 not (the demo's camera, a plugin's frame) the view is in the camera's pixels, there is **no
 scale bar**, and the title ends with `; no scale bar: pixel size unknown`. A frame of **Live**
@@ -1243,8 +1245,31 @@ something else is going: a snap is one activity like a run, so only one runs at 
 stop; ...` and halts the stand. A frame the page cannot show (not 2-D `uint8` or
 `uint16`) is an outcome under the strip and is not kept.
 
-**A frame that carries no light says so**, beside *Snap* and *Live* (m5 §17.12 D22, #457): `The
-frame is dark: is the light on, and the light path on the camera?` when the frame's 1st to 99th
+**Smoothing** (the select after *Live* on the image's bar, and on the enlarged bar too; m5 §24.4,
+issue #679). Live's frames differ by the camera's noise, and a screen that shows them as they come
+shows pixels changing for ever. **Smoothing: 2 frames**, **4 frames** or **8 frames** shows the **mean of
+the last 2, 4 or 8 frames of the same Live** instead, and the title says it: `<the frame's summary>;
+mean of 4 frames` (fewer while the mean fills up: a mean of one frame is the frame, and says
+nothing). It is **off** by default, **each tab's own** (another tab's choice changes nothing here),
+and the mean is of the frames this tab drew, so a tab on a slow link averages fewer and says how
+many. It **starts again** at each *Live* and **after every move you make from the page while Live
+runs** (an arrow, Z, the objective, the light, the autofocus), so that a move is shown sharp at
+once and never as a blur of where the stage was; it starts again after an action that failed too.
+A **snap**, and a frame a **scan** or another tool hands the page, are shown **alone**. **It
+changes what the screen shows, never what a snap, a scan or a tool reads or saves**: the frame the
+page keeps, which every tool reads, is the camera's own, and the mean is made for the screen
+and thrown away. Two things to know. A **focus you turn by hand at the stand is not seen by the
+page**, so the mean keeps showing the frames from before the turn for up to its length: **turn
+smoothing off to focus by hand**. And after an objective change or an autofocus lock the stage may
+still be settling when the first frames of the new series come, so the mean blends them for up to
+its length: at about 6 frames a second on the Ti2-E, 8 frames are about a second and a half of the
+past, and *off* is the remedy. The mean is 5 ms at 1200 x 1200 and 14 ms at 2048 x 2048 (measured on
+a laptop), once for each frame a tab draws.
+
+**A frame that carries no light says so**, **under the image** and above the drive bar (m5 §17.12
+D22, #457; the line moved there in m5 §24.4: it takes no height while it is empty and wraps at the
+image's width): `The frame is dark: is the light on, and the light path on the camera?` when the
+frame's 1st to 99th
 percentile spans fewer counts than the camera's dark floor (`smc.plugins.frame_signal`, the
 calibration's own measure: 50 counts at 16 bits, scaled with the depth, and a sparse field of a few
 beads still counts as light), and `The frame is saturated: lower the exposure.` when at least **one
