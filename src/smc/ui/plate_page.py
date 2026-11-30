@@ -392,6 +392,10 @@ _END_LIVE_LABEL = END_LIVE_LABEL
 #: `Smoothing: 4 frame` under the arrow (Chromium 1255, macOS, ``/ui-check``-style session).
 _SMOOTHING_WIDTH_PX = 170
 
+#: The *Density of* select's width: with *Refresh* and *Whole plate* it fits the map's 440 px
+#: column at 1280 px (m5 §24.5, measured with ``/ui-check``'s ``well-framed``).
+_LABEL_SELECT_WIDTH_PX = 200
+
 #: What the captures' note says while the buttons name no well (m5 §11.1).
 _NO_WELL_NOTE = (
     "click a well on the map first: a capture records the well you clicked last"
@@ -1119,8 +1123,12 @@ class PlatePageView:
         self.orientation_note.visible = not side_words(holder.back, holder.right)
         # Set while ``refresh`` re-syncs the select, so its watcher starts no run.
         self._syncing_orientation = False
+        # The map's bar holds the select, *Refresh* and *Whole plate* in the map's 440 px column
+        # (m5 §24.5 D14): at Panel's default 300 px the bar ran 65 px past the column, and
+        # *Whole plate* was under the image's bar, where no click reached it (``/ui-check``
+        # ``well-framed``, #680). A class name is a word or two.
         self.label_select = pn.widgets.Select(
-            label="Density of", options=[], value=None
+            label="Density of", options=[], value=None, width=_LABEL_SELECT_WIDTH_PX
         )
         self.drive_toggle = pn.widgets.Toggle(
             label="Drive (click moves the stage)",
