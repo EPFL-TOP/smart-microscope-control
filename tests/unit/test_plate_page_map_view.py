@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,9 @@ from smc.hardware import Microscope
 from smc.plugins.api import PluginResult
 from smc.plugins.scan_plan.algorithm import plan_fields
 from smc.plugins.slots import (
+    Cell,
+    CellsFile,
+    CellsResult,
     PlateResult,
     ScanFrame,
     ScanPlanResult,
@@ -37,8 +41,8 @@ from smc.plugins.slots import (
 )
 from smc.run import ReadRecord, RunDocument, StageRecord, StageStatus, write_stage
 from smc.ui.controller import FIELD_SCAN_CHANGED, PlatePage
-from smc.ui.plate_drawing import plate_frame, well_frame
-from smc.ui.plate_page import NO_FRAME_TEXT, PlatePageView
+from smc.ui.plate_drawing import FieldShape, plate_frame, well_frame
+from smc.ui.plate_page import NO_FRAME_TEXT, PlatePageView, plate_drawing
 
 pytestmark = [
     pytest.mark.filterwarnings(
@@ -325,6 +329,87 @@ def test_a_double_click_after_a_tap_on_a_field_restores_nothing(
     assert view.image_figure.title.text.startswith(f"{frame.well} {frame.name}")
 
 
+def test_a_click_then_a_double_click_elsewhere_undoes_only_its_own_first_click(
+    page: PlatePage, run_doc: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-282: `_tap_undo` is the last tap's, and any tap that changed no selection empties it.
+    # A click on D5 leaves an undo; a later double-click on a field, or a drive double-click,
+    # must not give back the selection from before D5.
+    scan = _seed_scan(run_doc)
+    view = PlatePageView(page)
+    _tap(view, *D5)
+    assert page.selection == ("D5",)
+    assert view._tap_undo is not None
+    frame = scan.frames[0]
+    _double(view, frame.x_um, frame.y_um)
+    assert page.selection == ("D5",)
+    assert view._tap_undo is None
+    goto = _spy_goto(page, monkeypatch)
+    _tap(view, 0.0, 3000.0)  # A1, outside its fields: selected, an undo kept
+    assert page.selection == ("D5", "A1")
+    view.drive_toggle.value = True
+    _double(view, *D5)
+    assert goto.calls == [("D5", "centre")]
+    assert page.selection == ("D5", "A1")
+    # A tap on no well leaves no undo either.
+    _tap(view, 0.0, 3000.0)
+    assert view._tap_undo is not None
+    _tap(view, 4.5 * 9000.0, -9.0 * 9000.0)  # past the plate's last row
+    assert view._tap_undo is None
+
+
+def test_a_click_on_a_field_hands_its_cells_boxes_to_the_image(
+    page: PlatePage, run_doc: Path
+) -> None:
+    scan = _seed_scan(run_doc)
+    frame = scan.frames[2]
+    cells = (
+        Cell(
+            well="A1",
+            x_um=frame.x_um,
+            y_um=frame.y_um,
+            label="doublet",
+            score=0.75,
+            frame=2,
+            box_px=(1, 2, 3, 4),
+        ),
+    )
+    (run_doc.parent / "cells").mkdir()
+    (run_doc.parent / "cells" / "t.json").write_text(
+        CellsFile(cells=cells).model_dump_json(), encoding="utf-8"
+    )
+    result = CellsResult(
+        file="cells/t.json",
+        model="m.pth",
+        model_sha256="0" * 64,
+        classes=("single", "doublet"),
+        device="cpu",
+        score_threshold=0.5,
+        merge_radius_um=5.0,
+        frames=4,
+        counts={"A1": {"single": 0, "doublet": 1}},
+        merged=0,
+        seconds_per_frame=None,
+    )
+    _seed(
+        run_doc,
+        "cells",
+        "cells",
+        result,
+        minute=3,
+        reads={"scan": ReadRecord(plugin="scan", attempt="a2")},
+    )
+    view = PlatePageView(page)
+    _tap(view, frame.x_um, frame.y_um)
+    assert view.image_figure.title.text == f"{frame.well} {frame.name}; 1 cell"
+    boxes = view.image_view.boxes_source.data
+    assert list(boxes["text"]) == ["doublet 0.75"]
+    assert list(boxes["colour"]) == ["#00c8ff"]
+    # The frame's pixel size is 1 µm: the box is drawn at its pixels' edges.
+    assert list(boxes["left"]) == [2.0]
+    assert list(boxes["bottom"]) == [3.0]
+
+
 def test_whole_plate_drops_the_framed_well(page: PlatePage, run_doc: Path) -> None:
     _seed_scan(run_doc)
     view = PlatePageView(page)
@@ -403,3 +488,25 @@ def test_a_field_frame_with_a_problem_clears_the_image_with_it(
     assert view.image_figure.title.text == (
         f"{first.well} {first.name}: {FIELD_SCAN_CHANGED}"
     )
+
+
+def test_a_layer_whose_camera_gives_no_shape_draws_the_plans_fov_unturned(
+    page: PlatePage, run_doc: Path
+) -> None:
+    # D13: a matrix that gives no rectangle (a hand-edited record) falls back to what the map
+    # drew before, the plan's fov_um with no turn; the scan's frames too.
+    _seed_scan(run_doc)
+    view = PlatePageView(page)
+    assert view._view is not None
+    assert view._view.plan is not None
+    plan = replace(
+        view._view.plan,
+        fov_um=(600.0, 400.0),
+        field_shape=None,
+        frame_shape=None,
+    )
+    drawing = plate_drawing(replace(view._view, plan=plan), label=None, frame_wells=())
+    unturned = FieldShape(width_um=600.0, height_um=400.0, angle_deg=0.0)
+    assert {f.shape for f in drawing.fields} == {unturned}
+    assert {f.shape for f in drawing.imaged} == {unturned}
+    assert len(drawing.imaged) == 4

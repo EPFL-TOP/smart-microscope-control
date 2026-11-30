@@ -10,11 +10,13 @@ reset the ``CustomJS`` asks for, and the double-click as Chromium delivers it, a
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import math
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -233,6 +235,37 @@ def test_a_framed_well_not_in_the_drawing_falls_back_to_the_screens_frame() -> N
     # A well the drawing does not have is D16's frame too.
     plate_map.frame_well("H12")
     assert plate_map.framed_well is None
+
+
+def test_the_maps_own_frame_writes_run_inside_panels_unlocked_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # FM-171: *Whole plate*'s click and a double-tap write the frame from the map's own
+    # handlers, which no page guard wraps; Panel may run them outside the document lock.
+    plate_map = PlateMap()
+    plate_map.draw(_drawing())
+    inside = [False]
+    seen: list[bool] = []
+
+    @contextlib.contextmanager
+    def unlocked() -> Iterator[None]:
+        inside[0] = True
+        try:
+            yield
+        finally:
+            inside[0] = False
+
+    real = plate_map._write_frame
+
+    def spy(**kwargs: Any) -> None:
+        seen.append(inside[0])
+        real(**kwargs)
+
+    monkeypatch.setattr(pn.io, "unlocked", unlocked)
+    monkeypatch.setattr(plate_map, "_write_frame", spy)
+    plate_map.whole_plate_button.clicks += 1
+    _double(plate_map, PITCH, 0.0)
+    assert seen == [True, True]
 
 
 def test_the_reset_is_a_customjs_on_the_frame_sources_data() -> None:

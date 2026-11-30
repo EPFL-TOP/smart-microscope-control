@@ -25,6 +25,8 @@ if os.environ.get("SMC_REQUIRE_UI"):
 else:
     pn = pytest.importorskip("panel")
 
+from bokeh.events import Tap
+
 from select_fields_seed import PIXEL_UM, SHAPE, cell_at, seed_run
 from smc.plugins.slots import Cell
 from smc.ui.image_view import NO_SCALE_TEXT
@@ -156,7 +158,11 @@ def test_the_notebook_map_shows_a_clicked_fields_frame(tmp_path: Path) -> None:
     assert len(plate_map.imaged_source.data["x"]) == len(frames) == 4
     assert list(plate_map.imaged_source.data["frame"]) == [0, 1, 2, 3]
     clicked = frames[2]
-    namespace["show_field"](SimpleNamespace(x=clicked.x_um, y=clicked.y_um))
+    # Through the map's own event, as a click in the notebook raises it (FM-161): the example's
+    # `plate_map.on_tap(show_field)` is what connects the two.
+    plate_map.figure._trigger_event(
+        Tap(plate_map.figure, x=clicked.x_um, y=clicked.y_um, sx=0, sy=0)
+    )
     assert field_view.figure.title.text == f"{clicked.well} {clicked.name}"
     assert list(field_view.source.data["dw"]) == pytest.approx([SHAPE[1] * PIXEL_UM])
     data = field_view.boxes_source.data

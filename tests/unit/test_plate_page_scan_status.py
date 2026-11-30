@@ -996,6 +996,33 @@ def test_field_frame_with_a_cells_file_that_cannot_be_read_shows_the_frame(
     assert answer.title.startswith(f"{frame.well} {frame.name}; cells not read: ")
 
 
+def test_field_frame_draws_no_box_from_a_cells_record_of_an_earlier_scan(
+    page: PlatePage, run_doc: Path
+) -> None:
+    # FM-177, FM-125: a cells record read from another scan holds indices into that scan's
+    # frames; drawn on this one, its boxes would sit on other cells.
+    plan = _scan_plan_result()
+    scan = _scan_result(plan)
+    _seed_plan_and_scan(run_doc, plan, scan)
+    _seed_frames(run_doc, scan)
+    _seed_cells(run_doc, [_cell(0, "single", (1, 2, 3, 4))])
+    frame = scan.frames[0]
+    assert page.field_frame(frame.well, frame.name, 0).boxes != ()
+    # The scan run again since (a4): the cells record read a2 and is stale.
+    _seed(
+        run_doc,
+        "scan",
+        scan.model_dump(mode="json"),
+        minute=4,
+        reads=READS_THE_PLAN,
+    )
+    answer = page.field_frame(frame.well, frame.name, 0)
+    assert answer.problem is None
+    assert answer.image is not None
+    assert answer.boxes == ()
+    assert answer.title.startswith(f"{frame.well} {frame.name}; cells not read: ")
+
+
 def test_restore_selection_gives_back_the_selection_and_current(
     page: PlatePage,
 ) -> None:
