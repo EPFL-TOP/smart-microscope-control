@@ -152,11 +152,13 @@ def test_live_without_its_cap_runs_at_least_five_frames_a_second_on_the_demo_cam
     starts: list[float] = []
     numbers: list[int] = []
 
-    def recording(self: PlatePage) -> Frame | str:
+    # The live loop hands each frame its series (m5 §24.4): the wrapper keeps the
+    # signature of the method it replaces, or the first frame raises in the worker.
+    def recording(self: PlatePage, series: int | None = None) -> Frame | str:
         starts.append(time.perf_counter())
         if stall and len(starts) == 3:
             time.sleep(1.2)
-        taken = original(self)
+        taken = original(self, series=series)
         if isinstance(taken, Frame):
             numbers.append(taken.number)
         if len(starts) == frames:
