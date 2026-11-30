@@ -4033,6 +4033,54 @@ def test_each_snap_is_a_new_number_and_a_read_only_frame(
     assert second.image[0, 0] == 7
 
 
+def test_a_snap_has_no_series(page: PlatePage, fake_microscope: Microscope) -> None:
+    # A view averages only frames of one series (m5 §24.4): a snap is shown alone,
+    # before a Live and after one.
+    fake_microscope.override(Camera, FrameCamera(_ramp_frame()))
+    page.snap()
+    assert page.join(10.0)
+    first = page.frame()
+    assert first is not None
+    assert first.series is None
+    page.live(True)
+    _wait_for_frames(page, first.number + 2)
+    page.live(False)
+    assert page.join(10.0)
+    live = page.frame()
+    assert live is not None
+    assert live.series is not None
+    page.snap()
+    assert page.join(10.0)
+    after = page.frame()
+    assert after is not None
+    assert after.number > live.number
+    assert after.series is None
+
+
+def test_live_frames_share_a_series_and_the_next_live_has_a_later_one(
+    page: PlatePage, fake_microscope: Microscope
+) -> None:
+    fake_microscope.override(Camera, FrameCamera(_ramp_frame()))
+    page.live(True)
+    first = _wait_for_frames(page, 2)
+    later = _wait_for_frames(page, first.number + 2)
+    assert first.series is not None
+    # One Live: one series, however many frames (a series per frame would show no mean).
+    assert later.series == first.series
+    page.live(False)
+    assert page.join(10.0)
+    ended = page.frame()
+    assert ended is not None
+    # Two Lives with nothing between them never share a series: the controller's
+    # numbers do not repeat, so a view never averages the end of one with the next.
+    page.live(True)
+    again = _wait_for_frames(page, ended.number + 1)
+    page.live(False)
+    assert page.join(10.0)
+    assert again.series is not None
+    assert again.series > first.series
+
+
 def test_snap_on_a_stand_without_a_camera_is_an_outcome_and_starts_no_thread(
     page: PlatePage, fake_microscope: Microscope
 ) -> None:

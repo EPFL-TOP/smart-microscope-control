@@ -743,6 +743,92 @@ def test_a_drive_action_during_live_runs_between_two_frames_and_live_goes_on(
     ), outcome
 
 
+def test_a_drive_action_during_live_starts_a_new_series(
+    page: PlatePage, fake_microscope: Microscope
+) -> None:
+    # A view's mean is of one series (m5 §24.4): the frame after a move must not be
+    # averaged with the frames from before it. Every frame is asserted by what one
+    # taken after the outcome shows (FM-96), and every wait is bounded (FM-44).
+    fake_microscope.override(Camera, FrameCamera())
+    page.live(True)
+    try:
+        first = _wait_for_frame_after(page, 1)
+        series = first.series
+        assert series is not None
+        # Frames between two actions share one series.
+        assert _wait_for_frame_after(page, first.number).series == series
+
+        page.jog_xy(100.0, -50.0)
+        _wait_for_outcome(page, "stage jog: XY (100.00, -50.00) µm")
+        at_outcome = page.frame()
+        assert at_outcome is not None
+        after = _wait_for_frame_after(page, at_outcome.number)
+        assert after.xy_um == (100.0, -50.0)
+        assert after.series == series + 1
+        assert _wait_for_frame_after(page, after.number).series == series + 1
+
+        page.jog_xy(10.0, 0.0)
+        _wait_for_outcome(page, "stage jog: XY (110.00, -50.00) µm")
+        at_second = page.frame()
+        assert at_second is not None
+        assert _wait_for_frame_after(page, at_second.number).series == series + 2
+    finally:
+        page.live(False)
+    assert page.join(10.0)
+
+
+def test_a_drive_action_that_failed_still_starts_a_new_series(
+    page: PlatePage, fake_microscope: Microscope
+) -> None:
+    # Conservative: whatever the action's outcome text says, the stand may have moved
+    # (an objective change, a half-done jog), so the view starts its mean again.
+    refusal = _refusal(lambda: fake_microscope.require(ZStage).move_by_um(500.0))
+    fake_microscope.override(Camera, FrameCamera())
+    page.live(True)
+    try:
+        first = _wait_for_frame_after(page, 1)
+        assert first.series is not None
+        page.jog_z(500.0)
+        _wait_for_outcome(page, f"z jog: {refusal}")
+        at_outcome = page.frame()
+        assert at_outcome is not None
+        after = _wait_for_frame_after(page, at_outcome.number)
+        assert after.series == first.series + 1
+    finally:
+        page.live(False)
+    assert page.join(10.0)
+
+
+def test_the_switch_off_run_when_live_ends_takes_no_series(
+    page: PlatePage, fake_microscope: Microscope
+) -> None:
+    # No frame follows the switch-off ``_live`` runs in its ``finally``: the next
+    # Live's series is the one after the last Live's, not two after.
+    autofocus = fake_microscope.require(Autofocus)
+    autofocus.engage()
+    camera = FrameCamera(block=True)
+    fake_microscope.override(Camera, camera)
+    page.live(True)
+    try:
+        assert camera.entered.wait(5)
+        page.autofocus(False)
+        page.live(False)
+    finally:
+        camera.release.set()
+    assert page.join(10.0)
+    assert not autofocus.is_engaged()
+    ended = page.frame()
+    assert ended is not None
+    assert ended.series is not None
+    page.live(True)
+    try:
+        again = _wait_for_frame_after(page, ended.number)
+        assert again.series == ended.series + 1
+    finally:
+        page.live(False)
+    assert page.join(10.0)
+
+
 def test_live_keeps_the_last_drive_actions_outcome_when_it_ends(
     page: PlatePage, fake_microscope: Microscope
 ) -> None:

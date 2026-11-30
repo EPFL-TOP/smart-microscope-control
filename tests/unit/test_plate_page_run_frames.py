@@ -233,6 +233,23 @@ def test_a_runs_frame_becomes_the_pages_frame_with_the_next_number(
     assert second.summary == "hands F1: 4x6 uint16, min 1000, max 1023"
 
 
+def test_a_plugins_frame_has_no_series(page: PlatePage) -> None:
+    # A view averages only frames of one series (m5 §24.4): a field of a scan is
+    # shown alone, never blended with the field before it.
+    _hand(_image(0), _image(1), pauses=frozenset({0}))
+    page.run("hands", [])
+    assert Hands.handed[0].wait(WAIT_S)
+    first = page.frame()
+    assert first is not None
+    assert first.series is None
+    Hands.go[0].set()
+    _ended(page)
+    second = page.frame()
+    assert second is not None
+    assert second.number > first.number
+    assert second.series is None
+
+
 def test_the_newest_of_several_handed_frames_is_the_one_kept(page: PlatePage) -> None:
     # Fields that come faster than the tick are replaced, never queued (m3 §25.2 D4).
     _hand(_image(0), _image(1), _image(2), pauses=frozenset({2}))
