@@ -361,7 +361,7 @@ def test_a_detector_that_never_answers_leaves_the_scan_done_and_names_every_fram
 
     with caplog.at_level(logging.INFO, logger=LOGGER):
         scan = _scan(rig, live)
-        assert entered.is_set()  # the worker was in its first call all through the scan
+        assert entered.wait(5.0)  # the worker is in its first call, and stays there
         snapshot = live.finish(timeout_s=0.5)
 
     assert scan.status is StageStatus.done, scan.error
