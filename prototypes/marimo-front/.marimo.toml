@@ -1,0 +1,4 @@
+# Run the notebook when it opens: the prototype is shown to people who have not
+# opened marimo before, and a page of cells not yet run shows nothing of it.
+[runtime]
+auto_instantiate = true

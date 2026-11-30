@@ -1,0 +1,11 @@
+# The prototype is two marimo notebooks, not library code. The project's rules hold, except
+# where marimo's file format is the reason:
+# - N803, N806: marimo passes a cell's inputs as arguments under their own names
+#   (WELLS, SCORE_FLOOR, ImageDraw);
+# - B018: a cell shows its last expression;
+# - D102, D103: functions defined in cells are the notebook's, read beside their use;
+# - RUF001: the text shown to a person carries µ, → and ×.
+extend = "../../pyproject.toml"
+
+[lint]
+extend-per-file-ignores = { "*.py" = ["N803", "N806", "B018", "D102", "D103", "RUF001"] }

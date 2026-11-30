@@ -1,0 +1,5 @@
+# Local, rebuilt by `python demo.py --prepare`: never committed.
+__cache__/
+__work__/
+__marimo__/
+__pycache__/
