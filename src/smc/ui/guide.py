@@ -35,6 +35,9 @@ from smc.plugins.plate_registration.algorithm import (
 )
 from smc.plugins.slots import WellGeometry, holder_estimate
 
+# Moved to the map's pure model (m5 §24.5), and given back here so that every caller keeps it.
+from smc.ui.plate_drawing import map_frame
+
 if TYPE_CHECKING:
     from datetime import datetime
 
@@ -3081,28 +3084,6 @@ def goto_row_text(answer: GotoAnswer | None, well: str) -> str:
         template = GOTO_ROW_AT_ESTIMATE if answer.estimated else GOTO_ROW_AT
         return template.format(well=well)
     return answer.text
-
-
-def map_frame(
-    outlines: Sequence[tuple[float, float, float, float]], pitch_um: float
-) -> tuple[tuple[float, float], tuple[float, float]]:
-    """The frame the map is drawn in: the bounding box of ``outlines`` grown by one pitch, as ``((x0, x1), (y0, y1))`` (m5 §17.12 D16).
-
-    Each outline is ``(x0, y0, x1, y1)`` in stage µm, a well's (or the plate's). The margin is
-    one pitch on each side, so that the side labels and the stage's cross have room inside
-    the frame.
-
-    Raises:
-        ValueError: ``outlines`` is empty: a frame of nothing is no frame, and the caller keeps
-            the one it has.
-    """
-    if not outlines:
-        raise ValueError("a frame needs at least one outline")
-    x0 = min(min(o[0], o[2]) for o in outlines) - pitch_um
-    x1 = max(max(o[0], o[2]) for o in outlines) + pitch_um
-    y0 = min(min(o[1], o[3]) for o in outlines) - pitch_um
-    y1 = max(max(o[1], o[3]) for o in outlines) + pitch_um
-    return ((x0, x1), (y0, y1))
 
 
 def plate_rows_note(*, running: str | None, live: bool, from_sample: bool) -> str:
