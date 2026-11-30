@@ -9044,12 +9044,283 @@ any code. The constraints:
 - Every map-drawing behaviour of §14 to §21 is kept (the density, the cross, the sides, the names, the
   hover); FM-145 (no O(wells) rebuild at a tick) and FM-174 hold.
 
+**Fixed by #680's plan (2026-11-30)**, each measured with a throwaway prototype on Panel 1.11.1 /
+Bokeh 3.10.2 / numpy 2.5.5 (Python 3.13) and headless Chromium 1255 (Playwright 1.65.2):
+
+- **A double-click is a click first.** A `dblclick` on a figure that listens to `Tap` and `DoubleTap`
+  delivers **one `Tap`, then one `DoubleTap`**, 1 to 2 ms apart, both at the same data point (a single
+  click delivers one `Tap`). So a double-click on a well in select mode toggles that well before the
+  map is framed, and with *Drive* armed the first click drives. D10 below undoes the toggle and keeps
+  the drive.
+- **A changed frame does not reframe after the operator's wheel zoom** (D16's "accepted" case,
+  measured again): after five wheel steps the ranges stayed where the wheel left them through two
+  changes of the frame's data. Setting `start` and `end` reframes and drops `match_aspect` (D16). A
+  `CustomJS` on the frame source's `data` that calls `plot.reset.emit()` reframes on the new frame
+  and keeps the aspect (`40000, 52000, 29526, 40474` for a frame of `40000..52000, 30000..40000`),
+  after a wheel zoom in or out. Made conditional on a third column of the frame source (`ask`,
+  `if (cb_obj.data.ask[0] > 0)`), a frame written with `ask = 0` (a change of screen) leaves an
+  operator's zoom as it is, as D16 does, and a frame written with an increasing `ask` reframes
+  even when its two points are the ones already drawn (*Whole plate* twice).
+- **Where a data point is on the screen.** With the figure named (`name="smc-plate-map"`),
+  `Bokeh.documents[0].get_model_by_name(name)`, `Bokeh.index.get_one(model)`, the canvas element's
+  `getBoundingClientRect()` and `view.frame.x_scale.compute(x)` (and `y_scale`) give the page
+  coordinates of a stage point; a Playwright `dblclick` there arrived as `Tap` and `DoubleTap` at
+  exactly `(70000, 20000)`. `/ui-check` (§24.6) clicks the map this way.
+- **A field is a turned rectangle, not a polygon.** 5000 fields (`MAP_FIELDS_UP_TO`) as `rect` with
+  `x, y, w, h` serialise to 274 kB, as `patches` with four corners each to 1022 kB (`json_item`):
+  a layer is redrawn at every refresh, and the plan and the scan are two layers. Every field of a
+  layer has one camera, so its shape is one `(width, height, angle)`: `width = W·|M·(1, 0)|`,
+  `height = H·|M·(0, 1)|`, `angle = atan2(m10, m00)` (the image's x axis in stage axes), drawn with
+  `rect(..., angle=...)`. It is exact for a rotation, a mirror and a scale (what the frame of
+  `geometry.footprint` is when the matrix's two columns are orthogonal); a calibration's shear, a
+  fraction of a percent, moves a corner by about a micrometre at the 40x and is not drawn. Today's
+  layers draw the footprint's bounding box (`fov_um`), which is larger than the frame for a turned
+  camera; with a rotation of 0 the two are the same rectangle.
+
+```python
+# smc/ui/plate_drawing.py (new; pure: of the standard library only, no numpy, nothing of smc)
+@dataclass(frozen=True, slots=True)
+class FieldShape:
+    """One camera's frame on the stage: a rectangle turned by angle_deg (the image's x axis)."""
+
+    width_um: float
+    height_um: float
+    angle_deg: float
+
+
+def field_shape(
+    matrix_um_per_px: tuple[tuple[float, float], tuple[float, float]],
+    image_shape_px: tuple[int, int],
+) -> FieldShape | None: ...  # None when a side is not finite and positive
+
+
+@dataclass(frozen=True, slots=True)
+class MapWell:
+    name: str
+    center_um: tuple[float, float]
+    size_um: tuple[float, float]
+    circular: bool
+    rotation_deg: float
+    selected: bool = False
+    value: float = math.nan  # the density of the class drawn, per mm²; nan is unknown
+    tip: str = ""
+
+    # (x0, y0, x1, y1), as the page's _outline
+    def outline(self) -> tuple[float, float, float, float]: ...
+    # WellGeometry.contains with a margin of 0: the edge is in
+    def contains(self, x_um: float, y_um: float) -> bool: ...
+
+
+@dataclass(frozen=True, slots=True)
+class MapField:
+    x_um: float
+    y_um: float
+    shape: FieldShape
+    well: str = ""
+    name: str = ""
+    frame: int | None = None  # index in ScanResult.frames; None for a planned field
+
+    # the turned rectangle, the edge in
+    def contains(self, x_um: float, y_um: float) -> bool: ...
+
+
+@dataclass(frozen=True, slots=True)
+class MapStop:
+    order: int
+    well: str
+    x_um: float
+    y_um: float
+    tip: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class MapSide:
+    x_um: float
+    y_um: float
+    text: str
+    angle_deg: float
+
+
+@dataclass(frozen=True, slots=True)
+class PlateDrawing:
+    """Everything the map draws but the cross, which moves ten times a second."""
+
+    wells: tuple[MapWell, ...]
+    pitch_um: float  # the plate's larger well spacing; <= 0 for a plate with none
+    fields: tuple[MapField, ...] = ()  # the plan's, orange
+    imaged: tuple[MapField, ...] = ()  # the scan's, green
+    route: tuple[MapStop, ...] = ()
+    sides: tuple[MapSide, ...] = ()
+    # the wells D16 frames; () or none of them on the plate: all
+    frame_wells: tuple[str, ...] = ()
+    title: str = ""
+    colour_title: str = ""
+    names_visible: bool = True
+
+
+# moved here from smc.ui.guide, which re-exports it
+def map_frame(outlines, pitch_um): ...
+def well_frame(well: MapWell) -> tuple[tuple[float, float], tuple[float, float]]: ...
+
+
+WELL_FRAME_MARGIN = 0.1  # of the well's larger side, on each side
+```
+
+```python
+# smc/ui/plate_map.py (new; Panel and Bokeh; of smc, imports smc.ui.plate_drawing only)
+MAP_FIGURE_NAME = "smc-plate-map"
+WHOLE_PLATE_LABEL = "Whole plate"
+
+
+class PlateMap:
+    figure: Any  # name=MAP_FIGURE_NAME; axes, toolbar and active wheel zoom as today
+    frame_source: Any  # {"x", "y", "ask"}; the reset CustomJS on its data (D16, above)
+    frame_renderer: Any
+    wells_source: Any  # the page's columns, unchanged
+    wells_renderer: Any  # a circle or a rect, swapped with the plate's wells
+    fields_source: Any  # {"x", "y", "w", "h", "angle"}
+    # {"x", "y", "w", "h", "angle", "frame", "well", "name"}; a frame of -1 is none
+    imaged_source: Any
+    route_source: Any  # {"x", "y", "order", "well", "tip"}
+    route_points: Any
+    stage_source: Any  # {"x", "y", "text"}
+    side_source: Any
+    a1_source: Any
+    names: Any  # LabelSet
+    cross_label: Any  # LabelSet
+    mapper: Any
+    colour_bar: Any
+    hover: Any  # renderers: the wells' and the route's points, as today
+    whole_plate_button: pn.widgets.Button
+
+    def __init__(self, *, height_px: int = 360, title_visible: bool = True) -> None: ...
+    def draw(self, drawing: PlateDrawing) -> None: ...
+    # the green layer alone (a scan's progress)
+    def draw_imaged(self, fields: Sequence[MapField]) -> None: ...
+    def draw_cross(
+        self, xy_um: tuple[float, float] | None, label: str = ""
+    ) -> None: ...
+    def set_frame_wells(self, wells: Sequence[str]) -> None: ...  # D16's, ask 0
+    # the operator's; None is D16's frame
+    def frame_well(self, well: str | None) -> None: ...
+    @property
+    def framed_well(self) -> str | None: ...
+    def well_at(self, x_um: float, y_um: float) -> MapWell | None: ...
+    def field_at(self, x_um: float, y_um: float) -> MapField | None: ...
+    def on_tap(self, callback: Callable[[Any], None]) -> None: ...  # the Bokeh event
+    # called after the map framed the well
+    def on_double_tap(self, callback: Callable[[Any], None]) -> None: ...
+    def panel(
+        self, *, toolbar: Sequence[Viewable] = (), above: Sequence[Viewable] = ()
+    ) -> pn.viewable.Viewable: ...
+```
+
+```python
+# smc/ui/scan_drawing.py (new; smc.data and smc.ui.plate_drawing: what a notebook and the page share)
+def scan_drawing(scan: Scan) -> PlateDrawing: ...
+def cell_boxes(cells: Sequence[Cell], classes: Sequence[str]) -> tuple[Box, ...]: ...
+```
+
+```python
+# smc/ui/controller.py
+@dataclass(frozen=True, slots=True)
+class ImagedFrame:
+    index: int  # in ScanResult.frames, as Cell.frame
+    well: str
+    name: str
+    x_um: float  # the readback, where the frame was taken
+    y_um: float
+
+
+# PlanLayer gains, each defaulted:
+#     field_shape: FieldShape | None = None   # the plan's camera
+#     frames: tuple[ImagedFrame, ...] = ()    # the usable scan's; () past MAP_FIELDS_UP_TO
+#     frame_shape: FieldShape | None = None   # the scan's camera (FM-124: not the plan's copy)
+
+
+@dataclass(frozen=True, slots=True)
+class FieldFrame:
+    image: npt.NDArray[Any] | None  # None with a problem
+    pixel_size_um: float
+    title: str
+    boxes: tuple[Box, ...] = ()
+    problem: str | None = None
+
+
+class PlatePage:
+    def field_frame(self, well: str, name: str, index: int) -> FieldFrame: ...
+    def restore_selection(
+        self, selection: Sequence[str], current: str | None
+    ) -> None: ...
+```
+
+- **D10 The double-click.** `PlateMap` handles `DoubleTap` itself: it frames the well under the
+  point (`frame_well(well_at(x, y).name)`; on no well it frames nothing and calls nothing), then
+  calls the `on_double_tap` callbacks. The page's `on_tap` keeps, for a select-mode tap that changed
+  the selection, the selection and `current` from before it (`_tap_undo`), and `None` for every
+  other tap (a drive, a tap on a field, a tap on no well, a refusal); its `on_double_tap` gives them
+  back with `restore_selection` when `_tap_undo` is set, then empties it. No clock: every
+  `DoubleTap` comes after its own `Tap` (measured), so `_tap_undo` is always that tap's. With *Drive*
+  armed the first click drives as one click does, disarms, and the map frames the well: a drive is
+  never undone, and the double-click never drives a second time.
+- **D11 A click on a field.** With *Drive* off, a tap on a field of the green layer that has a frame
+  (`field_at`: among the imaged fields with `frame` set whose rectangle holds the point, the one whose
+  centre is nearest; a tie is the later one, drawn on top; a planned field and a field drawn from
+  the progress are never one) shows that frame in the image view and **selects nothing**; a tap
+  elsewhere selects as before. The page calls `field_frame(field.well, field.name, field.frame)`:
+  it reads the run document again, takes the usable `scan`, and answers a `problem` (never an
+  exception) when the index is out of range or its frame is not that well and name (`the scan has
+  changed since the map was drawn: press Refresh`, FM-177), when the file cannot be read
+  (`load_frame`'s `OSError` and `ValueError`, `tifffile`'s `TiffFileError`, which is not a
+  `ValueError` in every release: FM-125), or when the frame is not 2-D `uint8` or `uint16`. Its
+  cells are the usable `cells` record's with `cell.frame == index`, as boxes by `cell_boxes`
+  (`smc.data.draw.CLASS_COLOURS` by the record's `classes` order, `f"{label} {score:.2f}"`); its
+  title is `<well> <name>; <n> cells`, or `; no cells record`, or `; cells not read: <why>`. The
+  page shows it with `bit_depth=0` (the record does not say it), `STILL_MAX_SIDE_PX` and the scan's
+  pixel size; a problem is `image_view.clear("<well> <name>: <problem>")`. The camera's next frame
+  (Live, a snap) replaces it, as it replaces a snap; smoothing's mean is not touched.
+- **D12 The framed well stays** across refreshes, ticks and changes of screen, until *Whole plate*,
+  another double-click, or a drawing in which that well is not (another plate): then the frame is
+  D16's again. *Whole plate* (`whole_plate_button`, always shown, left of the map's row) is
+  `frame_well(None)`: D16's frame with a reset, so that it also undoes an operator's wheel zoom.
+  The framed well belongs to the browser tab (§17.2 D6). The frame of a well is its outline grown by
+  `WELL_FRAME_MARGIN` of its larger side on each side; the cross's label is aligned on the frame
+  drawn, the well's or D16's.
+- **D13 The layers' places.** The orange layer is the plan's fields at their positions with the
+  plan's `field_shape`; the green layer is, from the record, the scan's frames at their readbacks
+  with the scan's `frame_shape` and their index, and, while a scan runs, the plan's first `done`
+  fields with the plan's shape and no index (§17.10.2, unchanged otherwise). A layer whose shape is
+  `None` falls back to today's `fov_um` rectangle with an angle of 0.
+- **D14 The page keeps its names.** `PlatePageView.plate_map = PlateMap(height_px=FIGURE_HEIGHT_PX,
+  title_visible=False)`, and `figure`, `frame_source`, `frame_renderer`, `wells_source`,
+  `fields_source`, `imaged_source`, `route_source`, `route_points`, `stage_source`, `side_source`,
+  `a1_source`, `names`, `cross_label`, `mapper`, `colour_bar` and `hover` stay as the map's own
+  (the tests and `/ui-check` read them); `wells_renderer` is read through the map. The map column is
+  `plate_map.panel(toolbar=[label_select, refresh_button], above=[map_title_text])`. The page builds
+  the drawing with one function, `plate_drawing(view, *, label, frame_wells) -> PlateDrawing`
+  (`plate_page.py`), from the view and the select, with `_tip`, `stop_tip`, `map_title`, `plan_title`
+  and `colour_bar_title` as today; D16's wells per screen are the page's (`_frame_outlines`'s rule),
+  given to `set_frame_wells` on a change of screen. The cross's label is `stage_label`'s, computed by
+  the page as today.
+- **D15 The notebook's map.** `scan_drawing(scan)` draws the scan's wells (the plan's, each
+  outlined as selected, no density), the plan's fields, the scan's frames, the route's stops when
+  `smc.data.draw.route_of(scan)` finds a usable one (nothing otherwise), the plan's wells as the
+  frame, and no side and no cross. The second section of `docs/ui/views-in-a-notebook.md` draws it
+  beside an `ImageView` and shows a clicked field's frame with `cell_boxes`; its test runs the code
+  on the seeded scan and calls the tap callback at a frame's centre.
+
 ### 24.6 `/ui-check`
 
 #631 adds the state **`enlarged`** after `snap` (both stands): the *Enlarge* toggle, a wait for its
 `bk-active` class, the photograph at 1280 x 800, then *Reduce*. `summary.txt` says the canvas's box,
 whether it spans the page's width, whether the second STOP is inside the page, and the canvas's box
-after *Reduce* against the one before. #680 adds a state for a well framed after the chain.
+after *Reduce* against the one before. #680 adds the state **`well-framed`** after `results-all`
+(`demo-sample`): the scan record's first frame read from the chain's run document, a double-click at
+its readback (placed through BokehJS, §24.5), a wait for the map's x range to narrow, the photograph
+at 1280 x 800, then a click at the same point, a wait for the image's title to name that frame
+(the image figure is named `smc-image-view`), and *Whole plate*. `summary.txt` says the map's
+ranges before, framed (and whether they hold the well's outline) and after *Whole plate* (`same
+ranges as before`: `yes`, `NO` or `?`), and the image's title after the click.
 
 ### 24.7 Tests and failure modes
 
@@ -9066,7 +9337,14 @@ component's guard is its own, in `test_image_view.py`: an AST walk finds no impo
 frame's own size), FM-139 (canvas text), FM-125 (a cells file is data), FM-145 and FM-151 (the frame
 tick draws what the controller holds, nothing else), FM-174 (the figure never moved), FM-177 (the
 second STOP reads nothing from the label), and a new one named by its text: *a display transform that
-reaches what a tool reads* (#679).
+reaches what a tool reads* (#679). #680: `tests/unit/test_plate_drawing.py` (the shapes, the
+containment against `WellGeometry.contains`, the frames), `tests/unit/test_plate_map.py` (the
+component with no server, its import guard as `test_image_view.py`'s), `tests/unit/test_scan_drawing.py`,
+`tests/unit/test_plate_page_map_view.py` (the page's taps, double-click and *Whole plate*), the
+controller's in `tests/unit/test_plate_page_scan_status.py`, and the notebook's
+`test_image_view_notebook_example.py`. Failure modes: FM-145, FM-174, FM-177 (a field read against
+what the map drew), FM-125 (a frame file is data), FM-245's kin and a new one named by its text: *a
+double-click whose first click acts* (#680).
 
 ### 24.8 What this does not do
 
@@ -9079,6 +9357,10 @@ reaches what a tool reads* (#679).
   hand at the stand (D7); and it does not decide the enlarged layout of a short window (#719).
 - It promises no key to close the enlarged view, and no browser full screen (the strip's STOP would be
   hidden).
+- The map (#680) keeps its axes as they are (#547 decides whether it is drawn as the operator faces
+  the plate, which would be a change of the component); it gives a field no hover; it draws no
+  boxes from cells detected on the fly (#635's store), only the `cells` record's; and it does not
+  draw a calibration's shear (§24.5).
 
 **Not verified (for the owner)**: the enlarged view and the smoothing on the stand PC's screen and over
 RDP, Live at full frame on the Ti2-E with smoothing at 8 frames, and the notebook example opened in
