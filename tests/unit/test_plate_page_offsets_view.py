@@ -274,7 +274,7 @@ def test_the_block_is_on_the_plate_screen_and_in_the_expert_view_and_drawn_once(
         view.offsets_session_input,
     ):
         assert _objects(expert).count(widget) == 1
-    assert not any(isinstance(o, plate_page.figure) for o in box.select())
+    assert not any(isinstance(o, pn.pane.Bokeh) for o in box.select())
     # Its how-to is closed, and its labels are the design's.
     assert view.calibration_how_card.collapsed is True
     assert view.calibrations_input.rows == 3

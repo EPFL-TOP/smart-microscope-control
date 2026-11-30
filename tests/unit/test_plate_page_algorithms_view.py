@@ -406,7 +406,7 @@ def test_the_map_tip_names_the_stops_and_the_hover_reads_the_route_points_and_no
     assert view.route_points.data_source is view.route_source
     assert view.frame_renderer not in view.hover.renderers
     # A plate that swaps the wells' glyph keeps the route's circles in the list.
-    view._ensure_renderer(not view._circular)
+    view.plate_map._ensure_renderer(not view.plate_map._circular)
     assert view.hover.renderers == [view.wells_renderer, view.route_points]
     assert view.frame_renderer not in view.hover.renderers
     # No route: every column is empty and still of one length.

@@ -38,23 +38,12 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, cast
 
 import panel as pn
 import useq
-from bokeh.events import Tap
-from bokeh.models import (
-    BasicTickFormatter,
-    ColorBar,
-    ColumnDataSource,
-    HoverTool,
-    LabelSet,
-    LinearColorMapper,
-)
-from bokeh.palettes import Viridis256
-from bokeh.plotting import figure
 from pydantic import BaseModel
 from tornado.web import HTTPError, RequestHandler
 
@@ -163,7 +152,6 @@ from smc.ui.guide import (
     image_sides_note,
     known_text,
     lay_out_wait,
-    map_frame,
     map_title,
     needs_calibration,
     objective_in_place_line,
@@ -209,6 +197,15 @@ from smc.ui.guide import (
     wells_known_lines,
 )
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX, ImageView
+from smc.ui.plate_drawing import (
+    FieldShape,
+    MapField,
+    MapSide,
+    MapStop,
+    MapWell,
+    PlateDrawing,
+)
+from smc.ui.plate_map import PlateMap
 from smc.ui.selection import (
     NOT_A_JSON_OBJECT,
     ORDER_LABEL,
@@ -231,6 +228,7 @@ __all__ = [
     "build",
     "card_text",
     "next_step_text",
+    "plate_drawing",
     "serve",
 ]
 
@@ -366,11 +364,6 @@ _OFFSETS_HOW_TITLE = "Or make a document in a terminal"
 _OFFSETS_SESSION_LABEL = "Session (goes into each offset's measured text; optional)"
 _OFFSETS_SESSION_PLACEHOLDER = "session 3 (#NNN)"
 
-#: The colour of the fields a scan has a frame for, over the plan's orange (m5 §17.10.2): a
-#: green that differs from Viridis (the wells' fill), the route's red and the plan's orange.
-#: A first choice: ``/ui-check``'s PNG decides whether it reads.
-_IMAGED_GREEN = "#2ca02c"
-
 #: The two fields of the tools that the Wells screen lists (m5 §17.4.3, D5): ``scan-plan``'s
 #: coverage and ``scan``'s autofocus, as ``(tool, key)``. Each is the one instance the expert
 #: view's section holds too.
@@ -431,9 +424,6 @@ _LABEL_WRAP_SHEET = "label { white-space: normal; overflow-wrap: anywhere; }"
 #: width placed in a screen is at most this, so that nothing runs past the panel's edge.
 _TEXT_WIDTH = 370
 
-_SELECTED_OUTLINE = "#1f77b4"
-_PLAIN_OUTLINE = "#888888"
-_UNKNOWN_FILL = "#eeeeee"
 #: The sides the selects offer are sides **on the image**, as the operator names a wall
 #: (m5 §13.1): the controller maps them to the stage's with the camera calibration.
 _SIDES = ("centre", *IMAGE_SIDES)
@@ -695,22 +685,94 @@ def _default_step(options: dict[str, float], preferred: float) -> float:
     return preferred if preferred in values else max(values)
 
 
+def _map_well(well: WellView, label: str | None) -> MapWell:
+    """A well of the view as the map draws it: its density of ``label`` (``nan``: unknown) and its hover's text."""
+    value = (
+        math.nan
+        if label is None or well.per_mm2 is None or label not in well.per_mm2
+        else well.per_mm2[label]
+    )
+    return MapWell(
+        name=well.well,
+        center_um=well.center_um,
+        size_um=well.size_um,
+        circular=well.circular,
+        rotation_deg=well.rotation_deg,
+        selected=well.selected,
+        value=value,
+        tip=_tip(well, label),
+    )
+
+
 def _outline(well: WellView) -> tuple[float, float, float, float]:
     """The box a well occupies on the map, ``(x0, y0, x1, y1)`` in stage µm, for the frame (m5 §17.12 D16).
 
     A square well is turned with the plate, so its box is the turned rectangle's; a round one
-    has the same box whatever the turn.
+    has the same box whatever the turn. The map's model holds the rule (``MapWell.outline``).
     """
-    x_um, y_um = well.center_um
-    width_um, height_um = well.size_um
-    if well.circular:
-        half_x, half_y = width_um / 2.0, height_um / 2.0
-    else:
-        angle = math.radians(well.rotation_deg)
-        cos, sin = abs(math.cos(angle)), abs(math.sin(angle))
-        half_x = (width_um * cos + height_um * sin) / 2.0
-        half_y = (width_um * sin + height_um * cos) / 2.0
-    return (x_um - half_x, y_um - half_y, x_um + half_x, y_um + half_y)
+    return _map_well(well, None).outline()
+
+
+def _layer_shape(shape: FieldShape | None, fov_um: tuple[float, float]) -> FieldShape:
+    """A layer's camera, or the plan's ``fov_um`` with no turn when it has none (m5 §24.5 D13): what the map drew before."""
+    if shape is not None:
+        return shape
+    return FieldShape(width_um=fov_um[0], height_um=fov_um[1], angle_deg=0.0)
+
+
+def plate_drawing(
+    view: PlateView, *, label: str | None, frame_wells: Sequence[str]
+) -> PlateDrawing:
+    """What the map draws of ``view``, with the density of ``label`` and D16's ``frame_wells`` (m5 §24.5 D14).
+
+    The wells with their density, selection and hover; the plan's fields with the plan's
+    camera; the usable scan's frames at their readbacks with the scan's camera and their
+    index (D13); the route's stops with what the selector said of each (m5 §21 D10); the
+    stand's sides; the title that says how far the wells can be trusted (m5 §15 D4) and the
+    plan's size (m5 §14.3). Names are drawn up to ``NAMES_UP_TO_WELLS`` wells. The pitch is
+    the plate's, from ``useq`` as the controller's sides use it.
+    """
+    plan = view.plan
+    fields: tuple[MapField, ...] = ()
+    imaged: tuple[MapField, ...] = ()
+    if plan is not None:
+        planned = _layer_shape(plan.field_shape, plan.fov_um)
+        taken = _layer_shape(plan.frame_shape, plan.fov_um)
+        fields = tuple(MapField(x_um, y_um, planned) for x_um, y_um in plan.fields)
+        imaged = tuple(
+            MapField(f.x_um, f.y_um, taken, well=f.well, name=f.name, frame=f.index)
+            for f in plan.frames
+        )
+    spacing_mm = useq.WellPlate.from_str(view.plate).well_spacing
+    return PlateDrawing(
+        wells=tuple(_map_well(well, label) for well in view.wells),
+        pitch_um=max(spacing_mm) * 1000.0,
+        fields=fields,
+        imaged=imaged,
+        route=tuple(
+            MapStop(
+                order=stop.order,
+                well=stop.well,
+                x_um=stop.x_um,
+                y_um=stop.y_um,
+                tip=stop_tip(
+                    name=stop.name,
+                    order=stop.order,
+                    score=stop.score,
+                    measures=dict(stop.measures),
+                ),
+            )
+            for stop in view.route
+        ),
+        sides=tuple(
+            MapSide(side.x_um, side.y_um, side.text, side.angle_deg)
+            for side in view.sides
+        ),
+        frame_wells=tuple(frame_wells),
+        title=map_title(view.plate, view.pose) + plan_title(view.plan),
+        colour_title=colour_bar_title(label),
+        names_visible=len(view.wells) <= NAMES_UP_TO_WELLS,
+    )
 
 
 def _tip(well: WellView, label: str | None) -> str:
@@ -827,7 +889,6 @@ class PlatePageView:
         self._blocked: dict[str, str] = {}
         self._problems_view: tuple[str, ...] = ()
         self._problems_status: tuple[str, ...] = ()
-        self._circular: bool | None = None
         self._seen_state: tuple[Any, ...] | None = None
         # The number of the frame this session last drew, and the stand's name the
         # tick last read (a result card names a profile only when it is another).
@@ -933,193 +994,41 @@ class PlatePageView:
         self._offsets_wait = ""
         self._offsets_card_status: str | None = None
 
-        self.wells_source = ColumnDataSource(
-            {
-                key: []
-                for key in (
-                    "name",
-                    "x",
-                    "y",
-                    "r",
-                    "w",
-                    "h",
-                    "angle",
-                    "value",
-                    "outline",
-                    "outline_width",
-                    "tip",
-                )
-            }
-        )
-        self.route_source = ColumnDataSource(
-            {"x": [], "y": [], "order": [], "well": [], "tip": []}
-        )
-        # ``x``, ``y`` and ``text`` are always set together and of one length: a LabelSet
-        # over columns of different lengths raises in Bokeh, and the map stops redrawing.
-        self.stage_source = ColumnDataSource({"x": [], "y": [], "text": []})
-        # The map's frame (m5 §17.12 D16): two points, the corners of the box the map shows.
-        self.frame_source = ColumnDataSource({"x": [], "y": []})
-        self._frame_drawn: tuple[tuple[float, float], tuple[float, float]] | None = None
-        # The usable scan plan's fields, one rectangle each (m5 §14.2).
-        self.fields_source = ColumnDataSource({"x": [], "y": [], "w": [], "h": []})
-        # The plan's fields a scan has a frame for, drawn over them in green (m5 §17.10.2).
-        self.imaged_source = ColumnDataSource({"x": [], "y": [], "w": [], "h": []})
-        self.mapper = LinearColorMapper(
-            palette=Viridis256, low=0.0, high=1.0, nan_color=_UNKNOWN_FILL
-        )
-        self.figure = figure(
-            match_aspect=True,
-            height=FIGURE_HEIGHT_PX,
-            sizing_mode="stretch_width",
-            x_axis_label="stage X (µm)",
-            y_axis_label="stage Y (µm)",
-            tools="pan,wheel_zoom,box_zoom,reset,save",
-            active_scroll="wheel_zoom",
-        )
-        # The frame: an invisible glyph at the two corners of the box the map shows, and the
-        # only renderer the two ranges follow (D16). A view sets its two points and the map
-        # reframes, keeping ``match_aspect``; changing a range's ``renderers`` after the page
-        # is drawn does not reframe (measured on Panel 1.10.0 / Bokeh 3.10.2), so they are set
-        # **once, here**, and what moves is the source's data. It is the map's own and in
-        # no hover's list (``self.hover.renderers`` names the wells only, FM-174). No padding:
-        # the frame already holds a pitch of margin on each side.
-        self.frame_renderer = self.figure.scatter(
-            "x", "y", source=self.frame_source, size=1, alpha=0.0
-        )
-        self.figure.x_range.renderers = [self.frame_renderer]
-        self.figure.y_range.renderers = [self.frame_renderer]
-        self.figure.x_range.range_padding = 0.0
-        self.figure.y_range.range_padding = 0.0
-        # Stage positions are whole micrometres up to a few hundred thousand: plain labels
-        # (-60000), never ``4.000e+4``, which Bokeh picks as soon as one tick reaches 1e5
-        # and which, in a 440 px map, ran the labels of the x axis into one another
-        # (``/ui-check``, #443; FM-174 reads the tick labels for it).
-        self.figure.xaxis.formatter = BasicTickFormatter(use_scientific=False)
-        self.figure.yaxis.formatter = BasicTickFormatter(use_scientific=False)
-        self.wells_renderer: Any = None
-        self.hover = HoverTool(tooltips="@tip")
-        self.figure.add_tools(self.hover)
-        self.names = LabelSet(
-            x="x",
-            y="y",
-            text="name",
-            source=self.wells_source,
-            text_align="center",
-            text_baseline="middle",
-            text_font_size="9px",
-        )
-        self.figure.add_layout(self.names)
-        # The stand's sides around the wells and A1's name (m5 §16 D8): plain text, each
-        # source's ``x``, ``y`` and ``text`` set together, as the cross's. A1 is drawn on
-        # every plate, bold: the one name the operator checks against the plate, which
-        # the names above leave out past ``NAMES_UP_TO_WELLS``.
-        self.side_source = ColumnDataSource({"x": [], "y": [], "text": [], "angle": []})
-        # The labels sit half a pitch outside the wells, inside the frame (which holds a pitch
-        # of margin, D16), so no glyph is needed for the range to take them in: a label alone
-        # beyond the top row was drawn off the canvas under the auto range (#422). The left
-        # and the right one are turned 90° along the plate's sides, which is where a long word
-        # fits (``operator's left`` was clipped, the owner's walk).
-        self.figure.add_layout(
-            LabelSet(
-                x="x",
-                y="y",
-                text="text",
-                angle="angle",
-                angle_units="deg",
-                source=self.side_source,
-                text_align="center",
-                text_baseline="middle",
-                text_font_size="11px",
-                text_color="#555555",
-            )
-        )
-        self.a1_source = ColumnDataSource({"x": [], "y": [], "text": []})
-        self.figure.add_layout(
-            LabelSet(
-                x="x",
-                y="y",
-                text="text",
-                source=self.a1_source,
-                text_align="center",
-                text_baseline="middle",
-                text_font_size="11px",
-                text_font_style="bold",
-            )
-        )
-        # Kept: its title names the class the *Density of* select names (m5 §17.4.5).
-        self.colour_bar = ColorBar(color_mapper=self.mapper)
-        self.figure.add_layout(self.colour_bar, "right")
-        # Before the route's line, so that the route is drawn over the fields; the wells
-        # are `underlay`, below both, and the only renderer the hover reads. The orange
-        # differs from Viridis (the wells' fill) and from the route's red.
-        self.figure.rect(
-            "x",
-            "y",
-            "w",
-            "h",
-            source=self.fields_source,
-            fill_color="#ff7f0e",
-            fill_alpha=0.2,
-            line_color="#ff7f0e",
-            line_width=1,
-        )
-        # After the plan's fields and before the route: the green is over the orange and the
-        # route over both.
-        self.figure.rect(
-            "x",
-            "y",
-            "w",
-            "h",
-            source=self.imaged_source,
-            fill_color=_IMAGED_GREEN,
-            fill_alpha=0.45,
-            line_color=_IMAGED_GREEN,
-            line_width=1,
-        )
-        self.figure.line(
-            "x", "y", source=self.route_source, line_width=2, color="#d62728"
-        )
-        # The route's circles are in the hover's list (``_ensure_renderer``): a stop says its
-        # name, its visit number and, when the selector gave them, its score and measures
-        # (m5 §21, D10).
-        self.route_points = self.figure.scatter(
-            "x", "y", source=self.route_source, marker="circle", size=5, color="#d62728"
-        )
-        self.figure.scatter(
-            "x",
-            "y",
-            source=self.stage_source,
-            marker="cross",
-            size=18,
-            line_width=3,
-            color="#000000",
-        )
-        # The well the cross is over, beside it: on a white ground, so that it reads over
-        # the wells' fill and the names (m5 §15 D5). The ground is whiter than it was (0.8), and
-        # the label is drawn **away from the frame's nearer edge** (``_draw_cross``): beside the
-        # right edge it ran off the map (``over A12`` was cut, the owner's walk, D16).
-        self.cross_label = LabelSet(
-            x="x",
-            y="y",
-            text="text",
-            source=self.stage_source,
-            x_offset=12,
-            y_offset=12,
-            text_align="left",
-            text_baseline="bottom",
-            text_font_size="11px",
-            text_font_style="bold",
-            background_fill_color="#ffffff",
-            background_fill_alpha=0.8,
-        )
-        self.figure.add_layout(self.cross_label)
-        self.figure.on_event(Tap, self._handler(self.on_tap))
-        # The map's title says how far the wells can be trusted (registered, estimated,
-        # unplaced: m5 §15 D4) and the plan's size, in a sentence a figure's own title
-        # cuts at its width: at 440 px (m5 §17.3) it was clipped, caveat and all
-        # (``/ui-check``, #443). The text is set on both from one place (``_draw_wells``);
-        # the figure's own title is hidden, a pane above it wraps the same words.
-        self.figure.title.visible = False
+        # The plate map is a component of its own (m5 §24.5): the page builds one and feeds it a
+        # drawing made from the controller's view, as a notebook feeds one from a run folder.
+        # Its sources, renderers and annotations keep the page's names (D14): the tests and
+        # ``/ui-check`` read them, and the figure is in the model tree for as long as the page
+        # is (FM-174). The figure's own title is hidden: it cuts a sentence at its width (at
+        # 440 px the caveat was clipped, ``/ui-check``, #443), and a pane above it wraps the
+        # same words (``_draw_wells``).
+        self.plate_map = PlateMap(height_px=FIGURE_HEIGHT_PX, title_visible=False)
+        plate_map = self.plate_map
+        self.figure = plate_map.figure
+        self.frame_source = plate_map.frame_source
+        self.frame_renderer = plate_map.frame_renderer
+        self.wells_source = plate_map.wells_source
+        self.fields_source = plate_map.fields_source
+        self.imaged_source = plate_map.imaged_source
+        self.route_source = plate_map.route_source
+        self.route_points = plate_map.route_points
+        self.stage_source = plate_map.stage_source
+        self.side_source = plate_map.side_source
+        self.a1_source = plate_map.a1_source
+        self.names = plate_map.names
+        self.cross_label = plate_map.cross_label
+        self.mapper = plate_map.mapper
+        self.colour_bar = plate_map.colour_bar
+        self.hover = plate_map.hover
+        # The imaged layer as the page last drew it (m5 §17.10.2, D13): the record's frames, or
+        # a scan's progress while one runs, which a redraw keeps (a refresh during a scan must
+        # not draw an older scan's record over it).
+        self._imaged_fields: tuple[MapField, ...] = ()
+        # What a select-mode tap changed, for the double-click it may be the first click of
+        # (m5 §24.5 D10): the selection and ``current`` from before it, ``None`` after any other
+        # tap. No clock: every ``DoubleTap`` comes after its own ``Tap`` (measured).
+        self._tap_undo: tuple[tuple[str, ...], str | None] | None = None
+        plate_map.on_tap(self._handler(self.on_tap))
+        plate_map.on_double_tap(self._handler(self.on_double_tap))
         self.map_title_text = _wrapped_text(
             width=None, extra={"font-weight": "bold", "font-size": "12px"}
         )
@@ -1388,6 +1297,11 @@ class PlatePageView:
         # first render, so that no model of the screen it replaces was ever built.
         self.show_step(opening_step(self._step_states))
         self.tick()
+
+    @property
+    def wells_renderer(self) -> Any:
+        """The map's wells glyph, a circle or a rect: swapped by the map with the plate's wells (D14)."""
+        return self.plate_map.wells_renderer
 
     # --- layout ---------------------------------------------------------------
 
@@ -2386,12 +2300,12 @@ class PlatePageView:
         # its view destroyed, and bokehjs's DataRange1d keeps the bounds of every view it
         # has had, so the map was framed on the union of the plates it had drawn and
         # neither Reset nor Refresh took the old ones out (#297, FM-174). Both are
-        # always on screen, side by side (m5 §17.2 D1).
-        map_column = pn.Column(
-            pn.Row(self.label_select, self.refresh_button),
-            self.map_title_text,
-            pn.pane.Bokeh(self.figure, sizing_mode="stretch_width"),
-            sizing_mode="stretch_width",
+        # always on screen, side by side (m5 §17.2 D1). The map's own root: its bar (the
+        # *Density of* select, *Refresh*, then *Whole plate*), the title and the figure, built
+        # once (m5 §24.5 D14).
+        map_column = self.plate_map.panel(
+            toolbar=[self.label_select, self.refresh_button],
+            above=[self.map_title_text],
         )
         # The image view's own root: its bar (the second STOP, *Snap*, *Live*, *Smoothing*, then
         # *Enlarge*), the figure, the note on the frame and the drive bar under it, so that the
@@ -2649,8 +2563,9 @@ class PlatePageView:
         # position to the server, and setting 0 after its objects changed scrolls it back.
         self.step_panel.scroll_position = 0
         self._style_steps()
-        # The map frames what the screen is about: the plate, or the plan's wells (D16).
-        self._draw_map_frame()
+        # The map frames what the screen is about: the plate, or the plan's wells (D16). A well
+        # the operator framed stays framed (m5 §24.5 D12).
+        self.plate_map.set_frame_wells(self._frame_wells())
         self._draw_cross(self._cross_xy)
 
     def _style_steps(self) -> None:
@@ -2907,14 +2822,29 @@ class PlatePageView:
         return True
 
     def on_tap(self, event: Any) -> None:
-        """A tap on the map: select the well under it, or (drive mode) drive to it, once.
+        """A tap on the map: show a scanned field's frame, select the well under it, or (drive mode) drive to it, once.
 
         A drive tap that falls on no well spends Drive all the same, and says so on the drive
         line (``DRIVE_MISSED``, #514 point 3): the refusal of a click that did reach a well is
         the message's, as it was. A tap in select mode clears an old answer of that line.
+
+        With Drive off, a tap on a field the map drew with a frame shows that frame and
+        selects nothing (m5 §24.5 D11); elsewhere it selects as before. A select-mode tap that
+        changed the selection keeps what it was in ``_tap_undo``, for the double-click it may
+        be the first click of (D10); every other tap empties it. The drive's path is the one
+        it was: a drive is never undone.
         """
         drive = bool(self.drive_toggle.value)
         side = str(self.side_select.value)
+        self._tap_undo = None
+        before: tuple[tuple[str, ...], str | None] = ((), None)
+        if not drive:
+            field = self.plate_map.field_at(float(event.x), float(event.y))
+            if field is not None:
+                self.drive_text.object = ""
+                self._show_field(field)
+                return
+            before = (self.page.selection, self.page.current)
         found: list[str | None] = []
         asked = self._try(
             lambda: found.append(
@@ -2929,8 +2859,49 @@ class PlatePageView:
                 self.drive_text.object = DRIVE_MISSED
         else:
             self.drive_text.object = ""
+            if asked and self.page.selection != before[0]:
+                self._tap_undo = before
         self.refresh()
         self.tick()
+
+    def on_double_tap(self, event: Any) -> None:
+        """A double-click on a well, after the map framed it: undo what its first click selected (m5 §24.5 D10).
+
+        Bokeh delivers a double-click as a ``Tap`` then a ``DoubleTap``: the ``Tap`` has
+        toggled the well already, and the operator asked to look at it, not to select it. A
+        first click that drove, showed a field or selected nothing left nothing to undo; a
+        drive is never repeated here.
+        """
+        undo = self._tap_undo
+        self._tap_undo = None
+        if undo is None:
+            return
+        selection, current = undo
+        if self._try(lambda: self.page.restore_selection(selection, current)):
+            self.refresh()
+            self.tick()
+
+    def _show_field(self, field: MapField) -> None:
+        """Show a scanned field's frame, read from the run folder with its cells' boxes (m5 §24.5 D11).
+
+        Never the camera's: the controller reads the file the scan wrote. A problem (the scan
+        changed since the map was drawn, a file that cannot be read) clears the view and says
+        why in its title. The camera's next frame replaces it, as it replaces a snap.
+        """
+        if field.frame is None:
+            return
+        answer = self.page.field_frame(field.well, field.name, field.frame)
+        if answer.image is None or answer.problem is not None:
+            self.image_view.clear(f"{field.well} {field.name}: {answer.problem}")
+            return
+        self.image_view.show(
+            answer.image,
+            bit_depth=0,
+            pixel_size_um=answer.pixel_size_um,
+            boxes=answer.boxes,
+            title=answer.title,
+            max_side_px=STILL_MAX_SIDE_PX,
+        )
 
     def on_refresh(self) -> None:
         """The *Refresh* button: forget the last outcome, then read the run document and the stand again.
@@ -3882,83 +3853,32 @@ class PlatePageView:
     def _draw_cross(self, xy_um: tuple[float, float] | None) -> None:
         """Draw the cross at ``xy_um``, or none, with the label of the well it is over.
 
-        The one place that sets ``stage_source``, so that ``x``, ``y`` and ``text`` are
-        set at once and of one length (a closed stand gives three empty lists). The label
-        is computed from the last drawn view, which is ``None`` before the first refresh
-        (the label is then empty): it never asks the controller for a new one (FM-145).
+        The map sets ``stage_source`` in one place (``PlateMap.draw_cross``), so that ``x``,
+        ``y`` and ``text`` are set at once and of one length (a closed stand gives three
+        empty lists). The label is computed from the last drawn view, which is ``None``
+        before the first refresh (the label is then empty): it never asks the controller for
+        a new one (FM-145).
         """
         self._cross_xy = xy_um
         view = self._view
         label = "" if view is None else stage_label(view.wells, view.pose, xy_um)
-        self._align_cross_label(xy_um)
-        self.stage_source.data = {
-            "x": [] if xy_um is None else [xy_um[0]],
-            "y": [] if xy_um is None else [xy_um[1]],
-            "text": [] if xy_um is None else [label],
-        }
+        self.plate_map.draw_cross(xy_um, label)
 
-    def _align_cross_label(self, xy_um: tuple[float, float] | None) -> None:
-        """Put the cross's label on the side of the cross that faces the frame's middle (m5 §17.12 D16).
-
-        Beside the right edge the label is drawn to the left of the cross, beside the top edge
-        below it: the label is a single point's, so its alignment is the layer's, set at each
-        draw. Without a frame or a position the defaults stand (up and to the right).
-        """
-        frame = self._frame_drawn
-        if xy_um is None or frame is None:
-            return
-        (x0, x1), (y0, y1) = frame
-        near_right = xy_um[0] > (x0 + x1) / 2.0
-        near_top = xy_um[1] > (y0 + y1) / 2.0
-        self.cross_label.text_align = "right" if near_right else "left"
-        self.cross_label.x_offset = -12 if near_right else 12
-        self.cross_label.text_baseline = "top" if near_top else "bottom"
-        self.cross_label.y_offset = -12 if near_top else 12
-
-    def _frame_outlines(self) -> list[tuple[float, float, float, float]]:
-        """The outlines the map is framed on for the screen shown (m5 §17.12 D16): the plan's wells, or the plate's.
+    def _frame_wells(self) -> tuple[str, ...]:
+        """The wells the map is framed on for the screen shown (m5 §17.12 D16): the plan's, or ``()`` for the plate.
 
         The Stand and Plate screens and the expert view frame the plate; the Wells, Scan and
         Results screens frame the wells of the plan the document holds, **even one that is not
-        usable** (an out-of-date plan is still the wells the operator laid out), and the plate when
-        none stands or none of its wells is on this plate. An operator's own zoom is Bokeh's, and
-        stops the range following until the toolbar's *Reset*; nothing here overrides it.
+        usable** (an out-of-date plan is still the wells the operator laid out), and the map
+        frames the plate when none stands or none of its wells is on this plate. An operator's
+        own zoom is Bokeh's, and stops the range following until the toolbar's *Reset* or
+        *Whole plate*; nothing here overrides it. A well the operator framed with a
+        double-click stays framed whatever this says (m5 §24.5 D12).
         """
         view = self._view
-        if view is None or not view.wells:
-            return []
-        planned = set(view.frame_wells)
-        if planned and not self.expert and self.step in ("wells", "scan", "results"):
-            chosen = [well for well in view.wells if well.well in planned]
-            if chosen:
-                return [_outline(well) for well in chosen]
-        return [_outline(well) for well in view.wells]
-
-    def _draw_map_frame(self) -> None:
-        """Set the frame's two points for the screen shown, when they changed (m5 §17.12 D16).
-
-        Called by every redraw of the wells and by every change of screen, never by the tick (it
-        reads the last view, FM-145). With no outline (no wells drawn) the frame is left as it
-        is: a frame of nothing is no frame. The margin is one pitch of the plate, from ``useq``
-        as the controller's sides use it; a plate with no spacing (a coverslip) falls back to
-        the size of its well.
-        """
-        outlines = self._frame_outlines()
-        view = self._view
-        if view is None or not outlines:
-            return
-        spacing_mm = useq.WellPlate.from_str(view.plate).well_spacing
-        pitch_um = max(spacing_mm) * 1000.0
-        if pitch_um <= 0.0:
-            pitch_um = max(max(abs(o[2] - o[0]), abs(o[3] - o[1])) for o in outlines)
-        frame = map_frame(outlines, pitch_um)
-        if frame == self._frame_drawn:
-            return
-        self._frame_drawn = frame
-        (x0, x1), (y0, y1) = frame
-        self.frame_source.data = {"x": [x0, x1], "y": [y0, y1]}
-        # The label's side depends on where the frame's middle is.
-        self._align_cross_label(self._cross_xy)
+        if view is None or self.expert or self.step not in ("wells", "scan", "results"):
+            return ()
+        return view.frame_wells
 
     def _shared_state(self) -> tuple[Any, ...]:
         """What the controller holds that every tab draws: compared, never rebuilt.
@@ -4014,39 +3934,15 @@ class PlatePageView:
                 self.orientation_select.value = view.orientation
             finally:
                 self._syncing_orientation = False
-        self._draw_wells()
-        self._echo_selection()
-        self.route_source.data = {
-            "x": [stop.x_um for stop in view.route],
-            "y": [stop.y_um for stop in view.route],
-            "order": [stop.order for stop in view.route],
-            "well": [stop.well for stop in view.route],
-            "tip": [
-                stop_tip(
-                    name=stop.name,
-                    order=stop.order,
-                    score=stop.score,
-                    measures=dict(stop.measures),
-                )
-                for stop in view.route
-            ],
-        }
-        plan = view.plan
-        fields = () if plan is None else plan.fields
-        width_um, height_um = (0.0, 0.0) if plan is None else plan.fov_um
-        self.fields_source.data = {
-            "x": [x_um for x_um, _y_um in fields],
-            "y": [y_um for _x_um, y_um in fields],
-            "w": [width_um] * len(fields),
-            "h": [height_um] * len(fields),
-        }
         if self._running != "scan":
             # A scan that goes draws its imaged fields from its progress (``_draw_imaged``),
             # and this redraw, another tab's end of a run or a click, must not draw an older
-            # scan's record over them (m5 §17.10.2). The end of the run calls this again,
-            # with no scan running: the layer is then the record's.
+            # scan's record over them (m5 §17.10.2): ``_draw_wells`` keeps the progress while
+            # one goes. The end of the run calls this again, with no scan running: the layer is
+            # then the record's.
             self._imaged_drawn = None
-            self._set_imaged(() if plan is None else plan.imaged, (width_um, height_um))
+        self._draw_wells()
+        self._echo_selection()
         self.checklist_text.object = "\n".join(
             {
                 "ok": f"✓ {item.slot}",
@@ -4205,89 +4101,30 @@ class PlatePageView:
         self.image_stop_button.visible = enlarged
 
     def _draw_wells(self) -> None:
+        """Draw the map from the last view: one drawing, given to the map (m5 §24.5 D14).
+
+        The drawing is ``plate_drawing``'s, for the *Density of* select and the screen's
+        frame. While a scan goes, the imaged layer is the one the page last drew from the
+        progress (``_draw_imaged``), never the record's, which is an older scan's (m5
+        §17.10.2): a redraw (another tab's end of a run, a click) keeps it.
+        """
         view = self._view
         if view is None:
             return
-        label = self.label_select.value
-        values = [
-            math.nan
-            if label is None or w.per_mm2 is None or label not in w.per_mm2
-            else w.per_mm2[label]
-            for w in view.wells
-        ]
-        self._ensure_renderer(bool(view.wells[0].circular) if view.wells else True)
-        self.wells_source.data = {
-            "name": [w.well for w in view.wells],
-            "x": [w.center_um[0] for w in view.wells],
-            "y": [w.center_um[1] for w in view.wells],
-            "r": [w.size_um[0] / 2.0 for w in view.wells],
-            "w": [w.size_um[0] for w in view.wells],
-            "h": [w.size_um[1] for w in view.wells],
-            "angle": [math.radians(w.rotation_deg) for w in view.wells],
-            "value": values,
-            "outline": [
-                _SELECTED_OUTLINE if w.selected else _PLAIN_OUTLINE for w in view.wells
-            ],
-            "outline_width": [3 if w.selected else 1 for w in view.wells],
-            "tip": [_tip(w, label) for w in view.wells],
-        }
-        known = [v for v in values if math.isfinite(v)]
-        self.mapper.low = 0.0
-        self.mapper.high = max(known) if known and max(known) > 0.0 else 1.0
-        # The bar says which class its colours count: the select's, so that a change of the
-        # select, which draws the wells again, changes it too (m5 §17.4.5).
-        self.colour_bar.title = colour_bar_title(label) or None
-        self.names.visible = len(view.wells) <= NAMES_UP_TO_WELLS
-        self.side_source.data = {
-            "x": [side.x_um for side in view.sides],
-            "y": [side.y_um for side in view.sides],
-            "text": [side.text for side in view.sides],
-            "angle": [side.angle_deg for side in view.sides],
-        }
-        a1 = [w for w in view.wells if w.well == "A1"]
-        self.a1_source.data = {
-            "x": [w.center_um[0] for w in a1],
-            "y": [w.center_um[1] for w in a1],
-            "text": [w.well for w in a1],
-        }
-        # Where the wells are drawn is only as good as the registration: say which map it is
-        # (registered, seed, estimated or unplaced, m5 §15 D4). The scan plan's suffix is
-        # where a plan too large to draw says so (m5 §14.3).
-        title = map_title(view.plate, view.pose) + plan_title(view.plan)
-        self.figure.title.text = title
-        self.map_title_text.object = title
-        # The frame before the cross: the label's side is the frame's (D16).
-        self._draw_map_frame()
+        drawing = plate_drawing(
+            view, label=self.label_select.value, frame_wells=self._frame_wells()
+        )
+        if self._running == "scan":
+            drawing = replace(drawing, imaged=self._imaged_fields)
+        self._imaged_fields = drawing.imaged
+        self.plate_map.draw(drawing)
+        # Where the wells are drawn is only as good as the registration: the title says which
+        # map it is (m5 §15 D4), wrapped above the figure, whose own title is hidden.
+        self.map_title_text.object = drawing.title
         # The cross's label names a well of *this* view: a registration that moved the wells
-        # relabels it now, from the position last drawn, and reads nothing (FM-145).
+        # relabels it now, from the position last drawn, and reads nothing (FM-145). After the
+        # frame: the label's side is the frame's (D16).
         self._draw_cross(self._cross_xy)
-
-    def _ensure_renderer(self, circular: bool) -> None:
-        """Round wells are circles and square ones rectangles: swap the glyph when the plate changes."""
-        if self._circular == circular and self.wells_renderer is not None:
-            return
-        if self.wells_renderer is not None:
-            self.figure.renderers.remove(self.wells_renderer)
-        fill = {"field": "value", "transform": self.mapper}
-        common: dict[str, Any] = {
-            "source": self.wells_source,
-            "fill_color": fill,
-            "fill_alpha": 0.85,
-            "line_color": "outline",
-            "line_width": "outline_width",
-        }
-        if circular:
-            renderer = self.figure.circle(x="x", y="y", radius="r", **common)
-        else:
-            renderer = self.figure.rect(
-                x="x", y="y", width="w", height="h", angle="angle", **common
-            )
-        renderer.level = "underlay"
-        # The wells' and the route's circles: the frame renderer (`self.frame_renderer`) is the
-        # map's own and stays in no hover's list (FM-174).
-        self.hover.renderers = [renderer, self.route_points]
-        self.wells_renderer = renderer
-        self._circular = circular
 
     def _draw_problems(self) -> None:
         self.problems_text.object = "\n".join(
@@ -5305,19 +5142,13 @@ class PlatePageView:
         if done == self._imaged_drawn or plan is None:
             return
         self._imaged_drawn = done
-        self._set_imaged(fields[:done], plan.fov_um)
-
-    def _set_imaged(
-        self, centres: Sequence[tuple[float, float]], fov_um: tuple[float, float]
-    ) -> None:
-        """The imaged fields' source set whole, ``fov_um`` wide and high at each centre (m5 §17.10.2)."""
-        width_um, height_um = fov_um
-        self.imaged_source.data = {
-            "x": [x_um for x_um, _y_um in centres],
-            "y": [y_um for _x_um, y_um in centres],
-            "w": [width_um] * len(centres),
-            "h": [height_um] * len(centres),
-        }
+        # The plan's fields with the plan's camera and no frame (D13): a field drawn from the
+        # progress has no frame to show yet, and a click on it selects as on its well.
+        shape = _layer_shape(plan.field_shape, plan.fov_um)
+        self._imaged_fields = tuple(
+            MapField(x_um, y_um, shape) for x_um, y_um in fields[:done]
+        )
+        self.plate_map.draw_imaged(self._imaged_fields)
 
     def _draw_wells_scan_buttons(self) -> None:
         """Which of *Lay out the fields* and *Start the scan* is disabled, and the reason beside each (m5 §11.2, §17.4.3, §17.4.4).

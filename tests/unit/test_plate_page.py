@@ -1542,7 +1542,10 @@ def test_every_handler_the_page_registers_is_guarded(page: PlatePage) -> None:
         for watchers in by_name.values()
         for watcher in watchers
     ]
-    registered += view.figure._event_callbacks["tap"]
+    # The map's own Tap and DoubleTap handlers are the component's (``PlateMap.tap``): the
+    # page's are the callbacks it gave the map (m5 §24.5 D14).
+    registered += view.plate_map._tap_callbacks
+    registered += view.plate_map._double_tap_callbacks
     # Panel registers watchers of its own on the same widgets: ours are the functions
     # of this module, which `functools.wraps` leaves a `__wrapped__` on.
     ours = [
@@ -1955,6 +1958,8 @@ def _scan_plan_result(
         overlap=0.1,
         clip_to_well=True,
     )
+    # The camera is the field of view's own: a frame of 1 µm pixels, ``fov_um`` wide and high,
+    # so that the map's rectangle (the camera's frame, m5 §24.5) is ``fov_um``.
     return ScanPlanResult(
         plate_plan=plate_plan,
         wells=wells,
@@ -1962,7 +1967,7 @@ def _scan_plan_result(
         pixel_size_um=1.0,
         matrix_um_per_px=((1.0, 0.0), (0.0, -1.0)),
         matrix_source="parameter",
-        image_shape_px=(512, 512),
+        image_shape_px=(int(fov_um[1]), int(fov_um[0])),
         fov_um=fov_um,
         overlap=0.1,
         rows=2,
@@ -1980,11 +1985,12 @@ def test_the_map_draws_a_rectangle_for_each_planned_field_and_the_title_says_so(
     _seed(run_doc, "scan-plan", "scan-plan", result)
     view = PlatePageView(page)
     data = view.fields_source.data
-    # Width and height are the field of view's own two sides, in the plan's order.
+    # Width and height are the camera's frame's two sides, in the plan's order, unturned.
     assert data["x"] == [f.x_um for f in result.fields]
     assert data["y"] == [f.y_um for f in result.fields]
     assert data["w"] == [600.0] * 12
     assert data["h"] == [400.0] * 12
+    assert data["angle"] == [0.0] * 12
     assert view.figure.title.text == (
         _unplaced_title("96-well") + "; scan plan: 12 fields in 3 wells"
     )
@@ -2014,7 +2020,7 @@ def test_a_plan_over_the_bound_draws_no_field_and_the_title_says_why(
     )
     _seed(run_doc, "scan-plan", "scan-plan", big)
     view = PlatePageView(page)
-    assert view.fields_source.data == {"x": [], "y": [], "w": [], "h": []}
+    assert view.fields_source.data == {"x": [], "y": [], "w": [], "h": [], "angle": []}
     assert view.figure.title.text.endswith(
         "; scan plan: 5001 fields in 3 wells, too many to draw (over 5000)"
     )
@@ -2041,7 +2047,7 @@ def test_a_stale_or_missing_plan_clears_the_fields_on_the_next_refresh(
     else:
         run_doc.unlink()
     view.refresh()
-    assert view.fields_source.data == {"x": [], "y": [], "w": [], "h": []}
+    assert view.fields_source.data == {"x": [], "y": [], "w": [], "h": [], "angle": []}
     assert "scan plan" not in view.figure.title.text
 
 

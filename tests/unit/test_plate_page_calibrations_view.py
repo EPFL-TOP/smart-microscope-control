@@ -1287,7 +1287,7 @@ def test_the_new_widgets_are_in_the_block_once_and_the_guard_test_walks_the_new_
             view.calibrations_input
         )
     ] == [view.objective_in_place_text, *new]
-    assert not any(isinstance(o, plate_page.figure) for o in view.offsets_box.select())
+    assert not any(isinstance(o, pn.pane.Bokeh) for o in view.offsets_box.select())
     # The button's text is its `label=`, and its click goes through the page's guard.
     assert view.offsets_calibrate_button.label == ANOTHER
     ours = [

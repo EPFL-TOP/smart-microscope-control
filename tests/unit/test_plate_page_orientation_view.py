@@ -136,7 +136,9 @@ def test_the_map_labels_the_stands_sides_and_a1(make_view: Any) -> None:
     # The frame holds a pitch of margin around the wells, so the labels, half a pitch
     # outside them, are inside it (m5 §17.12 D16): no glyph of their own is needed, and none
     # reads the sides' source any more.
-    (x0, x1), (y0, y1) = view._frame_drawn
+    frame = view.plate_map._frame_drawn
+    assert frame is not None
+    (x0, x1), (y0, y1) = frame
     for x, y in sides.values():
         assert x0 < x < x1
         assert y0 < y < y1
