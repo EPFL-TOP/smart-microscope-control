@@ -514,7 +514,9 @@ def test_the_cross_label_is_drawn_away_from_the_frames_nearer_edge(
     # `over A12` was cut at the right edge of the map (the owner's walk): beside the right
     # edge the label goes to the left of the cross, beside the top edge below it.
     view = PlatePageView(page)
-    (x0, x1), (y0, y1) = view._frame_drawn
+    frame = view.plate_map._frame_drawn
+    assert frame is not None
+    (x0, x1), (y0, y1) = frame
     label = view.cross_label
 
     view._draw_cross((x1 - 10.0, y1 - 10.0))

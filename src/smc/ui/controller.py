@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import queue
+import struct
 import threading
 import time
 import weakref
@@ -37,6 +38,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeVar, cast
 
 import numpy as np
 import numpy.typing as npt
+import tifffile
 import useq
 from pydantic import BaseModel, ValidationError
 
@@ -111,6 +113,7 @@ from smc.plugins.scan_plan.wells import parse_wells
 from smc.plugins.slots import (
     IMAGE_SIDES,
     CameraCalibration,
+    CellsResult,
     DensityResult,
     ImageSide,
     ObjectiveOffsetsResult,
@@ -123,6 +126,8 @@ from smc.plugins.slots import (
     WellGeometry,
     WellRef,
     holder_estimate,
+    load_cells,
+    load_frame,
     normalise_well,
     well_geometry,
 )
@@ -138,7 +143,7 @@ from smc.run.files import (
     write_atomically,
 )
 from smc.selection import SelectionError, registry
-from smc.ui.frames import Frame
+from smc.ui.frames import Box, Frame
 from smc.ui.guide import (
     ASSUMED_LINE_CHARS,
     CALIBRATE_NAMES_NONE,
@@ -224,6 +229,8 @@ from smc.ui.guide import (
     walls_centres_problem,
     walls_square_wells,
 )
+from smc.ui.plate_drawing import FieldShape, field_shape
+from smc.ui.scan_drawing import cell_boxes
 from smc.ui.selection import AlgorithmChoice
 
 if TYPE_CHECKING:
@@ -234,6 +241,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "CALIBRATE_FIELDS",
+    "FIELD_SCAN_CHANGED",
     "JOG_WALL_MARGIN_UM",
     "KEY_PARAMS",
     "LIVE_PERIOD_S",
@@ -245,7 +253,9 @@ __all__ = [
     "ChainEnd",
     "ChainStatus",
     "CheckItem",
+    "FieldFrame",
     "HeldCalibration",
+    "ImagedFrame",
     "LoadedPreset",
     "OffsetsOffer",
     "OffsetsPlanView",
@@ -567,6 +577,13 @@ class PlanLayer:
     the two figures. ``imaged`` are the ``(x_um, y_um)``
     of the plan's fields the usable ``scan`` of this plan holds a frame for, ``()`` while
     there is none, for a dry run, and past ``MAP_FIELDS_UP_TO`` as ``fields`` are.
+
+    The map draws each field as its camera's frame (m5 §24.5, D13): ``field_shape`` is the
+    plan's camera, and ``frame_shape`` the usable scan's (FM-124: the frames were taken with
+    the scan's camera, not the plan's copy of it), each ``None`` when the matrix gives no
+    rectangle. ``frames`` are the usable scan's frames at their readbacks with their index,
+    ``()`` while there is none, when the plan is not drawn, and past ``MAP_FIELDS_UP_TO``
+    frames (FM-140).
     """
 
     count: int
@@ -578,6 +595,50 @@ class PlanLayer:
     estimate_s: float | None = None
     estimate_without_autofocus_s: float | None = None
     imaged: tuple[tuple[float, float], ...] = ()
+    field_shape: FieldShape | None = None
+    frames: tuple[ImagedFrame, ...] = ()
+    frame_shape: FieldShape | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ImagedFrame:
+    """A frame of the usable scan as the map draws it (m5 §24.5): where it was taken and which it is.
+
+    ``index`` is the frame's place in ``ScanResult.frames``, as ``Cell.frame`` is; ``x_um``
+    and ``y_um`` are the stage's readback, where the frame was taken, not the plan's target.
+    """
+
+    index: int
+    well: str
+    name: str
+    x_um: float
+    y_um: float
+
+
+@dataclass(frozen=True, slots=True)
+class FieldFrame:
+    """A scanned field's frame read back from the run folder, for the image view (m5 §24.5 D11).
+
+    ``image`` is the file's pixels, ``None`` with a ``problem`` (why it is not shown, never
+    an exception); ``pixel_size_um`` is the scan's; ``boxes`` are its cells', and ``title``
+    names the field and says what the cells record gave.
+    """
+
+    image: npt.NDArray[Any] | None
+    pixel_size_um: float
+    title: str
+    boxes: tuple[Box, ...] = ()
+    problem: str | None = None
+
+
+#: What a click on a field says when the run document's scan is not the one the map drew
+#: (m5 §24.5 D11, FM-177): the frame at that index is another field's, or there is none.
+FIELD_SCAN_CHANGED = "the scan has changed since the map was drawn: press Refresh"
+
+
+def _field_problem(problem: str, title: str) -> FieldFrame:
+    """A field's frame that is not shown, and why (D11): no pixels, an unknown pixel size."""
+    return FieldFrame(image=None, pixel_size_um=0.0, title=title, problem=problem)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1756,6 +1817,14 @@ def _plan_layer(
         if drawn and scan is not None
         else frozenset[str]()
     )
+    frames = (
+        tuple(
+            ImagedFrame(index, f.well, f.name, f.x_um, f.y_um)
+            for index, f in enumerate(scan.frames)
+        )
+        if drawn and scan is not None and len(scan.frames) <= MAP_FIELDS_UP_TO
+        else ()
+    )
     return PlanLayer(
         count=count,
         wells=len(plan.wells),
@@ -1766,6 +1835,13 @@ def _plan_layer(
         estimate_s=plan.estimate_s,
         estimate_without_autofocus_s=plan.estimate_without_autofocus_s,
         imaged=tuple((f.x_um, f.y_um) for f in plan.fields if f.name in framed),
+        field_shape=field_shape(plan.matrix_um_per_px, plan.image_shape_px),
+        frames=frames,
+        frame_shape=(
+            None
+            if scan is None
+            else field_shape(scan.matrix_um_per_px, scan.image_shape_px)
+        ),
     )
 
 
@@ -2643,6 +2719,94 @@ class PlatePage:
             if well in self.selection:
                 self.current = well
         return well
+
+    def restore_selection(self, selection: Sequence[str], current: str | None) -> None:
+        """Give back a selection and its ``current`` as they were (m5 §24.5 D10): a double-click's undo of its first click.
+
+        Each well is named as the plate names it; ``current`` is kept only when it is in the
+        restored selection, as every other change of the selection keeps it (m5 §11.1).
+
+        Raises:
+            ValueError: A well is not on the plate (another tab chose another plate between
+                the two clicks); the selection and ``current`` are as they were.
+        """
+        names = tuple(self._on_plate(well) for well in selection)
+        self.selection = names
+        self.current = current if current in names else None
+
+    def field_frame(self, well: str, name: str, index: int) -> FieldFrame:
+        """The frame of a scanned field the map drew, read from the run folder with its cells' boxes (m5 §24.5 D11).
+
+        The run document is read again and its usable ``scan`` taken: the frame at ``index``
+        must still be ``well`` and ``name``, or the map was drawn from another scan (FM-177),
+        and the answer says to press *Refresh*. The pixels are the file's (``load_frame``),
+        never the camera's. Every failure is a ``problem``, never an exception: a frame file
+        and a cells file are data (FM-125). It reads files on a click, never at a tick
+        (FM-145).
+        """
+        title = f"{well} {name}"
+        doc, unreadable = self._document()
+        if unreadable is not None:
+            return _field_problem(f"run document: {unreadable}", title)
+        problems: list[str] = []
+        scan: ScanResult | None = self._slot(doc, "scan", ScanResult, problems)
+        if (
+            scan is None
+            or not 0 <= index < len(scan.frames)
+            or (scan.frames[index].well, scan.frames[index].name) != (well, name)
+        ):
+            return _field_problem(FIELD_SCAN_CHANGED, title)
+        frame = scan.frames[index]
+        run_dir = self.run_doc.parent
+        try:
+            image = load_frame(run_dir, frame)
+        except (OSError, ValueError, tifffile.TiffFileError, struct.error) as exc:
+            # ``TiffFileError`` is a ``ValueError`` only from tifffile 2026, and a file cut
+            # inside its header raises ``struct.error`` (as ``smc.data``'s ``Scan.image``).
+            return _field_problem(
+                f"its frame file could not be read: {_one_line(exc)}", title
+            )
+        if image.ndim != 2 or image.dtype not in (np.uint8, np.uint16):
+            return _field_problem(
+                f"its frame file holds {image.dtype} pixels of shape {image.shape}, "
+                f"not a 2-D 8- or 16-bit frame",
+                title,
+            )
+        boxes, cells_note = self._field_cells(doc, run_dir, index)
+        return FieldFrame(
+            image=image,
+            pixel_size_um=scan.pixel_size_um,
+            title=f"{title}; {cells_note}",
+            boxes=boxes,
+        )
+
+    def _field_cells(
+        self, doc: RunDocument, run_dir: Path, index: int
+    ) -> tuple[tuple[Box, ...], str]:
+        """The boxes of frame ``index``'s cells and what the title says of them (D11).
+
+        ``<n> cells`` from the usable ``cells`` record, ``no cells record`` when the document
+        has none, ``cells not read: <why>`` when it has one that cannot be used or read.
+        """
+        if doc.provider("cells") is None:
+            return (), "no cells record"
+        reason = self._unusable(doc, "cells")
+        if reason is not None:
+            return (), f"cells not read: {page_words(reason)}"
+        problems: list[str] = []
+        result: CellsResult | None = self._slot(doc, "cells", CellsResult, problems)
+        if result is None:
+            why = problems[0] if problems else "the record holds no result"
+            return (), f"cells not read: {why}"
+        try:
+            cells = load_cells(run_dir, result)
+        except ValueError as exc:
+            return (), f"cells not read: {_one_line(exc)}"
+        mine = [cell for cell in cells if cell.frame == index]
+        count = len(mine)
+        return cell_boxes(
+            mine, result.classes
+        ), f"{count} cell{'' if count == 1 else 's'}"
 
     def goto(self, well: str, side: str = "centre") -> None:
         """Run ``goto-well`` for ``well``: through the registered plate, or to the holder's estimate.

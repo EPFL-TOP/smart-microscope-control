@@ -222,11 +222,12 @@ def _pane_uses(tree: ast.AST) -> list[tuple[str, ast.AST | None]]:
 def test_the_page_builds_its_panes_from_text_pane_bokeh_and_the_one_html_pane() -> None:
     """A ``Str`` built anywhere in the UI package would leak: only the figures and the file links are not text.
 
-    ``plate_page.py`` imports Panel (as ``pn``); what it takes from ``pn.pane`` is exactly the
-    map's Bokeh figure, ``files_text`` (the one HTML pane, m5 §17.12 D21, whose every text
-    ``files_html`` escapes) and ``Str`` as the base class of ``TextPane``. ``image_view.py``
-    (m5 §24.3, #631) is the one other module that imports Panel, and what it takes is the image's
-    Bokeh figure: it builds no text pane (a box's text is canvas text, FM-139). Any other use of
+    ``plate_page.py`` imports Panel (as ``pn``); what it takes from ``pn.pane`` is exactly
+    ``files_text`` (the one HTML pane, m5 §17.12 D21, whose every text ``files_html`` escapes)
+    and ``Str`` as the base class of ``TextPane``. ``image_view.py`` (m5 §24.3, #631) and
+    ``plate_map.py`` (m5 §24.5, #680) are the two other modules that import Panel, and what each
+    takes is its own Bokeh figure: neither builds a text pane (a box's text and the map's labels
+    are canvas text, FM-139). Any other use of
     ``pn.pane`` (a variable, ``getattr``, ``pn.pane.markup``) is a different list, no module of
     the package imports a Panel name another way (``from panel.pane import Str``, ``import panel
     as p``), ``Str`` is not a name anywhere else, and none builds a ``StaticText`` widget (Panel
@@ -235,9 +236,11 @@ def test_the_page_builds_its_panes_from_text_pane_bokeh_and_the_one_html_pane() 
     modules = sorted(UI_FOLDER.glob("*.py"))
     assert UI_FOLDER / "plate_page.py" in modules
     assert UI_FOLDER / "image_view.py" in modules
+    assert UI_FOLDER / "plate_map.py" in modules
     allowed = {
-        "plate_page.py": ["pn.pane.Bokeh", "pn.pane.HTML", "pn.pane.Str"],
+        "plate_page.py": ["pn.pane.HTML", "pn.pane.Str"],
         "image_view.py": ["pn.pane.Bokeh"],
+        "plate_map.py": ["pn.pane.Bokeh"],
     }
     for module in modules:
         source = module.read_text(encoding="utf-8")
