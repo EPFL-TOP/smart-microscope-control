@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from typing import cast
 
 import pytest
-from pymmcore_plus import CMMCorePlus
+from pymmcore_plus import CMMCorePlus, DeviceType
 from test_mm_channels import fake_clock
 
 from smc import drive
@@ -24,6 +24,7 @@ from smc.hardware import Microscope
 from smc.hardware.capabilities import (
     XY,
     Autofocus,
+    Condenser,
     FocusReference,
     FocusStabilized,
     FocusStep,
@@ -44,9 +45,9 @@ from smc.hardware.errors import (
     SafetyRefusedError,
 )
 from smc.hardware.microscope import MicroscopeState, autofocus_known, describe_autofocus
-from smc.hardware.profile import Profile
+from smc.hardware.profile import CondenserSection, Profile
 from smc.hardware.roles import Role
-from smc.testing import FakeCore
+from smc.testing import FakeCore, FakeDevice, FakeProperty
 
 TWENTY_X = "Nikon 20X Plan Fluor ELWD"
 TEN_X = "Nikon 10X S Fluor"
@@ -1723,3 +1724,218 @@ def test_set_autofocus_offset_in_dry_run_says_where_it_is() -> None:
     )
     assert [line for line in sent if line.startswith("setAutoFocusOffset")] == []
     assert here == 8141.0
+
+
+# --- the condenser that follows the objective (m2 §14.8, #628) --------------------
+
+FORTY_X = "Nikon 40X Plan Fluor ELWD"
+CONDENSER_LABELS = ("1-OPEN", "2-Ph1", "3-", "4-", "5-", "6-Shutter", "7-N2")
+CONDENSER_MAP = {TEN_X: "2-Ph1", FORTY_X: "7-N2"}
+
+
+def _condensed(*, dry_run: bool = False, mapped: bool = True) -> Microscope:
+    """The demo-like stand with a State device ``Condenser`` at ``1-OPEN``."""
+    device = FakeDevice(
+        "Condenser",
+        DeviceType.State,
+        properties={
+            "State": FakeProperty("0"),
+            "Label": FakeProperty("1-OPEN", allowed=CONDENSER_LABELS),
+        },
+        state_labels=CONDENSER_LABELS,
+    )
+    profile = Profile.demo()
+    if mapped:
+        profile = profile.model_copy(
+            update={
+                "condenser": CondenserSection(
+                    for_objective=dict(CONDENSER_MAP), measured="test"
+                )
+            }
+        )
+    return Microscope.from_core(
+        cast("CMMCorePlus", FakeCore.demo_like(extra_devices=(device,))),
+        profile,
+        dry_run=dry_run,
+    )
+
+
+class StuckCondenser:
+    """A condenser that reads ``at`` whatever it is asked: one that did not turn."""
+
+    def __init__(self, at: str = "1-OPEN") -> None:
+        self.at = at
+        self.selected: list[str] = []
+
+    def labels(self) -> list[str]:
+        return list(CONDENSER_LABELS)
+
+    def current(self) -> str:
+        return self.at
+
+    def select(self, label: str) -> str:
+        self.selected.append(label)
+        return self.at
+
+    def for_objective(self, objective: str) -> str | None:
+        return CONDENSER_MAP.get(objective)
+
+
+def test_set_condenser_says_where_it_is() -> None:
+    microscope = _condensed()
+    try:
+        result = drive.set_condenser(microscope, "2-Ph1")
+        here = microscope.require(Condenser).current()
+    finally:
+        microscope.close()
+
+    # The profile's position for the 10x is the one set: no clause.
+    assert result == DriveResult("condenser '2-Ph1'")
+    assert here == "2-Ph1"
+
+
+def test_set_condenser_says_although_when_it_reads_another_position() -> None:
+    microscope = _condensed()
+    stuck = StuckCondenser()
+    microscope.override(Condenser, stuck)
+    try:
+        result = drive.set_condenser(microscope, "7-N2")
+    finally:
+        microscope.close()
+
+    assert stuck.selected == ["7-N2"]
+    assert result == DriveResult(
+        "condenser '1-OPEN', although '7-N2' was asked; the profile's position for "
+        f"objective '{TEN_X}' is '2-Ph1'",
+        reached=False,
+    )
+
+
+def test_set_condenser_in_dry_run_says_what_it_would_set() -> None:
+    microscope = _condensed(dry_run=True)
+    try:
+        _fake(microscope).log.clear()
+        result = drive.set_condenser(microscope, "2-Ph1")
+        sent = list(_fake(microscope).log)
+        here = microscope.require(Condenser).current()
+    finally:
+        microscope.close()
+
+    assert result == DriveResult(
+        "[dry-run] would set the condenser to '2-Ph1'; it is at '1-OPEN'"
+    )
+    assert sent == []
+    assert here == "1-OPEN"
+
+
+def test_set_condenser_names_the_objectives_position_when_it_differs() -> None:
+    microscope = _condensed()
+    try:
+        differs = drive.set_condenser(microscope, "7-N2")
+        # An objective that cannot be read drops the clause: the set was made.
+        _fake(microscope).failing["Objective"] = RuntimeError("no answer")
+        unread = drive.set_condenser(microscope, "6-Shutter")
+        _fake(microscope).failing.clear()
+    finally:
+        microscope.close()
+
+    assert differs == DriveResult(
+        f"condenser '7-N2'; the profile's position for objective '{TEN_X}' is '2-Ph1'"
+    )
+    assert unread == DriveResult("condenser '6-Shutter'")
+
+
+def test_set_condenser_on_a_stand_without_one_names_the_role(
+    fake_microscope: Microscope,
+) -> None:
+    with pytest.raises(CapabilityMissingError, match="condenser"):
+        drive.set_condenser(fake_microscope, "2-Ph1")
+
+
+def test_set_objective_says_where_the_condenser_is() -> None:
+    microscope = _condensed()
+    try:
+        forty = drive.set_objective(microscope, FORTY_X, confirm=True)
+        twenty = drive.set_objective(microscope, TWENTY_X, confirm=True)
+    finally:
+        microscope.close()
+
+    assert forty == DriveResult(f"objective '{FORTY_X}'; the condenser is at '7-N2'")
+    assert twenty == DriveResult(
+        f"objective '{TWENTY_X}'; the condenser is at '7-N2' (the profile names no "
+        "position for this objective)"
+    )
+
+
+def test_set_objective_says_when_the_condenser_could_not_be_read() -> None:
+    microscope = _condensed()
+    try:
+        drive.set_objective(microscope, FORTY_X, confirm=True)
+        # The 20x has no position in the map: the turn reads nothing of the
+        # condenser, and the text's own read is the one that fails.
+        _fake(microscope).failing["Condenser"] = RuntimeError("no answer")
+        result = drive.set_objective(microscope, TWENTY_X, confirm=True)
+        _fake(microscope).failing.clear()
+    finally:
+        microscope.close()
+
+    assert result == DriveResult(
+        f"objective '{TWENTY_X}'; the condenser could not be read (condenser: "
+        "getStateLabel('Condenser') failed (no answer); check the device: power, "
+        "cable, another program holding it)"
+    )
+
+
+def test_set_objective_is_not_reached_when_the_condenser_did_not_follow() -> None:
+    microscope = _condensed()
+    stuck = StuckCondenser()
+    microscope.override(Condenser, stuck)
+    try:
+        result = drive.set_objective(microscope, FORTY_X, confirm=True)
+        here = microscope.require(ObjectiveTurret).current()
+    finally:
+        microscope.close()
+
+    assert stuck.selected == ["7-N2"]
+    assert here == FORTY_X
+    assert result == DriveResult(
+        f"objective '{FORTY_X}'; the condenser reads '1-OPEN', although '7-N2' "
+        "follows this objective",
+        reached=False,
+    )
+
+
+def test_set_objective_in_dry_run_says_the_condenser_it_would_set() -> None:
+    microscope = _condensed(dry_run=True)
+    try:
+        _fake(microscope).log.clear()
+        forty = drive.set_objective(microscope, FORTY_X, confirm=True)
+        twenty = drive.set_objective(microscope, TWENTY_X, confirm=True)
+        sent = list(_fake(microscope).log)
+    finally:
+        microscope.close()
+
+    assert forty == DriveResult(
+        f"[dry-run] would turn to '{FORTY_X}' and set the condenser to '7-N2'; the "
+        f"turret is at '{TEN_X}', the condenser at '1-OPEN'"
+    )
+    # The condenser's words only when a position is named.
+    assert twenty == DriveResult(
+        f"[dry-run] would turn to '{TWENTY_X}'; the turret is at '{TEN_X}'"
+    )
+    assert [line for line in sent if line.startswith("setStateLabel")] == []
+
+
+def test_set_objective_without_a_condenser_map_says_nothing_of_it() -> None:
+    for dry_run in (False, True):
+        microscope = _condensed(dry_run=dry_run, mapped=False)
+        try:
+            result = drive.set_objective(microscope, FORTY_X, confirm=True)
+        finally:
+            microscope.close()
+        expected = (
+            f"[dry-run] would turn to '{FORTY_X}'; the turret is at '{TEN_X}'"
+            if dry_run
+            else f"objective '{FORTY_X}'"
+        )
+        assert result == DriveResult(expected)

@@ -51,6 +51,7 @@ from smc.drive import (
     read_autofocus_offset,
     read_in_range,
     set_autofocus_offset,
+    set_condenser,
     set_objective,
     switch_light,
     xy_text,
@@ -62,6 +63,7 @@ from smc.hardware.backends.mm import as_hardware_errors
 from smc.hardware.capabilities import (
     Autofocus,
     Camera,
+    Condenser,
     LightSource,
     ObjectiveOffset,
     ObjectiveTurret,
@@ -1705,7 +1707,13 @@ light_app = typer.Typer(
     no_args_is_help=True,
     rich_markup_mode="rich",
 )
+condenser_app = typer.Typer(
+    help="The condenser's turret: read, list, set.",
+    no_args_is_help=True,
+    rich_markup_mode="rich",
+)
 app.add_typer(objective_app, name="objective")
+app.add_typer(condenser_app, name="condenser")
 app.add_typer(autofocus_app, name="autofocus")
 app.add_typer(light_app, name="light")
 
@@ -1919,11 +1927,14 @@ def objective_set(
     dry_run: DryRunOption = False,
     profile: ProfileOption = DEMO_NAME,
 ) -> None:
-    """Turn the turret to an objective; refused without --confirm.
+    r"""Turn the turret to an objective; refused without --confirm.
 
     A turn switches an engaged autofocus off and does not engage it again: the
     new objective's offset is not known. The stand may change the autofocus
     offset across a turn; the text says so.
+
+    When the profile names a condenser position for the objective (\[condenser]
+    for_objective), the condenser follows, and the text says where it is.
     """
     _drive_command(
         ctx,
@@ -1934,6 +1945,79 @@ def objective_set(
         force_hint=_CONFIRM_HINT,
         # The facade checks the confirmation, then the label: an unknown label
         # sent nothing, and is the operator's to fix.
+        refusals=(ValueError,),
+    )
+
+
+@condenser_app.command("get")
+def condenser_get(ctx: typer.Context, profile: ProfileOption = DEMO_NAME) -> None:
+    """Print the condenser's position, as its turret names it."""
+    with _Reported(ctx), Microscope.open(profile) as microscope:
+        label = microscope.require(Condenser).current()
+    _say(f"condenser {label!r}")
+
+
+@condenser_app.command("list")
+def condenser_list(ctx: typer.Context, profile: ProfileOption = DEMO_NAME) -> None:
+    r"""Print the condenser's labels in position order, the current one and the objectives each follows.
+
+    Then a line for each entry of the profile's \[condenser] for_objective that
+    names an objective the turret does not have, or a position the condenser
+    does not have: a typo there leaves an objective under the wrong module.
+    """
+    with _Reported(ctx), Microscope.open(profile) as microscope:
+        condenser = microscope.require(Condenser)
+        labels = condenser.labels()
+        current = condenser.current()
+        mapping = microscope.profile.condenser.for_objective
+        turret = microscope.get(ObjectiveTurret)
+        objectives = None if turret is None else turret.labels()
+    for label in labels:
+        line = repr(label)
+        if label == current:
+            line += "  (current)"
+        for objective, position in mapping.items():
+            if position == label:
+                line += f"  for {objective!r}"
+        _say(line)
+    for objective, position in mapping.items():
+        if objectives is not None and objective not in objectives:
+            _say(
+                f"{objective!r} is in the profile's [condenser] for_objective but "
+                "not on the objective turret: check the label"
+            )
+        if position not in labels:
+            _say(
+                f"{objective!r} takes {position!r} in the profile's [condenser] "
+                "for_objective, but the condenser has no such position: check the "
+                "label"
+            )
+
+
+@condenser_app.command("set")
+def condenser_set(
+    ctx: typer.Context,
+    label: Annotated[
+        str,
+        typer.Argument(
+            help="The position, exactly as the condenser names it (smc condenser list)."
+        ),
+    ],
+    dry_run: DryRunOption = False,
+    profile: ProfileOption = DEMO_NAME,
+) -> None:
+    r"""Turn the condenser to a position; no --confirm, it moves nothing towards the sample.
+
+    The next turn of the objective sets the position the profile names for it
+    (\[condenser] for_objective); the text says when that differs.
+    """
+    _drive_command(
+        ctx,
+        profile,
+        dry_run,
+        Condenser,
+        lambda microscope: set_condenser(microscope, label),
+        # The label is checked before anything is sent: the operator's to fix.
         refusals=(ValueError,),
     )
 
