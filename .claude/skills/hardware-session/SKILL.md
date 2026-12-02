@@ -3,6 +3,7 @@ name: hardware-session
 description: Prepare a session at a real microscope (pre-flight checklist, exact commands, safety) and afterwards turn the raw log into a Hardware session report issue plus follow-up issues, tests and profile entries. Use before and after any visit to a stand.
 ---
 
+
 # /hardware-session <microscope> [before|during|after]
 
 Hardware is only ever driven by a **human present at the stand**. From a
