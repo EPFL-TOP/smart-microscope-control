@@ -46,7 +46,7 @@ measured reads the offset as a move (39.4 µm on the demo for a plate that did n
 | `calibration` | this document's | A run document holding a camera calibration of the objective in place. |
 | `search_um` | min(1000, the well's radius) | How far each wall may lie from where the registered centre puts it. |
 | `settle_ms` | 0 | A wait after each move, before the frame. |
-| `save_frames` | true | The frame centred on each wall, as `plate-check/<token>/<well>_<side>.tif`. |
+| `save_frames` | true | The frame centred on each wall, as `plate-check/<token>/<well>_<side>.tif`; a side that is not found keeps the frames it saw there too (below). |
 
 **The cost**: 8 frames per well (2 per side) while each wall lies within the first frame:
 about **20 s at the 10×** for two wells 58 mm apart, estimated from session 5's
@@ -88,7 +88,10 @@ frame centred on it, walls that fit no circle) is another refusal, not a verdict
 reason names the walk's own advice (`check
 that the light is on, and that the plate lies as it was registered: a plate moved by more
 than <search> µm since plate-walls registered it hides <well>'s wall from this check`)
-and the stage is where the walk left it. Under a fluorescence light path that shows no
+and the stage is where the walk left it. The refusal says what the frame at the nominal
+wall showed, in counts, and keeps the walk's first 7 frames in the check's folder as
+`<well>_<side>_walk<k>.tif` (a lost wall keeps `_seen.tif` and `_lost.tif`), as
+[`plate-walls`](plate-walls.md) does. Under a fluorescence light path that shows no
 wall the check cannot work; `scan` then names `check_plate=false`, which scans without it.
 
 ## What is refused before anything moves

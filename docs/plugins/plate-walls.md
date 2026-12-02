@@ -156,6 +156,21 @@ well, the side and the stage's readback as its metadata. Look at them when a wel
 refused: a bubble, a scratch or a label shows. A frame that cannot be written is a line
 in `assumed`, never a failure of the registration.
 
+**A side that is not found keeps its frames too.** The run fails, and the folder holds
+what the side saw (`save_frames` as above):
+
+- no wall in the whole walk: the walk's first 7 frames, the nearest to the nominal wall,
+  as `<well>_<side>_walk<k>.tif` (`B5_+X_walk1.tif` is the frame at the nominal wall,
+  `k` counts in the order they were taken). Their metadata add `walk_offset_um`, the
+  distance from the recorded centre each frame was sent to; `x_um` and `y_um` are where
+  the stage read;
+- a wall seen and lost in the frame centred on it: the walk's frame that saw it,
+  `<well>_<side>_seen.tif`, and the centred frame that lost it, `<well>_<side>_lost.tif`.
+  `walk_offset_um` of the second is the distance the walk found.
+
+`objective-offsets` and `plate-check` keep them in their own folders, beside the walls
+they found. A stop or a halt keeps nothing: the run did not end on a refusal.
+
 ## What each refusal means
 
 A refusal is a result with a reason, and the run document records it `failed`. The
@@ -184,8 +199,8 @@ a WARNING:
 
 | It says | It means, and what to do |
 |---|---|
-| `no wall found on <well>'s <side> side in <k> frames, from <a> to <b> µm out of the recorded centre …` | No frame showed a wall. Check that the light is on (the inside of a well is brighter than the plastic in brightfield), that the stage was in that well when you recorded it, then record it again. |
-| `the wall of <well>'s <side> side was lost in the frame centred on it …` | The wall was found, then not in the frame put on it: the sample moved, or the exposure changed. Run it again. |
+| `no wall found on <well>'s <side> side in <k> frames, from <a> to <b> µm out of the recorded centre (<x>, <y>) µm; …; the frame at the nominal wall <what it showed>; <n> of its <k> frames are kept in plate-walls/<token>/ as <well>_<side>_walk*.tif: <hint>` | No frame showed a wall. `+X is the first side walked, so no wall of <well> was seen` says that, on +X, the walk found no wall of the well at all. The part after `the frame at the nominal wall` is what the walk's first frame read, in counts: `reads 100 to 207 counts (2nd to 98th percentile) and its dark part is 0.54 of its bright part, where the plastic is at most 0.5` is a frame too dim to tell the plastic from the inside (check the light and the exposure), and `is of one level` is a frame with one brightness (no light, or the well's inside only). Look at the kept frames. Check that the light is on (the inside of a well is brighter than the plastic in brightfield), that the stage was in that well when you recorded it, then record it again, or record another well if liquid lies at its wall. |
+| `the wall of <well>'s <side> side was lost in the frame centred on it at (<x>, <y>) µm: the walk saw it <d> µm out of the recorded centre, and the centred frame <what it showed>; both are kept in plate-walls/<token>/ as <well>_<side>_seen.tif and <well>_<side>_lost.tif; a bubble or a speck at the wall may end a frame as the plastic does: another well may have none` | The wall was found, then not in the frame put on it: the sample moved, the exposure changed, or a bubble ended the walk's frame as the plastic does. Compare the two frames. Run it again, or record another well. |
 | `<well>'s <side> wall: the move to (<x>, <y>) µm was refused: …` | The layer refused a move (the soft limits, or a move already under way). |
 | `the frame has shape <s>, the calibration <c>: check the camera's binning and region` | The camera is not as it was when it was calibrated. |
 | `the stage's readback is not a finite position` | The stage did not answer a position. |
