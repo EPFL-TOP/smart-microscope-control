@@ -1,5 +1,6 @@
 # M1 design — the hardware layer, proven on the simulator
 
+
 - **Status**: design for issues #5, #6, #7, #8, #9, #10, #11, #30 and #54
   (§13, added 2026-09-23, revised 2026-09-24; §9 revised 2026-09-30;
   §8 revised 2026-10-01 and 2026-10-07)
