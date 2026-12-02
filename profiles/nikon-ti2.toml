@@ -132,6 +132,14 @@ settle_tolerance_um = 0.5
 # z_offset_um = 0.0
 # measured = "YYYY-MM-DD, session 3 (#issue)"
 
+[condenser]
+# Which CondenserTurret position follows each objective: a turn of the objective sets it, after the
+# turn, inside the same action (m2 §14). The 4x is not named: its position is not known, and a turn
+# to it leaves the condenser where it is. Labels as read in session 0 (#126): 1-OPEN, 2-Ph1, 3-, 4-,
+# 5-, 6-Shutter, 7-N2. `smc condenser list` names an entry the stand does not have.
+for_objective = { "2-Plan Fluor 10x" = "2-Ph1", "3-Plan Apo LmbdD0.25 40x" = "7-N2" }
+measured = "2026-11-24, session 6 (#620, F13): the owner at the stand; the labels as read in session 0 (#126)"
+
 [holder]
 # Where the holder puts a plate: the stage XY of the centre of the plate's grid of wells, seated in
 # its holder (m5 §15 D2, #410). The plate page draws its map from it before any registration, labelled
