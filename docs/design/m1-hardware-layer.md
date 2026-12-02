@@ -272,6 +272,7 @@ class Role(str, Enum):
     light_source = "light_source"
     light_path = "light_path"
     filter_turret = "filter_turret"
+    condenser = "condenser"  # m2 §14 (#628)
 
 
 @dataclass(frozen=True, slots=True)
@@ -341,6 +342,7 @@ Type table and built-in rules (generalised from `nikon-control/scope/stand.py`):
 | light_source | Shutter \| State \| Generic | lamp \| led \| light \| laser \| colibri | shutter-only names | lamp, led, laser |
 | light_path | State | lightpath \| sideport \| port \| eyepiece | | lightpath, sideport |
 | filter_turret | State | filter \| reflector | objective, nose | filter, reflector |
+| condenser | State | condenser | | condenser |
 
 Unit tests use synthetic `DeviceInfo` lists copied from
 `docs/hardware/inventory.md`: the Ti2's four `XYStage`-typed devices, the
