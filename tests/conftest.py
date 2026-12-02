@@ -138,7 +138,12 @@ def browser_text() -> Callable[[Any], str]:
     comment, declaration or processing instruction either; it returns the concatenated
     text, which is what a reader sees.
 
-    Measured on Panel 1.9.5, 1.10.0 and 1.11.1; the render path is the same on all three.
+    Measured on Panel 1.9.5, 1.9.6, 1.10.0, 1.10.1, 1.10.2, 1.11.0, 1.11.1 and 1.11.2 (#740):
+    the model's text is ``escape('<pre>' + body + '</pre>')`` on all of them, and what is in
+    ``body`` (the text as it is, or escaped by Panel's own ``Str`` since 1.9.6, 1.10.2 and
+    1.11.2) is what the page's ``TextPane`` measures and answers for, so the helper reads
+    the browser's text whichever it is. In Chromium 1255 the text of a pane read this way
+    is the ``pre``'s ``innerText``, on 1.10.0 and on 1.11.2.
     """
     from html.parser import HTMLParser
 
