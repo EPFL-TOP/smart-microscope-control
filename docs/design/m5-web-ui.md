@@ -9935,7 +9935,8 @@ Throwaway scripts in the worktree's ignored `local/`, not committed; the code at
   counted, or before any). `status()` takes the worker's reference under `_lock` and calls `snapshot()`
   **outside it** (never one lock inside the other). The worker is kept after its activity, so its counts stay
   under the scan; a later run of `scan` replaces it (counting) or drops it (not counting), and *Refresh*
-  drops it (FM-244: the account goes with the record it counted). The Scan screen's `live_cells_text`
+  (`clear_outcome()`, while no activity goes; never the view's `refresh()`, which the end of every run
+  calls) drops it (FM-244: the account goes with the record it counted). The Scan screen's `live_cells_text`
   (a `TextPane` under the progress lines) says `live_cells_lines(live.snapshot, scanning=live.scanning,
   finish_timeout_s=LIVE_FINISH_TIMEOUT_S)`, or `live_off`, or nothing (hidden). The lines (plain text,
   FM-139; a model's message is data):
