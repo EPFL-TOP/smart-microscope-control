@@ -30,7 +30,9 @@
   component, enlarged over the page, smoothing in Live, the plate map as a component that
   zooms to a well) fixed by #631's plan with the owner (§24, 2026-11-25); a 40× scan from the
   page, end to end (the focus map the page keeps, the Scan screen's focus on the cells) fixed by
-  #634's plan (§25, 2026-11-26).
+  #634's plan (§25, 2026-11-26); the map drawn as the operator faces the plate (the ranges flipped
+  from the profile's sides, the choice named by A1's corner, the page starting on the usual pose)
+  fixed by #547's plan (§26, 2026-12-02).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 to M3, this document is the contract between issues.
   Names, module paths and signatures below are fixed; an executor who needs to
@@ -3567,7 +3569,9 @@ press because a capture is refused while a run goes).
 ### 13.4 Not here
 
 - It does not change the pad's axes, the Z direction or the plate map: the map is the
-  stage's, with A1 at the top left of what `useq` draws.
+  stage's, with A1 at the top left of what `useq` draws. *The map is no longer always the
+  stage's: §26 draws it as the operator faces the plate when the profile names its sides; the
+  pad is unchanged (§26 D7).*
 - It does not let the page capture a wall without a calibration (M3 §19.6).
 - It does not draw anything on Live (M3 §19.6).
 
@@ -4140,6 +4144,8 @@ way round, "A1 at the front right" and "Turned 180°: A1 at the back left" (#540
 Without them, in stage terms: "Not turned: A1 at stage -X +Y" and "Turned 180°: A1
 at stage +X -Y", and the note under the menu says the stand does not say which
 side is the back (`[holder] back`, `right`). The words are never stored.
+*Amended by §26 D3: with the sides known the choices read `A1 at the back left` and `A1 at the front
+right`, the usual pose first; the stage's terms stay without them.*
 
 **D4. What the choice does.** `PlatePage.choose_orientation(orientation)`:
 
@@ -4193,7 +4199,8 @@ the switch renames the estimated wells in place too.
   back left"; a seed's rotation is "taken from the declared orientation", no longer
   "assumed 0°"; the estimate's "not turned, A1 at the top left of this map" names
   the declared orientation and the map corner A1 is at (top left not turned, bottom
-  right turned).
+  right turned). *Amended by §26 D5: when the map is drawn as the operator faces the plate, the
+  estimate's title says `declared A1 at the back left`; the sentence above is the stage's axes'.*
 
 **D9. Not here.** A warning that the cross and the plate disagree (only the
 operator sees the plate); a choice of 90°; a picture of the plate in the holder.
@@ -9357,8 +9364,8 @@ double-click whose first click acts* (#680).
   hand at the stand (D7); and it does not decide the enlarged layout of a short window (#719).
 - It promises no key to close the enlarged view, and no browser full screen (the strip's STOP would be
   hidden).
-- The map (#680) keeps its axes as they are (#547 decides whether it is drawn as the operator faces
-  the plate, which would be a change of the component); it gives a field no hover; it draws no
+- The map (#680) keeps its axes as they are (#547 decided: §26 draws it as the operator faces the
+  plate, by flipping the component's ranges); it gives a field no hover; it draws no
   boxes from cells detected on the fly (#635's store), only the `cells` record's; and it does not
   draw a calibration's shear (§24.5).
 
@@ -9552,3 +9559,279 @@ whatever the objective: the tool's checks decide).
 **Not verified (for the owner)**: the walk at the Ti2-E (a `/hardware-session` step: PFS locked at the
 10×, the page's kept map, the 40× with PFS off, focus by eye, a whole well, then the Results screen and
 the list loaded in NIS-Elements); the Scan screen at the 40× in a browser (#667).
+
+## 26. The map is drawn as the operator faces the plate (#547)
+
+Fixed by #547's plan (design session, 2026-12-02, run in a lane: the decisions below are proposed, and the
+owner's merge of this section accepts them, **#613's included: D4**). The owner, after the Ti2-E session 6,
+where the map's title read `A1 at the bottom right of this map` over a plate that lay with A1 at the back
+left and C2 was captured for C3 (#620): "We have to decide that the panel's view and reality are the same,
+otherwise it is confusing" (2026-11-24); and after session 7: "The page draws the plate the other way round
+from how it lies on the stand, and this is very disturbing. Fix it" (2026-12-02). The map of §24.5 kept its
+axes until this section (§24.8: "#547 decides"); this one decides. It amends §16 D3 and D8 (the choice's
+words, the estimate's title) and §13.4 and §24.8 (the map is no longer always the stage's drawing); the rest
+of §16 stands. **Merging this section decides it.**
+
+### 26.1 What was measured (2026-12-02, planning #547)
+
+Throwaway scripts, not committed; the code at `710d3f4`; Panel 1.11.1 / Bokeh 3.10.2 and headless Chromium
+1255 (Playwright 1.65.2); the pure functions of §26.3 checked with `ruff` and `mypy --strict` in the main
+`.venv` (Panel 1.10.0 / Bokeh 3.10.1).
+
+- **The Ti2-E's map is the operator's view turned by 180°, not a mirror.** With `back = "-Y"` and
+  `right = "-X"`, the map's right and top are the stage's `-X` and `-Y`: a determinant of +1, a turn. The demo
+  sample's `+Y`, `+X` is the identity; a pair with one minus sign (`back = "+Y"`, `right = "-X"`) is a
+  mirror. `a1_corner` already words every pair (§16 D3); the drawing was the one part still in the stage's
+  axes (`_A1_MAP_CORNER`, `guide.py`).
+- **The Ti2-E's 10× image is already the operator's view.** §13.2's table has, for the Ti2-E at the 10×,
+  image top = stage `-Y` and image left = stage `+X`: with the back at `-Y` and the operator's right at
+  `-X`, the back is at the image's top and the operator's left at its left. Live is drawn as the operator
+  faces the plate; the map, in stage terms, was turned from both Live and the plate.
+- **Flipping the two ranges draws the map as asked, and nothing else moves.** On a figure built like the
+  map's (an invisible frame glyph that both `DataRange1d.renderers` follow, `match_aspect`, a 3 x 2 grid of
+  circles with A1 at stage `(+15000, -6000)`, `rect`s and `LabelSet`s), `x_range.flipped = True` and
+  `y_range.flipped = True` draw A1 at the canvas's top left (page point `(116, 114)` of a 600 x 400 canvas,
+  against `(505, 269)`, the bottom right, unflipped), the ranges read `20000, -20000, 14374, -14374` and the
+  aspect holds; a wheel zoom and the toolbar's reset (the call the frame's `CustomJS` makes, §24.5) work and
+  go back to the flipped frame; no console error.
+- **A click carries the stage's µm, flipped or not.** A mouse click at the page point of B2 (from
+  `view.frame.x_scale.compute`, as `/ui-check` places its clicks, §24.5) arrived as `Tap` at `(0, 6000)`
+  within 0.001 µm on the unflipped figure, on both flipped, and on either one: `event.x` and `event.y` are
+  data coordinates. A flipped map needs **no mapping back**, and every reader of the map (`on_tap`,
+  `well_at`, `field_at`, the double-click, the hover, the cross, the frame) keeps working in stage µm.
+- **`flipped` set after the page rendered works.** Set from the browser on a rendered map (what a Python
+  write sends as a patch), A1 went from `(505, 269)` to `(116, 114)`; the frame source's data was then set
+  to `x 11000..19000, y -10000..-2000` and the ranges followed it, flipped, with the aspect kept
+  (`20566..9434`, `-2000..-10000`).
+- **Angles are the screen's.** A `rect`'s `angle` and a `LabelSet`'s `angle` turn on the screen, not in the
+  data: a rectangle of +30° is drawn the same way ("/") with no flip, with both and with X alone. After both
+  flips the picture is right (a rectangle turned by 180° is itself); after one flip it needs `-angle`
+  (checked: -30° on the X-flipped figure draws "\", the mirror image of the "/" that stage +30° is when X
+  runs to the left). Text stays upright. A side label's `angle` of 90 at stage `+X` therefore lands on the
+  screen's right when X is flipped, and reads the wrong way.
+- **Not measured**: the page in a browser with the Ti2-E's pair (the `/ui-check` stand is `+Y`/`+X`; the
+  build probes it, §26.4); Firefox; Panel 1.9 / Bokeh 3.7 (`flipped` is old API of `DataRange1d`).
+
+### 26.2 Decisions
+
+- **D1 The map is the plate as the operator faces it** (owner). When the profile names its sides (`[holder]
+  back` and `right`, §16 D1), the map's top is the back of the stand and its right is the operator's right:
+  the plate seen from above by someone standing at the front. A plate that lies with A1 at the back left
+  has A1 at the top left of the map, on every stand. **How, and the click-to-stage mapping: the ranges are
+  flipped, the data are not.** `PlateDrawing` gains `flips: MapFlips`, and `PlateMap.draw` sets
+  `figure.x_range.flipped` and `figure.y_range.flipped` from it. Every source stays in stage µm, so there is
+  **no mapping back**: a tap's `x` and `y` are the stage's (§26.1), a drive by click goes to the stage's well
+  under the point (`B2` of the drawing is the stage's `B2`), and the cross, the captures, the plan's fields,
+  the scan's frames, the route, the frame (§17.12 D16) and the hover are the code they were. The axes keep
+  their stage numbers and their titles (`stage X (µm)`); on the Ti2-E they run right to left and top to
+  bottom, which is what "stage" says. The Plate screen's far corners are named by wells (§19), so they
+  follow the map by their names.
+- **D2 Which pairs flip.** `operator_flips(back, right)`: `x = (right == "-X")` and `y = (back == "-Y")`,
+  for a pair with `back` on Y and `right` on X; the rest keep the stage's axes.
+
+  | the profile's pair | `MapFlips` | the map |
+  | --- | --- | --- |
+  | `back = "+Y"`, `right = "+X"` (the demo sample) | none | the stage's drawing, as today |
+  | `back = "-Y"`, `right = "-X"` (the Ti2-E, #540) | `x` and `y` | the stage's drawing turned by 180° |
+  | `back = "+Y"`, `right = "-X"`, or `back = "-Y"`, `right = "+X"` (a mirrored stage) | one | a mirror of it: the angle of a turned well and of a field is **negated** (§26.1) |
+  | `back` on X and `right` on Y | none | the stage's axes; the sides are labelled where they are, and the note under the menu says the map stays in the stage's axes (`SIDES_ON_OTHER_AXES`): a quarter turn is not drawn |
+  | no sides | none | the stage's axes, as today; the note says it (`ORIENTATION_IN_STAGE_TERMS`, extended) |
+
+- **D3 What *Turned 180°* becomes: the corner alone.** With the sides known, the *Plate lies* choices are
+  `A1 at the back left` and `A1 at the front right` on every stand (the word *Turned* and *Not turned* are
+  gone from them), the usual one first. *Turned* is a word of the stage's frame: on the Ti2-E the plate the
+  operator calls upright, A1 at the back left, is `turned-180`, and a label that said *Turned 180°* for it,
+  or *Not turned* for the other, would repeat the confusion of the drawing. The stored `PlateOrientation`,
+  `ORIENTATION_DEG`, the tools' `orientation=` (`not-turned`, `turned-180`) and what a record or a card
+  quotes are unchanged (m3 §24 D1); the select names where A1 is. Without the sides the labels are as today
+  (`Not turned: A1 at stage -X +Y`, `Turned 180°: A1 at stage +X -Y`), where the stage's terms are the
+  only ones there are.
+- **D4 The page starts on the usual pose: #613's answer.** The pose of a plate that is read has A1 at the back
+  left, and every session of the Ti2-E that laid a plate down laid it so (3, 5, 6 and 7); the page started
+  on the other choice every time (#613: a click on C5 drove to B2). With the sides known, the page starts on
+  `usual_orientation(back, right)`: the first of `ORIENTATION_DEG` whose `a1_corner` is `the back left`,
+  else `not-turned` (a mirrored pair has none: neither turn lays A1 at the back left). It is the select's
+  first option and its value at the start (`PlatePage._orientation`, from `_read_orientation`); a registered
+  plate keeps its own, and `choose_plate` keeps what the operator chose (§16 D4); a stand with no sides
+  starts `not-turned`, as before. **No `[holder] plate_lies` key** (#613's (b)): the sides are measured, and
+  the usual pose follows from them; a holder that takes a plate only with A1 elsewhere is the day to add it.
+  The tools' own default stays `not-turned`, the stage's term: a terminal says its orientation
+  (`smc run plate-registration --param orientation=...`), and the page always does. The merge of this
+  section answers #613 with this option; `/point` closes the issue.
+- **D5 The title.** The estimate's title in the operator's view says the declared corner and no more:
+  `24-well: estimated from the stand's holder, not registered: centred at stage (400, -325) µm, declared A1 at
+  the back left` (the words `declared` stay: the estimate measured nothing, FM-217). In the stage's axes it is
+  today's, `declared not turned, A1 at the top left of this map`, since there the map's corner is the
+  information. A registered plate's and a seed's titles are unchanged (`…, A1 at the back left`).
+  `MapPose` gains `facing`, true when the map is drawn in the operator's view (`operator_flips` found flips,
+  including none: the demo's).
+- **D6 Labels follow the screen.** A side label stays at the side of the wells its stage direction faces
+  (`PlateView.sides`, unchanged), and its **turn** is found from where it is drawn: 90° on the map's left,
+  -90° on its right, 0 above and below (`+X` is on the right unless X is flipped). The cross's label sits
+  away from the frame's nearer edge **on the screen**: `near_right` and `near_top` are the stage comparisons
+  negated for a flipped axis. Names, A1's label and the hover are text and stay upright.
+- **D7 The pad stays in the stage's axes** (§13.4; the owner's note of 2026-11-03: keep the arrows, they say
+  what a move does to the image, §13.2). On the Ti2-E `↑` is `+Y`, towards the front, and the cross goes
+  **down** the map while the 10× image moves up, as the note under the pad says: the cross goes against the
+  arrow because the stage moves and the field goes the other way, the microscope standard, and the map now
+  agrees with the image and the plate, which it did not. Whether the pad should follow the map is a
+  decision for the owner after the next walk, not here (§26.7).
+- **D8 What stays in stage terms.** Every record, command and tool; `smc stage`; the image view; the
+  notebook's map (`scan_drawing` leaves `flips` at its default: a scan carries no sides); `smc.data.draw`
+  and the report's picture (`src/smc/data/draw.py`, X right and Y up, A1 at the top left when row A has the
+  larger Y: the analysis track's if it wants the sides, never an edit from the stand track).
+
+### 26.3 The interface
+
+```python
+# smc/ui/plate_drawing.py (pure: standard library only)
+@dataclass(frozen=True, slots=True)
+class MapFlips:
+    """Which of the stage's axes the map draws backwards (§26 D1)."""
+
+    x: bool = False  # stage X grows towards the left of the map
+    y: bool = False  # stage Y grows downwards on the map
+
+    @property
+    def mirrored(self) -> bool: ...  # exactly one of the two: a mirror, not a turn
+
+
+def operator_flips(back: str | None, right: str | None) -> MapFlips | None: ...
+
+
+# ("+Y", "+X") -> MapFlips(False, False); ("-Y", "-X") -> MapFlips(True, True);
+# ("+Y", "-X") -> MapFlips(True, False); ("-Y", "+X") -> MapFlips(False, True);
+# ("+X", "+Y"), (None, None) and a pair with one None -> None
+
+
+# PlateDrawing gains, last:
+#     flips: MapFlips = MapFlips()
+```
+
+```python
+# smc/ui/guide.py (pure)
+SIDES_ON_OTHER_AXES = (
+    "this stand's back is on the stage's X axis and its right on Y, which the map does not draw: it "
+    "stays in the stage's axes (X to the right, Y up), and its side labels say which side is which"
+)
+ORIENTATION_IN_STAGE_TERMS = (  # now
+    "this stand does not say which side of it is the back, so the corners are named in stage terms "
+    "and the map is drawn in the stage's axes (X to the right, Y up): its profile's [holder] back and "
+    "right would name them and draw the map as you face the stand"
+)
+
+
+def usual_orientation(back: str | None, right: str | None) -> PlateOrientation: ...
+def orientation_order(
+    back: str | None, right: str | None
+) -> tuple[PlateOrientation, ...]: ...  # the usual first
+def orientation_note(back: str | None, right: str | None) -> str: ...
+def orientation_label(  # D3's words
+    orientation: PlateOrientation, back: str | None, right: str | None
+) -> str: ...
+```
+
+`usual_orientation("-Y", "-X") == "turned-180"`, `("+Y", "+X") == "not-turned"`, a mirrored pair
+(`("+Y", "-X")`) and `(None, None)` give `"not-turned"`, `("+X", "+Y") == "turned-180"` (a quarter-turn pair
+that has one); `orientation_order("-Y", "-X") == ("turned-180", "not-turned")`; `orientation_label("turned-180",
+"-Y", "-X") == "A1 at the back left"`, `("not-turned", "-Y", "-X") == "A1 at the front right"`,
+`("turned-180", None, None) == "Turned 180°: A1 at stage +X -Y"` (unchanged); `orientation_note` is `""`
+when `operator_flips` finds flips, `SIDES_ON_OTHER_AXES` when the sides are named and it finds none, and
+`ORIENTATION_IN_STAGE_TERMS` when they are not. `map_title` has D5's two forms for `kind == "estimated"`;
+`_A1_MAP_CORNER` stays for the stage's axes.
+
+```python
+# smc/ui/controller.py
+@dataclass(frozen=True, slots=True)
+class MapPose:  # gains, last
+    facing: bool = False  # D5
+
+
+# PlateView gains, last:
+#     facing: MapFlips | None = None  # None: the map is in the stage's axes
+```
+
+`PlateView.facing` is `operator_flips(holder.back, holder.right)`, filled by `view()` beside `sides`;
+`MapPose.facing` is `facing is not None`, set where the pose is built (`_registered_geometries`);
+`_sides` finds each label's `angle_deg` from the screen side of D6 with `facing or MapFlips()`;
+`_read_orientation` returns `usual_orientation(holder.back, holder.right)` when no registered plate names the
+page's plate. In `plate_page.py`, `plate_drawing(view, ...)` passes `flips=view.facing or MapFlips()`;
+`PlatePageView.orientation_select`'s options are built in `orientation_order` with `orientation_label`, and
+`orientation_note`'s text and visibility come from `guide.orientation_note`.
+
+```python
+# smc/ui/plate_map.py: no new public name
+#   draw(drawing)         sets x_range.flipped, y_range.flipped from drawing.flips, keeps it in self._flips
+#   _field_columns(...)   and the wells' "angle" column: radians of -angle when self._flips.mirrored
+#   draw_imaged(fields)   uses the flips of the last draw (a progress redraw has no drawing of its own)
+#   _align_cross_label()  near_right / near_top negated per axis flipped (D6)
+```
+
+### 26.4 `/ui-check`
+
+No new state. The `turned` state selects the *second* option of *Plate lies*, whatever its words (D3
+removed the word it looked for), and `_declare_upright` the *first* (the usual pose is first on every stand,
+D4; on the demo sample, `+Y`/`+X`, the first is `not-turned` as before); the skill's `turned` row says so.
+The demo sample is `+Y`/`+X`, whose map is not flipped, so the Ti2-E's pair is probed once by the build:
+a copy of `demo-sample.toml` in the scratchpad with `back = "-Y"` and `right = "-X"` (its `config` is `""`),
+served with `smc ui plate -p <copy> --run-doc <tmp> --dry-run`, the estimated map photographed at 1280 x 800
+and the page points of A1, A2 and B1 read through BokehJS the way `_MAP_PROBE_JS` does: with the page
+started on the usual pose (D4), A1 is at the map's top left, A2 to its right and B1 below it, and the side
+labels read `back of the stand` above the wells and `operator's left` on their left. The probe is reported in
+the PR and not committed: `ui_snap.py` serves the repository's two demo stands only (its guard, #268).
+
+### 26.5 Docs
+
+`docs/ui/plate-page.md`: the map paragraph (the plate as you face it, the stage's axes only without sides),
+the sides paragraph (the back is at the top on every stand; the "bottom of the map" sentence for the Ti2-E
+goes), *Which way the plate lies* (the two choices by their corners, the starting pose), the estimate's
+title, the pad paragraph ("as the map" goes: D7's sentence goes in); `profiles/README.md` (the last bullet
+of `[holder] back, right`); `profiles/nikon-ti2.toml` (the comment above `back`, **comment only**: the
+values are the owner's measured ones); `.claude/skills/ui-check/SKILL.md` (the `turned` row);
+`docs/design/failure-modes.md` (D1's new entry, §26.6). `docs/hardware/*` are the sessions' records and stay
+as they were written.
+
+### 26.6 Tests and failure modes
+
+- `tests/unit/test_plate_drawing.py`: `operator_flips` for the four signed pairs and the rest of the table of
+  D2 (each axis tested on its own: a swap of X and Y or a lost sign fails: FM-73), `MapFlips.mirrored`.
+- `tests/unit/test_ui_guide.py`: `usual_orientation`, `orientation_order`, `orientation_label` (both stands
+  and the stage's terms), `orientation_note` (its three cases), `map_title`'s two estimate forms; the tests
+  that pinned `Turned 180°: A1 at the front right` and `declared turned 180°, A1 at the bottom right of this
+  map` follow D3 and D5.
+- `tests/unit/test_plate_map.py`: the ranges' `flipped` for each `MapFlips`, a redraw with other flips, the
+  angle column negated for a mirror only (a 384-well plate turned by 5°, a field of 30°), `draw_imaged` after
+  a mirrored `draw`, the cross label's side on a flipped frame, `well_at` and `field_at` in stage µm on a
+  flipped map.
+- `tests/unit/test_plate_page_orientation_view.py` and `tests/unit/test_plate_page_orientation.py`: on the
+  shipped Ti2-E's pair (read from `profiles/nikon-ti2.toml`, as the existing test does) the map's ranges are
+  flipped on both axes, A1 is at the screen's top left, the first option is `A1 at the back left` and the
+  select starts on it, the title says `declared A1 at the back left`, the side labels' turns are 90 on the
+  left and -90 on the right; on a mirrored pair one axis is flipped; without sides the stage's axes and the
+  note; on sides on the other axes the stage's axes and `SIDES_ON_OTHER_AXES`; `choose_plate` keeps the
+  operator's choice, and a registered plate's orientation wins over the usual one.
+- `tests/test_plate_page_facing_demo.py` (new; `demo_microscope` with the Ti2-E's pair in its `[holder]`, a
+  24-well, 4 x 6: FM-73): a drive click at the stage's `B2` of the estimated plate, started on the usual pose,
+  lands on `useq`'s `B2` of the turned plan within 1 µm; the same after a registration.
+- `tests/test_dev_ui_snap.py`: `turned` and `_declare_upright` on the new options.
+
+**Failure modes**: FM-73 (every flip tested alone; a non-square plate), FM-145 (the flips are written at a
+draw, never at the frame tick), FM-151 (a second tab draws the same flips: they come from the view),
+FM-174 (the figure is never moved: `flipped` is a property of its ranges), FM-217 (the title says declared
+or registered), FM-139 (plain text), FM-171 (the draw is the page's, under its `_handler`), and a new entry,
+named by its text: *a display transform that reaches only part of the drawing* (the flip reached the ranges,
+and a glyph's angle, a label's turn and a label's alignment are the screen's: #547).
+
+### 26.7 What this does not do
+
+- It does not change the pad, Z or the image (D7), nor the stage's numbers on the axes.
+- It does not draw a quarter turn (D2) or a plate mirrored in its holder: with a mirrored pair, neither of the
+  two turns lays A1 at the back left (m3 §24), and the labels say where A1 is.
+- It does not add `[holder] plate_lies` (D4), a 90° choice, or a warning that the cross and the plate disagree
+  (§16 D9).
+- It does not change the notebook's map, `smc.data.draw` or the report (D8).
+
+**Not verified (for the owner)**: the Ti2-E's map in a browser on the stand PC, read against the plate on the
+stage: A1 at the top left of the map when the plate lies with A1 at the back left, the cross over a well you
+can see; that a first drive on an estimate, with the page started on the usual pose, reaches the well that
+was clicked; and the pad against the map (D7: `↑` takes the cross down the Ti2-E's map).
