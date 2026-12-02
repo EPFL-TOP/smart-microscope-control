@@ -878,6 +878,21 @@ def test_why_no_wall_counts_the_lines_that_start_dark_and_those_that_reach_no_pl
     )
 
 
+def test_why_no_wall_rounds_the_lines_needed_up_on_an_odd_count() -> None:
+    # 24 rows are 3 lines: half of them is 1.5, so 2 are needed and 1 is not
+    # enough. The text says 2, as `find_wall`'s own bound does (a truncated 1
+    # would say that the frame fell short of a number it met).
+    frame = _step_frame((24, 192))
+    frame[8:, :] = 10_000
+    matrix = _matrix(2.0, 0.0, False)
+    assert find_wall(frame, outward_xy=(1.0, 0.0), matrix=matrix) is None
+    assert why_no_wall(frame, outward_xy=(1.0, 0.0), matrix=matrix) == (
+        f"reads 1000 to 10000 counts {_LEVELS} and 1 of its 3 lines fall from a "
+        "well's inside to the plastic, under the 2 needed: 0 start dark and 2 "
+        "reach no plastic"
+    )
+
+
 def test_why_no_wall_is_too_small_for_a_line() -> None:
     # A frame of 4 rows holds no band of 8 pixels; one that is 8 columns across
     # holds a line of 8 samples, which is no more than a band.
