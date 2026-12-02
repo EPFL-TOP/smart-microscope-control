@@ -49,6 +49,7 @@ __all__ = [
     "AutofocusSection",
     "CameraSection",
     "ChannelsSection",
+    "CondenserSection",
     "HolderSection",
     "LightSourceSection",
     "MicroManagerSection",
@@ -782,6 +783,49 @@ class ObjectivesSection(_Section):
         )
 
 
+class CondenserSection(_Section):
+    """Which condenser position follows each objective (m2 §14.6).
+
+    The Ti2-E's condenser module is turned by hand at every objective change
+    (Ph1 for the 10x, N2 for the 40x, session 6): a turn of the objective sets
+    the position named here, so no caller can forget it. Keyed by the turret's
+    labels, as ``[camera] pixel_size_um`` is. The labels are not checked
+    against the stand here, since a profile cannot know it: the turn checks
+    them before it sends anything, and ``smc condenser list`` names the strays.
+    """
+
+    #: Objective label -> condenser label. Empty: the condenser never follows.
+    for_objective: dict[str, str] = Field(default_factory=dict)
+    #: When, in which session and who read it: "2026-11-24, session 6 (#620)".
+    measured: str = ""
+
+    @field_validator("for_objective")
+    @classmethod
+    def _no_blank_label(cls, value: dict[str, str]) -> dict[str, str]:
+        for objective, position in value.items():
+            if not objective.strip():
+                raise ValueError(
+                    "for_objective must name an objective by its turret label: "
+                    'give { "<objective>" = "<position>" }, not an empty one'
+                )
+            if not position.strip():
+                raise ValueError(
+                    f"for_objective[{objective!r}] must name a condenser position "
+                    "by its label, not an empty one; remove the entry to leave the "
+                    "condenser where it is at that objective"
+                )
+        return value
+
+    @model_validator(mode="after")
+    def _a_map_needs_its_provenance(self) -> CondenserSection:
+        if self.for_objective and not self.measured.strip():
+            raise ValueError(
+                'for_objective needs measured = "<date>, session N (#issue): who '
+                'read it": a position nobody read at the stand is a guess'
+            )
+        return self
+
+
 class HolderSection(_Section):
     """Where this stand's plate holder puts a plate: one point, an estimate (m5 §15 D2).
 
@@ -908,6 +952,10 @@ class SampleSection(_Section):
     #: objective whose shift is zero). Empty: no objective is offset, and the
     #: camera reads no turret (m3 §20.8).
     objective_shift_um: dict[str, tuple[float, float]] = Field(default_factory=dict)
+    #: The labels of a demo condenser to load, in position order (m2 §14.7);
+    #: empty: none. Loaded before the roles are resolved, so it fills the
+    #: condenser role.
+    condenser: tuple[str, ...] = ()
 
     @field_validator(
         "a1_center_xy_um",
@@ -1081,6 +1129,27 @@ class SampleSection(_Section):
                 )
         return value
 
+    @field_validator("condenser")
+    @classmethod
+    def _condenser_labels_are_distinct(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        # Micro-Manager defines a state label once: a second "2-Ph1" would make
+        # two positions answer to one name, and a blank one a position no
+        # profile can name.
+        seen: set[str] = set()
+        for label in value:
+            if not label.strip():
+                raise ValueError(
+                    "condenser must list the demo condenser's labels, none of them "
+                    f"empty; got {list(value)}"
+                )
+            if label in seen:
+                raise ValueError(
+                    f"condenser lists {label!r} twice: each position needs a label "
+                    "of its own"
+                )
+            seen.add(label)
+        return value
+
 
 def check_pairs(items: Sequence[str]) -> None:
     """Refuse ``items`` unless each is a ``key=value`` pair with a key of its own.
@@ -1163,6 +1232,8 @@ class Profile(_Section):
     light_source: LightSourceSection = Field(default_factory=LightSourceSection)
     channels: ChannelsSection = Field(default_factory=ChannelsSection)
     objectives: ObjectivesSection = Field(default_factory=ObjectivesSection)
+    #: Which condenser position follows each objective (m2 §14.6).
+    condenser: CondenserSection = Field(default_factory=CondenserSection)
     #: Where the plate holder puts a plate, an estimate the map draws (m5 §15 D2).
     holder: HolderSection = Field(default_factory=HolderSection)
     quirks: dict[str, Any] = Field(default_factory=dict)
@@ -1477,6 +1548,7 @@ _SECTIONS: dict[tuple[str, ...], type[BaseModel]] = {
     ("light_source",): LightSourceSection,
     ("channels",): ChannelsSection,
     ("objectives",): ObjectivesSection,
+    ("condenser",): CondenserSection,
     ("sample",): SampleSection,
 }
 
