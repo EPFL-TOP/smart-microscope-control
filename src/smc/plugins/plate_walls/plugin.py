@@ -97,12 +97,14 @@ _MIN_WELLS = 2
 _MAX_WELLS = 6
 #: No stage travels a metre: a recorded centre this far out is a unit slip (FM-32).
 _MAX_CENTRE_UM = 1_000_000.0
-#: The end of the "no wall found" refusal (m3 §20.2): what to check when a
-#: registration cannot find a wall. ``{well}`` is the well's name.
+#: The end of the "no wall found" refusal (m3 §20.2, §17.8.4): what to check when
+#: a registration cannot find a wall. ``{well}`` is the well's name. The last
+#: clause is C3's (F9, #732): an old experiment's water moved at the wall.
 _NO_WALL_HINT = (
     "check that the light is on (the inside of a well is brighter than the "
     "plastic in brightfield) and that the stage was in {well} when it was "
-    "recorded, then record it again"
+    "recorded, then record it again, or record another well if liquid lies at "
+    "its wall"
 )
 _TWO_WELLS_LINE = (
     "two wells: the residual checks their distance only; a third well checks the fit"
