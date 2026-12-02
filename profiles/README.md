@@ -250,8 +250,9 @@ measured = "2026-11-10, sessions 2 and 3 (#334, #405): the Greiner 24-well's cen
 
 Which way the stage moves towards the back of the stand, and towards the operator's
 right, seen by the operator standing at the front (m5 §16 D1). The plate page names the
-corner A1 is at in these words ("A1 at the back left", "Turned 180°: A1 at the front
-right") and labels the map's sides "back of the stand", "front of the stand",
+corner A1 is at in these words ("A1 at the back left", "A1 at the front right"), draws
+the map as the operator faces the plate (the top of the map is the back, its right is the
+operator's right) and labels its sides "back of the stand", "front of the stand",
 "operator's left" and "operator's right":
 
 ```toml
@@ -269,12 +270,18 @@ directions_measured = "2026-11-17, session 5 (#198, #540), at the stand: the joy
 - **`directions_measured` is required** with them: when and how they were seen at the
   stand, or that they are inferred and from what.
 - **Unset**, the page speaks in stage terms ("Not turned: A1 at stage -X +Y"), draws no
-  side labels, and says under its *Plate lies* choice that the stand does not say which
-  side is the back. `nikon-ti2` sets `-Y` and `-X`, **measured** at the stand in session 5
-  (#540; session 3 had inferred `+Y` and `+X` from a plate it took for one with A1 at the
-  front right, and was wrong), so a plate with A1 at the back left is its `Turned 180°`
-  choice; `demo-sample` sets `+Y` and `+X`, by construction (its map's +Y is up and +X
-  right); `demo` and `nikon-tie` neither.
+  side labels, keeps the stage's axes for its map (X right, Y up), and says under its
+  *Plate lies* choice that the stand does not say which side is the back. **Set on the
+  usual axes** (the back on Y and the right on X), the map is drawn as you face the stand,
+  its axes run backwards where the stand needs it, and the page starts on the pose with A1
+  at the back left (m5 §26): on a back on `-Y` and a right on `-X` that is the plate turned
+  180° in the stage's terms, which the choice no longer says. With the back on X and the
+  right on Y the map keeps the stage's axes and says so. `nikon-ti2` sets `-Y` and `-X`,
+  **measured** at the stand in session 5 (#540; session 3 had inferred `+Y` and `+X` from a
+  plate it took for one with A1 at the front right, and was wrong), so its map is the
+  stage's drawing turned by 180° and a plate with A1 at the back left is its first choice;
+  `demo-sample` sets `+Y` and `+X`, by construction (its map's +Y is up and +X right, the
+  stage's own drawing); `demo` and `nikon-tie` neither.
 
 ## Shipped profiles
 
