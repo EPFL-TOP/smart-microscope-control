@@ -36,7 +36,7 @@ from smc.plugins.plate_registration.algorithm import (
 from smc.plugins.slots import WellGeometry, holder_estimate
 
 # Moved to the map's pure model (m5 §24.5), and given back here so that every caller keeps it.
-from smc.ui.plate_drawing import map_frame
+from smc.ui.plate_drawing import map_frame, operator_flips
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -162,6 +162,7 @@ __all__ = [
     "SCREEN_TITLES",
     "SELECTION_KEPT_ITS_NAMES",
     "SELECT_WELLS",
+    "SIDES_ON_OTHER_AXES",
     "STAND_HALTED",
     "STEPS",
     "STEP_OF_SLOT",
@@ -256,6 +257,8 @@ __all__ = [
     "offsets_written_line",
     "opening_step",
     "orientation_label",
+    "orientation_note",
+    "orientation_order",
     "page_words",
     "plain_default",
     "plan_calibration_frame",
@@ -297,6 +300,7 @@ __all__ = [
     "time_line",
     "tool_title",
     "turret_position",
+    "usual_orientation",
     "wall_touches_note",
     "walls_card_lines",
     "walls_centres_problem",
@@ -1457,22 +1461,36 @@ def walls_card_lines(result: PlateResult) -> tuple[str, ...]:
 
 #: A1's corner in the stage's terms for each orientation (m3 §24 D1): ``useq``'s layout
 #: puts A1 at -X +Y, and a plate turned 180° has it at +X -Y.
-_A1_STAGE_CORNER: Mapping[str, tuple[str, str]] = {
+_A1_STAGE_CORNER: Mapping[PlateOrientation, tuple[str, str]] = {
     "not-turned": ("-X", "+Y"),
     "turned-180": ("+X", "-Y"),
 }
 
-#: Where A1 is on the map, which is drawn X right and Y up whatever the stand's sides.
+#: Where A1 is on the map **in the stage's axes** (X right, Y up), which is how the map is
+#: drawn when the profile names no sides, or names them on the other axes (m5 §26 D2).
+#: With the sides on the usual axes the map faces the operator and A1's corner is the
+#: stand's words (``a1_corner``).
 _A1_MAP_CORNER: Mapping[str, str] = {
     "not-turned": "top left",
     "turned-180": "bottom right",
 }
 
 #: What the note under *Plate lies* says while the profile names no side of the stand
-#: (m5 §16 D3): the choices are then in the stage's terms, and this says why.
+#: (m5 §16 D3, §26): the choices are then in the stage's terms and the map is drawn in the
+#: stage's axes, and this says why and what would change it.
 ORIENTATION_IN_STAGE_TERMS = (
     "this stand does not say which side of it is the back, so the corners are named "
-    "in stage terms: its profile's [holder] back and right would name them"
+    "in stage terms and the map is drawn in the stage's axes (X to the right, Y up): "
+    "its profile's [holder] back and right would name them and draw the map as you "
+    "face the stand"
+)
+
+#: What the note says when the profile names the back on the stage's X axis and the
+#: right on Y (m5 §26 D2): the sides are known, and the map is not turned a quarter.
+SIDES_ON_OTHER_AXES = (
+    "this stand's back is on the stage's X axis and its right on Y, which the map "
+    "does not draw: it stays in the stage's axes (X to the right, Y up), and its "
+    "side labels say which side is which"
 )
 
 
@@ -1526,20 +1544,62 @@ def a1_corner(
     return f"the {front_or_back} {left_or_right}"
 
 
+def usual_orientation(back: str | None, right: str | None) -> PlateOrientation:
+    """The orientation that lays A1 at the back left of the stand: the pose a plate is read in (m5 §26 D4).
+
+    On the Ti2-E (``back = "-Y"``, ``right = "-X"``) that is ``turned-180``, which is why the
+    page opened on the other choice in every session until #613: the stage's default is not
+    the operator's upright. The first of the orientations (in ``ORIENTATION_DEG``'s order)
+    whose corner is ``the back left``; ``not-turned``, the stage's default, when the stand
+    names no side or when neither turn does it (a mirrored stand: m3 §24).
+    """
+    if back is None or right is None:
+        return "not-turned"
+    for orientation in _A1_STAGE_CORNER:
+        if a1_corner(orientation, back, right) == "the back left":
+            return orientation
+    return "not-turned"
+
+
+def orientation_order(
+    back: str | None, right: str | None
+) -> tuple[PlateOrientation, ...]:
+    """Both orientations, the usual one first: the order of *Plate lies*, whose first option is the page's start (m5 §26 D3, D4)."""
+    usual = usual_orientation(back, right)
+    return (usual, *(o for o in _A1_STAGE_CORNER if o != usual))
+
+
+def orientation_note(back: str | None, right: str | None) -> str:
+    """What stands under *Plate lies*, ``""`` for nothing (m5 §26 D2).
+
+    Nothing when the map faces the operator (the sides are on the usual axes). Otherwise
+    one of the two reasons the map stays in the stage's axes: the sides are named on the
+    other axes (a quarter turn the map does not draw), or they are not named at all.
+    """
+    if operator_flips(back, right) is not None:
+        return ""
+    if side_words(back, right):
+        return SIDES_ON_OTHER_AXES
+    return ORIENTATION_IN_STAGE_TERMS
+
+
 def orientation_label(
     orientation: PlateOrientation, back: str | None, right: str | None
 ) -> str:
-    """The *Plate lies* choice's label: ``A1 at the back left``, ``Turned 180°: A1 at the front right`` (m5 §16 D3).
+    """The *Plate lies* choice's label: ``A1 at the back left``, or in the stage's terms ``Turned 180°: A1 at stage +X -Y`` (m5 §26 D3).
 
-    In stage terms when the stand does not say its sides, both labelled then, since
-    "A1 at stage -X +Y" alone does not say it is the plate as ``useq`` lays it.
+    With the stand's sides known the label is A1's corner alone, for both choices: *Turned*
+    is a word of the stage's frame, and on the Ti2-E the plate the operator calls upright is
+    ``turned-180``, so the word would repeat the confusion of the drawing (#547). Without the
+    sides the stage's terms are the only ones there are, both labelled, since "A1 at stage
+    -X +Y" alone does not say it is the plate as ``useq`` lays it.
     """
     corner = f"A1 at {a1_corner(orientation, back, right)}"
+    if back is not None and right is not None:
+        return corner
     if orientation == "turned-180":
         return f"Turned 180\N{DEGREE SIGN}: {corner}"
-    if back is None or right is None:
-        return f"Not turned: {corner}"
-    return corner
+    return f"Not turned: {corner}"
 
 
 def map_title(plate: str, pose: MapPose) -> str:
@@ -1579,6 +1639,13 @@ def map_title(plate: str, pose: MapPose) -> str:
             )
         )
         # "declared": the estimate measured no orientation, the operator said it (FM-217).
+        if pose.facing:
+            # The map faces the operator: A1's corner is the stand's words, and the
+            # map's own corner is no extra information (§26 D5).
+            return (
+                f"{plate}: estimated from the stand's holder, not registered: "
+                f"{where}declared A1 at {pose.a1_corner}"
+            )
         turned = (
             "turned 180\N{DEGREE SIGN}"
             if pose.orientation == "turned-180"

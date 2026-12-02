@@ -19,10 +19,12 @@ from smc.ui.plate_drawing import (
     WELL_FRAME_MARGIN,
     FieldShape,
     MapField,
+    MapFlips,
     MapWell,
     PlateDrawing,
     field_shape,
     map_frame,
+    operator_flips,
     plate_frame,
     well_frame,
 )
@@ -225,6 +227,48 @@ def test_guide_map_frame_is_the_models() -> None:
     assert map_frame([(0.0, 0.0, 10.0, 20.0)], 5.0) == ((-5.0, 15.0), (-5.0, 25.0))
     with pytest.raises(ValueError, match="at least one outline"):
         map_frame([], 5.0)
+
+
+@pytest.mark.parametrize(
+    ("back", "right", "x", "y"),
+    [
+        # The demo sample's stand: the map is the stage's drawing.
+        ("+Y", "+X", False, False),
+        # The Ti2-E's (#540): the map's right and top are the stage's -X and -Y.
+        ("-Y", "-X", True, True),
+        # Each axis on its own: a lost sign, or X and Y swapped, fails one of these (FM-73).
+        ("+Y", "-X", True, False),
+        ("-Y", "+X", False, True),
+    ],
+)
+def test_operator_flips_follow_back_and_right_by_direction(
+    back: str, right: str, x: bool, y: bool
+) -> None:
+    assert operator_flips(back, right) == MapFlips(x=x, y=y)
+
+
+def test_a_pair_on_the_other_axes_or_a_missing_side_has_no_flips() -> None:
+    # The back on X and the right on Y is a quarter turn, which the map does not draw.
+    assert operator_flips("+X", "+Y") is None
+    assert operator_flips("-X", "-Y") is None
+    # No side, or one side alone, says nothing about the operator's view.
+    assert operator_flips(None, None) is None
+    assert operator_flips("-Y", None) is None
+    assert operator_flips(None, "-X") is None
+    # A side on its own axis twice is not a pair the profile accepts: no flips either.
+    assert operator_flips("+Y", "+Y") is None
+    assert operator_flips("+X", "+X") is None
+
+
+def test_one_flip_is_a_mirror_and_two_are_a_turn() -> None:
+    assert not MapFlips().mirrored
+    assert MapFlips(x=True).mirrored
+    assert MapFlips(y=True).mirrored
+    assert not MapFlips(x=True, y=True).mirrored
+
+
+def test_a_drawing_flips_nothing_unless_it_is_told_to() -> None:
+    assert PlateDrawing(wells=(), pitch_um=0.0).flips == MapFlips()
 
 
 def test_the_model_imports_nothing_but_the_standard_library() -> None:

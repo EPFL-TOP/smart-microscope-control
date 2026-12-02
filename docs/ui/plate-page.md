@@ -1,6 +1,6 @@
 # The plate page
 
-A web page on the microscope PC: the plate drawn in stage µm, wells you select with
+A web page on the microscope PC: the plate drawn as you face the stand, wells you select with
 a click or a typed range, a **Snap** and a **Live** view of the camera's frame, every registered
 tool with a Run button and the result of its last run, and, once the workflow has
 run, the density of each well and the route. It is **a view only**: every button is a
@@ -1041,8 +1041,16 @@ shows it, so what you typed on one is there on the other.
 **Per browser tab.** The step shown and the switch belong to the tab: two tabs may show two
 screens, and what each draws (the ticks, the lines, the map) is the server's.
 
-**The map**. The plate in stage µm, X right and Y up, wells as circles (96-well and
-below) or squares (384 and 1536), turned by the plate's rotation. **It is framed on what the
+**The map**. The plate as you face it, wells as circles (96-well and below) or squares
+(384 and 1536), turned by the plate's rotation. **When the stand's profile says which side is
+its back and which your right** (`[holder] back` and `right`), the top of the map is the back
+of the stand and its right is your right: a plate that lies with A1 at the back left has A1 at
+the top left of the map, on every stand (m5 §26 D1). The map's data stay in stage µm and only
+its two axes are drawn backwards where the stand needs it (on the Ti2-E both, so the stage's
+numbers on the axes run right to left and top to bottom), so a click on the map is a click at
+that stage position. Without the sides, or with the back on the stage's X axis and the right
+on Y, the map keeps the stage's axes (X right, Y up) and a note under *Plate lies* says so.
+**It is framed on what the
 screen is about** (m5 §17.12 D16): on the Stand and Plate screens and in the expert view, the
 plate with a pitch of margin all round; on the Wells, Scan and Results screens, **the plan's
 wells** with a pitch of margin (the plate when there is no plan, or none of its wells is on
@@ -1056,20 +1064,21 @@ plate was placed**, in one of four ways, because a well name read off the map is
   registration that measured them (`plate-registration`, `plate-walls`, a lattice fit), and
   the title names the corner A1 is at in the stand's words (in stage terms, `A1 at stage -X
   +Y`, on a stand whose profile does not say its sides). The corner depends on the stand and
-  on *Plate lies*: `A1 at the back left` here is a stand whose back is +Y and whose operator's
-  right is +X not turned, or the Ti2-E with *Plate lies* at `Turned 180°`.
+  on *Plate lies*: `A1 at the back left` here is the choice of that name, on every stand.
 - `96-well: placed from one well (B3), not registered: the rotation is taken from the
   declared orientation, A1 at the back left, not measured`: a registration from one well only
   (a *seed*): A1 is where that well says, the plate lies the way *Plate lies* said, and
   nothing checked it.
 - `24-well: estimated from the stand's holder, not registered: centred at stage (400, -325)
-  µm, declared not turned, A1 at the top left of this map`: no plate is registered (or the
+  µm, declared A1 at the back left`: no plate is registered (or the
   registered one is not the plate you chose), and the stand's profile says where its holder
   puts a plate ([`[holder]`](../../profiles/README.md#holder-where-the-holder-puts-a-plate)).
   The plate is drawn there, **an estimate good to a few hundred µm**: a plate put back moved
-  by 285 µm on the Ti2-E. Which way round it lies is what *Plate lies* says (`declared turned
-  180°, A1 at the bottom right of this map` when turned): compare the A1 of the map with the
-  A1 printed on the plate (see *Which way the plate lies*, below).
+  by 285 µm on the Ti2-E. Which way round it lies is what *Plate lies* says, and the title
+  says the corner you declared (`declared`: nothing measured it): compare the A1 of the map
+  with the A1 printed on the plate (see *Which way the plate lies*, below). On a stand whose
+  sides the profile does not name the map is the stage's drawing, and the title says its own
+  corner instead: `declared not turned, A1 at the top left of this map`.
 - `96-well: not registered, and this stand does not say where its plate lies: A1 is drawn at
   stage (0, 0), so the cross shows the stage and not a well`: the stand's profile has no
   `[holder]`, so the wells are drawn from the origin and name nothing about the stage.
@@ -1097,10 +1106,11 @@ the stand and which the operator's right (`[holder] back`, `right`:
 [profiles](../../profiles/README.md#back-right-the-sides-of-the-stand)), the map labels
 its four sides around the wells: *back of the stand*, *front of the stand*, *operator's
 left*, *operator's right*, half a well's pitch outside them, inside the frame, the left and
-the right one **turned 90° along the plate's sides**. The map is drawn in stage terms (X
-right, Y up), so on the Ti2-E, whose back is -Y and whose operator's right is -X, the back is
-at the bottom of the map and the operator's right on its left; on a stand whose back is +Y
-it is at the top, and on one whose back is -X it is on the left. Without them there are no side labels. **A1 is always labelled, bold**,
+the right one **turned 90° along the plate's sides** (the left one reads upwards, the right
+one downwards). The map is drawn as you face the stand, so the back is at the top and the
+operator's left on the left, on the Ti2-E as on a stand whose back is +Y; on a stand whose
+back is on the stage's X axis the map keeps the stage's axes, and each label is at the side
+it names. Without the sides there are no side labels. **A1 is always labelled, bold**,
 on every plate: it is the one name you check against the plate.
 
 Names are drawn up to 96 wells. The selection has a thick blue
@@ -1120,11 +1130,13 @@ drive, at rest): a snap never moves it, since its frame is old by the time it is
 Live ends the cross is drawn from the stage again within a second.
 
 **Which way the plate lies.** A plate goes into its holder one of two ways round, and the
-page cannot see which. **Say it in *Plate lies***, next to *Plate*: `A1 at the front right`
-or `Turned 180°: A1 at the back left` on the Ti2-E (a plate with A1 at the back left is the
-second), worded from the stand's sides (in stage terms, `Not turned: A1 at stage
--X +Y` and `Turned 180°: A1 at stage +X -Y`, with a note under the menu, on a stand whose
-profile does not say them). Every plate tool is given the choice (`orientation=` of
+page cannot see which. **Say it in *Plate lies***, next to *Plate*: `A1 at the back left` or
+`A1 at the front right` (the corner A1 is at, on every stand whose profile says its sides;
+the usual pose, with A1 at the back left, is first, and **the page starts on it**: on the
+Ti2-E it is the plate turned 180° in the stage's terms, which the page no longer says). On a
+stand whose profile does not say them the choices are in stage terms, `Not turned: A1 at
+stage -X +Y` and `Turned 180°: A1 at stage +X -Y`, with a note under the menu that the
+map is then the stage's drawing. Every plate tool is given the choice (`orientation=` of
 `plate-registration`, `plate-walls`, `plate-finding` and `plate-orientation`); no tool's form
 offers it a second time. The next plate chosen keeps it: it is likely put down the same way.
 
@@ -1389,8 +1401,12 @@ command, so each has its command-line twin:
 | **Change objective**, then **Turn the turret** | `smc objective set LABEL --confirm` |
 | **Light on**, **Light off** | `smc light on`, `smc light off` |
 
-The pad is in the **stage's axes**, as the map (X right, Y up): `→` jogs `+step` in
-X, `↑` `+step` in Y. The arrows stay so (it is the stage that moves, so the image is
+The pad is in the **stage's axes**, not the map's (m5 §26 D7): `→` jogs `+step` in
+X, `↑` `+step` in Y. On a stand whose map is drawn as you face it (the Ti2-E: back -Y,
+operator's right -X) `↑` is `+Y`, towards the front, so the **cross goes down the map** while
+the 10x image moves up: the cross goes against the arrow because the stage moves and the
+field goes the other way, the microscope standard, and the map now agrees with the image and
+the plate. The arrows stay so (it is the stage that moves, so the image is
 normally inverted, and microscopy's standards are kept). **Which way the *image* moves**
 depends on how the camera is turned on the stand, and the note under the pad says it from
 the latest usable `camera-calibration`: `On the image, ↑ moves it up, → moves it right; ↓
@@ -1921,10 +1937,13 @@ to 0.5 s there during Live); the cross and its label at the PC's screen and zoom
 `plate-walls` from one rough position in each of three wells, with the time it takes.
 
 **Which way the plate lies** adds, for the owner at the Ti2-E: the profile's `back = "-Y"`
-and `right = "-X"` were seen in session 5 (#540), so a plate with A1 at the back left is
-asked for as `Turned 180°: A1 at the back left`, and **one line of the checklist checks it:
-a drive to B2 lands on B2**; the *Plate lies* switch read by an
-operator who has not read this page, with the cross over a well they can see; and whether a
+and `right = "-X"` were seen in session 5 (#540), so the map is drawn as the operator faces
+the plate (m5 §26) and a plate with A1 at the back left is the page's starting pose, and
+**one line of the checklist checks it: a drive to B2 lands on B2**; the map read against the
+plate on the stage (A1 at the top left of the map when A1 is at the back left, the cross over
+a well you can see); a first drive on an estimate from the page's starting pose; the pad
+against the map (`↑` takes the cross down the Ti2-E's map, D7); the *Plate lies* switch read by an
+operator who has not read this page; Firefox and the stand PC's screen; and whether a
 selection that keeps its names after a turn is what the operator expects.
 
 **Live** adds: the rate a real browser shows, locally and over RDP (the demo camera

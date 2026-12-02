@@ -136,6 +136,7 @@ from smc.ui.guide import (
     SCREEN_LEADS,
     SCREEN_TITLES,
     SELECT_WELLS,
+    SIDES_ON_OTHER_AXES,
     STAND_HALTED,
     STEP_OF_SLOT,
     STEP_TITLES,
@@ -227,6 +228,8 @@ from smc.ui.guide import (
     offsets_written_line,
     opening_step,
     orientation_label,
+    orientation_note,
+    orientation_order,
     page_words,
     plain_default,
     plan_calibration_frame,
@@ -268,6 +271,7 @@ from smc.ui.guide import (
     time_line,
     tool_title,
     turret_position,
+    usual_orientation,
     wall_touches_note,
     walls_card_lines,
     walls_centres_problem,
@@ -1291,6 +1295,71 @@ def test_map_title_says_which_pose_in_the_words_of_the_design() -> None:
     )
 
 
+def test_an_estimates_title_says_the_declared_corner_when_the_map_faces_the_operator() -> (
+    None
+):
+    # D5: in the operator's view the corner is the operator's word, and "declared" stays,
+    # since the estimate measured nothing (FM-217).
+    turned = MapPose(
+        "estimated",
+        holder_centre_um=(400.0, -325.0),
+        orientation="turned-180",
+        a1_corner="the back left",
+        facing=True,
+    )
+    assert map_title("24-well", turned) == (
+        "24-well: estimated from the stand's holder, not registered: "
+        f"centred at stage (400, -325) {UM}, declared A1 at the back left"
+    )
+    # The demo's `+Y`/`+X` faces the operator too (no flips is still the operator's view).
+    upright = MapPose(
+        "estimated",
+        holder_centre_um=(400.0, -325.0),
+        a1_corner="the back left",
+        facing=True,
+    )
+    assert map_title("24-well", upright).endswith(", declared A1 at the back left")
+    # No centre: no position claimed, and the sentence still reads.
+    assert map_title(
+        "24-well", MapPose("estimated", a1_corner="the front right", facing=True)
+    ) == (
+        "24-well: estimated from the stand's holder, not registered: "
+        "declared A1 at the front right"
+    )
+
+
+def test_an_estimates_title_in_the_stage_axes_is_unchanged() -> None:
+    # Without `facing` the map's corner is the information (D5): today's sentence, untouched,
+    # whatever `a1_corner` says.
+    assert map_title(
+        "24-well",
+        MapPose(
+            "estimated",
+            holder_centre_um=(400.0, -325.0),
+            orientation="turned-180",
+            a1_corner="stage +X -Y",
+        ),
+    ) == (
+        "24-well: estimated from the stand's holder, not registered: "
+        f"centred at stage (400, -325) {UM}, declared turned 180{DEG}, "
+        "A1 at the bottom right of this map"
+    )
+    # A registered plate's and a seed's titles do not change with `facing`.
+    assert (
+        map_title(
+            "96-well", MapPose("registered", a1_corner="the back left", facing=True)
+        )
+        == "96-well: the registered plate, A1 at the back left"
+    )
+    assert map_title(
+        "24-well",
+        MapPose("seed", seed_well="C4", a1_corner="the back left", facing=True),
+    ) == (
+        "24-well: placed from one well (C4), not registered: the rotation is taken "
+        "from the declared orientation, A1 at the back left, not measured"
+    )
+
+
 def test_the_estimated_title_rounds_the_holder_to_whole_microns() -> None:
     # `:.0f` would print "-0" for a point a fraction of a micron below zero.
     near = MapPose("estimated", holder_centre_um=(400.4, -324.6))
@@ -1314,11 +1383,6 @@ def test_the_a1_corner_is_in_the_operators_words_when_the_stand_says_its_sides()
     # A stand whose back is +Y and whose operator's right is +X (the demo sample's).
     assert a1_corner("not-turned", "+Y", "+X") == "the back left"
     assert a1_corner("turned-180", "+Y", "+X") == "the front right"
-    assert orientation_label("not-turned", "+Y", "+X") == "A1 at the back left"
-    assert (
-        orientation_label("turned-180", "+Y", "+X")
-        == f"Turned 180{DEG}: A1 at the front right"
-    )
     # A stand whose back is +X: a word tied to an axis, or to the sign of Y, would say
     # the first stand's corner here (FM-73). A1 at -X +Y is the front right of it, and
     # +X -Y the back left.
@@ -1328,6 +1392,78 @@ def test_the_a1_corner_is_in_the_operators_words_when_the_stand_says_its_sides()
     # first stand.
     assert a1_corner("not-turned", "-Y", "-X") == "the front right"
     assert a1_corner("turned-180", "-Y", "-X") == "the back left"
+
+
+def test_orientation_labels_name_a1s_corner_alone_when_the_stand_says_its_sides() -> (
+    None
+):
+    # D3: "Turned" is a word of the stage's frame; with the sides known the choice says
+    # where A1 is, on every stand, and no other word (the Ti2-E's usual pose is turned-180).
+    for back, right in (("+Y", "+X"), ("-Y", "-X"), ("+X", "+Y"), ("+Y", "-X")):
+        for orientation in ("not-turned", "turned-180"):
+            label = orientation_label(orientation, back, right)
+            assert label == f"A1 at {a1_corner(orientation, back, right)}"
+            assert "Turned" not in label
+            assert "Not turned" not in label
+    assert orientation_label("not-turned", "+Y", "+X") == "A1 at the back left"
+    assert orientation_label("turned-180", "+Y", "+X") == "A1 at the front right"
+    assert orientation_label("turned-180", "-Y", "-X") == "A1 at the back left"
+    assert orientation_label("not-turned", "-Y", "-X") == "A1 at the front right"
+
+
+def test_usual_orientation_is_the_one_that_puts_a1_at_the_back_left() -> None:
+    # The demo's `+Y`/`+X`: useq's layout already has A1 at the back left.
+    assert usual_orientation("+Y", "+X") == "not-turned"
+    # The Ti2-E's (#540): the plate the operator calls upright is turned in the stage's terms.
+    assert usual_orientation("-Y", "-X") == "turned-180"
+    # A quarter-turn pair that has one: A1 at +X -Y is the back left of it.
+    assert usual_orientation("+X", "+Y") == "turned-180"
+    # Without sides the stage's own default, as the tools have it.
+    assert usual_orientation(None, None) == "not-turned"
+    assert usual_orientation("-Y", None) == "not-turned"
+    assert usual_orientation(None, "-X") == "not-turned"
+
+
+def test_a_mirrored_pair_has_no_usual_orientation_and_starts_not_turned() -> None:
+    # Neither turn lays A1 at the back left of a mirrored stand (m3 §24): both labels say
+    # where A1 is, and the page starts on the stage's default.
+    for back, right in (("+Y", "-X"), ("-Y", "+X")):
+        corners = {a1_corner(o, back, right) for o in ("not-turned", "turned-180")}
+        assert "the back left" not in corners
+        assert usual_orientation(back, right) == "not-turned"
+
+
+def test_orientation_order_puts_the_usual_pose_first() -> None:
+    assert orientation_order("-Y", "-X") == ("turned-180", "not-turned")
+    assert orientation_order("+Y", "+X") == ("not-turned", "turned-180")
+    assert orientation_order(None, None) == ("not-turned", "turned-180")
+    assert orientation_order("+Y", "-X") == ("not-turned", "turned-180")
+    # Both are always offered, once each.
+    assert set(orientation_order("+X", "+Y")) == {"not-turned", "turned-180"}
+
+
+def test_the_note_under_plate_lies_says_which_axes_the_map_is_in() -> None:
+    # The map faces the operator: nothing to say.
+    assert orientation_note("-Y", "-X") == ""
+    assert orientation_note("+Y", "+X") == ""
+    assert orientation_note("+Y", "-X") == ""
+    # The sides are named but on the other axes: the map is not turned a quarter.
+    assert orientation_note("+X", "+Y") == SIDES_ON_OTHER_AXES
+    # No side (or one): the stage's terms and the stage's axes.
+    assert orientation_note(None, None) == ORIENTATION_IN_STAGE_TERMS
+    assert orientation_note("+Y", None) == ORIENTATION_IN_STAGE_TERMS
+    # The texts are the design's, character for character (m5 §26.3).
+    assert SIDES_ON_OTHER_AXES == (
+        "this stand's back is on the stage's X axis and its right on Y, which the map "
+        "does not draw: it stays in the stage's axes (X to the right, Y up), and its "
+        "side labels say which side is which"
+    )
+    assert ORIENTATION_IN_STAGE_TERMS == (
+        "this stand does not say which side of it is the back, so the corners are "
+        "named in stage terms and the map is drawn in the stage's axes (X to the right, "
+        "Y up): its profile's [holder] back and right would name them and draw the map "
+        "as you face the stand"
+    )
 
 
 def test_the_a1_corner_is_in_stage_terms_when_the_stand_does_not() -> None:

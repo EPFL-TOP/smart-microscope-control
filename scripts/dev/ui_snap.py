@@ -1062,9 +1062,11 @@ def _act_turned(page: Any, stand: Stand) -> None:
 
     The chain registered the plate, so the switch is a run of ``plate-orientation``:
     the state waits for its outcome line on the strip, never for a delay (FM-162).
-    Compared by eye with ``with-route``: the same cross, other names. The label is
-    read from the select's own options, since it is worded from the stand's sides; a
-    select with no turned option fails the state on ``select_option``, named.
+    Compared by eye with ``with-route``: the same cross, other names. The option is the
+    select's **second**, whatever its words: the usual pose is first on every stand and the
+    choices are A1's corner alone (``A1 at the back left``, ``A1 at the front right``, m5 §26
+    D3, D4), so the word *Turned* this state used to look for is gone. A select that offers
+    fewer than two options fails the state, naming the select.
     """
     _step_button(page, 2, "Plate").click()
     select = page.get_by_label("Plate lies", exact=True)
@@ -1073,8 +1075,13 @@ def _act_turned(page: Any, stand: Stand) -> None:
     # label, and a timeout on `select_option`).
     select.wait_for()
     labels = [text.strip() for text in select.locator("option").all_inner_texts()]
-    turned = next((t for t in labels if t.startswith("Turned 180")), "Turned 180")
-    select.select_option(label=turned)
+    options = [text for text in labels if text]
+    if len(options) < 2:
+        raise ChainFailedError(
+            f'the "Plate lies" select offers {len(options)} option(s), not two: '
+            "there is no second pose to turn the plate to"
+        )
+    select.select_option(label=options[1])
     page.locator("pre").filter(has_text="Plate orientation done").first.wait_for()
 
 
@@ -1156,19 +1163,22 @@ def _act_plate_620(page: Any, stand: Stand) -> None:
 
 
 def _declare_upright(page: Any) -> None:
-    """The *Plate lies* select back to the option that is not turned, when ``turned`` left it turned.
+    """The *Plate lies* select back to its first option, when ``turned`` left it on the second.
 
     The sample's centres are A1 at the corner it prints: registering them with the plate
     declared turned 180° is refused (``the fit turns the plate by 0.0°: it lies turned 180°
     from the declared orientation``), and the ``turned`` state, which runs earlier on the same
-    page, leaves it so. On a registered plate the switch is a run of ``plate-orientation``, and
-    the state waits for its outcome line (FM-162); a select already upright is left alone, so
-    that ``--no-results`` runs, which never turn it, wait for nothing.
+    page, leaves it so. The first option is the usual pose on every stand (m5 §26 D4: on the
+    demo sample, ``+Y``/``+X``, it is ``A1 at the back left``, the plate as it is not turned),
+    and the word *Turned*, which this once told the options apart by, is no longer in them
+    (D3). On a registered plate the switch is a run of ``plate-orientation``, and the state
+    waits for its outcome line (FM-162); a select already on it is left alone, so that
+    ``--no-results`` runs, which never turn it, wait for nothing.
     """
     select = page.get_by_label("Plate lies", exact=True)
     select.wait_for()
     labels = [text.strip() for text in select.locator("option").all_inner_texts()]
-    upright = next((t for t in labels if t and not t.startswith("Turned")), None)
+    upright = next((t for t in labels if t), None)
     current = str(select.evaluate("el => el.options[el.selectedIndex].text")).strip()
     if upright is None or current == upright:
         return

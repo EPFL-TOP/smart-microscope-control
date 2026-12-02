@@ -7,7 +7,13 @@ pure model, ``smc.ui.plate_drawing``, and nothing else: no hardware, no controll
 page, no plugin registry, so that ``smc.analysis`` may import it on a laptop with no
 Micro-Manager. A test walks its imports and loads it in a fresh interpreter to keep it so.
 
-Four rules the map keeps, each measured:
+Five rules the map keeps, each measured:
+
+* **The data stay the stage's µm; only the ranges are flipped** (m5 §26 D1). A drawing that
+  faces the operator sets ``x_range.flipped`` and ``y_range.flipped``, and a click then
+  needs no mapping back: a tap's ``x`` and ``y`` are data coordinates, flipped or not.
+  What the flip leaves in screen space (a turned rectangle's ``angle``, a label's turn and
+  alignment) is handled by name below.
 
 * **The frame is one invisible glyph the ranges follow** (m5 §17.12 D16). Changing a
   range's ``renderers`` after the page is drawn does not reframe, so they are set once and
@@ -45,6 +51,7 @@ from bokeh.plotting import figure
 from smc.ui.plate_drawing import (
     Frame,
     MapField,
+    MapFlips,
     MapWell,
     PlateDrawing,
     plate_frame,
@@ -125,6 +132,9 @@ class PlateMap:
                 at the figure's width (``/ui-check``, #443).
         """
         self._drawing: PlateDrawing | None = None
+        # The last drawing's flips: a scan's progress redraws the green layer alone, and a
+        # cross's label is aligned from the screen's side, so both read them from here.
+        self._flips = MapFlips()
         self._imaged: tuple[MapField, ...] = ()
         self._frame_wells: tuple[str, ...] = ()
         self._framed: str | None = None
@@ -345,8 +355,17 @@ class PlateMap:
         A redraw keeps the framed well when the drawing still has it (D12), and frames the
         drawing's ``frame_wells`` otherwise (D16); the frame is written only when its two
         points change, with no reset, so that a redraw leaves an operator's zoom alone.
+
+        The drawing's ``flips`` run the two ranges backwards so that the map faces the
+        operator (m5 §26 D1); the data stay stage µm, and a Bokeh model written with an
+        equal value sends nothing. The flips are written here and never at the frame tick
+        (FM-145), and a turned rectangle's angle is negated for a mirror (``_angle_sign``).
         """
         self._drawing = drawing
+        self._flips = drawing.flips
+        self.figure.x_range.flipped = drawing.flips.x
+        self.figure.y_range.flipped = drawing.flips.y
+        sign = self._angle_sign()
         wells = drawing.wells
         self._ensure_renderer(bool(wells[0].circular) if wells else True)
         self.wells_source.data = {
@@ -356,7 +375,7 @@ class PlateMap:
             "r": [w.size_um[0] / 2.0 for w in wells],
             "w": [w.size_um[0] for w in wells],
             "h": [w.size_um[1] for w in wells],
-            "angle": [math.radians(w.rotation_deg) for w in wells],
+            "angle": [math.radians(sign * w.rotation_deg) for w in wells],
             "value": [w.value for w in wells],
             "outline": [
                 _SELECTED_OUTLINE if w.selected else _PLAIN_OUTLINE for w in wells
@@ -389,7 +408,7 @@ class PlateMap:
             "well": [stop.well for stop in drawing.route],
             "tip": [stop.tip for stop in drawing.route],
         }
-        self.fields_source.data = _field_columns(drawing.fields)
+        self.fields_source.data = _field_columns(drawing.fields, sign)
         self.draw_imaged(drawing.imaged)
         self.figure.title.text = drawing.title
         self._frame_wells = drawing.frame_wells
@@ -397,11 +416,17 @@ class PlateMap:
             # Another plate: the well is not on it, and the frame is the screen's again (D12).
             self._framed = None
         self._write_frame(ask=0, always=False)
+        # The frame may be the same while the flips are not: the label's side is the screen's.
+        self._align_cross_label()
 
     def draw_imaged(self, fields: Sequence[MapField]) -> None:
-        """The green layer alone: a scan's progress, or the record's frames (m5 §17.10.2, D13)."""
+        """The green layer alone: a scan's progress, or the record's frames (m5 §17.10.2, D13).
+
+        A progress redraw has no drawing of its own, so it takes the flips of the last
+        ``draw``: a mirror's rectangles are turned the same way as the plan's.
+        """
         self._imaged = tuple(fields)
-        columns = _field_columns(self._imaged)
+        columns = _field_columns(self._imaged, self._angle_sign())
         columns["frame"] = [-1 if f.frame is None else f.frame for f in self._imaged]
         columns["well"] = [f.well for f in self._imaged]
         columns["name"] = [f.name for f in self._imaged]
@@ -486,14 +511,18 @@ class PlateMap:
         Beside the right edge the label is drawn to the left of the cross, beside the top edge
         below it: the label is a single point's, so its alignment is the layer's, set at each
         draw. Without a frame or a position the defaults stand (up and to the right).
+
+        The label's sides are the screen's: the stage's comparison with the frame's middle
+        is negated for an axis the map draws backwards (m5 §26 D6), or the label would sit
+        on the edge it is nearer to and run off the map.
         """
         frame = self._frame_drawn
         xy_um = self._cross_xy
         if xy_um is None or frame is None:
             return
         (x0, x1), (y0, y1) = frame
-        near_right = xy_um[0] > (x0 + x1) / 2.0
-        near_top = xy_um[1] > (y0 + y1) / 2.0
+        near_right = (xy_um[0] > (x0 + x1) / 2.0) != self._flips.x
+        near_top = (xy_um[1] > (y0 + y1) / 2.0) != self._flips.y
         self.cross_label.text_align = "right" if near_right else "left"
         self.cross_label.x_offset = -12 if near_right else 12
         self.cross_label.text_baseline = "top" if near_top else "bottom"
@@ -528,6 +557,16 @@ class PlateMap:
             if distance <= best:
                 found, best = field, distance
         return found
+
+    def _angle_sign(self) -> float:
+        """``-1.0`` when the map is a mirror of the stage's drawing, ``1.0`` for none or a turn (m5 §26 D2).
+
+        A rectangle's ``angle`` is turned on the screen, not in the data (measured, §26.1):
+        a stage angle drawn after one flip would be the mirror image of the stage's picture,
+        so a mirror negates it; two flips are a turn of 180°, which maps a rectangle's
+        angle onto itself.
+        """
+        return -1.0 if self._flips.mirrored else 1.0
 
     def _well(self, name: str) -> MapWell | None:
         drawing = self._drawing
@@ -618,12 +657,18 @@ class PlateMap:
         self._circular = circular
 
 
-def _field_columns(fields: Sequence[MapField]) -> dict[str, list[Any]]:
-    """A layer's rectangles: centre, the camera's sides, and its turn in radians (Bokeh's default unit, §24.5)."""
+def _field_columns(
+    fields: Sequence[MapField], sign: float = 1.0
+) -> dict[str, list[Any]]:
+    """A layer's rectangles: centre, the camera's sides, and its turn in radians (Bokeh's default unit, §24.5).
+
+    ``sign`` is ``-1.0`` on a map that is a mirror of the stage's drawing (``_angle_sign``):
+    the angle is the screen's, the centre and the sides are the stage's.
+    """
     return {
         "x": [f.x_um for f in fields],
         "y": [f.y_um for f in fields],
         "w": [f.shape.width_um for f in fields],
         "h": [f.shape.height_um for f in fields],
-        "angle": [math.radians(f.shape.angle_deg) for f in fields],
+        "angle": [math.radians(sign * f.shape.angle_deg) for f in fields],
     }
