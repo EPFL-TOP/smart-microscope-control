@@ -6826,8 +6826,11 @@ FM-50).
     2000 counts (2nd to 98th percentile) and is of one level: under 2% of
     it lies on one side of its midpoint`);
   - `test_kept_frames_that_cannot_be_written_are_said_in_the_refusal`
-    (`write_atomically` raising `OSError(ENOSPC)` for the kept names only,
-    and the refusal with no `__context__`);
+    (a file where the folder should be, as
+    `test_a_frame_that_cannot_be_saved_does_not_fail_the_registration`
+    has it: none is written, whatever the OS; and `loop.write_atomically`
+    raising `OSError(ENOSPC)` for `walk2` only: the partial text. The
+    refusal has no `__context__` and no path, FM-50);
   - `test_without_save_frames_a_refusal_keeps_nothing_and_still_says_what_the_frame_showed`.
 
   The texts asserted whole today take their new form:
