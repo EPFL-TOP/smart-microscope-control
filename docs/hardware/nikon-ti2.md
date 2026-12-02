@@ -1,5 +1,6 @@
 # Nikon Ti2-E — PC survey and the sessions at the stand (0, 1, 2, 3, 5 and 6)
 
+
 Seven visits are curated here. The **PC survey** (2026-09-25, below down to
 *Surprises*) read the PC without initialising anything. **Session 0**
 (2026-10-07, state re-read 2026-10-14; [its section](#session-0--the-stand-through-pymmcore))
