@@ -12,7 +12,9 @@
   #447 (2026-11-11); the cells' plane in the route and the export, §26, for
   issue #392 (2026-11-13); a registered plate that was taken out and put
   back, §27, for issue #542 (2026-11-18); the fields a selection chose,
-  scanned at another objective, §28, for issue #637 (2026-11-26).
+  scanned at another objective, §28, for issue #637 (2026-11-26); a wall's
+  side that is not found keeps its frames and says what they showed, §17.8,
+  for issue #732 (2026-12-02).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 and M2, this document is the contract between issues
   that are built in parallel. Names, module paths and signatures below are
@@ -6216,6 +6218,9 @@ class CircleFit:
 def find_wall(
     frame: npt.NDArray[Any], *, outward_xy: tuple[float, float], matrix: Matrix2
 ) -> WallEdge | None: ...
+def why_no_wall(
+    frame: npt.NDArray[Any], *, outward_xy: tuple[float, float], matrix: Matrix2
+) -> str | None: ...
 def wall_points_um(
     points_px: npt.NDArray[np.float64],
     x_um: float,
@@ -6299,6 +6304,9 @@ def encode_wall_frame(frame: npt.NDArray[Any], meta: dict[str, Any]) -> bytes: .
      `threshold`, the one that splits the two classes and the runs.
   5. `None` when fewer than `MIN_LINE_FRACTION × n_lines` lines give a point;
      otherwise the `WallEdge`, `points_px` of shape `(n, 2)`.
+- **`why_no_wall`** (#732) is what a frame showed `find_wall` when it gave
+  `None`, and `None` when it gives a wall: §17.8 D1 fixes its texts and the
+  one code path the two share.
 - **`wall_points_um`** maps the points to the stage, the frame taken at
   `(x_um, y_um)`: §3.1's `stage_of_pixel` over arrays (the centre `((W −
   1) / 2, (H − 1) / 2)`, the products written out), agreeing with it.
@@ -6405,21 +6413,26 @@ below), and the clock starts.
    in <k> frames, from <r − search> to <r + search> µm out of the recorded
    centre (<x>, <y>) µm: check that the light is on (the inside of a well is
    brighter than the plastic in brightfield) and that the stage was in
-   <well> when it was recorded, then record it again`.
+   <well> when it was recorded, then record it again`. Since #732 the
+   refusal also says what the frame at the nominal wall showed and where the
+   walk's frames are kept, and the hint names liquid at the wall: §17.8 D3
+   fixes the whole text.
 3. **The centred frame.** One more move, to `recorded + OUTWARD[side] × e`,
    puts the wall at the frame's centre; settle, snap, shape check,
    `find_wall`. No edge there, or one whose `|e − r| > search_um`: `the wall
    of <well>'s <side> side was lost in the frame centred on it at (<x>, <y>)
-   µm`. Only this frame's points are kept: every side is then framed the
-   same way, so that the threshold's bias (the meniscus, §17.1) is the same
-   on opposite walls and cancels in the centre.
+   µm`, followed since #732 by what the walk and the centred frame showed and
+   where the two are kept (§17.8 D3). Only this frame's points are kept: every
+   side is then framed the same way, so that the threshold's bias (the
+   meniscus, §17.1) is the same on opposite walls and cancels in the centre.
 4. With `save_frames`, the centred frame is written to
    `<run_dir>/plate-walls/<token>/<well>_<side>.tif` (`new_token()` once per
    run) by `encode_wall_frame` and `write_atomically`, its metadata the
    well, the side and the readback. An `OSError` there is not the
    registration's failure: that frame's `file` is `None`, and `assumed`
    gains, once, `<n> frames could not be saved: <the first error, on one
-   line>`. Any other exception passes.
+   line>`. Any other exception passes. A side that is not found writes its
+   own frames to the same folder before its refusal (§17.8 D2).
 5. `ctx.progress(i, 4 × len(refs), "<well> <side>")`, `i` counting the sides
    done.
 
@@ -6589,6 +6602,263 @@ bound), FM-124, FM-125, FM-131, FM-142.
   rendered 24-well at 2.739 µm per pixel with 1 200 rows, which puts the
   frame's inward end 1 643 µm inside the wall, and a ring 1.6 mm inside it.
   That is a refusal, not a wrong centre.
+
+### 17.8 A side that is not found keeps its frames and says what they showed (#732)
+
+At Ti2-E session 7 (#737) `plate-walls` found no wall on the +X side of C3
+(an old experiment's water, seen moving at the wall) and of B2 (dry), at the
+10× in Ph1 (F9, F21). At the demo of 2026-12-02 it found none on the +X side
+of B5 and of C5, the pair that had passed twice the day before.
+`objective-offsets` lost B5's −Y wall at the 40× in the frame centred on it,
+in three runs at the same position (F14). +X is `SIDES[0]`, the first side
+walked: in each +X case no wall of the well was seen at all. No frame of a
+lost side was kept, because `_save` writes only the centred frame of a wall
+that was found, so none of these runs can be diagnosed from what it saved.
+The loop is the one `plate-walls`, `objective-offsets` and the plate check
+share (§20.2, §27), so the change below holds for all three.
+
+#### 17.8.1 What was measured (2026-12-02, planning #732)
+
+Measured with numpy 2.5.3 and tifffile 2026.9.20 on the 33 frames that
+session 7 kept (`local/scans/2026-12-01/`, private: 16 of `plate-walls` at
+the 10×, 9 of `objective-offsets` at the 40×, 8 of the plate check, all
+found walls), with the session's calibrations.
+
+- **The found walls pass `find_wall` with room to spare.** The dark part is
+  0.125 to 0.145 of the bright part in `plate-walls`' frames, 0.05 to 0.09 in
+  the plate check's, and 0.065 to 0.089 at the 40×, against
+  `MAX_DARK_RATIO` 0.5. Between 164 and 176 of the 176 lines give a point,
+  and 88 are needed.
+- **`plate-walls`' 10× frames were dim.** They read 100 to 1 084–1 383 counts
+  from their 2nd to their 98th percentile. The Prime 95B's black level is
+  about 100 counts (§4.1), so the inside of the well lay 1 000 to 1 300
+  counts above it. The plate check's frames read up to 9 800–13 700 counts.
+- **A dim frame loses its wall without losing contrast.** The dark part's
+  ratio is taken on raw counts, and the black level is counted in it. Three
+  frames were scaled towards the black level, `100 + k × (frame − 100)`:
+  B5 +X, C5 +X and B5 −Y. Each keeps its wall down to k = 0.15 (the inside
+  at about 250 counts, the dark part 0.43 to 0.46 of the bright). Each loses
+  it at k = 0.1 (the inside at about 205 counts, the dark part 0.52 to 0.55).
+  Nothing says whether B2's, C3's or the demo's frames were that dim, because
+  none was kept.
+- **Bubbles along B5's −Y wall** (`plate-walls/51860d35a8a0/B5_-Y.tif`, 10×):
+  a row of them about 200 µm across lies between the inside and the plastic.
+  A 40× frame is 392 µm across, and there `MIN_PLASTIC_UM` is longer than
+  the frame, so only a run that reaches the line's end is the plastic. A
+  bubble that reaches the far end of a walk's frame would pass for the
+  plastic, and the frame centred on it would show the bubble, with the wall
+  beyond its reach. This is a hypothesis drawn from one 10× frame. It agrees
+  with three runs lost at the same position, and the frames that D2 keeps
+  will confirm or refute it.
+- **`why_no_wall` (D1) was prototyped** as `find_wall`'s body with a reason
+  at each `None`. It gave the same edges as `find_wall` on 286 frames: the
+  33 real ones at four levels of light, the same read along every side, and
+  22 windows of B5 −Y's frame. It also gave the same results on the 2 371
+  calls of `find_wall` in the tests of `plate-walls`, `objective-offsets`
+  and the plate check, including the private frames of sessions 2 and 3. On B5 +X dimmed to k = 0.1 it reads
+  `reads 100 to 207 counts (2nd to 98th percentile) and its dark part is
+  0.54 of its bright part, where the plastic is at most 0.5`. On a synthetic
+  frame of the Prime 95B's dark noise (mean 100.5, sd 2.3, §4.1) it reads 96
+  to 105 counts, with a dark part 0.96 of the bright one.
+
+#### 17.8.2 D1 — `why_no_wall`, in `plate_walls/algorithm.py`
+
+```python
+def why_no_wall(
+    frame: npt.NDArray[Any], *, outward_xy: tuple[float, float], matrix: Matrix2
+) -> str | None: ...
+```
+
+`None` when `find_wall` finds a wall in the frame; otherwise what the frame
+showed, as a predicate whose subject is the frame, so that the loop writes
+`the frame at the nominal wall <predicate>`. One code path: `find_wall`'s
+body moves into a private `_look(frame, *, outward_xy, matrix) -> WallEdge |
+str`, each of its `return None` becomes the predicate of that gate, and
+`find_wall` returns `None` for a `str`. The `ValueError`s are unchanged and
+raised by both. `<levels>` is `reads <low> to <high> counts (2nd to 98th
+percentile)`, the frame's own percentiles that `find_wall` already computes,
+`:.0f` with `+ 0.0` (no `-0`). The predicates, in `find_wall`'s order:
+
+| gate of `find_wall` | predicate |
+|---|---|
+| the threshold is not finite | `holds a value that is not a number` |
+| the dark class is under `MIN_CLASS_FRACTION`, or over `1 − MIN_CLASS_FRACTION` | `<levels> and is of one level: under 2% of it lies on one side of its midpoint` |
+| the bright class's mean is not positive | `<levels> and its bright part is not above zero` |
+| `dark_ratio > MAX_DARK_RATIO` | `<levels> and its dark part is <dark_ratio:.2f> of its bright part, where the plastic is at most 0.5` |
+| no line (`n_lines` 0, or a length of at most `BAND_PX`) | `<levels> and is too small for a line of 8 px` |
+| the lines' `inside <= plastic`, or either not finite | `<levels> and its lines are of one level` |
+| fewer than `MIN_LINE_FRACTION × n_lines` points | `<levels> and <k> of its <n> lines fall from a well's inside to the plastic, under the <need> needed: <d> start dark and <m> reach no plastic` |
+
+The numbers 2%, 0.5 and 8 are written from the constants
+(`MIN_CLASS_FRACTION:.0%`, `MAX_DARK_RATIO:g`, `BAND_PX`). `need` is
+`ceil(MIN_LINE_FRACTION × n_lines)`, `d` the lines that do not start
+inside a well (`n_lines` minus those that do), and `m` the lines that start
+inside and give no point. There is no judgment of the light (`carries_signal`):
+it needs the camera's bit depth, which neither the frame nor `WallWalk`
+carries. The levels give a dark frame as a number to report (FM-222), and
+the tool's hint already asks for the light.
+
+#### 17.8.3 D2 — the frames of a side that is not found, in `plate_walls/loop.py`
+
+- `KEPT_WALK_FRAMES = 7` (in `__all__`). `_measure_side` holds the first
+  `KEPT_WALK_FRAMES` frames of a side's walk, each with its readback and its
+  offset `d`. The walk alternates out from the nominal wall, so the first
+  frames taken are the nearest to it. Seven is the whole walk of a 24-well
+  plate at the 10× on the Ti2-E (7 frames, from 4 254 to 11 406 µm out,
+  session 7), and a longer walk keeps its first seven. The bound is 7
+  frames, 28 MB for the Prime 95B (FM-74). The list is held with or without
+  a folder, and dropped when the side is found.
+- **No wall**: each held frame is written as `<well>_<side>_walk<k>.tif`,
+  with k = 1 for the nominal wall, in the order the frames were taken.
+- **Lost**: the walk's frame that saw the wall is written as
+  `<well>_<side>_seen.tif`, and the centred frame that lost it as
+  `<well>_<side>_lost.tif`.
+- The frames go to `walk.folder`, beside the found walls' frames, through
+  `_save`, which takes the file's name and its metadata from its caller
+  (`_save(walk, frame, name, meta, save_errors) -> str | None`, private; the
+  found wall's call keeps its name and its metadata). The metadata are a
+  found wall's (`well`, `side`, `x_um`, `y_um`, the readback) plus
+  `walk_offset_um`, the distance from the recorded centre that the frame was
+  sent to: the walk's `d`, or for the centred frame the distance the walk
+  found. That one is a target, not a readback.
+- The frames are written before the refusal is raised, outside any handler
+  (FM-98: `_save` keeps strings only), and the held list is cleared before
+  the raise. A write that fails goes to a list of the refusal's own and is
+  said in the refusal: the run has no result to carry the caller's
+  `save_errors`. Without a folder (`save_frames=false`) nothing is written,
+  and the refusal still says what the nominal or the centred frame showed.
+- Nothing else changes: no move, snap or device read is added, and the
+  found path, its files, the progress, the WARNING that says where the stage
+  was left, `WallWalk` and `measure_well`'s signature stay as they are. Only
+  D3's two refusals keep frames: a stop, a halt, a move the layer refuses
+  and a frame of another shape write nothing.
+
+#### 17.8.4 D3 — the refusals
+
+**No wall** (the part up to `(<x>, <y>) µm` is today's, so the tests that
+read its start and the scan's suffix (`_CHECK_FAILED`) hold):
+
+```text
+no wall found on <well>'s <side> side in <k> frames, from <lo> to <hi> µm out of the recorded centre (<x>, <y>) µm[; <side> is the first side walked, so no wall of <well> was seen]; the frame at the nominal wall <predicate><kept>: <hint>
+```
+
+- The bracketed clause is written when `side == SIDES[0]`.
+- `<predicate>` is `why_no_wall` of the walk's first frame. When that frame
+  shows a wall whose distance is outside the search, it is instead `shows a
+  wall <out:.0f> µm out of the recorded centre, outside the search`.
+- `<kept>` is one of the following:
+  - `; <n> of its <k> frames are kept in <folder_text>/ as
+    <well>_<side>_walk*.tif` when every held frame was written;
+  - the same followed by `, <f> could not be saved: <the first error>` when
+    some were not;
+  - `; its frames could not be saved: <the first error>` when none was;
+  - nothing without a folder.
+- `plate-walls`' hint (`_NO_WALL_HINT`) gains its end: `check that the light
+  is on (the inside of a well is brighter than the plastic in brightfield)
+  and that the stage was in {well} when it was recorded, then record it
+  again, or record another well if liquid lies at its wall` (C3, F9). The
+  hints of `objective-offsets` and of the plate check stay as they are.
+
+For example, session 7's B5 +X frame dimmed to k = 0.1 would read:
+`no wall found on B5's +X side in 7 frames, from 3915 to 11745 µm out of the
+recorded centre (-28849.8, -10075.2) µm; +X is the first side walked, so no
+wall of B5 was seen; the frame at the nominal wall reads 100 to 207 counts
+(2nd to 98th percentile) and its dark part is 0.54 of its bright part, where
+the plastic is at most 0.5; 7 of its 7 frames are kept in
+plate-walls/<token>/ as B5_+X_walk*.tif: check that the light is on (...)`.
+
+**Lost** (the part up to `(<x>, <y>) µm` is today's):
+
+```text
+the wall of <well>'s <side> side was lost in the frame centred on it at (<x>, <y>) µm: the walk saw it <found:.0f> µm out of the recorded centre, and the centred frame <predicate><kept>; a bubble or a speck at the wall may end a frame as the plastic does: another well may have none
+```
+
+- `<predicate>` is `why_no_wall` of the centred frame. When that frame shows
+  a wall outside the search, it is instead `shows it <out:.0f> µm out,
+  outside the search of <lo> to <hi> µm`.
+- `<kept>` is one of the following:
+  - `; both are kept in <folder_text>/ as <well>_<side>_seen.tif and
+    <well>_<side>_lost.tif`;
+  - `; <name> is kept in <folder_text>/, the other could not be saved: <the
+    error>`;
+  - `; neither could be saved: <the first error>`;
+  - nothing without a folder.
+
+`<lo>`, `<hi>`, `<x>` and `<y>` are written as today (`:.0f`, and `:.1f` with
+`+ 0.0`). The error is `_save`'s line (`<Type>: <strerror>`, with no path:
+FM-50).
+
+#### 17.8.5 Tests
+
+- `tests/unit/test_plate_walls.py` (edit). `test_why_no_wall_is_none_where_find_wall_finds_a_wall`
+  covers the step frames and a rendered walk. On the module's hand-built
+  frames (`_step_frame`, 64 × 192, `_matrix(2.0, 0.0, False)`), each
+  predicate is asserted whole:
+  - `test_why_no_wall_names_a_dark_part_too_bright_for_the_plastic` (`dark=6000`:
+    `reads 6000 to 10000 counts (2nd to 98th percentile) and its dark part
+    is 0.60 of its bright part, where the plastic is at most 0.5`);
+  - `test_why_no_wall_names_a_frame_of_one_level` (7 counts, and a dark
+    frame with a 3-column bright sliver that reads `1000 to 1000`);
+  - `test_why_no_wall_counts_the_lines_that_start_dark_and_those_that_reach_no_plastic`
+    (`_step_frame()` with rows 25 on bright: `3 of its 8 lines …, under the
+    4 needed: 0 start dark and 5 reach no plastic`; the plain `_step_frame()`
+    walked the other way, `(-1, 0)`: `0 of its 8 …: 8 start dark and 0 reach
+    no plastic`);
+  - `test_find_wall_and_why_no_wall_agree_on_every_frame` (every frame of
+    the module's walk cases, under each of the four outward directions).
+- `tests/test_plate_walls_demo.py` (edit), on the module's fakes:
+  - `test_a_side_with_no_wall_keeps_the_nearest_frames_of_its_walk` (H12
+    recorded 4.5 mm out: 17 frames walked, `H12_+X_walk1.tif` to
+    `walk7.tif` written and no `H12_+X.tif`, each one's `walk_offset_um`
+    the walk's k-th offset and its `x_um`, `y_um` the camera's k-th
+    position; the refusal names the folder and the pattern, and its
+    predicate is `why_no_wall` of `walk1`'s pixels read back);
+  - `test_a_dim_light_is_named_by_the_dark_part_of_the_frame_at_the_nominal_wall`
+    (every frame scaled towards a black level of 100 counts, with the premise
+    that the unscaled frame has a wall asserted; the predicate names the dark
+    part);
+  - `test_the_first_side_without_a_wall_says_no_wall_of_the_well_was_seen`
+    and `test_a_later_side_without_a_wall_does_not_say_it_is_the_first`
+    (the −Y walk's frames blanked);
+  - `test_a_lost_wall_keeps_the_frame_that_saw_it_and_the_frame_that_lost_it`
+    (the blank-at-snap-2 case: `A1_+X_seen.tif` holds snap 1's pixels,
+    `A1_+X_lost.tif` the blank frame, and the predicate is `reads 2000 to
+    2000 counts (2nd to 98th percentile) and is of one level: under 2% of
+    it lies on one side of its midpoint`);
+  - `test_kept_frames_that_cannot_be_written_are_said_in_the_refusal`
+    (`write_atomically` raising `OSError(ENOSPC)` for the kept names only,
+    and the refusal with no `__context__`);
+  - `test_without_save_frames_a_refusal_keeps_nothing_and_still_says_what_the_frame_showed`.
+
+  The texts asserted whole today take their new form:
+  `test_a_recorded_centre_outside_its_well_is_refused_and_named`,
+  `test_a_wall_lost_in_the_frame_centred_on_it_is_refused`,
+  `test_a_search_narrower_than_the_error_finds_no_wall_and_says_so` and
+  `test_a_wall_seen_beyond_the_search_in_the_centred_frame_is_lost` (`shows
+  it … µm out, outside the search of 3140 to 3260 µm`).
+- `tests/test_objective_offsets_demo.py` (edit):
+  `test_a_side_with_no_wall_keeps_its_frames_in_the_targets_folder`, in
+  `objective-offsets/<token>/1/`, with the reason ending in the tool's hint
+  as today.
+- `tests/test_plate_check_demo.py` (edit):
+  `test_a_check_that_finds_no_wall_keeps_its_frames_in_the_check_folder`.
+
+**Failure modes**: FM-38, FM-50, FM-64 (a stop or a halt in the walk writes
+nothing and passes unchanged), FM-74, FM-98, FM-142 (the files carry the
+readback), FM-222. A new checklist entry, for a refusal that is decided on an
+image and keeps no image of it.
+
+#### 17.8.6 Not verified (for the owner)
+
+- At the Ti2-E, the next refusal of a side on a column 2–3 well: its
+  predicate (the dark part's ratio, the lines, the levels in counts) and its
+  kept frames say whether the cause is the light, the exposure, the liquid,
+  the plate or the calibration. #732's second question waits on those
+  frames. So does whether `MAX_DARK_RATIO` should be taken above the
+  camera's black level, which would be a change of §17.3, not of this
+  section.
+- `objective-offsets` at the 40× on B5's −Y wall: whether `_seen.tif` shows
+  a bubble at its far end.
 
 ## 18. The plate in another objective's frame (#340)
 
@@ -7173,7 +7443,9 @@ def warn_left(
   `on_side("<well> <side>")`. `plate-walls` passes a function that counts the
   sides done and calls `ctx.progress(i, 4 × len(refs), text)`, which is
   today's call. `_snap`, `_measure_side` and `_save` move as private helpers
-  of `loop.py`; `_save` writes `<folder>/<well>_<side>.tif` as today.
+  of `loop.py`; `_save` writes `<folder>/<well>_<side>.tif` as today. Since
+  #732 it takes the name and the metadata from its caller, and a side that is
+  not found writes its own frames through it (§17.8 D2).
 - `warn_left`'s two texts start with the stage's name where they say
   `plate-walls` today.
 - Left in `plugin.py`: `PlateWallsParams`, `PlateWallsPlugin.run`,
