@@ -53,6 +53,7 @@ from smc.hardware.backends.mm import (
     MMAutofocus,
     MMCamera,
     MMChannels,
+    MMCondenser,
     MMLightSource,
     MMObjectiveTurret,
     MMProperties,
@@ -69,6 +70,7 @@ from smc.hardware.capabilities import (
     Autofocus,
     Camera,
     Channels,
+    Condenser,
     LightSource,
     ObjectiveTurret,
     Properties,
@@ -120,6 +122,7 @@ CAPABILITY_ROLES: dict[type, tuple[Role, ...]] = {
     Shutter: (Role.shutter,),
     Autofocus: (Role.autofocus,),
     ObjectiveTurret: (Role.objective_turret,),
+    Condenser: (Role.condenser,),
     LightSource: (Role.light_source,),
     Channels: (),
     Properties: (),
@@ -206,6 +209,8 @@ class MicroscopeState:
     #: In the offset device's own units ([autofocus] offset_unit).
     autofocus_offset_native: float | None = None
     objective: str | None = None
+    #: The condenser's position label (m2 §14.6).
+    condenser: str | None = None
     #: ``None`` also when the stand matches no preset of the channel group.
     channel: str | None = None
     #: In the light source's own units.
@@ -265,6 +270,20 @@ class Microscope:
             for warning in self.roles.warnings:
                 log.warning("%s", warning)
             self._point_autofocus_slot()
+            if (
+                profile.condenser.for_objective
+                and self.roles.get(Role.condenser) is None
+            ):
+                # Once, here, not at every turn (m2 §14.2 D8): the turn goes on
+                # without the condenser, and the operator must know it will not
+                # follow.
+                log.warning(
+                    "profile %r maps objectives to condenser positions ([condenser] "
+                    "for_objective), but no device fills the condenser role: the "
+                    "condenser will not follow the objective; name it in "
+                    "[roles.assign] condenser",
+                    profile.microscope.name,
+                )
         safety = profile.safety
         # Only a stand that has a focus drive has a Z jog to guard; the
         # profile cannot know that at load time, so the warning waits for the
@@ -408,6 +427,13 @@ class Microscope:
             ProfileError: The profile has a ``[sample]`` and the stand's camera
                 is not the demo's; the facade is closed first.
         """
+        if profile.sample is not None and profile.sample.condenser:
+            # Before the facade resolves its roles, so the condenser fills one
+            # (m2 §14.7). It loads a device and moves nothing, so it runs in dry
+            # run too; the core is not the facade's yet, so ``open`` closes it.
+            from smc.testing.demo_condenser import load_demo_condenser
+
+            load_demo_condenser(core, profile.sample.condenser)
         microscope = cls(core, profile, dry_run=dry_run)
         if profile.sample is not None:
             from smc.testing.sample_stand import install_sample
@@ -643,6 +669,19 @@ class Microscope:
                     "ZStage | None",
                     _owned(owner, "ObjectiveTurret")._lookup(ZStage),
                 ),
+                # Lazy, like the autofocus: the condenser follows the objective
+                # (m2 §14.5), looked up at each turn through the weak reference.
+                condenser=lambda: cast(
+                    "Condenser | None",
+                    _owned(owner, "ObjectiveTurret")._lookup(Condenser),
+                ),
+            )
+        if capability is Condenser and (label := get(Role.condenser)) is not None:
+            return MMCondenser(
+                core,
+                label,
+                executor,
+                for_objective=self.profile.condenser.for_objective,
             )
         if capability is LightSource and (label := get(Role.light_source)) is not None:
             return MMLightSource(
@@ -819,6 +858,9 @@ class Microscope:
         turret = cast("ObjectiveTurret | None", self._lookup(ObjectiveTurret))
         if turret is not None:
             state.objective = _read("objective", turret.current, errors, failed)
+        condenser = cast("Condenser | None", self._lookup(Condenser))
+        if condenser is not None:
+            state.condenser = _read("condenser", condenser.current, errors, failed)
         channels = _read("channel", lambda: self._lookup(Channels), errors, failed)
         if channels is not None:
             state.channel = _read(

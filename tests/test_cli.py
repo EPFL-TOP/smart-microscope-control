@@ -572,8 +572,11 @@ def test_doctor_names_the_sample_and_its_limits(
     assert "Sample: a synthetic 96-well plate" in result.output
     assert "z = 0" in result.output
     assert "detector=blobs" in result.output
-    # After the role table, which is the stand's and does not change.
-    roles = _demo_role_lines()
+    # After the role table, which is the stand's: the demo's, and the demo
+    # condenser that [sample] condenser loads (m2 §14.7).
+    with Microscope.open("demo-sample") as microscope:
+        roles = microscope.roles.describe()
+    assert roles[-1].split() == ["condenser", "Condenser", "[heuristic]"]
     assert result.output.index(roles[-1]) < result.output.index("Sample:")
     # The default demo says nothing of a sample.
     plain = runner.invoke(app, ["doctor", "-p", "demo"])

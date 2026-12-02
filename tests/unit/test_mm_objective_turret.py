@@ -35,7 +35,12 @@ from smc.hardware.errors import (
     MotionInProgressError,
     SafetyRefusedError,
 )
-from smc.hardware.profile import CameraSection, ObjectivesSection, Profile
+from smc.hardware.profile import (
+    CameraSection,
+    CondenserSection,
+    ObjectivesSection,
+    Profile,
+)
 from smc.hardware.safety import POLL_INTERVAL_S
 from smc.testing import FakeCore
 
@@ -873,3 +878,265 @@ def test_a_zstage_lookup_that_raises_comes_before_the_switch_off() -> None:
         assert core.log == []
         assert core.isContinuousFocusEnabled() is True
         assert core.getStateLabel("Nosepiece") == TEN
+
+
+# --- the condenser follows the objective (m2 §14.5, #628) -------------------------
+
+TURN_N2 = "setStateLabel('CondenserTurret', '7-N2')"
+TURN_PH1 = "setStateLabel('CondenserTurret', '2-Ph1')"
+
+
+def _mapped(for_objective: dict[str, str] | None = None) -> Profile:
+    """The layout's profile with a condenser map; default: the Ti2-E's (session 6)."""
+    return ti2_profile().model_copy(
+        update={
+            "condenser": CondenserSection(
+                for_objective=(
+                    {TEN: "2-Ph1", FORTY: "7-N2"}
+                    if for_objective is None
+                    else for_objective
+                ),
+                measured="2026-11-24, session 6 (#620, F13)",
+            )
+        }
+    )
+
+
+def _count_condenser_reads(core: FakeCore) -> list[str]:
+    """Count the condenser's label reads from now on; the caller ``del``s the hook."""
+    reads: list[str] = []
+    real = core.getStateLabel
+
+    def counted(label: str) -> str:
+        if label == "CondenserTurret":
+            reads.append(label)
+        return real(label)
+
+    core.getStateLabel = counted  # type: ignore[method-assign]
+    return reads
+
+
+def test_a_turn_sets_the_condenser_the_profile_names_after_z_is_still(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with ti2(_mapped()) as (core, microscope):
+        core.enableContinuousFocus(True)
+        core.log.clear()
+        with caplog.at_level(logging.INFO):
+            assert microscope.require(ObjectiveTurret).select(FORTY, confirm=True) == (
+                FORTY
+            )
+        # The autofocus off, the turn, then the condenser: never before the turn.
+        assert core.log == [OFF, TURN_40, TURN_N2]
+        assert core.getStateLabel("CondenserTurret") == "7-N2"
+        z_line = caplog.messages.index(
+            f"objective_turret: turned to {FORTY!r}; Z is 0.00 µm, as before"
+        )
+        assert caplog.messages.index("condenser: select 7-N2") > z_line
+        # One compound: nothing else could come between the turn and the condenser.
+        assert microscope.state().condenser == "7-N2"
+        assert microscope.require(ObjectiveTurret).select(TEN, confirm=True) == TEN
+        assert core.log[-2:] == [
+            "setStateLabel('Nosepiece', '2-Plan Fluor 10x')",
+            TURN_PH1,
+        ]
+
+
+def test_a_turn_to_the_objective_in_place_still_sets_its_condenser(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # D7: the call asks for "the 10x", and its condenser is part of it.
+    with ti2(_mapped()) as (core, microscope):
+        with caplog.at_level(logging.INFO):
+            assert microscope.require(ObjectiveTurret).select(TEN, confirm=True) == TEN
+        assert core.log == [TURN_PH1]
+        already = caplog.messages.index(f"objective_turret: already at {TEN}")
+        assert caplog.messages.index("condenser: select 2-Ph1") > already
+        core.log.clear()
+        # And a second time, the condenser's own select sends nothing either.
+        microscope.require(ObjectiveTurret).select(TEN, confirm=True)
+        assert core.log == []
+
+
+def test_a_position_the_condenser_lacks_refuses_the_turn_before_anything_is_sent() -> (
+    None
+):
+    # D5: a typo in the profile must not leave the 40x under the wrong module.
+    with ti2(_mapped({TEN: "2-Ph1", FORTY: "8-DIC"})) as (core, microscope):
+        core.enableContinuousFocus(True)
+        core.log.clear()
+        message = (
+            f"the profile's [condenser] for_objective gives {FORTY!r} the position "
+            "'8-DIC', which condenser 'CondenserTurret' does not have; its labels "
+            "are: '1-OPEN', '2-Ph1', '3-', '4-', '5-', '6-Shutter', '7-N2'"
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        assert core.log == []
+        assert core.isContinuousFocusEnabled() is True
+        assert core.getStateLabel("Nosepiece") == TEN
+        # The 10x's own position is there: a turn to it goes on.
+        assert microscope.require(ObjectiveTurret).select(TEN, confirm=True) == TEN
+
+
+def test_an_objective_the_map_does_not_name_leaves_the_condenser_and_says_so(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with ti2(_mapped()) as (core, microscope):
+        with caplog.at_level(logging.INFO):
+            assert (
+                microscope.require(ObjectiveTurret).select(FOUR, confirm=True) == FOUR
+            )
+        assert core.log == [f"setStateLabel('Nosepiece', {FOUR!r})"]
+        assert core.getStateLabel("CondenserTurret") == "1-OPEN"
+        assert caplog.messages[-1] == (
+            "condenser: the profile's [condenser] for_objective names no position for "
+            f"{FOUR!r}; it stays where it is"
+        )
+
+
+def test_without_a_condenser_map_a_turn_sends_and_logs_what_it_did_before(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # D8: the layout has a condenser; a profile with no map reads nothing more
+    # from it, sends nothing more and logs nothing more.
+    with ti2() as (core, microscope):
+        turret = microscope.require(ObjectiveTurret)
+        reads = _count_condenser_reads(core)
+        with caplog.at_level(logging.DEBUG):
+            assert turret.select(FORTY, confirm=True) == FORTY
+            assert turret.select(FORTY, confirm=True) == FORTY
+        del core.getStateLabel
+        assert core.log == [TURN_40]
+        assert reads == []
+        assert [m for m in caplog.messages if "condenser" in m] == []
+
+
+def test_a_turret_that_does_not_reach_its_label_leaves_the_condenser(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # D6: the condenser follows the objective read back, never the label asked.
+    monkeypatch.setattr(mm, "FRESH_READ_WINDOW_S", 0.05)
+    with ti2(_mapped()) as (core, microscope):
+        real = core.setStateLabel
+
+        def nosepiece_ignored(label: str, text: str) -> None:
+            if label == "Nosepiece":
+                core.log.append(f"setStateLabel({label!r}, {text!r})")
+                return
+            real(label, text)
+
+        core.setStateLabel = nosepiece_ignored  # type: ignore[method-assign]
+        with caplog.at_level(logging.WARNING):
+            landed = microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        del core.setStateLabel
+        assert landed == TEN
+        assert core.log == [TURN_40]
+        assert core.getStateLabel("CondenserTurret") == "1-OPEN"
+        assert caplog.messages[-1] == (
+            f"condenser: not set: the objective reads {TEN!r}, not {FORTY!r}"
+        )
+
+
+def test_a_condenser_fault_after_the_turn_says_the_objective_turned_and_raises(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with ti2(_mapped()) as (core, microscope):
+        real = core.setStateLabel
+
+        def condenser_jammed(label: str, text: str) -> None:
+            if label == "CondenserTurret":
+                raise RuntimeError("CondenserTurret: jammed")
+            real(label, text)
+
+        core.setStateLabel = condenser_jammed  # type: ignore[method-assign]
+        with caplog.at_level(logging.WARNING), pytest.raises(HardwareError) as failed:
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        del core.setStateLabel
+        cause = (
+            "condenser: setStateLabel('CondenserTurret', '7-N2') failed "
+            "(CondenserTurret: jammed); check the device: power, cable, another "
+            "program holding it"
+        )
+        # The exception reaches the caller unchanged, after the line.
+        assert str(failed.value) == cause
+        assert core.getStateLabel("Nosepiece") == FORTY
+        assert caplog.messages == [
+            # The executor's own line for a motion that raised.
+            "condenser CondenserTurret: gave up after HardwareError; it cannot be "
+            "stopped from smc",
+            f"objective_turret: turned to {FORTY!r}; the condenser did not follow to "
+            f"'7-N2' ({cause})",
+        ]
+
+
+def test_dry_run_turns_neither_the_objective_nor_the_condenser(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with ti2(_mapped(), dry_run=True) as (core, microscope):
+        with caplog.at_level(logging.INFO):
+            assert microscope.require(ObjectiveTurret).select(FORTY, confirm=True) == (
+                FORTY
+            )
+        assert core.log == []
+        assert core.getStateLabel("Nosepiece") == TEN
+        assert core.getStateLabel("CondenserTurret") == "1-OPEN"
+        dry = [m for m in caplog.messages if m.startswith("[dry-run]")]
+        assert dry == [
+            f"[dry-run] objective_turret: select {FORTY}",
+            "[dry-run] condenser: select 7-N2",
+        ]
+
+
+def test_a_condenser_map_with_no_condenser_warns_once_when_the_facade_is_built(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # D8: the demo has no condenser; the turn goes on without it.
+    profile = Profile.demo().model_copy(
+        update={
+            "condenser": CondenserSection(
+                for_objective={"Nikon 40X Plan Fluor ELWD": "7-N2"}, measured="test"
+            )
+        }
+    )
+    core = FakeCore.demo_like()
+    with caplog.at_level(logging.WARNING):
+        microscope = Microscope.from_core(cast("CMMCorePlus", core), profile)
+    try:
+        assert caplog.messages == [
+            "profile 'demo' maps objectives to condenser positions ([condenser] "
+            "for_objective), but no device fills the condenser role: the condenser "
+            "will not follow the objective; name it in [roles.assign] condenser"
+        ]
+        caplog.clear()
+        core.log.clear()
+        with caplog.at_level(logging.WARNING):
+            microscope.require(ObjectiveTurret).select(
+                "Nikon 40X Plan Fluor ELWD", confirm=True
+            )
+        assert caplog.messages == []
+        assert core.log == ["setStateLabel('Objective', 'Nikon 40X Plan Fluor ELWD')"]
+        assert microscope.state().condenser is None
+    finally:
+        microscope.close()
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        Microscope.from_core(
+            cast("CMMCorePlus", FakeCore.demo_like()), Profile.demo()
+        ).close()
+    assert caplog.messages == []
+
+
+def test_state_reads_the_condenser_and_lists_a_failed_read() -> None:
+    with ti2() as (core, microscope):
+        assert microscope.state().condenser == "1-OPEN"
+        core.failing["CondenserTurret"] = RuntimeError("no answer")
+        state = microscope.state()
+        core.failing.clear()
+        assert state.condenser is None
+        assert [e for e in state.errors if e.startswith("condenser: ")] == [
+            "condenser: HardwareError: condenser: getStateLabel('CondenserTurret') "
+            "failed (no answer); check the device: power, cable, another program "
+            "holding it"
+        ]
+        assert state.objective == TEN
