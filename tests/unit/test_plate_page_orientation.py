@@ -943,8 +943,24 @@ def test_the_view_says_whether_the_map_faces_the_operator(
         page.close()
 
 
+@pytest.mark.parametrize(
+    ("sides", "facing"),
+    [
+        # The Ti2-E's pair: every pose is drawn as the operator faces the plate.
+        (("-Y", "-X"), True),
+        # The sides on the other axes, and no sides: the stage's axes, on every pose. A pose
+        # that says `facing=True` by a literal would claim a corner of a map it does not draw
+        # (FM-73: a symmetric case, all True, cannot tell it from the flag it reads).
+        (("-X", "+Y"), False),
+        (None, False),
+    ],
+)
 def test_every_pose_says_whether_the_map_faces_the_operator(
-    stand_on: Any, fake_core: FakeCore, run_doc: Path
+    stand_on: Any,
+    fake_core: FakeCore,
+    run_doc: Path,
+    sides: tuple[str, str] | None,
+    facing: bool,
 ) -> None:
     # Registered, seed, estimated and unplaced: a pose that forgot `facing` would word the
     # estimate's title by the stage's corner while the map is flipped.
@@ -959,11 +975,19 @@ def test_every_pose_says_whether_the_map_faces_the_operator(
         refs=(WellRef(well="G10", x_um=1000.0, y_um=-500.0),),
         orientation="turned-180",
     )
+
+    def stand() -> Microscope:
+        return (
+            stand_on(sides=False)
+            if sides is None
+            else stand_on(back=sides[0], right=sides[1])
+        )
+
     kinds: dict[str, bool] = {}
     for kind, record in (("registered", _fit()), ("seed", seed)):
         run_doc.unlink(missing_ok=True)
         _registered(run_doc, record)
-        page = _page(stand_on(back="-Y", right="-X"), run_doc)
+        page = _page(stand(), run_doc)
         try:
             pose = page.view().pose
             assert pose.kind == kind
@@ -971,17 +995,21 @@ def test_every_pose_says_whether_the_map_faces_the_operator(
         finally:
             page.close()
     run_doc.unlink(missing_ok=True)
-    page = _page(stand_on(back="-Y", right="-X"), run_doc)
+    page = _page(stand(), run_doc)
     try:
         pose = page.view().pose
         kinds[pose.kind] = pose.facing
     finally:
         page.close()
-    # No holder centre: unplaced, with the sides still named.
-    holder = HolderSection(back="-Y", right="-X", directions_measured="a test")
+    # No holder centre: unplaced, with the sides still named (or still not).
+    named = (
+        {}
+        if sides is None
+        else {"back": sides[0], "right": sides[1], "directions_measured": "a test"}
+    )
     unplaced = Microscope.from_core(
         cast("CMMCorePlus", fake_core),
-        Profile.demo().model_copy(update={"holder": holder}),
+        Profile.demo().model_copy(update={"holder": HolderSection(**named)}),
     )
     page = PlatePage(unplaced, run_doc, entry_points=[])
     try:
@@ -991,8 +1019,8 @@ def test_every_pose_says_whether_the_map_faces_the_operator(
         page.close()
         unplaced.close()
     assert kinds == {
-        "registered": True,
-        "seed": True,
-        "estimated": True,
-        "unplaced": True,
+        "registered": facing,
+        "seed": facing,
+        "estimated": facing,
+        "unplaced": facing,
     }

@@ -277,8 +277,10 @@ Z_STEPS_UM = (0.5, 1.0, 5.0, 10.0, 50.0)
 _XY_DEFAULT_UM = 100.0
 _Z_DEFAULT_UM = 1.0
 
-#: The pad is in the stage's axes, as ``smc stage`` and the plate map (X right, Y
-#: up): a direction is the sign of each axis.
+#: The pad is in the stage's axes, as ``smc stage`` (X right, Y up): a direction is the
+#: sign of each axis. It is not the map's: on a stand whose map faces the operator with
+#: an axis drawn backwards (the Ti2-E's both) an arrow takes the cross the other way on
+#: the map, which D7 of m5 §26 leaves to the owner after the next walk.
 _XY_DIRECTIONS = {
     "up": (0.0, 1.0),
     "left": (-1.0, 0.0),

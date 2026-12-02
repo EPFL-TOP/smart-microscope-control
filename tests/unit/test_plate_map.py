@@ -483,6 +483,21 @@ def test_the_cross_label_faces_the_middle_of_a_flipped_frame(
     assert (label.text_baseline, label.y_offset) == (baseline, y_offset)
 
 
+def test_a_map_nothing_was_drawn_on_takes_progress_and_a_cross_in_the_stage_axes() -> (
+    None
+):
+    # `draw_imaged` and `draw_cross` are public and read the last drawing's flips: before
+    # any `draw` they are the stage's axes, not an attribute that is not there.
+    plate_map = PlateMap()
+    plate_map.draw_imaged([MapField(11.0, 21.0, SHAPE, well="A1", name="A1_0000")])
+    assert plate_map.imaged_source.data["angle"] == [
+        pytest.approx(math.radians(30.0), abs=1e-12)
+    ]
+    plate_map.draw_cross((PITCH, 0.0), "over A2")
+    assert plate_map.stage_source.data["x"] == [PITCH]
+    assert _ranges(plate_map) == (False, False)
+
+
 def test_a_redraw_with_other_flips_moves_the_cross_label_to_the_other_side() -> None:
     # The frame is the same, so the frame's write is skipped: the label's side must
     # still follow the flips (a stage comparison alone would leave it on the old side).
