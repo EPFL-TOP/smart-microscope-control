@@ -1,5 +1,6 @@
 # Nikon Ti2-E — PC survey and the sessions at the stand (0, 1, 2, 3, 5 and 6)
 
+
 Seven visits are curated here. The **PC survey** (2026-09-25, below down to
 *Surprises*) read the PC without initialising anything. **Session 0**
 (2026-10-07, state re-read 2026-10-14; [its section](#session-0--the-stand-through-pymmcore))
@@ -1188,3 +1189,158 @@ network; the laptop's VPN address cannot reach port 22. The stand's folders
   condenser at N2, and the 40×'s PFS offset at about 2. Whether the offset
   was set back to 17794 for NIS users, and whether `sshd` and its firewall
   rule were switched off, is not known.
+
+## Session 7 — a 40× scan of cells into NIS, PFSOffset as written without a plate, no offsets
+
+2026-12-01, the owner at the stand from about 10:35 CET, commit `f8d0452`, a
+guide session on a laptop beside them until after 16:08. Report: #737, with
+the raw excerpts. The folders stay in `local/surveys/nikon-ti2/session7-guide/`,
+`local/surveys/nikon-ti2/session7/` (the consoles, copied the next day) and
+`local/scans/2026-12-01/` (plate 1). Plate 2's scan folder,
+`local/scans/2026-12-01-p2/`, stayed on the stand. Two
+**Greiner 24 Well SensoPlates, glass bottom** (`greiner-662892-24-well`), A1
+at the back left, in turn:
+
+1. plate 1: **cells in B5 and C5**, an old experiment's water in C3 and D1,
+   the rest dry;
+2. plate 2, from about 16:00: **cells in B5 only**.
+
+The owner reordered the day twice at the stand: first a 40× scan whose list
+an experiment in NIS uses, then a second plate set up fast. The PFS lock, the
+10× focus map and the 40× scan of the fields `low-mag-survey` chose were
+dropped.
+
+### The stand is shared
+
+- At arrival, another user's plate was on the stage and the 40× in place
+  (offset 17794, Z 484.88 µm). Whoever comes next finds the stand as the
+  last user left it.
+- **NIS-Elements left PFS on** (`autofocus on, not locked; in range: no`),
+  and the 40×'s offset at 8, the experiment's own, set in NIS on purpose.
+  Nonetheless, at the next turn to the 40× the stand restored **17794**, not
+  8. **Inferred:** the offset the stand restores per objective is not the
+  last one NIS writes.
+- The stand's checkout held a local change to `profiles/zeiss-observer7.cfg`,
+  left as found.
+
+### The 40× and PFS
+
+- **Without a plate, PFSOffset reads back as written at both objectives**
+  (PFS off, `in range: no`, Z unchanged), after a power-on:
+
+  | Written | 10× | 40× |
+  |---|---|---|
+  | 0, 1, 2, 3, 10, 100 | as written | as written |
+  | the stand's own | 9370 | 17794 |
+
+  Session 6's write + 1 at 0 and 1 at the 40× (#621) is not reproduced.
+  Session 6 differed in three ways: a plate with water, near C3's wall,
+  `in range: yes` at 17794; writes going down from 17794; and no fresh
+  power-on. The repeat with a plate was dropped.
+- **The 40×'s by-eye focus at C5 landed 47 µm above the glass** (F10, F16,
+  #731): 4222 µm, 27 µm *above* the 10×'s by-eye focus (4195.0). NIS showed
+  the same field sharp at 4174, and smc then read 4174: smc and NIS share one
+  Z scale. Coming up from 4150, the first sharp plane was **4172.0 µm, 23 µm
+  under the 10×'s by-eye focus**. Plate 1's 40× scan and its list were taken
+  at the upper plane.
+
+### Turns
+
+- 10× → 40×: −47.58, −50.02 (from the 10×'s focus minus 500 µm) and
+  −47.34 µm; 40× → 10×: +47.32, +47.02, +47.08 µm. The stand restored 9370
+  and 17794 at every turn; one turn back to the 10× read "from 8 to 9370"
+  after NIS (above).
+- The condenser was turned by hand: Ph1 for the 10×, N2 for the 40× (#628).
+
+### The camera
+
+| Objective | Pixel size | Rotation | Residual | Where |
+|---|---|---|---|---|
+| 10× | 1.125514 µm | 178.456° | 0.90 µm | cells in C5, Ph1, 4.4 s |
+| 40× | 0.2775545 µm | 178.3158° | 0.42 µm | reused from session 6 |
+
+- **The 10× calibration on cells passed** by #649's sparse second look (the
+  peaks 3.3 and 1.8 times the next, 1.5 asked); the return could not be
+  checked. Session 6 refused every field of cells (#625).
+- **Against session 6, the camera turned by +0.13° and the pixel grew by
+  0.11 %** in a week: under the 0.2° that marks a turned camera, and 0.45 µm
+  at a 40× frame's edge.
+- **The 40× calibration failed on a field of 2 cells** (probe frames
+  spanning 348 and 353 counts, peaks 1.6 and 1.2 times the next). Session 6's
+  was reused. Everything that read the reuse afterwards dated it 2026-12-01,
+  not 2026-11-24 (F15, #735).
+
+### The plate
+
+- **`plate-walls` from B5 and C5**: residual **21.0 µm** (plate 1) and
+  **12.5 µm** (plate 2), rotation 179.98° both times, with every centre
+  recorded at the holder's estimate. The estimates lay 111–189 µm from the
+  registered centres. Air bubbles lie along the walls of B5 and C5.
+- **It lost the +X side of a column 2–3 well twice** (F9, F21, #732): C3 on
+  plate 1 (an old experiment's water, seen moving at the edge when X moved)
+  and B2 on plate 2 (dry). No frame of a lost side is kept.
+- **`objective-offsets` lost B5's −Y wall three times** (F14, #548), in the
+  frame centred on it: once from Z 4222, twice from the glass plane. The
+  third run started at the −Y wall's own frame position, where the second had
+  stopped. No offset was measured; the 40×'s positions stay uncorrected.
+- **The scan's plate check passed at the 10×**: 18.4 and 15.0 µm (bound
+  25 µm), about 15 s before the first field (#609).
+
+### Scans, cells and the deliverable
+
+- **40× scan of C5 at a fixed Z from the page**: 169 fields (`coverage=0.3`
+  is a fraction of the well's width: 13 × 13), **58.7 s, 0.35 s a field**, 0
+  failed. **10× scan of B5 and C5 without PFS**: 218 fields in 112.1 s,
+  **0.44 s a field** (session 6, with PFS: 0.54–0.57).
+- Two Z reads of the 10× scan, at edge fields C5_0087 and C5_0107, read
+  4196.3 µm against 4204.2–4204.3 at every other field; the next field read
+  4204.26. PFS was off and no Z move was sent. Not explained.
+- `cells` (v2, the stand's CPU): **0.84 s a frame at the 40×, 0.75 s at the
+  10×**. Detection during a 40× scan would fall 2.4 times behind it on this
+  CPU (#716, #686). At the 40×, C5 gave 55 single, 12 doublet, 111 debris. At
+  the 10×, B5 gave 2 / 23 / 29 and C5 1 / 17 / 30: v2 calls almost every cell
+  a doublet or debris there (F20, #736). So `most-cells` on singles chose 3
+  fields from the 10× scan, and **`low-mag-survey` chose 150 a well** (300
+  positions, `z_mode none`, in 274 s).
+- **The chain from a 40× scan to NIS ran end to end**: `cells`, `route` (10
+  stops), `nis-export` (`z_mode z`), the list loaded and each stop visited
+  in NIS at the 40×. Stop C5_r005 held no cell, and the others held cells
+  "not really centred" (owner). No frame was saved, so the geometry was not
+  measured; the upper plane (above) fits what was seen.
+- **Plate 2, B5 at the 40×**, focused up from below to 4160.7 µm (36 µm
+  under the 10×'s by-eye focus, 4196.5):
+  - the scan: **1201 frames in 412.7 s, 0.34 s a field**, at a fixed Z;
+  - `cells`: 907 s (0.74 s a frame), **903 single, 259 doublet, 404 debris**.
+    At the 40× v2 finds singles; F20 is a 10× matter;
+  - `route`: **150 stops, 2–8 single cells each**, 118.1 mm of path, 379
+    singles left uncovered;
+  - `nis-export`: 150 positions, `z_mode z`. Whether the evening's
+    experiment in NIS used this list, and where its stops landed, is not
+    recorded.
+- **No `Ti2-E__0 (-10)` load failure in the day**, in the console or the
+  page's logs (#411).
+- **The owner (translated): "In general this procedure is far too long; users
+  are in a hurry to run their experiment, because the cells age fast."**
+  Plate 1 took 52 min from the plate on to the first useful scan, about 4
+  min of it acquisition and computation (#733).
+
+### SSH (read-only)
+
+The OpenSSH server had been reinstalled since session 6. The reinstall reset
+the firewall rule to its default profile, `Private`, so port 22 timed out as
+in session 5; `-Profile Any` opened it, and the key was still accepted. The
+laptop left before the checklist's last step: `sshd` and its rule stayed
+open, limited to the laptop's address of the day, and the stand's folders
+were not copied.
+
+### Not settled by session 7
+
+- The first lock at the 40× (#539), and PFSOffset's read-back with a plate in
+  water at the 40× (#621).
+- The objective offsets (#548), on wells with clean walls; the +X walls of
+  columns 2–3 (#732).
+- Where the 40× stops of a list land on cells fixed on the glass: a NIS pass
+  with a frame saved at each stop.
+- The 10× focus map, `cell_focus=map` and `fields_from` at the stand
+  (#634, #637, #688); a whole well at the 40× from the page; a Z-stack.
+- The plate check twice and on a lifted plate.
