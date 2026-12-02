@@ -33,6 +33,7 @@ from bokeh.models import Circle, CustomJS, Rect
 from smc.ui.plate_drawing import (
     FieldShape,
     MapField,
+    MapFlips,
     MapSide,
     MapStop,
     MapWell,
@@ -358,6 +359,163 @@ def test_the_cross_label_faces_the_middle_of_the_framed_well() -> None:
     plate_map.draw_cross(None)
     assert plate_map.stage_source.data == {"x": [], "y": [], "text": []}
     assert label.text_align == "left"
+
+
+# -- the map drawn as the operator faces the plate (m5 §26, #547) -----------------------
+
+_FLIPS = {
+    "none": MapFlips(),
+    "x": MapFlips(x=True),
+    "y": MapFlips(y=True),
+    "both": MapFlips(x=True, y=True),
+}
+
+
+def _ranges(plate_map: PlateMap) -> tuple[bool, bool]:
+    return (
+        bool(plate_map.figure.x_range.flipped),
+        bool(plate_map.figure.y_range.flipped),
+    )
+
+
+@pytest.mark.parametrize("name", list(_FLIPS))
+def test_a_drawing_flips_the_ranges_it_names(name: str) -> None:
+    flips = _FLIPS[name]
+    plate_map = PlateMap()
+    # A map nothing was drawn on is the stage's drawing.
+    assert _ranges(plate_map) == (False, False)
+    plate_map.draw(_drawing(flips=flips))
+    # Each axis alone: a swap of X and Y, or one range driven by the other, fails here.
+    assert _ranges(plate_map) == (flips.x, flips.y)
+    # The data stay the stage's, whatever the flips (§26 D1): no coordinate is converted.
+    assert plate_map.wells_source.data["x"] == [0.0, PITCH, 0.0]
+    assert plate_map.wells_source.data["y"] == [0.0, 0.0, -PITCH]
+    assert plate_map.a1_source.data["x"] == [0.0]
+    assert plate_map.route_source.data["x"] == [5.0]
+    assert _frame(plate_map) == plate_frame(_drawing())
+
+
+def test_a_redraw_with_other_flips_flips_the_ranges_again() -> None:
+    plate_map = PlateMap()
+    plate_map.draw(_drawing(flips=_FLIPS["both"]))
+    assert _ranges(plate_map) == (True, True)
+    plate_map.draw(_drawing(flips=_FLIPS["x"]))
+    assert _ranges(plate_map) == (True, False)
+    # A drawing that names no flips is the stage's axes again, not the last drawing's.
+    plate_map.draw(_drawing())
+    assert _ranges(plate_map) == (False, False)
+
+
+def _angles(plate_map: PlateMap) -> tuple[list[float], list[float], list[float]]:
+    return (
+        list(plate_map.wells_source.data["angle"]),
+        list(plate_map.fields_source.data["angle"]),
+        list(plate_map.imaged_source.data["angle"]),
+    )
+
+
+def _turned_plate(**kwargs: Any) -> PlateDrawing:
+    """A 384-well plate's two wells, square and turned by 5°, and a field turned by 30° (FM-73: not 0, not 90)."""
+    wells = tuple(
+        MapWell(name, (x, 0.0), (3000.0, 3000.0), False, 5.0)
+        for name, x in (("A1", 0.0), ("A2", 4500.0))
+    )
+    field = MapField(10.0, 20.0, SHAPE, well="A1", name="A1_0000", frame=0)
+    return _drawing(wells=wells, fields=(field,), imaged=(field,), **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("name", "sign"), [("none", 1.0), ("x", -1.0), ("y", -1.0), ("both", 1.0)]
+)
+def test_only_a_mirror_negates_the_angle_of_turned_wells_and_fields(
+    name: str, sign: float
+) -> None:
+    # A rect's angle is the screen's, not the data's (§26.1, measured in Chromium): after
+    # one flip the same +30° would be drawn as the mirror image of the stage's picture, so
+    # a mirror needs -angle and a turn (two flips) needs nothing.
+    plate_map = PlateMap()
+    plate_map.draw(_turned_plate(flips=_FLIPS[name]))
+    wells, fields, imaged = _angles(plate_map)
+    assert wells == [pytest.approx(sign * math.radians(5.0), abs=1e-12)] * 2
+    assert fields == [pytest.approx(sign * math.radians(30.0), abs=1e-12)]
+    assert imaged == [pytest.approx(sign * math.radians(30.0), abs=1e-12)]
+    # The data are not touched: a field is where the stage has it.
+    assert plate_map.fields_source.data["x"] == [10.0]
+    assert plate_map.fields_source.data["y"] == [20.0]
+
+
+def test_a_progress_redraw_keeps_the_mirror_of_the_last_drawing() -> None:
+    plate_map = PlateMap()
+    plate_map.draw(_turned_plate(flips=_FLIPS["x"]))
+    # A scan's progress has no drawing of its own: `draw_imaged` uses the last one's flips.
+    progress = [MapField(11.0, 21.0, SHAPE, well="A1", name="A1_0000")]
+    plate_map.draw_imaged(progress)
+    assert plate_map.imaged_source.data["angle"] == [
+        pytest.approx(-math.radians(30.0), abs=1e-12)
+    ]
+    plate_map.draw(_turned_plate())
+    plate_map.draw_imaged(progress)
+    assert plate_map.imaged_source.data["angle"] == [
+        pytest.approx(math.radians(30.0), abs=1e-12)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "align", "offset", "baseline", "y_offset"),
+    [
+        # A2 at (9000, 0) is right of and above the plate frame's middle (4500, -4500).
+        ("none", "right", -12, "top", -12),
+        # Flip X: stage +X is the screen's left, so A2 is near the left edge.
+        ("x", "left", 12, "top", -12),
+        # Flip Y: stage +Y is the screen's bottom, so the cross is near the bottom edge.
+        ("y", "right", -12, "bottom", 12),
+        ("both", "left", 12, "bottom", 12),
+    ],
+)
+def test_the_cross_label_faces_the_middle_of_a_flipped_frame(
+    name: str, align: str, offset: int, baseline: str, y_offset: int
+) -> None:
+    plate_map = PlateMap()
+    plate_map.draw(_drawing(flips=_FLIPS[name]))
+    plate_map.draw_cross((PITCH, 0.0), "over A2")
+    label = plate_map.cross_label
+    assert (label.text_align, label.x_offset) == (align, offset)
+    assert (label.text_baseline, label.y_offset) == (baseline, y_offset)
+
+
+def test_a_redraw_with_other_flips_moves_the_cross_label_to_the_other_side() -> None:
+    # The frame is the same, so the frame's write is skipped: the label's side must
+    # still follow the flips (a stage comparison alone would leave it on the old side).
+    plate_map = PlateMap()
+    plate_map.draw(_drawing())
+    plate_map.draw_cross((PITCH, 0.0), "over A2")
+    assert plate_map.cross_label.text_align == "right"
+    plate_map.draw(_drawing(flips=_FLIPS["x"]))
+    assert plate_map.cross_label.text_align == "left"
+    assert plate_map.cross_label.x_offset == 12
+
+
+@pytest.mark.parametrize("name", list(_FLIPS))
+def test_a_flipped_map_still_finds_wells_and_fields_in_stage_um(name: str) -> None:
+    # A tap carries the stage's µm on a flipped figure (§26.1, measured), so the readers
+    # need no mapping back: they answer the same as on the stage's own drawing.
+    square = FieldShape(400.0, 400.0, 0.0)
+    near = MapField(0.0, 0.0, square, well="A1", name="A1_0000", frame=3)
+    plate_map = PlateMap()
+    plate_map.draw(_drawing(imaged=(near,), flips=_FLIPS[name]))
+    well = plate_map.well_at(PITCH + 100.0, 50.0)
+    assert well is not None
+    assert well.name == "A2"
+    other = plate_map.well_at(100.0, -PITCH)
+    assert other is not None
+    assert other.name == "B1"
+    assert plate_map.field_at(100.0, 0.0) == near
+    assert plate_map.field_at(-300.0, 0.0) is None
+    # A double-click frames the stage's A2, flipped or not.
+    _double(plate_map, PITCH + 100.0, 50.0)
+    assert plate_map.framed_well == "A2"
+    assert _frame(plate_map) == well_frame(A2)
+    assert _ranges(plate_map) == (_FLIPS[name].x, _FLIPS[name].y)
 
 
 def test_panel_is_built_once_and_get_root_needs_no_document() -> None:

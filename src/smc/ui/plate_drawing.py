@@ -29,12 +29,14 @@ __all__ = [
     "WELL_FRAME_MARGIN",
     "FieldShape",
     "MapField",
+    "MapFlips",
     "MapSide",
     "MapStop",
     "MapWell",
     "PlateDrawing",
     "field_shape",
     "map_frame",
+    "operator_flips",
     "well_frame",
 ]
 
@@ -82,6 +84,42 @@ def field_shape(
 
 def _positive(value: float) -> bool:
     return math.isfinite(value) and value > 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class MapFlips:
+    """Which of the stage's axes the map draws backwards (m5 §26 D1).
+
+    The data of the map stay in stage µm whatever the flips; only the figure's two ranges
+    run the other way, so that a click needs no mapping back (§26.1). Exactly one flip is a
+    mirror, not a turn: the angle of a turned rectangle is the screen's, so it must be
+    negated there and only there (§26 D2).
+    """
+
+    x: bool = False  # stage X grows towards the left of the map
+    y: bool = False  # stage Y grows downwards on the map
+
+    @property
+    def mirrored(self) -> bool:
+        """Exactly one of the two axes is flipped: the map is a mirror of the stage's drawing, not a turn of it."""
+        return self.x != self.y
+
+
+def operator_flips(back: str | None, right: str | None) -> MapFlips | None:
+    """The flips that draw the map as the operator faces the stand, or ``None`` when the profile cannot say (m5 §26 D2).
+
+    ``back`` and ``right`` are the profile's ``[holder]`` directions (``"-Y"``, ``"+X"``),
+    found by direction and never by name (FM-73): the map's top is the back of the stand,
+    so Y is drawn backwards when the back is at ``-Y``, and its right is the operator's
+    right, so X is backwards when that is ``-X``. ``None`` for a side that is not set and
+    for a pair that does not put the back on Y and the right on X (a quarter turn, which
+    the map does not draw): the map then keeps the stage's axes, and the page says so.
+    """
+    if back is None or right is None:
+        return None
+    if back[1:] != "Y" or right[1:] != "X":
+        return None
+    return MapFlips(x=right == "-X", y=back == "-Y")
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,6 +233,9 @@ class PlateDrawing:
     title: str = ""
     colour_title: str = ""
     names_visible: bool = True
+    # which axes the map draws backwards so that it faces the operator (§26 D1); the
+    # data above stay in stage µm. A scan's drawing has none: it carries no sides (D8).
+    flips: MapFlips = MapFlips()
 
 
 def map_frame(
