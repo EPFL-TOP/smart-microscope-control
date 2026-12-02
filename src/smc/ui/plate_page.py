@@ -624,21 +624,25 @@ def posix_quoting_note(windows: bool | None = None) -> str:
 class TextPane(pn.pane.Str):  # type: ignore[misc]
     """A ``Str`` pane that shows its text as the words it is, never as HTML (FM-271).
 
-    Panel builds a ``Str`` as ``'<pre>' + str(obj) + '</pre>'`` with no escape of the text, and
-    the browser parses that: a ``<b>`` is an element, ``from_run_doc=<its run document>`` loses
-    the words between the brackets (an unknown element swallows them) and an
-    ``<img src=x onerror=...>`` is live. A turret label, a path, a tool's failure and a
-    record's ``assumed`` line all come from the stand or from a person, so every text pane of
-    the page is this one (``test_the_page_builds_its_panes_from_text_pane_bokeh_and_the_one_html_pane``).
+    Panel 1.9.5, 1.10.0 and 1.11.1 build a ``Str`` as ``'<pre>' + str(obj) + '</pre>'`` with no
+    escape of the text, and the browser parses that: a ``<b>`` is an element,
+    ``from_run_doc=<its run document>`` loses the words between the brackets (an unknown
+    element swallows them) and an ``<img src=x onerror=...>`` is live. A turret label, a path,
+    a tool's failure and a record's ``assumed`` line all come from the stand or from a person,
+    so every text pane of the page is this one
+    (``test_the_page_builds_its_panes_from_text_pane_bokeh_and_the_one_html_pane``).
 
     The escape is where Panel builds the ``<pre>``, through ``super()``: Panel's wrapper, its
     own transport escape and, on Panel 1.10 and later, the raw copy its streaming reads are
-    kept. ``.object`` keeps the raw text, so the page's ``.object = text`` and every test
-    that reads it are unchanged. ``html.escape`` is FM-139's one function, quotes included.
-    ``None`` and ``""`` are left alone: there is nothing to escape, and Panel's blank
-    ``<pre> </pre>`` keeps the height of an empty line. ``_transform_object`` is a private
-    method of Panel's ``Str``; a test names it and Panel's version, and the render path was
-    measured on Panel 1.9.5, 1.10.0 and 1.11.1.
+    kept. It is made **only when Panel's ``Str`` does not make it**: Panel 1.9.6, 1.10.2 and
+    1.11.2 escape the text themselves, and a text escaped twice shows ``&lt;b&gt;`` to the
+    operator (read in Chromium on 1.11.2, #740). ``_panel_escapes_str`` measures which it is.
+    ``.object`` keeps the raw text, so the page's ``.object = text`` and every test that reads
+    it are unchanged. ``html.escape`` is FM-139's one function, quotes included. ``None`` and
+    ``""`` are left alone: there is nothing to escape, and Panel's blank ``<pre> </pre>`` keeps
+    the height of an empty line. ``_transform_object`` is a private method of Panel's ``Str``;
+    a test names it and Panel's version, and the render path was measured on Panel 1.9.5,
+    1.9.6, 1.10.0, 1.10.1, 1.10.2, 1.11.0, 1.11.1 and 1.11.2.
 
     The model also says ``disable_math``: Bokeh hands the text of a ``Str``'s model to MathJax
     when it is loaded (the CDN, with the PC online), which set a ``$$`` pair as a formula and
@@ -654,8 +658,48 @@ class TextPane(pn.pane.Str):  # type: ignore[misc]
         if obj is None or (isinstance(obj, str) and obj == ""):
             sent = super()._transform_object(obj)
         else:
-            sent = super()._transform_object(html.escape(str(obj)))
+            text = str(obj)
+            sent = super()._transform_object(
+                text if _panel_escapes_str() else html.escape(text)
+            )
         return {**sent, "disable_math": True}
+
+
+#: The text the page puts through Panel's own ``Str`` to see whether it escapes: the five
+#: characters HTML reads as markup, so that an escape of some of them only is not taken for one.
+_STR_PROBE = "<&>\"'"
+
+
+def _str_sends(method: Any) -> str:
+    """The HTML that ``Str``'s ``_transform_object`` ``method`` builds for the probe, as a browser reads it.
+
+    ``method`` is called on a ``TextPane`` of its own and never on a live one: Panel 1.10 and
+    later keep the last text of the pane they build (``_raw_html``) for their streaming reads,
+    and a probe through a live pane would overwrite it. ``method`` is Panel's function and not
+    ``TextPane``'s, so the probe's pane only lends it ``self``. The transport escape is undone
+    once, as the browser does.
+    """
+    return html.unescape(method(TextPane(_STR_PROBE), _STR_PROBE)["object"])
+
+
+@functools.cache
+def _method_escapes(method: Any) -> bool:
+    return _str_sends(method) == "<pre>" + html.escape(_STR_PROBE) + "</pre>"
+
+
+def _panel_escapes_str() -> bool:
+    """Whether the installed Panel's ``Str`` escapes the text it puts in its ``<pre>`` (FM-283, #740).
+
+    Panel 1.9.6, 1.10.2 and 1.11.2 do (a security release, GHSA-fwj9-wv8q-h7x9: a ``Str`` ran
+    the markup of its text); 1.9.5, 1.10.0 and 1.11.1 do not. ``panel>=1.9,<2`` allows every
+    one of them, and the patched ones are spread over three lines of releases, so no bound
+    separates the two and a version number is not what is asked: the method is. ``False`` for
+    any answer but exactly ``html.escape``'s, so that a Panel this page does not know is
+    escaped by the page (the safe side: the text is never markup, at worst it shows an
+    entity). The answer is kept for the method object, which a test that replaces the method
+    changes.
+    """
+    return _method_escapes(pn.pane.Str._transform_object)
 
 
 def _wrapped_text(
