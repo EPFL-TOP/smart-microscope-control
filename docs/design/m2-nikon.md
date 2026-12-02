@@ -7,7 +7,7 @@
   (2026-10-28), §11.11 for #224 (2026-10-30); §12 for #205 (2026-10-28);
   §13 for #340 (2026-11-05); §8.11 D8 and §12.10's amendments for #407
   (2026-11-10); §11.12 for #221 (2026-11-14), §11.12.8 for #508 (2026-11-16);
-  §12.13 for #539 (2026-11-18).
+  §12.13 for #539 (2026-11-18); §14 for #628 (2026-12-02).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1, this document is the contract between issues that are
   built in parallel. Names, module paths and signatures below are fixed; an
@@ -5451,3 +5451,288 @@ nothing is entered.
 - Whether NIS-Elements applies an offset of its own when its objective
   changes, which decides how the route's positions for another objective
   are handed on (m3 §11, §18).
+
+## 14. The condenser follows the objective (#628)
+
+The Ti2-E's condenser module is turned by hand at every objective change: Ph1 for the 10×, N2 (dry
+DIC) for the 40× (session 6, #620 F13). Nothing in smc reaches it, so a turn from the page leaves the
+40× under a Ph1 annulus or the 10× under a DIC prism, and the frames change with it (#620 F14 met the
+calibration's refusal on cells in Ph1). The owner asked on 2026-12-02 for the condenser to be
+controlled from smc and from the page. This section puts it under the layer; the page's part is #745.
+
+### 14.1 What is known
+
+- **The Ti2-E** (session 0, #126, read through the lab's configuration on 2026-10-14):
+  `CondenserTurret`, a `State` device of the `NikonTi2` hub, 7 positions labelled `1-OPEN`, `2-Ph1`,
+  `3-`, `4-`, `5-`, `6-Shutter`, `7-N2` (`docs/hardware/nikon-ti2.md`, *The hub's peripherals*;
+  `profiles/nikon-ti2.cfg`). The purchase quotes name a motorised condenser turret (LWD, NA 0.52,
+  WD 30 mm) with Ph1 and dry DIC (N2) modules. Which position takes the 4× is not known.
+- **What follows what** is the owner's, at the stand (session 6, 2026-11-24): `2-Ph1` for
+  `2-Plan Fluor 10x`, `7-N2` for `3-Plan Apo LmbdD0.25 40x`.
+- **The lab's `BF` preset sets `CondenserTurret` to `7-N2`** (`profiles/nikon-ti2.cfg`), whatever the
+  objective. A `Channels.select("BF")` at the 10× therefore puts the DIC prism under it.
+- **The other stands.** The Ti-E has `TICondenserCassette` (`State`,
+  `tests/data/nikon-tie-devices.json`); the Observer 7 has `Condenser`, the unicore
+  `MTBCondenserChanger` (m4 §7.1). Neither profile knows what follows what.
+- **The demo** has no condenser: its `State` devices are `Dichroic`, `Emission`, `Excitation`,
+  `Objective`, `Path` and `LED` (measured 2026-12-02 on `open_core(None)`). A `DemoCamera`
+  `DStateDevice` loaded after the demo configuration takes a condenser's place (measured the same
+  day): `loadDevice("Condenser", "DemoCamera", "DStateDevice")`, `Number of positions` set to 7
+  before `initializeDevice`, `defineStateLabel` for each of the Ti2-E's labels; `setStateLabel`
+  returns in 0.1 ms, `deviceBusy` reads false, and the label reads back at once. The roles of the demo
+  are unchanged with it loaded.
+- **Not known on the Ti2-E**: how long a condenser turn takes, whether it reads busy, and whether
+  `getStateLabel` reads the new label at the return (§8.11 D3 holds for the nosepiece). Which device of
+  `BF` takes its 7.1 s is still open (§8.11).
+
+### 14.2 Decisions
+
+- **D1. A role and a capability of its own.** `Role.condenser` and a `Condenser` protocol, not a
+  generic state-device protocol: the facade looks a capability up by its type
+  (`require(Condenser)`), so one type shared by the condenser, the filter turrets and the light path
+  could not say which role it fills. ADR-0003 already provides for a new capability (a protocol, a
+  Micro-Manager implementation, a demo test and a contract test); no ADR changes.
+- **D2. The profile maps objective to condenser position**, in a section of its own,
+  `[condenser] for_objective`, keyed by the turret's labels, as `[camera] pixel_size_um` and
+  `[autofocus] offset_per_um` are. Not inside `[objectives]`: that section's entries are offsets with
+  their own validation (§13.3), and the condenser is another device. An objective the map does not
+  name leaves the condenser where it is.
+- **D3. A turn of the objective sets the condenser**, in the layer, inside the turn's compound, after
+  the objective reads back and Z is still. Every caller gets it (the CLI, the page, `scan`,
+  `objective-offsets`, a notebook) and none can forget it, as none can skip the autofocus's switch-off
+  (§8.3). `ObjectiveTurret.select` keeps its signature: there is no switch to turn the following off;
+  an operator who wants another position at this objective sets it after the turn
+  (`smc condenser set`).
+- **D4. The turn's confirmation covers the condenser; a condenser turn alone needs none.** The
+  condenser sits above the plate at a 30 mm working distance on the Ti2-E, and its turret turns inside
+  the condenser's housing: it drives nothing towards the sample and moves no Z. `Condenser.select`
+  therefore takes no `confirm`. It is still an action (M1 §13): it takes the lock, is refused while
+  something moves, and logs instead of sending in dry run. The objective's refusal text is unchanged
+  (it is raised before anything is read, §8.3 step 1); the CLI's help and the page's confirmation name
+  the condenser.
+- **D5. The condenser's position is checked before the objective turns.** A mapped position that the
+  condenser does not have is a `ValueError` before anything is sent, as an unknown objective label
+  is: a typo in the profile must not leave the 40× in place under the wrong module.
+- **D6. A condenser that does not follow is said, never hidden.** If the objective did not reach its
+  label, the condenser is not moved (it follows the objective read back). If the condenser's turn
+  raises, the exception reaches the caller unchanged, after a WARNING that says the objective did turn.
+  If it reads back another label, its own WARNING says so (FM-155), and `smc.drive.set_objective`
+  returns `reached=False` with the condenser's reading.
+- **D7. A turn to the objective already in place still sets its condenser.** The call asks for "the
+  40×", and its condenser is part of it; the condenser's own select sends nothing when it is already
+  there.
+- **D8. A stand that does not use it sees no change.** With an empty map, a turn reads, sends and
+  logs exactly what it did before. A map with no `condenser` role is a WARNING when the facade is
+  built, once, and the turn goes on without it.
+- **D9. A channel never sets the condenser.** The condenser is the objective's; a preset that sets it
+  undoes the turn's. The presets of #633 are captured with the condenser in `[channels] exclude`, and
+  that issue rebuilds the Ti2-E's `BF` without `CondenserTurret`. Until then the lab's `BF` moves the
+  condenser to `7-N2`, which only `timing` selects today; nothing here changes `Channels`.
+- **D10. The demo-sample stand gets a condenser** (`[sample] condenser`, a `DStateDevice` loaded
+  before the roles are resolved), with the Ti2-E's seven labels and a map for its two objectives, so
+  the page (#745), `/ui-check` and a demo test see one. `Profile.demo()` and `FakeCore.demo_like()` do
+  not change: a test that needs a condenser adds it.
+
+### 14.3 Role and capability — `roles.py`, `capabilities.py`
+
+```python
+class Role(str, Enum):  # gains, after filter_turret
+    condenser = "condenser"
+```
+
+The rule (M1 §4's table gains the row): `Rule(types=("State",), require_any=("condenser",),
+hints=("condenser",))`. It takes `CondenserTurret` on the Ti2-E, `TICondenserCassette` on the Ti-E
+and `Condenser` on the Observer 7, and nothing on the demo. No other rule changes:
+`objective_turret` already excludes `condenser`, and no other rule's names match it.
+
+```python
+@runtime_checkable
+class Condenser(Protocol):
+    def labels(self) -> list[str]: ...  # every position, in position order
+    def current(self) -> str: ...
+    def select(self, label: str) -> str: ...  # the label read back
+    # the profile's position for that objective; None: it names none
+    def for_objective(self, objective: str) -> str | None: ...
+```
+
+`Condenser` joins `__all__`. `CAPABILITY_ROLES` gains `Condenser: (Role.condenser,)` after
+`ObjectiveTurret`.
+
+### 14.4 Backend — `MMCondenser` in `backends/mm.py`
+
+```python
+class MMCondenser:
+    def __init__(
+        self,
+        core: CMMCorePlus,
+        label: str,
+        executor: Executor,
+        *,
+        for_objective: Mapping[str, str],
+    ) -> None: ...
+```
+
+- Faults through `as_hardware_errors(core, "condenser")` (FM-79). `labels()` is
+  `list(getStateLabels(label))` and `current()` is `getStateLabel(label)`, as for the objective turret
+  (§8.3).
+- **`select(label)`**, in this order:
+  1. A `label` not in `labels()` raises `ValueError("condenser 'CondenserTurret' has no position
+     '<label>'; its labels are: '1-OPEN', ...")`. Nothing is sent.
+  2. One compound, `condenser: select <label>`: if `current()` already equals `label`, nothing is sent,
+     INFO `condenser: already at <label>`, and it returns `label`. Otherwise `executor.do` with
+     `Step(log=..., send=setStateLabel(device, label), readback=<re-read until label, _reread>,
+     dry_result=label)`, the motion `_motion(core, device, f"condenser {device}", stoppable=False)`
+     and `timeout_s=_core_timeout(core)`.
+  3. A readback that is not `label` within `FRESH_READ_WINDOW_S` logs the WARNING `condenser
+     'CondenserTurret': reads '<read>' after <s> s, although '<label>' was set; the read may predate
+     the turn, or the condenser did not turn`, and the read is returned (FM-155, FM-188).
+- **`for_objective(objective)`** returns the map's entry or `None`. It reads the profile only: no
+  lock, no executor, no core call, allowed while halted, in dry run and while the stand moves.
+- **It cannot be stopped** (a `State` device): no `_STOPPED` entry; the emergency stop and `close()`
+  send it nothing. One still busy at the deadline stays registered as moving until it reads idle or
+  `resume()`.
+- **Kinds of call** (extends §8.7): read `labels`, `current`; profile only `for_objective`; action
+  `select` (a compound around a motion that cannot be stopped).
+
+### 14.5 The objective turn — `MMObjectiveTurret`
+
+`__init__` gains the keyword `condenser: Callable[[], Condenser | None] = lambda: None`; `_build`
+passes `lambda: _owned(owner, "ObjectiveTurret")._lookup(Condenser)`, as for the autofocus (FM-92).
+§8.3's `select` becomes:
+
+1. The confirmation (unchanged).
+2. The label checked against `labels()` (unchanged).
+3. **New**: the condenser is looked up; `wanted = condenser.for_objective(label)` when there is one.
+   When `wanted` is not `None` and not in `condenser.labels()`, `ValueError("the profile's [condenser]
+   for_objective gives '<label>' the position '<wanted>', which condenser '<device>' does not have;
+   its labels are: ...")`. Nothing is sent.
+4. The compound, whose end gains one step after the Z report (and after `already at` in the
+   branch that sends nothing):
+   - the condenser is missing, or the map is empty: nothing, no line (D8);
+   - `wanted` is `None`: INFO `condenser: the profile's [condenser] for_objective names no position
+     for '<label>'; it stays where it is`;
+   - the objective reads another label than `label`: WARNING `condenser: not set: the objective reads
+     '<read>', not '<label>'`;
+   - else `condenser.select(wanted)`, a compound nested in the turn's. If it raises, the WARNING
+     `objective_turret: turned to '<label>'; the condenser did not follow to '<wanted>' (<cause>)`,
+     then the exception, unchanged (FM-98: the line keeps the text, not the exception).
+
+In dry run both selects log and send nothing. `select` returns the objective's readback as before.
+
+### 14.6 Facade and profile — `microscope.py`, `profile.py`
+
+- **`_build`** builds `MMCondenser(core, label, executor, for_objective=
+  self.profile.condenser.for_objective)`.
+- **`Microscope.__init__`**: a non-empty `[condenser] for_objective` with no `condenser` role logs,
+  once, the WARNING `profile '<name>' maps objectives to condenser positions ([condenser]
+  for_objective), but no device fills the condenser role: the condenser will not follow the
+  objective; name it in [roles.assign] condenser`.
+- **`state()`** gains `condenser: str | None` after `objective`: `None`, with an `errors` entry
+  `condenser: <cause>` when the read fails, and `None` without the capability. `describe()` and
+  `cli._status_line` are unchanged.
+- **Profile**:
+
+  ```toml
+  [condenser]
+  # for_objective = { "2-Plan Fluor 10x" = "2-Ph1", "3-Plan Apo LmbdD0.25 40x" = "7-N2" }  # objective label -> condenser label (m2 §14)
+  # measured = "YYYY-MM-DD, session N (#issue): who read it"
+  ```
+
+  ```python
+  class CondenserSection(_Section):
+      for_objective: dict[str, str] = Field(default_factory=dict)
+      measured: str = ""
+
+
+  class Profile(_Section):  # gains, after `objectives`
+      condenser: CondenserSection = Field(default_factory=CondenserSection)
+  ```
+
+  Validation, each a `ProfileError` naming the key: no key and no value is blank; a map that is not
+  empty needs a `measured` that is not blank (a position nobody read is a guess). The labels are not
+  checked against the stand here (the profile cannot know it): §14.5 step 3 and `smc condenser list`
+  do. `Profile.demo()` and `profiles/demo.toml` stay equal: the demo sets no map, and `demo.toml`
+  carries the block above, commented. `profiles/README.md` documents the section.
+- **`nikon-ti2.toml`** gets `for_objective = { "2-Plan Fluor 10x" = "2-Ph1", "3-Plan Apo LmbdD0.25
+  40x" = "7-N2" }` and `measured = "2026-11-24, session 6 (#620, F13): the owner at the stand; the
+  labels as read in session 0 (#126)"`. The 4× is not named (not known).
+- **`demo-sample.toml`** gets `[sample] condenser = ["1-OPEN", "2-Ph1", "3-", "4-", "5-",
+  "6-Shutter", "7-N2"]` and `for_objective = { "Nikon 10X S Fluor" = "2-Ph1", "Nikon 40X Plan Fluor
+  ELWD" = "7-N2" }`, `measured = "by construction: the demo-sample stand's condenser (m2 §14)"`.
+- **`SampleSection`** gains `condenser: tuple[str, ...] = ()`: the labels of a demo condenser to
+  load; empty: none. A blank label, or the same label twice, is refused.
+
+### 14.7 The demo condenser — `smc/testing/demo_condenser.py` (new)
+
+```python
+DEMO_CONDENSER_LABEL = "Condenser"
+# the Ti2-E's, as session 0 read them
+DEMO_CONDENSER_LABELS = ("1-OPEN", "2-Ph1", "3-", "4-", "5-", "6-Shutter", "7-N2")
+
+
+def load_demo_condenser(
+    core: CMMCorePlus, labels: Sequence[str] = DEMO_CONDENSER_LABELS
+) -> str: ...  # the device's label
+```
+
+It loads `DemoCamera`'s `DStateDevice` as `Condenser`, sets `Number of positions` to `len(labels)`,
+initialises it and defines each label (§14.1, measured). A core that already has a `Condenser` is
+left as it is (the contract fixtures build a second facade over one core). `Microscope.from_core`
+calls it, imported inside the call as `install_sample` is, **before** the facade resolves its roles,
+when the profile's `[sample]` has a `condenser`. A `FakeCore` test adds a `FakeDevice("Condenser",
+DeviceType.State, ...)` through `FakeCore.demo_like(extra_devices=...)` or uses the Ti2-E layout
+(`test_mm_channels.ti2_core()`), which has `CondenserTurret`.
+
+### 14.8 Drive, CLI and the page — `drive.py`, `cli.py`
+
+- **`set_condenser(microscope, label) -> DriveResult`** (`smc.drive`, joins `__all__`):
+  `require(Condenser)`, `select(label)`, then `current()`. Texts: `condenser '<label>'`; `condenser
+  '<read>', although '<label>' was asked` with `reached=False`; in dry run `[dry-run] would set the
+  condenser to '<label>'; it is at '<current>'`. When the objective can be read and the profile names
+  another position for it, the text ends `; the profile's position for objective '<objective>' is
+  '<wanted>'` (an objective read that fails drops the clause).
+- **`set_objective`** gains a clause when the stand has a `Condenser` and the map is not empty:
+  `; the condenser is at '<read>'` when it reads the position the profile names; `; the condenser
+  reads '<read>', although '<wanted>' follows this objective` with `reached=False`; `; the condenser
+  is at '<read>' (the profile names no position for this objective)`; `; the condenser could not be
+  read (<cause>)`. In dry run: `[dry-run] would turn to '<label>' and set the condenser to
+  '<wanted>'; the turret is at '<current>', the condenser at '<condenser>'` (the condenser's words
+  only when a position is named).
+- **CLI**, a Typer group `smc condenser` (help: "The condenser's turret: read, list, set."):
+  - `smc condenser get [--profile]`: `condenser '<label>'`.
+  - `smc condenser list [--profile]`: one line per label in position order, `'<label>'`, then
+    `  (current)` for the current one, then `  for '<objective>'` for each objective the profile maps
+    to it; then one line per stray entry, `'<objective>' is in the profile's [condenser] for_objective
+    but not on the objective turret: check the label` and `'<objective>' takes '<position>' in the
+    profile's [condenser] for_objective, but the condenser has no such position: check the label`.
+    Exit 0: a read-out.
+  - `smc condenser set LABEL [--dry-run] [--profile]`: `_drive_command(..., Condenser, lambda m:
+    set_condenser(m, label), refusals=(ValueError,))`. No `--confirm` (D4).
+  - `smc objective set`'s help gains: "When the profile names a condenser position for the objective
+    ([condenser] for_objective), the condenser follows, and the text says where it is."
+- **The page (#745)**, fixed here so that issue needs no layer change: the condenser's position beside
+  the objective, from `state().condenser`; a select of its labels that calls `set_condenser`; the
+  turn's confirmation names `for_objective(label)` when there is one; outcomes are the drive texts. Its
+  layout and words go into m5 with its plan.
+
+### 14.9 Tests
+
+- `tests/unit/test_roles.py`: the condenser on the Ti2-E, Ti-E and Zeiss lists; none on the demo.
+- `tests/unit/test_profile.py`: the section loads; each refusal of §14.6; `[sample] condenser`'s.
+- `tests/unit/test_mm_condenser.py` (new), on the Ti2-E layout: §14.4, each step and text.
+- `tests/unit/test_mm_objective_turret.py`: §14.5, each case, the order of the calls in the fake's log.
+- `tests/unit/test_drive.py`, `tests/test_cli_drive.py`: §14.8's texts and lines.
+- `tests/contracts/test_condenser.py` (new): through `Microscope` only, on `fake` and `demo` with a
+  condenser added (§14.7), `zeiss-fake` and `hardware` (skipped where there is none). On `hardware`
+  the condenser is selected at its current position only, as the objective is (§8.8).
+- `tests/test_condenser_demo.py` (new): a turn on the demo stand with the demo condenser sets the
+  mapped position; the demo-sample stand has its condenser.
+
+### 14.10 Not verified
+
+- A condenser turn on the Ti2-E: its time, whether it reads busy, whether the label reads back at
+  once (a `/hardware-session` step: `smc condenser set 2-Ph1`, then a turn 10× → 40× → 10× with
+  `smc objective set`, reading `smc condenser get` after each).
+- The 4×'s position.
+- Whether the Ti2-E moves anything else when its condenser turns (the DIC prism of the 40× slider, the
+  analyzer in `FilterTurret2`).

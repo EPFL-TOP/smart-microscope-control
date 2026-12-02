@@ -1,5 +1,6 @@
 # M1 design — the hardware layer, proven on the simulator
 
+
 - **Status**: design for issues #5, #6, #7, #8, #9, #10, #11, #30 and #54
   (§13, added 2026-09-23, revised 2026-09-24; §9 revised 2026-09-30;
   §8 revised 2026-10-01 and 2026-10-07)
@@ -272,6 +273,7 @@ class Role(str, Enum):
     light_source = "light_source"
     light_path = "light_path"
     filter_turret = "filter_turret"
+    condenser = "condenser"  # m2 §14 (#628)
 
 
 @dataclass(frozen=True, slots=True)
@@ -341,6 +343,7 @@ Type table and built-in rules (generalised from `nikon-control/scope/stand.py`):
 | light_source | Shutter \| State \| Generic | lamp \| led \| light \| laser \| colibri | shutter-only names | lamp, led, laser |
 | light_path | State | lightpath \| sideport \| port \| eyepiece | | lightpath, sideport |
 | filter_turret | State | filter \| reflector | objective, nose | filter, reflector |
+| condenser | State | condenser | | condenser |
 
 Unit tests use synthetic `DeviceInfo` lists copied from
 `docs/hardware/inventory.md`: the Ti2's four `XYStage`-typed devices, the
