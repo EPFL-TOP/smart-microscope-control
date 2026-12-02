@@ -1193,9 +1193,10 @@ network; the laptop's VPN address cannot reach port 22. The stand's folders
 
 2026-12-01, the owner at the stand from about 10:35 CET, commit `f8d0452`, a
 guide session on a laptop beside them until after 16:08. Report: #737, with
-the raw excerpts. The folders stay in `local/surveys/nikon-ti2/session7-guide/`
-and `local/scans/2026-12-01/` (plate 1). `local/scans/2026-12-01-p2/` and
-`session7/` (the consoles) were still on the stand when it was written. Two
+the raw excerpts. The folders stay in `local/surveys/nikon-ti2/session7-guide/`,
+`local/surveys/nikon-ti2/session7/` (the consoles, copied the next day) and
+`local/scans/2026-12-01/` (plate 1). Plate 2's scan folder,
+`local/scans/2026-12-01-p2/`, stayed on the stand. Two
 **Greiner 24 Well SensoPlates, glass bottom** (`greiner-662892-24-well`), A1
 at the back left, in turn:
 
@@ -1277,9 +1278,10 @@ dropped.
 - **It lost the +X side of a column 2–3 well twice** (F9, F21, #732): C3 on
   plate 1 (an old experiment's water, seen moving at the edge when X moved)
   and B2 on plate 2 (dry). No frame of a lost side is kept.
-- **`objective-offsets` lost B5's −Y wall twice** (F14, #548), from Z 4222
-  and again from the glass plane, in the frame centred on it. No offset was
-  measured; the 40×'s positions stay uncorrected.
+- **`objective-offsets` lost B5's −Y wall three times** (F14, #548), in the
+  frame centred on it: once from Z 4222, twice from the glass plane. The
+  third run started at the −Y wall's own frame position, where the second had
+  stopped. No offset was measured; the 40×'s positions stay uncorrected.
 - **The scan's plate check passed at the 10×**: 18.4 and 15.0 µm (bound
   25 µm), about 15 s before the first field (#609).
 
@@ -1304,8 +1306,18 @@ dropped.
   in NIS at the 40×. Stop C5_r005 held no cell, and the others held cells
   "not really centred" (owner). No frame was saved, so the geometry was not
   measured; the upper plane (above) fits what was seen.
-- On plate 2, a 40× scan of B5 at `coverage=0.5`, `cells`, `route` and
-  `nis-export` ran. Their results were on the stand only.
+- **Plate 2, B5 at the 40×**, focused up from below to 4160.7 µm (36 µm
+  under the 10×'s by-eye focus, 4196.5):
+  - the scan: **1201 frames in 412.7 s, 0.34 s a field**, at a fixed Z;
+  - `cells`: 907 s (0.74 s a frame), **903 single, 259 doublet, 404 debris**.
+    At the 40× v2 finds singles; F20 is a 10× matter;
+  - `route`: **150 stops, 2–8 single cells each**, 118.1 mm of path, 379
+    singles left uncovered;
+  - `nis-export`: 150 positions, `z_mode z`. Whether the evening's
+    experiment in NIS used this list, and where its stops landed, is not
+    recorded.
+- **No `Ti2-E__0 (-10)` load failure in the day**, in the console or the
+  page's logs (#411).
 - **The owner (translated): "In general this procedure is far too long; users
   are in a hurry to run their experiment, because the cells age fast."**
   Plate 1 took 52 min from the plate on to the first useful scan, about 4
