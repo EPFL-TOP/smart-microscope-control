@@ -15,8 +15,9 @@ runs a test under both behaviours of ``Str`` on whichever Panel is installed.
 
 ``_transform_object`` is a private method of Panel's ``Str``. The render path was measured at
 the Bokeh model on Panel 1.9.5, 1.9.6 (what a py3.10 resolve of ``panel>=1.9,<2`` installs),
-1.10.0, 1.10.2, 1.11.1 and 1.11.2 (1.10.1 and 1.11.0 were not run); a browser was looked at on
-1.10.0 and 1.11.2 (Chromium 1255, #740) and on 1.11.1 (Chromium 159). A Panel that renames the
+1.10.0, 1.10.1, 1.10.2, 1.11.0, 1.11.1 and 1.11.2, this module and the page's tests that read
+``browser_text`` on each; a browser was looked at on 1.10.0 and 1.11.2 (Chromium 1255, #740)
+and on 1.11.1 (Chromium 159). A Panel that renames the
 method fails ``test_a_text_pane_needs_the_method_of_panels_str_it_overrides`` first, with its
 version in the message.
 
@@ -28,6 +29,7 @@ from __future__ import annotations
 import ast
 import html
 import os
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -91,23 +93,59 @@ def test_a_text_pane_sends_the_browser_one_pre_element_whatever_the_text_holds(
     assert pane.object == text
 
 
-def _fake_str_transform(escaping: bool) -> Callable[[Any, Any], dict[str, Any]]:
-    """``Str._transform_object`` as Panel 1.9.6, 1.10.2 and 1.11.2 write it (``escaping``) and as the other releases do.
+def _fake_str_with(
+    treat: Callable[[str], str],
+) -> Callable[[Any, Any], dict[str, Any]]:
+    """``Str._transform_object`` with ``treat`` for what Panel does to the text between the ``<pre>`` tags.
 
-    Written from Panel's source: the ``<pre>`` wrapper, the text escaped or not, and the
-    transport escape of the whole. ``Str`` of 1.10 and later also keeps ``_raw_html`` for its
-    streaming reads: nothing here reads it.
+    Written from Panel's source: the ``<pre>`` wrapper, the text treated, and the transport
+    escape of the whole. ``Str`` of 1.10 and later also keeps ``_raw_html`` for its streaming
+    reads: nothing here reads it.
     """
 
     def transform(self: Any, obj: Any) -> dict[str, Any]:
         if obj is None or (isinstance(obj, str) and obj == ""):
             text = "<pre> </pre>"
         else:
-            body = str(obj)
-            text = "<pre>" + (html.escape(body) if escaping else body) + "</pre>"
+            text = "<pre>" + treat(str(obj)) + "</pre>"
         return {"object": html.escape(text)}
 
     return transform
+
+
+def _fake_str_transform(escaping: bool) -> Callable[[Any, Any], dict[str, Any]]:
+    """``Str._transform_object`` as Panel 1.9.6, 1.10.2 and 1.11.2 write it (``escaping``) and as the other releases do."""
+    return _fake_str_with(html.escape if escaping else (lambda body: body))
+
+
+def _escapes_all_but(kept: str) -> Callable[[str], str]:
+    """``html.escape`` of the five characters, but for ``kept``: an escape that is neither raw nor Panel's."""
+    entities = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#x27;"}
+
+    def treat(body: str) -> str:
+        for char, entity in entities.items():  # `&` first, as html.escape does
+            if char != kept:
+                body = body.replace(char, entity)
+        return body
+
+    return treat
+
+
+#: Ways a Panel's ``Str`` could treat its text that are neither the text as it is nor
+#: ``html.escape``'s: a character it forgets, or tags it takes out. ``as_typed`` is whether the
+#: page's own escape, made first, still reads as the text typed after the Panel has treated it
+#: (the Panel's treatment leaves an escaped text alone); where it is not, entities show, the
+#: safe side that ``_panel_escapes_str`` documents.
+THIRD_SHAPES = [
+    pytest.param(_escapes_all_but("<"), False, id="forgets-the-opening-bracket"),
+    pytest.param(_escapes_all_but(">"), False, id="forgets-the-closing-bracket"),
+    pytest.param(_escapes_all_but("&"), True, id="forgets-the-ampersand"),
+    pytest.param(_escapes_all_but('"'), False, id="forgets-the-double-quote"),
+    pytest.param(_escapes_all_but("'"), False, id="forgets-the-single-quote"),
+    pytest.param(
+        lambda body: re.sub(r"<[^>]*>", "", body), True, id="takes-the-tags-out"
+    ),
+]
 
 
 @pytest.fixture(
@@ -180,6 +218,31 @@ def test_panels_own_str_escapes_in_a_way_the_page_knows() -> None:
         f"text as it is nor html.escape's (FM-283)"
     )
     assert _panel_escapes_str() is (sent == escaped)
+
+
+@pytest.mark.parametrize(("treat", "as_typed"), THIRD_SHAPES)
+def test_a_str_that_treats_its_text_in_a_way_the_page_does_not_know_is_not_taken_for_one_that_escapes(
+    treat: Callable[[str], str],
+    as_typed: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    browser_text: Callable[[Any], str],
+) -> None:
+    """Only ``html.escape``'s own shape is taken for an escape: the probe holds the five characters, one by one.
+
+    A Panel that forgot one character, or took the tags out, taken for an escaping one would
+    leave that character live in a text of the stand's. Answered ``False``, the page escapes
+    first and the pane is one ``pre`` with no element whatever the Panel does after it: the
+    text as typed where its treatment leaves an escaped text alone, entities where it does
+    not (``as_typed`` says which). Each of the five characters has its own Panel here, so a
+    probe that leaves one out is found by the Panel that forgets exactly that one.
+    """
+    monkeypatch.setattr(pn.pane.Str, "_transform_object", _fake_str_with(treat))
+    assert _panel_escapes_str() is False
+
+    text = "<b>x</b><img src=x onerror=alert(1)> a & b \"q\" 'q'"
+    shown = browser_text(TextPane(text))  # one `pre` and no element, or it raises
+    if as_typed:
+        assert shown == text
 
 
 @pytest.mark.parametrize("blank", ["", None])
@@ -260,7 +323,16 @@ def test_a_text_pane_needs_the_method_of_panels_str_it_overrides() -> None:
         "escape nothing (FM-271)"
     )
     assert "_transform_object" in vars(TextPane)
-    for measured in ("1.9.5", "1.9.6", "1.10.0", "1.10.2", "1.11.1", "1.11.2"):
+    for measured in (
+        "1.9.5",
+        "1.9.6",
+        "1.10.0",
+        "1.10.1",
+        "1.10.2",
+        "1.11.0",
+        "1.11.1",
+        "1.11.2",
+    ):
         assert measured in (__doc__ or "")
 
 
@@ -275,10 +347,10 @@ def test_browser_text_refuses_a_pane_that_holds_markup(
     """
     with pytest.raises(AssertionError, match="div"):
         browser_text(pn.pane.HTML("<div>x</div>"))
-    monkeypatch.setattr(pn.pane.Str, "_transform_object", _fake_str_transform(False))
-    with pytest.raises(AssertionError, match="img"):
-        browser_text(pn.pane.Str("<img src=x onerror=1>"))
-    monkeypatch.undo()
+    with monkeypatch.context() as leaking:  # its own undo: the fixtures' patches stay
+        leaking.setattr(pn.pane.Str, "_transform_object", _fake_str_transform(False))
+        with pytest.raises(AssertionError, match="img"):
+            browser_text(pn.pane.Str("<img src=x onerror=1>"))
     # One `pre` is not enough: a comment hides its words from the reader, and a declaration
     # or a processing instruction is markup too.
     with pytest.raises(AssertionError, match="comment"):

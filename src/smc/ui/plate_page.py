@@ -642,7 +642,7 @@ class TextPane(pn.pane.Str):  # type: ignore[misc]
     ``""`` are left alone: there is nothing to escape, and Panel's blank ``<pre> </pre>`` keeps
     the height of an empty line. ``_transform_object`` is a private method of Panel's ``Str``;
     a test names it and Panel's version, and the render path was measured on Panel 1.9.5,
-    1.9.6, 1.10.0, 1.10.2, 1.11.1 and 1.11.2.
+    1.9.6, 1.10.0, 1.10.1, 1.10.2, 1.11.0, 1.11.1 and 1.11.2.
 
     The model also says ``disable_math``: Bokeh hands the text of a ``Str``'s model to MathJax
     when it is loaded (the CDN, with the PC online), which set a ``$$`` pair as a formula and
