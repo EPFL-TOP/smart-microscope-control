@@ -2,6 +2,7 @@
 requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
 
+
 [project]
 name = "smart-microscope-control"
 version = "0.0.1"
