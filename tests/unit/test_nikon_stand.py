@@ -80,6 +80,7 @@ def test_ti2_measured_list_resolves_every_role_but_light_source(
         Role.shutter: "DiaLamp",
         Role.light_path: "LightPath",
         Role.filter_turret: "FilterTurret2",
+        Role.condenser: "CondenserTurret",
     }
     assert {r: roles.get(r) for r in expected} == expected
     # The roles with one possible device never offer a second one.
@@ -150,6 +151,7 @@ def test_tie_measured_list_resolves_every_role_but_light_source(
         Role.objective_turret: "TINosePiece",
         Role.shutter: "TIEpiShutter",
         Role.light_path: "TILightPath",
+        Role.condenser: "TICondenserCassette",
     }
     assert {r: roles.get(r) for r in expected} == expected
     # The Ti-E publishes no camera: it is the camera adapter's device.

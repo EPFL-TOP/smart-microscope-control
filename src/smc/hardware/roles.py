@@ -69,6 +69,7 @@ class Role(str, Enum):
     light_source = "light_source"
     light_path = "light_path"
     filter_turret = "filter_turret"
+    condenser = "condenser"
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,6 +162,14 @@ _RULES: dict[Role, Rule] = {
         require_any=("filter", "reflector"),
         exclude=("objective", "nose"),
         hints=("filter", "reflector"),
+    ),
+    # The Ti2-E's CondenserTurret, the Ti-E's TICondenserCassette and the
+    # Observer 7's Condenser (m2 §14.3); the objective turret's rule already
+    # excludes them.
+    Role.condenser: Rule(
+        types=("State",),
+        require_any=("condenser",),
+        hints=("condenser",),
     ),
 }
 
