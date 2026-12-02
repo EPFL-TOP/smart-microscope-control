@@ -225,11 +225,12 @@ from smc.ui.guide import (
     suggested_centres,
     tool_title,
     turret_position,
+    usual_orientation,
     walls_card_lines,
     walls_centres_problem,
     walls_square_wells,
 )
-from smc.ui.plate_drawing import FieldShape, field_shape
+from smc.ui.plate_drawing import FieldShape, MapFlips, field_shape, operator_flips
 from smc.ui.scan_drawing import cell_boxes
 from smc.ui.selection import AlgorithmChoice
 
@@ -695,7 +696,10 @@ class MapPose:
     is the one reference well of a ``seed`` (``""`` when the slot has none).
     ``orientation`` is the registered plate's, or the one the operator declared for
     the estimate (m5 §16 D4), and ``a1_corner`` the corner A1 is at in the words of
-    ``guide.a1_corner`` (``""``: nothing to say, as on an *unplaced* map).
+    ``guide.a1_corner`` (``""``: nothing to say, as on an *unplaced* map). ``facing`` is
+    true when the map is drawn as the operator faces the plate (``operator_flips`` found
+    flips, none included: the demo's), where the estimate's title says A1's corner in the
+    stand's words and not the map's own (m5 §26 D5).
     """
 
     kind: PoseKind
@@ -703,6 +707,7 @@ class MapPose:
     seed_well: str = ""
     orientation: PlateOrientation = "not-turned"
     a1_corner: str = ""
+    facing: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -876,6 +881,10 @@ class PlateView:
     *Calibrate the camera* writes into that document when the click is not routed, and the
     strip's outcome is gone at the next activity. ``None`` for no record, one that did not fail
     and one with no error; a calibration of that document that ends ``done`` takes it away.
+    ``facing`` is how the map is drawn so as to face the operator (``operator_flips`` of the
+    profile's ``[holder] back`` and ``right``, m5 §26 D2): the axes it draws backwards, none
+    included; ``None`` is the stage's axes, because the profile names no side or names them
+    on the other axes. Every tab draws the same flips from it (FM-151).
     """
 
     plate: str
@@ -906,6 +915,7 @@ class PlateView:
     calibrations: tuple[HeldCalibration, ...] = ()
     calibrations_denied: str | None = None
     calibration_failed: str | None = None
+    facing: MapFlips | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2640,9 +2650,18 @@ class PlatePage:
         )
 
     def _read_orientation(self, doc: RunDocument) -> PlateOrientation:
-        """The orientation the page starts with: the ``plate`` slot's when it names the page's plate, else not turned."""
+        """The orientation the page starts with: the ``plate`` slot's when it names the page's plate, else the stand's usual pose (m5 §26 D4).
+
+        The usual pose is the one that lays A1 at the back left (``usual_orientation``):
+        ``turned-180`` on the Ti2-E, ``not-turned`` on a stand with no sides. Every session
+        of the Ti2-E that laid a plate down laid it so, and the page opened on the other
+        choice each time, so that a first drive on an estimate went to another well (#613).
+        """
         registered = self._registered_plate(doc)
-        return "not-turned" if registered is None else registered.orientation
+        if registered is None:
+            holder = self._profile.holder
+            return usual_orientation(holder.back, holder.right)
+        return registered.orientation
 
     def select_text(self, text: str) -> None:
         """Replace the selection by the wells ``text`` names (``A1:D6``, ``C*``, ``all``).
@@ -6094,6 +6113,9 @@ class PlatePage:
             # The latest record of the document the click writes to: a ``done`` one, or
             # none, gives nothing, so a calibration that ends well takes the line away (D4).
             calibration_failed=_failed_words(doc.provider("camera-calibration")),
+            facing=operator_flips(
+                self._profile.holder.back, self._profile.holder.right
+            ),
         )
 
     def _scan_end(self, doc: RunDocument) -> ScanEnd | None:
@@ -6249,6 +6271,10 @@ class PlatePage:
         outside it: by the wells, and never on one. The words are found by the stage
         direction each side faces (``guide.side_words``), so a stand whose back is -X
         has it on the left of the map. A plate whose wells cannot be drawn has none.
+
+        The places are stage µm and so are the map's data; the text's **turn** is the
+        screen's, so it is found from the side of the map the label lands on once the map
+        faces the operator (m5 §26 D6): ``+X`` is on the right unless X is drawn backwards.
         """
         holder = self._profile.holder
         words = side_words(holder.back, holder.right)
@@ -6267,8 +6293,15 @@ class PlatePage:
             "+Y": (middle_x, top + out_y),
             "-Y": (middle_x, bottom - out_y),
         }
-        # The left side reads upwards and the right one downwards, as an axis's label does.
-        turned = {"+X": -90.0, "-X": 90.0, "+Y": 0.0, "-Y": 0.0}
+        # The left side reads upwards and the right one downwards, as an axis's label does:
+        # by the side of the screen it is drawn on, which a flipped X exchanges.
+        flips = operator_flips(holder.back, holder.right) or MapFlips()
+        turned = {
+            "+X": 90.0 if flips.x else -90.0,
+            "-X": -90.0 if flips.x else 90.0,
+            "+Y": 0.0,
+            "-Y": 0.0,
+        }
         return tuple(
             SideLabel(words[direction], x_um, y_um, turned[direction])
             for direction, (x_um, y_um) in places.items()
@@ -7645,6 +7678,9 @@ class PlatePage:
         turned estimate has another A1 and rotation: another key, never a stale one.
         """
         holder = self._profile.holder
+        # Whether the map is drawn as the operator faces the plate (m5 §26 D5): each pose
+        # says so, since the estimate's title words A1's corner by it.
+        facing = operator_flips(holder.back, holder.right) is not None
         if registered is not None and registered.plate == self._plate:
             a1, rotation = registered.a1_center_xy_um, registered.rotation_deg
             orientation: PlateOrientation = registered.orientation
@@ -7655,15 +7691,21 @@ class PlatePage:
                     seed_well=registered.refs[0].well if registered.refs else "",
                     orientation=orientation,
                     a1_corner=corner,
+                    facing=facing,
                 )
             else:
-                pose = MapPose("registered", orientation=orientation, a1_corner=corner)
+                pose = MapPose(
+                    "registered",
+                    orientation=orientation,
+                    a1_corner=corner,
+                    facing=facing,
+                )
         else:
             orientation = self._orientation
             centre = holder.plate_centre_xy_um
             if centre is None:
                 a1, rotation = (0.0, 0.0), 0.0
-                pose = MapPose("unplaced", orientation=orientation)
+                pose = MapPose("unplaced", orientation=orientation, facing=facing)
             else:
                 # The one estimate the drive goes to as well (m3 §5.5 D2).
                 estimate = holder_estimate(self._plate, centre, orientation)
@@ -7674,6 +7716,7 @@ class PlatePage:
                     holder_centre_um=centre,
                     orientation=orientation,
                     a1_corner=a1_corner(orientation, holder.back, holder.right),
+                    facing=facing,
                 )
         key = (self._plate, a1, rotation)
         found = self._geometry.get(key)

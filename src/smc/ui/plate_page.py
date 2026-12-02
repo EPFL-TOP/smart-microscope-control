@@ -40,7 +40,7 @@ import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 import panel as pn
 import useq
@@ -56,7 +56,7 @@ from smc.hardware.capabilities import (
 )
 from smc.plugins.presets import PresetError, PresetExistsError
 from smc.plugins.slots import IMAGE_SIDES
-from smc.plugins.slots.plate import ORIENTATION_DEG, PlateOrientation
+from smc.plugins.slots.plate import PlateOrientation
 from smc.ui.controller import (
     CALIBRATE_FIELDS,
     NOT_CONNECTED,
@@ -92,7 +92,6 @@ from smc.ui.guide import (
     OFFSETS_NOT_TURNED_BACK,
     OFFSETS_STALE,
     OFFSETS_TITLE,
-    ORIENTATION_IN_STAGE_TERMS,
     OTHER_WAYS_TO_REGISTER,
     PLATE_NOT_CHOSEN,
     RESULT_CHOICES,
@@ -164,6 +163,8 @@ from smc.ui.guide import (
     offsets_written_line,
     opening_step,
     orientation_label,
+    orientation_note,
+    orientation_order,
     plain_default,
     plan_selection_note,
     plan_title,
@@ -186,7 +187,6 @@ from smc.ui.guide import (
     scan_title,
     scan_wait,
     scanned_line,
-    side_words,
     stage_label,
     stand_calibration_failed,
     step_button_label,
@@ -200,6 +200,7 @@ from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX, ImageView
 from smc.ui.plate_drawing import (
     FieldShape,
     MapField,
+    MapFlips,
     MapSide,
     MapStop,
     MapWell,
@@ -820,6 +821,9 @@ def plate_drawing(
         title=map_title(view.plate, view.pose) + plan_title(view.plan),
         colour_title=colour_bar_title(label),
         names_visible=len(view.wells) <= NAMES_UP_TO_WELLS,
+        # The ranges run backwards so that the map faces the operator; the data above stay
+        # the stage's µm, and nothing is converted (m5 §26 D1).
+        flips=view.facing or MapFlips(),
     )
 
 
@@ -1150,21 +1154,23 @@ class PlatePageView:
         self.plate_note = _wrapped_text()
         self.plate_confirm_button = pn.widgets.Button(label="", color="primary")
         # Which way the plate lies (m5 §16 D2): beside the plate menu, worded from the
-        # stand's sides, and the only place it is said (no tool's form offers it).
+        # stand's sides, and the only place it is said (no tool's form offers it). The
+        # choices are A1's corner, the usual pose first, which is also where the page
+        # starts (m5 §26 D3, D4).
         holder = page.holder
         self.orientation_select = pn.widgets.Select(
             label="Plate lies",
             options={
                 orientation_label(value, holder.back, holder.right): value
-                for value in cast(
-                    "tuple[PlateOrientation, ...]", tuple(ORIENTATION_DEG)
-                )
+                for value in orientation_order(holder.back, holder.right)
             },
             value=page.orientation,
         )
-        # Under the menu, only on a stand that does not say its sides (m5 §16 D3).
-        self.orientation_note = _wrapped_text(ORIENTATION_IN_STAGE_TERMS)
-        self.orientation_note.visible = not side_words(holder.back, holder.right)
+        # Under the menu, when the map is not drawn as the operator faces the plate: the
+        # stand names no side, or names them on the axes the map does not draw (§26 D2).
+        note = orientation_note(holder.back, holder.right)
+        self.orientation_note = _wrapped_text(note)
+        self.orientation_note.visible = bool(note)
         # Set while ``refresh`` re-syncs the select, so its watcher starts no run.
         self._syncing_orientation = False
         # The map's bar holds the select, *Refresh* and *Whole plate* in the map's 440 px column

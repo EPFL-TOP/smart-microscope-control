@@ -8,6 +8,7 @@ minus 5.5 by 3.5 pitches), never read back from the code under test.
 
 from __future__ import annotations
 
+import math
 import threading
 from collections.abc import Iterator
 from dataclasses import replace
@@ -22,7 +23,7 @@ from smc.hardware import Microscope
 from smc.hardware.profile import HolderSection, Profile
 from smc.testing import FakeCore
 from smc.ui.controller import MapPose, PlatePage
-from smc.ui.guide import ORIENTATION_IN_STAGE_TERMS
+from smc.ui.guide import ORIENTATION_IN_STAGE_TERMS, SIDES_ON_OTHER_AXES
 from smc.ui.plate_page import PlatePageView
 
 #: A failure a handler swallowed fails the test that did not expect it (#277).
@@ -109,10 +110,11 @@ def test_the_orientation_select_is_next_to_the_plate_menu(make_view: Any) -> Non
     select = view.orientation_select
     assert select.name == "Plate lies"
     # The words of a stand whose back is +Y and whose operator's right is +X (not the
-    # Ti2-E's: see the test of the shipped profile below).
+    # Ti2-E's: see the test of the shipped profile below): A1's corner alone, the usual
+    # pose first (m5 §26 D3).
     assert select.options == {
         "A1 at the back left": "not-turned",
-        f"Turned 180{DEG}: A1 at the front right": "turned-180",
+        "A1 at the front right": "turned-180",
     }
     assert select.value == "not-turned"
     assert not view.orientation_note.visible
@@ -166,9 +168,9 @@ def test_the_map_labels_the_stands_sides_and_a1(make_view: Any) -> None:
     assert _close(
         _labels(view.a1_source)["A1"], (-49_100.0 + 99_000.0, 31_175.0 - 63_000.0)
     )
-    assert view.figure.title.text.endswith(
-        f"declared turned 180{DEG}, A1 at the bottom right of this map"
-    )
+    # The demo's map faces the operator too (no flips): the title says the corner, not the
+    # map's (§26 D5).
+    assert view.figure.title.text.endswith("declared A1 at the front right")
 
 
 def test_a_stand_whose_back_is_minus_x_has_it_on_the_left_of_the_map(
@@ -187,33 +189,173 @@ def test_a_stand_whose_back_is_minus_x_has_it_on_the_left_of_the_map(
     assert next(iter(view.orientation_select.options)) == "A1 at the back right"
 
 
-def test_the_ti2_e_offers_turned_180_for_a_plate_with_a1_at_the_back_left(
+#: Which of the map's two ranges run backwards for each signed pair (§26.2 D2).
+FLIPS_BY_SIDES = {
+    ("+Y", "+X"): (False, False),
+    ("-Y", "-X"): (True, True),
+    ("+Y", "-X"): (True, False),
+    ("-Y", "+X"): (False, True),
+}
+
+
+def _a1_on_screen(view: Any) -> str:
+    """Which corner of the screen A1 is drawn at, from the figure's two ``flipped`` flags and the wells' centres.
+
+    The data are the stage's µm, so the screen's side of a well is its stage side, exchanged
+    for an axis whose range runs backwards. This reads the flags the code sets, which is
+    what the page's own probe in a browser (``/ui-check``, §26.4) then checks is the screen.
+    """
+    data = view.wells_source.data
+    xs, ys = [float(x) for x in data["x"]], [float(y) for y in data["y"]]
+    index = list(data["name"]).index("A1")
+    x_is_min = abs(xs[index] - min(xs)) < 1.0
+    y_is_min = abs(ys[index] - min(ys)) < 1.0
+    horizontal = "left" if x_is_min != bool(view.figure.x_range.flipped) else "right"
+    vertical = "top" if y_is_min == bool(view.figure.y_range.flipped) else "bottom"
+    return f"{vertical} {horizontal}"
+
+
+def test_the_ti2_e_starts_on_a1_at_the_back_left_and_draws_the_map_as_the_operator_faces_it(
     make_view: Any,
 ) -> None:
     # Session 5 (#540): the plate lay A1 at the back left, and the stand's back is -Y
     # and its operator's right -X. The sides come from the shipped profile itself, so a
-    # later edit of its [holder] fails here, not at the stand.
+    # later edit of its [holder] fails here, not at the stand. Sessions 6 and 7 (#547): the
+    # page drew that plate with A1 at the bottom right and started on the other pose.
     holder = Profile.load(PROFILES / "nikon-ti2.toml").holder
+    assert (holder.back, holder.right) == ("-Y", "-X")
     assert holder.back is not None
     assert holder.right is not None
     view = make_view((holder.back, holder.right))
+    # The usual pose first, A1's corner alone (§26 D3, D4); the page starts on it.
     assert view.orientation_select.options == {
+        "A1 at the back left": "turned-180",
         "A1 at the front right": "not-turned",
-        f"Turned 180{DEG}: A1 at the back left": "turned-180",
     }
-    # The map is drawn in stage terms, X right and Y up: the back is at its bottom and
-    # the operator's right on its left (the plate's own view of it is #547).
+    assert next(iter(view.orientation_select.options)) == "A1 at the back left"
+    assert view.orientation_select.value == "turned-180"
+    assert not view.orientation_note.visible
+    # Both ranges run backwards, and A1 is at the top left of the screen: the plate as
+    # the operator faces it, who sees A1 at the back left.
+    assert (view.figure.x_range.flipped, view.figure.y_range.flipped) == (True, True)
+    assert _a1_on_screen(view) == "top left"
+    assert view.figure.title.text.endswith("declared A1 at the back left")
+    assert "of this map" not in view.figure.title.text
+    # The data are still the stage's: the sides stay at the stage's sides (the back is -Y),
+    # which the flipped ranges put at the top and on the left.
     middle_x, middle_y = (LEFT + RIGHT) / 2.0, (TOP + BOTTOM) / 2.0
     sides = _labels(view.side_source)
     assert _close(sides["back of the stand"], (middle_x, BOTTOM - HALF_PITCH))
     assert _close(sides["front of the stand"], (middle_x, TOP + HALF_PITCH))
     assert _close(sides["operator's right"], (LEFT - HALF_PITCH, middle_y))
     assert _close(sides["operator's left"], (RIGHT + HALF_PITCH, middle_y))
-    # The choice the operator makes for that plate: A1 at the map's bottom right.
+    # A label's turn is the screen's: the operator's left is drawn on the map's left, turned
+    # 90 degrees, the operator's right on its right, turned -90.
+    angles = dict(
+        zip(view.side_source.data["text"], view.side_source.data["angle"], strict=True)
+    )
+    assert angles == {
+        "back of the stand": 0.0,
+        "front of the stand": 0.0,
+        "operator's left": 90.0,
+        "operator's right": -90.0,
+    }
+    # The other choice: A1 at the front right, which is the screen's bottom right.
+    view.orientation_select.value = "not-turned"
+    assert _a1_on_screen(view) == "bottom right"
+    assert view.figure.title.text.endswith("declared A1 at the front right")
+    assert (view.figure.x_range.flipped, view.figure.y_range.flipped) == (True, True)
+
+
+@pytest.mark.parametrize(
+    ("sides", "pose", "corner"),
+    [
+        # The demo's `+Y`/`+X`: useq's layout is A1 at the back left, the screen's top left.
+        (("+Y", "+X"), "not-turned", "top left"),
+        (("+Y", "+X"), "turned-180", "bottom right"),
+        # The Ti2-E's: the other pose is the usual one.
+        (("-Y", "-X"), "turned-180", "top left"),
+        (("-Y", "-X"), "not-turned", "bottom right"),
+        # A mirrored stand: one axis flipped, and A1 is still where the stand's words say.
+        (("+Y", "-X"), "not-turned", "top right"),
+        (("+Y", "-X"), "turned-180", "bottom left"),
+        (("-Y", "+X"), "not-turned", "bottom left"),
+        (("-Y", "+X"), "turned-180", "top right"),
+    ],
+)
+def test_a1_is_drawn_where_the_stand_says_it_is_for_every_signed_pair(
+    make_view: Any, sides: tuple[str, str], pose: str, corner: str
+) -> None:
+    # Each axis on its own (FM-73): a lost sign or an X and Y swapped puts A1 in another
+    # corner of the screen than the words of the choice.
+    view = make_view(sides)
+    view.orientation_select.value = pose
+    assert _a1_on_screen(view) == corner
+    expected = FLIPS_BY_SIDES[sides]
+    assert (view.figure.x_range.flipped, view.figure.y_range.flipped) == expected
+
+
+def test_a_mirrored_stand_flips_one_axis_and_negates_the_angle(
+    make_view: Any,
+) -> None:
+    # No shipped stand is mirrored: `("+Y", "-X")` is built here. A rectangle's angle is the
+    # screen's, so after one flip the plate's turn is drawn negated; after two (the Ti2-E)
+    # or none (the demo's) it is not (§26 D2). A 384-well plate turned 180 degrees is the
+    # only estimate whose rectangles have a turn.
+    angles: dict[tuple[str, str], list[float]] = {}
+    for sides in (("+Y", "-X"), ("-Y", "-X"), ("+Y", "+X")):
+        view = make_view(sides)
+        view.plate_select.value = "384-well"
+        view.orientation_select.value = "turned-180"
+        angles[sides] = [float(a) for a in view.wells_source.data["angle"]]
+        assert len(angles[sides]) == 384
+    assert angles[("+Y", "-X")] == [pytest.approx(-math.pi)] * 384
+    assert angles[("-Y", "-X")] == [pytest.approx(math.pi)] * 384
+    assert angles[("+Y", "+X")] == [pytest.approx(math.pi)] * 384
+
+
+def test_without_directions_the_map_keeps_the_stage_axes_and_says_so(
+    make_view: Any,
+) -> None:
+    view = make_view(None)
+    assert (view.figure.x_range.flipped, view.figure.y_range.flipped) == (False, False)
+    assert view.orientation_note.visible
+    assert view.orientation_note.object == ORIENTATION_IN_STAGE_TERMS
+    assert view.orientation_select.value == "not-turned"
+    # The title keeps the map's own corner: it is the information when the map is the
+    # stage's drawing (§26 D5).
+    assert view.figure.title.text.endswith(
+        "declared not turned, A1 at the top left of this map"
+    )
     view.orientation_select.value = "turned-180"
     assert view.figure.title.text.endswith(
         f"declared turned 180{DEG}, A1 at the bottom right of this map"
     )
+
+
+def test_sides_on_the_other_axes_keep_the_stage_axes_and_say_so(
+    make_view: Any,
+) -> None:
+    # The back is -X and the right +Y: a quarter turn, which the map does not draw.
+    view = make_view(("-X", "+Y"))
+    assert (view.figure.x_range.flipped, view.figure.y_range.flipped) == (False, False)
+    assert view.orientation_note.visible
+    assert view.orientation_note.object == SIDES_ON_OTHER_AXES
+    assert view.orientation_select.value == "not-turned"
+    assert view.figure.title.text.endswith(
+        "declared not turned, A1 at the top left of this map"
+    )
+    # The labels still say where each side is, and the select words A1's corner.
+    assert set(_labels(view.side_source)) == {
+        "back of the stand",
+        "front of the stand",
+        "operator's left",
+        "operator's right",
+    }
+    assert list(view.orientation_select.options) == [
+        "A1 at the back right",
+        "A1 at the front left",
+    ]
 
 
 @pytest.mark.parametrize("plate", ["384-well", "1536-well"])
