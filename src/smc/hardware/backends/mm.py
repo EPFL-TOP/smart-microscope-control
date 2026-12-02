@@ -3406,7 +3406,15 @@ class MMObjectiveTurret:
             return None
         wanted = condenser.for_objective(label)
         if wanted is not None:
-            positions = condenser.labels()
+            try:
+                positions = condenser.labels()
+            except HardwareError as exc:
+                # The condenser's own text alone, under an objective command,
+                # leaves the operator asking whether the nosepiece moved.
+                raise HardwareError(
+                    f"objective_turret: not turned to {label!r}: the condenser's "
+                    f"positions could not be read ({_named(exc)}); nothing was sent"
+                ) from exc
             if wanted not in positions:
                 raise ValueError(
                     f"the profile's [condenser] for_objective gives {label!r} the "

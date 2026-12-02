@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 from test_mm_channels import (
     JOIN_S,
+    REPO,
     Thread,
     fake_clock,
     lock_held_by_a_snap,
@@ -1068,6 +1069,14 @@ def test_a_condenser_fault_after_the_turn_says_the_objective_turned_and_raises(
             f"objective_turret: turned to {FORTY!r}; the condenser did not follow to "
             f"'7-N2' ({cause})",
         ]
+        # FM-98: the line keeps the text; a record holding the exception would
+        # hold its traceback, and the core with it.
+        assert not [
+            arg
+            for record in caplog.records
+            for arg in (record.args if isinstance(record.args, tuple) else ())
+            if isinstance(arg, BaseException)
+        ]
 
 
 def test_dry_run_turns_neither_the_objective_nor_the_condenser(
@@ -1140,3 +1149,108 @@ def test_state_reads_the_condenser_and_lists_a_failed_read() -> None:
             "holding it"
         ]
         assert state.objective == TEN
+
+
+def test_a_turn_that_fails_never_sets_the_condenser() -> None:
+    # FM-88: the condenser follows a turn that returned; under the old
+    # objective after a fault, a halt or a timeout, it must not turn.
+    with ti2(_mapped()) as (core, microscope):
+        turret = microscope.require(ObjectiveTurret)
+        core.failing["Nosepiece"] = RuntimeError("Nosepiece: jammed")
+        with pytest.raises(HardwareError):
+            turret.select(FORTY, confirm=True)
+        core.failing.clear()
+        assert not [line for line in core.log if "CondenserTurret" in line]
+        assert core.getStateLabel("CondenserTurret") == "1-OPEN"
+    with ti2(_mapped()) as (core, microscope):
+        turret = microscope.require(ObjectiveTurret)
+        microscope.stop()
+        with pytest.raises(MicroscopeHaltedError):
+            turret.select(FORTY, confirm=True)
+        assert not [line for line in core.log if "CondenserTurret" in line]
+        microscope.resume()
+    profile = _mapped().model_copy(
+        update={"micromanager": ti2_profile(device_timeout_ms=100).micromanager}
+    )
+    with ti2(profile) as (core, microscope):
+        core.busy_devices.add("Nosepiece")
+        with pytest.raises(DeviceTimeoutError):
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        assert core.log == [TURN_40]
+        assert core.getStateLabel("CondenserTurret") == "1-OPEN"
+        microscope.resume()
+        core.busy_devices.clear()
+
+
+def test_a_condenser_that_times_out_after_the_turn_reaches_the_caller(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    profile = _mapped().model_copy(
+        update={"micromanager": ti2_profile(device_timeout_ms=100).micromanager}
+    )
+    with ti2(profile) as (core, microscope):
+        core.busy_devices.add("CondenserTurret")
+        with caplog.at_level(logging.WARNING), pytest.raises(DeviceTimeoutError):
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        assert core.log == [TURN_40, TURN_N2]
+        assert core.getStateLabel("Nosepiece") == FORTY
+        assert caplog.messages[-1].startswith(
+            f"objective_turret: turned to {FORTY!r}; the condenser did not follow to "
+            "'7-N2' (condenser CondenserTurret is still busy after 0.1 s; "
+        )
+        assert microscope.state().moving == ("condenser CondenserTurret",)
+        microscope.resume()
+        core.busy_devices.clear()
+
+
+def test_a_condenser_that_cannot_be_read_refuses_the_turn_and_says_so() -> None:
+    with ti2(_mapped()) as (core, microscope):
+        core.failing["CondenserTurret"] = RuntimeError("no answer")
+        with pytest.raises(HardwareError) as failed:
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        core.failing.clear()
+        assert str(failed.value) == (
+            f"objective_turret: not turned to {FORTY!r}: the condenser's positions "
+            "could not be read (condenser: getStateLabels('CondenserTurret') failed "
+            "(no answer); check the device: power, cable, another program holding "
+            "it); nothing was sent"
+        )
+        assert core.log == []
+        assert core.getStateLabel("Nosepiece") == TEN
+
+
+def test_the_shipped_ti2_map_follows_the_10x_and_the_40x() -> None:
+    # The profile's own map over the Ti2-E's layout, so a typo in a label of
+    # nikon-ti2.toml refuses the turn here (D5), not at the stand.
+    shipped = Profile.load(REPO / "profiles" / "nikon-ti2.toml")
+    profile = ti2_profile().model_copy(update={"condenser": shipped.condenser})
+    with ti2(profile) as (core, microscope):
+        turret = microscope.require(ObjectiveTurret)
+        assert turret.select(FORTY, confirm=True) == FORTY
+        assert core.getStateLabel("CondenserTurret") == "7-N2"
+        assert turret.select(TEN, confirm=True) == TEN
+        assert core.getStateLabel("CondenserTurret") == "2-Ph1"
+        assert turret.select(FOUR, confirm=True) == FOUR  # not named: left
+        assert core.getStateLabel("CondenserTurret") == "2-Ph1"
+
+
+def test_a_facade_dropped_after_a_condenser_follow_frees_its_core(
+    no_cyclic_gc: None,
+) -> None:
+    # FM-92: the follow, its nested compound and its failure line hold no
+    # reference that keeps the facade or the core alive, done or failed.
+    profile = _mapped().model_copy(
+        update={"micromanager": ti2_profile(device_timeout_ms=100).micromanager}
+    )
+    for condenser_stuck in (False, True):
+        core = ti2_core()
+        if condenser_stuck:
+            core.busy_devices.add("CondenserTurret")
+        microscope = Microscope.from_core(cast("CMMCorePlus", core), profile)
+        try:
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        except DeviceTimeoutError:
+            assert condenser_stuck
+        alive = (weakref.ref(microscope), weakref.ref(core))
+        del microscope, core
+        assert [ref() is None for ref in alive] == [True, True]

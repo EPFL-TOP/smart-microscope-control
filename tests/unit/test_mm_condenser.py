@@ -27,7 +27,11 @@ from test_mm_channels import (
 import smc.hardware.backends.mm as mm
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Condenser, ObjectiveTurret, XYStage
-from smc.hardware.errors import HardwareError, MotionInProgressError
+from smc.hardware.errors import (
+    DeviceTimeoutError,
+    HardwareError,
+    MotionInProgressError,
+)
 from smc.hardware.profile import CondenserSection, Profile
 from smc.hardware.roles import Role
 from smc.testing import FakeCore, FakeDevice
@@ -174,13 +178,29 @@ def test_another_action_is_refused_while_the_condenser_turns() -> None:
             microscope.require(XYStage).move_to_um(1.0, 1.0)
         # Reads still run (FM-16).
         assert condenser.current() == "7-N2"
-        # The emergency stop sends it nothing: a State device cannot be stopped.
-        microscope.stop()
-        assert "stop('CondenserTurret')" not in core.log
         core.busy_devices.clear()
         turner.join()
+        assert (turner.error, turner.result) == (None, "7-N2")
+        assert microscope.state().moving == ()
+
+
+def test_a_condenser_still_busy_at_the_deadline_stays_registered_until_resume() -> None:
+    # A State device cannot be stopped: the give-up sends no stop, and the
+    # motion stays registered until it reads idle or resume() (m2 §14.4).
+    with ti2(ti2_profile(device_timeout_ms=100)) as (core, microscope):
+        core.busy_devices.add("CondenserTurret")
+        with pytest.raises(DeviceTimeoutError) as timed_out:
+            microscope.require(Condenser).select("7-N2")
+        assert str(timed_out.value).startswith(
+            "condenser CondenserTurret is still busy after 0.1 s; "
+        )
+        assert core.log == [TURN_N2]  # no stop: a condenser cannot be stopped
+        assert microscope.state().moving == ("condenser CondenserTurret",)
+        with pytest.raises(MotionInProgressError):
+            microscope.require(XYStage).move_to_um(1.0, 1.0)
         microscope.resume()
         assert microscope.state().moving == ()
+        core.busy_devices.clear()
 
 
 def test_for_objective_reads_the_profile_and_sends_nothing(

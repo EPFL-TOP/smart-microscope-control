@@ -154,13 +154,15 @@ def test_dry_run_turns_nothing(dry_condenser: Condenser, backend: str) -> None:
 def test_for_objective_is_none_or_one_of_the_labels(
     condenser: Condenser, microscope: Microscope, backend: str
 ) -> None:
-    # m2 §14.4: the profile's map and nothing else; a mapped position is checked
-    # against the stand only by a turn, so here it is the profile's entry.
+    # m2 §14.4: the profile's map and nothing else. Every mapped position is one
+    # of the stand's labels, read and never turned, so on hardware too: a typo
+    # in the stand's profile fails here before a turn refuses it.
     mapping = microscope.profile.condenser.for_objective
+    labels = condenser.labels()
     for objective, position in mapping.items():
         assert condenser.for_objective(objective) == position
+        assert position in labels, f"{objective!r} -> {position!r} not in {labels}"
     assert condenser.for_objective("smc-no-such-objective") is None
     if backend in ("fake", "demo"):
-        labels = condenser.labels()
         assert labels == list(DEMO_CONDENSER_LABELS)
-        assert all(condenser.for_objective(o) in labels for o in _MAP)
+        assert mapping == _MAP
