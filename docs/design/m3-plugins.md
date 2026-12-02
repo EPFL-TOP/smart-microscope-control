@@ -1,5 +1,6 @@
 # M3 design — plate tools as plugins
 
+
 - **Status**: design for issue #18 (§1, 2026-10-26); the plate-scan
   workflow, §2 to §16, for issue #192 (2026-10-27); the plate from images of
   the walls, §17, for issue #328 (2026-11-05); objectives' offsets, §18,
