@@ -64,7 +64,9 @@ Produce a one-page checklist for the operator:
      `plate-walls`, the 40× scan, the Results) is lost; a rerun of
      `objective-offsets` overwrote its first log (#737).
    - Every console's set-up runs `chcp 65001`: `type` of a log that smc wrote
-     in UTF-8 otherwise shows `µ` as `┬Á` and `✗` as `Ô£ù` (#737).
+     in UTF-8 otherwise shows `µ` as `┬Á` and `✗` as `Ô£ù` (#737). The fix is
+     not yet tried at the stand: the first console of the next visit checks
+     it with `type` on a log holding `µ`.
 8. Every item left over from earlier notes on the session issue goes
    into the checklist, or is marked as left for later.
 9. Ask the owner what is on the stage before writing wells, coverage or
