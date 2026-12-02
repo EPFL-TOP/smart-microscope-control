@@ -37,7 +37,11 @@ Produce a one-page checklist for the operator:
    doc or the code, never written from memory: session 6 expected role
    names in the STOP note, which names device labels (#620). A map click is
    refused while Live runs, by design: the checklist ends Live before any
-   drive from the map (#620, F1).
+   drive from the map (#620, F1). A count is read on the commit the
+   checklist runs on, or computed by the tool's own rule: session 7 expected
+   19 tools where `f8d0452` registers 18, and about 460 fields at
+   `coverage=0.3`, which is a fraction of the well's *width* and gave 169
+   (#737, F3).
 6. What to paste back: raw outputs, `smc version`, commit hash.
 7. The console set-up of every step sets `SMC_PROFILE=<name>`: a command
    without `-p` otherwise opens the demo and says nothing (Ti2-E session
@@ -65,7 +69,11 @@ Produce a one-page checklist for the operator:
    #548). Step 1's state read also names the condenser module per objective
    (Ti2-E: Ph1 for the 10×, N2 for the 40×, turned by hand, #628) and asks
    whether anyone worked on the stand since the last visit: the camera had
-   been turned by 0.9° (Ti2-E session 6, #620, F4, F13).
+   been turned by 0.9° (Ti2-E session 6, #620, F4, F13). The stand is
+   shared: step 1 expects another user's plate on the stage and any
+   objective in place, and its first move takes the plate off and turns
+   with the drop on the turn's line (Ti2-E session 7: a plate from the week
+   before and the 40× in place, #737, F1, F4).
 10. Right after any switch-on of an autofocus that drives Z to its
     offset's plane (the Ti2-E's PFS, from smc or from the stand's own
     button), the next line of the checklist reads Z and compares it with
@@ -73,6 +81,21 @@ Produce a one-page checklist for the operator:
     if Z moved: switch the autofocus off with the stand's button, then
     write down both values. The jump went unnoticed in Ti2-E sessions 1
     and 2 (+235 µm, +206.6 µm; #205, #331).
+    - A by-eye focus at the higher objective is the **first** sharp plane met
+      coming **up** from below the glass. The line after it compares it with
+      the lower objective's by-eye focus at the same field, against the
+      stand's known difference (Ti2-E: the 40×'s glass plane is under the
+      10×'s focus, 23 µm in session 7, 60 µm in session 5). A difference of
+      the wrong sign is a **stop**, not a question: in Ti2-E session 7 the
+      40×'s focus read 27 µm *above* the 10×'s, the session went on, and the
+      scan and its NIS list were taken 47 µm above the glass (#731, F10,
+      F16).
+    - After NIS-Elements (or any vendor program) has held the stand, the
+      next smc step is `smc autofocus get` and `smc autofocus offset`. NIS
+      leaves PFS **on** and its own offset: Ti2-E session 7 read `autofocus
+      on, not locked` and the 40×'s offset at 8 (#737, F18, F19). PFS is
+      switched off (`smc autofocus disengage`, or the stand's button) and the
+      offset written down before anything else runs.
 11. **Commands are typed in Windows `cmd`, as written** (Ti2-E sessions 5
     and 6, #550, #620):
     - Every value is a number, never a placeholder: `<Z − 200>` was typed
@@ -95,7 +118,10 @@ Produce a one-page checklist for the operator:
       its laptop's current address written in (`ipconfig getifaddr en0`),
       in the chat and never on GitHub. The operator runs `Start-Service
       sshd` and `Set-NetFirewallRule -Name OpenSSH-Server-In-TCP -Enabled
-      True -RemoteAddress <the address>`.
+      True -Profile Any -RemoteAddress <the address>`. `-Profile Any` is not
+      optional: a reinstall of the OpenSSH server resets the rule to
+      `Private`, and port 22 then times out from the laptop (Ti2-E sessions
+      5 and 7, #737, F2).
     - **At the end**, the operator runs `Stop-Service sshd` and
       `Set-NetFirewallRule -Name OpenSSH-Server-In-TCP -Enabled False`,
       and the guide checks that port 22 no longer answers, before the laptop
@@ -161,6 +187,11 @@ an objective not seated, a plate whose pitch is not useq's).
    - the large scan folders are copied as each plate ends, not at the end.
    The laptop left at 16:59 with the 13 GB folder and the put-back unseen,
    and the VPN address could not reach port 22 afterwards.
+   If the guide has to leave first, it hands the operator these three in
+   the chat, as commands, and the checklist's last step carries them for
+   the operator, not for the guide: in Ti2-E session 7 the laptop left
+   after 16:08, `sshd` and its rule stayed open, and plate 2's folder and
+   the consoles stayed on the stand (#737, F22).
 6. At the end, write a **Summary for `/hardware-session <stand> after`** at
    the bottom of the notes: done, not done, the findings in order, what the
    findings unblock offline and what needs the stand again. File only the
