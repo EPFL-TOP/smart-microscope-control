@@ -223,6 +223,12 @@ def _fake_page(
     page.locator.return_value.count.return_value = 0
     page.locator.return_value.all_inner_texts.return_value = ["a pane"]
     page.get_by_label.return_value.count.return_value = 0
+    # The *Plate lies* select's two options (m5 §26 D3): the `turned` state takes the second,
+    # and fails, naming the select, on a select that offers fewer.
+    page.get_by_label.return_value.locator.return_value.all_inner_texts.return_value = [
+        "A1 at the back left",
+        "A1 at the front right",
+    ]
     # What BokehJS answers `well-framed`'s probe (m5 §24.6): the map's ranges, the page point
     # of the frame and the image's title.
     page.evaluate.return_value = dict(MAP_PROBE)
@@ -1215,16 +1221,17 @@ def _no_chain() -> SimpleNamespace:
     return _fake_stand()
 
 
-def test_the_turned_state_picks_the_selects_turned_label_and_waits_for_the_outcome(
+def test_the_turned_state_picks_the_selects_second_option_and_waits_for_the_outcome(
     snap,
 ) -> None:
-    # The label is worded from the stand's sides, so it is read from the select; the
+    # The option is the second, whatever its words: the choices are A1's corner alone on
+    # every stand (m5 §26 D3), the usual pose first, so no word tells them apart; the
     # state ends on the strip's outcome line, never on a delay (FM-162, m5 §16.4).
     page = MagicMock()
     select = page.get_by_label.return_value
     select.locator.return_value.all_inner_texts.return_value = [
         " A1 at the back left ",
-        "Turned 180\N{DEGREE SIGN}: A1 at the front right",
+        "A1 at the front right",
     ]
     assert snap.ACTIONS["turned"] is snap._act_turned
     # The select waits to be drawn before its options are read: the click on the Plate
@@ -1236,20 +1243,46 @@ def test_the_turned_state_picks_the_selects_turned_label_and_waits_for_the_outco
         seen.append("read")
         or [
             " A1 at the back left ",
-            "Turned 180\N{DEGREE SIGN}: A1 at the front right",
+            "A1 at the front right",
         ]
     )
     snap._act_turned(page, _no_chain())
     assert seen == ["wait", "read"]
     assert _step_names(page) == [r"^2\. Plate"]
     page.get_by_label.assert_called_once_with("Plate lies", exact=True)
-    select.select_option.assert_called_once_with(
-        label="Turned 180\N{DEGREE SIGN}: A1 at the front right"
-    )
+    select.select_option.assert_called_once_with(label="A1 at the front right")
     page.locator.assert_any_call("pre")
     page.locator.return_value.filter.assert_any_call(has_text="Plate orientation done")
     page.locator.return_value.filter.return_value.first.wait_for.assert_called_once_with()
     page.wait_for_timeout.assert_not_called()
+
+
+def test_the_turned_state_takes_the_second_option_on_a_stand_whose_usual_pose_is_turned(
+    snap,
+) -> None:
+    # The Ti2-E lists the usual pose first (m5 §26 D4): the word-based pick this replaces
+    # would have looked for *Turned* and found neither option. Empty options are not options.
+    page = MagicMock()
+    select = page.get_by_label.return_value
+    select.locator.return_value.all_inner_texts.return_value = [
+        "",
+        " A1 at the back left ",
+        "A1 at the front right",
+    ]
+    snap._act_turned(page, _no_chain())
+    select.select_option.assert_called_once_with(label="A1 at the front right")
+
+
+@pytest.mark.parametrize("options", [[], ["A1 at the back left"], ["", "  "]])
+def test_the_turned_state_names_the_select_when_it_offers_fewer_than_two_options(
+    snap, options: list[str]
+) -> None:
+    page = MagicMock()
+    select = page.get_by_label.return_value
+    select.locator.return_value.all_inner_texts.return_value = options
+    with pytest.raises(snap.ChainFailedError, match='"Plate lies" select offers'):
+        snap._act_turned(page, _no_chain())
+    select.select_option.assert_not_called()
 
 
 def _step_names(page: MagicMock) -> list[str]:
@@ -2464,7 +2497,7 @@ def test_on_screen_measures_the_first_line_of_a_pane_and_never_guesses(
 
 
 UPRIGHT = "A1 at the back left"
-TURNED = "Turned 180\N{DEGREE SIGN}: A1 at the front right"
+TURNED = "A1 at the front right"
 
 
 def _recording_page(*, plate_lies: str = TURNED) -> tuple[MagicMock, list[str]]:
@@ -2563,6 +2596,33 @@ def test_the_wells_laid_out_state_leaves_a_plate_that_is_already_upright_alone(
     assert not [line for line in order if line.startswith("select:")]
     assert "wait:Plate orientation done" not in order
     page.wait_for_timeout.assert_not_called()
+
+
+def test_declare_upright_selects_the_first_option_whatever_its_words(snap) -> None:
+    # The usual pose is the select's first option on every stand (m5 §26 D4), and no option
+    # says *Turned* any more (D3): the first is chosen by its place, not by a word. A page
+    # left on the second option goes back to the first, and waits for the run's outcome.
+    page, order = _recording_page(plate_lies="A1 at the front right")
+    box = page.get_by_label.return_value
+    # A stand whose usual pose is the one in the stage's terms turned: its first option is
+    # the one that used to be called turned.
+    box.locator.return_value.all_inner_texts.return_value = [
+        "",
+        " A1 at the back left ",
+        "A1 at the front right",
+    ]
+    snap._declare_upright(page)
+    assert order == [
+        "wait-select",
+        "select:A1 at the back left",
+        "wait:Plate orientation done",
+    ]
+
+
+def test_declare_upright_leaves_the_first_option_alone(snap) -> None:
+    page, order = _recording_page(plate_lies="A1 at the back left")
+    snap._declare_upright(page)
+    assert order == ["wait-select"]
 
 
 def test_the_scanned_state_starts_the_scan_and_waits_for_its_own_outcome(snap) -> None:
