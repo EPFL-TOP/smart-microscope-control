@@ -174,6 +174,24 @@ def test_a_reuse_that_says_its_own_unknown_time_stays_an_unknown_time(
     assert _read(reuse) == ("at an unknown time", FIRST_REUSE_TEXT)
 
 
+def test_a_chain_whose_original_has_no_time_is_an_unknown_time_not_the_first_copy(
+    tmp_path: Path,
+) -> None:
+    # Written before #735: the original had no ``finished_utc``, so its line says so, and the
+    # second line names the first copy's time. The first line is the measurement's, unknown.
+    chain = _write(
+        tmp_path / "position-3.json",
+        SECOND_REUSE,
+        reused_from="b.json",
+        assumed=(
+            _line("a.json", "at an unknown time"),
+            _line("b.json", FIRST_REUSE_TEXT),
+        ),
+    )
+
+    assert _read(chain) == ("at an unknown time", SECOND_REUSE_TEXT)
+
+
 def test_a_path_that_names_a_measurement_date_does_not_move_the_date(
     tmp_path: Path,
 ) -> None:

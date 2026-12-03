@@ -96,6 +96,7 @@ __all__ = [
     "DatedCalibration",
     "calibration_dated",
     "calibration_from",
+    "measured_of_a_reuse",
 ]
 
 #: A step this fraction of the smaller side (in pixels) or more may have wrapped
@@ -670,7 +671,7 @@ def _unusable_reason(
 #: The time a record cannot give: a text, like every time of this reader, never a guess.
 UNKNOWN_TIME = "at an unknown time"
 #: The line a reuse adds to ``assumed``, written by ``_reuse`` and read back by
-#: ``_measured_in`` from the same two pieces, so that the wording cannot change on one side.
+#: ``measured_of_a_reuse`` from the same two pieces, so that the wording cannot change on one side.
 _REUSE_LINE = "camera calibration reused from {where}, measured {when}"
 _REUSE_LINE_PATTERN = re.compile(
     r"^camera calibration reused from .*, measured "
@@ -754,11 +755,15 @@ def calibration_dated(
     )
     if found.reused_from is None:
         return DatedCalibration(found, finished, None)
-    return DatedCalibration(found, _measured_in(found.assumed), finished)
+    return DatedCalibration(found, measured_of_a_reuse(found.assumed), finished)
 
 
-def _measured_in(assumed: tuple[str, ...]) -> str:
-    """The time of the first reuse line of ``assumed`` that carries a time, or ``at an unknown time``."""
+def measured_of_a_reuse(assumed: tuple[str, ...]) -> str:
+    """The time of the first reuse line of ``assumed`` that carries a time, or ``at an unknown time``.
+
+    Public because the page reads the run document's own calibration with no other
+    document in the way, and that one can be a reuse too (#735).
+    """
     for line in assumed:
         matched = _REUSE_LINE_PATTERN.match(line)
         if matched is None:

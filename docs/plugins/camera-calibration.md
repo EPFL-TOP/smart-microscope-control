@@ -397,8 +397,9 @@ session 7) names the source record's own time on its line, which is right at the
 its first line is the one read, and it is read as it is. A reuse whose lines name no time
 (a hand-edited record) is measured `at an unknown time`; the copy's time is never put in its
 place. The Wells screen says `made on 2026-11-24 and reused on 2026-12-01`, the Plate screen's
-lines `calibrated on 2026-11-24, reused on 2026-12-01`, `scan-plan` and `objective-offsets`
-write `calibration_measured` (the measurement's) and `calibration_reused` (the copy's, left out
+lines `calibrated on 2026-11-24, reused on 2026-12-01`, the Stand screen's `Camera:` line
+and pane say the measurement's time for a reuse in the run document itself, `scan-plan` and
+`objective-offsets` write `calibration_measured` (the measurement's) and `calibration_reused` (the copy's, left out
 of a measurement's record).
 
 **The other document is not the one the run writes.** `--run-doc run.json --param

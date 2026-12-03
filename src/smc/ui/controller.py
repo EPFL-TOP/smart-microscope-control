@@ -82,7 +82,10 @@ from smc.plugins import (
     run_plugin,
 )
 from smc.plugins.api import ShownFrame
-from smc.plugins.camera_calibration.plugin import calibration_dated
+from smc.plugins.camera_calibration.plugin import (
+    calibration_dated,
+    measured_of_a_reuse,
+)
 from smc.plugins.cells.live import LiveCells, LiveSnapshot
 from smc.plugins.cells.plugin import CellsParams
 from smc.plugins.frames import stage_side_of_image_side
@@ -1716,6 +1719,30 @@ def _measured_times(measured: str) -> tuple[str, str]:
     except (OverflowError, ValueError):
         utc = _UNKNOWN_TIME
     return utc, local_time(when)
+
+
+def _run_calibration_note(
+    calibration: CameraCalibration, record: StageRecord, where: str
+) -> CalibrationNote:
+    """The Stand screen's note of the run document's own calibration, ``where`` as the page was given the document (FM-24).
+
+    A measurement is dated by the record's own time, as every card says it. A reuse
+    (``reused_from``) is dated by its measurement, read as the document held for a
+    position is (``calibration_dated``), and by an unknown time when its lines do not
+    say: the record's stamp is the copy's (#735).
+    """
+    if calibration.reused_from is None:
+        when_utc, when_local = _when_utc(record), _when_local(record)
+    else:
+        when_utc, when_local = _measured_times(measured_of_a_reuse(calibration.assumed))
+    return CalibrationNote(
+        objective=calibration.objective,
+        when_utc=when_utc,
+        when_local=when_local,
+        numbers=_numbers_of(calibration),
+        notes=_calibration_notes(calibration),
+        where=where,
+    )
 
 
 def stand_calibration(
@@ -6507,14 +6534,8 @@ class PlatePage:
             camera_calibration=(
                 None
                 if calibration is None or calibration_record is None
-                else CalibrationNote(
-                    objective=calibration.objective,
-                    when_utc=_when_utc(calibration_record),
-                    when_local=_when_local(calibration_record),
-                    numbers=_numbers_of(calibration),
-                    notes=_calibration_notes(calibration),
-                    # As the page was given the run document, never resolved (FM-24).
-                    where=str(self._run_doc),
+                else _run_calibration_note(
+                    calibration, calibration_record, str(self._run_doc)
                 )
             ),
             registered=None if plate_record is None else registered,

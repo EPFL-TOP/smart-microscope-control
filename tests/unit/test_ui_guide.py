@@ -5532,6 +5532,9 @@ def test_the_held_calibration_lines_say_objective_date_problem_and_why_a_documen
     assert line(reused="2026-11-24T08:00:00+00:00") == (
         f"{_FORTY_X}: calibrated on 2026-11-17, reused on 2026-11-24"
     )
+    assert line(reused="at an unknown time") == (
+        f"{_FORTY_X}: calibrated on 2026-11-17, reused at an unknown time"
+    )
     assert line(measured="at an unknown time") == (
         f"{_FORTY_X}: calibrated, at an unknown time"
     )
