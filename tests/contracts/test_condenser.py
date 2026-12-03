@@ -32,6 +32,10 @@ from smc.testing.demo_condenser import (
 if TYPE_CHECKING:
     from pymmcore_plus import CMMCorePlus
 
+#: The backends whose stand may have no condenser, and then skip: the replay stand has the
+#: demo's devices without the one ``[sample] condenser`` loads (m1 §8), and the Zeiss stand and
+#: a real one have what they have.
+_MAY_LACK_ONE = ("hardware", "zeiss-fake", "replay")
 #: The demo's two objectives that have a pixel size, mapped as on demo-sample.
 _MAP = {"Nikon 10X S Fluor": "2-Ph1", "Nikon 40X Plan Fluor ELWD": "7-N2"}
 
@@ -74,9 +78,10 @@ def stand(backend: str, request: pytest.FixtureRequest) -> Iterator[Microscope]:
         load_demo_condenser(demo_core)
         microscope = Microscope.from_core(demo_core, _mapped_demo_profile())
     else:
-        fixture = {"zeiss-fake": "zeiss_fake_microscope"}.get(
-            backend, "hardware_microscope"
-        )
+        fixture = {
+            "zeiss-fake": "zeiss_fake_microscope",
+            "replay": "replay_microscope",
+        }.get(backend, "hardware_microscope")
         yield request.getfixturevalue(fixture)
         return
     try:
@@ -88,7 +93,7 @@ def stand(backend: str, request: pytest.FixtureRequest) -> Iterator[Microscope]:
 @pytest.fixture
 def condenser(microscope: Microscope, backend: str) -> Condenser:
     """The live condenser; on ``hardware`` it never turns."""
-    if backend in ("hardware", "zeiss-fake") and not microscope.has(Condenser):
+    if backend in _MAY_LACK_ONE and not microscope.has(Condenser):
         pytest.skip("this stand has no Condenser")
     return microscope.require(Condenser)
 
@@ -96,7 +101,7 @@ def condenser(microscope: Microscope, backend: str) -> Condenser:
 @pytest.fixture
 def dry_condenser(dry_microscope: Microscope, backend: str) -> Condenser:
     """The condenser in dry run."""
-    if backend in ("hardware", "zeiss-fake") and not dry_microscope.has(Condenser):
+    if backend in _MAY_LACK_ONE and not dry_microscope.has(Condenser):
         pytest.skip("this stand has no Condenser")
     return dry_microscope.require(Condenser)
 
