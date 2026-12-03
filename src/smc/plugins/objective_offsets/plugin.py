@@ -63,7 +63,7 @@ from smc.hardware.capabilities import (
 from smc.hardware.errors import SafetyRefusedError
 from smc.hardware.profile import MAX_XY_OFFSET_UM
 from smc.plugins.api import PluginParams, RunContext
-from smc.plugins.camera_calibration.plugin import calibration_from
+from smc.plugins.camera_calibration.plugin import calibration_dated
 from smc.plugins.errors import PluginRunError
 from smc.plugins.objective_offsets.algorithm import (
     MAX_TARGETS,
@@ -219,6 +219,7 @@ class _Prepared:
     path: Path
     calibration: CameraCalibration
     measured: str
+    reused: str | None
     radius_um: float
     search_um: float
     step_um: float
@@ -336,7 +337,7 @@ class ObjectiveOffsetsPlugin:
         refs = tuple(WellRef(well=w, x_um=c[0], y_um=c[1]) for w, c in wells)
         assumed: list[str] = []
         prepared: list[_Prepared] = []
-        for target, path, calibration, measured in calibrations:
+        for target, path, calibration, measured, reused in calibrations:
             search_um = checked_search(
                 _NAME,
                 params.search_um,
@@ -355,6 +356,7 @@ class ObjectiveOffsetsPlugin:
                     path,
                     calibration,
                     measured,
+                    reused,
                     radius_um,
                     search_um,
                     step_um,
@@ -460,6 +462,7 @@ class ObjectiveOffsetsPlugin:
                         objective=item.target,
                         calibration=item.path.as_posix(),
                         calibration_measured=item.measured,
+                        calibration_reused=item.reused,
                         pixel_size_um=item.calibration.pixel_size_um,
                         z_after_turn_um=z_after_turn_um,
                         wells=tuple(offset_wells),
@@ -616,7 +619,7 @@ def _checked_calibrations(
     dry_run: bool,
     shape: tuple[int, int],
     diameter_um: float,
-) -> list[tuple[str, Path, CameraCalibration, str]]:
+) -> list[tuple[str, Path, CameraCalibration, str, str | None]]:
     """One usable calibration per target, in the order of ``targets``, or the refusal.
 
     Each comes from a run document of its own, by the rule ``camera-calibration``
@@ -625,11 +628,10 @@ def _checked_calibrations(
     objective would invert every wall, and one in the wrong place is the likelier
     mistake.
     """
-    found: dict[str, tuple[Path, CameraCalibration, str]] = {}
+    found: dict[str, tuple[Path, CameraCalibration, str, str | None]] = {}
     for path in paths:
-        calibration, measured = calibration_from(
-            _NAME, path, profile=profile, dry_run=dry_run
-        )
+        dated = calibration_dated(_NAME, path, profile=profile, dry_run=dry_run)
+        calibration = dated.calibration
         objective = calibration.objective
         if objective is None or objective not in targets:
             raise PluginRunError(
@@ -644,7 +646,7 @@ def _checked_calibrations(
                 f"{found[objective][0].as_posix()} and {path.as_posix()} are both "
                 f"calibrations of {objective}: give one per target",
             )
-        found[objective] = (path, calibration, measured)
+        found[objective] = (path, calibration, dated.measured, dated.reused)
     for target in targets:
         if target not in found:
             raise PluginRunError(
@@ -654,12 +656,12 @@ def _checked_calibrations(
                 "camera-calibration --run-doc <a document of its own> on a "
                 "well's wall, and add that document to calibrations",
             )
-    ordered: list[tuple[str, Path, CameraCalibration, str]] = []
+    ordered: list[tuple[str, Path, CameraCalibration, str, str | None]] = []
     for target in targets:
-        path, calibration, measured = found[target]
+        path, calibration, measured, reused = found[target]
         check_calibration(_NAME, calibration, target, True, shape)
         check_frame(_NAME, calibration.matrix_um_per_px, shape, diameter_um)
-        ordered.append((target, path, calibration, measured))
+        ordered.append((target, path, calibration, measured, reused))
     return ordered
 
 

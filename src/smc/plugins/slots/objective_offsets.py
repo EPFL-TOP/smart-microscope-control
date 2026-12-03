@@ -12,7 +12,9 @@ image side (FM-189).
 
 from __future__ import annotations
 
-from pydantic import Field
+from typing import Any
+
+from pydantic import Field, SerializerFunctionWrapHandler, model_serializer
 
 from smc.plugins.api import PluginResult
 from smc.plugins.slots.base import SlotValue
@@ -47,7 +49,11 @@ class TargetMeasure(SlotValue):
 
     ``calibration`` is the run document given for this target, as typed
     (``as_posix()``, never resolved: FM-24, FM-50) and ``calibration_measured``
-    when it was measured; ``pixel_size_um`` is that calibration's.
+    when it was measured (through any chain of reuses, the measurement's time,
+    never the copy's: #735); ``calibration_reused`` is the time of the copy when
+    the document was made by a reuse, ``None`` for a measured calibration, and
+    then it is left out of the written record, so that an older smc reads it.
+    ``pixel_size_um`` is that calibration's.
     ``z_after_turn_um`` is Z where the stand left it after the turn, once it
     was still, and ``None`` on a stand with no focus drive: unknown, not zero.
     ``wells`` are in the order run; ``shift_xy_um`` is the mean of their
@@ -64,6 +70,7 @@ class TargetMeasure(SlotValue):
     objective: str
     calibration: str
     calibration_measured: str
+    calibration_reused: str | None = None
     pixel_size_um: float = Field(gt=0.0)
     z_after_turn_um: float | None
     wells: tuple[OffsetWell, ...]
@@ -72,6 +79,16 @@ class TargetMeasure(SlotValue):
     max_spread_um: float = Field(gt=0.0)
     frames: int = Field(ge=0)
     folder: str | None
+
+    @model_serializer(mode="wrap")
+    def _leave_out_a_reuse_that_did_not_happen(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        # A measured calibration is written byte for byte as before the field existed.
+        data: dict[str, Any] = handler(self)
+        if self.calibration_reused is None:
+            data.pop("calibration_reused", None)
+        return data
 
 
 class MeasuredOffset(SlotValue):

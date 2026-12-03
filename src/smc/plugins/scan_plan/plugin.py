@@ -50,7 +50,7 @@ from pydantic import Field, ValidationError, model_validator
 
 from smc.hardware.capabilities import Autofocus, Camera, ObjectiveTurret, XYStage
 from smc.plugins.api import PluginParams, RunContext
-from smc.plugins.camera_calibration.plugin import calibration_from
+from smc.plugins.camera_calibration.plugin import calibration_dated
 from smc.plugins.errors import PluginRunError
 from smc.plugins.geometry import (
     Matrix2,
@@ -292,10 +292,12 @@ class ScanPlanPlugin:
         )
         if given is not None:
             ctx.logger.info(
-                "camera calibration of %s from %s, measured %s",
+                "camera calibration of %s from %s, measured %s%s",
                 _objective_name(objective),
                 given[0],
                 given[1],
+                # A reuse says so, and when: its date is the copy's, the age is not (#735).
+                f", reused {given[2]}" if given[2] is not None else "",
             )
         _require_invertible(self.name, basis.matrix, shape)
         fov_um = fov_of(basis.matrix, shape)
@@ -380,6 +382,7 @@ class ScanPlanPlugin:
             objective_shift_um=frame.shift_um,
             calibration_from=given[0] if given is not None else None,
             calibration_measured=given[1] if given is not None else None,
+            calibration_reused=given[2] if given is not None else None,
             selection=chosen.selection if chosen is not None else None,
             assumed=assumed,
         )
@@ -484,8 +487,8 @@ def _camera_basis(
     in_place: bool,
     shape: tuple[int, int],
     profile: str,
-) -> tuple[_Basis, tuple[str, str] | None]:
-    """The matrix to plan with, and where and when a given calibration was measured (``None`` for any other source).
+) -> tuple[_Basis, tuple[str, str, str | None] | None]:
+    """The matrix to plan with, and where a given calibration is, when it was measured and, for a reuse, when it was reused (``None`` for any other source).
 
     In this order (m3 §23.3): a pixel size given as a parameter; a calibration
     document given as a parameter; the run document's own calibration of this
@@ -506,7 +509,7 @@ def _camera_basis(
     if params.calibration is not None:
         # The document's own camera-calibration is not read when one is given, even
         # one of this objective: the parameter was asked for.
-        basis, where, when = _calibration_given(
+        basis, where, when, reused = _calibration_given(
             name,
             params.calibration,
             ctx,
@@ -515,7 +518,7 @@ def _camera_basis(
             shape,
             _grid_overlap(params),
         )
-        return basis, (where, when)
+        return basis, (where, when, reused)
 
     assumed: list[str] = []
     calibration = ctx.upstream_or_none("camera-calibration", CameraCalibration)
@@ -586,8 +589,8 @@ def _calibration_given(
     objective: str | None,
     shape: tuple[int, int],
     overlap: float | None,
-) -> tuple[_Basis, str, str]:
-    """The basis of the calibration in another run document, where it is (as typed) and when it was measured.
+) -> tuple[_Basis, str, str, str | None]:
+    """The basis of the calibration in another run document, where it is (as typed), when it was measured and, for a reuse, when it was reused.
 
     A plate is registered with the 4x and scanned with the 40x, and one run
     document holds one ``camera-calibration`` (m3 §1.7): the 40x's cannot be run
@@ -598,10 +601,11 @@ def _calibration_given(
     named as typed, with forward slashes (FM-24) and never resolved (FM-50).
 
     Raises:
-        PluginRunError: The document cannot be used (``calibration_from``'s
+        PluginRunError: The document cannot be used (``calibration_dated``'s
             refusals), or its calibration is of another objective or frame.
     """
-    found, when = calibration_from(name, path, profile=profile, dry_run=ctx.dry_run)
+    dated = calibration_dated(name, path, profile=profile, dry_run=ctx.dry_run)
+    found = dated.calibration
     where = path.as_posix()
     if found.objective != objective:
         # Raised outside any handler (FM-98): nothing here keeps another error.
@@ -619,7 +623,7 @@ def _calibration_given(
             f"the camera gives {shape} (binning or the region changed): "
             "run camera-calibration into it again with this camera setting",
         )
-    return _calibrated(found, overlap), where, when
+    return _calibrated(found, overlap), where, dated.measured, dated.reused
 
 
 @dataclass(frozen=True)
