@@ -4,7 +4,7 @@
 - **Date**: 2026-12-03
 - **Issue**: #768
 - **Amends**: [0006](0006-user-interface.md) (the shell is the whole
-  interface; every plugin plugs into it)
+  interface; every plugin plugs into it; Panel for every view)
 
 ## Context
 
@@ -83,14 +83,18 @@
 
 ### Two pages: the tool and the bench
 
-- **The tool** is the operator's page. It runs **one recipe**, from the
-  plate on the stage to the position list in NIS-Elements, and nothing
-  else. It shows no plugin form, no expert view, no checklist, no command
-  line in the way. Its screens are the recipe's steps; what each shows is
-  the plan's (#733), within this record.
-- **The bench** is today's page, unchanged in what it does: the shell of
-  ADR-0006, every plugin, the guided screens and the expert view. New work
-  is tried there first.
+- **The tool** is the operator's page. It runs **a recipe**, the first
+  one from the plate on the stage to the position list in NIS-Elements,
+  and nothing else. **Everything it shows is useful to the experiment in
+  progress, at its current step**: no plugin form, no expert view, no
+  checklist, no command line in the way, no control of a step not reached.
+  Its screens are the recipe's steps; what each shows is the plan's
+  (#733), within this record.
+- **The bench** is today's page: the shell of ADR-0006, every plugin. New
+  work is tried there first. Once the tool has served at a hardware
+  session, **the bench becomes the expert view alone**: its five guided
+  screens (#431, m5 §17) are removed, since the tool does their path
+  better (the owner, 2026-12-03).
 - **Both are smc's interface** in the sense of ADR-0006: identical on every
   microscope (principle 1); the strip, what moves, the light, the autofocus
   and STOP on screen at all times (principle 4); every action a plugin run
@@ -133,19 +137,29 @@
   closes each step, and what is reused. Every step is a plugin run with its
   record and its command, as on the bench. A command for the whole recipe
   is not required: the plate on the stage needs the operator.
-- **One recipe, not a recipe engine.** A second workflow (a time lapse, a
-  fluorescence scan) enters the tool through its own decision, not through
-  a file format of recipes.
+- **One recipe now, a shape for more.** Experiments will need their own
+  steps and their own plugins, and the tool must not show one
+  experiment's controls to another. So a recipe is a Python module of the
+  same shape (its steps; for each, the plugins it runs, the check that
+  closes it and what the operator sees), and the tool shows only the
+  steps of the recipe chosen. A second recipe (a time lapse, a
+  fluorescence scan) is written, reviewed and tested like code, by the
+  owner's decision; there is no file format of recipes to edit at the
+  stand, and no general step language. Only the first recipe is built
+  now; the second one tests the shape.
 
 ### What the recipe must do (the owner, 2026-12-03)
 
 How each is built is the plan's; that the tool does it is decided here.
 
-1. **The plate on the screen is the plate on the stage.** The map is drawn
-   as the operator sees the plate from their place at the stand (#750),
-   and the way the plate is put on the stage is fixed per stand, in its
-   profile. The tool shows how to put it (where A1 goes); the operator
-   puts it so and confirms, and is not asked which way it lies.
+1. **The plate on the screen is the plate on the stage.** The operator
+   always puts the plate with **A1 at the back left** (the owner,
+   2026-12-03); the tool shows it so and the operator confirms, without
+   being asked which way it lies. The map is drawn as the operator sees
+   the plate from their place at the stand, which on the Ti2-E is the
+   stage's axes turned by 180°, as the bench already draws it (#750). The
+   turn is the stand's, in its profile; what the screen shows is the same
+   on every stand. This settles #613 for the tool.
 2. **The camera calibration needs no field chosen by hand.** smc searches
    the plate for fields on which the calibration succeeds (at the 40×, a
    field of 2 cells failed in session 7) and calibrates there. The
@@ -172,9 +186,14 @@ How each is built is the plan's; that the tool does it is decided here.
 7. **The scanned wells are seen stitched, with their cells**: each cell
    drawn by its class (single, doublet, debris) and the density of each
    well, so that the operator judges the wells before choosing the route.
-8. **The route is chosen with a few controls**: the cell density, the
-   number of doublets, and which class goes first, since some experiments
-   need doublets and pick them first. The selector behind these controls
+8. **The route is built from the whole scan, with a few constraints**:
+   the cell density, the share of doublets ("at least 20 % doublets", the
+   owner's example), and which class goes first, since some experiments
+   need doublets and pick them first. The scan of the whole well is there
+   before the route, so the constraints are judged on every field, and
+   the tool says how many fields meet them before the route is drawn.
+   Whether a constraint holds per field or over the route is the plan's,
+   with the collaborator. The selector behind these controls
    lives in `smc.selection`, on the analysis track: it is asked for there
    by an issue (ADR-0010 rule 2), and the tool's controls are the stand
    track's.
@@ -225,6 +244,30 @@ How each is built is the plan's; that the tool does it is decided here.
   question "does this add a decision for the operator?", as ADR-0006
   asks "does this add a new kind of screen?" of the bench.
 
+### The tool's framework: chosen by looking
+
+- **The owner doubts that Panel suits the tool** (2026-12-03): it is not
+  flexible enough to build an experiment's own page from its own plugins
+  without pages of things the experiment does not need. Part of what was
+  seen is the bench's build (one controller and one page for every
+  plugin), which this record changes either way; part may be Panel's.
+- **So the tool's framework is chosen by a time-boxed spike**, the one
+  ADR-0006 planned and did not run (#35), now on the tool: the recipe's
+  first two steps (the plate on the stage, the registration with the map
+  and the live frame) built in **Panel** and in **NiceGUI**, over the same
+  stand session and the same recipe module, on the demo stand. The owner
+  decides by looking, on: the look with little styling, how simply a
+  screen is composed from a recipe's steps, the live frame at 5 to 10 fps,
+  the plate map's clicks, the tests without a browser, and the Windows
+  service.
+- **Nothing else waits for it.** The stand session, the recipe module, the
+  store of the stand's measurements and every plugin change of the list
+  above are framework-free, and are built first. Only the tool's views
+  wait for the spike. The bench stays on Panel whatever it decides; if the
+  tool goes to another framework, the plate map and the image are
+  rewritten for it (their models, `plate_drawing` and `frames`, are pure
+  and stay).
+
 ### The time budget
 
 - **20 min from the plate on the stage to the list in NIS, for a whole well
@@ -254,13 +297,18 @@ How each is built is the plan's; that the tool does it is decided here.
   operator would work in an editor's surface. The notebook stays the
   analysis track's working surface (#632, position 1), over the same stand
   session when it drives a stand.
-- **Another framework for the tool** (NiceGUI, a JavaScript front). Two
-  frameworks for one stand; ADR-0006's revisit clause (a limit Panel
-  cannot pass) has not been met.
-- **A recipe engine** (recipes as files, several workflows, a step
+- **Panel for the tool, without a spike.** The components exist in Panel,
+  and one framework is less to keep; but the owner doubts it fits, and a
+  choice by argument was what ADR-0006 meant to avoid.
+- **Another framework chosen now** (NiceGUI, or a JavaScript front over an
+  API). NiceGUI is the spike's candidate rather than a choice made blind;
+  a JavaScript front gives the most freedom at the highest cost and the
+  least familiarity, and is not tried unless both Python candidates fail.
+- **A recipe engine** (recipes as files edited at the stand, a step
   language). Only one workflow is known; an engine designed from one
   example would be designed wrong, and a file format would be a new
-  surface to keep safe.
+  surface to keep safe. Recipes as Python modules of one shape give the
+  flexibility the owner asks for and stay reviewed code.
 - **The tool without the session's extraction**, built over
   `PlatePage` as it is. Faster to start; but the tool would depend on an
   8 400-line controller that grows with the bench, and the notebook would
@@ -290,9 +338,14 @@ How each is built is the plan's; that the tool does it is decided here.
   next plate without restarting the server; `/ui-check` states for the
   tool; `docs/ui/` pages for the tool, and the service note's routes. The
   plan may split this list over more than one design PR.
-- **#431's guided screens stay on the bench.** Whether the bench keeps
-  them once the tool is used at the stand is decided after the sessions
-  that use it.
+- **The spike comes before the tool's views**: an issue of its own, which
+  the plan of #733 orders after the stand session and the recipe module.
+  If NiceGUI wins, ADR-0006's *Technology* reads "Panel for the bench" and
+  a `[tool]` extra carries the second framework.
+- **The bench loses its guided screens** once the tool has served at a
+  hardware session; until then they stay, as the fallback of a tool not
+  yet proven. Their removal is an issue of its own, which also simplifies
+  `guide.py`, `/ui-check` and m5 §17.
 - **#632** is answered for the operator by this record; the notebook stays
   position 1 for the analysis track.
 - `CLAUDE.md` (*Where things are*) and `docs/architecture.md` name the two
