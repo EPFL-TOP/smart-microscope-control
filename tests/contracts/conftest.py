@@ -66,6 +66,7 @@ _STANDS = {
     "fake": "whole_unit_fake_microscope",
     "demo": "demo_microscope",
     "zeiss-fake": "zeiss_fake_microscope",
+    "replay": "replay_microscope",
     "hardware": "hardware_microscope",
 }
 
@@ -180,6 +181,7 @@ def _require_inside(
         pytest.param("fake", id="fake"),
         pytest.param("demo", id="demo", marks=pytest.mark.demo),
         pytest.param("zeiss-fake", id="zeiss-fake"),
+        pytest.param("replay", id="replay", marks=pytest.mark.demo),
         pytest.param("hardware", id="hardware", marks=pytest.mark.hardware),
     ]
 )

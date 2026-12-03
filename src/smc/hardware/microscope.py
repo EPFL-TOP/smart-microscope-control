@@ -423,10 +423,20 @@ class Microscope:
         demo-sample stand"). The module that does it is imported inside this
         call, so that no other stand ever loads it.
 
+        A profile with a ``[replay]`` table is the demo stand whose camera serves
+        the frames of recorded runs (m1 §8, "The replay stand"): the set is
+        loaded, the turret is given the recorded objectives' labels before the
+        facade resolves its roles, and the camera is installed once it exists.
+        Imported inside the branch, like the sample's.
+
         Raises:
-            ProfileError: The profile has a ``[sample]`` and the stand's camera
-                is not the demo's; the facade is closed first.
+            ProfileError: The profile has a ``[sample]`` or a ``[replay]`` and the
+                stand's camera is not the demo's, or a recording cannot be
+                replayed; the core is closed (before the facade exists) or the
+                facade is (after).
         """
+        if profile.replay is not None:
+            return cls._from_core_replaying(core, profile, dry_run=dry_run)
         if profile.sample is not None and profile.sample.condenser:
             # Before the facade resolves its roles, so the condenser fills one
             # (m2 §14.7). It loads a device and moves nothing, so it runs in dry
@@ -454,6 +464,54 @@ class Microscope:
                         exc,
                     )
                 raise
+        return microscope
+
+    @classmethod
+    def _from_core_replaying(
+        cls, core: CMMCorePlus, profile: Profile, *, dry_run: bool
+    ) -> Microscope:
+        """``from_core`` for a profile with a ``[replay]``: load the set, label the turret, build, install.
+
+        The set and the turret come first because the roles are resolved from the
+        labels the turret has when the facade is built. A refusal before the facade
+        exists closes the core (the facade owns it from here on, and the caller
+        never gets it back to close); one after closes the facade. A close that
+        fails too must not replace the refusal the operator needs (FM-49): it is
+        logged, and the refusal is raised.
+        """
+        from smc.testing.replay_stand import (
+            install_replay,
+            label_turret,
+            load_replay_set,
+        )
+
+        name = profile.microscope.name
+        try:
+            replay = load_replay_set(profile)
+            label_turret(core, list(replay.objectives))
+        except BaseException:
+            try:
+                close_core(core)
+            except Exception as exc:
+                log.warning(
+                    "%s: closing after the failed [replay] load also failed (%s)",
+                    name,
+                    exc,
+                )
+            raise
+        microscope = cls(core, profile, dry_run=dry_run)
+        try:
+            install_replay(microscope, replay)
+        except BaseException:
+            try:
+                microscope.close()
+            except Exception as exc:
+                log.warning(
+                    "%s: closing after the failed [replay] install also failed (%s)",
+                    name,
+                    exc,
+                )
+            raise
         return microscope
 
     @property

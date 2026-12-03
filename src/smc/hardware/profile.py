@@ -98,6 +98,12 @@ MAX_SAMPLE_CELLS = 50_000
 _MAX_SAMPLE_POSITION_UM = 1e6
 _MAX_CELLS_PER_WELL = 500
 _MAX_CELL_RADIUS_UM = 50.0
+#: The bounds of a ``[replay]`` (m1 §8): a match wider than a frame's pitch would
+#: serve one frame for a neighbour's field, a Z tolerance beyond a millimetre
+#: serves a blurred frame as sharp, and a Z origin beyond a metre is a typo.
+_MAX_REPLAY_MATCH_UM = 100.0
+_MAX_REPLAY_Z_TOLERANCE_UM = 1000.0
+_MAX_REPLAY_Z_ORIGIN_UM = 1e6
 #: The smallest spot the synthetic sample's renderer accepts (``smc.testing.synthetic``
 #: ``_MIN_RADIUS_UM``, which a test pins): below it the exponent underflows, and a
 #: radius this module let through would fail at open, with no key named.
@@ -1208,6 +1214,87 @@ class SampleSection(_Section):
         return value
 
 
+class ReplaySection(_Section):
+    """The recorded runs a replay stand serves frames from (m1 §8, "The replay stand").
+
+    Present only on a replay profile (``profiles/replay-2026-12-01.toml``):
+    ``Microscope.from_core`` then replaces the demo camera's pixels with the
+    frames of the scans these run documents hold, at the stage positions they
+    were taken at. The paths are checked when the stand opens, not when the
+    profile loads, so that a replay profile in ``profiles/`` loads (and is
+    listed) on a machine that does not hold the recording.
+    """
+
+    #: Run documents whose ``scan`` frames are replayed, as typed; a relative
+    #: one follows the profile file (``Profile.replay_runs``). At least one.
+    runs: tuple[str, ...]
+    #: In ``(0, 100]``: a position this close to a recorded frame's gets that
+    #: frame as recorded. The default is three times the largest distance from
+    #: a frame's readback to its target that was measured (0.33 µm).
+    match_um: float = 1.0
+    #: Stage Z of the recording that the demo's Z calls 0 (the demo's Z reaches
+    #: ±300 µm only); finite, ``|v| <= 1e6``. ``None``: the median recorded Z.
+    z_origin_um: float | None = None
+    #: In ``[0, 1000]``: this close to a frame's recorded Z the frame is served
+    #: sharp; beyond it, blurred by the synthetic sample's rule (assumed).
+    z_tolerance_um: float = 10.0
+
+    @field_validator("match_um", "z_origin_um", "z_tolerance_um", mode="before")
+    @classmethod
+    def _not_boolean(cls, value: Any, info: ValidationInfo) -> Any:
+        # pydantic reads `true` as 1.0: `match_um = true` would load as 1 µm.
+        return _no_boolean(str(info.field_name), value)
+
+    @field_validator("runs")
+    @classmethod
+    def _runs_are_named(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if not value:
+            raise ValueError(
+                "runs needs at least one run document to replay the frames of, "
+                'such as runs = ["../local/scans/run.json"]'
+            )
+        for position, entry in enumerate(value):
+            if not entry.strip():
+                raise ValueError(
+                    f"runs[{position}] is empty: name a run document, a path "
+                    "that follows this file when it is relative"
+                )
+        return value
+
+    @field_validator("match_um")
+    @classmethod
+    def _match_bounded(cls, value: float) -> float:
+        if not (math.isfinite(value) and 0.0 < value <= _MAX_REPLAY_MATCH_UM):
+            raise ValueError(
+                f"match_um must be a finite number of µm in (0, "
+                f"{_MAX_REPLAY_MATCH_UM:g}], got {value}"
+            )
+        return value
+
+    @field_validator("z_tolerance_um")
+    @classmethod
+    def _z_tolerance_bounded(cls, value: float) -> float:
+        if not (math.isfinite(value) and 0.0 <= value <= _MAX_REPLAY_Z_TOLERANCE_UM):
+            raise ValueError(
+                f"z_tolerance_um must be a finite number of µm in [0, "
+                f"{_MAX_REPLAY_Z_TOLERANCE_UM:g}], got {value}"
+            )
+        return value
+
+    @field_validator("z_origin_um")
+    @classmethod
+    def _z_origin_bounded(cls, value: float | None) -> float | None:
+        if value is not None and not (
+            math.isfinite(value) and abs(value) <= _MAX_REPLAY_Z_ORIGIN_UM
+        ):
+            raise ValueError(
+                f"z_origin_um must be a finite stage Z within "
+                f"[-{_MAX_REPLAY_Z_ORIGIN_UM:g}, {_MAX_REPLAY_Z_ORIGIN_UM:g}] µm, "
+                f"got {value}; omit it for the median recorded Z"
+            )
+        return value
+
+
 def check_pairs(items: Sequence[str]) -> None:
     """Refuse ``items`` unless each is a ``key=value`` pair with a key of its own.
 
@@ -1299,6 +1386,9 @@ class Profile(_Section):
     #: ``None`` on every stand but the demo-sample one. After ``micromanager``:
     #: ``_sample_only_on_the_demo`` reads it from ``info.data``.
     sample: SampleSection | None = None
+    #: ``None`` on every stand but a replay one (m1 §8, "The replay stand"). After
+    #: ``micromanager`` and ``sample``: ``_replay_only_on_the_demo`` reads both.
+    replay: ReplaySection | None = None
     #: Per plugin name; allowed on every stand, since what a real stand
     #: suggests is the owner's call after a session there (m5 §8.1).
     suggest: dict[str, SuggestSection] = Field(default_factory=dict)
@@ -1319,6 +1409,32 @@ class Profile(_Section):
                 "[sample] replaces the demo camera's pixels and is only for the "
                 "demo configuration; it cannot go with micromanager.config "
                 f'{micromanager.config!r}: set config = "" or remove [sample]'
+            )
+        return value
+
+    @field_validator("replay")
+    @classmethod
+    def _replay_only_on_the_demo(
+        cls, value: ReplaySection | None, info: ValidationInfo
+    ) -> ReplaySection | None:
+        # Recorded frames over a real stage would look like a working stand,
+        # and a sample is the other way to replace the camera's pixels. A
+        # field validator, as `_sample_only_on_the_demo`: the error is located
+        # at `replay`, and a `micromanager` or a `sample` that failed is
+        # absent, so that its own error stands alone.
+        if value is None:
+            return value
+        micromanager = info.data.get("micromanager")
+        if micromanager is not None and micromanager.config != "":
+            raise ValueError(
+                "[replay] replaces the demo camera's pixels and is only for the "
+                "demo configuration; it cannot go with micromanager.config "
+                f'{micromanager.config!r}: set config = "" or remove [replay]'
+            )
+        if info.data.get("sample") is not None:
+            raise ValueError(
+                "[replay] and [sample] both replace the demo camera's pixels: "
+                "a stand has one of them; remove [sample] to replay a recording"
             )
         return value
 
@@ -1388,7 +1504,7 @@ class Profile(_Section):
         """
         if not self.micromanager.config:
             return None
-        return self._resolve_entry("config", self.micromanager.config)
+        return self._resolve_entry("micromanager.config", self.micromanager.config)
 
     def adapter_search_dirs(self) -> list[Path]:
         """The extra adapter directories, in file order, resolved like :meth:`config_path`.
@@ -1400,13 +1516,29 @@ class Profile(_Section):
         the GUI install has (#77).
         """
         return [
-            self._resolve_entry("adapter_search_paths", e)
+            self._resolve_entry("micromanager.adapter_search_paths", e)
             for e in self.micromanager.adapter_search_paths
         ]
 
+    def replay_runs(self) -> tuple[Path, ...]:
+        """The run documents a ``[replay]`` names, resolved like :meth:`config_path`; ``()`` with none.
+
+        Resolved, never checked: whether the files exist is for the stand that
+        opens them to say, naming the run as typed (m1 §8), so that a replay
+        profile loads on a machine that does not hold the recording.
+        """
+        if self.replay is None:
+            return ()
+        return tuple(
+            self._resolve_entry(f"replay.runs[{position}]", entry)
+            for position, entry in enumerate(self.replay.runs)
+        )
+
     def _resolve_entry(self, key: str, entry: str) -> Path:
         # One rule for every path in the profile: ``~`` expands, and a
-        # relative path follows the file, not the working directory.
+        # relative path follows the file, not the working directory. ``key`` is
+        # the full dotted key, for the messages (``micromanager.config``,
+        # ``replay.runs[1]``).
         try:
             path = Path(entry).expanduser()
         except RuntimeError as exc:
@@ -1414,7 +1546,7 @@ class Profile(_Section):
             # so that a listing of profiles reports this one and goes on.
             where = f"{self.source}: " if self.source is not None else ""
             raise ProfileError(
-                f"{where}micromanager.{key}: cannot expand '~' in {entry} ({exc}). "
+                f"{where}{key}: cannot expand '~' in {entry} ({exc}). "
                 "Write an absolute path, or set HOME (USERPROFILE on Windows)."
             ) from exc
         if not path.is_absolute() and self.source is not None:
@@ -1424,7 +1556,7 @@ class Profile(_Section):
                 # An embedded NUL, or a drive that does not answer: a
                 # ProfileError, so that a listing reports this profile and goes on.
                 raise ProfileError(
-                    f"{self.source}: micromanager.{key}: cannot resolve {entry} "
+                    f"{self.source}: {key}: cannot resolve {entry} "
                     f"({getattr(exc, 'strerror', None) or exc}). Write a path the "
                     "operating system accepts."
                 ) from exc
@@ -1610,6 +1742,7 @@ _SECTIONS: dict[tuple[str, ...], type[BaseModel]] = {
     ("condenser",): CondenserSection,
     ("focus_plane",): FocusPlaneSection,
     ("sample",): SampleSection,
+    ("replay",): ReplaySection,
 }
 
 

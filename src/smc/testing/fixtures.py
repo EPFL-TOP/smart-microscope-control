@@ -56,6 +56,9 @@ __all__ = [
     "hardware_microscope",
     "mm_available",
     "pytest_addoption",
+    "replay_microscope",
+    "replay_profile",
+    "replay_set",
     "zeiss_fake_microscope",
 ]
 
@@ -202,6 +205,143 @@ def demo_microscope_with_sample(
         return demo_microscope
 
     return make
+
+
+#: A1 and H12 of the centred 96-well plate: the corners the recording's registration is told.
+REPLAY_SET_REFS = '[{"well":"A1","x_um":-49500,"y_um":31500},{"well":"H12","x_um":49500,"y_um":-31500}]'
+#: The tables of ``demo-sample.toml`` a replay profile does not carry: the sample is what the
+#: recording replaces, and the condenser it maps needs the demo condenser that ``[sample]`` loads.
+_REPLAY_DROPS = ("sample", "condenser")
+
+
+def _replay_demo_sample_toml() -> Path:
+    """``profiles/demo-sample.toml`` of this checkout; the replay fixtures skip without it."""
+    import smc
+
+    path = Path(smc.__file__).resolve().parents[2] / "profiles" / "demo-sample.toml"
+    if not path.is_file():
+        pytest.skip(f"the replay fixtures read {path}, which is not here")
+    return path
+
+
+def _without_tables(text: str, names: tuple[str, ...]) -> str:
+    """``text`` without the TOML tables ``names``: each from its header to the next table's."""
+    kept: list[str] = []
+    dropping = False
+    for line in text.splitlines(keepends=True):
+        if line.startswith("["):
+            dropping = line.strip().rstrip("]").lstrip("[") in names
+        if not dropping:
+            kept.append(line)
+    return "".join(kept)
+
+
+@pytest.fixture(scope="session")
+def replay_set(tmp_path_factory: pytest.TempPathFactory, mm_available: bool) -> Path:
+    """The run document of a small recording made on the demo-sample stand, for the replay tests (m1 §8).
+
+    Three fields by three of well E7 of the 96-well plate, with 400 cells per well, as
+    ``plate-registration`` (the plate's two corners), ``scan-plan``, ``scan`` and ``cells
+    detector=blobs`` wrote them through ``smc run`` in a temporary folder: a recording whose
+    frames and counts are known to the byte, so that a replayed chain must give them back
+    exactly. Session-scoped: no test may write into its folder (copy it first).
+    """
+    _need_mm(mm_available)
+    import logging
+    import re
+
+    from typer.testing import CliRunner
+
+    from smc.cli import app
+
+    folder = tmp_path_factory.mktemp("replay-set")
+    text = _replay_demo_sample_toml().read_text(encoding="utf-8")
+    dense = re.sub(r"^cells_per_well = 40\b", "cells_per_well = 400", text, flags=re.M)
+    assert dense != text  # the line this fixture changes is still there
+    profile = folder / "demo-sample.toml"
+    profile.write_text(dense, encoding="utf-8")
+    document = folder / "run.json"
+    runner = CliRunner(
+        env={"COLUMNS": "200", "SMC_PROFILE": None, "SMC_PROFILES": None}
+    )
+    # The root callback of the CLI replaces the smc logger's handler and level.
+    logger = logging.getLogger("smc")
+    saved = (logger.level, list(logger.handlers), logger.propagate)
+    try:
+        for stage, params in (
+            ("plate-registration", [f"refs={REPLAY_SET_REFS}"]),
+            ("scan-plan", ["wells=E7", "rows=3", "columns=3"]),
+            ("scan", []),
+            ("cells", ["detector=blobs"]),
+        ):
+            args = ["run", stage, "-p", str(profile), "--run-doc", str(document)]
+            for param in params:
+                args += ["--param", param]
+            result = runner.invoke(app, args)
+            assert result.exit_code == 0, f"{stage}: {result.output}"
+    finally:
+        logger.setLevel(saved[0])
+        logger.handlers[:] = saved[1]
+        logger.propagate = saved[2]
+    return document
+
+
+@pytest.fixture
+def replay_profile(tmp_path: Path, replay_set: Path) -> Path:
+    """A replay profile for ``replay_set``: ``demo-sample.toml`` without its sample, and a ``[replay]``.
+
+    Named ``replay-demo``, so that a run document's profile says it was a replay. The
+    recording's absolute path is written with forward slashes, which TOML takes as they are.
+    ``[camera] pixel_size_um`` is the recording's own (the demo camera reads 1 µm per pixel where
+    demo-sample's profile says 0.65): a replay refuses a profile whose size is not the recording's.
+    """
+    import re
+
+    from smc.data import load_scan
+
+    recorded = load_scan(replay_set)
+    text = _without_tables(
+        _replay_demo_sample_toml().read_text(encoding="utf-8"), _REPLAY_DROPS
+    )
+    renamed = text.replace('name = "demo-sample"', 'name = "replay-demo"', 1)
+    sized = re.sub(
+        r"^pixel_size_um = .*$",
+        f'pixel_size_um = {{ "{recorded.result.objective}" = {recorded.pixel_size_um!r} }}',
+        renamed,
+        count=1,
+        flags=re.M,
+    )
+    # The two lines this fixture changes are still there.
+    assert renamed != text
+    assert sized != renamed
+    path = tmp_path / "replay-demo.toml"
+    path.write_text(
+        f'{sized}\n[replay]\nruns = ["{replay_set.as_posix()}"]\n', encoding="utf-8"
+    )
+    return path
+
+
+@pytest.fixture
+def replay_microscope(mm_available: bool, replay_profile: Path) -> Iterator[Microscope]:
+    """The replay stand on ``replay_set``, opened as a tool opens it, its stage on the recording's centre field.
+
+    The stage is moved to the fifth frame of the 3 x 3 grid, the centre one, so that a
+    contract's moves of at most 60 µm stay on recorded pixels. The grid is 3 fields of 512 pixels
+    at 1 µm per pixel, 460.8 µm apart (measured 2026-12-03), so they overlap and the recording is
+    one block of 1 433.6 µm: a frame centred within 460 µm of the centre field's is covered whole.
+    """
+    _need_mm(mm_available)
+    from smc.data import load_scan
+    from smc.hardware.capabilities import XYStage
+
+    microscope = Microscope.open(replay_profile)
+    try:
+        # The recording's own record of where its centre field was: a replay snaps it as recorded.
+        centre = load_scan(microscope.profile.replay_runs()[0]).result.frames[4]
+        microscope.require(XYStage).move_to_um(centre.x_um, centre.y_um)
+        yield microscope
+    finally:
+        microscope.close()
 
 
 @pytest.fixture

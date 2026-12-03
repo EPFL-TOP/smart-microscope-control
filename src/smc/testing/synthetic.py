@@ -60,6 +60,7 @@ __all__ = [
     "Blob",
     "PlateSample",
     "SampleCamera",
+    "gaussian_blur",
 ]
 
 #: The demo's exposure: ``well_level`` and ``plastic_level`` are the counts at it.
@@ -211,13 +212,15 @@ class _Pose:
         return col + (width - 1) / 2.0, row + (height - 1) / 2.0
 
 
-def _gaussian_blur(
+def gaussian_blur(
     image: npt.NDArray[np.float64], sigma_px: float
 ) -> npt.NDArray[np.float64]:
     """Blur by multiplying the spectrum with a Gaussian: periodic, so the caller pads.
 
     The transfer function of a Gaussian of ``sigma_px`` is ``exp(-2 pi^2
-    sigma^2 f^2)``. No ``scipy``: it is not a dependency of this package.
+    sigma^2 f^2)``. No ``scipy``: it is not a dependency of this package. Public
+    because the replay stand blurs a recorded frame the way the synthetic sample
+    blurs its own (``smc.testing.replay_stand``, m1 §8).
     """
     fy = np.fft.fftfreq(image.shape[0])[:, None]
     fx = np.fft.rfftfreq(image.shape[1])[None, :]
@@ -429,7 +432,7 @@ class PlateSample:
                     "a smaller |z_um|"
                 )
             padded = replace(pose, shape=(height + 2 * pad, width + 2 * pad))
-            blurred = _gaussian_blur(self._signal(padded), blur_px)
+            blurred = gaussian_blur(self._signal(padded), blur_px)
             signal = np.ascontiguousarray(
                 blurred[pad : pad + height, pad : pad + width]
             )

@@ -1,0 +1,61 @@
+# The demo devices, with a camera that serves the frames of session 7's plate 1 (2026-12-01) at the
+# stage positions they were taken at: for walking the page and trying tools and decisions with no
+# microscope. Every table but [replay] and [holder] is demo-sample.toml's (without its [sample]).
+# Design: docs/design/m1-hardware-layer.md §8, "The replay stand" (#741); the table is loaded by
+# smc.hardware.profile and the stand built by smc.testing.replay_stand.
+#
+# The recording is not in git: it is `local/scans/2026-12-01/` of a checkout that holds it (the
+# laptop's, the lab share). Elsewhere the profile loads and is listed, and the stand's open is
+# refused naming the file.
+
+[microscope]
+name = "replay-2026-12-01"
+vendor = "Micro-Manager"
+description = "The demo stand whose camera serves session 7's plate 1 as it was recorded (smc.testing.replay_stand): a 10x and a 40x scan of the same wells, for walking the page with no microscope."
+
+[micromanager]
+config = ""                    # "" = the demo configuration shipped with the device adapters
+device_timeout_ms = 60000      # a move of tens of mm exceeds MMCore's 5 s default
+adapter_search_paths = []
+
+[roles.assign]                 # overrides only; anything not listed is resolved (core slots, then heuristics)
+# xy_stage = "XY"
+# objective_turret = "Objective"
+
+[roles.exclude]                # extra name substrings a role must never match
+# focus = ["piezo"]
+
+[safety]
+max_jog_um = 5000.0            # a relative move above this is refused unless forced
+max_z_jog_um = 100.0           # a relative Z move above this is refused unless forced
+z_soft_limits_um = [-250.0, 250.0]   # the demo's Z stage stops at +-300 um (measured 2026-12-03); the replay's Z is the recording's minus z_origin_um
+turret_requires_confirm = true
+
+[autofocus]
+# The demo's DAutoFocus measures nothing, so every key is left unknown.
+
+[camera]
+# The recorded sizes, in um per pixel, from the two scans' own records (run-10x.json and run.json of
+# 2026-12-01). A replay refuses an entry that is not the recording's to 0.1 %, and a recorded objective
+# with no entry is unknown (0.0) to the turret, as on any stand.
+pixel_size_um = { "2-Plan Fluor 10x" = 1.125513948092703, "3-Plan Apo LmbdD0.25 40x" = 0.2775545385723288 }
+
+[holder]
+# Copied from nikon-ti2.toml: the replay is that stand's recording, so the plate page draws its map
+# where the Ti2-E's holder put the plate. The sides are the Ti2-E's too.
+plate_centre_xy_um = [400.0, -325.0]
+measured = "2026-11-10, sessions 2 and 3 (#334, #405): the Greiner 24-well's centre was (543, -313) and (258, -336) um; their mean to 5 um (the recording's stand)"
+back = "-Y"
+right = "-X"
+directions_measured = "2026-11-17, session 5 (#198, #540), at the stand: a plate with A1 at the back left; the joystick moved the field towards row A at -Y and towards column 6 at -X; a drive to B2 landed on B2 with the page's Turned 180 deg, and plate-walls registered the plate at -179.96 deg; session 3's raw centres (#405) agree (the recording's stand)"
+
+[quirks]
+# Behaviours the facade must encode for this stand. None for the simulator.
+
+[replay]
+# Session 7's plate 1: the 10x scan of B5 and C5 (218 frames) and the 40x scan of C5 (169), read where they
+# lie and never copied. Relative to this file, so only a checkout that holds local/scans/ opens it.
+runs = ["../local/scans/2026-12-01/run-10x.json", "../local/scans/2026-12-01/run.json"]
+# match_um = 1.0               # a position this close to a recorded frame's gets it as recorded
+# z_origin_um = 4204.28        # omitted: the median recorded Z, so the stand opens in focus
+# z_tolerance_um = 10.0        # this close to a frame's recorded Z it is sharp; beyond, blurred (assumed)
