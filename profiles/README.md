@@ -105,6 +105,12 @@ reference = ""                 # "" = no offsets: the objective every offset is 
 # right = "+X"                 # stage direction towards the operator's right; both or neither, on different axes
 # directions_measured = "..."  # required with back and right
 
+# [replay]                     # the demo stand whose camera serves a recorded run's frames at the positions they were taken at (m1 §8); never with a config or a [sample]
+# runs = ["../local/scans/2026-12-01/run-10x.json"]   # run documents whose `scan` frames are replayed; relative ones follow this file; checked when the stand opens
+# match_um = 1.0               # in (0, 100]: this close to a recorded frame's position, the frame is served as recorded
+# z_origin_um = 4204.28        # the recording's Z that the demo's Z calls 0 (it reaches ±300 µm only); omitted: the median recorded Z
+# z_tolerance_um = 10.0        # in [0, 1000]: this close to a frame's recorded Z it is sharp; beyond, blurred (assumed)
+
 [quirks]                       # free-form, consumed by backends; documented per key in M2
 
 # [suggest.scan-plan]          # one table per plugin: what this stand suggests for its run
