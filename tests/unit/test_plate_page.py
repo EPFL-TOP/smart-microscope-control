@@ -3752,7 +3752,8 @@ def test_each_run_button_starts_its_own_tool(run_doc: Path, page: PlatePage) -> 
     page.select_text("A1")
     sent: list[tuple[str, list[str]]] = []
 
-    def record(plugin: str, params: list[str]) -> None:
+    def record(plugin: str, params: list[str], **kwargs: Any) -> None:
+        # ``count_cells``: a run of the scan counts the cells while the check is on (m5 §27).
         sent.append((plugin, list(params)))
 
     with _replaced(page, "run", record):

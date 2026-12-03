@@ -854,6 +854,70 @@ in view under the header, and what is known may be a scroll of the panel down (`
 button and the bar are in view (`ui-check`'s `scan-focus-map` says it: the button sits at about
 470 px with `map` typed).
 
+#### Cells as the scan goes
+
+Under *Start the scan* (and its wait and lock lines) is a check, **Count the cells as the scan
+goes**, on when the page opens, with one line under it: `With the cells settings of the Results
+screen: detector=blobs.` (the pairs the *Count the cells* row would run with now, or `the tool's
+defaults`). While it is on, every way the page starts the scan (*Start the scan*, *Continue the
+scan*, *Start again*, the expert view's *Run scan*) runs one activity of three parts:
+
+1. **The scan, as without the check**, and beside it a worker that detects each frame once it is
+   written (`LiveCells`, [docs/plugins/cells.md](../plugins/cells.md#detection-while-the-scan-goes)).
+   The scan never waits for it: a frame the worker cannot hold (its memory holds 64 Prime 95B
+   frames) is left to the cells tool.
+2. **The finish**: once the scan's stage has ended, the frames still waiting are detected, for at
+   most 120 s (`LIVE_FINISH_TIMEOUT_S`, chosen). The strip then names *Count the cells*, and a STOP
+   here stops the counting, never the scan.
+3. **`cells`**, with the same settings, only when the scan ended done and STOP was not pressed: it
+   uses what the worker found and detects the rest. Its line is added to the scan's in the strip
+   (`Scan done in 58.7 s; Count the cells done in 12.0 s`).
+
+Under the progress lines the Scan screen says what the worker has done, plain text, each tick:
+
+- `Cells as the scan goes: getting the model ready; 12 frames wait in memory.` while the model
+  loads (a trained model loads torch and its weights: seconds; the scan does not wait);
+- `Cells as the scan goes: 40 of 52 frames detected, 211 cells so far (cell-classes-v2 on
+  local:cpu, 0.84 s a frame).`, and `12 frames waiting: the detector is behind the scan.` when it
+  is;
+- after the scan: `The scan has ended: the 12 frames waiting are detected now (at most 120 s); the
+  cells tool detects any left after that.`, then `Cells as the scan goes: 52 of 52 frames
+  detected, 263 cells; none is left for the cells tool.` (or `the cells tool detects the other 9`);
+- the frames it missed, by kind, most first, and the first one: `Missed 9 frames: 9 the detector
+  was behind the scan; the cells tool detects them after the scan. The first: B2_0041, the backlog
+  held 64 frames (255.4 MiB) waiting for the detector.`;
+- a detection that stopped says so and why: after three failed calls in a row (a model server that
+  does not answer) the worker stops calling, the scan goes on, and the line under the counts is
+  the reason (`the detection stopped after 3 failures in a row, the last on B2_0002: ...`).
+
+**At the 40× on the stand's CPU** the model takes 0.84 s a frame against 0.35 s a field (session
+7), so the worker falls behind: worked from those numbers (not measured together), its memory is
+full after about 110 fields and from then on about half the frames are missed `the detector was
+behind the scan`. That is expected, not a fault: those frames are what `cells` detects after the
+scan, and the counts arrive for the first wells while the scan goes on. A worker that keeps up
+needs a GPU ([#686](https://github.com/EPFL-TOP/smart-microscope-control/issues/686)).
+
+**On the map**, the cells found are pink dots over the green fields: during the scan the worker's
+cells, as found (a cell two fields saw is two dots until `cells` merges it), up to the first
+20000 (`The map shows the first 20000 cells found.`); once `cells` is done, its merged cells,
+read once from its file. Over 20000 the map draws one in every few, and its title says so
+(`, 1 in 3 of the 45000 cells drawn`).
+
+**STOP.** During the scan: the scan's record is what STOP leaves without the check (*Continue the
+scan* and *Start again* are offered as usual), the frames waiting are named missed, and no `cells`
+runs. During the finish: the scan is done, the strip ends `; the cells were not counted to the end
+(STOP): run Count the cells on the Results screen`, and that row's *Run* (or *Run all that are
+left*) detects what the worker did not.
+
+The counts stay under the scan after it; the next scan replaces them, and *Refresh* clears them,
+as does anything that leaves the scan they counted out of date (the fields laid out again, a scan
+from a terminal).
+In a **dry run** the check is off and disabled, and the line says `In a dry run the scan takes no
+frame: no cells are counted.` Cells settings that do not parse never stop the scan: it runs
+without counting and the screen says `Cells are not counted as the scan goes: the cells settings
+do not parse (...)`. No command of `smc` counts while it scans: `smc run scan` then `smc run cells`
+is the terminal's way. Design: `docs/design/m5-web-ui.md` §27.
+
 #### A 40× scan, end to end
 
 What the owner did from the console at the Ti2-E in session 6, a button at a time and with no
@@ -914,9 +978,10 @@ folder, which the map does not read (it reads each record's Z and XY).
 
 **Not verified yet**: the walk at the Ti2-E (PFS locked at the 10×, the page's kept map, the 40×
 with PFS off, a whole well, the list loaded in NIS-Elements), and the Scan screen at the 40× in a
-browser ([#667](https://github.com/EPFL-TOP/smart-microscope-control/issues/667)). Detection while
-the scan goes is [#635](https://github.com/EPFL-TOP/smart-microscope-control/issues/635), and
-laying the 40× out from a selection on the Wells screen
+browser ([#667](https://github.com/EPFL-TOP/smart-microscope-control/issues/667)), a counting scan
+at the Ti2-E (the trained model on the stand's CPU, then served; the misses at the 40×; the dots
+over RDP: [#716](https://github.com/EPFL-TOP/smart-microscope-control/issues/716)), and laying the
+40× out from a selection on the Wells screen
 [#699](https://github.com/EPFL-TOP/smart-microscope-control/issues/699).
 
 ### The Results screen

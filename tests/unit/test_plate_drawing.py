@@ -18,14 +18,17 @@ from smc.ui import guide
 from smc.ui.plate_drawing import (
     WELL_FRAME_MARGIN,
     FieldShape,
+    MapCell,
     MapField,
     MapFlips,
     MapWell,
     PlateDrawing,
+    cells_title,
     field_shape,
     map_frame,
     operator_flips,
     plate_frame,
+    thin_cells,
     well_frame,
 )
 
@@ -289,3 +292,40 @@ def test_the_model_imports_nothing_but_the_standard_library() -> None:
         if isinstance(node, ast.ImportFrom)
     }
     assert modules <= {"__future__", "collections", "dataclasses", "math"}, modules
+
+
+# --- the cells layer (m5 §27.2 D7) --------------------------------------------------
+
+
+def _cells(n: int) -> list[MapCell]:
+    return [MapCell(float(i), -float(i)) for i in range(n)]
+
+
+@pytest.mark.parametrize("n", [0, 1, 9, 10])
+def test_thin_cells_keeps_every_cell_up_to_the_bound(n: int) -> None:
+    cells = _cells(n)
+    kept, every = thin_cells(cells, 10)
+    assert every == 1
+    assert kept == tuple(cells)
+
+
+@pytest.mark.parametrize(("n", "every"), [(11, 2), (20, 2), (21, 3), (95, 10)])
+def test_thin_cells_keeps_every_kth_over_the_bound(n: int, every: int) -> None:
+    cells = _cells(n)
+    kept, found = thin_cells(cells, 10)
+    assert found == every == math.ceil(n / 10)
+    # Every k-th from the first, across the whole list: the last wells are drawn too.
+    assert kept == tuple(cells[::every])
+    assert len(kept) <= 10
+    assert kept[-1].x_um >= n - every
+
+
+def test_thin_cells_takes_a_bound_under_one_as_one() -> None:
+    cells = _cells(5)
+    assert thin_cells(cells, 0) == ((cells[0],), 5)
+    assert thin_cells(cells, -3) == ((cells[0],), 5)
+
+
+def test_cells_title_is_empty_when_nothing_is_thinned() -> None:
+    assert cells_title(5000, 1) == ""
+    assert cells_title(45000, 3) == ", 1 in 3 of the 45000 cells drawn"

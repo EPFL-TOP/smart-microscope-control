@@ -2964,20 +2964,105 @@ def test_scan_facts_say_the_progress_and_the_result_or_that_they_are_not_on_the_
         "Field 72 of 72\nElapsed 0 s",
         "Scanned in a dry run: no frame was taken\nassumed: dry run: 72 fields walked",
     ]
+    unread = "count cells: not read; not on the page; Start the scan not read"  # m5 §27.6, below
     assert snap.scan_facts(texts) == [
         "progress: Field 72 of 72 | Elapsed 0 s",
         "result: Scanned in a dry run: no frame was taken | assumed: dry run: 72 "
         "fields walked",
+        unread,
     ]
     # A pane the page did not draw is said, never guessed.
     assert snap.scan_facts(["Scan B2 and B11"]) == [
         "progress: not on the page",
         "result: not on the page",
+        unread,
     ]
     assert snap.scan_facts([]) == [
         "progress: not on the page",
         "result: not on the page",
+        unread,
     ]
+
+
+def test_scan_facts_say_the_count_cells_check_its_line_and_where_start_the_scan_is(
+    snap,
+) -> None:
+    from smc.ui.guide import COUNT_CELLS_DRY
+
+    texts = ["Scan B2 and B11", COUNT_CELLS_DRY, "Field 72 of 72\nElapsed 0 s"]
+    readings = [
+        ("default", "a reading of another state's, ignored"),
+        (snap.COUNT_CELLS_CHECK, "unchecked, disabled"),
+        (snap.START_THE_SCAN_BOX, "wholly inside the page (y 412 to 444 of 800)"),
+    ]
+    assert snap.scan_facts(texts, readings)[2] == (
+        f"count cells: unchecked, disabled; {COUNT_CELLS_DRY}; Start the scan wholly "
+        "inside the page (y 412 to 444 of 800)"
+    )
+    assert snap.state_facts("scanned", texts, readings) == snap.scan_facts(
+        texts, readings
+    )
+    pairs = "With the cells settings of the Results screen: detector=blobs."
+    assert snap.scan_facts([pairs], readings[1:2])[2] == (
+        f"count cells: unchecked, disabled; {pairs}; Start the scan not read"
+    )
+
+
+def test_the_count_cells_words_are_the_guides(snap) -> None:
+    from smc.ui.guide import COUNT_CELLS_DRY, COUNT_CELLS_LABEL, count_cells_note
+
+    # The script imports nothing of smc at import, so its copy of the words is pinned.
+    assert snap.COUNT_CELLS_LABEL == COUNT_CELLS_LABEL
+    assert count_cells_note([]).startswith(snap.COUNT_CELLS_NOTE_STARTS[0])
+    assert count_cells_note(["a=b"]).startswith(snap.COUNT_CELLS_NOTE_STARTS[0])
+    assert COUNT_CELLS_DRY.startswith(snap.COUNT_CELLS_NOTE_STARTS[1])
+
+
+@pytest.mark.parametrize(
+    ("found", "said"),
+    [
+        ([True, False], "checked, enabled"),
+        ([False, True], "unchecked, disabled"),
+        (None, "not on the page"),
+        (["yes", False], "not on the page"),
+    ],
+)
+def test_the_scanned_state_reads_the_count_cells_check_as_the_page_answers(
+    snap, found: Any, said: str
+) -> None:
+    page = MagicMock()
+    page.evaluate.return_value = found
+    page.viewport_size = {"width": 1280, "height": 800}
+    page.get_by_role.return_value.bounding_box.return_value = {
+        "y": 343.0,
+        "height": 31.0,
+    }
+    readings = snap._act_scanned(page, MagicMock())
+    assert readings == [
+        (snap.COUNT_CELLS_CHECK, said),
+        (snap.START_THE_SCAN_BOX, "wholly inside the page (y 343 to 374 of 800)"),
+    ]
+    # The label the page's script looks for is the check's own.
+    assert page.evaluate.call_args.args[1] == snap.COUNT_CELLS_LABEL
+
+
+def test_inside_the_page_says_a_box_wholly_inside_partly_out_or_not_drawn(
+    snap,
+) -> None:
+    page = SimpleNamespace(viewport_size={"width": 1280, "height": 800})
+
+    def box(y: float, height: float) -> Any:
+        return SimpleNamespace(bounding_box=lambda: {"y": y, "height": height})
+
+    assert snap._inside_the_page(page, box(412.0, 32.0)) == (
+        "wholly inside the page (y 412 to 444 of 800)"
+    )
+    assert snap._inside_the_page(page, box(790.0, 32.0)) == (
+        "NOT wholly inside the page (y 790 to 822 of 800)"
+    )
+    assert snap._inside_the_page(page, SimpleNamespace(bounding_box=lambda: None)) == (
+        "not drawn"
+    )
 
 
 def test_the_summary_says_a_states_facts_after_what_is_on_screen(snap) -> None:
@@ -3011,10 +3096,15 @@ def test_only_the_scanned_wells_timed_and_results_all_states_carry_facts(
     records, _, _ = _drive(snap, tmp_path, page, lambda steps: None)
     by_name = {r.name: r for r in records}
     # The fake page's one pane is `a pane`: neither line is on it, and each says so.
-    assert by_name["scanned"].facts == [
+    assert by_name["scanned"].facts[:2] == [
         "progress: not on the page",
         "result: not on the page",
     ]
+    # The check's line is not on the fake page either, and its box is no box (m5 §27.6); the
+    # check's own state is whatever the fake's mock answers.
+    (count,) = by_name["scanned"].facts[2:]
+    assert count.startswith("count cells: ")
+    assert count.endswith("; not on the page; Start the scan not drawn")
     assert by_name["results-all"].facts == [
         *(f"row {name}: not on the page" for name in snap.RESULT_ROWS),
         "chain: not on the page",

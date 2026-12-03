@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path, PureWindowsPath
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, get_args
 
 import pytest
 from hypothesis import given
@@ -37,6 +37,8 @@ from smc.hardware.errors import (
 )
 from smc.hardware.safety import Executor, Motion, Safety
 from smc.plugins.api import Progress
+from smc.plugins.cells.live import LiveMiss, LiveSnapshot
+from smc.plugins.cells.store import LiveMissKind
 from smc.plugins.geometry import Matrix2
 from smc.plugins.presets import Preset, PresetCheck, PresetFile
 from smc.plugins.scan_plan.algorithm import plan_fields
@@ -86,6 +88,7 @@ from smc.ui.guide import (
     CELL_FOCUS_WORDS,
     CENTRES_CUT_NOTE,
     CENTRES_UNREACHABLE_NOTE,
+    COUNT_CELLS_LABEL,
     COVERAGE_WORDS,
     DISCONNECT_RELEASES,
     DRY_RUN_NO_FRAME,
@@ -97,6 +100,7 @@ from smc.ui.guide import (
     GOTO_NOT_DURING_LIVE,
     GOTO_UNPLACED,
     LAY_OUT_FIRST,
+    LIVE_MISS_WORDS,
     MAP_FIELDS_UP_TO,
     MAX_POSITIONS,
     MEASURE_THE_TIME,
@@ -192,6 +196,7 @@ from smc.ui.guide import (
     colour_bar_title,
     command_line,
     continue_label,
+    count_cells_note,
     drive_image_note,
     duration_text,
     error_words,
@@ -206,6 +211,7 @@ from smc.ui.guide import (
     image_sides_note,
     known_text,
     lay_out_wait,
+    live_cells_lines,
     local_time,
     map_frame,
     map_title,
@@ -280,6 +286,7 @@ from smc.ui.guide import (
     wells_known_lines,
     wells_text,
 )
+from smc.ui.plate_drawing import MAP_CELLS_UP_TO
 
 
 def _item(
@@ -5716,3 +5723,239 @@ def test_scan_lock_note_says_nothing_for_a_lock_that_reads_locked_or_unknown_or_
     assert (
         scan_lock_note(mode, autofocus_locked=False, dry_run=False, halted=False) != ""
     )
+
+
+# --- the cells counted as the scan goes (m5 §27.2 D1, D5) ---------------------------
+
+
+def _live(**changes: Any) -> LiveSnapshot:
+    """A worker's snapshot: running a local model, 3 of 5 frames detected, nothing waiting or missed."""
+    base = LiveSnapshot(
+        state="running",
+        message="",
+        handed=5,
+        detected=3,
+        cells=12,
+        waiting=0,
+        missed=(),
+        seconds_per_frame=0.84,
+        model="cell-classes-v2",
+        runs_on="local:cpu",
+        device="cpu",
+    )
+    return dataclasses.replace(base, **changes)
+
+
+def test_live_cells_lines_while_the_model_is_got_ready() -> None:
+    lines = live_cells_lines(
+        _live(state="starting", handed=4, detected=0, cells=0, waiting=4, model=None),
+        scanning=True,
+        finish_timeout_s=120.0,
+    )
+    # The starting line says the frames waiting itself: no second waiting line during the scan.
+    assert lines == (
+        "Cells as the scan goes: getting the model ready; 4 frames wait in memory.",
+    )
+
+
+def test_live_cells_lines_while_running_say_the_counts_and_the_pace() -> None:
+    assert live_cells_lines(_live(), scanning=True, finish_timeout_s=120.0) == (
+        "Cells as the scan goes: 3 of 5 frames detected, 12 cells so far "
+        "(cell-classes-v2 on local:cpu, 0.84 s a frame).",
+    )
+
+
+def test_live_cells_lines_before_the_first_frame_have_no_pace() -> None:
+    lines = live_cells_lines(
+        _live(detected=0, cells=0, seconds_per_frame=None),
+        scanning=True,
+        finish_timeout_s=120.0,
+    )
+    assert lines == (
+        "Cells as the scan goes: 0 of 5 frames detected, 0 cells so far "
+        "(cell-classes-v2 on local:cpu).",
+    )
+    # And no parenthesis at all while the model is not known.
+    assert live_cells_lines(
+        _live(model=None, runs_on=None, seconds_per_frame=None),
+        scanning=True,
+        finish_timeout_s=120.0,
+    ) == ("Cells as the scan goes: 3 of 5 frames detected, 12 cells so far.",)
+
+
+@pytest.mark.parametrize("state", ["stopped", "failed"])
+def test_live_cells_lines_of_a_stopped_worker_say_why(state: str) -> None:
+    message = (
+        "the detection stopped after 3 failures in a row, the last on B2 f3: "
+        "unreachable; cells detects the frames it missed after the scan"
+    )
+    lines = live_cells_lines(
+        _live(state=state, message=message), scanning=True, finish_timeout_s=120.0
+    )
+    assert lines[0].startswith("Cells as the scan goes: 3 of 5 frames detected")
+    assert lines[1] == f"{message}."
+
+
+def test_live_cells_lines_when_finished_say_what_is_left_for_cells() -> None:
+    lines = live_cells_lines(
+        _live(state="finished", handed=72, detected=70, cells=25),
+        scanning=False,
+        finish_timeout_s=120.0,
+    )
+    assert lines[0] == (
+        "Cells as the scan goes: 70 of 72 frames detected, 25 cells; the cells tool "
+        "detects the other 2."
+    )
+    done = live_cells_lines(
+        _live(state="finished", handed=72, detected=72, cells=25),
+        scanning=False,
+        finish_timeout_s=120.0,
+    )
+    assert done == (
+        "Cells as the scan goes: 72 of 72 frames detected, 25 cells; none is left for "
+        "the cells tool.",
+    )
+    # A worker that had stopped keeps its message after the finish; one that ran to the
+    # end does not say a served model's check message again.
+    stopped = live_cells_lines(
+        _live(
+            state="finished",
+            message="the detection stopped after 3 failures in a row",
+            missed=(LiveMiss("B2 f4", "stopped", "the detection stopped"),),
+        ),
+        scanning=False,
+        finish_timeout_s=120.0,
+    )
+    assert stopped[1] == "the detection stopped after 3 failures in a row."
+    checked = live_cells_lines(
+        _live(state="finished", message="the served model answers"),
+        scanning=False,
+        finish_timeout_s=120.0,
+    )
+    assert all("served model answers" not in line for line in checked)
+
+
+def test_live_cells_lines_say_the_frames_waiting_during_and_after_the_scan() -> None:
+    during = live_cells_lines(_live(waiting=7), scanning=True, finish_timeout_s=120.0)
+    assert during[1] == "7 frames waiting: the detector is behind the scan."
+    after = live_cells_lines(_live(waiting=7), scanning=False, finish_timeout_s=120.0)
+    assert after[1] == (
+        "The scan has ended: the 7 frames waiting are detected now (at most 120 s); "
+        "the cells tool detects any left after that."
+    )
+    # The bound said is the one given, not a constant of the function's.
+    assert (
+        "(at most 2.5 s)"
+        in live_cells_lines(_live(waiting=1), scanning=False, finish_timeout_s=2.5)[1]
+    )
+    # Nothing waiting, nothing said; a finished worker has nothing waiting to say.
+    assert len(live_cells_lines(_live(), scanning=True, finish_timeout_s=1.0)) == 1
+    assert (
+        len(
+            live_cells_lines(
+                _live(state="finished", waiting=3, detected=5),
+                scanning=False,
+                finish_timeout_s=1.0,
+            )
+        )
+        == 1
+    )
+
+
+def test_live_cells_lines_name_the_misses_by_kind_most_first_and_the_first_miss() -> (
+    None
+):
+    missed = (
+        LiveMiss("B2 f1", "unreachable", "the model server did not answer\nat all."),
+        LiveMiss("B2 f2", "full", "the backlog held 64 frames"),
+        LiveMiss("B2 f3", "full", "the backlog held 64 frames"),
+        LiveMiss("B2 f4", "timeout", "a call timed out"),
+    )
+    lines = live_cells_lines(
+        _live(missed=missed), scanning=True, finish_timeout_s=120.0
+    )
+    # Most first; the tie of unreachable and timeout in LiveMissKind's order; the first
+    # miss's message on one line, its own full stop not doubled.
+    assert lines[-1] == (
+        "Missed 4 frames: 2 the detector was behind the scan, 1 the model server did "
+        "not answer, 1 a call timed out; the cells tool detects them after the scan. "
+        "The first: B2 f1, the model server did not answer at all."
+    )
+
+
+def test_live_cells_lines_say_the_map_cap_over_it() -> None:
+    over = live_cells_lines(
+        _live(cells=MAP_CELLS_UP_TO + 1), scanning=True, finish_timeout_s=120.0
+    )
+    assert over[-1] == f"The map shows the first {MAP_CELLS_UP_TO} cells found."
+    at = live_cells_lines(
+        _live(cells=MAP_CELLS_UP_TO), scanning=True, finish_timeout_s=120.0
+    )
+    assert all("The map shows" not in line for line in at)
+
+
+def test_count_cells_note_names_the_pairs_or_the_defaults() -> None:
+    assert count_cells_note(["detector=blobs", "score_threshold=0.4"]) == (
+        "With the cells settings of the Results screen: detector=blobs "
+        "score_threshold=0.4."
+    )
+    assert count_cells_note([]) == (
+        "With the cells settings of the Results screen: the tool's defaults."
+    )
+    assert COUNT_CELLS_LABEL == "Count the cells as the scan goes"
+
+
+def test_every_live_miss_kind_has_its_words() -> None:
+    kinds: tuple[str, ...] = get_args(LiveMissKind)
+    # Every kind, and in LiveMissKind's order: the order of a tie in the line of the misses.
+    assert tuple(LIVE_MISS_WORDS) == kinds
+    assert all(LIVE_MISS_WORDS[kind] for kind in kinds)
+
+
+#: The words of m5 §27.3, written out (FM-45): the line says each as the design does.
+_MISS_WORDS_OF_THE_DESIGN = {
+    "unreachable": "the model server did not answer",
+    "timeout": "a call timed out",
+    "error": "the model failed",
+    "identity": "the served model changed",
+    "malformed": "the answer could not be read",
+    "failed": "the detector failed",
+    "label": "a class the model does not declare",
+    "no-model": "no model",
+    "stopped": "after the detection stopped",
+    "full": "the detector was behind the scan",
+    "store": "the store could not be written",
+    "unfinished": "not reached when the scan ended",
+}
+
+
+@pytest.mark.parametrize(("kind", "words"), sorted(_MISS_WORDS_OF_THE_DESIGN.items()))
+def test_a_single_miss_is_said_in_the_words_of_its_kind(kind: str, words: str) -> None:
+    lines = live_cells_lines(
+        _live(missed=(LiveMiss("B2_0001", kind, "why"),)),  # type: ignore[arg-type]
+        scanning=True,
+        finish_timeout_s=120.0,
+    )
+    assert lines[-1] == (
+        f"Missed 1 frame: 1 {words}; the cells tool detects them after the scan. "
+        "The first: B2_0001, why."
+    )
+
+
+@pytest.mark.parametrize("kind", sorted(_MISS_WORDS_OF_THE_DESIGN))
+def test_a_finished_worker_says_its_message_only_after_a_stop_of_its_own(
+    kind: str,
+) -> None:
+    lines = live_cells_lines(
+        _live(
+            state="finished",
+            message="the message the worker kept",
+            missed=(LiveMiss("B2_0001", kind, "why"),),  # type: ignore[arg-type]
+        ),
+        scanning=False,
+        finish_timeout_s=120.0,
+    )
+    said = "the message the worker kept." in lines
+    # A worker that stopped, had no model or could not write its store says why; a miss of
+    # any other kind leaves the message (a served model's check) unsaid.
+    assert said is (kind in ("stopped", "no-model", "store")), lines

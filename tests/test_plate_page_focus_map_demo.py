@@ -170,6 +170,9 @@ def make_rig(run_json: Path, tmp_path: Path) -> Iterator[Callable[..., Rig]]:
         page = PlatePage(stand, run_doc)
         opened.append((page, stand))
         view = PlatePageView(page)
+        # The scan alone: these tests compare the kept copy with the run document as the scan
+        # left it, and a counting scan's `cells` (m5 §27.2 D3) writes after the copy is taken.
+        view.count_cells_check.value = False
         view.show_step("scan")
         view.refresh()
         view.tick()

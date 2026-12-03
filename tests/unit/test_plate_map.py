@@ -32,6 +32,7 @@ from bokeh.models import Circle, CustomJS, Rect
 
 from smc.ui.plate_drawing import (
     FieldShape,
+    MapCell,
     MapField,
     MapFlips,
     MapSide,
@@ -41,7 +42,12 @@ from smc.ui.plate_drawing import (
     plate_frame,
     well_frame,
 )
-from smc.ui.plate_map import MAP_FIGURE_NAME, WHOLE_PLATE_LABEL, PlateMap
+from smc.ui.plate_map import (
+    CELLS_COLOR,
+    MAP_FIGURE_NAME,
+    WHOLE_PLATE_LABEL,
+    PlateMap,
+)
 
 pytestmark = pytest.mark.filterwarnings(
     "error::DeprecationWarning", "error::PendingDeprecationWarning"
@@ -605,3 +611,43 @@ def test_importing_plate_map_loads_no_stand_module(tmp_path: Path) -> None:
     )
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout.strip().splitlines()[-1]) == []
+
+
+# --- the cells layer (m5 §27.2 D7) --------------------------------------------------
+
+
+def test_draw_cells_replaces_then_streams() -> None:
+    plate_map = PlateMap()
+    plate_map.draw(_drawing())
+    plate_map.draw_cells([MapCell(1.0, 2.0), MapCell(3.0, 4.0)], replace=True)
+    assert plate_map.cells_source.data == {"x": [1.0, 3.0], "y": [2.0, 4.0]}
+    # A stream adds the new cells to the end and keeps the others (FM-145: the new only).
+    plate_map.draw_cells([MapCell(5.0, 6.0)])
+    assert plate_map.cells_source.data == {"x": [1.0, 3.0, 5.0], "y": [2.0, 4.0, 6.0]}
+    plate_map.draw_cells([])
+    assert len(plate_map.cells_source.data["x"]) == 3
+    # A replace with none clears the layer; a redraw of the plate leaves it as it is.
+    plate_map.draw(_drawing())
+    assert len(plate_map.cells_source.data["x"]) == 3
+    plate_map.draw_cells([], replace=True)
+    assert plate_map.cells_source.data == {"x": [], "y": []}
+    assert plate_map.cells_renderer.glyph.fill_color == CELLS_COLOR
+
+
+def test_the_cells_layer_is_above_the_fields_and_below_the_route_and_the_cross() -> (
+    None
+):
+    plate_map = PlateMap()
+    plate_map.draw(_drawing())
+    sources = [
+        getattr(r, "data_source", None)
+        for r in plate_map.figure.renderers
+        if r.level == "glyph"
+    ]
+    cells = sources.index(plate_map.cells_source)
+    assert sources.index(plate_map.fields_source) < cells
+    assert sources.index(plate_map.imaged_source) < cells
+    assert cells < sources.index(plate_map.route_source)
+    assert cells < sources.index(plate_map.stage_source)
+    # No hover: a dot says nothing of its own (D7), and the wells' hover stays the wells'.
+    assert plate_map.cells_renderer not in plate_map.hover.renderers

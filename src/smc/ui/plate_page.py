@@ -39,6 +39,7 @@ import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -57,6 +58,7 @@ from smc.hardware.capabilities import (
 from smc.plugins.presets import PresetError, PresetExistsError
 from smc.plugins.slots import IMAGE_SIDES
 from smc.plugins.slots.plate import PlateOrientation
+from smc.ui import controller as controller_module
 from smc.ui.controller import (
     CALIBRATE_FIELDS,
     NOT_CONNECTED,
@@ -81,6 +83,8 @@ from smc.ui.guide import (
     CALIBRATE_LEAD,
     CALIBRATION_HOW_WINDOWS_NOTE,
     CELL_FOCUS_WORDS,
+    COUNT_CELLS_DRY,
+    COUNT_CELLS_LABEL,
     COVERAGE_WORDS,
     DRY_RUN_NO_FRAME,
     END_LIVE_LABEL,
@@ -140,6 +144,7 @@ from smc.ui.guide import (
     chain_line,
     colour_bar_title,
     continue_label,
+    count_cells_note,
     drive_image_note,
     error_words,
     field_source_line,
@@ -151,6 +156,7 @@ from smc.ui.guide import (
     image_sides_note,
     known_text,
     lay_out_wait,
+    live_cells_lines,
     map_title,
     needs_calibration,
     objective_in_place_line,
@@ -198,13 +204,16 @@ from smc.ui.guide import (
 )
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX, ImageView
 from smc.ui.plate_drawing import (
+    MAP_CELLS_UP_TO,
     FieldShape,
+    MapCell,
     MapField,
     MapFlips,
     MapSide,
     MapStop,
     MapWell,
     PlateDrawing,
+    cells_title,
 )
 from smc.ui.plate_map import PlateMap
 from smc.ui.selection import (
@@ -705,6 +714,27 @@ def _panel_escapes_str() -> bool:
     return _method_escapes(pn.pane.Str._transform_object)
 
 
+def _live_cells_text(status: PageStatus | None) -> str:
+    """The Scan screen's counts of the cells found as the scan goes, or why the latest scan counted none (m5 §27.2 D5).
+
+    The latest worker's lines while the page keeps one, else ``live_off``, else nothing. The
+    bound said for the finish is the controller's, read at each call as the controller reads
+    it. Plain text for a ``TextPane``: a model's message is data (FM-139).
+    """
+    if status is None:
+        return ""
+    live = status.live
+    if live is None:
+        return status.live_off
+    return "\n".join(
+        live_cells_lines(
+            live.snapshot,
+            scanning=live.scanning,
+            finish_timeout_s=controller_module.LIVE_FINISH_TIMEOUT_S,
+        )
+    )
+
+
 def _wrapped_text(
     text: str = "",
     extra: dict[str, str] | None = None,
@@ -1010,6 +1040,17 @@ class PlatePageView:
         # the run document's record. Per view (D6, FM-151): another tab draws its own.
         self._status: PageStatus | None = None
         self._imaged_drawn: int | None = None
+        # The cells on the map (m5 §27.2 D7), per view (FM-151): the generation of the worker
+        # whose cells the layer holds and how far they were asked for (``cells_since``'s index)
+        # and drawn, or the end of the cells record whose file the layer holds. ``None`` for
+        # neither. The dry run the check was last drawn for (the first tick draws it).
+        self._cells_generation: int | None = None
+        self._cells_index = 0
+        self._cells_drawn = 0
+        self._cells_from_file: datetime | None = None
+        self._count_cells_dry: bool | None = None
+        # The worker whose scan's end this view has redrawn for while its counting went on.
+        self._scan_ended_drawn: int | None = None
         # The Results screen (m5 §17.11): the rows the last redraw drew and the tools it
         # found left, so that a button's wait is drawn from what the rows said and not from
         # a second reading, and how many tools of the chain the tick last saw ended. All
@@ -1848,6 +1889,17 @@ class PlatePageView:
         self.scan_button = pn.widgets.Button(label="Start the scan", color="primary")
         self.scan_wait_text = _wrapped_text()
         self.scan_wait_text.visible = False
+        # The cells counted as the scan goes (m5 §27.2 D1): under *Start the scan* and its wait
+        # line, which stay where §25 left them, checked when the view is built; in a dry run it
+        # is disabled and unchecked. The line under it says the pairs the click will pass, and
+        # is drawn with the screen, never on the tick. The counts go under the progress lines.
+        self.count_cells_check = pn.widgets.Checkbox(
+            label=COUNT_CELLS_LABEL, value=True
+        )
+        self.count_cells_note = _wrapped_text()
+        self.count_cells_note.visible = False
+        self.live_cells_text = _wrapped_text()
+        self.live_cells_text.visible = False
         # Before the click: the scan's ``autofocus`` field wants a lock the stand does not
         # have (m5 §20 D3). A note and never a wait: *Start the scan* stays as it is.
         self.scan_lock_text = _wrapped_text()
@@ -2466,7 +2518,11 @@ class PlatePageView:
                 *self._scan_focus_region(),
                 self.scan_button,
                 self.scan_wait_text,
+                # The lock note stays beside the wait it qualifies (m5 §20 D3); the check that
+                # counts the cells comes under both (§27.2 D1).
                 self.scan_lock_text,
+                self.count_cells_check,
+                self.count_cells_note,
                 self.scan_replaces_text,
                 self.scan_end_text,
                 self.scan_continue_button,
@@ -2476,6 +2532,7 @@ class PlatePageView:
                 self.scan_dry_note,
                 self.scan_progress,
                 self.scan_progress_text,
+                self.live_cells_text,
                 self.scanned_block,
                 self.scan_card,
             ],
@@ -3149,9 +3206,13 @@ class PlatePageView:
         """Run a tool with what the page fills and the fields the operator typed."""
 
         def run() -> None:
-            self.page.run(
-                plugin, [*self.page.page_params(plugin), *self._typed(plugin)]
-            )
+            pairs = [*self.page.page_params(plugin), *self._typed(plugin)]
+            if plugin == "scan":
+                # *Start the scan* and the expert view's *Run scan* both come here: each counts
+                # the cells while the check is on (m5 §27.2 D2).
+                self.page.run(plugin, pairs, count_cells=self._count_cells())
+            else:
+                self.page.run(plugin, pairs)
 
         self._try(run)
         self.tick()
@@ -3207,6 +3268,22 @@ class PlatePageView:
         """What *Start the scan* sends: the page's pairs and the scan's typed fields, read at the click."""
         return [*self.page.page_params("scan"), *self._typed("scan")]
 
+    def _cells_pairs(self) -> list[str]:
+        """The pairs *Run all that are left* would give ``cells`` now: the page's and the typed fields' (m5 §27.2 D2).
+
+        A page pair that cannot be made is no page pair here: the cells settings never
+        refuse the scan, and the ``cells`` stage after it says its own refusal.
+        """
+        try:
+            page = self.page.page_params("cells")
+        except ValueError:
+            page = []
+        return [*page, *self._typed("cells")]
+
+    def _count_cells(self) -> list[str] | None:
+        """``count_cells`` of a run of the scan: the cells pairs while the check is on, ``None`` otherwise (m5 §27.2 D2)."""
+        return self._cells_pairs() if self.count_cells_check.value else None
+
     def on_scan_continue(self) -> None:
         """*Continue the scan*: the runner's resume of the scan's checkpoint, with what *Start the scan* would send (m5 §17.12 D17).
 
@@ -3214,7 +3291,14 @@ class PlatePageView:
         the stop are its refusal, said as the outcome. The page adds none of its own (D17), but
         the controller refuses it while the stand is halted, as the button's wait says.
         """
-        self._try(lambda: self.page.run("scan", self._scan_pairs(), resume=True))
+        self._try(
+            lambda: self.page.run(
+                "scan",
+                self._scan_pairs(),
+                resume=True,
+                count_cells=self._count_cells(),
+            )
+        )
         self.tick()
 
     def on_scan_again(self) -> None:
@@ -3240,7 +3324,14 @@ class PlatePageView:
         if armed_at is not None and self._clock() - armed_at < SCAN_AGAIN_MIN_AGE_S:
             return
         self._again_armed = None
-        self._try(lambda: self.page.run("scan", self._scan_pairs(), afresh=True))
+        self._try(
+            lambda: self.page.run(
+                "scan",
+                self._scan_pairs(),
+                afresh=True,
+                count_cells=self._count_cells(),
+            )
+        )
         self.tick()
 
     def on_measure_time(self) -> None:
@@ -3660,6 +3751,8 @@ class PlatePageView:
         self._draw_scan_command()
         self._draw_result_lines()
         self._draw_result_commands()
+        # The line under *Count the cells as the scan goes* names the cells fields (m5 §27.2 D1).
+        self._draw_count_cells()
 
     def _actual(self) -> dict[str, dict[str, str]]:
         """What every tool's fields hold now, by tool and key."""
@@ -3748,11 +3841,16 @@ class PlatePageView:
         # tick reads nothing new (FM-145). The status is kept for ``refresh()``, which
         # redraws the same texts from the view it has just read and never reads the stand.
         self._status = status
+        if status.dry_run != self._count_cells_dry:
+            # The first tick: the check and its line need the page's dry run, which only a
+            # status says (m5 §27.2 D1). Never again on a tick: a page's dry run is fixed.
+            self._draw_count_cells()
         self._guarded(self._draw_wells_screen, status)
         self._guarded(self._draw_scan_screen, status)
         self._guarded(self._draw_offsets, status)
         self._draw_results_screen(status)
         self._draw_imaged(status)
+        self._guarded(self._stream_cells, status)
         # How many tools of a chain have ended since the last tick (per view, D6): a tool's
         # end inside a chain changes the run document with no activity ending, so the rows
         # are read again for it (m5 §17.11.2). A chain that is gone, or a new one, is no end.
@@ -3790,6 +3888,18 @@ class PlatePageView:
         if previous is not None and status.running is None:
             # The end of a run, a chain's last tool included: one redraw covers the end the
             # chain's count also reports in the same tick.
+            self.refresh()
+        elif (
+            status.running is not None
+            and status.live is not None
+            and not status.live.scanning
+            and status.live.generation != self._scan_ended_drawn
+        ):
+            # A counting scan's stage has ended and the activity is the counting's (m5 §27.2
+            # D3): the scan's record is written, and the Scan screen must say this scan's end,
+            # not the end and the result line of the one it replaced, for the minutes the
+            # finish and `cells` take (FM-244). Once per worker, whichever tick sees it first.
+            self._scan_ended_drawn = status.live.generation
             self.refresh()
         elif chain_moved or self._shared_state() != self._seen_state:
             # Another tab chose wells or a plate, or took a capture: the controller is
@@ -4034,6 +4144,7 @@ class PlatePageView:
         self._draw_offsets_view()
         self._draw_commands()
         self._draw_buttons()
+        self._draw_count_cells()
         if self._status is not None:
             # Before the first tick there is no status; that tick draws both screens.
             self._guarded(self._draw_wells_screen, self._status)
@@ -4177,6 +4288,9 @@ class PlatePageView:
         if self._running == "scan":
             drawing = replace(drawing, imaged=self._imaged_fields)
         self._imaged_fields = drawing.imaged
+        thinned = self._draw_cells_layer()
+        if thinned:
+            drawing = replace(drawing, title=f"{drawing.title}{thinned}")
         self.plate_map.draw(drawing)
         # Where the wells are drawn is only as good as the registration: the title says which
         # map it is (m5 §15 D4), wrapped above the figure, whose own title is hidden.
@@ -4185,6 +4299,87 @@ class PlatePageView:
         # relabels it now, from the position last drawn, and reads nothing (FM-145). After the
         # frame: the label's side is the frame's (D16).
         self._draw_cross(self._cross_xy)
+
+    def _draw_cells_layer(self) -> str:
+        """The map's cells on a redraw (m5 §27.2 D7): the file's, the worker's, or none; what the title adds.
+
+        The cells file's merged cells when ``cells`` is usable and ended after the latest worker
+        started (or there is none), replaced once per record and thinned (the title then says
+        ``1 in <k>``); else the worker's, streamed by the tick from the start of a new
+        generation; else none. ``map_cells()`` reads the file once for every session (FM-151),
+        and only here, never on a tick (FM-145). The worker is the last tick's: a redraw reads
+        no status of its own.
+        """
+        status = self._status
+        live = None if status is None else status.live
+        found = self.page.map_cells()
+        if found is not None and (live is None or found.ended_utc > live.started_utc):
+            if self._cells_from_file != found.ended_utc:
+                self.plate_map.draw_cells(found.cells, replace=True)
+                self._cells_from_file = found.ended_utc
+            self._cells_generation = None
+            return cells_title(found.total, found.every)
+        if self._cells_from_file is not None or (
+            live is None and self._cells_generation is not None
+        ):
+            self.plate_map.draw_cells((), replace=True)
+            self._cells_from_file = None
+            self._cells_generation = None
+        if live is not None:
+            self._stream_cells(status)
+        return ""
+
+    def _stream_cells(self, status: PageStatus | None) -> None:
+        """The worker's new cells onto the map, on the tick: the new ones only, up to ``MAP_CELLS_UP_TO`` (m5 §27.2 D7).
+
+        A new generation clears the layer first; a worker that is gone (a plain scan, *Refresh*)
+        clears what it drew. A layer the cells file filled and that is newer than the worker is
+        left alone. The cells are the worker's, not merged across fields (FM-145: O(new)).
+        """
+        live = None if status is None else status.live
+        if live is None:
+            if self._cells_generation is not None:
+                self.plate_map.draw_cells((), replace=True)
+                self._cells_generation = None
+            return
+        if (
+            self._cells_from_file is not None
+            and self._cells_from_file > live.started_utc
+        ):
+            return
+        if live.generation != self._cells_generation:
+            self.plate_map.draw_cells((), replace=True)
+            self._cells_from_file = None
+            self._cells_generation = live.generation
+            self._cells_index = 0
+            self._cells_drawn = 0
+        if self._cells_drawn >= MAP_CELLS_UP_TO:
+            return
+        cells, self._cells_index = self.page.live_cells_since(
+            live.generation, self._cells_index
+        )
+        room = MAP_CELLS_UP_TO - self._cells_drawn
+        new = [MapCell(cell.x_um, cell.y_um) for cell in cells[:room]]
+        if new:
+            self.plate_map.draw_cells(new)
+            self._cells_drawn += len(new)
+
+    def _draw_count_cells(self) -> None:
+        """The check *Count the cells as the scan goes* and its line, drawn with the screen (m5 §27.2 D1).
+
+        In a dry run the check is disabled and unchecked and the line says that a dry run takes
+        no frame; otherwise the line names the pairs the click would pass. Never on a tick but
+        the first, which is the first to know the page's dry run.
+        """
+        status = self._status
+        self._count_cells_dry = None if status is None else status.dry_run
+        if status is not None and status.dry_run:
+            self.count_cells_check.value = False
+            self.count_cells_check.disabled = True
+            self._say(self.count_cells_note, COUNT_CELLS_DRY)
+            return
+        self.count_cells_check.disabled = False
+        self._say(self.count_cells_note, count_cells_note(self._cells_pairs()))
 
     def _draw_problems(self) -> None:
         self.problems_text.object = "\n".join(
@@ -5152,6 +5347,7 @@ class PlatePageView:
         else:
             self._say(self.scan_progress_text, "")
         self.scan_progress.visible = shown
+        self._say(self.live_cells_text, _live_cells_text(status))
         # The result line of the scan before is not drawn while a new one goes (D17).
         summary = None if view is None or scanning else view.scanned
         lines: list[str] = []
