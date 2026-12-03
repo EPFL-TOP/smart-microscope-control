@@ -255,6 +255,10 @@ def _translated(
         for ref in dump["refs"]
     ]
     dump["objective"] = objective
+    # The Z was read under the registration's objective, and the plate is labelled
+    # with the other one now: the plate would carry a focus it was never read at
+    # (FM-216). Z is compared with, never moved to (m2 §13.2), so none is carried.
+    dump["focus_z_um"] = None
     return PlateResult.model_validate(dump)
 
 
