@@ -103,9 +103,11 @@ _PLAN = re.compile(r"`/plan\s+(\d+)`")
 _DEVELOP = re.compile(r"`/develop\s+(\d+)`")
 _FEATURE = re.compile(r"`/feature\s+(\d+)`")
 _REVIEW = re.compile(r"`/review(?:\s+([^`]*))?`")
-# A session "with you" is the owner's: a subagent cannot talk to them.
+# A session "with you" is the owner's: a subagent cannot talk to them. `/idea` is one
+# by its nature (it converges with the lead), also on a line that names the plans it
+# leads to.
 _WITH_YOU = re.compile(r"\bwith you\b", re.IGNORECASE)
-_OWNER_COMMAND = re.compile(r"`/(?:hardware-session|adr|point)\b")
+_OWNER_COMMAND = re.compile(r"`/(?:hardware-session|adr|idea|point)\b")
 _COMMAND = re.compile(r"`/[\w-]+(?:\s[^`]*)?`")
 _MODEL = re.compile(r"\b(opus|sonnet|haiku)\b", re.IGNORECASE)
 

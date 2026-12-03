@@ -246,6 +246,19 @@ def test_a_session_with_you_is_the_owners() -> None:
     assert kinds == ["owner"] * 5 + ["plan", "owner"]
 
 
+def test_an_idea_session_is_the_owners_even_beside_the_plans_it_leads_to() -> None:
+    # /idea converges with the lead, which a subagent cannot do. A step that names on
+    # the same line the plan it leads to would read as a `/plan` a lane may start: the
+    # plan would be written before the idea's form is chosen.
+    lanes = _parse(
+        "**S1 — who**",
+        "S1.1 `/idea 733` (Opus)",
+        "S1.2 `/idea 733` (Opus), then `/plan 733` for the issues it names",
+        "S1.3 `/idea 733 check` (Opus) once `/develop 741` is merged",
+    )
+    assert [step.segments[0].kind for step in lanes["S1"]] == ["owner"] * 3
+
+
 def test_after_names_the_steps_it_waits_for() -> None:
     lanes = _parse(
         "**S1 — after**",

@@ -749,6 +749,72 @@ def test_a_lane_note_is_not_an_owner_note(point, monkeypatch, capsys) -> None:
     assert "Lane" not in notes
 
 
+def test_an_idea_brief_gives_the_point_its_open_decision_and_its_next_lines(
+    point, monkeypatch, capsys
+) -> None:
+    # /idea ends a conversation with the lead; the next /point places what it asked
+    # for in lanes. A brief that the point skipped, as it skips a Plan, would leave the
+    # lead to remember its commands.
+    idea = {
+        **_issue(733, "design: a simple tool", []),
+        "comments": [
+            _c(
+                "## Idea (design session, 2026-12-03)\n\n"
+                "**For**: a lab member alone at the stand\n"
+                "**Open decision**: `/adr the operator's tool` \N{EM DASH} a second page\n"
+                "**Build**:\n- #801 \N{EM DASH} the skeleton\n\n"
+                "**Next**:\n- `/adr the operator's tool` (Opus), with you\n"
+                "- `/plan 801` (Opus)\n",
+                "2026-12-03T10:00:00Z",
+            )
+        ],
+    }
+    monkeypatch.setattr(point, "gh_json", _canned([], [idea], []))
+    monkeypatch.setattr(sys, "argv", ["point.py", "--since", "2026-12-01"])
+    assert point.main() == 0
+    notes = (
+        capsys.readouterr().out.split("## Since the last point")[1].split("\n## ")[0]
+    )
+    assert "- #733 idea, Open decision: `/adr the operator's tool` - a second page" in (
+        notes
+    )
+    assert "- #733 idea, Next: `/adr the operator's tool` (Opus), with you" in notes
+    assert "- #733 idea, Next: `/plan 801` (Opus)" in notes
+    assert "#733 note (" not in notes
+    assert "the skeleton" not in notes
+
+
+def test_an_idea_check_gives_the_point_its_verdict_and_what_is_left(
+    point, monkeypatch, capsys
+) -> None:
+    # The check's header starts like the brief's: read as a brief it would have no
+    # Next line, and what is left to build would reach no Point.
+    idea = {
+        **_issue(733, "design: a simple tool", []),
+        "comments": [
+            _c(
+                "## Idea check (design session, 2026-12-20)\n\n"
+                "**Measure**:\n- plate to list in 10 min \N{EM DASH} not met: 14 min\n\n"
+                "**Verdict**: another round\n"
+                "**Left**:\n- #812 \N{EM DASH} the registration still asks for a click\n",
+                "2026-12-20T10:00:00Z",
+            )
+        ],
+    }
+    monkeypatch.setattr(point, "gh_json", _canned([], [idea], []))
+    monkeypatch.setattr(sys, "argv", ["point.py", "--since", "2026-12-01"])
+    assert point.main() == 0
+    notes = (
+        capsys.readouterr().out.split("## Since the last point")[1].split("\n## ")[0]
+    )
+    assert "- #733 idea check, Verdict: another round" in notes
+    assert (
+        "- #733 idea check, Left: #812 - the registration still asks for a click"
+        in notes
+    )
+    assert "nothing new" not in notes
+
+
 def test_an_unheaded_comment_is_a_note_named_by_its_author(
     point, monkeypatch, capsys
 ) -> None:
