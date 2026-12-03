@@ -3,7 +3,8 @@
 
 - **Status**: design for issues #5, #6, #7, #8, #9, #10, #11, #30 and #54
   (§13, added 2026-09-23, revised 2026-09-24; §9 revised 2026-09-30;
-  §8 revised 2026-10-01 and 2026-10-07)
+  §8 revised 2026-10-01 and 2026-10-07; §8's replay stand added
+  2026-12-03, #741)
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: this document is the contract between issues that are built in
   parallel. Names, module paths and signatures below are fixed; an executor
@@ -57,6 +58,7 @@ src/smc/
     fixtures.py        pytest plugin: demo_core, demo_microscope, fake_*  #9
     synthetic.py       PlateSample renderer + SampleCamera               #10
     sample_stand.py    [sample] of a profile: the demo-sample stand      #260
+    replay_stand.py    [replay] of a profile: a recorded run's frames    #741
   cli.py               (exists) + profiles/devices/stage/z/snap/discover  #11 #30
 tests/
   conftest.py          loads smc.testing.fixtures (which adds --profile) and pytester
@@ -1424,6 +1426,292 @@ through the `Executor`), and a profile with `[sample]` over a library
 other than `DemoCamera` is refused and leaves no core loaded; through the
 CLI, `smc snap -p <demo-sample.toml>` writes a plastic frame where
 `-p demo` writes the demo camera's; `smc doctor` prints the sample lines.
+
+### The replay stand (`smc/testing/replay_stand.py`, #741)
+
+The demo-sample stand images a synthetic plate. A **replay stand** is the
+demo stand whose camera serves the frames of recorded runs, at the stage
+positions they were taken at, so that the page, `scan`, `cells`, a
+selection algorithm or a future acquisition loop runs on real frames with
+no microscope. It is the demo-sample stand's pattern with another source
+of pixels: a profile with a `[replay]` table, installed by
+`Microscope.from_core`, over the demo configuration only, reached by
+`smc ui plate -p replay-<set>`, `smc run <tool> -p …` and a notebook alike.
+Nothing outside `smc.hardware` and `smc.testing` learns that the stand is
+a replay: the run document records the profile's name on every stage, and
+`smc doctor` says what the frames are. `smc.ui` reads no `[replay]` (it
+reads `[sample]` for the known references of §8.2 of m5; a replay has
+none, so the page asks for captures as on a stand).
+
+**Measured 2026-12-03** (pymmcore-plus 0.18.1, numpy 2.5.3, tifffile
+2026.9.20, pydantic 2.13.5, Python 3.13.0), on throwaway scripts that are
+not committed, over the demo configuration and session 7's plate 1
+(`local/scans/2026-12-01`, not in git):
+- The demo's XY stage reaches the recording's coordinates: (−31 132.4,
+  11 439.1) reads back (−31 132.395, 11 439.105) and (−36 727.4,
+  −17 837.5) reads (−36 727.395, −17 837.505). A move of 37 mm from the
+  origin exceeds MMCore's 5 s default (`Velocity` 10): the profile's
+  `device_timeout_ms = 60000`, as on demo-sample.
+- The demo's Z stage (`DStage`) refuses every position beyond **±300 µm**
+  (bisected: 299.998), with no property to widen it. The recording's Z is
+  4 196 to 4 204 µm at 10× and 4 221.2 to 4 221.4 µm at 40×.
+- The demo turret (`Objective`, `DObjective`) has 6 positions and opens at
+  state 1. `defineStateLabel` relabels a position; a label already held
+  by another position **corrupts the map** (`getStateLabels` then raises
+  "Cannot get position label at index 1"), so every position is first
+  given a temporary label and then its own. After a relabel the label of
+  the current state reads back at once; the demo's pixel-size presets are
+  bound to its labels (`Res10x` to `Nikon 10X S Fluor`), so under any other
+  label `getPixelSizeUm()` reads 0.0.
+- Session 7's two scans: 10× (`run-10x.json`, `2-Plan Fluor 10x`, 218
+  frames of B5 and C5, 1.1255 µm per pixel, 1 412 × 1 412, the camera
+  turned 178.46°) and 40× (`run.json`, `3-Plan Apo LmbdD0.25 40x`, 169
+  frames of C5, 0.2776 µm per pixel). The 10× grid covers each well to
+  ±8 128 µm along the axes, the well's radius being 7 830 µm. A frame's
+  recorded position (the readback) lies **0.10 µm** from its plan's target
+  at the median, **0.33 µm** at most (both scans); the nearest two frames
+  of a scan are 1 466 µm (10×) and 362 µm (40×) apart.
+- A recorded frame reads in 1.9 ms (4 MB, uint16) and four are composed by
+  slicing in 6 ms; the synthetic sample's FFT blur (`_gaussian_blur`) on a
+  1 412 × 1 412 frame padded by 4σ (reflect) takes 35 to 71 ms for σ from 1
+  to 32 px. The demo camera's own snap takes 12 ms.
+
+```python
+# smc/hardware/profile.py (the profile cannot import smc.testing)
+class ReplaySection(_Section):
+    # Run documents whose `scan` frames are replayed, as typed; a relative
+    # one follows the profile file (Profile.replay_runs()). At least one.
+    runs: tuple[str, ...]
+    # (0, 100]: a position this close to a recorded frame's gets it as recorded
+    match_um: float = 1.0
+    z_origin_um: float | None = None  # finite, |v| <= 1e6; None: the median recorded Z
+    # [0, 1000]: this close to a frame's recorded Z, the frame is served sharp
+    z_tolerance_um: float = 10.0
+
+
+class Profile:
+    sample: SampleSection | None = None
+    replay: ReplaySection | None = None  # after `sample`: its validator reads it
+
+    # One rule for every path in the profile (_resolve_entry).
+    def replay_runs(self) -> tuple[Path, ...]: ...
+
+
+# smc/testing/replay_stand.py
+@dataclass(frozen=True, slots=True)
+class ReplayFrame:
+    run: str  # the run document as [replay] names it, never resolved (FM-50)
+    scan: Scan  # smc.data's: Scan.image(frame) reads and checks the file
+    frame: ScanFrame
+
+
+@dataclass(frozen=True, slots=True)
+class ReplayObjective:
+    objective: str
+    pixel_size_um: float
+    matrix_um_per_px: Matrix2
+    image_shape_px: tuple[int, int]
+    wells: tuple[str, ...]  # in the order first recorded
+    frames: tuple[ReplayFrame, ...]  # in `runs` order, then each scan's order
+
+
+@dataclass(frozen=True, slots=True)
+class ReplaySet:
+    runs: tuple[str, ...]  # as typed
+    objectives: Mapping[str, ReplayObjective]  # in the order first recorded
+    match_um: float
+    # The section's, or the median recorded Z (0.0 when no frame has one).
+    z_origin_um: float
+    z_tolerance_um: float
+
+
+# A frame the recording does not cover; the camera raises HardwareError from it.
+class ReplayGap(Exception): ...
+
+
+# A ProfileError on every refusal, naming the run as typed.
+def load_replay_set(profile: Profile) -> ReplaySet: ...
+# Pure: the frame at (x_um, y_um), and the nearest recorded frame.
+def compose(
+    objective: ReplayObjective,
+    x_um: float,
+    y_um: float,
+    *,
+    match_um: float,
+    read: Callable[[ReplayFrame], npt.NDArray[Any]],
+) -> tuple[npt.NDArray[Any], ReplayFrame]: ...
+def label_turret(core: CMMCorePlus, objectives: Sequence[str]) -> None: ...
+def replay_lines(replay: ReplaySet) -> tuple[str, ...]: ...
+
+
+class ReplayCamera:  # implements Camera
+    replay: ReplaySet
+
+    def __init__(
+        self, microscope: Microscope, replay: ReplaySet, inner: Camera
+    ) -> None: ...
+
+
+def install_replay(microscope: Microscope, replay: ReplaySet) -> ReplayCamera: ...
+```
+
+**Where it lives (question 1).** In `smc.testing`, as the demo-sample
+stand, not as a backend: everything a replay needs but the pixels (the
+stages, the turret, the guards, the lock, the halt, dry run) is the demo
+configuration's, and the backends are for hardware (ADR-0002, ADR-0007).
+The profile reaches it: `[replay]` is optional, refused with a
+`micromanager.config` other than `""` (recorded frames over a real stage
+would look like a working stand) and refused with a `[sample]` (both
+replace the camera's pixels), each a `field_validator` on `Profile.replay`
+located at `replay`, as `_sample_only_on_the_demo` is. Its numbers refuse a
+boolean (`_no_boolean`) and a value that is not finite or is out of the
+bounds above (FM-32). The paths are checked when the stand opens, not when
+the profile loads: a replay profile in `profiles/` loads (and is listed)
+on a machine that does not hold the recording. `_resolve_entry` takes the
+full dotted key for its messages (`micromanager.config`,
+`replay.runs[1]`).
+
+**The set (question 6).** A replay set is the `scan` records of the run
+documents `runs` names, read with `smc.data.load_scan` as they were written
+and where they lie: never copied, converted or committed (`local/`, the lab
+share). `load_scan`'s refusals stand (a scan not `done`, stale, a dry run,
+an unreadable document) and become `ProfileError`s that name the run as
+typed. The frames are grouped by the scan's `objective`; a scan whose
+objective is `None` is refused (its frames could not be told apart from
+another objective's). Two scans of one objective must have the same
+`image_shape_px` and matrices whose entries differ by at most 1e-3 times
+the largest entry; otherwise they are two cameras and the set is refused,
+naming both runs. Only the scans' frames are replayed: the frames of
+`plate-walls`, `camera-calibration`, the wall walks and the cell-focus
+sweeps are not. A test gets a small set by recording one: a
+`plate-registration`, `scan-plan` and `scan` on the demo-sample stand into
+a temporary folder (the fixture `replay_set`), which is also the case where
+a replayed chain must give back the recorded frames exactly.
+
+**The turret.** `label_turret` runs in `from_core` **before** the facade
+resolves its roles, as the demo condenser loads (m2 §14.7): on the
+`DemoCamera` device labelled `Objective` it gives every position a
+temporary label `replay-<p>`, then the position in place (the demo opens at
+1) the first objective of the set, the next positions the next objectives
+in order (wrapping past the last position), and every position left
+`Empty-<p>`. More objectives than positions, or no such device, is a
+`ProfileError`. It sets labels and moves nothing, so it runs in a dry run
+too. The objective in place at open is therefore the first one recorded,
+and a turn to another recorded objective serves that objective's frames.
+The profile's `[camera] pixel_size_um` may name the recorded objectives;
+an entry that differs from the recording's pixel size by more than 0.1 %
+is refused at open (the turret's `pixel_size_um(label)` and the camera's
+would disagree); an absent one is unknown (0.0), as on any stand.
+
+**What a position returns (question 2).** `compose` takes the frames of
+the objective in place, nearest first by the distance from their recorded
+position to the request (ties: the earlier in `frames`). A frame within
+`match_um` is returned whole, as recorded, and nothing else is read: the
+default 1.0 µm is three times the largest readback-to-target distance
+measured (0.33 µm) and far below the nearest two frames (362 µm), so a
+replayed scan of the recorded fields gets the recorded pixels. Otherwise
+the frame is cut from the recorded ones: since all of them come from one
+camera with one matrix, a frame at `p` is a frame at `q` translated by
+`pixel_of_stage`'s `M⁻¹ (p − q)` pixels, rounded to whole pixels, so no
+pixel is interpolated or invented; each pixel comes from the nearest frame
+that has it (painted nearest first). The placement error is at most half a
+pixel. **A frame with any pixel that no recorded frame covers is refused**
+(`ReplayGap`, then `HardwareError` at the snap) with the position, the
+objective, the share covered and the wells the set holds at that
+objective: half a recorded frame next to an invented fill would show an
+edge that is not on the plate, and a tool would read it (a wall finder
+does). So a live view, a calibration or a wall walk works where the
+recording covers its frames whole, and is refused elsewhere: a replay is a
+map of what was recorded, not a plate.
+
+**Z and focus (question 3).** One plane per field is recorded. The demo's
+Z reaches ±300 µm only, so the replay's Z is the recording's minus
+`z_origin_um` (default: the median recorded Z, so the stand opens in
+focus), and the results record the demo's Z; `smc doctor` says so. A frame
+is served sharp within `z_tolerance_um` of its recorded Z (default 10 µm,
+which covers the 8 µm spread of session 7's 10× Z, so every recorded
+frame is served unchanged at the open's Z); beyond it, it is blurred by the
+synthetic sample's rule on the excess, σ = min((|Δz| − tolerance) / 10,
+`MAX_BLUR_PX`) pixels, labelled *assumed* in the doctor's lines. The blur
+uses the nearest frame's Z for the whole composed frame, pads by 4σ with
+reflection, and rounds and clips back to the recorded dtype. A frame with
+no recorded Z is never blurred: its Z is unknown, not guessed. A focus
+sweep on a replay therefore finds the recorded plane, within the
+tolerance, and nothing sharper: no Z-stack is recorded today.
+`smc.testing.synthetic` exposes its blur as `gaussian_blur` for this.
+
+**The camera.** `ReplayCamera` keeps the demo camera (`inner`) as
+`StandSampleCamera` does: `snap()` calls `inner.snap()` first, so the halt,
+the motion guard, the lock and dry run apply as on any stand, then reads
+the turret's label, the XY position and Z, and returns `compose` at that
+position, blurred when the Z says so. Held weakly (FM-92). Under an
+objective the set does not hold, `snap()` raises `HardwareError` naming the
+objectives it holds, and `image_shape()` and `pixel_size_um()` are
+`inner`'s; under one it holds, they are the recording's (`image_shape_px`,
+`pixel_size_um`): a frame and its shape never disagree (FM-73), and the
+pixel size is the stand's own, not the demo's. A file that cannot be read
+(`DatasetError`) is a `HardwareError` naming the frame and the run.
+`exposure_ms`, `set_exposure_ms` and `bit_depth` are `inner`'s: the
+exposure, the binning and the time do not change the frames.
+`install_replay` refuses, as `install_sample`, a camera that is not
+`DemoCamera`'s, puts the camera in with `Microscope.override(Camera, …)`
+and logs at INFO that the frames are replayed from the set's runs.
+`from_core` loads the set, labels the turret, builds the facade and
+installs the camera; any failure closes the core (before the facade
+exists) or the facade (after), keeps the refusal (FM-49) and raises it.
+
+**Time and faithfulness (questions 4 and 5).** Not in this build: a
+replayed time lapse, a decision rule run on the past and compared with what
+was acquired, and the stand's timings (a move and a snap take the demo's
+time; `timing`'s records are not replayed). They need a recorded time
+lapse, which smc's own acquisition loop (#556) will write; they are #757.
+`/ui-check` on a replay set is #756. What is faithful: every guard and refusal of
+the layer (the demo's `Executor`), the recorded pixels at the recorded
+positions, the recorded pixel size, shape and camera matrix, and the
+refusals of the recording itself (a frame not covered, a file not read).
+What is deliberately not: the exposure, the binning, the light, the
+condenser, the autofocus (the demo's, which measures nothing), and any
+optics between two recorded planes.
+
+**What the operator sees.** `smc doctor -p <replay profile>` prints
+`replay_lines(replay)` after the role table, ASCII but `µ` (FM-20), never
+as markup (FM-36), the runs as typed (FM-50):
+
+```text
+Replay: 387 recorded frames from local/scans/2026-12-01/run-10x.json, local/scans/2026-12-01/run.json
+  '2-Plan Fluor 10x': 218 frames of B5, C5, 1.1255 µm per pixel, 1412 x 1412
+  '3-Plan Apo LmbdD0.25 40x': 169 frames of C5, 0.2776 µm per pixel, 1412 x 1412
+  frames are recorded, not imaged: within 1 µm of a recorded position the frame is as recorded; elsewhere it is cut from recorded frames in whole pixels, and refused where any pixel was not recorded
+  Z is the recording's minus 4204.28 µm; within 10 µm of a frame's Z it is as recorded, beyond it is blurred (assumed); exposure, binning and time do not change the frames
+```
+
+**The data and the profiles.** `profiles/replay-2026-12-01.toml` replays
+session 7's plate 1 from `../local/scans/2026-12-01/run-10x.json` and
+`run.json` (relative to the profile, so only a checkout that holds the
+recording opens it; elsewhere the open is refused naming the file). It is
+`demo-sample.toml`'s tables without `[sample]`, with `[holder]` copied from
+`nikon-ti2.toml` (the recording's stage), `[camera] pixel_size_um` with the
+recording's two sizes, and `z_soft_limits_um = [-250.0, 250.0]`.
+
+**Tests.** The section's bounds and refusals (unit); `compose` on frames
+built in memory with a non-square shape and a turned, non-symmetric matrix
+(FM-73): a recorded position within `match_um` gives that frame
+unchanged, a position between two frames gives the right pixels of each
+(a known pattern, checked at both sides), a position half covered is a
+`ReplayGap` that names the share; `load_replay_set` refuses each case
+above; `label_turret` on the demo: the labels, the objective in place, a
+set whose first objective has a demo label already; `ReplayCamera` on
+the demo through the facade: a snap at every recorded position of the
+`replay_set` fixture returns the file's pixels exactly, a snap while halted
+is refused (it went through the `Executor`), a snap off the recording is a
+`HardwareError`, a Z beyond the tolerance blurs; the `replay` stand in the
+contract suite (`tests/contracts/conftest.py`), opened on the fixture's set
+with the stage on its centre field; a replayed chain (`plate-registration`
+with the recording's references, the same `scan-plan`, `scan`, `cells
+detector=blobs`) on the fixture's set finds the recording's counts per
+well, on the same frames; `smc doctor` prints the replay lines, and a
+profile whose recording is missing is refused at open naming the run as
+typed.
 
 ## 9. CLI — `smc/cli.py` (#11)
 
