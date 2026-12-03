@@ -29,9 +29,18 @@ recorded, and the decisions in it that keep a registration from lying:
   the operator engages it again on the sample. Nothing engages it. A switch-off
   that fails or does not hold fails the run before anything moves (FM-19); one
   that is off is left alone.
+* **The Z it ran at is recorded, when it is the operator's focus** (m3 §29 D2).
+  The operator focuses at the registration's objective before recording the wells,
+  and the walls are imaged in that plane: ``PlateResult.focus_z_um`` holds it, read
+  once after the switch-off and before the first move, so that a scan at another
+  objective can refuse a start above it. When the switch-off switched an autofocus
+  off, Z is where PFS held it (a search's or a stored offset's plane, FM-118,
+  FM-154), not a focus by eye: no Z is recorded. A Z that cannot be read, or is not
+  a number, is a WARNING and no Z: the registration does not need it (FM-104).
 * **Nothing moves to put something back** (FM-88): no return and no ``finally``
   that moves. On any exception a WARNING says where the stage was left. No Z,
-  turret or light is touched, and the autofocus only as above, never engaged.
+  turret or light is touched (Z is read, once), and the autofocus only as above,
+  never engaged.
 * **A halt is not a refusal** (FM-64): ``SafetyRefusedError`` from a move is a
   refusal that names the well and the side; ``MicroscopeHaltedError`` and
   ``MotionStoppedError`` are not ``SafetyRefusedError``s and pass unchanged.
@@ -46,7 +55,18 @@ from typing import TYPE_CHECKING
 import useq
 from pydantic import Field, field_validator
 
-from smc.hardware.capabilities import Autofocus, Camera, ObjectiveTurret, XYStage
+from smc.hardware.capabilities import (
+    Autofocus,
+    Camera,
+    ObjectiveTurret,
+    XYStage,
+    ZStage,
+)
+from smc.hardware.errors import (
+    HardwareError,
+    MicroscopeHaltedError,
+    MotionStoppedError,
+)
 from smc.plugins.api import PluginParams, RunContext
 from smc.plugins.errors import PluginRunError
 from smc.plugins.plate_registration.algorithm import (
@@ -307,6 +327,10 @@ class PlateWallsPlugin:
         # A stage still travelling from an earlier move reads a fraction of it.
         xy.wait()
         start = xy.position_um()
+        # Outside the `try`: nothing has moved, so no warning says where the stage
+        # was left, and a halt here is the halt's (FM-64). An autofocus this run
+        # switched off held Z where it was, so no focus by eye is recorded.
+        focus_z_um = None if off.switched else _read_registration_z(microscope, ctx)
         started = time.monotonic()
         where = Where()
         save_errors: list[str] = []
@@ -361,6 +385,7 @@ class PlateWallsPlugin:
             # The plate's own objective (m3 §18.1): the one the frames were taken
             # with, which `check_calibration` has already refused to be an empty position.
             objective=objective,
+            focus_z_um=focus_z_um,
             walls=WallImages(
                 objective=objective,
                 pixel_size_um=calibration.pixel_size_um,
@@ -373,6 +398,45 @@ class PlateWallsPlugin:
             ),
             assumed=tuple(assumed),
         )
+
+
+def _read_registration_z(microscope: Microscope, ctx: RunContext) -> float | None:
+    """The Z the registration runs at, read once; ``None`` when the stand has none or it cannot be read.
+
+    The operator focuses at this objective before recording the wells, so Z is the
+    plane the walls are imaged in (m3 §29 D2). The registration does not need it,
+    so a ``HardwareError`` or a read that is not a number leaves it unrecorded with
+    a WARNING instead of ending the run; ``MicroscopeHaltedError`` and
+    ``MotionStoppedError`` are ``HardwareError``s too and pass first (FM-64). Nothing
+    here moves (FM-88).
+    """
+    z_stage = microscope.get(ZStage)
+    if z_stage is None:
+        return None
+    cause: str | None = None
+    try:
+        z_um = z_stage.position_um()
+    except (MicroscopeHaltedError, MotionStoppedError):
+        raise
+    except HardwareError as exc:
+        cause = _one_line(exc)
+    else:
+        if math.isfinite(z_um):
+            return z_um
+        cause = f"Z read {z_um} µm"
+    ctx.logger.warning(
+        "%s could not read Z for the registration's focus (%s): a scan at another "
+        "objective will not check its start plane against it",
+        _NAME,
+        cause,
+    )
+    return None
+
+
+def _one_line(exc: BaseException) -> str:
+    """``<Type>: <first line of the message>``: a device's error, for a one-line text."""
+    lines = str(exc).splitlines()
+    return f"{type(exc).__name__}: {lines[0] if lines else ''}".rstrip()
 
 
 def _checked_refs(params: PlateWallsParams) -> tuple[WellRef, ...]:

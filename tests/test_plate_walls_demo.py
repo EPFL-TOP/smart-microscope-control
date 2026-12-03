@@ -48,6 +48,7 @@ from smc.hardware.capabilities import (
     ObjectiveOffset,
     ObjectiveTurret,
     XYStage,
+    ZStage,
 )
 from smc.hardware.errors import (
     CoreError,
@@ -3058,3 +3059,230 @@ def test_a_stop_after_the_switch_off_ends_stopped_and_not_failed_in_plate_walls(
     assert record.status is StageStatus.stopped
     assert af.engaged is False
     assert "engage" not in af.calls
+
+
+# ------------------- The Z the registration ran at: the operator's focus (m3 §29, #731)
+
+#: What the registration says when it cannot read Z: a WARNING, never a refusal.
+Z_UNREAD_WARNING = (
+    "plate-walls could not read Z for the registration's focus ({cause}): a scan at "
+    "another objective will not check its start plane against it"
+)
+
+
+class _Z:
+    """The stand's focus drive, except that a test makes ``position_um`` misbehave; the others delegate.
+
+    The sample camera reads Z through the stand at every frame, so the drive
+    misbehaves only until the camera has taken its first frame: the registration's
+    own read comes before it, and ``reads_before_a_frame`` counts that one.
+    ``raises`` is raised by such a read, ``reads_as`` replaces what it reads, and
+    ``moves`` counts what the run asked of the drive. It implements the seven
+    methods of ``ZStage``: ``Microscope.override`` refuses an implementation that
+    lacks one (a wrapper that delegates through ``__getattr__`` is refused).
+    """
+
+    def __init__(
+        self,
+        inner: ZStage,
+        camera: _Camera,
+        *,
+        raises: BaseException | None = None,
+        reads_as: float | None = None,
+    ) -> None:
+        self._inner = inner
+        self._camera = camera
+        self._raises = raises
+        self._reads_as = reads_as
+        self.reads_before_a_frame = 0
+        self.moves = 0
+
+    def position_um(self) -> float:
+        if self._camera.snaps == 0:
+            self.reads_before_a_frame += 1
+            if self._raises is not None:
+                raise self._raises
+            if self._reads_as is not None:
+                return self._reads_as
+        return self._inner.position_um()
+
+    def move_to_um(self, z_um: float, *, keep_autofocus: bool = True) -> float:
+        self.moves += 1
+        return self._inner.move_to_um(z_um, keep_autofocus=keep_autofocus)
+
+    def move_by_um(
+        self, dz_um: float, *, force: bool = False, keep_autofocus: bool = True
+    ) -> float:
+        self.moves += 1
+        return self._inner.move_by_um(dz_um, force=force, keep_autofocus=keep_autofocus)
+
+    def wait(self, timeout_s: float | None = None) -> None:
+        self._inner.wait(timeout_s)
+
+    def is_busy(self) -> bool:
+        return self._inner.is_busy()
+
+    def stop(self) -> None:
+        self._inner.stop()
+
+    def limits_um(self) -> Limits | None:
+        return self._inner.limits_um()
+
+
+def test_the_wall_registration_records_the_z_it_ran_at(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    """The operator's focus at the registration, for the scan that may use another objective (m3 §29 D2)."""
+    stand, camera = _on_demo(demo_microscope_with_sample)
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    # The sample's blur grows with |z|: 3.0 µm is 0.3 px, which the walls survive.
+    z = _Z(stand.require(ZStage), camera)
+    z.move_to_um(3.0)
+    z.moves = 0
+    stand.override(ZStage, z)
+
+    result = _result(_run(stand, run_doc, _refs("A1", "H12")))
+
+    assert result.focus_z_um == pytest.approx(3.0)
+    stored = _stored(run_doc).result
+    assert stored is not None
+    assert stored["focus_z_um"] == pytest.approx(3.0)
+    # Read once, and nothing moved Z (FM-88); no line is added for it.
+    assert (z.reads_before_a_frame, z.moves) == (1, 0)
+    assert result.assumed == TODAY_ASSUMED
+
+
+def test_a_registration_that_switched_the_autofocus_off_records_no_z(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    """Z is then where PFS held it, not a focus by eye (FM-118, FM-154): none is recorded, and none is read."""
+    stand, camera = _on_demo(demo_microscope_with_sample)
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    z = _Z(stand.require(ZStage), camera)
+    stand.override(ZStage, z)
+    af = RecordingAutofocus(engaged=True)
+    stand.override(Autofocus, af)
+
+    result = _result(_run(stand, run_doc, _refs("A1", "H12")))
+
+    assert result.focus_z_um is None
+    stored = _stored(run_doc).result
+    assert stored is not None
+    # Left out, not written as null: an older smc reads the plate (FM-107).
+    assert "focus_z_um" not in stored
+    assert z.reads_before_a_frame == 0
+    # The autofocus's calls are as they are without this change.
+    assert af.calls == ["is_engaged", "disengage", "is_engaged"]
+    assert result.assumed == (AUTOFOCUS_OFF_LINE, *TODAY_ASSUMED)
+
+
+def test_a_registration_with_an_autofocus_that_is_off_records_the_z(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    """An autofocus that was off at the start held nothing: Z is the operator's focus."""
+    stand, camera = _on_demo(demo_microscope_with_sample)
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    stand.require(ZStage).move_to_um(2.0)
+    af = RecordingAutofocus(engaged=False)
+    stand.override(Autofocus, af)
+
+    result = _result(_run(stand, run_doc, _refs("A1", "H12")))
+
+    assert result.focus_z_um == pytest.approx(2.0)
+    assert af.calls == ["is_engaged"]
+
+
+@pytest.mark.parametrize(
+    ("fault", "reads_as", "cause"),
+    [
+        (HardwareError("the Z drive cannot be read"), None, None),
+        (CoreError("Z did not answer\nsecond line"), None, None),
+        (None, math.nan, "Z read nan µm"),
+        (None, math.inf, "Z read inf µm"),
+    ],
+    ids=["hardware-error", "several-lines", "nan", "inf"],
+)
+def test_a_z_that_cannot_be_read_leaves_the_registration_without_one(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    fault: Exception | None,
+    reads_as: float | None,
+    cause: str | None,
+) -> None:
+    """The registration does not need Z: it is a WARNING, once, and the run is ``done`` (FM-104)."""
+    stand, camera = _on_demo(demo_microscope_with_sample)
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    z = _Z(stand.require(ZStage), camera, raises=fault, reads_as=reads_as)
+    stand.override(ZStage, z)
+
+    with caplog.at_level(logging.WARNING, logger="smc"):
+        record = _run(stand, run_doc, _refs("A1", "H12"))
+
+    result = _result(record)
+    assert result.focus_z_um is None
+    stored = _stored(run_doc).result
+    assert stored is not None
+    assert "focus_z_um" not in stored
+    assert result.assumed == TODAY_ASSUMED
+    if cause is None:
+        assert fault is not None
+        first_line = str(fault).splitlines()[0]
+        cause = f"{type(fault).__name__}: {first_line}"
+    assert _warnings(caplog) == [Z_UNREAD_WARNING.format(cause=cause)]
+    assert z.reads_before_a_frame == 1
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [MicroscopeHaltedError(), MotionStoppedError("the focus drive was stopped")],
+    ids=["halt", "motion-stopped"],
+)
+def test_a_halt_while_reading_z_ends_plate_walls_on_the_halt(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    fault: Exception,
+) -> None:
+    """A halt is not a Z that could not be read: it passes unchanged, and nothing moved (FM-64)."""
+    stand, camera = _on_demo(demo_microscope_with_sample)
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    z = _Z(stand.require(ZStage), camera, raises=fault)
+    stand.override(ZStage, z)
+    before = _here(stand)
+
+    with pytest.raises(type(fault)) as info:
+        _run(stand, run_doc, _refs("A1", "H12"))
+
+    assert info.value is fault
+    assert _stored(run_doc).status is StageStatus.failed
+    assert _here(stand) == before
+    assert camera.snaps == 0
+    assert z.moves == 0
+
+
+def test_a_stand_without_a_focus_drive_records_no_z_and_says_nothing(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No ``ZStage``: there is no Z to record and nothing to warn about."""
+    stand, camera = _on_demo(demo_microscope_with_sample)
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    real_get = stand.get
+    monkeypatch.setattr(
+        stand, "get", lambda wanted: None if wanted is ZStage else real_get(wanted)
+    )
+
+    with caplog.at_level(logging.WARNING, logger="smc"):
+        result = _result(_run(stand, run_doc, _refs("A1", "H12")))
+
+    assert result.focus_z_um is None
+    assert result.assumed == TODAY_ASSUMED
+    assert _warnings(caplog) == []
