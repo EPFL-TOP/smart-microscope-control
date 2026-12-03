@@ -5101,6 +5101,31 @@ def test_a_resume_keeps_the_anchors_of_the_wells_done_and_refuses_another_map(
     assert (rig.stage.moves, rig.camera.snaps) == (moves, snaps)
 
 
+def test_a_resumed_map_scan_tells_the_start_plane_check_it_is_resumed(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m3 §29.6 step 3: the check skips a map scan resumed from its checkpoint, and
+    # `_run` is what tells it so (the check's own branch is tested on its own, in
+    # test_scan_start_plane_demo.py).
+    calls: list[bool] = []
+    real = scan_plugin._check_start_plane
+
+    def spy(*args: Any, **kwargs: Any) -> str | None:
+        calls.append(kwargs["resumed_map"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(scan_plugin, "_check_start_plane", spy)
+    _focused_at_a1(rig)
+    path = _seed_map(rig)
+    stop = threading.Event()
+    record = _map_scan(rig, path, stop=stop, on_progress=_at(5, stop.set))
+    assert record.status is StageStatus.stopped
+
+    _result(_map_scan(rig, path, resume=True))
+
+    assert calls == [False, True]
+
+
 def test_a_dry_run_plans_the_maps_z_and_moves_no_z(
     demo_microscope_dry: Microscope, tmp_path: Path
 ) -> None:

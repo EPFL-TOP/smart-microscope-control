@@ -37,6 +37,7 @@ from smc.hardware.capabilities import XY, Camera, Limits, XYStage, ZStage
 from smc.hardware.errors import HardwareError
 from smc.hardware.profile import FocusPlaneSection, Profile
 from smc.plugins import PluginRunError, RunContext, run_plugin
+from smc.plugins.errors import UpstreamError
 from smc.plugins.scan.plugin import ScanParams, ScanPlugin
 from smc.plugins.scan_plan.plugin import ScanPlanParams, ScanPlanPlugin
 from smc.plugins.slots import PlateResult, ScanPlanResult, ScanResult
@@ -391,18 +392,28 @@ def test_the_start_planes_line_follows_the_plate_checks_and_precedes_the_rest(
     )
 
 
+def _logged(caplog: pytest.LogCaptureFixture, line: str) -> list[int]:
+    """The levels at which the scan logged ``line``: a skip is one WARNING, once."""
+    return [
+        r.levelno for r in caplog.records if r.name == LOGGER and r.getMessage() == line
+    ]
+
+
 def test_check_start_plane_false_scans_and_says_the_plane_was_not_checked(
-    open_rig: Callable[..., _Rig],
+    open_rig: Callable[..., _Rig], caplog: pytest.LogCaptureFixture
 ) -> None:
     # Z 12.0 would be refused; the operator says this plane is the one meant.
     rig = open_rig(start_z_um=12.0)
-
-    result = _result(_scan(rig, check_start_plane=False))
-
-    assert _start_lines(result.assumed) == [
+    line = (
         "the start plane was not checked against the registration's focus "
         "(check_start_plane=false)"
-    ]
+    )
+
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        result = _result(_scan(rig, check_start_plane=False))
+
+    assert _start_lines(result.assumed) == [line]
+    assert _logged(caplog, line) == [logging.WARNING]
     assert rig.z.check_reads == 0
 
 
@@ -496,24 +507,29 @@ def test_a_z_that_cannot_be_read_passes_as_the_layers_error(
 
 
 def test_a_plate_record_of_another_registration_than_the_plans_is_not_compared(
-    open_rig: Callable[..., _Rig],
+    open_rig: Callable[..., _Rig], caplog: pytest.LogCaptureFixture
 ) -> None:
     # The plate was registered again, under the 10X, after the plan was made from a
     # registration under the 40X: the plan's frame is not this record's.
     rig = open_rig(start_z_um=12.0)
     _seed_plate(rig.run_doc, objective=IN_PLACE, focus_z_um=1.0, method="wall-images")
-
-    result = _result(_scan(rig))
-
-    assert _start_lines(result.assumed) == [
+    line = (
         "the start plane was not checked: the plan was made from a registration "
         f"under {FORTY}, the plate record is under {IN_PLACE}"
-    ]
+    )
+
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        result = _result(_scan(rig))
+
+    assert _start_lines(result.assumed) == [line]
+    assert _logged(caplog, line) == [logging.WARNING]
     assert rig.z.check_reads == 0
 
 
 def test_a_stand_without_a_focus_drive_says_so(
-    open_rig: Callable[..., _Rig], monkeypatch: pytest.MonkeyPatch
+    open_rig: Callable[..., _Rig],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     rig = open_rig(start_z_um=12.0)
     real_get = rig.microscope.get
@@ -522,12 +538,13 @@ def test_a_stand_without_a_focus_drive_says_so(
         "get",
         lambda wanted: None if wanted is ZStage else real_get(wanted),
     )
+    line = "the start plane was not checked: this stand has no focus drive"
 
-    result = _result(_scan(rig))
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        result = _result(_scan(rig))
 
-    assert _start_lines(result.assumed) == [
-        "the start plane was not checked: this stand has no focus drive"
-    ]
+    assert _start_lines(result.assumed) == [line]
+    assert _logged(caplog, line) == [logging.WARNING]
 
 
 def test_a_resumed_map_scan_does_not_check_its_start_plane(
@@ -546,4 +563,102 @@ def test_a_resumed_map_scan_does_not_check_its_start_plane(
         "the start plane was not checked: a resumed map scan keeps the anchor its "
         "first attempt read (m3 §21.12 D18)"
     )
+    assert rig.z.check_reads == 0
+
+
+class _Ctx:
+    """The two reads of a run context that the check makes of the plate slot, and nothing else."""
+
+    def __init__(
+        self,
+        *,
+        plate: PlateResult | None = None,
+        unreadable: str | None = None,
+        why_not_read: str = "",
+    ) -> None:
+        self._plate = plate
+        self._unreadable = unreadable
+        self._why_not_read = why_not_read
+
+    def upstream_or_none(
+        self, slot: str, model: type[PlateResult]
+    ) -> PlateResult | None:
+        assert (slot, model) == ("plate", PlateResult)
+        if self._unreadable is not None:
+            raise UpstreamError("scan", "plate", self._unreadable)
+        return self._plate
+
+    def why_not_read(self, slot: str) -> str:
+        assert slot == "plate"
+        return self._why_not_read
+
+
+def test_a_plan_with_no_objective_is_not_asked(
+    open_rig: Callable[..., _Rig], caplog: pytest.LogCaptureFixture
+) -> None:
+    # A stand with no turret has no objective to compare: no line, no read, no log.
+    rig = open_rig(start_z_um=12.0)
+    plan = _plan(rig).model_copy(update={"objective": None})
+
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        line = scan_plugin._check_start_plane(
+            cast("RunContext", _Ctx()),
+            rig.microscope,
+            plan,
+            ScanParams(),
+            resumed_map=False,
+        )
+
+    assert line is None
+    assert rig.z.check_reads == 0
+    assert [r for r in caplog.records if r.name == LOGGER] == []
+
+
+def test_a_plate_record_this_smc_cannot_read_is_a_line_and_not_a_refusal(
+    open_rig: Callable[..., _Rig], caplog: pytest.LogCaptureFixture
+) -> None:
+    # The plate check refuses it on its own terms (m3 §27.5): this check only says it
+    # could not compare, and reads no Z (FM-263).
+    rig = open_rig(start_z_um=12.0)
+    ctx = _Ctx(unreadable="the plate name '96-wel' is not one useq knows")
+    line = (
+        "the start plane was not checked: the plate record cannot be read (the plate "
+        "name '96-wel' is not one useq knows)"
+    )
+
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        got = scan_plugin._check_start_plane(
+            cast("RunContext", ctx),
+            rig.microscope,
+            _plan(rig),
+            ScanParams(),
+            resumed_map=False,
+        )
+
+    assert got == line
+    assert _logged(caplog, line) == [logging.WARNING]
+    assert rig.z.check_reads == 0
+
+
+def test_a_plate_that_was_not_read_says_why_and_reads_no_z(
+    open_rig: Callable[..., _Rig], caplog: pytest.LogCaptureFixture
+) -> None:
+    rig = open_rig(start_z_um=12.0)
+    ctx = _Ctx(why_not_read="plate-walls ended failed: run it again")
+    line = (
+        "the start plane was not checked: plate not read: plate-walls ended failed: "
+        "run it again"
+    )
+
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        got = scan_plugin._check_start_plane(
+            cast("RunContext", ctx),
+            rig.microscope,
+            _plan(rig),
+            ScanParams(),
+            resumed_map=False,
+        )
+
+    assert got == line
+    assert _logged(caplog, line) == [logging.WARNING]
     assert rig.z.check_reads == 0

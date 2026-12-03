@@ -174,6 +174,10 @@ No Z is recorded, and the run is not refused for it, when:
   objective will not check its start plane against it`);
 - the stand has **no focus drive**.
 
+The tool cannot tell a focus you made from one the PFS left: **a second run after one that
+switched the PFS off finds it already off**, and records the Z it holds, where the PFS
+left it. Focus by eye again at the registration's objective before you run it again.
+
 The other registrations (`plate-registration`, `plate-finding`) record none.
 
 **Frames.** With `save_frames` (the default) the centred frame of each wall is a TIFF,

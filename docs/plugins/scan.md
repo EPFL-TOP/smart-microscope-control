@@ -271,6 +271,13 @@ A focus drive that cannot be read ends the scan with the layer's own error, as e
 §8 does, and a read that is not a number is refused: `the focus drive read Z <z> µm before
 the scan: not a number; nothing moved`.
 
+**A `--resume` of a scan that is not a `map` scan checks the Z read now**, where the stop
+left the stage, and a plane above the registration's focus is refused there too. The way
+past that the refusal names, `check_start_plane=false`, is **not open on a `--resume`**: the
+runner refuses a changed parameter (`the parameters differ from the run being resumed:
+check_start_plane`). Lower Z under the glass and focus up again before `--resume`, or run
+the scan again without `--resume` (it scans the wells already done again).
+
 **A `--resume` of a scan stopped by an older smc** is refused as `the parameters differ`
 (its parameters lack `check_start_plane`): run it again without `--resume`, as with every
 parameter added since.
