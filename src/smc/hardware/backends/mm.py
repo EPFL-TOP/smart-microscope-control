@@ -115,6 +115,7 @@ if TYPE_CHECKING:
 
     from smc.hardware.capabilities import (
         Autofocus,
+        Condenser,
         LightSource,
         ObjectiveOffset,
         ZStage,
@@ -132,6 +133,7 @@ __all__ = [
     "MMAutofocus",
     "MMCamera",
     "MMChannels",
+    "MMCondenser",
     "MMLightSource",
     "MMObjectiveTurret",
     "MMProperties",
@@ -3288,6 +3290,12 @@ class MMObjectiveTurret:
     * **A turret cannot be stopped** (a ``State`` device): one still busy at
       the deadline stays registered as moving until it reads idle or
       ``resume()`` is called.
+    * **The condenser follows the objective** (m2 §14.5; session 6, #620
+      F13). The Ti2-E's condenser module was turned by hand at every objective
+      change; a turn that left it would put the 40x under a Ph1 annulus. The
+      turn sets the profile's position for the objective read back, inside the
+      same compound, after Z is still. Its position is checked before anything
+      is sent, and a stand with no map turns, reads and logs as before.
     """
 
     def __init__(
@@ -3301,6 +3309,7 @@ class MMObjectiveTurret:
         offset_of: Callable[[str], ObjectiveOffset],
         autofocus: Callable[[], Autofocus | None] = lambda: None,
         z_stage: Callable[[], ZStage | None] = lambda: None,
+        condenser: Callable[[], Condenser | None] = lambda: None,
     ) -> None:
         self._core = as_hardware_errors(core, Role.objective_turret.value)
         self._label = label
@@ -3313,6 +3322,7 @@ class MMObjectiveTurret:
         self._offset_of = offset_of
         self._autofocus = autofocus
         self._z_stage = z_stage
+        self._condenser = condenser
         self._motion = _motion(
             self._core, label, f"objective_turret {label}", stoppable=False
         )
@@ -3370,13 +3380,92 @@ class MMObjectiveTurret:
                 f"objective_turret {self._label!r} has no position {label!r}; its "
                 f"labels are: {', '.join(repr(text) for text in labels)}"
             )
+        follow = self._condenser_to_follow(label, labels)
         description = f"objective_turret: select {label}"
         return self._executor.compound(
-            description, lambda: self._turn(description, label)
+            description, lambda: self._turn_and_follow(description, label, follow)
         )
 
+    def _condenser_to_follow(self, label: str, labels: Sequence[str]) -> _Follow | None:
+        """The condenser and its position for ``label``, checked before anything is sent.
+
+        ``None`` when the stand has no condenser or the profile maps none of
+        this turret's objectives to a position (m2 §14.2 D8): the turn then
+        reads, sends and logs what it did before. The map is read through
+        ``for_objective`` over the turret's labels, which reads the profile
+        only, so a stand with no map reads nothing more from the condenser. A
+        mapped position the condenser does not have is refused here (D5): a
+        typo in the profile must not leave the 40x in place under the wrong
+        module. The lookup goes through the facade at each turn (FM-92), so a
+        facade that is gone raises with nothing sent.
+        """
+        condenser = self._condenser()
+        if condenser is None or all(
+            condenser.for_objective(text) is None for text in labels
+        ):
+            return None
+        wanted = condenser.for_objective(label)
+        if wanted is not None:
+            try:
+                positions = condenser.labels()
+            except HardwareError as exc:
+                # The condenser's own text alone, under an objective command,
+                # leaves the operator asking whether the nosepiece moved.
+                raise HardwareError(
+                    f"objective_turret: not turned to {label!r}: the condenser's "
+                    f"positions could not be read ({_named(exc)}); nothing was sent"
+                ) from exc
+            if wanted not in positions:
+                raise ValueError(
+                    f"the profile's [condenser] for_objective gives {label!r} the "
+                    f"position {wanted!r}, which condenser {_condenser_name(condenser)!r} "
+                    f"does not have; its labels are: "
+                    f"{', '.join(repr(text) for text in positions)}"
+                )
+        return _Follow(condenser, wanted)
+
+    def _turn_and_follow(
+        self, description: str, label: str, follow: _Follow | None
+    ) -> str:
+        """The compound: the turn, then the condenser it takes (m2 §14.5).
+
+        The condenser follows the objective the turret reads back, never the
+        label asked: a turret that did not reach it leaves the condenser where
+        it is, and says so. Its turn is a compound nested in this one, so no
+        other action comes between the two. A condenser that raises reaches
+        the caller unchanged, after a WARNING that the objective did turn
+        (D6); the line keeps the text, never the exception (FM-98).
+        """
+        landed = self._turn(description, label)
+        if follow is None:
+            return landed
+        if follow.wanted is None:
+            logger.info(
+                "condenser: the profile's [condenser] for_objective names no "
+                "position for %r; it stays where it is",
+                label,
+            )
+            return landed
+        if landed != label:
+            logger.warning(
+                "condenser: not set: the objective reads %r, not %r", landed, label
+            )
+            return landed
+        try:
+            follow.condenser.select(follow.wanted)
+        except BaseException as exc:
+            logger.warning(
+                "objective_turret: turned to %r; the condenser did not follow to %r "
+                "(%s)",
+                label,
+                follow.wanted,
+                _named(exc),
+            )
+            raise
+        return landed
+
     def _turn(self, description: str, label: str) -> str:
-        """The compound: nothing if already there, else the switch-off, then the turn.
+        """The turn: nothing if already there, else the switch-off, then the turn.
 
         The autofocus and the focus drive are both looked up first, so that a
         facade that is gone raises before anything is switched off or sent
@@ -3616,6 +3705,143 @@ class MMObjectiveTurret:
         profile's offsets are for a magnifier lever at 1.0x (FM-103).
         """
         return self._offset_of(label)
+
+
+@dataclass(frozen=True)
+class _Follow:
+    """The condenser a turn sets, and its position for the objective asked (m2 §14.5).
+
+    ``wanted`` is ``None`` when the profile names no position for that
+    objective: the condenser then stays where it is, and the turn says so.
+    """
+
+    condenser: Condenser
+    wanted: str | None
+
+
+def _condenser_name(condenser: Condenser) -> str:
+    """The condenser's device label for a message, or ``condenser`` for an override."""
+    return condenser._label if isinstance(condenser, MMCondenser) else "condenser"
+
+
+class MMCondenser:
+    """``Condenser`` over the ``condenser`` role's State device (m2 §14.4).
+
+    Hardware behaviour encoded here:
+
+    * **No confirmation** (m2 §14.2 D4). The Ti2-E's condenser sits above the
+      plate at a 30 mm working distance and its turret turns inside the
+      housing: it drives nothing towards the sample and moves no Z. Its turn
+      is still an action: it takes the lock, is refused while something
+      moves, and logs instead of sending in dry run.
+    * **Re-read until fresh** (FM-188): how long a turn takes and whether
+      ``getStateLabel`` reads the new label at the return are not measured on
+      the Ti2-E (m2 §14.10), so the label read back is read again until it is
+      the one asked for, within ``FRESH_READ_WINDOW_S``; a condenser that did
+      not turn is said (FM-155).
+    * **It cannot be stopped** (a ``State`` device): the emergency stop and
+      ``close()`` send it nothing, and one still busy at the deadline stays
+      registered as moving until it reads idle or ``resume()``.
+    """
+
+    def __init__(
+        self,
+        core: CMMCorePlus,
+        label: str,
+        executor: Executor,
+        *,
+        for_objective: Mapping[str, str],
+    ) -> None:
+        self._core = as_hardware_errors(core, Role.condenser.value)
+        self._label = label
+        self._executor = executor
+        # The profile's own mapping: it holds no reference back to the facade
+        # (FM-92), and the layer never writes it.
+        self._for_objective = for_objective
+        self._motion = _motion(self._core, label, f"condenser {label}", stoppable=False)
+
+    def _read_labels(self) -> list[str]:
+        return [str(text) for text in self._core.getStateLabels(self._label)]
+
+    def _read_current(self) -> str:
+        return str(self._core.getStateLabel(self._label))
+
+    def labels(self) -> list[str]:
+        """Every position's label, in position order, as the configuration names them."""
+        return self._executor.read(self._read_labels)
+
+    def current(self) -> str:
+        """The label of the position in the light path (``getStateLabel``)."""
+        return self._executor.read(self._read_current)
+
+    def select(self, label: str) -> str:
+        """Turn the condenser to ``label``; return the label it reads afterwards.
+
+        The label is checked against ``labels()`` before anything is sent.
+        Then one compound, which sends nothing when the condenser is already
+        at ``label``, else turns it and waits for it like a move. A label read
+        back that is still not ``label`` after ``FRESH_READ_WINDOW_S`` is a
+        WARNING, and the read is returned, so a caller says ``although``.
+
+        Raises:
+            ValueError: ``label`` is not one of the condenser's labels; nothing
+                was sent.
+            HardwareError: The condenser faulted.
+            DeviceTimeoutError: Still busy at the core timeout; it stays
+                registered as moving until it reads idle or ``resume()``.
+        """
+        labels = self.labels()
+        if label not in labels:
+            raise ValueError(
+                f"condenser {self._label!r} has no position {label!r}; its labels "
+                f"are: {', '.join(repr(text) for text in labels)}"
+            )
+        description = f"condenser: select {label}"
+        return self._executor.compound(
+            description, lambda: self._turn(description, label)
+        )
+
+    def _turn(self, description: str, label: str) -> str:
+        if self._read_current() == label:
+            logger.info("condenser: already at %s", label)
+            return label
+        core, device = self._core, self._label
+        # Filled by the readback, under the lock; empty in dry run.
+        outcome: list[_Reread[str]] = []
+
+        def readback() -> str:
+            outcome.append(_reread(self._read_current, lambda seen: seen == label))
+            return outcome[0].value
+
+        landed = self._executor.do(
+            description,
+            Step(
+                log=description,
+                send=lambda: core.setStateLabel(device, label),
+                readback=readback,
+                dry_result=label,
+            ),
+            motion=self._motion,
+            timeout_s=_core_timeout(core),
+        )
+        if outcome and not outcome[0].fresh:
+            logger.warning(
+                "condenser %r: reads %r after %g s, although %r was set; the read "
+                "may predate the turn, or the condenser did not turn",
+                device,
+                landed,
+                FRESH_READ_WINDOW_S,
+                label,
+            )
+        return landed
+
+    def for_objective(self, objective: str) -> str | None:
+        """The profile's ``[condenser] for_objective`` position for ``objective``, or ``None``.
+
+        It reads the profile and nothing else: no lock, no executor, no core
+        call, so it works while halted, in a dry run and while the stand moves.
+        """
+        return self._for_objective.get(objective)
 
 
 #: What a property that sets how bright is called, best first (m2 §8.4).

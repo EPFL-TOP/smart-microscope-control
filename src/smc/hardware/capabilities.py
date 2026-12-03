@@ -38,6 +38,7 @@ __all__ = [
     "Camera",
     "ChannelPreset",
     "Channels",
+    "Condenser",
     "FocusReference",
     "FocusStabilized",
     "FocusStep",
@@ -537,6 +538,38 @@ class ObjectiveTurret(Protocol):
         halted, in a dry run and while the stand moves. Not measured, an
         unknown label and a profile with no reference all give ``None`` values,
         never zero. The offsets are for a magnifier lever at 1.0x (FM-103).
+        """
+        ...
+
+
+@runtime_checkable
+class Condenser(Protocol):
+    """The condenser's turret: which module (Ph1, a DIC prism) is under the light (m2 §14).
+
+    Its position follows the objective's: a Ph1 annulus under the 40x, or a DIC
+    prism under the 10x, changes every frame. A turn of the objective therefore
+    sets it from the profile's ``[condenser] for_objective``. Its own turn
+    drives nothing towards the sample, so ``select`` takes no confirmation; it
+    is still an action: refused while something moves, logged in dry run.
+    """
+
+    def labels(self) -> list[str]:
+        """Every position's label, in position order, empty positions included."""
+        ...
+
+    def current(self) -> str:
+        """The label of the position in the light path."""
+        ...
+
+    def select(self, label: str) -> str:
+        """Turn to ``label``; return the label read back."""
+        ...
+
+    def for_objective(self, objective: str) -> str | None:
+        """The profile's position for ``objective``; ``None`` when it names none.
+
+        Reads the profile only: no lock, no core call, so it works when halted,
+        in a dry run and while the stand moves.
         """
         ...
 

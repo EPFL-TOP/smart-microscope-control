@@ -94,6 +94,10 @@ reference = ""                 # "" = no offsets: the objective every offset is 
 # z_offset_um = -8.7           # focused Z under this objective minus under the reference
 # measured = "2026-11-12, session 3 (#NNN)"   # required with a value
 
+# [condenser]                  # which condenser position follows each objective (m2 §14)
+# for_objective = { "2-Plan Fluor 10x" = "2-Ph1", "3-Plan Apo LmbdD0.25 40x" = "7-N2" }   # objective label -> condenser label
+# measured = "2026-11-24, session 6 (#620, F13): the owner at the stand"   # required with a map
+
 # [holder]                     # where the plate holder puts a plate: an estimate the plate page draws, never a registration (m5 §15)
 # plate_centre_xy_um = [400.0, -325.0]   # stage XY of the centre of the plate's grid of wells, seated in its holder
 # measured = "2026-11-10, sessions 2 and 3 (#334, #405): ..."   # required with a value
@@ -112,7 +116,7 @@ reference = ""                 # "" = no offsets: the objective every offset is 
 | --- | --- |
 | `micromanager.config` | Must exist when the profile is loaded. Relative paths resolve against the profile file's directory. |
 | `micromanager.device_timeout_ms` | Applied to MMCore; a plate traverse exceeds its 5 s default. |
-| `roles.assign` / `roles.exclude` | Keys are role names: `camera`, `xy_stage`, `focus`, `autofocus`, `autofocus_offset`, `objective_turret`, `shutter`, `light_source`, `light_path`, `filter_turret`. |
+| `roles.assign` / `roles.exclude` | Keys are role names: `camera`, `xy_stage`, `focus`, `autofocus`, `autofocus_offset`, `objective_turret`, `shutter`, `light_source`, `light_path`, `filter_turret`, `condenser`. |
 | `safety.max_jog_um` | A relative XY move larger than this is refused unless forced. |
 | `safety.max_z_jog_um` | A relative Z move larger than this is refused unless forced; omitted means 100 µm, assumed and logged. Set it per stand and objective, and set `z_soft_limits_um` too, since they bound a forced jog. |
 | `safety.*_soft_limits_um` | `[low, high]` with `low < high`; omit for no soft limit on that axis. |
@@ -137,6 +141,7 @@ reference = ""                 # "" = no offsets: the objective every offset is 
 | `channels.exclude` | Device labels that `capture()` never records (a `State` device that is not part of a channel). The objective turret is never recorded, listed or not. |
 | `objectives.reference` | The objective every offset is measured from, by its turret label. `""` (the default): no offsets, and every one is unknown. It has no entry of its own: its offset is `(0, 0)` and `0` by definition. Needed as soon as `offsets` has an entry. |
 | `objectives.offsets."<label>"` | One objective's `xy_offset_um` (exactly two numbers), `z_offset_um` and `measured`. Each number is finite, not a boolean and within ±1000 µm (XY) or ±500 µm (Z): chosen guards against a unit or a sign slip, not measurements. A value needs a `measured` that is not blank. A key left out is unknown, never `0`. See [`[objectives]`](#objectives-offsets-between-objectives). |
+| `condenser.for_objective` / `condenser.measured` | Objective label (as the objective turret names it) -> the condenser position (as the condenser names it) that follows it. A turn of the objective sets that position, after the objective reads back and Z is still, in the same action; an objective left out leaves the condenser where it is, and says so. A mapped position the condenser does not have refuses the turn before anything is sent. No key and no value is blank, and a map needs a `measured` that is not blank. Empty (the default): the condenser never follows, and a turn is what it was before. A map on a stand with no `condenser` role is a WARNING when the stand opens. See [`[condenser]`](#condenser-the-position-that-follows-the-objective). |
 | `holder.plate_centre_xy_um` / `holder.measured` | The stage XY, in µm, of the centre of a plate's grid of wells when the plate sits in its holder: exactly two numbers, finite, not booleans, each within ±150 000 µm (a stage is not longer: a larger value is a unit mistake). It needs a `measured` that is not blank. Omitted: the stand does not say where its plate lies. An **estimate**, never a registration: see [`[holder]`](#holder-where-the-holder-puts-a-plate). |
 | `holder.back` / `holder.right` / `holder.directions_measured` | The stage directions (`"+X"`, `"-X"`, `"+Y"`, `"-Y"`) towards the back of the stand and towards the operator's right, seen from the front. Both or neither, on different axes, with a `directions_measured` that is not blank. Omitted: the plate page speaks in stage terms. See [`back`, `right`](#back-right-the-sides-of-the-stand). |
 | `suggest.<plugin>` | What this stand suggests for that plugin's run, shown by the plate page's next step: see [`[suggest]`](#suggest-what-the-stand-suggests-for-a-run). Allowed on every stand. |
@@ -207,6 +212,37 @@ when it was measured, `unknown` for what was not, and a line for every label of
 the profile that no turret position carries. With `--from-run-doc` it opens no
 stand and prints what the run measured would put into the profile; `--write`
 writes it.
+
+## `[condenser]`: the position that follows the objective
+
+The Ti2-E's condenser module is turned by hand at every objective change: Ph1 for the
+10x, N2 (dry DIC) for the 40x (session 6, #620 F13). A turn from smc that left it would
+put the 40x under a Ph1 annulus, and every frame would change. This optional table names
+the position for each objective (m2 §14):
+
+```toml
+[condenser]
+for_objective = { "2-Plan Fluor 10x" = "2-Ph1", "3-Plan Apo LmbdD0.25 40x" = "7-N2" }
+measured = "2026-11-24, session 6 (#620, F13): the owner at the stand; the labels as read in session 0 (#126)"
+```
+
+- **Every turn sets it**: `smc objective set`, the page, `scan`, `objective-offsets`, a
+  notebook. After the objective reads back and Z is still, in the same action, so nothing
+  comes between. The condenser follows the objective that is read back: a turret that did
+  not reach its label leaves the condenser where it is, and a WARNING says so. A turn to
+  the objective already in place still sets its condenser.
+- **A typo refuses the turn.** A mapped position the condenser does not have is refused
+  before anything is sent, the objective included. An objective label the turret does not
+  have is never reached, so it does nothing; `smc condenser list` names both kinds.
+- **Its own turn needs no `--confirm`**: the condenser's turret turns inside its housing,
+  above the plate, and moves no Z. `smc condenser set` turns it, and says when the profile
+  names another position for the objective in place; the next turn of the objective sets
+  that one again.
+- **A channel never sets it**: the condenser is the objective's. The lab's `BF` preset in
+  `nikon-ti2.cfg` still sets `CondenserTurret` to `7-N2` until #633 rebuilds it.
+- `nikon-ti2` maps the 10x and the 40x; the 4x's position is not known and is left out.
+  `demo-sample` maps the demo's 10x and 40x to its demo condenser ([`[sample]`](#sample-the-synthetic-plate-of-demo-sample)
+  `condenser`); `demo` and `nikon-tie` have none.
 
 ## `[holder]`: where the holder puts a plate
 
@@ -319,6 +355,7 @@ origin; `profiles/demo-sample.toml` writes each one out.
 | `cell_radius_um` | `5.0` | The radius of a cell's spot, in [1e-6, 50] µm. |
 | `seed` | `0` | The same seed gives the same cells, texture and noise. |
 | `objective_shift_um` | `{}` | Turret label → `[x, y]` µm, each within ±1000: under that objective a feature is centred at its stage position plus this, the offsets of `[objectives]` (m2 §13.2) from an objective whose shift is zero. A label with no entry has none. Empty: the camera reads no turret. It lets `objective-offsets` recover a declared shift on the demo (m3 §20.8). |
+| `condenser` | `[]` | The labels of a demo condenser, in position order: `DemoCamera`'s `DStateDevice`, loaded as `Condenser` before the roles are resolved, so it fills the `condenser` role (m2 §14.7). `demo-sample` gives it the Ti2-E's seven labels and maps its two objectives under [`[condenser]`](#condenser-the-position-that-follows-the-objective). No label is blank and none is given twice. Empty: none. |
 
 A `[sample]` is refused with a `micromanager.config` other than `""` (synthetic frames
 over a real stage would look like a working stand), with a plate that is not a `useq`

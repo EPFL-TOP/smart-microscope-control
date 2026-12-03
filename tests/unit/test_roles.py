@@ -5,6 +5,7 @@ Pure: synthetic ``DeviceInfo`` lists and a stub core; no adapter is loaded.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import subprocess
@@ -98,6 +99,45 @@ def test_objective_turret_ignores_filter_and_condenser_turrets() -> None:
     both = resolve([dev("ObjectiveFilter", "State")])
     assert both.get(Role.objective_turret) is None
     assert both.get(Role.filter_turret) is None
+
+
+DATA = Path(__file__).resolve().parents[1] / "data"
+
+
+def measured_devices(name: str) -> list[DeviceInfo]:
+    """A stand's measured device list (``tests/data``), as the resolver sees it."""
+    data = json.loads((DATA / name).read_text(encoding="utf-8"))
+    return [dev(d["label"], d["type"]) for d in data["devices"]]
+
+
+def test_condenser_role_takes_the_condenser_turret_on_the_ti2_e() -> None:
+    # m2 §14.3: the condenser follows the objective; nothing else on the
+    # Ti2-E is taken for it, and it is taken for nothing else.
+    roles = resolve(measured_devices("nikon-ti2-devices.json"))
+    assert roles.get(Role.condenser) == "CondenserTurret"
+    assert roles.candidates[Role.condenser] == ["CondenserTurret"]
+    others = {r: c for r, c in roles.candidates.items() if r is not Role.condenser}
+    assert not any("CondenserTurret" in labels for labels in others.values())
+
+
+def test_condenser_role_takes_the_condenser_cassette_on_the_ti_e() -> None:
+    roles = resolve(measured_devices("nikon-tie-devices.json"))
+    assert roles.get(Role.condenser) == "TICondenserCassette"
+    assert roles.candidates[Role.condenser] == ["TICondenserCassette"]
+    assert roles.get(Role.objective_turret) == "TINosePiece"
+
+
+def test_condenser_role_is_empty_on_the_demo() -> None:
+    # The demo's State devices (measured on open_core(None), m2 §14.1): none
+    # is a condenser, so the demo stand has no Condenser capability.
+    demo = [
+        dev(label, "State")
+        for label in ("Dichroic", "Emission", "Excitation", "Objective", "Path", "LED")
+    ]
+    roles = resolve(demo)
+    assert roles.get(Role.condenser) is None
+    assert roles.candidates[Role.condenser] == []
+    assert Role.condenser in roles.missing()
 
 
 def test_shutter_ranks_epi_then_dia_then_transmitted() -> None:

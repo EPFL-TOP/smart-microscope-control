@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 from smc.hardware.capabilities import (
     XY,
     Autofocus,
+    Condenser,
     LightSource,
     ObjectiveTurret,
     XYStage,
@@ -48,6 +49,7 @@ __all__ = [
     "read_autofocus_offset",
     "read_in_range",
     "set_autofocus_offset",
+    "set_condenser",
     "set_objective",
     "switch_light",
     "um_text",
@@ -281,6 +283,10 @@ def set_objective(microscope: Microscope, label: str, *, confirm: bool) -> Drive
     moves Z during a turn and puts an offset of its own in place, so the text
     says what the stand did to them (m2 §8.11 D7, D8). A stand with no focus
     drive or no autofocus, and a dry run, say nothing about Z or the offset.
+    On a stand whose profile maps objectives to condenser positions, the turn
+    sets the condenser (m2 §14.5) and the text says where it is; a condenser
+    that does not read the position the objective takes is ``reached=False``
+    (m2 §14.2 D6).
 
     Raises:
         CapabilityMissingError: The stand has no objective turret.
@@ -291,23 +297,147 @@ def set_objective(microscope: Microscope, label: str, *, confirm: bool) -> Drive
     turret = microscope.require(ObjectiveTurret)
     zstage = None if microscope.dry_run else microscope.get(ZStage)
     autofocus = None if microscope.dry_run else microscope.get(Autofocus)
+    # The condenser that follows the objective (m2 §14.8); none, or a profile
+    # with no map, and the text is what it was before.
+    condenser = (
+        microscope.get(Condenser)
+        if microscope.profile.condenser.for_objective
+        else None
+    )
     z_before = None if zstage is None else _read_z(zstage)
     offset_before = None if autofocus is None else _read_offset(autofocus)
     turret.select(label, confirm=confirm)
     current = turret.current()
     if microscope.dry_run:
-        return DriveResult(
-            f"[dry-run] would turn to {label!r}; the turret is at {current!r}"
-        )
+        return DriveResult(_dry_turn_text(label, current, condenser))
     clauses = "" if zstage is None else _z_clause(z_before, _read_z(zstage))
     if autofocus is not None and offset_before is not None:
         clauses += _offset_clause(autofocus, offset_before, _read_offset(autofocus))
+    followed = True
+    if condenser is not None:
+        clause, followed = _condenser_clause(condenser, current)
+        clauses += clause
     if current != label:
         return DriveResult(
             f"objective {current!r}, although {label!r} was asked{clauses}",
             reached=False,
         )
-    return DriveResult(f"objective {current!r}{clauses}")
+    return DriveResult(f"objective {current!r}{clauses}", reached=followed)
+
+
+def _read_condenser(condenser: Condenser) -> _TextRead:
+    """The condenser's label now, or why it could not be read; the read fails no turn.
+
+    Only ``HardwareError`` counts as a failed read, as in ``_read_z``; the cause
+    is kept as text, never the exception (FM-98).
+    """
+    try:
+        return _TextRead(condenser.current())
+    except HardwareError as exc:
+        return _TextRead(None, " ".join(str(exc).split()) or type(exc).__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class _TextRead:
+    """One read of a label: its value, or why there is none (as ``_OffsetRead``)."""
+
+    value: str | None
+    cause: str = ""
+
+
+def _condenser_clause(condenser: Condenser, objective: str) -> tuple[str, bool]:
+    """What a turn's text says of the condenser, and whether it is where it follows.
+
+    The position compared is the profile's for the objective read back, never
+    the one asked (m2 §14.2 D6): the condenser follows what is in the light
+    path. A condenser that reads another position makes the turn not reached,
+    whatever the objective did (FM-155).
+    """
+    read = _read_condenser(condenser)
+    if read.value is None:
+        return f"; the condenser could not be read ({read.cause})", True
+    wanted = condenser.for_objective(objective)
+    if wanted is None:
+        return (
+            f"; the condenser is at {read.value!r} (the profile names no position "
+            f"for this objective)",
+            True,
+        )
+    if read.value != wanted:
+        return (
+            f"; the condenser reads {read.value!r}, although {wanted!r} follows "
+            f"this objective",
+            False,
+        )
+    return f"; the condenser is at {read.value!r}", True
+
+
+def _dry_turn_text(label: str, current: str, condenser: Condenser | None) -> str:
+    """What a turn in dry run would do: the turret's words, and the condenser's when it follows."""
+    wanted = None if condenser is None else condenser.for_objective(label)
+    if condenser is None or wanted is None:
+        return f"[dry-run] would turn to {label!r}; the turret is at {current!r}"
+    read = _read_condenser(condenser)
+    where = (
+        f"the condenser at {read.value!r}"
+        if read.value is not None
+        else f"the condenser could not be read ({read.cause})"
+    )
+    return (
+        f"[dry-run] would turn to {label!r} and set the condenser to {wanted!r}; "
+        f"the turret is at {current!r}, {where}"
+    )
+
+
+def set_condenser(microscope: Microscope, label: str) -> DriveResult:
+    """Turn the condenser to ``label``; the label it reads afterwards (m2 §14.8).
+
+    No confirmation: the condenser's turret turns inside its housing, above the
+    plate, and moves no Z (m2 §14.2 D4). When the objective can be read and the
+    profile names another position for it, the text says so: the next turn of
+    the objective sets that position again.
+
+    Raises:
+        CapabilityMissingError: The stand has no condenser.
+        ValueError: ``label`` is not one of the condenser's labels.
+        MicroscopeHaltedError: The stand is halted.
+    """
+    condenser = microscope.require(Condenser)
+    condenser.select(label)
+    current = condenser.current()
+    clause = _profile_position_clause(microscope, condenser, label)
+    if microscope.dry_run:
+        return DriveResult(
+            f"[dry-run] would set the condenser to {label!r}; it is at "
+            f"{current!r}{clause}"
+        )
+    if current != label:
+        return DriveResult(
+            f"condenser {current!r}, although {label!r} was asked{clause}",
+            reached=False,
+        )
+    return DriveResult(f"condenser {current!r}{clause}")
+
+
+def _profile_position_clause(
+    microscope: Microscope, condenser: Condenser, label: str
+) -> str:
+    """``; the profile's position for objective 'O' is 'W'`` when it is not ``label``.
+
+    An objective that cannot be read, or a stand with none, drops the clause:
+    the set was made, and a read that only informs it fails nothing.
+    """
+    turret = microscope.get(ObjectiveTurret)
+    if turret is None:
+        return ""
+    try:
+        objective = turret.current()
+    except HardwareError:
+        return ""
+    wanted = condenser.for_objective(objective)
+    if wanted is None or wanted == label:
+        return ""
+    return f"; the profile's position for objective {objective!r} is {wanted!r}"
 
 
 def read_autofocus(microscope: Microscope) -> AutofocusReading:
