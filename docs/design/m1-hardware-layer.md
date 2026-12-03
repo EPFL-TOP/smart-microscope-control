@@ -1664,8 +1664,8 @@ exists) or the facade (after), keeps the refusal (FM-49) and raises it.
 replayed time lapse, a decision rule run on the past and compared with what
 was acquired, and the stand's timings (a move and a snap take the demo's
 time; `timing`'s records are not replayed). They need a recorded time
-lapse, which smc's own acquisition loop (#556) will write; they are the
-follow-up issue named on #741. What is faithful: every guard and refusal of
+lapse, which smc's own acquisition loop (#556) will write; they are #757.
+`/ui-check` on a replay set is #756. What is faithful: every guard and refusal of
 the layer (the demo's `Executor`), the recorded pixels at the recorded
 positions, the recorded pixel size, shape and camera matrix, and the
 refusals of the recording itself (a frame not covered, a file not read).
