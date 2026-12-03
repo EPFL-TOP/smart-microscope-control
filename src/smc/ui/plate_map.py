@@ -50,6 +50,7 @@ from bokeh.plotting import figure
 
 from smc.ui.plate_drawing import (
     Frame,
+    MapCell,
     MapField,
     MapFlips,
     MapWell,
@@ -58,7 +59,7 @@ from smc.ui.plate_drawing import (
     well_frame,
 )
 
-__all__ = ["MAP_FIGURE_NAME", "WHOLE_PLATE_LABEL", "PlateMap"]
+__all__ = ["CELLS_COLOR", "MAP_FIGURE_NAME", "WHOLE_PLATE_LABEL", "PlateMap"]
 
 #: The figure's name, by which a browser script finds it (``/ui-check`` clicks the map at a
 #: stage point through BokehJS, §24.5).
@@ -73,6 +74,9 @@ _PLANNED_ORANGE = "#ff7f0e"
 #: green that differs from Viridis (the wells' fill), the route's red and the plan's orange.
 _IMAGED_GREEN = "#2ca02c"
 _ROUTE_RED = "#d62728"
+#: The cells' dots (m5 §27.2 D7): a pink that differs from Viridis (the wells' fill), the plan's
+#: orange, the scan's green, the route's red and the cross's black, and reads over the green.
+CELLS_COLOR = "#e377c2"
 
 #: Reset the plot when the frame was asked for (D12): ``ask`` is 0 for a frame that follows
 #: the screen, which leaves an operator's zoom as D16 does, and grows with each ask, so that
@@ -99,7 +103,7 @@ class PlateMap:
 
     The sources, renderers and annotations are public because the page's tests and
     ``/ui-check`` read them; the map is fed through ``draw``, ``draw_imaged``,
-    ``draw_cross``, ``set_frame_wells`` and ``frame_well`` only. Bokeh models are touched
+    ``draw_cells``, ``draw_cross``, ``set_frame_wells`` and ``frame_well`` only. Bokeh models are touched
     by the thread that owns the document: the page's callbacks, a notebook's cell.
     """
 
@@ -110,6 +114,8 @@ class PlateMap:
     wells_renderer: Any
     fields_source: Any
     imaged_source: Any
+    cells_source: Any
+    cells_renderer: Any
     route_source: Any
     route_points: Any
     stage_source: Any
@@ -297,6 +303,19 @@ class PlateMap:
             line_color=_IMAGED_GREEN,
             line_width=1,
         )
+        # The cells found (m5 §27.2 D7): one dot each, above the fields and below the route and
+        # the cross, one colour and in no hover's list. ``x`` and ``y`` only, so that a stream of
+        # new cells sends two numbers a cell (FM-145).
+        self.cells_source = ColumnDataSource({"x": [], "y": []})
+        self.cells_renderer = self.figure.scatter(
+            "x",
+            "y",
+            source=self.cells_source,
+            marker="circle",
+            size=3,
+            color=CELLS_COLOR,
+            alpha=0.8,
+        )
         self.figure.line(
             "x", "y", source=self.route_source, line_width=2, color=_ROUTE_RED
         )
@@ -431,6 +450,19 @@ class PlateMap:
         columns["well"] = [f.well for f in self._imaged]
         columns["name"] = [f.name for f in self._imaged]
         self.imaged_source.data = columns
+
+    def draw_cells(self, cells: Sequence[MapCell], *, replace: bool = False) -> None:
+        """Replace the layer's data (replace) or stream the new cells onto it (m5 §27.2 D7).
+
+        A tick streams the worker's new cells only, so that what goes to the browser is the
+        new dots and never the layer again (FM-145); a redraw replaces it once, with the
+        cells file's cells or with none. Nothing is sent for a stream of no cell.
+        """
+        columns = {"x": [c.x_um for c in cells], "y": [c.y_um for c in cells]}
+        if replace:
+            self.cells_source.data = columns
+        elif cells:
+            self.cells_source.stream(columns)
 
     def draw_cross(self, xy_um: tuple[float, float] | None, label: str = "") -> None:
         """Draw the stage's cross at ``xy_um``, or none, with ``label`` beside it.
