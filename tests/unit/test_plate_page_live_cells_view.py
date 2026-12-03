@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import threading
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from importlib.metadata import EntryPoint
@@ -26,11 +27,14 @@ else:
 
 import smc.ui.plate_page as plate_page
 from smc.hardware import Microscope
+from smc.hardware.errors import MotionStoppedError
 from smc.hardware.profile import Profile
-from smc.plugins.api import PluginParams, RunContext
+from smc.plugins.api import PluginParams, PluginResult, RunContext
 from smc.plugins.cells.live import LiveSnapshot
 from smc.plugins.registry import GROUP
-from smc.plugins.slots import Cell, ScanResult
+from smc.plugins.scan_plan.algorithm import plan_fields
+from smc.plugins.slots import Cell, PlateResult, ScanPlanResult, ScanResult
+from smc.run import RunDocument, StageRecord, StageStatus, write_stage
 from smc.testing import FakeCore
 from smc.ui.controller import LiveCount, MapCells, PageStatus, PlatePage, ScanEnd
 from smc.ui.guide import COUNT_CELLS_DRY, COUNT_CELLS_LABEL, count_cells_note
@@ -54,19 +58,42 @@ class NoParams(PluginParams):
 
 
 class StubScan:
-    """A ``scan`` that is never run here: ``PlatePage.run`` is replaced where a click is tested."""
+    """A ``scan`` that reads its plan, reports one field, waits, and ends on a move STOP stopped.
+
+    ``PlatePage.run`` is replaced where a click is tested, and this is not run then. Run, it
+    sets ``paused`` after its first report and waits on ``release`` (bounded); told to stop, it
+    raises ``MotionStoppedError`` as a STOP that lands in a move does (FM-64: its record is
+    ``failed``).
+    """
 
     name = provides = "scan"
     summary = "A test scan."
     Params = NoParams
     Result = ScanResult
     requires: tuple[type, ...] = ()
-    reads: tuple[str, ...] = ()
+    reads: tuple[str, ...] = ("scan-plan",)
     reads_optional: tuple[str, ...] = ()
-    ran: ClassVar[int] = 0
+    paused: ClassVar[threading.Event] = threading.Event()
+    release: ClassVar[threading.Event] = threading.Event()
 
     def run(self, microscope: Any, params: NoParams, ctx: RunContext) -> ScanResult:
-        raise AssertionError("the scan is not run in these tests")
+        plan = ctx.upstream("scan-plan", ScanPlanResult)
+        ctx.progress(1, len(plan.fields), plan.fields[0].name)
+        StubScan.paused.set()
+        StubScan.release.wait(BOUND_S)
+        if ctx.should_stop():
+            raise MotionStoppedError("xy_stage XY")
+        raise AssertionError("the test stops this scan")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_scan() -> Iterator[None]:
+    StubScan.paused = threading.Event()
+    StubScan.release = threading.Event()
+    try:
+        yield
+    finally:
+        StubScan.release.set()  # a worker a failed test left behind ends
 
 
 def _entry_points() -> list[EntryPoint]:
@@ -233,6 +260,101 @@ def test_count_cells_for_another_plugin_is_a_value_error(
     assert status.running is None
     assert status.outcome == before
     assert page.activities_ended == ended
+
+
+def _seed(run_doc: Path, plugin: str, result: PluginResult, minute: int) -> None:
+    then = T0 + timedelta(minutes=minute)
+    write_stage(
+        run_doc,
+        StageRecord(
+            plugin=plugin,
+            provides="plate" if plugin == "plate-registration" else plugin,
+            attempt=f"a{minute}",
+            status=StageStatus.done,
+            started_utc=then,
+            finished_utc=then,
+            profile="demo",
+            dry_run=False,
+            smc_version="0",
+            params={"plate": "96-well"} if plugin == "plate-registration" else {},
+            result=result.model_dump(mode="json"),
+            reads={},
+        ),
+    )
+
+
+def _seed_a_plan(run_doc: Path) -> None:
+    """A registered 96-well plate and a plan of 2 x 2 fields in B2, as an earlier run left them."""
+    plate = PlateResult(
+        plate="96-well",
+        a1_center_xy_um=(0.0, 0.0),
+        rotation_deg=0.0,
+        method="seed",
+        residual_um=None,
+        scale_error=None,
+        n_refs=1,
+    )
+    fov_um = (512.0, 512.0)
+    plate_plan, fields = plan_fields(
+        plate,
+        ["B2"],
+        fov_um=fov_um,
+        footprint_of=lambda x, y: [
+            (x - 256.0, y - 256.0),
+            (x + 256.0, y - 256.0),
+            (x + 256.0, y + 256.0),
+            (x - 256.0, y + 256.0),
+        ],
+        rows=2,
+        columns=2,
+        overlap=0.1,
+        clip_to_well=True,
+    )
+    plan = ScanPlanResult(
+        plate_plan=plate_plan,
+        wells=("B2",),
+        objective="Nikon 10X S Fluor",
+        pixel_size_um=1.0,
+        matrix_um_per_px=((1.0, 0.0), (0.0, -1.0)),
+        matrix_source="parameter",
+        image_shape_px=(512, 512),
+        fov_um=fov_um,
+        overlap=0.1,
+        rows=2,
+        columns=2,
+        fields=fields,
+        estimate_s=None,
+        estimate_without_autofocus_s=None,
+    )
+    _seed(run_doc, "plate-registration", plate, 0)
+    _seed(run_doc, "scan-plan", plan, 1)
+
+
+def test_a_stop_that_lands_in_a_move_of_a_counting_scan_is_said_as_a_stop(
+    make_view: Callable[..., PlatePageView],
+) -> None:
+    # FM-64: STOP in a move ends the scan's record `failed`, and the Scan screen says a stop
+    # because STOP was pressed in **the scan**. The counting activity is named `cells` by the
+    # time it ends (D3 step 3), so the stop must be noted for the scan before that.
+    view = make_view()
+    page = view.page
+    _seed_a_plan(page.run_doc)
+    view.refresh()
+    page.run("scan", [], count_cells=["detector=blobs"])
+    assert StubScan.paused.wait(BOUND_S)
+    page.stop()
+    StubScan.release.set()
+    assert page.join(BOUND_S)
+    page.resume()
+    record = RunDocument.load(page.run_doc).stages["scan"]
+    assert record.status is StageStatus.failed
+    end = page.view().scan_end
+    assert end is not None
+    assert end.kind == "stopped"
+    assert (end.done, end.total) == (1, 4)
+    outcome = page.status().outcome
+    assert outcome == "Scan stopped by STOP", outcome
+    assert "cells" not in RunDocument.load(page.run_doc).stages
 
 
 # --- the map's cells (m5 §27.2 D7) ---------------------------------------------------

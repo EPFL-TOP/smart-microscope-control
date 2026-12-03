@@ -537,6 +537,37 @@ def test_the_map_gets_the_workers_cells_then_the_files(
     assert len(rig.view.plate_map.cells_source.data["x"]) == len(merged)
 
 
+def test_the_cells_file_is_read_once_for_every_session(
+    make_rig: Callable[..., Rig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = make_rig()
+    rig.scan()
+    reads: list[str] = []
+    real = controller_module.load_cells
+
+    def counted(run_dir: Path, result: CellsResult) -> Any:
+        reads.append(result.file)
+        return real(run_dir, result)
+
+    monkeypatch.setattr(controller_module, "load_cells", counted)
+    # A second session's view and more redraws of the first: the file is not read again (D7,
+    # FM-151), and no tick reads it (FM-145).
+    other = PlatePageView(rig.page)
+    other.refresh()
+    other.tick()
+    rig.view.refresh()
+    rig.view.tick()
+    assert reads == []
+    assert len(other.plate_map.cells_source.data["x"]) == len(
+        rig.view.plate_map.cells_source.data["x"]
+    )
+    # A new `cells` record is read once, whoever redraws first.
+    rig.run_cells()
+    other.refresh()
+    rig.view.refresh()
+    assert len(reads) == 1
+
+
 def test_refresh_drops_the_counts(make_rig: Callable[..., Rig]) -> None:
     rig = make_rig()
     rig.scan()
