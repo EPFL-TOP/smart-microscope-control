@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from smc.hardware.errors import ProfileError
-from smc.hardware.profile import Profile, ReplaySection
+from smc.hardware.profile import Profile, ReplaySection, list_profiles
 
 HEAD = '[microscope]\nname = "t"\n'
 
@@ -188,3 +188,67 @@ def test_a_replay_entry_that_cannot_be_expanded_names_its_key(
 
     msg = str(info.value)
     assert f"{path.resolve()}: replay.runs[0]: cannot expand '~' in run.json " in msg
+
+
+# -- profiles/replay-2026-12-01.toml: session 7's plate 1 ------------------------
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+REPLAY_2026_12_01 = REPO_ROOT / "profiles" / "replay-2026-12-01.toml"
+
+
+def test_a_replay_profile_loads_without_its_recording(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The recording is `local/scans/`, which is not in git: the profile loads and is
+    # listed on a machine that does not hold it, and the stand's open says so.
+    monkeypatch.delenv("SMC_PROFILES", raising=False)
+    monkeypatch.chdir(REPO_ROOT)
+
+    profile = Profile.load("replay-2026-12-01")
+
+    assert profile.source == REPLAY_2026_12_01.resolve()
+    assert profile.microscope.name == "replay-2026-12-01"
+    assert profile.micromanager.config == ""
+    assert profile.sample is None
+    assert "replay-2026-12-01" in [name for name, _ in list_profiles()]
+
+
+def test_the_session_7_profile_names_the_two_scans_of_plate_1() -> None:
+    profile = Profile.load(REPLAY_2026_12_01)
+
+    runs = profile.replay_runs()
+
+    scans = (REPO_ROOT / "local" / "scans" / "2026-12-01").resolve()
+    assert runs == (scans / "run-10x.json", scans / "run.json")
+    assert profile.replay is not None
+    assert (profile.replay.match_um, profile.replay.z_tolerance_um) == (1.0, 10.0)
+    # The demo's Z stops at +-300 um: the soft limits keep a move inside it.
+    assert profile.safety.z_soft_limits_um == (-250.0, 250.0)
+
+
+def test_the_session_7_profile_carries_the_recorded_pixel_sizes_and_the_ti2_holder() -> (
+    None
+):
+    profile = Profile.load(REPLAY_2026_12_01)
+    ti2 = Profile.load(REPO_ROOT / "profiles" / "nikon-ti2.toml")
+
+    assert profile.camera.pixel_size_um == {
+        "2-Plan Fluor 10x": 1.125513948092703,
+        "3-Plan Apo LmbdD0.25 40x": 0.2775545385723288,
+    }
+    # The holder is the recording's stand's: copied, so it must not drift from it.
+    assert profile.holder.plate_centre_xy_um == ti2.holder.plate_centre_xy_um
+    assert (profile.holder.back, profile.holder.right) == (
+        ti2.holder.back,
+        ti2.holder.right,
+    )
+    assert profile.holder.measured.startswith(ti2.holder.measured)
+    assert profile.holder.measured.endswith("(the recording's stand)")
+
+
+def test_nothing_outside_hardware_and_testing_learns_the_stand_is_a_replay() -> None:
+    # The page and the plugins read results and capabilities, never the table: the
+    # run document names the profile, and that is all a tool knows (m1 §8).
+    for package in ("ui", "plugins"):
+        for path in sorted((REPO_ROOT / "src" / "smc" / package).rglob("*.py")):
+            assert "replay" not in path.read_text(encoding="utf-8").lower(), path

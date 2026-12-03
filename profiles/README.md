@@ -331,6 +331,7 @@ directions_measured = "2026-11-17, session 5 (#198, #540), at the stand: the joy
 | --- | --- | --- | --- |
 | `demo` | Micro-Manager's demo devices | the one shipped with the adapters | the regression bed of every test |
 | `demo-sample` | The demo devices, with a camera that images a synthetic 96-well plate | the one shipped with the adapters | for trying the plate tools without a microscope; the pixels are drawn, see [`[sample]`](#sample-the-synthetic-plate-of-demo-sample) |
+| `replay-2026-12-01` | The demo devices, with a camera that serves session 7's plate 1 as it was recorded | the one shipped with the adapters | for walking the page with no microscope; the frames are recorded, not imaged, and only a checkout that holds `local/scans/2026-12-01/` opens it, see [`[replay]`](#replay-a-recorded-runs-frames-on-the-demo-stand) |
 | `nikon-ti2` | Nikon Ti2-E, Prime 95B on PVCAM | `nikon-ti2.cfg` | measured in session 0 (#126), with the owner's limits |
 | `nikon-tie` | Nikon Ti-E | `nikon-tie.cfg` | **assumed**: written from the adapter's fixed device list, never loaded on the stand |
 
@@ -368,6 +369,31 @@ over a real stage would look like a working stand), with a plate that is not a `
 well plate, with a number that is out of its bounds or is a TOML boolean, and when
 `cells_per_well` times the plate's wells is above 50 000. `smc doctor -p demo-sample`
 says what the sample is and what it is not; `Profile.demo()` and `demo.toml` have none.
+
+## `[replay]`: a recorded run's frames on the demo stand
+
+An optional table, on the demo stand only, and never with a `[sample]`: `Microscope.open`
+(so `smc run`, `smc ui plate` and a notebook) then replaces the demo camera's pixels with
+the frames of the scans that recorded run documents hold, at the stage positions they were
+taken at, so that the page, `scan`, `cells` or a selection algorithm runs on real frames
+with no microscope (`smc.testing.replay_stand`; design in
+`docs/design/m1-hardware-layer.md` §8). The demo turret takes the recorded objectives'
+labels, the first one in place; nothing else of a scan is replayed (the frames of
+`plate-walls`, `camera-calibration` and the cell-focus sweeps are not).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `runs` | required | The run documents whose `scan` frames are replayed, as typed: a relative path follows this file, `~` expands. At least one, none empty. They are read where they lie and never copied; the paths are checked when the stand opens, not when the profile loads, so the profile loads (and is listed) on a machine that does not hold the recording. |
+| `match_um` | `1.0` | In (0, 100]. A position this close to a recorded frame's gets that frame as recorded. Farther, the frame is cut from the recorded ones in whole pixels, and refused where any pixel was not recorded. |
+| `z_origin_um` | omitted | The recording's stage Z that the demo's Z calls 0 (the demo's Z stops at ±300 µm), finite within ±1e6. Omitted: the median recorded Z, so the stand opens in focus. |
+| `z_tolerance_um` | `10.0` | In [0, 1000]. This close to a frame's recorded Z the frame is served sharp; beyond it, blurred by the synthetic sample's rule (labelled *assumed*). |
+
+A `[replay]` is refused with a `micromanager.config` other than `""` (recorded frames over a
+real stage would look like a working stand), with a `[sample]` (both replace the camera's
+pixels), and with a number out of its bounds or a TOML boolean. The `[camera] pixel_size_um`
+of a recorded objective must be the recording's to 0.1 %; an absent entry is unknown. Two
+scans of one objective must share a frame shape and a camera matrix. `smc doctor -p
+replay-2026-12-01` says what the frames are and what they are not.
 
 ## `[suggest]`: what the stand suggests for a run
 

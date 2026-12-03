@@ -108,7 +108,7 @@ src/smc/
   run/
     document.py           the run document: stages, slots, staleness  (M3)
     files.py              atomic writes, tokens and run-folder paths  (M3)
-  testing/                FakeCore, the fake MTB, the demo-sample stand, fixtures
+  testing/                FakeCore, the fake MTB, the demo-sample and replay stands, fixtures
   ui/                     the plate page, a view over plugins: controller.py (no Panel),
                           plate_page.py (Panel; the `ui` extra), guide.py (what to
                           do next), frames.py                         (M3, ADR-0006)
