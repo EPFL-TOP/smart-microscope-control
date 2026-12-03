@@ -304,7 +304,7 @@ def test_a_snap_off_the_recording_is_a_hardware_error_naming_the_wells(
     message = str(info.value)
     assert "E7" in message
     assert f"'{TEN}'" in message
-    assert "0.0 %" in message
+    assert "pixels (100 %) were never recorded" in message
 
 
 def test_a_snap_under_an_objective_not_recorded_names_the_recorded_ones(

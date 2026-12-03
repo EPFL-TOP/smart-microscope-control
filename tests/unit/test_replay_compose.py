@@ -108,6 +108,8 @@ def test_a_position_just_beyond_match_is_composed_and_not_returned_as_recorded()
     with pytest.raises(ReplayGap) as info:
         recording.compose(x_um, y_um, match_um=1.0)
     assert info.value.share == pytest.approx(39 / 40)
+    # Counted, so that a corner of a few pixels does not read as "100 % recorded".
+    assert "30 of 1200 pixels (2.5 %) were never recorded" in str(info.value)
 
     # With a match that takes it, the same position is the recorded frame whole.
     pixels, nearest = recording.compose(x_um, y_um, match_um=1.1)
@@ -213,7 +215,7 @@ def test_a_frame_partly_off_the_recording_is_a_gap_naming_the_share() -> None:
     # 10 of 40 columns were never recorded: 75 % of the frame was.
     message = str(info.value)
     assert info.value.share == pytest.approx(0.75)
-    assert "75.0 %" in message
+    assert "300 of 1200 pixels (25 %) were never recorded" in message
     assert "'10x'" in message
     assert "B5" in message
     assert f"({x_um:.1f}, {y_um:.1f})" in message
@@ -227,7 +229,7 @@ def test_a_frame_wholly_off_the_recording_is_a_gap_with_a_share_of_zero() -> Non
         recording.compose(x_um, y_um)
 
     assert info.value.share == 0.0
-    assert "0.0 %" in str(info.value)
+    assert "1200 of 1200 pixels (100 %) were never recorded" in str(info.value)
     # A frame that cannot contribute a pixel is never read.
     assert recording.reads == []
 

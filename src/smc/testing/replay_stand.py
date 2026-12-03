@@ -362,11 +362,17 @@ def compose(
             break
     if composed is None or not covered.all():
         share = float(covered.mean())
+        # Counted, not a percentage alone: a corner of a few pixels is 100.0 % of
+        # the frame, and "100.0 % recorded" beside a refusal reads as a bug (the
+        # replay of session 7's scan, whose fields next to a clipped corner miss
+        # their diagonal neighbour by a few pixels).
+        missing = int(covered.size - np.count_nonzero(covered))
         raise ReplayGap(
             f"the recording does not cover a frame at ({x_um:.1f}, {y_um:.1f}) µm under "
-            f"{objective.objective!r}: {100.0 * share:.1f} % of its pixels were "
-            "recorded, and a frame is never filled in; the set holds "
-            f"{', '.join(objective.wells)} at that objective",
+            f"{objective.objective!r}: {missing} of {covered.size} pixels "
+            f"({100.0 * (1.0 - share):.3g} %) were never recorded, and a frame is "
+            f"never filled in; the set holds {', '.join(objective.wells)} at that "
+            "objective",
             share=share,
         )
     return composed, frames[order[0]]
