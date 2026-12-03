@@ -32,7 +32,9 @@
   page, end to end (the focus map the page keeps, the Scan screen's focus on the cells) fixed by
   #634's plan (§25, 2026-11-26); the map drawn as the operator faces the plate (the ranges flipped
   from the profile's sides, the choice named by A1's corner, the page starting on the usual pose)
-  fixed by #547's plan (§26, 2026-12-02).
+  fixed by #547's plan (§26, 2026-12-02); the cells counted as the scan goes (a check on the Scan
+  screen, the worker beside the scan, its counts, `cells` after it, the cells on the map) fixed by
+  #716's plan (§27, 2026-12-02).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 to M3, this document is the contract between issues.
   Names, module paths and signatures below are fixed; an executor who needs to
@@ -9835,3 +9837,313 @@ and a glyph's angle, a label's turn and a label's alignment are the screen's: #5
 stage: A1 at the top left of the map when the plate lies with A1 at the back left, the cross over a well you
 can see; that a first drive on an estimate, with the page started on the usual pose, reaches the well that
 was clicked; and the pad against the map (D7: `↑` takes the cross down the Ti2-E's map).
+
+## 27. The cells counted as the scan goes (#716)
+
+Fixed by #716's plan (design session, 2026-12-02, run in a lane: the decisions below are proposed, and the
+owner's merge of this section accepts them). #635 built the worker beside the scan (`LiveCells`,
+inference.md §10) and left the page to this issue (§10.2 D8, §10.7). The owner, 2026-12-02: detection is
+asynchronous and served by imaging-server-kit, on the stand's own PC first and on the rack later; while the
+scan goes he wants to see the frames in a large window, where the stage is in the well, and the cells found.
+The first two are already on the page (the scan's frames in the image view and its *Enlarge*, m3 §25 and
+§24.3; the stage's cross on the map, §15); this section adds the third, and the counts beside it.
+
+### 27.1 What was measured (2026-12-02, planning #716)
+
+Throwaway scripts in the worktree's ignored `local/`, not committed; the code at `8cec422`, run with the main
+`.venv` (Python 3.13.0, Panel 1.10.0 / Bokeh 3.10.1, macOS arm64).
+
+- **The page's scan feeds a worker with nothing of the scan changed.** `demo-sample` through `PlatePage`
+  (not in dry run): the next steps to the scan (registration, `scan-plan` of B2 and B3, **72 fields** of
+  512 x 512), then `LiveCells(run_doc.parent, plan, parse_params(CellsParams, ["detector=blobs"])).start()`,
+  the page's `_shown` replaced by a holder whose `put` calls `_LatestShown.put` then `LiveCells.put`, each in
+  its own `try`, and `page.run("scan", ())`. The scan: `done` in 10.5 s; a poll of `snapshot()` every 50 ms
+  read `running` from the first poll and `71 of 71` detected with nothing waiting at the last poll before the
+  end (the blob detector keeps up on the demo). `finish(timeout_s=120.0, stop=Event())` returned in 4 ms:
+  `finished`, 72 handed, 72 detected, 25 cells, nothing missed, `blobs` on `local:cpu`.
+- **`cells` after it is the stage of a scan followed by `cells`.** `page.run("cells", ["detector=blobs"])`:
+  done in 0.0 s, the line `72 of 72 frames were detected during the scan, as they were written (local:cpu:
+  0.01 s a frame on average, the first 0.09 s); this stage detected none`. The store removed and `cells` run
+  again: done in 0.3 s, and every field of the two results is equal (`model`, `model_identity`, `classes`,
+  `score_threshold`, `frames`, `counts`, `merged`) except `file` (a new token) and the lines and times.
+- **`cells_since(0)`** gave the 25 cells in stage µm (`B3`, `x_um = -32362.7`, `y_um = 23764.5`, ...), in the
+  order they were detected.
+- **The imports.** `import smc.ui.controller` takes 0.64 s; `smc.plugins.cells.live` adds 0.08 s, and
+  **torch is not imported** (the model is loaded on the worker's thread, inference §10.5).
+- **A layer of cells on the map** (Bokeh `scatter` of `x`, `y` given as lists, `json_item`): 5000 points
+  197 kB, **20000 points 774 kB** (28 ms), 50000 points 1929 kB. `ColumnDataSource.stream` of 50 points, 100
+  times: 1.3 ms in all.
+- **The pace at the stand** (session 7, #737, on the Ti2-E's CPU with `cell-classes-v2`): 0.84 s a frame at
+  the 40x against 0.35 s a field, 0.74 s for a whole well's 1201 frames. A Prime 95B frame is 1412 x 1412
+  `uint16`, 3.99 MB, so `LIVE_MAX_BACKLOG_BYTES` (256 MiB) holds **64 frames**. Worked from these numbers,
+  not measured together: the backlog grows by 0.58 frame a field and is full after about 110 fields (40 s);
+  from then on about 4 frames in 10 are detected as they come and the others are missed `full`; at the end
+  at most 64 frames wait, **54 s** of work. A whole 40x well on that CPU: about 580 of 1201 frames detected
+  during the scan and the finish, the other 620 by `cells` after it.
+- **Not measured**: the page in a browser during a counting scan (a `/ui-check` page is a dry run, which
+  takes no frame: §27.6); 20000 points in a browser; `load_cells` of a file of 100000 cells; a served model
+  over the network (#686); anything at the Ti2-E.
+
+### 27.2 Decisions
+
+- **D1 A check on the Scan screen, on by default.** `Count the cells as the scan goes` (`COUNT_CELLS_LABEL`),
+  a `Checkbox` under *Start the scan* and its wait line (the first action stays where §25 left it, which
+  `/ui-check` reads), checked when the view is built; under it one line, `count_cells_note`, redrawn with the
+  screen (never on a tick): `With the cells settings of the Results screen: <pairs>.` (`the tool's
+  defaults` with none). In a dry run the check is disabled and unchecked, and the line is
+  `COUNT_CELLS_DRY`: a dry run takes no frame. *Why on*: the owner asks for the cells while the scan goes;
+  a worker that cannot keep up costs the scan nothing (inference §10.1: 2 %), and every frame it does not
+  reach is detected by `cells` afterwards. *Why not "when a model resolves"*: resolving the trained model
+  loads torch and its weights, seconds the click must not wait for, and a served model's check is a network
+  call; the worker resolves it on its own thread and says what it found (D5).
+- **D2 One set of parameters, read at the click.** Each run of `scan` that the view starts (*Start the
+  scan*, *Continue the scan*, the second click of *Start again*, a `scan` run from the expert view) passes,
+  while the check is on, the pairs *Run all that are left* would give `cells` now:
+  `[*page.page_params("cells"), *view._typed("cells")]`. The page parses them once, at the click, with
+  `parse_params(CellsParams, pairs)`, and the **same pairs** go to the `cells` stage after the scan (D3), so
+  the worker's lines carry the identity and threshold the stage compares (inference §10.2 D3). Pairs that do
+  not parse are not a refusal of the scan: it runs without counting, and `live_off` says why (D5). A later
+  change of the cells fields costs time only: the stage finds no line of its threshold and detects again.
+- **D3 One activity: the scan, the finish, then `cells`.** With counting on (not a dry run, the pairs
+  parsed), `PlatePage.run` reads the plan at the click (`_scan_plan_of(doc.provider("scan-plan"))`) and
+  starts one activity whose body, on the worker thread:
+  1. builds `LiveCells(self.run_doc.parent, plan, params).start()` and keeps it as the page's latest worker
+     (D5), with a generation one above the last;
+  2. runs the scan as today through `_run_plugin`, with `on_frame` a **`_FrameListeners`** of
+     `self._shown.put` and `live.put` (D6) instead of `self._shown.put`; the focus map is kept after it as
+     §25 D1 says;
+  3. in a `finally` around step 2, whatever the scan did: `self._begin_tool("cells", event)` (the strip and
+     a STOP now name the counting, not the scan: a STOP during the finish is not a scan stopped, `_work`'s
+     `_stopped_activity`), then `live.finish(timeout_s=LIVE_FINISH_TIMEOUT_S, stop=event)`;
+  4. only when the scan ended `done` and `event` is not set: `self._prepare("cells", pairs)` and
+     `self._run_plugin("cells", ...)` with the scan's preset. A refusal there (a `cells` checkpoint the page
+     will not start afresh over, a document that changed) is said, never raised.
+
+  `LIVE_FINISH_TIMEOUT_S = 120.0` (`controller.py`), **chosen**: the backlog holds at most 64 Prime 95B
+  frames, 54 s on the Ti2-E's CPU (§27.1); the bound covers a call held longer than `DETECT_TIMEOUT_S` until
+  #711 gives the served call a deadline. A frame it cuts off is detected by `cells`, so the bound costs no
+  cell. *No close() on `LiveCells`* (#635's deferred follow-up): the page owns the worker's whole life in
+  this one body, and step 3's `finally` is where its store is closed.
+- **D4 The outcome.** The activity's outcome is the scan's, then, when step 4 ran, a semicolon and the
+  `cells` outcome (a refusal included); when the scan was `done` and STOP ended the finish: `; the cells were not
+  counted to the end (STOP): run Count the cells on the Results screen`. A scan stopped or failed has its
+  outcome of today, and its record is what STOP leaves today (#716's second criterion): the worker's misses
+  are said by the counts (D5), and `cells` runs from the Results screen as it does today, reading the store.
+  Nothing else of the chain is run (`density`, `route` stay *Run all that are left*'s).
+- **D5 The counts, on the Scan screen.** `PageStatus` gains `live: LiveCount | None`, the latest worker's
+  snapshot read on the tick, and `live_off: str`, why the latest run of `scan` counted nothing (`""` when it
+  counted, or before any). `status()` takes the worker's reference under `_lock` and calls `snapshot()`
+  **outside it** (never one lock inside the other). The worker is kept after its activity, so its counts stay
+  under the scan; a later run of `scan` replaces it (counting) or drops it (not counting), and *Refresh*
+  (`clear_outcome()`, while no activity goes; never the view's `refresh()`, which the end of every run
+  calls) drops it (FM-244: the account goes with the record it counted). The Scan screen's `live_cells_text`
+  (a `TextPane` under the progress lines) says `live_cells_lines(live.snapshot, scanning=live.scanning,
+  finish_timeout_s=LIVE_FINISH_TIMEOUT_S)`, or `live_off`, or nothing (hidden). The lines (plain text,
+  FM-139; a model's message is data):
+  - by state: `starting`: `Cells as the scan goes: getting the model ready; <handed> frames wait in
+    memory.`; `running`: `Cells as the scan goes: <detected> of <handed> frames detected, <cells> cells so far
+    (<model> on <runs_on>, <s:.2f> s a frame).`, the parenthesis without its time before the first frame,
+    and absent while `model` is `None`; `stopped` and `failed`: the `running` line, then the snapshot's
+    `message` as its own line (#716's third criterion: the page says the detection stopped and why);
+    `finished`: `Cells as the scan goes: <detected> of <handed> frames detected, <cells> cells; the cells tool
+    detects the other <n>.` (`none is left for the cells tool` when `n` is 0), then the message of a worker
+    that had stopped or failed;
+  - while frames wait: during the scan `<waiting> frames waiting: the detector is behind the scan.`; after it
+    (`scanning` false, the state not `finished`) `The scan has ended: the <waiting> frames waiting are detected
+    now (at most <t:g> s); the cells tool detects any left after that.`;
+  - with misses: `Missed <m> frames: <count> <words>, ...; the cells tool detects them after the scan. The
+    first: <frame>, <message>.`, the kinds by count, most first, ties in `LiveMissKind`'s order, each in
+    `LIVE_MISS_WORDS` (§27.3);
+  - over `MAP_CELLS_UP_TO` cells: `The map shows the first <MAP_CELLS_UP_TO> cells found.`
+- **D6 One failing listener does not drop the other.** `_FrameListeners` (private, `controller.py`,
+  `__slots__`) holds the two bound methods; its `put` calls each in its own `try`; a listener that raises an
+  `Exception` is dropped for the rest of the run and logged once at WARNING by its text (FM-98), `a frame
+  listener failed (<Type>: <message>); it gets no more frames in this run`, and the other goes on. It is not
+  a method of the page, and neither listener holds the stand (FM-92). `take`, `clear` and `first_drop` stay
+  `_LatestShown`'s: only `on_frame` changes.
+- **D7 The cells on the map.** A layer of dots on `PlateMap`, above the fields and below the route and the
+  cross, one colour (`CELLS_COLOR`), no hover. **During and after a counting scan** the view streams
+  `PlatePage.live_cells_since(generation, index)` on the tick, the new cells only (FM-145: O(new), never a
+  rebuild), up to `MAP_CELLS_UP_TO = 20000` (**chosen**: 774 kB once, §27.1); a new generation clears the
+  layer first. These are the worker's cells, **not merged across fields** (inference §10.5). **When `cells`
+  is usable** and ended after the latest worker started (or there is none), the view's redraw replaces the
+  layer once with `PlatePage.map_cells()`: the cells file's merged cells, thinned to every `k`-th when there
+  are more than `MAP_CELLS_UP_TO` (`k = ceil(n / MAP_CELLS_UP_TO)`), read once per record by the page and
+  shared by every session (FM-151), never on a tick; the map's title gains `cells_title(n, k)` when
+  `k > 1`. A redraw that finds neither clears the layer. Each session keeps its own generation and index.
+- **D8 Nothing else changes.** The scan, its record, its checkpoint, `LiveCells`, the store and `cells` are
+  inference §10's. No command of `smc` counts while it scans (§10.7). The simple page of #733 takes the pure
+  parts (`live_cells_lines`, `MapCell`, `PlateMap.draw_cells`) and calls `PlatePage.run(..., count_cells=)`.
+
+### 27.3 Interface
+
+`smc/ui/guide.py` (pure; `LiveSnapshot` imported under `TYPE_CHECKING` only):
+
+```python
+COUNT_CELLS_LABEL = "Count the cells as the scan goes"
+COUNT_CELLS_DRY = "In a dry run the scan takes no frame: no cells are counted."
+COUNT_CELLS_UNPARSED = (
+    "Cells are not counted as the scan goes: the cells settings do not parse ({error})."
+)
+LIVE_MISS_WORDS: Mapping[str, str]  # one entry per LiveMissKind, below
+
+
+def count_cells_note(pairs: Sequence[str]) -> str:
+    """D1's line under the check: the pairs joined by spaces, or the tool's defaults."""
+
+
+def live_cells_lines(
+    live: LiveSnapshot, *, scanning: bool, finish_timeout_s: float
+) -> tuple[str, ...]:
+    """D5's lines, in the order D5 gives them."""
+```
+
+`LIVE_MISS_WORDS`: `unreachable` "the model server did not answer", `timeout` "a call timed out", `error` "the
+model failed", `identity` "the served model changed", `malformed` "the answer could not be read", `failed`
+"the detector failed", `label` "a class the model does not declare", `no-model` "no model", `stopped`
+"after the detection stopped", `full` "the detector was behind the scan", `store` "the store could not be
+written", `unfinished` "not reached when the scan ended". A test checks it has every `LiveMissKind`.
+
+`smc/ui/plate_drawing.py` (pure, standard library only):
+
+```python
+MAP_CELLS_UP_TO = 20000
+
+
+@dataclass(frozen=True, slots=True)
+class MapCell:
+    x_um: float
+    y_um: float
+
+
+def thin_cells(cells: Sequence[MapCell], up_to: int) -> tuple[tuple[MapCell, ...], int]:
+    """Every k-th cell, k = ceil(n / up_to) (1 when n <= up_to), and k."""
+
+
+def cells_title(total: int, every: int) -> str:
+    """'' when every is 1, else ', 1 in <every> of the <total> cells drawn'."""
+```
+
+`smc/ui/plate_map.py`:
+
+```python
+class PlateMap:
+    def draw_cells(self, cells: Sequence[MapCell], *, replace: bool = False) -> None:
+        """Replace the layer's data (replace) or stream the new cells onto it."""
+```
+
+`smc/ui/controller.py`:
+
+```python
+LIVE_FINISH_TIMEOUT_S = 120.0  # chosen, D3
+
+
+@dataclass(frozen=True, slots=True)
+class LiveCount:
+    """The latest counting worker of the page, as a tick reads it (D5)."""
+
+    generation: int  # 1 for the page's first counting scan, then one more for each
+    started_utc: datetime
+    scanning: bool  # the scan's stage has not ended yet
+    snapshot: LiveSnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class MapCells:
+    """The cells file's cells for the map, thinned (D7)."""
+
+    cells: tuple[MapCell, ...]
+    every: int
+    total: int
+    ended_utc: datetime  # the cells record's end
+```
+
+```python
+class PlatePage:
+    def run(
+        self,
+        plugin: str,
+        params: Sequence[str],
+        *,
+        resume: bool = False,
+        afresh: bool = False,
+        count_cells: Sequence[str] | None = None,
+    ) -> None:
+        """As today; with ``count_cells`` (the pairs of D2) a run of ``scan`` counts as it goes (D3).
+
+        Raises:
+            ValueError: ``count_cells`` for a plugin that is not ``scan``, as for
+                ``resume`` with ``afresh``: before anything is read or started.
+        """
+
+    def live_cells_since(
+        self, generation: int, index: int
+    ) -> tuple[tuple[Cell, ...], int]:
+        """``LiveCells.cells_since(index)`` of the worker of ``generation``; ``((), index)`` for another."""
+
+    def map_cells(self) -> MapCells | None:
+        """D7: ``None`` when ``cells`` is not usable; read once per record, for a redraw."""
+```
+
+`PageStatus` gains `live: LiveCount | None` and `live_off: str` (D5), with defaults that keep every test that
+builds one. `_run_plugin` and `_run_plugin_once` gain a keyword `on_frame: Callable[[ShownFrame], None] |
+None = None` (`self._shown.put` when `None`, as today). The view gains `count_cells_check`,
+`count_cells_note` and `live_cells_text`. The public names above are fixed; a private helper's name is the
+executor's.
+
+### 27.4 Docs
+
+`docs/ui/plate-page.md` gains *Cells as the scan goes*: the check, what the lines say, what happens at the
+end, that at the 40x on the stand's CPU about half the frames are left for `cells` (§27.1), and that STOP
+during the finish leaves `cells` to the Results screen. `docs/plugins/cells.md` says in one line that the
+page counts as the scan goes.
+
+### 27.5 Tests and failure modes
+
+- `tests/unit/test_ui_guide.py`: `live_cells_lines` in each state, while waiting during and after the scan,
+  with misses of several kinds (the order, the first named), over `MAP_CELLS_UP_TO`; `count_cells_note`
+  with and without pairs; `LIVE_MISS_WORDS` has every `LiveMissKind`.
+- `tests/unit/test_plate_drawing.py`: `thin_cells` at, under and over the bound; `cells_title`.
+- `tests/unit/test_plate_map.py`: `draw_cells` replaces and streams; the layer's place among the renderers;
+  the module still imports nothing of `smc` but `plate_drawing`.
+- `tests/unit/test_plate_page_run_frames.py`: `_FrameListeners` drops a failing listener only, logs once,
+  and the other gets every frame; neither member is a method of the page.
+- `tests/test_plate_page_live_cells_demo.py` (new, `demo-sample` not in dry run, the scan started by the
+  view's handler, `button.clicks += 1`, ticks between joins; the model replaced through
+  `plugin_mod.load_model` where a test needs one that fails or waits, as `tests/test_cells_live_demo.py`
+  does): the cells record of a counting scan equals that of `cells` run again with the store removed (all
+  but `file`, the lines and the times) and the stage called no detector; `live_cells_text` said detected
+  frames while the scan was running; STOP during the scan leaves the record of today, the misses named, no
+  `cells` record, and `cells` run afterwards is `done`; STOP during the finish (a detector held on an event)
+  leaves the scan `done`, the misses `unfinished` with `: stopped`, no `cells` record, the D4 outcome, and
+  `cells` afterwards `done`; a detector that raises `ServedError("unreachable", ...)` on its first three
+  calls leaves the scan `done`, the lines say the stop and its message, and `cells` after it is `done`; a
+  dry-run page counts nothing (`live_off` is `COUNT_CELLS_DRY`, no `cells/live`); pairs that do not parse
+  scan without counting and say `COUNT_CELLS_UNPARSED`; the map's layer gets the worker's cells, then the
+  file's after `cells`.
+
+**Failure modes**: FM-44 (threads meet on events, every wait bounded), FM-70 (no lock held across the
+worker's), FM-92 (the listeners hold no page), FM-98 (a listener's failure kept by its text), FM-139 (the
+model's messages are plain text), FM-145 (the tick streams new cells only; the file is read on a redraw),
+FM-151 (one worker, one file read, every session draws them), FM-161 (the demo test drives the handlers),
+FM-182 (the dry-run page and the stand's page walked both), FM-226 (STOP between the scan and `cells` is
+looked at), FM-244 (the counts go with *Refresh* and the next scan).
+
+### 27.6 `/ui-check`
+
+The `scanned` state is a dry run: it reads the check disabled and the line `COUNT_CELLS_DRY` under *Start the
+scan*, and `summary.txt` says `count cells:` with both, and whether *Start the scan* is still wholly inside
+the 800 px page. A counting scan in motion is the skill's one-off session served without `--dry-run`, which
+the develop session runs once and photographs mid-scan and after `cells` (the Report gives the PNGs' lines).
+
+### 27.7 What this does not do
+
+- It does not make the worker keep up (#686, a GPU), nor change what it drops when it falls behind (`full`,
+  inference §10.2 D2).
+- It does not run `density`, `route` or the export after `cells`, nor count during any tool but `scan`.
+- It does not colour the dots by class, give them a hover, or show a field's live cells in the image view.
+- It does not add a command that counts as it scans, nor remove old stores.
+
+**Not verified (for the owner)**: a counting scan at the Ti2-E from the page, with the trained model on the
+stand's CPU and then served: the counts and the misses `full` at the 40x, the backlog's finish and its time,
+the dots on the map in a browser over RDP, and the scan's duration with and without the check.
