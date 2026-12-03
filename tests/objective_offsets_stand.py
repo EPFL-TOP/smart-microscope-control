@@ -13,11 +13,22 @@ and ``Objective-5`` (measured on ``Microscope.open(Profile.demo())``).
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import timedelta
+from pathlib import Path
 
 from smc.hardware import Microscope
+from smc.hardware.capabilities import ObjectiveTurret
 from smc.hardware.profile import Profile
+from smc.plugins import run_plugin
+from smc.plugins.camera_calibration.plugin import (
+    CameraCalibrationParams,
+    CameraCalibrationPlugin,
+)
+from smc.plugins.slots import CameraCalibration
+from smc.run import RunDocument, StageStatus, write_stage
 
 TEN = "Nikon 10X S Fluor"
 TWENTY = "Nikon 20X Plan Fluor ELWD"
@@ -55,3 +66,50 @@ def opened(profile: Profile, *, dry_run: bool = False) -> Iterator[Microscope]:
         yield microscope
     finally:
         microscope.close()
+
+
+def reuse_of_an_older_measurement(
+    profile: Profile, source: Path, folder: Path
+) -> tuple[Path, str, str]:
+    """``source``'s calibration reused into a document of its own, a week after it was measured: that document, the measurement's time and the copy's (#735).
+
+    The measurement is moved back a week in a copy of ``source``, so that the two times
+    differ by days and a reader that dates the reuse by its own record cannot pass by
+    both being in the same second. The reuse is the tool's own (``camera-calibration``
+    with ``from_run_doc``, the objective of the calibration in place), so the line that
+    carries the measurement's time is the one the tool writes. Times as ``calibration_dated``
+    returns them: ISO to the second.
+    """
+    record = RunDocument.load(source).stages["camera-calibration"]
+    assert record.finished_utc is not None
+    assert record.result is not None
+    week = timedelta(days=7)
+    older = folder / "measured-a-week-ago.json"
+    shutil.copy(source, older)
+    write_stage(
+        older,
+        record.model_copy(
+            update={
+                "started_utc": record.started_utc - week,
+                "finished_utc": record.finished_utc - week,
+            }
+        ),
+    )
+    reused = folder / "position-3.json"
+    with opened(profile) as stand:
+        label = CameraCalibration.model_validate(record.result).objective
+        assert label is not None
+        stand.require(ObjectiveTurret).select(label, confirm=True)
+        copy = run_plugin(
+            CameraCalibrationPlugin(),
+            stand,
+            CameraCalibrationParams(from_run_doc=older),
+            reused,
+        )
+    assert copy.status is StageStatus.done
+    assert copy.finished_utc is not None
+    return (
+        reused,
+        (record.finished_utc - week).isoformat(timespec="seconds"),
+        copy.finished_utc.isoformat(timespec="seconds"),
+    )

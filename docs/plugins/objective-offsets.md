@@ -144,8 +144,9 @@ those, the WARNING of the switch-off is the only trace.
 
 ## What you get
 
-The `objective-offsets` slot: per target, the calibration used and when it was measured,
-the pixel size, Z after the turn, each well (where the registration put it, where the
+The `objective-offsets` slot: per target, the calibration used and when it was measured
+(`calibration_measured`; for a calibration that is a reuse, the measurement's date, and
+`calibration_reused` the time of the copy, left out for a measured one: #735), the pixel size, Z after the turn, each well (where the registration put it, where the
 target does, the difference, the fitted circle), the shift, the spread and the bound it was
 held to, the frames and their folder; then the offsets to write, the reference and whether
 the profile named it. `assumed` says what it rests on: that the stage reports no soft

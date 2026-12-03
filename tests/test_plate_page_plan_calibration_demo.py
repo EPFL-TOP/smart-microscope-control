@@ -24,6 +24,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import timedelta
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Any
@@ -43,7 +44,7 @@ from smc.plugins.geometry import pixel_matrix
 from smc.plugins.plate_walls.plugin import PlateWallsParams, PlateWallsPlugin
 from smc.plugins.registry import GROUP
 from smc.plugins.slots import CameraCalibration, ScanPlanResult, WellRef
-from smc.run import RunDocument, StageStatus
+from smc.run import RunDocument, StageStatus, write_stage
 from smc.ui.controller import PlatePage
 from smc.ui.plate_page import PlatePageView
 
@@ -261,6 +262,48 @@ def _given(view: PlatePageView) -> list[str]:
         for index, word in enumerate(words[:-1])
         if word == "--param" and words[index + 1].startswith("calibration=")
     ]
+
+
+def test_the_wells_screen_says_when_a_reused_calibration_was_made_and_when_it_was_reused(
+    make_rig: Callable[..., Rig],
+) -> None:
+    # F15, #735, in the shape of session 7: the 40X's calibration of an earlier day, reused into
+    # the plate's ``calibrations/position-<n>.json``. The note said "made on" the day of the copy.
+    rig = make_rig()
+    view = rig.view
+    rig.turn(FORTY)
+    _click(view.calibrate_button)
+    rig.finish()
+    document = rig.document(FORTY)
+    record = _record(document)
+    assert record.finished_utc is not None
+    copied = record.finished_utc
+    measured = copied - timedelta(days=7)
+    source = "local/scans/2026-11-24-train/calibrations/position-3.json"
+    reused = _calibration(document).model_copy(
+        update={
+            "reused_from": source,
+            "return_error_um": None,
+            "assumed": (
+                f"camera calibration reused from {source}, measured "
+                f"{measured.isoformat(timespec='seconds')}",
+            ),
+        }
+    )
+    write_stage(
+        document, record.model_copy(update={"result": reused.model_dump(mode="json")})
+    )
+
+    rig.page.select_text("A1")
+    view.refresh()
+    view.tick()
+
+    assert view.layout_calibration_text.object == (
+        f"Lay out the fields uses the camera calibration of {FORTY} made on "
+        f"{measured.date().isoformat()} and reused on {copied.date().isoformat()} "
+        "(calibrations/position-1.json): the camera's turn and mirror are measured, "
+        "not assumed."
+    )
 
 
 def test_the_wells_screen_at_the_40x_plans_with_the_40x_calibration_the_page_made(

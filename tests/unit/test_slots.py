@@ -1098,6 +1098,48 @@ def test_a_scan_plan_without_a_calibration_document_loads_as_none() -> None:
     )
 
 
+def test_a_plan_of_a_measured_calibration_is_written_without_calibration_reused() -> (
+    None
+):
+    # #735: a measured calibration was never reused, and the plan is written byte for
+    # byte as before the field existed, so that an older smc (``extra="forbid"``) reads it.
+    measured = ScanPlanResult.model_validate(_SCAN_PLAN)
+
+    assert measured.calibration_reused is None
+    assert "calibration_reused" not in measured.model_dump(mode="json")
+    assert "calibration_reused" not in measured.model_dump()
+    assert measured.model_dump(mode="json") == _SCAN_PLAN
+
+
+def test_a_plan_of_a_reused_calibration_keeps_the_time_of_the_reuse_through_a_round_trip() -> (
+    None
+):
+    reused = ScanPlanResult.model_validate(
+        {**_SCAN_PLAN, "calibration_reused": "2026-12-01T11:40:39+00:00"}
+    )
+
+    dumped = reused.model_dump(mode="json")
+
+    assert dumped["calibration_reused"] == "2026-12-01T11:40:39+00:00"
+    assert ScanPlanResult.model_validate(dumped) == reused
+
+
+def test_a_target_of_a_measured_calibration_is_written_without_calibration_reused() -> (
+    None
+):
+    measured = TargetMeasure.model_validate(_OFFSET_TARGET)
+    reused = TargetMeasure.model_validate(
+        {**_OFFSET_TARGET, "calibration_reused": "2026-12-01T11:40:39+00:00"}
+    )
+
+    assert measured.calibration_reused is None
+    assert "calibration_reused" not in measured.model_dump(mode="json")
+    assert reused.model_dump(mode="json")["calibration_reused"] == (
+        "2026-12-01T11:40:39+00:00"
+    )
+    assert TargetMeasure.model_validate(reused.model_dump(mode="json")) == reused
+
+
 def test_a_scan_plan_without_the_second_estimate_loads_as_unknown() -> None:
     # m3 §7.4 D6: a plan written before #549 has one figure, `estimate_s`, which
     # charged a lock at every field. It loads as it is; the second is unknown.

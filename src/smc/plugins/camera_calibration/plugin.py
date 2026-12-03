@@ -50,6 +50,9 @@ harm.
 from __future__ import annotations
 
 import math
+import re
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -87,7 +90,14 @@ from smc.run.document import RunDocument, RunDocumentError
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
 
-__all__ = ["CameraCalibrationParams", "CameraCalibrationPlugin", "calibration_from"]
+__all__ = [
+    "CameraCalibrationParams",
+    "CameraCalibrationPlugin",
+    "DatedCalibration",
+    "calibration_dated",
+    "calibration_from",
+    "measured_of_a_reuse",
+]
 
 #: A step this fraction of the smaller side (in pixels) or more may have wrapped
 #: in the correlation (m3 §4.1): the hint is added to a failed fit's reason.
@@ -658,10 +668,38 @@ def _unusable_reason(
     return reason
 
 
-def calibration_from(
+#: The time a record cannot give: a text, like every time of this reader, never a guess.
+UNKNOWN_TIME = "at an unknown time"
+#: The line a reuse adds to ``assumed``, written by ``_reuse`` and read back by
+#: ``measured_of_a_reuse`` from the same two pieces, so that the wording cannot change on one side.
+_REUSE_LINE = "camera calibration reused from {where}, measured {when}"
+_REUSE_LINE_PATTERN = re.compile(
+    r"^camera calibration reused from .*, measured "
+    rf"(?P<when>\d{{4}}-\d{{2}}-\d{{2}}T\S+|{UNKNOWN_TIME})$"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class DatedCalibration:
+    """A calibration read from another run document, with when it was measured and when it was reused (#735).
+
+    ``measured`` is the time of the measurement: the record's ``finished_utc`` to the
+    second for a measurement, and for a reuse (``calibration.reused_from`` is set) the
+    time its first ``reused from …, measured …`` line carries, however many reuses
+    came between. ``at an unknown time`` when the record cannot say. ``reused`` is
+    ``None`` for a measurement and, for a reuse, the time of the copy (the record's
+    ``finished_utc`` to the second, or ``at an unknown time``).
+    """
+
+    calibration: CameraCalibration
+    measured: str
+    reused: str | None
+
+
+def calibration_dated(
     stage: str, path: Path, *, profile: str, dry_run: bool
-) -> tuple[CameraCalibration, str]:
-    """The calibration another run document holds, and when it was measured; the objective and frame are the caller's to check.
+) -> DatedCalibration:
+    """The calibration another run document holds, when it was measured and, for a reuse, when it was reused; the objective and frame are the caller's to check.
 
     The first half of reusing one, public because ``objective-offsets`` (m3
     §20) loads one calibration per objective it turns to, by the same rule: the
@@ -670,8 +708,17 @@ def calibration_from(
     record's result is validated, never trusted. Each refusal is a
     ``PluginRunError`` of ``stage``, the plugin whose run it is. ``path`` is
     named as typed, spelt with forward slashes by ``as_posix()`` (FM-24) and
-    never resolved (FM-50: an absolute one names a user's folder). The time is
-    the record's ``finished_utc`` to the second, or ``at an unknown time``.
+    never resolved (FM-50: an absolute one names a user's folder).
+
+    **A reuse is dated by what it copied** (F15, #735). The runner stamps a reuse's
+    record with the time of the copy, and the calibration drifts with the stand's
+    days (+0.9° in two weeks at the Ti2-E): its age is the measurement's. The
+    measurement's time is the first reuse line of ``assumed``, because every reuse
+    appends its own after the source's lines, and ``_reuse`` writes the
+    measurement's time on it, so a chain keeps it; a line written before #735 names
+    the source record's own time, which is right at the first step and the reason
+    the first line is the one read. A reuse with no line that reads (a hand-edited
+    record, FM-125) is ``at an unknown time``, never the copy's: unknown beats guessed.
 
     Raises:
         PluginRunError: The document cannot be read, holds no usable
@@ -701,12 +748,50 @@ def calibration_from(
         )
     if problem is not None:
         raise PluginRunError(stage, problem)
-    when = (
+    finished = (
         record.finished_utc.isoformat(timespec="seconds")
         if record.finished_utc is not None
-        else "at an unknown time"
+        else UNKNOWN_TIME
     )
-    return found, when
+    if found.reused_from is None:
+        return DatedCalibration(found, finished, None)
+    return DatedCalibration(found, measured_of_a_reuse(found.assumed), finished)
+
+
+def measured_of_a_reuse(assumed: tuple[str, ...]) -> str:
+    """The time of the first reuse line of ``assumed`` that carries a time, or ``at an unknown time``.
+
+    Public because the page reads the run document's own calibration with no other
+    document in the way, and that one can be a reuse too (#735).
+    """
+    for line in assumed:
+        matched = _REUSE_LINE_PATTERN.match(line)
+        if matched is None:
+            continue
+        when = matched.group("when")
+        if when == UNKNOWN_TIME:
+            return when
+        try:
+            datetime.fromisoformat(when)
+        except ValueError:
+            return UNKNOWN_TIME
+        return when
+    return UNKNOWN_TIME
+
+
+def calibration_from(
+    stage: str, path: Path, *, profile: str, dry_run: bool
+) -> tuple[CameraCalibration, str]:
+    """The calibration another run document holds, and when it was measured: ``calibration_dated`` without the time of a reuse (m3 §20.3).
+
+    Kept with the two values the design fixed for the readers that need no more
+    (``plate-check``); a reuse's ``measured`` is the measurement's time, not the copy's.
+
+    Raises:
+        PluginRunError: As ``calibration_dated``.
+    """
+    dated = calibration_dated(stage, path, profile=profile, dry_run=dry_run)
+    return dated.calibration, dated.measured
 
 
 def _reuse(
@@ -728,12 +813,13 @@ def _reuse(
     """
     name = CameraCalibrationPlugin.name
     where = path.as_posix()
-    found, when = calibration_from(
+    dated = calibration_dated(
         name,
         path,
         profile=microscope.profile.microscope.name,
         dry_run=ctx.dry_run,
     )
+    found = dated.calibration
     if objective is not None and found.objective != objective:
         was = found.objective if found.objective is not None else "an unknown objective"
         raise PluginRunError(
@@ -749,7 +835,7 @@ def _reuse(
             f"the camera gives {shape} (binning or the region changed); run "
             f"camera-calibration again with this camera setting",
         )
-    line = f"camera calibration reused from {where}, measured {when}"
+    line = _REUSE_LINE.format(where=where, when=dated.measured)
     # Through validation, never `model_copy`, which skips it.
     return CameraCalibration.model_validate(
         {

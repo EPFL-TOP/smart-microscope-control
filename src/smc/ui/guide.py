@@ -3432,6 +3432,13 @@ OFFSETS_TURRET_UNREAD = (
 #: ``PluginRunError: objective-offsets: <words>``: the type, then the tool's own name.
 _ERROR_TYPE = re.compile(r"^[A-Za-z_][\w.]*Error: ")
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}T")
+
+
+def _on_date(when: str) -> str:
+    """``on <date>`` for an ISO time and ``at an unknown time`` for any other text: a calibration's time as a line says it (#735)."""
+    return f"on {when[:10]}" if _ISO_DATE.match(when) else "at an unknown time"
+
+
 #: The two tools whose error the block words: one prefix at most is dropped (``error_words``).
 _TOOL_PREFIXES = ("objective-offsets: ", "camera-calibration: ")
 
@@ -3651,15 +3658,22 @@ def offsets_no_objective(path: str) -> str:
     )
 
 
-def calibration_read_line(path: str, objective: str | None, measured: str) -> str:
+def calibration_read_line(
+    path: str, objective: str | None, measured: str, reused: str | None = None
+) -> str:
     """The line under the field for a document the tool accepts: its path as typed, its objective and its date (D3).
 
-    ``measured`` is what ``calibration_from`` returns: the record's time to the second,
-    or ``at an unknown time``; only the date is shown.
+    ``measured`` is what ``calibration_from`` returns: the time of the measurement to the
+    second, or ``at an unknown time``; only the date is shown. ``reused`` is the time of the
+    copy for a document that a reuse made (``calibration_dated``, #735), ``None`` for a
+    measurement; the line then ends ``, reused on <date>``, so that the date of the copy is
+    never read as the age of the calibration.
     """
     when = (
         f" on {measured[:10]}" if _ISO_DATE.match(measured) else ", at an unknown time"
     )
+    if reused is not None:
+        when += f", reused {_on_date(reused)}"
     at = "an unknown objective" if objective is None else objective
     return _flat(f"{path}: calibrated at {at}{when}")
 
@@ -4015,6 +4029,7 @@ def calibration_held_line(
     *,
     plate_objective: str,
     at_position: bool | None,
+    reused: str | None = None,
 ) -> str:
     """One document of the list: its objective and date, or its position and why it is not usable, and why it is left out of the default (D15, D16, D21).
 
@@ -4024,8 +4039,9 @@ def calibration_held_line(
     the page knows it. ``at_position`` is whether the document's objective is the label of its own
     position (``calibration_at_its_position``; ``None`` is not known, and says nothing): a
     document that is not has a line of its own (D21), naming no objective of the turret, so that
-    the objective the file should hold is listed as having none. Plain text on one line (FM-139):
-    a label, a path and a tool's words come from outside.
+    the objective the file should hold is listed as having none. A document that a reuse made
+    says so after its date (``, reused on <date>``: ``reused`` is the time of the copy, #735).
+    Plain text on one line (FM-139): a label, a path and a tool's words come from outside.
     """
     where = (
         f"position {position}"
@@ -4049,6 +4065,8 @@ def calibration_held_line(
     when = (
         f" on {measured[:10]}" if _ISO_DATE.match(measured) else ", at an unknown time"
     )
+    if reused is not None:
+        when += f", reused {_on_date(reused)}"
     line = f"{named}: calibrated{when}"
     if objective is not None and objective == plate_objective:
         line += "; the plate's objective, not measured from itself"
@@ -4087,15 +4105,22 @@ def stand_calibration_failed(text: str) -> str:
     return line[:1].upper() + line[1:]
 
 
-def plan_calibration_used(objective: str, file: str, measured: str) -> str:
+def plan_calibration_used(
+    objective: str, file: str, measured: str, reused: str | None = None
+) -> str:
     """The Wells screen's note when *Lay out the fields* will use the objective's own calibration document (m5 §18.6 D26, FM-216).
 
     ``file`` is ``calibration_file(position)`` and ``measured`` what ``calibration_from`` returns
     for the document: its date is the first ten characters when it is an ISO time and
-    ``at an unknown time`` otherwise, as ``calibration_held_line`` says one. Plain text on one
-    line (FM-139): an objective's label comes from outside.
+    ``at an unknown time`` otherwise, as ``calibration_held_line`` says one. ``reused`` is the
+    time of the copy when a reuse made the document (``calibration_dated``): the note says
+    ``made on <measured> and reused on <reused>`` (F15, #735: it said ``made on`` the day of the
+    copy, and the camera's turn drifts between days). Plain text on one line (FM-139): an
+    objective's label comes from outside.
     """
-    when = f"on {measured[:10]}" if _ISO_DATE.match(measured) else "at an unknown time"
+    when = _on_date(measured)
+    if reused is not None:
+        when += f" and reused {_on_date(reused)}"
     return _flat(
         f"Lay out the fields uses the camera calibration of {objective} made {when} "
         f"({CALIBRATIONS_FOLDER}/{file}): the camera's turn and mirror are measured, "

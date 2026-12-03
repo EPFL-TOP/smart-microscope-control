@@ -470,6 +470,55 @@ def test_the_stand_screen_offers_the_calibration_until_the_objective_in_place_ha
     )
 
 
+def test_the_known_line_of_a_reuse_in_the_run_document_says_when_it_was_measured(
+    page: PlatePage,
+    run_doc: Path,
+    seed_camera_calibration: Callable[..., Any],
+) -> None:
+    # #735: a calibration reused into the run document itself is stamped with the time of the
+    # copy (the seed's 2026-11-09), and the line said that day as the day it was calibrated.
+    view = PlatePageView(page)
+    seed_camera_calibration(run_doc, objective=TEN_X)
+    record = RunDocument.load(run_doc).stages["camera-calibration"]
+    assert record.result is not None
+    source = "earlier/run.json"
+    write_stage(
+        run_doc,
+        record.model_copy(
+            update={
+                "result": {
+                    **record.result,
+                    "reused_from": source,
+                    "assumed": [
+                        f"camera calibration reused from {source}, measured "
+                        "2026-10-27T09:30:00+00:00"
+                    ],
+                }
+            }
+        ),
+    )
+
+    view.on_refresh()
+
+    when = local_time(datetime(2026, 10, 27, 9, 30, tzinfo=timezone.utc))
+    assert view.known_block.object.split("\n")[1] == (
+        f"Camera: calibrated at {TEN_X} on {when}"
+    )
+
+    # A reuse whose lines name no time is not dated by the copy: the time is not known.
+    write_stage(
+        run_doc,
+        record.model_copy(
+            update={"result": {**record.result, "reused_from": source, "assumed": []}}
+        ),
+    )
+    view.on_refresh()
+    assert "2026-11-09" not in view.known_block.object
+    assert view.known_block.object.split("\n")[1].startswith(
+        f"Camera: calibrated at {TEN_X} on ????-??-?? ??:??:?? UTC"
+    )
+
+
 def test_calibrate_the_camera_is_the_same_call_as_the_tools_own_run(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:

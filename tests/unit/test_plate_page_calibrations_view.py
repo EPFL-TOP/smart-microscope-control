@@ -1058,6 +1058,39 @@ def test_the_lines_under_the_field_are_the_typed_ones_and_empty_for_an_empty_fie
     assert view.calibration_reads_text.visible is False
 
 
+def test_a_reused_document_is_listed_and_read_as_measured_on_one_day_and_reused_on_another(
+    make_view: Callable[..., PlatePageView],
+    fake_microscope: Microscope,
+    run_doc: Path,
+    tmp_path: Path,
+) -> None:
+    # F15, #735: both lines said the day of the copy as the day it was calibrated.
+    measured = "2026-11-02T10:00:00+00:00"
+    line = (
+        f"camera calibration reused from earlier/position-1.json, measured {measured}"
+    )
+    reused = _calibration(FORTY, (line,)).model_copy(
+        update={"reused_from": "earlier/position-1.json", "return_error_um": None}
+    )
+    held = _hold(run_doc, 1, FORTY)
+    _write(
+        held,
+        "camera-calibration",
+        "camera-calibration",
+        reused.model_dump(mode="json"),
+    )
+    view = _ready(make_view, fake_microscope, run_doc, FORTY)
+
+    # The record's own time is SEEDED (2026-11-17): the day of the copy.
+    assert view.calibrations_held_text.object.splitlines()[1] == (
+        f"{FORTY}: calibrated on 2026-11-02, reused on 2026-11-17"
+    )
+    view.calibrations_input.value = str(held)
+    assert view.calibration_reads_text.object == (
+        f"{held}: calibrated at {FORTY} on 2026-11-02, reused on 2026-11-17"
+    )
+
+
 def test_with_nothing_held_and_nothing_typed_the_wait_says_how_to_make_one(
     make_view: Callable[..., PlatePageView],
     fake_microscope: Microscope,

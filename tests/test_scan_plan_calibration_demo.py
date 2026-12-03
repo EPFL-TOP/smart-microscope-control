@@ -34,7 +34,7 @@ from typing import Any
 
 import pytest
 
-from objective_offsets_stand import NOT_MEASURED
+from objective_offsets_stand import NOT_MEASURED, reuse_of_an_older_measurement
 from smc.hardware import Microscope
 from smc.hardware.capabilities import ObjectiveTurret
 from smc.hardware.profile import Profile, SampleSection
@@ -237,6 +237,10 @@ def test_a_plate_registered_at_one_objective_is_planned_with_another_objectives_
     assert result.calibration_measured == record.finished_utc.isoformat(
         timespec="seconds"
     )
+    # A measurement was not reused: no reuse in the plan, and the written record is the
+    # one an older smc reads (the key is left out, not ``null``).
+    assert result.calibration_reused is None
+    assert "calibration_reused" not in planned.result
     # Nothing assumed the camera straight: the only lines are the frame's (no offset
     # between the objectives is declared on this stand) and the gaps a turned
     # camera leaves, which are the camera's measured turn and not an assumption.
@@ -254,6 +258,38 @@ def test_a_plate_registered_at_one_objective_is_planned_with_another_objectives_
     assert after.stages["camera-calibration"].result == (
         RunDocument.load(documents.run).stages["camera-calibration"].result
     )
+
+
+def test_the_plan_of_a_reused_calibration_says_when_it_was_measured_and_when_it_was_reused(
+    documents: Documents,
+    run_doc: Path,
+    tmp_path: Path,
+    open_stand: Callable[..., Microscope],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # F15, #735: the plan said the day of the copy, and the camera's turn drifts by days.
+    reused, measured, copied = reuse_of_an_older_measurement(
+        _profile(), documents.forty, tmp_path
+    )
+    assert measured != copied
+    stand = open_stand()
+
+    with caplog.at_level("INFO"):
+        planned = _plan(stand, run_doc, reused)
+
+    assert planned.result is not None
+    result = ScanPlanResult.model_validate(planned.result)
+    assert result.calibration_from == reused.as_posix()
+    assert result.calibration_measured == measured
+    assert result.calibration_reused == copied
+    assert planned.result["calibration_reused"] == copied
+    assert (
+        f"camera calibration of {FORTY} from {reused.as_posix()}, "
+        f"measured {measured}, reused {copied}"
+    ) in caplog.messages
+    # The matrix is the measurement's, whatever the date said.
+    expected, _ = _calibration_in(documents.forty)
+    assert result.matrix_um_per_px == expected.matrix_um_per_px
 
 
 def test_a_calibration_of_a_third_objective_is_refused_naming_both(

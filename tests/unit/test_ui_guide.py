@@ -5022,6 +5022,29 @@ def test_a_calibration_line_says_its_objective_and_its_date_or_that_none_is_know
     )
 
 
+def test_a_calibration_line_of_a_reuse_says_when_it_was_measured_and_when_it_was_reused() -> (
+    None
+):
+    # #735: the date of a copy is not the age of the calibration; the line says both.
+    measured = "2026-11-24T11:07:13+00:00"
+    copied = "2026-12-01T11:40:39+00:00"
+    assert calibration_read_line("p.json", _FORTY_X, measured, copied) == (
+        f"p.json: calibrated at {_FORTY_X} on 2026-11-24, reused on 2026-12-01"
+    )
+    # A measurement of an unknown time that was reused, and a copy of an unknown time.
+    assert calibration_read_line("p.json", None, "at an unknown time", copied) == (
+        "p.json: calibrated at an unknown objective, at an unknown time, "
+        "reused on 2026-12-01"
+    )
+    assert calibration_read_line(
+        "p.json", _FORTY_X, measured, "at an unknown time"
+    ) == (f"p.json: calibrated at {_FORTY_X} on 2026-11-24, reused at an unknown time")
+    # Not a reuse: not a word more than before.
+    assert calibration_read_line("p.json", _FORTY_X, measured, None) == (
+        f"p.json: calibrated at {_FORTY_X} on 2026-11-24"
+    )
+
+
 def test_the_lead_while_the_turret_is_not_read_does_not_say_it_has_no_other_objective() -> (
     None
 ):
@@ -5407,6 +5430,25 @@ def test_the_plan_calibration_texts_are_the_designs_whole() -> None:
         "unknown time (calibrations/position-1.json): the camera's turn and mirror "
         "are measured, not assumed."
     )
+    # A reuse says when the calibration was made and when it was reused (#735, F15: the
+    # note said "made on" the day of the copy).
+    assert plan_calibration_used(
+        _FORTY_X,
+        "position-3.json",
+        "2026-11-24T11:07:13+00:00",
+        "2026-12-01T11:40:39+00:00",
+    ) == (
+        f"Lay out the fields uses the camera calibration of {_FORTY_X} made on "
+        "2026-11-24 and reused on 2026-12-01 (calibrations/position-3.json): the "
+        "camera's turn and mirror are measured, not assumed."
+    )
+    assert plan_calibration_used(
+        _FORTY_X, "position-3.json", "at an unknown time", "2026-12-01T11:40:39+00:00"
+    ) == (
+        f"Lay out the fields uses the camera calibration of {_FORTY_X} made at an "
+        "unknown time and reused on 2026-12-01 (calibrations/position-3.json): the "
+        "camera's turn and mirror are measured, not assumed."
+    )
     assert plan_calibration_missing(_FORTY_X, PLAN_CALIBRATION_NONE_MADE) == (
         f"No camera calibration of {_FORTY_X} can be used (none has been made): Lay "
         "out the fields assumes the profile's pixel size, rotation 0 and no mirror, "
@@ -5487,6 +5529,12 @@ def test_the_held_calibration_lines_say_objective_date_problem_and_why_a_documen
         return calibration_held_line(**kwargs)
 
     assert line() == f"{_FORTY_X}: calibrated on 2026-11-17"
+    assert line(reused="2026-11-24T08:00:00+00:00") == (
+        f"{_FORTY_X}: calibrated on 2026-11-17, reused on 2026-11-24"
+    )
+    assert line(reused="at an unknown time") == (
+        f"{_FORTY_X}: calibrated on 2026-11-17, reused at an unknown time"
+    )
     assert line(measured="at an unknown time") == (
         f"{_FORTY_X}: calibrated, at an unknown time"
     )
