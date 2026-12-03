@@ -98,6 +98,10 @@ reference = ""                 # "" = no offsets: the objective every offset is 
 # for_objective = { "2-Plan Fluor 10x" = "2-Ph1", "3-Plan Apo LmbdD0.25 40x" = "7-N2" }   # objective label -> condenser label
 # measured = "2026-11-24, session 6 (#620, F13): the owner at the stand"   # required with a map
 
+# [focus_plane]                # under which objective's focus an objective's glass plane lies (m3 §29)
+# glass_under_focus_of = { "3-Plan Apo LmbdD0.25 40x" = "2-Plan Fluor 10x" }   # objective label -> the label of the objective whose focus it lies under
+# measured = "2026-12-01, session 7 (#737, F16), and the demo of 2026-12-02"   # required with a map
+
 # [holder]                     # where the plate holder puts a plate: an estimate the plate page draws, never a registration (m5 §15)
 # plate_centre_xy_um = [400.0, -325.0]   # stage XY of the centre of the plate's grid of wells, seated in its holder
 # measured = "2026-11-10, sessions 2 and 3 (#334, #405): ..."   # required with a value
@@ -142,6 +146,7 @@ reference = ""                 # "" = no offsets: the objective every offset is 
 | `objectives.reference` | The objective every offset is measured from, by its turret label. `""` (the default): no offsets, and every one is unknown. It has no entry of its own: its offset is `(0, 0)` and `0` by definition. Needed as soon as `offsets` has an entry. |
 | `objectives.offsets."<label>"` | One objective's `xy_offset_um` (exactly two numbers), `z_offset_um` and `measured`. Each number is finite, not a boolean and within ±1000 µm (XY) or ±500 µm (Z): chosen guards against a unit or a sign slip, not measurements. A value needs a `measured` that is not blank. A key left out is unknown, never `0`. See [`[objectives]`](#objectives-offsets-between-objectives). |
 | `condenser.for_objective` / `condenser.measured` | Objective label (as the objective turret names it) -> the condenser position (as the condenser names it) that follows it. A turn of the objective sets that position, after the objective reads back and Z is still, in the same action; an objective left out leaves the condenser where it is, and says so. A mapped position the condenser does not have refuses the turn before anything is sent. No key and no value is blank, and a map needs a `measured` that is not blank. Empty (the default): the condenser never follows, and a turn is what it was before. A map on a stand with no `condenser` role is a WARNING when the stand opens. See [`[condenser]`](#condenser-the-position-that-follows-the-objective). |
+| `focus_plane.glass_under_focus_of` / `focus_plane.measured` | Objective label (as the objective turret names it) -> the label of the objective under whose focus its glass plane lies: a lower Z, as the focus drive reads it. `scan` at a key's objective refuses a start Z above the Z `plate-walls` ran at under the value's, before anything moves; at or under it, it runs and says that the plane is not proven to be the glass's. No key and no value is blank, a key is not its own value, and a map needs a `measured` that is not blank. The labels are not checked against the stand: a label that names no objective is never matched, and `scan` says so. Empty (the default): no objective is checked, and `scan` says nothing about it. See [`[focus_plane]`](#focus_plane-which-focus-the-glass-plane-lies-under). |
 | `holder.plate_centre_xy_um` / `holder.measured` | The stage XY, in µm, of the centre of a plate's grid of wells when the plate sits in its holder: exactly two numbers, finite, not booleans, each within ±150 000 µm (a stage is not longer: a larger value is a unit mistake). It needs a `measured` that is not blank. Omitted: the stand does not say where its plate lies. An **estimate**, never a registration: see [`[holder]`](#holder-where-the-holder-puts-a-plate). |
 | `holder.back` / `holder.right` / `holder.directions_measured` | The stage directions (`"+X"`, `"-X"`, `"+Y"`, `"-Y"`) towards the back of the stand and towards the operator's right, seen from the front. Both or neither, on different axes, with a `directions_measured` that is not blank. Omitted: the plate page speaks in stage terms. See [`back`, `right`](#back-right-the-sides-of-the-stand). |
 | `suggest.<plugin>` | What this stand suggests for that plugin's run, shown by the plate page's next step: see [`[suggest]`](#suggest-what-the-stand-suggests-for-a-run). Allowed on every stand. |
@@ -243,6 +248,32 @@ measured = "2026-11-24, session 6 (#620, F13): the owner at the stand; the label
 - `nikon-ti2` maps the 10x and the 40x; the 4x's position is not known and is left out.
   `demo-sample` maps the demo's 10x and 40x to its demo condenser ([`[sample]`](#sample-the-synthetic-plate-of-demo-sample)
   `condenser`); `demo` and `nikon-tie` have none.
+
+## `[focus_plane]`: which focus the glass plane lies under
+
+At the Ti2-E (session 7, #737 F16) the operator focused the 40x by eye on a plane 47 µm
+above the cells on the glass, and the 40x scan, its route and its NIS-Elements list were
+all taken there. Every 40x plane of cells or beads seen at that stand lay *under* the
+10x's focus (by 23 to 130 µm); the one wrong plane lay above it. This optional table
+says, for an objective, under which objective's focus its glass plane lies (m3 §29):
+
+```toml
+[focus_plane]
+glass_under_focus_of = { "3-Plan Apo LmbdD0.25 40x" = "2-Plan Fluor 10x" }
+measured = "2026-12-01, session 7 (#737, F16), and the demo of 2026-12-02; sessions 5 (#550) and 6 (#620) agree"
+```
+
+- **The sign only.** The difference ran from 23 to 130 µm between visits and from well to
+  well, so no distance is written here (FM-207); only the sign held at every visit.
+- **What reads it.** `plate-walls` records the Z it ran at under its objective, and `scan`,
+  at an objective the table names, refuses a start Z above that Z before anything moves
+  (`check_start_plane`; `docs/plugins/scan.md`). The layer applies no Z offset: the Z is
+  compared with, never moved to.
+- **A typo is never matched.** The labels are not checked against the stand, as
+  `[condenser]`'s are not; `scan` says when the plate it reads was registered under another
+  objective than the table names.
+- `nikon-ti2` names the 40x under the 10x; the 4x is left out, since nothing is known
+  about it. `demo`, `demo-sample`, `nikon-tie` and `zeiss-axio-observer` name none.
 
 ## `[holder]`: where the holder puts a plate
 

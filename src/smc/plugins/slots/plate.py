@@ -20,7 +20,14 @@ from typing import Any, Literal
 import numpy as np
 import numpy.typing as npt
 import useq
-from pydantic import Field, field_validator, model_validator
+from pydantic import (
+    Field,
+    SerializationInfo,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from smc.plugins.api import PluginResult
 from smc.plugins.geometry import wrap_deg
@@ -314,6 +321,13 @@ class PlateResult(PluginResult):
     every earlier fit was checked against. ``rotation_deg`` is the full rotation
     (about 180° on a turned plate); the validator refuses one more than 90° from
     the orientation's, so the two fields never contradict each other.
+
+    ``focus_z_um`` is the Z ``plate-walls`` ran at, under ``objective``: the
+    operator's focus at the registration (m3 §29). ``None`` is *not recorded*:
+    every other method, a registration that switched an autofocus off (Z was then
+    where PFS held it, not a focus by eye), one whose Z could not be read, and
+    every result written before it existed. It is left out of the written result
+    when ``None``, so an older smc still reads the plate (FM-107).
     """
 
     plate: str
@@ -328,6 +342,21 @@ class PlateResult(PluginResult):
     walls: WallImages | None = None
     objective: str | None = None
     orientation: PlateOrientation = "not-turned"
+    #: The Z plate-walls ran at, under `objective`: the operator's focus at the
+    #: registration (m3 §29). None: not recorded.
+    focus_z_um: float | None = None
+
+    @model_serializer(mode="wrap")
+    def _leave_out_a_z_not_recorded(
+        self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
+    ) -> dict[str, Any]:
+        # A plate without a Z is written exactly as before the field existed, so
+        # an older smc still reads it: its model refuses a key it does not know
+        # (FM-107), as ``ScanResult`` leaves out a check it did not make.
+        data: dict[str, Any] = handler(self)
+        if self.focus_z_um is None:
+            data.pop("focus_z_um", None)
+        return data
 
     @model_validator(mode="after")
     def _rotation_agrees_with_orientation(self) -> PlateResult:
@@ -349,8 +378,8 @@ class PlateResult(PluginResult):
         A1 moves to the old centre of the last well and the rotation gains 180°,
         so each well position stays and only its name changes (m3 §24 D6). Every
         well name the result holds is renamed (``refs``, ``walls.wells``);
-        ``residual_um``, ``scale_error``, ``fit``, ``objective`` and ``method`` are
-        kept, because nothing is measured again. ``assumed`` keeps its lines and
+        ``residual_um``, ``scale_error``, ``fit``, ``objective``, ``focus_z_um`` and
+        ``method`` are kept, because nothing is measured again and nothing moved. ``assumed`` keeps its lines and
         says that their well names are the fit's.
         """
         names = useq.WellPlate.from_str(self.plate).all_well_names

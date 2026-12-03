@@ -20,10 +20,16 @@ What it decides, because a stage will visit the positions it hands out:
   refused as any other plate is; ``model_copy`` would skip that.
 * **An empty turret position is no objective** (FM-125): ``""`` is refused by
   ``objective_for``, in every stage that asks which objective is in use.
+* **A Z is compared with, never moved to** (``start_plane``, m3 §29). The layer
+  applies no Z offset; where the profile says an objective's glass plane lies
+  under another's focus, a start Z above the Z the registration ran at is flagged,
+  by its sign only. A plate moved into another objective's frame carries no Z
+  (FM-216).
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -32,16 +38,19 @@ from smc.plugins.slots import PlateResult
 
 if TYPE_CHECKING:
     import logging
+    from collections.abc import Mapping
 
     from smc.hardware.capabilities import ObjectiveOffset, ObjectiveTurret
 
 __all__ = [
     "PlateInFrame",
+    "StartPlane",
     "log_frame",
     "objective_for",
     "objective_shift_um",
     "plate_for_objective",
     "shift_between",
+    "start_plane",
 ]
 
 
@@ -255,6 +264,10 @@ def _translated(
         for ref in dump["refs"]
     ]
     dump["objective"] = objective
+    # The Z was read under the registration's objective, and the plate is labelled
+    # with the other one now: the plate would carry a focus it was never read at
+    # (FM-216). Z is compared with, never moved to (m2 §13.2), so none is carried.
+    dump["focus_z_um"] = None
     return PlateResult.model_validate(dump)
 
 
@@ -290,3 +303,136 @@ def log_frame(
         frame.objective,
         turret.offset(frame.objective).measured or "(the reference)",
     )
+
+
+@dataclass(frozen=True)
+class StartPlane:
+    """A start Z compared with the Z the registration ran at (m3 §29.5).
+
+    ``why_not`` is ``None`` exactly when the two were compared; then ``reference``
+    and ``reference_z_um`` are set. When it is set, they say what is known: the
+    objective the profile puts ``objective``'s glass plane under (``None`` when it
+    names none), and never a Z.
+    """
+
+    #: The objective in place.
+    objective: str
+    #: Z read before anything moved.
+    z_um: float
+    #: The objective under whose focus the profile puts ``objective``'s glass plane.
+    reference: str | None
+    #: The Z plate-walls ran at under ``reference``; ``None``: not compared.
+    reference_z_um: float | None
+    #: Why it was not compared; ``None`` exactly when it was.
+    why_not: str | None
+
+    @property
+    def above(self) -> bool:
+        """Compared, and the start lies above the registration's focus: the plane to refuse.
+
+        The margin is 0 (m3 §29.2 D4): the nearest good 40x plane lay about 20 µm
+        under the 10x's focus and the wrong one 18 to 27 µm above it, so 0 lies
+        between them. Strictly above: an equal Z passes. The floats are compared as
+        read, with no rounding.
+        """
+        return (
+            self.why_not is None
+            and self.reference_z_um is not None
+            and self.z_um > self.reference_z_um
+        )
+
+    def text(self) -> str:
+        """The line for ``assumed``, the log and a refusal: what was compared, or why not.
+
+        A pass says what was *not* measured: that the plane is the glass's first
+        sharp plane. The difference is written to one decimal and the Zs to two.
+        """
+        if self.why_not is not None:
+            return (
+                "the start plane was not checked against the registration's focus: "
+                f"{self.why_not}"
+            )
+        assert self.reference is not None
+        assert self.reference_z_um is not None
+        if self.above:
+            return (
+                f"the start Z {self.z_um:.2f} µm lies "
+                f"{self.z_um - self.reference_z_um:.1f} µm above the Z plate-walls "
+                f"ran at under {self.reference} ({self.reference_z_um:.2f} µm), and "
+                f"the profile's [focus_plane] puts the glass plane under "
+                f"{self.objective} under that focus: this is probably a plane above "
+                "the glass (#731)"
+            )
+        # `+ 0.0`: an equal Z gives -0.0, which `:.1f` would write as `-0.0`.
+        under_um = -(self.z_um - self.reference_z_um) + 0.0
+        return (
+            f"the start Z {self.z_um:.2f} µm lies {under_um:.1f} µm under the Z "
+            f"plate-walls ran at under {self.reference} "
+            f"({self.reference_z_um:.2f} µm), as the profile's [focus_plane] has "
+            f"the glass plane under {self.objective}; whether it is the glass's "
+            "first sharp plane was not measured"
+        )
+
+
+def start_plane(
+    under_focus_of: Mapping[str, str],
+    plate: PlateResult,
+    objective: str,
+    z_um: float,
+) -> StartPlane | None:
+    """``z_um`` against the Z the plate's registration ran at, where the profile says to compare.
+
+    Pure: a plate and numbers in, no capability (m3 §29.5). ``None`` when
+    ``under_focus_of`` is empty (the stand is not asked: no check and no line) or
+    the plate is registered under ``objective`` itself (one objective: nothing to
+    compare). Otherwise a ``StartPlane``, whose ``why_not`` is the first of, in
+    this order:
+
+    1. ``objective`` is not a key of ``under_focus_of``;
+    2. the plate was not registered under the key's value;
+    3. the plate records no Z (``plate-walls`` records one; no other method does).
+
+    A plate under another objective than the profile names is never compared, even
+    when it has a Z: that Z was read in another objective's focus, not the one the
+    relation is about.
+
+    Raises:
+        ValueError: ``z_um`` is not finite, so that no comparison can silently be
+            false for ``nan`` (FM-104).
+    """
+    if not under_focus_of or plate.objective == objective:
+        return None
+    if not math.isfinite(z_um):
+        raise ValueError(f"Z {z_um} µm is not a number")
+    reference = under_focus_of.get(objective)
+    if reference is None:
+        return StartPlane(
+            objective,
+            z_um,
+            None,
+            None,
+            "the profile's [focus_plane] does not say under which objective's focus "
+            f"the glass plane under {objective} lies",
+        )
+    if plate.objective != reference:
+        registered = (
+            plate.objective if plate.objective is not None else "no named objective"
+        )
+        return StartPlane(
+            objective,
+            z_um,
+            reference,
+            None,
+            f"the plate was registered under {registered}, and the profile's "
+            f"[focus_plane] puts the glass plane under {objective} under "
+            f"{reference}'s focus",
+        )
+    if plate.focus_z_um is None:
+        why = (
+            "plate-walls recorded no Z for it (an smc before #731, a Z it could not "
+            "read, or an autofocus it switched off)"
+            if plate.method == "wall-images"
+            else f"a registration by {plate.method} records no Z"
+        )
+        return StartPlane(objective, z_um, reference, None, why)
+    return StartPlane(objective, z_um, reference, plate.focus_z_um, None)

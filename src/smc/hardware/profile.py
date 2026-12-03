@@ -50,6 +50,7 @@ __all__ = [
     "CameraSection",
     "ChannelsSection",
     "CondenserSection",
+    "FocusPlaneSection",
     "HolderSection",
     "LightSourceSection",
     "MicroManagerSection",
@@ -826,6 +827,62 @@ class CondenserSection(_Section):
         return self
 
 
+class FocusPlaneSection(_Section):
+    """Under which objective's focus an objective's glass plane lies (m3 §29, #731).
+
+    At the Ti2-E the operator focused the 40x by eye on a plane 47 µm above the
+    cells on the glass, and the scan, its route and its NIS list were all taken
+    there. Every 40x plane of cells or beads seen at that stand lay *under* the
+    10x's focus, by 23 to 130 µm; the one wrong plane lay above it. Only the sign
+    held at every visit, so it is all the layer is told: a scan at a key's
+    objective refuses a start above the Z ``plate-walls`` ran at under the value's
+    (FM-207: the difference itself is a measurement per visit, never a constant).
+    Keyed by the turret's labels as ``[condenser]`` is, and the labels are not
+    checked against the stand here, since a profile cannot know it: a label that
+    names no objective is never matched, and ``scan`` says so in a line.
+    """
+
+    #: Objective label -> the label of the objective under whose focus its glass
+    #: plane lies: a lower Z, as ZStage.position_um() reads it. Empty: no
+    #: objective is checked (m3 §29).
+    glass_under_focus_of: dict[str, str] = Field(default_factory=dict)
+    #: When and in which sessions: "2026-12-01, session 7 (#737, F16) ...".
+    measured: str = ""
+
+    @field_validator("glass_under_focus_of")
+    @classmethod
+    def _no_blank_or_self_relation(cls, value: dict[str, str]) -> dict[str, str]:
+        for objective, reference in value.items():
+            if not objective.strip():
+                raise ValueError(
+                    "glass_under_focus_of must name an objective by its turret label: "
+                    'give { "<objective>" = "<its reference objective>" }, not an '
+                    "empty one"
+                )
+            if not reference.strip():
+                raise ValueError(
+                    f"glass_under_focus_of[{objective!r}] must name the objective "
+                    "under whose focus its glass plane lies, not an empty one; "
+                    f"remove the entry to leave {objective!r} unchecked"
+                )
+            if objective == reference:
+                raise ValueError(
+                    f"glass_under_focus_of[{objective!r}] names {objective!r} "
+                    "itself: an objective's glass plane is checked against another "
+                    "objective's focus"
+                )
+        return value
+
+    @model_validator(mode="after")
+    def _a_relation_needs_its_provenance(self) -> FocusPlaneSection:
+        if self.glass_under_focus_of and not self.measured.strip():
+            raise ValueError(
+                'glass_under_focus_of needs measured = "<date>, session N (#issue)": '
+                "a relation nobody saw at the stand is a guess"
+            )
+        return self
+
+
 class HolderSection(_Section):
     """Where this stand's plate holder puts a plate: one point, an estimate (m5 §15 D2).
 
@@ -1234,6 +1291,8 @@ class Profile(_Section):
     objectives: ObjectivesSection = Field(default_factory=ObjectivesSection)
     #: Which condenser position follows each objective (m2 §14.6).
     condenser: CondenserSection = Field(default_factory=CondenserSection)
+    #: Under which objective's focus an objective's glass plane lies (m3 §29).
+    focus_plane: FocusPlaneSection = Field(default_factory=FocusPlaneSection)
     #: Where the plate holder puts a plate, an estimate the map draws (m5 §15 D2).
     holder: HolderSection = Field(default_factory=HolderSection)
     quirks: dict[str, Any] = Field(default_factory=dict)
@@ -1549,6 +1608,7 @@ _SECTIONS: dict[tuple[str, ...], type[BaseModel]] = {
     ("channels",): ChannelsSection,
     ("objectives",): ObjectivesSection,
     ("condenser",): CondenserSection,
+    ("focus_plane",): FocusPlaneSection,
     ("sample",): SampleSection,
 }
 

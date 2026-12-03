@@ -17,7 +17,8 @@ page is how to use it.
 | It images | nothing | each well's four walls, a few frames a side |
 | Needs | nothing | the camera's calibration at the objective in place |
 
-It touches no Z, turret or light. **It switches the PFS off before anything moves, and
+It moves no Z, turret or light (it reads Z once: [the Z it records](#the-z-it-records)).
+**It switches the PFS off before anything moves, and
 leaves it off.** A lock taken in one well follows its reference over the wall into the
 next well, whose plane can lie more than 100 µm away at the 40×, with nothing holding the
 microscope; so an autofocus that is on (or still searching) is switched off once, read
@@ -149,6 +150,35 @@ with:
   well's wall: engage it again on the sample`; a WARNING says it too); that the stage
   reports no soft limits, when it does not; that **two wells** check their distance only,
   a third checks the fit; and the frames that could not be saved.
+- `focus_z_um`: the Z it ran at, when it recorded one ([below](#the-z-it-records)).
+  Absent from the written result when it did not, so a plate without it is written as
+  before.
+
+### The Z it records
+
+Focus at the registration's objective **before** you record the wells: the walls are
+imaged in that plane, and the tool reads Z once, after the PFS switch-off and before its
+first move, into `focus_z_um` (µm, as the focus drive reads it). A later
+[`scan`](scan.md#the-start-plane) at another objective compares its start Z with it
+and refuses a start above it where the profile's `[focus_plane]` says that objective's
+glass plane lies under this objective's focus (Ti2-E session 7: the 40× focused 47 µm
+above the cells on the glass, #731). Nothing is moved to it, and no offset is applied.
+
+No Z is recorded, and the run is not refused for it, when:
+
+- **the tool switched an autofocus off.** Z is then where the PFS held it (a search's or
+  a stored offset's plane), not a focus you made by eye. Focus with the PFS off before
+  you register if you want the check;
+- **the Z cannot be read**, or reads a value that is not a number: a WARNING says why
+  (`plate-walls could not read Z for the registration's focus (…): a scan at another
+  objective will not check its start plane against it`);
+- the stand has **no focus drive**.
+
+The tool cannot tell a focus you made from one the PFS left: **a second run after one that
+switched the PFS off finds it already off**, and records the Z it holds, where the PFS
+left it. Focus by eye again at the registration's objective before you run it again.
+
+The other registrations (`plate-registration`, `plate-finding`) record none.
 
 **Frames.** With `save_frames` (the default) the centred frame of each wall is a TIFF,
 `plate-walls/<token>/<well>_<side>.tif` beside the run document (`B3_+X.tif`), with the
