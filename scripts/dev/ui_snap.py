@@ -1298,18 +1298,47 @@ def _act_scanned(page: Any, stand: Stand) -> list[tuple[str, str]]:
     button = page.get_by_role("button", name="Start the scan")
     button.click()
     page.locator("pre").filter(has_text="Scan done").first.wait_for()
-    check = page.get_by_role("checkbox", name=COUNT_CELLS_LABEL)
-    if check.count() == 0:
-        state = "not on the page"
-    else:
+    found = page.evaluate(_FIND_CHECKBOX, COUNT_CELLS_LABEL)
+    if (
+        isinstance(found, list)
+        and len(found) == 2
+        and all(isinstance(flag, bool) for flag in found)
+    ):
+        checked, disabled = found
         state = (
-            f"{'checked' if check.first.is_checked() else 'unchecked'}, "
-            f"{'disabled' if check.first.is_disabled() else 'enabled'}"
+            f"{'checked' if checked else 'unchecked'}, "
+            f"{'disabled' if disabled else 'enabled'}"
         )
+    else:
+        state = "not on the page"
     return [
         (COUNT_CELLS_CHECK, state),
         (START_THE_SCAN_BOX, _inside_the_page(page, button)),
     ]
+
+
+#: ``[checked, disabled]`` of the checkbox whose label is the argument, or ``null``. Bokeh draws a
+#: checkbox's input and its label's text as siblings in the widget's shadow root, with no name a
+#: role query reads (measured on Panel 1.10: ``get_by_role("checkbox", name=...)`` found none,
+#: and the input has no parent element), so the roots are walked and the text compared.
+_FIND_CHECKBOX = """
+(label) => {
+  const walk = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) {
+        const found = walk(el.shadowRoot);
+        if (found) return found;
+      }
+      if (el.tagName === 'INPUT' && el.type === 'checkbox'
+          && (el.getRootNode().textContent || '').includes(label)) {
+        return [el.checked, el.disabled];
+      }
+    }
+    return null;
+  };
+  return walk(document);
+}
+"""
 
 
 def _inside_the_page(page: Any, locator: Any) -> str:
