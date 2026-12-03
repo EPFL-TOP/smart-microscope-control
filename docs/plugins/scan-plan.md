@@ -145,7 +145,8 @@ these that exists, and **says which in `matrix_source` and what it assumed in
    `pixel size given as a parameter; rotation 0 and no mirror assumed`.
 2. **`calibration` given**: `"camera-calibration"`, the matrix of the `camera-calibration`
    in that run document, rotation and mirror included, and the result's `calibration_from`
-   and `calibration_measured` say which document and when. The document's own
+   and `calibration_measured` say which document and when it was measured (for a document
+   that is a reuse, the measurement's date, and `calibration_reused` the copy's). The document's own
    `camera-calibration` is **not read**, not even one of the same objective: the parameter
    was asked for. A document that cannot be used, or whose calibration is of another
    objective or frame, is refused, not set aside: see
@@ -252,7 +253,11 @@ usable. The plan's `matrix_um_per_px` and `pixel_size_um` are the 40×'s, its
 `matrix_source` is `camera-calibration`, `calibration_from` is `cal-40x.json` (as typed,
 with forward slashes, never made absolute) and `calibration_measured` when it was
 measured, to the second. Nothing in `assumed` says the camera is straight. The plan logs
-`camera calibration of <objective> from <document>, measured <when>` at INFO.
+`camera calibration of <objective> from <document>, measured <when>` at INFO. When the
+document is a reuse of another one (`camera-calibration`'s `from_run_doc`), `<when>` is still
+the measurement's, the line ends `, reused <when>` and the plan's `calibration_reused` is the
+time of the copy (#735: the plan used to name the day of the copy as the day it was measured);
+for a measured calibration the key is left out of the written plan.
 
 What it refuses, with the document's path and never a fallback to the profile's size,
 because you named that document:
@@ -430,9 +435,11 @@ The slot `scan-plan` holds a `ScanPlanResult` (`smc.plugins.slots`): `plate_plan
 stage axes), `overlap`, `rows`, `columns`, `fields` (`well`, `index`, `name`, `x_um`,
 `y_um`, in visiting order), `estimate_s`, `estimate_without_autofocus_s` (`null` in a
 document written before #549), `plate_objective`, `objective_shift_um`,
-`calibration_from` and `calibration_measured` (the document a `calibration` was read
+`calibration_from`, `calibration_measured` (the document a `calibration` was read
 from, as typed, and when it was measured; `null` for any other source of the matrix and
-in a document written before they existed) and `assumed`. A plan from a selection also
+in a document written before they existed) and `calibration_reused` (when that document
+was made by a reuse, the time of the copy; left out for a measured calibration) and
+`assumed`. A plan from a selection also
 holds `selection` (`run_doc` as typed, `route_attempt`, `measured`, `selector`,
 `source_objective`, `shift_um`, `wells_without_fields`, `fields_left_out`) and each field
 its `stop`; a grid plan holds neither key, so an older smc still reads it. A failed run

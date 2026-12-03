@@ -280,7 +280,8 @@ this field the camera's own pattern wins the correlation at zero shift` (after a
 look: the check cannot see a drift there); `the stage came back <n> µm off: its
 repeatability limits the scan's stitching` (reported, not refused: above the
 larger of 2 µm and four pixels); `camera calibration reused from <path>, measured
-<time>`.
+<time>` (the time of the **measurement**, whatever the chain of reuses between: see
+[A reuse keeps the date of its measurement](#a-reuse-keeps-the-date-of-its-measurement)).
 
 **A probe that fits poorly is named, not refused** (F6, Ti2-E session 3). At the
 4x, with no pixel size in the profile, the 50 µm fallback is 18 px of a 1412 px
@@ -382,6 +383,23 @@ the parameter in its own spelling). A path with a space is the first
 `--param "from_run_doc=C:\runs\Lab Book\earlier.json"`, as the
 [quoting note](README.md#running-a-plugin-smc-run) says for JSON values. Not tried
 on a Windows shell: check it at the stand.
+
+**A reuse keeps the date of its measurement** (F15, #735). The runner stamps a reuse's
+record with the time of the copy, and the camera drifts between days (+0.9° between two of the
+Ti2-E's sessions, +0.13° between the next two): what tells you whether to trust a calibration
+is when it was *measured*. Everything that reads another run document's calibration
+(`calibration_dated`, and `calibration_from` for the two values the design fixed) dates a
+reuse by the first `camera calibration reused from <path>, measured <time>` line of its
+`assumed`, and says when it was reused apart: the record's own time. Each reuse writes the
+measurement's time on its line, so a reuse of a reuse of a measurement made on 2026-11-24 says
+`measured 2026-11-24T11:07:13+00:00` on both lines. A reuse made before #735 (plate 1 of Ti2-E
+session 7) names the source record's own time on its line, which is right at the first step:
+its first line is the one read, and it is read as it is. A reuse whose lines name no time
+(a hand-edited record) is measured `at an unknown time`; the copy's time is never put in its
+place. The Wells screen says `made on 2026-11-24 and reused on 2026-12-01`, the Plate screen's
+lines `calibrated on 2026-11-24, reused on 2026-12-01`, `scan-plan` and `objective-offsets`
+write `calibration_measured` (the measurement's) and `calibration_reused` (the copy's, left out
+of a measurement's record).
 
 **The other document is not the one the run writes.** `--run-doc run.json --param
 from_run_doc=run.json` is refused before anything is written, whichever way the one
