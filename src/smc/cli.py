@@ -842,6 +842,14 @@ def doctor(
 
                     for line in sample_lines(loaded.sample):
                         _say(line)
+                if loaded.replay is not None:
+                    # Inside the branch, as the sample's: only a replay loads it.
+                    from smc.testing.replay_stand import ReplayCamera, replay_lines
+
+                    camera = microscope.require(Camera)
+                    if isinstance(camera, ReplayCamera):
+                        for line in replay_lines(camera.replay):
+                            _say(line)
                 _say_stop_refused(microscope.profile.safety)
                 # One read decides the exit code and is the line printed: a
                 # flaky device read twice could show "XY ?" beside the ✓.
