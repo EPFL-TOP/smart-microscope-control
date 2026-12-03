@@ -161,6 +161,13 @@ before anything moved (a WARNING says it too).
 `objective-offsets/<token>/<n>/<well>_<side>.tif` beside the run document, `n` the target's
 place in `targets` from 1: no objective label is in a path.
 
+A side that is not found keeps its frames in the same folder, as in
+[`plate-walls`](plate-walls.md): the walk's first 7 frames, as
+`<well>_<side>_walk<k>.tif`, or the frame that saw a wall and the centred one that lost
+it, as `<well>_<side>_seen.tif` and `<well>_<side>_lost.tif`, each with `walk_offset_um`
+in its metadata. The refusal says what the nominal-wall frame, or the centred frame,
+showed, and where the frames are.
+
 ## What `--write` writes
 
 One block in the profile's file, between two marker lines:
@@ -227,7 +234,8 @@ The others come **after the turret has turned**, which stays where it is:
 | `the turret reads <x> after the turn to <t>: it did not turn, or its label lags …` | Nothing was measured with that target. Look at the turret. |
 | `Z moved from <a> to <b> µm within 0.1 s after the turn to <t>: the stand was still moving it …` | Z had not settled; nothing was measured. Run it again, or give the stand time. |
 | `Z reads <a> and <b> µm after the turn to <t>: a Z that is not a number is not a still Z …` | The focus drive answered `nan` or `inf`: its readback is not working. Nothing was imaged. |
-| `no wall found on …` | As in `plate-walls`, but the hint is the target's: the light, whether the target images the wall as the registration's objective did, and whether `search_um` covers the offset. |
+| `no wall found on …` | As in `plate-walls` (what the frame at the nominal wall showed, and the folder of its kept frames), but the hint is the target's: the light, whether the target images the wall as the registration's objective did, and whether `search_um` covers the offset. |
+| `the wall of <well>'s <side> side was lost in the frame centred on it …` | As in `plate-walls`: the walk saw a wall and the frame put on it did not. `_seen.tif` and `_lost.tif` are in the target's folder; at the 40× a frame is about 390 µm across, and a bubble at the wall ends a line as the plastic does. |
 | `the wells do not agree on the offset, so it is not a translation or not measured well enough: <t>: <w1> (<dx>, <dy>), <w2> (…) µm, spread <s> µm, bound <b> µm; … look at the frames in <folder>, or give a larger max_spread_um if the stage's repeatability is larger` | Every number is in the message, for every target that failed, and nothing can be written. Look at the frames before raising the bound. |
 | `the offset of <O> would be (<x>, <y>) µm, beyond the profile's ±1000 µm: a wrong well or a wrong calibration, not two parcentric objectives` | The offset could not be written, and it is not an offset. |
 

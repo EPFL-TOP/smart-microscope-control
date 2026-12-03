@@ -22,7 +22,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import numpy as np
 import numpy.typing as npt
@@ -49,6 +49,7 @@ from smc.plugins.plate_walls.algorithm import (
     find_wall,
     fit_circle,
     wall_points_um,
+    why_no_wall,
 )
 from smc.plugins.slots import (
     CameraCalibration,
@@ -62,6 +63,7 @@ from smc.run.files import write_atomically
 __all__ = [
     "AUTOFOCUS_LEFT_OFF",
     "AUTOFOCUS_OFF_LINE",
+    "KEPT_WALK_FRAMES",
     "SwitchOff",
     "WallWalk",
     "Where",
@@ -100,6 +102,11 @@ AUTOFOCUS_LEFT_OFF = (
     "; the autofocus was switched off before anything moved and was not engaged "
     "again: engage it again on the sample"
 )
+#: A side that is not found keeps the first this many frames of its walk (m3
+#: §17.8.3): the walk alternates out from the nominal wall, so they are the
+#: nearest to it. Seven is a 24-well plate's whole walk at the 10x on the
+#: Ti2-E, and bounds what is held (FM-74).
+KEPT_WALK_FRAMES = 7
 _T = TypeVar("_T")
 
 
@@ -533,11 +540,22 @@ def _measure_side(
     is the same on opposite walls and cancels in the centre (§17.1). The walk
     ends at the first frame whose wall lies within ``search_um`` of the nominal
     radius, and goes on otherwise.
+
+    A side that is not found keeps what it saw (m3 §17.8): the first
+    ``KEPT_WALK_FRAMES`` frames of its walk, or the frame that saw the wall and
+    the one centred on it that lost it. They are copies, held whether or not
+    there is a folder (the refusal's text reads the first), and written just
+    before the refusal is raised: a stop or a halt in the walk writes nothing
+    (FM-64).
     """
     outward = OUTWARD[side]
     what = f"{well}'s {side} wall"
     frames = 0
     found: float | None = None
+    # (frame, where the stage read, the offset it was sent to), the nearest first.
+    held: list[tuple[npt.NDArray[np.generic], tuple[float, float], float]] = []
+    seen: tuple[npt.NDArray[np.generic], tuple[float, float], float] | None = None
+    first_out: float | None = None
     for d in offsets:
         ctx.raise_if_stopped()
         at = move(
@@ -549,6 +567,8 @@ def _measure_side(
         )
         frame = _snap(camera, ctx, walk)
         frames += 1
+        if len(held) < KEPT_WALK_FRAMES:
+            held.append((frame.copy(), at, d))
         edge = find_wall(frame, outward_xy=outward, matrix=walk.matrix)
         if edge is None:
             continue
@@ -561,16 +581,36 @@ def _measure_side(
         )
         if abs(out - walk.radius_um) <= walk.search_um:
             found = out
+            held.clear()
+            if walk.folder is not None:
+                seen = (frame.copy(), at, d)
             break
+        if frames == 1:
+            first_out = out
     if found is None:
         # The hint's ``{well}`` is replaced, not formatted: a label in it may hold braces.
         hint = walk.no_wall_hint.replace("{well}", well)
+        shown = (
+            f"shows a wall {first_out + 0.0:.0f} µm out of the recorded centre, "
+            "outside the search"
+            if first_out is not None
+            else _showed(held[0][0], outward, walk)
+        )
+        first_side = (
+            f"; {side} is the first side walked, so no wall of {well} was seen"
+            if side == SIDES[0]
+            else ""
+        )
+        kept = _keep_walk(walk, well, side, held, frames)
+        held.clear()
+        # Raised here, outside any handler: `_save` kept strings only (FM-98).
         raise PluginRunError(
             walk.stage,
             f"no wall found on {well}'s {side} side in {frames} frames, from "
             f"{walk.radius_um - walk.search_um:.0f} to "
             f"{walk.radius_um + walk.search_um:.0f} µm out of the recorded centre "
-            f"({recorded[0] + 0.0:.1f}, {recorded[1] + 0.0:.1f}) µm: {hint}",
+            f"({recorded[0] + 0.0:.1f}, {recorded[1] + 0.0:.1f}) µm{first_side}; "
+            f"the frame at the nominal wall {shown}{kept}: {hint}",
         )
 
     ctx.raise_if_stopped()
@@ -584,21 +624,40 @@ def _measure_side(
     frame = _snap(camera, ctx, walk)
     frames += 1
     edge = find_wall(frame, outward_xy=outward, matrix=walk.matrix)
-    kept: npt.NDArray[np.float64] | None = None
+    kept_points: npt.NDArray[np.float64] | None = None
+    out_centred: float | None = None
     if edge is not None:
-        kept = wall_points_um(
+        kept_points = wall_points_um(
             edge.points_px, *at, matrix=walk.matrix, image_shape_px=walk.shape
         )
-        if abs(along_um(kept, recorded, outward) - walk.radius_um) > walk.search_um:
-            kept = None
-    if edge is None or kept is None:
+        out_centred = along_um(kept_points, recorded, outward)
+        if abs(out_centred - walk.radius_um) > walk.search_um:
+            kept_points = None
+    if edge is None or kept_points is None:
+        shown = (
+            f"shows it {out_centred + 0.0:.0f} µm out, outside the search of "
+            f"{walk.radius_um - walk.search_um:.0f} to "
+            f"{walk.radius_um + walk.search_um:.0f} µm"
+            if out_centred is not None
+            else _showed(frame, outward, walk)
+        )
+        kept = _keep_seen_and_lost(walk, well, side, seen, (frame, at, found))
         raise PluginRunError(
             walk.stage,
             f"the wall of {well}'s {side} side was lost in the frame centred on it "
-            f"at ({at[0] + 0.0:.1f}, {at[1] + 0.0:.1f}) µm",
+            f"at ({at[0] + 0.0:.1f}, {at[1] + 0.0:.1f}) µm: the walk saw it "
+            f"{found + 0.0:.0f} µm out of the recorded centre, and the centred "
+            f"frame {shown}{kept}; a bubble or a speck at the wall may end a frame "
+            "as the plastic does: another well may have none",
         )
 
-    file = _save(walk, frame, well, side, at, save_errors)
+    file = _save(
+        walk,
+        frame,
+        f"{well}_{side}.tif",
+        {"well": well, "side": side, "x_um": at[0], "y_um": at[1]},
+        save_errors,
+    )
     return (
         WallFrame(
             side=side,
@@ -608,28 +667,124 @@ def _measure_side(
             frames=frames,
             file=file,
         ),
-        kept,
+        kept_points,
+    )
+
+
+def _showed(
+    frame: npt.NDArray[np.generic], outward: tuple[float, float], walk: WallWalk
+) -> str:
+    """What the frame showed, as ``why_no_wall`` says it: a predicate of the frame (m3 §17.8.2).
+
+    Asked only of the one frame a refusal names, never of each frame of a walk.
+    ``find_wall`` found no wall in that frame, so ``why_no_wall`` has a reason;
+    the fallback is a sentence that is true if it ever has none.
+    """
+    return why_no_wall(frame, outward_xy=outward, matrix=walk.matrix) or (
+        "shows a wall of no distance that could be read"
+    )
+
+
+def _keep_walk(
+    walk: WallWalk,
+    well: str,
+    side: WallSide,
+    held: list[tuple[npt.NDArray[np.generic], tuple[float, float], float]],
+    frames: int,
+) -> str:
+    """Write the held frames of a walk that found no wall; the clause that says where they are (m3 §17.8.4).
+
+    ``<well>_<side>_walk<k>.tif`` with ``k`` from 1, in the order the frames were
+    taken, in the folder of the found walls' frames. The errors are the
+    refusal's own: the run fails and has no result to carry them. Empty without
+    a folder.
+    """
+    if walk.folder is None or walk.folder_text is None:
+        return ""
+    errors: list[str] = []
+    written = 0
+    for k, (frame, at, d) in enumerate(held, start=1):
+        meta = {
+            "well": well,
+            "side": side,
+            "x_um": at[0],
+            "y_um": at[1],
+            "walk_offset_um": d,
+        }
+        if _save(walk, frame, f"{well}_{side}_walk{k}.tif", meta, errors) is not None:
+            written += 1
+    if not errors:
+        return (
+            f"; {written} of its {frames} frames are kept in {walk.folder_text}/ as "
+            f"{well}_{side}_walk*.tif"
+        )
+    if written == 0:
+        return f"; its frames could not be saved: {errors[0]}"
+    return (
+        f"; {written} of its {frames} frames are kept in {walk.folder_text}/ as "
+        f"{well}_{side}_walk*.tif, {len(errors)} could not be saved: {errors[0]}"
+    )
+
+
+def _keep_seen_and_lost(
+    walk: WallWalk,
+    well: str,
+    side: WallSide,
+    seen: tuple[npt.NDArray[np.generic], tuple[float, float], float] | None,
+    lost: tuple[npt.NDArray[np.generic], tuple[float, float], float],
+) -> str:
+    """Write the frame that saw a wall and the one centred on it that lost it; the clause that says where they are (m3 §17.8.4).
+
+    ``walk_offset_um`` of the lost frame is the distance the walk found, which
+    the stage was sent to: a target, not a readback. Empty without a folder.
+    """
+    if walk.folder is None or walk.folder_text is None or seen is None:
+        return ""
+    errors: list[str] = []
+    saved: list[str] = []
+    for name, (frame, at, d) in (
+        (f"{well}_{side}_seen.tif", seen),
+        (f"{well}_{side}_lost.tif", lost),
+    ):
+        meta = {
+            "well": well,
+            "side": side,
+            "x_um": at[0],
+            "y_um": at[1],
+            "walk_offset_um": d,
+        }
+        if _save(walk, frame, name, meta, errors) is not None:
+            saved.append(name)
+    where = walk.folder_text
+    if not errors:
+        return (
+            f"; both are kept in {where}/ as {well}_{side}_seen.tif and "
+            f"{well}_{side}_lost.tif"
+        )
+    if not saved:
+        return f"; neither could be saved: {errors[0]}"
+    return (
+        f"; {saved[0]} is kept in {where}/, the other could not be saved: {errors[0]}"
     )
 
 
 def _save(
     walk: WallWalk,
     frame: npt.NDArray[np.generic],
-    well: str,
-    side: WallSide,
-    at: tuple[float, float],
+    name: str,
+    meta: dict[str, Any],
     save_errors: list[str],
 ) -> str | None:
-    """Write the centred frame whole (FM-38); the name, or ``None`` when it is not saved or could not be.
+    """Write a frame whole (FM-38); the name, or ``None`` when it is not saved or could not be.
 
     A frame that cannot be written is not the measurement's failure: the
     measurement is in the result already. The line says what the OS said,
-    without the path: the result is attached to issues (FM-50).
+    without the path: the result is attached to issues (FM-50). The caller
+    names the file and its metadata: a found wall's centred frame, or a frame
+    kept of a side that was not found (m3 §17.8.3).
     """
     if walk.folder is None:
         return None
-    name = f"{well}_{side}.tif"
-    meta = {"well": well, "side": side, "x_um": at[0], "y_um": at[1]}
     try:
         write_atomically(walk.folder / name, encode_wall_frame(frame, meta))
     except OSError as exc:

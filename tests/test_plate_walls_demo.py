@@ -19,10 +19,12 @@ with ``RuntimeWarning`` as an error (FM-131).
 
 from __future__ import annotations
 
+import errno
 import io
 import json
 import logging
 import math
+import re
 import threading
 import weakref
 from collections.abc import Callable, Iterator
@@ -60,9 +62,17 @@ from smc.plugins.camera_calibration.plugin import (
     CameraCalibrationParams,
     CameraCalibrationPlugin,
 )
+from smc.plugins.plate_walls.algorithm import (
+    STEP_FRACTION,
+    find_wall,
+    walk_offsets_um,
+    why_no_wall,
+)
+from smc.plugins.plate_walls.loop import KEPT_WALK_FRAMES
 from smc.plugins.plate_walls.plugin import PlateWallsParams, PlateWallsPlugin
 from smc.plugins.slots import CameraCalibration, PlateResult, WellRef
 from smc.run import RunDocument, StageRecord, StageStatus, write_stage
+from smc.run.files import write_atomically
 from smc.testing.fixtures import SampleMicroscopeFactory
 from smc.testing.synthetic import PlateSample, SampleCamera
 from smc.ui.guide import walls_square_wells
@@ -478,6 +488,64 @@ def _left_on(af: RecordingAutofocus) -> None:
     assert af.engaged is True
 
 
+def _hint(well: str) -> str:
+    """The end of ``plate-walls``' "no wall found" refusal (m3 §17.8.4), written out."""
+    return (
+        "check that the light is on (the inside of a well is brighter than the "
+        f"plastic in brightfield) and that the stage was in {well} when it was "
+        "recorded, then record it again, or record another well if liquid lies at "
+        "its wall"
+    )
+
+
+#: The end of every "lost in the frame centred on it" refusal (m3 §17.8.4).
+LOST_END = (
+    "; a bubble or a speck at the wall may end a frame as the plastic does: "
+    "another well may have none"
+)
+ONE_LEVEL_2000 = (
+    "reads 2000 to 2000 counts (2nd to 98th percentile) and is of one level: "
+    "under 2% of it lies on one side of its midpoint"
+)
+
+
+def _kept_folder(tmp_path: Path) -> Path:
+    """The run's one folder of frames: its token is random, so the test reads it from disk."""
+    (folder,) = (tmp_path / "plate-walls").iterdir()
+    return folder
+
+
+def _frames_of_lost_sides(tmp_path: Path) -> list[str]:
+    """The files a side that was not found leaves (m3 §17.8.3), wherever the run put them."""
+    return sorted(
+        p.name
+        for p in (tmp_path / "plate-walls").rglob("*.tif")
+        if re.search(r"_(walk\d+|seen|lost)\.tif$", p.name)
+    )
+
+
+def _read_frame(path: Path) -> tuple[npt.NDArray[Any], dict[str, Any]]:
+    """A kept frame: its pixels, and the JSON metadata in its description."""
+    with tifffile.TiffFile(io.BytesIO(path.read_bytes())) as handle:
+        pixels = handle.asarray()
+        meta = json.loads(handle.pages[0].tags["ImageDescription"].value)  # type: ignore[union-attr]
+    return pixels, meta
+
+
+def _predicate_of(
+    path: Path,
+    outward: tuple[float, float] = (1.0, 0.0),
+    matrix: tuple[tuple[float, float], tuple[float, float]] | None = None,
+) -> str:
+    """What ``why_no_wall`` says of a kept frame, read back from its file."""
+    pixels, _ = _read_frame(path)
+    reason = why_no_wall(
+        pixels, outward_xy=outward, matrix=matrix if matrix is not None else _matrix()
+    )
+    assert reason is not None
+    return reason
+
+
 # --------------------------------------------------------------- registration
 
 
@@ -712,7 +780,7 @@ def test_a_recorded_centre_outside_its_well_is_refused_and_named(
     """H12 recorded 4.5 mm out of its well: the +X walk looks at plastic, in the 17 frames of the walk."""
     stand, camera = _on_demo(demo_microscope_with_sample)
     run_doc = tmp_path / "run.json"
-    _calibrate(stand, camera, run_doc)
+    calibration = _calibrate(stand, camera, run_doc)
     truth = _truth("H12")
     refs = (
         _refs("A1")[0],
@@ -723,17 +791,132 @@ def test_a_recorded_centre_outside_its_well_is_refused_and_named(
     refused = _refused(stand, run_doc, refs)
 
     recorded = (truth[0] + 4500.0, truth[1])
+    folder = _kept_folder(tmp_path)
+    nominal = _predicate_of(
+        folder / "H12_+X_walk1.tif", matrix=calibration.matrix_um_per_px
+    )
     assert refused.reason == (
         f"no wall found on H12's +X side in {FULL_WALK} frames, from 1600 to 4800 µm "
-        f"out of the recorded centre ({recorded[0]:.1f}, {recorded[1]:.1f}) µm: check "
-        "that the light is on (the inside of a well is brighter than the plastic in "
-        "brightfield) and that the stage was in H12 when it was recorded, then "
-        "record it again"
+        f"out of the recorded centre ({recorded[0]:.1f}, {recorded[1]:.1f}) µm; "
+        "+X is the first side walked, so no wall of H12 was seen; the frame at the "
+        f"nominal wall {nominal}; {KEPT_WALK_FRAMES} of its {FULL_WALK} frames are "
+        f"kept in plate-walls/{folder.name}/ as H12_+X_walk*.tif: {_hint('H12')}"
     )
     # The stage stays where it is: at the last frame of the walk, not at the start.
     assert _here(stand) == pytest.approx(camera.positions[-1], abs=0.1)
     assert _here(stand) != pytest.approx(here, abs=100.0)
     assert _stored(run_doc).status is StageStatus.failed
+
+
+def test_a_side_with_no_wall_keeps_the_nearest_frames_of_its_walk(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    """H12 recorded 4.5 mm out: 17 frames are walked and the 7 nearest the nominal wall are kept (m3 §17.8.3).
+
+    The walk alternates out from the nominal wall, so the first frames taken are
+    the nearest to it; the frames are named in the order they were taken, and each
+    carries where the stage read, not where it was sent (FM-142), and the offset
+    it was sent to, which is a target.
+    """
+    stand, camera = _on_demo(demo_microscope_with_sample)
+    run_doc = tmp_path / "run.json"
+    calibration = _calibrate(stand, camera, run_doc)
+    truth = _truth("H12")
+    refs = (
+        _refs("A1")[0],
+        WellRef(well="H12", x_um=truth[0] + 4500.0, y_um=truth[1]),
+    )
+
+    _refused(stand, run_doc, refs)
+
+    folder = _kept_folder(tmp_path)
+    names = sorted(p.name for p in folder.iterdir())
+    # The bound is the design's (m3 §17.8.3, FM-74): 7 of the walk's 17, written
+    # here and not read from the constant that the test is about.
+    assert (KEPT_WALK_FRAMES, FULL_WALK) == (7, 17)
+    # A1's four walls, found, and H12's +X walk: seven frames, and no frame of a wall.
+    assert [n for n in names if n.startswith("H12")] == sorted(
+        f"H12_+X_walk{k}.tif" for k in range(1, 8)
+    )
+    assert sorted(n for n in names if n.startswith("A1")) == sorted(
+        f"A1_{side}.tif" for side in ("+X", "+Y", "-X", "-Y")
+    )
+    offsets = walk_offsets_um(
+        RADIUS_UM,
+        0.5 * RADIUS_UM,
+        STEP_FRACTION * min(SHAPE) * calibration.pixel_size_um,
+    )
+    assert len(offsets) == FULL_WALK
+    walked = camera.positions[-FULL_WALK:]
+    for k in range(1, KEPT_WALK_FRAMES + 1):
+        pixels, meta = _read_frame(folder / f"H12_+X_walk{k}.tif")
+        assert pixels.shape == SHAPE
+        assert (meta["well"], meta["side"]) == ("H12", "+X")
+        assert (meta["x_um"], meta["y_um"]) == pytest.approx(walked[k - 1], abs=0.05)
+        assert meta["walk_offset_um"] == pytest.approx(offsets[k - 1])
+    # The first frame is the nominal wall: its offset is the radius.
+    assert _read_frame(folder / "H12_+X_walk1.tif")[1]["walk_offset_um"] == RADIUS_UM
+
+
+def test_kept_frames_carry_where_the_stage_read_and_not_where_it_was_sent(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    """FM-142: a stage that lands 20 µm off every target and says where it is: the kept frames are placed at the readback.
+
+    The two coincide on a stage that lands on its target, which is why the
+    others cannot tell them apart.
+    """
+    stand, camera = _on_demo(demo_microscope_with_sample)
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    stage = _Stage(stand.require(XYStage), drift_um=(17.0, -11.0))
+    stand.override(XYStage, stage)
+    truth = _truth("H12")
+    refs = (
+        _refs("A1")[0],
+        WellRef(well="H12", x_um=truth[0] + 4500.0, y_um=truth[1]),
+    )
+
+    _refused(stand, run_doc, refs)
+
+    folder = _kept_folder(tmp_path)
+    read = camera.positions[-FULL_WALK:]
+    sent = stage.targets[-FULL_WALK:]
+    for k in range(1, 8):
+        _, meta = _read_frame(folder / f"H12_+X_walk{k}.tif")
+        assert (meta["x_um"], meta["y_um"]) == pytest.approx(read[k - 1], abs=0.05)
+        assert math.dist((meta["x_um"], meta["y_um"]), sent[k - 1]) == pytest.approx(
+            20.2, abs=0.2
+        )
+
+
+def test_the_frames_of_a_lost_wall_carry_where_the_stage_read_and_not_where_it_was_sent(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    """FM-142 for ``_seen`` and ``_lost``: the stage lands 20 µm off both frames' targets."""
+
+    def blank(snap: int, frame: npt.NDArray[np.uint16]) -> npt.NDArray[Any]:
+        return np.full_like(frame, 2000) if snap == 2 else frame
+
+    camera = _on_fake(fake_microscope, spoil=blank)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    stage = _Stage(fake_microscope.require(XYStage), drift_um=(17.0, -11.0))
+    fake_microscope.override(XYStage, stage)
+    truth = _truth("A1")
+    refs = (WellRef(well="A1", x_um=truth[0], y_um=truth[1]), _refs("H12")[0])
+
+    _refused(fake_microscope, run_doc, refs)
+
+    folder = _kept_folder(tmp_path)
+    for name, k in (("A1_+X_seen.tif", 0), ("A1_+X_lost.tif", 1)):
+        _, meta = _read_frame(folder / name)
+        assert (meta["x_um"], meta["y_um"]) == pytest.approx(
+            camera.positions[k], abs=0.05
+        )
+        assert math.dist(
+            (meta["x_um"], meta["y_um"]), stage.targets[k]
+        ) == pytest.approx(20.2, abs=0.2)
 
 
 # ------------------------------------------------- stop, halt and faults: FM-88
@@ -766,6 +949,121 @@ def test_a_stop_leaves_the_stage_where_it_is(
     assert line.startswith("plate-walls stopped at ")
     assert "the stage is left at (" in line
     assert "where it started" in line
+    # A stop keeps no frame of a side it did not finish (FM-64).
+    assert _frames_of_lost_sides(tmp_path) == []
+
+
+def test_a_stop_in_the_middle_of_a_walk_keeps_no_frame_of_its_side(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    """FM-64: three frames of H12's walk are held when the stop comes, and none is written.
+
+    The stop of the test above comes where nothing is held (after a wall was
+    found, before the next side's first frame): a loop that wrote what it holds
+    on a stop would pass it.
+    """
+    stop = threading.Event()
+    camera: _Camera | None = None
+    in_h12: list[int] = []
+
+    def stop_at_the_third_frame_of_h12(snap: int) -> None:
+        # A1's frames lie within 5 mm of the origin and H12's 99 mm from it.
+        assert camera is not None
+        if camera.positions[-1][0] > 50_000.0:
+            in_h12.append(snap)
+            if len(in_h12) == 3:
+                stop.set()
+
+    camera = _on_fake(fake_microscope, before=stop_at_the_third_frame_of_h12)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    exact = _truth("A1")
+    far = _truth("H12")
+    refs = (
+        WellRef(well="A1", x_um=exact[0], y_um=exact[1]),
+        WellRef(well="H12", x_um=far[0] + 4500.0, y_um=far[1]),
+    )
+
+    record = _run(fake_microscope, run_doc, refs, stop=stop)
+
+    assert record.status is StageStatus.stopped
+    assert len(in_h12) == 3
+    assert _frames_of_lost_sides(tmp_path) == []
+    assert sorted(p.name for p in _kept_folder(tmp_path).iterdir()) == sorted(
+        f"A1_{side}.tif" for side in ("+X", "+Y", "-X", "-Y")
+    )
+
+
+def test_a_snap_that_the_layer_refuses_as_halted_keeps_no_frame_of_its_side(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    """FM-64: the camera's own snap raises the halt (the layer refuses an acquisition while halted) at the third frame of H12's walk."""
+    camera: _Camera | None = None
+    in_h12: list[int] = []
+
+    def halted_at_the_third_frame_of_h12(snap: int) -> None:
+        assert camera is not None
+        if camera.positions[-1][0] > 50_000.0:
+            in_h12.append(snap)
+            if len(in_h12) == 3:
+                raise MicroscopeHaltedError
+
+    camera = _on_fake(fake_microscope, before=halted_at_the_third_frame_of_h12)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    exact = _truth("A1")
+    far = _truth("H12")
+    refs = (
+        WellRef(well="A1", x_um=exact[0], y_um=exact[1]),
+        WellRef(well="H12", x_um=far[0] + 4500.0, y_um=far[1]),
+    )
+
+    with pytest.raises(MicroscopeHaltedError):
+        _run(fake_microscope, run_doc, refs)
+
+    assert len(in_h12) == 3
+    assert _stored(run_doc).status is StageStatus.failed
+    assert _frames_of_lost_sides(tmp_path) == []
+
+
+def test_a_halt_in_the_middle_of_a_walk_keeps_no_frame_of_its_side(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    """FM-64: the halt comes at the third frame of H12's walk, with frames held, and none is written."""
+    holder: list[Microscope] = []
+    in_h12: list[int] = []
+
+    def halt_at_the_third_frame_of_h12(snap: int) -> None:
+        assert camera is not None
+        if camera.positions[-1][0] > 50_000.0:
+            in_h12.append(snap)
+            if len(in_h12) == 3:
+                holder[0].stop()
+
+    stand, camera = _on_demo(
+        demo_microscope_with_sample, before=halt_at_the_third_frame_of_h12
+    )
+    holder.append(stand)
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    far = _truth("H12")
+    refs = (
+        _refs("A1")[0],
+        WellRef(well="H12", x_um=far[0] + 4500.0, y_um=far[1]),
+    )
+
+    try:
+        with pytest.raises(MicroscopeHaltedError):
+            _run(stand, run_doc, refs)
+    finally:
+        stand.resume()
+
+    assert len(in_h12) == 3
+    assert _stored(run_doc).status is StageStatus.failed
+    assert _frames_of_lost_sides(tmp_path) == []
+    assert sorted(p.name for p in _kept_folder(tmp_path).iterdir()) == sorted(
+        f"A1_{side}.tif" for side in ("+X", "+Y", "-X", "-Y")
+    )
 
 
 def test_a_stop_after_the_last_frame_makes_no_end_move(
@@ -836,6 +1134,8 @@ def test_a_halt_leaves_the_stage_where_it_is(
     assert _here(stand) != pytest.approx(where, abs=50.0)
     (line,) = [r.getMessage() for r in caplog.records if r.name == LOGGER]
     assert "the stage is left at (" in line
+    # A halt keeps no frame of a side it did not finish (FM-64).
+    assert _frames_of_lost_sides(tmp_path) == []
 
 
 def test_a_move_the_stage_stopped_is_not_a_refusal_of_the_layer(
@@ -1306,11 +1606,447 @@ def test_a_wall_lost_in_the_frame_centred_on_it_is_refused(
     refused = _refused(fake_microscope, run_doc, refs)
 
     x, y = camera.positions[1]
-    assert refused.reason == (
+    folder = _kept_folder(tmp_path)
+    # The walk saw the wall where the recorded (exact) centre has it, to a few µm.
+    prefix = (
         f"the wall of A1's +X side was lost in the frame centred on it at "
-        f"({x:.1f}, {y:.1f}) µm"
+        f"({x:.1f}, {y:.1f}) µm: the walk saw it "
     )
+    rest = (
+        " µm out of the recorded centre, and the centred frame "
+        f"{ONE_LEVEL_2000}; both are kept in plate-walls/{folder.name}/ as "
+        f"A1_+X_seen.tif and A1_+X_lost.tif{LOST_END}"
+    )
+    found = re.fullmatch(re.escape(prefix) + r"(\d+)" + re.escape(rest), refused.reason)
+    assert found is not None, refused.reason
+    assert int(found[1]) == pytest.approx(RADIUS_UM, abs=8.0)
     assert camera.snaps == 2
+
+
+def test_a_lost_wall_keeps_the_frame_that_saw_it_and_the_frame_that_lost_it(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    """The frame of the walk that saw the wall, and the one centred on it that lost it, as they were (m3 §17.8.3)."""
+    first: list[npt.NDArray[Any]] = []
+
+    def blank(snap: int, frame: npt.NDArray[np.uint16]) -> npt.NDArray[Any]:
+        if snap == 1:
+            first.append(frame.copy())
+        return np.full_like(frame, 2000) if snap == 2 else frame
+
+    camera = _on_fake(fake_microscope, spoil=blank)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    truth = _truth("A1")
+    refs = (
+        WellRef(well="A1", x_um=truth[0], y_um=truth[1]),
+        _refs("H12")[0],
+    )
+
+    refused = _refused(fake_microscope, run_doc, refs)
+
+    folder = _kept_folder(tmp_path)
+    assert sorted(p.name for p in folder.iterdir()) == [
+        "A1_+X_lost.tif",
+        "A1_+X_seen.tif",
+    ]
+    seen, seen_meta = _read_frame(folder / "A1_+X_seen.tif")
+    assert np.array_equal(seen, first[0])
+    assert (seen_meta["well"], seen_meta["side"]) == ("A1", "+X")
+    assert (seen_meta["x_um"], seen_meta["y_um"]) == pytest.approx(
+        camera.positions[0], abs=0.05
+    )
+    # The walk's frame was sent to the nominal wall.
+    assert seen_meta["walk_offset_um"] == RADIUS_UM
+    lost, lost_meta = _read_frame(folder / "A1_+X_lost.tif")
+    assert np.array_equal(lost, np.full(SHAPE, 2000, dtype=np.uint16))
+    assert (lost_meta["x_um"], lost_meta["y_um"]) == pytest.approx(
+        camera.positions[1], abs=0.05
+    )
+    # The centred frame was sent to the distance the walk found: a target, and
+    # what the reason says the walk saw.
+    walk_saw = re.search(r"the walk saw it (\d+) µm out", refused.reason)
+    assert walk_saw is not None
+    assert lost_meta["walk_offset_um"] == pytest.approx(int(walk_saw[1]), abs=0.5)
+    assert lost_meta["walk_offset_um"] != seen_meta["walk_offset_um"]
+
+
+def test_a_dim_light_is_named_by_the_dark_part_of_the_frame_at_the_nominal_wall(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    """F9's suspect: every frame at 5 % of its contrast above the 100 counts of black loses the wall, and says why (m3 §17.8.1).
+
+    The dark part's ratio is taken on raw counts, so a dim frame has a plastic
+    that is not a twentieth of the inside's. The premise is asserted: the same
+    frame, unscaled, has a wall.
+    """
+    originals: list[npt.NDArray[Any]] = []
+    dimmed: list[npt.NDArray[Any]] = []
+
+    def dim(snap: int, frame: npt.NDArray[np.uint16]) -> npt.NDArray[Any]:
+        scaled = (100.0 + 0.05 * (frame.astype(np.float64) - 100.0)).astype(frame.dtype)
+        if snap == 1:
+            originals.append(frame.copy())
+            dimmed.append(scaled.copy())
+        return scaled
+
+    _on_fake(fake_microscope, spoil=dim)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    truth = _truth("A1")
+    refs = (WellRef(well="A1", x_um=truth[0], y_um=truth[1]), _refs("H12")[0])
+
+    refused = _refused(fake_microscope, run_doc, refs)
+
+    assert find_wall(originals[0], outward_xy=(1.0, 0.0), matrix=_matrix()) is not None
+    assert find_wall(dimmed[0], outward_xy=(1.0, 0.0), matrix=_matrix()) is None
+    assert (
+        "; +X is the first side walked, so no wall of A1 was seen; the frame at "
+        "the nominal wall reads "
+    ) in refused.reason
+    assert "counts (2nd to 98th percentile) and its dark part is 0." in refused.reason
+    assert ", where the plastic is at most 0.5; " in refused.reason
+
+
+def test_the_first_side_without_a_wall_says_no_wall_of_the_well_was_seen(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    """+X is the first side walked: a refusal there means that no wall of the well was found at all (#732)."""
+
+    def blank(snap: int, frame: npt.NDArray[np.uint16]) -> npt.NDArray[Any]:
+        return np.full_like(frame, 2000)
+
+    _on_fake(fake_microscope, spoil=blank)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+
+    refused = _refused(fake_microscope, run_doc, _refs("A1", "H12"))
+
+    folder = _kept_folder(tmp_path)
+    assert refused.reason == (
+        f"no wall found on A1's +X side in {FULL_WALK} frames, from 1600 to 4800 µm "
+        "out of the recorded centre (300.0, -200.0) µm; +X is the first side "
+        f"walked, so no wall of A1 was seen; the frame at the nominal wall "
+        f"{ONE_LEVEL_2000}; {KEPT_WALK_FRAMES} of its {FULL_WALK} frames are kept "
+        f"in plate-walls/{folder.name}/ as A1_+X_walk*.tif: {_hint('A1')}"
+    )
+
+
+def test_a_later_side_without_a_wall_does_not_say_it_is_the_first(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    """The -Y walk's frames are blank: the three walls before it were found, and the refusal does not say that none was seen."""
+    camera: _Camera | None = None
+    centre_y = _truth("A1")[1]
+
+    def blank_the_minus_y_walk(
+        snap: int, frame: npt.NDArray[np.uint16]
+    ) -> npt.NDArray[Any]:
+        assert camera is not None
+        below = camera.positions[-1][1] < centre_y - RADIUS_UM / 2.0
+        return np.full_like(frame, 2000) if below else frame
+
+    camera = _on_fake(fake_microscope, spoil=blank_the_minus_y_walk)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+
+    refused = _refused(fake_microscope, run_doc, _refs("A1", "H12"))
+
+    folder = _kept_folder(tmp_path)
+    assert refused.reason == (
+        f"no wall found on A1's -Y side in {FULL_WALK} frames, from 1600 to 4800 µm "
+        "out of the recorded centre (300.0, -200.0) µm; the frame at the nominal "
+        f"wall {ONE_LEVEL_2000}; {KEPT_WALK_FRAMES} of its {FULL_WALK} frames are "
+        f"kept in plate-walls/{folder.name}/ as A1_-Y_walk*.tif: {_hint('A1')}"
+    )
+    assert "first side walked" not in refused.reason
+    assert sorted(p.name for p in folder.iterdir()) == sorted(
+        [f"A1_{side}.tif" for side in ("+X", "+Y", "-X")]
+        + [f"A1_-Y_walk{k}.tif" for k in range(1, KEPT_WALK_FRAMES + 1)]
+    )
+
+
+def test_kept_frames_of_a_walk_are_copies_when_the_camera_reuses_its_buffer(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    """``Camera.snap`` does not say that its frame is a new array: the frames held for a refusal must not change under the next snap (FM-142)."""
+    buffer = np.zeros(SHAPE, dtype=np.uint16)
+    originals: list[npt.NDArray[Any]] = []
+
+    def reuse(snap: int, frame: npt.NDArray[np.uint16]) -> npt.NDArray[Any]:
+        originals.append(frame.copy())
+        buffer[...] = frame
+        return buffer
+
+    _on_fake(fake_microscope, spoil=reuse)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+
+    _refused(fake_microscope, run_doc, _refs("A1", "H12"), search_um=200.0)
+
+    folder = _kept_folder(tmp_path)
+    assert len(originals) == 3
+    assert not np.array_equal(originals[0], originals[2])
+    for k in (1, 2, 3):
+        kept, _ = _read_frame(folder / f"A1_+X_walk{k}.tif")
+        assert np.array_equal(kept, originals[k - 1])
+
+
+def test_the_frame_that_saw_a_lost_wall_is_a_copy_when_the_camera_reuses_its_buffer(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    buffer = np.zeros(SHAPE, dtype=np.uint16)
+    originals: list[npt.NDArray[Any]] = []
+
+    def reuse_and_blank(snap: int, frame: npt.NDArray[np.uint16]) -> npt.NDArray[Any]:
+        originals.append(frame.copy())
+        buffer[...] = np.full_like(frame, 2000) if snap == 2 else frame
+        return buffer
+
+    _on_fake(fake_microscope, spoil=reuse_and_blank)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    truth = _truth("A1")
+    refs = (WellRef(well="A1", x_um=truth[0], y_um=truth[1]), _refs("H12")[0])
+
+    _refused(fake_microscope, run_doc, refs)
+
+    folder = _kept_folder(tmp_path)
+    seen, _ = _read_frame(folder / "A1_+X_seen.tif")
+    lost, _ = _read_frame(folder / "A1_+X_lost.tif")
+    assert np.array_equal(seen, originals[0])
+    assert np.array_equal(lost, np.full(SHAPE, 2000, dtype=np.uint16))
+
+
+def test_a_wall_in_the_frame_at_the_nominal_wall_but_outside_the_search_is_said_so(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    """A1 recorded 100 µm in from its wall and a search of 60: the first frame has a wall, 100 µm too far out, and it is that frame's predicate (m3 §17.8.4)."""
+    _on_fake(fake_microscope)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    truth = _truth("A1")
+    refs = (
+        WellRef(well="A1", x_um=truth[0] - 100.0, y_um=truth[1]),
+        _refs("H12")[0],
+    )
+
+    refused = _refused(fake_microscope, run_doc, refs, search_um=60.0)
+
+    folder = _kept_folder(tmp_path)
+    prefix = (
+        "no wall found on A1's +X side in 1 frames, from 3140 to 3260 µm out of the "
+        f"recorded centre ({truth[0] - 100.0:.1f}, {truth[1]:.1f}) µm; +X is the "
+        "first side walked, so no wall of A1 was seen; the frame at the nominal "
+        "wall shows a wall "
+    )
+    rest = (
+        " µm out of the recorded centre, outside the search; 1 of its 1 frames are "
+        f"kept in plate-walls/{folder.name}/ as A1_+X_walk*.tif: {_hint('A1')}"
+    )
+    found = re.fullmatch(re.escape(prefix) + r"(\d+)" + re.escape(rest), refused.reason)
+    assert found is not None, refused.reason
+    assert int(found[1]) == pytest.approx(RADIUS_UM + 100.0, abs=8.0)
+
+
+def test_kept_frames_that_cannot_be_written_are_said_in_the_refusal(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    """A file where the folder should be: no frame is written, whatever the OS, and the refusal says what it was told, with no path (FM-50)."""
+
+    def blank(snap: int, frame: npt.NDArray[np.uint16]) -> npt.NDArray[Any]:
+        return np.full_like(frame, 2000)
+
+    _on_fake(fake_microscope, spoil=blank)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    (tmp_path / "plate-walls").write_text("in the way", encoding="utf-8")
+
+    refused = _refused(fake_microscope, run_doc, _refs("A1", "H12"))
+
+    start = (
+        f"no wall found on A1's +X side in {FULL_WALK} frames, from 1600 to 4800 µm "
+        "out of the recorded centre (300.0, -200.0) µm; +X is the first side "
+        f"walked, so no wall of A1 was seen; the frame at the nominal wall "
+        f"{ONE_LEVEL_2000}; its frames could not be saved: "
+    )
+    end = f": {_hint('A1')}"
+    assert refused.reason.startswith(start)
+    assert refused.reason.endswith(end)
+    said = refused.reason[len(start) : -len(end)]
+    assert said
+    assert "\n" not in said
+    assert str(tmp_path) not in refused.reason
+    assert "kept in" not in refused.reason
+
+
+@pytest.mark.parametrize("failing", [(2,), (2, 3)], ids=["one", "two"])
+def test_kept_frames_that_cannot_be_written_are_counted_in_the_refusal(
+    fake_microscope: Microscope,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failing: tuple[int, ...],
+) -> None:
+    """A disk that fills at the second frame (and the third): the others are kept, and the refusal says how many were not."""
+
+    def blank(snap: int, frame: npt.NDArray[np.uint16]) -> npt.NDArray[Any]:
+        return np.full_like(frame, 2000)
+
+    def full_at_some_frames(path: Path, data: bytes) -> None:
+        if any(path.name.endswith(f"_walk{k}.tif") for k in failing):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        write_atomically(path, data)
+
+    monkeypatch.setattr(
+        "smc.plugins.plate_walls.loop.write_atomically", full_at_some_frames
+    )
+    _on_fake(fake_microscope, spoil=blank)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+
+    refused = _refused(fake_microscope, run_doc, _refs("A1", "H12"))
+
+    folder = _kept_folder(tmp_path)
+    assert refused.reason == (
+        f"no wall found on A1's +X side in {FULL_WALK} frames, from 1600 to 4800 µm "
+        "out of the recorded centre (300.0, -200.0) µm; +X is the first side "
+        f"walked, so no wall of A1 was seen; the frame at the nominal wall "
+        f"{ONE_LEVEL_2000}; {7 - len(failing)} of its {FULL_WALK} frames are "
+        f"kept in plate-walls/{folder.name}/ as A1_+X_walk*.tif, {len(failing)} "
+        f"could not be saved: OSError: No space left on device: {_hint('A1')}"
+    )
+    assert sorted(p.name for p in folder.iterdir()) == sorted(
+        f"A1_+X_walk{k}.tif" for k in range(1, 8) if k not in failing
+    )
+
+
+def test_without_save_frames_a_refusal_keeps_nothing_and_still_says_what_the_frame_showed(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    def blank(snap: int, frame: npt.NDArray[np.uint16]) -> npt.NDArray[Any]:
+        return np.full_like(frame, 2000)
+
+    _on_fake(fake_microscope, spoil=blank)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+
+    refused = _refused(fake_microscope, run_doc, _refs("A1", "H12"), save_frames=False)
+
+    assert not (tmp_path / "plate-walls").exists()
+    assert refused.reason == (
+        f"no wall found on A1's +X side in {FULL_WALK} frames, from 1600 to 4800 µm "
+        "out of the recorded centre (300.0, -200.0) µm; +X is the first side "
+        f"walked, so no wall of A1 was seen; the frame at the nominal wall "
+        f"{ONE_LEVEL_2000}: {_hint('A1')}"
+    )
+
+
+def _lost_refusal_parts(reason: str, camera: _Camera, kept: str) -> str:
+    """The refusal of a lost wall, checked up to and after ``kept``; the part that says what could not be saved."""
+    x, y = camera.positions[1]
+    start = (
+        f"the wall of A1's +X side was lost in the frame centred on it at "
+        f"({x:.1f}, {y:.1f}) µm: the walk saw it "
+    )
+    middle = (
+        f" µm out of the recorded centre, and the centred frame {ONE_LEVEL_2000}{kept}"
+    )
+    found = re.fullmatch(
+        re.escape(start)
+        + r"(\d+)"
+        + re.escape(middle)
+        + r"(.*?)"
+        + re.escape(LOST_END),
+        reason,
+    )
+    assert found is not None, reason
+    return found[2]
+
+
+def test_frames_of_a_lost_wall_that_cannot_be_written_are_said_in_the_refusal(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    """A file where the folder should be: neither frame is written, and the refusal says what it was told, with no path (FM-50)."""
+
+    def blank(snap: int, frame: npt.NDArray[np.uint16]) -> npt.NDArray[Any]:
+        return np.full_like(frame, 2000) if snap == 2 else frame
+
+    camera = _on_fake(fake_microscope, spoil=blank)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    (tmp_path / "plate-walls").write_text("in the way", encoding="utf-8")
+    truth = _truth("A1")
+    refs = (WellRef(well="A1", x_um=truth[0], y_um=truth[1]), _refs("H12")[0])
+
+    refused = _refused(fake_microscope, run_doc, refs)
+
+    said = _lost_refusal_parts(refused.reason, camera, "; neither could be saved: ")
+    # `<Type>: <what the OS said>`, which is the OS's and so not written out.
+    assert re.fullmatch(r"[A-Za-z]+: [^\n]+", said), said
+    assert str(tmp_path) not in refused.reason
+    assert "kept in" not in refused.reason
+
+
+def test_one_frame_of_a_lost_wall_that_cannot_be_written_is_said_in_the_refusal(
+    fake_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A disk that fills at the frame that lost the wall: the frame that saw it is kept, and the refusal says which."""
+
+    def blank(snap: int, frame: npt.NDArray[np.uint16]) -> npt.NDArray[Any]:
+        return np.full_like(frame, 2000) if snap == 2 else frame
+
+    def full_at_the_lost_frame(path: Path, data: bytes) -> None:
+        if path.name.endswith("_lost.tif"):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        write_atomically(path, data)
+
+    monkeypatch.setattr(
+        "smc.plugins.plate_walls.loop.write_atomically", full_at_the_lost_frame
+    )
+    camera = _on_fake(fake_microscope, spoil=blank)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    truth = _truth("A1")
+    refs = (WellRef(well="A1", x_um=truth[0], y_um=truth[1]), _refs("H12")[0])
+
+    refused = _refused(fake_microscope, run_doc, refs)
+
+    folder = _kept_folder(tmp_path)
+    said = _lost_refusal_parts(
+        refused.reason,
+        camera,
+        f"; A1_+X_seen.tif is kept in plate-walls/{folder.name}/, the other could "
+        "not be saved: OSError: No space left on device",
+    )
+    assert said == ""
+    assert [p.name for p in folder.iterdir()] == ["A1_+X_seen.tif"]
+
+
+def test_a_lost_wall_without_save_frames_says_what_the_centred_frame_showed(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    def blank(snap: int, frame: npt.NDArray[np.uint16]) -> npt.NDArray[Any]:
+        return np.full_like(frame, 2000) if snap == 2 else frame
+
+    camera = _on_fake(fake_microscope, spoil=blank)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    truth = _truth("A1")
+    refs = (WellRef(well="A1", x_um=truth[0], y_um=truth[1]), _refs("H12")[0])
+
+    refused = _refused(fake_microscope, run_doc, refs, save_frames=False)
+
+    x, y = camera.positions[1]
+    assert not (tmp_path / "plate-walls").exists()
+    assert refused.reason.startswith(
+        f"the wall of A1's +X side was lost in the frame centred on it at "
+        f"({x:.1f}, {y:.1f}) µm: the walk saw it "
+    )
+    assert refused.reason.endswith(
+        f" µm out of the recorded centre, and the centred frame {ONE_LEVEL_2000}"
+        f"{LOST_END}"
+    )
+    assert "kept in" not in refused.reason
 
 
 def test_a_readback_that_is_not_a_position_is_refused(
@@ -1649,12 +2385,18 @@ def test_a_search_narrower_than_the_error_finds_no_wall_and_says_so(
 
     refused = _refused(fake_microscope, run_doc, _refs("A1", "H12"), search_um=200.0)
 
+    folder = _kept_folder(tmp_path)
+    nominal = _predicate_of(folder / "A1_+X_walk1.tif")
     assert refused.reason == (
         "no wall found on A1's +X side in 3 frames, from 3000 to 3400 µm out of the "
-        "recorded centre (300.0, -200.0) µm: check that the light is on (the inside "
-        "of a well is brighter than the plastic in brightfield) and that the stage "
-        "was in A1 when it was recorded, then record it again"
+        "recorded centre (300.0, -200.0) µm; +X is the first side walked, so no "
+        f"wall of A1 was seen; the frame at the nominal wall {nominal}; 3 of its 3 "
+        f"frames are kept in plate-walls/{folder.name}/ as A1_+X_walk*.tif: "
+        f"{_hint('A1')}"
     )
+    assert sorted(p.name for p in folder.iterdir()) == [
+        f"A1_+X_walk{k}.tif" for k in (1, 2, 3)
+    ]
     assert camera.snaps == 3
 
 
@@ -1693,10 +2435,24 @@ def test_a_wall_seen_beyond_the_search_in_the_centred_frame_is_lost(
     refused = _refused(fake_microscope, run_doc, refs, search_um=60.0)
 
     x, y = camera.positions[1]
-    assert refused.reason == (
+    folder = _kept_folder(tmp_path)
+    prefix = (
         f"the wall of A1's +X side was lost in the frame centred on it at "
-        f"({x:.1f}, {y:.1f}) µm"
+        f"({x:.1f}, {y:.1f}) µm: the walk saw it "
     )
+    middle = " µm out of the recorded centre, and the centred frame shows it "
+    rest = (
+        " µm out, outside the search of 3140 to 3260 µm; both are kept in "
+        f"plate-walls/{folder.name}/ as A1_+X_seen.tif and A1_+X_lost.tif{LOST_END}"
+    )
+    found = re.fullmatch(
+        re.escape(prefix) + r"(\d+)" + re.escape(middle) + r"(\d+)" + re.escape(rest),
+        refused.reason,
+    )
+    assert found is not None, refused.reason
+    # The walk saw the wall at the nominal radius; the centred frame, 90 µm further.
+    assert int(found[1]) == pytest.approx(RADIUS_UM, abs=8.0)
+    assert int(found[2]) == pytest.approx(RADIUS_UM + 90.0, abs=8.0)
     assert camera.snaps == 2
 
 
@@ -2172,7 +2928,7 @@ def _a_walk_that_fails(
             exact,
             {},
             "the wall of A1's +X side was lost in the frame centred on it at (",
-            " µm",
+            "another well may have none",
         )
     assert kind == "fit"
     _on_fake(stand, _plate(pitch_um=9030.0))

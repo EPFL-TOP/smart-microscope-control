@@ -47,6 +47,7 @@ from smc.plugins.plate_walls.algorithm import (
     fit_circle,
     walk_offsets_um,
     wall_points_um,
+    why_no_wall,
 )
 from smc.plugins.slots import well_geometry
 from smc.testing.synthetic import PlateSample
@@ -779,6 +780,195 @@ def test_find_wall_does_not_change_the_frame_it_is_given() -> None:
     find_wall(frame, outward_xy=(1.0, 0.0), matrix=_matrix(2.0, 0.0, False))
     assert np.array_equal(frame, before)
     assert frame.dtype == np.uint16
+
+
+# --- why_no_wall: what a frame with no wall showed (m3 §17.8.2) --------------------
+
+_LEVELS = "(2nd to 98th percentile)"
+
+
+def test_why_no_wall_is_none_where_find_wall_finds_a_wall() -> None:
+    # The step frames of the module and a rendered walk: wherever a wall is found
+    # there is nothing to say about it.
+    matrix = _matrix(2.0, 0.0, False)
+    for last_bright in (37, 100):
+        frame = _step_frame(last_bright=last_bright)
+        assert find_wall(frame, outward_xy=(1.0, 0.0), matrix=matrix) is not None
+        assert why_no_wall(frame, outward_xy=(1.0, 0.0), matrix=matrix) is None
+    sample = PlateSample("96-well", A1, 1.2, seed=5)
+    truth = _centre_of(sample, "B3")
+    pixel_um, shape = 0.65, (384, 512)
+    matrix = _matrix(pixel_um, 30.0, True)
+    for side in SIDES:
+        outward = OUTWARD[side]
+        at = (truth[0] + outward[0] * 3200.0, truth[1] + outward[1] * 3200.0)
+        frame = _render(sample, at, shape, pixel_um, 30.0, True)
+        assert find_wall(frame, outward_xy=outward, matrix=matrix) is not None, side
+        assert why_no_wall(frame, outward_xy=outward, matrix=matrix) is None, side
+
+
+def test_why_no_wall_names_a_dark_part_too_bright_for_the_plastic() -> None:
+    # The same step as `test_the_dark_class_must_be_dark_enough_to_be_the_plastic`:
+    # the dark part is 0.60 of the bright part, shading and not the plastic.
+    reason = why_no_wall(
+        _step_frame(dark=6_000.0),
+        outward_xy=(1.0, 0.0),
+        matrix=_matrix(2.0, 0.0, False),
+    )
+    assert reason == (
+        f"reads 6000 to 10000 counts {_LEVELS} and its dark part is 0.60 of its "
+        "bright part, where the plastic is at most 0.5"
+    )
+
+
+def test_why_no_wall_names_a_frame_of_one_level() -> None:
+    matrix = _matrix(2.0, 0.0, False)
+    flat = np.full((64, 192), 7, dtype=np.uint16)
+    assert why_no_wall(flat, outward_xy=(1.0, 0.0), matrix=matrix) == (
+        f"reads 7 to 7 counts {_LEVELS} and is of one level: under 2% of it lies "
+        "on one side of its midpoint"
+    )
+    # A 3-column bright sliver is 1.6 % of the frame, under the 2 % that a class
+    # needs: the frame reads as dark, at 1000 counts from its 2nd percentile to its 98th.
+    sliver = _step_frame(last_bright=2)
+    assert why_no_wall(sliver, outward_xy=(1.0, 0.0), matrix=matrix) == (
+        f"reads 1000 to 1000 counts {_LEVELS} and is of one level: under 2% of it "
+        "lies on one side of its midpoint"
+    )
+
+
+def test_why_no_wall_names_a_value_that_is_not_a_number() -> None:
+    # A NaN in the frame makes the percentiles, and so the threshold, not numbers.
+    frame = _step_frame().astype(np.float64)
+    frame[0, 0] = math.nan
+    reason = why_no_wall(frame, outward_xy=(1.0, 0.0), matrix=_matrix(2.0, 0.0, False))
+    assert reason == "holds a value that is not a number"
+
+
+def test_why_no_wall_names_a_bright_part_that_is_not_above_zero() -> None:
+    # A frame below zero (a float frame after a background was taken off): two
+    # classes, but the bright one has a mean of -100, which is no inside.
+    frame = _step_frame().astype(np.float64) - 11_000.0
+    frame[:, :101] = -100.0
+    frame[:, 101:] = -1_000.0
+    reason = why_no_wall(frame, outward_xy=(1.0, 0.0), matrix=_matrix(2.0, 0.0, False))
+    assert reason == (
+        f"reads -1000 to -100 counts {_LEVELS} and its bright part is not above zero"
+    )
+
+
+def test_why_no_wall_counts_the_lines_that_start_dark_and_those_that_reach_no_plastic() -> (
+    None
+):
+    matrix = _matrix(2.0, 0.0, False)
+    # Rows 25 and on bright to the end: 3 of the 8 lines fall to the plastic, the
+    # others start inside a well and never reach one.
+    frame = _step_frame()
+    frame[25:, :] = 10_000
+    assert why_no_wall(frame, outward_xy=(1.0, 0.0), matrix=matrix) == (
+        f"reads 1000 to 10000 counts {_LEVELS} and 3 of its 8 lines fall from a "
+        "well's inside to the plastic, under the 4 needed: 0 start dark and 5 "
+        "reach no plastic"
+    )
+    # The plain step walked the other way: every line starts in the dark part.
+    assert why_no_wall(_step_frame(), outward_xy=(-1.0, 0.0), matrix=matrix) == (
+        f"reads 1000 to 10000 counts {_LEVELS} and 0 of its 8 lines fall from a "
+        "well's inside to the plastic, under the 4 needed: 8 start dark and 0 "
+        "reach no plastic"
+    )
+
+
+def test_why_no_wall_rounds_the_lines_needed_up_on_an_odd_count() -> None:
+    # 24 rows are 3 lines: half of them is 1.5, so 2 are needed and 1 is not
+    # enough. The text says 2, as `find_wall`'s own bound does (a truncated 1
+    # would say that the frame fell short of a number it met).
+    frame = _step_frame((24, 192))
+    frame[8:, :] = 10_000
+    matrix = _matrix(2.0, 0.0, False)
+    assert find_wall(frame, outward_xy=(1.0, 0.0), matrix=matrix) is None
+    assert why_no_wall(frame, outward_xy=(1.0, 0.0), matrix=matrix) == (
+        f"reads 1000 to 10000 counts {_LEVELS} and 1 of its 3 lines fall from a "
+        "well's inside to the plastic, under the 2 needed: 0 start dark and 2 "
+        "reach no plastic"
+    )
+
+
+def test_why_no_wall_is_too_small_for_a_line() -> None:
+    # A frame of 4 rows holds no band of 8 pixels; one that is 8 columns across
+    # holds a line of 8 samples, which is no more than a band.
+    matrix = _matrix(2.0, 0.0, False)
+    short = _step_frame((4, 192))
+    assert why_no_wall(short, outward_xy=(1.0, 0.0), matrix=matrix) == (
+        f"reads 1000 to 10000 counts {_LEVELS} and is too small for a line of 8 px"
+    )
+    narrow = _step_frame((64, 8), last_bright=3)
+    assert why_no_wall(narrow, outward_xy=(1.0, 0.0), matrix=matrix) == (
+        f"reads 1000 to 10000 counts {_LEVELS} and is too small for a line of 8 px"
+    )
+
+
+def test_why_no_wall_never_writes_a_negative_zero() -> None:
+    # A frame of -0.0 readings is one level, and says 0 to 0, never -0.
+    frame = np.full((64, 192), -0.0)
+    reason = why_no_wall(frame, outward_xy=(1.0, 0.0), matrix=_matrix(2.0, 0.0, False))
+    assert reason is not None
+    assert reason.startswith("reads 0 to 0 counts")
+    assert "-0" not in reason
+
+
+def test_why_no_wall_refuses_what_find_wall_refuses() -> None:
+    matrix = _matrix(1.0, 0.0, False)
+    with pytest.raises(ValueError, match="2-D"):
+        why_no_wall(np.zeros(16), outward_xy=(1.0, 0.0), matrix=matrix)
+    with pytest.raises(ValueError, match="direction"):
+        why_no_wall(_step_frame(), outward_xy=(0.0, 0.0), matrix=matrix)
+    with pytest.raises(ValueError, match="cannot be inverted"):
+        why_no_wall(
+            _step_frame(), outward_xy=(1.0, 0.0), matrix=((1.0, 2.0), (2.0, 4.0))
+        )
+
+
+def test_find_wall_and_why_no_wall_agree_on_every_frame() -> None:
+    # One code path: a frame has a wall for one of them when it has for the other.
+    # The frames are the walk cases' own, at the wall of each side and at the
+    # centre and beyond the wall, each read along all four outward directions, and
+    # the module's hand-built frames.
+    frames: list[tuple[npt.NDArray[np.generic], Matrix2]] = []
+    for plate, rotation, pixel_um, shape, camera_deg, mirrored, _off, _far in CASES:
+        sample = PlateSample(plate, A1, rotation, seed=3)
+        truth = _centre_of(sample, "A1")
+        radius_um = _radius_of(sample)
+        matrix = _matrix(pixel_um, camera_deg, mirrored)
+        for side in SIDES:
+            outward = OUTWARD[side]
+            for distance in (0.0, radius_um, 1.4 * radius_um):
+                at = (
+                    truth[0] + outward[0] * distance,
+                    truth[1] + outward[1] * distance,
+                )
+                frames.append(
+                    (_render(sample, at, shape, pixel_um, camera_deg, mirrored), matrix)
+                )
+    step = _matrix(2.0, 0.0, False)
+    frames.extend(
+        (frame, step)
+        for frame in (
+            _step_frame(),
+            _step_frame(dark=6_000.0),
+            _step_frame(last_bright=2),
+            _step_frame((4, 192)),
+            np.full((64, 192), 7, dtype=np.uint16),
+        )
+    )
+    found = 0
+    for frame, matrix in frames:
+        for outward in OUTWARD.values():
+            edge = find_wall(frame, outward_xy=outward, matrix=matrix)
+            reason = why_no_wall(frame, outward_xy=outward, matrix=matrix)
+            assert (edge is None) == (reason is not None)
+            found += edge is not None
+    # Both outcomes are in the set, or the test says nothing about one of them.
+    assert 0 < found < 4 * len(frames)
 
 
 # --- wall_points_um, along_um, walk_offsets_um -----------------------------------

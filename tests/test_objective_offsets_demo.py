@@ -24,6 +24,7 @@ with the stage's readback and never with the target (FM-142).
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import re
@@ -38,6 +39,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 import pytest
+import tifffile
 
 from recording_autofocus import RecordingAutofocus
 from smc.hardware import Microscope
@@ -1144,6 +1146,45 @@ def test_search_um_reaches_the_walk_and_its_refusal_names_this_tool(
     )
     # The turret was turned, and is left where it is.
     assert rig.turret.turns == [FORTY]
+
+
+def test_a_side_with_no_wall_keeps_its_frames_in_the_targets_folder(
+    open_stand: Callable[..., Microscope], run_doc: Path, documents: Documents
+) -> None:
+    # The same search of 5 µm as above: the loop is plate-walls', so the frames of
+    # the side that was not found are kept where this tool puts the found walls'
+    # (m3 §17.8.3), in the folder of the first target, and the reason names it.
+    rig = _rig(open_stand())
+
+    refused = _refused(rig.stand, run_doc, (FORTY,), (documents.forty,), search_um=5.0)
+
+    (token,) = (run_doc.parent / NAME).iterdir()
+    folder = token / "1"
+    walked = re.search(
+        r"no wall found on A1's \+X side in (\d+) frames", refused.reason
+    )
+    assert walked is not None
+    kept = min(int(walked[1]), 7)
+    assert sorted(p.name for p in folder.iterdir()) == [
+        f"A1_+X_walk{k}.tif" for k in range(1, kept + 1)
+    ]
+    assert (
+        "; +X is the first side walked, so no wall of A1 was seen; the frame at "
+        "the nominal wall "
+    ) in refused.reason
+    assert (
+        f"; {kept} of its {walked[1]} frames are kept in {NAME}/{token.name}/1/ as "
+        "A1_+X_walk*.tif: "
+    ) in refused.reason
+    # The tool's own hint still ends the reason.
+    assert refused.reason.endswith(
+        f"check that the light is on, that {FORTY} images the wall as the "
+        "registration's objective did, and that search_um (5 µm) covers the offset"
+    )
+    with tifffile.TiffFile(folder / "A1_+X_walk1.tif") as handle:
+        meta = json.loads(handle.pages[0].tags["ImageDescription"].value)  # type: ignore[union-attr]
+    assert (meta["well"], meta["side"]) == ("A1", "+X")
+    assert meta["walk_offset_um"] == pytest.approx(3200.0)
 
 
 # --------------------------------------------------- refused once it has started
