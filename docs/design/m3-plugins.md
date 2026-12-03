@@ -15,7 +15,8 @@
   back, §27, for issue #542 (2026-11-18); the fields a selection chose,
   scanned at another objective, §28, for issue #637 (2026-11-26); a wall's
   side that is not found keeps its frames and says what they showed, §17.8,
-  for issue #732 (2026-12-02).
+  for issue #732 (2026-12-02); the 40×'s start plane against the
+  registration's focus, §29, for issue #731 (2026-12-03).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 and M2, this document is the contract between issues
   that are built in parallel. Names, module paths and signatures below are
@@ -11757,3 +11758,408 @@ two wells with PFS locked, `cells`, `route` with `low-mag-survey` (#636) at the
 40×: the objects the 10× chose are inside the 40× frames (at 2026-11-24's
 difference of about 180 µm they would sit near a frame's edge without it), and
 the time a field against §21.12.2's 0.4–0.75 s.
+
+## 29. The 40×'s start plane against the registration's focus (#731)
+
+At the Ti2-E (session 7, #737 F10, F16) the operator focused the 40× by eye on
+a plane 47 µm above the cells on the glass, and the 40× scan, its route and its
+NIS-Elements list were all taken there: nothing in smc could tell. Every 40×
+plane of cells or beads seen at that stand lay *under* the 10×'s focus; the
+wrong one lay *above* it. This section has `plate-walls` record the Z it ran
+at, the profile say under which objective's focus another objective's glass
+plane lies, and `scan` refuse a start above that focus before anything moves.
+It is additive: a profile section, an optional field of `PlateResult`, a
+parameter of `scan`, a pure function of `objectives.py` and lines of `scan`'s
+`assumed`. It moves nothing new and reads one Z in each of the two tools. The
+layer still applies no Z offset (m2 §13.2): the registration's Z is compared
+with, never moved to. **Merging this section answers #731's open questions**
+(29.1, 29.2). Finding the plane rather than checking it is #760; the page's
+part is #759.
+
+### 29.1 What is known (2026-12-03, planning #731)
+
+On `main` `494ae74`, from the session reports (#550, #620, #737), the demo's
+sheet of 2026-12-02 and the run documents in `local/scans/` (private), with
+throwaway scripts (not committed). Z is `ZStage.position_um()`'s reading,
+after the stand's own correction of a turn (−47.3 to −50.0 µm to the 40×, m2
+§13.1); smc and NIS-Elements read one Z scale (F16).
+
+- **Every 40× plane of cells or beads lay under the 10×'s focus; the one wrong
+  plane lay above it.**
+
+  | Session, well | 10× reference (µm) | 40× plane (µm) | 40× − 10× (µm) | How the 40× plane was found |
+  |---|---|---|---|---|
+  | 5, C3, beads in water | 4220.98, sharp under the 10×'s lock | 4161.14 | −59.8 | by eye |
+  | 6, practice plate, C3, beads in water | 4227.08, by eye | 4149.96 | −77.1 | by eye |
+  | 6, cells, B4 | the 10×'s lock map | 17 sweep peaks | −81.3 (median) | sweeps about the operator's focus (§21.12.1) |
+  | 6, cells, C3 and C4 | the 10×'s lock map | the fixed-Z scans | −129.7, −129.2 | by eye |
+  | 7, plate 1, C5 | 4195.02, by eye | 4172.02 | −23.0 | the first sharp plane met from 4150 µm |
+  | 7, plate 1, C5 | 4195.02, by eye | **4222** | **+27.0** | by eye from 4015 µm: **the wrong plane**, NIS sharp at 4174 |
+  | 7, plate 2, B5 | 4196.54, by eye | 4160.5–4160.9 | −35.8 | by eye from below; 903 singles in 1201 frames |
+  | demo of 2026-12-02, B2 and C2 | by eye | the first sharp plane | about −20 to −25 | the owner's sheet |
+
+- **The difference is not a constant of the stand** (#731's second question):
+  −23 to −36 µm on session 7's plates and the demo, −60 to −130 µm in sessions
+  5 and 6, on the same plate model. §21.12.1 found the same and decided that it
+  is measured where it is used (FM-207). Only its sign held, at every visit,
+  and the wrong plane is the one reading of the other sign.
+- **The 10×'s own focus moves by several µm.** At C5's centre the 10× read
+  4195.02 µm by eye before the turn, and 4204.2 µm (the 10× scan's reads,
+  4204.18–4204.34) after the operator later focused up to the glass at the 10×.
+  Against either reading, the good 40× plane lay 23 to 32 µm under it and the
+  wrong one 18 to 27 µm above it.
+- **The bottom differs from well to well.** Under the 10×'s lock (session 6,
+  `run-10x.json`), the median Z of a well's 109 locked frames is 4261.1 (C3),
+  4266.7 (B3), 4266.8 (C4) and 4272.5 µm (B4) on the cells plate, and 4236.3
+  (C3) and 4267.6 µm (C2) on the practice plate: 11 µm and 31 µm across the
+  wells of one plate. A reference read in one well and a start in another carry
+  that difference.
+- **Plate 1's frames at 4221.3 µm** (#731's third question; `scan/09d0d40b992f/C5`,
+  `C5_0060` and `C5_0084` read by eye): sparse, small, round, sharp-edged
+  objects of about 5 to 10 µm, and no spread cell. That fits cells or debris
+  in suspension. `cells` called 55 of them single in 169 frames.
+- **What smc records today.** `plate-walls` reads no Z and `PlateResult` holds
+  none: no slot records a focus under the registration's objective. `scan`
+  reads Z per field, and as the sweep's centre with `cell_focus` (§21.6).
+- **The profile.** `[objectives.offsets] z_offset_um` exists (m2 §13.3), but
+  only `smc objective offset --write` writes `[objectives]`, from
+  `objective-offsets`, which measures no Z; a hand-written table is refused.
+  `[condenser] for_objective` (m2 §14.6) is the shape of a map keyed by the
+  turret's labels with its provenance.
+- **The demo** (`Profile.demo()`, measured): Z reads 0.0 µm when the stand
+  opens, soft limits [−1000, 1000] µm, jog limit 100 µm; the 10X is in place and
+  the autofocus is off; `move_to_um(50.0)` reads back 50.0.
+  `Profile.demo().model_copy(update=...)` with `Microscope.from_core` gives a
+  stand with another section (`tests/test_condenser_demo.py`). `override(ZStage,
+  ...)` takes a wrapper that defines the seven methods of `ZStage`, and refuses
+  one that delegates through `__getattr__` (`TypeError`: the protocol check).
+- **The texts' length.** The refusal of 29.6 with the Ti2-E's labels is 424
+  characters as `str()` of the `PluginRunError` (`scan:` and the reason), under
+  the 600 the page's result card shows (#754).
+
+### 29.2 Decisions
+
+**D1. smc checks the start against the registration's focus, by its sign
+only.** It answers #731's first question with the one fact that held at every
+visit: under the 40×, the cells on the glass lie under the 10×'s focus. A start
+above that focus is refused before anything moves.
+- Chosen: *a check of the sign* (#731's option 3), made a stop as the
+  `/hardware-session` checklist has made it since #739.
+- Not chosen: *the expected difference within a bound* (option 1): the
+  difference ran from −23 to −130 µm (29.1), and it is a difference of two
+  measurements (FM-207); any bound would be guessed.
+- Not chosen now: *a sweep up from below that keeps the first plane with
+  structure* (option 2), which would find the plane, not check it. No stack at
+  the stand spans both planes, so its reach, its step and its rule for "the
+  first plane" would all be chosen. The glass's underside lies roughly 110 µm
+  under its top for a dry objective (an estimate: about 170 µm of glass over an
+  index of 1.52), and a sparse field can be flat (§21.11). It is #760, after a
+  visit records the stacks (29.10).
+
+**D2. The reference is the Z `plate-walls` ran at.** The operator focuses at
+the registration's objective before recording the wells (*Z_eye10* on the
+demo's sheet), and the walls are imaged in that plane. `plate-walls` reads Z
+once, after its autofocus switch-off and before its first move, and records it
+in the plate. When that switch-off switched an autofocus off, Z is where PFS
+held it: a search's (FM-154) or a stored offset's plane (FM-118), not a focus
+by eye. Then no Z is recorded. `plate-registration` and `plate-finding` record
+none.
+- Not chosen: *a step of its own that records the focus* (a button, a
+  command): one step more in a set-up the owner finds far too long (#733), for a
+  Z the registration already stands at.
+- Not chosen: *the 10× scan's frames*: the 40× scan often has none before it
+  (session 7, plate 1).
+
+**D3. The profile says under which objective's focus an objective's glass
+plane lies.** The sign is the Ti2-E's, for its 10× and 40×. There is no data
+for its 4× and none for the Zeiss. That is stand knowledge, so it is a profile
+section, `[focus_plane] glass_under_focus_of`, with its provenance. A stand
+whose profile names none is not asked: no check and no line. It is not in
+`[objectives]`, which `smc objective offset --write` alone writes (m2 §13.3).
+- Not chosen: *the direction from the magnification* (the pixel sizes). It
+  comes from the stand's parfocal setting, not from the optics, and another
+  stand may have the other sign or none.
+- Not chosen: *a default of `scan`*: stand knowledge in a plugin.
+
+**D4. Above is refused. At or under it passes, with a line that says what was
+not measured.** `z_start > reference` refuses; equal or under passes. The
+margin is 0: the nearest good plane lay about 20 µm under the reference (the
+demo) and the wrong one 18 to 27 µm above it (29.1), and 0 lies between them.
+The refusal names both Zs, both objectives and the way past: lower Z under the
+glass and focus up to the first sharp plane, or `check_start_plane=false` when
+the plane is meant. A pass is no proof that the plane is the glass's, and its
+line says so.
+- The bottom differs by up to 31 µm between wells (29.1), so a reference read
+  in another well may refuse a good plane near it, or pass a wrong one. The
+  refusal names the way past, and the next visit says how often (29.10).
+
+**D5. `scan` checks once, before anything moves.** Dry run included: it only
+reads. It comes after §8's checks, the resume refusal and the disk check, and
+before §21.6's. It holds whatever `cell_focus` is: at a fixed Z every frame is
+taken at the start's Z; `per-field` and `per-well` centre their sweeps on it
+(§21.2 D2); `map` anchors every well on it (§21.12 D18).
+- A `--resume` of a `map` scan does not check: its fields' Z come from the map
+  and the anchor its first attempt read, and Z may now lie on a sweep plane
+  (§21.12 D18). Any other `--resume` checks the Z read now, where its frames
+  are taken.
+- With the autofocus used (on and locked at the start), Z is the lock's plane,
+  checked like any other: a lock at an offset set on the wrong plane holds the
+  wrong plane. On and not locked is refused by §8 before this check.
+
+### 29.3 The profile — `profile.py`, `[focus_plane]`
+
+```python
+class FocusPlaneSection(_Section):
+    #: Objective label -> the label of the objective under whose focus its
+    #: glass plane lies: a lower Z, as ZStage.position_um() reads it. Empty:
+    #: no objective is checked (m3 §29).
+    glass_under_focus_of: dict[str, str] = Field(default_factory=dict)
+    #: When and in which sessions: "2026-12-01, session 7 (#737, F16) ...".
+    measured: str = ""
+```
+
+`Profile` gains `focus_plane: FocusPlaneSection =
+Field(default_factory=FocusPlaneSection)`. The validators, each a `ValueError`
+that names the entry:
+- a blank key: `glass_under_focus_of must name an objective by its turret
+  label: give { "<objective>" = "<its reference objective>" }, not an empty
+  one`;
+- a blank value: `glass_under_focus_of[<key>] must name the objective under
+  whose focus its glass plane lies, not an empty one; remove the entry to
+  leave <key> unchecked`;
+- a key equal to its value: `glass_under_focus_of[<key>] names <key> itself:
+  an objective's glass plane is checked against another objective's focus`;
+- a map with a blank `measured`: `glass_under_focus_of needs measured =
+  "<date>, session N (#issue)": a relation nobody saw at the stand is a guess`.
+
+The labels are not checked against the stand, as `[condenser]`'s are not: a
+profile cannot know it. A label that names no objective is never matched, and
+`scan`'s line says so (29.6).
+
+`profiles/nikon-ti2.toml` gains, after `[condenser]`:
+
+```toml
+[focus_plane]
+# Under which objective's focus each objective's glass plane lies (m3 §29): a scan at the key's
+# objective refuses a start above the Z plate-walls ran at under the value's. The sign only: the
+# 40x's cells or beads lay 23 to 130 µm under the 10x's focus at every visit, and the one plane
+# seen above it held objects in suspension (#731). The 4x is not named: nothing is known.
+glass_under_focus_of = { "3-Plan Apo LmbdD0.25 40x" = "2-Plan Fluor 10x" }
+measured = "2026-12-01, session 7 (#737, F16), and the demo of 2026-12-02; sessions 5 (#550) and 6 (#620) agree"
+```
+
+The demo profiles name none. `profiles/README.md` lists the section after
+`[condenser]`.
+
+### 29.4 The plate — `slots/plate.py`, `plate_walls/plugin.py`, `objectives.py`
+
+`PlateResult` (§3.2) gains, last:
+
+```python
+#: The Z plate-walls ran at, under `objective`: the operator's focus at the
+#: registration (m3 §29). None: not recorded.
+focus_z_um: float | None = None
+```
+
+A wrap serializer leaves the key out when it is `None`, as `ScanResult` leaves
+out a check it did not make: a plate without it is written as before, and an
+older smc still reads it (FM-107). `turned()` keeps it, since nothing moved
+and its comprehension carries every field. `_translated` (`objectives.py`)
+sets it to `None`: a plate moved into another objective's frame is labelled
+with that objective, and the Z was read under the registration's (FM-216).
+
+**`plate-walls`**: after `switch_off_autofocus` and `xy.position_um()`, before
+the walk, when the stand has a `ZStage` (`microscope.get`) and the switch-off
+switched nothing, it reads `position_um()` once. A finite read is recorded.
+A `HardwareError`, or a read that is not finite, leaves it `None`, with a
+WARNING: `plate-walls could not read Z for the registration's focus (<why>): a
+scan at another objective will not check its start plane against it`. The
+registration does not need Z, so neither ends the run. `MicroscopeHaltedError`
+and `MotionStoppedError` pass (FM-64). No `assumed` line is added: `scan`
+says why it did not check.
+
+### 29.5 The comparison — `objectives.py`
+
+Pure: a `PlateResult` and numbers in, no capability.
+
+```python
+@dataclass(frozen=True)
+class StartPlane:
+    objective: str  # the objective in place
+    z_um: float  # Z read before anything moved
+    # The objective under whose focus the profile puts objective's glass plane.
+    reference: str | None
+    # The Z plate-walls ran at under reference; None: not compared.
+    reference_z_um: float | None
+    why_not: str | None  # why it was not compared; None exactly when it was
+
+    @property
+    def above(self) -> bool: ...  # compared, and z_um > reference_z_um
+    def text(self) -> str: ...
+
+
+def start_plane(
+    under_focus_of: Mapping[str, str],
+    plate: PlateResult,
+    objective: str,
+    z_um: float,
+) -> StartPlane | None: ...
+```
+
+**`start_plane`**:
+- `None` when `under_focus_of` is empty (the stand is not asked, D3) or
+  `plate.objective == objective` (one objective: nothing to compare);
+- `z_um` not finite: `ValueError` (`Z <z> µm is not a number`);
+- in this order, a `StartPlane` whose `why_not` is set:
+  1. `objective` is not a key: `the profile's [focus_plane] does not say under
+     which objective's focus the glass plane under <objective> lies`;
+  2. `plate.objective` is not the key's value: `the plate was registered under
+     <plate.objective, or "no named objective">, and the profile's
+     [focus_plane] puts the glass plane under <objective> under <reference>'s
+     focus`;
+  3. `plate.focus_z_um` is `None`: with `method == "wall-images"`,
+     `plate-walls recorded no Z for it (an smc before #731, a Z it could not
+     read, or an autofocus it switched off)`; otherwise `a registration by
+     <method> records no Z`;
+- otherwise the compared `StartPlane`.
+
+**`text()`**, the numbers to two decimals for a Z and one for a difference:
+- above: `the start Z <z> µm lies <d> µm above the Z plate-walls ran at under
+  <reference> (<r> µm), and the profile's [focus_plane] puts the glass plane
+  under <objective> under that focus: this is probably a plane above the glass
+  (#731)`;
+- at or under: `the start Z <z> µm lies <d> µm under the Z plate-walls ran at
+  under <reference> (<r> µm), as the profile's [focus_plane] has the glass
+  plane under <objective>; whether it is the glass's first sharp plane was not
+  measured` (`<d>` written with `+ 0.0`, so an equal Z reads `0.0`, not
+  `-0.0`);
+- not compared: `the start plane was not checked against the registration's
+  focus: <why_not>`.
+
+### 29.6 In the scan — `scan/plugin.py`
+
+`ScanParams` gains, after `max_plate_shift_um`:
+
+```python
+check_start_plane: bool = Field(
+    True,
+    description=(
+        "Before anything moves, at an objective whose glass plane the profile's "
+        "[focus_plane] puts under the registration objective's focus, refuse a "
+        "start Z above the Z plate-walls ran at (m3 §29): at the Ti2-E the plane "
+        "above it held floating objects (#731)."
+    ),
+)
+```
+
+**Before anything moves**, dry run included, after `_check_disk` and before
+§21.6's checks, one call of a module function,
+
+```python
+def _check_start_plane(
+    ctx: RunContext,
+    microscope: Microscope,
+    plan: ScanPlanResult,
+    params: ScanParams,
+    *,
+    resumed_map: bool,
+) -> str | None: ...
+```
+
+which returns the line for `assumed` (or `None`) and raises the refusal. In
+this order:
+1. `plan.objective` is `None` or equals `plan.plate_objective`, or the
+   profile's `glass_under_focus_of` is empty: nothing, no line.
+2. `check_start_plane` false: the line `the start plane was not checked
+   against the registration's focus (check_start_plane=false)`.
+3. `resumed_map` (a `map` scan resumed from its checkpoint, `_resume`'s
+   `resumed_map` not `None`): the line `the start plane was not checked: a
+   resumed map scan keeps the anchor its first attempt read (m3 §21.12 D18)`,
+   and no Z is read.
+4. No `ZStage`: the line `the start plane was not checked: this stand has no
+   focus drive`.
+5. The plate, `ctx.upstream_or_none("plate", PlateResult)`. An `UpstreamError`
+   gives the line `the start plane was not checked: the plate record cannot be
+   read (<reason>)`, with no refusal: the plate check refuses it on its own
+   terms (§27.5). `None` gives `the start plane was not checked: plate not
+   read: <ctx.why_not_read("plate")>`. A plate whose `objective` is not
+   `plan.plate_objective` gives `the start plane was not checked: the plan was
+   made from a registration under <a>, the plate record is under <b>`
+   (`objective_text`).
+6. `z = z_stage.position_um()`. Its errors pass as §8's reads do. A read that
+   is not finite is a `PluginRunError`: `the focus drive read Z <z> µm before
+   the scan: not a number; nothing moved`.
+7. `start_plane(profile.focus_plane.glass_under_focus_of, plate,
+   plan.objective, z)`. When it is `above`, a `PluginRunError` whose reason is
+   `plane.text()` followed by `; nothing moved: lower Z under the glass, focus
+   up to the first sharp plane and run scan again, or run it with
+   check_start_plane=false if this plane is the one meant`, raised outside any
+   handler (FM-98). Otherwise its `text()` is the line.
+
+Each line goes into `assumed` after the plate check's lines (its result's or
+its skip's), before the focus step's. The lines of steps 2 to 5 and the
+not-compared lines of step 7 are logged once at WARNING, as the plate check's
+skips are; the compared pass at INFO. A refusal is not followed by a later
+step's line: nothing ran.
+
+### 29.7 For the page (interface for #759)
+
+The page says the same while the operator focuses, before *Lay out the
+fields*: it calls `start_plane(microscope.profile.focus_plane
+.glass_under_focus_of, plate, objective, z_um)` with the plate record it holds,
+the objective in place and the Z its tick already reads (no read of its own),
+and shows `text()`, in the warning colour on the screen the operator looks at
+when `above` (FM-270); nothing when it returns `None`. Where and in which words
+is #759's plan. `check_start_plane` is in the expert view's `scan` form, as
+every parameter is.
+
+### 29.8 Docs
+
+- `docs/plugins/scan.md`: the check, `check_start_plane`, the refusal and its
+  way past, the lines;
+- `docs/plugins/plate-walls.md`: the Z it records, and when it records none;
+- `profiles/README.md`: `[focus_plane]`;
+- `docs/design/failure-modes.md`: a new entry, *a plane chosen by eye at a
+  higher objective that every later stage inherits*, its check being a
+  comparison with a focus recorded under another objective, by the sign the
+  profile states (the develop session takes the next free id).
+
+### 29.9 Tests
+
+- `tests/unit/test_profile_focus_plane.py` (new): empty by default; each of
+  29.3's refusals; `profiles/nikon-ti2.toml` loads with the 40× under the 10×.
+- `tests/unit/test_start_plane.py` (new), on `PlateResult`s built by hand with
+  the Ti2-E's labels and Zs: 4222.0 against 4195.02 is above (`27.0 µm above`);
+  4172.02 passes (`23.0 µm under`, `was not measured`); 4195.02 passes
+  (`0.0 µm under`); `None` for an empty map and for one objective; each of the
+  three `why_not`s, `seed` and `wall-images` both; `nan` and `inf` refused;
+  the key absent from a plate's JSON without a Z, present and read back with
+  one; `turned()` keeps it; `plate_for_objective` with a measured offset drops
+  it, with the same objective keeps it.
+- `tests/test_plate_walls_demo.py` (edit): Z moved to 3.0 µm before the run is
+  recorded as `focus_z_um == 3.0`, stored in the record; an engaged
+  `RecordingAutofocus` gives `None` and the key absent, with the autofocus's
+  calls as today; a `ZStage` wrapper whose `position_um` raises `HardwareError`
+  gives `None`, the WARNING and a run `done`; a halt from it passes.
+- `tests/test_scan_start_plane_demo.py` (new), on the demo with a profile
+  `model_copy` that sets `[focus_plane]` and a plate seeded under another
+  objective than the plan's: Z 2.0 µm above the seeded Z is refused with
+  nothing moved (the stage's moves and the camera's snaps counted, no frame
+  written), dry run too, the text whole; 2.0 µm under passes with the line;
+  `check_start_plane=false` passes with its line; no relation in the profile,
+  and the plan at the plate's objective, give no line; a plate seeded without a
+  Z gives the `why_not` line; a NaN Z read is refused; `_check_start_plane`
+  called with `resumed_map=True` returns its line and reads no Z (a `ZStage`
+  wrapper counts the reads).
+
+**Failure modes**: FM-64, FM-98, FM-104, FM-107, FM-118, FM-154, FM-207,
+FM-216, FM-263, FM-270 (for #759).
+
+### 29.10 Not verified (for the owner)
+
+At the Ti2-E: the refusal on a start focused above the glass, and a pass on the
+first sharp plane met from below, in the same well as the registration's
+focus and in another; how often the well-to-well difference of the bottom
+(up to 31 µm, 29.1) refuses a good plane; and, for #760, `focus-on-cells`
+stacks of 101 planes at 1 µm through both planes (cells, a sparse field, an
+empty field) and once lower for the glass's underside.
