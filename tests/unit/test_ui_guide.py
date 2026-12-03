@@ -5910,3 +5910,52 @@ def test_every_live_miss_kind_has_its_words() -> None:
     # Every kind, and in LiveMissKind's order: the order of a tie in the line of the misses.
     assert tuple(LIVE_MISS_WORDS) == kinds
     assert all(LIVE_MISS_WORDS[kind] for kind in kinds)
+
+
+#: The words of m5 §27.3, written out (FM-45): the line says each as the design does.
+_MISS_WORDS_OF_THE_DESIGN = {
+    "unreachable": "the model server did not answer",
+    "timeout": "a call timed out",
+    "error": "the model failed",
+    "identity": "the served model changed",
+    "malformed": "the answer could not be read",
+    "failed": "the detector failed",
+    "label": "a class the model does not declare",
+    "no-model": "no model",
+    "stopped": "after the detection stopped",
+    "full": "the detector was behind the scan",
+    "store": "the store could not be written",
+    "unfinished": "not reached when the scan ended",
+}
+
+
+@pytest.mark.parametrize(("kind", "words"), sorted(_MISS_WORDS_OF_THE_DESIGN.items()))
+def test_a_single_miss_is_said_in_the_words_of_its_kind(kind: str, words: str) -> None:
+    lines = live_cells_lines(
+        _live(missed=(LiveMiss("B2_0001", kind, "why"),)),  # type: ignore[arg-type]
+        scanning=True,
+        finish_timeout_s=120.0,
+    )
+    assert lines[-1] == (
+        f"Missed 1 frame: 1 {words}; the cells tool detects them after the scan. "
+        "The first: B2_0001, why."
+    )
+
+
+@pytest.mark.parametrize("kind", sorted(_MISS_WORDS_OF_THE_DESIGN))
+def test_a_finished_worker_says_its_message_only_after_a_stop_of_its_own(
+    kind: str,
+) -> None:
+    lines = live_cells_lines(
+        _live(
+            state="finished",
+            message="the message the worker kept",
+            missed=(LiveMiss("B2_0001", kind, "why"),),  # type: ignore[arg-type]
+        ),
+        scanning=False,
+        finish_timeout_s=120.0,
+    )
+    said = "the message the worker kept." in lines
+    # A worker that stopped, had no model or could not write its store says why; a miss of
+    # any other kind leaves the message (a served model's check) unsaid.
+    assert said is (kind in ("stopped", "no-model", "store")), lines

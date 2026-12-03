@@ -1049,6 +1049,8 @@ class PlatePageView:
         self._cells_drawn = 0
         self._cells_from_file: datetime | None = None
         self._count_cells_dry: bool | None = None
+        # The worker whose scan's end this view has redrawn for while its counting went on.
+        self._scan_ended_drawn: int | None = None
         # The Results screen (m5 §17.11): the rows the last redraw drew and the tools it
         # found left, so that a button's wait is drawn from what the rows said and not from
         # a second reading, and how many tools of the chain the tick last saw ended. All
@@ -3886,6 +3888,18 @@ class PlatePageView:
         if previous is not None and status.running is None:
             # The end of a run, a chain's last tool included: one redraw covers the end the
             # chain's count also reports in the same tick.
+            self.refresh()
+        elif (
+            status.running is not None
+            and status.live is not None
+            and not status.live.scanning
+            and status.live.generation != self._scan_ended_drawn
+        ):
+            # A counting scan's stage has ended and the activity is the counting's (m5 §27.2
+            # D3): the scan's record is written, and the Scan screen must say this scan's end,
+            # not the end and the result line of the one it replaced, for the minutes the
+            # finish and `cells` take (FM-244). Once per worker, whichever tick sees it first.
+            self._scan_ended_drawn = status.live.generation
             self.refresh()
         elif chain_moved or self._shared_state() != self._seen_state:
             # Another tab chose wells or a plate, or took a capture: the controller is

@@ -1273,6 +1273,9 @@ class _LiveWorker:
     generation: int
     started_utc: datetime
     scanning: bool
+    attempt: str | None = (
+        None  # the scan record's attempt it counted, once the scan ended
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -3683,6 +3686,21 @@ class PlatePage:
             self._live_worker = None
             self._live_off = ""
         live = LiveCells(self.run_doc.parent, counting.plan, counting.params)
+        try:
+            live.start()
+        except Exception as exc:
+            # A worker that cannot start (no thread left) costs the scan nothing: it runs
+            # without counting, and the screen says why (Beyond the plan). The text only (FM-98).
+            why = f"{type(exc).__name__}: {_one_line(exc)}"
+            log.warning("cells during the scan: the worker did not start (%s)", why)
+            with self._lock:
+                self._live_off = (
+                    f"Cells are not counted as the scan goes: the worker did not start "
+                    f"({why})."
+                )
+            return self._run_plugin(
+                "scan", entry, parsed, event, preset, resume=resume, planned=planned
+            ).outcome
         holder = _LiveWorker(
             live=live,
             generation=generation,
@@ -3693,7 +3711,6 @@ class PlatePage:
             self._live_worker = holder
         scan = _Ended("Scan failed: it did not start", "failed")
         try:
-            live.start()
             scan = self._run_plugin(
                 "scan",
                 entry,
@@ -3707,17 +3724,22 @@ class PlatePage:
         finally:
             with self._lock:
                 if self._live_worker is holder:
-                    self._live_worker = replace(holder, scanning=False)
+                    # The attempt the scan's record holds now (``_note_attempt``): the counts
+                    # are of that record and go with it (FM-244, ``_drop_another_scans_worker``).
+                    self._live_worker = replace(
+                        holder, scanning=False, attempt=self._attempts.get("scan")
+                    )
                 if event.is_set():
                     self._stopped_activity.add("scan")
             self._begin_tool("cells", event)
-            with self._lock:
-                # ``_begin_tool`` drops the progress, which is the tool before's in a chain. Here
-                # the Scan screen keeps the scan's last report through the finish and after a
-                # STOP, as a scan that does not count keeps it (Beyond the plan): ``cells``'
-                # first report replaces it.
-                if self._progress is None:
-                    self._progress = self._reported.get("scan")
+            if event.is_set():
+                with self._lock:
+                    # ``_begin_tool`` drops the progress, which is the tool before's in a chain.
+                    # After a STOP no ``cells`` runs and the activity ends at once: the Scan
+                    # screen keeps the scan's last report, as a scan that does not count keeps
+                    # it (Beyond the plan). Otherwise the strip says ``cells is running``.
+                    if self._progress is None:
+                        self._progress = self._reported.get("scan")
             try:
                 live.finish(timeout_s=LIVE_FINISH_TIMEOUT_S, stop=event)
             except Exception as exc:
@@ -6334,13 +6356,44 @@ class PlatePage:
             found[kind] = tuple(choices)
         return found, tuple(problems)
 
+    def _drop_another_scans_worker(self, doc: RunDocument) -> None:
+        """Drop the kept counting worker when the scan record it counted is gone or out of date (FM-244, m5 §27.2 D5).
+
+        The worker keeps the attempt the scan's record held when its scan ended. A record of
+        another attempt (a terminal's ``smc run scan``, a scan this page ran since by another
+        way), no record, or a ``done`` record made stale by a tool that ran after it (the fields
+        laid out again) is no longer what the counts and the dots were of: they go, as with
+        *Refresh*. A ``stopped`` or ``failed`` record of the same attempt keeps them, since
+        they name what that scan's STOP left. Nothing is dropped while an activity goes (the
+        counting scan's own record is being written then) nor before the scan has ended.
+        """
+        record = doc.stages.get("scan")
+        stale = record is not None and (
+            record.status is StageStatus.done and doc.is_stale("scan")
+        )
+        with self._lock:
+            worker = self._live_worker
+            if (
+                worker is None
+                or worker.attempt is None
+                or self._current_run is not None
+            ):
+                return
+            if record is None or record.attempt != worker.attempt or stale:
+                self._live_worker = None
+
     def view(self) -> PlateView:
         """A snapshot built from a fresh read of the run document; it raises nothing for it.
 
         An unreadable document, or a result its model refuses, is a line in
         ``problems`` and is drawn as absent (FM-125); the file is never written.
+
+        The counts of the last counting scan go when the scan record they counted is no longer
+        the document's (``_drop_another_scans_worker``): this is the redraw that reads it.
         """
         doc, unreadable = self._document()
+        if unreadable is None:
+            self._drop_another_scans_worker(doc)
         run_dir = self.run_doc.parent
         problems: list[str] = []
         if unreadable is not None:

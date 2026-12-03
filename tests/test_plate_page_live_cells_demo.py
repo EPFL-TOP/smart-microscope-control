@@ -217,6 +217,7 @@ class _Detector:
         *,
         gate: threading.Event | None = None,
         unreachable: int = 0,
+        worker_only: bool = False,
     ) -> None:
         self._inner = BlobDetector()
         self.classes = self._inner.classes
@@ -225,6 +226,8 @@ class _Detector:
         self.gate = gate
         self.entered = threading.Event()
         self.unreachable = unreachable
+        # The gate holds the worker's calls only (its thread's name), not the stage's.
+        self.worker_only = worker_only
         self._lock = threading.Lock()
 
     def detect(self, frame: npt.NDArray[Any]) -> list[Detection]:
@@ -232,7 +235,10 @@ class _Detector:
             self.calls += 1
             call = self.calls
         self.entered.set()
-        if self.gate is not None:
+        held = not self.worker_only or (
+            threading.current_thread().name == "smc-live-cells"
+        )
+        if self.gate is not None and held:
             self.gate.wait(HELD_S)
         if call <= self.unreachable:
             raise ServedError("unreachable", "the model server did not answer")
@@ -255,18 +261,34 @@ def _result(record: Any) -> CellsResult:
     return CellsResult.model_validate(record.result)
 
 
-def _detected_while_scanning(rig: Rig) -> list[str]:
-    """Tick through the scan's step; every Scan screen's counts line read while the scan ran."""
+def _detected_while_scanning(rig: Rig) -> tuple[list[str], list[bool]]:
+    """Tick through the scan's step; every counts line read while the scan ran, and whether the page held a frame then."""
     seen: list[str] = []
+    framed: list[bool] = []
     started = time.monotonic()
     while not rig.page.join(0.01):
         rig.view.tick()
-        if rig.page.status().running == "scan" and rig.view.live_cells_text.visible:
-            seen.append(rig.view.live_cells_text.object)
+        if rig.page.status().running == "scan":
+            framed.append(rig.page.frame() is not None)
+            if rig.view.live_cells_text.visible:
+                seen.append(rig.view.live_cells_text.object)
         assert time.monotonic() - started < BOUND_S, "the activity did not end"
     rig.view.tick()
     rig.view.refresh()
-    return seen
+    return seen, framed
+
+
+def _released(rig: Rig) -> None:
+    """The run folder's store of the worker can be moved: ``finish()`` closed it (FM-24).
+
+    Windows refuses to rename a folder that holds a file still open (the store is opened with
+    no share for delete), so a handle left open by a cut finish fails here there; renamed back,
+    since ``cells`` reads the store afterwards.
+    """
+    live = rig.folder / LIVE_FOLDER
+    probe = live.with_name("live-probe")
+    os.replace(live, probe)
+    os.replace(probe, live)
 
 
 # --- the same cells as a scan followed by cells -----------------------------------------
@@ -318,12 +340,17 @@ def test_the_page_says_detected_frames_while_the_scan_runs(
 ) -> None:
     rig = make_rig()
     rig.start_the_scan()
-    seen = _detected_while_scanning(rig)
+    seen, framed = _detected_while_scanning(rig)
     # At least one line said detected frames while the scan's stage was still going.
     assert any(
         re.match(r"Cells as the scan goes: [1-9]\d* of \d+ frames detected", line)
         for line in seen
     ), seen
+    # And the page's image still got the scan's frames: both listeners are fed (D6).
+    assert any(framed), framed
+    frame = rig.page.frame()
+    assert frame is not None
+    assert frame.summary.startswith("scan "), frame.summary
     assert rig.outcome().startswith("Scan done in "), rig.outcome()
     # After the activity the worker is kept: its finished counts stay under the scan (D5).
     live = rig.page.status().live
@@ -362,6 +389,7 @@ def test_stop_during_the_scan_leaves_the_record_of_today_and_names_the_misses(
         rig.wait_for(scanning_at_three, "the scan ended before STOP could land")
         rig.view.on_stop()
         rig.finish()
+        _released(rig)  # with the worker's call still held in flight
     finally:
         gate.set()
 
@@ -383,15 +411,28 @@ def test_stop_during_the_scan_leaves_the_record_of_today_and_names_the_misses(
     assert "Missed " in rig.view.live_cells_text.object
     assert "not reached when the scan ended" in rig.view.live_cells_text.object
 
-    # The scan is continued without counting, and `cells` afterwards reads the store and
-    # detects the rest.
+    # The scan is continued, counting, with the worker held again: while its finish and
+    # `cells` go, the Scan screen says this scan's end (none: it is done) and its result line,
+    # never the STOP of the scan it replaced (FM-244, the review of #716).
     rig.page.resume()
-    rig.view.count_cells_check.value = False
-    rig.view.on_scan_continue()
+    again = threading.Event()
+    _install(monkeypatch, _Detector(gate=again, worker_only=True))
+    try:
+        rig.view.on_scan_continue()
+        rig.wait_for(
+            lambda: rig.page.status().running == "cells", "the finish did not start"
+        )
+        rig.view.tick()
+        assert rig.view.scan_end_text.visible is False, rig.view.scan_end_text.object
+        assert rig.view.scanned_block.object.startswith("Scanned: "), (
+            rig.view.scanned_block.object
+        )
+    finally:
+        again.set()
     rig.finish()
     assert rig.outcome().startswith("Scan done in "), rig.outcome()
-    result = rig.run_cells()
-    assert result.frames == rig.fields
+    assert f"; {COUNT_THE_CELLS} done in " in rig.outcome()
+    assert _result(rig.stages()["cells"]).frames == rig.fields
 
 
 def test_stop_during_the_finish_leaves_the_scan_done_and_cells_to_run_afterwards(
@@ -412,6 +453,7 @@ def test_stop_during_the_finish_leaves_the_scan_done_and_cells_to_run_afterwards
         assert rig.page.status().live is not None
         rig.view.on_stop()
         rig.finish()
+        _released(rig)  # with the worker's call still held in flight
     finally:
         gate.set()
 
@@ -578,5 +620,100 @@ def test_refresh_drops_the_counts(make_rig: Callable[..., Rig]) -> None:
     assert status.live is None
     assert status.live_off == ""
     assert rig.view.live_cells_text.visible is False
-    # The finish's bound is the controller's, read at the call (D3).
-    assert controller_module.LIVE_FINISH_TIMEOUT_S == 120.0
+
+
+def _layer(rig: Rig) -> int:
+    return len(rig.view.plate_map.cells_source.data["x"])
+
+
+def test_a_plain_scan_after_a_counting_one_drops_the_counts_and_the_dots(
+    make_rig: Callable[..., Rig],
+) -> None:
+    rig = make_rig()
+    rig.scan()
+    first = rig.page.status().live
+    assert first is not None
+    assert _layer(rig) > 0
+    # The check off: a plain scan. Its record replaces the one the worker counted, and the
+    # `cells` record is out of date: no counts and no dots of the scan before (FM-244).
+    rig.view.count_cells_check.value = False
+    outcome = rig.scan()
+    assert re.fullmatch(r"Scan done in \d+\.\d s.*", outcome), outcome
+    assert COUNT_THE_CELLS not in outcome
+    status = rig.page.status()
+    assert status.live is None
+    assert status.live_off == ""
+    assert rig.view.live_cells_text.visible is False
+    assert rig.page.map_cells() is None
+    assert _layer(rig) == 0
+    # The cells of a worker the page no longer keeps are never handed out.
+    assert rig.page.live_cells_since(first.generation, 0) == ((), 0)
+
+
+def test_a_new_counting_scan_takes_the_next_generation_and_the_old_one_gives_nothing(
+    make_rig: Callable[..., Rig],
+) -> None:
+    rig = make_rig()
+    rig.scan()
+    first = rig.page.status().live
+    assert first is not None
+    assert rig.page.live_cells_since(first.generation, 0)[0]  # its cells, while kept
+    rig.scan()
+    second = rig.page.status().live
+    assert second is not None
+    assert second.generation == first.generation + 1
+    assert rig.page.live_cells_since(first.generation, 3) == ((), 3)
+    assert rig.page.live_cells_since(second.generation, 0)[0]
+
+
+def test_laying_the_fields_out_again_drops_the_counts_of_the_scan_it_made_stale(
+    make_rig: Callable[..., Rig],
+) -> None:
+    rig = make_rig()
+    rig.scan()
+    assert rig.page.status().live is not None
+    rig.page.run("scan-plan", [*rig.page.page_params("scan-plan"), "coverage=0.25"])
+    rig.finish()
+    assert rig.outcome().startswith("Field layout done in "), rig.outcome()
+    # The scan and the cells are out of date: the redraw drops the counts that were of them,
+    # and the map shows none of the old scan's dots (the review of #716, FM-244).
+    assert rig.page.status().live is None
+    rig.view.tick()
+    assert rig.view.live_cells_text.visible is False
+    assert _layer(rig) == 0
+
+
+def test_the_finish_ends_on_its_bound_when_the_worker_does_not_answer(
+    make_rig: Callable[..., Rig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A bound that differs from every other wait here (FM-44): the activity ends on it with
+    # no STOP, the frames not reached are `cells`' to detect, and the page said the bound.
+    monkeypatch.setattr(controller_module, "LIVE_FINISH_TIMEOUT_S", 0.7)
+    gate = threading.Event()
+    detector = _Detector(gate=gate, worker_only=True)
+    _install(monkeypatch, detector)
+    rig = make_rig()
+    said: list[str] = []
+    try:
+        rig.start_the_scan()
+        assert detector.entered.wait(BOUND_S)
+        started = time.monotonic()
+        while not rig.page.join(0.01):
+            rig.view.tick()
+            if rig.page.status().running == "cells":
+                said.append(rig.view.live_cells_text.object)
+            assert time.monotonic() - started < BOUND_S, "the finish did not end"
+        rig.view.tick()
+        rig.view.refresh()
+    finally:
+        gate.set()
+    assert any("(at most 0.7 s)" in text for text in said), said
+    outcome = rig.outcome()
+    assert outcome.startswith("Scan done in "), outcome
+    assert f"; {COUNT_THE_CELLS} done in " in outcome
+    live = rig.page.status().live
+    assert live is not None
+    unfinished = [m for m in live.snapshot.missed if m.kind == "unfinished"]
+    assert unfinished
+    assert all(m.message.endswith(", 0.7 s after the scan") for m in unfinished)
+    assert _result(rig.stages()["cells"]).frames == rig.fields

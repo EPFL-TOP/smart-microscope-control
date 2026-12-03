@@ -25,6 +25,7 @@ if os.environ.get("SMC_REQUIRE_UI"):
 else:
     pytest.importorskip("panel")
 
+import smc.ui.controller as controller_module
 import smc.ui.plate_page as plate_page
 from smc.hardware import Microscope
 from smc.hardware.errors import MotionStoppedError
@@ -75,6 +76,8 @@ class StubScan:
     reads_optional: tuple[str, ...] = ()
     paused: ClassVar[threading.Event] = threading.Event()
     release: ClassVar[threading.Event] = threading.Event()
+    #: ``fail``: not stopped, it ends on a plain error (a camera that timed out).
+    ending: ClassVar[str] = "stop"
 
     def run(self, microscope: Any, params: NoParams, ctx: RunContext) -> ScanResult:
         plan = ctx.upstream("scan-plan", ScanPlanResult)
@@ -83,6 +86,8 @@ class StubScan:
         StubScan.release.wait(BOUND_S)
         if ctx.should_stop():
             raise MotionStoppedError("xy_stage XY")
+        if StubScan.ending == "fail":
+            raise RuntimeError("the camera timed out")
         raise AssertionError("the test stops this scan")
 
 
@@ -90,6 +95,7 @@ class StubScan:
 def _fresh_scan() -> Iterator[None]:
     StubScan.paused = threading.Event()
     StubScan.release = threading.Event()
+    StubScan.ending = "stop"
     try:
         yield
     finally:
@@ -355,6 +361,55 @@ def test_a_stop_that_lands_in_a_move_of_a_counting_scan_is_said_as_a_stop(
     outcome = page.status().outcome
     assert outcome == "Scan stopped by STOP", outcome
     assert "cells" not in RunDocument.load(page.run_doc).stages
+
+
+def test_a_counting_scan_that_fails_runs_no_cells_after_it(
+    make_view: Callable[..., PlatePageView],
+) -> None:
+    # D3 step 4: `cells` only after a scan that ended done, STOP or not.
+    view = make_view()
+    page = view.page
+    _seed_a_plan(page.run_doc)
+    StubScan.ending = "fail"
+    StubScan.release.set()
+    page.run("scan", [], count_cells=["detector=blobs"])
+    assert page.join(BOUND_S)
+    outcome = page.status().outcome
+    assert outcome == "Scan failed: the camera timed out", outcome
+    stages = RunDocument.load(page.run_doc).stages
+    assert stages["scan"].status is StageStatus.failed
+    assert "cells" not in stages
+    end = page.view().scan_end
+    assert end is not None
+    assert end.kind == "failed"  # no STOP was pressed: a failure is said as one
+    live = page.status().live
+    assert live is not None
+    assert live.snapshot.state == "finished"
+
+
+def test_a_worker_that_cannot_start_leaves_the_scan_to_run_without_counting(
+    make_view: Callable[..., PlatePageView], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def cannot_start(self: Any) -> Any:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(controller_module.LiveCells, "start", cannot_start)
+    view = make_view()
+    page = view.page
+    _seed_a_plan(page.run_doc)
+    StubScan.ending = "fail"
+    StubScan.release.set()
+    page.run("scan", [], count_cells=["detector=blobs"])
+    assert page.join(BOUND_S)
+    # The scan ran (its own end, its record), and the screen says why nothing was counted.
+    assert page.status().outcome == "Scan failed: the camera timed out"
+    assert RunDocument.load(page.run_doc).stages["scan"].status is StageStatus.failed
+    status = page.status()
+    assert status.live is None
+    assert status.live_off == (
+        "Cells are not counted as the scan goes: the worker did not start "
+        "(RuntimeError: can't start new thread)."
+    )
 
 
 # --- the map's cells (m5 §27.2 D7) ---------------------------------------------------

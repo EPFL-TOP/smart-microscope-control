@@ -3018,6 +3018,34 @@ def test_the_count_cells_words_are_the_guides(snap) -> None:
     assert COUNT_CELLS_DRY.startswith(snap.COUNT_CELLS_NOTE_STARTS[1])
 
 
+@pytest.mark.parametrize(
+    ("found", "said"),
+    [
+        ([True, False], "checked, enabled"),
+        ([False, True], "unchecked, disabled"),
+        (None, "not on the page"),
+        (["yes", False], "not on the page"),
+    ],
+)
+def test_the_scanned_state_reads_the_count_cells_check_as_the_page_answers(
+    snap, found: Any, said: str
+) -> None:
+    page = MagicMock()
+    page.evaluate.return_value = found
+    page.viewport_size = {"width": 1280, "height": 800}
+    page.get_by_role.return_value.bounding_box.return_value = {
+        "y": 343.0,
+        "height": 31.0,
+    }
+    readings = snap._act_scanned(page, MagicMock())
+    assert readings == [
+        (snap.COUNT_CELLS_CHECK, said),
+        (snap.START_THE_SCAN_BOX, "wholly inside the page (y 343 to 374 of 800)"),
+    ]
+    # The label the page's script looks for is the check's own.
+    assert page.evaluate.call_args.args[1] == snap.COUNT_CELLS_LABEL
+
+
 def test_inside_the_page_says_a_box_wholly_inside_partly_out_or_not_drawn(
     snap,
 ) -> None:

@@ -320,6 +320,12 @@ def test_thin_cells_keeps_every_kth_over_the_bound(n: int, every: int) -> None:
     assert kept[-1].x_um >= n - every
 
 
+def test_thin_cells_takes_a_bound_under_one_as_one() -> None:
+    cells = _cells(5)
+    assert thin_cells(cells, 0) == ((cells[0],), 5)
+    assert thin_cells(cells, -3) == ((cells[0],), 5)
+
+
 def test_cells_title_is_empty_when_nothing_is_thinned() -> None:
     assert cells_title(5000, 1) == ""
     assert cells_title(45000, 3) == ", 1 in 3 of the 45000 cells drawn"

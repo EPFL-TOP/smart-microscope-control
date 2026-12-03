@@ -909,7 +909,9 @@ runs. During the finish: the scan is done, the strip ends `; the cells were not 
 (STOP): run Count the cells on the Results screen`, and that row's *Run* (or *Run all that are
 left*) detects what the worker did not.
 
-The counts stay under the scan after it; the next scan replaces them, and *Refresh* clears them.
+The counts stay under the scan after it; the next scan replaces them, and *Refresh* clears them,
+as does anything that leaves the scan they counted out of date (the fields laid out again, a scan
+from a terminal).
 In a **dry run** the check is off and disabled, and the line says `In a dry run the scan takes no
 frame: no cells are counted.` Cells settings that do not parse never stop the scan: it runs
 without counting and the screen says `Cells are not counted as the scan goes: the cells settings
