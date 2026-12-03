@@ -1287,6 +1287,9 @@ def test_a_scan_runs_through_to_the_export_from_one_click(
         assert page.join(60.0), "scan-plan did not end"
         view.tick()
         view.show_step("scan")
+        # The five tools from one click: the scan does not count the cells as it goes here
+        # (m5 §27.2 D1 is on by default; ``test_plate_page_live_cells_demo.py`` walks it).
+        view.count_cells_check.value = False
         _click(view.scan_button)
         assert page.join(120.0), "scan did not end"
         view.tick()

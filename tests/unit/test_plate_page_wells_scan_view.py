@@ -587,6 +587,10 @@ def test_the_wells_screen_lists_the_wells_box_the_two_fields_and_the_action_befo
         view.scan_wait_text,
         # A lock the scan's autofocus field wants and the stand has not (m5 §20 D3).
         view.scan_lock_text,
+        # The check that counts the cells as the scan goes and its line, under the action,
+        # its wait and its lock note (m5 §27.2 D1).
+        view.count_cells_check,
+        view.count_cells_note,
         # What a scan replaces; after a STOP or a failure, what ended it and the two actions
         # that take *Start the scan*'s place (m5 §17.12 D17).
         view.scan_replaces_text,
@@ -599,6 +603,8 @@ def test_the_wells_screen_lists_the_wells_box_the_two_fields_and_the_action_befo
         view.scan_dry_note,
         view.scan_progress,
         view.scan_progress_text,
+        # The cells found as the scan goes, under the progress lines (D5).
+        view.live_cells_text,
         view.scanned_block,
         view.scan_card,
         view.continue_button,
