@@ -26,17 +26,21 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 __all__ = [
+    "MAP_CELLS_UP_TO",
     "WELL_FRAME_MARGIN",
     "FieldShape",
+    "MapCell",
     "MapField",
     "MapFlips",
     "MapSide",
     "MapStop",
     "MapWell",
     "PlateDrawing",
+    "cells_title",
     "field_shape",
     "map_frame",
     "operator_flips",
+    "thin_cells",
     "well_frame",
 ]
 
@@ -44,6 +48,11 @@ __all__ = [
 #: (m5 §24.5 D12): the fields at its wall stay inside the map, and the wells next to it show
 #: a little, so that the operator sees where the well is on the plate.
 WELL_FRAME_MARGIN = 0.1
+
+#: The most cells the map draws (m5 §27.2 D7), **chosen**: 20000 dots serialise to 774 kB
+#: once (§27.1), and a whole 40x well of cells is several times that. The worker's cells
+#: stop at it during a scan; the cells file's are thinned to every k-th over it.
+MAP_CELLS_UP_TO = 20000
 
 #: A frame as the map's two ranges take it: ``((x0, x1), (y0, y1))`` in stage µm.
 Frame = tuple[tuple[float, float], tuple[float, float]]
@@ -206,6 +215,34 @@ class MapStop:
     x_um: float
     y_um: float
     tip: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class MapCell:
+    """A cell as the map draws it: a dot at its centre, in stage µm (m5 §27.3)."""
+
+    x_um: float
+    y_um: float
+
+
+def thin_cells(cells: Sequence[MapCell], up_to: int) -> tuple[tuple[MapCell, ...], int]:
+    """Every k-th cell, k = ceil(n / up_to) (1 when n <= up_to), and k (m5 §27.2 D7).
+
+    Every k-th and not the first ``up_to``: the cells file lists a well's cells together,
+    so the first ones would draw the first wells whole and the last ones not at all. A
+    bound under 1 is taken as 1, so that a bad caller draws one cell rather than raising.
+    """
+    total = len(cells)
+    bound = max(up_to, 1)
+    every = 1 if total <= bound else math.ceil(total / bound)
+    return tuple(cells[::every]), every
+
+
+def cells_title(total: int, every: int) -> str:
+    """'' when every is 1, else ', 1 in <every> of the <total> cells drawn' (m5 §27.2 D7)."""
+    if every <= 1:
+        return ""
+    return f", 1 in {every} of the {total} cells drawn"
 
 
 @dataclass(frozen=True, slots=True)

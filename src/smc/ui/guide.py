@@ -36,12 +36,13 @@ from smc.plugins.plate_registration.algorithm import (
 from smc.plugins.slots import WellGeometry, holder_estimate
 
 # Moved to the map's pure model (m5 §24.5), and given back here so that every caller keeps it.
-from smc.ui.plate_drawing import map_frame, operator_flips
+from smc.ui.plate_drawing import MAP_CELLS_UP_TO, map_frame, operator_flips
 
 if TYPE_CHECKING:
     from datetime import datetime
 
     from smc.plugins.api import Progress
+    from smc.plugins.cells.live import LiveSnapshot
     from smc.plugins.geometry import Matrix2
     from smc.plugins.slots import (
         ObjectiveOffsetsResult,
@@ -88,6 +89,9 @@ __all__ = [
     "CHAIN_ASSUMED",
     "CHECKPOINT_NOTE",
     "CHECKPOINT_NOTE_SCAN",
+    "COUNT_CELLS_DRY",
+    "COUNT_CELLS_LABEL",
+    "COUNT_CELLS_UNPARSED",
     "COVERAGE_WORDS",
     "DISCONNECT_RELEASES",
     "DRY_RUN_NO_FRAME",
@@ -106,6 +110,7 @@ __all__ = [
     "GOTO_WALL_NEEDS_REGISTRATION",
     "LAY_OUT_FIRST",
     "LEFT_NOT_KNOWN_NO_TIMING",
+    "LIVE_MISS_WORDS",
     "MAP_FIELDS_UP_TO",
     "MAX_POSITIONS",
     "MEASURE_AFTER_THE_SCAN",
@@ -220,6 +225,7 @@ __all__ = [
     "colour_bar_title",
     "command_line",
     "continue_label",
+    "count_cells_note",
     "drive_image_note",
     "duration_text",
     "error_words",
@@ -234,6 +240,7 @@ __all__ = [
     "image_sides_note",
     "known_text",
     "lay_out_wait",
+    "live_cells_lines",
     "local_time",
     "map_frame",
     "map_title",
@@ -2386,6 +2393,140 @@ def scan_again_confirm(done: int | None) -> str:
     if done is None:
         return SCAN_START_AGAIN_CONFIRM_UNCOUNTED
     return SCAN_START_AGAIN_CONFIRM.format(done=done)
+
+
+#: The Scan screen's check that counts the cells as the scan goes (m5 §27.2 D1).
+COUNT_CELLS_LABEL = "Count the cells as the scan goes"
+#: The line under the check in a dry run, where the check is disabled (D1).
+COUNT_CELLS_DRY = "In a dry run the scan takes no frame: no cells are counted."
+#: Why a scan counted nothing when the cells pairs did not parse (D2): the scan runs all the same.
+COUNT_CELLS_UNPARSED = (
+    "Cells are not counted as the scan goes: the cells settings do not parse ({error})."
+)
+#: What each kind of a frame the worker missed is said as (m5 §27.3), in ``LiveMissKind``'s order,
+#: which is the order of a tie in the line of the misses. A test checks every kind has words.
+LIVE_MISS_WORDS: Mapping[str, str] = MappingProxyType(
+    {
+        "unreachable": "the model server did not answer",
+        "timeout": "a call timed out",
+        "error": "the model failed",
+        "identity": "the served model changed",
+        "malformed": "the answer could not be read",
+        "failed": "the detector failed",
+        "label": "a class the model does not declare",
+        "no-model": "no model",
+        "stopped": "after the detection stopped",
+        "full": "the detector was behind the scan",
+        "store": "the store could not be written",
+        "unfinished": "not reached when the scan ended",
+    }
+)
+#: The kinds of a miss that say the worker itself stopped or failed: a ``finished`` worker
+#: with one of them says the message it stopped with (D5). A served model's check message,
+#: which a worker that ran to the end also keeps, is not said then.
+_LIVE_STOP_KINDS = frozenset({"stopped", "no-model", "store"})
+
+
+def count_cells_note(pairs: Sequence[str]) -> str:
+    """D1's line under the check: the pairs joined by spaces, or the tool's defaults (m5 §27.2 D1).
+
+    The pairs are those the click will pass, so that the operator sees which settings the
+    worker and the ``cells`` stage after it will run with.
+    """
+    given = " ".join(pairs) if pairs else "the tool's defaults"
+    return f"With the cells settings of the Results screen: {given}."
+
+
+def _flat_line(text: str) -> str:
+    """``text`` on one line, without a closing full stop: a model's message is data (FM-139)."""
+    return " ".join(text.split()).rstrip(".")
+
+
+def live_cells_lines(
+    live: LiveSnapshot, *, scanning: bool, finish_timeout_s: float
+) -> tuple[str, ...]:
+    """D5's lines, in the order D5 gives them (m5 §27.2 D5).
+
+    The state's line first (and, for a worker that stopped or failed, the message it
+    stopped with), then the frames waiting, then the misses by kind, then the map's bound.
+    Plain text: a model's message is data and is never markup (FM-139). At the 40x on the
+    stand's CPU about half the frames are missed ``full``: the line says they are left to
+    the cells tool, which is what happens, and does not read as a fault.
+    """
+    head = "Cells as the scan goes:"
+    lines: list[str] = []
+    counted = (
+        f"{head} {live.detected} of {live.handed} frames detected, {live.cells} cells"
+    )
+    if live.state == "starting":
+        lines.append(
+            f"{head} getting the model ready; {_count(live.handed, 'frame')} "
+            f"wait in memory."
+        )
+    elif live.state == "finished":
+        left = max(live.handed - live.detected, 0)
+        tail = (
+            "none is left for the cells tool"
+            if left == 0
+            else f"the cells tool detects the other {left}"
+        )
+        lines.append(f"{counted}; {tail}.")
+        message = _flat_line(live.message)
+        stopped = live.model is None or any(
+            miss.kind in _LIVE_STOP_KINDS for miss in live.missed
+        )
+        if message and stopped:
+            lines.append(f"{message}.")
+    else:
+        where = ""
+        if live.model is not None:
+            pace = (
+                ""
+                if live.seconds_per_frame is None
+                else f", {live.seconds_per_frame:.2f} s a frame"
+            )
+            where = f" ({live.model} on {live.runs_on or 'unknown'}{pace})"
+        lines.append(f"{counted} so far{where}.")
+        message = _flat_line(live.message)
+        if live.state in ("stopped", "failed") and message:
+            lines.append(f"{message}.")
+    if live.waiting > 0 and live.state != "finished":
+        if scanning and live.state != "starting":
+            lines.append(
+                f"{_count(live.waiting, 'frame')} waiting: the detector is behind "
+                f"the scan."
+            )
+        elif not scanning:
+            lines.append(
+                f"The scan has ended: the {_count(live.waiting, 'frame')} waiting are "
+                f"detected now (at most {finish_timeout_s:g} s); the cells tool "
+                f"detects any left after that."
+            )
+    if live.missed:
+        kinds: dict[str, int] = {}
+        for miss in live.missed:
+            kinds[miss.kind] = kinds.get(miss.kind, 0) + 1
+        order = list(LIVE_MISS_WORDS)
+        ranked = sorted(
+            kinds.items(),
+            key=lambda item: (
+                -item[1],
+                order.index(item[0]) if item[0] in order else len(order),
+            ),
+        )
+        said = ", ".join(
+            f"{count} {LIVE_MISS_WORDS.get(kind, kind)}" for kind, count in ranked
+        )
+        first = live.missed[0]
+        why = _flat_line(first.message)
+        lines.append(
+            f"Missed {_count(len(live.missed), 'frame')}: {said}; the cells tool "
+            f"detects them after the scan. The first: {first.frame}"
+            f"{f', {why}' if why else ''}."
+        )
+    if live.cells > MAP_CELLS_UP_TO:
+        lines.append(f"The map shows the first {MAP_CELLS_UP_TO} cells found.")
+    return tuple(lines)
 
 
 def scan_actions_wait(
