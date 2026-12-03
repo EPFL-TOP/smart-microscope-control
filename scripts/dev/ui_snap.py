@@ -300,6 +300,19 @@ CELL_FOCUS_FIELD = "cell_focus"
 FOCUS_MAP_STARTS = ("No focus map kept yet", "Focus map:", "The kept focus map")
 FOCUS_MAP_LINE = re.compile(r"No focus map kept yet|Focus map:|The kept focus map")
 
+#: The Scan screen's check that counts the cells as the scan goes (``guide.COUNT_CELLS_LABEL``),
+#: and what the line under it starts with: the pairs, or the dry run's words
+#: (``guide.count_cells_note``, ``guide.COUNT_CELLS_DRY``; a test pins these to ``guide``). The
+#: ``scanned`` state reads them with *Start the scan*'s box (m5 §27.6).
+COUNT_CELLS_LABEL = "Count the cells as the scan goes"
+COUNT_CELLS_NOTE_STARTS = (
+    "With the cells settings of the Results screen:",
+    "In a dry run the scan takes no frame",
+)
+#: The labels of the two readings ``scanned`` hands to its facts.
+COUNT_CELLS_CHECK = "count cells check"
+START_THE_SCAN_BOX = "start the scan box"
+
 
 @dataclass(frozen=True)
 class ScannedFrame:
@@ -1269,17 +1282,50 @@ def _act_wells_timed(page: Any, stand: Stand) -> list[tuple[str, str]]:
     return readings
 
 
-def _act_scanned(page: Any, stand: Stand) -> None:
-    """*4. Scan*, then *Start the scan*, and the wait for the run's own outcome line (m5 §17.10.4).
+def _act_scanned(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """*4. Scan*, then *Start the scan*, and the wait for the run's own outcome line (m5 §17.10.4); what it read of the check.
 
     A dry-run page walks the fields and takes no frame, so the scan ends at once with
     ``Scan done in 0.0 s``: the bar, its lines and the result line are what the PNG shows, and
     a scan in motion is the one-off session on a stand that moves (the skill says so). The
     outcome text starts ``scan done``: ``scan-plan done`` does not contain it.
+
+    It hands back two readings for ``summary.txt`` (m5 §27.6): the check *Count the cells as the
+    scan goes* (checked or not, enabled or not: a dry run disables it) and whether *Start the
+    scan* is still wholly inside the page, with the check under it.
     """
     _step_button(page, 4, "Scan").click()
-    page.get_by_role("button", name="Start the scan").click()
+    button = page.get_by_role("button", name="Start the scan")
+    button.click()
     page.locator("pre").filter(has_text="Scan done").first.wait_for()
+    check = page.get_by_role("checkbox", name=COUNT_CELLS_LABEL)
+    if check.count() == 0:
+        state = "not on the page"
+    else:
+        state = (
+            f"{'checked' if check.first.is_checked() else 'unchecked'}, "
+            f"{'disabled' if check.first.is_disabled() else 'enabled'}"
+        )
+    return [
+        (COUNT_CELLS_CHECK, state),
+        (START_THE_SCAN_BOX, _inside_the_page(page, button)),
+    ]
+
+
+def _inside_the_page(page: Any, locator: Any) -> str:
+    """Whether ``locator``'s box is wholly inside the viewport's height, said with its rows; ``not drawn`` without a box."""
+    box = locator.bounding_box()
+    size = page.viewport_size
+    height = size.get("height", 0) if isinstance(size, dict) else 0
+    if not isinstance(box, dict):
+        # Playwright's ``None`` for an element with no box (hidden, detached).
+        return "not drawn"
+    top, bottom = float(box["y"]), float(box["y"]) + float(box["height"])
+    inside = top >= 0 and bottom <= height
+    return (
+        f"{'wholly inside' if inside else 'NOT wholly inside'} the page "
+        f"(y {top:.0f} to {bottom:.0f} of {height})"
+    )
 
 
 def _act_scan_focus_map(page: Any, stand: Stand) -> None:
@@ -1826,19 +1872,31 @@ def _read_page(
     return step, wells, texts, _on_screen(page, state)
 
 
-def scan_facts(texts: Sequence[str]) -> list[str]:
-    """What the ``scanned`` state is about, read from the page's texts: the progress lines and the result line (m5 §17.10.4).
+def scan_facts(
+    texts: Sequence[str], readings: Sequence[tuple[str, str]] = ()
+) -> list[str]:
+    """What the ``scanned`` state is about, read from the page's texts: the progress lines, the result line and the check that counts the cells (m5 §17.10.4, §27.6).
 
     The progress block's text starts ``Field <n> of <m>`` and the result line ``Scanned``; the
-    first pane of each, its lines joined by `` | ``. A pane the page did not draw is said as
-    ``not on the page`` and never guessed: a state that reached no scan says so here.
+    first pane of each, its lines joined by `` | ``. ``count cells:`` says the check as
+    ``_act_scanned`` read it, the line under it (``COUNT_CELLS_NOTE_STARTS``) and whether *Start
+    the scan* is wholly inside the page; readings of other labels are not this state's. A pane
+    the page did not draw is said as ``not on the page``, a reading not made as ``not read``,
+    and neither is guessed: a state that reached no scan says so here.
     """
 
-    def first(prefix: str) -> str:
+    def first(prefix: str | tuple[str, ...]) -> str:
         found = next((t for t in texts if t.startswith(prefix)), None)
         return "not on the page" if found is None else " | ".join(found.splitlines())
 
-    return [f"progress: {first('Field ')}", f"result: {first('Scanned')}"]
+    read = dict(readings)
+    check = read.get(COUNT_CELLS_CHECK, "not read")
+    box = read.get(START_THE_SCAN_BOX, "not read")
+    return [
+        f"progress: {first('Field ')}",
+        f"result: {first('Scanned')}",
+        f"count cells: {check}; {first(COUNT_CELLS_NOTE_STARTS)}; Start the scan {box}",
+    ]
 
 
 def results_facts(texts: Sequence[str]) -> list[str]:
@@ -1912,7 +1970,7 @@ def state_facts(
     if name in ("stand-620", "stand-failed-620"):
         return seed_facts(readings)
     if name == "scanned":
-        return scan_facts(texts)
+        return scan_facts(texts, readings)
     if name == "scan-focus-map":
         return focus_map_facts(texts)
     if name == "results-all":
