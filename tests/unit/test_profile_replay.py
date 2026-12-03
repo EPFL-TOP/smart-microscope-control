@@ -116,6 +116,7 @@ def test_a_replay_beside_a_micromanager_that_failed_reports_only_that_error(
         ("z_tolerance_um = false", "z_tolerance_um"),
         ("z_origin_um = inf", "z_origin_um"),
         ("z_origin_um = 2e6", "z_origin_um"),
+        ("z_origin_um = -2e6", "z_origin_um"),
         ("z_origin_um = true", "z_origin_um"),
     ],
 )

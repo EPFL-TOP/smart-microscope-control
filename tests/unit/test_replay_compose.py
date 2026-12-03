@@ -256,3 +256,57 @@ def test_a_set_with_no_frame_is_a_gap_and_not_an_index_error() -> None:
 
     with pytest.raises(ReplayGap):
         recording.compose(0.0, 0.0)
+
+
+def test_a_shift_that_is_not_a_whole_pixel_is_rounded_to_the_nearest() -> None:
+    # 10.6 columns is 11, and 10.4 is 10: the placement is wrong by half a pixel
+    # at most, in either direction, and never truncated. A second frame, 25 columns
+    # to the right of the request, supplies what the first one does not hold.
+    for columns, shift in ((10.6, 11), (10.4, 10)):
+        request = (700.0, 90.0)
+        first_x, first_y = (
+            request[0] - stage_of(columns, 0)[0],
+            request[1] - stage_of(columns, 0)[1],
+        )
+        second_x, second_y = (
+            request[0] + stage_of(25, 0)[0],
+            request[1] + stage_of(25, 0)[1],
+        )
+        recording = Recording([(first_x, first_y), (second_x, second_y)])
+
+        pixels, nearest = recording.compose(*request)
+
+        assert nearest == 0, columns
+        assert np.array_equal(
+            pixels[:, : WIDTH - shift], recording.images[0][:, shift:]
+        ), columns
+        # The recorded dtype, not the float64 of the arithmetic.
+        assert pixels.dtype == np.uint16
+
+
+@pytest.mark.parametrize(
+    ("d_col", "d_row", "missing"),
+    [
+        # Rounded to (4, 3): 4 columns of 30 rows and 3 rows of 40 columns, less the corner they share.
+        (3.6, 2.6, 4 * 30 + 3 * 40 - 4 * 3),
+        (-3.6, -2.6, 4 * 30 + 3 * 40 - 4 * 3),
+        # Rounded to (3, 2).
+        (3.4, 2.4, 3 * 30 + 2 * 40 - 3 * 2),
+        (-3.4, -2.4, 3 * 30 + 2 * 40 - 3 * 2),
+        # Mixed signs: (4, -3) and (-4, 3).
+        (3.6, -2.6, 4 * 30 + 3 * 40 - 4 * 3),
+        (-3.6, 2.6, 4 * 30 + 3 * 40 - 4 * 3),
+    ],
+)
+def test_a_diagonal_shift_with_fractions_on_both_axes_is_rounded_on_each(
+    d_col: float, d_row: float, missing: int
+) -> None:
+    # One frame only, so what it does not hold is counted: the pixels never recorded
+    # name the shift that was applied, off the axes (FM-73).
+    recording = Recording([(0.0, 0.0)])
+    x_um, y_um = stage_of(d_col, d_row)
+
+    with pytest.raises(ReplayGap) as info:
+        recording.compose(x_um, y_um)
+
+    assert f"{missing} of {HEIGHT * WIDTH} pixels" in str(info.value)

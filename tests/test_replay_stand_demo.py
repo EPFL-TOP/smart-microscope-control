@@ -11,14 +11,17 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import shutil
+import weakref
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, cast
 
 import numpy as np
 import pytest
+import tifffile
 from pymmcore_plus import CMMCorePlus
 from typer.testing import CliRunner
 
@@ -30,9 +33,11 @@ from smc.hardware.core import close_core, open_core
 from smc.hardware.errors import HardwareError, MicroscopeHaltedError, ProfileError
 from smc.hardware.microscope import Microscope
 from smc.hardware.profile import Profile
+from smc.testing import sample_stand
 from smc.testing.fakes import FakeCore
 from smc.testing.fixtures import REPLAY_SET_REFS
 from smc.testing.replay_stand import ReplayCamera, label_turret, load_replay_set
+from smc.testing.synthetic import gaussian_blur
 
 pytestmark = pytest.mark.demo
 
@@ -72,14 +77,20 @@ def _edit_the_scan(document: Path, edit: Callable[[dict[str, Any]], None]) -> No
 
 
 def _profile_with_runs(
-    replay_profile: Path, runs: Sequence[Path | str], tmp_path: Path, name: str = "p"
+    replay_profile: Path,
+    runs: Sequence[Path | str],
+    tmp_path: Path,
+    name: str = "p",
+    extra: str = "",
 ) -> Path:
-    """The replay profile with other ``runs``, written next to the test's own files."""
+    """The replay profile with other ``runs`` (and ``extra`` lines of ``[replay]``), written next to the test's own files."""
     text = replay_profile.read_text(encoding="utf-8")
     listed = ", ".join(
         f'"{run.as_posix() if isinstance(run, Path) else run}"' for run in runs
     )
-    changed = re.sub(r"^runs = .*$", f"runs = [{listed}]", text, flags=re.M)
+    replacement = f"runs = [{listed}]\n{extra}".rstrip("\n")
+    # A function, so that a backslash in a typed run is not read as a group reference.
+    changed = re.sub(r"^runs = .*$", lambda _: replacement, text, flags=re.M)
     assert changed != text  # the line this helper changes is still there
     path = tmp_path / f"{name}.toml"
     path.write_text(changed, encoding="utf-8")
@@ -411,7 +422,7 @@ def test_load_refuses_a_dry_run_scan_naming_the_run_as_typed(
     with pytest.raises(ProfileError) as info:
         load_replay_set(profile)
 
-    assert f"{typed!r}" in str(info.value)
+    assert f"'{typed}'" in str(info.value)
     assert "dry run" in str(info.value)
 
 
@@ -444,7 +455,7 @@ def test_a_missing_recording_is_refused_at_open_and_leaves_no_core(
         Microscope.open(profile)
 
     # The run as the profile types it, and the file the OS was asked for.
-    assert f"{missing!r}" in str(info.value)
+    assert f"'{missing}'" in str(info.value)
     assert "nowhere" in str(info.value)
     # One core was opened for it, and it was released: no device is loaded.
     assert len(opened) == 1
@@ -534,3 +545,431 @@ def test_a_replay_over_a_fake_core_is_refused(replay_profile: Path) -> None:
     # A FakeCore has no state labels to define: the stand runs on the demo devices.
     with pytest.raises(ProfileError, match="FakeCore"):
         Microscope.from_core(core, profile)  # type: ignore[arg-type]
+
+
+# -- Z: the recording's minus the origin, and the numbers of [replay] -----------------
+
+
+def _at_a_real_z(scan: dict[str, Any]) -> None:
+    """The nine frames at Z 4200.0, 4200.5, ... 4204.0 um, as a Ti2-E's are (the demo's own are 0)."""
+    for index, frame in enumerate(scan["result"]["frames"]):
+        frame["z_um"] = 4200.0 + 0.5 * index
+
+
+def _a_recording_at_a_real_z(replay_set: Path, tmp_path: Path) -> Path:
+    document = _copy_of_the_recording(replay_set, tmp_path, "z4200")
+    _edit_the_scan(document, _at_a_real_z)
+    return document
+
+
+def test_the_origin_defaults_to_the_median_recorded_z(
+    replay_set: Path, replay_profile: Path, tmp_path: Path
+) -> None:
+    document = _a_recording_at_a_real_z(replay_set, tmp_path)
+    profile = Profile.load(_profile_with_runs(replay_profile, [document], tmp_path))
+
+    loaded = load_replay_set(profile)
+
+    # Nine frames from 4200.0 to 4204.0: the fifth, 4202.0.
+    assert loaded.z_origin_um == 4202.0
+    # And the demo's own recording, whose frames are all at 0, has 0.
+    assert load_replay_set(Profile.load(replay_profile)).z_origin_um == 0.0
+
+
+def test_the_demos_z_is_the_recordings_minus_its_origin(
+    replay_set: Path, replay_profile: Path, tmp_path: Path
+) -> None:
+    document = _a_recording_at_a_real_z(replay_set, tmp_path)
+    profile = _profile_with_runs(replay_profile, [document], tmp_path)
+    scan = load_scan(document)
+
+    for microscope in _opened(profile):
+        camera = microscope.require(Camera)
+        # The stand opens at the demo's Z of 0 um, the recording's median 4202 um: every
+        # frame is within 2 um of its own plane, so every frame is as recorded. A sign
+        # slip, or an origin of 0, puts them 4200 um from it and blurs them all.
+        assert microscope.require(ZStage).position_um() == pytest.approx(0.0, abs=0.5)
+        for frame in scan.frames():
+            _at(microscope, frame.x_um, frame.y_um)
+            assert np.array_equal(camera.snap(), scan.image(frame)), frame.name
+
+
+def test_an_origin_in_the_profile_moves_the_plane_of_focus(
+    replay_set: Path, replay_profile: Path, tmp_path: Path
+) -> None:
+    document = _a_recording_at_a_real_z(replay_set, tmp_path)
+    profile = _profile_with_runs(
+        replay_profile, [document], tmp_path, extra="z_origin_um = 4000.0"
+    )
+    scan = load_scan(document)
+    centre = scan.frames()[4]  # at 4202 um: the demo's 202 um
+
+    for microscope in _opened(profile):
+        camera = microscope.require(Camera)
+        z = microscope.require(ZStage)
+        _at(microscope, centre.x_um, centre.y_um)
+        # At the demo's 0 um the stage is 202 um from the plane: far out of focus.
+        assert not np.array_equal(camera.snap(), scan.image(centre))
+        z.move_to_um(202.0)
+        assert np.array_equal(camera.snap(), scan.image(centre))
+
+
+def test_a_tolerance_in_the_profile_sets_how_far_from_its_plane_a_frame_stays_sharp(
+    replay_set: Path, replay_profile: Path, tmp_path: Path
+) -> None:
+    document = _a_recording_at_a_real_z(replay_set, tmp_path)
+    profile = _profile_with_runs(
+        replay_profile, [document], tmp_path, extra="z_tolerance_um = 2.0"
+    )
+    scan = load_scan(document)
+    centre = scan.frames()[4]
+
+    for microscope in _opened(profile):
+        camera = microscope.require(Camera)
+        z = microscope.require(ZStage)
+        _at(microscope, centre.x_um, centre.y_um)
+        z.move_to_um(1.0)  # within 2 um of the plane
+        assert np.array_equal(camera.snap(), scan.image(centre))
+        # 7 um: inside the default tolerance of 10 um and outside this one.
+        z.move_to_um(7.0)
+        assert not np.array_equal(camera.snap(), scan.image(centre))
+
+
+def test_a_match_in_the_profile_sets_how_near_a_position_gets_the_recorded_frame(
+    replay_set: Path, replay_profile: Path, tmp_path: Path
+) -> None:
+    profile = _profile_with_runs(
+        replay_profile, [replay_set], tmp_path, extra="match_um = 5.0"
+    )
+    scan = _recording(replay_set)
+    centre = scan.frames()[4]
+
+    for microscope in _opened(profile):
+        _at(microscope, centre.x_um + 3.0, centre.y_um)
+        # 3 um from the recorded position, inside 5 um: the frame as it was recorded.
+        # (With the default 1 um it would be cut from its neighbours, 3 pixels over.)
+        assert np.array_equal(microscope.require(Camera).snap(), scan.image(centre))
+
+
+def _like_the_sample(frame: Any, sigma_px: float) -> Any:
+    """What the synthetic sample's blur makes of ``frame``: padded by ``4 sigma`` with reflection, rounded."""
+    pad = math.ceil(4.0 * sigma_px)
+    padded = np.pad(frame.astype(np.float64), pad, mode="reflect")
+    blurred = gaussian_blur(padded, sigma_px)[pad:-pad, pad:-pad]
+    return np.rint(np.clip(blurred, 0.0, 65535.0)).astype(frame.dtype)
+
+
+@pytest.mark.parametrize(
+    ("z_um", "sigma_px"),
+    [
+        # 30 um from the plane, 0 um of tolerance: 30 / 10 = 3 pixels.
+        (130.0, 3.0),
+        # 349 um from it: 34.9 pixels, which the sample's cap holds to 32.
+        (-249.0, 32.0),
+    ],
+)
+def test_the_blur_is_the_synthetic_samples_rule_on_the_excess(
+    replay_set: Path,
+    replay_profile: Path,
+    tmp_path: Path,
+    z_um: float,
+    sigma_px: float,
+) -> None:
+    profile = _profile_with_runs(
+        replay_profile,
+        [replay_set],
+        tmp_path,
+        extra="z_origin_um = -100.0\nz_tolerance_um = 0.0",
+    )
+    scan = _recording(replay_set)
+    centre = scan.frames()[4]  # at 0 um: the demo's 100 um, with that origin
+
+    for microscope in _opened(profile):
+        _at(microscope, centre.x_um, centre.y_um)
+        microscope.require(ZStage).move_to_um(z_um)
+
+        snapped = microscope.require(Camera).snap()
+
+        assert snapped.dtype == np.uint16
+        assert np.array_equal(snapped, _like_the_sample(scan.image(centre), sigma_px))
+
+
+# -- the recording's own shape and pixel size ----------------------------------------
+
+
+def _cropped_to_480_by_400(document: Path) -> None:
+    """Every frame of a copy cropped to 480 rows by 400 columns, and its scan record to match, at 0.9 um."""
+    data = json.loads(document.read_text(encoding="utf-8"))
+    result = data["stages"]["scan"]["result"]
+    for frame in result["frames"]:
+        path = document.parent / frame["file"]
+        tifffile.imwrite(path, tifffile.imread(path)[:480, :400])
+    result["image_shape_px"] = [480, 400]
+    result["pixel_size_um"] = 0.9
+    result["matrix_um_per_px"] = [[0.9, 0.0], [0.0, -0.9]]
+    document.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_the_camera_has_the_recordings_shape_and_pixel_size_not_the_demos(
+    replay_set: Path, replay_profile: Path, tmp_path: Path
+) -> None:
+    # The demo camera is 512 x 512 at 1.0 um: a recording of another camera is the only way
+    # to tell its answers from the demo's (FM-73).
+    document = _copy_of_the_recording(replay_set, tmp_path, "cropped")
+    _cropped_to_480_by_400(document)
+    profile = _profile_with_runs(replay_profile, [document], tmp_path)
+    text = profile.read_text(encoding="utf-8")
+    # 0.9004 um is within 0.1 % of the recorded 0.9: accepted, and the recording's is served.
+    sized = re.sub(
+        r"^pixel_size_um = .*$",
+        f'pixel_size_um = {{ "{TEN}" = 0.9004 }}',
+        text,
+        flags=re.M,
+    )
+    assert sized != text
+    profile.write_text(sized, encoding="utf-8")
+    scan = load_scan(document)
+    frame = scan.frames()[4]
+
+    for microscope in _opened(profile):
+        camera = microscope.require(Camera)
+        _at(microscope, frame.x_um, frame.y_um)
+
+        snapped = camera.snap()
+
+        assert camera.image_shape() == (480, 400)
+        assert camera.pixel_size_um() == 0.9
+        assert snapped.shape == camera.image_shape()
+        assert np.array_equal(snapped, scan.image(frame))
+
+
+def test_load_takes_two_scans_of_one_objective_whose_matrices_differ_within_the_tolerance(
+    replay_set: Path, replay_profile: Path, tmp_path: Path
+) -> None:
+    other = _copy_of_the_recording(replay_set, tmp_path, "drift")
+
+    def drift(scan: dict[str, Any]) -> None:
+        scan["result"]["matrix_um_per_px"][0][0] *= 1.0001
+
+    _edit_the_scan(other, drift)
+    profile = Profile.load(
+        _profile_with_runs(replay_profile, [replay_set, other], tmp_path)
+    )
+
+    assert len(load_replay_set(profile).objectives[TEN].frames) == 18
+
+
+# -- the refusals of load_replay_set, one each -----------------------------------------
+
+
+def test_load_refuses_a_frame_at_infinity_naming_the_run(
+    replay_set: Path, replay_profile: Path, tmp_path: Path
+) -> None:
+    # The run document refuses a literal NaN, but `1e999` is a number to JSON and an
+    # infinity to Python: a frame at infinity is nearer to nothing (FM-32).
+    broken = _copy_of_the_recording(replay_set, tmp_path, "infinite")
+    _edit_the_scan(
+        broken, lambda scan: scan["result"]["frames"][0].update(x_um=123456789.5)
+    )
+    text = broken.read_text(encoding="utf-8")
+    assert text.count("123456789.5") == 1
+    broken.write_text(text.replace("123456789.5", "1e999"), encoding="utf-8")
+    profile = Profile.load(_profile_with_runs(replay_profile, [broken], tmp_path))
+
+    with pytest.raises(ProfileError, match="Input should be a finite number"):
+        load_replay_set(profile)
+
+
+def test_load_refuses_two_scans_of_one_objective_with_different_frame_shapes(
+    replay_set: Path, replay_profile: Path, tmp_path: Path
+) -> None:
+    other = _copy_of_the_recording(replay_set, tmp_path, "shape")
+    _edit_the_scan(other, lambda scan: scan["result"].update(image_shape_px=[512, 511]))
+    profile = Profile.load(
+        _profile_with_runs(replay_profile, [replay_set, other], tmp_path)
+    )
+
+    with pytest.raises(ProfileError, match="different cameras"):
+        load_replay_set(profile)
+
+
+def test_load_refuses_a_scan_with_no_frame(
+    replay_set: Path, replay_profile: Path, tmp_path: Path
+) -> None:
+    empty = _copy_of_the_recording(replay_set, tmp_path, "empty")
+    _edit_the_scan(empty, lambda scan: scan["result"].update(frames=[]))
+    profile = Profile.load(_profile_with_runs(replay_profile, [empty], tmp_path))
+
+    with pytest.raises(ProfileError, match="no frame"):
+        load_replay_set(profile)
+
+
+def test_load_refuses_more_objectives_than_the_turret_has_positions(
+    replay_set: Path, replay_profile: Path, tmp_path: Path
+) -> None:
+    runs = [replay_set]
+    for number in range(6):
+        copy = _copy_of_the_recording(replay_set, tmp_path, f"objective{number}")
+        _edit_the_scan(
+            copy,
+            lambda scan, number=number: scan["result"].update(  # type: ignore[misc]
+                objective=f"Objective {number}"
+            ),
+        )
+        runs.append(copy)
+    profile = _profile_with_runs(replay_profile, runs, tmp_path)
+
+    # Seven objectives and six positions: refused, and the core released.
+    with pytest.raises(ProfileError, match=r"7 objectives .* 6 positions"):
+        Microscope.open(profile)
+
+
+def test_the_turret_wraps_the_recorded_objectives_past_its_last_position(
+    mm_available: bool,
+) -> None:
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    core = open_core(None)
+    try:
+        # The demo opens at position 1: six objectives take 1, 2, 3, 4, 5 and then 0.
+        label_turret(core, [f"O{n}" for n in range(6)])
+
+        assert list(core.getStateLabels("Objective")) == [
+            "O5",
+            "O0",
+            "O1",
+            "O2",
+            "O3",
+            "O4",
+        ]
+        assert core.getStateLabel("Objective") == "O0"
+    finally:
+        close_core(core)
+
+
+def test_a_core_without_the_demo_turret_is_refused(mm_available: bool) -> None:
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    core = open_core(None)
+    try:
+        core.unloadDevice("Objective")
+
+        with pytest.raises(ProfileError, match="no DemoCamera device is labelled"):
+            label_turret(core, [TEN])
+    finally:
+        close_core(core)
+
+
+# -- the facade's own behaviour with the replay camera ---------------------------------
+
+
+def test_an_installed_replay_camera_frees_the_facade(
+    replay_profile: Path, no_cyclic_gc: None
+) -> None:
+    # FM-92: the facade holds the camera as its Camera, and the camera holds the facade
+    # weakly: a strong reference back is a cycle through the core, freed only by the
+    # cyclic collector, which is not where a command ends.
+    microscope = Microscope.open(replay_profile)
+    watched = weakref.ref(microscope)
+    microscope.close()
+
+    del microscope
+
+    assert watched() is None
+
+
+def test_the_replay_camera_refuses_once_its_microscope_is_gone(
+    replay_profile: Path, no_cyclic_gc: None
+) -> None:
+    microscope = Microscope.open(replay_profile)
+    camera = microscope.require(Camera)
+    microscope.close()
+    del microscope
+
+    with pytest.raises(HardwareError, match="no longer exists"):
+        camera.snap()
+
+
+def test_a_close_that_fails_does_not_replace_the_refusal_of_a_missing_recording(
+    replay_profile: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # FM-49: the operator needs the refusal; a core that will not close is a warning.
+    profile = Profile.load(
+        _profile_with_runs(replay_profile, ["../nowhere/run.json"], tmp_path)
+    )
+    core = open_core(None)
+
+    def refuse_to_close(_: Any) -> None:
+        raise RuntimeError("the core will not close")
+
+    monkeypatch.setattr(microscope_module, "close_core", refuse_to_close)
+    try:
+        with (
+            caplog.at_level(logging.WARNING, logger="smc.hardware.microscope"),
+            pytest.raises(ProfileError, match="nowhere"),
+        ):
+            Microscope.from_core(core, profile)
+    finally:
+        monkeypatch.undo()
+        close_core(core)
+
+    assert "also failed (the core will not close)" in caplog.text
+
+
+def test_a_facade_that_will_not_close_does_not_replace_the_refusal_of_the_install(
+    replay_profile: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise ProfileError("no camera to replace the pixels of")
+
+    def refuse_to_close(self: Microscope) -> None:
+        raise RuntimeError("the facade will not close")
+
+    monkeypatch.setattr("smc.testing.replay_stand.install_replay", refuse)
+    monkeypatch.setattr(Microscope, "close", refuse_to_close)
+    core = open_core(None)
+    try:
+        with (
+            caplog.at_level(logging.WARNING, logger="smc.hardware.microscope"),
+            pytest.raises(ProfileError, match="no camera to replace"),
+        ):
+            Microscope.from_core(core, Profile.load(replay_profile))
+    finally:
+        monkeypatch.undo()
+        close_core(core)
+
+    assert "also failed (the facade will not close)" in caplog.text
+
+
+def test_a_camera_that_is_not_the_demos_is_refused_naming_the_replay_table(
+    replay_profile: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sample_stand, "_DEMO_CAMERA_LIBRARY", "SomeOtherLibrary")
+
+    with pytest.raises(ProfileError) as info:
+        Microscope.open(replay_profile)
+
+    assert "[replay] replaces the pixels of the demo camera" in str(info.value)
+    assert "or remove [replay]" in str(info.value)
+
+
+def test_a_dry_run_open_labels_the_turret_too(
+    replay_set: Path, replay_profile: Path, tmp_path: Path
+) -> None:
+    # Labels are set and nothing moves: a dry run opens the stand the recording asks for.
+    # A recording of an objective the demo has no label for would otherwise leave the
+    # demo's 10X in place, and every snap would be refused for an objective not recorded.
+    other = _copy_of_the_recording(replay_set, tmp_path, "second")
+    _edit_the_scan(other, lambda scan: scan["result"].update(objective="Second 20x"))
+    profile = _profile_with_runs(replay_profile, [other], tmp_path)
+
+    microscope = Microscope.open(profile, dry_run=True)
+    try:
+        assert microscope.require(ObjectiveTurret).current() == "Second 20x"
+    finally:
+        microscope.close()

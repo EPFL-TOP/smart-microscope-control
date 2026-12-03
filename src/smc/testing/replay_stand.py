@@ -150,8 +150,9 @@ def load_replay_set(profile: Profile) -> ReplaySet:
         ProfileError: Every refusal, naming the run as the profile types it: the
             profile has no ``[replay]``; a run cannot be loaded; a scan has no
             objective (its frames could not be told apart from another objective's)
-            or no frame, or a frame with a position that is not finite; two scans of
-            one objective are two cameras (a different frame shape or matrix); or
+            or no frame, or a frame at a position that is not a finite number (the
+            scan's own model refuses it); two scans of one objective are two cameras
+            (a different frame shape or matrix); or
             the profile's pixel size for a recorded objective is not the recording's.
     """
     replay = profile.replay
@@ -168,26 +169,27 @@ def load_replay_set(profile: Profile) -> ReplaySet:
             scan = load_scan(path)
         except (DatasetError, OSError) as exc:
             raise ProfileError(
-                f"{where}[replay] runs: {typed!r} cannot be replayed: {exc}"
+                f"{where}[replay] runs: '{typed}' cannot be replayed: {exc}"
             ) from exc
         objective = scan.result.objective
         if objective is None:
             raise ProfileError(
-                f"{where}[replay] runs: {typed!r} records no objective for its scan, "
+                f"{where}[replay] runs: '{typed}' records no objective for its scan, "
                 "so its frames could not be told apart from another objective's; "
                 "run the scan again with a turret"
             )
         if not scan.result.frames:
             raise ProfileError(
-                f"{where}[replay] runs: {typed!r} holds a scan with no frame (every "
+                f"{where}[replay] runs: '{typed}' holds a scan with no frame (every "
                 "field failed): there is nothing to replay"
             )
         if objective in firsts:
             _require_one_camera(where, objective, firsts[objective], (typed, scan))
         else:
             firsts[objective] = (typed, scan)
+        # A position or a Z that is not a finite number never gets here: `ScanFrame`'s
+        # own model refuses it when the scan loads (a frame at infinity is nearer to nothing).
         for frame in scan.result.frames:
-            _require_finite(where, typed, frame)
             frames.setdefault(objective, []).append(ReplayFrame(typed, scan, frame))
     objectives: dict[str, ReplayObjective] = {}
     for name, recorded in frames.items():
@@ -219,16 +221,6 @@ def load_replay_set(profile: Profile) -> ReplaySet:
     )
 
 
-def _require_finite(where: str, typed: str, frame: ScanFrame) -> None:
-    """A frame's position and Z are numbers: a nan would sort as nearest to nothing (FM-32)."""
-    numbers = [frame.x_um, frame.y_um] + ([] if frame.z_um is None else [frame.z_um])
-    if not all(math.isfinite(n) for n in numbers):
-        raise ProfileError(
-            f"{where}[replay] runs: {typed!r}: frame {frame.name} records a position "
-            "or a Z that is not a finite number, so it cannot be placed"
-        )
-
-
 def _require_one_camera(
     where: str,
     objective: str,
@@ -246,7 +238,7 @@ def _require_one_camera(
     )
     if a.image_shape_px != b.image_shape_px or differs:
         raise ProfileError(
-            f"{where}[replay] runs: {first_run!r} and {other_run!r} both scan "
+            f"{where}[replay] runs: '{first_run}' and '{other_run}' both scan "
             f"{objective!r} with different cameras (frames of {a.image_shape_px} and "
             f"{b.image_shape_px} pixels, matrices {a.matrix_um_per_px} and "
             f"{b.matrix_um_per_px}): they are two sets, replay one of them"

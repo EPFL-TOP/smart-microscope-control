@@ -14,6 +14,7 @@ import logging
 import os
 import platform
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -641,6 +642,28 @@ def test_doctor_names_the_replay_and_its_limits(
     plain = runner.invoke(app, ["doctor", "-p", "demo"])
     assert plain.exit_code == 0, plain.output
     assert "Replay:" not in plain.output
+
+
+@pytest.mark.demo
+def test_doctor_prints_a_run_with_brackets_as_typed_and_not_as_markup(
+    replay_profile: Path, replay_set: Path, tmp_path: Path
+) -> None:
+    # FM-36: a folder named `[draft]` is not a style tag; the line is printed whole.
+    folder = tmp_path / "[draft]"
+    shutil.copytree(replay_set.parent, folder)
+    typed = (folder / "run.json").as_posix()
+    text = replay_profile.read_text(encoding="utf-8")
+    bracketed = re.sub(
+        r"^runs = .*$", lambda _: f'runs = ["{typed}"]', text, flags=re.M
+    )
+    assert bracketed != text
+    profile = tmp_path / "bracketed.toml"
+    profile.write_text(bracketed, encoding="utf-8")
+
+    result = runner.invoke(app, ["doctor", "-p", str(profile)])
+
+    assert result.exit_code == 0, result.output
+    assert f"Replay: 9 recorded frames from {typed}" in result.output
 
 
 @pytest.mark.demo
