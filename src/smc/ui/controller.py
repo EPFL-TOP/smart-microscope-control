@@ -83,6 +83,8 @@ from smc.plugins import (
 )
 from smc.plugins.api import ShownFrame
 from smc.plugins.camera_calibration.plugin import calibration_from
+from smc.plugins.cells.live import LiveCells, LiveSnapshot
+from smc.plugins.cells.plugin import CellsParams
 from smc.plugins.frames import stage_side_of_image_side
 from smc.plugins.geometry import Matrix2
 from smc.plugins.objective_offsets.algorithm import MAX_TARGETS
@@ -113,6 +115,7 @@ from smc.plugins.scan_plan.wells import parse_wells
 from smc.plugins.slots import (
     IMAGE_SIDES,
     CameraCalibration,
+    Cell,
     CellsResult,
     DensityResult,
     ImageSide,
@@ -152,6 +155,8 @@ from smc.ui.guide import (
     CALIBRATE_REUSE_ROUTED,
     CALIBRATIONS_FOLDER,
     CAPTURE_WELLS,
+    COUNT_CELLS_DRY,
+    COUNT_CELLS_UNPARSED,
     DRY_RUN_NO_FRAME,
     GOTO_ESTIMATED,
     GOTO_REFUSED_DURING_LIVE,
@@ -230,7 +235,15 @@ from smc.ui.guide import (
     walls_centres_problem,
     walls_square_wells,
 )
-from smc.ui.plate_drawing import FieldShape, MapFlips, field_shape, operator_flips
+from smc.ui.plate_drawing import (
+    MAP_CELLS_UP_TO,
+    FieldShape,
+    MapCell,
+    MapFlips,
+    field_shape,
+    operator_flips,
+    thin_cells,
+)
 from smc.ui.scan_drawing import cell_boxes
 from smc.ui.selection import AlgorithmChoice
 
@@ -245,6 +258,7 @@ __all__ = [
     "FIELD_SCAN_CHANGED",
     "JOG_WALL_MARGIN_UM",
     "KEY_PARAMS",
+    "LIVE_FINISH_TIMEOUT_S",
     "LIVE_PERIOD_S",
     "MORE_STAGE",
     "NOT_CONNECTED",
@@ -257,7 +271,9 @@ __all__ = [
     "FieldFrame",
     "HeldCalibration",
     "ImagedFrame",
+    "LiveCount",
     "LoadedPreset",
+    "MapCells",
     "OffsetsOffer",
     "OffsetsPlanView",
     "OffsetsStep",
@@ -418,6 +434,13 @@ _WAIT_SLICE_S = 0.1
 #: A live view takes a frame at most once in this many seconds: the cap is a period,
 #: so a camera slower than 10 frames a second runs at its own rate (m5 §5.1).
 LIVE_PERIOD_S = 0.1
+
+#: How long a counting scan waits, after the scan's stage, for the frames still waiting to
+#: be detected (m5 §27.2 D3), **chosen**: the backlog holds at most 64 Prime 95B frames, 54 s
+#: on the Ti2-E's CPU (§27.1), and the bound also covers a served call held longer than its
+#: own timeout until #711 gives it a deadline. A frame it cuts off is detected by ``cells``,
+#: so it costs no cell. A module attribute read at each call, so that a test sets its own.
+LIVE_FINISH_TIMEOUT_S = 120.0
 
 #: What ``stop`` says when the stand took the stop: the one wording that may be told
 #: as "stopped" (FM-117).
@@ -999,6 +1022,14 @@ class _Prepared(NamedTuple):
     planned: int | None = None
 
 
+class _Counting(NamedTuple):
+    """What a counting scan was given at the click (m5 §27.2 D2): the cells parameters, their pairs and the plan."""
+
+    params: CellsParams
+    pairs: tuple[str, ...]
+    plan: ScanPlanResult
+
+
 class _Ended(NamedTuple):
     """How a plugin's run ended: its outcome text and its record's kind, for a chain to tell (m5 §17.11.2).
 
@@ -1092,6 +1123,40 @@ class _LatestShown:
             self._dropped = False
 
 
+class _FrameListeners:
+    """Two or more ``on_frame`` callables behind one, so that one that fails does not drop the others (m5 §27.2 D6).
+
+    The runner drops an ``on_frame`` that raises for the rest of the run (m3 §25 D3): with
+    the page's frame holder and a counting worker behind one callable, a bug of either would
+    cost the other every frame. ``put`` calls each in its own ``try``; one that raises an
+    ``Exception`` is dropped for the rest of this run and logged once at WARNING by its text,
+    never the exception (FM-98), and the others go on. It holds bound methods of the holder
+    and of the worker and never of the page, so the plugin's context reaches no stand
+    (FM-92). It runs on the scan's thread and takes no lock: the list is replaced, not
+    edited, when one is dropped.
+    """
+
+    __slots__ = ("_listeners",)
+
+    def __init__(self, *listeners: Callable[[ShownFrame], None]) -> None:
+        self._listeners: tuple[Callable[[ShownFrame], None], ...] = listeners
+
+    def put(self, shown: ShownFrame) -> None:
+        """Hand ``shown`` to every listener still kept; never raises."""
+        for listener in self._listeners:
+            try:
+                listener(shown)
+            except Exception as exc:
+                self._listeners = tuple(
+                    kept for kept in self._listeners if kept is not listener
+                )
+                log.warning(
+                    "a frame listener failed (%s: %s); it gets no more frames in this run",
+                    type(exc).__name__,
+                    _one_line(exc),
+                )
+
+
 def _frame_of(shown: ShownFrame, number: int) -> Frame:
     """The page's ``Frame`` of a plugin's frame: a read-only copy, and only what was read.
 
@@ -1175,6 +1240,42 @@ class ChainStatus:
 
 
 @dataclass(frozen=True, slots=True)
+class LiveCount:
+    """The latest counting worker of the page, as a tick reads it (m5 §27.2 D5)."""
+
+    generation: int  # 1 for the page's first counting scan, then one more for each
+    started_utc: datetime
+    scanning: bool  # the scan's stage has not ended yet
+    snapshot: LiveSnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class MapCells:
+    """The cells file's cells for the map, thinned (m5 §27.2 D7)."""
+
+    cells: tuple[MapCell, ...]
+    every: int
+    total: int
+    ended_utc: datetime  # the cells record's end
+
+
+@dataclass(frozen=True, slots=True)
+class _LiveWorker:
+    """The page's latest counting worker, kept under ``_lock`` and replaced whole (m5 §27.2 D5).
+
+    The page keeps it after its activity, so that its counts stay under the scan; a later run
+    of ``scan`` replaces or drops it, and so does *Refresh*. ``snapshot()`` is never called
+    with the page's lock held (FM-70): a reader takes this holder under the lock and asks the
+    worker after it.
+    """
+
+    live: LiveCells
+    generation: int
+    started_utc: datetime
+    scanning: bool
+
+
+@dataclass(frozen=True, slots=True)
 class PageStatus:
     """The run read now, and the stand read now, or during an activity the latest stand read (m3 §15.4).
 
@@ -1206,6 +1307,10 @@ class PageStatus:
     or a read that failed): a light that reads off at rest says nothing of the frame while the
     core's auto-shutter opens it for the snap, so a calibration does not wait for it
     (``calibration_light``, m5 §18.6 D20 as amended by the review of #557).
+    ``live`` is the page's latest counting worker as read now (m5 §27.2 D5), ``None`` before
+    any, after a plain run of ``scan`` and after *Refresh*; ``live_off`` is why the latest run of
+    ``scan`` counted nothing (a dry run, cells settings that do not parse), ``""`` when it
+    counted or before any.
     """
 
     stand: str
@@ -1231,6 +1336,8 @@ class PageStatus:
     stop_segments_um: tuple[tuple[str, float], ...] = ()
     autofocus_locked: bool | None = None
     auto_shutter: bool | None = None
+    live: LiveCount | None = None
+    live_off: str = ""
 
 
 def _stop_segments_um(safety: SafetySection) -> tuple[tuple[str, float], ...]:
@@ -2347,6 +2454,14 @@ class PlatePage:
         # The newest frame a run handed (m3 §25.5): its own lock, taken inside
         # ``_lock`` and never around it.
         self._shown = _LatestShown()
+        # The cells counted as the scan goes (m5 §27.2 D5), under ``_lock``: the latest worker,
+        # the last generation given (a new counting scan takes the next), why the latest run of
+        # ``scan`` counted nothing, and the cells file's cells for the map, keyed by the cells
+        # record's end and read once for every session (D7, FM-151).
+        self._live_worker: _LiveWorker | None = None
+        self._live_generation = 0
+        self._live_off = ""
+        self._map_cells: MapCells | None = None
         self._queue: queue.SimpleQueue[Progress] = queue.SimpleQueue()
         self._worker: threading.Thread | None = None
         # The event of the live this page started, to tell it from any other activity
@@ -3411,6 +3526,7 @@ class PlatePage:
         *,
         resume: bool = False,
         afresh: bool = False,
+        count_cells: Sequence[str] | None = None,
     ) -> None:
         """Run ``plugin`` with ``key=value`` strings, as ``smc run`` would, in one worker thread.
 
@@ -3436,15 +3552,26 @@ class PlatePage:
         one. The Scan screen's *Start again* passes it on its second click, and nothing else
         in the page does (FM-172).
 
+        ``count_cells`` (the cells pairs *Run all that are left* would give ``cells`` now) makes
+        a run of ``scan`` count the cells as it goes (m5 §27.2 D3): a worker beside the scan,
+        its finish, then ``cells`` with the same pairs, as one activity. The pairs are parsed
+        here, at the click; in a dry run, or when they do not parse, the scan runs without
+        counting and ``status().live_off`` says why (D1, D2). ``None`` is a plain run, and a
+        plain run of ``scan`` drops the page's latest worker (D5).
+
         Raises:
-            ValueError: ``resume`` and ``afresh`` together, before anything is read or
-                started.
+            ValueError: ``resume`` and ``afresh`` together, or ``count_cells`` for a plugin
+                that is not ``scan``, before anything is read or started.
             RuntimeError: A run is going (``<plugin> is running``), or the page is
                 closed.
         """
         if resume and afresh:
             raise ValueError(
                 f"{plugin}: continue the checkpoint or start afresh, not both"
+            )
+        if count_cells is not None and plugin != "scan":
+            raise ValueError(
+                f"{plugin}: the cells are counted as a scan goes, not during {plugin}"
             )
         self._refuse_if_busy()
         # Read at the click, not when the worker starts: the preset the operator
@@ -3456,14 +3583,166 @@ class PlatePage:
             self._set_outcome(prepared)
             return
         entry, parsed, planned = prepared
-        self._start_activity(
-            plugin,
-            lambda event: (
-                self._run_plugin(
-                    plugin, entry, parsed, event, preset, resume=resume, planned=planned
-                ).outcome
-            ),
+        counting: _Counting | str | None = None
+        if count_cells is not None:
+            counting = self._counting(count_cells)
+        if isinstance(counting, _Counting):
+            self._start_activity(
+                plugin,
+                lambda event: self._count_as_it_scans(
+                    counting, entry, parsed, event, preset, resume, planned
+                ),
+            )
+            return
+        # A plain run of the scan, or one that cannot count: the worker of the last
+        # counting scan goes with the record it counted (FM-244), and ``live_off`` says
+        # why this one counts nothing.
+        off = "" if counting is None else counting
+
+        def body(event: threading.Event) -> str:
+            if plugin == "scan":
+                with self._lock:
+                    self._live_worker = None
+                    self._live_off = off
+            return self._run_plugin(
+                plugin, entry, parsed, event, preset, resume=resume, planned=planned
+            ).outcome
+
+        self._start_activity(plugin, body)
+
+    def _counting(self, pairs: Sequence[str]) -> _Counting | str:
+        """What a counting scan needs, read at the click, or why this scan counts nothing (m5 §27.2 D2).
+
+        The pairs are parsed once with ``CellsParams``; the same pairs go to the ``cells``
+        stage after the scan, so that the worker's lines carry the identity and the threshold
+        that stage compares. The plan is the one the scan reads, read now. A dry run takes no
+        frame (``COUNT_CELLS_DRY``); pairs that do not parse are never a refusal of the scan
+        (``COUNT_CELLS_UNPARSED``). Never raises for the pairs (FM-113): a validator is code
+        nobody here reviewed, and what it raises is the line, the text only (FM-98).
+        """
+        if self._dry_run:
+            return COUNT_CELLS_DRY
+        given = tuple(pairs)
+        try:
+            params = parse_params(CellsParams, given)
+        except Exception as exc:
+            error = (
+                "; ".join(" ".join(p.split()) for p in exc.problems)
+                if isinstance(exc, ParamsError) and exc.problems
+                else f"{type(exc).__name__}: {_one_line(exc)}"
+            )
+            return COUNT_CELLS_UNPARSED.format(error=error)
+        doc, unreadable = self._document()
+        record = None if unreadable is not None else doc.provider("scan-plan")
+        plan = None if record is None else _scan_plan_of(record)
+        if plan is None:
+            # ``check_ready`` passed the scan's plan a moment ago; a document changed in
+            # between (another tab, a terminal) is said, never raised (Beyond the plan).
+            return (
+                "Cells are not counted as the scan goes: the scan plan could not be "
+                "read."
+            )
+        return _Counting(params=params, pairs=given, plan=plan)
+
+    def _counting_listeners(self, live: LiveCells) -> _FrameListeners:
+        """The ``on_frame`` of a counting scan: the page's frame holder, then the worker (m5 §27.2 D6).
+
+        Two bound methods, of the holder and of the worker, never of the page (FM-92).
+        """
+        return _FrameListeners(self._shown.put, live.put)
+
+    def _count_as_it_scans(
+        self,
+        counting: _Counting,
+        entry: PluginEntry,
+        parsed: PluginParams,
+        event: threading.Event,
+        preset: str | None,
+        resume: bool,
+        planned: int | None,
+    ) -> str:
+        """The counting scan's body, on the worker: the scan, the finish, then ``cells`` (m5 §27.2 D3, D4).
+
+        1. A worker beside the scan, kept as the page's latest, with the next generation.
+        2. The scan as today, its frames handed to the page's holder and to the worker.
+        3. Whatever the scan did, in a ``finally``: the activity becomes ``cells`` (the strip
+           and a STOP name the counting from here, and a STOP during the finish is not a scan
+           stopped), then ``finish()``, always with its bound, which closes the worker's store.
+        4. Only when the scan ended ``done`` and STOP was not pressed: ``cells`` with the same
+           pairs and the scan's preset, a refusal said and never raised.
+
+        A STOP that ended the scan is noted for the scan **before** the activity is named
+        ``cells``: ``_work`` notes it for the activity going when it ends, which is ``cells``
+        by then, and the Scan screen must still say the scan was stopped (FM-64, #716's second
+        criterion). The page's lock is held for its own fields only, never across the worker's
+        calls (FM-70).
+        """
+        with self._lock:
+            self._live_generation += 1
+            generation = self._live_generation
+            self._live_worker = None
+            self._live_off = ""
+        live = LiveCells(self.run_doc.parent, counting.plan, counting.params)
+        holder = _LiveWorker(
+            live=live,
+            generation=generation,
+            started_utc=datetime.now(timezone.utc),
+            scanning=True,
         )
+        with self._lock:
+            self._live_worker = holder
+        scan = _Ended("Scan failed: it did not start", "failed")
+        try:
+            live.start()
+            scan = self._run_plugin(
+                "scan",
+                entry,
+                parsed,
+                event,
+                preset,
+                resume=resume,
+                planned=planned,
+                on_frame=self._counting_listeners(live).put,
+            )
+        finally:
+            with self._lock:
+                if self._live_worker is holder:
+                    self._live_worker = replace(holder, scanning=False)
+                if event.is_set():
+                    self._stopped_activity.add("scan")
+            self._begin_tool("cells", event)
+            with self._lock:
+                # ``_begin_tool`` drops the progress, which is the tool before's in a chain. Here
+                # the Scan screen keeps the scan's last report through the finish and after a
+                # STOP, as a scan that does not count keeps it (Beyond the plan): ``cells``'
+                # first report replaces it.
+                if self._progress is None:
+                    self._progress = self._reported.get("scan")
+            try:
+                live.finish(timeout_s=LIVE_FINISH_TIMEOUT_S, stop=event)
+            except Exception as exc:
+                # The worker's own bug: the frames are `cells`' to detect after the scan, and
+                # the scan's outcome is kept. The text only (FM-98).
+                log.warning(
+                    "cells during the scan: the finish failed (%s: %s)",
+                    type(exc).__name__,
+                    _one_line(exc),
+                )
+        outcome = scan.outcome
+        if scan.status != "done":
+            return outcome
+        if event.is_set():
+            return (
+                f"{outcome}; the cells were not counted to the end (STOP): run Count "
+                f"the cells on the Results screen"
+            )
+        prepared = self._prepare("cells", counting.pairs)
+        if isinstance(prepared, str):
+            return f"{outcome}; {prepared}"
+        cells = self._run_plugin(
+            "cells", prepared.entry, prepared.parsed, event, preset
+        )
+        return f"{outcome}; {cells.outcome}"
 
     def _prepare(
         self,
@@ -4129,6 +4408,7 @@ class PlatePage:
         resume: bool = False,
         planned: int | None = None,
         doc_path: Path | None = None,
+        on_frame: Callable[[ShownFrame], None] | None = None,
     ) -> _Ended:
         """A plugin's run on the worker: its outcome as text, and whether it ended done, stopped or failed.
 
@@ -4147,9 +4427,21 @@ class PlatePage:
         the page keeps about **its** document's records, the attempt the Scan screen counts
         over (FM-244) and the plate's follow-up, is not touched for it. Its outcome is the
         tool's own, and the block's account of it is the list of the documents it holds.
+
+        ``on_frame`` is what the runner hands the plugin's frames to: ``self._shown.put`` when
+        ``None``, as for every run but a counting scan's, whose ``_FrameListeners`` also feeds
+        its worker (m5 §27.2 D6).
         """
         ended = self._run_plugin_once(
-            plugin, entry, parsed, event, preset, resume, planned, doc_path
+            plugin,
+            entry,
+            parsed,
+            event,
+            preset,
+            resume,
+            planned,
+            doc_path,
+            on_frame=on_frame,
         )
         if doc_path is None:
             self._note_attempt(plugin)
@@ -4339,6 +4631,8 @@ class PlatePage:
         resume: bool = False,
         planned: int | None = None,
         doc_path: Path | None = None,
+        *,
+        on_frame: Callable[[ShownFrame], None] | None = None,
     ) -> _Ended:
         """``_run_plugin`` without what it does after the run: the run and its outcome.
 
@@ -4374,9 +4668,9 @@ class PlatePage:
                 stop=event,
                 plugin_version=entry.version,
                 preset=preset,
-                # The holder's method, never the page's: the context must not
-                # reach the stand (FM-92).
-                on_frame=self._shown.put,
+                # The holder's method (or listeners of the holder and a worker), never
+                # the page's: the context must not reach the stand (FM-92).
+                on_frame=self._shown.put if on_frame is None else on_frame,
             )
         except RunDocumentError as exc:
             line = _one_line(exc)
@@ -5443,8 +5737,22 @@ class PlatePage:
             goto_answer = self._goto_answer
             clock = self._clock()
             chain = self._chain
+            worker = self._live_worker
+            live_off = self._live_off
             if running is not None:
                 served, start = self._served_stand_read(time.monotonic())
+        # The worker's snapshot after the page's lock is released: never one lock inside
+        # the other (FM-70, m5 §27.2 D5).
+        live = (
+            None
+            if worker is None
+            else LiveCount(
+                generation=worker.generation,
+                started_utc=worker.started_utc,
+                scanning=worker.scanning,
+                snapshot=worker.live.snapshot(),
+            )
+        )
         stand = self._profile.microscope.name
         stop_refused = tuple(
             role.value for role in self._profile.safety.stop_refused_by
@@ -5481,7 +5789,64 @@ class PlatePage:
             goto_answer=goto_answer,
             stop_segments_um=stop_segments_um,
             autofocus_locked=read.autofocus_locked,
+            live=live,
+            live_off=live_off,
         )
+
+    def live_cells_since(
+        self, generation: int, index: int
+    ) -> tuple[tuple[Cell, ...], int]:
+        """``LiveCells.cells_since(index)`` of the worker of ``generation``; ``((), index)`` for another (m5 §27.2 D7).
+
+        The worker is taken under the page's lock and asked after it (FM-70). Its cells are
+        in stage µm and **not merged across fields**: a cell two fields saw is there twice
+        until ``cells`` merges it. The tick streams them, the new ones only (FM-145).
+        """
+        with self._lock:
+            worker = self._live_worker
+        if worker is None or worker.generation != generation:
+            return (), index
+        return worker.live.cells_since(index)
+
+    def map_cells(self) -> MapCells | None:
+        """D7: ``None`` when ``cells`` is not usable; read once per record, for a redraw.
+
+        The run document is read and its usable ``cells`` record taken; the cells file is read
+        only when that record's end is not the one kept, and the cells are thinned to every
+        k-th over ``MAP_CELLS_UP_TO``. The result is kept under the page's lock and shared by
+        every session (FM-151); the file is never read on a tick (FM-145). A file that cannot
+        be read is no cells for the map, never an exception: it is data (FM-125), and the
+        Results screen says what is wrong with it.
+        """
+        doc, unreadable = self._document()
+        if unreadable is not None:
+            return None
+        record = doc.provider("cells")
+        if record is None or self._unusable(doc, "cells") is not None:
+            return None
+        ended = record.finished_utc
+        if ended is None:
+            return None
+        with self._lock:
+            kept = self._map_cells
+        if kept is not None and kept.ended_utc == ended:
+            return kept
+        problems: list[str] = []
+        result: CellsResult | None = self._slot(doc, "cells", CellsResult, problems)
+        if result is None:
+            return None
+        try:
+            cells = load_cells(self.run_doc.parent, result)
+        except ValueError as exc:
+            log.info("the map shows no cells: %s", _one_line(exc))
+            return None
+        thinned, every = thin_cells(
+            [MapCell(cell.x_um, cell.y_um) for cell in cells], MAP_CELLS_UP_TO
+        )
+        found = MapCells(cells=thinned, every=every, total=len(cells), ended_utc=ended)
+        with self._lock:
+            self._map_cells = found
+        return found
 
     def _read_stand(self) -> _StandRead:
         """Read the stand once, as ``status()`` shows it (m3 §15.4 D2).
@@ -5814,12 +6179,17 @@ class PlatePage:
         from a terminal and the page refreshed. Only the *Refresh* button calls
         this: ``view()``'s redraw is also what the end of a run triggers, and must
         not drop the outcome it is about to show. The stop note is not touched.
+
+        The counts of the last counting scan go with it (m5 §27.2 D5, FM-244): the worker and
+        ``live_off`` are dropped, and the Scan screen says nothing of them until the next scan.
         """
         with self._lock:
             if self._current_run is None:
                 self._outcome = None
                 self._goto = ""
                 self._goto_answer = None
+                self._live_worker = None
+                self._live_off = ""
 
     # --- the view ---------------------------------------------------------------
 
