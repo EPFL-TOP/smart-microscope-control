@@ -82,7 +82,7 @@ from smc.plugins import (
     run_plugin,
 )
 from smc.plugins.api import ShownFrame
-from smc.plugins.camera_calibration.plugin import calibration_from
+from smc.plugins.camera_calibration.plugin import calibration_dated
 from smc.plugins.cells.live import LiveCells, LiveSnapshot
 from smc.plugins.cells.plugin import CellsParams
 from smc.plugins.frames import stage_side_of_image_side
@@ -765,8 +765,10 @@ class CalibrationRead:
     """One line of the block's field, read: the document the typed path names (m5 §18.3).
 
     ``path`` is as typed, never resolved (FM-24, FM-50). ``objective`` and ``measured`` are the
-    document's camera calibration's (``calibration_from``: the objective it was done with and
-    the record's time to the second, or ``at an unknown time``); ``problem`` is why the
+    document's camera calibration's (``calibration_dated``: the objective it was done with and
+    the time of the measurement to the second, through any chain of reuses, or ``at an unknown
+    time``); ``reused`` is the time of the copy when a reuse made the document, ``None`` for a
+    measurement (#735); ``problem`` is why the
     document cannot be used, in the tool's words, and then ``objective`` is ``None`` and
     ``measured`` is empty. ``notes`` are the calibration's own ``assumed`` lines, each on one
     line and cut at the card's bound, at most the card's count (m5 §18.6 D15); a read that
@@ -785,6 +787,7 @@ class CalibrationRead:
     notes: tuple[str, ...] = ()
     image_shape_px: tuple[int, int] | None = None
     numbers: CalibrationNumbers | None = None
+    reused: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1633,7 +1636,7 @@ def _offsets_of(record: StageRecord) -> ObjectiveOffsetsResult | None:
 def _read_calibration(path: str, *, profile: str, dry_run: bool) -> CalibrationRead:
     """The calibration document ``path`` names, read as the tool reads it, or why it cannot be (m5 §18.3).
 
-    A typed path is data, and so is the file it names (FM-125, FM-98): ``calibration_from``
+    A typed path is data, and so is the file it names (FM-125, FM-98): ``calibration_dated``
     raises ``PluginRunError`` with the tool's words for a missing file, one that is not JSON, a
     document with no usable calibration; any other error of reading it (a folder is refused by
     the document, but a name the OS refuses, a permission, a file too large) is a text for the
@@ -1641,7 +1644,7 @@ def _read_calibration(path: str, *, profile: str, dry_run: bool) -> CalibrationR
     """
     problem = ""
     try:
-        found, measured = calibration_from(
+        dated = calibration_dated(
             "objective-offsets", Path(path), profile=profile, dry_run=dry_run
         )
     except PluginRunError as exc:
@@ -1650,17 +1653,19 @@ def _read_calibration(path: str, *, profile: str, dry_run: bool) -> CalibrationR
         problem = f"{path}: {type(exc).__name__}: {_one_line(exc)}"
     if problem:
         return CalibrationRead(path, None, "", _flat(problem))
+    found = dated.calibration
     if found.objective is None or not found.objective.strip():
         # A calibration made at an empty turret position holds a blank label: no objective to turn to.
         return CalibrationRead(path, None, "", offsets_no_objective(path))
     return CalibrationRead(
         path,
         found.objective,
-        measured,
+        dated.measured,
         None,
         _calibration_notes(found),
         found.image_shape_px,
         _numbers_of(found),
+        dated.reused,
     )
 
 
@@ -1902,7 +1907,7 @@ def plan_calibration(
         )
     return PlanCalibration(
         path=Path(read.path).absolute(),
-        note=plan_calibration_used(objective, file, read.measured),
+        note=plan_calibration_used(objective, file, read.measured, read.reused),
     )
 
 

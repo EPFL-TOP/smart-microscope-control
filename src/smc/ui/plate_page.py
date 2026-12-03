@@ -3597,7 +3597,9 @@ class PlatePageView:
             self.calibration_reads_text,
             "\n".join(
                 read.problem
-                or calibration_read_line(read.path, read.objective, read.measured)
+                or calibration_read_line(
+                    read.path, read.objective, read.measured, read.reused
+                )
                 for read in step.reads
             )
             if typed
@@ -5127,6 +5129,7 @@ class PlatePageView:
                     read.problem,
                     plate_objective=plate_objective,
                     at_position=at_position,
+                    reused=read.reused,
                 )
             )
             # A document that is not its position's names no objective (D21): the objective its

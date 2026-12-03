@@ -1536,13 +1536,13 @@ def test_offsets_step_opens_no_file_while_an_activity_goes(
     _seed_plate(run_doc)
     forty = _document(tmp_path, FORTY, seed_camera_calibration)
     opened: list[Path] = []
-    real = controller_module.calibration_from
+    real = controller_module.calibration_dated
 
     def spy(stage: str, path: Path, **kwargs: Any) -> Any:
         opened.append(path)
         return real(stage, path, **kwargs)
 
-    monkeypatch.setattr(controller_module, "calibration_from", spy)
+    monkeypatch.setattr(controller_module, "calibration_dated", spy)
     page = _stub_page(fake_microscope, run_doc)
     try:
         page.run("slow", [])
