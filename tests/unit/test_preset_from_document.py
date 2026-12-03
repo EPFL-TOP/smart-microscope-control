@@ -550,6 +550,7 @@ CASES: dict[str, list[dict[str, Any]]] = {
             "autofocus": "off",
             "check_plate": False,
             "max_plate_shift_um": 40.0,
+            "check_start_plane": False,
             "max_failed_in_row": 2,
             "max_unlocked_in_row": 3,
             "landing_tolerance": 0.1,

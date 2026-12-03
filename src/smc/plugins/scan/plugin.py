@@ -49,6 +49,11 @@ keep a night's scan from producing frames nobody can trust:
   carry over every well's wall with no guard (m2 §12.2 D2, FM-223), and the
   scan does not switch it off for an operator who may have meant
   ``if-engaged``. That one read is all ``off`` makes of it.
+* **A start plane above the glass is refused before anything moves** (m3 §29).
+  At an objective whose glass plane the profile's ``[focus_plane]`` puts under the
+  registration objective's focus, a start Z above the Z ``plate-walls`` ran at is
+  refused, by its sign only, with the way past it; at or under it the scan runs and
+  says that the plane is not proven the glass's. One Z is read, none is moved to.
 * **Nothing moves to put something back** (FM-88): no Z move, no turret turn,
   no return to a start position, no ``finally`` that moves.
 """
@@ -115,6 +120,7 @@ from smc.plugins.cell_focus.loop import (
     switch_off_for_sweep,
 )
 from smc.plugins.errors import PluginRunError, UpstreamError
+from smc.plugins.objectives import start_plane
 from smc.plugins.plate_check.algorithm import DEFAULT_MAX_SHIFT_UM
 from smc.plugins.plate_check.loop import (
     CheckSetup,
@@ -243,6 +249,15 @@ class ScanParams(PluginParams):
         gt=0.0,
         le=500.0,
         description="How far a checked well may lie from its registered centre, in µm.",
+    )
+    check_start_plane: bool = Field(
+        True,
+        description=(
+            "Before anything moves, at an objective whose glass plane the profile's "
+            "[focus_plane] puts under the registration objective's focus, refuse a "
+            "start Z above the Z plate-walls ran at (m3 §29): at the Ti2-E the plane "
+            "above it held floating objects (#731)."
+        ),
     )
     max_failed_in_row: int = Field(
         3,
@@ -668,6 +683,11 @@ class ScanPlugin:
         groups = wells_to_scan(plan.wells, plan.fields, set(wells_done))
         total = sum(len(fields) for _, fields in groups)
         _check_disk(ctx, camera, plan, total)
+        # Before anything moves, a dry run included: it only reads one Z (m3 §29
+        # D5). After §8's checks and the resume refusal, before §21.6's.
+        start_plane_line = _check_start_plane(
+            ctx, microscope, plan, params, resumed_map=resumed_map is not None
+        )
 
         z_stage = microscope.get(ZStage)
         af = stand.autofocus
@@ -1130,6 +1150,10 @@ class ScanPlugin:
                 assumed.append(unsaved)
         elif check_skipped is not None:
             assumed.append(check_skipped)
+        if start_plane_line is not None:
+            # After the plate's lines, before the focus step's (m3 §29.6): what the
+            # frames' Z rests on, said whether the plane was compared or not.
+            assumed.append(start_plane_line)
         if focus.off_by_focus and af is not None and not ctx.dry_run:
             # The last field's step left the autofocus off and no next field
             # locks it: one engage, on a normal end only (a failure or a stop
@@ -1412,6 +1436,118 @@ def _check_the_plate(
         raise
     left_off = AUTOFOCUS_LEFT_OFF if switched_off else ""
     raise PluginRunError(_NAME, reason + way_past + left_off)
+
+
+def _check_start_plane(
+    ctx: RunContext,
+    microscope: Microscope,
+    plan: ScanPlanResult,
+    params: ScanParams,
+    *,
+    resumed_map: bool,
+) -> str | None:
+    """Refuse a start Z above the Z the registration ran at, where the profile says its glass plane lies under it (m3 §29.6).
+
+    At the Ti2-E the operator focused the 40x on a plane 47 µm above the cells on
+    the glass, and the scan, its route and its NIS list were taken there (#731).
+    Returns the line for ``assumed`` (``None``: nothing to say) and raises the
+    refusal; it reads one Z and moves nothing, so it runs in a dry run too. In this
+    order, each skip a line logged once at WARNING:
+
+    1. The plan has no objective, or is at the registration's, or the profile's
+       ``glass_under_focus_of`` is empty: nothing, no line (the demo's and the
+       Zeiss's results read as before).
+    2. ``check_start_plane`` is false.
+    3. A ``map`` scan resumed from its checkpoint: its fields' Z come from the map
+       and the anchor its first attempt read, and Z may now lie on a sweep plane
+       (§21.12 D18). No Z is read.
+    4. The stand has no focus drive.
+    5. The plate is not usable: its record cannot be read (the plate check refuses
+       it on its own terms, §27.5: this is a line, not a refusal), it was not read,
+       or it is not the registration the plan was made from.
+    6. The Z read now. Its errors pass as §8's reads do; one that is not a number
+       is refused (FM-104).
+    7. ``start_plane``: above is refused, otherwise its text is the line.
+
+    Raises:
+        PluginRunError: The start lies above the registration's focus, or Z reads
+            as no number (nothing moved).
+        HardwareError: The focus drive could not be read; it passes unchanged, and
+            a halt or a stop with it (FM-64).
+    """
+    under_focus_of = microscope.profile.focus_plane.glass_under_focus_of
+    if (
+        plan.objective is None
+        or plan.objective == plan.plate_objective
+        or not under_focus_of
+    ):
+        return None
+    if not params.check_start_plane:
+        return _start_plane_skipped(
+            "the start plane was not checked against the registration's focus "
+            "(check_start_plane=false)"
+        )
+    if resumed_map:
+        return _start_plane_skipped(
+            "the start plane was not checked: a resumed map scan keeps the anchor "
+            "its first attempt read (m3 §21.12 D18)"
+        )
+    z_stage = microscope.get(ZStage)
+    if z_stage is None:
+        return _start_plane_skipped(
+            "the start plane was not checked: this stand has no focus drive"
+        )
+    unreadable: str | None = None
+    plate: PlateResult | None = None
+    try:
+        plate = ctx.upstream_or_none("plate", PlateResult)
+    except UpstreamError as exc:
+        unreadable = exc.reason
+    if unreadable is not None:
+        return _start_plane_skipped(
+            "the start plane was not checked: the plate record cannot be read "
+            f"({unreadable})"
+        )
+    if plate is None:
+        return _start_plane_skipped(
+            f"the start plane was not checked: plate not read: "
+            f"{ctx.why_not_read('plate')}"
+        )
+    if plate.objective != plan.plate_objective:
+        return _start_plane_skipped(
+            "the start plane was not checked: the plan was made from a registration "
+            f"under {objective_text(plan.plate_objective)}, the plate record is "
+            f"under {objective_text(plate.objective)}"
+        )
+    z_um = z_stage.position_um()
+    if not math.isfinite(z_um):
+        raise PluginRunError(
+            _NAME,
+            f"the focus drive read Z {z_um} µm before the scan: not a number; "
+            "nothing moved",
+        )
+    plane = start_plane(under_focus_of, plate, plan.objective, z_um)
+    if plane is None:
+        return None
+    if plane.above:
+        raise PluginRunError(
+            _NAME,
+            f"{plane.text()}; nothing moved: lower Z under the glass, focus up to "
+            "the first sharp plane and run scan again, or run it with "
+            "check_start_plane=false if this plane is the one meant",
+        )
+    line = plane.text()
+    if plane.why_not is None:
+        _LOG.info("%s", line)
+    else:
+        _LOG.warning("%s", line)
+    return line
+
+
+def _start_plane_skipped(line: str) -> str:
+    """``line`` logged once at WARNING, and handed back for ``assumed``."""
+    _LOG.warning("%s", line)
+    return line
 
 
 def _resume(
