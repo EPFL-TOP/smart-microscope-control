@@ -39,6 +39,19 @@
   (ADR-0011, #686). **The present page stays, as the bench** where the
   project tests live and keeps learning: fluorescence, time lapse,
   segmentation, live decisions, a DMD (#743).
+- **The owner's list** (2026-12-03, on this record's PR): the tool guides
+  the user through steps done one after the other, that cannot be missed.
+  It must fix the plate on the screen to the plate on the stage, simplify
+  the camera calibration (a scan that looks for fields on which it
+  works), register the plate without asking for wells (the plate lies
+  close to the assumed one), lay out the fields simply with a ring that
+  avoids the well's centre and its glued edge, detect while scanning,
+  scan several wells at the 40× (and focus in each), show the scanned
+  wells stitched with their cells (single, doublet, debris) and their
+  density, choose the route by density and doublets (some experiments
+  need doublets first), and merge wells into one NIS list. A calibration
+  too old is redone by an expert. 20 min is right for a whole well, 15 is
+  the aim, with few interventions.
 - **What the page is.** `smc ui plate` serves one route (`/`) from one
   process. A process-wide controller (`smc.ui.controller.PlatePage`, about
   8 400 lines) holds the stand between Connect and Disconnect, runs one
@@ -101,22 +114,72 @@
   both pages; STOP on either stops it; a result of the recipe is a record
   of the run document that the bench shows, and the reverse.
 
-### One fixed recipe
+### One guided recipe, one step after the other
 
-- **The recipe is the chain that session 7 proved**: the stand ready (its
-  calibrations reused and checked), the plate (its type, the way it lies,
-  its registration), the wells, the scan with the cells counted as it goes,
-  the route, the export to NIS. Which plugins, objectives and parameters
-  make each step is the plan's (#733); the order is fixed.
+- **The tool leads the operator through its steps in order**, one at a
+  time, so that a step cannot be missed or done wrong. A step asks one
+  thing of the operator, checks what was done, and only then opens the
+  next one. The operator can go back to redo a step, never skip ahead. This
+  is the opposite of the bench's free steps (m5 §17.2 D2), on purpose: the
+  bench is for people who know the stand, the tool for those who do not.
+- **The recipe is the chain that session 7 proved**: the stand ready, the
+  plate on the stage and registered, the wells and their fields, the scan
+  at the 40× with the cells counted as it goes, the cells reviewed, the
+  route, the export to NIS. Which plugins, objectives and parameters make
+  each step is the plan's (#733); the order is fixed.
 - **The recipe is data in a pure module**, tested without a browser and
   run end to end on the demo stand: its steps, the plugins of each, their
-  defaults (from the profile's suggestions and the preset), and what is
-  reused. Every step is a plugin run with its record and its command, as
-  on the bench. A command for the whole recipe is not required: the plate
-  on the stage and the focus by eye need the operator.
+  defaults (from the profile's suggestions and the preset), the check that
+  closes each step, and what is reused. Every step is a plugin run with its
+  record and its command, as on the bench. A command for the whole recipe
+  is not required: the plate on the stage needs the operator.
 - **One recipe, not a recipe engine.** A second workflow (a time lapse, a
   fluorescence scan) enters the tool through its own decision, not through
   a file format of recipes.
+
+### What the recipe must do (the owner, 2026-12-03)
+
+How each is built is the plan's; that the tool does it is decided here.
+
+1. **The plate on the screen is the plate on the stage.** The map is drawn
+   as the operator sees the plate from their place at the stand (#750),
+   and the way the plate is put on the stage is fixed per stand, in its
+   profile. The tool shows how to put it (where A1 goes); the operator
+   puts it so and confirms, and is not asked which way it lies.
+2. **The camera calibration needs no field chosen by hand.** smc searches
+   the plate for fields on which the calibration succeeds (at the 40×, a
+   field of 2 cells failed in session 7) and calibrates there. The
+   calibration is kept per stand and objective (below), so the operator
+   meets it only when it must be redone.
+3. **The registration needs no well chosen and no centring.** The plate on
+   the stage lies close to the pose the holder predicts (the registered
+   centres were 110 to 190 µm from it in session 7), so smc knows where it
+   is: it chooses the wells it measures, focuses, registers and shows the
+   residual. The operator chooses nothing for it.
+4. **The fields are laid out simply**, in the wells the operator clicks,
+   with two options: **avoid the centre** of the well and **avoid the
+   edge**, where the glue is, so that the fields fill a ring. Both are
+   distances in µm with defaults from the profile, and the fields are drawn
+   on the map before the scan.
+5. **Detection runs while the scan goes**, asynchronous (ADR-0011,
+   `LiveCells`): the cells appear as the frames arrive, and a slow or
+   absent model never holds the scan.
+6. **Several wells are scanned at the 40× in one run.** smc finds the
+   focus in each well without the operator. How (the PFS locked again per
+   well, a focus measured per well, the registration's focus map) is the
+   open design question of this list; the plan answers it, with a
+   hardware session if it needs one (#742).
+7. **The scanned wells are seen stitched, with their cells**: each cell
+   drawn by its class (single, doublet, debris) and the density of each
+   well, so that the operator judges the wells before choosing the route.
+8. **The route is chosen with a few controls**: the cell density, the
+   number of doublets, and which class goes first, since some experiments
+   need doublets and pick them first. The selector behind these controls
+   lives in `smc.selection`, on the analysis track: it is asked for there
+   by an issue (ADR-0010 rule 2), and the tool's controls are the stand
+   track's.
+9. **One list for NIS over several wells**: the wanted fields of every
+   scanned well merged into one position list, in the route's order.
 
 ### What is reused by default
 
@@ -129,23 +192,30 @@
 - **A reuse is checked, not trusted.** Before the recipe uses a kept
   calibration, a short check on the plate tells whether it still holds;
   the check must catch a turn of the camera like that of sessions 5 to 6
-  (0.9°), and must not need a dense field. A failed check asks for a new
-  measurement and says why. What the check measures is the plan's.
-- **A registration needs no centring.** The tool registers the plate from
-  the holder's estimated centres with one focus, and refines it from
-  images if the plan shows that is needed; the operator does not centre
-  wells by eye. The plugin work this asks for is the stand track's, issue
-  by issue.
+  (0.9°), and must not need a dense field. What the check measures is the
+  plan's.
+- **A kept measurement has an age limit**, per kind, in the profile.
+  Past it, or after a failed check, the tool does not go on with it: it
+  says that an expert must redo it, and why.
+
+### The operator and the expert
+
+- **The operator** runs the tool and needs to know nothing of the stand.
+- **The expert** (the owner, or someone the owner trained) keeps the
+  stand's measurements, redoes a calibration that is too old or failed its
+  check, and works on the bench. A step the operator cannot do right is
+  the expert's, and the tool names it so rather than letting the operator
+  try.
 
 ### Failures say what to do next
 
 - **A failure on the tool names one next action** in the operator's words:
-  retry, use the kept value, choose another well, or open the bench at the
-  step that failed. The tool never asks for a console. The bench is the
-  fallback, and the run document carries the operator back to the tool
-  where they left it.
-- **Detection follows ADR-0011**: asynchronous during the scan; a model
-  that does not answer marks frames as missed and never stops the scan.
+  retry, choose another well, or call an expert for this step. The tool
+  never asks for a console. The bench is the expert's fallback, in the
+  same process and on the same run document, which carries the operator
+  back to the tool where they left it.
+- **Detection follows ADR-0011**: a model that does not answer marks frames
+  as missed and never stops the scan; `cells` finishes them after.
 
 ### What enters the tool
 
@@ -157,10 +227,14 @@
 
 ### The time budget
 
-- **About 20 min from the plate on the stage to the list in NIS**, with
-  the stand's calibrations kept (the aim of the demo procedure of
-  2026-12-02). The tool's run document records the stamps that measure it,
-  and each hardware session reports the time against the budget.
+- **20 min from the plate on the stage to the list in NIS, for a whole well
+  scanned at the 40×; the aim is 15** (the owner, 2026-12-03), with the
+  stand's measurements kept. The recipe runs by itself between the
+  operator's few actions (the plate on the stage, the wells clicked, the
+  route's choices), and the count of those actions is a measure as much as
+  the minutes. The tool's run document records the stamps and the
+  operator's actions, and each hardware session reports both against the
+  budget.
 
 ## Alternatives considered
 
@@ -203,14 +277,19 @@
   `smc.ui` and must change nothing of the bench (the bench's tests and
   `/ui-check` are its proof); a kept measurement of the stand is state
   outside the run folder, which a failed check must be able to override.
-- **What the plan of #733 designs**, each as an issue of the stand track:
-  the stand session out of the controller; the store of the stand's
-  measurements and the reuse's check; the registration with no centring
-  (a plugin change, m3); the tool's page and its screens (the live frame
-  large, the stage in the well, the cells, the route), read with #719;
-  how the tool starts a new run folder for the next plate without
-  restarting the server; `/ui-check` states for the tool; `docs/ui/`
-  pages for the tool, and the service note's routes.
+- **What the plan of #733 designs**, each as an issue: the stand session
+  out of the controller; the store of the stand's measurements, its age
+  limits and the reuse's check; the calibration's search for a field that
+  works and the registration that chooses its own wells (plugin changes,
+  m3); the fields in a ring; the focus in each well at the 40×; the
+  stitched wells with their cells by class; the route's controls and, on
+  the analysis track, the selector with a class first; one NIS list over
+  several wells (#723 is its neighbour); the tool's page and its steps in
+  order (the live frame large, the stage in the well, the cells, the
+  route), read with #719; how the tool starts a new run folder for the
+  next plate without restarting the server; `/ui-check` states for the
+  tool; `docs/ui/` pages for the tool, and the service note's routes. The
+  plan may split this list over more than one design PR.
 - **#431's guided screens stay on the bench.** Whether the bench keeps
   them once the tool is used at the stand is decided after the sessions
   that use it.
