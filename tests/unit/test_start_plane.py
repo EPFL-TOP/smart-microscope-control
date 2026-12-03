@@ -16,7 +16,7 @@ import math
 import pytest
 
 from smc.hardware.capabilities import ObjectiveOffset
-from smc.plugins.objectives import plate_for_objective
+from smc.plugins.objectives import StartPlane, plate_for_objective, start_plane
 from smc.plugins.slots import PlateResult
 
 FOUR = "1-Plan Fluor 4x"
@@ -126,3 +126,164 @@ def test_a_plate_moved_into_another_objectives_frame_carries_no_registration_z()
 
     assert same.plate is plate
     assert same.plate.focus_z_um == REFERENCE_Z_UM
+
+
+# -- the comparison: start_plane ------------------------------------------------------
+
+
+def test_a_start_above_the_registrations_focus_is_above() -> None:
+    # The wrong plane of session 7, plate 1: 4222 µm, 27.0 µm above the 10x's focus.
+    plane = start_plane(UNDER, _plate(), FORTY, 4222.0)
+
+    assert plane is not None
+    assert plane.above is True
+    assert plane.why_not is None
+    assert (plane.objective, plane.z_um) == (FORTY, 4222.0)
+    assert (plane.reference, plane.reference_z_um) == (TEN, REFERENCE_Z_UM)
+    assert plane.text() == (
+        "the start Z 4222.00 µm lies 27.0 µm above the Z plate-walls ran at under "
+        f"{TEN} (4195.02 µm), and the profile's [focus_plane] puts the glass plane "
+        f"under {FORTY} under that focus: this is probably a plane above the glass "
+        "(#731)"
+    )
+
+
+def test_the_glass_plane_under_the_registrations_focus_passes_and_says_it_is_not_proven() -> (
+    None
+):
+    # The first sharp plane met from below at C5: 4172.02 µm, 23.0 µm under.
+    plane = start_plane(UNDER, _plate(), FORTY, 4172.02)
+
+    assert plane is not None
+    assert plane.above is False
+    assert plane.why_not is None
+    assert plane.text() == (
+        "the start Z 4172.02 µm lies 23.0 µm under the Z plate-walls ran at under "
+        f"{TEN} (4195.02 µm), as the profile's [focus_plane] has the glass plane "
+        f"under {FORTY}; whether it is the glass's first sharp plane was not "
+        "measured"
+    )
+
+
+def test_a_start_at_the_registrations_focus_is_not_above() -> None:
+    # The margin is 0 and `z > reference` refuses: an equal Z passes, and reads `0.0`,
+    # never `-0.0`.
+    plane = start_plane(UNDER, _plate(), FORTY, REFERENCE_Z_UM)
+
+    assert plane is not None
+    assert plane.above is False
+    assert "lies 0.0 µm under the Z plate-walls ran at" in plane.text()
+    assert "-0.0" not in plane.text()
+
+
+def test_a_start_a_hair_above_the_registrations_focus_is_above() -> None:
+    # No rounding before the comparison: 4195.02 and 4195.03 are two floats, and the
+    # second is above, however the text rounds it.
+    plane = start_plane(UNDER, _plate(), FORTY, 4195.03)
+
+    assert plane is not None
+    assert plane.above is True
+    assert "lies 0.0 µm above the Z plate-walls ran at" in plane.text()
+
+
+def test_one_objective_or_a_stand_that_names_no_relation_is_not_asked() -> None:
+    # The scan at the registration's own objective has nothing to compare, and a stand
+    # whose profile names no relation is not asked at all (no line, no refusal).
+    assert start_plane(UNDER, _plate(objective=FORTY), FORTY, 4222.0) is None
+    assert start_plane({}, _plate(), FORTY, 4222.0) is None
+    assert start_plane({}, _plate(objective=None), FORTY, 4222.0) is None
+
+
+def test_an_objective_the_profile_does_not_name_is_not_compared() -> None:
+    # The 4x is not named: nothing is known about its glass plane.
+    plane = start_plane(UNDER, _plate(), FOUR, 4222.0)
+
+    assert plane is not None
+    assert plane.above is False
+    assert plane.reference is None
+    assert plane.reference_z_um is None
+    assert plane.why_not == (
+        "the profile's [focus_plane] does not say under which objective's focus "
+        f"the glass plane under {FOUR} lies"
+    )
+    assert plane.text() == (
+        "the start plane was not checked against the registration's focus: "
+        f"{plane.why_not}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("registered", "named"),
+    [(FOUR, FOUR), (None, "no named objective")],
+    ids=["the-4x", "no-named-objective"],
+)
+def test_a_plate_registered_under_another_objective_is_not_compared(
+    registered: str | None, named: str
+) -> None:
+    plane = start_plane(UNDER, _plate(objective=registered), FORTY, 4222.0)
+
+    assert plane is not None
+    assert plane.above is False
+    assert plane.reference == TEN
+    assert plane.reference_z_um is None
+    assert plane.why_not == (
+        f"the plate was registered under {named}, and the profile's [focus_plane] "
+        f"puts the glass plane under {FORTY} under {TEN}'s focus"
+    )
+
+
+@pytest.mark.parametrize(
+    ("method", "why"),
+    [
+        (
+            "wall-images",
+            "plate-walls recorded no Z for it (an smc before #731, a Z it could not "
+            "read, or an autofocus it switched off)",
+        ),
+        ("seed", "a registration by seed records no Z"),
+        ("references", "a registration by references records no Z"),
+    ],
+)
+def test_a_registration_without_a_z_is_not_compared(method: str, why: str) -> None:
+    plane = start_plane(UNDER, _plate(focus_z_um=None, method=method), FORTY, 4222.0)
+
+    assert plane is not None
+    assert plane.above is False
+    assert plane.why_not == why
+    assert plane.text() == (
+        f"the start plane was not checked against the registration's focus: {why}"
+    )
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+def test_a_z_that_is_not_a_number_is_refused(bad: float) -> None:
+    with pytest.raises(ValueError, match=r"Z .* µm is not a number"):
+        start_plane(UNDER, _plate(), FORTY, bad)
+
+
+def test_the_order_of_the_reasons_is_the_designs() -> None:
+    # An objective the profile does not name is the first reason, whatever else is
+    # missing; a plate under another objective comes before a plate without a Z.
+    first = start_plane(UNDER, _plate(objective=FOUR, focus_z_um=None), TEN, 4222.0)
+    second = start_plane(UNDER, _plate(objective=FOUR, focus_z_um=None), FORTY, 4222.0)
+
+    assert first is not None
+    assert first.why_not is not None
+    assert first.why_not.startswith("the profile's [focus_plane] does not say")
+    assert second is not None
+    assert second.why_not is not None
+    assert second.why_not.startswith("the plate was registered under")
+
+
+def test_a_start_plane_that_was_compared_says_so_exactly_when_it_has_no_reason() -> (
+    None
+):
+    compared = start_plane(UNDER, _plate(), FORTY, 4172.02)
+    skipped = start_plane(UNDER, _plate(focus_z_um=None), FORTY, 4172.02)
+
+    assert isinstance(compared, StartPlane)
+    assert isinstance(skipped, StartPlane)
+    assert compared.why_not is None
+    assert compared.reference_z_um is not None
+    assert skipped.why_not is not None
+    assert skipped.reference_z_um is None
