@@ -147,6 +147,29 @@ def read_rules(path: Path = CODEOWNERS) -> Rules:
     return rules
 
 
+_DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+def repo_relative(path: str, root: str | None = None) -> str:
+    r"""A path under the repository root, written from the root; any other path as it is.
+
+    A session that names a file by its absolute path (``C:\work\smc\src\smc\x.py``, a Mac's
+    ``/Users/...``) meant the file of the repository, and the patterns are written from its
+    root: the path would miss every line and fall to the stand without a word (#690, FM-24).
+    A drive-letter path is compared the way Windows compares it, whatever the case; a POSIX
+    one is case-sensitive. The root is followed by a separator, so ``C:/work/smc2`` is not
+    under ``C:/work/smc``. A path that is not under the root is not guessed at: it stays as
+    it is, and the command line refuses a drive-letter one by name.
+    """
+    base = (root if root is not None else ROOT.as_posix()).replace("\\", "/")
+    base = base.rstrip("/") + "/"
+    posix = path.replace("\\", "/")
+    head = posix[: len(base)]
+    folded = _DRIVE.match(posix) is not None
+    same = head.casefold() == base.casefold() if folded else head == base
+    return posix[len(base) :] if same else path
+
+
 def path_track(path: str, rules: Rules) -> str:
     r"""The track of a path: the last matching line wins, a line with no owner is the analysis'.
 
@@ -155,9 +178,10 @@ def path_track(path: str, rules: Rules) -> str:
     backslash) and a path written from the root (a leading ``/``) are read as POSIX: the
     patterns are, and a path that missed them would fall to the stand without a word (FM-24).
     The same file written ``./src/...`` (PowerShell completes with ``.\``), ``src//...`` or with
-    a ``..`` segment is one path, so the path is normalised before the lines are tried.
+    a ``..`` segment is one path, so the path is normalised before the lines are tried; so is
+    the absolute path of a file of this checkout (``repo_relative``).
     """
-    posix = posixpath.normpath(path.replace("\\", "/").lstrip("/"))
+    posix = posixpath.normpath(repo_relative(path).replace("\\", "/").lstrip("/"))
     analysis = False
     for regex, has_owner in rules:
         if regex.match(posix):
@@ -279,6 +303,14 @@ def main(argv: list[str] | None = None) -> int:
     wild = [p for p in ns.paths if any(c in p for c in "*?[")]
     if wild:
         ap.error(f"name the files, a wildcard stands for several tracks: {wild[0]}")
+    # A drive-letter path that is not under the root cannot be placed: it would read as the
+    # stand's, and a path of the analysis track written that way would go to the owner unseen.
+    foreign = [p for p in ns.paths if _DRIVE.match(p) and repo_relative(p) == p]
+    if foreign:
+        ap.error(
+            f"{foreign[0]} is not under the repository root {ROOT.as_posix()}:"
+            " give the path as git prints it, from the root"
+        )
     # point.py imports this module, so the reverse import waits for a run (no cycle at import).
     point = load_script("smc_dev_point", HERE / "point.py")
     rules = read_rules()
