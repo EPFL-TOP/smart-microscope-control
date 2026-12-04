@@ -34,7 +34,9 @@
   from the profile's sides, the choice named by A1's corner, the page starting on the usual pose)
   fixed by #547's plan (§26, 2026-12-02); the cells counted as the scan goes (a check on the Scan
   screen, the worker beside the scan, its counts, `cells` after it, the cells on the map) fixed by
-  #716's plan (§27, 2026-12-02).
+  #716's plan (§27, 2026-12-02); the stand session out of the page's controller (the session in
+  `smc/ui/session.py`, what it holds and what the page keeps, the hooks a page lends a run, what a test
+  may change) fixed by #780's plan (§29, 2026-12-04).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 to M3, this document is the contract between issues.
   Names, module paths and signatures below are fixed; an executor who needs to
@@ -10211,7 +10213,8 @@ worktree's `src`:
 - **D3. The wells clicked are the wells scanned and the registration's references** (the owner, 2026-12-04).
   `plate-walls` gets the first six wells of the page's selection, in click order, at the holder's
   estimates; one well clicked gets the reachable far corner farthest from it as a second reference. #775
-  replaces this with smc's own choice.
+  replaces this with smc's own choice in a real run (m3 §33: `plate-walls` with no `refs` chooses
+  the wells, and the wells clicked are the wells scanned only); a dry run keeps this rule.
 - **D4. The calibrations are the stand's kept ones** (`from_kept=true`, m3 §30.6), at both objectives: the
   10×'s into the run document, the 40×'s into the objective's own document (`calibrations/position-<n>.json`,
   §18.6), where `scan-plan` finds it. One missing, too old or failing its check stops the recipe with the
@@ -10669,11 +10672,11 @@ class RecipeFacts:  # gains, last
 `dry_run_ends_after="map"`; `NO_LOCK = "the autofocus is not locked at <register>"` (the `closed` text of
 `lock-register`); `_map_pairs(facts)` (`wells=`, `objective=<register>`; the refusals of `_layout_pairs`).
 
-`smc/ui/controller.py` (`PlatePage`):
+The recipe's worker, in `smc/ui/session.py`'s `StandSession` (§29 moves it there from `PlatePage`):
 
 - `_recipe_facts`: `autofocus_locked` from one read of the autofocus's lock under `_reading()` (a read that
   raises, or no autofocus, is `False`, logged at WARNING once per streak as `_labels_of` does);
-  `focus_map_problem` from `kept_focus_map()`: `None` gives `FOCUS_MAP_NONE`, a `problem` gives
+  `focus_map_problem` from the session's `kept_focus_map()`: `None` gives `FOCUS_MAP_NONE`, a `problem` gives
   `the kept focus map <file> cannot be read (<problem>)`, an objective other than `register_objective`
   gives `the kept focus map <file> was scanned at <objective>, not at <register>`, else `None`.
 - `_recipe_action`: `Engage` runs `_recipe_engage(facts, event)`: `_begin_tool("autofocus", event)`, then
@@ -10707,3 +10710,349 @@ FM-154 (only locked frames make the map: the 10× scan is `autofocus=required`),
 well to well with the scan's default `focus_range_um` (10 µm: a well whose anchor lies farther from the start
 anchor finds no peak and is not scanned, m3 §21.12 D23, and the profile's `[suggest.scan]` can widen it), and
 the frames of the second well in focus.
+
+## 29. The stand session out of the page's controller (#780)
+
+Fixed by #780's plan (design session, 2026-12-04). ADR-0012 (*One process, one stand session*) takes the
+stand out of `PlatePage`: one framework-free object holds the facade between Connect and Disconnect, runs
+one activity at a time, and owns STOP, Live and its frames, the run document, and the plugin runs, chains
+and recipe. The bench's controller is built on it, and so are the operator's tool (#781, #782) and a
+notebook that drives a stand (#632). The extraction **changes no behaviour of the bench**: its tests pass
+with their assertions as they are, and `/ui-check`'s PNGs read as `main`'s. This section fixes where the
+session lives, what it holds and what the page keeps, the hooks through which a page lends a run what only
+the page knows, the session's interface, and what a test may change.
+
+### 29.1 What is known (2026-12-04, planning #780)
+
+On `main` `4f2defb` (#772 merged). The counts come from AST scans of `src/`, `scripts/` and `tests/`. The
+demo stand was measured with the main `.venv` on the worktree's `src`.
+
+- **The controller**: `smc/ui/controller.py` is 9 269 lines. `PlatePage` has 206 methods, 17 properties
+  and 68 attributes. `_setup` makes all of them, and both constructors call it.
+- **Who holds a page**: in production, `smc/cli.py` builds one page per `smc ui` process
+  (`PlatePage.closed(profile, path, dry_run=)`). It then calls `close()` and `release(exc)`, and reads
+  `close_lines` and `close_ended`. `plate_page.serve` builds one `PlatePageView` per browser session over
+  that page, and reads 75 of its public members. No module outside `controller.py` reads a private member
+  of a page.
+- **`PageStatus`** holds the stand and the activity only (26 fields). The view's state (plate,
+  selection, captures, orientation, preset) is read from the page's attributes.
+- **The seam is narrow.** The code that holds the stand reads view state only here:
+  - `_prepare`: the plate gate; the refusals of `plate-walls`, `timing`, `objective-offsets` and
+    `plate-registration`; the choice of a `scan-plan`'s calibration.
+  - `_run_plugin_once`: the orientation before a `plate-orientation`, and the plate's follow-up after a
+    `plate` provider (`_follow_plate`, which renames the captures).
+  - `_turn_body`: the page's registered plate, for the turn's ceiling.
+  - `jog_xy`: the wells' geometry, and whether the map places the plate, read at the click.
+  - `_recipe_facts` (plate, orientation, selection, the corners) and `_recipe_goto` (`_goto_params`).
+  - `_layered_pairs`: the profile's suggestions.
+  - Every click reads the preset.
+
+  The drive's answer (`_goto`, `_goto_answer`) is written by both sides; `_work` writes it at the end of a
+  `goto-well`.
+- **One lock** (`_lock`) guards the activity's state and part of the view's (`_preset`, `_map_cells`,
+  `_offsets_written`, the drive's answer).
+- **The tests**:
+  - A page is built at 160 places in 62 files, with no shared factory.
+  - 58 private members of a page are reached in 27 files: 184 uses (63 reads, 44 calls, 43 patches,
+    18 writes, 16 references kept to wrap).
+  - About twenty names of the module `smc.ui.controller` are patched: `time` 11 times (a fake clock),
+    the four waits (`_CLOSE_WAIT_S`, `_READS_WAIT_S`, `_RELEASE_WAIT_S`, `_STAND_READ_LATE_S`) 18 times,
+    then `run_plugin`, `datetime`, `LiveCells`, `_read_calibration` and others.
+  - `tests/test_cli_ui.py` subclasses the page: `_SpyPage` overrides `_setup`, `stop` and `close`;
+    `Interrupted` overrides `stop` and `join`; `LateCtrlC` overrides `close`. It also replaces
+    `PlatePage.release` at class level, and that replacement assigns `close_lines` and `close_ended`.
+  - `tests/conftest.py` joins every thread named `smc-stand-read`.
+  - `caplog` listens on the logger `smc.ui`, never on `smc.ui.controller`.
+- **The demo stand** is a test bed for the session without a plate:
+  - A page made with `closed(Profile.demo(), ...)` connects in 0.04 s (`connect: demo connected, 13
+    devices`).
+  - A snap is 512 × 512 `uint16`.
+  - `stage-report` runs in under 0.1 s (`Stage report done in 0.0 s`).
+- **No Panel**: `smc.ui.guide` and `smc.ui.frames` import none. `test_the_controller_imports_without_panel`
+  imports the controller, which imports both, with `panel` and `bokeh` barred.
+
+### 29.2 Decisions
+
+- **D1. The session is `smc.ui.session.StandSession`**, framework-free.
+  - **What it imports**: no Panel and no Bokeh. Of `smc.ui`, only `smc.ui.guide`, `smc.ui.frames` and the
+    pure drawing models (`plate_drawing`, `scan_drawing`); never `smc.ui.controller`,
+    `smc.ui.plate_page`, `smc.ui.image_view` or `smc.ui.plate_map`.
+  - **Why in `smc.ui`**: its words are `smc.ui.guide`'s and its frame is `smc.ui.frames`'. A package
+    beside `smc.ui` would import upwards. A notebook imports it as it imports `smc.ui.image_view`.
+  - `PlatePage` keeps its name and module (§0).
+- **D2. What the session holds and what the page keeps.**
+  - **The session holds**:
+    - the stand: the facade between Connect and Disconnect, its opener, the profile and the dry run;
+    - the run document's path, the registry and the profile's checked suggestions;
+    - the activity: the one activity and its worker, STOP, the outcome, the progress and the clock;
+    - what each tool's latest activity left (`_reported`, `_stopped_activity`, `_attempts`), and the
+      chain's and the recipe's lines;
+    - the stand's reads for the status, Live and its frames, the drive actions and the drive's answer;
+    - the counting scan's worker, and the focus map the session keeps;
+    - `close_lines` and `close_ended`.
+  - **The page keeps**:
+    - the plate and whether it was chosen, the orientation, the selection and `current`;
+    - the captures (`refs`, `walls` and their objectives), and the preset loaded;
+    - its caches (geometry, names, the map's cells, the tools' and the algorithms' forms) and the offsets
+      block's state;
+    - every method that reads them.
+  - **The rule for any other member**: what reads only the stand, the run document, the registry, the
+    profile or the activity's state goes to the session; what reads view state stays with the page.
+  - **A pure helper that both use** (the card's assumed lines, `_read_calibration`, `_one_line`, ...) lives
+    in the session module, and `controller.py` imports it.
+- **D3. A page gives each activity what only the page knows, through `PageHooks`.**
+  - It is passed with the call (`page=`). The session never keeps it after the activity ends.
+  - It goes with each call, not once per session, because two pages (the bench and the tool, ADR-0012)
+    start activities on one session, each with its own plate and wells.
+  - There are six hooks, one per seam of 29.1 (29.3).
+  - `NO_PAGE` is a page with no plate: it refuses nothing and follows nothing, and its registered plate is
+    the run document's.
+  - The bench's hooks are `_BenchHooks`, a small class in `controller.py`. It calls the page's private
+    methods at call time, so that a test that patches one of them on the page still reaches the run.
+- **D4. One lock each.**
+  - The session's `_lock` guards the session's state, under today's rules: it is never held across a
+    device call, a run or a write, and `stop()` takes none (FM-70).
+  - The page gets a `_lock` of its own for its view state.
+  - The session never calls a hook while it holds its lock. The page never holds its lock across a call
+    into the session. So the two locks are never taken in opposite orders, and cannot deadlock.
+  - `choose_plate` and `_note_plate_attempt` write view state and the drive's answer under one lock today.
+    Each becomes the page's own section, then a call to `say_goto` (29.3). A tab may draw once between the
+    two sections, as it may between two ticks.
+- **D5. The page delegates to the session and keeps its interface.**
+  - Every public member of `PlatePage` keeps its name, its signature and its behaviour. Those whose state
+    moved delegate to `self.session`.
+  - The page's own code calls the page's public members where they exist (`self.objective_labels()`,
+    `self.run(...)`, `self.preset`), as today. A test that replaces one of them on the page then still
+    reaches its callers on the page.
+  - For the rest, the page calls the session's public members only: no `session._x` in `controller.py`
+    or `plate_page.py`.
+  - A private member that moved leaves **no alias** on the page. A test that patches the old name then
+    fails with `AttributeError` (`monkeypatch.setattr` raises on a missing attribute), instead of
+    patching nothing.
+  - `close_lines` and `close_ended` are properties with setters that read and write the session's values:
+    the replaced `release` of `test_cli_ui.py` assigns them on the page.
+  - `_setup` keeps its signature (`_SpyPage` overrides it). It builds the session, then the view
+    (`_attach`).
+  - `PlatePage.session` is the session. `PlatePage.over(session)` builds a page over a session made
+    elsewhere: the server of #782, and the test of two pages.
+- **D6. Names and the module's namespace.**
+  - The moved types keep their names (`RunClock`, `ChainEnd`, `ChainStatus`, `LiveCount`, `RecipeLine`,
+    `LoadedPreset`, `PlanCalibration`, `ScanEnd`, `CheckItem`). The one exception is `PageStatus`, named
+    `StandStatus` in the session; `smc.ui.controller` keeps `PageStatus = StandStatus`.
+  - `smc.ui.controller` re-exports every moved **type and public function** that its `__all__` names or
+    that `plate_page.py` and `guide.py` import. Those two modules and the tests' imports then do not change.
+  - It re-exports **no moved constant and no moved private name**. `controller_module.LIVE_PERIOD_S` then
+    raises, and a test that patched it is re-pointed instead of patching nothing.
+  - `__all__` loses the constants that moved (`LIVE_FINISH_TIMEOUT_S`, `LIVE_PERIOD_S`,
+    `JOG_WALL_MARGIN_UM`). `plate_page.py`'s one change is to read `LIVE_FINISH_TIMEOUT_S` from
+    `smc.ui.session`.
+  - A module name that a test patches (`time`, the waits, `run_plugin`, ...) is patched where the code
+    that reads it now lives.
+- **D7. Nothing the operator or the log reads changes.**
+  - Every text stays as it is, the session's refusals included (`the page is closed`, `<name> is
+    running`, `NOT_CONNECTED`). The tool's words are #782's.
+  - The worker threads keep their names (`smc-ui-<activity>`, `smc-stand-read`).
+  - The session logs to `smc.ui.session`. That is under the logger `smc.ui`, which `smc ui` raises to
+    INFO (`_log_ui_at_info`) and the tests' `caplog` listens on.
+  - `smc ui` still builds `PlatePage.closed(...)` and calls `close()` and `release()` on it. The server of
+    the two pages is #782's.
+- **D8. What "unchanged" means for the bench's tests.**
+  - No assertion, expected value, scenario or stand of a test changes.
+  - A test may change in two ways only:
+    - **(a) a moved name**: the path or the name of a member, or of a module name, that moved
+      (`page._lock` → `page.session._lock`; `page._document()` → `page.session.document()`;
+      `monkeypatch.setattr(controller_module, "time", ...)` → `monkeypatch.setattr(session_module,
+      "time", ...)`);
+    - **(b) a moved spy**: a spy on a page method whose caller moved into the session (`Interrupted.join`
+      and `_SpyPage.stop`, which `close()` called on the page) moves to the session's method of the same
+      name, with its assertion as it is.
+  - The PR lists every test file it edits, with the kind of edit, (a) or (b). Any other edit of an
+    existing test is a `## Plan deviation`.
+  - `/ui-check`'s seventeen states are read against `main`'s.
+
+### 29.3 Interface
+
+`smc/ui/session.py`:
+
+```python
+@dataclass(frozen=True, slots=True)
+class RecipeView:
+    """What the recipe's facts take from the page that runs it (m5 §28.3)."""
+
+    plate: str | None  # the page's plate once chosen, else None
+    orientation: PlateOrientation
+    wells: tuple[str, ...]  # the page's selection, in click order
+    reachable_corners: tuple[str, ...]
+
+
+class PageHooks(Protocol):
+    def refusal(self, plugin: str, params: Sequence[str]) -> str | None: ...
+
+    def plan_calibration(
+        self, doc: RunDocument, parsed: ScanPlanParams
+    ) -> PlanCalibration: ...
+
+    def follow(self, plugin: str) -> Callable[[StageRecord], str]: ...
+
+    def registered_plate(self, doc: RunDocument) -> PlateResult | None: ...
+
+    def recipe_view(self, doc: RunDocument) -> RecipeView | None: ...
+
+    def goto_params(self, well: str, side: str) -> tuple[str, list[str], str, bool]: ...
+
+
+NO_PAGE: Final[PageHooks]
+```
+
+| Hook | Called | The bench (`_BenchHooks`) | `NO_PAGE` |
+|---|---|---|---|
+| `refusal` | by `_prepare`, after the stand's and the halt's checks, before the kept focus map and the parameters | the page's refusals as today and in today's order: the plate not chosen (`_needs_plate`), `_walls_refusal`, `_timing_refusal`, `_offsets_refusal`, `_registration_objective_refusal`; the whole outcome line, as `_prepare` writes it today | `None` |
+| `plan_calibration` | by `_prepare`, for `scan-plan` into the session's own document, once the parameters parse | `_plan_calibration_for(doc, parsed)` | `PlanCalibration()`: the plan runs with the parameters it was given |
+| `follow` | on the worker, before a run into the session's own document (`doc_path` `None`); what it returns is called after a `done` record | it reads the orientation before a `plate-orientation`; after a record that provides `plate`, it calls `_follow_plate`; its text is the outcome's tail, as today | a follow-up that returns `""` |
+| `registered_plate` | by a turn (`objective()`, the recipe's `Turn`), for `turn_ceiling` | `_registered_plate(doc)` | the usable `plate` slot as `PlateResult`, whatever plate it names |
+| `recipe_view` | by the recipe's facts, on the worker, with the document they read | `_registered_plate(doc)`, then the plate if chosen, `orientation`, `selection`, `suggested_centres()` (`()` on `ValueError`) | `None`: no plate, no wells, no corners, the profile's usual orientation |
+| `goto_params` | by the recipe's `GoTo` | `_goto_params(well, side)` | raises `ValueError("no page places the plate")` |
+
+```python
+class StandSession:
+    def __init__(
+        self,
+        microscope: Microscope,
+        run_doc: Path,
+        *,
+        opener: Callable[[], Microscope] | None = None,
+        entry_points: Iterable[EntryPoint] | None = None,
+    ) -> None: ...
+
+    @classmethod
+    def closed(
+        cls,
+        profile: Profile,
+        run_doc: Path,
+        *,
+        dry_run: bool = False,
+        opener: Callable[[], Microscope] | None = None,
+        entry_points: Iterable[EntryPoint] | None = None,
+    ) -> StandSession: ...
+```
+
+The two constructors are the page's, with its parameters and its defaults (`opener` is
+`Microscope.open(profile, dry_run=)`, looked up at Connect). The public members below keep today's
+`PlatePage` behaviour and docstring, unless the entry says otherwise:
+
+- **The stand and the run**:
+  - read: `profile`, `dry_run`, `run_doc` (absolute), `connected`, `closed` (whether `close()` ran),
+    `running` (the activity's name or `None`, read without the lock, as `_refuse_if_busy` reads it),
+    `activities_ended`, `close_lines`, `close_ended`;
+  - calls: `connect()`, `disconnect()`, `close()`, `release(unwinding=None)`,
+    `join(timeout_s=None) -> bool`.
+- **STOP and the strip**: `stop()`, `resume()`, `status() -> StandStatus`, `clear_outcome()`,
+  `say(outcome: str)` (today's `_set_outcome`), `refuse_if_busy()`, `refuse_if_moving()`.
+- **Live, the drive and the stand's reads**:
+  - `live(on)`, `is_live`, `snap()`, `frame() -> Frame | None`;
+  - `jog_xy(dx_um, dy_um, *, wells: Sequence[WellGeometry] = (), placed: bool = False)`: the page passes
+    the values its `jog_xy` reads at the click today;
+  - `jog_z(dz_um)`, `objective(label, *, confirm, page=NO_PAGE)`, `autofocus(on)`, `light(on)`;
+  - `lacks(capability)`, `light_lacks()`, `objective_labels()`, `jog_limits_um()`;
+  - `reading()`: the context manager of a read that a Disconnect waits for, yielding the facade or `None`;
+  - `turret_reading()`, `turret_label()`, `halted()`.
+- **The runs**:
+  - `run(plugin, params, *, resume=False, afresh=False, count_cells=None, preset: LoadedPreset | None =
+    None, page=NO_PAGE)`;
+  - `run_chain(plugins, params, *, label=RUN_ALL_LABEL, preset=None, page=NO_PAGE)`;
+  - `run_recipe(recipe=PLATE_TO_NIS, *, preset=None, page=NO_PAGE)`;
+  - `calibrate_into(path, expected, pairs, *, preset=None, page=NO_PAGE)`: today's `_calibrate_into`.
+  - `preset` is what the page read at the click (`PlatePage.preset`), as today. The refusals are today's,
+    `RuntimeError` included.
+- **The run document and the registry**: `document() -> tuple[RunDocument, str | None]`,
+  `registry() -> Registry`, `unusable(doc, slot, reader=None)`, `slot(doc, slot, model, problems)`,
+  `checklist(doc)`, `scan_end(doc) -> ScanEnd | None`, `checkpoint_feeders(doc, *, running=())`,
+  `end_word(stage, status, doc)`, `suggested`, `suggest_problems`, `calibrations_folder`,
+  `focus_map_path`, `kept_focus_map()`, `live_cells_since(...)`, `drop_another_scans_worker(doc)`.
+- **The drive's answer**:
+  - `goto_answer -> GotoAnswer | None`.
+  - `say_goto(text: str, answer: GotoAnswer | None) -> int` replaces the drive's line and the row's answer
+    together, under the lock. It returns `activities_ended` read in the same section: what `goto()`
+    compares after its `run`.
+  - `settle_goto(ended: int, well: str, estimated: bool, going: str) -> None` is `goto()`'s section after
+    its `run`. When no activity runs and none has ended since `ended`, the run was refused before a
+    thread started, and its outcome is the answer.
+
+The bench may need a member that this list does not name. It is then added to the session, public, and
+named in the PR's Report; it is the bench's, not part of the interface the tool and a notebook are
+promised. `controller.py` and `plate_page.py` never read a private member of the session.
+
+`smc/ui/controller.py`:
+
+- `PlatePage.__init__` and `closed` are unchanged.
+- `_setup(microscope, profile, dry_run, run_doc, *, opener, entry_points)` builds the `StandSession` (from
+  `microscope` when one is given, else with `closed`), then calls `_attach(session)`. `_attach` makes the
+  page's `_lock`, `_hooks = _BenchHooks(self)`, and today's view state from the document.
+- `over(cls, session: StandSession) -> PlatePage` and the `session` property are new.
+- Each delegated member passes `page=self._hooks` and `preset=self.preset` where the session takes them.
+- `PageStatus = StandStatus`.
+
+### 29.4 Tests
+
+- `tests/unit/test_stand_session.py` uses FakeCore through `fake_microscope`, and stub plugins by
+  `entry_points` (as `test_plate_page_run_chain.py` does). It imports nothing of `smc.ui.controller`. It
+  proves:
+  - the session imports with `panel` and `bokeh` barred, and loads neither `smc.ui.controller` nor
+    `smc.ui.plate_page` (in a subprocess, as `test_the_controller_imports_without_panel` does);
+  - a second activity is refused while one goes;
+  - STOP during a run ends it, and the status says so;
+  - STOP between two tools of a chain starts no second tool;
+  - Live hands frames, and a jog runs between two of them;
+  - a run writes its record into the run document;
+  - with `NO_PAGE`, the session does not refuse a tool that the bench gates on the plate;
+  - a hook's refusal is the outcome, and nothing is written;
+  - a hook's follow-up is the outcome's tail of a `done` run, and is not called for a `failed` one;
+  - the recipe runs on the session, with the test's own page (a plate and wells), to its first ask, and
+    `status().recipe` says it is asking.
+- `tests/unit/test_plate_page_over_session.py` builds two pages over one session (`PlatePage.over`):
+  - a run on one makes the other refuse (`<name> is running`);
+  - STOP on the second ends the run the first started;
+  - both read one `activities_ended`, and each keeps its own selection;
+  - a page holds no attribute that the session holds (`vars(page)` against the names of the session's
+    state).
+- `tests/test_stand_session_demo.py` runs on `demo_microscope`'s stand, opened by the session's opener:
+  Connect, a snap of the camera's size, Live with a Z jog between two frames, `stage-report` run into the
+  run document, and Disconnect. Then a chain of `stage-report` and a slow stub, ended by STOP in the stub.
+- Every existing test passes, changed only as D8 allows.
+
+### 29.5 Docs
+
+- `docs/architecture.md`: the `ui/` line names `session.py`, which holds the stand between Connect and
+  Disconnect, imports no Panel, and is what the bench and the tool are built on.
+- The docstring of `smc/ui/__init__.py` names the module.
+- `docs/design/failure-modes.md` gains the entry of a patch of a name in the module the code moved out of
+  (29.6).
+
+### 29.6 Failure modes
+
+- FM-70: the stop path takes no lock, and no hook is called under one.
+- FM-71 and FM-83: `close()` and `join()` work as today.
+- FM-92: no hook, closure or frame listener keeps the facade.
+- FM-98: no exception is kept.
+- FM-146: the session belongs to the server, never to a tab.
+- FM-151: there is one session, and every tab and both pages see one state.
+- FM-169 and FM-172: the refusals stay where they are.
+- FM-43: every test that the extraction re-points can still fail.
+- **New**: a test patches a name in the module that the code moved out of. The old module still binds the
+  name, but the moved code reads its own binding, so the test passes, or fails for another reason. Every
+  `monkeypatch.setattr(controller_module, …)` is therefore either re-pointed or shown to reach the code
+  under test.
+
+### 29.7 `/ui-check`
+
+No state changes. The PNGs taken on the branch are read against `main`'s, state by state.
+
+### 29.8 What this does not do
+
+- It serves no second route and no tool: `/` and `/bench` are #782's. `smc ui` builds the bench as today.
+- It moves none of the page's tool-specific logic into the session. The calibrations' and the offsets'
+  blocks, the captures, `goto()`'s checks and the choice of a plan's calibration stay the bench's, and
+  the session reaches them through hooks.
+- It changes no text, no plugin and no run document.
+- It does not decide how the tool follows a plate that another page turned (#782).
+- It does not change how `run_recipe` behaves; #800's fixes come after it, in the session.
