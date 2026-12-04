@@ -334,7 +334,7 @@ def test_the_page_measures_the_samples_offsets_after_the_confirmation(
     assert page.status().outcome == "Offsets written into stand.toml"
     assert view.offsets_write_note.object.startswith(f"Written into {rig.profile}.")
     # The page keeps the offsets it was started with: its own profile is not reloaded.
-    assert page._profile.objectives.offsets == {}
+    assert page.session.profile.objectives.offsets == {}
 
 
 def test_without_the_confirmation_nothing_turns(

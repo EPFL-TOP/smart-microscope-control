@@ -25,8 +25,8 @@ if os.environ.get("SMC_REQUIRE_UI"):
 else:
     pytest.importorskip("panel")
 
-import smc.ui.controller as controller_module
 import smc.ui.plate_page as plate_page
+import smc.ui.session as session_module
 from smc.hardware import Microscope
 from smc.hardware.errors import MotionStoppedError
 from smc.hardware.profile import Profile
@@ -393,7 +393,7 @@ def test_a_worker_that_cannot_start_leaves_the_scan_to_run_without_counting(
     def cannot_start(self: Any) -> Any:
         raise RuntimeError("can't start new thread")
 
-    monkeypatch.setattr(controller_module.LiveCells, "start", cannot_start)
+    monkeypatch.setattr(session_module.LiveCells, "start", cannot_start)
     view = make_view()
     page = view.page
     _seed_a_plan(page.run_doc)

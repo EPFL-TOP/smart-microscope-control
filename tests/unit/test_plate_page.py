@@ -63,7 +63,6 @@ from smc.plugins.slots import (
 from smc.run import ReadRecord, RunDocument, StageRecord, StageStatus, write_stage
 from smc.testing import FakeCore
 from smc.ui.controller import (
-    LIVE_PERIOD_S,
     PageServerError,
     PageStatus,
     PlatePage,
@@ -89,6 +88,7 @@ from smc.ui.plate_page import (
     card_text,
     serve,
 )
+from smc.ui.session import LIVE_PERIOD_S
 
 pytestmark = [
     pytest.mark.filterwarnings(
@@ -3430,10 +3430,16 @@ def test_a_closed_or_reloaded_tab_does_not_stop_a_run(page: PlatePage) -> None:
     status = page.status()
     assert status.running == "scan"
     assert not status.halted
-    assert RunDocument.load(page._run_doc).stages["scan"].status is StageStatus.running
+    assert (
+        RunDocument.load(page.session._run_doc).stages["scan"].status
+        is StageStatus.running
+    )
     SlowScan.release.set()
     assert page.join(10.0)
-    assert RunDocument.load(page._run_doc).stages["scan"].status is StageStatus.done
+    assert (
+        RunDocument.load(page.session._run_doc).stages["scan"].status
+        is StageStatus.done
+    )
 
 
 def test_the_plate_choice_redraws_the_map(page: PlatePage) -> None:

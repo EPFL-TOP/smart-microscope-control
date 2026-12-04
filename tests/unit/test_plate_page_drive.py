@@ -243,9 +243,9 @@ def _on_thread(
     original = getattr(drive_module, name)
 
     def recording(*args: Any, **kwargs: Any) -> Any:
-        took = page._lock.acquire(timeout=2.0)
+        took = page.session._lock.acquire(timeout=2.0)
         if took:
-            page._lock.release()
+            page.session._lock.release()
         seen.append((threading.current_thread().name, took))
         return original(*args, **kwargs)
 
@@ -407,7 +407,7 @@ def test_light_lacks_names_a_light_source_without_on_off(
     )
     assert light_page.light_lacks() is None
     with _replaced(fake_microscope, "has", _without(LightSource)):
-        assert _page(fake_microscope, page._run_doc).light_lacks() == (
+        assert _page(fake_microscope, page.session._run_doc).light_lacks() == (
             "this stand has no LightSource"
         )
 
@@ -493,7 +493,7 @@ def test_a_failed_light_read_does_not_keep_the_released_facade_alive(
     try:
         page, facade = _release_after_a_failed_light_read(run_doc)
         assert facade() is None
-        assert page._microscope is None
+        assert page.session._microscope is None
     finally:
         gc.enable()
 
@@ -567,7 +567,7 @@ def test_objective_labels_that_cannot_be_read_are_empty_and_logged(
     with _replaced(turret, "labels", failing):
         assert page.objective_labels() == ()
     assert (
-        "smc.ui",
+        "smc.ui.session",
         "objective: its positions could not be read: HardwareError: the turret did "
         "not answer",
     ) in [(r.name, r.getMessage()) for r in caplog.records]
@@ -587,7 +587,7 @@ def test_objective_labels_logs_a_failing_read_once_until_it_succeeds(
         return [
             r.getMessage()
             for r in caplog.records
-            if r.name == "smc.ui"
+            if r.name in ("smc.ui", "smc.ui.session")
             and "its positions could not be read" in r.getMessage()
         ]
 
@@ -903,7 +903,7 @@ def test_a_drive_action_during_live_is_logged(
     finally:
         page.live(False)
     assert page.join(10.0)
-    assert ("smc.ui", "z jog: Z 1.00 µm") in [
+    assert ("smc.ui.session", "z jog: Z 1.00 µm") in [
         (r.name, r.getMessage()) for r in caplog.records
     ]
 
@@ -958,7 +958,7 @@ def test_stop_drops_a_waiting_drive_action_and_sends_nothing(
     assert not [
         line for line in _fake(fake_microscope).log if line.startswith("setXYPosition")
     ]
-    assert page._drive_waiting is None
+    assert page.session._drive_waiting is None
 
 
 def test_end_live_drops_a_waiting_drive_action_and_says_so(
@@ -1071,8 +1071,8 @@ def test_a_switch_off_waiting_at_stop_is_run_and_the_light_goes_off(
     # Run on the live worker, with `_lock` free (a held lock would have failed the
     # bounded acquire of the recorder), and nothing is left waiting or running.
     assert seen == [("smc-ui-live", True)]
-    assert light_page._drive_waiting is None
-    assert light_page._drive_running is None
+    assert light_page.session._drive_waiting is None
+    assert light_page.session._drive_running is None
 
 
 def test_a_switch_off_run_at_stop_sends_no_move(
@@ -1179,7 +1179,7 @@ def test_every_action_but_a_switch_off_is_dropped_when_live_ends(
     try:
         assert camera.entered.wait(5)
         act(light_page)
-        assert light_page._drive_waiting is not None
+        assert light_page.session._drive_waiting is not None
         if ending == "end-live":
             light_page.live(False)
         elif ending == "stop":
@@ -1191,8 +1191,8 @@ def test_every_action_but_a_switch_off_is_dropped_when_live_ends(
     assert outcome is not None
     assert outcome.endswith(f"; {name} was not run"), outcome
     assert untouched(shutter_light)
-    assert light_page._drive_waiting is None
-    assert light_page._drive_running is None
+    assert light_page.session._drive_waiting is None
+    assert light_page.session._drive_running is None
     # Nothing waits or runs any more: a capture records the stage.
     assert light_page.capture_centre("A1").x_um == 0.0
 
@@ -1242,7 +1242,7 @@ def test_a_switch_off_that_fails_at_the_end_is_its_outcome_and_live_ends(
         outcome,
     ), outcome
     assert not page.is_live
-    assert page._drive_running is None
+    assert page.session._drive_running is None
 
 
 def test_close_runs_a_waiting_switch_off_and_says_so(
@@ -1315,8 +1315,8 @@ def test_drive_running_is_cleared_when_an_action_escapes_with_a_base_exception(
     _wait_for_frame_after(page, 1)
     page.jog_xy(10.0, 0.0)
     assert page.join(10.0)
-    assert page._drive_running is None
-    assert page._drive_waiting is None
+    assert page.session._drive_running is None
+    assert page.session._drive_waiting is None
 
 
 def test_a_drive_action_once_live_is_ending_is_refused(
@@ -1372,7 +1372,7 @@ def test_a_click_after_a_failed_frame_and_before_live_ends_is_refused(
     fake_microscope.override(
         Camera, FrameCamera(fail_with=lambda: HardwareError("the camera timed out"))
     )
-    original = page._live
+    original = page.session._live
     said: list[str] = []
 
     def live_then_click(event: threading.Event) -> str:
@@ -1383,11 +1383,11 @@ def test_a_click_after_a_failed_frame_and_before_live_ends_is_refused(
             said.append(str(exc))
         return outcome
 
-    with _replaced(page, "_live", live_then_click):
+    with _replaced(page.session, "_live", live_then_click):
         page.live(True)
         assert page.join(10.0)
     assert said == ["live is ending"]
-    assert page._drive_waiting is None
+    assert page.session._drive_waiting is None
     assert fake_microscope.state().xy == XY(0.0, 0.0)
 
 
@@ -1503,8 +1503,8 @@ def test_a_click_right_after_the_drop_is_refused_because_the_event_is_set_first(
         except RuntimeError as exc:
             said.append(str(exc))
 
-    spy = _ClickAfterRelease(page._lock, click)
-    original = page._live_frames
+    spy = _ClickAfterRelease(page.session._lock, click)
+    original = page.session._live_frames
 
     def frames_then_arm(event: threading.Event) -> str:
         outcome = original(event)
@@ -1512,13 +1512,13 @@ def test_a_click_right_after_the_drop_is_refused_because_the_event_is_set_first(
         return outcome
 
     with (
-        _replaced(page, "_lock", spy),
-        _replaced(page, "_live_frames", frames_then_arm),
+        _replaced(page.session, "_lock", spy),
+        _replaced(page.session, "_live_frames", frames_then_arm),
     ):
         page.live(True)
         assert page.join(10.0)
     assert said == ["live is ending"]
-    assert page._drive_waiting is None
+    assert page.session._drive_waiting is None
     assert fake_microscope.state().xy == XY(0.0, 0.0)
 
 
@@ -1531,7 +1531,7 @@ def test_a_click_that_finds_another_activity_once_it_holds_the_lock_is_refused(
     fake_microscope.override(Camera, FrameCamera())
     page.live(True)
     _wait_for_frame_after(page, 1)
-    real_lacks = page.lacks
+    real_lacks = page.session.lacks
     raced: list[bool] = []
 
     def end_live_and_start_a_run(capability: type) -> str | None:
@@ -1545,11 +1545,11 @@ def test_a_click_that_finds_another_activity_once_it_holds_the_lock_is_refused(
 
     try:
         with (
-            _replaced(page, "lacks", end_live_and_start_a_run),
+            _replaced(page.session, "lacks", end_live_and_start_a_run),
             _refuses(RuntimeError, "live is ending"),
         ):
             page.jog_xy(10.0, 0.0)
-        assert page._drive_waiting is None
+        assert page.session._drive_waiting is None
     finally:
         Slow.release.set()
         page.live(False)
@@ -1609,7 +1609,7 @@ def test_a_capture_during_a_jog_that_runs_on_the_live_worker_is_refused(
         _wait_for_frame_after(page, 1)
         page.jog_xy(500.0, 0.0)
         assert entered.wait(5)
-        assert page._drive_waiting is None
+        assert page.session._drive_waiting is None
         with _refuses(RuntimeError, "stage jog is running"):
             page.capture_centre("A1")
         with _refuses(RuntimeError, "stage jog is running"):
@@ -1619,7 +1619,7 @@ def test_a_capture_during_a_jog_that_runs_on_the_live_worker_is_refused(
         release.set()
     try:
         _wait_for_outcome(page, "stage jog: XY (500.00, 0.00) µm")
-        assert page._drive_running is None
+        assert page.session._drive_running is None
         assert page.capture_centre("A1").x_um == 500.0
     finally:
         page.live(False)
@@ -1652,14 +1652,14 @@ def test_a_capture_while_the_end_of_live_runs_a_switch_off_is_refused(
         light_page.live(False)
         camera.release.set()
         assert entered.wait(5)
-        assert light_page._drive_waiting is None
+        assert light_page.session._drive_waiting is None
         with _refuses(RuntimeError, "light off is running"):
             light_page.capture_centre("A1")
     finally:
         camera.release.set()
         release.set()
     assert light_page.join(10.0)
-    assert light_page._drive_running is None
+    assert light_page.session._drive_running is None
     assert light_page.refs == ()
 
 

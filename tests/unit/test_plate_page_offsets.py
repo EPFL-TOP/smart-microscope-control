@@ -24,6 +24,7 @@ import pytest
 from pymmcore_plus import CMMCorePlus
 
 import smc.ui.controller as controller_module
+import smc.ui.session as session_module
 from smc.hardware import Microscope
 from smc.hardware.capabilities import ObjectiveTurret
 from smc.hardware.profile import Profile
@@ -1147,6 +1148,7 @@ def test_nothing_else_in_the_page_writes_confirm_turns() -> None:
         "plate_page.py": 0,
         "scan_drawing.py": 0,
         "selection.py": 0,
+        "session.py": 0,
     }
 
 
@@ -1249,7 +1251,7 @@ def test_the_plan_is_drawn_from_a_fresh_load_of_the_profile_file(
             encoding="utf-8",
         )
         second = page.offsets_plan("")
-        in_memory = page._profile.objectives.offsets[FORTY].xy_offset_um
+        in_memory = page.session.profile.objectives.offsets[FORTY].xy_offset_um
     finally:
         page.close()
 
@@ -1536,13 +1538,13 @@ def test_offsets_step_opens_no_file_while_an_activity_goes(
     _seed_plate(run_doc)
     forty = _document(tmp_path, FORTY, seed_camera_calibration)
     opened: list[Path] = []
-    real = controller_module.calibration_dated
+    real = session_module.calibration_dated
 
     def spy(stage: str, path: Path, **kwargs: Any) -> Any:
         opened.append(path)
         return real(stage, path, **kwargs)
 
-    monkeypatch.setattr(controller_module, "calibration_dated", spy)
+    monkeypatch.setattr(session_module, "calibration_dated", spy)
     page = _stub_page(fake_microscope, run_doc)
     try:
         page.run("slow", [])

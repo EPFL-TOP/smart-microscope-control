@@ -36,6 +36,7 @@ else:
     pytest.importorskip("panel")
 
 import smc.ui.controller as controller_module
+import smc.ui.session as session_module
 from smc.hardware import Microscope
 from smc.hardware.profile import Profile
 from smc.inference.blobs import BlobDetector
@@ -688,7 +689,7 @@ def test_the_finish_ends_on_its_bound_when_the_worker_does_not_answer(
 ) -> None:
     # A bound that differs from every other wait here (FM-44): the activity ends on it with
     # no STOP, the frames not reached are `cells`' to detect, and the page said the bound.
-    monkeypatch.setattr(controller_module, "LIVE_FINISH_TIMEOUT_S", 0.7)
+    monkeypatch.setattr(session_module, "LIVE_FINISH_TIMEOUT_S", 0.7)
     gate = threading.Event()
     detector = _Detector(gate=gate, worker_only=True)
     _install(monkeypatch, detector)

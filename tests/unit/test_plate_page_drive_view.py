@@ -822,7 +822,9 @@ def test_a_stand_without_a_turret_logs_nothing_while_the_tick_looks_for_labels(
                 for _ in range(3):
                     view.tick()
             assert view.objective_select.options == {}
-            assert not [r for r in caplog.records if r.name == "smc.ui"]
+            assert not [
+                r for r in caplog.records if r.name in ("smc.ui", "smc.ui.session")
+            ]
         finally:
             page.close()
 
@@ -1136,7 +1138,7 @@ def test_a_plugins_frame_is_not_tested_for_light(
 
     view = PlatePageView(page)
     dark = np.full((60, 80), 100, dtype=np.uint16)
-    page._shown.put(
+    page.session._shown.put(
         ShownFrame(
             plugin="scan",
             image=dark,

@@ -23,7 +23,7 @@ from typing import Any, ClassVar, cast
 import pytest
 from pymmcore_plus import CMMCorePlus
 
-import smc.ui.controller as controller_module
+import smc.ui.session as session_module
 from smc.hardware import Microscope
 from smc.hardware.capabilities import LightSource, ObjectiveTurret, XYStage
 from smc.hardware.errors import (
@@ -369,7 +369,7 @@ def test_connect_opens_the_stand_on_the_worker_and_is_an_activity(
         on_worker.append(threading.current_thread().name)
         return opener()
 
-    with _replaced(page, "_opener", opening):
+    with _replaced(page.session, "_opener", opening):
         page.connect()
         assert page.join(5)
     devices = len(opener.opened[0].devices)
@@ -474,7 +474,7 @@ def test_stop_while_connecting_halts_the_stand_once_it_is_open(run_doc: Path) ->
 def test_a_connect_that_ends_after_close_releases_what_it_opened(
     run_doc: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(controller_module, "_CLOSE_WAIT_S", 0.2)
+    monkeypatch.setattr(session_module, "_CLOSE_WAIT_S", 0.2)
     gate = threading.Event()
     opener = Opener(gate=gate)
     page = _closed(run_doc, opener)
@@ -497,7 +497,7 @@ def test_a_connect_that_ends_after_close_releases_what_it_opened(
 def test_a_late_connect_whose_release_fails_says_so_and_the_page_stays_closed(
     run_doc: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(controller_module, "_CLOSE_WAIT_S", 0.2)
+    monkeypatch.setattr(session_module, "_CLOSE_WAIT_S", 0.2)
     gate = threading.Event()
     opener = Opener(gate=gate)
     real_open = opener.__call__
@@ -550,7 +550,7 @@ def test_a_connect_clears_the_stop_note_and_the_light_answer(
     page.disconnect()
     assert page.join(5)
     assert page.status().stop_note is not None  # the note outlives the facade
-    with _replaced(page, "_opener", _with_light(opener, Light("Lamp", False))):
+    with _replaced(page.session, "_opener", _with_light(opener, Light("Lamp", False))):
         _connected(page)
     try:
         assert page.status().stop_note is None
@@ -595,8 +595,8 @@ def test_a_light_answer_read_across_a_reconnect_is_not_kept_for_the_new_stand(
     # A read of the first stand's light that outlasts a Disconnect and a Connect: its
     # answer belongs to a stand the page no longer holds (m5 §7.2). A Disconnect waits
     # for a read in flight, so this is the case where the wait gave up (#305).
-    monkeypatch.setattr(controller_module, "_READS_WAIT_S", 0.05)
-    with _replaced(page, "_opener", _with_light(opener, Light("LED", None))):
+    monkeypatch.setattr(session_module, "_READS_WAIT_S", 0.05)
+    with _replaced(page.session, "_opener", _with_light(opener, Light("LED", None))):
         _connected(page)
     first = opener.opened[0]
 
@@ -604,7 +604,9 @@ def test_a_light_answer_read_across_a_reconnect_is_not_kept_for_the_new_stand(
         def is_on(self) -> bool | None:
             page.disconnect()
             assert page.join(5)
-            with _replaced(page, "_opener", _with_light(opener, Light("Lamp", False))):
+            with _replaced(
+                page.session, "_opener", _with_light(opener, Light("Lamp", False))
+            ):
                 _connected(page)
             return None
 
@@ -623,8 +625,8 @@ def test_a_status_light_read_across_a_reconnect_is_not_kept_for_the_new_stand(
     # Connect (#295, `_note_light_read`): its answer belongs to a stand the page no
     # longer holds, and must not become the new stand's. A Disconnect waits for a
     # read in flight, so this is the case where the wait gave up (#305).
-    monkeypatch.setattr(controller_module, "_READS_WAIT_S", 0.05)
-    with _replaced(page, "_opener", _with_light(opener, Light("LED", None))):
+    monkeypatch.setattr(session_module, "_READS_WAIT_S", 0.05)
+    with _replaced(page.session, "_opener", _with_light(opener, Light("LED", None))):
         _connected(page)
     first = opener.opened[0]
     real_get = first.get
@@ -633,7 +635,9 @@ def test_a_status_light_read_across_a_reconnect_is_not_kept_for_the_new_stand(
         def is_on(self) -> bool | None:
             page.disconnect()
             assert page.join(5)
-            with _replaced(page, "_opener", _with_light(opener, Light("Lamp", False))):
+            with _replaced(
+                page.session, "_opener", _with_light(opener, Light("Lamp", False))
+            ):
                 _connected(page)
             return None
 
@@ -662,7 +666,7 @@ def test_a_labels_failure_is_logged_again_for_the_next_stand(
         return [
             r.getMessage()
             for r in caplog.records
-            if r.name == "smc.ui"
+            if r.name in ("smc.ui", "smc.ui.session")
             and "its positions could not be read" in r.getMessage()
         ]
 
@@ -789,7 +793,7 @@ def test_a_status_read_across_a_disconnect_is_the_closed_stands(
     page: PlatePage, opener: Opener, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The wait for a read in flight gave up (#305): the read ends on a released stand.
-    monkeypatch.setattr(controller_module, "_READS_WAIT_S", 0.05)
+    monkeypatch.setattr(session_module, "_READS_WAIT_S", 0.05)
     _connected(page)
     microscope = opener.opened[0]
     real_state = microscope.state
@@ -867,7 +871,7 @@ def test_a_reading_registers_before_it_takes_the_facade() -> None:
     # be in the set when the Disconnect looks, which only holds if it registered
     # first. A fast fake never shows it, so the order is read here.
     holder = _Holder()
-    reading = controller_module._Reading(cast("PlatePage", holder))
+    reading = session_module._Reading(cast("session_module.StandSession", holder))
     with reading as microscope:
         assert microscope is None
         assert len(holder._readers) == 1
@@ -879,7 +883,7 @@ def test_a_reading_unregisters_when_its_block_raises_and_never_swallows() -> Non
     holder = _Holder()
     with (
         pytest.raises(KeyError, match="boom"),
-        controller_module._Reading(cast("PlatePage", holder)),
+        session_module._Reading(cast("session_module.StandSession", holder)),
     ):
         raise KeyError("boom")
     assert holder._readers == set()
@@ -891,7 +895,7 @@ def _probe(
     """A wrapper for a device call: how many reads are registered inside it, then the call or an error."""
 
     def probing(*args: Any, **kwargs: Any) -> Any:
-        seen.append(len(page._readers))
+        seen.append(len(page.session._readers))
         if raises:
             raise RuntimeError("boom")
         return real(*args, **kwargs)
@@ -947,7 +951,7 @@ def test_every_read_of_the_page_registers_itself(
     owner = owners[device_call]
     seen: list[int] = []
     probe = _probe(page, seen, getattr(owner, device_call), raises)
-    assert page._readers == set()
+    assert page.session._readers == set()
     real_get = microscope.get
     held: list[AbstractContextManager[Any]] = [_replaced(owner, device_call, probe)]
     if isinstance(owner, Light):
@@ -968,7 +972,7 @@ def test_every_read_of_the_page_registers_itself(
         call[method]()
     assert seen, f"{method} never reached the device's {device_call}"
     assert min(seen) >= 1
-    assert page._readers == set()
+    assert page.session._readers == set()
 
 
 def test_no_info_line_is_written_by_a_read_or_a_tick(
@@ -984,7 +988,9 @@ def test_no_info_line_is_written_by_a_read_or_a_tick(
         page.light_lacks()
         page.objective_labels()
         page.lacks(XYStage)
-    assert [r.getMessage() for r in caplog.records if r.name == "smc.ui"] == []
+    assert [
+        r.getMessage() for r in caplog.records if r.name in ("smc.ui", "smc.ui.session")
+    ] == []
 
 
 def _eventually(condition: Callable[[], bool], timeout_s: float = 5.0) -> bool:
@@ -1079,13 +1085,13 @@ def test_disconnect_drops_the_stand_before_it_looks_at_the_reads(
     # looked before it dropped would miss a reader that took the facade in between.
     _connected(page)
     held_when_looking: list[bool] = []
-    real = page._wait_for_reads
+    real = page.session._wait_for_reads
 
     def looking() -> int:
         held_when_looking.append(page.connected)
         return real()
 
-    with _replaced(page, "_wait_for_reads", looking):
+    with _replaced(page.session, "_wait_for_reads", looking):
         page.disconnect()
         assert page.join(5)
     assert held_when_looking == [False]
@@ -1094,7 +1100,7 @@ def test_disconnect_drops_the_stand_before_it_looks_at_the_reads(
 def test_disconnect_stops_waiting_for_a_read_after_the_bound_and_says_so(
     page: PlatePage, opener: Opener, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(controller_module, "_READS_WAIT_S", 0.2)
+    monkeypatch.setattr(session_module, "_READS_WAIT_S", 0.2)
     _connected(page)
     microscope = opener.opened[0]
     held = _HeldRead(microscope.state)
@@ -1153,7 +1159,7 @@ def test_stop_takes_no_lock_the_worker_could_hold(page: PlatePage) -> None:
         page.stop()
         done.set()
 
-    with page._lock:
+    with page.session._lock:
         stopper = _threaded(stopping)
         assert done.wait(5)
     stopper.join(5)
@@ -1181,7 +1187,7 @@ def test_a_disconnect_whose_close_is_busy_keeps_the_stand_and_a_second_one_relea
             f"disconnect: MicroscopeBusyError: {BUSY_TEXT}; the stand is still connected"
         )
         assert page.connected
-        assert page._microscope is microscope  # the same facade, to retry on
+        assert page.session._microscope is microscope  # the same facade, to retry on
         assert not _released(microscope)
         page.disconnect()
         assert page.join(5)
@@ -1195,7 +1201,7 @@ def test_a_busy_close_does_not_put_the_facade_back_on_a_closed_page(
     page: PlatePage, opener: Opener, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The command's release() has looked by then; a facade put back would have no owner.
-    monkeypatch.setattr(controller_module, "_CLOSE_WAIT_S", 0.2)
+    monkeypatch.setattr(session_module, "_CLOSE_WAIT_S", 0.2)
     _connected(page)
     microscope = opener.opened[0]
     entered, gate = threading.Event(), threading.Event()
@@ -1245,10 +1251,10 @@ def test_a_disconnect_that_could_not_unload_says_the_stand_may_still_be_held(
 def test_release_waits_for_a_connect_close_gave_up_on_and_says_what_became_of_it(
     run_doc: Path, monkeypatch: pytest.MonkeyPatch, order: str
 ) -> None:
-    monkeypatch.setattr(controller_module, "_CLOSE_WAIT_S", 0.2)
+    monkeypatch.setattr(session_module, "_CLOSE_WAIT_S", 0.2)
     # A connect that ends while release waits is not made to race the wait (FM-96).
     monkeypatch.setattr(
-        controller_module, "_RELEASE_WAIT_S", 0.2 if order == "never ends" else 5.0
+        session_module, "_RELEASE_WAIT_S", 0.2 if order == "never ends" else 5.0
     )
     gate = threading.Event()
     opener = Opener(gate=gate)
@@ -1298,14 +1304,14 @@ def test_close_does_not_overwrite_the_outcome_of_a_connect_that_just_ended(
     page = _closed(run_doc, opener)
     page.connect()
     assert opener.entered.wait(5)
-    real_join = page.join
+    real_join = page.session.join
 
     def ends_after_the_wait(timeout_s: float | None = None) -> bool:
         gate.set()
         assert real_join(5)
         return False  # close() has already given up on it
 
-    with _replaced(page, "join", ends_after_the_wait):
+    with _replaced(page.session, "join", ends_after_the_wait):
         page.close()
     assert _outcome(page) == (
         "connect: demo was opened after the page closed, and released"
@@ -1322,13 +1328,13 @@ def test_close_does_not_overwrite_the_outcome_of_a_connect_that_just_ended(
 def test_release_does_not_wait_for_an_activity_other_than_a_connect(
     page: PlatePage, opener: Opener, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(controller_module, "_CLOSE_WAIT_S", 0.2)
-    monkeypatch.setattr(controller_module, "_RELEASE_WAIT_S", 5.0)
+    monkeypatch.setattr(session_module, "_CLOSE_WAIT_S", 0.2)
+    monkeypatch.setattr(session_module, "_RELEASE_WAIT_S", 5.0)
     _connected(page)
     page.run("slow", [])
     assert Slow.started.wait(5)
     # A stopped run that ignores its stop: close() gives up on it.
-    with _replaced(page, "stop", lambda: None):
+    with _replaced(page.session, "stop", lambda: None):
         page.close()
     assert not page.close_ended
     lines = page.close_lines
@@ -1373,9 +1379,9 @@ def test_a_ctrl_c_in_a_wait_of_release_still_unloads_the_stand(
         raise KeyboardInterrupt
 
     if wait == "the connect":
-        page._gave_up = "connect"  # as if close() had given up on a connect
+        page.session._gave_up = "connect"  # as if close() had given up on a connect
     name = "_wait_for_reads" if wait == "the reads" else "_wait_for_the_connect"
-    with _replaced(page, name, interrupted), pytest.raises(KeyboardInterrupt):
+    with _replaced(page.session, name, interrupted), pytest.raises(KeyboardInterrupt):
         page.release()
     assert _released(microscope)
     assert not page.connected
@@ -1413,7 +1419,7 @@ def test_a_read_that_never_ends_does_not_slow_the_next_disconnect(
     # The token of a read stuck in a device call belongs to the facade that was
     # released: kept, it made every later Disconnect wait the bound again and report a
     # read that no stand had.
-    monkeypatch.setattr(controller_module, "_READS_WAIT_S", 0.2)
+    monkeypatch.setattr(session_module, "_READS_WAIT_S", 0.2)
     _connected(page)
     first = opener.opened[0]
     held = _HeldRead(first.state)
@@ -1427,7 +1433,7 @@ def test_a_read_that_never_ends_does_not_slow_the_next_disconnect(
             "disconnect: demo released, with 1 read(s) still in flight after 0.2 s"
         )
         assert reader.is_alive()  # the read is still stuck, and its facade is gone
-        assert page._readers == set()
+        assert page.session._readers == set()
         _connected(page)
         started = time.monotonic()
         page.disconnect()
@@ -1439,7 +1445,7 @@ def test_a_read_that_never_ends_does_not_slow_the_next_disconnect(
         del first.state
     reader.join(5)
     assert not reader.is_alive()
-    assert page._readers == set()
+    assert page.session._readers == set()
 
 
 def test_a_busy_close_keeps_the_token_of_a_read_that_never_ends(
@@ -1447,7 +1453,7 @@ def test_a_busy_close_keeps_the_token_of_a_read_that_never_ends(
 ) -> None:
     # The page gets the facade back on a busy close, with the stuck read still inside
     # it: the retry must wait for it, and say so, as the first Disconnect did.
-    monkeypatch.setattr(controller_module, "_READS_WAIT_S", 0.2)
+    monkeypatch.setattr(session_module, "_READS_WAIT_S", 0.2)
     _connected(page)
     microscope = opener.opened[0]
     held = _HeldRead(microscope.state)
@@ -1468,7 +1474,7 @@ def test_a_busy_close_keeps_the_token_of_a_read_that_never_ends(
             page.disconnect()
             assert page.join(5)
             assert page.connected
-            assert len(page._readers) == 1
+            assert len(page.session._readers) == 1
             page.disconnect()
             assert page.join(5)
             assert _outcome(page) == (
@@ -1486,7 +1492,7 @@ def test_release_adds_no_line_for_a_connect_that_ended_inside_closes_wait(
 ) -> None:
     # The usual Ctrl-C during a slow Connect: it ends while close() still waits. Only
     # an activity close() gave up on is waited for again, and told once.
-    monkeypatch.setattr(controller_module, "_CLOSE_WAIT_S", 5.0)
+    monkeypatch.setattr(session_module, "_CLOSE_WAIT_S", 5.0)
     gate = threading.Event()
     opener = Opener(gate=gate)
     page = _closed(run_doc, opener)

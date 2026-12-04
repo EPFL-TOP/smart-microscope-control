@@ -26,6 +26,7 @@ import pytest
 from pymmcore_plus import CMMCorePlus
 
 import smc.ui.controller as controller_module
+import smc.ui.session as session_module
 from smc.hardware import Microscope
 from smc.hardware.capabilities import LightSource, ObjectiveTurret, Shutter
 from smc.hardware.errors import HardwareError, MicroscopeHaltedError
@@ -915,9 +916,9 @@ def test_a_stand_click_with_no_offer_is_the_runs_own_call_and_its_own_refusals(
         real_run(plugin, params, **kwargs)
 
     monkeypatch.setattr(page, "run", spy)
-    for name in ("_turret_reading", "_halted"):
+    for name in ("turret_reading", "halted"):
         monkeypatch.setattr(
-            page, name, lambda *a, _n=name: pytest.fail(f"{_n} was read")
+            page.session, name, lambda *a, _n=name: pytest.fail(f"{_n} was read")
         )
     try:
         page.calibrate_camera("", ("step_um=40", "from_run_doc=cal-10x.json"))
@@ -1487,7 +1488,7 @@ def test_a_calibration_into_its_own_document_notes_no_attempt_of_the_run_documen
     def spy(self: PlatePage, plugin: str) -> None:
         noted.append(plugin)
 
-    monkeypatch.setattr(PlatePage, "_note_attempt", spy)
+    monkeypatch.setattr(session_module.StandSession, "_note_attempt", spy)
     _seed_plate(run_doc)
     _turn(fake_microscope, FORTY)
     page = _page(fake_microscope, run_doc)
@@ -1618,7 +1619,7 @@ def test_a_calibration_that_ended_failed_says_the_tools_failure_and_never_the_ob
     _turn(fake_microscope, FORTY)
     StubCalibration.fails = "the frame is dark or flat"
     monkeypatch.setattr(
-        controller_module,
+        session_module,
         "_read_calibration",
         lambda path, *, profile, dry_run: CalibrationRead(
             path, TWENTY, "2026-11-17T09:00:00+00:00", None
@@ -1645,7 +1646,7 @@ def test_a_record_that_cannot_be_read_after_the_run_leaves_the_tools_own_outcome
     _seed_plate(run_doc)
     _turn(fake_microscope, FORTY)
     monkeypatch.setattr(
-        controller_module,
+        session_module,
         "_read_calibration",
         lambda path, *, profile, dry_run: CalibrationRead(
             path, None, "", "the share does not answer"
@@ -2425,22 +2426,23 @@ def test_a_run_into_another_document_leaves_the_plate_follow_up_and_the_drives_t
     )
     try:
         for target, expect_follow in ((other, False), (None, True)):
-            prepared = page._prepare("stub-plate", [], doc_path=target)
+            prepared = page.session._prepare("stub-plate", [], doc_path=target)
             assert not isinstance(prepared, str), prepared
             entry, parsed, _planned = prepared
-            page._goto = "the drive's text"
+            page.session._goto = "the drive's text"
             followed.clear()
-            ended = page._run_plugin(
+            ended = page.session._run_plugin(
                 "stub-plate",
                 entry,
                 parsed,
                 threading.Event(),
                 None,
                 doc_path=target,
+                page=page._hooks,
             )
             assert ended.status == "done", ended
             assert bool(followed) is expect_follow
-            assert (page._goto == "") is expect_follow
+            assert (page.session._goto == "") is expect_follow
     finally:
         page.close()
 

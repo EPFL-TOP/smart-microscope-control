@@ -26,6 +26,7 @@ import tifffile
 from pymmcore_plus import CMMCorePlus
 
 import smc.ui.controller as controller_module
+import smc.ui.session as session_module
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Camera
 from smc.hardware.errors import MotionStoppedError
@@ -175,7 +176,7 @@ def page(fake_microscope: Microscope, run_doc: Path) -> Iterator[PlatePage]:
 
 
 def _worker(page: PlatePage) -> threading.Thread:
-    worker = page._worker
+    worker = page.session._worker
     assert worker is not None
     return worker
 
@@ -189,7 +190,7 @@ def test_a_run_stamps_its_progress_reports_at_the_worker_not_at_the_drain(
     clock = Clock(100.0)
     # The name, not `time.monotonic`: the worker reads the real clock after the block.
     with monkeypatch.context() as patch:
-        patch.setattr(controller_module, "time", clock.namespace())
+        patch.setattr(session_module, "time", clock.namespace())
         page.run("reporting", [])
         # 4 s after the click the first field is reported, 10 s after it the second:
         # nobody asks for the status in between, as a tick one second coarse would not.
@@ -224,7 +225,7 @@ def test_the_clock_is_cleared_when_another_activity_starts_and_fixed_when_one_en
 ) -> None:
     clock = Clock(10.0)
     with monkeypatch.context() as patch:
-        patch.setattr(controller_module, "time", clock.namespace())
+        patch.setattr(session_module, "time", clock.namespace())
         # Before any activity there is no clock.
         assert page.status().clock is None
         page.run("reporting", [])
@@ -259,7 +260,7 @@ def test_a_tick_that_drains_the_queue_leaves_the_clock_as_the_worker_made_it(
     # what the first one held.
     clock = Clock(0.0)
     with monkeypatch.context() as patch:
-        patch.setattr(controller_module, "time", clock.namespace())
+        patch.setattr(session_module, "time", clock.namespace())
         page.run("reporting", [])
         clock.now = 3.0
         Reporting.gates[0].set()
@@ -297,7 +298,7 @@ def test_two_reports_in_one_clock_tick_leave_the_time_unknown_and_never_divide_b
     # says it is not known rather than dividing by a pace of zero.
     clock = CoarseClock(100.0)
     with monkeypatch.context() as patch:
-        patch.setattr(controller_module, "time", clock.namespace())
+        patch.setattr(session_module, "time", clock.namespace())
         page.run("reporting", [])
         clock.now = 100.001
         Reporting.gates[0].set()
@@ -324,7 +325,7 @@ def test_two_reports_in_two_clock_ticks_give_a_finite_time_that_is_never_negativ
 ) -> None:
     clock = CoarseClock(100.0)
     with monkeypatch.context() as patch:
-        patch.setattr(controller_module, "time", clock.namespace())
+        patch.setattr(session_module, "time", clock.namespace())
         page.run("reporting", [])
         clock.now = 100.001
         Reporting.gates[0].set()
@@ -354,7 +355,7 @@ def test_live_has_no_clock(
     fake_microscope.override(Camera, LiveCamera())
     clock = Clock(10.0)
     with monkeypatch.context() as patch:
-        patch.setattr(controller_module, "time", clock.namespace())
+        patch.setattr(session_module, "time", clock.namespace())
         # A run before it has a clock, which Live's start clears with its progress.
         page.run("quick", [])
         _worker(page).join(BOUND_S)
@@ -1058,7 +1059,7 @@ def test_a_report_with_no_activity_is_queued_and_stamps_nothing_it_could_not_tim
 ) -> None:
     # `_on_progress` is what the runner calls; a report that arrives with no activity (a
     # test, a late plugin) is queued as before and stamps nothing it could not time.
-    page._on_progress(Progress("scan", 1, 2, "B2_0000"))
+    page.session._on_progress(Progress("scan", 1, 2, "B2_0000"))
     status = page.status()
     assert status.progress == Progress("scan", 1, 2, "B2_0000")
     assert status.clock is None
@@ -1210,7 +1211,7 @@ def test_resume_and_afresh_together_are_refused_before_anything_starts(
 ) -> None:
     with pytest.raises(ValueError, match="not both"):
         scan_page.run("scan", [], resume=True, afresh=True)
-    assert scan_page._worker is None
+    assert scan_page.session._worker is None
     assert not run_doc.exists()
     assert scan_page.status().outcome is None
 
@@ -1434,15 +1435,15 @@ def test_a_document_that_cannot_be_read_at_the_end_of_a_run_keeps_no_attempt_and
 ) -> None:
     """The attempt of an earlier run is dropped when a new run starts; an unreadable end keeps none (FM-98)."""
     _stop_the_scan(scan_page)
-    assert "scan" in scan_page._attempts
+    assert "scan" in scan_page.session._attempts
 
     CheckpointScan.paused = threading.Event()
     CheckpointScan.release = threading.Event()
     # `_document()` answers an unreadable file with a new document and the reason, as it does
     # for a lock another program holds for a moment (FM-24).
     monkeypatch.setattr(
-        scan_page,
-        "_document",
+        scan_page.session,
+        "document",
         lambda: (RunDocument.new(), "the file is locked by another program"),
     )
     scan_page.run("scan", [], afresh=True)
@@ -1455,7 +1456,7 @@ def test_a_document_that_cannot_be_read_at_the_end_of_a_run_keeps_no_attempt_and
 
     # The new run's end is a stop all the same, and the page raised nothing for the read.
     assert scan_page.status().outcome == "Scan stopped"
-    assert "scan" not in scan_page._attempts
+    assert "scan" not in scan_page.session._attempts
     end = scan_page.view().scan_end
     assert end is not None
     # No attempt kept: the record's own words, with no count.
@@ -1470,7 +1471,7 @@ def test_a_read_that_raises_at_the_end_of_a_run_costs_the_run_nothing(
     def refused(self: Any) -> Any:
         raise OSError("the disk went away")
 
-    monkeypatch.setattr(PlatePage, "_document", refused)
+    monkeypatch.setattr(session_module.StandSession, "document", refused)
     scan_page.run("scan", [])
     assert CheckpointScan.paused.wait(BOUND_S)
     scan_page.stop()
@@ -1480,7 +1481,7 @@ def test_a_read_that_raises_at_the_end_of_a_run_costs_the_run_nothing(
     scan_page.resume()
 
     assert scan_page.status().outcome == "Scan stopped"
-    assert "scan" not in scan_page._attempts
+    assert "scan" not in scan_page.session._attempts
 
 
 def test_a_stop_in_another_tool_does_not_make_a_scan_failure_a_stop(

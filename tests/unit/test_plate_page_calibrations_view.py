@@ -1378,16 +1378,16 @@ def test_the_tick_reads_no_document_and_no_stand_for_the_calibrate_button(
     # FM-145: the label and the wait come from the status and the last view.
     view = _ready(make_view, fake_microscope, run_doc, FORTY)
     calls: list[str] = []
-    for name in (
-        "view",
-        "_held_calibrations",
-        "offsets_step",
-        "_halted",
-        "objective_labels",
-        "_turret_label",
-        "_turret_reading",
+    for owner, name in (
+        (view.page, "view"),
+        (view.page, "_held_calibrations"),
+        (view.page, "offsets_step"),
+        (view.page.session, "halted"),
+        (view.page, "objective_labels"),
+        (view.page.session, "turret_label"),
+        (view.page.session, "turret_reading"),
     ):
-        monkeypatch.setattr(view.page, name, lambda *a, _n=name: calls.append(_n) or ())
+        monkeypatch.setattr(owner, name, lambda *a, _n=name: calls.append(_n) or ())
     for label in (TWENTY, FORTY, TEN):
         _turn(fake_microscope, label)
         view.tick()

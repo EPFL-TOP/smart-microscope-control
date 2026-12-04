@@ -415,8 +415,8 @@ def test_while_live_goes_the_select_follows_the_run_buttons_on_a_registered_map(
     view = make_view()
     page = view.page
     event = threading.Event()
-    page._live_event = event
-    page._current_run = ("live", event)
+    page.session._live_event = event
+    page.session._current_run = ("live", event)
     try:
         assert page.is_live
         view._running = "live"
@@ -428,5 +428,5 @@ def test_while_live_goes_the_select_follows_the_run_buttons_on_a_registered_map(
         assert view.orientation_select.disabled
         assert all(button.disabled for button in view.tool_runs.values())
     finally:
-        page._current_run = None
-        page._live_event = None
+        page.session._current_run = None
+        page.session._live_event = None

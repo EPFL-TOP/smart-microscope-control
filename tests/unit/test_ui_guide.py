@@ -56,7 +56,6 @@ from smc.plugins.slots import (
     WellRef,
 )
 from smc.ui.controller import (
-    _CHECKLIST,
     ChainEnd,
     ChainStatus,
     CheckItem,
@@ -287,6 +286,7 @@ from smc.ui.guide import (
     wells_text,
 )
 from smc.ui.plate_drawing import MAP_CELLS_UP_TO
+from smc.ui.session import _CHECKLIST
 
 
 def _item(

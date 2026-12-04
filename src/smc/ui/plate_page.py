@@ -58,7 +58,7 @@ from smc.hardware.capabilities import (
 from smc.plugins.presets import PresetError, PresetExistsError
 from smc.plugins.slots import IMAGE_SIDES
 from smc.plugins.slots.plate import PlateOrientation
-from smc.ui import controller as controller_module
+from smc.ui import session as session_module
 from smc.ui.controller import (
     CALIBRATE_FIELDS,
     NOT_CONNECTED,
@@ -731,7 +731,7 @@ def _live_cells_text(status: PageStatus | None) -> str:
         live_cells_lines(
             live.snapshot,
             scanning=live.scanning,
-            finish_timeout_s=controller_module.LIVE_FINISH_TIMEOUT_S,
+            finish_timeout_s=session_module.LIVE_FINISH_TIMEOUT_S,
         )
     )
 

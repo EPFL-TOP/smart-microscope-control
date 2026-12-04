@@ -28,7 +28,7 @@ from smc.hardware.profile import HolderSection, Profile
 from smc.plugins.registry import GROUP
 from smc.plugins.slots import PlateResult
 from smc.run import RunDocument, StageRecord, StageStatus, write_stage
-from smc.ui import controller as controller_module
+from smc.ui import session as session_module
 from smc.ui.controller import PlatePage
 from smc.ui.frames import Frame
 
@@ -147,8 +147,8 @@ def test_live_without_its_cap_runs_at_least_five_frames_a_second_on_the_demo_cam
     # measures what the page does per frame. A stall moves one gap, and the case says
     # no more than that.
     frames = 30
-    monkeypatch.setattr(controller_module, "LIVE_PERIOD_S", 0.0)
-    original = PlatePage._take_frame
+    monkeypatch.setattr(session_module, "LIVE_PERIOD_S", 0.0)
+    original = session_module.StandSession._take_frame
     starts: list[float] = []
     numbers: list[int] = []
 
@@ -165,7 +165,7 @@ def test_live_without_its_cap_runs_at_least_five_frames_a_second_on_the_demo_cam
             self.live(False)
         return taken
 
-    monkeypatch.setattr(PlatePage, "_take_frame", recording)
+    monkeypatch.setattr(session_module.StandSession, "_take_frame", recording)
     page = PlatePage(demo_microscope, tmp_path / "run.json", entry_points=[GOTO_WELL])
     try:
         page.live(True)
