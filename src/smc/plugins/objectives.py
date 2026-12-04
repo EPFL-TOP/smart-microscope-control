@@ -45,12 +45,14 @@ if TYPE_CHECKING:
 __all__ = [
     "PlateInFrame",
     "StartPlane",
+    "TurnCeiling",
     "log_frame",
     "objective_for",
     "objective_shift_um",
     "plate_for_objective",
     "shift_between",
     "start_plane",
+    "turn_ceiling",
 ]
 
 
@@ -436,3 +438,40 @@ def start_plane(
         )
         return StartPlane(objective, z_um, reference, None, why)
     return StartPlane(objective, z_um, reference, plate.focus_z_um, None)
+
+
+@dataclass(frozen=True)
+class TurnCeiling:
+    """The highest Z a turn may leave ``objective``'s new objective at (m2 §15.6).
+
+    A fact of its sign only: the 40x's plane of cells lay 23 to 130 µm under the
+    10x's focus at every visit (FM-207), so the registration's focus bounds it,
+    and no target is computed from it.
+    """
+
+    #: The Z plate-walls ran at.
+    z_um: float
+    #: The plate's objective, under whose focus that Z was read.
+    objective: str
+
+
+def turn_ceiling(
+    under_focus_of: Mapping[str, str], plate: PlateResult | None, objective: str
+) -> TurnCeiling | None:
+    """The registration's focus, where the profile puts ``objective``'s glass plane under it.
+
+    Pure, beside ``start_plane`` (m3 §29.5), with the same relation: the ceiling
+    applies to an objective whose ``[focus_plane]`` reference is the plate's
+    objective, never to the plate's own objective (a turn back to the 10x is not
+    capped). ``None`` when there is no plate, the profile names no reference for
+    ``objective`` or another one, or the plate records no finite Z. It never
+    raises: a turn without a ceiling is the turn of before.
+    """
+    if plate is None or plate.objective is None:
+        return None
+    if under_focus_of.get(objective) != plate.objective:
+        return None
+    z_um = plate.focus_z_um
+    if z_um is None or not math.isfinite(z_um):
+        return None
+    return TurnCeiling(z_um, plate.objective)

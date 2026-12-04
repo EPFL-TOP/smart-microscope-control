@@ -99,6 +99,7 @@ from smc.plugins.objective_offsets.profile_offsets import (
 from smc.plugins.objective_offsets.profile_offsets import (
     write_offsets as write_offsets_block,
 )
+from smc.plugins.objectives import turn_ceiling
 from smc.plugins.presets import (
     NOT_IN_PARAMS,
     Preset,
@@ -5477,14 +5478,35 @@ class PlatePage:
         The page passes the ``confirm`` its *Turn the turret* button gives; without
         it the layer refuses and the refusal is the outcome.
 
+        The turn is capped at the registration's focus where the stand's profile
+        puts the new objective's glass plane under it (m2 §15.7): the ceiling is
+        built inside the action, from the run document as it is when the turn
+        runs, never from the one the click saw.
+
         Raises:
             RuntimeError: As ``jog_xy``.
         """
-        self._drive(
-            "objective set",
-            ObjectiveTurret,
-            lambda: drive.set_objective(self._stand(), label, confirm=confirm),
-        )
+
+        def turn() -> DriveResult:
+            stand = self._stand()
+            doc, unreadable = self._document()
+            ceiling = turn_ceiling(
+                stand.profile.focus_plane.glass_under_focus_of,
+                self._registered_plate(doc),
+                label,
+            )
+            done = drive.set_objective(stand, label, confirm=confirm, ceiling=ceiling)
+            if unreadable is None or not stand.profile.focus_plane.glass_under_focus_of:
+                return done
+            # A document that could not be read (a sync client holding it,
+            # FM-24) must not read as "no registration": say the check did not run.
+            return DriveResult(
+                f"{done.text}; not checked against the registration's focus: the "
+                f"run document could not be read ({unreadable})",
+                done.reached,
+            )
+
+        self._drive("objective set", ObjectiveTurret, turn)
 
     def autofocus(self, on: bool) -> None:
         """``smc autofocus engage`` or ``disengage``; switching off runs while halted.

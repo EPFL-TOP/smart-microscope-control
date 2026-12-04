@@ -1943,6 +1943,9 @@ def objective_set(
 
     When the profile names a condenser position for the objective (\[condenser]
     for_objective), the condenser follows, and the text says where it is.
+
+    Where the profile sets \[safety] turret_turn_z_um, Z goes down to it before
+    the turn and comes back by the stand's own step after it.
     """
     _drive_command(
         ctx,
