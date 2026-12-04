@@ -1374,14 +1374,14 @@ class KeptSection(_Section):
     """
 
     #: A kept camera calibration older than this is refused (assumed, #737).
-    camera_calibration_max_age_days: float = Field(14.0, gt=0.0, le=365.0)
+    camera_calibration_max_age_days: float = Field(default=14.0, gt=0.0, le=365.0)
     #: The check refuses a camera turned more than this since the kept calibration
     #: (assumed: a 0.9 degree turn read 0.9 to 1.1, an upright camera under 0.2 on
     #: the demo, m3 §30.1).
-    camera_calibration_max_turn_deg: float = Field(0.5, gt=0.0, le=10.0)
+    camera_calibration_max_turn_deg: float = Field(default=0.5, gt=0.0, le=10.0)
     #: ... or a pixel size changed more than this share (assumed: a sparse field
     #: reads +-0.5 %, a change of objective or magnifier 50 % or more, m3 §30.1).
-    camera_calibration_max_scale_pct: float = Field(1.5, gt=0.0, le=50.0)
+    camera_calibration_max_scale_pct: float = Field(default=1.5, gt=0.0, le=50.0)
     #: When and in which session the limits were measured at the stand; empty while
     #: they are assumed.
     measured: str = ""
