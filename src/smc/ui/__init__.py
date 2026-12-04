@@ -1,7 +1,10 @@
 """The plate page (m3 §15, ADR-0006): a view over plugins and capabilities.
 
-``smc.ui.controller`` holds the page's logic and imports no Panel, so it is
-tested everywhere; ``smc.ui.plate_page`` is the Panel layer and the only module
+``smc.ui.session`` holds the stand between Connect and Disconnect (one activity at a
+time, STOP, Live and its frames, the run document and the plugin runs) and imports no
+Panel: the bench and the operator's tool are built on it (m5 §29, ADR-0012).
+``smc.ui.controller`` holds the page's logic over a session and imports no Panel, so it
+is tested everywhere; ``smc.ui.plate_page`` is the Panel layer and the only module
 (besides the ``smc ui`` command and the next two) that imports ``panel`` or
 ``bokeh``; ``smc.ui.image_view`` is the image as a component of its own (m5 §24),
 the second module that imports Panel and Bokeh, and the one a notebook and
