@@ -12566,6 +12566,8 @@ WHY_SATURATED = "saturated"
 WHY_LEFT = "left the sample"
 WHY_NO_SHIFT = "no usable shift"
 
+SearchStop = Literal["exhausted", "time", "fields", "no-room"]
+
 
 def half_diagonal_um(
     pixel_size_um: float, image_shape_px: tuple[int, int]
@@ -12574,13 +12576,13 @@ def reach_um(well_size_um: tuple[float, float], half_diagonal_um: float) -> floa
 def candidate_fields(
     centre_um: tuple[float, float], reach_um: float
 ) -> tuple[tuple[float, float], ...]: ...
-def stop_words(stop: SearchStop, *, max_fields: int, max_s: float) -> str: ...
+def stop_sentence(stop: SearchStop, *, max_fields: int, max_s: float) -> str: ...
 def failure_reason(
     well: str,
     tried: Sequence[tuple[float, float, str]],
     *,
     seconds: float,
-    stop: str,
+    sentence: str,
 ) -> str: ...
 ```
 
@@ -12615,19 +12617,22 @@ def failure_reason(
   - **The order and the radii are assumed** (FM-267): no real well was read. The first
     rounds at the Ti2-E record which field passed (§31.4), and the numbers come from
     them.
-- **`stop_words`** is the sentence of line 2 of a failure (§31.5), for the stop
-  (`"exhausted"`, `"time"`, `"fields"`, `"no-room"`): `every field the search keeps in
-  the well was tried`, `the time bound of <max_s:g> s was reached`, `the bound of
-  <max_fields> fields was reached`, `no other field keeps clear of the wall at this
-  objective`. (Angle brackets here stand for the value: the texts have none, #625.)
-- **`failure_reason(well, tried, seconds=..., stop=...)`**, `tried` being each field's
-  offset from the start in µm and its `why`, is two lines joined by `\n`:
+- **`stop_sentence`** is the sentence that opens line 2 of a failure (§31.5), for the
+  stop (`"exhausted"`, `"time"`, `"fields"`, `"no-room"`): `Every field the search
+  keeps in the well was tried`, `The time bound of <max_s:g> s was reached`, `The
+  bound of <max_fields> fields was reached`, `No other field keeps clear of the wall
+  at this objective`. (Angle brackets here stand for the value: the texts have none,
+  #625.)
+- **`failure_reason(well, tried, seconds=..., sentence=...)`**, `tried` being each
+  field's offset from the start in µm and its `why`, is two lines joined by `\n`:
   `no field of <well> calibrates (<n> tried in <seconds:.0f> s): an expert redoes the
-  calibration on the bench`, then `<stop>; from the start, in µm: <dx>,<dy> <why>;
-  ...` with each offset as `f"{round(dx):+d}"` (never `-0`) and the fields in the
-  order tried. Line 1 is under 160 characters (the strip, FM-205) and the whole text
-  under 600 (the card's clip) in the worst case: thirteen fields at ±6524 µm with the
-  longest `why` and the longest stop sentence.
+  calibration on the bench.`, then `<sentence>; from the start, in µm: <dx>,<dy>
+  <why>; ...` with each offset as `f"{round(dx):+d}"` (never `-0`) and the fields in
+  the order tried. The page puts a failure on one line (its line breaks become
+  spaces), so line 1 ends with a full stop and line 2 opens with a capital. Line 1 is
+  under 160 characters (the strip, FM-205) and the whole text under 600 (the card's
+  clip) in the worst case: thirteen fields at ±6524 µm with the longest `why` and the
+  longest stop sentence.
 
 ### 31.3 What is passed over: the field's refusals (`plugin.py`)
 
