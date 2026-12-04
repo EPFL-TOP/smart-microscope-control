@@ -454,7 +454,10 @@ smc run camera-calibration -p <profile> --run-doc run.json --param search_well=B
 reads no plate (the registered plate is what `plate-walls` needs this result for), so put the
 stage at the well's centre first, with `goto-well` or the Drive pad, and the result says it took
 the start for the centre (the first line of `assumed`). A field on the plastic reads dark and is
-passed over. The fields are fixed and the same every time:
+passed over. **A search that succeeded leaves the stage on the field it calibrated on**, which may be
+as far as the reach from the centre: a second search from there takes *that* field for the centre and
+walks its rings out of the well, so go to the well's centre again before a second search. The fields
+are fixed and the same every time:
 
 1. the start itself, which costs no move;
 2. an inner ring of six points at half the **reach**, then an outer ring of six at the reach, the
@@ -473,7 +476,10 @@ for the holder's estimate. With the Ti2-E's 1412 x 1412 frame and the profile's 
 | 10x | 1077 µm | 5677 µm | none (-423 µm) |
 | 40x | 1924 µm | 6524 µm | 424 µm |
 
-Where no frame keeps clear the search tries the start alone and says so (`No other field keeps
+The reach keeps the **frame** clear of the wall, not the probes: a probe goes `step_um` from the
+field, a quarter of the frame by default, so a `step_um` over the 1000 µm margin lets a probe of an
+outer field cross the wall, and that field is passed over as `left the sample`. Where no frame keeps
+clear the search tries the start alone and says so (`No other field keeps
 clear of the wall at this objective`). **The margin, the rings and their order are assumed**: no
 real well was read, and the first rounds at the Ti2-E record which field passed.
 

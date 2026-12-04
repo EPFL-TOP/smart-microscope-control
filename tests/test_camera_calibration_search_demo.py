@@ -19,6 +19,7 @@ import pickle
 import re
 import threading
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -72,6 +73,7 @@ class _Stage:
         ignore_move: int | None = None,
         miss_move: int | None = None,
         miss_um: float = 0.0,
+        stop_after_move: tuple[int, threading.Event] | None = None,
         dead: bool = False,
     ) -> None:
         self._real = real
@@ -80,6 +82,8 @@ class _Stage:
         # The numbered move lands ``miss_um`` further along X than it was sent.
         self._miss_move = miss_move
         self._miss_um = miss_um
+        # The event is set once the numbered move has been made and has returned.
+        self._stop_after_move = stop_after_move
         self._dead = dead
         self.targets: list[tuple[float, float]] = []
 
@@ -97,8 +101,12 @@ class _Stage:
         if self._dead or self.moves == self._ignore_move:
             return self._real.position_um()
         if self.moves == self._miss_move:
-            return self._real.move_to_um(x_um + self._miss_um, y_um)
-        return self._real.move_to_um(x_um, y_um)
+            landed = self._real.move_to_um(x_um + self._miss_um, y_um)
+        else:
+            landed = self._real.move_to_um(x_um, y_um)
+        if self._stop_after_move is not None and self.moves == self._stop_after_move[0]:
+            self._stop_after_move[1].set()
+        return landed
 
     def move_by_um(self, dx_um: float, dy_um: float, *, force: bool = False) -> XY:
         return self._real.move_by_um(dx_um, dy_um, force=force)
@@ -121,6 +129,41 @@ class _NoPixelSize(SampleCamera):
 
     def pixel_size_um(self) -> float:
         return 0.0
+
+
+class _ScriptedCamera(SampleCamera):
+    """The sample camera whose numbered snaps (from 1, over the whole run) are a flat or a full-scale frame.
+
+    A flat frame carries no light and a full-scale one is saturated: the two things a
+    reference or a probe frame can be refused for before the fit is asked.
+    """
+
+    def __init__(self, *args: Any, replace: dict[int, str], **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._replace = replace
+        self._snaps = 0
+
+    def snap(self) -> np.ndarray:
+        self._snaps += 1
+        kind = self._replace.get(self._snaps)
+        if kind == "flat":
+            return np.full(SHAPE, 1000, dtype=np.uint16)
+        if kind == "full":
+            return np.full(SHAPE, 2 ** self.bit_depth() - 1, dtype=np.uint16)
+        return super().snap()
+
+
+class _StopOnLog(logging.Handler):
+    """Sets the stop event on the first record whose message holds ``needle``: a stop that lands between two moves."""
+
+    def __init__(self, needle: str, event: threading.Event) -> None:
+        super().__init__(level=logging.INFO)
+        self._needle = needle
+        self._event = event
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if self._needle in record.getMessage():
+            self._event.set()
 
 
 class _Clock:
@@ -155,9 +198,11 @@ def _stand(
     pixel_size_um: float = 1.0,
     noise_std: float = 20.0,
     texture_std: float = 0.0,
+    a1_um: tuple[float, float] = (0.0, 0.0),
 ) -> Microscope:
-    """The demo stand over a plate with no texture and ``cells_um`` of 5 µm and 3000 counts, in stage coordinates."""
+    """The demo stand over a plate with no texture and ``cells_um`` of 5 µm and 3000 counts, in stage coordinates; A1 is centred on ``a1_um``."""
     sample = PlateSample(
+        a1_center_xy_um=a1_um,
         texture_std=texture_std,
         noise_std=noise_std,
         blobs=[Blob(x, y, 5.0, 3000.0) for x, y in cells_um],
@@ -318,7 +363,8 @@ def test_every_field_sparse_ends_with_one_line_naming_the_expert_and_the_stage_c
     microscope = _stand(demo_microscope_with_sample)
     stage = _stage(microscope)
 
-    reason = _failure(microscope, tmp_path / "run.json", **SEARCH)
+    # The longest time the parameter allows: the thirteen fields are tried on any runner.
+    reason = _failure(microscope, tmp_path / "run.json", search_max_s=600.0, **SEARCH)
 
     first, second = reason.splitlines()
     assert re.fullmatch(
@@ -499,14 +545,14 @@ def test_a_stage_that_goes_nowhere_ends_the_search_at_the_first_field(
 
 
 @pytest.mark.parametrize(
-    ("plate", "error_um", "arrives"),
+    ("plate", "error_um", "arrives", "listed_as"),
     [
         # A move of 940 µm: 2 % of it is 18.8 µm, over the floor of 10.
-        ("96-well", 15.0, True),
-        ("96-well", 22.0, False),
+        ("96-well", 15.0, True, "+955,+0"),
+        ("96-well", 22.0, False, ""),
         # A ring of 190 µm in a 384-well: 2 % is 3.8 µm, so the floor of 10 holds.
-        ("384-well", 6.0, True),
-        ("384-well", 13.0, False),
+        ("384-well", 6.0, True, "+196,+0"),
+        ("384-well", 13.0, False, ""),
     ],
     ids=["long and within", "long and over", "short and within", "short and over"],
 )
@@ -516,6 +562,7 @@ def test_a_move_between_fields_arrived_within_the_larger_of_10_um_and_2_percent(
     plate: str,
     error_um: float,
     arrives: bool,
+    listed_as: str,
 ) -> None:
     microscope = _stand(demo_microscope_with_sample)
     _stage(microscope, miss_move=4, miss_um=error_um)
@@ -532,6 +579,8 @@ def test_a_move_between_fields_arrived_within_the_larger_of_10_um_and_2_percent(
         # Field 2 was tried from where the stage read it was; the bound ended the search.
         assert "(2 tried in " in reason
         assert "did not arrive" not in reason
+        # The field is listed where the stage read it was, not where it was sent.
+        assert f"+0,+0 no usable shift; {listed_as} no usable shift" in reason
     else:
         assert "did not arrive, so the field is not the cause" in reason
 
@@ -788,7 +837,9 @@ def test_no_text_the_search_adds_has_an_angle_bracket_or_a_path(
 ) -> None:
     texts: list[str] = []
     sparse = _stand(demo_microscope_with_sample)
-    texts.append(_failure(sparse, tmp_path / "failed.json", **SEARCH))
+    texts.append(
+        _failure(sparse, tmp_path / "failed.json", search_max_s=600.0, **SEARCH)
+    )
     texts.append(
         _failure(
             sparse,
@@ -818,3 +869,274 @@ def test_no_text_the_search_adds_has_an_angle_bracket_or_a_path(
         assert ">" not in text, text
         assert "\\" not in text, text
         assert str(tmp_path) not in text, text
+
+
+# ------------------------------------------- what the adversarial review asked for
+
+#: Where the stage is put before a search: not the origin, so that a search that took
+#: the world's origin for its centre, or printed absolute positions where the text says
+#: "from the start", is a failure (FM-124: the seam between the pure fields and the loop).
+AWAY = (1234.5, -678.9)
+
+
+def _put_stage_at(microscope: Microscope, place: tuple[float, float]) -> None:
+    microscope.require(XYStage).move_to_um(*place)
+    _close(_here(microscope), place)
+
+
+def _beside(
+    place: tuple[float, float], offset: tuple[float, float]
+) -> tuple[float, float]:
+    return (place[0] + offset[0], place[1] + offset[1])
+
+
+def test_the_fields_are_laid_out_around_where_the_stage_stands_not_the_origin(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    fourth = _beside(AWAY, FOURTH)
+    cells = (_beside(AWAY, (SECOND[0], SECOND[1] - 175.0)), *_dense_around(fourth))
+    microscope = _stand(demo_microscope_with_sample, cells, a1_um=AWAY)
+    _put_stage_at(microscope, AWAY)
+
+    result = _result(_run(microscope, tmp_path / "run.json", **SEARCH))
+
+    for field, offset in zip(
+        result.fields_tried, (START, SECOND, THIRD, FOURTH), strict=True
+    ):
+        _close((field.x_um, field.y_um), _beside(AWAY, offset))
+    assert result.fields_tried[-1].why is None
+    _close(_here(microscope), fourth)
+
+
+def test_a_failure_counts_its_fields_from_the_start_and_the_stage_comes_back_to_it(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    microscope = _stand(demo_microscope_with_sample, a1_um=AWAY)
+    _put_stage_at(microscope, AWAY)
+    stage = _stage(microscope)
+
+    reason = _failure(microscope, tmp_path / "run.json", search_max_s=600.0, **SEARCH)
+
+    # Offsets from the start, never the stage's own coordinates.
+    assert reason.splitlines()[1].startswith(
+        "Every field the search keeps in the well was tried; from the start, in µm: "
+        "+0,+0 no usable shift; +940,+0 no usable shift; -940,+0 no usable shift; "
+        "+470,+814 no usable shift"
+    )
+    assert stage.targets[-1] == pytest.approx(AWAY, abs=0.05)
+    _close(_here(microscope), AWAY)
+
+
+def test_a_stop_names_the_start_the_search_began_at_and_not_the_origin(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    microscope = _stand(demo_microscope_with_sample, a1_um=AWAY)
+    _put_stage_at(microscope, AWAY)
+    stop = threading.Event()
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+
+    def stop_at_the_first_probe_of_field_2(event: Progress) -> None:
+        if event.message == "field 2 of 13: +X probe":
+            stop.set()
+
+    record = _run(
+        microscope,
+        tmp_path / "run.json",
+        stop=stop,
+        on_progress=stop_at_the_first_probe_of_field_2,
+        **SEARCH,
+    )
+
+    assert record.status is StageStatus.stopped
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any("not returned to (1234.5, -678.9) µm" in line for line in warnings)
+    assert any("is left at (2270.5, -678.9) µm" in line for line in warnings)
+
+
+@pytest.mark.parametrize(
+    ("replace", "why"),
+    [
+        ({1: "flat"}, "dark or flat"),
+        ({1: "full"}, "saturated"),
+        ({2: "flat"}, "left the sample"),
+    ],
+    ids=["a reference with no light", "a saturated reference", "a probe that left"],
+)
+def test_each_refusal_that_is_the_fields_is_passed_over_with_its_own_word(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    replace: dict[int, str],
+    why: str,
+) -> None:
+    # Dense cells at the start and at the second field: the first is refused for the
+    # scripted frame, the second calibrates. Snap 1 is the reference of the first field
+    # and snap 2 its +X probe.
+    microscope = _stand(demo_microscope_with_sample)
+    microscope.override(
+        Camera,
+        _ScriptedCamera(
+            microscope,
+            PlateSample(
+                texture_std=0.0,
+                blobs=[
+                    Blob(x, y, 5.0, 3000.0)
+                    for x, y in _dense_around(START) + _dense_around(SECOND)
+                ],
+            ),
+            pixel_size_um=1.0,
+            shape=SHAPE,
+            replace=replace,
+        ),
+    )
+
+    result = _result(_run(microscope, tmp_path / "run.json", **SEARCH))
+
+    assert [field.why for field in result.fields_tried] == [why, None]
+    _close(_here(microscope), SECOND)
+    assert result.assumed[0].endswith("field 2 calibrated, 1 passed over")
+
+
+def test_a_field_with_no_light_at_all_is_dark_or_flat_not_no_usable_shift(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    # No noise and no texture: an empty field is flat, which is the light's word.
+    microscope = _stand(
+        demo_microscope_with_sample, _dense_around(THIRD), noise_std=0.0
+    )
+
+    result = _result(_run(microscope, tmp_path / "run.json", **SEARCH))
+
+    assert [field.why for field in result.fields_tried] == [
+        "dark or flat",
+        "dark or flat",
+        None,
+    ]
+
+
+def _stop_when_logged(needle: str, stop: threading.Event) -> logging.Handler:
+    handler = _StopOnLog(needle, stop)
+    logging.getLogger(LOGGER).addHandler(handler)
+    return handler
+
+
+def test_a_stop_that_lands_between_two_fields_sends_no_move(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The log line of a field passed over is where a handler can hold the thread: a
+    # stop set there must not be followed by the move to the next field.
+    microscope = _stand(demo_microscope_with_sample)
+    stage = _stage(microscope)
+    stop = threading.Event()
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    handler = _stop_when_logged("field 1 of 13 passed over", stop)
+    try:
+        record = _run(microscope, tmp_path / "run.json", stop=stop, **SEARCH)
+    finally:
+        logging.getLogger(LOGGER).removeHandler(handler)
+
+    assert record.status is StageStatus.stopped
+    assert stage.moves == 3  # field 1's probes and return, and nothing after
+    _close(_here(microscope), START)
+
+
+def test_a_stop_that_lands_before_the_return_sends_no_return(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    microscope = _stand(demo_microscope_with_sample)
+    stage = _stage(microscope)
+    stop = threading.Event()
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    handler = _stop_when_logged("field 2 of 2 passed over", stop)
+    try:
+        record = _run(
+            microscope,
+            tmp_path / "run.json",
+            stop=stop,
+            search_max_fields=2,
+            **SEARCH,
+        )
+    finally:
+        logging.getLogger(LOGGER).removeHandler(handler)
+
+    assert record.status is StageStatus.stopped
+    # Field 1 (3 moves), the move to field 2, field 2 (3 moves): the return is the 8th.
+    assert stage.moves == 7
+    _close(_here(microscope), SECOND)
+
+
+def test_a_return_that_the_stage_did_not_make_is_said_in_a_warning(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    microscope = _stand(demo_microscope_with_sample)
+    # Two fields: 3 moves, the move to field 2, 3 moves, and the return is the 8th.
+    stage = _stage(microscope, ignore_move=8)
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+
+    reason = _failure(microscope, tmp_path / "run.json", search_max_fields=2, **SEARCH)
+
+    assert stage.moves == 8
+    # The failure is the search's, as ever; the stage is where it stopped, and says so.
+    assert "(2 tried in " in reason
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any(
+        "left at (940.0, 0.0) µm, not returned to (0.0, 0.0) µm" in line
+        for line in warnings
+    )
+
+
+def test_a_stop_in_the_settle_after_the_return_leaves_no_false_warning(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    microscope = _stand(demo_microscope_with_sample)
+    stop = threading.Event()
+    _stage(microscope, stop_after_move=(8, stop))
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+
+    record = _run(
+        microscope,
+        tmp_path / "run.json",
+        stop=stop,
+        search_max_fields=2,
+        **SEARCH,
+    )
+
+    # The return arrived, then the settle saw the stop: the stage is at the origin and
+    # no line says it was not returned there.
+    assert record.status is StageStatus.stopped
+    _close(_here(microscope), START)
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_the_progress_of_a_bounded_search_counts_the_fields_it_will_try(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    microscope = _stand(demo_microscope_with_sample)
+    events: list[Progress] = []
+
+    _failure(
+        microscope,
+        tmp_path / "bounded.json",
+        search_max_fields=3,
+        progress=events,
+        **SEARCH,
+    )
+
+    assert {event.total for event in events} == {9}
+    assert events[0].message == "field 1 of 3: +X probe"
+    assert events[-1].message.startswith("field 3 of 3: ")
+
+    alone = _stand(demo_microscope_with_sample, pixel_size_um=10.0)
+    events_alone: list[Progress] = []
+    _failure(alone, tmp_path / "alone.json", progress=events_alone, **SEARCH)
+    assert {event.total for event in events_alone} == {3}
+    assert events_alone[0].message == "field 1 of 1: +X probe"

@@ -772,7 +772,15 @@ def _search(
             ctx.raise_if_stopped()
             # The return runs only because the search ended normally (FM-88).
             if (here.x_um, here.y_um) != (origin.x_um, origin.y_um):
-                xy.move_to_um(origin.x_um, origin.y_um)
+                back = xy.move_to_um(origin.x_um, origin.y_um)
+                # The move is over: a stop in the settle that follows leaves the stage at
+                # the origin and has nothing to warn about.
+                away = False
+                if not _arrived(back, (origin.x_um, origin.y_um), here):
+                    # The longest move of the search, and the one the operator counts on:
+                    # a stage that ignored it is said where it is (FM-167); the failure
+                    # that follows is the search's, as ever.
+                    _warn_left(ctx, xy, origin)
                 ctx.wait_s(settle_s)
             away = False
     except BaseException:
@@ -836,6 +844,17 @@ def _progress_in_field(
     return progress
 
 
+def _arrived(landed: XY, target: tuple[float, float], came_from: XY) -> bool:
+    """Whether a move that returned arrived: the readback within ``max(_ARRIVED_UM, _ARRIVED_SHARE * the move)`` of the target (FM-167).
+
+    ``<=`` is the positive test, so that a readback that is not a number is a stage that
+    did not arrive.
+    """
+    move_um = math.hypot(target[0] - came_from.x_um, target[1] - came_from.y_um)
+    off_um = math.hypot(landed.x_um - target[0], landed.y_um - target[1])
+    return off_um <= max(_ARRIVED_UM, _ARRIVED_SHARE * move_um)
+
+
 def _move_between_fields(
     xy: XYStage,
     here: XY,
@@ -856,9 +875,7 @@ def _move_between_fields(
     """
     target_x, target_y = target
     landed = xy.move_to_um(target_x, target_y)
-    move_um = math.hypot(target_x - here.x_um, target_y - here.y_um)
-    off_um = math.hypot(landed.x_um - target_x, landed.y_um - target_y)
-    if not off_um <= max(_ARRIVED_UM, _ARRIVED_SHARE * move_um):
+    if not _arrived(landed, target, here):
         raise PluginRunError(
             name,
             f"the stage read ({landed.x_um + 0.0:.0f}, {landed.y_um + 0.0:.0f}) µm after "
