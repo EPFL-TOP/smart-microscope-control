@@ -18,7 +18,7 @@
   for issue #732 (2026-12-02); the 40×'s start plane against the
   registration's focus, §29, for issue #731 (2026-12-03); the stand's
   measurements kept per stand and objective, §30, for issue #773 (2026-12-04);
-  the camera calibration that finds a field it can calibrate on, §31, for issue
+  the camera calibration that finds a field it can calibrate on, §32, for issue
   #774 (2026-12-04).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 and M2, this document is the contract between issues
@@ -12500,9 +12500,9 @@ expert's.
 A history of kept measurements (the drift over months), a command that lists what
 is kept, the bench's Stand screen offering the kept calibration, and the tool's
 display of its age (#782) are later issues. A calibration that finds its own field
-is #774 (§31).
+is #774 (§32).
 
-## 31. The camera calibration finds a field it can calibrate on (#774)
+## 32. The camera calibration finds a field it can calibrate on (#774)
 
 ADR-0012 (*What the recipe must do*, item 2) asks that the operator never choose a
 field for the camera calibration: smc looks in a well for a field on which the
@@ -12514,9 +12514,9 @@ additive: a pure module (`search.py`), four parameters whose defaults keep today
 behaviour, two optional result fields that are left out of the dump when unset, and
 one more outcome of a failed run. A calibration with no `search_well` is the
 measurement of §4.2 as it was, and the reuse's check (§30.5) does not search
-(§31.9).
+(§32.9).
 
-### 31.1 What was measured (2026-12-04, planning #774)
+### 32.1 What was measured (2026-12-04, planning #774)
 
 On `main` `16dfa78`, the demo stand with `SampleCamera` (384 × 512, 1 µm a pixel),
 `PlateSample(texture_std=0)` and a throwaway script (not committed). The plugin
@@ -12538,7 +12538,7 @@ was run once per field, by hand, on a plate whose cells were placed.
 - `useq`: `96-well` is 6.4 mm round, `greiner-24-well` 15.6 mm round and `384-well`
   3.4 mm square; `WellPlate.well_size` is in mm. The demo stage has no soft limits
   (`limits_um()` is `None`).
-- **The reach** (§31.2) with the Ti2-E's 1412 × 1412 frame (`docs/hardware/
+- **The reach** (§32.2) with the Ti2-E's 1412 × 1412 frame (`docs/hardware/
   nikon-ti2.md`), the profile's pixel sizes (4×: 2.739, 10×: 1.124, 40×: 0.276 µm)
   and the demo's 384 × 512 at 1 µm:
 
@@ -12552,7 +12552,7 @@ was run once per field, by hand, on a plate whose cells were placed.
   At the 4× in a 96-well, and at the 10× in a 384-well, no frame keeps clear of
   the wall: the search tries the start alone and says so.
 
-### 31.2 The pure part — `smc/plugins/camera_calibration/search.py` (new)
+### 32.2 The pure part — `smc/plugins/camera_calibration/search.py` (new)
 
 ```python
 RING_FRACTIONS = (0.5, 1.0)
@@ -12607,7 +12607,7 @@ def failure_reason(
   `ValueError`. Nothing is random: two calls give the same fields.
   - *Nearest first*: the start costs no move and is where the recipe's `goto-well`
     (or the operator) put the stage; a near field is less travel and, with the
-    autofocus off, nearer the start's focal plane (§31.6).
+    autofocus off, nearer the start's focal plane (§32.6).
   - *Opposite sides alternate* (0°, 180°, 60°, ...): two attempts in a row never sit
     side by side, so a patch of the well with no cell does not cost two tries.
   - *The outer ring is turned by 30°* so that no point lies on another's ray.
@@ -12615,9 +12615,9 @@ def failure_reason(
     start, which lies inside the well when the start is within the margin of its
     centre: no move crosses a wall (FM-223).
   - **The order and the radii are assumed** (FM-267): no real well was read. The first
-    rounds at the Ti2-E record which field passed (§31.4), and the numbers come from
+    rounds at the Ti2-E record which field passed (§32.4), and the numbers come from
     them.
-- **`stop_sentence`** is the sentence that opens line 2 of a failure (§31.5), for the
+- **`stop_sentence`** is the sentence that opens line 2 of a failure (§32.5), for the
   stop (`"exhausted"`, `"time"`, `"fields"`, `"no-room"`): `Every field the search
   keeps in the well was tried`, `The time bound of <max_s:g> s was reached`, `The
   bound of <max_fields> fields was reached`, `No other field keeps clear of the wall
@@ -12634,7 +12634,7 @@ def failure_reason(
   clip) in the worst case: thirteen fields at ±6524 µm with the longest `why` and the
   longest stop sentence.
 
-### 31.3 What is passed over: the field's refusals (`plugin.py`)
+### 32.3 What is passed over: the field's refusals (`plugin.py`)
 
 ```python
 class FieldRefused(PluginRunError):
@@ -12662,7 +12662,7 @@ A saturated or dark reference may be the light and not the field; the search can
 tell, and a reference refused before any probe costs one move and one snap, so it
 goes on, and the failure's line 2 shows `dark or flat` thirteen times.
 
-### 31.4 The result — `slots/camera_calibration.py`
+### 32.4 The result — `slots/camera_calibration.py`
 
 ```python
 class FieldTried(SlotValue):
@@ -12692,7 +12692,7 @@ it keeps the measurement's date (#735): the record describes the measurement, no
 the reuse. The kept record (§30.2) holds the result, so a search's fields are in the
 store too.
 
-### 31.5 The plugin — `plugin.py`
+### 32.5 The plugin — `plugin.py`
 
 ```python
 class CameraCalibrationParams(PluginParams):
@@ -12703,9 +12703,9 @@ class CameraCalibrationParams(PluginParams):
 ```
 
 `search_well` turns the search on: the calibration is measured around where the stage
-is, which is taken as the centre of that well, on the fields of §31.2. `search_plate`
+is, which is taken as the centre of that well, on the fields of §32.2. `search_plate`
 is the `useq` plate name (`96-well`, `greiner-24-well`), which gives the well's size;
-no plate is read from the run document (§31.6). A `model_validator(mode="after")`
+no plate is read from the run document (§32.6). A `model_validator(mode="after")`
 raises `ValueError`, a `ParamsError` before anything is written: `give search_well
 and search_plate together` when one is missing; and `give search_well to measure, or
 from_run_doc or from_kept to reuse, not both` when it stands beside either (a reuse
@@ -12734,7 +12734,7 @@ from a copy of those step lines (a list shared by two attempts would repeat the
 precision line) and takes a `progress(done, label)` hook: a plain run's is
 `ctx.progress(done, 3, label)`, the same calls with the same arguments as now. **The
 existing suite is the proof and is not edited.** The search is `_search`, which takes
-the attempt as a function so that a later check can use it (§31.9). `run` ends with
+the attempt as a function so that a later check can use it (§32.9). `run` ends with
 `_kept_for_the_stand(microscope, ctx, measured)` for both paths.
 
 **`_search`**, with `_SEARCH_CLOCK = time.monotonic` a module attribute (a test
@@ -12786,7 +12786,7 @@ Every new text is under 160 characters in its first line, has no angle bracket (
 plate page puts it in a pane a browser parses as HTML, #625) and names no path
 (FM-288).
 
-### 31.6 What the search does not do
+### 32.6 What the search does not do
 
 - **It never touches Z, the autofocus or the light.** With PFS engaged it follows the
   glass across the well (no move leaves the reach disc, so no lock crosses a wall,
@@ -12803,13 +12803,13 @@ plate page puts it in a pane a browser parses as HTML, #625) and names no path
   is what an expert's measurement on the bench, or a first calibration of a stand,
   asks for.
 
-### 31.7 Tests (#774)
+### 32.7 Tests (#774)
 
-- `tests/unit/test_camera_calibration_search.py` (new): §31.2 and §31.4 with no
+- `tests/unit/test_camera_calibration_search.py` (new): §32.2 and §32.4 with no
   stand: the reach and the order against numbers worked out by hand (not by the
   code), a non-square frame (FM-73, FM-124), the failure text's bounds, and the slot's
   invariants, its dump without a search and an older record that loads.
-- `tests/test_camera_calibration_search_demo.py` (new): §31.3 and §31.5 on
+- `tests/test_camera_calibration_search_demo.py` (new): §32.3 and §32.5 on
   `demo_microscope_with_sample` and a `PlateSample(texture_std=0)` whose cells are
   placed: the sparse start and the dense field of the issue, the bounds, a stop, a
   fault, a stage that does not arrive, the refusals before any move, and what is kept.
@@ -12820,7 +12820,7 @@ FM-167, FM-205, FM-222, FM-223, FM-232 (a series of attempts: bounded by a count
 time that do not move with them), FM-267 (the margin, the radii and the order are not
 read from a real well), FM-269, FM-288, FM-293.
 
-### 31.8 Not verified (for the owner)
+### 32.8 Not verified (for the owner)
 
 At the Ti2-E: the search at the 10× in a well with cells and at the 40× in a well
 with sparse cells (the field that passed, how many were passed over, the time, with the
@@ -12828,7 +12828,7 @@ autofocus on and off between fields); whether 1000 µm keeps the fields off the 
 edge, and whether the rings (0.5 and 1.0 of the reach) and their order are right for
 a plate of the lab's cells; and the failure's text read at the stand.
 
-### 31.9 Not here
+### 32.9 Not here
 
 The check of `from_kept` (§30.5) does not search: on a field it cannot read it says
 `move to a field with cells and run again`. A recipe whose reuse starts on a sparse
