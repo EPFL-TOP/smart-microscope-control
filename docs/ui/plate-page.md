@@ -1516,6 +1516,22 @@ whose positions could not be read at first (`objective: its positions could not 
 read`) is read again on every tick until they are offered, and the failure is logged
 once, not once a tick.
 
+**Z goes down before the turret turns** where the profile sets `[safety]
+turret_turn_z_um` (the Ti2-E: 3700 µm, chosen, m2 §15) and Z stands nearer the sample
+than it: the turret turns at that height, and Z then comes back to where it was plus
+the stand's own step on that turn, so the new objective lands where the stand alone
+would have put it, never nearer the sample. No console `z move` is needed first. With a
+plate registered under another objective, and `[focus_plane]` putting the new
+objective's glass plane under that objective's focus (the 40× under the 10×), Z is then
+moved down to the registration's focus if it stands above it, so that `scan` will not
+refuse the plane. The outcome says each step: `objective set: objective '<40x>'; Z went
+down to 3700.00 µm for the turn and came back by the stand's own step: from 4297.50 to
+4250.00 µm (-47.50 µm); then down to 4195.02 µm, the registration's focus under
+'<10x>': ...`. When Z could not be brought back (not read after the turn, a step over
+500 µm, a move refused), Z stays low, away from the sample, and the outcome says where
+it is: focus up from there. In a dry run the outcome says what the turn would do and
+nothing moves.
+
 On a command line the empty position is `smc objective set "" --confirm`. **In Windows
 PowerShell 5.1** an empty argument is dropped on its way to a program, so there it is
 `smc objective set '""' --confirm` (`cmd.exe` takes `""`). That is PowerShell's
