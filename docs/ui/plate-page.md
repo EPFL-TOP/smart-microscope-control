@@ -1092,6 +1092,83 @@ shows only once a density exists.
 header (`ui-check`'s `results-all`); the five rows are taller than the page, so the others, the
 files and the run document's path are a scroll of the panel down.
 
+### Run the recipe
+
+*Run the recipe*, in the strip beside *Connect*, runs **the recipe from the plate to the NIS
+list** (ADR-0012, m5 §28): session 7's chain at the Ti2-E, in thirteen steps, with today's tools.
+It is the skeleton of the operator's tool and the **baseline** of its time budget; the tool's own
+page replaces the button
+([#782](https://github.com/EPFL-TOP/smart-microscope-control/issues/782)). The line under the
+strip, above the step bar, says where it is (`Step 4 of 13, The focus at 2-Plan Fluor 10x: ...`),
+on every screen and in every tab.
+
+**What it runs**: Connect; the plate and the wells; the turn to the profile's registration
+objective; a drive to the first well clicked; the camera calibration there, **the stand's kept
+one** (`from_kept=true`, checked on the plate); the registration from the walls of the wells
+clicked, at the holder's estimates (one well clicked gets the farthest far corner the stage
+reaches as a second reference); the turn to the scan objective and a drive to the first well; the
+scan objective's kept calibration, into its own `calibrations/position-<n>.json`; the fields of
+the wells clicked at the scan objective; the scan with the cells counted as it goes; the density,
+the route and the report; the list for NIS-Elements. Each tool gets the profile's suggested
+values, then the loaded preset's, then the recipe's own, the later winning.
+
+**Its three stops**, each one line on the strip and under it; the activity ends at each, so that
+Live, the Z buttons and the map are yours:
+
+1. *Choose the plate, put it on the stage with A1 at the back left and click the wells to scan*:
+   the *Plate* screen's plate, the plate on the stage, the wells clicked on the map (the first six
+   are the registration's references; all are scanned). Pressing *Run the recipe* again is also
+   your confirmation of the two turns it names.
+2. *Focus on the cells in B2 at the 10× with Live and the Z buttons, end Live, then press Run the
+   recipe*.
+3. *At the 40×, focus up from below to the first sharp plane of cells in B2, end Live, then press
+   Run the recipe*: the 40×'s cells lie under the 10×'s focus, and the turn lands below them.
+
+After the third it runs to the list without stopping, and the strip ends `Run the recipe: done in
+<m> min, <n> operator actions: <the list's file>`.
+
+**A failure names its next action** in the tool's own words (`Run the recipe stopped at The
+camera at <the 40x>: ... an expert runs camera-calibration there, on a field with cells`): do
+what it says, then press *Run the recipe* again. It goes on **from that step**, never asks again
+what was answered, never runs again a tool the step already ran to a usable result, and continues
+a stopped scan rather than starting it afresh. STOP stops it before its next action (`Run the
+recipe stopped before <action>: STOP was pressed`); *Resume*, then *Run the recipe*, goes on.
+Live refuses the click (`live is running`): end it first. A plate needs a new run document: on
+one whose recipe is done, the click says so and writes nothing; on one that holds a stopped scan
+the recipe would put out of date before it reaches it (a scan of the bench), the click says so as
+*Run all that are left* does, and runs nothing: continue it or start it again on the Scan screen,
+or start the recipe on a new run document. A run document another program holds for a moment
+ends the click with its words (`Run the recipe: run document: ...`); press again.
+
+**What it needs**: the profile's `[recipe]` with `register_objective` and `scan_objective` (the
+turret's labels; the Ti2-E's are its 10× and 40×), the profile's `[holder] plate_centre_xy_um`,
+and **a kept camera calibration at each of the two objectives**, made by an expert on the bench
+(*Calibrate the camera* on a field with cells, at each objective: a measurement that succeeds is
+kept on the stand's PC). A missing, too old or failed one stops the recipe at that step and says
+so.
+
+**In a dry run** it does what a dry run can: the calibrations are the kept ones, unchecked, the
+registration is computed from the same references (`plate-registration`), and nothing turns: the
+recipe stops at the turn to the scan objective (`a dry run turns no turret: ...`). With the turret
+at the scan objective, it goes on to the scan, which takes no frame, and ends `Run the recipe: a
+dry run ends after the scan: it takes no frame, so the cells, the route and the list need the
+stand`.
+
+**Its timeline** is in the run document (`recipe`: each step's and action's start and end, each
+ask and answer, stamped in UTC). What a hardware session reports against the budget (20 min from
+the plate on the stage to the list in NIS, 15 the aim) is printed by:
+
+```text
+python scripts/dev/recipe_times.py <run.json>
+```
+
+one row per step (its minutes, the operator's minutes in it, how each pass ended), then the
+whole and the count of the operator's actions.
+
+**Not verified yet**: the recipe at the Ti2-E, the baseline (one whole well at the 40×, from the
+plate on the stage to the list loaded in NIS, `recipe_times.py` on its run document), and the
+button and its line in a browser over RDP.
+
 ### The expert view and the map
 
 **The expert view.** The *Expert view* switch replaces the step panel's contents with

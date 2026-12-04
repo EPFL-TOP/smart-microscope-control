@@ -143,7 +143,34 @@ from smc.plugins.slots.plate import (
     PlateOrientation,
     turned_well,
 )
-from smc.run import RunDocument, RunDocumentError, StageRecord, StageStatus
+from smc.recipes import (
+    PLATE_TO_NIS,
+    Ask,
+    Connect,
+    GoTo,
+    Position,
+    Recipe,
+    RecipeEnd,
+    RecipeFacts,
+    Run,
+    Step,
+    Turn,
+    action_name,
+    merge_pairs,
+    next_position,
+    pending_ask,
+    timeline_summary,
+)
+from smc.run import (
+    RecipeEvent,
+    RecipeTimeline,
+    RunDocument,
+    RunDocumentError,
+    StageRecord,
+    StageStatus,
+    append_recipe_event,
+)
+from smc.run.document import RecipeEventKind
 from smc.run.files import (
     AtomicWriteError,
     retry_on_permission_error,
@@ -181,7 +208,9 @@ from smc.ui.guide import (
     OFFSETS_TURRET_UNREAD,
     PLAN_CALIBRATION_NONE_MADE,
     PLATE_NOT_CHOSEN,
+    RECIPE_DRY_RUN_END,
     RUN_ALL_LABEL,
+    RUN_THE_RECIPE,
     SCAN_CHECKPOINT_KEPT,
     SCAN_HALTED,
     SELECT_WELLS,
@@ -287,6 +316,7 @@ __all__ = [
     "PlanLayer",
     "PlatePage",
     "PlateView",
+    "RecipeLine",
     "ResultCard",
     "RouteStop",
     "RunClock",
@@ -1286,6 +1316,24 @@ class _LiveWorker:
 
 
 @dataclass(frozen=True, slots=True)
+class RecipeLine:
+    """Where the recipe stands, as the line under *Run the recipe* says it (m5 §28.3).
+
+    ``step`` is 1-based, out of ``steps``; ``title`` is the step's title and ``text`` the
+    whole line the bench draws; ``asking`` is true while the recipe waits for the operator.
+    Replaced whole at each event of the timeline and kept after the activity ends, so that
+    every tab draws the same (FM-151).
+    """
+
+    recipe: str
+    step: int  # 1-based
+    steps: int
+    title: str
+    text: str  # what the line under the button says
+    asking: bool
+
+
+@dataclass(frozen=True, slots=True)
 class PageStatus:
     """The run read now, and the stand read now, or during an activity the latest stand read (m3 §15.4).
 
@@ -1320,7 +1368,8 @@ class PageStatus:
     ``live`` is the page's latest counting worker as read now (m5 §27.2 D5), ``None`` before
     any, after a plain run of ``scan`` and after *Refresh*; ``live_off`` is why the latest run of
     ``scan`` counted nothing (a dry run, cells settings that do not parse), ``""`` when it
-    counted or before any.
+    counted or before any. ``recipe`` is where the recipe stands (m5 §28.3), ``None`` until this
+    process's first *Run the recipe*, and kept after its activity ends.
     """
 
     stand: str
@@ -1348,6 +1397,7 @@ class PageStatus:
     auto_shutter: bool | None = None
     live: LiveCount | None = None
     live_off: str = ""
+    recipe: RecipeLine | None = None
 
 
 def _stop_segments_um(safety: SafetySection) -> tuple[tuple[str, float], ...]:
@@ -1476,6 +1526,51 @@ def _chain_outcome(
     if not_run:
         text += f"; not run: {', '.join(tool_title(tool) for tool in not_run)}"
     return text
+
+
+@dataclass(slots=True)
+class _RecipeAt:
+    """Where the recipe's worker is, for its line and for closing what a fault left open (m5 §28.3).
+
+    The worker's own, never shared: ``step`` is the step's index, ``key`` and ``title`` its
+    key and title, ``open`` whether its ``started`` has no ``ended`` yet, and ``action`` the
+    action started and not ended.
+    """
+
+    step: int | None = None
+    key: str = ""
+    title: str = ""
+    open: bool = False
+    action: str | None = None
+
+
+def _step_open(key: str, timeline: RecipeTimeline | None) -> bool:
+    """Whether the step's own last event is a ``started`` with no ``ended`` after it (m5 §28.3).
+
+    Then the recipe waited at its ask, or the process ended inside it, and it resumes inside
+    the step without a second ``started``.
+    """
+    if timeline is None:
+        return False
+    own = [e for e in timeline.events if e.step == key and e.action is None]
+    return bool(own) and own[-1].kind == "started"
+
+
+def _last_end(timeline: RecipeTimeline, step: str, action: str) -> RecipeEvent | None:
+    """The latest ``ended`` of ``action`` in ``step``'s history, ``None`` before any."""
+    return next(
+        (
+            event
+            for event in reversed(timeline.events)
+            if event.step == step and event.action == action and event.kind == "ended"
+        ),
+        None,
+    )
+
+
+def _ended_how(ended: _Ended) -> RecipeEnd:
+    """How a run ended, as the timeline says it: a STOP that landed in a move is ``stopped`` (FM-64)."""
+    return "stopped" if ended.stopped_by_stop else ended.status
 
 
 def _checkpoint_reason(name: str, status: StageStatus) -> str:
@@ -2498,6 +2593,9 @@ class PlatePage:
         self._live_generation = 0
         self._live_off = ""
         self._map_cells: MapCells | None = None
+        # Where the recipe stands (m5 §28.3), under ``_lock``: replaced whole by the recipe's
+        # worker at each event and kept after its activity, ``None`` before the first click.
+        self._recipe_line: RecipeLine | None = None
         self._queue: queue.SimpleQueue[Progress] = queue.SimpleQueue()
         self._worker: threading.Thread | None = None
         # The event of the live this page started, to tell it from any other activity
@@ -4086,7 +4184,11 @@ class PlatePage:
         return tuple(left)
 
     def _chain_drops_a_checkpoint(
-        self, left: Sequence[str], doc: RunDocument
+        self,
+        left: Sequence[str],
+        doc: RunDocument,
+        *,
+        running: Collection[str] | None = None,
     ) -> str | None:
         """Why running ``left`` would put a stopped or failed stage's reachable checkpoint out of date, or ``None``.
 
@@ -4096,9 +4198,12 @@ class PlatePage:
         ``--resume`` (FM-172). The first such tool, in the chain's order. The closure is the
         same rule the notes use (``_checkpoint_feeders``): a chain of ``timing`` alone is
         refused over a stopped scan, which reads the plan that reads the timings (m5 §17.12.11
-        D30).
+        D30). ``running`` are the stages the caller continues itself, ``left`` when ``None``
+        (a chain runs each of its tools); the recipe continues only the one it goes on with.
         """
-        feeders = self._checkpoint_feeders(doc, running=left)
+        feeders = self._checkpoint_feeders(
+            doc, running=left if running is None else running
+        )
         for tool in left:
             found = feeders.get(tool)
             if found is None:
@@ -5486,27 +5591,40 @@ class PlatePage:
         Raises:
             RuntimeError: As ``jog_xy``.
         """
+        self._drive(
+            "objective set",
+            ObjectiveTurret,
+            lambda: self._turn_body(label, confirm=confirm),
+        )
 
-        def turn() -> DriveResult:
-            stand = self._stand()
-            doc, unreadable = self._document()
-            ceiling = turn_ceiling(
-                stand.profile.focus_plane.glass_under_focus_of,
-                self._registered_plate(doc),
-                label,
-            )
-            done = drive.set_objective(stand, label, confirm=confirm, ceiling=ceiling)
-            if unreadable is None or not stand.profile.focus_plane.glass_under_focus_of:
-                return done
-            # A document that could not be read (a sync client holding it,
-            # FM-24) must not read as "no registration": say the check did not run.
-            return DriveResult(
-                f"{done.text}; not checked against the registration's focus: the "
-                f"run document could not be read ({unreadable})",
-                done.reached,
-            )
+    def _turn_body(self, label: str, *, confirm: bool) -> DriveResult:
+        """The turn of ``objective()``, on the worker that runs it: the ceiling from the run document read now, then ``set_objective`` (m2 §15.7).
 
-        self._drive("objective set", ObjectiveTurret, turn)
+        The drive bar's button and the recipe's ``Turn`` both run it (m5 §28.3), so the two
+        turns cannot differ in their ceiling or their confirmation's path.
+
+        Raises:
+            RuntimeError: ``NOT_CONNECTED``.
+            HardwareError: What ``drive.set_objective`` raises.
+            ValueError: As ``drive.set_objective``.
+        """
+        stand = self._stand()
+        doc, unreadable = self._document()
+        ceiling = turn_ceiling(
+            stand.profile.focus_plane.glass_under_focus_of,
+            self._registered_plate(doc),
+            label,
+        )
+        done = drive.set_objective(stand, label, confirm=confirm, ceiling=ceiling)
+        if unreadable is None or not stand.profile.focus_plane.glass_under_focus_of:
+            return done
+        # A document that could not be read (a sync client holding it,
+        # FM-24) must not read as "no registration": say the check did not run.
+        return DriveResult(
+            f"{done.text}; not checked against the registration's focus: the "
+            f"run document could not be read ({unreadable})",
+            done.reached,
+        )
 
     def autofocus(self, on: bool) -> None:
         """``smc autofocus engage`` or ``disengage``; switching off runs while halted.
@@ -5815,6 +5933,7 @@ class PlatePage:
             chain = self._chain
             worker = self._live_worker
             live_off = self._live_off
+            recipe = self._recipe_line
             if running is not None:
                 served, start = self._served_stand_read(time.monotonic())
         # The worker's snapshot after the page's lock is released: never one lock inside
@@ -5867,6 +5986,7 @@ class PlatePage:
             autofocus_locked=read.autofocus_locked,
             live=live,
             live_off=live_off,
+            recipe=recipe,
         )
 
     def live_cells_since(
@@ -6266,6 +6386,728 @@ class PlatePage:
                 self._goto_answer = None
                 self._live_worker = None
                 self._live_off = ""
+
+    # --- the recipe (m5 §28) -------------------------------------------------------------
+
+    def run_recipe(self, recipe: Recipe = PLATE_TO_NIS) -> None:
+        """*Run the recipe*: from where its timeline stands to its next ask or its end, as one activity (m5 §28.3).
+
+        The click is stamped first: when the recipe waits at an ask, the answer it writes
+        carries the time the operator pressed the button, not the time the worker got to it
+        (ADR-0012 *The time budget*). Then the page is refused when an activity goes, Live
+        included (``live is running``: the stand is the operator's until they end it, §5.2),
+        the preset is read once, and one activity starts whose worker is ``_run_recipe``. The
+        activity is named after the action going (``_begin_tool``), so that the strip, STOP and
+        a second run name it; its outcome is the recipe's line, never an exception (FM-98).
+
+        Raises:
+            RuntimeError: An activity is going (``<name> is running``), or the page is closed.
+        """
+        clicked = datetime.now(timezone.utc)
+        self._refuse_if_busy()
+        loaded = self.preset
+        self._start_activity(
+            RUN_THE_RECIPE,
+            lambda event: self._run_recipe(recipe, clicked, loaded, event),
+        )
+
+    def _run_recipe(
+        self,
+        recipe: Recipe,
+        clicked: datetime,
+        loaded: LoadedPreset | None,
+        event: threading.Event,
+    ) -> str:
+        """The recipe's worker: its steps from where the timeline stands; the outcome as text.
+
+        Whatever the recipe's own code raises (a write of the timeline that failed, a bug of a
+        step's text) is the outcome ``Run the recipe: <Type>: <message>``, the text and never
+        the exception (FM-98); the action and the step it left open are ended ``failed`` when
+        the timeline can still be written, so that their minutes are counted and the next click
+        runs the step again.
+        """
+        at = _RecipeAt()
+        try:
+            return self._recipe_steps(recipe, clicked, loaded, event, at)
+        except Exception as exc:
+            text = f"{type(exc).__name__}: {_one_line(exc)}"
+            log.warning("%s: %s", RUN_THE_RECIPE, text)
+            self._close_after_a_fault(recipe, at, text)
+            self._publish_recipe(recipe, at, text)
+            return f"{RUN_THE_RECIPE}: {text}"
+
+    def _recipe_steps(
+        self,
+        recipe: Recipe,
+        clicked: datetime,
+        loaded: LoadedPreset | None,
+        event: threading.Event,
+        at: _RecipeAt,
+    ) -> str:
+        """``_run_recipe`` without its guard: m5 §28.3's worker, step by step."""
+        doc, unreadable = self._document()
+        if unreadable is not None:
+            # `_document()` answers an unreadable file with an empty one, whose timeline would
+            # start the recipe again from the stand: refused, nothing written.
+            return self._recipe_end(recipe, at, f"run document: {_flat(unreadable)}")
+        timeline = doc.recipe
+        if timeline is not None and (timeline.recipe, timeline.version) != (
+            recipe.name,
+            recipe.version,
+        ):
+            return self._recipe_end(
+                recipe,
+                at,
+                f"this run document holds the timeline of {timeline.recipe} "
+                f"v{timeline.version}",
+            )
+        start = next_position(recipe, timeline)
+        if start is None:
+            return self._recipe_end(
+                recipe,
+                at,
+                f"done: {self._export_file(doc)}; a new plate needs a new run document",
+            )
+        dropped = self._recipe_drops_a_checkpoint(recipe, start, doc)
+        if dropped is not None:
+            # A recipe is one click over tools the operator does not name, as a chain is: it
+            # never puts out of date a checkpoint that Continue the scan or --resume could
+            # still continue (FM-236, FM-172). Refused before anything is written, the
+            # answer to an ask included.
+            return self._recipe_end(recipe, at, dropped)
+        asked = pending_ask(recipe, timeline)
+        if asked is not None:
+            timeline = self._recipe_event(
+                recipe,
+                "answered",
+                recipe.steps[start.step].key,
+                action_name(asked),
+                utc=clicked,
+            )
+        dry_end = self._dry_run_end(recipe)
+        while True:
+            position = next_position(recipe, timeline)
+            if position is None:
+                return self._recipe_done(recipe, at, timeline)
+            if dry_end is not None and position.step > dry_end:
+                return self._recipe_end(recipe, at, RECIPE_DRY_RUN_END)
+            step = recipe.steps[position.step]
+            facts = self._recipe_facts()
+            if isinstance(facts, str):
+                # A run document held for longer than the retries (FM-24) reads as an empty
+                # one: a check or a pair judged on it would be wrong. The click ends with the
+                # document's words and writes nothing; the next one goes on from here.
+                return self._recipe_end(recipe, at, f"run document: {_flat(facts)}")
+            at.step, at.key, at.title = position.step, step.key, step.title(facts)
+            if not _step_open(step.key, timeline):
+                timeline = self._recipe_event(recipe, "started", step.key)
+                at.open = True
+                continue
+            at.open = True
+            if position.action == len(step.actions):
+                # Every action is done: the step's check, on facts read now (D6).
+                why = step.closed(facts)
+                if why is None:
+                    timeline = self._recipe_event(recipe, "ended", step.key, how="done")
+                    at.open = False
+                    continue
+                return self._recipe_stopped(recipe, at, "failed", why)
+            action = step.actions[position.action]
+            name = action_name(action)
+            if event.is_set():
+                # Looked at before every action (D8): a STOP between two actions, or on one
+                # that ignored it and ended done, would otherwise be lost (FM-226's entry).
+                self._recipe_event(
+                    recipe,
+                    "ended",
+                    step.key,
+                    how="stopped",
+                    text=f"STOP was pressed before {name}",
+                )
+                at.open = False
+                self._publish_recipe(
+                    recipe, at, f"stopped before {name}: STOP was pressed"
+                )
+                return f"{RUN_THE_RECIPE} stopped before {name}: STOP was pressed"
+            if isinstance(action, Ask):
+                text = action.text(facts)
+                timeline = self._recipe_event(
+                    recipe, "asked", step.key, name, text=text
+                )
+                # The activity ends here (D7): the stand is the operator's until the next click.
+                self._publish_recipe(recipe, at, text, asking=True)
+                return f"{RUN_THE_RECIPE}: {text}"
+            timeline = self._recipe_event(recipe, "started", step.key, name)
+            at.action = name
+            self._publish_recipe(recipe, at, f"{name}…")
+            how, outcome = self._recipe_action(
+                step, action, facts, timeline, loaded, event
+            )
+            timeline = self._recipe_event(
+                recipe, "ended", step.key, name, how=how, text=outcome
+            )
+            at.action = None
+            if how != "done":
+                # A failed or refused action ends its step and the recipe, with its own words
+                # (D8): the next click runs the step again from its first action not an ask.
+                return self._recipe_stopped(recipe, at, how, outcome)
+
+    def _recipe_action(
+        self,
+        step: Step,
+        action: Connect | GoTo | Turn | Run,
+        facts: RecipeFacts,
+        timeline: RecipeTimeline,
+        loaded: LoadedPreset | None,
+        event: threading.Event,
+    ) -> tuple[RecipeEnd, str]:
+        """One action on the worker: how it ended and its outcome, the plugin's own words (m5 §28.3)."""
+        if isinstance(action, Connect):
+            return self._recipe_connect(event)
+        if isinstance(action, GoTo):
+            return self._recipe_goto(facts, event)
+        if isinstance(action, Turn):
+            return self._recipe_turn(step, action, facts, timeline, event)
+        return self._recipe_run(step, action, facts, timeline, loaded, event)
+
+    def _recipe_connect(self, event: threading.Event) -> tuple[RecipeEnd, str]:
+        """``Connect``: the body ``connect()`` starts, when the stand is closed; done when it is open."""
+        stand = self._profile.microscope.name
+        if self._microscope is not None:
+            return "done", f"connect: {stand} is already connected"
+        self._begin_tool("connect", event)
+        outcome = self._connect(event)
+        return ("done" if self._microscope is not None else "failed"), outcome
+
+    def _recipe_goto(
+        self, facts: RecipeFacts, event: threading.Event
+    ) -> tuple[RecipeEnd, str]:
+        """``GoTo``: the centre of the first well clicked, with the parameters a click on the map sends (``_goto_params``)."""
+        title = tool_title("goto-well")
+        if not facts.wells:
+            return "refused", f"{title}: {SELECT_WELLS}"
+        try:
+            _name, params, _going, _estimated = self._goto_params(
+                facts.wells[0], "centre"
+            )
+        except (ValueError, RuntimeError) as exc:
+            return "refused", f"{title}: {_one_line(exc)}"
+        self._begin_tool("goto-well", event)
+        prepared = self._prepare("goto-well", params)
+        if isinstance(prepared, str):
+            return "refused", prepared
+        ended = self._run_plugin("goto-well", prepared.entry, prepared.parsed, event)
+        return _ended_how(ended), ended.outcome
+
+    def _recipe_turn(
+        self,
+        step: Step,
+        action: Turn,
+        facts: RecipeFacts,
+        timeline: RecipeTimeline,
+        event: threading.Event,
+    ) -> tuple[RecipeEnd, str]:
+        """``Turn``: nothing when the turret reads the label already, else ``objective()``'s turn, confirmed (D5, FM-14).
+
+        The operator's answer to the first ask is the confirmation of both turns: it names
+        them, and this is the call site that reads as deliberate. A turn that did not reach
+        what it was asked (Z not brought back, a ceiling not reached, a condenser that did
+        not follow) ends the step with the layer's words, so that the operator reads them
+        before focusing. The next click finds the label in place and turns nothing (the
+        layer lowers and caps Z only within a turn), so it says the earlier words again with
+        the label: they are what the focus that follows must take into account.
+        """
+        name = "objective set"
+        label = (
+            facts.register_objective
+            if action.to == "register"
+            else facts.scan_objective
+        )
+        if label is None:
+            return "refused", f"{name}: the profile names no [recipe] objectives"
+        if facts.objective == label:
+            earlier = _last_end(timeline, step.key, action_name(action))
+            if earlier is not None and earlier.how != "done":
+                said = earlier.text.removeprefix(f"{name}: ")
+                return "done", (
+                    f"{name}: {label} already in place, after a turn that did not reach "
+                    f"what it was asked: {said}"
+                )
+            return "done", f"{name}: {label} already in place"
+        if self._microscope is None:
+            return "refused", f"{name}: {NOT_CONNECTED}"
+        self._begin_tool(action_name(action), event)
+        try:
+            turned = self._turn_body(label, confirm=True)
+        except Exception as exc:
+            if event.is_set() and isinstance(
+                exc, MotionStoppedError | MicroscopeHaltedError
+            ):
+                return "stopped", f"{name} stopped by STOP"
+            return "failed", f"{name}: {type(exc).__name__}: {_one_line(exc)}"
+        return ("done" if turned.reached else "failed"), f"{name}: {turned.text}"
+
+    def _recipe_run(
+        self,
+        step: Step,
+        action: Run,
+        facts: RecipeFacts,
+        timeline: RecipeTimeline,
+        loaded: LoadedPreset | None,
+        event: threading.Event,
+    ) -> tuple[RecipeEnd, str]:
+        """``Run``: the plugin with the three layers of pairs, as its own button runs it (m5 §28.3).
+
+        ``merge_pairs(<the profile's [suggest.<plugin>]>, <the preset's>, <the recipe's>)``,
+        then ``_prepare`` (a ``str`` is ``refused``) and ``_run_plugin``. A plugin this step
+        already ran to a result that is still usable is not run again (FM-236: a step that
+        restarts never replaces what it made, a scan above all); the scan and a calibration into
+        the objective's document have their own paths.
+        """
+        plugin = (
+            action.in_dry_run
+            if self._dry_run and action.in_dry_run is not None
+            else action.plugin
+        )
+        own = action.pairs(facts)
+        if isinstance(own, str):
+            return "refused", f"{tool_title(plugin)}: {own}"
+        pairs = merge_pairs(self._layered_pairs(plugin, loaded), own)
+        preset = None if loaded is None else loaded.file.name
+        if action.into == "objective-doc":
+            return self._recipe_calibrate_into(plugin, pairs, facts, preset, event)
+        if plugin == "scan":
+            return self._recipe_scan(step, action, pairs, timeline, loaded, event)
+        if self._made_by_step(plugin, step.key, timeline):
+            return "done", f"{tool_title(plugin)}: already done"
+        self._begin_tool(plugin, event)
+        prepared = self._prepare(plugin, pairs)
+        if isinstance(prepared, str):
+            return "refused", prepared
+        ended = self._run_plugin(plugin, prepared.entry, prepared.parsed, event, preset)
+        return _ended_how(ended), ended.outcome
+
+    def _recipe_calibrate_into(
+        self,
+        plugin: str,
+        pairs: Sequence[str],
+        facts: RecipeFacts,
+        preset: str | None,
+        event: threading.Event,
+    ) -> tuple[RecipeEnd, str]:
+        """A calibration into the document of the objective in place, with every pair, a dry run too (m5 §28.3, D4).
+
+        The document is the one ``_calibrate_position_target`` names for the turret's label
+        read with the facts, the block's own last refusals included (a position not known, a
+        halted stand); the bench's other refusals are the bench's: a reuse moves nothing a dry
+        run must not, and the light is the plugin's check's to judge. The run is the block's
+        (``_calibrate_into_body``): a record of another objective than the one read is not
+        ``done``.
+        """
+        title = tool_title(plugin)
+        now = facts.objective
+        if now is None or not now.strip():
+            return "refused", f"{title}: {CALIBRATE_NOT_KNOWN}"
+        target = self._calibrate_position_target(now, facts.objective_labels)
+        if isinstance(target, str):
+            return "refused", f"{title}: {target}"
+        self._begin_tool(plugin, event)
+        prepared = self._prepare(plugin, pairs, doc_path=target)
+        if isinstance(prepared, str):
+            return "refused", prepared
+        before = self._last_ended
+        outcome = self._calibrate_into_body(
+            target,
+            now,
+            prepared.entry,
+            prepared.parsed,
+            prepared.planned,
+            preset,
+            event,
+        )
+        # The run's own end (``_run_plugin`` keeps it), when the body got to the run.
+        ended = self._last_ended
+        if ended is not None and ended is not before and ended.outcome == outcome:
+            return _ended_how(ended), outcome
+        # The folder could not be made, or the record names another objective.
+        return "failed", outcome
+
+    def _recipe_scan(
+        self,
+        step: Step,
+        action: Run,
+        pairs: Sequence[str],
+        timeline: RecipeTimeline,
+        loaded: LoadedPreset | None,
+        event: threading.Event,
+    ) -> tuple[RecipeEnd, str]:
+        """The scan, the cells counted as it goes, as *Start the scan* runs it (m5 §27, §28.3).
+
+        A scan left ``stopped`` or ``failed`` with a reachable checkpoint is continued
+        (``resume=True``), as *Continue the scan* does (D6, FM-172): a click never discards
+        one. The counting scan's body runs ``cells`` itself, so ``cells`` is never run again
+        after it (FM-236); its end is read from the document. A scan this step already made,
+        still usable, is not run again: only the cells that did not end are (a restart after a
+        ``cells`` that failed). A dry run takes no frame and counts nothing (D9).
+        """
+        title = tool_title("scan")
+        preset = None if loaded is None else loaded.file.name
+        cells_pairs = self._layered_pairs("cells", loaded)
+        counted = action.count_cells and not self._dry_run
+        said: list[str] = []
+        if self._made_by_step("scan", step.key, timeline):
+            said.append(f"{title}: already done")
+        else:
+            doc, _unreadable = self._document()
+            resume = (
+                reachable_checkpoint(
+                    "scan",
+                    doc,
+                    profile=self._profile.microscope.name,
+                    dry_run=self._dry_run,
+                )
+                is not None
+            )
+            self._begin_tool("scan", event)
+            prepared = self._prepare("scan", pairs, resume=resume)
+            if isinstance(prepared, str):
+                return "refused", prepared
+            counting = self._counting(cells_pairs) if action.count_cells else None
+            if isinstance(counting, _Counting):
+                outcome = self._count_as_it_scans(
+                    counting,
+                    prepared.entry,
+                    prepared.parsed,
+                    event,
+                    preset,
+                    resume,
+                    prepared.planned,
+                )
+                return self._counted_scan_end(outcome, event), outcome
+            with self._lock:
+                # A scan that does not count: the last counting worker goes with the record it
+                # counted (FM-244), and ``live_off`` says why this one counts nothing, as ``run``.
+                self._live_worker = None
+                self._live_off = "" if counting is None else counting
+            ended = self._run_plugin(
+                "scan",
+                prepared.entry,
+                prepared.parsed,
+                event,
+                preset,
+                resume=resume,
+                planned=prepared.planned,
+            )
+            if ended.status != "done" or ended.stopped_by_stop:
+                return _ended_how(ended), ended.outcome
+            said.append(ended.outcome)
+        if counted and not self._made_by_step("cells", step.key, timeline):
+            if event.is_set():
+                return "stopped", "; ".join([*said, "STOP was pressed before cells"])
+            self._begin_tool("cells", event)
+            prepared = self._prepare("cells", cells_pairs)
+            if isinstance(prepared, str):
+                return "refused", "; ".join([*said, prepared])
+            ended = self._run_plugin(
+                "cells", prepared.entry, prepared.parsed, event, preset
+            )
+            said.append(ended.outcome)
+            if ended.status != "done" or ended.stopped_by_stop:
+                return _ended_how(ended), "; ".join(said)
+        return "done", "; ".join(said)
+
+    def _counted_scan_end(self, outcome: str, event: threading.Event) -> RecipeEnd:
+        """How a counting scan ended, from its records: its body returns a line, and ran ``cells`` itself (FM-236)."""
+        if event.is_set():
+            return "stopped"
+        doc, unreadable = self._document()
+        if unreadable is not None:
+            return "failed"
+        scan = doc.stages.get("scan")
+        if scan is None or scan.status is not StageStatus.done:
+            stopped = scan is not None and scan.status is StageStatus.stopped
+            return "stopped" if stopped else "failed"
+        if self._unusable(doc, "cells") is not None:
+            return "failed"
+        return "done"
+
+    def _made_by_step(self, plugin: str, step: str, timeline: RecipeTimeline) -> bool:
+        """Whether ``plugin``'s record was made since ``step`` first started, ended ``done`` and is still the usable provider of its slot.
+
+        What a step that restarts must not run again (FM-236). The step's first ``started`` and
+        the record's start are both the PC's UTC clock. A record from before the step (the
+        bench, an earlier recipe) is never taken for the step's own.
+        """
+        first = next(
+            (
+                event.utc
+                for event in timeline.events
+                if event.step == step
+                and event.action is None
+                and event.kind == "started"
+            ),
+            None,
+        )
+        doc, unreadable = self._document()
+        record = doc.stages.get(plugin)
+        if first is None or unreadable is not None or record is None:
+            return False
+        if record.status is not StageStatus.done or record.started_utc < first:
+            return False
+        provider = doc.provider(record.provides)
+        return (
+            provider is not None
+            and (provider.plugin, provider.attempt) == (plugin, record.attempt)
+            and self._unusable(doc, record.provides) is None
+        )
+
+    def _layered_pairs(self, plugin: str, loaded: LoadedPreset | None) -> list[str]:
+        """The profile's ``[suggest.<plugin>]`` pairs, then the preset's, the preset's winning by key (m5 §10.5, §28.3)."""
+        suggestion = self._suggested.get(plugin)
+        suggested = (
+            [] if suggestion is None else [f"{k}={v}" for k, v in suggestion.pairs]
+        )
+        from_preset = (
+            []
+            if loaded is None
+            else [f"{k}={v}" for k, v in loaded.fields.get(plugin, {}).items()]
+        )
+        return merge_pairs(suggested, from_preset)
+
+    def _recipe_facts(self) -> RecipeFacts | str:
+        """What the recipe's texts, pairs and checks read, read now on the worker (m5 §28.3); a ``str`` when the run document cannot be read.
+
+        The turret's label and labels come from one read a Disconnect waits for; the run
+        document is read once; the orientation is the page's as ``_orientation_pair`` reads it
+        (a registration made since the last view counts). The holder's centre is the profile's,
+        whatever the sample: ``registration_refs`` estimates where the stand puts the plate, as
+        ``goto-well`` does. A document that cannot be read is its reason and never the empty
+        document ``_document()`` answers with: a check judged on that would say a slot is
+        missing that is on the disk (FM-24, FM-98).
+        """
+        doc, unreadable = self._document()
+        if unreadable is not None:
+            return unreadable
+        objective, labels, _light = self._turret_reading()
+        self._registered_plate(doc)
+        plate = self._plate if self._plate_chosen else None
+        corners: tuple[str, ...] = ()
+        if plate is not None:
+            try:
+                corners = self.suggested_centres()
+            except ValueError:
+                corners = ()
+        section = self._profile.recipe
+        return RecipeFacts(
+            connected=self._microscope is not None,
+            dry_run=self._dry_run,
+            document=doc,
+            plate=plate,
+            orientation=self.orientation,
+            wells=self.selection,
+            holder_centre_um=self._profile.holder.plate_centre_xy_um,
+            reachable_corners=corners,
+            objective=objective,
+            register_objective=section.register_objective,
+            scan_objective=section.scan_objective,
+            scan_calibration_problem=self._scan_calibration_problem(
+                section.scan_objective, labels
+            ),
+            profile=self._profile.microscope.name,
+            objective_labels=labels,
+        )
+
+    def _recipe_drops_a_checkpoint(
+        self, recipe: Recipe, start: Position, doc: RunDocument
+    ) -> str | None:
+        """Why the recipe from ``start`` would put a reachable checkpoint out of date, or ``None`` (FM-236, FM-172).
+
+        The tools left are those of the ``Run`` actions from ``start`` on, into the page's own
+        document (a calibration into an objective's document makes nothing of it stale), with
+        ``cells`` after a counting scan. A stage the recipe goes on with at once, the tools of
+        the action at ``start``, is the recipe's to continue (a stopped scan is resumed, D6);
+        every other stage with a checkpoint ``--resume`` can reach is protected by the chain's
+        own rule and words (``_chain_drops_a_checkpoint``), whichever of the left tools feeds it
+        first.
+        """
+        tools: list[str] = []
+        going_on: tuple[str, ...] = ()
+        for index in range(start.step, len(recipe.steps)):
+            step = recipe.steps[index]
+            first = start.action if index == start.step else 0
+            for position, action in enumerate(step.actions[first:], start=first):
+                if not isinstance(action, Run) or action.into != "run-doc":
+                    continue
+                plugin = (
+                    action.in_dry_run
+                    if self._dry_run and action.in_dry_run is not None
+                    else action.plugin
+                )
+                ran = [plugin]
+                if action.count_cells and not self._dry_run:
+                    ran.append("cells")
+                if index == start.step and position == start.action:
+                    going_on = tuple(ran)
+                tools.extend(ran)
+        if not tools:
+            return None
+        return self._chain_drops_a_checkpoint(
+            tuple(dict.fromkeys(tools)), doc, running=going_on
+        )
+
+    def _scan_calibration_problem(
+        self, objective: str | None, labels: Sequence[str]
+    ) -> str | None:
+        """Why the scan objective's own calibration document cannot be used, ``None`` when it can (m5 §18.6 D21, §28.3).
+
+        The document of the objective's turret position (``calibrations/position-<n>.json``),
+        read as the tool reads it, of this stand and this dry run, holding the objective's own
+        calibration: what ``scan-plan`` is given (``plan_calibration``), short of the frame,
+        which only the click reads. A record that failed says the tool's words.
+        """
+        if objective is None:
+            return "the profile names no [recipe] objectives"
+        position = turret_position(labels, objective)
+        if position is None:
+            return calibrate_position_unknown(objective)
+        path = self.calibrations_folder / calibration_file(position)
+        read = _read_calibration(
+            str(path), profile=self._profile.microscope.name, dry_run=self._dry_run
+        )
+        if read.problem is not None:
+            failed = _failed_calibration_words(path)
+            return read.problem if failed is None else calibration_failed(failed)
+        if read.objective != objective:
+            return plan_calibration_other_objective(path.name, read.objective)
+        return None
+
+    def _dry_run_end(self, recipe: Recipe) -> int | None:
+        """The index of the last step a dry run makes, or ``None`` on a stand that is not a dry run (D9)."""
+        if not self._dry_run or recipe.dry_run_ends_after is None:
+            return None
+        keys = [step.key for step in recipe.steps]
+        if recipe.dry_run_ends_after not in keys:
+            return None
+        return keys.index(recipe.dry_run_ends_after)
+
+    def _export_file(self, doc: RunDocument) -> str:
+        """The NIS list the recipe ended with, as the card names a file; the step's title when no record names one."""
+        record = doc.stages.get("nis-export")
+        file = (
+            None
+            if record is None or record.result is None
+            else record.result.get("file")
+        )
+        if not isinstance(file, str) or not file:
+            return "the list for NIS-Elements"
+        return _file_path(file, self.run_doc.parent)
+
+    def _recipe_event(
+        self,
+        recipe: Recipe,
+        kind: RecipeEventKind,
+        step: str,
+        action: str | None = None,
+        *,
+        how: RecipeEnd | None = None,
+        text: str = "",
+        utc: datetime | None = None,
+    ) -> RecipeTimeline:
+        """Append one stamp to the recipe's timeline in the run document (FM-38); the timeline written.
+
+        Stamped now unless ``utc`` is given (an answer carries its click's). Only the recipe's
+        worker writes the timeline, between plugin runs: one writer at a time (m3 §1.13).
+
+        Raises:
+            RunDocumentError: The document cannot be read or written, or holds another
+                recipe's timeline.
+        """
+        written = append_recipe_event(
+            self._run_doc,
+            recipe=recipe.name,
+            version=recipe.version,
+            event=RecipeEvent(
+                utc=datetime.now(timezone.utc) if utc is None else utc,
+                kind=kind,
+                step=step,
+                action=action,
+                how=how,
+                text=text,
+            ),
+        )
+        if written.recipe is None:  # unreachable: the writer just wrote one
+            raise RunDocumentError(self._run_doc, "the timeline was not written")
+        return written.recipe
+
+    def _recipe_stopped(
+        self, recipe: Recipe, at: _RecipeAt, how: RecipeEnd, outcome: str
+    ) -> str:
+        """End the open step ``how`` with ``outcome``, say it on the line, and return the strip's outcome."""
+        self._recipe_event(recipe, "ended", at.key, how=how, text=outcome)
+        at.open = False
+        self._publish_recipe(recipe, at, f"stopped: {outcome}")
+        return f"{RUN_THE_RECIPE} stopped at {at.title}: {outcome}"
+
+    def _recipe_done(
+        self, recipe: Recipe, at: _RecipeAt, timeline: RecipeTimeline | None
+    ) -> str:
+        """Every step ended ``done`` in this click: the minutes, the operator's actions and the file (ADR-0012)."""
+        summary = None if timeline is None else timeline_summary(timeline)
+        minutes = 0.0 if summary is None else (summary.total_minutes or 0.0)
+        actions = 0 if summary is None else summary.operator_actions
+        file = self._export_file(self._document()[0])
+        return self._recipe_end(
+            recipe, at, f"done in {minutes:.1f} min, {actions} operator actions: {file}"
+        )
+
+    def _recipe_end(self, recipe: Recipe, at: _RecipeAt, text: str) -> str:
+        """An outcome with no event of its own: said on the line and the strip, ``Run the recipe: <text>``."""
+        self._publish_recipe(recipe, at, text)
+        return f"{RUN_THE_RECIPE}: {text}"
+
+    def _publish_recipe(
+        self, recipe: Recipe, at: _RecipeAt, detail: str, *, asking: bool = False
+    ) -> None:
+        """Replace ``PageStatus.recipe`` whole, under ``_lock`` and for one assignment (FM-70, FM-151)."""
+        count = len(recipe.steps)
+        index = 0 if at.step is None else at.step
+        text = (
+            f"Step {index + 1} of {count}, {at.title}: {detail}" if at.title else detail
+        )
+        line = RecipeLine(
+            recipe=recipe.title,
+            step=index + 1,
+            steps=count,
+            title=at.title,
+            text=text,
+            asking=asking,
+        )
+        with self._lock:
+            self._recipe_line = line
+
+    def _close_after_a_fault(self, recipe: Recipe, at: _RecipeAt, text: str) -> None:
+        """After a fault of the recipe's own code: end what it left open, ``failed``, when the timeline can still be written."""
+        closing: list[str | None] = []
+        if at.action is not None:
+            closing.append(at.action)
+        if at.open:
+            closing.append(None)
+        for action in closing:
+            try:
+                self._recipe_event(
+                    recipe, "ended", at.key, action, how="failed", text=text
+                )
+            except Exception as exc:
+                # The fault may be the write itself (a document held open): the next click
+                # finds the step open and runs it again (D6).
+                log.info(
+                    "%s: the timeline was not closed: %s",
+                    RUN_THE_RECIPE,
+                    type(exc).__name__,
+                )
+                return
+        at.action = None
+        at.open = False
 
     # --- the view ---------------------------------------------------------------
 
@@ -7212,7 +8054,6 @@ class PlatePage:
         disk is then the other objective's calibration in this position's file (D21, FM-177).
         The page cannot undo it, and a record it cannot read is the tool's outcome to say.
         """
-        title = tool_title("camera-calibration")
         loaded = self.preset
         preset = None if loaded is None else loaded.file.name
         prepared = self._prepare("camera-calibration", pairs, doc_path=path)
@@ -7220,35 +8061,55 @@ class PlatePage:
             self._set_outcome(prepared)
             return
         entry, parsed, planned = prepared
+        self._start_activity(
+            "camera-calibration",
+            lambda event: self._calibrate_into_body(
+                path, expected, entry, parsed, planned, preset, event
+            ),
+        )
+
+    def _calibrate_into_body(
+        self,
+        path: Path,
+        expected: str,
+        entry: PluginEntry,
+        parsed: PluginParams,
+        planned: int | None,
+        preset: str | None,
+        event: threading.Event,
+    ) -> str:
+        """The worker's part of ``_calibrate_into``: the folder, the run into ``path`` and the check of its objective; the outcome (m5 §18.6 D14, D21).
+
+        The block's and the Stand screen's buttons run it as an activity of its own, and the
+        recipe's ``Run`` into the objective's document runs it inside its activity (m5 §28.3),
+        so the folder, the run and the check after it are one code for all three.
+        """
+        title = tool_title("camera-calibration")
         folder = self.calibrations_folder
-        profile = self._profile.microscope.name
-        dry_run = self._dry_run
-
-        def body(event: threading.Event) -> str:
-            # Made on the worker: a folder on a share that does not answer must not hold the
-            # loop that handles STOP (FM-238). One left behind is no harm: the next click finds
-            # it (FM-210). The run document's own folder exists, so no parents are made.
-            try:
-                folder.mkdir(exist_ok=True)
-            except OSError as exc:
-                return f"{title} failed: could not make {folder}: {_one_line(exc)}"
-            ended = self._run_plugin(
-                "camera-calibration",
-                entry,
-                parsed,
-                event,
-                preset,
-                planned=planned,
-                doc_path=path,
-            )
-            if ended.status != "done":
-                return ended.outcome
-            read = _read_calibration(str(path), profile=profile, dry_run=dry_run)
-            if read.problem is None and read.objective != expected:
-                return f"{title}: {calibrate_measured_other(expected, read.objective, path.name)}"
+        # Made on the worker: a folder on a share that does not answer must not hold the
+        # loop that handles STOP (FM-238). One left behind is no harm: the next click finds
+        # it (FM-210). The run document's own folder exists, so no parents are made.
+        try:
+            folder.mkdir(exist_ok=True)
+        except OSError as exc:
+            return f"{title} failed: could not make {folder}: {_one_line(exc)}"
+        ended = self._run_plugin(
+            "camera-calibration",
+            entry,
+            parsed,
+            event,
+            preset,
+            planned=planned,
+            doc_path=path,
+        )
+        if ended.status != "done":
             return ended.outcome
-
-        self._start_activity("camera-calibration", body)
+        read = _read_calibration(
+            str(path), profile=self._profile.microscope.name, dry_run=self._dry_run
+        )
+        if read.problem is None and read.objective != expected:
+            return f"{title}: {calibrate_measured_other(expected, read.objective, path.name)}"
+        return ended.outcome
 
     def _calibrate_target(self, expected: str) -> Path | str:
         """The document a calibration at the objective in place is run into, or the text that refuses it (m5 §18.6 D13).

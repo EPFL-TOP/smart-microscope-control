@@ -1,0 +1,374 @@
+"""The shape of a recipe: its steps, each step's actions, the check that closes it and what it reuses (m5 §28.3, ADR-0012).
+
+ADR-0012 makes a recipe **data in a pure module**, tested without a browser and run end to
+end on the demo stand: a second recipe is a second module of this shape, written and reviewed
+like code, never a file edited at the stand. This module holds the shape and the reading of a
+recipe's timeline, and nothing that runs: the controller (``PlatePage.run_recipe``) turns each
+action into a run, and the run document keeps the stamps (``RecipeTimeline``).
+
+An action is one of five: ``Connect``, ``Ask`` (the operator acts, and the recipe waits for the
+next click), ``GoTo`` (to the first well clicked, as a click on the map), ``Turn`` (to one of the
+two objectives the profile's ``[recipe]`` names) and ``Run`` (a plugin, with its pairs). A step
+is closed by its check, read once at its end on facts read then (m5 §28.2 D6).
+
+Pure: it imports ``smc.run``, ``smc.plugins.slots`` and the standard library, never a backend
+of ``smc.hardware``, ``smc.ui`` or Panel (a test reads its imports).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Literal, TypeAlias
+
+from smc.plugins.slots.plate import PlateOrientation
+from smc.run import RecipeEvent, RecipeTimeline, RunDocument
+
+__all__ = [
+    "Action",
+    "Ask",
+    "Connect",
+    "GoTo",
+    "ObjectiveRole",
+    "Position",
+    "Recipe",
+    "RecipeEnd",
+    "RecipeFacts",
+    "Run",
+    "Step",
+    "StepTime",
+    "TimelineSummary",
+    "Turn",
+    "action_name",
+    "merge_pairs",
+    "next_position",
+    "no_pairs",
+    "pending_ask",
+    "timeline_summary",
+]
+
+ObjectiveRole = Literal["register", "scan"]
+RecipeEnd = Literal["done", "failed", "stopped", "refused"]
+
+
+@dataclass(frozen=True, slots=True)
+class RecipeFacts:
+    """What a recipe's texts, pairs and checks read: the page and the stand, read once (m5 §28.3).
+
+    ``plate`` is the page's plate once chosen, else ``None``; ``wells`` the page's selection
+    in click order; ``reachable_corners`` the wells the Plate screen suggests
+    (``guide.suggested_centres``) for the page's plate; ``objective`` the turret's label read
+    once for these facts, and ``objective_labels`` every position's label from the same read;
+    ``scan_calibration_problem`` why the scan objective's own calibration document is not
+    usable, ``None`` when it is. ``profile`` is the profile's ``microscope.name``: what a slot
+    is judged usable on (``RunDocument.unusable``).
+    """
+
+    connected: bool
+    dry_run: bool
+    document: RunDocument
+    plate: str | None
+    orientation: PlateOrientation
+    wells: tuple[str, ...]
+    holder_centre_um: tuple[float, float] | None
+    reachable_corners: tuple[str, ...]
+    objective: str | None
+    register_objective: str | None
+    scan_objective: str | None
+    scan_calibration_problem: str | None
+    profile: str
+    objective_labels: tuple[str, ...]
+
+    def unusable(self, slot: str) -> str | None:
+        """Why ``slot`` of the document cannot be read on this stand now, with the fix; ``None``: usable."""
+        return self.document.unusable(slot, profile=self.profile, dry_run=self.dry_run)
+
+
+def no_pairs(facts: RecipeFacts) -> tuple[str, ...]:
+    """The pairs of a ``Run`` that adds none of its own: the profile's and the preset's only."""
+    return ()
+
+
+@dataclass(frozen=True, slots=True)
+class Connect:
+    """Open the profile's stand, when it is closed; done when it is open."""
+
+
+@dataclass(frozen=True, slots=True)
+class Ask:
+    """Ask the operator to act, in one line, and wait for the next *Run the recipe*.
+
+    The activity ends at the ask, so that the operator can use Live, the Z buttons and the
+    map (m5 §28.2 D7); the next click is the answer, stamped at the click.
+    """
+
+    key: str
+    text: Callable[[RecipeFacts], str]
+
+
+@dataclass(frozen=True, slots=True)
+class GoTo:
+    """Drive to the centre of the first well clicked, as a click on the map does."""
+
+
+@dataclass(frozen=True, slots=True)
+class Turn:
+    """Turn the turret to the profile's ``[recipe]`` objective of ``to``, confirmed by the first ask (FM-14)."""
+
+    to: ObjectiveRole
+
+
+@dataclass(frozen=True, slots=True)
+class Run:
+    """Run ``plugin`` with its pairs, as its own button would.
+
+    ``pairs`` gives the recipe's pairs, the last of the three layers (the profile's
+    ``[suggest]``, the preset's, the recipe's); a ``str`` refuses the run with that text.
+    ``into`` is ``objective-doc`` for a camera calibration into the document of the
+    objective's turret position (m5 §18.6). ``count_cells`` makes a scan count the cells as it
+    goes (m5 §27). ``in_dry_run`` is the plugin run instead in a dry run, with the same pairs.
+    """
+
+    plugin: str
+    pairs: Callable[[RecipeFacts], tuple[str, ...] | str] = no_pairs
+    into: Literal["run-doc", "objective-doc"] = "run-doc"
+    count_cells: bool = False
+    in_dry_run: str | None = None
+
+
+Action: TypeAlias = Connect | Ask | GoTo | Turn | Run
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    """One step: its key, its title, its actions in order, the check that closes it and what it reuses.
+
+    ``closed`` is ``None`` when the step is closed, else the text that says why not, with what
+    to do.
+    """
+
+    key: str
+    title: Callable[[RecipeFacts], str]
+    actions: tuple[Action, ...]
+    closed: Callable[[RecipeFacts], str | None]
+    reuses: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Recipe:
+    """A recipe: its name and version (what a timeline is of), its title and its steps in order.
+
+    ``dry_run_ends_after`` is the key of the last step a dry run can make: after it, a dry run
+    ends with a line that says why (m5 §28.2 D9).
+    """
+
+    name: str
+    version: int
+    title: str
+    steps: tuple[Step, ...]
+    dry_run_ends_after: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Position:
+    """Where a recipe goes on: the step's index and its action's; ``action`` equal to the step's count is its check."""
+
+    step: int
+    action: int
+
+
+@dataclass(frozen=True, slots=True)
+class StepTime:
+    """The time of one step, from its stamps (ADR-0012 *The time budget*)."""
+
+    step: str
+    minutes: float  # its started-to-ended intervals, summed
+    operator_minutes: float  # its asked-to-answered intervals, summed
+    ends: tuple[RecipeEnd, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class TimelineSummary:
+    """The minutes of each step, the whole and the count of the operator's actions: what a hardware session reports."""
+
+    steps: tuple[StepTime, ...]
+    # the first event to the last step's "ended done"; None before
+    total_minutes: float | None
+    operator_actions: int  # the "answered" events
+
+
+def action_name(action: Action) -> str:
+    """What the timeline's ``action`` holds and the strip names: ``connect``, ``ask <key>``, ``goto-well``, ``turn <role>``, the plugin."""
+    if isinstance(action, Connect):
+        return "connect"
+    if isinstance(action, Ask):
+        return f"ask {action.key}"
+    if isinstance(action, GoTo):
+        return "goto-well"
+    if isinstance(action, Turn):
+        return f"turn {action.to}"
+    return action.plugin
+
+
+def _key(item: str) -> str | None:
+    """The key of a ``key=value`` item, ``None`` for an item with no ``=`` (``parse_params`` names it)."""
+    key, separator, _value = item.partition("=")
+    return key if separator else None
+
+
+def merge_pairs(*layers: Sequence[str]) -> list[str]:
+    """The pairs of the layers in order, a later layer's key winning over an earlier one's (m5 §28.3).
+
+    An item whose key a later layer gives is dropped; the order of what is kept is kept, so
+    the result reads as the layers do. A malformed item (no ``=``) is neither dropped nor
+    drops another: it passes as it is, and ``parse_params`` names it. A key given twice in one
+    layer stays twice, and ``parse_params`` refuses it: that is the layer's own mistake.
+    """
+    merged: list[str] = []
+    for layer in layers:
+        given = {key for item in layer if (key := _key(item)) is not None}
+        merged = [item for item in merged if _key(item) not in given]
+        merged.extend(layer)
+    return merged
+
+
+def _step_events(
+    step: Step, timeline: RecipeTimeline | None
+) -> tuple[RecipeEvent, ...]:
+    """The timeline's events of ``step``, its own and its actions', in order."""
+    if timeline is None:
+        return ()
+    return tuple(event for event in timeline.events if event.step == step.key)
+
+
+def _ended_done(events: Sequence[RecipeEvent]) -> bool:
+    """Whether the step's own events hold an ``ended`` that is ``done``."""
+    return any(
+        event.action is None and event.kind == "ended" and event.how == "done"
+        for event in events
+    )
+
+
+def _first_action_left(step: Step, events: Sequence[RecipeEvent]) -> int:
+    """The index of the step's first action that is not done; the step's count when only its check is left.
+
+    An ``Ask`` is done once the step's history holds an ``answered`` for it: the answers given
+    stand (the plate is on, the focus was made, m5 §28.2 D6). Any other action is done when an
+    ``ended``, ``done`` for it follows the step's latest ``started`` **and the step has not ended
+    since**: a step left open (it waited at its ask, or the process ended inside it) goes on
+    where it was, and one that ended otherwise runs again from its first action that is not an
+    ``Ask``.
+    """
+    answered = {event.action for event in events if event.kind == "answered"}
+    own = [(index, event) for index, event in enumerate(events) if event.action is None]
+    open_from: int | None = None
+    if own and own[-1][1].kind == "started":
+        open_from = own[-1][0]
+    for index, action in enumerate(step.actions):
+        name = action_name(action)
+        if isinstance(action, Ask):
+            if name in answered:
+                continue
+            return index
+        if open_from is not None and any(
+            event.kind == "ended" and event.how == "done" and event.action == name
+            for event in events[open_from + 1 :]
+        ):
+            continue
+        return index
+    return len(step.actions)
+
+
+def next_position(recipe: Recipe, timeline: RecipeTimeline | None) -> Position | None:
+    """Where ``recipe`` goes on: its first step not ended ``done``, at its first action not done; ``None`` when every step is (m5 §28.3).
+
+    A timeline of another recipe or version is the caller's refusal, not this function's: it
+    reads the events by step key only.
+    """
+    for index, step in enumerate(recipe.steps):
+        events = _step_events(step, timeline)
+        if _ended_done(events):
+            continue
+        return Position(index, _first_action_left(step, events))
+    return None
+
+
+def pending_ask(recipe: Recipe, timeline: RecipeTimeline | None) -> Ask | None:
+    """The ``Ask`` the next click answers: the one at ``next_position`` when the timeline's last event is its ``asked``; else ``None``."""
+    if timeline is None or not timeline.events:
+        return None
+    position = next_position(recipe, timeline)
+    if position is None:
+        return None
+    step = recipe.steps[position.step]
+    if position.action >= len(step.actions):
+        return None
+    action = step.actions[position.action]
+    if not isinstance(action, Ask):
+        return None
+    last = timeline.events[-1]
+    if (
+        last.kind == "asked"
+        and last.step == step.key
+        and last.action == action_name(action)
+    ):
+        return action
+    return None
+
+
+def _minutes(start: datetime, end: datetime) -> float:
+    return (end - start).total_seconds() / 60.0
+
+
+def timeline_summary(timeline: RecipeTimeline) -> TimelineSummary:
+    """The minutes of each step, the operator's minutes and the whole, from the stamps (m5 §28.3).
+
+    Steps are in the order the timeline first names them. A step's minutes are its
+    ``started``-to-``ended`` intervals summed (an ask's wait included), its operator minutes
+    its ``asked``-to-``answered`` intervals summed; an interval with no end is not counted. The
+    total runs from the first event to the ``ended``, ``done`` of the last step the timeline
+    names, and is ``None`` while that step has not ended so.
+    """
+    order: list[str] = []
+    minutes: dict[str, float] = {}
+    operator: dict[str, float] = {}
+    ends: dict[str, list[RecipeEnd]] = {}
+    started: dict[str, datetime] = {}
+    asked: dict[tuple[str, str | None], datetime] = {}
+    answers = 0
+    last_done: dict[str, datetime] = {}
+    for event in timeline.events:
+        key = event.step
+        if key not in minutes:
+            order.append(key)
+            minutes[key] = 0.0
+            operator[key] = 0.0
+            ends[key] = []
+        if event.kind == "answered":
+            answers += 1
+            begun = asked.pop((key, event.action), None)
+            if begun is not None:
+                operator[key] += _minutes(begun, event.utc)
+        elif event.kind == "asked":
+            asked[(key, event.action)] = event.utc
+        elif event.action is None and event.kind == "started":
+            started[key] = event.utc
+        elif event.action is None and event.kind == "ended" and event.how is not None:
+            ends[key].append(event.how)
+            begun = started.pop(key, None)
+            if begun is not None:
+                minutes[key] += _minutes(begun, event.utc)
+            if event.how == "done":
+                last_done[key] = event.utc
+    total: float | None = None
+    if order and order[-1] in last_done:
+        total = _minutes(timeline.events[0].utc, last_done[order[-1]])
+    return TimelineSummary(
+        steps=tuple(
+            StepTime(key, minutes[key], operator[key], tuple(ends[key]))
+            for key in order
+        ),
+        total_minutes=total,
+        operator_actions=answers,
+    )

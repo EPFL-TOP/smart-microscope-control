@@ -1613,8 +1613,9 @@ def test_demo_sample_toml_loads_and_names_its_sample() -> None:
     assert loaded.sample == SampleSection(condenser=DEMO_CONDENSER_LABELS)
     # The rest is the demo's, so a tool behaves as it does on `demo`; the holder is the
     # sample's own: its plate is centred on the stage origin (m5 §15 D2), and so is
-    # the condenser's map, for the demo's two objectives (m2 §14.2 D10).
-    rest = {"microscope", "sample", "suggest", "holder", "condenser"}
+    # the condenser's map, for the demo's two objectives (m2 §14.2 D10), and so are the
+    # recipe's two objectives (m5 §28.2 D5), which ``test_profile_recipe.py`` names.
+    rest = {"microscope", "sample", "suggest", "holder", "condenser", "recipe"}
     assert loaded.model_dump(exclude=rest) == Profile.demo().model_dump(exclude=rest)
     assert loaded.holder.plate_centre_xy_um == (0.0, 0.0)
     assert loaded.condenser.for_objective == {
