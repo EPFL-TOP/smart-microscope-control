@@ -186,6 +186,13 @@ camera_calibration_max_age_days = 14.0
 camera_calibration_max_turn_deg = 0.5
 camera_calibration_max_scale_pct = 1.5
 
+[recipe]
+# The objectives the recipe from the plate to the NIS list turns to (m5 section 28, #772): the plate
+# is registered at the first and scanned at the second, as in session 7 (2026-12-01, #737), which
+# registered at the 10x and scanned, routed and exported at the 40x. By their turret labels.
+register_objective = "2-Plan Fluor 10x"
+scan_objective = "3-Plan Apo LmbdD0.25 40x"
+
 [quirks]
 # The direction of Z is known (#98, session 3): a falling Z lowers the nosepiece, away from the
 # sample; it is `[safety] z_away_from_sample`.

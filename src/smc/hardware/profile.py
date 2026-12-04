@@ -59,6 +59,7 @@ __all__ = [
     "ObjectiveOffsetEntry",
     "ObjectivesSection",
     "Profile",
+    "RecipeSection",
     "RolesSection",
     "SafetySection",
     "SampleSection",
@@ -1453,6 +1454,48 @@ class KeptSection(_Section):
     measured: str = ""
 
 
+class RecipeSection(_Section):
+    """The two objectives the recipe from the plate to the NIS list turns to on this stand (m5 §28.2 D5).
+
+    The plate is registered at ``register_objective`` and scanned at ``scan_objective``,
+    as session 7 did at the Ti2-E (the 10x, then the 40x, #737). They are the stand's,
+    so they are its profile's, by the turret's labels as ``[condenser]`` keys them; the
+    labels are not checked against the stand here, since a profile cannot know it: the
+    recipe's first step checks them against the turret. Both or neither: a recipe that
+    registers at one and has nothing to scan at is no recipe, and neither is one that
+    turns to the objective it is already at.
+    """
+
+    register_objective: str | None = None
+    scan_objective: str | None = None
+
+    @model_validator(mode="after")
+    def _both_or_neither_named_and_distinct(self) -> RecipeSection:
+        for key in ("register_objective", "scan_objective"):
+            value = getattr(self, key)
+            if value is not None and not value.strip():
+                raise ValueError(
+                    f"{key} must name an objective by its turret label, not a blank one"
+                )
+        if (self.register_objective is None) != (self.scan_objective is None):
+            raise ValueError(
+                "register_objective and scan_objective go together: name both "
+                "objectives, or neither "
+                f"(got register_objective = {self.register_objective!r}, "
+                f"scan_objective = {self.scan_objective!r})"
+            )
+        if (
+            self.register_objective is not None
+            and self.register_objective == self.scan_objective
+        ):
+            raise ValueError(
+                f"register_objective and scan_objective are both "
+                f"{self.register_objective!r}: the recipe registers at one objective "
+                "and scans at another"
+            )
+        return self
+
+
 class Profile(_Section):
     """One instrument's stand-specific facts, validated.
 
@@ -1478,6 +1521,8 @@ class Profile(_Section):
     holder: HolderSection = Field(default_factory=HolderSection)
     #: How long, and how far, a kept measurement of the stand holds (m3 §30.3).
     kept: KeptSection = Field(default_factory=KeptSection)
+    #: The objectives the recipe from the plate to the NIS list turns to (m5 §28.2 D5).
+    recipe: RecipeSection = Field(default_factory=RecipeSection)
     quirks: dict[str, Any] = Field(default_factory=dict)
     #: ``None`` on every stand but the demo-sample one. After ``micromanager``:
     #: ``_sample_only_on_the_demo`` reads it from ``info.data``.
