@@ -301,8 +301,8 @@ def sum_timing(frames: Sequence[ScanFrame]) -> tuple[WellTiming, ...]:
     ``timing`` is ``None`` (written before a frame was timed, then resumed) is
     skipped and not counted in ``fields``: a zero invented for it would pull
     every mean down, and a well whose frames have none has no row. ``math.fsum``
-    adds each part, so that a long well of small parts keeps them beside one
-    large part, and the sums do not depend on the order of the frames (FM-32).
+    adds each part exactly rounded, so that a well of 1544 fields reads the same
+    sum in whatever order its frames come (a resumed scan's come in two runs).
     """
     parts: dict[str, list[FieldTiming]] = {}
     for frame in frames:

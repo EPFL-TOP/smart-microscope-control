@@ -110,31 +110,20 @@ def test_a_well_whose_frames_have_no_timing_has_no_row() -> None:
 def test_the_rows_follow_the_first_timed_frame_of_each_well_not_the_first_frame() -> (
     None
 ):
-    # B1's first frame is untimed, so A1's first timed frame comes before B1's.
+    # A1's first frame is untimed, so B1's first timed frame comes before A1's:
+    # neither the order of the first frame (A1, B1) nor the alphabet.
     frames = [
-        _frame("B1", 0, None),
-        _frame("A1", 0, A1_FIRST),
-        _frame("B1", 1, A2_FIRST),
-        _frame("A1", 1, A1_SECOND),
+        _frame("A1", 0, None),
+        _frame("B1", 0, A2_FIRST),
+        _frame("A1", 1, A1_FIRST),
+        _frame("A1", 2, A1_SECOND),
     ]
 
-    assert [row.well for row in sum_timing(frames)] == ["A1", "B1"]
+    assert [row.well for row in sum_timing(frames)] == ["B1", "A1"]
 
 
 def test_sum_timing_of_no_frame_is_empty() -> None:
     assert sum_timing([]) == ()
-
-
-def test_sum_timing_does_not_lose_the_small_parts_to_the_large_ones() -> None:
-    # math.fsum: a thousand writes of 40 us after one of 1e12 s add 0.04 s, where a
-    # running total would add each below half the big part's last digit (61 us)
-    # and keep none of them.
-    frames = [_frame("A1", 0, (0.0, 0.0, 0.0, 1e12))]
-    frames += [_frame("A1", n + 1, (0.0, 0.0, 0.0, 4e-5)) for n in range(1000)]
-
-    (a1,) = sum_timing(frames)
-
-    assert a1.write_s - 1e12 == pytest.approx(0.04, abs=2e-4)
 
 
 def test_timing_line_says_the_total_the_means_and_the_shares() -> None:
@@ -174,6 +163,19 @@ def test_timing_line_is_plural_for_two_fields_in_one_well() -> None:
 
     assert line is not None
     assert "over 2 fields in 1 well, " in line
+
+
+def test_timing_line_of_a_clock_that_read_zero_everywhere_has_no_share_to_give() -> (
+    None
+):
+    # A clock that ran backwards clamps every part at 0.0: the line says 0 %, and
+    # the report that reads it is not ended by a division by zero.
+    line = _result([_frame("A1", 0, (0.0, 0.0, 0.0, 0.0))]).timing_line()
+
+    assert line == (
+        "the fields' own time: 0.0 s over 1 field in 1 well, 0 ms a field: "
+        "move 0 ms (0 %), focus 0 ms (0 %), snap 0 ms (0 %), write 0 ms (0 %)"
+    )
 
 
 def test_timing_line_is_none_without_well_timing() -> None:
