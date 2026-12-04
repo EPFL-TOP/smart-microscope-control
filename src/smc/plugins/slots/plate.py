@@ -46,6 +46,7 @@ __all__ = [
     "WallTouch",
     "WellFit",
     "WellGeometry",
+    "WellPassedOver",
     "WellRef",
     "holder_estimate",
     "normalise_well",
@@ -273,6 +274,21 @@ class WellFit(SlotValue):
     walls: tuple[WallFrame, ...]
 
 
+class WellPassedOver(SlotValue):
+    """A well smc chose and passed over: it lost its wall, and another was measured (m3 §33.5).
+
+    ``recorded_xy_um`` is where the stage was sent to look for it, the holder's
+    estimate of its centre and never a measurement; ``why`` is one of the five
+    refusals of a well (``no wall on the +X side``, ``wall lost on the -Y side``,
+    ``walls do not make a circle``, ``measures 6900 µm across``, ``wall points off
+    a circle``).
+    """
+
+    well: str
+    recorded_xy_um: tuple[float, float]
+    why: str
+
+
 class WallImages(SlotValue):
     """What ``plate-walls`` measured, kept beside the plate it fitted (m3 §17.2).
 
@@ -282,6 +298,15 @@ class WallImages(SlotValue):
     ``elapsed_s`` runs from the first move to the result. Both ``objective``
     and ``folder`` are required fields that may hold ``None``: a producer must
     say that it does not know.
+
+    ``chosen`` is true when smc chose the wells from the holder's estimate and
+    nobody recorded where they were (m3 §33): each ``WellFit.recorded_xy_um`` is then
+    the estimate the stage started from, and ``center_xy_um - recorded_xy_um`` is how
+    far the estimate lay. ``passed_over`` lists, in the order tried, the wells that
+    lost their wall. Both are left out of the written result when they hold their
+    defaults, so a registration with ``refs`` is written as it was before they
+    existed and an older smc still reads it (FM-107); one that was chosen is refused
+    by an older smc, as intended.
     """
 
     objective: str | None
@@ -292,6 +317,31 @@ class WallImages(SlotValue):
     frames: int = Field(ge=0)
     folder: str | None
     elapsed_s: float = Field(ge=0.0)
+    chosen: bool = False
+    passed_over: tuple[WellPassedOver, ...] = ()
+
+    @model_serializer(mode="wrap")
+    def _leave_out_the_choice_when_unset(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        # A registration with `refs` is written key for key as before the choice
+        # existed, so an older smc, whose model refuses a key it does not know
+        # (FM-107), still reads it, as `PlateResult` leaves out a Z not recorded.
+        data: dict[str, Any] = handler(self)
+        if not self.chosen:
+            data.pop("chosen", None)
+        if not self.passed_over:
+            data.pop("passed_over", None)
+        return data
+
+    @model_validator(mode="after")
+    def _wells_passed_over_were_chosen(self) -> WallImages:
+        if self.passed_over and not self.chosen:
+            raise ValueError(
+                "passed_over names wells smc passed over, and chosen is false: only a "
+                "registration whose wells smc chose has any"
+            )
+        return self
 
 
 class PlateResult(PluginResult):
@@ -377,7 +427,8 @@ class PlateResult(PluginResult):
 
         A1 moves to the old centre of the last well and the rotation gains 180°,
         so each well position stays and only its name changes (m3 §24 D6). Every
-        well name the result holds is renamed (``refs``, ``walls.wells``);
+        well name the result holds is renamed (``refs``, ``walls.wells``,
+        ``walls.passed_over``);
         ``residual_um``, ``scale_error``, ``fit``, ``objective``, ``focus_z_um`` and
         ``method`` are kept, because nothing is measured again and nothing moved. ``assumed`` keeps its lines and
         says that their well names are the fit's.
@@ -400,7 +451,14 @@ class PlateResult(PluginResult):
                             update={"well": turned_well(self.plate, fit.well)}
                         )
                         for fit in walls.wells
-                    )
+                    ),
+                    # A well passed over is named in the record like any other (m3 §33.5).
+                    "passed_over": tuple(
+                        passed.model_copy(
+                            update={"well": turned_well(self.plate, passed.well)}
+                        )
+                        for passed in walls.passed_over
+                    ),
                 }
             )
         line = (
