@@ -8,17 +8,24 @@ captures are each page's own. Threads meet on ``threading.Event`` with a bound (
 
 from __future__ import annotations
 
+import ast
+import gc
 import threading
+import weakref
 from collections.abc import Iterator
 from importlib.metadata import EntryPoint
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import pytest
 
+import smc.ui.controller as controller_module
 from smc.hardware import Microscope
+from smc.hardware.capabilities import ObjectiveTurret
+from smc.hardware.profile import Profile
 from smc.plugins.api import PluginParams, PluginResult, RunContext
 from smc.plugins.registry import GROUP
+from smc.testing import FakeCore
 from smc.ui.controller import PlatePage
 from smc.ui.session import StandSession
 
@@ -180,3 +187,75 @@ def test_the_page_keeps_no_attribute_the_session_holds(
     ):
         assert name in vars(session)
         assert name not in vars(page)
+
+
+def test_the_benchs_turn_asks_its_own_registered_plate(
+    session: StandSession,
+    fake_microscope: Microscope,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The drive bar's turn is capped by the registration of the page's own plate (m2 §15.7):
+    # the page lends its hooks to the turn, and the turn asks the page, on the worker.
+    page = PlatePage.over(session)
+    real = page._registered_plate
+    asked: list[str] = []
+
+    def spy(doc: Any) -> Any:
+        asked.append(threading.current_thread().name)
+        return real(doc)
+
+    monkeypatch.setattr(page, "_registered_plate", spy)
+    labels = fake_microscope.require(ObjectiveTurret).labels()
+
+    page.objective(labels[1], confirm=True)
+
+    assert _ended(page).startswith("objective set: ")
+    assert asked == ["smc-ui-objective set"]
+
+
+def test_a_page_dropped_with_its_stand_frees_it_without_the_collector(
+    tmp_path: Path,
+) -> None:
+    # Nothing of the page points back at it (FM-92): a connected page dropped without
+    # `release()` (a notebook, a test, an exception before the command's own) frees its
+    # session, its facade and its core by reference count, as the bench did before #780.
+    core = FakeCore.demo_like()
+    stand = Microscope.from_core(cast("Any", core), Profile.demo())
+    gc.disable()
+    try:
+        page = PlatePage(stand, tmp_path / "run.json", entry_points=_entry_points())
+        page.run("quick", [])
+        assert page.join(WAIT_S)
+        alive = [weakref.ref(thing) for thing in (page, page.session, stand, core)]
+        del page, stand, core
+        assert [ref() is None for ref in alive] == [True, True, True, True]
+    finally:
+        gc.enable()
+
+
+def test_the_page_calls_nothing_while_it_holds_its_lock() -> None:
+    # The page's half of m5 §29.2 D4: its own lock guards a few of its attributes and is never
+    # held across a call (into the session above all, whose lock a hook may then wait for).
+    # A walk of the source, so that a call put inside one of those sections is a failure here.
+    source = Path(controller_module.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    page = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == "PlatePage"
+    )
+    sections = [
+        node
+        for node in ast.walk(page)
+        if isinstance(node, ast.With)
+        and any(ast.unparse(item.context_expr) == "self._lock" for item in node.items)
+    ]
+    assert len(sections) >= 6  # preset, load and forget, the map's cells, the offsets
+    calls = [
+        ast.unparse(call)
+        for section in sections
+        for statement in section.body
+        for call in ast.walk(statement)
+        if isinstance(call, ast.Call)
+    ]
+    assert calls == []

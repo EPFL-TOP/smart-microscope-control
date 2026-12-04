@@ -1335,8 +1335,8 @@ class _BenchHooks:
 
     Each hook calls the page's private method **at call time**, never one bound when the
     page was built, so that a test that patches one of them on the page still reaches the
-    run. It holds the page and never the facade (FM-92), and the session keeps it for one
-    activity at most.
+    run. It holds the page and never the facade (FM-92); the session keeps it for one
+    activity at most, and the page makes one for each call and keeps none (``_hooks``).
     """
 
     __slots__ = ("_page",)
@@ -1567,7 +1567,6 @@ class PlatePage:
         # The page's own lock (m5 §29.2 D4): the preset, the map's cells and the offsets
         # block's state, never held across a call into the session, which has its own.
         self._lock = threading.Lock()
-        self._hooks = _BenchHooks(self)
         self._tools_found: tuple[tuple[ToolView, ...], tuple[str, ...]] | None = None
         # The selectors and the orderers `route` can be given by name, read with the
         # tools and never again: entry points change only with an install (FM-112).
@@ -1627,6 +1626,17 @@ class PlatePage:
     def session(self) -> StandSession:
         """The stand session the page is built on (m5 §29): the stand, the activity and the run document."""
         return self._session
+
+    @property
+    def _hooks(self) -> _BenchHooks:
+        """What this page lends a call into its session: its refusals and follow-ups (m5 §29.2 D3).
+
+        Made for each call and never kept by the page: hooks the page kept would point back at
+        it, and a page dropped with its stand (a notebook, an exception before ``release()``)
+        would keep the facade and its core until the cyclic collector (FM-92). The session keeps
+        them, and so the page, for the activity they were lent to and no longer.
+        """
+        return _BenchHooks(self)
 
     @property
     def close_lines(self) -> tuple[str, ...]:

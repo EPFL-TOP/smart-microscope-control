@@ -22,7 +22,7 @@ from typing import Any, ClassVar, cast
 import pytest
 
 from smc.hardware import Microscope
-from smc.hardware.capabilities import ZStage
+from smc.hardware.capabilities import ObjectiveTurret, ZStage
 from smc.hardware.profile import Profile
 from smc.plugins import PluginRunError
 from smc.plugins.api import PluginParams, PluginResult, RunContext
@@ -32,7 +32,7 @@ from smc.plugins.slots import PlateResult
 from smc.recipes import Ask, Connect, Recipe, Step
 from smc.run import RunDocument, StageRecord, StageStatus
 from smc.testing import FakeCore
-from smc.ui.guide import PLATE_NOT_CHOSEN
+from smc.ui.guide import PLATE_NOT_CHOSEN, SCAN_HALTED, GotoAnswer
 from smc.ui.session import (
     NO_PAGE,
     PlanCalibration,
@@ -146,40 +146,99 @@ def _ended(session: StandSession) -> str:
     return status.outcome
 
 
+class _OwnedLock:
+    """The session's lock, which also says which thread holds it.
+
+    A plain ``threading.Lock`` cannot tell a hook called under the caller's own lock (a
+    deadlock in waiting) from the lock held a moment by another thread (``_start_activity``
+    holds it while its worker starts, and the worker's first hook may run then).
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.owner: threading.Thread | None = None
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        got = self._lock.acquire(blocking, timeout)
+        if got:
+            self.owner = threading.current_thread()
+        return got
+
+    def release(self) -> None:
+        self.owner = None
+        self._lock.release()
+
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        self.release()
+
+
 class _Page:
-    """A page of the test's own: what it refuses, what it follows, and the plate and wells it lends."""
+    """A page of the test's own: what it refuses, what it follows, and the plate and wells it lends.
+
+    Each hook notes whether its own thread held the session's lock when it was called (m5 §29.2
+    D4: the session calls no hook under its lock, FM-70); the tests assert it after every
+    activity. The session's lock is swapped for one that knows its owner, before any activity.
+    """
 
     def __init__(
         self,
+        session: StandSession,
         *,
         refuse: str | None = None,
         view: RecipeView | None = None,
     ) -> None:
+        self.session = session
+        if not isinstance(session._lock, _OwnedLock):
+            session._lock = cast("Any", _OwnedLock())
         self.refuse = refuse
         self.view = view
         self.asked: list[str] = []
         self.followed: list[StageRecord] = []
+        self.registered: list[str] = []
+        self.calls: list[tuple[str, bool]] = []
+
+    def _note(self, hook: str) -> None:
+        lock = cast("_OwnedLock", self.session._lock)
+        self.calls.append((hook, lock.owner is not threading.current_thread()))
+
+    def under_the_lock(self) -> list[str]:
+        """The hooks called while their own thread held the session's lock: none, ever."""
+        return [hook for hook, free in self.calls if not free]
 
     def refusal(self, plugin: str, params: Sequence[str]) -> str | None:
+        self._note("refusal")
         self.asked.append(plugin)
         return self.refuse
 
     def plan_calibration(
         self, doc: RunDocument, parsed: ScanPlanParams
     ) -> PlanCalibration:
+        self._note("plan_calibration")
         return PlanCalibration()
 
     def follow(self, plugin: str) -> Callable[[StageRecord], str]:
+        self._note("follow")
+
         def after(record: StageRecord) -> str:
+            self._note("follow-up")
             self.followed.append(record)
             return f"; followed {record.plugin}"
 
         return after
 
     def registered_plate(self, doc: RunDocument) -> PlateResult | None:
+        self._note("registered_plate")
+        self.registered.append(threading.current_thread().name)
         return None
 
     def recipe_view(self, doc: RunDocument) -> RecipeView | None:
+        self._note("recipe_view")
         return self.view
 
     def goto_params(self, well: str, side: str) -> tuple[str, list[str], str, bool]:
@@ -365,7 +424,7 @@ def test_no_page_does_not_refuse_a_tool_the_bench_gates_on_the_plate(
 def test_a_page_refusal_is_the_outcome_and_nothing_is_written(
     session: StandSession, run_doc: Path
 ) -> None:
-    page = _Page(refuse="first: the page says no")
+    page = _Page(session, refuse="first: the page says no")
     ended = session.activities_ended
 
     session.run("first", [], page=page)
@@ -378,12 +437,13 @@ def test_a_page_refusal_is_the_outcome_and_nothing_is_written(
     assert session.activities_ended == ended
     assert not run_doc.exists()
     assert _Stub.ran == []
+    assert page.under_the_lock() == []
 
 
 def test_a_page_follow_up_is_the_tail_of_a_done_run_only(
     session: StandSession,
 ) -> None:
-    page = _Page()
+    page = _Page(session)
     session.run("first", [], page=page)
     done = _ended(session)
     assert done.startswith("first done in ")
@@ -396,6 +456,16 @@ def test_a_page_follow_up_is_the_tail_of_a_done_run_only(
     assert failed == "second failed: second: it broke"
     # Called after a `done` record only: the failed run is not followed.
     assert [record.plugin for record in page.followed] == ["first"]
+    assert [hook for hook, _free in page.calls] == [
+        "refusal",
+        "follow",
+        "follow-up",
+        "refusal",
+        "follow",
+    ]
+    assert page.under_the_lock() == []
+    # The page was lent for the activity, and is not kept after it (m5 §29.2 D3).
+    assert session._activity_page is NO_PAGE
 
 
 # --- the recipe ----------------------------------------------------------------------------------
@@ -444,12 +514,13 @@ def test_the_recipe_runs_on_the_session_to_its_first_ask_with_a_page_of_its_own(
         Profile.demo(), run_doc, opener=open_stand, entry_points=_entry_points()
     )
     page = _Page(
+        session,
         view=RecipeView(
             plate="96-well",
             orientation="not-turned",
             wells=("B2", "B3"),
             reachable_corners=(),
-        )
+        ),
     )
     try:
         session.run_recipe(RECIPE, page=page)
@@ -467,3 +538,100 @@ def test_the_recipe_runs_on_the_session_to_its_first_ask_with_a_page_of_its_own(
     assert recipe.step == 2
     assert recipe.text == f"Step 2 of 2, The plate: {asked}"
     assert len(opened) == 1
+    assert "recipe_view" in [hook for hook, _free in page.calls]
+    assert page.under_the_lock() == []
+    assert session._activity_page is NO_PAGE
+
+
+def test_the_recipe_with_no_page_has_no_plate_and_no_wells(run_doc: Path) -> None:
+    # NO_PAGE lends nothing (m5 §29.3): the facts have no plate, no wells and no corners, and
+    # the ask names none.
+    opened: list[Microscope] = []
+
+    def open_stand() -> Microscope:
+        stand = Microscope.from_core(cast("Any", FakeCore.demo_like()), Profile.demo())
+        opened.append(stand)
+        return stand
+
+    session = StandSession.closed(
+        Profile.demo(), run_doc, opener=open_stand, entry_points=_entry_points()
+    )
+    try:
+        session.run_recipe(RECIPE)
+        outcome = _ended(session)
+    finally:
+        session.close()
+        for stand in opened:
+            stand.close()
+
+    assert outcome == f"Run the recipe: {ASKED.format(plate=None, wells='')}"
+
+
+def test_a_turn_asks_the_registered_plate_of_the_page_that_asked_for_it(
+    session: StandSession, fake_microscope: Microscope
+) -> None:
+    # The turn's ceiling is built from the registered plate of the page whose button was
+    # pressed (m2 §15.7, m5 §29.3), as its own activity and when Live runs it between two
+    # frames; the page is given back after the turn and after the activity (D3).
+    labels = fake_microscope.require(ObjectiveTurret).labels()
+    page = _Page(session)
+
+    session.objective(labels[1], confirm=True, page=page)
+    assert _ended(session).startswith("objective set: ")
+    assert page.registered == ["smc-ui-objective set"]
+    assert session._activity_page is NO_PAGE
+
+    session.live(True)
+    try:
+        _frame_after(session, 0)
+        session.objective(labels[0], confirm=True, page=page)
+        # The turn waits for the next turn of the live loop: a bounded wait for it (FM-44).
+        waited = threading.Event()
+        for _ in range(int(WAIT_S / 0.01)):
+            if len(page.registered) >= 2 or not session.is_live:
+                break
+            waited.wait(0.01)
+    finally:
+        session.live(False)
+    assert _ended(session).startswith("live ended: ")
+    assert page.registered == ["smc-ui-objective set", "smc-ui-live"]
+    assert page.under_the_lock() == []
+    assert session._activity_page is NO_PAGE
+
+
+def test_a_halted_stand_is_said_before_a_pages_refusal(session: StandSession) -> None:
+    # The stand's own checks come first (m5 §29.3): a run afresh on a halted stand is told to
+    # press Resume, never what the page refuses, and the page is not asked.
+    session.stop()
+    assert session.status().halted
+    page = _Page(session, refuse="first: the page says no")
+
+    session.run("first", [], afresh=True, page=page)
+
+    assert session.status().outcome == f"first: {SCAN_HALTED}"
+    assert page.asked == []
+    session.resume()
+    session.run("first", [], afresh=True, page=page)
+    assert session.status().outcome == "first: the page says no"
+
+
+def test_settle_goto_answers_a_drive_refused_before_it_started_and_leaves_one_that_ran(
+    session: StandSession,
+) -> None:
+    # `goto()`'s two sections (m5 §29.3): a run refused before a thread started is the
+    # answer; one that started and ended since says its own end.
+    ended = session.say_goto("going to A1", GotoAnswer("A1", "going", False, ""))
+    session.say("goto-well: the stand is not connected")
+    session.settle_goto(ended, "A1", False, "going to A1")
+    assert session.goto_answer == GotoAnswer(
+        "A1", "refused", False, "the stand is not connected"
+    )
+    assert session.status().goto == "goto-well: the stand is not connected"
+
+    going = GotoAnswer("B2", "going", False, "")
+    ended = session.say_goto("going to B2", going)
+    session.run("first", [])
+    _ended(session)
+    session.settle_goto(ended, "B2", False, "going to B2")
+    assert session.goto_answer == going
+    assert session.status().goto == "going to B2"

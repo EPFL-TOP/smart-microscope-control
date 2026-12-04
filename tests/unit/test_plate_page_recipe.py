@@ -703,12 +703,16 @@ def test_the_bench_calibrate_into_and_objective_keep_their_behaviour(
     assert page.status().outcome == f"objective set: objective {FORTY!r}"
 
     target = page.calibrations_folder / "position-1.json"
-    page.session.calibrate_into(target, FORTY, ["from_kept=true"])
+    page.session.calibrate_into(
+        target, FORTY, ["from_kept=true"], preset=page.preset, page=page._hooks
+    )
     assert page.join(WAIT_S)
     done = page.status().outcome
     assert done is not None
     assert done.startswith("Camera calibration done in "), done
-    page.session.calibrate_into(target, TEN, ["from_kept=true"])
+    page.session.calibrate_into(
+        target, TEN, ["from_kept=true"], preset=page.preset, page=page._hooks
+    )
     assert page.join(WAIT_S)
     assert page.status().outcome == (
         f"Camera calibration: it measured {FORTY}, not {TEN} as the button said (the "
