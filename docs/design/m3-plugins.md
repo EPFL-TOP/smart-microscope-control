@@ -20,7 +20,8 @@
   measurements kept per stand and objective, §30, for issue #773 (2026-12-04);
   where each field's time goes in the scan, §31, for issue #778 (2026-12-04);
   the camera calibration that finds a field it can calibrate on, §32, for issue
-  #774 (2026-12-04).
+  #774 (2026-12-04); the plate registered from the holder's estimate, the wells
+  chosen by smc, §33, for issue #775 (2026-12-04).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 and M2, this document is the contract between issues
   that are built in parallel. Names, module paths and signatures below are
@@ -13073,3 +13074,416 @@ field meets that, and the same loop over fields (`_search` takes the attempt as 
 function) is the follow-up. A survey that ranks the fields by a cheap texture score
 before the first attempt, ring distances from the profile (#779's), and skipping the
 fields outside the soft limits are later issues.
+
+## 33. The plate registered from the holder's estimate: smc chooses the wells (#775)
+
+ADR-0012 (*What the recipe must do*, item 3) asks that the operator neither choose the
+wells of the registration nor centre them: the plate lies close to where the holder
+says, so smc starts there, picks the wells it measures, registers and shows the
+residual and the wells used. §17 left this as the owner's later steps ("the tool driving
+to the others from the nominal pitch", "it drives blind on a plate whose rotation is
+unknown"); Ti2-E session 7 (#737) gave the numbers that make the second one safe: the
+holder's estimates lay 111 to 189 µm from the registered centres, against a wall search
+of 1 600 µm on a 96-well and 3 900 µm on a 24-well. This section fixes the choice and the
+loop around the measurement of §17. It is additive: with `refs` given, `plate-walls` is
+what it was; with `refs` empty (its default) it chooses, and a refusal that §17.4 made
+of an empty `refs` becomes the choice. One pure module (`choice.py`), two parameters,
+two optional fields on the result that are left out of the dump when unset, and five of
+the loop's refusals told apart as *a well's*.
+
+### 33.1 What was measured (2026-12-04, planning #775)
+
+On `main` `6b3f00c`, the demo stand with `SampleCamera` (384 × 512 at 0.65 µm, the
+camera turned 30° and mirrored, as `tests/test_plate_walls_demo.py` has it), `camera-
+calibration` run first, and throwaway scripts that are not committed.
+
+- **`plate-walls` registers from the holder's estimates alone.** A 96-well sample whose
+  grid centre is moved by (200, −150) µm and turned 0.3° about it, the holder at the
+  origin, three references A1, H12 and A12 at their estimated centres: A1 within 0.01 µm
+  of the truth, rotation 0.2999°, residual 0.013 µm, 42 frames, 0.77 s. The estimates
+  lay 411, 380 and 114 µm from the measured centres, which the default search (1 600 µm)
+  covers four times over.
+- **A well that loses its wall is cheap.** With every frame within 5 800 µm of A1's
+  estimated centre of one level, `plate-walls` refused `no wall found on A1's +X side in 17
+  frames, ... the frame at the nominal wall reads 2000 to 2000 counts ... and is of one
+  level` after 17 frames and 0.29 s: a lost well costs the walk of one side, because
+  `+X` is the first side walked (§17.8). At the Ti2-E's 10× on the 24-well the walk is
+  7 frames.
+- **The Ti2-E at the 10×, with the holder at (400, −325) µm and `[safety]
+  xy_soft_limits_um = [[-49000, 49000], [-29000, 29000]]`.** A frame of a well's walk
+  lies at most `radius + search` from the position the well is started at (the nominal
+  wall first, then up to `search` nearer or further, §17.1; the centred frame cannot be
+  beyond it). With the default search that is 11 700 µm on the Greiner 24-well (radius
+  7 800) and 4 800 µm on a 96-well (radius 3 200). The wells whose walk stays inside the
+  travel are then **B2 to B5 and C2 to C5** on the 24-well (8 of 24; A, D and the
+  columns 1 and 6 reach past the limits), and **B2 to B11, C2 to C11 and so on to G2
+  to G11** on the 96-well (60 of 96). On the 12-well two (B2, B3), on the 6-well none.
+  The 1 000 µm `REACH_MARGIN_UM` of m5 §19 is the operator's room after *Go to* and is
+  not this reach: it would keep wells (a centre 1 000 µm inside the limits) whose wall
+  walk leaves the travel by 10 700 µm on the 24-well.
+- **The stand has registered from the estimates already** (`docs/hardware/nikon-ti2.md`).
+  Session 6: `plate-walls` on B2, B5, C5 with every start at the holder's estimate, a
+  residual of 25.5 µm; session 7: B5 and C5, 21.0 and 12.5 µm, in 17.2 s (about 8.6 s a
+  well), the estimates 111 to 189 µm from the registered centres. The walls that were
+  lost were liquid or bubbles at the wall (C3's: an old experiment's water, F9, #732),
+  and nothing says a start was too far. The holder's own spread between two seatings of
+  one plate was 285 µm (sessions 2 and 3, `[holder] measured`); the registered rotations
+  of sessions 5 to 7 lie within 0.04° of the declared orientation. What was never tried
+  is wells **chosen by smc**, far apart, with no one having picked them.
+- **The demo's profile has no holder**: `Profile.demo().holder.plate_centre_xy_um` is
+  `None` (`profiles/demo-sample.toml` puts it at the origin) and the demo stage reports
+  no soft limits. A plugin reads the holder as `goto-well` does,
+  `microscope.profile.holder.plate_centre_xy_um`, and the limits as
+  `check_soft_limits` does, `xy.limits_um()`.
+- **The worst-case frame count** (`check_walk_size`, FM-74) is `wells × 4 × (1 + 2 ×
+  floor(search / step) + 1)`: at the demo's geometry 72 a well (8 steps), so 5 wells are
+  360 of the 600 allowed, 8 are 576 and 9 are refused; at the Ti2-E's 10× on the 24-well
+  32 a well (step 1 190 µm, 3 steps).
+
+### 33.2 Decisions
+
+- **D1. One plugin, two ways to name the wells.** `plate-walls` with `refs` given is
+  §17 as it was: the same refusals, texts, record and `assumed`, and a `walls` with no
+  new key. With `refs` empty it **chooses the wells** (D3 to D7) and records that it
+  did (33.5). No new plugin, slot or `method`: the result is `PlateResult(method=
+  "wall-images")`, so `scan-plan`, `plate-check`, `objective-offsets` and everything
+  after read it as before. `refs` with one well, or more than six, is still the refusal
+  of §17.4.
+- **D2. Every well starts at its estimated centre, and nothing corrects it during the
+  run.** The start of a well is its centre in `holder_estimate(plate, [holder]
+  plate_centre_xy_um, orientation)`, the estimate `goto-well` drives to and the map
+  draws (m3 §5.5, m5 §15). It is an estimate and the record says so (D8); the wall
+  search around it (`search_um`, default half the radius) is what absorbs its error.
+  The starts are **not** shifted by what the first wells measured: with the holder's
+  translation error at 111 to 285 µm and its rotation within 0.04° (33.1) the search
+  absorbs the error, and a corrected start would be a second place for one (33.8).
+- **D3. The candidates are the wells whose whole walk the stage can make.** A well is a
+  candidate when its estimated centre, plus and minus `reach = radius + search_um` on
+  each axis, lies inside the stage's soft limits (`low <= v <= high` on both axes, the
+  layer's own test and `check_soft_limits`'s); with `xy.limits_um()` `None` every well
+  is one, and the result says that no travel was checked (the line §17.4 already has).
+  `REACH_MARGIN_UM` is not used (33.1). The candidates are kept **in the plate's own
+  order**, row by row (`plan.all_well_names`), which is what breaks every tie below.
+  Fewer than two candidates is a refusal before anything moves (33.6).
+- **D4. The order is the farthest first, chosen one well at a time.** `next_well`
+  gives the next well to measure from the candidates, the wells already measured and
+  the wells passed over: with none measured yet, the candidate **farthest from the
+  centroid of the candidates**; otherwise the candidate whose **nearest measured well is
+  farthest** (a farthest-point order). Distances are the estimated centres', in µm,
+  rounded to 0.001 µm before they are compared, and the first of equal ones in the
+  plate's order wins. A long baseline is what pins the rotation down (the reasoning of
+  `suggested_refs`), and the third well is then the one that checks the fit. Nothing is
+  random: two runs choose the same wells. The order is recomputed after every well, so a
+  well passed over is replaced by the one the rule would have chosen without it. **The
+  rule is assumed** (FM-267): no plate of the lab's was registered with it; the first
+  rounds at the Ti2-E record which wells were measured (33.5) and the rule changes by
+  an issue, not by a parameter.
+  - Computed with a prototype of this section, then checked by hand for the first three:
+    Ti2-E 96-well (holder (400, −325), either orientation): **B2, G11, B8, G5, C5**;
+    Ti2-E Greiner 24-well, either orientation: **B2, C5, B4, C3, B3**; the demo (holder at
+    the origin, no limits, 96-well, not turned): **A1, H12, A9, H4, C5**. With A1 passed
+    over on the demo: **A12, H1, A4**; with B2 passed over on the 24-well: **B5, C2, B3**.
+- **D5. How many.** `wells_to_measure` (default 3, 2 to 6) wells are measured and
+  `spare_wells` (default 2, 0 to 3) may be passed over: at most `wells_to_measure +
+  spare_wells` wells are tried, and never more than there are candidates. Three is the
+  two far wells and the one that checks the fit (`docs/plugins/plate-walls.md`: two
+  wells fix the rotation, a third checks it); two spares cover the C3 and B5 of
+  session 7. Both are **assumed**, and the result says so when fewer wells were
+  measured than asked. The series is bounded by a count fixed before the first move and
+  by the frame budget (`check_walk_size` is given `wells_to_measure + spare_wells`
+  wells, FM-232, FM-74); no clock is read.
+- **D6. What is a well's refusal.** Five refusals of the measurement of a well are
+  **the well's**: another well may do. They are `no wall found` and `the wall was lost`
+  (`_measure_side`) and `the walls do not fit a circle`, `measures <D> µm across` and
+  `the wall points lie ... from a circle` (`measure_well`); each keeps its text. In the
+  automatic mode, and only there (a flag of the walk, 33.4), they are raised as
+  `WellRefused`, a `PluginRunError` with the well and a short `why`; the run passes the
+  well over and goes on. **Everything else ends the run as it does today**: a move the
+  layer refused (the soft limits, which cannot be forced), a frame of another shape, a
+  readback that is not a position, a halt, a stop, and every refusal of the plate's fit
+  (§17.4: the spacing, the rotation, the residual). A well that a halt or a stop
+  interrupts is never a well passed over (FM-64).
+- **D7. The end.** After the loop: **two or more wells measured** register the plate
+  (a registration of two wells is what session 7's B5 and C5 were), with a line that
+  says how many were asked when fewer were measured (FM-106); **fewer than two** is a
+  `PluginRunError` of one next action, with the wells and why each was passed over
+  (33.3). The stage stays where it is and a WARNING says where (FM-88): nothing moves to
+  put it back.
+- **D8. The result says what was chosen and what was passed over.** `WallImages` gains
+  `chosen: bool` and `passed_over: tuple[WellPassedOver, ...]` (33.5), and `assumed`
+  gains the lines of 33.3 and 33.6, so that a start that is the holder's estimate is never read
+  as a measurement (FM-217). `WellFit.recorded_xy_um` is, for a chosen well, its
+  estimated centre: `center_xy_um − recorded_xy_um` is how far the holder's estimate
+  lay from it, which is what the next hardware round reads to tell whether the estimates
+  suffice.
+- **D9. The recipe asks for the choice in a real run.** `PLATE_TO_NIS`'s registration
+  runs `plate-walls` with `plate` and `orientation` and no `refs` (33.7). The wells
+  clicked are the wells scanned, no longer the registration's references (m5 §28.2 D3).
+  A dry run keeps D3's references: `plate-registration` measures nothing.
+
+### 33.3 The pure part — `smc/plugins/plate_walls/choice.py` (new)
+
+```python
+LISTED = 4
+
+
+def wall_reach_um(radius_um: float, search_um: float) -> float: ...
+def candidate_wells(
+    plan: useq.WellPlatePlan,
+    limits: tuple[tuple[float, float], tuple[float, float]] | None,
+    reach_um: float,
+) -> dict[str, tuple[float, float]]: ...
+def next_well(
+    candidates: Mapping[str, tuple[float, float]],
+    measured: Sequence[str],
+    passed_over: Collection[str],
+) -> str | None: ...
+def chosen_line(measured: Sequence[str]) -> str: ...
+def passed_text(passed: Sequence[tuple[str, str]]) -> str: ...
+def asked_line(
+    measured: int, asked: int, *, reason: Literal["bound", "no-room"], tried: int
+) -> str: ...
+def failure_reason(
+    measured: int, passed: Sequence[tuple[str, str]], *, search_um: float
+) -> str: ...
+```
+
+- **`wall_reach_um`** is `radius_um + search_um`: the farthest from a well's start that a
+  frame of its walk, or the frame centred on its wall, can lie (D3). A value that is not
+  finite and positive is a `ValueError` (FM-104).
+- **`candidate_wells`** returns, for every well of the plan whose centre ± `reach_um`
+  keeps inside `limits` on both axes (`low <= v <= high`; every comparison made on the
+  four extreme points, not on the centre), its name and its estimated centre in the
+  plate's order. `limits=None` keeps every well. The positions come from one
+  `all_well_positions` call, as `nominal_offsets` takes them (FM-145). A `reach_um` that
+  is not finite and positive, or a centre that is not finite, is a `ValueError`. **The
+  seam is tested**: every well it returns passes `check_soft_limits` of the plugin with
+  the walk of the same radius and search (FM-124, FM-240).
+- **`next_well`** is D4 and returns `None` when no candidate is left. It reads no plan
+  and no stage: a function of numbers and names, so that the order is tested without a
+  stand.
+- **The texts** (each under 160 characters at its first line, no angle bracket, no
+  path, FM-205, FM-288):
+  - `chosen_line(["B2", "C5", "B4"])` is `wells chosen by smc from the holder's
+    estimate, not centred by eye: B2, C5, B4`;
+  - `passed_text([("B3", "no wall on the +X side"), ("C2", "wall lost on the -Y
+    side")])` is `passed over: B3 (no wall on the +X side); C2 (wall lost on the -Y
+    side)`; past `LISTED` wells it ends `; and <k> more` after the fourth;
+  - `asked_line(2, 3, reason="bound", tried=5)` is `2 of the 3 wells asked were
+    measured: the bound of 5 wells tried was reached`; with `reason="no-room"` the
+    clause after the colon is `no other well keeps its walls inside the stage's soft
+    limits`;
+  - `failure_reason(0, passed, search_um=3915.0)` is two lines joined by `\n`: `no
+    registration: 0 of 2 wells measured, <n> passed over: check that the light is on
+    and the plate lies in its holder, then run again.` (131 characters with nine wells
+    passed over) and `Started where the holder puts each well and searched within 3915
+    µm of that; <passed_text>. If it fails again, an expert registers the plate on the
+    bench.` The page shows a failure on one line, so line 1 ends with a full stop and line
+    2 opens with a capital. The whole is under 600 characters in the worst case (nine
+    wells passed over, the longest `why`) **with `AUTOFOCUS_LEFT_OFF` appended** (the
+    sentence `run_saying_autofocus_left_off` adds to a refusal after the switch-off).
+
+### 33.4 The refusals that are a well's — `plate_walls/loop.py`
+
+```python
+class WellRefused(PluginRunError):
+    def __init__(self, plugin: str, reason: str, *, well: str, why: str) -> None: ...
+```
+
+with a `__reduce__` through a module-level rebuilding function (the keyword-only
+arguments cannot be given by pickle; `FieldRefused` of §32.3 is the model).
+`WallWalk` gains `pass_over: bool = False`, last. A helper `_refusal(walk, well, text,
+why)` returns a `WellRefused` when `walk.pass_over` and the plain `PluginRunError(
+walk.stage, text)` it always was otherwise, so **`objective-offsets` and `plate-check`,
+which share `measure_well`, raise what they raised**, with the type their record keeps
+(`PluginRunError: ...`). The five raise sites use it, each with its own text unchanged and
+its `why`:
+
+| Raised where | `why` |
+|---|---|
+| `_measure_side`: no frame of the walk showed a wall | `no wall on the <side> side` |
+| `_measure_side`: the wall was lost in the frame centred on it | `wall lost on the <side> side` |
+| `measure_well`: the points do not fit a circle | `walls do not make a circle` |
+| `measure_well`: the diameter is more than 10 % off the plate's | `measures <D:.0f> µm across` |
+| `measure_well`: the rms is above 2 % of the radius | `wall points off a circle` |
+
+`<side>` is the stage direction (`+X`, ...). A `WellRefused` **never leaves `run`**: the
+run document keeps an error as `<Type>: <message>` and the page prints it, so the
+automatic mode catches it inside the loop and a failure that ends the run is a plain
+`PluginRunError` (33.6). The kept frames of a side that is not found are written before
+the refusal is raised, as today, so a well passed over keeps them in
+`plate-walls/<token>/` for an expert to read (§17.8).
+
+### 33.5 The result — `slots/plate.py`
+
+```python
+class WellPassedOver(SlotValue):
+    well: str
+    recorded_xy_um: tuple[float, float]
+    why: str
+
+
+class WallImages(SlotValue):
+    ...  # the fields of §17.2, then:
+    chosen: bool = False
+    passed_over: tuple[WellPassedOver, ...] = ()
+```
+
+`chosen` is true when smc chose the wells from the holder's estimate; `passed_over` lists,
+in the order tried, the wells that lost their wall, each with where the stage was sent
+(its estimate, never a measurement) and its `why` of 33.4. A validator refuses
+`passed_over` with `chosen` false (`ValueError`). A wrap serializer drops both keys when
+they hold their defaults, as `PlateResult` drops `focus_z_um` (§29), so a registration
+with `refs` is written byte for byte as before, still reads in an older smc and needs no
+schema bump; one that was chosen is refused by an older smc (FM-107), as intended.
+`WellPassedOver` joins that module's `__all__` and is **not** exported from
+`smc.plugins.slots` (`tests/unit/test_slots.py` pins `set(slots.__all__) ==
+SLOTS_MAP`). `PlateResult.turned()` renames the wells of `passed_over` with those of
+`walls.wells`: a well named in a record is renamed with the rest (§24 D6).
+
+### 33.6 The plugin — `plate_walls/plugin.py`
+
+```python
+class PlateWallsParams(PluginParams):
+    ...  # §17.4, then:
+    wells_to_measure: int = Field(3, ge=2, le=6, description=...)
+    spare_wells: int = Field(2, ge=0, le=3, description=...)
+```
+
+`refs`' description gains: leave it out and smc chooses the wells from the holder's
+estimate; both new parameters are ignored when `refs` are given, and their descriptions
+say so (a recorded document's params come back whole through a preset, so a validator on
+"explicitly set" would refuse a plain run's own record). `_MAX_WELLS` (6) stays the
+refs' bound and `wells_to_measure`'s.
+
+**Before anything moves**, the order of §17.4 is kept; two of its steps gain a branch:
+
+3. **The references.** `refs` given: as before. `refs` empty: the holder must be named,
+   else `no wells given, and the profile has no [holder] plate_centre_xy_um to start
+   from: give refs, or an expert adds the holder to the profile` (136 characters). The
+   plan is `holder_estimate(params.plate, centre, params.orientation)`; a `ValueError` of
+   `useq` is taken as text in the handler and raised outside it (FM-98).
+6. **The walk**: `check_walk_size` is given `wells_to_measure + spare_wells` wells.
+7. **The soft limits.** `refs` given: as before. `refs` empty: `limits = xy.limits_um()`
+   (as `((low, high), (low, high))` or `None`), `reach = wall_reach_um(radius, search)`,
+   `candidates = candidate_wells(plan, limits, reach)`; fewer than two is `only <k> of
+   the <plate> plate's wells keep their walls inside the stage's soft limits, and two
+   are needed: give refs, or a smaller search_um` (at most 153 characters, with the
+   longest plate name of the registry). `assumed` starts as the "no soft limits" line
+   when `limits` is `None`, else empty.
+
+`want = min(wells_to_measure, len(candidates))` and `bound = min(wells_to_measure +
+spare_wells, len(candidates))`. The autofocus is switched off, `xy.wait()`, the start and
+`focus_z_um` are read, as today; `_NO_WALL_HINT` is replaced for this mode by `check that
+the light is on and that the plate lies where the holder puts it, or that no bubble,
+scratch or liquid lies at {well}'s wall` (the plate is not "recorded" by anyone), and the
+walk is built with `pass_over=True`.
+
+**The loop** (`_measure_chosen`, in the `try` of `_run` that already ends in `warn_left`):
+
+1. While fewer than `want` wells are measured and fewer than `bound` are tried:
+   `name = next_well(candidates, measured, passed)`; `None` ends the loop. The well's
+   start is its entry of `candidates`.
+2. `measure_well(...)` on a `WellRef` of that name and start. A `WellRefused` is caught,
+   **and nothing else**: a `PluginRunError` of the layer, a halt, a stop and every other
+   exception propagate (FM-64). The handler keeps two strings and no exception (FM-98):
+   the well passed over with its start and `why` is recorded, and an INFO line says
+   `plate-walls: <well> passed over (<why>): <the refusal's full text>`. The next well's
+   start is an absolute move from wherever the failed well left the stage; nothing is
+   put back (FM-88, FM-291).
+3. Progress is `(done, total, "<well> <side>")` after each side, `done` counting every
+   side finished (a passed-over well's too) and `total` being `4 × want` plus the sides
+   the wells passed over had finished before they were passed over: it never passes
+   `total`, and a run in which no well is passed over ends at `(4 × want, 4 × want)`.
+4. After the loop, **fewer than two measured** is `PluginRunError(name, failure_reason(
+   ...))`, raised inside the `try` so that the WARNING says where the stage was left; two or
+   more go to `_fit_plate`, whose residual refusal says `run it again, or check the plate
+   type` in this mode where it says `record it again` (nobody recorded anything).
+5. The result: `WallImages(chosen=True, passed_over=...)`, `refs` the fitted centres **in
+   the order measured** (not the plate's: the farthest-first order is what the page and
+   a reader see), and `assumed` in this order: the autofocus line when it was switched
+   off, `chosen_line(measured)`, `passed_text(passed)` when any, the "no soft limits"
+   line when there are none, `asked_line(...)` when fewer than `wells_to_measure` were
+   measured (reason `"no-room"` when `len(candidates)` cut `bound`, else `"bound"`), the
+   two-wells line when two were measured, then the frames that could not be saved. The
+   first line the strip shows is therefore the autofocus's when there is one, else the
+   chosen wells'.
+
+A refusal after the autofocus was switched off still ends with `AUTOFOCUS_LEFT_OFF`
+(`run_saying_autofocus_left_off`), which a failure's text includes in its bound.
+
+### 33.7 The recipe and the card
+
+- **`smc/recipes/plate_to_nis.py`**: `_walls_pairs(facts)` returns, in a real run,
+  `plate=<plate>` and `orientation=<orientation>` and no `refs`, after the checks
+  `registration_refs` makes of the holder and the plate (`NO_HOLDER`, `NO_PLATE`); in a
+  dry run (`facts.dry_run`) it returns what it returns today, `plate`, `refs` at the
+  holder's estimates of the wells clicked, `orientation`, for `plate-registration`. The
+  step's closing check, its `Run` and its dry-run swap do not change; `registration_refs`
+  stays for the dry run and its docstring says so. The ask (`ASK_PLATE_ON`) still says
+  to click the wells **to scan**. m5 §28.2 D3's last sentence points here.
+- **`smc/ui/guide.py`**: `walls_card_lines` gains one line, between the wells' and the
+  plate's, when `result.walls.passed_over` is not empty: `passed over: B2, B5` (the wells,
+  joined by `, `; the card cuts a line at 80 characters). A manual registration's card is
+  character for character what it was (m5 §12.6).
+- **No other page change.** The bench's *Register* still takes the wells captured on the
+  page; the tool (#782) is where the operator meets the choice.
+
+### 33.8 What the registration does not do
+
+- **It does not focus.** Z stays where the operator left it, as the walls of every
+  registration have been imaged, and `focus_z_um` is recorded under the rule of §29 D2.
+  ADR-0012's item 3 and m5 §28.2 D2 expect smc to focus at the 10× in the end; no focus
+  method has been measured at the 10× on a plate just put down (the PFS's first lock is
+  #539 and #742, `focus-on-cells` sweeps ±10 µm around a Z the operator sets), and a
+  registration that engaged the PFS would lose `focus_z_um` (§29) and carry a lock across
+  walls (FM-223). The recipe's *focus at the 10×* stop stays; removing it is a decision
+  and a measurement of its own (#777's, with the owner).
+- **It does not correct a start from what the first wells measured** (D2). If the Ti2-E
+  loses far wells to a plate that lies turned in its holder (a start error grows as
+  0.0175 µm per µm per degree: 870 µm at 50 mm for 1°), the follow-up is to start each
+  well from the pose fitted on the wells already measured; `center_xy_um −
+  recorded_xy_um` of the first rounds says whether it is needed.
+- **It does not retry a plate that fails its fit.** A well that the others do not put
+  where it is, a rotation beyond the bound and a spacing off the plate's definition end
+  the run as they do with `refs`; replacing the worst well would be a second loop around
+  the first.
+- **It does not choose wells for `plate-registration` or `plate-finding`**, nor on a
+  plate with square wells (`384-well`, `1536-well`, refused as in §17.4), nor on a plate
+  none of whose wells keeps its walk inside the travel (the 6-well at the Ti2-E): those
+  take `refs`.
+- **It never moves Z, the turret or the light** (§17), and never engages the autofocus.
+
+### 33.9 Tests (#775)
+
+- `tests/unit/test_plate_walls_choice.py` (new): §33.3 with no stand, against numbers
+  worked out by hand: the candidates of the Ti2-E's 24-well and 96-well, a plate with no
+  limits, a holder off the origin so that no axis can be swapped (FM-73); the order and
+  the order after a well is passed over; ties; the texts and their bounds; every
+  candidate passing `check_soft_limits`.
+- `tests/unit/test_plate_walls_result.py` (new): §33.5: the dump of a registration with
+  `refs`, the validator, an older record that loads, `turned()`.
+- `tests/test_plate_walls_auto_demo.py` (new): §33.6 on the demo devices: the plate 200
+  µm off the estimate and turned 0.3° (the issue's test), a well that loses its wall and
+  is replaced, the bounds, the failure, a stop, a halt and a fault, the refusals before
+  any move.
+- `tests/test_plate_walls_demo.py`, `tests/test_objective_offsets_demo.py`,
+  `tests/test_plate_check_demo.py` **unedited** are the proof that `refs` and the two
+  tools that share `measure_well` are as they were.
+- `tests/unit/test_recipe_plate_to_nis.py`, `tests/test_recipe_demo.py`,
+  `tests/unit/test_ui_guide.py`: §33.7.
+
+**Failure modes**: FM-19, FM-30, FM-32, FM-64, FM-73, FM-74, FM-85, FM-88, FM-98,
+FM-104, FM-106, FM-107, FM-121, FM-124, FM-142, FM-145, FM-169, FM-205, FM-209,
+FM-217, FM-223, FM-232, FM-240, FM-242, FM-248, FM-263, FM-267, FM-288, FM-291.
+
+### 33.10 Not verified (for the owner)
+
+At the Ti2-E, from the plate on the stage with no centring: that the holder's estimate
+starts every chosen well within its search (the first and last wells' `center_xy_um −
+recorded_xy_um`); that the walls of the far wells (B2 and C5 on the 24-well) are found
+with Z left where the operator focused at the first well clicked (a plate's flatness);
+that the farthest-first order and three wells are the right ones for the lab's plates;
+the time of three wells with the travel between them (session 7: about 8.6 s a well);
+the card and the strip's lines read at the stand; and `plate_centre_xy_um` kept right
+after a plate is taken out and put back.
