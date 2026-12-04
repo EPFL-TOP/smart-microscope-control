@@ -76,6 +76,24 @@ def no_model_server_in_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def stand_data_in_a_folder_of_the_test(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    """``SMC_STAND_DATA`` is a folder of the test's own in every test (m3 §30.7).
+
+    A camera calibration that succeeds is kept in the stand's store, which is
+    ``~/.smc/stand-data`` when the variable is unset: without this, every
+    calibration test would write in the developer's home and on CI, and a test
+    that reads the store would read what another test, or the developer's own
+    stand, kept there. A test that needs the store's folder asks for this
+    fixture by name.
+    """
+    root = tmp_path_factory.mktemp("stand-data")
+    monkeypatch.setenv("SMC_STAND_DATA", str(root))
+    return root
+
+
+@pytest.fixture(autouse=True)
 def no_stand_read_outlives_its_test() -> Iterator[None]:
     """A background stand read ends before the next test starts (m3 §15.4, #333).
 
