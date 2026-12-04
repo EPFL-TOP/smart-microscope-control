@@ -17,7 +17,9 @@
   side that is not found keeps its frames and says what they showed, §17.8,
   for issue #732 (2026-12-02); the 40×'s start plane against the
   registration's focus, §29, for issue #731 (2026-12-03); the stand's
-  measurements kept per stand and objective, §30, for issue #773 (2026-12-04).
+  measurements kept per stand and objective, §30, for issue #773 (2026-12-04);
+  the camera calibration that finds a field it can calibrate on, §31, for issue
+  #774 (2026-12-04).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 and M2, this document is the contract between issues
   that are built in parallel. Names, module paths and signatures below are
@@ -12498,4 +12500,334 @@ expert's.
 A history of kept measurements (the drift over months), a command that lists what
 is kept, the bench's Stand screen offering the kept calibration, and the tool's
 display of its age (#782) are later issues. A calibration that finds its own field
-is #774.
+is #774 (§31).
+
+## 31. The camera calibration finds a field it can calibrate on (#774)
+
+ADR-0012 (*What the recipe must do*, item 2) asks that the operator never choose a
+field for the camera calibration: smc looks in a well for a field on which the
+calibration passes its own test, and calibrates there. Ti2-E session 7 (#737): at
+the 10× on cells the calibration was done in 4.4 s; at the 40× on a field of two
+cells it failed (peaks 1.6 and 1.2 times the next, 1.5 asked), and session 6's was
+reused. This section fixes the search around the measurement of §4.2. It is
+additive: a pure module (`search.py`), four parameters whose defaults keep today's
+behaviour, two optional result fields that are left out of the dump when unset, and
+one more outcome of a failed run. A calibration with no `search_well` is the
+measurement of §4.2 as it was, and the reuse's check (§30.5) does not search
+(§31.9).
+
+### 31.1 What was measured (2026-12-04, planning #774)
+
+On `main` `16dfa78`, the demo stand with `SampleCamera` (384 × 512, 1 µm a pixel),
+`PlateSample(texture_std=0)` and a throwaway script (not committed). The plugin
+was run once per field, by hand, on a plate whose cells were placed.
+
+- **A field with no cell, and one whose only cell leaves the frame on the +Y probe,
+  are refused by the fit** (`the frames barely correlate: find a field with texture;
+  the shifts do not fit a rigid camera: ...`), each with the stage back at the
+  field's own start (0.0, 940.0 and -940.0 µm in X on the first three fields). A
+  field of 40 cells within
+  300 × 200 µm calibrates (response 0.99, pixel size 0.9984 µm, no `assumed` line).
+  **One cell inside the frame on all three frames calibrates too** (response 0.79):
+  what a search passes over is a field with no cell or whose cells leave the frame,
+  not "a few cells" as such, which is §4.4's second look.
+- **An attempt took 0.1 to 0.27 s on the demo** (no latency in its stage or camera).
+  The Ti2-E's 4.4 s at the 10× (session 7) is the figure the time bound is chosen
+  from. A probe of 20 µm on the dense field calibrates and adds `step of 20 µm fits
+  poorly (...)`: the line to look for twice when attempts share a result.
+- `useq`: `96-well` is 6.4 mm round, `greiner-24-well` 15.6 mm round and `384-well`
+  3.4 mm square; `WellPlate.well_size` is in mm. The demo stage has no soft limits
+  (`limits_um()` is `None`).
+- **The reach** (§31.2) with the Ti2-E's 1412 × 1412 frame (`docs/hardware/
+  nikon-ti2.md`), the profile's pixel sizes (4×: 2.739, 10×: 1.124, 40×: 0.276 µm)
+  and the demo's 384 × 512 at 1 µm:
+
+| Frame at | Half diagonal (µm) | 96-well | 24-well | 384-well |
+|---|---|---|---|---|
+| demo, 384 × 512 at 1 µm | 320 | 1880 | 6480 | 380 |
+| Ti2-E 4× | 2735 | none (−535) | 4065 | none (−2035) |
+| Ti2-E 10× | 1123 | 1077 | 5677 | none (−423) |
+| Ti2-E 40× | 276 | 1924 | 6524 | 424 |
+
+  At the 4× in a 96-well, and at the 10× in a 384-well, no frame keeps clear of
+  the wall: the search tries the start alone and says so.
+
+### 31.2 The pure part — `smc/plugins/camera_calibration/search.py` (new)
+
+```python
+RING_FRACTIONS = (0.5, 1.0)
+RING_TURN_DEG = (0.0, 30.0)
+POINT_ORDER_DEG = (0.0, 180.0, 60.0, 240.0, 120.0, 300.0)
+WALL_MARGIN_UM = 1000.0
+MAX_FIELDS = 13  # 1 + len(RING_FRACTIONS) * len(POINT_ORDER_DEG)
+
+WHY_DARK = "dark or flat"
+WHY_SATURATED = "saturated"
+WHY_LEFT = "left the sample"
+WHY_NO_SHIFT = "no usable shift"
+
+
+def half_diagonal_um(
+    pixel_size_um: float, image_shape_px: tuple[int, int]
+) -> float: ...
+def reach_um(well_size_um: tuple[float, float], half_diagonal_um: float) -> float: ...
+def candidate_fields(
+    centre_um: tuple[float, float], reach_um: float
+) -> tuple[tuple[float, float], ...]: ...
+def stop_words(stop: SearchStop, *, max_fields: int, max_s: float) -> str: ...
+def failure_reason(
+    well: str,
+    tried: Sequence[tuple[float, float, str]],
+    *,
+    seconds: float,
+    stop: str,
+) -> str: ...
+```
+
+- **`half_diagonal_um`** is `0.5 * pixel_size_um * hypot(height, width)`: a camera
+  turned by the stage puts a frame's corner anywhere on that circle. A pixel size
+  that is not finite and positive, or a shape that is not two positive integers, is a
+  `ValueError` (FM-104).
+- **`reach_um`** is `min(width, height) / 2 - half_diagonal_um - WALL_MARGIN_UM`: how
+  far from the well's centre a frame's centre may be and keep the whole frame clear of
+  the wall. The inscribed circle of a square well (its corners are never tried), the
+  frame's half diagonal, and a margin for the glued edge (ADR-0012, item 4) and for
+  the holder's estimate (it lay 111 to 189 µm from the registered centres in session
+  7). The **1000 µm is assumed**: the glue's width is not measured, and the profile's
+  ring distances (#779) will replace it. The result may be zero or negative: no frame
+  keeps clear. A size that is not finite and positive is a `ValueError`.
+- **`candidate_fields(centre_um, reach_um)`** is the start itself first. Then, when
+  `reach_um > 0` (`not reach_um > 0` covers `nan`: only the start), for each ring `k`
+  of `RING_FRACTIONS`, inner first, the six points at radius
+  `RING_FRACTIONS[k] * reach_um` and angle `POINT_ORDER_DEG[j] + RING_TURN_DEG[k]`
+  (stage axes, 0° is +X, counter-clockwise), in the order of `POINT_ORDER_DEG`:
+  thirteen fields at most, `MAX_FIELDS`. A `centre_um` that is not finite is a
+  `ValueError`. Nothing is random: two calls give the same fields.
+  - *Nearest first*: the start costs no move and is where the recipe's `goto-well`
+    (or the operator) put the stage; a near field is less travel and, with the
+    autofocus off, nearer the start's focal plane (§31.6).
+  - *Opposite sides alternate* (0°, 180°, 60°, ...): two attempts in a row never sit
+    side by side, so a patch of the well with no cell does not cost two tries.
+  - *The outer ring is turned by 30°* so that no point lies on another's ray.
+  - Every move of the search is a chord of the disc of radius `reach_um` around the
+    start, which lies inside the well when the start is within the margin of its
+    centre: no move crosses a wall (FM-223).
+  - **The order and the radii are assumed** (FM-267): no real well was read. The first
+    rounds at the Ti2-E record which field passed (§31.4), and the numbers come from
+    them.
+- **`stop_words`** is the sentence of line 2 of a failure (§31.5), for the stop
+  (`"exhausted"`, `"time"`, `"fields"`, `"no-room"`): `every field the search keeps in
+  the well was tried`, `the time bound of <max_s:g> s was reached`, `the bound of
+  <max_fields> fields was reached`, `no other field keeps clear of the wall at this
+  objective`. (Angle brackets here stand for the value: the texts have none, #625.)
+- **`failure_reason(well, tried, seconds=..., stop=...)`**, `tried` being each field's
+  offset from the start in µm and its `why`, is two lines joined by `\n`:
+  `no field of <well> calibrates (<n> tried in <seconds:.0f> s): an expert redoes the
+  calibration on the bench`, then `<stop>; from the start, in µm: <dx>,<dy> <why>;
+  ...` with each offset as `f"{round(dx):+d}"` (never `-0`) and the fields in the
+  order tried. Line 1 is under 160 characters (the strip, FM-205) and the whole text
+  under 600 (the card's clip) in the worst case: thirteen fields at ±6524 µm with the
+  longest `why` and the longest stop sentence.
+
+### 31.3 What is passed over: the field's refusals (`plugin.py`)
+
+```python
+class FieldRefused(PluginRunError):
+    def __init__(self, plugin: str, reason: str, *, why: str) -> None: ...
+```
+
+A `FieldRefused` is a `PluginRunError` (every existing test and caller that catches
+the base class is unchanged, and so is every text) that says the refusal is **the
+field's**: another field may do. It carries `why`, one of `WHY_*`, and has a
+`__reduce__` as the layer's errors do. Four refusals of the measurement become one,
+at their own raise site and with their own text:
+
+| Raised where | `why` |
+|---|---|
+| `_checked_frame`: no signal (`dark or flat`) | `WHY_DARK` |
+| `_checked_frame`: at full scale (`saturated`) | `WHY_SATURATED` |
+| the probe frame with no light (`_dark_probe_reason`) | `WHY_LEFT` |
+| `fitted` not trustworthy, **no probe stood still** | `WHY_NO_SHIFT` |
+
+Every other refusal stays a plain `PluginRunError` and **ends the search**: a frame of
+another shape or with a value that is not finite (a camera's fault), and a fit that is
+not trustworthy **after a probe whose readback stood still** (#614, FM-222: the stage
+did not arrive, so the frames are not the cause and another field will not help).
+A saturated or dark reference may be the light and not the field; the search cannot
+tell, and a reference refused before any probe costs one move and one snap, so it
+goes on, and the failure's line 2 shows `dark or flat` thirteen times.
+
+### 31.4 The result — `slots/camera_calibration.py`
+
+```python
+class FieldTried(SlotValue):
+    x_um: float
+    y_um: float
+    why: str | None = None
+
+
+class CameraCalibration(PluginResult):
+    well: str | None = None
+    fields_tried: tuple[FieldTried, ...] = ()
+```
+
+`fields_tried` is each field the search tried, in order, with the stage position the
+readback gave on arriving (the start's own for the first) and `why` it was passed
+over; **the last one is where it calibrated, `why=None`**, and no other has none. A
+validator refuses `well` without `fields_tried` or the reverse, a last entry with a
+`why`, and an earlier entry without one (`ValueError`). A wrap serializer drops both
+keys when unset, as `ScanFrame.cell_focus` does (§21.5), so a calibration without a
+search is written exactly as before, still reads in an older smc, and
+`SCHEMA_VERSION` stays 1; one with a search is refused by an older smc (FM-107), as
+intended. `well` is the canonical name `well_geometry` gives (`c5` is `C5`).
+
+A reuse (`from_run_doc`, `from_kept`) rebuilds its result from the reused one
+through `model_validate` and so **keeps the field its measurement was made on**, as
+it keeps the measurement's date (#735): the record describes the measurement, not
+the reuse. The kept record (§30.2) holds the result, so a search's fields are in the
+store too.
+
+### 31.5 The plugin — `plugin.py`
+
+```python
+class CameraCalibrationParams(PluginParams):
+    search_well: str | None = Field(None, description=...)
+    search_plate: str | None = Field(None, description=...)
+    search_max_fields: int = Field(MAX_FIELDS, ge=1, le=MAX_FIELDS, description=...)
+    search_max_s: float = Field(60.0, gt=0.0, le=600.0, description=...)
+```
+
+`search_well` turns the search on: the calibration is measured around where the stage
+is, which is taken as the centre of that well, on the fields of §31.2. `search_plate`
+is the `useq` plate name (`96-well`, `greiner-24-well`), which gives the well's size;
+no plate is read from the run document (§31.6). A `model_validator(mode="after")`
+raises `ValueError`, a `ParamsError` before anything is written: `give search_well
+and search_plate together` when one is missing; and `give search_well to measure, or
+from_run_doc or from_kept to reuse, not both` when it stands beside either (a reuse
+that silently ignored the search would be a trap). `search_max_fields` and
+`search_max_s` are ignored without `search_well` and the description says so (a
+recorded document's params come back whole through a preset, so a validator on
+"explicitly set" would refuse a plain run's own record).
+
+**`run`** in this order: the two reuses, as today; the dry run's refusal, as today
+(`a dry run cannot measure the camera`, search or not); then, with `search_well`, the
+search's refusals **before any move**, each with one next action:
+
+1. the camera reports no usable pixel size: `the search sizes its fields from the
+   camera's pixel size, which this camera does not report: measure on one field first
+   (leave search_well out)`;
+2. `holder_estimate(search_plate, (0.0, 0.0), "not-turned")` raises `ValueError`:
+   `<useq's text>; give a useq plate name (96-well, greiner-24-well)`;
+3. `well_geometry(plan, search_well)` raises: `<text>; give a well of the <plate>
+   plate`. Both are taken as text in the handler and raised outside it (FM-98), the
+   words of `goto-well` (§5.5 D3).
+
+The step, its `assumed` lines and `used_fallback` are worked out once, as today, from
+the camera. The single-field measurement (from `xy.wait()` to the built
+`CameraCalibration`) moves **verbatim** into `_measure_here`, which starts each call
+from a copy of those step lines (a list shared by two attempts would repeat the
+precision line) and takes a `progress(done, label)` hook: a plain run's is
+`ctx.progress(done, 3, label)`, the same calls with the same arguments as now. **The
+existing suite is the proof and is not edited.** The search is `_search`, which takes
+the attempt as a function so that a later check can use it (§31.9). `run` ends with
+`_kept_for_the_stand(microscope, ctx, measured)` for both paths.
+
+**`_search`**, with `_SEARCH_CLOCK = time.monotonic` a module attribute (a test
+replaces it):
+
+1. `xy.wait()`, then `origin = xy.position_um()`. The reach is `reach_um` of the
+   well's `size_um` and `half_diagonal_um` of the camera's reported pixel size and
+   shape; `fields` is `candidate_fields(origin, reach)` cut to `search_max_fields`;
+   `started` is `_SEARCH_CLOCK()`.
+2. For field `i` (1-based) of `n = len(fields)`: when `i > 1`, first, an elapsed time
+   of `search_max_s` or more (`>=`) ends the search (stop `"time"`). **The first field
+   is always tried**, and a field in progress runs to its end (about 4 s at the 10×),
+   so the search ends within `search_max_s` plus one attempt. Then
+   `ctx.raise_if_stopped()`; and when `i > 1`, a progress event, `landed =
+   xy.move_to_um(...)` and `ctx.wait_s(settle)`.
+3. **A move that did not arrive is the stage's, not the field's** (FM-167, FM-222): a
+   readback further than `max(10 µm, 2 % of the move)` from the target ends the run
+   with a plain `PluginRunError`: `the stage read (<x:.0f>, <y:.0f>) µm after a move
+   to field <i> of <n> at (<tx:.0f>, <ty:.0f>) µm: it did not arrive, so the field is
+   not the cause; check the stage (its controller on, nothing else holding it)`, the
+   stage left where it is.
+4. `_measure_here` with the progress hook `field <i> of <n>: <label>`, the count
+   being the probe's number `k` (1 to 3) after `3 * (i - 1)`, out of `3 * n`. A
+   `FieldRefused` is caught **and nothing else**: the entry
+   `FieldTried(x, y, why)` is kept, an INFO line says the field was passed over with
+   the refusal's own full text, and the next field is tried. A `StopRequested`, a
+   halt, a fault or a layer refusal (a soft limit, FM-64) propagates.
+5. A field that calibrates ends the search: the result is `_measure_here`'s,
+   rebuilt through `model_validate` with `well`, `fields_tried` (the last entry
+   `why=None`) and `assumed` gaining **first** `field search in <well> took the
+   stage's start as the well's centre, not read from a plate: field <i> calibrated,
+   <i - 1> passed over` (the strip shows the first line; under 160 characters). **The
+   stage stays on the field that calibrated**: it is where the cells were last seen.
+6. **No field calibrates**: after the loop (all `n` tried, or a bound), `ctx.raise_if_stopped()`,
+   then, when the stage is not at the origin, `xy.move_to_um(origin)` and `ctx.wait_s(settle)`
+   (the return runs only because the search ended normally, FM-88), then
+   `PluginRunError(name, failure_reason(...))` with `seconds = _SEARCH_CLOCK() -
+   started`. Nothing fills the slot and nothing is kept. The stop is `"fields"` when
+   `search_max_fields` cut the list short, `"no-room"` when `reach_um` left only the
+   start, `"time"` when the bound ended it, else `"exhausted"`.
+7. **The clock is read exactly**: once at the start, once at the top of each field
+   after the first, and once at the end of a failed search. A fake clock scripted for
+   those reads (FM-157) is the test's mechanism.
+8. On an exception that leaves the stage away from the origin (a stop, a halt, a
+   fault), a WARNING from `_warn_left(ctx, xy, origin)` says where the stage is and
+   where the search began, after the attempt's own; no return move is sent (FM-88).
+
+Every new text is under 160 characters in its first line, has no angle bracket (the
+plate page puts it in a pane a browser parses as HTML, #625) and names no path
+(FM-288).
+
+### 31.6 What the search does not do
+
+- **It never touches Z, the autofocus or the light.** With PFS engaged it follows the
+  glass across the well (no move leaves the reach disc, so no lock crosses a wall,
+  FM-223); with it off, a field some millimetres away may be out of focus and is then
+  passed over as `no usable shift`. Whether that happens at the 40× is for the
+  Ti2-E.
+- **It reads no plate**: the start is taken as the well's centre, and the result says
+  so. Reading the registered plate would make `camera-calibration` read the slot that
+  `plate-walls` needs it for. The recipe's `goto-well` (§5.5) puts the stage there; a
+  field on the plastic reads dark and is passed over.
+- **A field outside the soft limits** ends the run with the layer's refusal, which
+  cannot be forced.
+- **The recipe's wiring is #772's.** Its step is `from_kept=true` (§30.6); the search
+  is what an expert's measurement on the bench, or a first calibration of a stand,
+  asks for.
+
+### 31.7 Tests (#774)
+
+- `tests/unit/test_camera_calibration_search.py` (new): §31.2 and §31.4 with no
+  stand: the reach and the order against numbers worked out by hand (not by the
+  code), a non-square frame (FM-73, FM-124), the failure text's bounds, and the slot's
+  invariants, its dump without a search and an older record that loads.
+- `tests/test_camera_calibration_search_demo.py` (new): §31.3 and §31.5 on
+  `demo_microscope_with_sample` and a `PlateSample(texture_std=0)` whose cells are
+  placed: the sparse start and the dense field of the issue, the bounds, a stop, a
+  fault, a stage that does not arrive, the refusals before any move, and what is kept.
+- `tests/unit/test_preset_from_document.py` (edit): a case with the four parameters.
+
+**Failure modes**: FM-64, FM-85, FM-88, FM-98, FM-104, FM-107, FM-124, FM-157,
+FM-167, FM-205, FM-222, FM-223, FM-232 (a series of attempts: bounded by a count and a
+time that do not move with them), FM-267 (the margin, the radii and the order are not
+read from a real well), FM-269, FM-288, FM-293.
+
+### 31.8 Not verified (for the owner)
+
+At the Ti2-E: the search at the 10× in a well with cells and at the 40× in a well
+with sparse cells (the field that passed, how many were passed over, the time, with the
+autofocus on and off between fields); whether 1000 µm keeps the fields off the glued
+edge, and whether the rings (0.5 and 1.0 of the reach) and their order are right for
+a plate of the lab's cells; and the failure's text read at the stand.
+
+### 31.9 Not here
+
+The check of `from_kept` (§30.5) does not search: on a field it cannot read it says
+`move to a field with cells and run again`. A recipe whose reuse starts on a sparse
+field meets that, and the same loop over fields (`_search` takes the attempt as a
+function) is the follow-up. A survey that ranks the fields by a cheap texture score
+before the first attempt, ring distances from the profile (#779's), and skipping the
+fields outside the soft limits are later issues.
