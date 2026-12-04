@@ -17,7 +17,8 @@
   side that is not found keeps its frames and says what they showed, §17.8,
   for issue #732 (2026-12-02); the 40×'s start plane against the
   registration's focus, §29, for issue #731 (2026-12-03); the stand's
-  measurements kept per stand and objective, §30, for issue #773 (2026-12-04).
+  measurements kept per stand and objective, §30, for issue #773 (2026-12-04);
+  where each field's time goes in the scan, §31, for issue #778 (2026-12-04).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 and M2, this document is the contract between issues
   that are built in parallel. Names, module paths and signatures below are
@@ -12499,3 +12500,239 @@ A history of kept measurements (the drift over months), a command that lists wha
 is kept, the bench's Stand screen offering the kept calibration, and the tool's
 display of its age (#782) are later issues. A calibration that finds its own field
 is #774.
+
+## 31. Where each field's time goes in the scan (#778)
+
+ADR-0012 (*The time budget*) and #733 take a **baseline** at the Ti2-E: one whole
+well at the 40×, with the minutes per step read from the run document. The scan's
+loop is sequential (move, focus, snap, encode and write, show the frame, next
+field) and records one number of its own time, `t_s`, so the baseline would say
+that the scan took 9 min and not where. This section fixes what the scan records
+of its own time, so that each later optimisation (the write overlapped with the
+next move, #784; the move, the focus) is chosen on a measured share and checked
+against it. It is additive: two optional keys of the run document, a table in the
+report, and six clock reads in the loop that change nothing it does. A scan that
+has none of it (a dry run, a document written before) is written as before.
+
+### 31.1 What was measured (2026-12-04, planning #778)
+
+On `main` `bf55308`, the rig of `tests/test_scan_demo.py` (the demo stand, a
+`SampleCamera` of 96 × 128 px, 12 fields in A1, A2 and B2), Python 3.13 on macOS,
+with a prototype of §31.3 that was not committed.
+
+- **The parts add up to the time between frames.** For two consecutive frames,
+  `t_s[k] − t_s[k−1]` minus `write_s[k−1] + move_s[k] + focus_s[k] + snap_s[k]`
+  read **8 to 43 µs** within a well and **0.65 to 1.6 ms** on the first field of a
+  well (the end-of-well check and the checkpoint fall in the tail, §31.2 D2; the
+  second figure is a run with a sleep of 20 ms in the stage and 10 ms in the camera). A field
+  of the demo costs 13 ms (12.6 ms the move, 0.3 ms the snap, 0.3 to 0.8 ms the
+  write, 0.0003 ms the focus), a change of well 0.9 s.
+- **The frame's focus score costs time.** `score_frame` (`brenner`) takes 2.4 ms
+  on a 1200 × 1200 frame and 5.6 ms on a 2048 × 2048 one (random 12-bit
+  content, the laptop's CPU); the TIFF's encoding and atomic write 1.3 ms and
+  3.0 ms on its SSD. Session 6's 0.13 s a field to write (`docs/hardware/nikon-ti2.md`)
+  is another disk, and is what `write_s` will say at the stand.
+- **The scan's tests fix which clock the loop may read.**
+  `test_the_first_frames_t_s_does_not_count_the_check` and
+  `test_without_a_check_t_s_counts_from_the_start_of_the_loop` (in
+  `tests/test_scan_plate_check_demo.py`) replace the scan module's `time` with a namespace of two names, `monotonic` (one second
+  a reading) and `perf_counter`, and expect the frames to read `1.0` and `2.0`:
+  one more `time.monotonic()` reading shifts them, and any other name of `time`
+  raises. The new reads are `time.perf_counter()` only. `time.monotonic` ticks every
+  15.6 ms on Windows (§12), so a demo field's 13 ms would read 0 or 15.6.
+- **`model_copy(update=…)` on the frozen `ScanFrame`** gives a record whose dump
+  holds the new key; a frame validated from a document without it reads `None`.
+- Two existing tests of `tests/test_scan_demo.py` say what a stored frame holds and
+  change with §31.2 D3 and D5:
+  `test_a_scan_writes_one_tiff_per_field_and_records_the_readback` (a frame's TIFF
+  metadata equals `frame.model_dump(mode="json")`) and
+  `test_a_frame_without_cell_focus_is_written_as_before` (the key set of a stored
+  frame).
+
+### 31.2 Decisions
+
+- **D1. Four parts, one clock, consecutive marks.** The loop reads
+  `time.perf_counter()` at six marks of a field and the parts are the differences:
+
+  | Part | From | To | What it holds |
+  |---|---|---|---|
+  | `move_s` | the field's start (after `ctx.raise_if_stopped()`) | after the landing check | `xy.move_to_um` (the facade returns once the stage has arrived) and the comparison of its readback |
+  | `focus_s` | there | just before the Z and PFS offset reads that precede the snap | the autofocus's lock read and its engage (§8, §21.6), the focus on the cells' step (a sweep's Z moves and snaps, the map's Z, §21.12), **and the frame's focus score**, which is read after the snap and counted here |
+  | `snap_s` | the end of the focus part | after `camera.snap()` | the Z read, the PFS offset read, `camera.snap()` |
+  | `write_s` | after the focus score (after the snap when there is none) | after `_write_frame` returns | the frame's record, the shape check, the TIFF's encoding, the atomic write |
+
+  The marks are *started, moved, focused, snapped, scored, written*; `move_s =
+  moved − started`, `focus_s = (focused − moved) + (scored − snapped)`, `snap_s =
+  snapped − focused`, `write_s = written − scored`. The four partition the field
+  from its start to the end of its write: no gap, no overlap. A field that fails
+  has no frame and no timing. The focus step's own `FieldFocus.duration_s` is not
+  `focus_s`: it runs to after the snap (§21.6), and stays as it is.
+- **D2. What is not in the four.** The field's *tail* (handing the frame to the
+  page with `ctx.show_frame`, `ctx.progress`, the stop check of the next field), a
+  well's own work (the checks at both ends, the switch-off of the autofocus at its
+  wall, the map's anchoring of the well, the checkpoint), the plate check before
+  the first field, the engage after the last field, and the time of a field that
+  failed. They are the difference between the scan step's time (the recipe's stamps,
+  #772) and the sums; the report says so. The engage that follows a focus step is in
+  the *next* field's `focus_s` (it is the next field's lock handling, §21.6).
+- **D3. In the run document, not in the TIFF.** A frame's `write_s` cannot be in
+  the file it measures, and a TIFF with three of the four would mislead a reader
+  of the file alone. The TIFF's metadata stays the frame's record as it was before
+  this section, so a file alone still says where the stage was and where that is
+  in its well; the run document's record of the same frame has `timing` as well.
+  The scan builds the record without it, writes the file, and **then** attaches the
+  timing with `model_copy(update={"timing": …})`: the dump of the stored frame is
+  the TIFF's metadata plus `timing`.
+- **D4. Sums per well in the result.** `ScanResult.well_timing` holds one
+  `WellTiming` per well, in the order of the well's first timed frame, with the
+  sums in seconds of the four parts and `fields`, the number of frames summed,
+  computed at the end from the result's own `frames`: a resumed scan sums every
+  attempt's frames. A frame with no `timing` (written by an smc before this section,
+  then resumed) is not summed and is not in `fields`; a well whose frames have none
+  has no row. A dry run takes no frame and has no row. A total is the sum of the
+  rows and is not stored.
+- **D5. Written as before when absent.** `ScanFrame.timing` is left out of the dump
+  when `None`, and `ScanResult.well_timing` when empty, as `cell_focus` and
+  `focus_map` are (FM-107). A scan that has them has keys **that an older smc
+  refuses**; `SCHEMA_VERSION` stays 1, as for `well_dx_um` (#430). The analysis
+  track reads run documents with the same repository's models: a checkout older than
+  this section refuses a stand's new run document until it is updated.
+- **D6. Measured, so not in `assumed`.** `assumed` holds what the result rests on
+  and did not measure, and 26 assertions of `tests/test_scan_demo.py` read it
+  whole. The sums are read from `well_timing`; the scan also logs one INFO line,
+  `ScanResult.timing_line()`.
+- **D7. One text, three readers.** `ScanResult.timing_line()` (pure, on the model)
+  is the sums as one sentence: the report's, the log's and the recipe's timeline's.
+  Its wording is fixed in §31.3.
+
+### 31.3 The models and the loop — `slots/scan.py`, `scan/algorithm.py`, `scan/plugin.py`
+
+```python
+class FieldTiming(SlotValue):
+    """One field's time, in seconds: see §31.2 D1 for where each part starts and ends."""
+
+    move_s: float = Field(ge=0.0)
+    focus_s: float = Field(ge=0.0)
+    snap_s: float = Field(ge=0.0)
+    write_s: float = Field(ge=0.0)
+
+    @property
+    def total_s(self) -> float: ...  # the sum of the four
+
+
+class WellTiming(SlotValue):
+    """The four parts summed over a well's timed frames."""
+
+    well: str
+    fields: int = Field(ge=1)
+    move_s: float = Field(ge=0.0)
+    focus_s: float = Field(ge=0.0)
+    snap_s: float = Field(ge=0.0)
+    write_s: float = Field(ge=0.0)
+
+    @property
+    def total_s(self) -> float: ...
+
+
+class ScanFrame(SlotValue):  # gains, last
+    timing: FieldTiming | None = None
+
+
+class ScanResult(PluginResult):  # gains, last
+    well_timing: tuple[WellTiming, ...] = ()
+
+    def timing_line(self) -> str | None: ...
+```
+
+`FieldTiming`, `WellTiming` and `sum_timing` are exported (`smc.plugins.slots`;
+`smc.plugins.scan.algorithm`). The pure function, in `scan/algorithm.py`:
+
+```python
+def sum_timing(frames: Sequence[ScanFrame]) -> tuple[WellTiming, ...]: ...
+```
+
+adds each part with `math.fsum` per well, in the order of the first timed frame of
+each well, and returns `()` for no timed frame.
+
+**`ScanResult.timing_line()`** is `None` with no `well_timing`, else (one line, no
+trailing stop):
+
+`the fields' own time: <T> over <n> fields in <k> wells, <m> ms a field: move <a>
+ms (<pa> %), focus <b> ms (<pb> %), snap <c> ms (<pc> %), write <d> ms (<pd> %)`
+
+where `<T>` is `<s> s` (one decimal) under 120 s and `<s/60> min` (one decimal) from
+120 s, `<n>` and `<k>` are the sums over the rows (`1 field`, `1 well` in the
+singular), `<m>`, `<a>` to `<d>` are the per-field means in ms, rounded to the
+nearest integer, and each percentage is that part's share of the total, rounded to
+the nearest integer (the four may not add to 100).
+
+**In the loop**, a field reads the six marks (D1) as `time.perf_counter()` into
+locals set to the field's start before the `try`, so that a field that fails reads
+none of them; at the append of its record:
+`frames.append(written.model_copy(update={"timing": FieldTiming(...)}))`, where
+`written` is what `_write_frame` returns for a record built **without** `timing`
+(D3). `_run`'s result passes `well_timing=sum_timing(<the frames it returns>)`, and
+the scan logs `result.timing_line()` at INFO. The loop's behaviour, its order and its
+errors are unchanged.
+
+### 31.4 The report — `report/render.py`
+
+When `scan.well_timing` is not empty, the page gets a section **between the header
+and the plate maps**: `<h2>Where the scan's time went</h2>`, a table of class
+`density` with the columns *Well*, *Fields*, *Move (s)*, *Focus (s)*, *Snap (s)*,
+*Write (s)* and *Per field (ms)* (the row's total over its fields, nearest integer),
+one row per `well_timing` row in its order and a last row *All wells* with the sums,
+the seconds to two decimals; then the paragraph (`class="note"`): *The fields' own
+time. The plate check, each well's checks and checkpoint, the frames handed to the
+page and the fields that failed are not in it: the scan step's time is longer by
+that much.* A scan without `well_timing` gets no section and its report is written
+as before. The page's list of what is on it (`docs/plugins/report.md`) gains the
+item.
+
+### 31.5 For the recipe's timeline (#772)
+
+The recipe's timeline is read with `scripts/dev/recipe_times.py <run.json>` (m5
+§28.3), which prints the minutes of each step. Under the scan step it prints
+`ScanResult.timing_line()` of the run document's `scan` result when that has
+`well_timing`, and nothing when it has none. Whichever of #772 and #778 merges second
+wires it: the call is one line, and its test reads the line of a scan run on the
+demo stand.
+
+### 31.6 Docs
+
+`docs/plugins/scan.md` (*The result*: the two keys, that an older smc refuses them,
+that the TIFF does not carry `timing`, what each part holds and what the four leave
+out) and `docs/plugins/report.md` (the item above).
+
+### 31.7 Tests
+
+- `tests/unit/test_scan_field_time.py` (new): `sum_timing` and `timing_line` on
+  frames built by hand, every part a different number in every field (FM-157).
+- `tests/unit/test_slots.py` (edit): the models' bounds, `timing` and `well_timing`
+  left out of the dump when absent, a document without them still validates.
+- `tests/unit/test_report.py` (edit): the section, its numbers and its absence.
+- `tests/test_scan_demo.py` (edit): a scripted clock for the attribution (each part
+  has its own cost, the focus step too, FM-203), the resume, the dry run, the TIFF,
+  and, `@pytest.mark.wallclock`, the real clock's sum against `t_s` (sleeps of 50, 30
+  and 40 ms in the stage, the camera and the encoding; the residual of an interval
+  inside a well at most 20 ms and of the whole scan at most 5 %, against the 40 µs
+  observed: a part dropped from the sum shows, a stalled runner does not, FM-44); the
+  two existing tests of §31.1's last point are changed.
+- A clock that runs backwards must not end a night's scan: each difference is
+  clamped at 0.0 before the model sees it, and a test says so.
+
+**Failure modes**: FM-32, FM-43, FM-44, FM-106, FM-107, FM-124, FM-157, FM-203.
+
+### 31.8 Not verified (for the owner)
+
+At the Ti2-E, at the baseline visit: the four parts of a 40× field with the real
+stage, camera and disk (session 6's 133 ms and 66.9 ms/mm, 167 ms, 0.13 s are the
+figures to meet), the share that the tail takes when the scan runs under the page
+(`ctx.show_frame` hands the frame to the page and to `LiveCells`), and whether the
+difference between the scan step's time and the sums is small.
+
+### 31.9 Not here
+
+A record of the failed fields' time, of a well's own work (`well_s`), a graph of
+the parts along the scan, the page's Scan screen showing the sums, and the
+optimisations the numbers will choose (#784).
