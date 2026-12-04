@@ -41,8 +41,11 @@ track*.
    - an owner note that is **an idea whose form is open** (several ways to build it, no measure of success yet, more than one issue) → an issue with the owner's words, and `/idea <n>` in the owner's lane. Never write acceptance criteria here for a form nobody chose: the Point of 2026-12-02 argued the simple tool's form (#733) in its own session.
 3. **Housekeeping — do it, do not list it**, on this track's issues only. For a blocked issue whose
    dependencies are merged: re-read its plan against the merged code, fix the
-   plan if the code moved, then set `status: ready`. Remove status labels
-   from closed issues. Open the follow-up issues the reports and reviews
+   plan if the code moved, then set `status: ready`. A closed issue's
+   `status:` labels are removed by the workflow `clear-status-labels.yml` (#690): one
+   that is still there means the workflow failed, so read its last run (`gh run
+   list --workflow clear-status-labels.yml`), remove the label by hand and open
+   an issue for the failure. Open the follow-up issues the reports and reviews
    name, if they do not exist yet. Run `python scripts/dev/worktree.py
    clean` from the main checkout; one line in the output on what it
    removed.
