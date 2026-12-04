@@ -136,6 +136,7 @@ __all__ = [
     "OTHER_WAYS_TO_REGISTER",
     "PLAN_CALIBRATION_NONE_MADE",
     "PLATE_NOT_CHOSEN",
+    "RECIPE_DRY_RUN_END",
     "REGISTER_ACROSS_A_TURN",
     "REGISTER_FIRST",
     "REGISTER_OBJECTIVES_DIFFER",
@@ -147,6 +148,7 @@ __all__ = [
     "RESULT_SHORT",
     "RESULT_TOOLS",
     "RUN_ALL_LABEL",
+    "RUN_THE_RECIPE",
     "SAMPLE_REGISTERS",
     "SCAN_CHECKPOINT_KEPT",
     "SCAN_CONTINUE",
@@ -2786,6 +2788,15 @@ SCAN_FIRST = "scan first: step 4, Scan"
 #: The label of the chain's button and what it says when there is none to run.
 RUN_ALL_LABEL = "Run all that are left"
 NOTHING_LEFT = "Nothing is left: every step is done."
+
+#: The bench's temporary button that runs the recipe from the plate to the NIS list (m5 §28,
+#: #782 replaces it with the tool's page). Its outcomes begin with it.
+RUN_THE_RECIPE = "Run the recipe"
+#: Where a dry run of that recipe ends, and why (m5 §28.2 D9): the scan takes no frame.
+RECIPE_DRY_RUN_END = (
+    "a dry run ends after the scan: it takes no frame, so the cells, the route and the "
+    "list need the stand"
+)
 #: What a chain that ended ``done`` adds to its line: the first assumption any of its tools
 #: made (m5 §17.12.11 D32, FM-165). The strip says the same line, cut at the same length, with
 #: a count that points to the card; the guided screens have no card, so no count here.
