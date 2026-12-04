@@ -22,7 +22,7 @@ import numpy as np
 import numpy.typing as npt
 import pytest
 
-import smc.ui.controller as controller_module
+import smc.ui.session as session_module
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Camera
 from smc.plugins.api import PluginParams, PluginResult, RunContext, ShownFrame
@@ -177,7 +177,7 @@ def _ended(page: PlatePage) -> None:
 def handed(monkeypatch: pytest.MonkeyPatch) -> list[ShownFrame]:
     """Every ``ShownFrame`` the page's callback receives, in order, then passed on."""
     seen: list[ShownFrame] = []
-    real = controller_module.run_plugin
+    real = session_module.run_plugin
 
     def recording(*args: Any, **kwargs: Any) -> Any:
         on_frame = kwargs["on_frame"]
@@ -188,7 +188,7 @@ def handed(monkeypatch: pytest.MonkeyPatch) -> list[ShownFrame]:
 
         return real(*args, **{**kwargs, "on_frame": record})
 
-    monkeypatch.setattr(controller_module, "run_plugin", recording)
+    monkeypatch.setattr(session_module, "run_plugin", recording)
     return seen
 
 
@@ -332,7 +332,7 @@ def test_a_frame_the_page_cannot_show_is_dropped_and_logged_once(
     dropped = [
         r.getMessage()
         for r in caplog.records
-        if r.levelno == logging.WARNING and r.name == "smc.ui"
+        if r.levelno == logging.WARNING and r.name in ("smc.ui", "smc.ui.session")
     ]
     assert dropped == [
         "hands handed a float32 frame of shape (4, 6); the page shows 2-D uint8 or "
@@ -350,7 +350,9 @@ def test_a_frame_the_page_cannot_show_is_dropped_and_logged_once(
     _hand(np.zeros((4, 6), dtype=np.int32))
     page.run("hands", [])
     _ended(page)
-    assert [r.getMessage() for r in caplog.records if r.name == "smc.ui"][-1:] == [
+    assert [
+        r.getMessage() for r in caplog.records if r.name in ("smc.ui", "smc.ui.session")
+    ][-1:] == [
         "hands handed a int32 frame of shape (4, 6); the page shows 2-D uint8 or "
         "uint16 frames"
     ]
@@ -363,19 +365,19 @@ def test_the_frame_callback_is_not_a_method_of_the_page(
     # FM-92: the context keeps its callback for the whole run; a bound method of
     # the page would reach the stand from it.
     received: list[object] = []
-    real = controller_module.run_plugin
+    real = session_module.run_plugin
 
     def recording(*args: Any, **kwargs: Any) -> Any:
         received.append(kwargs.get("on_frame"))
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(controller_module, "run_plugin", recording)
+    monkeypatch.setattr(session_module, "run_plugin", recording)
     page.run("quiet", [])
     _ended(page)
     assert len(received) == 1
     on_frame = received[0]
     owner = getattr(on_frame, "__self__", None)
-    assert isinstance(owner, controller_module._LatestShown)
+    assert isinstance(owner, session_module._LatestShown)
     assert not isinstance(owner, PlatePage)
 
 
@@ -390,7 +392,9 @@ def test_an_empty_frame_is_dropped_before_the_tick_takes_its_minimum(
     page.run("hands", [])
     _ended(page)
     assert page.frame() is None
-    assert [r.getMessage() for r in caplog.records if r.name == "smc.ui"] == [
+    assert [
+        r.getMessage() for r in caplog.records if r.name in ("smc.ui", "smc.ui.session")
+    ] == [
         "hands handed a uint16 frame of shape (0, 6); the page shows 2-D uint8 or "
         "uint16 frames"
     ]
@@ -530,7 +534,7 @@ def test_a_frame_the_page_cannot_copy_is_dropped_and_the_run_still_ends(
     def no_room(shown: ShownFrame, number: int) -> Any:
         raise MemoryError("no room for the copy")
 
-    monkeypatch.setattr(controller_module, "_frame_of", no_room)
+    monkeypatch.setattr(session_module, "_frame_of", no_room)
     caplog.set_level(logging.INFO, logger="smc.ui")
     before = page.activities_ended
     _hand(_image(0), _image(1), pauses=frozenset({0}))
@@ -541,7 +545,9 @@ def test_a_frame_the_page_cannot_copy_is_dropped_and_the_run_still_ends(
     _ended(page)  # in the worker's finally: dropped, and the end counted
     assert page.activities_ended == before + 1
     assert page.frame() is None
-    messages = [r.getMessage() for r in caplog.records if r.name == "smc.ui"]
+    messages = [
+        r.getMessage() for r in caplog.records if r.name in ("smc.ui", "smc.ui.session")
+    ]
     assert (
         messages.count(
             "the page could not keep a frame of hands (MemoryError: no room for the "
@@ -586,9 +592,7 @@ def test_a_failing_frame_listener_is_dropped_and_the_other_gets_every_frame(
     breaks = _Breaks(fails=2)
     good = _Breaks(fails=0)  # never raises
     order = (breaks.put, good.put)
-    listeners = controller_module._FrameListeners(
-        *(order if first_fails else order[::-1])
-    )
+    listeners = session_module._FrameListeners(*(order if first_fails else order[::-1]))
     for i in range(4):
         listeners.put(_shown(i))
     # The other got every frame, whichever came first; the one that raised got none after
@@ -602,10 +606,12 @@ def test_a_failing_frame_listener_is_logged_once(
 ) -> None:
     caplog.set_level(logging.WARNING, logger="smc.ui")
     always = _Breaks(fails=1)
-    listeners = controller_module._FrameListeners(always.put)
+    listeners = session_module._FrameListeners(always.put)
     for i in range(3):
         listeners.put(_shown(i))
-    messages = [r.getMessage() for r in caplog.records if r.name == "smc.ui"]
+    messages = [
+        r.getMessage() for r in caplog.records if r.name in ("smc.ui", "smc.ui.session")
+    ]
     assert messages == [
         "a frame listener failed (RuntimeError: the worker's bug with a second line); "
         "it gets no more "
@@ -627,12 +633,12 @@ def test_the_frame_listeners_are_not_methods_of_the_page(page: PlatePage) -> Non
         def put(self, shown: ShownFrame) -> None:
             pass
 
-    listeners = page._counting_listeners(cast("Any", Worker()))
-    assert isinstance(listeners, controller_module._FrameListeners)
+    listeners = page.session._counting_listeners(cast("Any", Worker()))
+    assert isinstance(listeners, session_module._FrameListeners)
     members = listeners._listeners
     assert len(members) == 2
     owners = [getattr(member, "__self__", None) for member in members]
-    assert isinstance(owners[0], controller_module._LatestShown)
+    assert isinstance(owners[0], session_module._LatestShown)
     assert isinstance(owners[1], Worker)
     assert not any(isinstance(owner, PlatePage) for owner in owners)
     # Slots: nothing else can be hung on it that would reach the page.

@@ -112,9 +112,12 @@ src/smc/
     document.py           the run document: stages, slots, staleness  (M3)
     files.py              atomic writes, tokens and run-folder paths  (M3)
   testing/                FakeCore, the fake MTB, the demo-sample and replay stands, fixtures
-  ui/                     the plate page, a view over plugins: controller.py (no Panel),
-                          plate_page.py (Panel; the `ui` extra), guide.py (what to
-                          do next), frames.py                         (M3, ADR-0006)
+  ui/                     the plate page, a view over plugins: session.py (no Panel; the
+                          stand between Connect and Disconnect, one activity at a time,
+                          STOP, Live, the runs: what the bench and the tool are built
+                          on, m5 §29, ADR-0012), controller.py (no Panel; the bench's
+                          view over a session), plate_page.py (Panel; the `ui` extra),
+                          guide.py (what to do next), frames.py       (M3, ADR-0006)
 profiles/                 one TOML per instrument
 tests/                    unit/ · simulator (demo) · contracts/ · hardware/
 docs/adr/                 decisions

@@ -803,7 +803,9 @@ def test_a_frame_that_cannot_be_read_adds_nothing_and_refuses_nothing(
     assert outcome == "Field layout failed: scan-plan: the stub plans nothing"
     (seen,) = StubScanPlan.seen
     assert seen.calibration is None
-    warnings = [r.getMessage() for r in caplog.records if r.name == "smc.ui"]
+    warnings = [
+        r.getMessage() for r in caplog.records if r.name in ("smc.ui", "smc.ui.session")
+    ]
     if how == "a read that raises":
         assert warnings == [
             "camera: its frame could not be read before a scan plan: RuntimeError: "
@@ -1015,9 +1017,14 @@ def test_the_pair_is_made_only_for_scan_plan_run_into_the_pages_own_document(
     monkeypatch.setattr(PlatePage, "_plan_calibration_for", spy)
     page = _page(stand, run_doc)
     try:
-        page._prepare("scan-plan", ["wells=A1"], doc_path=run_doc.parent / "other.json")
+        page.session._prepare(
+            "scan-plan",
+            ["wells=A1"],
+            doc_path=run_doc.parent / "other.json",
+            page=page._hooks,
+        )
         assert asked == []
-        prepared = page._prepare("scan-plan", ["wells=A1"])
+        prepared = page.session._prepare("scan-plan", ["wells=A1"], page=page._hooks)
     finally:
         page.close()
 

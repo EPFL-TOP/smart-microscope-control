@@ -1062,7 +1062,7 @@ def test_a_bug_in_the_chain_is_said_as_the_tools_failure_and_never_as_a_stop(
     page: PlatePage, run_doc: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _seed_scan(run_doc)
-    real = page._prepare
+    real = page.session._prepare
     calls: list[str] = []
 
     def breaks_on_the_second(plugin: str, params: Any) -> Any:
@@ -1071,7 +1071,7 @@ def test_a_bug_in_the_chain_is_said_as_the_tools_failure_and_never_as_a_stop(
             raise ValueError("boom")
         return real(plugin, params)
 
-    monkeypatch.setattr(page, "_prepare", breaks_on_the_second)
+    monkeypatch.setattr(page.session, "_prepare", breaks_on_the_second)
     view = PlatePageView(page)
     view.show_step("results")
     _click(view.run_all_button)

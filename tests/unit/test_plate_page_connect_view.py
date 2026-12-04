@@ -28,8 +28,8 @@ else:
 
 from pymmcore_plus import CMMCorePlus
 
-import smc.ui.controller as controller_module
 import smc.ui.plate_page as plate_page_module
+import smc.ui.session as session_module
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Autofocus, ObjectiveTurret
 from smc.hardware.profile import Profile
@@ -262,7 +262,7 @@ def test_the_connection_line_comes_back_after_a_connect_that_failed_and_goes_wit
     # The line is for a connect that goes or failed (m5 §17.12 D15): after a failure it says why
     # every control that needs the stand is disabled, and the next activity clears it.
     page = _page(tmp_path / "run.json", opened)
-    real_opener = page._opener
+    real_opener = page.session._opener
     refusing = {"on": True}
 
     def opener() -> Microscope:
@@ -270,7 +270,7 @@ def test_the_connection_line_comes_back_after_a_connect_that_failed_and_goes_wit
             raise RuntimeError("another program holds the stand")
         return real_opener()
 
-    page._opener = opener
+    page.session._opener = opener
     view = PlatePageView(page)
     try:
         assert view.connection_text.object == ""
@@ -319,14 +319,14 @@ def test_connect_is_disabled_while_a_connect_goes(
     gate = threading.Event()
     entered = threading.Event()
     page = _page(tmp_path / "run.json", opened)
-    real_opener = page._opener
+    real_opener = page.session._opener
 
     def slow() -> Microscope:
         entered.set()
         assert gate.wait(5)
         return real_opener()
 
-    page._opener = slow
+    page.session._opener = slow
     view = PlatePageView(page)
     try:
         view.connect_button.clicks += 1
@@ -350,7 +350,7 @@ def test_the_connection_row_says_connecting_and_disconnecting_while_the_activity
     suffix = " (dry run)" if dry_run else ""
     gate, entered = threading.Event(), threading.Event()
     page = _page(tmp_path / "run.json", opened, dry_run=dry_run)
-    real_opener = page._opener
+    real_opener = page.session._opener
 
     def slow() -> Microscope:
         entered.set()
@@ -359,7 +359,7 @@ def test_the_connection_row_says_connecting_and_disconnecting_while_the_activity
 
     view = PlatePageView(page)
     try:
-        with _replaced(page, "_opener", slow):
+        with _replaced(page.session, "_opener", slow):
             view.connect_button.clicks += 1
             assert entered.wait(5)
             view.tick()
@@ -455,9 +455,9 @@ def test_the_stop_budget_in_the_service_doc_covers_the_pages_waits() -> None:
     assert found is not None, "docs/ui/service.md no longer sets AppStopMethodConsole"
     budget_s = int(found.group(1)) / 1000
     waits_s = (
-        controller_module._CLOSE_WAIT_S
+        session_module._CLOSE_WAIT_S
         + plate_page_module.SERVER_STOP_WAIT_S
-        + max(controller_module._RELEASE_WAIT_S, controller_module._READS_WAIT_S)
+        + max(session_module._RELEASE_WAIT_S, session_module._READS_WAIT_S)
     )
     assert waits_s <= budget_s, (waits_s, budget_s)
 

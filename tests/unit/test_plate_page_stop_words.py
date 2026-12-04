@@ -274,7 +274,7 @@ def test_a_live_that_meets_the_halt_ends_without_the_api_call(
     # A camera that raises the halt's real error (no STOP is pressed here: that the frame
     # fails on the halt is the stub's doing). The outcome says the layer's cause in the
     # page's words; the type stays, it is the Live's existing line.
-    microscope = refusing._stand()
+    microscope = refusing.session._stand()
     camera = microscope.require(Camera)
 
     def halted() -> Any:

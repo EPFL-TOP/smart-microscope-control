@@ -628,7 +628,7 @@ def test_save_preset_with_no_selection_keeps_no_wells(
     stored = _saved(tmp_path, "mine")
     assert "wells" not in stored
     assert stored["params"] == {"scan-plan": ["coverage=0.4"]}
-    loaded = load_preset("mine", page._profile).preset
+    loaded = load_preset("mine", page.session.profile).preset
     assert loaded is not None
     assert loaded.wells is None
 

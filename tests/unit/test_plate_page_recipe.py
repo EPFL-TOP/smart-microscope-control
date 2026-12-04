@@ -21,7 +21,7 @@ from typing import Any, ClassVar, cast
 import pytest
 from pydantic import BaseModel
 
-import smc.ui.controller as controller_module
+import smc.ui.session as session_module
 from smc.drive import DriveResult
 from smc.hardware import Microscope
 from smc.hardware.capabilities import ObjectiveTurret, XYStage
@@ -451,14 +451,14 @@ def test_an_ask_ends_the_activity_and_its_answer_carries_the_clicks_stamp(
     # instant twice (a 15.6 ms tick would make the click's and the worker's stamps one, FM-197,
     # FM-219): the answer carries the one stamp taken during the click, never the worker's.
     go = threading.Event()
-    original = PlatePage._recipe_steps
+    original = session_module.StandSession._recipe_steps
 
     def held(self: PlatePage, *args: Any) -> str:
         go.wait(WAIT_S)
         return original(self, *args)
 
-    monkeypatch.setattr(PlatePage, "_recipe_steps", held)
-    monkeypatch.setattr(controller_module, "datetime", _Ticking)
+    monkeypatch.setattr(session_module.StandSession, "_recipe_steps", held)
+    monkeypatch.setattr(session_module, "datetime", _Ticking)
     _Ticking.given = []
     page.run_recipe(RECIPE)
     during_the_click = list(_Ticking.given)
@@ -623,13 +623,13 @@ def test_the_turn_is_skipped_when_the_turret_reads_the_label(
 ) -> None:
     page = make_page()
     turns: list[tuple[str, bool]] = []
-    original = PlatePage._turn_body
+    original = session_module.StandSession._turn_body
 
     def counted(self: PlatePage, label: str, *, confirm: bool) -> Any:
         turns.append((label, confirm))
         return original(self, label, confirm=confirm)
 
-    monkeypatch.setattr(PlatePage, "_turn_body", counted)
+    monkeypatch.setattr(session_module.StandSession, "_turn_body", counted)
     _to_the_ask(page)
     REFUSE_ALPHA["on"] = True  # stop right after the turn, at the work
     _click(page)
@@ -644,7 +644,7 @@ def test_the_turn_is_skipped_when_the_turret_reads_the_label(
     # A second recipe on a new document, the turret at the 40X already: nothing is sent.
     second = run_doc.parent / "second" / "run.json"
     second.parent.mkdir()
-    other = PlatePage(page._stand(), second, entry_points=_entry_points())
+    other = PlatePage(page.session._stand(), second, entry_points=_entry_points())
     try:
         other.choose_plate("96-well")
         other.select_text("B2")
@@ -703,12 +703,16 @@ def test_the_bench_calibrate_into_and_objective_keep_their_behaviour(
     assert page.status().outcome == f"objective set: objective {FORTY!r}"
 
     target = page.calibrations_folder / "position-1.json"
-    page._calibrate_into(target, FORTY, ["from_kept=true"])
+    page.session.calibrate_into(
+        target, FORTY, ["from_kept=true"], preset=page.preset, page=page._hooks
+    )
     assert page.join(WAIT_S)
     done = page.status().outcome
     assert done is not None
     assert done.startswith("Camera calibration done in "), done
-    page._calibrate_into(target, TEN, ["from_kept=true"])
+    page.session.calibrate_into(
+        target, TEN, ["from_kept=true"], preset=page.preset, page=page._hooks
+    )
     assert page.join(WAIT_S)
     assert page.status().outcome == (
         f"Camera calibration: it measured {FORTY}, not {TEN} as the button said (the "
@@ -878,21 +882,21 @@ def test_the_counted_scan_end_reads_the_records(
 
     quiet = threading.Event()
     record("scan", StageStatus.stopped)
-    assert page._counted_scan_end("", quiet) == "stopped"
+    assert page.session._counted_scan_end("", quiet) == "stopped"
     record("scan", StageStatus.failed)
-    assert page._counted_scan_end("", quiet) == "failed"
+    assert page.session._counted_scan_end("", quiet) == "failed"
     record("scan", StageStatus.done)
     # The scan done and its cells not: the step's action did not end done.
-    assert page._counted_scan_end("", quiet) == "failed"
+    assert page.session._counted_scan_end("", quiet) == "failed"
     record(
         "cells",
         StageStatus.done,
         reads={"scan": ReadRecord(plugin="scan", attempt="scan-done")},
     )
-    assert page._counted_scan_end("", quiet) == "done"
+    assert page.session._counted_scan_end("", quiet) == "done"
     pressed = threading.Event()
     pressed.set()
-    assert page._counted_scan_end("", pressed) == "stopped"
+    assert page.session._counted_scan_end("", pressed) == "stopped"
 
 
 def test_a_stopped_scans_checkpoint_is_not_put_out_of_date_by_the_recipe(
@@ -968,7 +972,7 @@ def test_the_drive_goes_to_the_first_well_clicked(
     page.choose_plate("96-well")
     page.select_text("D5,B3")
 
-    facts = page._recipe_facts()
+    facts = page.session._recipe_facts(page._hooks)
     assert isinstance(facts, RecipeFacts)
     assert facts.wells == ("D5", "B3")
     assert facts.reachable_corners == page.suggested_centres()
@@ -979,7 +983,7 @@ def test_the_drive_goes_to_the_first_well_clicked(
     assert outcome.startswith("Run the recipe: done in "), outcome
     plan = holder_estimate("96-well", (0.0, 0.0), page.orientation)
     x_um, y_um = well_geometry(plan, "D5").center_um
-    at = page._stand().require(XYStage).position_um()
+    at = page.session._stand().require(XYStage).position_um()
     assert (at.x_um, at.y_um) == pytest.approx((x_um, y_um), abs=1.0)
 
 
@@ -994,7 +998,7 @@ def test_a_fault_of_the_recipe_is_its_outcome_and_the_step_runs_again(
     page = make_page()
     page.choose_plate("96-well")
     page.select_text("B2")
-    original = PlatePage._recipe_event
+    original = session_module.StandSession._recipe_event
     faults = {"asked": 1}
 
     def failing(
@@ -1005,7 +1009,7 @@ def test_a_fault_of_the_recipe_is_its_outcome_and_the_step_runs_again(
             raise OSError("the share did not answer")
         return original(self, recipe, kind, *args, **kw)
 
-    monkeypatch.setattr(PlatePage, "_recipe_event", failing)
+    monkeypatch.setattr(session_module.StandSession, "_recipe_event", failing)
 
     # The text and never the exception (FM-98); the step it left open is ended failed.
     assert _click(page) == "Run the recipe: OSError: the share did not answer"
@@ -1027,7 +1031,7 @@ def test_an_unreadable_document_at_a_check_ends_the_click_and_writes_nothing(
     run_doc: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    original = PlatePage._document
+    original = session_module.StandSession.document
 
     def document(self: PlatePage) -> tuple[RunDocument, str | None]:
         if HELD["on"]:
@@ -1035,7 +1039,7 @@ def test_an_unreadable_document_at_a_check_ends_the_click_and_writes_nothing(
             return RunDocument.new(), f"{run_doc}: could not be read (held)"
         return original(self)
 
-    monkeypatch.setattr(PlatePage, "_document", document)
+    monkeypatch.setattr(session_module.StandSession, "document", document)
     page = make_page()
     _to_the_ask(page)
     _Stub.behaviour["beta"] = "hold"
@@ -1058,7 +1062,7 @@ def test_a_turn_that_did_not_reach_says_so_again_when_the_next_click_finds_it_in
     run_doc: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    original = PlatePage._turn_body
+    original = session_module.StandSession._turn_body
 
     def short(self: PlatePage, label: str, *, confirm: bool) -> DriveResult:
         turned = original(self, label, confirm=confirm)
@@ -1067,7 +1071,7 @@ def test_a_turn_that_did_not_reach_says_so_again_when_the_next_click_finds_it_in
             reached=False,
         )
 
-    monkeypatch.setattr(PlatePage, "_turn_body", short)
+    monkeypatch.setattr(session_module.StandSession, "_turn_body", short)
     page = make_page()
     _to_the_ask(page)
     said = f"objective {FORTY!r}; not lowered to the registration's focus: refused"

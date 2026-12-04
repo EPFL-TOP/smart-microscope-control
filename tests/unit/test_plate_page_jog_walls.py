@@ -37,7 +37,8 @@ from smc.plugins.slots import (
 )
 from smc.run import StageRecord, StageStatus, write_stage
 from smc.testing import FakeCore
-from smc.ui.controller import JOG_WALL_MARGIN_UM, PlatePage, jog_crossing
+from smc.ui.controller import PlatePage, jog_crossing
+from smc.ui.session import JOG_WALL_MARGIN_UM
 
 A1 = (-49_500.0, 31_500.0)
 A2 = (-40_500.0, 31_500.0)
