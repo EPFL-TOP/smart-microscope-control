@@ -10561,6 +10561,156 @@ The header has one row more on every state; the skill's states are unchanged. Th
 **Not verified (for the owner)**: the recipe at the Ti2-E, the baseline: one whole well at the 40×, from the
 plate on the stage to the list loaded in NIS, `recipe_times.py` on its run document.
 
+### 28.8 Several wells at the scan objective in one scan, each in its own focus (#777)
+
+Fixed by #777's plan (design session with the owner, 2026-12-04). Version 1 of the recipe scans every well
+clicked at the 40× at the Z of the operator's focus in the first one: the bottom differs by up to 31 µm
+between the wells of one plate (m3 §29.1), and the 40×'s depth of field is about 1 µm, so only the first well
+is in focus. Version 2 takes a **focus map** at the registration's objective with the autofocus locked, and
+scans the 40× with `cell_focus=map` (m3 §21.12): each well's Z is the map's plus that well's anchor, which
+smc measures by sweeps near the well's centre. The operator still focuses the 40× once, in the first well
+clicked (the start anchor, m3 §21.12 D18); #760 removes that stop once the stand's stacks say how to find
+the first sharp plane from below. One scan covers the wells, so one `cells`, one `route` and one `nis-export`
+give one list over all of them, as they already do for one scan of several wells (read in the code: `route`
+takes each stop's Z from the nearest frame of its own well, `nis-export` writes each stop's own Z).
+
+#### 28.8.1 What is known (2026-12-04, planning #777)
+
+On `main` `6b3f00c`, read in the code and measured with the main `.venv` on this branch's `src`:
+
+- **The 40× at the Ti2-E has no lock** (#539, #621): a 40× scan runs with the autofocus off. Without a lock
+  and without `cell_focus`, `scan` takes every frame at the Z read when it started; with `per-well` or
+  `per-field`, every sweep of every well is centred on that one Z (m3 §21.2 D2), at most 50 µm wide.
+- **The 10× locks**, and a 10× scan under the lock relocks at each well (m3 §8, #416): session 6's
+  `run-10x.json` holds 436 frames of four wells, all `locked`, taken in 268 s (0.61 s a field, about 67 s a
+  24-well well at the 10×). Its map met B4's 40× sweeps within 0.87 µm (m3 §21.12.1).
+- **The 40× − 10× difference** was −23 to −130 µm across visits and moved by 48 µm between two wells of one
+  plate (m3 §21.12.1, §29.1): it is measured in each well (the anchor), never carried (FM-207).
+- **The page keeps the map by itself** (§25 D1): a `done` scan of the page's own document with locked frames
+  is copied to `run.focus-map.json` beside it (`focus_map_file`), and a `map` scan with no `focus_map` is
+  given that file before its pairs are parsed (§25 D3, `_with_kept_focus_map` in `_prepare`). The recipe's
+  `Run` goes through `_prepare` and `_run_plugin`, so both happen for the recipe's runs as they are.
+  `kept_focus_map()` reads the copy and returns its plan's wells and objective, or a `problem`.
+- **The layer engages only at an offset it has seen locked** with the objective in place since the
+  `Microscope` was opened (m2 §12.2 D1): the first lock of a session is the operator's (the floor's procedure
+  of m2 §12.10, or the stand's own). After it, `drive.engage_autofocus` locks again at that offset.
+- **The demo-sample stand, measured**: the autofocus is off at Connect; `drive.engage_autofocus` reads back
+  `reached=True`, `autofocus locked`, Z unchanged; a turn to the 40× switches it off (the layer's turret
+  says so in the log) and it reads `engaged False`; back at the 10×, an engage locks again. Its sample is
+  sharp at Z = 0 at every objective, and `Profile.demo()`/`demo-sample.toml` name no `[focus_plane]`.
+- **`_made_by_step`** takes a record for a step's own only when it started after the step's first
+  `started`: the map step's `scan-plan` and `scan` are never taken for the 40× steps' (read in the code).
+- **`goto-well` switches the autofocus off** before every move (m3 §5.6): a `GoTo` after a lock unlocks.
+
+#### 28.8.2 Decisions
+
+- **D12. Version 2 of `PLATE_TO_NIS`**: two steps after `register`, and the scan's pairs.
+  - `lock-register`, *The autofocus at `<register>`*: `GoTo`, then **`Engage`**, a sixth action: the layer's
+    engage at the offset the operator locked at `focus-register` (`drive.engage_autofocus`). `plate-walls`
+    switches the autofocus off for the walls (m3 §5.7, FM-223) and leaves it off; this step locks it again
+    in the first well, with no operator action. Closed when the autofocus reads locked (a dry run: always).
+  - `map`, *The focus map at `<register>`*: `Run("scan-plan", wells=<clicked>, objective=<register>)`,
+    `Run("scan", autofocus=required)`. It does not count cells. The page keeps the scan as the map (§25 D1).
+    Closed when the kept map is readable and its plan's objective is `<register>` (a dry run: when `scan`
+    is usable).
+  - `scan`: `Run("scan", ("cell_focus=map", "autofocus=off"), count_cells=True)`. The page gives it
+    `focus_map=<the kept file>` (§25 D3). `autofocus=off` makes the scan refuse an autofocus left on, in the
+    scan's own words, rather than `map`'s D21 refusal after its checks.
+  - `ASK_FOCUS_REGISTER` asks for the lock: `Focus on the cells in <well> at <register> with Live and the Z
+    buttons, lock the autofocus there, end Live, then press Run the recipe.` `ASK_FOCUS_SCAN` says the
+    others are smc's: `At <scan>, focus up from below to the first sharp plane of cells in <well>, end Live,
+    then press Run the recipe; smc focuses the other wells.` Both under 200 characters with the `Run the
+    recipe: ` prefix and the Ti2-E's labels (FM-205), which a test checks.
+  - The operator's actions stay three; what changes is that the third is made in one well, not one a well.
+  - Not chosen: *the operator locks after the registration* (an `Ask` in `lock-register`): a fourth action
+    for a lock the layer can make again (the owner, 2026-12-04: the operator locks at the 10×'s stop).
+  - Not chosen: *the lock's check closing `focus-register`*: a step restarts from its first action that is
+    not an `Ask` (D6), which is its `GoTo`, and `goto-well` switches the autofocus off: the check would fail
+    again at every click.
+  - Not chosen: *a wide sweep in each well with no map*: the difference spans more than 100 µm (28.8.1), a
+    sweep at most 100 µm, and the plane above the glass lies within reach (m3 §29.1).
+  - Not chosen now: *the 40× fields chosen by the cells found in the map's 10× frames* (m3 §28, the
+    `low-mag-survey` selector): the map's document is that survey, so it is the next round's (#785), once the
+    baseline of a whole well at the 40× is measured.
+- **D13. `Engage` fails with the layer's words and one next action.** A lock that is refused (no offset seen
+  at `<register>`: the operator did not lock, or the stand was connected again since) or that does not lock
+  (`reached=False`) ends the step `failed`: `<the drive's text>; lock the autofocus on the cells in <well>
+  at <register> by hand, then press Run the recipe`. The next click runs the step again from its `GoTo`
+  (D6), then engages at the offset the operator's lock made seen. A halt passes as at a `Turn` (FM-64); a
+  `HardwareError` is `failed` with its text. In a dry run the engage is the drive's commanded outcome.
+- **D14. A dry run ends after the map** (`dry_run_ends_after="map"`): a dry-run scan writes no frame, so no
+  map is kept and the 40× scan's `map` would refuse. D9's line becomes `Run the recipe: a dry run ends after
+  the focus map: it takes no frame, so the map, the 40x scan, the cells, the route and the list need the
+  stand`, with `<scan>`'s label in place of `the 40x`.
+- **D15. A timeline of version 1 is another recipe's** (§28.3 step 1's rule): a run document whose recipe
+  stopped in version 1 is finished on the bench, or the recipe starts again in a new run document.
+
+#### 28.8.3 Interface
+
+`smc/recipes/shape.py`:
+
+```python
+@dataclass(frozen=True, slots=True)
+class Engage:
+    """Lock the autofocus again at the offset the operator's lock made seen (m5 §28.8 D12)."""
+
+
+Action: TypeAlias = Connect | Ask | GoTo | Turn | Engage | Run
+
+
+@dataclass(frozen=True, slots=True)
+class RecipeFacts:  # gains, last
+    # The autofocus reads locked; False without one, or on a read that failed.
+    autofocus_locked: bool = False
+    # None: the page's kept map is readable and was scanned at <register>.
+    focus_map_problem: str | None = None
+```
+
+`smc/recipes/plate_to_nis.py`: `version=2`, the fifteen steps in this order: `stand`, `plate-on`,
+`register-objective`, `focus-register`, `calibrate-register`, `register`, **`lock-register`**, **`map`**,
+`scan-objective`, `focus-scan`, `calibrate-scan`, `lay-out`, `scan`, `results`, `export`;
+`dry_run_ends_after="map"`; `NO_LOCK = "the autofocus is not locked at <register>"` (the `closed` text of
+`lock-register`); `_map_pairs(facts)` (`wells=`, `objective=<register>`; the refusals of `_layout_pairs`).
+
+The recipe's worker, in `smc/ui/session.py`'s `StandSession` (§29 moves it there from `PlatePage`):
+
+- `_recipe_facts`: `autofocus_locked` from one read of the autofocus's lock under `_reading()` (a read that
+  raises, or no autofocus, is `False`, logged at WARNING once per streak as `_labels_of` does);
+  `focus_map_problem` from the session's `kept_focus_map()`: `None` gives `FOCUS_MAP_NONE`, a `problem` gives
+  `the kept focus map <file> cannot be read (<problem>)`, an objective other than `register_objective`
+  gives `the kept focus map <file> was scanned at <objective>, not at <register>`, else `None`.
+- `_recipe_action`: `Engage` runs `_recipe_engage(facts, event)`: `_begin_tool("autofocus", event)`, then
+  `drive.engage_autofocus(self._stand())` with D13's endings. `_lock` is never held across it (FM-70).
+
+#### 28.8.4 Tests
+
+- `tests/unit/test_recipe_plate_to_nis.py` (edit): the fifteen keys in order; `version == 2`;
+  `dry_run_ends_after == "map"`; `lock-register`'s actions are `GoTo`, `Engage` and its `closed` reads
+  `autofocus_locked` (`NO_LOCK`; `None` in a dry run); `map`'s pairs and `closed` (the problem's text, `None`;
+  a dry run reads `scan`); the scan's pairs hold `cell_focus=map` and `autofocus=off`; the asks under 200
+  characters.
+- `tests/unit/test_recipe_shape.py` (edit): `Engage` is an `Action`; the new facts' defaults.
+- `tests/test_recipe_demo.py` (edit): from Connect to the NIS file with three answers on B2 and B3 (the
+  operator's lock is the test's `drive.engage_autofocus` before the second answer, as the drive bar's
+  *Autofocus on*); fifteen steps `done`; `run.focus-map.json` kept, its plan at the 10X over B2 and B3, every
+  frame `locked`; the 40× `scan` record's `params` hold `cell_focus=map` and `focus_map` the kept file; its
+  `focus_map` result has an anchor for B2 and for B3; the route has stops in both wells and the NIS list
+  holds them. The dry-run twin ends after `map` with D14's line. The demo's autofocus engages at any offset
+  (measured: it locked at Connect with no lock before), so D13's refusal is shown with an autofocus put in
+  by `Microscope.override(Autofocus, …)` whose `engage` raises `SafetyRefusedError` until the test locks by
+  hand: the recipe stops at `lock-register` with D13's text, and the next click goes on past it.
+
+**Failure modes**: FM-12 (a turn switches the autofocus off: the 40× scan's `autofocus=off`), FM-64, FM-70,
+FM-118 (the engage drives Z to the operator's offset's plane, in the first well, where it was locked),
+FM-154 (only locked frames make the map: the 10× scan is `autofocus=required`), FM-172, FM-205, FM-207 (the
+40× − 10× difference is anchored in each well), FM-223 (no lock is carried across a wall: `plate-walls` and
+`goto-well` switch it off, the scan relocks per well), FM-236.
+
+**Not verified (for the owner)**: at the Ti2-E, the map step's minutes per well, the anchors' spread from
+well to well with the scan's default `focus_range_um` (10 µm: a well whose anchor lies farther from the start
+anchor finds no peak and is not scanned, m3 §21.12 D23, and the profile's `[suggest.scan]` can widen it), and
+the frames of the second well in focus.
+
 ## 29. The stand session out of the page's controller (#780)
 
 Fixed by #780's plan (design session, 2026-12-04). ADR-0012 (*One process, one stand session*) takes the
