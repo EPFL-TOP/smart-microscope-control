@@ -16,7 +16,8 @@
   scanned at another objective, §28, for issue #637 (2026-11-26); a wall's
   side that is not found keeps its frames and says what they showed, §17.8,
   for issue #732 (2026-12-02); the 40×'s start plane against the
-  registration's focus, §29, for issue #731 (2026-12-03).
+  registration's focus, §29, for issue #731 (2026-12-03); the stand's
+  measurements kept per stand and objective, §30, for issue #773 (2026-12-04).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 and M2, this document is the contract between issues
   that are built in parallel. Names, module paths and signatures below are
@@ -12163,3 +12164,338 @@ focus and in another; how often the well-to-well difference of the bottom
 (up to 31 µm, 29.1) refuses a good plane; and, for #760, `focus-on-cells`
 stacks of 101 planes at 1 µm through both planes (cells, a sparse field, an
 empty field) and once lower for the glass's underside.
+
+## 30. The stand's measurements kept per stand and objective (#773)
+
+ADR-0012 (*What is reused by default*) decides that a measurement of the stand is
+kept on the stand's PC, outside any run folder and outside the repository, reused
+by default with the date of its measurement, refused past an age limit per kind
+that the profile gives, and checked on the plate before it is used. This section
+fixes how, for the camera calibration, the one kind kept now: a store
+(`smc/plugins/kept.py`, new), a profile section (`[kept]`), a check (pure
+functions of `camera_calibration/algorithm.py` and the plugin's `from_kept`), and
+what the recipe (#772) passes. It is additive: a module, a profile section with
+defaults, a parameter whose default keeps today's behaviour, and one side effect of
+a measurement that succeeds (it is kept). The objective offsets stay in the
+profile (ADR-0012).
+
+### 30.1 What was measured (2026-12-04, planning #773)
+
+On `main` `d874683`, the demo stand with `SampleCamera` (384 × 512, 1 µm a pixel)
+and a throwaway script (not committed). A calibration was measured with the camera
+upright (step 96 µm); the camera was then replaced by one turned by the angle
+named, and two probes of the kept step were taken, the content's shift searched
+within a window around where the kept matrix puts it (the correlation of
+`measure_shift_away_from_zero`, refined at 1/10 of a pixel the same way); the
+matrix those two shifts give (`fit`) was compared with the kept one.
+
+| Field, camera | Turn read (°) | Pixel size read (%) | Peak ratio in the window (X, Y) |
+|---|---|---|---|
+| textured plate, 0° | +0.000 | +0.000 | 20.2, 17.8 |
+| textured plate, 0.13° (a week's drift, #737) | +0.060 | +0.000 | 17.5, 20.1 |
+| textured plate, 0.4° | +0.477 | −0.003 | 17.5, 17.7 |
+| textured plate, **0.9°** (sessions 5 to 6) | **+0.955** | −0.014 | 16.9, 15.0 |
+| textured plate, −0.9° | −0.895 | −0.013 | 15.3, 13.9 |
+| two cells over a still background (#625's camera), 0°, 6 fields | −0.17 to −0.18 | −0.52 to +0.53 | 3.5 to 4.7 |
+| the same fields, **0.9°** | +1.02 to +1.08 | +0.04 to +0.09 | 3.7 to 4.7 |
+| a cell left the frame on the Y probe (3 fields) | — | — | X 3.5 to 4.6, **Y 0.79 to 1.17** |
+| no cell over a still background | — | — | 0.77, 0.68 |
+
+- **A turn of 0.9° reads 0.9 to 1.1°, on a textured field and on a sparse one**;
+  the kept calibration reads under 0.2° on both. A turn limit of 0.5° separates
+  them on the demo with a margin of 2.5 or more either side. The demo's 96-px probe
+  is the worst case: at the Ti2-E the step is a quarter of a 1200-px side, so the
+  same sub-pixel error is three times smaller in degrees.
+- **The pixel size of a sparse field reads ±0.5 %** (the still background pulls
+  the peak by 0.3 to 0.7 px on a 96-px probe). A week's drift is 0.11 % (#737); a
+  change of objective or of the magnifier lever is 50 % or more. The scale limit is
+  1.5 %.
+- **A window around the prediction needs no dense field.** The plain
+  `measure_shift` reads every probe over the still background as zero (the camera's
+  own pattern, FM-269); within the window, with zero shift excluded, two cells give
+  a peak 3.5 to 4.7 times the best one outside it. A probe that lost its cells, or
+  a field with none, gives a ratio near 1: unreadable, not a turned camera.
+- The per-probe error `|measured − expected| / |expected|` was tried and is not
+  used: on the sparse field it read 0.76 to 1.27 % with the camera upright, as much
+  as a 0.4° turn on texture. The comparison of the two matrices is the measure.
+
+### 30.2 The store — `smc/plugins/kept.py` (new)
+
+```python
+STAND_DATA_ENV = "SMC_STAND_DATA"
+
+
+class KeptRecord(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    version: Literal[1] = 1
+    kind: Literal["camera-calibration"]
+    profile: str = Field(min_length=1)
+    objective: str | None
+    measured_utc: AwareDatetime
+    run_doc: str | None
+    result: dict[str, Any]
+
+
+class KeptError(Exception):
+    def __init__(self, label: str, reason: str) -> None: ...
+
+
+def stand_data_root() -> Path: ...
+def kept_label(kind: str, profile: str, objective: str | None) -> str: ...
+def kept_path(root: Path, kind: str, profile: str, objective: str | None) -> Path: ...
+def keep(record: KeptRecord, *, root: Path | None = None) -> Path: ...
+def read_kept(
+    kind: str, *, profile: str, objective: str | None, root: Path | None = None
+) -> KeptRecord | None: ...
+```
+
+- **Where.** `stand_data_root()` is `$SMC_STAND_DATA` when it is set and not
+  blank (stripped; a blank one is no setting, FM-78), else
+  `Path.home() / ".smc" / "stand-data"`, computed at the call, never at import.
+  Outside any run folder and outside the checkout, as ADR-0012 asks. `root=None`
+  in `keep` and `read_kept` means `stand_data_root()`. **The service and the
+  expert's console must name the same folder**: the service runs as the lab
+  account (`docs/ui/service.md`), the expert may run `smc run` as another, and two
+  homes are two stores. So the service's `AppEnvironmentExtra` gains
+  `SMC_STAND_DATA=C:\smc\stand-data`, and `docs/hardware/microscope-pc-setup.md`
+  says to set it as a machine environment variable on a stand's PC.
+- **Layout.** `<root>/<profile slug>/<kind>@<objective slug>.json`. A slug keeps
+  `[A-Za-z0-9._-]` and turns every other character into `_` (`3-Plan Apo LmbdD0.25
+  40x` gives `3-Plan_Apo_LmbdD0.25_40x`); no objective (no turret) is
+  `no-objective`. The `<kind>@` prefix keeps a file name off Windows' reserved
+  names (`CON`, `NUL`). The record holds the real profile and objective: a record
+  whose `profile`, `kind` or `objective` is not the one asked (two labels with one
+  slug, a file copied by hand) is a `KeptError` (`it is of <profile>,
+  <objective>`), never another stand's calibration.
+- **`kept_label`** is `kept:<profile>/<objective or "no objective">`: what a reuse
+  names in `reused_from` and in its `assumed` line, a key and not a path (FM-50: an
+  absolute path names a user's folder, and the run document leaves the PC).
+- **`keep`** writes `record.model_dump_json(indent=2)` encoded UTF-8 through
+  `smc.run.files.write_atomically(path, data)` (FM-38, FM-24: a temporary in the
+  same folder, then `os.replace`, retried on `PermissionError`; parents made) and
+  returns the path. It replaces the record of the same kind, profile and objective:
+  **the store keeps the latest measurement only** (§30.9). Raises
+  `AtomicWriteError` (an `OSError`).
+- **`read_kept`** returns `None` when the file does not exist. A file that cannot
+  be read (`OSError`), is not UTF-8, is not JSON, does not validate as a
+  `KeptRecord` (a naive `measured_utc` included, FM-125), or names another
+  profile, kind or objective, is a `KeptError` with the label and a one-line
+  reason (a `ValidationError`'s first problem only). The result inside is the
+  caller's to validate (`CameraCalibration.model_validate`).
+
+### 30.3 The profile's limits — `[kept]` (`smc/hardware/profile.py`)
+
+```python
+class KeptSection(_Section):
+    camera_calibration_max_age_days: float = Field(14.0, gt=0.0, le=365.0)
+    camera_calibration_max_turn_deg: float = Field(0.5, gt=0.0, le=10.0)
+    camera_calibration_max_scale_pct: float = Field(1.5, gt=0.0, le=50.0)
+    measured: str = ""
+
+
+class Profile(_Section):
+    kept: KeptSection = Field(default_factory=KeptSection)
+```
+
+The names carry their kind, so a later kind adds its own fields. The three defaults
+are **assumed**: 14 days because the 10× drifted 0.13° in a week (#737) and a
+weekly visit is the stand's rhythm; 0.5° and 1.5 % from §30.1, on the demo. The
+threshold at the Ti2-E is the issue's hardware item. `profiles/nikon-ti2.toml`
+gains a `[kept]` table with the three values written out and a comment that they
+are assumed until a session measures the check there (#773); `measured` stays
+empty until then.
+
+### 30.4 The check — `camera_calibration/algorithm.py`
+
+```python
+CHECK_WINDOW_SHARE = 0.05
+
+
+def expected_shift_px(
+    matrix_um_per_px: Matrix2, dx_um: float, dy_um: float
+) -> tuple[float, float]: ...
+
+
+def check_window_px(expected_px: tuple[float, float]) -> int: ...
+
+
+def measure_shift_near(
+    reference: npt.NDArray[Any],
+    moved: npt.NDArray[Any],
+    expected_px: tuple[float, float],
+    *,
+    radius_px: int,
+    exclude_px: int = FIXED_PATTERN_EXCLUDE_PX,
+) -> AwayShift: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Drift:
+    turn_deg: float
+    scale_pct: float
+    mirrored_changed: bool
+
+
+def drift(
+    kept_rotation_deg: float,
+    kept_pixel_size_um: float,
+    kept_mirrored: bool,
+    measured: Fit,
+) -> Drift: ...
+```
+
+- **`expected_shift_px`** is the content's `(d_col, d_row)` for a stage move of
+  `(dx_um, dy_um)`: `J @ (dx, dy)` with `J = -inv(M)` (`fit`'s convention, §4.1:
+  the content moves against the stage). A matrix whose determinant is not over
+  `_MIN_DETERMINANT` in absolute value is a `ValueError`.
+- **`check_window_px`** is `max(2 * PEAK_SEPARATION_PX, ceil(CHECK_WINDOW_SHARE *
+  hypot(*expected_px)))`: 20 px on the demo's 96-px probe (5 % is 5 px there), 15
+  px on a 300-px probe; a turn of about 3° or more lands outside it.
+- **`measure_shift_near`** is `measure_shift_away_from_zero`'s correlation (the same
+  checks of the frames, normalisation, zeroed cells within `exclude_px` of zero
+  shift, refinement at `UPSAMPLE` and `response`), with the integer peak taken
+  **within `radius_px` of the expected shift** (the window wraps like the surface,
+  `_cells_near`). `peak_ratio` is that peak over the highest one **outside the
+  window** (`inf` when that is 0 and the peak is not, 1.0 when both are). A flat
+  frame gives `AwayShift(Shift(0.0, 0.0, 0.0), 1.0)`, as the away function does.
+  The refinement moves into a private helper that both functions call, with no
+  change to `measure_shift_away_from_zero`'s results (its tests stand). A window
+  that reaches the zeroed cells (`hypot(*expected_px) - radius_px <= exclude_px`) is
+  a `ValueError`.
+- **`drift`**: `turn_deg` is `measured.rotation_deg - kept_rotation_deg` wrapped
+  into `(-180, 180]` (the Ti2-E reads 178.3°: a turn across 180° is a small one);
+  `scale_pct` is `100 * (measured.pixel_size_um / kept_pixel_size_um - 1)`;
+  `mirrored_changed` is `measured.mirrored != kept_mirrored`.
+
+### 30.5 The plugin — `camera_calibration/plugin.py`
+
+```python
+class CameraCalibrationParams(PluginParams):
+    step_um: float | None = ...
+    settle_ms: float = ...
+    from_run_doc: Path | None = ...
+    from_kept: bool = Field(
+        False,
+        description=(
+            "Reuse the stand's kept calibration of the objective in place, checked "
+            "on the plate first (two probes and a return); refused when it is too "
+            "old or fails the check, and an expert then measures it again."
+        ),
+    )
+```
+
+A `model_validator(mode="after")` refuses `from_run_doc` with `from_kept`:
+`ValueError("give from_run_doc or from_kept, not both")` (FM-128), a `ParamsError`
+before anything is written. `reuses_from` does not change: `from_kept` names no
+document.
+
+**A measurement that succeeds is kept.** Once the result is built (never in a dry
+run, which cannot measure, and never for a reuse of either kind), `run` calls
+`keep` with `KeptRecord(kind="camera-calibration", profile=<profile name>,
+objective=<result.objective>, measured_utc=<now, UTC, microseconds dropped>,
+run_doc=ctx.run_doc.as_posix(), result=result.model_dump(mode="json"))`. An
+`OSError` from it does not fail the run (FM-34, FM-108: the measurement is the
+result): a WARNING names the store's file and the error, and the result is rebuilt
+(`model_validate`) with one more `assumed` line, last: `not kept for the stand
+(<strerror, else the error's class name>): a from_kept will not find it`.
+
+**`from_kept=true`**, in this order. Each refusal is a `PluginRunError` of
+`camera-calibration` whose text ends with **one next action**; `<obj>` is the
+objective in place (`no objective` without a turret), `<label>` is `kept_label`,
+`<date>` is the kept `measured_utc.date().isoformat()`.
+
+1. `read_kept("camera-calibration", profile=<profile name>, objective=<obj>)`.
+   `None`: `no camera calibration is kept for <profile> at <obj>: an expert runs
+   camera-calibration there, on a field with cells`. A `KeptError`, or a result that
+   does not validate as `CameraCalibration`: `the kept calibration at <obj> cannot
+   be read (<reason>): an expert redoes it`.
+2. The frame shape: `the kept calibration at <obj> is of a <kept h> x <kept w>
+   frame, the camera gives <h> x <w>: an expert redoes it at this binning`.
+3. The age, against `datetime.now(timezone.utc)`. Dated more than 60 s after it:
+   `the kept calibration at <obj> is dated <date>, after this PC's clock: an expert
+   redoes it`. Older than `profile.kept.camera_calibration_max_age_days`: `the kept
+   calibration at <obj> was measured <date>, <age:.1f> days ago, over the <limit:g>
+   days the profile allows: an expert redoes it`.
+4. **A dry run** stops here: nothing moves. The result (step 7) carries the line
+   `not checked on the plate: a dry run moves nothing` in place of the check's.
+5. **The check** is the measurement's loop with the kept step (`kept.step_um`) and
+   `settle_ms`: `xy.wait()`, the start, the reference frame judged by
+   `_checked_frame` before anything moves; for `+X check` then `+Y check`:
+   `ctx.raise_if_stopped()`, the move, `ctx.wait_s`, a snap, `measure_shift_near(
+   reference, frame, expected, radius_px=check_window_px(expected))` with
+   `expected = expected_shift_px(kept.matrix_um_per_px, dx, dy)`, and
+   `ctx.progress(i, 3, "+X check" | "+Y check")`. On any exception the stage is
+   left where it is with `_warn_left`'s WARNING and the exception propagates
+   (FM-88, FM-64). Then the return: `ctx.raise_if_stopped()`, `move_to_um(start)`,
+   `ctx.wait_s`, `ctx.progress(3, 3, "return")`. A probe frame with no signal is
+   then refused with the measurement's text (§4.2 step 5), the probe named
+   `+X check` or `+Y check`.
+6. **The judgement**, after the return, in this order:
+   - a probe whose `peak_ratio` is under `MIN_PEAK_RATIO` (1.5): when
+     `measure_shift_away_from_zero` on the same two frames stands out (a ratio of
+     1.5 or more) and its shift lies outside the window, the camera moved: `the
+     image moved <d:.0f> px from where the kept calibration of <date> puts it: the
+     camera was turned or changed; an expert redoes it` (`d` the distance between
+     that shift and the expected one); otherwise the field cannot tell: `the check
+     could not read this field (its peaks stand <rx:.1f> and <ry:.1f> times the
+     next, 1.5 asked): move to a field with cells and run again`;
+   - `fit(shift_x, shift_y, step_um=kept.step_um, image_shape_px=shape)` on the two
+     near shifts: a "parallel shifts" or "rigid camera" note is a refusal, `the
+     check's shifts do not fit a rigid camera (did each axis move its full
+     command?): an expert checks the stage`; the "barely correlate" note is not,
+     since the window and its ratio have judged each peak;
+   - `drift(kept.rotation_deg, kept.pixel_size_um, kept.mirrored, fitted)`: a
+     `mirrored_changed` is `the camera's image is mirrored against the kept
+     calibration of <date>: an expert redoes it`; `|turn_deg|` over the profile's
+     limit, or `|scale_pct|` over its own, is `the camera turned <turn:+.2f>° and
+     its pixel size changed <scale:+.2f> % since the kept calibration of <date>
+     (<max turn:g>° and <max scale:g> % allowed): an expert redoes it`.
+7. **The result** is the kept calibration, through `CameraCalibration.model_validate`
+   (never `model_copy`), with `reused_from = <label>`, `return_error_um = None`, and
+   `assumed` the kept result's lines, then `_REUSE_LINE` with `where` the label and
+   `when` `measured_utc.isoformat(timespec="seconds")` (so that
+   `measured_of_a_reuse` reads it, and a later `from_run_doc` of this run keeps the
+   measurement's date, #735), then `checked on the plate: turned <turn:+.2f>°,
+   pixel size <scale:+.2f> % since measured (<max turn:g>° and <max scale:g> %
+   allowed)`. The kept calibration, not the check's matrix, is the result: it was
+   measured on a field an expert chose; the check says only that it still holds.
+
+Every text above stays under 160 characters with the Ti2-E's longest objective
+label (FM-205), except a `<reason>` of step 1, which is cut to 60 characters with
+`…`: the full reason goes to the WARNING the refusal logs.
+
+### 30.6 The recipe (#772)
+
+The recipe's camera-calibration step passes `from_kept=true`. Whichever of the two
+issues, #772 or #773, merges second writes that line.
+
+### 30.7 Tests
+
+- `tests/conftest.py` (edit): an autouse fixture sets `SMC_STAND_DATA` to a folder
+  of the test's own, so that no test writes in the developer's home.
+- `tests/unit/test_kept_measurements.py` (new): the store, with no stand.
+- `tests/unit/test_camera_calibration_check.py` (new): §30.4 on synthetic frames.
+- `tests/unit/test_profile.py` (edit): `[kept]`'s defaults and bounds, the Ti2-E's.
+- `tests/test_camera_calibration_kept_demo.py` (new): §30.5 on
+  `demo_microscope_with_sample`; the sparse field is #625's still background, in a
+  small camera class of the module's own.
+
+**Failure modes**: FM-21, FM-24, FM-34, FM-38, FM-50, FM-64, FM-78, FM-85, FM-88,
+FM-108, FM-120, FM-125, FM-128, FM-205, FM-222, FM-269, FM-288.
+
+### 30.8 Not verified (for the owner)
+
+At the Ti2-E: the check on the kept 10× and 40× calibrations, on a field of cells
+and on a sparse one (2 cells a field at the 40×), the turn and the scale it reads
+for a kept calibration that still holds, and whether 0.5° and 1.5 % are right
+there; its time (two probes and a return, as a calibration: 4.4 s at the 10× in
+session 7); and `SMC_STAND_DATA` set for both the service's account and the
+expert's.
+
+### 30.9 Not here
+
+A history of kept measurements (the drift over months), a command that lists what
+is kept, the bench's Stand screen offering the kept calibration, and the tool's
+display of its age (#782) are later issues. A calibration that finds its own field
+is #774.
