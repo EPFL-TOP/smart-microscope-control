@@ -1,17 +1,20 @@
 """The first recipe: from the plate on the stage to the position list loaded in NIS-Elements (m5 §28.3, ADR-0012).
 
 Session 7's chain at the Ti2-E (#737), in the order it proved: the stand, the plate and the
-wells clicked, the registration at the 10x from the wells clicked at the holder's estimates,
-the turn to the 40x and its own calibration, the fields, the scan with the cells counted as
-it goes, the density, the route, the report and the list for NIS. Its three stops are the
-operator's (the owner, 2026-12-04): the plate on the stage and the wells clicked, the focus by
-eye at the 10x, the focus by eye at the 40x. Each is counted in the timeline; #775 and #777
-remove the focus stops by making their steps good. It is the **baseline** (#733): the plugins
-as they are, so that each later issue of the build is measured against its minutes.
+wells clicked, the registration at the 10x, the turn to the 40x and its own calibration, the
+fields, the scan with the cells counted as it goes, the density, the route, the report and the
+list for NIS. Its three stops are the operator's (the owner, 2026-12-04): the plate on the
+stage and the wells clicked, the focus by eye at the 10x, the focus by eye at the 40x. Each is
+counted in the timeline; #777 removes the focus stops by making their steps good (#775 chooses
+the registration's wells but does not focus, m3 §33.8). It is the **baseline** (#733): the
+plugins as they are, so that each later issue of the build is measured against its minutes.
 
 The objectives are the profile's ``[recipe]`` (D5); the calibrations are the stand's kept ones
-(``from_kept``, m3 §30.6, D4); the registration's references are the wells clicked at the
-holder's estimates (D3, ``registration_refs``). Pure: nothing here runs, moves or reads a file.
+(``from_kept``, m3 §30.6, D4). **The registration's wells are smc's** in a real run (m5 §28.2
+D3, m3 §33): ``plate-walls`` gets the plate and its orientation and chooses the wells from the
+holder's estimate, and the wells clicked are the wells scanned only. A dry run measures
+nothing, so it keeps ``plate-registration`` with the wells clicked at the holder's estimates
+(``registration_refs``). Pure: nothing here runs, moves or reads a file.
 """
 
 from __future__ import annotations
@@ -173,14 +176,16 @@ def _scanned(facts: RecipeFacts) -> str | None:
 
 
 def registration_refs(facts: RecipeFacts) -> tuple[WellRef, ...] | str:
-    """The references ``plate-walls`` gets: the wells clicked, at the holder's estimates (m5 §28.2 D3).
+    """The references a **dry run's** ``plate-registration`` gets: the wells clicked, at the holder's estimates (m5 §28.2 D3).
 
+    A real run no longer takes them: ``plate-walls`` chooses its wells (m3 §33). A dry run
+    measures nothing, so it keeps this and the page shows the registration it would make.
     The first ``MAX_REFS`` wells of the page's selection, in click order, each at its centre in
     ``holder_estimate`` of the page's plate and orientation: session 7 recorded its references
     there without centring, 110 to 190 µm from the registered centres. One well clicked gets a
     second reference, the well of ``reachable_corners`` whose estimated centre is farthest from
     it (ties: the first listed), when it is another well: two wells far apart pin the rotation.
-    #775 replaces this with smc's own choice. A ``str`` is the refusal, with what to do.
+    A ``str`` is the refusal, with what to do.
     """
     if facts.holder_centre_um is None:
         return NO_HOLDER
@@ -219,7 +224,20 @@ def registration_refs(facts: RecipeFacts) -> tuple[WellRef, ...] | str:
 
 
 def _walls_pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
-    """``plate``, ``refs`` and ``orientation``, dumped as the page's ``_walls_pairs`` dumps them."""
+    """What the registration step runs with (m3 §33.7).
+
+    A real run: ``plate`` and ``orientation`` and **no ``refs``**, so that ``plate-walls``
+    chooses the wells from the holder's estimate; it needs the holder and the plate, which
+    are refused here with what to do, before anything runs. A dry run measures nothing:
+    ``plate``, ``refs`` at the holder's estimates of the wells clicked, and ``orientation``,
+    dumped as the page's ``_walls_pairs`` dumps them, for ``plate-registration``.
+    """
+    if not facts.dry_run:
+        if facts.holder_centre_um is None:
+            return NO_HOLDER
+        if facts.plate is None:
+            return NO_PLATE
+        return (f"plate={facts.plate}", f"orientation={facts.orientation}")
     refs = registration_refs(facts)
     if isinstance(refs, str):
         return refs
@@ -288,6 +306,8 @@ PLATE_TO_NIS = Recipe(
             _calibrated_at_register,
             reuses="the stand's kept camera calibration, checked on the plate",
         ),
+        # The wells of the registration are smc's in a real run (m3 §33): the wells clicked are
+        # the wells scanned. A dry run keeps the clicked wells as references (D9).
         Step(
             "register",
             lambda f: "The plate registered",

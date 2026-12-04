@@ -532,6 +532,8 @@ CASES: dict[str, list[dict[str, Any]]] = {
             "orientation": "turned-180",
             "settle_ms": 30.0,
             "save_frames": False,
+            "wells_to_measure": 4,
+            "spare_wells": 1,
         }
     ],
     "report": [{"max_cells_drawn_per_well": 500}],

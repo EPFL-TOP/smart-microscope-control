@@ -64,8 +64,10 @@ __all__ = [
     "AUTOFOCUS_LEFT_OFF",
     "AUTOFOCUS_OFF_LINE",
     "KEPT_WALK_FRAMES",
+    "NO_LIMITS_LINE",
     "SwitchOff",
     "WallWalk",
+    "WellRefused",
     "Where",
     "check_calibration",
     "check_frame",
@@ -83,7 +85,9 @@ __all__ = [
 #: own bound): the walls' directions cannot be turned into pixels.
 _MIN_DETERMINANT = 1e-12
 _NO_OBJECTIVE = "an unknown objective"
-_NO_LIMITS_LINE = (
+#: Public since m3 §33: ``plate-walls`` says it too when it chooses the wells with no travel
+#: to choose them inside.
+NO_LIMITS_LINE = (
     "the stage reports no soft limits, so the frames' moves were not checked "
     "against any travel"
 )
@@ -119,6 +123,11 @@ class WallWalk:
     where the well's name goes: what to check differs by tool (a registration
     asks whether the stage was in the well when it was recorded, the offsets of
     another objective whether it images the wall as the first one did).
+
+    ``pass_over`` is set by a tool that has another well to try (``plate-walls``
+    choosing its wells, m3 §33): the five refusals that are *a well's* are then raised
+    as ``WellRefused``, which the tool catches. It is ``False`` for the others, which
+    raise the plain ``PluginRunError`` they always raised.
     """
 
     stage: str
@@ -133,6 +142,50 @@ class WallWalk:
     folder: Path | None
     folder_text: str | None
     no_wall_hint: str
+    pass_over: bool = False
+
+
+class WellRefused(PluginRunError):  # noqa: N818 (the name is fixed by m3 §33.4; it reads as a refusal)
+    """A refusal that is the well's: another well may do (m3 §33.4).
+
+    It is a ``PluginRunError``, so the text is as it was and a caller that catches the
+    base class is unchanged. ``why`` is one of the five short reasons (``no wall on the
+    +X side``, ``wall lost on the -Y side``, ``walls do not make a circle``,
+    ``measures 6900 µm across``, ``wall points off a circle``); only a tool that
+    chooses its wells tells it from a refusal that ends the run: a move the layer
+    refused, a frame of another shape, a halt, a stop. It never leaves ``run``: the run
+    document keeps an error as ``<Type>: <message>`` and the plate page prints it, so
+    the tool catches it inside its loop, and what ends a run is a plain
+    ``PluginRunError``.
+    """
+
+    def __init__(self, plugin: str, reason: str, *, well: str, why: str) -> None:
+        super().__init__(plugin, reason)
+        self.well = well
+        self.why = why
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # A keyword-only argument cannot be given to the class by pickle: a function
+        # does it, as the layer's errors do (``smc.plugins.errors``).
+        return (_rebuild_well_refused, (self.plugin, self.reason, self.well, self.why))
+
+
+def _rebuild_well_refused(plugin: str, reason: str, well: str, why: str) -> WellRefused:
+    """What ``WellRefused.__reduce__`` calls to build the error again in another process."""
+    return WellRefused(plugin, reason, well=well, why=why)
+
+
+def _refusal(walk: WallWalk, well: str, text: str, why: str) -> PluginRunError:
+    """The refusal of a well's measurement: a ``WellRefused`` when the tool passes wells over, else the plain error it always was.
+
+    The text is the same either way, so ``objective-offsets`` and ``plate-check``, which
+    share ``measure_well``, raise what they raised, with the type the run document keeps
+    (``PluginRunError: ...``). The caller raises the result, outside any handler of the
+    error it stands for (FM-98).
+    """
+    if walk.pass_over:
+        return WellRefused(walk.stage, text, well=well, why=why)
+    return PluginRunError(walk.stage, text)
 
 
 class Where:
@@ -273,7 +326,7 @@ def check_soft_limits(
     """
     limits = xy.limits_um()
     if limits is None:
-        return [_NO_LIMITS_LINE]
+        return [NO_LIMITS_LINE]
     x_limits, y_limits = limits
     for ref in refs:
         for side in SIDES:
@@ -486,26 +539,30 @@ def measure_well(
         problem = f"{well}'s walls do not fit a circle: {exc}"
     if problem:
         # Raised outside the handler: nothing here keeps the fit's error (FM-98).
-        raise PluginRunError(walk.stage, problem)
+        raise _refusal(walk, well, problem, "walls do not make a circle")
 
     nominal_um = 2.0 * walk.radius_um
     size_error = fit.diameter_um / nominal_um - 1.0
     seen_at = ", ".join(f"{w.side} ({w.x_um:.0f}, {w.y_um:.0f})" for w in wall_frames)
     if abs(size_error) > DIAMETER_TOLERANCE:
-        raise PluginRunError(
-            walk.stage,
+        raise _refusal(
+            walk,
+            well,
             f"{well} measures {fit.diameter_um:.0f} µm across and the {walk.plate} "
             f"plate's wells {nominal_um:.0f} µm: is it the right plate type? Its "
             f"walls were imaged at {seen_at} µm",
+            f"measures {fit.diameter_um:.0f} µm across",
         )
     bound_um = MAX_RMS_FRACTION * walk.radius_um
     if fit.rms_um > bound_um:
-        raise PluginRunError(
-            walk.stage,
+        raise _refusal(
+            walk,
+            well,
             f"{well}'s wall points lie {fit.rms_um:.3g} µm from a circle on average, "
             f"more than {bound_um:.3g} µm: a frame may show something else than the "
             "wall (a bubble, a scratch, a label); look at its frames, imaged at "
             f"{seen_at} µm",
+            "wall points off a circle",
         )
     return (
         WellFit(
@@ -604,13 +661,15 @@ def _measure_side(
         kept = _keep_walk(walk, well, side, held, frames)
         held.clear()
         # Raised here, outside any handler: `_save` kept strings only (FM-98).
-        raise PluginRunError(
-            walk.stage,
+        raise _refusal(
+            walk,
+            well,
             f"no wall found on {well}'s {side} side in {frames} frames, from "
             f"{walk.radius_um - walk.search_um:.0f} to "
             f"{walk.radius_um + walk.search_um:.0f} µm out of the recorded centre "
             f"({recorded[0] + 0.0:.1f}, {recorded[1] + 0.0:.1f}) µm{first_side}; "
             f"the frame at the nominal wall {shown}{kept}: {hint}",
+            f"no wall on the {side} side",
         )
 
     ctx.raise_if_stopped()
@@ -642,13 +701,15 @@ def _measure_side(
             else _showed(frame, outward, walk)
         )
         kept = _keep_seen_and_lost(walk, well, side, seen, (frame, at, found))
-        raise PluginRunError(
-            walk.stage,
+        raise _refusal(
+            walk,
+            well,
             f"the wall of {well}'s {side} side was lost in the frame centred on it "
             f"at ({at[0] + 0.0:.1f}, {at[1] + 0.0:.1f}) µm: the walk saw it "
             f"{found + 0.0:.0f} µm out of the recorded centre, and the centred "
             f"frame {shown}{kept}; a bubble or a speck at the wall may end a frame "
             "as the plastic does: another well may have none",
+            f"wall lost on the {side} side",
         )
 
     file = _save(
