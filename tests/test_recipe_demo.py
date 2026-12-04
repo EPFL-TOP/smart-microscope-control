@@ -34,7 +34,9 @@ from smc.hardware.profile import Profile
 from smc.plugins import load, parse_params, run_plugin
 from smc.plugins.kept import kept_path, stand_data_root
 from smc.plugins.nis_export.format import decode
+from smc.plugins.scan import plugin as scan_plugin
 from smc.plugins.slots import (
+    FocusAnchor,
     NisExportResult,
     PlateResult,
     RouteResult,
@@ -259,6 +261,43 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
         s.key for s in PLATE_TO_NIS.steps
     ]
     assert printed[-1].endswith(" min, 3 operator actions")
+
+
+def test_a_well_the_forty_scan_did_not_anchor_is_named_on_the_last_line(
+    make_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # At the Ti2-E the likely case (#777's review): the anchors' sweeps of B3 find no plane,
+    # B3 is not scanned (D23), and the scan, so the recipe, still ends done with a list of B2
+    # alone. The last line says which well is missing, in the scan's own words.
+    real = scan_plugin.anchor_well
+
+    def flat_in_b3(well: str, *args: Any, **kwargs: Any) -> FocusAnchor:
+        if well != "B3":
+            return real(well, *args, **kwargs)
+        state = kwargs["state"]
+        anchor = FocusAnchor(
+            well=well, source="none", anchor_um=None, tries=(), duration_s=0.0
+        )
+        state.anchors[well] = anchor
+        return anchor
+
+    monkeypatch.setattr(scan_plugin, "anchor_well", flat_in_b3)
+    page = make_page()
+    _to_the_focus_at_the_forty(page)
+
+    outcome = _click(page)
+
+    doc = RunDocument.load(page.run_doc)
+    exported = NisExportResult.model_validate(doc.stages["nis-export"].result)
+    file = page.run_doc.parent / exported.file
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    assert outcome.endswith(
+        f" min, 3 operator actions: {file}; left out of the list: B3: no sweep near "
+        "its centre found a peak (0 tried), and the operator focused in B2: the well "
+        "was not scanned"
+    ), outcome
+    routed = RouteResult.model_validate(doc.stages["route"].result)
+    assert {stop.well for stop in routed.positions} == {"B2"}
 
 
 def _recipe_times() -> ModuleType:

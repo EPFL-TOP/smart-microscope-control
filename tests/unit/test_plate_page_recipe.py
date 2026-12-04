@@ -36,7 +36,13 @@ from smc.hardware.profile import (
 from smc.plugins import PluginRunError
 from smc.plugins.api import PluginParams, PluginResult, RunContext
 from smc.plugins.registry import GROUP
-from smc.plugins.slots import CameraCalibration, holder_estimate, well_geometry
+from smc.plugins.slots import (
+    CameraCalibration,
+    FocusAnchor,
+    FocusMapUse,
+    holder_estimate,
+    well_geometry,
+)
 from smc.recipes import (
     Ask,
     Connect,
@@ -1272,6 +1278,63 @@ def test_a_kept_map_is_not_compared_with_a_last_scan_at_another_objective(
     assert _click(page, probe).startswith("Run the recipe: done in ")
 
 
+def test_a_well_the_map_scan_left_out_is_named_on_the_recipes_last_line(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # A 40x scan that anchored B3 ``none`` (D23) leaves it out and still ends done: the NIS
+    # list holds B2 only, and the operator reads it at the end, in the scan's own words
+    # (#777's review), never only in the scan step's event.
+    page = make_page()
+    then = datetime(2026, 12, 4, 10, 0, tzinfo=timezone.utc)
+    used = FocusMapUse(
+        run_doc="run.focus-map.json",
+        scan_attempt="ten",
+        measured="2026-12-04 09:00:00 UTC",
+        start_anchor_um=0.5,
+        anchors=(
+            FocusAnchor(
+                well="B2", source="start", anchor_um=0.5, tries=(), duration_s=1.0
+            ),
+            FocusAnchor(
+                well="B3", source="none", anchor_um=None, tries=(), duration_s=1.0
+            ),
+        ),
+        start_well="B2",
+    )
+    write_stage(
+        run_doc,
+        StageRecord(
+            plugin="scan",
+            provides="scan",
+            attempt="forty",
+            status=StageStatus.done,
+            started_utc=then,
+            finished_utc=then,
+            profile="demo",
+            dry_run=False,
+            smc_version="0",
+            params={},
+            result={"objective": FORTY, "focus_map": used.model_dump(mode="json")},
+        ),
+    )
+    left = (
+        "left out of the list: B3: no sweep near its centre found a peak (0 tried), "
+        "and the operator focused in B2: the well was not scanned"
+    )
+
+    outcome = _click(page, _probe(lambda f: None))
+
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    assert outcome.endswith(f" operator actions: the list for NIS-Elements; {left}"), (
+        outcome
+    )
+    # A click after the end says it again: the list is the same list.
+    assert _click(page, _probe(lambda f: None)) == (
+        f"Run the recipe: done: the list for NIS-Elements; {left}; a new plate needs a "
+        "new run document"
+    )
+
+
 def test_the_lock_fact_is_false_on_a_read_that_fails_and_logged_once(
     make_page: Callable[..., PlatePage],
     monkeypatch: pytest.MonkeyPatch,
@@ -1366,7 +1429,7 @@ def test_an_engage_that_does_not_lock_fails_with_the_one_thing_to_do(
     )
     assert outcome == f"Run the recipe stopped at The lock: {text}"
     assert _engage_end(run_doc) == ("failed", text)
-    assert seen == ["autofocus"]
+    assert seen == ["engage"]
 
 
 @pytest.mark.parametrize("stopped", [True, False], ids=["stop-pressed", "no-stop"])

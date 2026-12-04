@@ -1144,7 +1144,9 @@ Live, the Z buttons and the map are yours:
 
 After the third it runs to the list without stopping, and the strip ends `Run the recipe: done in
 <m> min, <n> operator actions: <the list's file>`. A well whose anchor found no plane near its
-centre is **not scanned**, and the scan's line says which (a question to you instead is
+centre is **not scanned** and is not in the list: the strip's last line then ends `; left out
+of the list: B3: no sweep near its centre found a peak (3 tried), and the operator focused in B2:
+the well was not scanned`, the scan's own words for each such well (a question to you instead is
 [#804](https://github.com/EPFL-TOP/smart-microscope-control/issues/804)'s); the profile's
 `[suggest.scan] focus_range_um` widens how far the anchors look.
 

@@ -104,10 +104,12 @@ from smc.plugins.presets import (
     PresetFile,
 )
 from smc.plugins.runner import reachable_checkpoint
+from smc.plugins.scan.map_focus import wells_not_scanned
 from smc.plugins.scan_plan.plugin import ScanPlanParams
 from smc.plugins.slots import (
     CameraCalibration,
     Cell,
+    FocusMapUse,
     PlateResult,
     ScanPlanResult,
     WellGeometry,
@@ -1044,6 +1046,34 @@ def _holds_a_locked_frame(record: StageRecord) -> bool:
         and frame.get("cell_focus") is None
         for frame in frames
     )
+
+
+def _left_out_of_the_list(doc: RunDocument) -> str:
+    """What the recipe's last line adds for the wells the last scan did not scan, or ``""`` (#777's review).
+
+    A map scan that anchors a well ``none`` (D23: the operator did not focus there and no
+    sweep found a plane) leaves it out and still ends ``done``, and so does the recipe: the NIS
+    list then holds fewer wells than were clicked. The scan's own line for each such well goes
+    on the recipe's last line, so that the operator does not have to find it in the scan's
+    timeline event. Only the record's ``focus_map`` is read, not the whole ``ScanResult`` (a
+    scan of thousands of frames, as ``_holds_a_locked_frame``); a ``focus_map`` that does not
+    validate says nothing here, as a scan that did not use the map does.
+    """
+    record = doc.stages.get("scan")
+    used = (
+        None
+        if record is None or record.result is None
+        else record.result.get("focus_map")
+    )
+    if used is None:
+        return ""
+    try:
+        lines = wells_not_scanned(FocusMapUse.model_validate(used))
+    except ValidationError:
+        return ""
+    if not lines:
+        return ""
+    return f"; left out of the list: {'; '.join(lines)}"
 
 
 def _read_calibration(path: str, *, profile: str, dry_run: bool) -> CalibrationRead:
@@ -4490,7 +4520,8 @@ class StandSession:
             return self._recipe_end(
                 recipe,
                 at,
-                f"done: {self._export_file(doc)}; a new plate needs a new run document",
+                f"done: {self._export_file(doc)}{_left_out_of_the_list(doc)}; a new "
+                "plate needs a new run document",
             )
         dropped = self._recipe_drops_a_checkpoint(recipe, start, doc)
         if dropped is not None:
@@ -4619,7 +4650,9 @@ class StandSession:
             f"{facts.register_objective or 'the registration objective'} by hand, then "
             f"press {RUN_THE_RECIPE}"
         )
-        self._begin_tool("autofocus", event)
+        # The activity's name is the action's, as at a ``Turn``: the strip and STOP name what
+        # the timeline names (#777's review).
+        self._begin_tool(action_name(Engage()), event)
         try:
             done = drive.engage_autofocus(self._stand())
         except Exception as exc:
@@ -5211,13 +5244,17 @@ class StandSession:
     def _recipe_done(
         self, recipe: Recipe, at: _RecipeAt, timeline: RecipeTimeline | None
     ) -> str:
-        """Every step ended ``done`` in this click: the minutes, the operator's actions and the file (ADR-0012)."""
+        """Every step ended ``done`` in this click: the minutes, the operator's actions, the file and the wells it leaves out (ADR-0012)."""
         summary = None if timeline is None else timeline_summary(timeline)
         minutes = 0.0 if summary is None else (summary.total_minutes or 0.0)
         actions = 0 if summary is None else summary.operator_actions
-        file = self._export_file(self.document()[0])
+        doc = self.document()[0]
+        file = self._export_file(doc)
         return self._recipe_end(
-            recipe, at, f"done in {minutes:.1f} min, {actions} operator actions: {file}"
+            recipe,
+            at,
+            f"done in {minutes:.1f} min, {actions} operator actions: {file}"
+            f"{_left_out_of_the_list(doc)}",
         )
 
     def _recipe_end(self, recipe: Recipe, at: _RecipeAt, text: str) -> str:

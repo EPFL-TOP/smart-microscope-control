@@ -107,6 +107,7 @@ __all__ = [
     "anchor_well",
     "focus_field",
     "prepare_map",
+    "wells_not_scanned",
 ]
 
 _NAME = "scan"
@@ -296,6 +297,21 @@ def _why(anchor: FocusAnchor, place: str) -> str:
     return (
         f"no sweep near {place} could run ({tried} tried, the first: "
         f"{anchor.tries[0].error})"
+    )
+
+
+def wells_not_scanned(use: FocusMapUse) -> tuple[str, ...]:
+    """The line of each well ``use`` anchored ``none``, in scan order: the scan's own words (D23).
+
+    The recipe's last line names them (#777's review): a scan that leaves a well out still
+    ends ``done``, and the NIS list then holds fewer wells than were clicked. These are the
+    words of the well's WARNING and its line in ``assumed``, so the operator reads at the end
+    what the scan said as it went.
+    """
+    return tuple(
+        _anchor_line(anchor, use.start_well)
+        for anchor in use.anchors
+        if anchor.source == "none"
     )
 
 
