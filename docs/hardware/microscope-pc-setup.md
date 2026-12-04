@@ -65,6 +65,24 @@ file; without it a redirected `smc doctor` crashes on Windows (#42). Set it
 per terminal, not machine-wide: other Python tools on a shared PC may rely
 on the old behaviour.
 
+### The stand's kept measurements
+
+A camera calibration that succeeds is kept on the PC, one per objective, and the
+operator's tool reuses it (ADR-0012, [`camera-calibration`](../plugins/camera-calibration.md#the-stands-kept-calibration)).
+The store is the folder `SMC_STAND_DATA` names, else the account's own
+`~\.smc\stand-data`. On a stand's PC set it **machine-wide**, once, from an
+administrator's command prompt, so that every account (the service's and the
+expert's) keeps and reads the same store:
+
+```bat
+mkdir C:\smc\stand-data
+setx SMC_STAND_DATA C:\smc\stand-data /M
+```
+
+`setx` reaches terminals opened after it, not the one it ran in; the service names
+the folder itself ([the service](../ui/service.md)). Every account that runs smc must
+be able to write the folder. Unlike `PYTHONUTF8`, it touches no other tool.
+
 ### If a Micro-Manager GUI (MMStudio) is already installed
 
 The Zeiss PC has one. Its **device-interface version (DIV)** must match

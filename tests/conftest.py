@@ -75,6 +75,45 @@ def no_model_server_in_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("SMC_MODEL_TIMEOUT_S", raising=False)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def stand_data_never_in_the_home(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[Path]:
+    """``SMC_STAND_DATA`` is a folder of the session's own before any fixture runs (m3 §30.7).
+
+    The function-scoped fixture below runs after every module-scoped fixture, and
+    twelve modules calibrate the camera inside one (a ``documents`` fixture): their
+    keeps landed in ``~/.smc/stand-data`` on the developer's machine, and on a
+    stand's PC, where the variable is set machine-wide, they would land in the
+    stand's own store. An autouse session fixture is set up first of all.
+    """
+    root = tmp_path_factory.mktemp("stand-data-session")
+    patch = pytest.MonkeyPatch()
+    patch.setenv("SMC_STAND_DATA", str(root))
+    try:
+        yield root
+    finally:
+        patch.undo()
+
+
+@pytest.fixture(autouse=True)
+def stand_data_in_a_folder_of_the_test(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> Path:
+    """``SMC_STAND_DATA`` is a folder of the test's own in every test (m3 §30.7).
+
+    A camera calibration that succeeds is kept in the stand's store, which is
+    ``~/.smc/stand-data`` when the variable is unset: without this, every
+    calibration test would write in the developer's home and on CI, and a test
+    that reads the store would read what another test, or the developer's own
+    stand, kept there. A test that needs the store's folder asks for this
+    fixture by name.
+    """
+    root = tmp_path_factory.mktemp("stand-data")
+    monkeypatch.setenv("SMC_STAND_DATA", str(root))
+    return root
+
+
 @pytest.fixture(autouse=True)
 def no_stand_read_outlives_its_test() -> Iterator[None]:
     """A background stand read ends before the next test starts (m3 §15.4, #333).

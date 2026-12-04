@@ -43,6 +43,7 @@ outside them.
 smc run camera-calibration -p <profile> --run-doc run.json
 smc run camera-calibration -p <profile> --run-doc run.json --param step_um=80
 smc run camera-calibration -p <profile> --run-doc run.json --param from_run_doc=earlier.json
+smc run camera-calibration -p <profile> --run-doc run.json --param from_kept=true
 ```
 
 | Parameter | Default | Meaning |
@@ -50,6 +51,7 @@ smc run camera-calibration -p <profile> --run-doc run.json --param from_run_doc=
 | `step_um` | a quarter of the smaller side of the frame, from the camera's pixel size; 50 µm when the camera reports none | The probe distance, at most 2000 µm (a larger default is capped to it). Far enough for a precise shift, and well inside half the frame (below). On a **periodic** target, a grid slide or a stage micrometer, give a step under half the period (below). |
 | `settle_ms` | 0 | A wait after each move, before the frame: for a stage that rings. |
 | `from_run_doc` | none | Reuse the calibration in another run document, never the one `--run-doc` names. Nothing moves. |
+| `from_kept` | `false` | Reuse the stand's kept calibration of the objective in place, once a check on the plate (two probes of its step and a return) says it still holds ([below](#the-stands-kept-calibration)). Not with `from_run_doc`. |
 
 The sequence is a reference frame, a move in +X, a frame, a move in +Y, a frame,
 the return to the start, and a last frame that checks the return. Progress is
@@ -426,6 +428,89 @@ places its tiles with the copied matrix. Reuse a calibration only for the same
 objective with the lever and the camera setting as they were, and measure again
 after changing either (the profile's pixel sizes are for a fixed value of both:
 FM-103).
+
+## The stand's kept calibration
+
+A run folder is per plate, and the operator's tool cannot ask which document holds
+yesterday's calibration. So **every calibration that succeeds is also kept on the
+stand's PC** (ADR-0012, [m3 §30](../design/m3-plugins.md)), and `from_kept=true`
+reuses it with the date of its measurement, once it is young enough and a short check
+on the plate says the camera has not moved since. A dry run, a refusal and a reuse of
+either kind keep nothing.
+
+**Where.** One JSON file per profile and objective, the latest measurement only:
+`<store>/<profile>/camera-calibration@<objective>.json`, every character of the names
+outside `A-Z a-z 0-9 . _ -` written `_` (`nikon-ti2/camera-calibration@3-Plan_Apo_LmbdD0.25_40x.json`;
+`no-objective` without a turret). The store is the folder the environment variable
+**`SMC_STAND_DATA`** names, or `~/.smc/stand-data` when it is unset or blank: outside any
+run folder and outside the checkout. The bench's service and an expert's console may run
+under two Windows accounts, and two homes are two stores, so a stand's PC sets it for both
+([the service](../ui/service.md), [the PC's setup](../hardware/microscope-pc-setup.md)). The
+record names its profile, objective, the time of the measurement (UTC, to the second) and
+the run document that measured it; the run document of a reuse names only the label
+`kept:<profile>/<objective>`, never a path. A record is written whole or not at all; one
+that cannot be read, is not UTF-8 or JSON, is of another profile or objective, or is
+dated without a time zone is refused, never used.
+
+**A keep that fails does not fail the measurement.** The calibration is still the run's
+result, a WARNING names the store's file and the error, and its last `assumed` line says
+`not kept for the stand (<the OS's words>): a from_kept will not find it`. Set
+`SMC_STAND_DATA` to a folder the account can write, and measure again.
+
+**The reuse**, in this order; each refusal ends with the one next action:
+
+1. **Something is kept** for this profile at the objective in place, and it reads.
+   `no camera calibration is kept for nikon-ti2 at 2-Plan Fluor 10x: an expert runs
+   camera-calibration there, on a field with cells`, or `the kept calibration at ...
+   cannot be read (<reason, at most 60 characters>): an expert redoes it` (the WARNING
+   has the whole reason).
+2. **The frame shape** is the camera's: `... is of a 1412 x 1412 frame, the camera
+   gives 706 x 706: an expert redoes it at this binning`.
+3. **Its age** is within the profile's `[kept] camera_calibration_max_age_days` (14 by
+   default): `... was measured 2026-11-20, 15.0 days ago, over the 14 days the profile
+   allows: an expert redoes it`. A record dated more than a minute after the PC's clock
+   is refused too.
+4. **A dry run stops here**: nothing moves, and the result says `not checked on the
+   plate: a dry run moves nothing`.
+5. **The check**: the stage is waited for, a reference frame, a move of the kept
+   `step_um` in +X, a frame, one in +Y, a frame, and the return (progress `1/3 +X check`,
+   `2/3 +Y check`, `3/3 return`), with `settle_ms` after each move. It is the
+   measurement's loop: a stop or a fault leaves the stage where it is with a WARNING, and
+   the return runs before anything is judged. In each probe frame the peak of the
+   correlation is looked for **in a window around where the kept calibration puts the
+   content** (20 px, or 5 % of the probe when longer), so two cells over the camera's own
+   pattern are enough: the plain correlation reads such a field as a stage that did not
+   move. The two shifts give a matrix, which is compared with the kept one.
+6. **The judgement**: a probe whose peak does not stand 1.5 times over the best one
+   outside the window is either `the image moved 50 px from where the kept calibration of
+   2026-12-04 puts it: the camera was turned or changed; an expert redoes it` (a clear
+   peak lies outside the window) or `the check could not read this field (its peaks stand
+   0.8 and 0.7 times the next, 1.5 asked): move to a field with cells and run again`.
+   Then a turn over `camera_calibration_max_turn_deg` (0.5°) or a change of pixel size
+   over `camera_calibration_max_scale_pct` (1.5 %) is `the camera turned +0.95° and its
+   pixel size changed -0.01 % since the kept calibration of 2026-12-04 (0.5° and 1.5 %
+   allowed): an expert redoes it`; a mirrored image and shifts that are no rigid
+   camera's are refused as well. A kept step too short for the window to clear zero
+   shift (under about 32 px), or over the 2000 µm of the largest probe (a hand-edited
+   record), is refused before anything moves. When a probe's readback is the start
+   (a stage that accepted the move and went nowhere), a refusal of the field says so
+   first, with the measurement's words (`the stage read its start after the +X check
+   ...: check the stage`). An account with no home folder and no `SMC_STAND_DATA` is
+   told to set it.
+7. **The result is the kept calibration**, not the check's matrix: it was measured on a
+   field an expert chose, and the check says only that it holds. `reused_from` is the
+   label, `return_error_um` is null, and `assumed` ends with `camera calibration reused
+   from kept:<profile>/<objective>, measured <time>` (so that a later `from_run_doc` of
+   this run keeps the measurement's date, as above) and `checked on the plate: turned
+   +0.00°, pixel size +0.00 % since measured (0.5° and 1.5 % allowed)`.
+
+What the check read on the demo stand (m3 §30.1, measured again on this code): a camera
+left as it was reads +0.00° on a textured field and -0.18° with ±0.47 % on two cells over
+the camera's own pattern; a camera turned by +0.9° reads +0.95° (textured) and +1.02 to
++1.08° (two cells); turned by -0.9° it reads -0.90° on texture but only **-0.54°** on two
+cells, where the sparse field's own bias of -0.18° eats into the margin over 0.5°. The
+three limits are **assumed** until a session measures the check at the Ti2-E
+(`profiles/nikon-ti2.toml`'s `[kept]`, #773).
 
 ## The page's own documents, one per turret position
 
