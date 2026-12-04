@@ -58,6 +58,7 @@ from smc.plugins.geometry import Matrix2
 
 __all__ = [
     "BARELY_CORRELATE_NOTE",
+    "CHECK_WINDOW_SHARE",
     "DEFAULT_STEP_FRACTION",
     "FALLBACK_STEP_UM",
     "FIXED_PATTERN_EXCLUDE_PX",
@@ -74,12 +75,17 @@ __all__ = [
     "SMALL_STEP_FRACTION",
     "UPSAMPLE",
     "AwayShift",
+    "Drift",
     "Fit",
     "Shift",
     "carries_signal",
+    "check_window_px",
+    "drift",
+    "expected_shift_px",
     "fit",
     "measure_shift",
     "measure_shift_away_from_zero",
+    "measure_shift_near",
     "precision_reasons",
     "reads_the_fixed_pattern",
     "shifts_of_a_rigid_camera",
@@ -141,6 +147,9 @@ FIXED_SHIFT_PX = 2.0
 RIGID_MAGNITUDE_TOLERANCE = 0.10
 #: ... and at a right angle, to this many degrees (a mirrored camera as well).
 RIGID_ANGLE_TOLERANCE_DEG = 10.0
+#: The check of a kept calibration looks for its peak within this share of the
+#: expected shift, and never closer than ``2 * PEAK_SEPARATION_PX`` (m3 §30.4).
+CHECK_WINDOW_SHARE = 0.05
 
 #: Fewer overlapping pixels than this on an axis say nothing about agreement.
 _MIN_OVERLAP_PX = 8
@@ -287,15 +296,8 @@ def measure_shift_away_from_zero(
     a = (a - a.mean()) / a.std()
     b = (b - b.mean()) / b.std()
 
-    # The cross-power spectrum at unit magnitude, floored as scikit-image does.
-    product = np.fft.fft2(a) * np.fft.fft2(b).conj()
-    product /= np.maximum(np.abs(product), 100.0 * np.finfo(np.float64).eps)
-    surface = np.abs(np.fft.ifft2(product))
+    product, surface = _surface_away_from_zero(a, b, exclude_px)
     height, width = surface.shape
-    surface[
-        np.ix_(_cells_near(height, 0, exclude_px), _cells_near(width, 0, exclude_px))
-    ] = 0.0
-
     row, col = (
         int(index) for index in np.unravel_index(np.argmax(surface), surface.shape)
     )
@@ -307,34 +309,157 @@ def measure_shift_away_from_zero(
             _cells_near(width, col, PEAK_SEPARATION_PX),
         )
     ] = 0.0
-    next_best = float(rest.max())
-    if next_best > 0.0:
-        peak_ratio = best / next_best
-    else:
-        peak_ratio = math.inf if best > 0.0 else 1.0
-
-    # The integer peak as a signed shift, then refined at 1 / UPSAMPLE of a pixel
-    # in a window of a pixel and a half, exactly as `phase_cross_correlation` does.
-    # `//` and `int`, never `np.fix`, which numpy 2.5 deprecates.
-    shift_row = float(row - height if row > height // 2 else row)
-    shift_col = float(col - width if col > width // 2 else col)
-    region = math.ceil(UPSAMPLE * 1.5)
-    centre = region // 2
-    refined = np.abs(
-        _upsampled_dft(
-            product.conj(),
-            region,
-            (centre - shift_row * UPSAMPLE, centre - shift_col * UPSAMPLE),
-        )
-    )
-    fine_row, fine_col = (
-        int(index) for index in np.unravel_index(np.argmax(refined), refined.shape)
-    )
-    shift_row += (fine_row - centre) / UPSAMPLE
-    shift_col += (fine_col - centre) / UPSAMPLE
-    # Negated, as `measure_shift`'s; `+ 0.0` turns a -0.0 into 0.0.
-    d_row, d_col = -shift_row + 0.0, -shift_col + 0.0
+    peak_ratio = _ratio(best, float(rest.max()))
+    d_row, d_col = _refined_shift(product, row, col)
     return AwayShift(Shift(d_col, d_row, _response(a, b, d_row, d_col)), peak_ratio)
+
+
+def expected_shift_px(
+    matrix_um_per_px: Matrix2, dx_um: float, dy_um: float
+) -> tuple[float, float]:
+    """Where a calibration puts the content after a stage move: its ``(d_col, d_row)`` in pixels (m3 §30.4).
+
+    ``J @ (dx, dy)`` with ``J = -inv(M)``, ``fit``'s convention (§4.1): the content
+    moves against the stage. An upright camera of 1 µm a pixel puts a +X move of
+    96 µm at ``(-96, 0)``.
+
+    Raises:
+        ValueError: The matrix is singular (``abs(det)`` not over ``fit``'s floor):
+            it maps no move to a shift.
+    """
+    (m00, m01), (m10, m11) = matrix_um_per_px
+    determinant = m00 * m11 - m01 * m10
+    if not abs(determinant) > _MIN_DETERMINANT:
+        raise ValueError(
+            f"the matrix {matrix_um_per_px} is singular: it puts no move anywhere"
+        )
+    # -inv(M) = -(1 / det) * [[m11, -m01], [-m10, m00]]; `+ 0.0` turns -0.0 into 0.0.
+    d_col = -(m11 * dx_um - m01 * dy_um) / determinant + 0.0
+    d_row = -(-m10 * dx_um + m00 * dy_um) / determinant + 0.0
+    return d_col, d_row
+
+
+def check_window_px(expected_px: tuple[float, float]) -> int:
+    """How far from the expected shift the check looks for its peak, in pixels (m3 §30.4).
+
+    ``max(2 * PEAK_SEPARATION_PX, ceil(CHECK_WINDOW_SHARE * |expected|))``: 20 px on
+    the demo's 96-px probe and on the Ti2-E's 300-px one, 5 % of a longer probe. A
+    turn of the camera moves the peak by ``|expected| * sin(turn)``, so a turn of
+    several degrees lands outside and reads as an image that moved, while the
+    tenths of a degree the check measures stay well inside.
+    """
+    return max(
+        2 * PEAK_SEPARATION_PX,
+        math.ceil(CHECK_WINDOW_SHARE * math.hypot(*expected_px)),
+    )
+
+
+def measure_shift_near(
+    reference: npt.NDArray[Any],
+    moved: npt.NDArray[Any],
+    expected_px: tuple[float, float],
+    *,
+    radius_px: int,
+    exclude_px: int = FIXED_PATTERN_EXCLUDE_PX,
+) -> AwayShift:
+    """The shift of the strongest correlation peak within ``radius_px`` of where a kept calibration puts it (m3 §30.4).
+
+    A check of a kept calibration knows where the content should land, and a
+    sparse field (two cells over the camera's own pattern, FM-269) has a peak
+    there that the plain correlation, won by the pattern at zero shift, never
+    reports. This is ``measure_shift_away_from_zero``'s correlation (the same
+    checks of the frames, normalisation, cells within ``exclude_px`` of zero set
+    to 0, sub-pixel refinement and response) with the integer peak taken in a
+    square window of ``radius_px`` around ``expected_px`` (the content's
+    ``(d_col, d_row)``), wrapped like the surface. ``peak_ratio`` is that peak
+    over the highest one **outside** the window: two cells stand 3.5 to 4.7 times
+    over it on the demo, a field with none near 1 (§30.1), so a low ratio is a
+    field the check cannot read, not a turned camera. A flat frame gives
+    ``Shift(0.0, 0.0, 0.0)`` at a ratio of 1.0, without a correlation.
+
+    Raises:
+        ValueError: As ``measure_shift_away_from_zero``, or the window reaches the
+            cells set to 0 around zero shift (``|expected| - radius_px <=
+            exclude_px``): the camera's own pattern would then stand in it.
+    """
+    a = _as_frame(reference, "reference")
+    b = _as_frame(moved, "moved")
+    if a.shape != b.shape:
+        raise ValueError(
+            f"the two frames must have the same shape, got {a.shape} and {b.shape}"
+        )
+    if min(a.shape) <= 4 * exclude_px:
+        raise ValueError(
+            f"a frame of {a.shape} is too small to exclude {exclude_px} px around "
+            "zero shift: each side must be more than four times that"
+        )
+    # `not >`, so that a nan or a negative radius is refused too.
+    if not radius_px >= 0 or not math.hypot(*expected_px) - radius_px > exclude_px:
+        raise ValueError(
+            f"a window of {radius_px} px around {expected_px} reaches the "
+            f"{exclude_px} px around zero shift: probe further"
+        )
+    if _is_flat(a) or _is_flat(b):
+        return AwayShift(Shift(0.0, 0.0, 0.0), 1.0)
+    a = (a - a.mean()) / a.std()
+    b = (b - b.mean()) / b.std()
+
+    product, surface = _surface_away_from_zero(a, b, exclude_px)
+    height, width = surface.shape
+    # The surface's peak is the shift that registers `moved` onto `reference`: the
+    # content's displacement negated, as `_refined_shift` undoes.
+    d_col_expected, d_row_expected = expected_px
+    window = np.outer(
+        _cells_near(height, round(-d_row_expected) % height, radius_px),
+        _cells_near(width, round(-d_col_expected) % width, radius_px),
+    )
+    inside = np.where(window, surface, 0.0)
+    row, col = (
+        int(index) for index in np.unravel_index(np.argmax(inside), inside.shape)
+    )
+    best = float(inside[row, col])
+    outside = np.where(window, 0.0, surface)
+    peak_ratio = _ratio(best, float(outside.max()))
+    d_row, d_col = _refined_shift(product, row, col)
+    return AwayShift(Shift(d_col, d_row, _response(a, b, d_row, d_col)), peak_ratio)
+
+
+@dataclass(frozen=True, slots=True)
+class Drift:
+    """How a camera changed since its kept calibration: the turn, the scale, the mirror (m3 §30.4).
+
+    ``turn_deg`` is in ``(-180, 180]``, ``scale_pct`` the pixel size's change in
+    percent of the kept one, and ``mirrored_changed`` whether the image's handedness
+    is not the kept one's.
+    """
+
+    turn_deg: float
+    scale_pct: float
+    mirrored_changed: bool
+
+
+def drift(
+    kept_rotation_deg: float,
+    kept_pixel_size_um: float,
+    kept_mirrored: bool,
+    measured: Fit,
+) -> Drift:
+    """The difference between a kept calibration and the matrix a check measured (m3 §30.4).
+
+    The matrices are compared, not each probe's error: on a sparse field a probe's
+    error read 0.76 to 1.27 % with the camera upright, as much as a 0.4° turn on
+    texture, where the turn of the two probes' matrix read under 0.2° (§30.1). The
+    turn wraps: the Ti2-E reads 178.3°, and a camera that turned across 180° turned
+    a little, not by 359°.
+    """
+    turn = math.remainder(measured.rotation_deg - kept_rotation_deg, 360.0)
+    if turn <= -180.0:
+        turn += 360.0
+    return Drift(
+        turn_deg=turn + 0.0,
+        scale_pct=100.0 * (measured.pixel_size_um / kept_pixel_size_um - 1.0),
+        mirrored_changed=measured.mirrored != kept_mirrored,
+    )
 
 
 def reads_the_fixed_pattern(shift: Shift) -> bool:
@@ -481,6 +606,63 @@ def precision_reasons(
             f"residual {fitted.residual_um:.1f} µm, {share:.0f} % of the step"
         )
     return tuple(reasons)
+
+
+def _surface_away_from_zero(
+    a: npt.NDArray[np.float64], b: npt.NDArray[np.float64], exclude_px: int
+) -> tuple[npt.NDArray[np.complex128], npt.NDArray[np.float64]]:
+    """The cross-power spectrum of two normalised frames, and its correlation surface with zero shift's cells set to 0.
+
+    The spectrum is at unit magnitude, floored as scikit-image does; the surface is
+    its inverse transform's magnitude, with the cells within ``exclude_px`` of zero
+    shift (wrapped) at 0: the camera's own pattern does not move with the stage.
+    """
+    product = np.fft.fft2(a) * np.fft.fft2(b).conj()
+    product /= np.maximum(np.abs(product), 100.0 * np.finfo(np.float64).eps)
+    surface = np.abs(np.fft.ifft2(product))
+    height, width = surface.shape
+    surface[
+        np.ix_(_cells_near(height, 0, exclude_px), _cells_near(width, 0, exclude_px))
+    ] = 0.0
+    return product, surface
+
+
+def _ratio(best: float, next_best: float) -> float:
+    """How far a peak stands out of the next: ``inf`` over nothing, 1.0 when both are 0."""
+    if next_best > 0.0:
+        return best / next_best
+    return math.inf if best > 0.0 else 1.0
+
+
+def _refined_shift(
+    product: npt.NDArray[np.complex128], row: int, col: int
+) -> tuple[float, float]:
+    """The content's ``(d_row, d_col)`` of the surface's integer peak at ``(row, col)``, refined.
+
+    The integer peak as a signed shift, then refined at 1 / UPSAMPLE of a pixel in
+    a window of a pixel and a half, exactly as ``phase_cross_correlation`` does, and
+    negated as ``measure_shift``'s (the content's displacement, not the shift that
+    registers). ``//`` and ``int``, never ``np.fix``, which numpy 2.5 deprecates.
+    """
+    height, width = product.shape
+    shift_row = float(row - height if row > height // 2 else row)
+    shift_col = float(col - width if col > width // 2 else col)
+    region = math.ceil(UPSAMPLE * 1.5)
+    centre = region // 2
+    refined = np.abs(
+        _upsampled_dft(
+            product.conj(),
+            region,
+            (centre - shift_row * UPSAMPLE, centre - shift_col * UPSAMPLE),
+        )
+    )
+    fine_row, fine_col = (
+        int(index) for index in np.unravel_index(np.argmax(refined), refined.shape)
+    )
+    shift_row += (fine_row - centre) / UPSAMPLE
+    shift_col += (fine_col - centre) / UPSAMPLE
+    # `+ 0.0` turns a -0.0 into 0.0.
+    return -shift_row + 0.0, -shift_col + 0.0
 
 
 def _cells_near(size: int, centre: int, radius: int) -> npt.NDArray[np.bool_]:
