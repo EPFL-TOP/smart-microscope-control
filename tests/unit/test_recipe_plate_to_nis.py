@@ -186,6 +186,8 @@ def test_the_steps_are_session_7s_chain_in_order() -> None:
 
 
 def test_registration_refs_are_the_clicked_wells_at_the_holders_estimate() -> None:
+    # What a dry run's plate-registration gets (m3 §33.7): a real run's registration
+    # chooses its own wells.
     facts = _facts(holder_centre_um=(400.0, -325.0), orientation="turned-180")
     plan = holder_estimate("96-well", (400.0, -325.0), "turned-180")
 
@@ -195,12 +197,68 @@ def test_registration_refs_are_the_clicked_wells_at_the_holders_estimate() -> No
     assert [ref.well for ref in refs] == ["B2", "B3"]
     for ref in refs:
         assert (ref.x_um, ref.y_um) == well_geometry(plan, ref.well).center_um
-    # The pairs are the page's: plate, refs then orientation, the refs dumped as JSON.
+
+
+def test_the_registration_in_a_real_run_asks_for_no_refs() -> None:
+    # The wells of the registration are smc's (m5 §28.2 D3, m3 §33): the wells clicked are
+    # the wells scanned, so the pairs name the plate and how it lies and nothing else.
+    facts = _facts(wells=("B2", "B3"), holder_centre_um=(400.0, -325.0))
+
     pairs = _step("register").actions[0].pairs(facts)
+
+    assert pairs == ("plate=96-well", "orientation=not-turned")
+    turned = _facts(orientation="turned-180", wells=("D5",), reachable_corners=())
+    assert _step("register").actions[0].pairs(turned) == (
+        "plate=96-well",
+        "orientation=turned-180",
+    )
+    # No click is needed to register: the scan's step is the one that asks for wells.
+    nothing_clicked = _facts(wells=())
+    assert _step("register").actions[0].pairs(nothing_clicked) == (
+        "plate=96-well",
+        "orientation=not-turned",
+    )
+
+
+def test_the_registration_in_a_dry_run_keeps_the_clicked_wells_as_refs() -> None:
+    # A dry run measures nothing: plate-registration runs instead, with the references the
+    # page always gave it, at the holder's estimates (D9).
+    facts = _facts(
+        dry_run=True, holder_centre_um=(400.0, -325.0), orientation="turned-180"
+    )
+    plan = holder_estimate("96-well", (400.0, -325.0), "turned-180")
+    expected = [
+        {"well": well, "x_um": x, "y_um": y}
+        for well, (x, y) in (
+            (well, well_geometry(plan, well).center_um) for well in ("B2", "B3")
+        )
+    ]
+
+    pairs = _step("register").actions[0].pairs(facts)
+
+    # The pairs are the page's: plate, refs then orientation, the refs dumped as JSON.
     assert pairs == (
         "plate=96-well",
-        f"refs={json.dumps([ref.model_dump(mode='json') for ref in refs])}",
+        f"refs={json.dumps(expected)}",
         "orientation=turned-180",
+    )
+    assert _step("register").actions[0].in_dry_run == "plate-registration"
+
+
+def test_the_registration_refuses_without_a_holder_or_a_plate_in_both_runs() -> None:
+    for dry_run in (False, True):
+        register = _step("register").actions[0]
+        # The holder first, then the plate; the dry run's wells last.
+        assert register.pairs(_facts(dry_run=dry_run, holder_centre_um=None)) == (
+            NO_HOLDER
+        )
+        assert register.pairs(_facts(dry_run=dry_run, plate=None)) == NO_PLATE
+        assert (
+            register.pairs(_facts(dry_run=dry_run, holder_centre_um=None, plate=None))
+            == NO_HOLDER
+        )
+    assert (
+        _step("register").actions[0].pairs(_facts(dry_run=True, wells=())) == NO_WELLS
     )
 
 

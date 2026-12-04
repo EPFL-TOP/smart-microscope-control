@@ -167,13 +167,21 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
     assert summary.operator_actions == 3
     assert summary.total_minutes is not None
     assert all(step.minutes >= step.operator_minutes >= 0 for step in summary.steps)
-    # The registration's references are the wells clicked, at the holder's estimates (D3).
+    # The registration's wells are smc's (m5 §28.2 D3, m3 §33): no reference was given, and
+    # the wells measured are the rule's for the demo-sample's 96-well plate, not turned, with
+    # the holder at the origin and no soft limits: the corner A1, the opposite corner H12,
+    # then A9 (68.5 mm from the nearer of the two, as H4 is, and A9 first in the plate's
+    # order). The wells clicked, B2 and B3, are the wells scanned only.
     walls = doc.stages["plate-walls"]
     assert walls.status is StageStatus.done
     plate = PlateResult.model_validate(walls.result)
     assert plate.method == "wall-images"
     assert plate.objective == TEN
-    assert [ref["well"] for ref in walls.params["refs"]] == ["B2", "B3"]
+    assert walls.params["refs"] == []
+    assert plate.walls is not None
+    assert plate.walls.chosen is True
+    assert plate.walls.passed_over == ()
+    assert [ref.well for ref in plate.refs] == ["A1", "H12", "A9"]
     # The scan is the 40x's, of the wells clicked, its plan from the 40x's own calibration.
     plan = doc.stages["scan-plan"]
     assert plan.params["objective"] == FORTY
