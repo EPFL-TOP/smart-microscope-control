@@ -171,6 +171,16 @@ back = "-Y"
 right = "-X"
 directions_measured = "2026-11-17, session 5 (#198, #540), at the stand: a plate with A1 at the back left; the joystick moved the field towards row A at -Y and towards column 6 at -X; a drive to B2 landed on B2 with the page's Turned 180 deg, and plate-walls registered the plate at -179.96 deg; session 3's raw centres (#405) agree"
 
+[kept]
+# How long, and how far, a camera calibration kept on this PC holds (m3 §30, ADR-0012): a
+# from_kept reuse refuses it past the age, and its check on the plate refuses a camera turned or
+# rescaled more than this since. ASSUMED, not measured here, until a session measures the check at
+# this stand (#773): 14 days because the 10x drifted 0.13 deg in a week (#737); 0.5 deg and 1.5 %
+# from the check's prototype on the demo (m3 §30.1). `measured` stays empty until then.
+camera_calibration_max_age_days = 14.0
+camera_calibration_max_turn_deg = 0.5
+camera_calibration_max_scale_pct = 1.5
+
 [quirks]
 # The direction of Z is known (#98, session 3): a falling Z lowers the nosepiece, away from the
 # sample; it is `[safety] z_away_from_sample`.

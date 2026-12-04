@@ -2224,3 +2224,55 @@ def test_a_sample_condenser_loads_its_labels_in_order(tmp_path: Path) -> None:
     assert sample is not None
     assert sample.condenser == ("b", "a")
     assert SampleSection().condenser == ()
+
+
+# -- [kept]: how long and how far a kept measurement holds (m3 §30.3) -----------
+
+
+def test_the_kept_section_defaults_to_the_assumed_limits(tmp_path: Path) -> None:
+    loaded = Profile.load(write_profile(tmp_path / "p.toml", ""))
+    assert loaded.kept.camera_calibration_max_age_days == 14.0
+    assert loaded.kept.camera_calibration_max_turn_deg == 0.5
+    assert loaded.kept.camera_calibration_max_scale_pct == 1.5
+    assert loaded.kept.measured == ""
+    assert Profile.demo().kept == loaded.kept
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "camera_calibration_max_age_days = 0",
+        "camera_calibration_max_age_days = -1.0",
+        "camera_calibration_max_age_days = 400",
+        "camera_calibration_max_turn_deg = 0",
+        "camera_calibration_max_turn_deg = -0.5",
+        "camera_calibration_max_turn_deg = 11",
+        "camera_calibration_max_scale_pct = 0",
+        "camera_calibration_max_scale_pct = 51",
+    ],
+)
+def test_a_kept_limit_out_of_its_bounds_is_refused(tmp_path: Path, line: str) -> None:
+    with pytest.raises(ProfileError) as info:
+        Profile.load(write_profile(tmp_path / "p.toml", f"[kept]\n{line}\n"))
+    assert f"kept.{line.split(' ')[0]}" in str(info.value)
+
+
+def test_an_unknown_kept_key_is_refused(tmp_path: Path) -> None:
+    path = write_profile(tmp_path / "p.toml", "[kept]\nmax_age_days = 3\n")
+    with pytest.raises(ProfileError) as info:
+        Profile.load(path)
+    assert "kept" in str(info.value)
+    assert "camera_calibration_max_age_days" in str(info.value)
+
+
+def test_nikon_ti2_names_its_kept_limits() -> None:
+    loaded = Profile.load(PROFILES_DIR / "nikon-ti2.toml")
+    assert loaded.kept.camera_calibration_max_age_days == 14.0
+    assert loaded.kept.camera_calibration_max_turn_deg == 0.5
+    assert loaded.kept.camera_calibration_max_scale_pct == 1.5
+    # Assumed until a session measures the check at the stand (#773).
+    assert loaded.kept.measured == ""
+    text = (PROFILES_DIR / "nikon-ti2.toml").read_text(encoding="utf-8")
+    kept_table = text.split("[kept]", 1)[1].split("\n[", 1)[0]
+    assert "ASSUMED" in kept_table
+    assert "camera_calibration_max_age_days = 14.0" in kept_table

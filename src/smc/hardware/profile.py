@@ -52,6 +52,7 @@ __all__ = [
     "CondenserSection",
     "FocusPlaneSection",
     "HolderSection",
+    "KeptSection",
     "LightSourceSection",
     "MicroManagerSection",
     "MicroscopeSection",
@@ -1359,6 +1360,33 @@ class SuggestSection(_Section):
         return value
 
 
+class KeptSection(_Section):
+    """How long, and how far, a measurement of the stand kept on its PC holds (m3 §30.3).
+
+    ADR-0012 keeps a measurement of the stand (a camera calibration now) on the
+    stand's PC and reuses it by default, refused past an age and when a check on
+    the plate finds the camera turned or its pixel size changed more than these.
+    The names carry their kind, so a later kind adds its own fields. The defaults
+    are **assumed**, not measured at a stand: 14 days because the 10x drifted
+    0.13 degrees in a week (#737) and a weekly visit is the stand's rhythm; 0.5
+    degrees and 1.5 % from the check's prototype on the demo (m3 §30.1). A session
+    at the stand that measures the check fills ``measured`` (#773).
+    """
+
+    #: A kept camera calibration older than this is refused (assumed, #737).
+    camera_calibration_max_age_days: float = Field(14.0, gt=0.0, le=365.0)
+    #: The check refuses a camera turned more than this since the kept calibration
+    #: (assumed: a 0.9 degree turn read 0.9 to 1.1, an upright camera under 0.2 on
+    #: the demo, m3 §30.1).
+    camera_calibration_max_turn_deg: float = Field(0.5, gt=0.0, le=10.0)
+    #: ... or a pixel size changed more than this share (assumed: a sparse field
+    #: reads +-0.5 %, a change of objective or magnifier 50 % or more, m3 §30.1).
+    camera_calibration_max_scale_pct: float = Field(1.5, gt=0.0, le=50.0)
+    #: When and in which session the limits were measured at the stand; empty while
+    #: they are assumed.
+    measured: str = ""
+
+
 class Profile(_Section):
     """One instrument's stand-specific facts, validated.
 
@@ -1382,6 +1410,8 @@ class Profile(_Section):
     focus_plane: FocusPlaneSection = Field(default_factory=FocusPlaneSection)
     #: Where the plate holder puts a plate, an estimate the map draws (m5 §15 D2).
     holder: HolderSection = Field(default_factory=HolderSection)
+    #: How long, and how far, a kept measurement of the stand holds (m3 §30.3).
+    kept: KeptSection = Field(default_factory=KeptSection)
     quirks: dict[str, Any] = Field(default_factory=dict)
     #: ``None`` on every stand but the demo-sample one. After ``micromanager``:
     #: ``_sample_only_on_the_demo`` reads it from ``info.data``.
@@ -1741,6 +1771,7 @@ _SECTIONS: dict[tuple[str, ...], type[BaseModel]] = {
     ("objectives",): ObjectivesSection,
     ("condenser",): CondenserSection,
     ("focus_plane",): FocusPlaneSection,
+    ("kept",): KeptSection,
     ("sample",): SampleSection,
     ("replay",): ReplaySection,
 }
