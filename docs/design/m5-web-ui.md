@@ -10147,3 +10147,413 @@ the develop session runs once and photographs mid-scan and after `cells` (the Re
 **Not verified (for the owner)**: a counting scan at the Ti2-E from the page, with the trained model on the
 stand's CPU and then served: the counts and the misses `full` at the 40x, the backlog's finish and its time,
 the dots on the map in a browser over RDP, and the scan's duration with and without the check.
+
+## 28. The recipe from the plate to the NIS list, run from the bench (#772)
+
+Fixed by #772's plan (design session with the owner, 2026-12-04). ADR-0012 (#769) decides a guided
+recipe, "data in a pure module, tested without a browser and run end to end on the demo stand", and the
+brief of #733 (form B) builds it first as a **skeleton**: today's plugins, chained in the order session 7
+proved (#737), run from one temporary *Run the recipe* button on the bench, and recording its own timeline
+so that the Ti2-E's next visit takes the **baseline** that #773 to #779 are measured against. The tool's
+page (#782) replaces the button; the stand session (#780) takes `run_recipe` out of `PlatePage` with the
+rest. This section fixes the recipe's shape, the first recipe, its timeline in the run document, the
+profile's `[recipe]` section and the controller's entry point. It changes no plugin.
+
+### 28.1 What is known (2026-12-04, planning #772)
+
+On `main` `16dfa78` (#773 and #776 merged), read in the code and measured with the main `.venv` on the
+worktree's `src`:
+
+- **The demo-sample stand's turret** reads `Nikon 40X Plan Fluor ELWD`, `Nikon 10X S Fluor`, `Objective-2`,
+  `Nikon 20X Plan Fluor ELWD`, `Objective-4`, `Objective-5`, with the 10X in place; `Profile.demo()` the same.
+  Its plate is `96-well`, centred on the stage origin, which is `[holder] plate_centre_xy_um`.
+- **What each step of session 7 needs from the operator today** (the plugins' own `Params`):
+  `camera-calibration` measures where the stage stands, or reuses: `from_kept=true` (m3 §30) reads the
+  stand's kept calibration of the objective in place, checks it on the plate with two probes and a return,
+  and refuses with one next action (`an expert runs camera-calibration there, on a field with cells`) when
+  none is kept, it is too old or the check fails; a measurement that succeeds is kept. `plate-walls` takes
+  2 to 6 `refs` (a well and a stage XY each); session 7 recorded them at the holder's estimates without
+  centring (registered centres 110 to 190 µm away), and `holder_estimate(plate, centre, orientation)`
+  (`slots/plate.py`) gives those XY. `scan-plan` needs `wells`. Nothing else asks for a choice.
+- **What smc cannot do for the operator yet**: focus at the 10× on a plate just put down, and find the 40×'s
+  plane of cells (23 to 130 µm under the 10×'s focus, m3 §29.1; the turn lands about 47 µm under it, m2 §15).
+  `focus-on-cells` sweeps ±10 µm. These are #777's (and the registration's, #775).
+- **The page's pieces the recipe reuses**: `run_chain` holds one activity across tools and looks at STOP
+  between them (§17.11.2), but passes no `count_cells`, `resume` or `doc_path`; `_count_as_it_scans` is the
+  counting scan's body (§27); `_calibrate_into` runs `camera-calibration` into
+  `calibrations/position-<n>.json`, but sends `CALIBRATE_FIELDS` only (`step_um`, `settle_ms`: a
+  `from_kept` would be dropped) and `calibrate_wait` refuses it in a dry run; `objective()` builds
+  `turn_ceiling` and calls `drive.set_objective(..., confirm=, ceiling=)` (m2 §15.7); `_goto_params(well,
+  side)` is what a click on the map sends `goto-well`. Live is an activity: a run is refused while it goes
+  and it is never ended for one (§5.2).
+- **A dry run**: `plate-walls` refuses it; `plate-registration` from `refs` is the same computation in a dry
+  run; a dry-run scan writes no frame, so `cells` refuses it (the page's next steps end at the scan, #310).
+  `from_kept=true` in a dry run reads the kept calibration and skips the check (m3 §30.5 step 4).
+- **The run document** is `extra="forbid"` with no free section; `StageRecord.preset` was added without a
+  schema bump by leaving it out of the dump when unset. `write_stage` re-reads the file and copies it with
+  its stages replaced, so a declared top-level field survives it. `parse_params` refuses a key given twice.
+- **The texts' length.** With the Ti2-E's labels the longest ask (the first) is 188 characters with its
+  `Run the recipe: ` prefix.
+
+### 28.2 Decisions
+
+- **D1. The recipe is a module of `smc.recipes`, of one shape.** `smc.recipes.shape` holds the shape (28.3);
+  `smc.recipes.plate_to_nis` the first recipe, `PLATE_TO_NIS`. Both are pure: they import `smc.run`,
+  `smc.plugins.slots` and `useq`, never `smc.hardware`'s backends, `smc.ui` or Panel. A step is its key,
+  its title, its actions, the check that closes it and what it reuses. An action is one of five: `Connect`,
+  `Ask` (the operator acts), `GoTo` (to the first well clicked, as a click on the map), `Turn` (to the
+  recipe's registration or scan objective) and `Run` (a plugin, with its pairs). A second recipe is a second
+  module of the same shape (ADR-0012); nothing here reads a recipe from a file.
+- **D2. The first recipe is session 7's chain, with three stops** (the owner, 2026-12-04): the plate on the
+  stage and the wells clicked; the focus by eye at the 10×; the focus by eye at the 40×. After the third, it
+  runs to the NIS file without stopping. Each stop is counted in the timeline; #775 and #777 remove the
+  focus stops by making their steps good.
+- **D3. The wells clicked are the wells scanned and the registration's references** (the owner, 2026-12-04).
+  `plate-walls` gets the first six wells of the page's selection, in click order, at the holder's
+  estimates; one well clicked gets the reachable far corner farthest from it as a second reference. #775
+  replaces this with smc's own choice.
+- **D4. The calibrations are the stand's kept ones** (`from_kept=true`, m3 §30.6), at both objectives: the
+  10×'s into the run document, the 40×'s into the objective's own document (`calibrations/position-<n>.json`,
+  §18.6), where `scan-plan` finds it. One missing, too old or failing its check stops the recipe with the
+  plugin's own words, which name the expert.
+- **D5. The two objectives are the stand's, in its profile**: `[recipe] register_objective` and
+  `scan_objective` (the owner, 2026-12-04). A profile that names neither cannot run the recipe; the first
+  step says so. The first ask names both turns, and the operator's answer to it is the confirmation of both
+  (`confirm=True` at the `Turn`, FM-14): the call site that reads as deliberate is the recipe's.
+- **D6. Progress is the timeline's, and a run resumes where it stopped.** `Run the recipe` starts at the
+  first step that has not ended `done`. A step that ended otherwise is run again from its first action that
+  is not an `Ask`: the answers it was given stand (the plate is on, the focus was made). A `scan` left
+  `stopped` or `failed` with a reachable checkpoint is resumed (`resume=True`), as *Continue the scan* does.
+  A step's check is read once, at its end, on facts read then; a step that ended `done` is not checked again
+  (a change made on the bench since is the expert's; the plugins' own checks still refuse what is stale).
+- **D7. An ask ends the activity.** The recipe writes the ask, sets the outcome to it and lets the stand go,
+  so that the operator can use Live, the Z buttons and the map. The next *Run the recipe* writes the answer
+  with the **click's** time, then goes on. Live is not ended for it (§5.2): the ask says to end it.
+- **D8. One activity from the click to the next ask or the end**, as a chain: the worker names the action
+  going (the strip, STOP), STOP is looked at before every action, and a STOP inside one ends that action
+  `stopped`. A failed or refused action ends its step and the recipe, with the action's own outcome.
+- **D9. A dry run runs what a dry run can**: the registration is `plate-registration` from the same `refs`
+  (the holder's estimate, measured by nothing, as its own line says), the scan counts no cells, and the
+  recipe ends after the scan with a line that says why. Its calibrations are the kept ones, unchecked.
+- **D10. The timeline is a section of the run document**, `RunDocument.recipe`, left out of the file when
+  there is none, so that a run document without a recipe is byte-identical and `SCHEMA_VERSION` stays 1
+  (`StageRecord.preset`'s rule). An older smc refuses a document that holds one (`extra="forbid"`), which is
+  the version's purpose. Only the recipe's worker writes it, between plugin runs, through
+  `append_recipe_event`, which re-reads the document as `write_stage` does.
+- **D11. The button is temporary and in the sticky header**, beside the strip, so that it and its line stay
+  on screen whichever guided screen or the expert view the operator is on (the plate is chosen on the Plate
+  screen, the wells on the map, the focus with the drive bar). #782 removes it.
+
+### 28.3 Interface
+
+`smc/recipes/shape.py` (pure):
+
+```python
+ObjectiveRole = Literal["register", "scan"]
+RecipeEnd = Literal["done", "failed", "stopped", "refused"]
+
+
+@dataclass(frozen=True, slots=True)
+class RecipeFacts:
+    connected: bool
+    dry_run: bool
+    document: RunDocument
+    plate: str | None  # the page's plate once chosen, else None
+    orientation: PlateOrientation
+    wells: tuple[str, ...]  # the page's selection, in click order
+    holder_centre_um: tuple[float, float] | None
+    # guide.suggested_centres(...) of the page's plate
+    reachable_corners: tuple[str, ...]
+    objective: str | None  # the turret, read once for these facts
+    register_objective: str | None
+    scan_objective: str | None
+    # None: the scan objective's document is usable
+    scan_calibration_problem: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class Connect: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Ask:
+    key: str
+    text: Callable[[RecipeFacts], str]
+
+
+@dataclass(frozen=True, slots=True)
+class GoTo: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Turn:
+    to: ObjectiveRole
+
+
+@dataclass(frozen=True, slots=True)
+class Run:
+    plugin: str
+    pairs: Callable[[RecipeFacts], tuple[str, ...] | str] = no_pairs  # a str refuses
+    into: Literal["run-doc", "objective-doc"] = "run-doc"
+    count_cells: bool = False
+    in_dry_run: str | None = None  # the plugin run instead in a dry run
+
+
+Action = Connect | Ask | GoTo | Turn | Run
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    key: str
+    title: Callable[[RecipeFacts], str]
+    actions: tuple[Action, ...]
+    closed: Callable[[RecipeFacts], str | None]  # None: closed; a text: why not
+    reuses: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Recipe:
+    name: str
+    version: int
+    title: str
+    steps: tuple[Step, ...]
+    dry_run_ends_after: str | None = None  # a step key
+
+
+@dataclass(frozen=True, slots=True)
+class Position:
+    step: int
+    action: int
+
+
+@dataclass(frozen=True, slots=True)
+class StepTime:
+    step: str
+    minutes: float  # its started-to-ended intervals, summed
+    operator_minutes: float  # its asked-to-answered intervals, summed
+    ends: tuple[RecipeEnd, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class TimelineSummary:
+    steps: tuple[StepTime, ...]
+    # the first event to the last step's "ended done"; None before
+    total_minutes: float | None
+    operator_actions: int  # the "answered" events
+
+
+def action_name(action: Action) -> str: ...
+def merge_pairs(*layers: Sequence[str]) -> list[str]: ...
+def next_position(
+    recipe: Recipe, timeline: RecipeTimeline | None
+) -> Position | None: ...
+def pending_ask(recipe: Recipe, timeline: RecipeTimeline | None) -> Ask | None: ...
+def timeline_summary(timeline: RecipeTimeline) -> TimelineSummary: ...
+```
+
+- **`action_name`**: `connect`, `ask <key>`, `goto-well`, `turn <role>`, the plugin's name. It is what the
+  timeline's `action` holds and what the strip names.
+- **`merge_pairs`**: the layers in order; an item whose key (its text before the first `=`) a later layer
+  gives is dropped; the order of what is kept is kept. A malformed item passes as it is (`parse_params` names
+  it).
+- **`next_position`**: `None` when every step has an `ended` event with `how="done"` and no action. Else the
+  first such step, and in it the first action that is not done, where an `Ask` is done once the step's
+  history holds an `answered` for its key, and any other action is done when an `ended`, `done` for it
+  follows the step's latest `started`. A recipe or version other than the timeline's is the caller's
+  refusal, not this function's.
+- **`pending_ask`**: the `Ask` at `next_position` when the timeline's last event is its `asked`; else `None`.
+- **`timeline_summary`**: minutes from the stamps; an interval with no end is not counted.
+
+`smc/recipes/plate_to_nis.py` (pure): `PLATE_TO_NIS = Recipe("plate-to-nis", 1, "From the plate to the NIS
+list", steps, dry_run_ends_after="scan")`, the asks' texts as constants, and
+`registration_refs(facts) -> tuple[WellRef, ...] | str`. `<register>`, `<scan>` are the profile's labels,
+`<well>` the first well clicked.
+
+| # | key | title | actions | closed when |
+|---|---|---|---|---|
+| 1 | `stand` | The stand | `Connect` | connected; both `[recipe]` objectives named and among the turret's labels (`the profile names no [recipe] objectives: an expert adds register_objective and scan_objective`) |
+| 2 | `plate-on` | The plate and the wells | `Ask("plate-on")` | a plate chosen (`choose the plate on the Plate screen`); a well clicked (`click the wells to scan on the map`) |
+| 3 | `register-objective` | `<register>` in place | `Turn("register")` | the turret reads `<register>` |
+| 4 | `focus-register` | The focus at `<register>` | `GoTo`, `Ask("focus-register")` | always |
+| 5 | `calibrate-register` | The camera at `<register>` | `Run("camera-calibration", from_kept=true)` | the run document's `camera-calibration` is usable and of `<register>` |
+| 6 | `register` | The plate registered | `Run("plate-walls", plate, orientation, refs; in_dry_run="plate-registration")` | the `plate` slot is usable |
+| 7 | `scan-objective` | `<scan>` in place | `Turn("scan")` | the turret reads `<scan>` |
+| 8 | `focus-scan` | The focus at `<scan>` | `GoTo`, `Ask("focus-scan")` | always |
+| 9 | `calibrate-scan` | The camera at `<scan>` | `Run("camera-calibration", from_kept=true, into="objective-doc")` | `scan_calibration_problem` is `None` |
+| 10 | `lay-out` | The fields | `Run("scan-plan", wells, objective=<scan>)` | `scan-plan` usable |
+| 11 | `scan` | The scan, the cells counted as it goes | `Run("scan", count_cells=True)` | `scan` usable, and `cells` usable unless a dry run |
+| 12 | `results` | The density, the route and the report | `Run("density")`, `Run("route")`, `Run("report")` | `report` usable |
+| 13 | `export` | The list for NIS-Elements | `Run("nis-export")` | `nis-export` usable |
+
+"Usable" is `RunDocument.unusable(slot, profile=, dry_run=) is None`. The asks (each under 200 characters
+with `Run the recipe: ` and the Ti2-E's labels):
+
+- `plate-on`: `Choose the plate, put it on the stage with A1 at the back left and click the wells to scan; the
+  recipe then turns to <register> and later to <scan>.`
+- `focus-register`: `Focus on the cells in <well> at <register> with Live and the Z buttons, end Live, then
+  press Run the recipe.`
+- `focus-scan`: `At <scan>, focus up from below to the first sharp plane of cells in <well>, end Live, then
+  press Run the recipe.`
+
+`registration_refs`: the plate's wells at `holder_estimate(plate, holder_centre_um, orientation)`; the first
+six of `wells`; with one well, the well of `reachable_corners` whose estimated centre is farthest from it,
+when it is another well. Its refusals: `the profile has no [holder] plate_centre_xy_um: an expert registers
+the plate on the bench`; `choose the plate on the Plate screen`. The pairs are `plate=`, `orientation=` and
+`refs=` as the page's `_walls_pairs` dumps them.
+
+`smc/run/document.py`:
+
+```python
+class RecipeEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    utc: AwareDatetime
+    kind: Literal["started", "ended", "asked", "answered"]
+    step: str = Field(min_length=1)
+    action: str | None = None  # None: the step itself
+    # set on "ended" only
+    how: Literal["done", "failed", "stopped", "refused"] | None = None
+    text: str = ""  # the ask, or the end's outcome; one line, at most 600 characters
+
+
+class RecipeTimeline(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    recipe: str = Field(min_length=1)
+    version: int = Field(ge=1)
+    events: tuple[RecipeEvent, ...] = ()
+
+
+class RunDocument(BaseModel):
+    ...
+    recipe: RecipeTimeline | None = None  # left out of the dump when None
+
+
+def append_recipe_event(
+    path: Path, *, recipe: str, version: int, event: RecipeEvent
+) -> RunDocument: ...
+```
+
+- A `how` on another kind than `ended`, or none on `ended`, is a `ValidationError`; so is a naive `utc`
+  (FM-125). `text` is cut to 600 characters with `…` by the writer, never refused.
+- `append_recipe_event` loads the document (`load_or_new`), refuses a timeline of another recipe or version
+  with `RunDocumentError(path, "this run document holds the timeline of <recipe> v<version>")`, appends, and
+  writes as `write_stage` does (atomically, FM-38). It returns what it wrote.
+- `smc.data.scrub.scrub_document` walks `recipe.events[*].text` too, with the pointers
+  `/recipe/events/<i>/text` after the stages'.
+
+`smc/hardware/profile.py`: `RecipeSection(_Section)` with `register_objective: str | None = None` and
+`scan_objective: str | None = None`, both or neither, not blank, not the same; `Profile.recipe`.
+`profiles/nikon-ti2.toml`: `2-Plan Fluor 10x` and `3-Plan Apo LmbdD0.25 40x`, the labels of session 7.
+`profiles/demo-sample.toml`: `Nikon 10X S Fluor` and `Nikon 40X Plan Fluor ELWD`.
+
+`smc/ui/controller.py` (`PlatePage`):
+
+```python
+RUN_THE_RECIPE = "Run the recipe"  # in guide.py, beside RUN_ALL_LABEL
+
+
+@dataclass(frozen=True, slots=True)
+class RecipeLine:
+    recipe: str
+    step: int  # 1-based
+    steps: int
+    title: str
+    text: str  # what the line under the button says
+    asking: bool
+
+
+class PlatePage:
+    def run_recipe(self, recipe: Recipe = PLATE_TO_NIS) -> None: ...
+```
+
+- **`PageStatus.recipe: RecipeLine | None = None`** (last field), published by the worker under `_lock` at
+  each event and kept after the activity ends, so that every tab draws it (FM-151).
+- **`run_recipe`** stamps the click (`datetime.now(timezone.utc)`), calls `_refuse_if_busy` (Live included:
+  `live is running`), reads the preset once, and starts one activity whose worker:
+  1. reads the document; a timeline of another recipe or version is the outcome, and nothing is written.
+     `next_position` `None`: `Run the recipe: done: <the nis-export file>; a new plate needs a new run
+     document`. In a dry run, a position after `dry_run_ends_after`: D9's line.
+  2. With a `pending_ask`, writes its `answered` stamped at the click.
+  3. For each step from the position: `started`, unless the step's last event of its own (no `action`) is
+     a `started` with no `ended` after it (the recipe waited at its ask, or the process ended inside it):
+     then it resumes inside the step. Then each action left:
+     STOP looked at first; `started`; the action on this worker; `ended` with its `how` and outcome.
+     - `Connect` is the body `connect()` starts, when the stand is closed; done when it is open.
+     - `Ask`: `asked` with its text, the outcome `Run the recipe: <text>`, and the activity ends.
+     - `GoTo`: `_goto_params(facts.wells[0], "centre")`, then `_prepare` and `_run_plugin` of `goto-well`.
+     - `Turn`: done with `already in place` when the turret reads the label; else the body `objective()`
+       runs, with `turn_ceiling` and `confirm=True` (D5).
+     - `Run`: `merge_pairs(<[suggest.<plugin>] pairs>, <the preset's pairs for it>, <the action's pairs>)`,
+       `_prepare` (a `str` is `refused`), then `_run_plugin`, or for `scan` with `count_cells` and not a dry
+       run the body of `_count_as_it_scans` with the merged `cells` pairs, or for `into="objective-doc"`
+       the body of `_calibrate_into` with every pair (not `CALIBRATE_FIELDS`) and in a dry run too (a reuse
+       moves nothing). A `scan` resumes as D6 says.
+  4. At the step's end, its `closed` on facts read now: `None` writes `ended`, `done`; a text writes `ended`,
+     `failed` with it.
+- **Outcomes** (the strip's): `Run the recipe: <ask>`; `Run the recipe stopped at <title>: <outcome>`;
+  `Run the recipe stopped before <action>: STOP was pressed`; `Run the recipe: done in <m:.1f> min, <n>
+  operator actions: <file>`; D9's `Run the recipe: a dry run ends after the scan: it takes no frame, so the
+  cells, the route and the list need the stand`; anything the recipe's own code raises is `Run the recipe:
+  <Type>: <message>`, its text and never the exception (FM-98). `_lock` is never held across a run, a write
+  or a device call (FM-70).
+
+`smc/ui/plate_page.py`: `recipe_button` (`RUN_THE_RECIPE`) and `recipe_text` in a row of `self.header`
+after `strip`; the click is `self._try(self.page.run_recipe)` then `tick()`; the button is disabled while an
+activity goes and its handler still refuses (FM-169); `tick` draws `status.recipe.text`.
+
+`scripts/dev/recipe_times.py <run.json>`: `timeline_summary` as a table (step, minutes, operator minutes,
+ends), the total and the count of operator actions: what the hardware session reports (ADR-0012 *The time
+budget*).
+
+### 28.4 Docs
+
+`docs/ui/plate-page.md` gains *Run the recipe*: what it runs, its three stops and what to do at each, that a
+failure names its next action and a second click resumes from that step, the dry run's end, the kept
+calibrations it needs (an expert keeps them on the bench), `[recipe]` in the profile, and `recipe_times.py`.
+`docs/architecture.md` names `smc.recipes` in one line.
+
+### 28.5 Tests and failure modes
+
+- `tests/unit/test_recipe_shape.py`: `merge_pairs`; `next_position` on no timeline, an ask pending, an
+  answered ask, a failed step (restarts at its first action that is not an ask), all done; `pending_ask`;
+  `timeline_summary` on stamps written by hand.
+- `tests/unit/test_recipe_plate_to_nis.py`: the thirteen keys in order; `registration_refs` with two wells,
+  one well (the farthest reachable corner), seven (six), no holder, no plate; each `closed`; the asks under
+  200 characters with the Ti2-E's labels; the module imports nothing of `smc.ui`, `smc.hardware`'s backends
+  or Panel.
+- `tests/unit/test_run_document.py`: a document without a timeline dumps byte-identical; a timeline round
+  trip; `write_stage` keeps it; another recipe refused; `how` rules; a naive stamp refused.
+- `tests/unit/test_profile_recipe.py`: `[recipe]` loads; one without the other, blank or equal refused; the
+  Ti2-E's and demo-sample's load.
+- The scrub's test module: the timeline's texts are walked.
+- `tests/unit/test_plate_page_recipe.py` (FakeCore, stub plugins, as `test_plate_page_run_chain.py`): an
+  ask ends the activity and its answer carries the click's stamp; STOP between actions; a refusal and a
+  failure stop the recipe with the action's outcome and the next click resumes at that step without
+  re-asking; Live refuses the click; a timeline of another recipe refused; `PageStatus.recipe` published.
+- `tests/unit/test_plate_page_recipe_view.py`: the button calls `run_recipe`, is disabled while busy, and the
+  line draws `status.recipe` (`handler_failures`).
+- `tests/test_recipe_demo.py` (`demo-sample`, not in dry run, both calibrations kept first by measuring
+  them): from Connect to the NIS file with three answers, the XML decoded; thirteen steps `done`; the
+  summary counts three operator actions. The 40×'s kept file taken away: the recipe stops at
+  `calibrate-scan` with the plugin's words; put back, the next click resumes there and `plate-walls` has
+  one record. The dry-run twin ends after the scan with D9's line.
+
+**Failure modes**: FM-14 (the turns confirmed by the first ask), FM-38 (the timeline written atomically),
+FM-64 (a halt during a step is not a refusal: the plugin's), FM-70, FM-98, FM-125, FM-151, FM-169, FM-172
+(a click never discards a scan: a stopped scan resumes), FM-205 (the asks' length), FM-236 (the recipe runs
+no `ok` tool again).
+
+### 28.6 `/ui-check`
+
+The header has one row more on every state; the skill's states are unchanged. The tool's states are #782's.
+
+### 28.7 What this does not do
+
+- It does not choose the wells for the registration (#775), find a field for the calibration (#774), focus
+  at either objective (#777), lay the fields in a ring (#779) or scan several wells in focus (#777).
+- It does not start a new run document for the next plate, nor go back to redo a step (#782).
+- It does not offer the recipe as a command: the plate on the stage needs the operator (ADR-0012).
+
+**Not verified (for the owner)**: the recipe at the Ti2-E, the baseline: one whole well at the 40×, from the
+plate on the stage to the list loaded in NIS, `recipe_times.py` on its run document.
