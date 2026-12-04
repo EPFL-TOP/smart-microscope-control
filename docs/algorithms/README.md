@@ -222,6 +222,8 @@ B2_0000 -41191.2 23191.2 off
   into a stage offset) and `scan.pixel_size_um`.
 
 The `README.md` inside every dataset explains its layout, its units and its conventions.
+To judge the fields of a scan (wanted, not wanted) and keep what you said in a file
+beside it, see [review.md](review.md).
 
 ## Run the chain offline
 
