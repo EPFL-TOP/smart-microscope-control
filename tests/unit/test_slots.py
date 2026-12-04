@@ -37,6 +37,7 @@ from smc.plugins.slots import (
     DensityWell,
     FailedField,
     FieldFocus,
+    FieldTiming,
     FocusAnchor,
     FocusMapUse,
     FocusSweep,
@@ -65,6 +66,7 @@ from smc.plugins.slots import (
     WallTouch,
     WellFit,
     WellRef,
+    WellTiming,
     holder_estimate,
     refuse_image_side,
     well_geometry,
@@ -299,14 +301,33 @@ _FOCUS_MAP_USE: dict[str, Any] = {
         },
     ],
 }
-#: A frame of a scan that ran the focus on the cells (m3 §21.6) and that
-#: records its place in its well (m3 §8, #430): the full sample of ``ScanFrame``.
+#: One field's time (m3 §31): every part a different number, so that a part
+#: swapped for another in a model reads as a different record (FM-157).
+_FIELD_TIMING: dict[str, Any] = {
+    "move_s": 0.125,
+    "focus_s": 0.0625,
+    "snap_s": 0.375,
+    "write_s": 0.1875,
+}
+#: A well's four parts summed over two of its fields (m3 §31.3).
+_WELL_TIMING: dict[str, Any] = {
+    "well": "A1",
+    "fields": 2,
+    "move_s": 0.25,
+    "focus_s": 0.125,
+    "snap_s": 0.75,
+    "write_s": 0.375,
+}
+#: A frame of a scan that ran the focus on the cells (m3 §21.6), that
+#: records its place in its well (m3 §8, #430) and where its time went (m3
+#: §31): the full sample of ``ScanFrame``.
 _FRAME_FOCUSED: dict[str, Any] = {
     **_FRAME,
     "z_um": 1500.2,
     "cell_focus": _FIELD_FOCUS,
     "well_dx_um": 12.5,
     "well_dy_um": -7.25,
+    "timing": _FIELD_TIMING,
 }
 _CELL_FOCUS: dict[str, Any] = {
     "assumed": [],
@@ -590,9 +611,12 @@ SAMPLES: dict[type[BaseModel], Sample] = {
             ],
             "plate_check": _PLATE_CHECK,
             "focus_map": _FOCUS_MAP_USE,
+            "well_timing": [_WELL_TIMING],
         },
         {**_SCAN, "objective": None, "frames": [], "failed": []},
     ),
+    FieldTiming: (_FIELD_TIMING, {**_FIELD_TIMING, "snap_s": 0.0}),
+    WellTiming: (_WELL_TIMING, {**_WELL_TIMING, "fields": 1, "focus_s": 0.0}),
     FocusSweep: (
         _SWEEP,
         {**_SWEEP, "outcome": "two-peaks", "best_z_um": None},
@@ -872,6 +896,15 @@ RANGES: list[tuple[type[BaseModel], tuple[Any, ...], list[Any], list[Any]]] = [
     (ScanFrame, ("index",), [-1], [0]),
     (ScanFrame, ("t_s",), [-0.1], [0.0]),
     (FieldFocus, ("duration_s",), [-0.1], [0.0]),
+    (FieldTiming, ("move_s",), [-0.1], [0.0]),
+    (FieldTiming, ("focus_s",), [-0.1], [0.0]),
+    (FieldTiming, ("snap_s",), [-0.1], [0.0]),
+    (FieldTiming, ("write_s",), [-0.1], [0.0]),
+    (WellTiming, ("fields",), [0, -1], [1]),
+    (WellTiming, ("move_s",), [-0.1], [0.0]),
+    (WellTiming, ("focus_s",), [-0.1], [0.0]),
+    (WellTiming, ("snap_s",), [-0.1], [0.0]),
+    (WellTiming, ("write_s",), [-0.1], [0.0]),
     (FocusAnchor, ("duration_s",), [-0.1], [0.0]),
     (FailedField, ("index",), [-1], [0]),
     (ScanResult, ("pixel_size_um",), [0.0, -1.0], [1e-6]),
@@ -1520,6 +1553,88 @@ def test_a_scan_without_the_map_dumps_no_focus_map_key() -> None:
     assert ScanResult.model_validate(dumped) == mapped
 
 
+def test_a_frame_without_timing_is_dumped_without_the_key() -> None:
+    # m3 §31.2 D5: a frame that was not timed (a document written before) is
+    # written exactly as it was, so an older smc still reads it: its model
+    # refuses a key it does not know (FM-107).
+    frame = ScanFrame.model_validate(_FRAME)
+    assert frame.timing is None
+    for dump in (
+        frame.model_dump(),
+        frame.model_dump(mode="json"),
+        json.loads(frame.model_dump_json()),
+    ):
+        assert set(dump) == set(_FRAME)
+    # Nested in a result, and each key is left out by its own rule.
+    result = ScanResult.model_validate({**_SCAN, "frames": [_FRAME, _FRAME_FOCUSED]})
+    plain, timed = result.model_dump(mode="json")["frames"]
+    assert "timing" not in plain
+    assert timed["timing"] == _FIELD_TIMING
+    only_offsets = ScanFrame.model_validate(
+        {**_FRAME, "well_dx_um": 1.0, "well_dy_um": 2.0}
+    )
+    assert "timing" not in only_offsets.model_dump(mode="json")
+
+
+def test_a_frame_with_timing_round_trips_through_its_dump() -> None:
+    frame = ScanFrame.model_validate({**_FRAME, "timing": _FIELD_TIMING})
+    assert frame.timing == FieldTiming.model_validate(_FIELD_TIMING)
+    for dump in (
+        frame.model_dump(),
+        frame.model_dump(mode="json"),
+        json.loads(frame.model_dump_json()),
+    ):
+        assert dump["timing"] == _FIELD_TIMING
+    assert ScanFrame.model_validate_json(frame.model_dump_json()) == frame
+    # A timing of exactly zero in every part is a measured field, not a missing
+    # one: it stays in the dump (FM-203's neutral value is not "not recorded").
+    zero = ScanFrame.model_validate(
+        {**_FRAME, "timing": {key: 0.0 for key in _FIELD_TIMING}}
+    )
+    assert zero.timing is not None
+    assert "timing" in zero.model_dump(mode="json")
+
+
+def test_a_frame_of_a_document_written_before_timing_reads_none() -> None:
+    # Not recorded is None, never zero: a report must not sum a zero it invented.
+    frame = ScanFrame.model_validate(_FRAME)
+    assert frame.timing is None
+    assert ScanFrame.model_validate(frame.model_dump(mode="json")).timing is None
+
+
+def test_a_scan_result_without_well_timing_is_dumped_without_the_key() -> None:
+    result = ScanResult.model_validate(_SCAN)
+    assert result.well_timing == ()
+    for dump in (
+        result.model_dump(),
+        result.model_dump(mode="json"),
+        json.loads(result.model_dump_json()),
+    ):
+        assert "well_timing" not in dump
+    assert ScanResult.model_validate(result.model_dump(mode="json")) == result
+    assert result.timing_line() is None
+
+
+def test_a_scan_result_with_well_timing_dumps_it_and_reads_it_back() -> None:
+    timed = ScanResult.model_validate({**_SCAN, "well_timing": [_WELL_TIMING]})
+    dumped = timed.model_dump(mode="json")
+    assert dumped["well_timing"] == [_WELL_TIMING]
+    assert ScanResult.model_validate(dumped) == timed
+    # The rule is its own: the plate check's key stays out when only this is set.
+    assert "plate_check" not in dumped
+    assert "focus_map" not in dumped
+
+
+def test_a_field_and_a_wells_total_is_the_sum_of_its_four_parts() -> None:
+    field = FieldTiming.model_validate(_FIELD_TIMING)
+    assert field.total_s == pytest.approx(0.125 + 0.0625 + 0.375 + 0.1875)
+    well = WellTiming.model_validate(_WELL_TIMING)
+    assert well.total_s == pytest.approx(0.25 + 0.125 + 0.75 + 0.375)
+    # A property is not a field: the dump holds the four parts and nothing else.
+    assert "total_s" not in field.model_dump()
+    assert "total_s" not in well.model_dump()
+
+
 def test_an_anchor_try_holds_its_sweep_or_its_error_not_both() -> None:
     both = {**_ANCHOR_TRY, "error": "HardwareError: x"}
     assert _error_types(AnchorTry, both) == ["value_error"]
@@ -1860,6 +1975,7 @@ SLOTS_MAP = {
     "DensityWell",
     "FailedField",
     "FieldFocus",
+    "FieldTiming",
     "FocusAnchor",
     "FocusMapUse",
     "FocusState",
@@ -1893,6 +2009,7 @@ SLOTS_MAP = {
     "WellFit",
     "WellGeometry",
     "WellRef",
+    "WellTiming",
     "holder_estimate",
     "load_cells",
     "load_frame",

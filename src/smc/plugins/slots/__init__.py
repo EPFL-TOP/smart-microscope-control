@@ -56,9 +56,11 @@ from smc.plugins.slots.route import (
 )
 from smc.plugins.slots.scan import (
     FailedField,
+    FieldTiming,
     FocusState,
     ScanFrame,
     ScanResult,
+    WellTiming,
     load_frame,
 )
 from smc.plugins.slots.scan_plan import PlannedField, PlanSelection, ScanPlanResult
@@ -77,6 +79,7 @@ __all__ = [
     "DensityWell",
     "FailedField",
     "FieldFocus",
+    "FieldTiming",
     "FocusAnchor",
     "FocusMapUse",
     "FocusState",
@@ -109,6 +112,7 @@ __all__ = [
     "WellFit",
     "WellGeometry",
     "WellRef",
+    "WellTiming",
     "holder_estimate",
     "load_cells",
     "load_frame",

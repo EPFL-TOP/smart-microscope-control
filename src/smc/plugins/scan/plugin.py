@@ -147,6 +147,7 @@ from smc.plugins.scan.algorithm import (
     offset_in_well_um,
     offset_lines,
     size_differs,
+    sum_timing,
     well_centres_um,
     wells_to_scan,
 )
@@ -159,6 +160,7 @@ from smc.plugins.scan.map_focus import (
 from smc.plugins.slots import (
     FailedField,
     FieldFocus,
+    FieldTiming,
     FocusMapUse,
     FocusSweep,
     PlannedField,
@@ -861,6 +863,15 @@ class ScanPlugin:
                 offset_read = False
                 in_step = False
                 focus.switched = False
+                # Six marks of one clock, ``perf_counter`` and no other (``monotonic``
+                # ticks every 15.6 ms on Windows below Python 3.13, FM-197, and
+                # ``t_s`` reads it, so ``t_s`` differences are as coarse): where the
+                # field's own time goes is their differences (m3 §31.2 D1). Every
+                # later mark starts at this one, so that a field that fails before
+                # reading it adds nothing to a part it never reached; such a field
+                # has no frame and no timing.
+                started = time.perf_counter()
+                moved = focused = snapped = scored = started
                 try:
                     readback = xy.move_to_um(planned.x_um, planned.y_um)
                     if not ctx.dry_run:
@@ -879,6 +890,7 @@ class ScanPlugin:
                                 f"(target ({planned.x_um:.1f}, {planned.y_um:.1f}), "
                                 f"readback ({readback.x_um:.1f}, {readback.y_um:.1f}))"
                             )
+                    moved = time.perf_counter()
                     if not ctx.dry_run and error is None:
                         locked = False
                         if stand.used and af is not None:
@@ -972,6 +984,7 @@ class ScanPlugin:
                                 else:
                                     prepared = outcome
                     if not ctx.dry_run and error is None:
+                        focused = time.perf_counter()
                         z_um = z_stage.position_um() if z_stage is not None else None
                         if not offset_read:
                             pfs_offset = (
@@ -980,6 +993,7 @@ class ScanPlugin:
                                 else None
                             )
                         pixels = camera.snap()
+                        snapped = time.perf_counter()
                         if prepared is not None:
                             cell_focus = FieldFocus(
                                 source=prepared.source,
@@ -992,6 +1006,10 @@ class ScanPlugin:
                                 map_z_um=prepared.map_z_um,
                                 anchor_um=prepared.anchor_um,
                             )
+                        # The frame's focus score is part of the focus step's cost,
+                        # not of the snap's: it is read after the snap and counted
+                        # in ``focus_s`` (m3 §31.2 D1).
+                        scored = time.perf_counter()
                 except (MicroscopeHaltedError, MotionStoppedError):
                     raise
                 except AutofocusExcursionError as exc:
@@ -1063,27 +1081,46 @@ class ScanPlugin:
                     dx_um, dy_um = offset_in_well_um(
                         centres[planned.well], readback.x_um, readback.y_um
                     )
+                    # The record handed to the writer has no ``timing``: it is the
+                    # TIFF's metadata, and the write's own time cannot be in the file
+                    # it measures. The timing is attached to the stored copy after
+                    # the write (m3 §31.2 D3).
+                    written = _write_frame(
+                        plan,
+                        planned,
+                        target,
+                        np.asarray(pixels),
+                        ScanFrame(
+                            well=planned.well,
+                            index=planned.index,
+                            name=planned.name,
+                            file=target.relative,
+                            x_um=readback.x_um,
+                            y_um=readback.y_um,
+                            z_um=z_um,
+                            focus=focus_state(af is not None, stand.used, locked),
+                            pfs_offset=pfs_offset,
+                            t_s=time.monotonic() - t0,
+                            cell_focus=cell_focus,
+                            well_dx_um=dx_um,
+                            well_dy_um=dy_um,
+                        ),
+                    )
+                    finished = time.perf_counter()
+                    # Each part is clamped at zero: a clock that runs backwards
+                    # must not end a night's scan on a ``ValidationError``.
                     frames.append(
-                        _write_frame(
-                            plan,
-                            planned,
-                            target,
-                            np.asarray(pixels),
-                            ScanFrame(
-                                well=planned.well,
-                                index=planned.index,
-                                name=planned.name,
-                                file=target.relative,
-                                x_um=readback.x_um,
-                                y_um=readback.y_um,
-                                z_um=z_um,
-                                focus=focus_state(af is not None, stand.used, locked),
-                                pfs_offset=pfs_offset,
-                                t_s=time.monotonic() - t0,
-                                cell_focus=cell_focus,
-                                well_dx_um=dx_um,
-                                well_dy_um=dy_um,
-                            ),
+                        written.model_copy(
+                            update={
+                                "timing": FieldTiming(
+                                    move_s=max(0.0, moved - started),
+                                    focus_s=max(
+                                        0.0, (focused - moved) + (scored - snapped)
+                                    ),
+                                    snap_s=max(0.0, snapped - focused),
+                                    write_s=max(0.0, finished - scored),
+                                )
+                            }
                         )
                     )
                     # The frame just written, at its readback: the snap's own
@@ -1236,20 +1273,28 @@ class ScanPlugin:
                 f"chosen by selector '{plan.selection.selector}' in "
                 f"{plan.selection.run_doc}: the rest of each well was not scanned"
             )
-        return ScanResult(
+        # A dry run took no frame, whatever a resumed checkpoint holds.
+        shown = () if ctx.dry_run else tuple(frames)
+        result = ScanResult(
             folder=f"scan/{token}",
             objective=plan.objective,
             pixel_size_um=plan.pixel_size_um,
             matrix_um_per_px=plan.matrix_um_per_px,
             image_shape_px=plan.image_shape_px,
             exposure_ms=stand.exposure_ms,
-            # A dry run took no frame, whatever a resumed checkpoint holds.
-            frames=() if ctx.dry_run else tuple(frames),
+            frames=shown,
             failed=tuple(failed),
             plate_check=plate_check,
             focus_map=mapping.record() if mapping is not None else None,
+            # Measured, so not in ``assumed`` (m3 §31.2 D6): summed from the frames
+            # the result returns, so a resumed scan adds every attempt's.
+            well_timing=sum_timing(shown),
             assumed=tuple(assumed),
         )
+        said = result.timing_line()
+        if said is not None:
+            _LOG.info("%s", said)
+        return result
 
 
 def _prepare_plate_check(

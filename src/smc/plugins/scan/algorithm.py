@@ -20,6 +20,10 @@ must not get wrong before it starts:
 * **A pixel size is compared relative to the one it should be.** The Ti2-E's
   magnifier lever changes it by half (FM-103); a calibration measures it
   within a few per cent of the profile's.
+* **Where the time went is a sum of what the frames recorded.** Each timed
+  frame carries its own four parts; ``sum_timing`` adds them per well at the
+  end, from the frames the result returns, so a resumed scan counts every
+  attempt (m3 §31).
 """
 
 from __future__ import annotations
@@ -34,10 +38,12 @@ import numpy.typing as npt
 import tifffile
 
 from smc.plugins.slots import (
+    FieldTiming,
     FocusState,
     PlannedField,
     ScanFrame,
     ScanPlanResult,
+    WellTiming,
     well_geometry,
 )
 
@@ -58,6 +64,7 @@ __all__ = [
     "offset_in_well_um",
     "offset_lines",
     "size_differs",
+    "sum_timing",
     "well_centres_um",
     "wells_to_scan",
 ]
@@ -285,6 +292,33 @@ def offset_lines(
             "recorded: they carry no well_dx_um or well_dy_um"
         )
     return tuple(lines)
+
+
+def sum_timing(frames: Sequence[ScanFrame]) -> tuple[WellTiming, ...]:
+    """Each well's frames' ``timing`` added, part by part (m3 §31.3).
+
+    Wells come in the order of their first **timed** frame. A frame whose
+    ``timing`` is ``None`` (written before a frame was timed, then resumed) is
+    skipped and not counted in ``fields``: a zero invented for it would pull
+    every mean down, and a well whose frames have none has no row. ``math.fsum``
+    adds each part exactly rounded: a well of 1544 fields adds to the nearest
+    float of its true sum, whatever the order of its frames.
+    """
+    parts: dict[str, list[FieldTiming]] = {}
+    for frame in frames:
+        if frame.timing is not None:
+            parts.setdefault(frame.well, []).append(frame.timing)
+    return tuple(
+        WellTiming(
+            well=well,
+            fields=len(timings),
+            move_s=math.fsum(t.move_s for t in timings),
+            focus_s=math.fsum(t.focus_s for t in timings),
+            snap_s=math.fsum(t.snap_s for t in timings),
+            write_s=math.fsum(t.write_s for t in timings),
+        )
+        for well, timings in parts.items()
+    )
 
 
 def encode_frame(frame: npt.NDArray[Any], meta: ScanFrame) -> bytes:

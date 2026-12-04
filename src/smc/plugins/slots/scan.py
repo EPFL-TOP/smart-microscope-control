@@ -7,6 +7,7 @@ out of the folder.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any, Literal
 
@@ -27,12 +28,73 @@ from smc.plugins.slots.cell_focus import FieldFocus, FocusMapUse
 from smc.plugins.slots.plate_check import PlateCheck
 from smc.run.files import resolve_in_run, retry_on_permission_error
 
-__all__ = ["FailedField", "FocusState", "ScanFrame", "ScanResult", "load_frame"]
+__all__ = [
+    "FailedField",
+    "FieldTiming",
+    "FocusState",
+    "ScanFrame",
+    "ScanResult",
+    "WellTiming",
+    "load_frame",
+]
 
 #: ``locked``: the autofocus was used and locked when the frame was taken;
 #: ``unlocked``: used, not locked; ``off``: the stand has one and the scan did
 #: not use it; ``none``: the stand has none.
 FocusState = Literal["locked", "unlocked", "off", "none"]
+
+#: Past this many seconds ``ScanResult.timing_line`` says minutes: a baseline of
+#: a whole well reads in minutes, a handful of fields in seconds (m3 §31.3).
+_MINUTES_FROM_S = 120.0
+
+
+class FieldTiming(SlotValue):
+    """One field's own time, in seconds, in four parts that partition it (m3 §31.2 D1).
+
+    ``move_s`` runs from the field's start to the end of the landing check (the
+    stage's move and the comparison of its readback). ``focus_s`` holds the
+    autofocus's lock read and engage, the focus on the cells' step and the
+    frame's focus score, which is read after the snap and counted here, so that
+    each part is the time of one kind of work. ``snap_s`` is the Z and offset
+    reads and ``camera.snap()``; ``write_s`` the frame's record, the shape check,
+    the TIFF's encoding and its atomic write. A part that did not happen (no
+    focus step) is ``0.0``: it is measured, the field simply had none.
+
+    What the four leave out is the field's tail (the frame handed to the page),
+    a well's own work, the plate check and the time of a field that failed
+    (m3 §31.2 D2).
+    """
+
+    move_s: float = Field(ge=0.0)
+    focus_s: float = Field(ge=0.0)
+    snap_s: float = Field(ge=0.0)
+    write_s: float = Field(ge=0.0)
+
+    @property
+    def total_s(self) -> float:
+        """The four parts added: the field's own time."""
+        return self.move_s + self.focus_s + self.snap_s + self.write_s
+
+
+class WellTiming(SlotValue):
+    """The four parts of ``FieldTiming`` added over a well's timed frames (m3 §31.3).
+
+    ``fields`` is the number of frames added: a frame with no ``timing`` (written
+    before it existed, then resumed) is not added and is not counted, so the
+    mean a field costs is ``total_s / fields`` and never the well's frames.
+    """
+
+    well: str
+    fields: int = Field(ge=1)
+    move_s: float = Field(ge=0.0)
+    focus_s: float = Field(ge=0.0)
+    snap_s: float = Field(ge=0.0)
+    write_s: float = Field(ge=0.0)
+
+    @property
+    def total_s(self) -> float:
+        """The four sums added."""
+        return self.move_s + self.focus_s + self.snap_s + self.write_s
 
 
 class ScanFrame(SlotValue):
@@ -54,6 +116,12 @@ class ScanFrame(SlotValue):
     plate's axes: on a plate turned by θ a frame one pitch along a row reads
     ``(p cos θ, p sin θ)``, which is what the stage did. ``None`` means *not
     recorded* (a scan written before they existed), never zero.
+
+    ``timing`` says where this field's own time went: move, focus, snap and
+    write (m3 §31). It is attached **after** the file is written, since the
+    write's own time cannot be in the file it measures: the TIFF's metadata is
+    this record without it, and the run document's record has it. ``None``
+    means *not recorded* (a scan written before it existed), never zero.
     """
 
     well: str
@@ -72,6 +140,8 @@ class ScanFrame(SlotValue):
     #: The frame's place in its well (m3 §8, #430); both or neither.
     well_dx_um: float | None = None
     well_dy_um: float | None = None
+    #: Where the field's own time went (m3 §31); ``None`` when not recorded.
+    timing: FieldTiming | None = None
 
     @model_validator(mode="after")
     def _a_frame_has_both_offsets_or_neither(self) -> ScanFrame:
@@ -90,13 +160,15 @@ class ScanFrame(SlotValue):
         # written exactly as before the fields existed, so an older smc still
         # reads the scan: its model refuses a key it does not know (FM-107),
         # and SCHEMA_VERSION stays 1. The two offsets go together, and
-        # ``cell_focus`` by its own rule.
+        # ``cell_focus`` and ``timing`` each by their own rule.
         data: dict[str, Any] = handler(self)
         if self.cell_focus is None:
             data.pop("cell_focus", None)
         if self.well_dx_um is None:
             data.pop("well_dx_um", None)
             data.pop("well_dy_um", None)
+        if self.timing is None:
+            data.pop("timing", None)
         return data
 
 
@@ -127,6 +199,15 @@ class ScanResult(PluginResult):
     ``focus_map`` is the map the frames' Z came from with ``cell_focus=map`` (m3
     §21.12.4): the run document, the operator's anchor and each well's. ``None``
     in every other scan, which is written as before it existed.
+
+    ``well_timing`` is each frame's ``timing`` added per well, in the order of
+    the well's first timed frame, from the frames this result holds (a resumed
+    scan adds every attempt's). It is empty for a scan with no timed frame (a
+    dry run, a document written before it existed) and then left out of the dump,
+    so an older smc still reads that scan; a scan that has it is **refused** by
+    an smc before it (m3 §31.2 D5). A failed field has no timing, so the sums
+    are shorter than the scan step's time by those fields, each well's own work
+    and the frames handed to the page.
     """
 
     folder: str
@@ -139,6 +220,7 @@ class ScanResult(PluginResult):
     failed: tuple[FailedField, ...]
     plate_check: PlateCheck | None = None
     focus_map: FocusMapUse | None = None
+    well_timing: tuple[WellTiming, ...] = ()
 
     @model_serializer(mode="wrap")
     def _leave_out_a_check_not_made(
@@ -152,7 +234,48 @@ class ScanResult(PluginResult):
             data.pop("plate_check", None)
         if self.focus_map is None:
             data.pop("focus_map", None)
+        if not self.well_timing:
+            data.pop("well_timing", None)
         return data
+
+    def timing_line(self) -> str | None:
+        """The sums of ``well_timing`` as one sentence, ``None`` when there are none.
+
+        One text for three readers (m3 §31.2 D7): the report's note, the scan's
+        INFO line and the recipe's timeline say the same words. The means are
+        over the fields that were timed, and the shares are of the four parts'
+        own total: the time between the first field and the last is longer by
+        what the four leave out (m3 §31.2 D2), which is why the sentence says
+        "the fields' own time".
+        """
+        if not self.well_timing:
+            return None
+        fields = sum(row.fields for row in self.well_timing)
+        wells = len(self.well_timing)
+        sums = {
+            "move": math.fsum(row.move_s for row in self.well_timing),
+            "focus": math.fsum(row.focus_s for row in self.well_timing),
+            "snap": math.fsum(row.snap_s for row in self.well_timing),
+            "write": math.fsum(row.write_s for row in self.well_timing),
+        }
+        total_s = math.fsum(sums.values())
+        if total_s < _MINUTES_FROM_S:
+            spent = f"{total_s:.1f} s"
+        else:
+            spent = f"{total_s / 60.0:.1f} min"
+        # A scan whose every part read zero (a clock that ran backwards) has no
+        # share to give: 0 %, not a division by zero in the middle of a report.
+        parts = ", ".join(
+            f"{name} {part * 1000.0 / fields:.0f} ms "
+            f"({100.0 * part / total_s if total_s > 0.0 else 0.0:.0f} %)"
+            for name, part in sums.items()
+        )
+        return (
+            f"the fields' own time: {spent} over "
+            f"{fields} {'field' if fields == 1 else 'fields'} in "
+            f"{wells} {'well' if wells == 1 else 'wells'}, "
+            f"{total_s * 1000.0 / fields:.0f} ms a field: {parts}"
+        )
 
     def frame_index(self) -> dict[str, list[int]]:
         """Each well mapped to the positions of its frames in ``frames``.

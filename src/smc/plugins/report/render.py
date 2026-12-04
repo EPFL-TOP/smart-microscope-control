@@ -189,6 +189,7 @@ def render(
             facts=facts,
             assumed=assumed,
         ),
+        _scan_time(scan),
         _plate_maps(plate, density, scanned),
         _density_table(density, route),
         _route(plate, route),
@@ -386,6 +387,60 @@ def _grouped(count: int) -> str:
 
 def _count(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
+
+
+# ------------------------------------------------------------ the scan's time
+
+
+def _scan_time(scan: ScanResult) -> str:
+    """Where the scan's own time went, per well, from ``scan.well_timing`` (m3 §31.4).
+
+    Empty without it: a dry run and a scan written before the sums existed get
+    the page they always had, and no row is invented for them. The rows are the
+    scan's own record, in its order, and a well name goes through ``escape``
+    like every text of a record; the names are not checked against the plate,
+    since the section reads nothing else. The note says what the four parts
+    leave out, so that a reader who compares the total with the scan step's
+    time is not surprised by the difference (m3 §31.2 D2).
+    """
+    if not scan.well_timing:
+        return ""
+
+    def row(name: str, fields: int, parts: Sequence[float]) -> str:
+        cells = "".join(f"<td>{part:.2f}</td>" for part in parts)
+        per_field_ms = math.fsum(parts) * 1000 / fields
+        return f"<tr><td>{name}</td><td>{fields}</td>{cells}<td>{per_field_ms:.0f}</td></tr>"
+
+    rows = [
+        row(
+            escape(each.well),
+            each.fields,
+            (each.move_s, each.focus_s, each.snap_s, each.write_s),
+        )
+        for each in scan.well_timing
+    ]
+    rows.append(
+        row(
+            "All wells",
+            sum(each.fields for each in scan.well_timing),
+            [
+                math.fsum(getattr(each, part) for each in scan.well_timing)
+                for part in ("move_s", "focus_s", "snap_s", "write_s")
+            ],
+        )
+    )
+    head = (
+        "<th>Well</th><th>Fields</th><th>Move (s)</th><th>Focus (s)</th>"
+        "<th>Snap (s)</th><th>Write (s)</th><th>Per field (ms)</th>"
+    )
+    return (
+        "<h2>Where the scan's time went</h2>"
+        f'<table class="density"><thead><tr>{head}</tr></thead>'
+        f"<tbody>{''.join(rows)}</tbody></table>"
+        "<p class=\"note\">The fields' own time. The plate check, each well's checks and "
+        "checkpoint, the frames handed to the page and the fields that failed are not "
+        "in it: the scan step's time is longer by that much.</p>"
+    )
 
 
 # ----------------------------------------------------------------- plate maps
