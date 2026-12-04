@@ -717,6 +717,10 @@ class Microscope:
                 # The profile's section, not this facade's: it reads nothing from
                 # the stand and holds no reference back (FM-92, m2 §13.4).
                 offset_of=self.profile.objectives.offset,
+                # The same for the height a turn lowers Z to (m2 §15.5): a plain
+                # number and a bound method of the section, never of this facade.
+                turn_z_um=self.profile.safety.turret_turn_z_um,
+                turn_z_for=self.profile.safety.turn_z_for,
                 autofocus=lambda: cast(
                     "Autofocus | None",
                     _owned(owner, "ObjectiveTurret")._lookup(Autofocus),
