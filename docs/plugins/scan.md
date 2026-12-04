@@ -221,8 +221,8 @@ m3 §29):
 - **What it does.** It reads Z once, before anything moves, a dry run included (it only
   reads), after the disk check and before the focus on the cells. With the autofocus used
   (on and locked at the start) Z is the lock's plane, checked like any other. With
-  `cell_focus=per-field`, `per-well` or `map` it holds all the same: the sweeps are centred on
-  that Z, and `map` anchors each well on it.
+  `cell_focus=per-field` or `per-well` it holds all the same: the sweeps are centred on
+  that Z. **A `map` scan is compared with the map instead** ([below](#against-the-focus-map-in-a-map-scan)).
 - **Above is refused.** A start Z above the registration's, by any margin (the margin is 0,
   and the floats are compared as read), ends the scan `failed` before anything moves, and
   nothing is written but the run document:
@@ -281,6 +281,44 @@ the scan again without `--resume` (it scans the wells already done again).
 **A `--resume` of a scan stopped by an older smc** is refused as `the parameters differ`
 (its parameters lack `check_start_plane`): run it again without `--resume`, as with every
 parameter added since.
+
+### Against the focus map, in a `map` scan
+
+The recipe from the plate to the NIS list locks the autofocus at the 10× before its focus map,
+so `plate-walls` switches it off and records no Z, and a `map` scan would have nothing to
+compare its start with. The map is the better reference anyway: its locked frames are the
+10×'s focus **in each well**, where the plate's Z is one Z read in the registration's last
+well (the bottom differs by up to 31 µm between wells). So a `map` scan compares the
+operator's start with **the map's Z in the well where the operator focused** (`start_well`,
+check 5 of [the map's checks](#before-anything-moves)), by the same sign and the same
+profile relation, between the scan's objective and the objective the map was scanned under
+(m3 §29.11). **The plate's Z is not read** for a `map` scan.
+
+- It is made after check 5 and before check 6, a dry run included: it reads nothing more
+  than check 5 read. The operator's start anchor (`z_start` minus the map there) above 0 is
+  a start above the 10×'s focus in that well, refused as above (margin 0), with the same way
+  past:
+
+  ```text
+  scan: the start Z 4222.00 µm lies 27.0 µm above the focus map's Z here in C5 under
+  2-Plan Fluor 10x (4195.02 µm), and the profile's [focus_plane] puts the glass plane
+  under 3-Plan Apo LmbdD0.25 40x under that focus: this is probably a plane above the
+  glass (#731); nothing moved: lower Z under the glass, focus up to the first sharp
+  plane and run scan again, or run it with check_start_plane=false if this plane is the
+  one meant
+  ```
+
+- At or under it, `assumed` gains the line `the start Z <z> µm lies <d> µm under the focus
+  map's Z here in <well> under <objective> (<r> µm), as the profile's [focus_plane] has the
+  glass plane under <objective>; whether it is the glass's first sharp plane was not
+  measured`, where the plate's line would go.
+- Not compared, it says why in the same place: `…: the focus map was scanned under
+  <objective, or no named objective>, and the profile's [focus_plane] puts the glass plane
+  under <objective> under <reference>'s focus`, or the profile's own `does not say` line. A
+  map scanned under the scan's own objective, and a stand whose profile names no relation,
+  give no line.
+- `check_start_plane=false` skips it with the line of the table above, and a `--resume` of a
+  `map` scan keeps its resumed line: the anchor it compares is its first attempt's.
 
 ## During the scan
 

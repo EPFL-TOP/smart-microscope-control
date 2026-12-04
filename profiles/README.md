@@ -452,6 +452,12 @@ run's own `ParamsError`. Only `demo-sample` has entries today (`coverage=0.4` fo
 `scan-plan`, `detector=blobs` for `cells`); what a real stand suggests is the owner's
 call after a session there.
 
+The recipe from the plate to the NIS list runs its tools with these values first, then
+the preset's, then its own (m5 §28.3). It sets no `focus_range_um` for its 40× `map` scan,
+so the scan's default (10 µm) holds: `[suggest.scan] params = ["focus_range_um=..."]`
+widens how far each well's anchor looks from the operator's, for a stand whose wells'
+anchors are found farther apart (m5 §28.8, m3 §21.12 D23).
+
 ## Presets: the assay's choices
 
 A **preset** is a TOML file in a `presets/` folder: the choices an assay repeats, which
