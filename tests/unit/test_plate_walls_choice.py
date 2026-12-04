@@ -29,6 +29,7 @@ import pytest
 import useq
 from hypothesis import given
 from hypothesis import strategies as st
+from pydantic import ValidationError
 
 from smc.hardware.capabilities import Limits
 from smc.plugins import PluginRunError
@@ -44,6 +45,7 @@ from smc.plugins.plate_walls.choice import (
     wall_reach_um,
 )
 from smc.plugins.plate_walls.loop import AUTOFOCUS_LEFT_OFF, check_soft_limits
+from smc.plugins.plate_walls.plugin import PlateWallsParams
 from smc.plugins.slots import WellRef, holder_estimate
 
 #: The Ti2-E's soft limits, as ``[safety] xy_soft_limits_um`` has them.
@@ -153,11 +155,25 @@ def test_a_well_exactly_on_a_limit_is_a_candidate_and_a_micrometre_beyond_is_not
 
     assert "B2" in candidate_wells(_well96(), on_the_edge, WELL96_REACH_UM)
     assert "B2" not in candidate_wells(_well96(), one_beyond, WELL96_REACH_UM)
-    # The same at the high edge of Y: G2's -Y walk is at y = -22 825 - 4 800 = -27 625.
+    # The same at the low edge of Y: G2's -Y walk is at y = -22 825 - 4 800 = -27 625.
     low_y = ((-49000.0, 49000.0), (-27625.0, 29000.0))
     assert "G2" in candidate_wells(_well96(), low_y, WELL96_REACH_UM)
     assert "G2" not in candidate_wells(
         _well96(), ((-49000.0, 49000.0), (-27624.0, 29000.0)), WELL96_REACH_UM
+    )
+    # ... and at the high edges: G11's +X walk is at x = 40 900 + 4 800 = 45 700, B2's +Y
+    # walk at y = 22 175 + 4 800 = 26 975.
+    assert "G11" in candidate_wells(
+        _well96(), ((-49000.0, 45700.0), (-29000.0, 29000.0)), WELL96_REACH_UM
+    )
+    assert "G11" not in candidate_wells(
+        _well96(), ((-49000.0, 45699.0), (-29000.0, 29000.0)), WELL96_REACH_UM
+    )
+    assert "B2" in candidate_wells(
+        _well96(), ((-49000.0, 49000.0), (-29000.0, 26975.0)), WELL96_REACH_UM
+    )
+    assert "B2" not in candidate_wells(
+        _well96(), ((-49000.0, 49000.0), (-29000.0, 26974.0)), WELL96_REACH_UM
     )
 
 
@@ -399,3 +415,25 @@ def test_a_failure_stays_under_the_bounds_in_the_worst_case() -> None:
     assert len(reason + AUTOFOCUS_LEFT_OFF) < 600
     for ch in "<>/\\":
         assert ch not in reason + AUTOFOCUS_LEFT_OFF
+
+
+@pytest.mark.parametrize(
+    ("name", "refused", "accepted"),
+    [
+        ("wells_to_measure", (1, 7), (2, 6)),
+        ("spare_wells", (-1, 4), (0, 3)),
+    ],
+)
+def test_the_bounds_of_the_wells_to_measure_and_the_spare_wells(
+    name: str, refused: tuple[int, int], accepted: tuple[int, int]
+) -> None:
+    # Two wells fix the rotation and six is the most `refs` takes; two spares cover the two
+    # wells session 7 lost and three is the most a run may try (m3 §33 D5); the walk's frame
+    # bound refuses the largest pair at some geometries, and the plugin checks that.
+    for value in refused:
+        with pytest.raises(ValidationError, match=name):
+            PlateWallsParams(**{name: value})
+    for value in accepted:
+        assert getattr(PlateWallsParams(**{name: value}), name) == value
+    assert PlateWallsParams().wells_to_measure == 3
+    assert PlateWallsParams().spare_wells == 2

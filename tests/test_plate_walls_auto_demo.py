@@ -27,6 +27,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 import pytest
+import useq
 
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Camera, XYStage
@@ -48,9 +49,13 @@ from smc.testing.fixtures import SampleMicroscopeFactory
 from smc.testing.synthetic import PlateSample
 from smc.ui.guide import walls_square_wells
 from test_plate_walls_demo import (
+    CAMERA_DEG,
     FULL_WALK,
     LOGGER,
+    MIRRORED,
     PITCH_UM,
+    PIXEL_UM,
+    SHAPE,
     _calibrate,
     _Camera,
     _engaged,
@@ -144,9 +149,15 @@ class _Blanks:
         self.everything = False
         self.reshape_at: int | None = None
         self.blank_snap: int | None = None
+        #: Replaces every frame's rendering (a sample's, drawn somewhere else), when set.
+        self.replace: (
+            Callable[[int, npt.NDArray[np.uint16]], npt.NDArray[Any]] | None
+        ) = None
 
     def __call__(self, snap: int, frame: npt.NDArray[np.uint16]) -> npt.NDArray[Any]:
         assert self.camera is not None
+        if self.replace is not None:
+            return self.replace(snap, frame)
         if snap == self.reshape_at:
             return frame[:10, :10]
         if self.everything or snap == self.blank_snap:
@@ -397,7 +408,7 @@ def test_two_wells_measured_of_three_asked_register_and_say_so(
 
     # The tries: A1, A12 (passed over), H1, then the well farthest from H1 among the rest.
     # By hand, with H1 at the plate's foot (column 1, row H): H12 is 99 000 µm away, A11 is
-    # 90 000 x 63 000 = 109 880 µm and B12 99 000 x 54 000 = 112 770 µm: the farthest left
+    # 90 000 x 63 000 = 109 860 µm and B12 99 000 x 54 000 = 112 770 µm: the farthest left
     # is B12, since A12 itself was passed over. Not H12, which a rule that took the plate's
     # corners would have given.
     assert [ref.well for ref in result.refs] == ["H1", "B12"]
@@ -558,7 +569,7 @@ def test_the_soft_limits_choose_the_wells_and_no_frame_leaves_them(
     result = _result(_choose(stand, run_doc))
 
     # By hand: a well keeps its walk when its centre ± 4 800 µm is inside the limits:
-    # columns 3 to 10 (x from -40 500 to 40 500) and rows C to F (y from 13 500 to -13 500).
+    # columns 3 to 10 (x from -31 500 to 31 500) and rows C to F (y from 13 500 to -13 500).
     # The corners C3, C10, F3 and F10 are equidistant from the centre: C3 first (plate's
     # order), F10 opposite, then C7 (36 000 µm from C3, 38 184 µm from F10; F6 ties, C7 first).
     assert [ref.well for ref in result.refs] == ["C3", "F10", "C7"]
@@ -761,6 +772,276 @@ def test_fewer_wells_than_asked_for_want_of_room_say_so(
         "stage's soft limits",
         TWO_WELLS,
     )
+
+
+# ------------------------------------------- the holder, the other refusals, the bounds
+
+
+@pytest.mark.parametrize(
+    ("orientation", "estimates", "shift", "turn_deg"),
+    [
+        # By hand, the holder at (400, -325): the 96-well's grid centre is 49 500 and -31 500 µm
+        # from A1, so A1 is estimated at (400 - 49 500, -325 + 31 500) = (-49 100, 31 175),
+        # H12 at (-49 100 + 99 000, 31 175 - 63 000) = (49 900, -31 825) and A9 at
+        # (-49 100 + 72 000, 31 175) = (22 900, 31 175).
+        (
+            "not-turned",
+            {
+                "A1": (-49100.0, 31175.0),
+                "H12": (49900.0, -31825.0),
+                "A9": (22900.0, 31175.0),
+            },
+            (150.0, -90.0),
+            0.0,
+        ),
+        # Turned 180°, A1 is at the +X -Y corner, (400 + 49 500, -325 - 31 500) =
+        # (49 900, -31 825); H12 is at the opposite corner, (-49 100, 31 175), and A9, eight
+        # columns from A1 towards -X, at (49 900 - 72 000, -31 825) = (-22 100, -31 825).
+        (
+            "turned-180",
+            {
+                "A1": (49900.0, -31825.0),
+                "H12": (-49100.0, 31175.0),
+                "A9": (-22100.0, -31825.0),
+            },
+            (150.0, -90.0),
+            180.0,
+        ),
+    ],
+)
+def test_the_wells_start_where_the_holder_off_the_origin_puts_them_either_way_round(
+    holder_stand: Stand,
+    tmp_path: Path,
+    orientation: str,
+    estimates: dict[str, tuple[float, float]],
+    shift: tuple[float, float],
+    turn_deg: float,
+) -> None:
+    """FM-73: with the holder off the origin and the plate turned, a swapped axis, a negated one or a dropped orientation sends the stage to the wrong wells."""
+    a1 = (estimates["A1"][0] + shift[0], estimates["A1"][1] + shift[1])
+    stand, camera, _ = holder_stand(_sample(a1, turn_deg), holder=(400.0, -325.0))
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+
+    result = _result(_choose(stand, run_doc, orientation=orientation))
+
+    # Worked out here: the wells' true centres are the estimates moved by the sample's shift.
+    assert [ref.well for ref in result.refs] == ["A1", "H12", "A9"]
+    assert result.walls is not None
+    for fit in result.walls.wells:
+        assert fit.recorded_xy_um == pytest.approx(estimates[fit.well], abs=1e-6)
+        truth = (estimates[fit.well][0] + shift[0], estimates[fit.well][1] + shift[1])
+        assert math.dist(fit.center_xy_um, truth) < 1.0
+    assert result.orientation == orientation
+    assert result.a1_center_xy_um == pytest.approx(a1, abs=2.0)
+    assert abs(abs(result.rotation_deg) - turn_deg) < 0.01
+    assert result.residual_um is not None
+    assert result.residual_um < 2.0
+
+
+def test_a_stop_on_the_last_frame_of_the_last_well_is_a_stop_not_a_failed_registration(
+    holder_stand: Stand, tmp_path: Path
+) -> None:
+    """FM-64: the walk checks the stop before each move; the failure's own raise checks it too."""
+    stop = threading.Event()
+    armed: list[bool] = []
+    # Five wells tried, each 17 frames of its first side: the 85th snap is the last frame.
+    stand, camera, blanks = holder_stand(
+        _sample(),
+        before=lambda snap: stop.set() if armed and snap == 5 * FULL_WALK else None,
+    )
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    armed.append(True)
+    blanks.everything = True
+
+    record = _choose(stand, run_doc, stop=stop)
+
+    assert camera.snaps == 5 * FULL_WALK
+    assert record.status is StageStatus.stopped
+    assert record.result is None
+
+
+def test_a_wall_that_cannot_be_a_circle_is_passed_over_and_another_well_is_measured(
+    holder_stand: Stand, tmp_path: Path
+) -> None:
+    """The refusal of the circle fit is a well's: A1's four walls are seen 90 µm out of place (the sibling's mechanism), and A12, H1 and A4 replace it."""
+    sample = _sample()
+    stand, camera, blanks = holder_stand(sample)
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    # A1 is at its estimate, so each side takes two frames and the centred one is snap 2, 4, 6
+    # or 8: rendered 90 µm in from the wall, the X walls show 90 µm further out and the Y
+    # walls 90 µm further in, four arcs and no circle. Every other frame is as it is.
+    shifts = {2: (-90.0, 0.0), 4: (0.0, 90.0), 6: (90.0, 0.0), 8: (0.0, -90.0)}
+
+    def oval(snap: int, frame: npt.NDArray[np.uint16]) -> npt.NDArray[Any]:
+        if snap not in shifts:
+            return frame
+        x, y = camera.positions[-1]
+        dx, dy = shifts[snap]
+        return sample.render(
+            x + dx,
+            y + dy,
+            0.0,
+            shape=SHAPE,
+            pixel_size_um=PIXEL_UM,
+            camera_rotation_deg=CAMERA_DEG,
+            mirrored=MIRRORED,
+        )
+
+    blanks.replace = oval
+
+    result = _result(_choose(stand, run_doc))
+
+    assert result.walls is not None
+    assert [(p.well, p.why) for p in result.walls.passed_over] == [
+        ("A1", "walls do not make a circle")
+    ]
+    assert [ref.well for ref in result.refs] == ["A12", "H1", "A4"]
+
+
+def test_a_well_of_another_size_is_passed_over_and_named_in_the_failure(
+    holder_stand: Stand, tmp_path: Path
+) -> None:
+    """The size check is a well's refusal: wells of 4.8 mm under a plate called a 96-well, 25 % under 6.4 mm, every one passed over."""
+    narrow = PlateSample(
+        useq.WellPlate(
+            name="narrow-wells",
+            rows=8,
+            columns=12,
+            well_spacing=(9.0, 9.0),
+            well_size=(4.8, 4.8),
+            circular_wells=True,
+        ),
+        EXACT,
+        0.0,
+        seed=11,
+    )
+    stand, camera, _ = holder_stand(narrow)
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+
+    refused = _refusal(stand, run_doc)
+
+    line_1, line_2 = refused.reason.split("\n")
+    assert line_1.startswith("no registration: 0 of 2 wells measured, 5 passed over: ")
+    assert line_2.startswith(
+        "Started where the holder puts each well and searched within 1600 µm of that; "
+        "passed over: A1 (measures 4800 µm across); A12 (measures 4800 µm across); "
+        "H1 (measures 4800 µm across); H12 (measures 4800 µm across); and 1 more. "
+    )
+
+
+def test_a_circle_that_does_not_hold_is_passed_over_and_named_in_the_failure(
+    holder_stand: Stand, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rms check is a well's refusal: a bound of 0.02 µm, which the well's own pixel noise is over (the sibling's mechanism), passes every well over."""
+    stand, camera, _ = holder_stand(_sample())
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    monkeypatch.setattr("smc.plugins.plate_walls.loop.MAX_RMS_FRACTION", 0.02 / 3200)
+
+    refused = _refusal(stand, run_doc)
+
+    assert refused.reason.split("\n")[1].startswith(
+        "Started where the holder puts each well and searched within 1600 µm of that; "
+        "passed over: A1 (wall points off a circle); A12 (wall points off a circle); "
+        "H1 (wall points off a circle); H12 (wall points off a circle); and 1 more. "
+    )
+
+
+def test_one_well_measured_of_five_tried_is_a_failure_that_names_the_four_passed_over(
+    holder_stand: Stand, tmp_path: Path
+) -> None:
+    """One good well is not a registration: the failure counts it, and lists the four, with no `and more`."""
+    stand, camera, blanks = holder_stand(_sample())
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    # The tries are A1, A12, H1, H12 (the four corners, in the plate's order) and then B1.
+    blanks.lost = (("A1", "+X"), ("A12", "+X"), ("H1", "+X"), ("H12", "+X"))
+
+    refused = _refusal(stand, run_doc)
+
+    assert refused.reason == (
+        "no registration: 1 of 2 wells measured, 4 passed over: check that the light is "
+        "on and the plate lies in its holder, then run again.\n"
+        "Started where the holder puts each well and searched within 1600 µm of that; "
+        "passed over: A1 (no wall on the +X side); A12 (no wall on the +X side); "
+        "H1 (no wall on the +X side); H12 (no wall on the +X side). "
+        "If it fails again, an expert registers the plate on the bench."
+    )
+
+
+def test_one_well_inside_the_travel_is_refused_before_any_move(
+    holder_stand: Stand, tmp_path: Path
+) -> None:
+    # By hand, as the test of the two wells: x = -4 500 keeps (-9 300, 300) inside (-9 400,
+    # 400) and x = 4 500 does not (9 300); y = -4 500 keeps (-9 300, 300) inside (-9 300,
+    # 1 000), at the edge, and the rows above and below do not: E6 alone.
+    stand, camera, _ = holder_stand(
+        _sample(), limits=((-9400.0, 400.0), (-9300.0, 1000.0))
+    )
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    stage = _stage_on(stand)
+
+    refused = _refusal(stand, run_doc)
+
+    assert refused.reason == (
+        "only 1 of the 96-well plate's wells keep their walls inside the stage's soft "
+        "limits, and two are needed: give refs, or a smaller search_um"
+    )
+    assert stage.moves == 0
+
+
+def test_the_wells_passed_over_are_listed_in_the_order_tried_and_the_progress_follows(
+    holder_stand: Stand, tmp_path: Path
+) -> None:
+    """FM-209, FM-204: H12 is lost after one side and G12 after three, and each adds the sides it finished to the total; the wells keep the order they were tried in, which is not alphabetical."""
+    stand, camera, blanks = holder_stand(_sample())
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    blanks.lost = (("H12", "+Y"), ("G12", "-Y"))
+    progress: list[Progress] = []
+
+    result = _result(_choose(stand, run_doc, on_progress=progress.append))
+
+    # The tries: A1; H12 (the corner opposite; lost on +Y, after +X); G12 (the farthest from A1
+    # once H12 is out, 112 770 µm; lost on -Y, after +X, +Y and -X); then H11, 109 860 µm from
+    # A1, and A9, 65 523 µm from the nearer of A1 and H11, by hand.
+    assert [ref.well for ref in result.refs] == ["A1", "H11", "A9"]
+    assert result.walls is not None
+    assert [(p.well, p.why) for p in result.walls.passed_over] == [
+        ("H12", "no wall on the +Y side"),
+        ("G12", "no wall on the -Y side"),
+    ]
+    assert result.assumed[1] == (
+        "passed over: H12 (no wall on the +Y side); G12 (no wall on the -Y side)"
+    )
+    # A1's four sides, H12's one, G12's three, then two wells of four: sixteen sides, and
+    # the total of twelve grows by one and by three when those wells are passed over.
+    assert [(p.done, p.total) for p in progress] == [
+        *[(i, 12) for i in range(1, 6)],
+        *[(i, 13) for i in range(6, 9)],
+        *[(i, 16) for i in range(9, 17)],
+    ]
+
+
+def test_the_wells_asked_beyond_the_candidates_end_the_progress_at_its_total(
+    holder_stand: Stand, tmp_path: Path
+) -> None:
+    """With two candidates and three asked, the bar counts the two wells that can be measured and ends at 8 of 8 (FM-209)."""
+    stand, camera, _ = holder_stand(
+        _sample(), limits=((-9400.0, 9400.0), (-9300.0, 1000.0))
+    )
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    progress: list[Progress] = []
+
+    _result(_choose(stand, run_doc, wells_to_measure=3, on_progress=progress.append))
+
+    assert [(p.done, p.total) for p in progress] == [(i, 8) for i in range(1, 9)]
 
 
 # -------------------------------------------------------------------------- seams

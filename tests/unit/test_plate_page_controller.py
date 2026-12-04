@@ -2490,12 +2490,17 @@ def test_the_form_of_plate_walls_offers_neither_plate_nor_refs(
         # *Advanced*, closed: a newcomer sees buttons (§12.2), and KEY_PARAMS has no line.
         assert "plate-walls" not in KEY_PARAMS
         assert walls.key == ()
+        # `wells_to_measure` and `spare_wells` (m3 §33) are for the wells smc chooses, which
+        # the bench's button never asks for (it sends the captured centres): they are listed
+        # with the others, closed, and say that they are ignored when refs are given.
         assert {row[0] for row in walls.advanced} == {
             "search_um",
             "max_residual_um",
             "max_rotation_deg",
             "settle_ms",
             "save_frames",
+            "wells_to_measure",
+            "spare_wells",
         }
         assert PAGE_PARAMS["plate-walls"] == ("plate", "refs", "orientation")
     finally:

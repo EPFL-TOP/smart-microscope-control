@@ -669,6 +669,9 @@ def _measure_chosen(
         look.sides.passed_over(sides_before)
         look.ctx.logger.info("%s: %s passed over (%s): %s", _NAME, name, why, text)
     if len(series.fits) < _MIN_WELLS:
+        # A stop asked during the last frame of the last well is a stop, not a registration
+        # that failed: the walk checks the flag before each move only (FM-64).
+        look.ctx.raise_if_stopped()
         raise PluginRunError(
             _NAME,
             failure_reason(

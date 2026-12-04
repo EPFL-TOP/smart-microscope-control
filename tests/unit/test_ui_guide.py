@@ -955,14 +955,15 @@ def _walls_result(
 def test_walls_card_lines_show_the_wells_passed_over_between_the_wells_and_the_plate() -> (
     None
 ):
-    # m3 §33.7: smc chose the wells and passed B2 and B5 over; the line names them, in the
-    # order tried, and the card cuts a line at 80 characters.
+    # m3 §33.7: smc chose the wells and passed B5 and B2 over, in that order; the line names
+    # them in the order tried, which is not alphabetical, and the card cuts a line at 80
+    # characters.
     passed = (
         WellPassedOver(
-            well="B2", recorded_xy_um=(-28775.0, 9400.0), why="no wall on the +X side"
+            well="B5", recorded_xy_um=(29575.0, 9400.0), why="wall lost on the -Y side"
         ),
         WellPassedOver(
-            well="B5", recorded_xy_um=(29575.0, 9400.0), why="wall lost on the -Y side"
+            well="B2", recorded_xy_um=(-28775.0, 9400.0), why="no wall on the +X side"
         ),
     )
     result = _walls_result(
@@ -979,7 +980,7 @@ def test_walls_card_lines_show_the_wells_passed_over_between_the_wells_and_the_p
     assert lines == (
         "C5: centre (1.0, 2.0) µm, 15298 µm across, 10 frames",
         "B3: centre (10182.0, -10087.9) µm, 15298 µm across, 14 frames",
-        "passed over: B2, B5",
+        "passed over: B5, B2",
         "plate 24-well: residual 3.2 µm, rotation 0.12°",
     )
     # A chosen registration that lost no well has the card of one that was given wells.
