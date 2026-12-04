@@ -22,6 +22,11 @@ z_soft_limits_um = [10.0, 4350.0]    # owner, 2026-10-15: never above 4350 µm; 
 # A glass-bottom dish at 10x focuses at 4261-4269 µm (#208); a 24-well plate at 4191-4195 µm (#334).
 xy_soft_limits_um = [[-49000.0, 49000.0], [-29000.0, 29000.0]]    # owner
 turret_requires_confirm = true
+# Chosen (m2 §15.2 D9, #776) from session 7's console lines, 3695 and 3697 µm (#737): the 10x's
+# focus on the Greiner 24-well minus about 500 µm. Z above it is lowered to it before the turret
+# turns, and brought back by the stand's own step after. For the owner to confirm at the next
+# visit, with the clearance under the 40x checked with a plate on (m2 §15.9).
+turret_turn_z_um = 3700.0
 # Chosen from session 1 (#208), for the owner to confirm: 50 units moved Z by 4.6-8.5 µm
 # at 10x under lock (the range of the measured factors), and nothing with PFS off. At the 40x
 # (112.6 units/µm, below) it is 0.44 µm: a larger focus_by_um is refused unless forced, and the

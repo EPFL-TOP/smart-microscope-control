@@ -237,6 +237,9 @@ class SafetySection(_Section):
     z_soft_limits_um: tuple[float, float] | None = None
     xy_soft_limits_um: tuple[tuple[float, float], tuple[float, float]] | None = None
     turret_requires_confirm: bool = True
+    #: Z the focus drive is lowered to before the objective turret turns, when Z
+    #: lies nearer the sample than it; None: Z is not moved for a turn (m2 §15).
+    turret_turn_z_um: float | None = None
     #: In ``[autofocus] offset_unit``. ``None``: every relative offset change
     #: needs ``force=True``, since no default exists for a stand's own unit.
     max_autofocus_offset_jog: float | None = None
@@ -394,6 +397,69 @@ class SafetySection(_Section):
                 f"more loosely than an engage at a seen offset (m2 §12.11 D8)"
             )
         return self
+
+    @field_validator("turret_turn_z_um", mode="before")
+    @classmethod
+    def _turn_z_not_boolean(cls, value: Any) -> Any:
+        # pydantic's lax mode would read `true` as a height of 1 µm (#106).
+        return _no_boolean("turret_turn_z_um", value)
+
+    @field_validator("turret_turn_z_um")
+    @classmethod
+    def _turn_z_finite(cls, value: float | None) -> float | None:
+        # An infinite height would lower Z to no place a drive can reach.
+        if value is not None and not math.isfinite(value):
+            raise ValueError(
+                f"turret_turn_z_um must be a finite number of µm, got {value}"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _turn_z_reachable_and_sided(self) -> SafetySection:
+        # A height outside the soft limits would refuse every lowering at the
+        # stand, and one with no known side could be a rise toward the sample
+        # (m2 §15.3).
+        height = self.turret_turn_z_um
+        if height is None:
+            return self
+        limits = self.z_soft_limits_um
+        if limits is not None and not limits[0] <= height <= limits[1]:
+            raise ValueError(
+                f"turret_turn_z_um {height:g} lies outside z_soft_limits_um "
+                f"[{limits[0]:g}, {limits[1]:g}]: a turn could not lower Z to it"
+            )
+        if self.z_away_from_sample is None:
+            raise ValueError(
+                "turret_turn_z_um needs [safety] z_away_from_sample: which side of "
+                "the height is nearer the sample is seen at the stand, never "
+                "guessed (#98)"
+            )
+        return self
+
+    def turn_z_for(self, z_um: float) -> float | None:
+        """The height a turn from ``z_um`` lowers Z to, or ``None`` when it moves no Z.
+
+        The one place that says whether a turn lowers Z (m2 §15.3): the layer's
+        turn and the drive's text both ask it, so the two never disagree. Z is
+        lowered only when it lies nearer the sample than the height, so a turn
+        never moves Z toward the sample before the turret swings (D2).
+
+        Raises:
+            ValueError: ``z_um`` is not a finite number (FM-104): a NaN compares
+                false both ways and would read as "at the height".
+        """
+        if not math.isfinite(z_um):
+            raise ValueError(
+                f"Z {z_um} is not a finite number: whether a turn lowers it is unknown"
+            )
+        height = self.turret_turn_z_um
+        if height is None:
+            return None
+        if self.z_away_from_sample == "decreasing":
+            return height if z_um > height else None
+        if self.z_away_from_sample == "increasing":
+            return height if z_um < height else None
+        return None
 
     @field_validator("max_jog_um")
     @classmethod
