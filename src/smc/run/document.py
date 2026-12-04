@@ -30,29 +30,40 @@ import json
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import (
     AwareDatetime,
     BaseModel,
     ConfigDict,
+    Field,
     SerializationInfo,
     SerializerFunctionWrapHandler,
     ValidationError,
     model_serializer,
+    model_validator,
 )
 
 from smc.run.files import AtomicWriteError, retry_on_permission_error, write_atomically
 
 __all__ = [
+    "RECIPE_TEXT_CHARS",
     "SCHEMA_VERSION",
     "ReadRecord",
+    "RecipeEvent",
+    "RecipeTimeline",
     "RunDocument",
     "RunDocumentError",
     "StageRecord",
     "StageStatus",
+    "append_recipe_event",
     "write_stage",
 ]
+
+#: A recipe event's ``text`` is cut to this many characters by the writer, never refused
+#: (m5 §28.3): an ask is under 200 and a plugin's outcome may quote a path, which a run
+#: document carries to the lab's share and a collaborator's laptop.
+RECIPE_TEXT_CHARS = 600
 
 #: Every change of the document's fields bumps this, and ``load`` migrates an
 #: older version in code: an unknown field is refused (FM-107), so an older smc
@@ -122,6 +133,56 @@ class StageRecord(BaseModel):
         return data
 
 
+#: The kinds of a recipe event (m5 §28.3): a step or an action began or ended, the
+#: operator was asked to act, the operator answered by pressing *Run the recipe*.
+RecipeEventKind = Literal["started", "ended", "asked", "answered"]
+
+#: How a step or an action of a recipe ended, set on an ``ended`` event only.
+RecipeEnd = Literal["done", "failed", "stopped", "refused"]
+
+
+class RecipeEvent(BaseModel):
+    """One stamp of a recipe's timeline (m5 §28.3, ADR-0012 *The time budget*).
+
+    A hardware session reports the minutes of each step and the count of the
+    operator's actions from these stamps, so each is made when it happened: the
+    worker stamps a start and an end, and an ``answered`` carries the time of the
+    operator's click, not the time the worker wrote it. ``action`` is ``None`` for
+    the step itself. A naive ``utc`` is refused (FM-125): a stamp with no zone would
+    be read as the PC's local time by one reader and as UTC by another.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    utc: AwareDatetime
+    kind: RecipeEventKind
+    step: str = Field(min_length=1)
+    action: str | None = None
+    how: RecipeEnd | None = None
+    #: The ask, or the end's outcome: one line, cut by the writer (``RECIPE_TEXT_CHARS``).
+    text: str = ""
+
+    @model_validator(mode="after")
+    def _how_on_an_end_only(self) -> RecipeEvent:
+        # An end with no "how" could not be told done from failed, and a "how" on a
+        # start would be read as an end by a reader that looks at "how" alone.
+        if self.kind == "ended" and self.how is None:
+            raise ValueError("an ended event says how it ended (done, failed, ...)")
+        if self.kind != "ended" and self.how is not None:
+            raise ValueError(f"a {self.kind} event has no how; only an ended one does")
+        return self
+
+
+class RecipeTimeline(BaseModel):
+    """The timeline of one recipe run into this document: its name, its version and its events in order."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    recipe: str = Field(min_length=1)
+    version: int = Field(ge=1)
+    events: tuple[RecipeEvent, ...] = ()
+
+
 class RunDocumentError(Exception):
     """The run document could not be read or written; ``reason`` says what to do.
 
@@ -158,6 +219,22 @@ class RunDocument(BaseModel):
     schema_version: int = SCHEMA_VERSION
     created_utc: AwareDatetime
     stages: dict[str, StageRecord] = {}
+    #: The timeline of the recipe run into this document (m5 §28.3), written only by
+    #: ``append_recipe_event``; ``None`` for a document no recipe ran into.
+    recipe: RecipeTimeline | None = None
+
+    @model_serializer(mode="wrap")
+    def _leave_out_no_recipe(
+        self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
+    ) -> dict[str, Any]:
+        # A document no recipe ran into is written exactly as before the field existed,
+        # so that an older smc still reads it and SCHEMA_VERSION stays 1 (m5 §28.2 D10,
+        # ``StageRecord.preset``'s rule). An older smc refuses one that holds a timeline
+        # (FM-107), which is what the version is for.
+        data: dict[str, Any] = handler(self)
+        if self.recipe is None:
+            data.pop("recipe", None)
+        return data
 
     @classmethod
     def new(cls) -> RunDocument:
@@ -383,19 +460,69 @@ def write_stage(path: Path, record: StageRecord) -> RunDocument:
     try:
         current = RunDocument.load_or_new(path)
         stages = {**current.stages, record.plugin: record}
+        # A copy, not a rebuild: the recipe's timeline, and any other top-level
+        # field, travels with the stages (m5 §28.1).
         written = current.model_copy(update={"stages": stages})
-        # `mode="json"` already turns nan and infinity into null (measured), so
-        # allow_nan=False is a seatbelt: smc never writes a file `load` refuses.
-        text = json.dumps(
-            written.model_dump(mode="json"),
-            indent=2,
-            ensure_ascii=True,
-            allow_nan=False,
-        )
-        _write(path, (text + "\n").encode("ascii"))
+        _write_document(path, written)
     except RunDocumentError as exc:
         raise RunDocumentError(exc.path, exc.reason, exc.kept, record) from exc
     return written
+
+
+def append_recipe_event(
+    path: Path, *, recipe: str, version: int, event: RecipeEvent
+) -> RunDocument:
+    """Add ``event`` to the timeline of ``recipe`` v``version`` in the document at ``path``, atomically (m5 §28.3).
+
+    Read fresh and written as ``write_stage`` writes (FM-38), so the stages a plugin
+    wrote meanwhile survive. The event's text is put on one line and cut to
+    ``RECIPE_TEXT_CHARS`` with ``…``, never refused: an outcome is the plugin's text.
+    A document that holds the timeline of another recipe, or of another version of
+    this one, is refused and left as it is: two recipes' stamps in one timeline could
+    not be read as either's minutes.
+
+    Returns:
+        The document that was written.
+
+    Raises:
+        RunDocumentError: The document cannot be read (it is left as it is), it
+            holds the timeline of another recipe or version, or the file cannot be
+            written.
+    """
+    current = RunDocument.load_or_new(path)
+    timeline = current.recipe
+    if timeline is None:
+        timeline = RecipeTimeline(recipe=recipe, version=version)
+    elif (timeline.recipe, timeline.version) != (recipe, version):
+        raise RunDocumentError(
+            path,
+            f"this run document holds the timeline of {timeline.recipe} "
+            f"v{timeline.version}",
+        )
+    text = " ".join(event.text.split())
+    if len(text) > RECIPE_TEXT_CHARS:
+        text = text[: RECIPE_TEXT_CHARS - 1] + "…"
+    added = event.model_copy(update={"text": text})
+    written = current.model_copy(
+        update={
+            "recipe": timeline.model_copy(update={"events": (*timeline.events, added)})
+        }
+    )
+    _write_document(path, written)
+    return written
+
+
+def _write_document(path: Path, document: RunDocument) -> None:
+    """The document as ASCII JSON, replaced atomically (FM-38); the bytes every writer gives."""
+    # `mode="json"` already turns nan and infinity into null (measured), so
+    # allow_nan=False is a seatbelt: smc never writes a file `load` refuses.
+    text = json.dumps(
+        document.model_dump(mode="json"),
+        indent=2,
+        ensure_ascii=True,
+        allow_nan=False,
+    )
+    _write(path, (text + "\n").encode("ascii"))
 
 
 def _write(path: Path, data: bytes) -> None:
