@@ -1,0 +1,25 @@
+name: clear status labels
+
+# A closed issue keeps its `status:` label unless something removes it: nothing did, and
+# three Points in a row removed `status: in-review` by hand from the issues that a merge had
+# closed (#690). This does it at the close, so that nobody has to remember. A separate
+# workflow because it needs write access to issues and ci.yml must not have it.
+on:
+  issues:
+    types: [closed]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  clear:
+    name: clear status labels
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Remove the status labels of the closed issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: python3 scripts/ci/clear_status_labels.py "$ISSUE"

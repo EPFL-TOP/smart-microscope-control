@@ -47,7 +47,9 @@ tracking issue (where the lane is). Memory keeps nothing of it.
    lists the issue among the ones it closes, or when its branch is `<type>/<N>-<slug>` and
    it was created after the Point: a PR that says `Refs #N` on purpose (an item of the
    issue stays open, #614) ends its `develop`, `feature`, `review` and `merge` steps all the
-   same, and `docs/` and `adr/` branches (a plan's design PR) never do (#658).
+   same. So does a `docs/<N>-<slug>` branch, the work of a docs issue (it says `Refs #N`,
+   #718), **unless the plan names that PR on its Ready line**: that one is the plan's design
+   PR, which never ends a `develop` (#658). An `adr/` branch never does.
 2. `NEXT: session <skill> <arg> <model>` followed by `BRIEF: <text>`: **one**
    `Agent` call with `subagent_type: "general-purpose"`, `model: <model>`,
    `isolation: "worktree"`, `description: "<skill> <arg> (lane <S>)"` and, as
