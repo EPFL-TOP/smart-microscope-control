@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -88,6 +89,12 @@ from smc.plugins.camera_calibration.algorithm import (
     signal_floor_counts,
     signal_spread,
 )
+from smc.plugins.camera_calibration.search import (
+    WHY_DARK,
+    WHY_LEFT,
+    WHY_NO_SHIFT,
+    WHY_SATURATED,
+)
 from smc.plugins.errors import PluginRunError
 from smc.plugins.kept import (
     KeptError,
@@ -109,6 +116,7 @@ __all__ = [
     "CameraCalibrationParams",
     "CameraCalibrationPlugin",
     "DatedCalibration",
+    "FieldRefused",
     "calibration_dated",
     "calibration_from",
     "measured_of_a_reuse",
@@ -142,6 +150,31 @@ _BLIND_RETURN_LINE = (
     "the return could not be checked: on this field the camera's own pattern "
     "wins the correlation at zero shift"
 )
+
+
+class FieldRefused(PluginRunError):  # noqa: N818 (the name is fixed by m3 §32.3; it reads as a refusal)
+    """A refusal that is the field's: another field may do (m3 §32.3).
+
+    It is a ``PluginRunError``, so every caller that catches the base class and every
+    text is as it was; ``why`` is one of the search's ``WHY_*`` words, and only a
+    search tells it from a refusal that ends the run: a camera's fault, or a stage that
+    did not arrive, which no other field cures (FM-222). It lives here, with the
+    raise sites, and not in ``search.py``, which has no error of the plugin layer.
+    """
+
+    def __init__(self, plugin: str, reason: str, *, why: str) -> None:
+        super().__init__(plugin, reason)
+        self.why = why
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # A keyword-only argument cannot be given to the class by pickle: a function
+        # does it, as the layer's errors do (``smc.plugins.errors``).
+        return (_rebuild_field_refused, (self.plugin, self.reason, self.why))
+
+
+def _rebuild_field_refused(plugin: str, reason: str, why: str) -> FieldRefused:
+    """What ``FieldRefused.__reduce__`` calls to build the error again in another process."""
+    return FieldRefused(plugin, reason, why=why)
 
 
 class CameraCalibrationParams(PluginParams):
@@ -258,170 +291,220 @@ class CameraCalibrationPlugin:
             used_fallback = True
             assumed.append(f"step of {FALLBACK_STEP_UM:g} µm: no pixel size was known")
 
-        # A stage still travelling from an earlier move reads a fraction of it.
-        xy.wait()
-        start = xy.position_um()
-        reference = _checked_frame(self.name, camera.snap(), shape, bit_depth)
-        probes = (("+X probe", step_um, 0.0), ("+Y probe", 0.0, step_um))
-        shifts = []
-        # The probe frames stay in memory (12 MB for the three frames at 1412 x
-        # 1412 and 16 bits): the second look needs them after the return, and
-        # asks the camera for nothing (FM-88).
-        probe_frames: list[npt.NDArray[Any]] = []
-        # Where the stage read it was once each probe move returned: a refusal
-        # compares them with the start (#614). Nothing is read for them.
-        landed: list[XY] = []
-        # Per probe frame: whether it carries light, and the spread the message quotes.
-        signals: list[tuple[bool, float]] = []
-        settle_s = params.settle_ms / 1000.0
-        # Whether a move was sent and the return has not arrived: a stop before
-        # the first move, or during the settle after the return, leaves the
-        # stage at its start and has nothing to warn about.
-        away = False
-        try:
-            for done, (label, dx_um, dy_um) in enumerate(probes, start=1):
-                ctx.raise_if_stopped()
-                away = True
-                landed.append(xy.move_to_um(start.x_um + dx_um, start.y_um + dy_um))
-                ctx.wait_s(settle_s)
-                probe_frame = camera.snap()
-                probe_frames.append(probe_frame)
-                shifts.append(measure_shift(reference, probe_frame))
-                signals.append(
-                    (carries_signal(probe_frame, bit_depth), signal_spread(probe_frame))
-                )
-                ctx.progress(done, 3, label)
-            # Both probes returned normally, so the return runs (FM-88), and
-            # before the fit is judged: an empty field still gets the stage back.
-            ctx.raise_if_stopped()
-            xy.move_to_um(start.x_um, start.y_um)
-            away = False
-            ctx.wait_s(settle_s)
-        except BaseException:
-            # A stop, a halt, a fault or a refused move: the stage stays where it
-            # is, the exception goes on (FM-88, FM-64), and nothing is caught.
-            if away:
-                _warn_left(ctx, xy, start)
-            raise
-        shift_x, shift_y = shifts
-
-        # Before the fit: a probe frame with no light gives a shift of zero, and
-        # the fit would blame the stage for it ("parallel shifts"). The return
-        # was sent and came back normally; where it landed is not read here
-        # (a move that returns is not a move that arrived, FM-167), so the
-        # refusal says what was done and not where the stage is.
-        for (label, _dx_um, _dy_um), (lit, spread) in zip(probes, signals, strict=True):
-            if not lit:
-                raise PluginRunError(
-                    self.name, _dark_probe_reason(label, spread, bit_depth, step_um)
-                )
-
-        fitted = fit(shift_x, shift_y, step_um=step_um, image_shape_px=shape)
-        # The second look (m3 §4.4): only where the fit says "parallel shifts"
-        # and a probe read zero, for both probes or neither, on the frames in
-        # memory. It is believed when it stands out and is a camera's; the re-fit
-        # then decides, as for any pair of shifts.
-        ratios: tuple[float, float] | None = None
-        read_away = False
-        if _wants_a_second_look(fitted, (shift_x, shift_y), shape):
-            looked = (
-                measure_shift_away_from_zero(reference, probe_frames[0]),
-                measure_shift_away_from_zero(reference, probe_frames[1]),
-            )
-            ratios = (looked[0].peak_ratio, looked[1].peak_ratio)
-            if _second_look_holds(looked):
-                read_away = True
-                shift_x, shift_y = looked[0].shift, looked[1].shift
-                fitted = fit(shift_x, shift_y, step_um=step_um, image_shape_px=shape)
-        if not fitted.trustworthy:
-            # Only a refusal reads the readbacks: a fit that is trustworthy is the
-            # measurement, whatever a stale readback says (#614).
-            still = tuple(
-                (label, _distance_um(start, there))
-                for (label, _dx_um, _dy_um), there in zip(probes, landed, strict=True)
-                if _stood_still(start, there, step_um)
-            )
-            raise PluginRunError(
-                self.name,
-                _unusable_reason(
-                    fitted,
-                    step_um,
-                    shape,
-                    reported_um,
-                    used_fallback,
-                    tuple(spread for _lit, spread in signals),
-                    ratios,
-                    still,
-                ),
-            )
-        if ratios is not None and read_away:
-            # After the step lines, before the precision line's (m3 §4.4.2 D5).
-            assumed.append(sparse_field_line(ratios))
-        reasons = precision_reasons(fitted, step_um, shape)
-        if reasons:
-            better_um = suggested_step_um(fitted.pixel_size_um, shape)
-            assumed.append(
-                precision_line(
-                    step_um, reasons, better_um if better_um > step_um else None
-                )
-            )
-
-        after_return = measure_shift(reference, camera.snap())
-        ctx.progress(3, 3, "return")
-        return_error_um: float | None = None
-        if read_away:
-            # The frame after the return is read by the first look, which finds the camera's
-            # own pattern at zero shift on exactly this field, whatever the stage did: a
-            # return error of 0 would be a measurement it is not. Unknown beats guessed.
-            assumed.append(_BLIND_RETURN_LINE)
-        # `>=` as the positive test: a response that is nan goes to the else.
-        elif after_return.response >= MIN_RESPONSE:
-            (m00, m01), (m10, m11) = fitted.matrix_um_per_px
-            return_error_um = math.hypot(
-                m00 * after_return.d_col_px + m01 * after_return.d_row_px,
-                m10 * after_return.d_col_px + m11 * after_return.d_row_px,
-            )
-            if return_error_um > max(
-                _RETURN_FLOOR_UM, _RETURN_PIXELS * fitted.pixel_size_um
-            ):
-                assumed.append(
-                    f"the stage came back {return_error_um:.1f} µm off: its "
-                    "repeatability limits the scan's stitching"
-                )
-        else:
-            assumed.append(
-                "the return could not be checked: the frame after it did not "
-                f"correlate ({after_return.response:.2f})"
-            )
-
-        if (
-            _usable(reported_um)
-            and abs(fitted.pixel_size_um / reported_um - 1.0) > _PIXEL_SIZE_TOLERANCE
-        ):
-            ctx.logger.warning(
-                "the camera reports %g µm per pixel for %s, measured %g: update "
-                "the profile's pixel size",
-                reported_um,
-                objective if objective is not None else "this stand",
-                fitted.pixel_size_um,
-            )
-        measured = CameraCalibration(
+        measured = _measure_here(
+            xy,
+            camera,
+            ctx,
             objective=objective,
-            image_shape_px=shape,
-            matrix_um_per_px=fitted.matrix_um_per_px,
-            pixel_size_um=fitted.pixel_size_um,
-            rotation_deg=fitted.rotation_deg,
-            mirrored=fitted.mirrored,
-            residual_um=fitted.residual_um,
-            response=min(shift_x.response, shift_y.response),
-            return_error_um=return_error_um,
+            shape=shape,
+            bit_depth=bit_depth,
+            reported_um=reported_um,
             step_um=step_um,
-            reused_from=None,
-            assumed=tuple(assumed),
+            used_fallback=used_fallback,
+            step_lines=tuple(assumed),
+            settle_s=params.settle_ms / 1000.0,
+            progress=lambda done, label: ctx.progress(done, 3, label),
         )
         # Only a measurement is kept: never a dry run (it cannot measure, above) and
         # never a reuse of either kind (they returned before), m3 §30.5.
         return _kept_for_the_stand(microscope, ctx, measured)
+
+
+def _measure_here(
+    xy: XYStage,
+    camera: Camera,
+    ctx: RunContext,
+    *,
+    objective: str | None,
+    shape: tuple[int, int],
+    bit_depth: int,
+    reported_um: float,
+    step_um: float,
+    used_fallback: bool,
+    step_lines: tuple[str, ...],
+    settle_s: float,
+    progress: Callable[[int, str], None],
+) -> CameraCalibration:
+    """The measurement on the field the stage is on: a reference, two probes, a return, and the fit (m3 §4.2).
+
+    Everything a calibration does between the stage's start and its result, for
+    ``run`` and for each field of a search (m3 §32.5). ``step_lines`` are the
+    ``assumed`` lines the step already has, copied into a list of this call's own: two
+    attempts that shared one would repeat the precision line. ``progress(done, label)``
+    is how it reports, ``done`` counting 1 to 3 within this field.
+
+    Raises:
+        FieldRefused: The field is no good and another may do: no signal in the
+            reference or a probe frame, a frame at full scale, a fit that is not
+            trustworthy and a stage that did move (m3 §32.3).
+        PluginRunError: Any other refusal: a camera's fault, or a stage that did
+            not arrive, so that no other field will help.
+        StopRequested: The operator stopped it; the stage is where it was.
+    """
+    name = CameraCalibrationPlugin.name
+    assumed = list(step_lines)
+    # A stage still travelling from an earlier move reads a fraction of it.
+    xy.wait()
+    start = xy.position_um()
+    reference = _checked_frame(name, camera.snap(), shape, bit_depth)
+    probes = (("+X probe", step_um, 0.0), ("+Y probe", 0.0, step_um))
+    shifts = []
+    # The probe frames stay in memory (12 MB for the three frames at 1412 x
+    # 1412 and 16 bits): the second look needs them after the return, and
+    # asks the camera for nothing (FM-88).
+    probe_frames: list[npt.NDArray[Any]] = []
+    # Where the stage read it was once each probe move returned: a refusal
+    # compares them with the start (#614). Nothing is read for them.
+    landed: list[XY] = []
+    # Per probe frame: whether it carries light, and the spread the message quotes.
+    signals: list[tuple[bool, float]] = []
+    # Whether a move was sent and the return has not arrived: a stop before
+    # the first move, or during the settle after the return, leaves the
+    # stage at its start and has nothing to warn about.
+    away = False
+    try:
+        for done, (label, dx_um, dy_um) in enumerate(probes, start=1):
+            ctx.raise_if_stopped()
+            away = True
+            landed.append(xy.move_to_um(start.x_um + dx_um, start.y_um + dy_um))
+            ctx.wait_s(settle_s)
+            probe_frame = camera.snap()
+            probe_frames.append(probe_frame)
+            shifts.append(measure_shift(reference, probe_frame))
+            signals.append(
+                (carries_signal(probe_frame, bit_depth), signal_spread(probe_frame))
+            )
+            progress(done, label)
+        # Both probes returned normally, so the return runs (FM-88), and
+        # before the fit is judged: an empty field still gets the stage back.
+        ctx.raise_if_stopped()
+        xy.move_to_um(start.x_um, start.y_um)
+        away = False
+        ctx.wait_s(settle_s)
+    except BaseException:
+        # A stop, a halt, a fault or a refused move: the stage stays where it
+        # is, the exception goes on (FM-88, FM-64), and nothing is caught.
+        if away:
+            _warn_left(ctx, xy, start)
+        raise
+    shift_x, shift_y = shifts
+
+    # Before the fit: a probe frame with no light gives a shift of zero, and
+    # the fit would blame the stage for it ("parallel shifts"). The return
+    # was sent and came back normally; where it landed is not read here
+    # (a move that returns is not a move that arrived, FM-167), so the
+    # refusal says what was done and not where the stage is.
+    for (label, _dx_um, _dy_um), (lit, spread) in zip(probes, signals, strict=True):
+        if not lit:
+            raise FieldRefused(
+                name,
+                _dark_probe_reason(label, spread, bit_depth, step_um),
+                why=WHY_LEFT,
+            )
+
+    fitted = fit(shift_x, shift_y, step_um=step_um, image_shape_px=shape)
+    # The second look (m3 §4.4): only where the fit says "parallel shifts"
+    # and a probe read zero, for both probes or neither, on the frames in
+    # memory. It is believed when it stands out and is a camera's; the re-fit
+    # then decides, as for any pair of shifts.
+    ratios: tuple[float, float] | None = None
+    read_away = False
+    if _wants_a_second_look(fitted, (shift_x, shift_y), shape):
+        looked = (
+            measure_shift_away_from_zero(reference, probe_frames[0]),
+            measure_shift_away_from_zero(reference, probe_frames[1]),
+        )
+        ratios = (looked[0].peak_ratio, looked[1].peak_ratio)
+        if _second_look_holds(looked):
+            read_away = True
+            shift_x, shift_y = looked[0].shift, looked[1].shift
+            fitted = fit(shift_x, shift_y, step_um=step_um, image_shape_px=shape)
+    if not fitted.trustworthy:
+        # Only a refusal reads the readbacks: a fit that is trustworthy is the
+        # measurement, whatever a stale readback says (#614).
+        still = tuple(
+            (label, _distance_um(start, there))
+            for (label, _dx_um, _dy_um), there in zip(probes, landed, strict=True)
+            if _stood_still(start, there, step_um)
+        )
+        unusable = _unusable_reason(
+            fitted,
+            step_um,
+            shape,
+            reported_um,
+            used_fallback,
+            tuple(spread for _lit, spread in signals),
+            ratios,
+            still,
+        )
+        if still:
+            # The stage did not arrive: the frames are not the cause, and another
+            # field will not help (FM-222).
+            raise PluginRunError(name, unusable)
+        raise FieldRefused(name, unusable, why=WHY_NO_SHIFT)
+    if ratios is not None and read_away:
+        # After the step lines, before the precision line's (m3 §4.4.2 D5).
+        assumed.append(sparse_field_line(ratios))
+    reasons = precision_reasons(fitted, step_um, shape)
+    if reasons:
+        better_um = suggested_step_um(fitted.pixel_size_um, shape)
+        assumed.append(
+            precision_line(step_um, reasons, better_um if better_um > step_um else None)
+        )
+
+    after_return = measure_shift(reference, camera.snap())
+    progress(3, "return")
+    return_error_um: float | None = None
+    if read_away:
+        # The frame after the return is read by the first look, which finds the camera's
+        # own pattern at zero shift on exactly this field, whatever the stage did: a
+        # return error of 0 would be a measurement it is not. Unknown beats guessed.
+        assumed.append(_BLIND_RETURN_LINE)
+    # `>=` as the positive test: a response that is nan goes to the else.
+    elif after_return.response >= MIN_RESPONSE:
+        (m00, m01), (m10, m11) = fitted.matrix_um_per_px
+        return_error_um = math.hypot(
+            m00 * after_return.d_col_px + m01 * after_return.d_row_px,
+            m10 * after_return.d_col_px + m11 * after_return.d_row_px,
+        )
+        if return_error_um > max(
+            _RETURN_FLOOR_UM, _RETURN_PIXELS * fitted.pixel_size_um
+        ):
+            assumed.append(
+                f"the stage came back {return_error_um:.1f} µm off: its "
+                "repeatability limits the scan's stitching"
+            )
+    else:
+        assumed.append(
+            "the return could not be checked: the frame after it did not "
+            f"correlate ({after_return.response:.2f})"
+        )
+
+    if (
+        _usable(reported_um)
+        and abs(fitted.pixel_size_um / reported_um - 1.0) > _PIXEL_SIZE_TOLERANCE
+    ):
+        ctx.logger.warning(
+            "the camera reports %g µm per pixel for %s, measured %g: update "
+            "the profile's pixel size",
+            reported_um,
+            objective if objective is not None else "this stand",
+            fitted.pixel_size_um,
+        )
+    return CameraCalibration(
+        objective=objective,
+        image_shape_px=shape,
+        matrix_um_per_px=fitted.matrix_um_per_px,
+        pixel_size_um=fitted.pixel_size_um,
+        rotation_deg=fitted.rotation_deg,
+        mirrored=fitted.mirrored,
+        residual_um=fitted.residual_um,
+        response=min(shift_x.response, shift_y.response),
+        return_error_um=return_error_um,
+        step_um=step_um,
+        reused_from=None,
+        assumed=tuple(assumed),
+    )
 
 
 def _kept_for_the_stand(
@@ -512,18 +595,23 @@ def _checked_frame(
         )
     if not carries_signal(array, bit_depth):
         detail = _spread_detail(signal_spread(array), bit_depth)
+        # Both refusals are the field's to a search (it may be the light, which a
+        # search cannot tell from the field, and a reference refused before any move
+        # costs one snap, m3 §32.3).
         # A frame at full scale is no light path to look for: the remedy is the
         # opposite one (one message, many causes).
         if float(np.median(array)) >= 2.0 ** min(max(bit_depth, 1), 16) - 1.0:
-            raise PluginRunError(
+            raise FieldRefused(
                 name,
                 f"the camera's frame is saturated ({detail}): lower the exposure "
                 "or the light; nothing was moved",
+                why=WHY_SATURATED,
             )
-        raise PluginRunError(
+        raise FieldRefused(
             name,
             f"the camera's frame is dark or flat ({detail}): is the light on and "
             "the light path on the camera? nothing was moved",
+            why=WHY_DARK,
         )
     return frame
 
