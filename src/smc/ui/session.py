@@ -4984,7 +4984,7 @@ class StandSession:
             profile=self._profile.microscope.name,
             objective_labels=labels,
             autofocus_locked=self._autofocus_locked(),
-            focus_map_problem=self._focus_map_problem(section.register_objective),
+            focus_map_problem=self._focus_map_problem(section.register_objective, doc),
         )
 
     def _autofocus_locked(self) -> bool:
@@ -5013,18 +5013,43 @@ class StandSession:
         self._lock_read_failure_logged = False
         return locked
 
-    def _focus_map_problem(self, register: str | None) -> str | None:
-        """Why the page's kept focus map cannot be the 40x scan's, in the words the ``map`` step closes with; ``None`` when it can (m5 §28.8.3)."""
+    def _focus_map_problem(self, register: str | None, doc: RunDocument) -> str | None:
+        """Why the page's kept focus map cannot be the 40x scan's, in the words the ``map`` step closes with; ``None`` when it can (m5 §28.8.3).
+
+        Beyond the design's three answers, one more (#777's review): when the run document's
+        last scan was taken at the registration objective and the kept copy is not that scan
+        (a copy that could not be written, FM-24, or a scan with no frame locked, FM-154),
+        the file beside the document is an older map, and a step that closed on it would
+        hand the 40x scan Z values from another scan. The two are told apart by the scan's
+        end, which the copy holds byte for byte when it was taken.
+        """
         kept = self.kept_focus_map()
         if kept is None:
             return FOCUS_MAP_NONE
         if kept.problem is not None:
             return f"the kept focus map {kept.file} cannot be read ({kept.problem})"
+        at = register or "the registration objective"
         if kept.objective != register:
             scanned = kept.objective or "no named objective"
-            at = register or "the registration objective"
             return (
                 f"the kept focus map {kept.file} was scanned at {scanned}, not at {at}"
+            )
+        last = doc.provider("scan")
+        last_objective = (
+            None
+            if last is None or last.result is None
+            else last.result.get("objective")
+        )
+        if (
+            last is not None
+            and last.status is StageStatus.done
+            and last_objective == register
+            and last.finished_utc != kept.scanned_utc
+        ):
+            return (
+                f"the kept focus map {kept.file} is an older scan than this run "
+                f"document's last scan at {at}, which kept no copy: its line says why; "
+                "scan the wells again with the autofocus locked"
             )
         return None
 
@@ -5040,13 +5065,21 @@ class StandSession:
         every other stage with a checkpoint ``--resume`` can reach is protected by the chain's
         own rule and words (``_chain_drops_a_checkpoint``), whichever of the left tools feeds it
         first.
+
+        A step that restarts runs again from its first action that is not an ``Ask`` (D6), and
+        its tools that already made a usable result since the step started are not run again
+        (``_made_by_step``): they are not left, and the first tool of the step that will run is
+        the one the recipe goes on with. Without this, the focus map's step stopped in its scan
+        (#777) restarted at its ``scan-plan``, already done, and the click was refused for a
+        ``scan-plan`` it would not run, with the stopped scan it would continue behind it.
         """
         tools: list[str] = []
-        going_on: tuple[str, ...] = ()
+        going_on: tuple[str, ...] | None = None
+        timeline = doc.recipe
         for index in range(start.step, len(recipe.steps)):
             step = recipe.steps[index]
             first = start.action if index == start.step else 0
-            for position, action in enumerate(step.actions[first:], start=first):
+            for action in step.actions[first:]:
                 if not isinstance(action, Run) or action.into != "run-doc":
                     continue
                 plugin = (
@@ -5057,9 +5090,20 @@ class StandSession:
                 ran = [plugin]
                 if action.count_cells and not self._dry_run:
                     ran.append("cells")
-                if index == start.step and position == start.action:
-                    going_on = tuple(ran)
+                if index == start.step:
+                    if timeline is not None:
+                        ran = [
+                            tool
+                            for tool in ran
+                            if not self._made_by_step(tool, step.key, timeline)
+                        ]
+                    if not ran:
+                        continue
+                    if going_on is None:
+                        going_on = tuple(ran)
                 tools.extend(ran)
+        if going_on is None:
+            going_on = ()
         if not tools:
             return None
         return self._chain_drops_a_checkpoint(

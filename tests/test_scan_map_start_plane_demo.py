@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import shutil
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -30,10 +31,11 @@ import numpy.typing as npt
 import pytest
 from pymmcore_plus import CMMCorePlus
 
+import smc.plugins.scan.map_focus as map_focus_module
 from smc.hardware import Microscope
 from smc.hardware.capabilities import XY, Camera, Limits, XYStage, ZStage
 from smc.hardware.profile import FocusPlaneSection, Profile
-from smc.plugins import PluginRunError, run_plugin
+from smc.plugins import PluginRunError, Progress, run_plugin
 from smc.plugins.geometry import pixel_matrix
 from smc.plugins.scan.plugin import ScanParams, ScanPlugin
 from smc.plugins.scan_plan.plugin import ScanPlanParams, ScanPlanPlugin
@@ -276,11 +278,13 @@ def open_rig(demo_core: CMMCorePlus, tmp_path: Path) -> Iterator[Callable[..., _
         map_z_um: float = MAP_Z_UM,
         plate_focus_z_um: float | None = None,
         dry_run: bool = False,
+        relation: dict[str, str] | None = None,
     ) -> _Rig:
         profile = Profile.demo().model_copy(
             update={
                 "focus_plane": FocusPlaneSection(
-                    glass_under_focus_of=UNDER, measured="test"
+                    glass_under_focus_of=UNDER if relation is None else relation,
+                    measured="test",
                 )
             }
         )
@@ -313,7 +317,14 @@ def open_rig(demo_core: CMMCorePlus, tmp_path: Path) -> Iterator[Callable[..., _
         microscope.close()
 
 
-def _scan(rig: _Rig, **params: Any) -> StageRecord:
+def _scan(
+    rig: _Rig,
+    *,
+    resume: bool = False,
+    stop: threading.Event | None = None,
+    on_progress: Callable[[Progress], None] | None = None,
+    **params: Any,
+) -> StageRecord:
     return run_plugin(
         ScanPlugin(),
         rig.microscope,
@@ -324,6 +335,9 @@ def _scan(rig: _Rig, **params: Any) -> StageRecord:
             **{**FOCUS, **params},
         ),
         rig.run_doc,
+        resume=resume,
+        stop=stop,
+        on_progress=on_progress,
     )
 
 
@@ -447,3 +461,73 @@ def test_check_start_plane_false_skips_the_maps_check_with_its_line(
     assert _start_lines(result.assumed) == [line]
     assert _logged(caplog, line) == [logging.WARNING]
     assert rig.z.check_reads == 0
+
+
+def _at(done: int, action: Callable[[], object]) -> Callable[[Progress], None]:
+    """A progress callback that runs ``action`` once, when ``done`` fields are done."""
+
+    def callback(progress: Progress) -> None:
+        if progress.done == done:
+            action()
+
+    return callback
+
+
+def test_a_resumed_map_scan_keeps_its_resumed_line_and_is_not_compared_again(
+    open_rig: Callable[..., _Rig],
+) -> None:
+    # #777's review: a resume keeps the anchor its first attempt read, and Z may lie on a
+    # sweep plane (m3 §21.12 D18): comparing it with `z_start - that anchor` would print a
+    # map Z nobody measured as the map's.
+    rig = open_rig(start_z_um=8.0)
+    stop = threading.Event()
+    # Stopped in A2, after A1's four fields.
+    stopped = _scan(rig, stop=stop, on_progress=_at(5, stop.set))
+    assert stopped.status is StageStatus.stopped
+    # The operator moves Z before the resume: refocusing changes nothing on a resume.
+    rig.z.move_to_um(20.0)
+
+    result = _result(_scan(rig, resume=True))
+
+    assert _start_lines(result.assumed) == [
+        "the start plane was not checked: a resumed map scan keeps the anchor its "
+        "first attempt read (m3 §21.12 D18)"
+    ]
+    assert not [line for line in result.assumed if "focus map's Z here" in line]
+
+
+def test_a_map_scanned_under_another_objective_than_the_profile_names_is_said_not_refused(
+    open_rig: Callable[..., _Rig], caplog: pytest.LogCaptureFixture
+) -> None:
+    # The relation names another reference than the map's objective: nothing to compare,
+    # and the line says why, once at WARNING, where §29.6's line goes. Z 12.0 would be
+    # refused against a map under the right objective.
+    rig = open_rig(start_z_um=12.0, relation={IN_PLACE: "Nikon 4X"})
+    line = (
+        "the start plane was not checked against the registration's focus: the focus "
+        f"map was scanned under {FORTY}, and the profile's [focus_plane] puts the glass "
+        f"plane under {IN_PLACE} under Nikon 4X's focus"
+    )
+
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        result = _result(_scan(rig))
+
+    assert _start_lines(result.assumed) == [line]
+    assert _logged(caplog, line) == [logging.WARNING]
+
+
+def test_a_z_the_comparison_cannot_read_is_refused_with_nothing_moved(
+    open_rig: Callable[..., _Rig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-104: a Z that is not a number never compares as "not above"; the refusal is
+    # raised outside the handler (FM-98, checked by `_refused`).
+    rig = open_rig(start_z_um=8.0)
+
+    def not_a_number(*args: object) -> None:
+        raise ValueError("Z nan µm is not a number")
+
+    monkeypatch.setattr(map_focus_module, "start_plane_on_map", not_a_number)
+
+    reason = _refused(rig)
+
+    assert reason == "Z nan µm is not a number before the scan; nothing moved"
