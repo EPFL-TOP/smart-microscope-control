@@ -59,6 +59,7 @@ from smc.testing.synthetic import Blob, PlateSample, SampleCamera
 SHAPE = (384, 512)  # (height, width): not square, on purpose (FM-73)
 STEP_UM = 96.0  # 0.25 * 384 rows * 1.0 µm per pixel
 LOGGER = "smc.plugins.camera-calibration"
+pytestmark = pytest.mark.demo
 KIND = "camera-calibration"
 #: The Ti2-E's longest objective label and its profile's name (FM-205).
 TI2_OBJECTIVE = "3-Plan Apo LmbdD0.25 40x"
@@ -96,9 +97,13 @@ class _CountingStage:
     an implementation that lacks one.
     """
 
-    def __init__(self, real: XYStage, *, fail_on_move: int | None = None) -> None:
+    def __init__(
+        self, real: XYStage, *, fail_on_move: int | None = None, dead: bool = False
+    ) -> None:
         self._real = real
         self._fail_on_move = fail_on_move
+        # A dead stage accepts every move, goes nowhere and reads where it is (#614).
+        self._dead = dead
         self.moves = 0
 
     def position_um(self) -> XY:
@@ -108,6 +113,8 @@ class _CountingStage:
         self.moves += 1
         if self.moves == self._fail_on_move:
             raise HardwareError("the stage did not answer")
+        if self._dead:
+            return self._real.position_um()
         return self._real.move_to_um(x_um, y_um)
 
     def move_by_um(self, dx_um: float, dy_um: float, *, force: bool = False) -> XY:
@@ -892,3 +899,300 @@ def test_every_refusal_is_under_160_characters_with_the_ti2_longest_label(
         assert ">" not in reason, (what, reason)
     assert TI2_OBJECTIVE in reasons["nothing kept"]
     assert reasons["turned"].startswith("the camera turned -")
+
+
+# ------------------------------------- the review of #773: what each guard holds
+
+
+class _FlatAfterCamera(SampleCamera):
+    """A sample camera whose frames from the numbered snap on are flat: the light went off."""
+
+    def __init__(self, *args: object, flat_from: int, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+        self._flat_from = flat_from
+        self.snaps = 0
+
+    def snap(self) -> np.ndarray:
+        self.snaps += 1
+        frame = super().snap()
+        if self.snaps >= self._flat_from:
+            return np.full_like(frame, 100)
+        return frame
+
+
+def test_a_pixel_size_changed_by_3_percent_is_refused(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    microscope = demo_microscope_with_sample(shape=SHAPE, pixel_size_um=1.03)
+    _seed(_upright(_objective(microscope)))
+    start = _here(microscope)
+
+    reason = _refusal(microscope, tmp_path / "run.json", from_kept=True)
+
+    # The content lands 3 px off a 96-px probe: inside the window, so the scale is
+    # what refuses it (a magnifier lever, a camera adapter changed).
+    assert reason.startswith("the camera turned +0.00° and its pixel size changed ")
+    scale = re.search(r"changed ([+-]\d+\.\d+) %", reason)
+    assert scale is not None
+    assert 2.5 <= float(scale.group(1)) <= 3.5
+    assert reason.endswith("(0.5° and 1.5 % allowed): an expert redoes it")
+    assert _here(microscope) == pytest.approx(start, abs=0.05)
+
+
+def test_the_turn_and_scale_limits_are_the_profiles(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    microscope = demo_microscope_with_sample(
+        shape=SHAPE, pixel_size_um=1.03, camera_rotation_deg=0.9
+    )
+    microscope.profile = microscope.profile.model_copy(
+        update={
+            "kept": KeptSection(
+                camera_calibration_max_turn_deg=1.5,
+                camera_calibration_max_scale_pct=5.0,
+            )
+        }
+    )
+    _seed(_upright(_objective(microscope)))
+
+    result = _result(_run(microscope, tmp_path / "run.json", from_kept=True))
+
+    assert result.assumed[-1].endswith("since measured (1.5° and 5 % allowed)")
+    assert 0.8 <= _turn_of(result.assumed[-1]) <= 1.1
+
+
+def test_an_image_mirrored_against_the_kept_calibration_is_refused(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    microscope = _textured(demo_microscope_with_sample)
+    # A kept record that says mirrored over an upright matrix: the only way the demo
+    # reaches the branch, since a real mirror moves a probe out of the window first.
+    flipped = _upright(_objective(microscope)).model_dump()
+    flipped["mirrored"] = True
+    _seed(CameraCalibration.model_validate(flipped))
+
+    reason = _refusal(microscope, tmp_path / "run.json", from_kept=True)
+
+    assert reason.startswith("the camera's image is mirrored against the kept ")
+    assert reason.endswith(": an expert redoes it")
+
+
+def test_a_dark_reference_is_refused_before_the_check_moves(
+    demo_microscope: Microscope, tmp_path: Path
+) -> None:
+    demo_microscope.override(
+        Camera,
+        _FlatAfterCamera(
+            demo_microscope, PlateSample(), pixel_size_um=1.0, shape=SHAPE, flat_from=1
+        ),
+    )
+    _seed(_upright(_objective(demo_microscope)))
+    stage = _counting(demo_microscope)
+
+    reason = _refusal(demo_microscope, tmp_path / "run.json", from_kept=True)
+
+    assert reason.startswith("the camera's frame is dark or flat")
+    assert reason.endswith("nothing was moved")
+    assert stage.moves == 0
+
+
+def test_a_dark_probe_frame_is_refused_after_the_return_and_names_the_check_probe(
+    demo_microscope: Microscope, tmp_path: Path
+) -> None:
+    camera = _FlatAfterCamera(
+        demo_microscope, PlateSample(), pixel_size_um=1.0, shape=SHAPE, flat_from=2
+    )
+    demo_microscope.override(Camera, camera)
+    _seed(_upright(_objective(demo_microscope)))
+    stage = _counting(demo_microscope)
+    start = _here(demo_microscope)
+
+    reason = _refusal(demo_microscope, tmp_path / "run.json", from_kept=True)
+
+    # The measurement's text, the probe named as the check's (m3 §30.5 step 5). It
+    # is the measurement's 205 characters, over the strip's 160 there as well.
+    assert reason.startswith("the frame after the +X check is dark or flat")
+    assert reason.endswith("the stage was sent back to its start")
+    assert stage.moves == 3
+    assert _here(demo_microscope) == pytest.approx(start, abs=0.05)
+
+
+def test_the_check_waits_for_the_stage_before_its_start_is_read(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    """FM-85: the demo stage reports a fraction of a move that is still under way."""
+    microscope = _textured(demo_microscope_with_sample)
+    _seed(_upright(_objective(microscope)))
+    microscope.core.setXYPosition(300.0, 200.0)  # not waited for, on purpose
+
+    _result(_run(microscope, tmp_path / "run.json", from_kept=True))
+
+    assert _here(microscope) == pytest.approx((300.0, 200.0), abs=0.05)
+
+
+def test_a_stop_after_the_second_check_probe_sends_no_return(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    microscope = _textured(demo_microscope_with_sample)
+    _seed(_upright(_objective(microscope)))
+    stage = _counting(microscope)
+    start = _here(microscope)
+    stop = threading.Event()
+
+    def after_the_second_probe(progress: Progress) -> None:
+        if progress.done == 2:
+            stop.set()
+
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        record = run_plugin(
+            CameraCalibrationPlugin(),
+            microscope,
+            CameraCalibrationParams(from_kept=True),
+            tmp_path / "run.json",
+            on_progress=after_the_second_probe,
+            stop=stop,
+        )
+
+    assert record.status is StageStatus.stopped
+    assert stage.moves == 2
+    assert _here(microscope) == pytest.approx((start[0], start[1] + STEP_UM), abs=0.05)
+    assert any("left at" in r.getMessage() for r in caplog.records if r.name == LOGGER)
+
+
+def test_the_check_waits_settle_ms_after_each_move(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from smc.plugins.api import RunContext
+
+    microscope = _textured(demo_microscope_with_sample)
+    _seed(_upright(_objective(microscope)))
+    waits: list[float] = []
+    real = RunContext.wait_s
+
+    def recorded(self: RunContext, seconds: float) -> None:
+        waits.append(seconds)
+        real(self, seconds)
+
+    monkeypatch.setattr(RunContext, "wait_s", recorded)
+
+    _result(_run(microscope, tmp_path / "run.json", from_kept=True, settle_ms=20.0))
+
+    assert waits == [0.02, 0.02, 0.02]
+
+
+def test_a_stage_that_went_nowhere_is_named_not_the_field(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    """#614, FM-222: the stage accepted the probes and read its start; the frames are not the cause."""
+    microscope = _textured(demo_microscope_with_sample)
+    _seed(_upright(_objective(microscope)))
+    _counting(microscope, dead=True)
+
+    reason = _refusal(microscope, tmp_path / "run.json", from_kept=True)
+
+    assert reason.startswith("the stage read its start after the +X check (0.0 µm")
+    assert "so the frames are not the cause; check the stage" in reason
+    assert "move to a field with cells" not in reason
+
+
+def test_a_keep_with_no_home_folder_leaves_the_calibration_done(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_home() -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.delenv(STAND_DATA_ENV)
+    monkeypatch.setattr(Path, "home", staticmethod(no_home))
+    microscope = _textured(demo_microscope_with_sample)
+
+    result = _result(_run(microscope, tmp_path / "run.json"))
+
+    assert result.assumed[-1] == (
+        "not kept for the stand (RuntimeError): a from_kept will not find it"
+    )
+
+    reason = _refusal(microscope, tmp_path / "reuse.json", from_kept=True)
+
+    assert reason == (
+        "the stand's store has no folder (this account has no home folder): set "
+        "SMC_STAND_DATA to the stand's store and run again"
+    )
+
+
+def test_a_keep_under_a_profile_with_an_empty_name_leaves_the_calibration_done(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    microscope = _textured(demo_microscope_with_sample)
+    microscope.profile = microscope.profile.model_copy(
+        update={"microscope": MicroscopeSection(name="")}
+    )
+
+    result = _result(_run(microscope, tmp_path / "run.json"))
+
+    assert result.assumed[-1] == (
+        "not kept for the stand (ValidationError): a from_kept will not find it"
+    )
+
+
+def test_a_failed_rename_leaves_no_temporary_file_and_no_repr_in_the_warning(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import os
+
+    import smc.run.files as files_module
+
+    real_replace = os.replace
+
+    def refuse(src: str | Path, dst: str | Path) -> None:
+        # Only the store's record is held open; the run document is written.
+        if "camera-calibration@" not in str(dst):
+            real_replace(src, dst)
+            return
+        raise PermissionError(13, "held open by another process", str(dst))
+
+    microscope = _textured(demo_microscope_with_sample)
+    monkeypatch.setattr(files_module.os, "replace", refuse)
+    monkeypatch.setattr(files_module, "_LOCK_WAIT_S", 0.0)
+
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        result = _result(_run(microscope, tmp_path / "run.json"))
+
+    assert result.assumed[-1] == (
+        "not kept for the stand (held open by another process): a from_kept will "
+        "not find it"
+    )
+    folder = kept_path(stand_data_root(), KIND, "demo", result.objective).parent
+    assert not list(folder.glob("*.smc-tmp"))
+    warnings = [r.getMessage() for r in caplog.records if r.name == LOGGER]
+    assert any(line.endswith(": held open by another process") for line in warnings)
+    assert not any("Errno" in line for line in warnings)
+
+
+def test_a_kept_result_of_another_objective_is_refused(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    microscope = _textured(demo_microscope_with_sample)
+    other = _upright("another objective")
+    keep(
+        KeptRecord(
+            kind=KIND,
+            profile="demo",
+            objective=_objective(microscope),
+            measured_utc=datetime.now(timezone.utc),
+            run_doc=None,
+            result=other.model_dump(mode="json"),
+        )
+    )
+
+    reason = _refusal(microscope, tmp_path / "run.json", from_kept=True)
+
+    assert "cannot be read (its result is of another objective)" in reason

@@ -94,10 +94,16 @@ def stand_data_root() -> Path:
     Read at the call, never at import, so that a test or a service that sets the
     variable later is heard. A blank value is no setting (FM-78): ``" "`` would be a
     folder named by a space in the working directory.
+
+    Raises:
+        RuntimeError: The home folder is asked for (``~``, or no variable) and the
+            OS cannot name it (``Path.home()``).
     """
     value = os.environ.get(STAND_DATA_ENV, "").strip()
     if value:
-        return Path(value)
+        # NSSM's AppEnvironmentExtra and `setx` do not expand `~`: unexpanded, it
+        # would be a folder named `~` in the working directory, a second store.
+        return Path(value).expanduser()
     return Path.home() / ".smc" / "stand-data"
 
 

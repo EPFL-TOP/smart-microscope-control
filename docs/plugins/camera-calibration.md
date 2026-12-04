@@ -491,7 +491,12 @@ result, a WARNING names the store's file and the error, and its last `assumed` l
    pixel size changed -0.01 % since the kept calibration of 2026-12-04 (0.5° and 1.5 %
    allowed): an expert redoes it`; a mirrored image and shifts that are no rigid
    camera's are refused as well. A kept step too short for the window to clear zero
-   shift (under about 32 px) is refused before anything moves.
+   shift (under about 32 px), or over the 2000 µm of the largest probe (a hand-edited
+   record), is refused before anything moves. When a probe's readback is the start
+   (a stage that accepted the move and went nowhere), a refusal of the field says so
+   first, with the measurement's words (`the stage read its start after the +X check
+   ...: check the stage`). An account with no home folder and no `SMC_STAND_DATA` is
+   told to set it.
 7. **The result is the kept calibration**, not the check's matrix: it was measured on a
    field an expert chose, and the check says only that it holds. `reused_from` is the
    label, `return_error_um` is null, and `assumed` ends with `camera calibration reused

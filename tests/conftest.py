@@ -75,6 +75,27 @@ def no_model_server_in_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("SMC_MODEL_TIMEOUT_S", raising=False)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def stand_data_never_in_the_home(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[Path]:
+    """``SMC_STAND_DATA`` is a folder of the session's own before any fixture runs (m3 §30.7).
+
+    The function-scoped fixture below runs after every module-scoped fixture, and
+    twelve modules calibrate the camera inside one (a ``documents`` fixture): their
+    keeps landed in ``~/.smc/stand-data`` on the developer's machine, and on a
+    stand's PC, where the variable is set machine-wide, they would land in the
+    stand's own store. An autouse session fixture is set up first of all.
+    """
+    root = tmp_path_factory.mktemp("stand-data-session")
+    patch = pytest.MonkeyPatch()
+    patch.setenv("SMC_STAND_DATA", str(root))
+    try:
+        yield root
+    finally:
+        patch.undo()
+
+
 @pytest.fixture(autouse=True)
 def stand_data_in_a_folder_of_the_test(
     monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory

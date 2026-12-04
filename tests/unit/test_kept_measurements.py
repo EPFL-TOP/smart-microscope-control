@@ -224,6 +224,62 @@ def test_the_label_names_no_path(tmp_path: Path) -> None:
     assert os.sep in {"/", "\\"}
 
 
+@pytest.fixture(scope="module")
+def root_seen_by_a_module_fixture() -> Path:
+    """Where the store is while a module-scoped fixture runs: before any function fixture."""
+    return stand_data_root()
+
+
+def test_a_module_fixture_never_keeps_in_the_home(
+    root_seen_by_a_module_fixture: Path,
+) -> None:
+    # Twelve modules calibrate inside a module-scoped fixture (#773's review).
+    assert root_seen_by_a_module_fixture != Path.home() / ".smc" / "stand-data"
+    assert os.environ.get(STAND_DATA_ENV, "").strip()
+
+
+def test_a_folder_where_the_record_should_be_is_refused_not_read_as_nothing(
+    tmp_path: Path,
+) -> None:
+    kept_path(tmp_path, _KIND, "demo", "10x").mkdir(parents=True)
+    with pytest.raises(KeptError) as info:
+        read_kept(_KIND, profile="demo", objective="10x", root=tmp_path)
+    assert info.value.label == "kept:demo/10x"
+    assert info.value.reason
+
+
+def test_a_record_held_open_for_a_moment_is_read_on_a_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    written = _record()
+    keep(written, root=tmp_path)
+    real = Path.read_bytes
+    refused: list[Path] = []
+
+    def held_once(self: Path) -> bytes:
+        if not refused:
+            refused.append(self)
+            raise PermissionError(13, "held open by another process")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", held_once)
+    monkeypatch.setattr(files_module, "_LOCK_WAIT_S", 0.0)
+    read = read_kept(
+        _KIND, profile="demo", objective="Nikon 10X S Fluor", root=tmp_path
+    )
+    assert read == written
+    assert len(refused) == 1
+
+
+def test_a_store_named_with_a_tilde_is_the_home_folder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # NSSM and setx do not expand `~`: a folder named `~` in the working
+    # directory would be a second store.
+    monkeypatch.setenv(STAND_DATA_ENV, "~/smc-stand-data")
+    assert stand_data_root() == Path.home() / "smc-stand-data"
+
+
 def test_a_kept_error_survives_a_worker_process() -> None:
     import pickle
 

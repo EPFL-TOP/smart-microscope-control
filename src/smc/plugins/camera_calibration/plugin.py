@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import math
 import re
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -99,6 +100,7 @@ from smc.plugins.kept import (
 )
 from smc.plugins.slots import CameraCalibration
 from smc.run.document import RunDocument, RunDocumentError
+from smc.run.files import AtomicWriteError
 
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
@@ -452,10 +454,20 @@ def _kept_for_the_stand(
             )
         )
     except (OSError, RuntimeError, ValueError) as exc:
-        ctx.logger.warning(
-            "the camera calibration was not kept for the stand in %s: %s", where, exc
-        )
+        if isinstance(exc, AtomicWriteError) and exc.kept is not None:
+            # Only the rename failed (antivirus holding the record, FM-24): the
+            # temporary beside it is nobody's, and would pile up in a shared folder.
+            with suppress(OSError):
+                exc.kept.unlink()
         why = (exc.strerror if isinstance(exc, OSError) else None) or type(exc).__name__
+        # The OS's words, never the error's own text: an OSError spells its file
+        # with repr(), which doubles every backslash of a Windows path (FM-288).
+        detail = (
+            why if isinstance(exc, OSError) else (str(exc).splitlines() or [why])[0]
+        )
+        ctx.logger.warning(
+            "the camera calibration was not kept for the stand in %s: %s", where, detail
+        )
         line = f"not kept for the stand ({why}): a from_kept will not find it"
         # Through validation, never `model_copy`, which skips it.
         return CameraCalibration.model_validate(
@@ -974,11 +986,28 @@ def _reuse_kept(
     # 1. The record, read and validated; the reason is raised outside the handler.
     problem: str | None = None
     record: KeptRecord | None = None
+    root: Path | None = None
+    # A service whose account has no home folder (Path.home() raises) and no
+    # SMC_STAND_DATA has no store: a refusal that names the setting, not a fault.
+    with suppress(RuntimeError):
+        root = stand_data_root()
+    if root is None:
+        raise PluginRunError(
+            name,
+            "the stand's store has no folder (this account has no home folder): "
+            "set SMC_STAND_DATA to the stand's store and run again",
+        )
     try:
-        record = read_kept(name, profile=profile, objective=objective)
+        record = read_kept(name, profile=profile, objective=objective, root=root)
     except KeptError as exc:
         problem = exc.reason
     if record is None and problem is None:
+        # The file looked at, for the expert who measured one and is told it is not
+        # there: two accounts, two stores (docs/ui/service.md).
+        ctx.logger.warning(
+            "no kept calibration at %s",
+            kept_path(root, name, profile, objective).as_posix(),
+        )
         raise PluginRunError(
             name,
             f"no camera calibration is kept for {profile} at {at}: an expert runs "
@@ -1117,6 +1146,9 @@ def _check_on_the_plate(
     nears: list[AwayShift] = []
     frames: list[npt.NDArray[Any]] = []
     signals: list[tuple[bool, float]] = []
+    # Where the stage read it was after each probe: a refusal of the field compares
+    # them with the start, as the measurement's does (#614, FM-222).
+    landed: list[XY] = []
     away = False
     try:
         for done, ((label, dx_um, dy_um), shift) in enumerate(
@@ -1124,7 +1156,7 @@ def _check_on_the_plate(
         ):
             ctx.raise_if_stopped()
             away = True
-            xy.move_to_um(start.x_um + dx_um, start.y_um + dy_um)
+            landed.append(xy.move_to_um(start.x_um + dx_um, start.y_um + dy_um))
             ctx.wait_s(settle_s)
             frame = camera.snap()
             frames.append(frame)
@@ -1150,6 +1182,18 @@ def _check_on_the_plate(
             raise PluginRunError(
                 name, _dark_probe_reason(label, spread, bit_depth, step_um)
             )
+
+    # A stage that accepted a probe and went nowhere gives frames that did not move:
+    # a refusal of the field, or of the shifts, then says first what the stage's own
+    # readback says, as the measurement's does (#614, FM-222). Only a refusal reads
+    # them: a check that holds is a stage that moved, whatever a stale readback says.
+    still = tuple(
+        (label, _distance_um(start, there))
+        for (label, _dx_um, _dy_um), there in zip(probes, landed, strict=True)
+        if _stood_still(start, there, step_um)
+    )
+    if still and not all(near.peak_ratio >= MIN_PEAK_RATIO for near in nears):
+        raise PluginRunError(name, _stood_still_line(still))
 
     # A probe whose peak does not stand out of the rest: a camera that moved the
     # image out of the window, or a field the check cannot read.
@@ -1183,8 +1227,12 @@ def _check_on_the_plate(
     if any(note != BARELY_CORRELATE_NOTE for note in fitted.notes):
         raise PluginRunError(
             name,
-            "the check's shifts do not fit a rigid camera (did each axis move its "
-            "full command?): an expert checks the stage",
+            _stood_still_line(still)
+            if still
+            else (
+                "the check's shifts do not fit a rigid camera (did each axis move "
+                "its full command?): an expert checks the stage"
+            ),
         )
     found = drift(kept.rotation_deg, kept.pixel_size_um, kept.mirrored, fitted)
     if found.mirrored_changed:
