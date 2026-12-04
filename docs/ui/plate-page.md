@@ -1104,9 +1104,10 @@ on every screen and in every tab.
 
 **What it runs**: Connect; the plate and the wells; the turn to the profile's registration
 objective; a drive to the first well clicked; the camera calibration there, **the stand's kept
-one** (`from_kept=true`, checked on the plate); the registration from the walls of the wells
-clicked, at the holder's estimates (one well clicked gets the farthest far corner the stage
-reaches as a second reference); the turn to the scan objective and a drive to the first well; the
+one** (`from_kept=true`, checked on the plate); the registration from the walls of wells **smc
+chooses** from the holder's estimate (far apart, within the stage's travel, `plate-walls` with no
+`refs`: [`plate-walls`](../plugins/plate-walls.md#letting-smc-choose-the-wells); the wells
+clicked are not its references); the turn to the scan objective and a drive to the first well; the
 scan objective's kept calibration, into its own `calibrations/position-<n>.json`; the fields of
 the wells clicked at the scan objective; the scan with the cells counted as it goes; the density,
 the route and the report; the list for NIS-Elements. Each tool gets the profile's suggested
@@ -1116,9 +1117,9 @@ values, then the loaded preset's, then the recipe's own, the later winning.
 Live, the Z buttons and the map are yours:
 
 1. *Choose the plate, put it on the stage with A1 at the back left and click the wells to scan*:
-   the *Plate* screen's plate, the plate on the stage, the wells clicked on the map (the first six
-   are the registration's references; all are scanned). Pressing *Run the recipe* again is also
-   your confirmation of the two turns it names.
+   the *Plate* screen's plate, the plate on the stage, the wells clicked on the map (all are
+   scanned; in a real run they are **not** the registration's wells, which smc chooses). Pressing
+   *Run the recipe* again is also your confirmation of the two turns it names.
 2. *Focus on the cells in B2 at the 10× with Live and the Z buttons, end Live, then press Run the
    recipe*.
 3. *At the 40×, focus up from below to the first sharp plane of cells in B2, end Live, then press
@@ -1148,7 +1149,8 @@ kept on the stand's PC). A missing, too old or failed one stops the recipe at th
 so.
 
 **In a dry run** it does what a dry run can: the calibrations are the kept ones, unchecked, the
-registration is computed from the same references (`plate-registration`), and nothing turns: the
+registration is computed from the wells clicked at the holder's estimates (`plate-registration`: a
+dry run measures no wall, so it chooses nothing), and nothing turns: the
 recipe stops at the turn to the scan objective (`a dry run turns no turret: ...`). With the turret
 at the scan objective, it goes on to the scan, which takes no frame, and ends `Run the recipe: a
 dry run ends after the scan: it takes no frame, so the cells, the route and the list need the
