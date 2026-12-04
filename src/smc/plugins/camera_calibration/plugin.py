@@ -41,6 +41,15 @@ harm.
 * **The stage is waited for before its start is read** (FM-85), and the step is
   sized from the camera's own pixel size only when that is finite and positive
   (FM-104): a pixel size of 0 means "not measured".
+* **A search tries fields; only a field's own refusal goes on to the next** (ADR-0012,
+  m3 §32). With ``search_well`` the stage's start is taken as the well's centre and
+  ``_search`` tries the fields of ``search.py`` in order, bounded in fields and in time,
+  each with ``_measure_here``, the measurement above. A dark or saturated frame, a probe
+  that left the sample, a fit that does not hold on a stage that did move are the
+  field's (``FieldRefused``); a stage that did not arrive, a fault, a stop and a soft
+  limit end the run, because no other field cures them (FM-222). The stage stays on the
+  field that calibrated and comes back to the start when none did, and only when the
+  search ended normally (FM-88).
 * **Nothing is written to the layer or the profile.** The camera has no setter
   and a stage that changed the stand's configuration would be hidden state; the
   scan plan picks this slot by objective and frame shape, and a WARNING names

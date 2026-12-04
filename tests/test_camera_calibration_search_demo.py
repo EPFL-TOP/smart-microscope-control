@@ -70,11 +70,16 @@ class _Stage:
         *,
         fail_on_move: int | None = None,
         ignore_move: int | None = None,
+        miss_move: int | None = None,
+        miss_um: float = 0.0,
         dead: bool = False,
     ) -> None:
         self._real = real
         self._fail_on_move = fail_on_move
         self._ignore_move = ignore_move
+        # The numbered move lands ``miss_um`` further along X than it was sent.
+        self._miss_move = miss_move
+        self._miss_um = miss_um
         self._dead = dead
         self.targets: list[tuple[float, float]] = []
 
@@ -91,6 +96,8 @@ class _Stage:
             raise HardwareError("the stage did not answer")
         if self._dead or self.moves == self._ignore_move:
             return self._real.position_um()
+        if self.moves == self._miss_move:
+            return self._real.move_to_um(x_um + self._miss_um, y_um)
         return self._real.move_to_um(x_um, y_um)
 
     def move_by_um(self, dx_um: float, dy_um: float, *, force: bool = False) -> XY:
@@ -489,6 +496,60 @@ def test_a_stage_that_goes_nowhere_ends_the_search_at_the_first_field(
     assert "the stage read its start" in raised.value.reason
     # The two probes and the return; no move between fields.
     assert stage.moves == 3
+
+
+@pytest.mark.parametrize(
+    ("plate", "error_um", "arrives"),
+    [
+        # A move of 940 µm: 2 % of it is 18.8 µm, over the floor of 10.
+        ("96-well", 15.0, True),
+        ("96-well", 22.0, False),
+        # A ring of 190 µm in a 384-well: 2 % is 3.8 µm, so the floor of 10 holds.
+        ("384-well", 6.0, True),
+        ("384-well", 13.0, False),
+    ],
+    ids=["long and within", "long and over", "short and within", "short and over"],
+)
+def test_a_move_between_fields_arrived_within_the_larger_of_10_um_and_2_percent(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    plate: str,
+    error_um: float,
+    arrives: bool,
+) -> None:
+    microscope = _stand(demo_microscope_with_sample)
+    _stage(microscope, miss_move=4, miss_um=error_um)
+
+    reason = _failure(
+        microscope,
+        tmp_path / "run.json",
+        search_well="A1",
+        search_plate=plate,
+        search_max_fields=2,
+    )
+
+    if arrives:
+        # Field 2 was tried from where the stage read it was; the bound ended the search.
+        assert "(2 tried in " in reason
+        assert "did not arrive" not in reason
+    else:
+        assert "did not arrive, so the field is not the cause" in reason
+
+
+def test_a_search_stops_when_the_time_read_equals_the_bound(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The scripted clock reads whole numbers, so the equality is exact: "at least the
+    # bound" stops at the read of 20, which a ">" would let through to a third field.
+    microscope = _stand(demo_microscope_with_sample)
+    monkeypatch.setattr(calibration_plugin, "_SEARCH_CLOCK", _Clock())
+
+    reason = _failure(microscope, tmp_path / "run.json", search_max_s=20.0, **SEARCH)
+
+    assert "(2 tried in 30 s)" in reason
+    assert "The time bound of 20 s was reached" in reason
 
 
 def test_a_plain_run_refuses_with_the_plain_error_and_the_record_says_so(
