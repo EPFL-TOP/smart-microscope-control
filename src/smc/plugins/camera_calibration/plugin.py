@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import math
 import re
+import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
@@ -90,10 +91,17 @@ from smc.plugins.camera_calibration.algorithm import (
     signal_spread,
 )
 from smc.plugins.camera_calibration.search import (
+    MAX_FIELDS,
     WHY_DARK,
     WHY_LEFT,
     WHY_NO_SHIFT,
     WHY_SATURATED,
+    SearchStop,
+    candidate_fields,
+    failure_reason,
+    half_diagonal_um,
+    reach_um,
+    stop_sentence,
 )
 from smc.plugins.errors import PluginRunError
 from smc.plugins.kept import (
@@ -105,7 +113,8 @@ from smc.plugins.kept import (
     read_kept,
     stand_data_root,
 )
-from smc.plugins.slots import CameraCalibration
+from smc.plugins.slots import CameraCalibration, holder_estimate, well_geometry
+from smc.plugins.slots.camera_calibration import FieldTried
 from smc.run.document import RunDocument, RunDocumentError
 from smc.run.files import AtomicWriteError
 
@@ -155,11 +164,14 @@ _BLIND_RETURN_LINE = (
 class FieldRefused(PluginRunError):  # noqa: N818 (the name is fixed by m3 §32.3; it reads as a refusal)
     """A refusal that is the field's: another field may do (m3 §32.3).
 
-    It is a ``PluginRunError``, so every caller that catches the base class and every
-    text is as it was; ``why`` is one of the search's ``WHY_*`` words, and only a
+    It is a ``PluginRunError``, so the text is as it was and a caller that catches the
+    base class is unchanged; ``why`` is one of the search's ``WHY_*`` words, and only a
     search tells it from a refusal that ends the run: a camera's fault, or a stage that
-    did not arrive, which no other field cures (FM-222). It lives here, with the
-    raise sites, and not in ``search.py``, which has no error of the plugin layer.
+    did not arrive, which no other field cures (FM-222). It never leaves ``run``: the
+    run document keeps an error as ``<Type>: <message>`` and the plate page prints it,
+    so ``run`` makes it the plain ``PluginRunError`` it was before a search existed. It
+    lives here, with the raise sites, and not in ``search.py``, which has no error of the
+    plugin layer.
     """
 
     def __init__(self, plugin: str, reason: str, *, why: str) -> None:
@@ -178,7 +190,7 @@ def _rebuild_field_refused(plugin: str, reason: str, why: str) -> FieldRefused:
 
 
 class CameraCalibrationParams(PluginParams):
-    """The probe distance, the wait after a move, and an earlier calibration to reuse."""
+    """The probe distance, the wait after a move, an earlier calibration to reuse, and a search for a field."""
 
     step_um: float | None = Field(
         None,
@@ -211,6 +223,40 @@ class CameraCalibrationParams(PluginParams):
             "old or fails the check, and an expert then measures it again."
         ),
     )
+    search_well: str | None = Field(
+        None,
+        description=(
+            "Look for a field to calibrate on in this well (A1) instead of calibrating "
+            "where the stage stands: the stage's position is taken as the well's "
+            "centre, and fields are tried around it, nearest first, until one "
+            "calibrates. Needs search_plate; not with from_run_doc or from_kept."
+        ),
+    )
+    search_plate: str | None = Field(
+        None,
+        description=(
+            "The useq plate name (96-well, greiner-24-well) that gives the well's size "
+            "to the search; needs search_well."
+        ),
+    )
+    search_max_fields: int = Field(
+        MAX_FIELDS,
+        ge=1,
+        le=MAX_FIELDS,
+        description=(
+            "The most fields the search tries, the start included (at most 13). "
+            "Ignored without search_well."
+        ),
+    )
+    search_max_s: float = Field(
+        60.0,
+        gt=0.0,
+        le=600.0,
+        description=(
+            "Seconds after which the search tries no new field; the field in progress "
+            "finishes, and the first is always tried. Ignored without search_well."
+        ),
+    )
 
     @model_validator(mode="after")
     def _one_source_to_reuse(self) -> CameraCalibrationParams:
@@ -218,6 +264,22 @@ class CameraCalibrationParams(PluginParams):
         # of code; the run must be the one that was asked for (FM-128).
         if self.from_run_doc is not None and self.from_kept:
             raise ValueError("give from_run_doc or from_kept, not both")
+        return self
+
+    @model_validator(mode="after")
+    def _a_search_has_its_plate_and_no_reuse(self) -> CameraCalibrationParams:
+        # The plate gives the well's size, and the well says a search is wanted: one
+        # without the other is a mistake the run would otherwise act on half of. A
+        # reuse that silently ignored the search would be a trap (m3 §32.5).
+        if (self.search_well is None) != (self.search_plate is None):
+            raise ValueError("give search_well and search_plate together")
+        if self.search_well is not None and (
+            self.from_run_doc is not None or self.from_kept
+        ):
+            raise ValueError(
+                "give search_well to measure, or from_run_doc or from_kept to "
+                "reuse, not both"
+            )
         return self
 
 
@@ -248,12 +310,34 @@ class CameraCalibrationPlugin:
     ) -> CameraCalibration:
         """Measure (two probes and a return) or reuse; raise when nothing usable comes out.
 
+        With ``search_well`` the measurement is made on the first field of the well that
+        calibrates (m3 §32). A refusal that is a field's (``FieldRefused``) is the
+        search's to pass over and no one else's: it leaves here as the
+        ``PluginRunError`` it always was, so that the record and the page, which print
+        the error's type, say what they said.
+
         Raises:
             PluginRunError: A dry run was asked to measure, the fit is
-                unusable (no texture, a stage that did not move), or the
-                calibration to reuse does not fit this stand.
+                unusable (no texture, a stage that did not move), the
+                calibration to reuse does not fit this stand, or a search found no
+                field.
             StopRequested: The operator stopped it; the stage is where it was.
         """
+        try:
+            return self._measure_or_reuse(microscope, params, ctx)
+        except FieldRefused as refused:
+            plugin, reason = refused.plugin, refused.reason
+        # Raised outside the handler: the type of the error is the one thing it carries
+        # that must not reach a record (the run document keeps ``<Type>: <message>``).
+        raise PluginRunError(plugin, reason)
+
+    def _measure_or_reuse(
+        self,
+        microscope: Microscope,
+        params: CameraCalibrationParams,
+        ctx: RunContext,
+    ) -> CameraCalibration:
+        """What ``run`` does, before a ``FieldRefused`` that no search took is made a plain error."""
         xy = microscope.require(XYStage)
         camera = microscope.require(Camera)
         turret = microscope.get(ObjectiveTurret)
@@ -272,6 +356,12 @@ class CameraCalibrationPlugin:
             )
 
         reported_um = camera.pixel_size_um()
+        # A search's refusals come before any move, each with its next action (m3 §32.5).
+        searching: _WellToSearch | None = None
+        if params.search_well is not None and params.search_plate is not None:
+            searching = _well_to_search(
+                reported_um, shape, params.search_plate, params.search_well
+            )
         # The floor of a frame with no light is for the camera's own bit depth.
         bit_depth = int(camera.bit_depth())
         assumed: list[str] = []
@@ -291,22 +381,41 @@ class CameraCalibrationPlugin:
             used_fallback = True
             assumed.append(f"step of {FALLBACK_STEP_UM:g} µm: no pixel size was known")
 
-        measured = _measure_here(
-            xy,
-            camera,
-            ctx,
-            objective=objective,
-            shape=shape,
-            bit_depth=bit_depth,
-            reported_um=reported_um,
-            step_um=step_um,
-            used_fallback=used_fallback,
-            step_lines=tuple(assumed),
-            settle_s=params.settle_ms / 1000.0,
-            progress=lambda done, label: ctx.progress(done, 3, label),
-        )
+        settle_s = params.settle_ms / 1000.0
+        step_lines = tuple(assumed)
+
+        def attempt(progress: Callable[[int, str], None]) -> CameraCalibration:
+            return _measure_here(
+                xy,
+                camera,
+                ctx,
+                objective=objective,
+                shape=shape,
+                bit_depth=bit_depth,
+                reported_um=reported_um,
+                step_um=step_um,
+                used_fallback=used_fallback,
+                step_lines=step_lines,
+                settle_s=settle_s,
+                progress=progress,
+            )
+
+        if searching is None:
+            measured = attempt(lambda done, label: ctx.progress(done, 3, label))
+        else:
+            measured = _search(
+                ctx,
+                xy,
+                well=searching.well,
+                reach=searching.reach_um,
+                max_fields=params.search_max_fields,
+                max_s=params.search_max_s,
+                settle_s=settle_s,
+                attempt=attempt,
+            )
         # Only a measurement is kept: never a dry run (it cannot measure, above) and
-        # never a reuse of either kind (they returned before), m3 §30.5.
+        # never a reuse of either kind (they returned before), m3 §30.5. A search's
+        # is kept with the fields it tried.
         return _kept_for_the_stand(microscope, ctx, measured)
 
 
@@ -505,6 +614,251 @@ def _measure_here(
         reused_from=None,
         assumed=tuple(assumed),
     )
+
+
+#: The clock a search reads, a module attribute read at the call and never bound as a
+#: default argument, so that a test replaces it (FM-157): ``time.monotonic`` does not
+#: go back with the PC's clock.
+_SEARCH_CLOCK = time.monotonic
+#: What a refusal that quotes ``useq``'s own words keeps of them: line 1 of a text
+#: stays under the strip's 160 characters with a plate name typed at length (FM-205).
+_USEQ_TEXT_CHARS = 100
+#: A move between two fields that the stage read further than ``max(_ARRIVED_UM,
+#: _ARRIVED_SHARE * the move)`` from its target did not arrive (FM-167, FM-222).
+#: **Assumed**: the demo stage lands within 0.005 µm, and a move of a few mm on a
+#: Ti2-E ends within a few µm; 10 µm is a fifth of a 10x frame's pixel row at the
+#: least, and two per cent of a ring's chord is far under any field.
+_ARRIVED_UM = 10.0
+_ARRIVED_SHARE = 0.02
+
+
+@dataclass(frozen=True, slots=True)
+class _WellToSearch:
+    """The well a search looks in, by its canonical name, and how far from its centre a frame may lie."""
+
+    well: str
+    reach_um: float
+
+
+def _well_to_search(
+    reported_um: float, shape: tuple[int, int], plate: str, well: str
+) -> _WellToSearch:
+    """The well to search and the reach of a frame in it; raise, with the next action, before anything moves (m3 §32.5).
+
+    Three refusals, in this order, none of which needs the stage: the camera's pixel
+    size is what sizes the fields, so one that is not reported (0 means "not measured",
+    FM-104) cannot be searched with; the plate must be one ``useq`` knows; and the well
+    must be on it. The plate and the well are read the way ``goto-well`` reads them
+    (m3 §5.5 D3), so that the two never disagree about a name. ``useq``'s own text is
+    taken in the handler and raised outside it, so that nothing keeps its error (FM-98).
+    """
+    name = CameraCalibrationPlugin.name
+    if not _usable(reported_um):
+        raise PluginRunError(
+            name,
+            "the search sizes its fields from the camera's pixel size, which this "
+            "camera does not report: measure on one field first (leave search_well out)",
+        )
+    problem = ""
+    found: _WellToSearch | None = None
+    try:
+        plan = holder_estimate(plate, (0.0, 0.0), "not-turned")
+    except ValueError as exc:
+        problem = (
+            f"{_cut(str(exc), _USEQ_TEXT_CHARS)}; give a useq plate name "
+            "(96-well, greiner-24-well)"
+        )
+    else:
+        try:
+            geometry = well_geometry(plan, well)
+            found = _WellToSearch(
+                geometry.well,
+                reach_um(geometry.size_um, half_diagonal_um(reported_um, shape)),
+            )
+        except ValueError as exc:
+            problem = (
+                f"{_cut(str(exc), _USEQ_TEXT_CHARS)}; give a well of the {plate} plate"
+            )
+    if found is None:
+        raise PluginRunError(name, problem)
+    return found
+
+
+def _search(
+    ctx: RunContext,
+    xy: XYStage,
+    *,
+    well: str,
+    reach: float,
+    max_fields: int,
+    max_s: float,
+    settle_s: float,
+    attempt: Callable[[Callable[[int, str], None]], CameraCalibration],
+) -> CameraCalibration:
+    """Try the fields of ``well`` around where the stage is until one calibrates, within the bounds (m3 §32.5).
+
+    The stage's position is taken as the well's centre, which the result says: the
+    plate is not read (§32.6). The start is always tried, and a field in progress
+    always finishes, so a search ends within ``max_s`` plus one attempt. **Only a
+    ``FieldRefused`` goes on to the next field**: a stage that did not arrive, a fault,
+    a stop and the layer's own refusal (a soft limit, FM-64) end the run, because no
+    other field cures them. A field that calibrates ends the search with the stage
+    left on it, where the cells were last seen; one that found nothing brings the
+    stage back to where it began, and only when it ended normally (FM-88): after a
+    stop or a fault a WARNING says where the stage is, and no move is sent.
+
+    ``attempt`` is the measurement on the field the stage is on, given a ``progress``
+    hook; it is a function so that the reuse's check can run the same loop (§32.9).
+
+    Raises:
+        PluginRunError: Nothing calibrates (the text is two lines, the first ends with
+            what to do), or the stage did not arrive where a move sent it.
+        StopRequested: The operator stopped it.
+    """
+    name = CameraCalibrationPlugin.name
+    xy.wait()
+    origin = xy.position_um()
+    if not (math.isfinite(origin.x_um) and math.isfinite(origin.y_um)):
+        raise PluginRunError(
+            name,
+            "the stage read a position that is not a number, so the search cannot "
+            "start from it; check the stage (its controller on, nothing else holding it)",
+        )
+    candidates = candidate_fields((origin.x_um, origin.y_um), reach)
+    fields = candidates[:max_fields]
+    count = len(fields)
+    started = _SEARCH_CLOCK()
+    passed: list[tuple[float, float, str]] = []
+    here = origin
+    calibrated: CameraCalibration | None = None
+    timed_out = False
+    # Whether a move between fields was sent and the stage is not back at the origin.
+    away = False
+    try:
+        for number, (target_x, target_y) in enumerate(fields, start=1):
+            if number > 1 and _SEARCH_CLOCK() - started >= max_s:
+                timed_out = True
+                break
+            ctx.raise_if_stopped()
+            progress = _progress_in_field(ctx, number, count)
+            if number > 1:
+                progress(0, "moving")
+                away = True
+                here = _move_between_fields(
+                    xy, here, (target_x, target_y), number, count, name
+                )
+                ctx.wait_s(settle_s)
+            try:
+                calibrated = attempt(progress)
+            except FieldRefused as refused:
+                passed.append((here.x_um, here.y_um, refused.why))
+                # A field passed over is routine, not a warning: its text is the
+                # refusal's own, in full.
+                ctx.logger.info(
+                    "field %d of %d passed over: %s", number, count, refused.reason
+                )
+                continue
+            break
+        if calibrated is None:
+            ctx.raise_if_stopped()
+            # The return runs only because the search ended normally (FM-88).
+            if (here.x_um, here.y_um) != (origin.x_um, origin.y_um):
+                xy.move_to_um(origin.x_um, origin.y_um)
+                ctx.wait_s(settle_s)
+            away = False
+    except BaseException:
+        # A stop, a halt, a fault or a refused move: the stage stays where it is and
+        # the exception goes on (FM-88); the attempt said where its own field began.
+        if away:
+            _warn_left(ctx, xy, origin)
+        raise
+
+    if calibrated is not None:
+        tried = (
+            *(FieldTried(x_um=x, y_um=y, why=why) for x, y, why in passed),
+            FieldTried(x_um=here.x_um, y_um=here.y_um),
+        )
+        line = (
+            f"field search in {well} took the stage's start as the well's centre, "
+            f"not read from a plate: field {len(tried)} calibrated, "
+            f"{len(passed)} passed over"
+        )
+        # Through validation, never `model_copy`, which skips it.
+        return CameraCalibration.model_validate(
+            {
+                **calibrated.model_dump(),
+                "well": well,
+                "fields_tried": [field.model_dump() for field in tried],
+                "assumed": [line, *calibrated.assumed],
+            }
+        )
+
+    stop: SearchStop = "exhausted"
+    if timed_out:
+        stop = "time"
+    elif len(candidates) == 1:
+        stop = "no-room"
+    elif count < len(candidates):
+        stop = "fields"
+    raise PluginRunError(
+        name,
+        failure_reason(
+            well,
+            [(x - origin.x_um, y - origin.y_um, why) for x, y, why in passed],
+            seconds=_SEARCH_CLOCK() - started,
+            sentence=stop_sentence(stop, max_fields=max_fields, max_s=max_s),
+        ),
+    )
+
+
+def _progress_in_field(
+    ctx: RunContext, number: int, count: int
+) -> Callable[[int, str], None]:
+    """The hook of field ``number`` of ``count``: its three steps follow the three of every field before it.
+
+    The runner shows one bar for the whole search, ``3 * count`` steps long, whose
+    label says which field the step belongs to.
+    """
+    behind = 3 * (number - 1)
+
+    def progress(done: int, label: str) -> None:
+        ctx.progress(behind + done, 3 * count, f"field {number} of {count}: {label}")
+
+    return progress
+
+
+def _move_between_fields(
+    xy: XYStage,
+    here: XY,
+    target: tuple[float, float],
+    number: int,
+    count: int,
+    name: str,
+) -> XY:
+    """Move to the next field and return where the stage read it was; raise when it did not arrive.
+
+    A move that returns is not a move that arrived (FM-167): a stage that accepts the
+    command and goes nowhere reads its old place, and the frames of that field are not
+    the cause of whatever follows, so the run ends with the stage's name on it and no
+    further field is tried (FM-222). Further than ``max(_ARRIVED_UM, _ARRIVED_SHARE *
+    the move)`` from the target; ``not <=`` as the test, so that a readback that is not a
+    number is a stage that did not arrive. Two lines, so that the first stays under the
+    strip's 160 characters (FM-205) with the next action on the second.
+    """
+    target_x, target_y = target
+    landed = xy.move_to_um(target_x, target_y)
+    move_um = math.hypot(target_x - here.x_um, target_y - here.y_um)
+    off_um = math.hypot(landed.x_um - target_x, landed.y_um - target_y)
+    if not off_um <= max(_ARRIVED_UM, _ARRIVED_SHARE * move_um):
+        raise PluginRunError(
+            name,
+            f"the stage read ({landed.x_um + 0.0:.0f}, {landed.y_um + 0.0:.0f}) µm after "
+            f"a move to field {number} of {count} at "
+            f"({target_x + 0.0:.0f}, {target_y + 0.0:.0f}) µm: it did "
+            "not arrive, so the field is not the cause.\n"
+            "Check the stage (its controller on, nothing else holding it).",
+        )
+    return landed
 
 
 def _kept_for_the_stand(

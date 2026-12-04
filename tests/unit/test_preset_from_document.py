@@ -426,10 +426,17 @@ def test_a_document_that_saves_nothing_but_refused_a_plugin_says_so() -> None:
 #: ``detector="blobs"`` refuses a ``model_path``, a ``device`` and the model's
 #: pre-processing (``model_um_per_px``, the percentiles, ``checked_um_per_px``).
 CASES: dict[str, list[dict[str, Any]]] = {
-    # Two cases: `from_kept` refuses a `from_run_doc` beside it (FM-128).
+    # Three cases: `from_kept` refuses a `from_run_doc` beside it (FM-128), and a search
+    # refuses both (m3 §32.5).
     "camera-calibration": [
         {"step_um": 12.5, "settle_ms": 30.0, "from_run_doc": "C:\\runs\\a b\\run.json"},
         {"from_kept": True},
+        {
+            "search_well": "B2",
+            "search_plate": "96-well",
+            "search_max_fields": 5,
+            "search_max_s": 30.0,
+        },
     ],
     "cells": [
         {
