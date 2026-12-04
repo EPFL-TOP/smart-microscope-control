@@ -102,6 +102,7 @@ from smc.ui.guide import (
     RESULT_NAMES,
     RESULT_TOOLS,
     RUN_ALL_LABEL,
+    RUN_THE_RECIPE,
     SCAN_CONTINUE,
     SCAN_MAP_RESUME_NOTE,
     SCAN_REPLACES,
@@ -1298,6 +1299,16 @@ class PlatePageView:
         self.connect_button = pn.widgets.Button(label="Connect")
         self.disconnect_button = pn.widgets.Button(label="Disconnect")
         self.connection_text = self._outcome_line()
+        # The recipe's temporary button and its line (m5 §28.2 D11): in the sticky header, so
+        # that both stay on screen whichever screen the operator acts on at an ask (the plate
+        # on the Plate screen, the wells on the map, the focus with the drive bar). The button
+        # is in the strip's row and the line is an outcome line that takes no height while it
+        # is empty: a row of its own would make the header a button taller on every screen,
+        # and ``_STEP_PANEL_MAX_HEIGHT`` rests on its measured height. The tool's
+        # page replaces them (#782). Its line is text, never markup (FM-139): a plugin's
+        # outcome quotes a path.
+        self.recipe_button = pn.widgets.Button(label=RUN_THE_RECIPE, color="primary")
+        self.recipe_text = self._outcome_line()
 
         # Every handler goes through `_handler` (the document lock, a failure is a line).
         for pane in (
@@ -1306,8 +1317,10 @@ class PlatePageView:
             self.problems_text,
             self.goto_text,
             self.snap_note,
+            self.recipe_text,
         ):
             pane.param.watch(self._handler(self._hide_when_empty), "object")
+        self.recipe_button.on_click(self._handler(lambda event: self.on_run_recipe()))
         self.connect_button.on_click(self._handler(lambda event: self.on_connect()))
         self.disconnect_button.on_click(
             self._handler(lambda event: self.on_disconnect())
@@ -2378,6 +2391,8 @@ class PlatePageView:
         strip = pn.Row(
             self.connect_button,
             self.disconnect_button,
+            # The recipe's temporary button, beside the strip (m5 §28.2 D11, #782 removes it).
+            self.recipe_button,
             self.status_text,
             self.resume_button,
             self.stop_button,
@@ -2438,7 +2453,10 @@ class PlatePageView:
         # (``/ui-check``), and a page scrolled to reach it must not take STOP out of view
         # (ADR-0006: STOP is always offered), nor the step bar, which scrolled away on the
         # owner's walk while the strip held (#431): they stay on screen together. An
-        # outcome line takes no height while it is empty.
+        # outcome line takes no height while it is empty. The recipe's line is one of them,
+        # last before the step bar (m5 §28.3): its button is in the strip's own row, so that
+        # the header keeps the height ``_STEP_PANEL_MAX_HEIGHT`` rests on until the recipe
+        # has something to say.
         self.header = pn.Column(
             strip,
             self.connection_text,
@@ -2446,6 +2464,7 @@ class PlatePageView:
             self.run_text,
             self.message,
             self.problems_text,
+            self.recipe_text,
             step_bar,
             sizing_mode="stretch_width",
             styles=_STICKY_STRIP,
@@ -3264,6 +3283,15 @@ class PlatePageView:
         self._try(run_all)
         self.tick()
 
+    def on_run_recipe(self) -> None:
+        """*Run the recipe* (m5 §28.3): the controller reads everything it needs itself, at the click.
+
+        The button is disabled while an activity goes, and the controller refuses a click that
+        arrives anyway (FM-169): the refusal is the message, as any button's.
+        """
+        self._try(self.page.run_recipe)
+        self.tick()
+
     def _scan_pairs(self) -> list[str]:
         """What *Start the scan* sends: the page's pairs and the scan's typed fields, read at the click."""
         return [*self.page.page_params("scan"), *self._typed("scan")]
@@ -3863,6 +3891,7 @@ class PlatePageView:
         self.status_text.object = status_line(status)
         self.run_text.object = run_text(status)
         self.goto_text.object = status.goto
+        self._draw_recipe(status)
         self.resume_button.visible = status.halted
         self.stop_button.disabled = False
         # While Live runs and its frames hold the cross, the tick leaves it to them: a
@@ -3911,6 +3940,16 @@ class PlatePageView:
             self.refresh()
         # The chain's line last: after the rows it is about have been redrawn (D20's note).
         self._draw_chain_line(status)
+
+    def _draw_recipe(self, status: PageStatus) -> None:
+        """The recipe's button and line, from this status (m5 §28.3): text only, the tick reads nothing new (FM-145).
+
+        The button is disabled while an activity goes, the recipe's own included, and its
+        handler still refuses (FM-169). The line is the controller's, the same in every tab
+        (FM-151), and empty until this process's first click.
+        """
+        self.recipe_button.disabled = status.running is not None
+        self.recipe_text.object = "" if status.recipe is None else status.recipe.text
 
     def _guarded(
         self, draw: Callable[[PageStatus | None], None], status: PageStatus | None
