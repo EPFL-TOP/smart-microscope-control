@@ -31,6 +31,7 @@ from smc.plugins.slots import NisExportResult, PlateResult, RouteResult
 from smc.recipes import PLATE_TO_NIS, timeline_summary
 from smc.recipes.plate_to_nis import ASK_FOCUS_REGISTER, ASK_FOCUS_SCAN, ASK_PLATE_ON
 from smc.run import RecipeEvent, RunDocument, StageStatus
+from smc.run.files import retry_on_permission_error
 from smc.ui.controller import PlatePage
 from smc.ui.guide import RECIPE_DRY_RUN_END
 
@@ -216,7 +217,8 @@ def test_a_missing_kept_calibration_stops_at_calibrate_scan_and_the_next_click_r
 ) -> None:
     kept = kept_path(stand_data_root(), "camera-calibration", "demo-sample", FORTY)
     aside = kept.with_name(kept.name + ".aside")
-    kept.rename(aside)
+    # Retried as the writers retry a replace: the file was written a moment ago (FM-24).
+    retry_on_permission_error(lambda: kept.rename(aside))
     page = make_page()
     _to_the_focus_at_the_forty(page)
 
@@ -233,7 +235,7 @@ def test_a_missing_kept_calibration_stops_at_calibrate_scan_and_the_next_click_r
 
     # Put back, the next click resumes at that step: no ask, no registration again. The wells
     # emptied after it stop the recipe at the fields, which is all this test needs.
-    aside.rename(kept)
+    retry_on_permission_error(lambda: aside.rename(kept))
     page.select_text("")
     outcome = _click(page)
 

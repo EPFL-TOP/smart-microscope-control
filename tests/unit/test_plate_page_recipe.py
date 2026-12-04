@@ -2,31 +2,50 @@
 
 A recipe of five small steps of the same shape as ``PLATE_TO_NIS`` runs over a fake stand: the
 stand, an ask, a turn to the 40X, two stub tools and a calibration into the 40X's own document.
-The stubs end as the test says (``done``, ``fail``, ``wait``, ``wait_ignoring_stop``); threads meet
-on ``threading.Event`` with a bound, never on a sleep (FM-44). The whole of ``PLATE_TO_NIS``
-runs on the demo stand in ``tests/test_recipe_demo.py``.
+Smaller recipes of the same shape walk the scan (stopped, failed, continued, not run again), the
+drive and the layers of pairs. The stubs end as the test says (``done``, ``fail``, ``wait``,
+``wait_ignoring_stop``, ``move_stopped``, ``hold``); threads meet on ``threading.Event`` with a
+bound, never on a sleep (FM-44). The whole of ``PLATE_TO_NIS`` runs on the demo stand in
+``tests/test_recipe_demo.py``.
 """
 
 from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Iterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
 import pytest
+from pydantic import BaseModel
 
+import smc.ui.controller as controller_module
+from smc.drive import DriveResult
 from smc.hardware import Microscope
-from smc.hardware.capabilities import ObjectiveTurret
-from smc.hardware.profile import HolderSection, Profile, RecipeSection
+from smc.hardware.capabilities import ObjectiveTurret, XYStage
+from smc.hardware.errors import MotionStoppedError
+from smc.hardware.profile import (
+    HolderSection,
+    Profile,
+    RecipeSection,
+    SuggestSection,
+)
 from smc.plugins import PluginRunError
 from smc.plugins.api import PluginParams, PluginResult, RunContext
 from smc.plugins.registry import GROUP
-from smc.plugins.slots import CameraCalibration
-from smc.recipes import Ask, Connect, Recipe, RecipeFacts, Run, Step, Turn
-from smc.run import RecipeEvent, RunDocument, append_recipe_event
+from smc.plugins.slots import CameraCalibration, holder_estimate, well_geometry
+from smc.recipes import Ask, Connect, GoTo, Recipe, RecipeFacts, Run, Step, Turn
+from smc.run import (
+    ReadRecord,
+    RecipeEvent,
+    RunDocument,
+    StageRecord,
+    StageStatus,
+    append_recipe_event,
+    write_stage,
+)
 from smc.testing import FakeCore
 from smc.ui.controller import PlatePage, RecipeLine
 from smc.ui.guide import RECIPE_DRY_RUN_END
@@ -35,6 +54,8 @@ WAIT_S = 10.0
 TEN = "Nikon 10X S Fluor"
 FORTY = "Nikon 40X Plan Fluor ELWD"
 ASK = "Put the plate on the stage, then press Run the recipe."
+#: When set, every read of the run document through the page answers as a held file (FM-24).
+HELD: dict[str, bool] = {"on": False}
 
 
 class AnyParams(PluginParams):
@@ -43,6 +64,10 @@ class AnyParams(PluginParams):
 
 class NoResult(PluginResult):
     pass
+
+
+class ScanCheckpoint(BaseModel):
+    fields: int
 
 
 class _Stub:
@@ -59,6 +84,7 @@ class _Stub:
 
     behaviour: ClassVar[dict[str, str]] = {}
     ran: ClassVar[list[str]] = []
+    resumed: ClassVar[list[bool]] = []
     started: ClassVar[dict[str, threading.Event]] = {}
     release: ClassVar[dict[str, threading.Event]] = {}
 
@@ -67,9 +93,15 @@ class _Stub:
         how = _Stub.behaviour.get(self.name, "done")
         if how == "fail":
             raise PluginRunError(self.name, "it broke: an expert looks at it")
-        if how in ("wait", "wait_ignoring_stop"):
+        if how == "hold":
+            # The run document is held by another program from now on (a sync client).
+            HELD["on"] = True
+        if how in ("wait", "wait_ignoring_stop", "move_stopped"):
             _Stub.started[self.name].set()
             _Stub.release[self.name].wait(WAIT_S)
+            if how == "move_stopped":
+                # Inside a move when the stop lands: the move raises, the record is failed.
+                raise MotionStoppedError("xy_stage XY")
             if how == "wait":
                 ctx.raise_if_stopped()
         return NoResult()
@@ -82,6 +114,28 @@ class Alpha(_Stub):
 class Beta(_Stub):
     name = provides = "beta"
     reads = ("alpha",)
+
+
+class Scan(_Stub):
+    """The scan as the recipe sees it: a checkpoint saved before it stops or fails, continued on resume.
+
+    It reads the calibration as the real scan does through its plan, so that a run of
+    ``camera-calibration`` makes a stopped scan's checkpoint stale (FM-236).
+    """
+
+    name = provides = "scan"
+    reads_optional = ("camera-calibration",)
+
+    def run(self, microscope: Any, params: AnyParams, ctx: RunContext) -> NoResult:
+        _Stub.resumed.append(ctx.checkpoint(ScanCheckpoint) is not None)
+        if _Stub.behaviour.get(self.name) in ("wait", "fail"):
+            ctx.save_checkpoint(ScanCheckpoint(fields=1))
+        return super().run(microscope, params, ctx)
+
+
+class Cells(_Stub):
+    name = provides = "cells"
+    reads = ("scan",)
 
 
 class CalibrationParams(PluginParams):
@@ -119,7 +173,7 @@ class Calibration:
         )
 
 
-TOOLS = ("alpha", "beta")
+TOOLS = ("alpha", "beta", "scan", "cells")
 #: When set, ``alpha`` gets a key it does not take: its run is refused by the page's checks.
 REFUSE_ALPHA: dict[str, bool] = {"on": False}
 
@@ -175,14 +229,61 @@ RECIPE = Recipe(
 )
 
 
+def _scanned(facts: RecipeFacts) -> str | None:
+    return facts.unusable("scan") or facts.unusable("cells")
+
+
+#: The scan with the cells counted as it goes, alone after the stand.
+SCAN_RECIPE = Recipe(
+    name="test-scan",
+    version=1,
+    title="A test scan",
+    steps=(
+        RECIPE.steps[0],
+        Step("scan", lambda f: "The scan", (Run("scan", count_cells=True),), _scanned),
+    ),
+)
+
+#: A calibration into the run document, then the scan: what the recipe runs before a scan.
+CALIBRATE_THEN_SCAN = Recipe(
+    name="test-calibrate-scan",
+    version=1,
+    title="A test calibration and scan",
+    steps=(
+        RECIPE.steps[0],
+        Step(
+            "calibrate",
+            lambda f: "The camera",
+            (Run("camera-calibration"),),
+            lambda f: f.unusable("camera-calibration"),
+        ),
+        SCAN_RECIPE.steps[1],
+    ),
+)
+
+#: The drive to the first well clicked.
+GOTO_RECIPE = Recipe(
+    name="test-goto",
+    version=1,
+    title="A test drive",
+    steps=(
+        RECIPE.steps[0],
+        Step("go", lambda f: "The drive", (GoTo(),), lambda f: None),
+    ),
+)
+
+
 def _entry_points() -> list[EntryPoint]:
     return [
         *(
             EntryPoint(name=cls.name, value=f"{__name__}:{cls.__name__}", group=GROUP)
-            for cls in (Alpha, Beta)
+            for cls in (Alpha, Beta, Scan, Cells)
         ),
         EntryPoint(
             name="camera-calibration", value=f"{__name__}:Calibration", group=GROUP
+        ),
+        EntryPoint(
+            name="goto-well", value="smc.plugins.goto_well:GotoWellPlugin", group=GROUP
         ),
     ]
 
@@ -203,9 +304,11 @@ def _profile() -> Profile:
 def _fresh_state() -> Iterator[None]:
     _Stub.behaviour = {}
     _Stub.ran = []
+    _Stub.resumed = []
     _Stub.started = {name: threading.Event() for name in TOOLS}
     _Stub.release = {name: threading.Event() for name in TOOLS}
     REFUSE_ALPHA["on"] = False
+    HELD["on"] = False
     try:
         yield
     finally:
@@ -224,8 +327,10 @@ def make_page(run_doc: Path) -> Iterator[Callable[..., PlatePage]]:
     pages: list[PlatePage] = []
     stands: list[Microscope] = []
 
-    def make(*, connect: bool = True, dry_run: bool = False) -> PlatePage:
-        profile = _profile()
+    def make(
+        *, connect: bool = True, dry_run: bool = False, profile: Profile | None = None
+    ) -> PlatePage:
+        profile = _profile() if profile is None else profile
 
         def open_stand() -> Microscope:
             stand = Microscope.from_core(
@@ -259,9 +364,26 @@ def make_page(run_doc: Path) -> Iterator[Callable[..., PlatePage]]:
             stand.close()
 
 
-def _click(page: PlatePage) -> str:
+class _Ticking(datetime):
+    """``datetime`` whose ``now`` never gives the same instant twice, 20 ms apart at least, and keeps what it gave."""
+
+    last: datetime | None = None
+    given: ClassVar[list[datetime]] = []
+
+    @classmethod
+    def now(cls, tz: tzinfo | None = None) -> _Ticking:
+        real = datetime.now(tz)
+        if cls.last is not None and real < cls.last + timedelta(milliseconds=20):
+            real = cls.last + timedelta(milliseconds=20)
+        cls.last = real
+        stamp = cls.fromtimestamp(real.timestamp(), tz)
+        cls.given.append(stamp)
+        return stamp
+
+
+def _click(page: PlatePage, recipe: Recipe | None = None) -> str:
     """*Run the recipe* and its end; the strip's outcome."""
-    page.run_recipe(RECIPE)
+    page.run_recipe(RECIPE if recipe is None else recipe)
     assert page.join(WAIT_S), "the recipe did not end"
     status = page.status()
     assert status.running is None
@@ -325,8 +447,9 @@ def test_an_ask_ends_the_activity_and_its_answer_carries_the_clicks_stamp(
     # The stand is the operator's at an ask: a snap runs, and nothing else goes.
     assert page.status().running is None
 
-    # The worker is held until after the click returned: the answer is stamped at the click,
-    # never when the worker writes it.
+    # The worker is held until after the click returned, on a clock that never gives the same
+    # instant twice (a 15.6 ms tick would make the click's and the worker's stamps one, FM-197,
+    # FM-219): the answer carries the one stamp taken during the click, never the worker's.
     go = threading.Event()
     original = PlatePage._recipe_steps
 
@@ -335,15 +458,19 @@ def test_an_ask_ends_the_activity_and_its_answer_carries_the_clicks_stamp(
         return original(self, *args)
 
     monkeypatch.setattr(PlatePage, "_recipe_steps", held)
-    before = datetime.now(timezone.utc)
+    monkeypatch.setattr(controller_module, "datetime", _Ticking)
+    _Ticking.given = []
     page.run_recipe(RECIPE)
-    after_click = datetime.now(timezone.utc)
+    during_the_click = list(_Ticking.given)
     go.set()
     assert page.join(WAIT_S)
-    answered = next(e for e in _events(run_doc) if e.kind == "answered")
-    assert before <= answered.utc <= after_click
-    following = _events(run_doc)[_events(run_doc).index(answered) + 1]
-    assert following.utc > after_click
+    assert len(during_the_click) == 1
+    events = _events(run_doc)
+    answered = next(e for e in events if e.kind == "answered")
+    assert answered.utc == during_the_click[0]
+    following = events[events.index(answered) + 1]
+    assert following.utc > answered.utc
+    assert following.utc in _Ticking.given[1:]
 
 
 def test_the_recipe_runs_to_its_end_and_says_its_minutes_and_operator_actions(
@@ -588,3 +715,377 @@ def test_the_bench_calibrate_into_and_objective_keep_their_behaviour(
         f"turret was turned during the run): position-1.json holds a calibration of "
         f"{FORTY} and {TEN} has none; put {TEN} in place and press the button again"
     )
+
+
+# --- STOP inside an action, the scan, and what a restart does not run again -------------
+
+
+def _stop_inside(page: PlatePage, recipe: Recipe, tool: str) -> str:
+    """Start the recipe, STOP once ``tool`` runs, let ``tool`` end; the strip's outcome."""
+    page.run_recipe(recipe)
+    assert _Stub.started[tool].wait(WAIT_S)
+    page.stop()
+    _Stub.release[tool].set()
+    assert page.join(WAIT_S)
+    outcome = page.status().outcome
+    assert outcome is not None
+    return outcome
+
+
+def _actions(run_doc: Path, step: str, action: str) -> list[str | None]:
+    return [
+        e.how
+        for e in _events(run_doc)
+        if e.step == step and e.action == action and e.kind == "ended"
+    ]
+
+
+def test_a_stop_that_lands_in_a_move_ends_the_action_stopped(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # The move raises and the record is failed (FM-64): the recipe says stopped, not failed.
+    page = make_page()
+    _to_the_ask(page)
+    _Stub.behaviour["alpha"] = "move_stopped"
+
+    outcome = _stop_inside(page, RECIPE, "alpha")
+
+    assert outcome == "Run the recipe stopped at The work: alpha stopped by STOP"
+    assert RunDocument.load(run_doc).stages["alpha"].status is StageStatus.failed
+    assert _actions(run_doc, "work", "alpha") == ["stopped"]
+    assert _of(_events(run_doc), "work")[-1] == ("ended", None, "stopped")
+
+
+def test_a_scan_stopped_inside_is_continued_by_the_next_click(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    page = make_page()
+    _Stub.behaviour["scan"] = "wait"
+
+    outcome = _stop_inside(page, SCAN_RECIPE, "scan")
+
+    assert outcome == "Run the recipe stopped at The scan: Scan stopped"
+    record = RunDocument.load(run_doc).stages["scan"]
+    assert (record.status, record.checkpoint) == (StageStatus.stopped, {"fields": 1})
+    assert _actions(run_doc, "scan", "scan") == ["stopped"]
+
+    # The next click (the halt cleared) continues the scan from its checkpoint, never
+    # afresh over it (FM-172), and then counts its cells.
+    page.resume()
+    _Stub.behaviour.clear()
+    outcome = _click(page, SCAN_RECIPE)
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    assert _Stub.resumed == [False, True]
+    assert _Stub.ran == ["scan", "scan", "cells"]
+
+
+def test_a_failed_scan_with_a_checkpoint_is_continued(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    page = make_page()
+    _Stub.behaviour["scan"] = "fail"
+
+    outcome = _click(page, SCAN_RECIPE)
+
+    assert outcome == (
+        "Run the recipe stopped at The scan: Scan failed: scan: it broke: an expert "
+        "looks at it"
+    )
+    assert _actions(run_doc, "scan", "scan") == ["failed"]
+    _Stub.behaviour.clear()
+    assert _click(page, SCAN_RECIPE).startswith("Run the recipe: done in ")
+    assert _Stub.resumed == [False, True]
+
+
+def test_a_scan_the_step_made_is_not_run_again_when_its_cells_failed(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    page = make_page()
+    _Stub.behaviour["cells"] = "fail"
+    outcome = _click(page, SCAN_RECIPE)
+    assert outcome.startswith("Run the recipe stopped at The scan: Scan done in ")
+    assert outcome.endswith(
+        "Count the cells failed: cells: it broke: an expert looks at it"
+    )
+    attempt = RunDocument.load(run_doc).stages["scan"].attempt
+
+    _Stub.behaviour.clear()
+    outcome = _click(page, SCAN_RECIPE)
+
+    # The scan this step made stands (FM-236): only the cells run again.
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    assert _Stub.ran == ["scan", "cells", "cells"]
+    assert RunDocument.load(run_doc).stages["scan"].attempt == attempt
+    scan = [e for e in _events(run_doc) if e.action == "scan" and e.kind == "ended"]
+    assert scan[-1].text.startswith("Scan: already done; Count the cells done in ")
+
+
+def test_a_scan_from_before_the_step_is_run_again(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # A usable scan the bench made before the recipe is not the step's own: the recipe
+    # scans the wells it was given, and does not take an older scan for its result.
+    then = datetime.now(timezone.utc) - timedelta(hours=1)
+    write_stage(
+        run_doc,
+        StageRecord(
+            plugin="scan",
+            provides="scan",
+            attempt="bench",
+            status=StageStatus.done,
+            started_utc=then,
+            finished_utc=then,
+            profile="demo",
+            dry_run=False,
+            smc_version="0",
+            params={},
+            result={},
+            reads={"camera-calibration": None},
+        ),
+    )
+    page = make_page()
+
+    assert _click(page, SCAN_RECIPE).startswith("Run the recipe: done in ")
+
+    assert _Stub.ran == ["scan", "cells"]
+    assert RunDocument.load(run_doc).stages["scan"].attempt != "bench"
+
+
+def test_the_counted_scan_end_reads_the_records(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    page = make_page()
+    now = datetime.now(timezone.utc)
+
+    def record(plugin: str, status: StageStatus, **fields: Any) -> None:
+        write_stage(
+            run_doc,
+            StageRecord(
+                plugin=plugin,
+                provides=plugin,
+                attempt=f"{plugin}-{status.value}",
+                status=status,
+                started_utc=now,
+                finished_utc=now,
+                profile="demo",
+                dry_run=False,
+                smc_version="0",
+                params={},
+                result={} if status is StageStatus.done else None,
+                **fields,
+            ),
+        )
+
+    quiet = threading.Event()
+    record("scan", StageStatus.stopped)
+    assert page._counted_scan_end("", quiet) == "stopped"
+    record("scan", StageStatus.failed)
+    assert page._counted_scan_end("", quiet) == "failed"
+    record("scan", StageStatus.done)
+    # The scan done and its cells not: the step's action did not end done.
+    assert page._counted_scan_end("", quiet) == "failed"
+    record(
+        "cells",
+        StageStatus.done,
+        reads={"scan": ReadRecord(plugin="scan", attempt="scan-done")},
+    )
+    assert page._counted_scan_end("", quiet) == "done"
+    pressed = threading.Event()
+    pressed.set()
+    assert page._counted_scan_end("", pressed) == "stopped"
+
+
+def test_a_stopped_scans_checkpoint_is_not_put_out_of_date_by_the_recipe(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # A bench scan stopped with a checkpoint, on this document: the recipe would calibrate
+    # first, which the scan reads, and the checkpoint would be lost (FM-236).
+    then = datetime.now(timezone.utc) - timedelta(minutes=5)
+    write_stage(
+        run_doc,
+        StageRecord(
+            plugin="scan",
+            provides="scan",
+            attempt="bench",
+            status=StageStatus.stopped,
+            started_utc=then,
+            finished_utc=then,
+            profile="demo",
+            dry_run=False,
+            smc_version="0",
+            params={},
+            checkpoint={"fields": 1},
+            reads={"camera-calibration": None},
+        ),
+    )
+    before = run_doc.read_bytes()
+    page = make_page()
+
+    outcome = _click(page, CALIBRATE_THEN_SCAN)
+
+    assert outcome.startswith(
+        "Run the recipe: Camera calibration would put the checkpoint of the "
+    ), outcome
+    assert outcome.endswith(
+        "out of date: Continue the scan or Start again, on the Scan screen, first"
+    )
+    assert run_doc.read_bytes() == before
+    assert _Stub.ran == []
+
+
+# --- the layers of pairs, the drive and the facts -----------------------------------------
+
+
+def test_the_recipes_pairs_win_over_the_presets_and_the_presets_over_the_profiles(
+    make_page: Callable[..., PlatePage], run_doc: Path, tmp_path: Path
+) -> None:
+    suggest = SuggestSection(params=("x=5",), why="a test")
+    profile = _profile().model_copy(
+        update={"suggest": {"alpha": suggest, "beta": suggest}}
+    )
+    page = make_page(profile=profile)
+    preset = tmp_path / "mine.toml"
+    preset.write_text(
+        'stand = "demo"\n\n[params]\nalpha = ["x=9"]\nbeta = ["x=7"]\n',
+        encoding="utf-8",
+    )
+    page.load_preset(str(preset))
+    _to_the_ask(page)
+
+    assert _click(page).startswith("Run the recipe: done in ")
+
+    stages = RunDocument.load(run_doc).stages
+    # alpha: the recipe's x=1 over the preset's 9 and the profile's 5; beta: the preset's 7.
+    assert stages["alpha"].params == {"x": 1}
+    assert stages["beta"].params == {"x": 7}
+    assert stages["beta"].preset == "mine"
+
+
+def test_the_drive_goes_to_the_first_well_clicked(
+    make_page: Callable[..., PlatePage],
+) -> None:
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("D5,B3")
+
+    facts = page._recipe_facts()
+    assert isinstance(facts, RecipeFacts)
+    assert facts.wells == ("D5", "B3")
+    assert facts.reachable_corners == page.suggested_centres()
+    assert facts.reachable_corners
+
+    outcome = _click(page, GOTO_RECIPE)
+
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    plan = holder_estimate("96-well", (0.0, 0.0), page.orientation)
+    x_um, y_um = well_geometry(plan, "D5").center_um
+    at = page._stand().require(XYStage).position_um()
+    assert (at.x_um, at.y_um) == pytest.approx((x_um, y_um), abs=1.0)
+
+
+# --- what the recipe's own code meets -------------------------------------------------------
+
+
+def test_a_fault_of_the_recipe_is_its_outcome_and_the_step_runs_again(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2")
+    original = PlatePage._recipe_event
+    faults = {"asked": 1}
+
+    def failing(
+        self: PlatePage, recipe: Recipe, kind: Any, *args: Any, **kw: Any
+    ) -> Any:
+        if faults.get(kind, 0) > 0:
+            faults[kind] -= 1
+            raise OSError("the share did not answer")
+        return original(self, recipe, kind, *args, **kw)
+
+    monkeypatch.setattr(PlatePage, "_recipe_event", failing)
+
+    # The text and never the exception (FM-98); the step it left open is ended failed.
+    assert _click(page) == "Run the recipe: OSError: the share did not answer"
+    assert _of(_events(run_doc), "plate-on") == [
+        ("started", None, None),
+        ("ended", None, "failed"),
+    ]
+    status = page.status()
+    assert status.recipe is not None
+    assert status.recipe.text == (
+        "Step 2 of 5, The plate: OSError: the share did not answer"
+    )
+    # The next click runs the step again, and asks.
+    assert _click(page) == f"Run the recipe: {ASK}"
+
+
+def test_an_unreadable_document_at_a_check_ends_the_click_and_writes_nothing(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = PlatePage._document
+
+    def document(self: PlatePage) -> tuple[RunDocument, str | None]:
+        if HELD["on"]:
+            # What `_document()` answers for a file a sync client holds (FM-24).
+            return RunDocument.new(), f"{run_doc}: could not be read (held)"
+        return original(self)
+
+    monkeypatch.setattr(PlatePage, "_document", document)
+    page = make_page()
+    _to_the_ask(page)
+    _Stub.behaviour["beta"] = "hold"
+
+    outcome = _click(page)
+
+    # Never "the run document has no beta" (it is on the disk), and no end written.
+    assert (
+        outcome == f"Run the recipe: run document: {run_doc}: could not be read (held)"
+    )
+    assert _of(_events(run_doc), "work")[-1] == ("ended", "beta", "done")
+    HELD["on"] = False
+    _Stub.behaviour.clear()
+    assert _click(page).startswith("Run the recipe: done in ")
+    assert _Stub.ran == ["alpha", "beta", "camera-calibration"]
+
+
+def test_a_turn_that_did_not_reach_says_so_again_when_the_next_click_finds_it_in_place(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = PlatePage._turn_body
+
+    def short(self: PlatePage, label: str, *, confirm: bool) -> DriveResult:
+        turned = original(self, label, confirm=confirm)
+        return DriveResult(
+            f"{turned.text}; not lowered to the registration's focus: refused",
+            reached=False,
+        )
+
+    monkeypatch.setattr(PlatePage, "_turn_body", short)
+    page = make_page()
+    _to_the_ask(page)
+    said = f"objective {FORTY!r}; not lowered to the registration's focus: refused"
+
+    assert _click(page) == (
+        f"Run the recipe stopped at {FORTY} in place: objective set: {said}"
+    )
+    REFUSE_ALPHA["on"] = True  # stop at the work, right after the turn
+    _click(page)
+
+    turn = [
+        e for e in _events(run_doc) if e.action == "turn scan" and e.kind == "ended"
+    ]
+    assert [(e.how, e.text) for e in turn] == [
+        ("failed", f"objective set: {said}"),
+        (
+            "done",
+            f"objective set: {FORTY} already in place, after a turn that did not reach "
+            f"what it was asked: {said}",
+        ),
+    ]

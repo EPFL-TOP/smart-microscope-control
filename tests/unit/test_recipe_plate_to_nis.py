@@ -241,6 +241,23 @@ def test_seven_clicked_wells_give_six_refs() -> None:
     assert [ref.well for ref in refs] == list(wells[:6])
 
 
+def test_the_wells_keep_the_order_they_were_clicked_in() -> None:
+    # Not sorted (FM-204): the first six clicked are the references, and the first one is
+    # the well the asks and the drive name; the fields are laid out in the same order.
+    wells = ("D5", "B3", "H12", "A1", "C7", "B2", "E6")
+    facts = _facts(wells=wells)
+
+    refs = registration_refs(facts)
+
+    assert not isinstance(refs, str)
+    assert [ref.well for ref in refs] == ["D5", "B3", "H12", "A1", "C7", "B2"]
+    assert _step("lay-out").actions[0].pairs(facts) == (
+        "wells=D5,B3,H12,A1,C7,B2,E6",
+        f"objective={FORTY_X}",
+    )
+    assert "in D5 at" in _step("focus-register").actions[1].text(facts)
+
+
 def test_no_holder_refuses_the_registration_with_the_expert() -> None:
     assert registration_refs(_facts(holder_centre_um=None)) == NO_HOLDER
     assert "an expert registers the plate on the bench" in NO_HOLDER
@@ -328,6 +345,34 @@ def test_each_step_closes_on_its_check() -> None:
     assert closed["scan"](_facts(document=scanned, dry_run=True)) is None
     counted = _document(_record("scan"), _record("cells", minute=1))
     assert closed["scan"](_facts(document=counted)) is None
+
+
+def test_each_check_says_what_it_could_not_read() -> None:
+    closed = {step.key: step.closed for step in PLATE_TO_NIS.steps}
+    # A turret whose labels could not be read, and one that has neither objective.
+    assert closed["stand"](_facts(objective_labels=())) == (
+        "the turret's labels could not be read: an expert checks the stand"
+    )
+    assert closed["stand"](_facts(objective_labels=("4x",))) == (
+        f"the turret has no {TEN_X!r} and no {FORTY_X!r}: an expert corrects [recipe] "
+        "in the profile"
+    )
+    # No objective read: the turret is said to read none, not a label it does not read.
+    assert closed["register-objective"](_facts(objective=None)) == (
+        f"the turret reads no objective, not {TEN_X}: turn it again"
+    )
+    assert closed["register-objective"](_facts(register_objective=None)) == (
+        NO_RECIPE_OBJECTIVES
+    )
+    # A calibration result that does not validate is said, never raised (FM-125).
+    broken = _document(_record("camera-calibration", result={"objective": TEN_X}))
+    found = closed["calibrate-register"](_facts(document=broken))
+    assert found is not None
+    assert found.startswith("camera-calibration: result does not validate: ")
+    # The fields need the scan objective and a well.
+    lay_out = _step("lay-out").actions[0]
+    assert lay_out.pairs(_facts(scan_objective=None)) == NO_RECIPE_OBJECTIVES
+    assert lay_out.pairs(_facts(wells=())) == NO_WELLS
 
 
 def test_the_asks_fit_200_characters_with_the_ti2_labels() -> None:

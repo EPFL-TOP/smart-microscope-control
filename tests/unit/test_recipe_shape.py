@@ -284,3 +284,19 @@ def test_an_interval_with_no_end_is_not_counted_and_the_total_waits_for_the_end(
     assert summary.total_minutes is None
     assert timeline_summary(_timeline()) == timeline_summary(_timeline())
     assert timeline_summary(_timeline()).total_minutes is None
+
+
+def test_a_recipe_whose_last_step_ended_otherwise_has_no_total() -> None:
+    # A recipe that stopped failed is not a time against the budget (ADR-0012): the total
+    # waits for the last step's "ended done".
+    clock = Clock()
+    events = [
+        *_done(clock, "stand", "connect"),
+        clock.event("started", "plate-on"),
+        clock.event("ended", "plate-on", how="failed", text="choose the plate"),
+    ]
+    summary = timeline_summary(_timeline(*events))
+
+    assert summary.steps[1].ends == ("failed",)
+    assert summary.steps[1].minutes == pytest.approx(1.0)
+    assert summary.total_minutes is None

@@ -148,6 +148,7 @@ from smc.recipes import (
     Ask,
     Connect,
     GoTo,
+    Position,
     Recipe,
     RecipeEnd,
     RecipeFacts,
@@ -1553,6 +1554,18 @@ def _step_open(key: str, timeline: RecipeTimeline | None) -> bool:
         return False
     own = [e for e in timeline.events if e.step == key and e.action is None]
     return bool(own) and own[-1].kind == "started"
+
+
+def _last_end(timeline: RecipeTimeline, step: str, action: str) -> RecipeEvent | None:
+    """The latest ``ended`` of ``action`` in ``step``'s history, ``None`` before any."""
+    return next(
+        (
+            event
+            for event in reversed(timeline.events)
+            if event.step == step and event.action == action and event.kind == "ended"
+        ),
+        None,
+    )
 
 
 def _ended_how(ended: _Ended) -> RecipeEnd:
@@ -4171,7 +4184,11 @@ class PlatePage:
         return tuple(left)
 
     def _chain_drops_a_checkpoint(
-        self, left: Sequence[str], doc: RunDocument
+        self,
+        left: Sequence[str],
+        doc: RunDocument,
+        *,
+        running: Collection[str] | None = None,
     ) -> str | None:
         """Why running ``left`` would put a stopped or failed stage's reachable checkpoint out of date, or ``None``.
 
@@ -4181,9 +4198,12 @@ class PlatePage:
         ``--resume`` (FM-172). The first such tool, in the chain's order. The closure is the
         same rule the notes use (``_checkpoint_feeders``): a chain of ``timing`` alone is
         refused over a stopped scan, which reads the plan that reads the timings (m5 §17.12.11
-        D30).
+        D30). ``running`` are the stages the caller continues itself, ``left`` when ``None``
+        (a chain runs each of its tools); the recipe continues only the one it goes on with.
         """
-        feeders = self._checkpoint_feeders(doc, running=left)
+        feeders = self._checkpoint_feeders(
+            doc, running=left if running is None else running
+        )
         for tool in left:
             found = feeders.get(tool)
             if found is None:
@@ -6441,23 +6461,29 @@ class PlatePage:
                 f"this run document holds the timeline of {timeline.recipe} "
                 f"v{timeline.version}",
             )
-        if next_position(recipe, timeline) is None:
+        start = next_position(recipe, timeline)
+        if start is None:
             return self._recipe_end(
                 recipe,
                 at,
                 f"done: {self._export_file(doc)}; a new plate needs a new run document",
             )
+        dropped = self._recipe_drops_a_checkpoint(recipe, start, doc)
+        if dropped is not None:
+            # A recipe is one click over tools the operator does not name, as a chain is: it
+            # never puts out of date a checkpoint that Continue the scan or --resume could
+            # still continue (FM-236, FM-172). Refused before anything is written, the
+            # answer to an ask included.
+            return self._recipe_end(recipe, at, dropped)
         asked = pending_ask(recipe, timeline)
         if asked is not None:
-            waiting = next_position(recipe, timeline)
-            if waiting is not None:  # always: an ask is pending
-                timeline = self._recipe_event(
-                    recipe,
-                    "answered",
-                    recipe.steps[waiting.step].key,
-                    action_name(asked),
-                    utc=clicked,
-                )
+            timeline = self._recipe_event(
+                recipe,
+                "answered",
+                recipe.steps[start.step].key,
+                action_name(asked),
+                utc=clicked,
+            )
         dry_end = self._dry_run_end(recipe)
         while True:
             position = next_position(recipe, timeline)
@@ -6467,6 +6493,11 @@ class PlatePage:
                 return self._recipe_end(recipe, at, RECIPE_DRY_RUN_END)
             step = recipe.steps[position.step]
             facts = self._recipe_facts()
+            if isinstance(facts, str):
+                # A run document held for longer than the retries (FM-24) reads as an empty
+                # one: a check or a pair judged on it would be wrong. The click ends with the
+                # document's words and writes nothing; the next one goes on from here.
+                return self._recipe_end(recipe, at, f"run document: {_flat(facts)}")
             at.step, at.key, at.title = position.step, step.key, step.title(facts)
             if not _step_open(step.key, timeline):
                 timeline = self._recipe_event(recipe, "started", step.key)
@@ -6536,7 +6567,7 @@ class PlatePage:
         if isinstance(action, GoTo):
             return self._recipe_goto(facts, event)
         if isinstance(action, Turn):
-            return self._recipe_turn(action, facts, event)
+            return self._recipe_turn(step, action, facts, timeline, event)
         return self._recipe_run(step, action, facts, timeline, loaded, event)
 
     def _recipe_connect(self, event: threading.Event) -> tuple[RecipeEnd, str]:
@@ -6569,14 +6600,22 @@ class PlatePage:
         return _ended_how(ended), ended.outcome
 
     def _recipe_turn(
-        self, action: Turn, facts: RecipeFacts, event: threading.Event
+        self,
+        step: Step,
+        action: Turn,
+        facts: RecipeFacts,
+        timeline: RecipeTimeline,
+        event: threading.Event,
     ) -> tuple[RecipeEnd, str]:
         """``Turn``: nothing when the turret reads the label already, else ``objective()``'s turn, confirmed (D5, FM-14).
 
         The operator's answer to the first ask is the confirmation of both turns: it names
         them, and this is the call site that reads as deliberate. A turn that did not reach
-        what it was asked (Z not brought back, a condenser that did not follow) ends the
-        step with the layer's words, so that the operator reads them before focusing.
+        what it was asked (Z not brought back, a ceiling not reached, a condenser that did
+        not follow) ends the step with the layer's words, so that the operator reads them
+        before focusing. The next click finds the label in place and turns nothing (the
+        layer lowers and caps Z only within a turn), so it says the earlier words again with
+        the label: they are what the focus that follows must take into account.
         """
         name = "objective set"
         label = (
@@ -6587,6 +6626,13 @@ class PlatePage:
         if label is None:
             return "refused", f"{name}: the profile names no [recipe] objectives"
         if facts.objective == label:
+            earlier = _last_end(timeline, step.key, action_name(action))
+            if earlier is not None and earlier.how != "done":
+                said = earlier.text.removeprefix(f"{name}: ")
+                return "done", (
+                    f"{name}: {label} already in place, after a turn that did not reach "
+                    f"what it was asked: {said}"
+                )
             return "done", f"{name}: {label} already in place"
         if self._microscope is None:
             return "refused", f"{name}: {NOT_CONNECTED}"
@@ -6828,16 +6874,20 @@ class PlatePage:
         )
         return merge_pairs(suggested, from_preset)
 
-    def _recipe_facts(self) -> RecipeFacts:
-        """What the recipe's texts, pairs and checks read, read now on the worker (m5 §28.3).
+    def _recipe_facts(self) -> RecipeFacts | str:
+        """What the recipe's texts, pairs and checks read, read now on the worker (m5 §28.3); a ``str`` when the run document cannot be read.
 
         The turret's label and labels come from one read a Disconnect waits for; the run
         document is read once; the orientation is the page's as ``_orientation_pair`` reads it
         (a registration made since the last view counts). The holder's centre is the profile's,
         whatever the sample: ``registration_refs`` estimates where the stand puts the plate, as
-        ``goto-well`` does.
+        ``goto-well`` does. A document that cannot be read is its reason and never the empty
+        document ``_document()`` answers with: a check judged on that would say a slot is
+        missing that is on the disk (FM-24, FM-98).
         """
-        doc, _unreadable = self._document()
+        doc, unreadable = self._document()
+        if unreadable is not None:
+            return unreadable
         objective, labels, _light = self._turret_reading()
         self._registered_plate(doc)
         plate = self._plate if self._plate_chosen else None
@@ -6865,6 +6915,44 @@ class PlatePage:
             ),
             profile=self._profile.microscope.name,
             objective_labels=labels,
+        )
+
+    def _recipe_drops_a_checkpoint(
+        self, recipe: Recipe, start: Position, doc: RunDocument
+    ) -> str | None:
+        """Why the recipe from ``start`` would put a reachable checkpoint out of date, or ``None`` (FM-236, FM-172).
+
+        The tools left are those of the ``Run`` actions from ``start`` on, into the page's own
+        document (a calibration into an objective's document makes nothing of it stale), with
+        ``cells`` after a counting scan. A stage the recipe goes on with at once, the tools of
+        the action at ``start``, is the recipe's to continue (a stopped scan is resumed, D6);
+        every other stage with a checkpoint ``--resume`` can reach is protected by the chain's
+        own rule and words (``_chain_drops_a_checkpoint``), whichever of the left tools feeds it
+        first.
+        """
+        tools: list[str] = []
+        going_on: tuple[str, ...] = ()
+        for index in range(start.step, len(recipe.steps)):
+            step = recipe.steps[index]
+            first = start.action if index == start.step else 0
+            for position, action in enumerate(step.actions[first:], start=first):
+                if not isinstance(action, Run) or action.into != "run-doc":
+                    continue
+                plugin = (
+                    action.in_dry_run
+                    if self._dry_run and action.in_dry_run is not None
+                    else action.plugin
+                )
+                ran = [plugin]
+                if action.count_cells and not self._dry_run:
+                    ran.append("cells")
+                if index == start.step and position == start.action:
+                    going_on = tuple(ran)
+                tools.extend(ran)
+        if not tools:
+            return None
+        return self._chain_drops_a_checkpoint(
+            tuple(dict.fromkeys(tools)), doc, running=going_on
         )
 
     def _scan_calibration_problem(
