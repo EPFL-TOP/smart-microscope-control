@@ -7,12 +7,35 @@ exists and fall back to an assumed upright camera when it does not.
 
 from __future__ import annotations
 
-from pydantic import Field
+from typing import Any
+
+from pydantic import (
+    Field,
+    SerializationInfo,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from smc.plugins.api import PluginResult
 from smc.plugins.geometry import Matrix2
+from smc.plugins.slots.base import SlotValue
 
-__all__ = ["CameraCalibration"]
+__all__ = ["CameraCalibration", "FieldTried"]
+
+
+class FieldTried(SlotValue):
+    """One field a search tried, where the stage read it was, and why it was passed over (m3 §32.4).
+
+    ``x_um``, ``y_um`` are the stage's readback on arriving, not the target. ``why``
+    is one word of the search's own (``dark or flat``, ``saturated``, ``left the
+    sample``, ``no usable shift``) and ``None`` on the field the calibration was
+    made on, which is the last one tried.
+    """
+
+    x_um: float
+    y_um: float
+    why: str | None = None
 
 
 class CameraCalibration(PluginResult):
@@ -26,6 +49,12 @@ class CameraCalibration(PluginResult):
     between the start and the content after the return, and ``None`` when
     the measurement was reused (``reused_from`` names the run it came from)
     or when the frame after the return did not correlate: unknown, not zero.
+
+    ``well`` and ``fields_tried`` say a search chose the field (m3 §32.4): the
+    well it looked in and every field it tried, in order, the last one being where
+    the calibration was made. Both are unset, and left out of the dump, for a
+    calibration measured where the operator put the stage; a reuse keeps those of
+    the measurement it copies.
     """
 
     objective: str | None
@@ -39,3 +68,41 @@ class CameraCalibration(PluginResult):
     return_error_um: float | None = Field(ge=0.0)
     step_um: float = Field(gt=0.0)
     reused_from: str | None = None
+    well: str | None = None
+    fields_tried: tuple[FieldTried, ...] = ()
+
+    @model_validator(mode="after")
+    def _the_last_field_is_where_it_calibrated(self) -> CameraCalibration:
+        if (self.well is None) != (not self.fields_tried):
+            raise ValueError(
+                "well and fields_tried go together: a search names the well it "
+                "looked in and the fields it tried, or neither"
+            )
+        if not self.fields_tried:
+            return self
+        *passed_over, last = self.fields_tried
+        if last.why is not None:
+            raise ValueError(
+                "the last of fields_tried is the field the calibration was made "
+                "on and has no why"
+            )
+        if any(field.why is None for field in passed_over):
+            raise ValueError(
+                "every field of fields_tried before the last was passed over and "
+                "has a why"
+            )
+        return self
+
+    @model_serializer(mode="wrap")
+    def _leave_out_a_search_not_made(
+        self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
+    ) -> dict[str, Any]:
+        # A calibration with no search is written exactly as before the two fields
+        # existed, so an older smc still reads it: its model refuses a key it does
+        # not know (FM-107), and SCHEMA_VERSION stays 1. One with a search is
+        # refused by an older smc, as intended. The validator keeps the two together.
+        data: dict[str, Any] = handler(self)
+        if self.well is None:
+            data.pop("well", None)
+            data.pop("fields_tried", None)
+        return data
