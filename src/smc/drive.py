@@ -5,7 +5,10 @@ the page's ``→`` are the same call, so each action is here, and both the CLI
 and the plate page's controller call it. Each one is ``require`` and **one**
 capability call, through the facade's guards (the jog limit, the Z↔autofocus
 interlock, the turret's confirmation, dry run); nothing here adds or skips a
-guard, and the stand is reached only through ``smc.hardware``.
+guard, and the stand is reached only through ``smc.hardware``. One exception: a
+turn given a ceiling may add one move of Z down to it, where the profile puts
+the new objective's glass plane under the registration's focus (m2 §15.2 D7);
+downward only, so always away from the sample.
 
 Every text is read back from the stand after the call, never built from what was
 asked (FM-155, FM-167): a turret that stops short of its label, an autofocus that
@@ -30,11 +33,17 @@ from smc.hardware.capabilities import (
     XYStage,
     ZStage,
 )
-from smc.hardware.errors import HardwareError
+from smc.hardware.errors import (
+    HardwareError,
+    MicroscopeHaltedError,
+    MotionStoppedError,
+    TurnZNotRestoredError,
+)
 from smc.hardware.microscope import autofocus_known, describe_autofocus
 
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
+    from smc.plugins.objectives import TurnCeiling
 
 __all__ = [
     "AutofocusReading",
@@ -274,7 +283,13 @@ def _offset_clause(
     )
 
 
-def set_objective(microscope: Microscope, label: str, *, confirm: bool) -> DriveResult:
+def set_objective(
+    microscope: Microscope,
+    label: str,
+    *,
+    confirm: bool,
+    ceiling: TurnCeiling | None = None,
+) -> DriveResult:
     """Turn the turret to ``label``; the label it reads afterwards (FM-14, FM-125).
 
     The facade checks the confirmation first, then the label, so a refused turn
@@ -288,6 +303,16 @@ def set_objective(microscope: Microscope, label: str, *, confirm: bool) -> Drive
     that does not read the position the objective takes is ``reached=False``
     (m2 §14.2 D6).
 
+    Where the profile sets ``[safety] turret_turn_z_um``, the layer lowers Z
+    for the turn and brings it back by the stand's own step (m2 §15.5); the
+    text says so, from ``turn_z_for`` of the Z read before, so the two never
+    disagree. A move back that did not run is ``reached=False`` with the
+    layer's own words. With ``ceiling`` (the page's, from the run document's
+    registration, m2 §15.7), a new objective that reads the label asked and
+    stands above it is moved down to it, once. Z is read in dry run too when a
+    height or a ceiling is in play (a read), so that the dry-run text names
+    the heights.
+
     Raises:
         CapabilityMissingError: The stand has no objective turret.
         SafetyRefusedError: ``confirm`` is false while the profile requires it.
@@ -295,7 +320,9 @@ def set_objective(microscope: Microscope, label: str, *, confirm: bool) -> Drive
         MicroscopeHaltedError: The stand is halted.
     """
     turret = microscope.require(ObjectiveTurret)
-    zstage = None if microscope.dry_run else microscope.get(ZStage)
+    safety = microscope.profile.safety
+    focus = microscope.get(ZStage)
+    zstage = None if microscope.dry_run else focus
     autofocus = None if microscope.dry_run else microscope.get(Autofocus)
     # The condenser that follows the objective (m2 §14.8); none, or a profile
     # with no map, and the text is what it was before.
@@ -304,13 +331,45 @@ def set_objective(microscope: Microscope, label: str, *, confirm: bool) -> Drive
         if microscope.profile.condenser.for_objective
         else None
     )
-    z_before = None if zstage is None else _read_z(zstage)
+    in_play = safety.turret_turn_z_um is not None or ceiling is not None
+    # A turn to the objective in place sends nothing: no lowering, no ceiling.
+    already = in_play and turret.current() == label
+    read_before = zstage is not None or (focus is not None and in_play)
+    z_before = _read_z(focus) if read_before and focus is not None else None
+    # (Z before, the height) when the layer will lower Z for this turn.
+    lowered: tuple[float, float] | None = None
+    if z_before is not None and math.isfinite(z_before) and not already:
+        height = safety.turn_z_for(z_before)
+        lowered = None if height is None else (z_before, height)
+    capped = (
+        ceiling
+        if ceiling is not None
+        and not already
+        and safety.z_away_from_sample == "decreasing"
+        else None
+    )
     offset_before = None if autofocus is None else _read_offset(autofocus)
-    turret.select(label, confirm=confirm)
+    not_restored = _turn(turret, label, confirm=confirm)
+    if not_restored is not None:
+        return DriveResult(not_restored, reached=False)
     current = turret.current()
     if microscope.dry_run:
-        return DriveResult(_dry_turn_text(label, current, condenser))
-    clauses = "" if zstage is None else _z_clause(z_before, _read_z(zstage))
+        return DriveResult(
+            _dry_turn_text(label, current, condenser, lowered=lowered, ceiling=capped)
+        )
+    z_mid = None if zstage is None else _read_z(zstage)
+    reached = True
+    if zstage is None:
+        clauses = ""
+    elif lowered is not None:
+        clauses = _lowered_clause(*lowered, z_mid, brought=current == label)
+    else:
+        clauses = _z_clause(z_before, z_mid)
+    if zstage is not None and ceiling is not None and current == label and not already:
+        clause, reached = _ceiling_clause(
+            zstage, ceiling, label, z_mid, decreasing=capped is not None
+        )
+        clauses += clause
     if autofocus is not None and offset_before is not None:
         clauses += _offset_clause(autofocus, offset_before, _read_offset(autofocus))
     followed = True
@@ -322,7 +381,88 @@ def set_objective(microscope: Microscope, label: str, *, confirm: bool) -> Drive
             f"objective {current!r}, although {label!r} was asked{clauses}",
             reached=False,
         )
-    return DriveResult(f"objective {current!r}{clauses}", reached=followed)
+    return DriveResult(f"objective {current!r}{clauses}", reached=followed and reached)
+
+
+def _turn(turret: ObjectiveTurret, label: str, *, confirm: bool) -> str | None:
+    """Turn; ``None``, or the layer's text when Z was not brought back (m2 §15.7).
+
+    ``TurnZNotRestoredError`` is the one exception caught: the turret turned and
+    Z is low, away from the sample, which is a result that is not reached, not a
+    failure of the action. Its text is kept without the role's prefix, and the
+    exception is not (FM-98). Every other exception passes.
+    """
+    try:
+        turret.select(label, confirm=confirm)
+    except TurnZNotRestoredError as exc:
+        return str(exc).removeprefix("objective_turret: ")
+    return None
+
+
+def _lowered_clause(
+    z_before: float, height: float, z_mid: float | None, *, brought: bool
+) -> str:
+    """What the text says of Z after a turn that lowered it (m2 §15.7)."""
+    if z_mid is None:
+        return "; Z could not be read around the turn"
+    if not brought:
+        # The layer leaves Z low when the turret reads another label (m2 §15.5
+        # step 5): "came back" would contradict it (FM-155).
+        return (
+            f"; Z went down to {um_text(height)} µm for the turn and was not brought "
+            f"back: it reads {um_text(z_mid)} µm"
+        )
+    return (
+        f"; Z went down to {um_text(height)} µm for the turn and came back by the "
+        f"stand's own step: from {um_text(z_before)} to {um_text(z_mid)} µm "
+        f"({z_mid - z_before:+.2f} µm)"
+    )
+
+
+def _ceiling_clause(
+    zstage: ZStage,
+    ceiling: TurnCeiling,
+    label: str,
+    z_mid: float | None,
+    *,
+    decreasing: bool,
+) -> tuple[str, bool]:
+    """Cap the new objective at the registration's focus (m2 §15.2 D7); the clause and ``reached``.
+
+    Downward only, so always away from the sample: the move runs only when the
+    profile says Z falls away from it and Z reads above the ceiling. A move
+    that fails leaves the objective where ``scan`` would refuse its plane, so
+    the turn is not reached; a halt or a stop passes unchanged (FM-64), and the
+    cause is kept as text (FM-98).
+    """
+    under = f"the registration's focus under {ceiling.objective!r}"
+    if not decreasing:
+        return (
+            "; not checked against the registration's focus: [safety] "
+            'z_away_from_sample is not "decreasing"',
+            True,
+        )
+    if z_mid is None:
+        return f"; not checked against {under}: Z could not be read", True
+    if z_mid <= ceiling.z_um:
+        return f"; at or under {under} ({um_text(ceiling.z_um)} µm)", True
+    cause: str | None = None
+    try:
+        landed = float(zstage.move_to_um(ceiling.z_um, keep_autofocus=False))
+    except (MicroscopeHaltedError, MotionStoppedError):
+        raise
+    except HardwareError as exc:
+        cause = " ".join(str(exc).split()) or type(exc).__name__
+    if cause is not None:
+        return (
+            f"; not lowered to {under} ({um_text(ceiling.z_um)} µm): {cause}",
+            False,
+        )
+    return (
+        f"; then down to {um_text(landed)} µm, {under}: the profile's [focus_plane] "
+        f"puts the glass plane under {label!r} under it",
+        True,
+    )
 
 
 def _read_condenser(condenser: Condenser) -> _TextRead:
@@ -372,11 +512,36 @@ def _condenser_clause(condenser: Condenser, objective: str) -> tuple[str, bool]:
     return f"; the condenser is at {read.value!r}", True
 
 
-def _dry_turn_text(label: str, current: str, condenser: Condenser | None) -> str:
-    """What a turn in dry run would do: the turret's words, and the condenser's when it follows."""
+def _dry_turn_text(
+    label: str,
+    current: str,
+    condenser: Condenser | None,
+    *,
+    lowered: tuple[float, float] | None = None,
+    ceiling: TurnCeiling | None = None,
+) -> str:
+    """What a turn in dry run would do: the turret's words, and the condenser's when it follows.
+
+    ``lowered`` is ``(z_before, height)`` when the layer would lower Z for the
+    turn, and ``ceiling`` the registration's focus the drive would cap the new
+    objective at (m2 §15.7); each adds its words to the turn's.
+    """
+    if lowered is None:
+        turn = f"[dry-run] would turn to {label!r}"
+    else:
+        z_before, height = lowered
+        turn = (
+            f"[dry-run] would lower Z from {um_text(z_before)} to {um_text(height)} "
+            f"µm, turn to {label!r} and bring Z back by the stand's own step"
+        )
+    if ceiling is not None:
+        turn += (
+            f", no higher than {um_text(ceiling.z_um)} µm (the registration's focus "
+            f"under {ceiling.objective!r})"
+        )
     wanted = None if condenser is None else condenser.for_objective(label)
     if condenser is None or wanted is None:
-        return f"[dry-run] would turn to {label!r}; the turret is at {current!r}"
+        return f"{turn}; the turret is at {current!r}"
     read = _read_condenser(condenser)
     where = (
         f"the condenser at {read.value!r}"
@@ -384,8 +549,8 @@ def _dry_turn_text(label: str, current: str, condenser: Condenser | None) -> str
         else f"the condenser could not be read ({read.cause})"
     )
     return (
-        f"[dry-run] would turn to {label!r} and set the condenser to {wanted!r}; "
-        f"the turret is at {current!r}, {where}"
+        f"{turn} and set the condenser to {wanted!r}; the turret is at "
+        f"{current!r}, {where}"
     )
 
 
