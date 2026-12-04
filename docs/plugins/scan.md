@@ -675,10 +675,16 @@ The slot `scan` holds a `ScanResult` (`smc.plugins.slots`):
   reading of the same two numbers is `WellGeometry.to_plate_frame`). They come from the
   readback, not the target, so a frame that landed 3 µm right of its field reads 3 µm
   more. A frame of a scan written before they existed has neither key, which is *not
-  recorded* and never zero.
-- A scan that records them has two keys that **an older smc refuses** (it refuses a key it
-  does not know rather than drop it): upgrade the smc that reads it. A scan written
-  before them still reads, and is written back without them.
+  recorded* and never zero. Every frame also records **where its own time went**:
+  `timing`, the four parts `move_s`, `focus_s`, `snap_s` and `write_s` in seconds
+  ([below](#where-each-fields-time-goes)); a frame with no `timing` key is *not
+  recorded*, never zero.
+- A scan that records the offsets has two keys that **an older smc refuses** (it refuses a
+  key it does not know rather than drop it): upgrade the smc that reads it. A scan written
+  before them still reads, and is written back without them. The same holds for `timing`
+  and `well_timing`: a stand's run document that has them is refused by an smc older than
+  [#778](https://github.com/EPFL-TOP/smart-microscope-control/issues/778), so the
+  checkout that reads it (the analysis track's too) is updated first.
 - `failed`: `well`, `index`, `name`, the target `x_um`, `y_um`, and `error` (a field
   that landed off target says `StageOffTarget: …`).
 - `objective`, `pixel_size_um`, `matrix_um_per_px`, `image_shape_px`: the plan's,
@@ -688,6 +694,12 @@ The slot `scan` holds a `ScanResult` (`smc.plugins.slots`):
   the turn and the slide. A scan that made no check has no `plate_check` key at all, so
   it is written exactly as before and still reads in an older smc; one that made it has a
   key **an older smc refuses**.
+- `well_timing`: the frames' `timing` added per well, one row per well in the order of its
+  first timed frame: `well`, `fields` (the frames added) and the four sums in seconds. It
+  is summed at the end from the frames the result returns, so a resumed scan adds every
+  attempt's. A scan with no timed frame (a dry run, a document written before it existed)
+  has no `well_timing` key at all, and is written as before. The result's
+  `timing_line()` says the sums as one sentence ([below](#where-each-fields-time-goes)).
 - `assumed`. After the stand's lines and the plate check's, the start plane's line, when
   the stand was asked ([above](#the-start-plane)). A scan of a plan whose fields a selection chose (`scan-plan`'s
   `fields_from`, [`scan-plan`](scan-plan.md#the-fields-a-selection-chose-at-another-objective))
@@ -698,8 +710,11 @@ The slot `scan` holds a `ScanResult` (`smc.plugins.slots`):
 
 Each TIFF is the frame in the camera's own dtype, with the frame's record as its JSON
 metadata, so the file alone says where the stage was and where that is in its well
-(`tifffile`'s `shaped_metadata`). `load_frame(run_dir, frame)` reads one back and
-refuses a path that leaves the run folder.
+(`tifffile`'s `shaped_metadata`). **The file does not carry `timing`**: a frame's write
+time cannot be in the file it measures, and a file with three of the four parts would
+mislead a reader of the file alone; the run document's record of the same frame has it.
+`load_frame(run_dir, frame)` reads one back and refuses a path that leaves the run
+folder.
 
 ### What the offsets rest on
 
@@ -730,7 +745,60 @@ that disagreed with its file would be worse than a gap): `<n> of the <m> frames 
 from the checkpoint were written before a frame's offset from its well's centre was
 recorded: they carry no well_dx_um or well_dy_um`.
 
+### Where each field's time goes
+
+A scan is one field after another, and a frame's `t_s` is one number: the baseline of a
+whole well would say that the scan took 9 minutes and not where. Each field the scan
+takes therefore records four parts of its **own** time, in `timing`, read from six
+`time.perf_counter()` marks in the loop. They are always on (no parameter, no profile key,
+and no line in `assumed`: this is measured, not assumed), and they partition a field from
+its start to the end of its write, with no gap and no overlap:
+
+| Part | What it holds |
+|---|---|
+| `move_s` | the stage's move (the layer returns once it has arrived) and the comparison of its readback with the target |
+| `focus_s` | the autofocus's lock read and its engage, the focus on the cells' step (a sweep's Z moves and snaps, the map's Z), **and the frame's focus score**, which is read after the snap and counted here |
+| `snap_s` | the Z read, the autofocus's offset read and `camera.snap()` |
+| `write_s` | the frame's record, the shape check, the TIFF's encoding and its atomic write |
+
+A part that did not happen is `0.0`: a field with no focus step on a stand whose autofocus
+the scan does not use has a `focus_s` of `0.0`, and its `snap_s` is the camera's whole snap.
+It is measured, the field simply had none. `FieldFocus.duration_s` of the focus step is
+not `focus_s`: it runs to after the snap and stays as it was.
+
+**What the four leave out**, which is why the sums are shorter than the scan step's time:
+the field's tail (the frame handed to the page, the progress, the stop check of the next
+field), a well's own work (the checks at both ends, the autofocus's switch-off at its wall,
+the map's anchoring of the well, the checkpoint), the plate check before the first field,
+the engage after the last field, and the time of a field that failed (it has no frame, so
+no `timing`). The engage that follows a focus step is in the **next** field's `focus_s`:
+it is that field's lock handling.
+
+`timing` is attached to the frame **after** the file is written, so the TIFF's metadata is
+the frame's record as it was before it existed (see above). Each part is clamped at `0.0`
+before it is recorded: a clock that ran backwards must not end a night's scan. A frame
+with no `timing` (taken by an smc before it existed, then resumed) is not summed and is not
+counted in `fields`: the mean a field costs is over the fields that were timed.
+
+`ScanResult.timing_line()` is the sums as one sentence, `None` without `well_timing`: the
+scan logs it once at INFO when it ends, the report shows the table
+([`report`](report.md#what-is-on-the-page)), and a recipe's timeline reads the same text:
+
+```text
+the fields' own time: 2.4 s over 3 fields in 2 wells, 810 ms a field: move 233 ms (29 %), focus 17 ms (2 %), snap 500 ms (62 %), write 60 ms (7 %)
+```
+
+The total is in seconds under 120 s and in minutes from there (`2.5 min`); each share is
+that part's share of the four parts' total, to the nearest per cent (the four need not add
+to 100).
+
 ## Not verified here
+
+**The four parts of a 40× field** (m3 §31.8, at the Ti2-E, with the real stage, camera and
+disk): session 6's 133 ms and 66.9 ms/mm for the stage, 167 ms for the snap and 0.13 s a
+field to write are the figures to meet; the share the tail takes when the scan runs under the
+page (the frame is handed to the page and to `LiveCells`), and whether the difference between
+the scan step's time and the sums is small, are for the baseline visit to read.
 
 **The focus from the map** (m3 §21.12.7, for the next visit at the Ti2-E, on a plate with
 cells):
