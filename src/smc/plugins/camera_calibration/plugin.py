@@ -52,13 +52,13 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import numpy.typing as npt
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, model_validator
 
 from smc.hardware.capabilities import XY, Camera, ObjectiveTurret, XYStage
 from smc.plugins.api import PluginParams, RunContext
@@ -74,9 +74,13 @@ from smc.plugins.camera_calibration.algorithm import (
     Fit,
     Shift,
     carries_signal,
+    check_window_px,
+    drift,
+    expected_shift_px,
     fit,
     measure_shift,
     measure_shift_away_from_zero,
+    measure_shift_near,
     precision_reasons,
     reads_the_fixed_pattern,
     shifts_of_a_rigid_camera,
@@ -84,6 +88,15 @@ from smc.plugins.camera_calibration.algorithm import (
     signal_spread,
 )
 from smc.plugins.errors import PluginRunError
+from smc.plugins.kept import (
+    KeptError,
+    KeptRecord,
+    keep,
+    kept_label,
+    kept_path,
+    read_kept,
+    stand_data_root,
+)
 from smc.plugins.slots import CameraCalibration
 from smc.run.document import RunDocument, RunDocumentError
 
@@ -155,6 +168,22 @@ class CameraCalibrationParams(PluginParams):
             "nothing moves, and the objective and frame shape must be the same."
         ),
     )
+    from_kept: bool = Field(
+        False,
+        description=(
+            "Reuse the stand's kept calibration of the objective in place, checked "
+            "on the plate first (two probes and a return); refused when it is too "
+            "old or fails the check, and an expert then measures it again."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _one_source_to_reuse(self) -> CameraCalibrationParams:
+        # Two sources would leave which one was copied to the order of two lines
+        # of code; the run must be the one that was asked for (FM-128).
+        if self.from_run_doc is not None and self.from_kept:
+            raise ValueError("give from_run_doc or from_kept, not both")
+        return self
 
 
 class CameraCalibrationPlugin:
@@ -199,6 +228,8 @@ class CameraCalibrationPlugin:
 
         if params.from_run_doc is not None:
             return _reuse(microscope, params.from_run_doc, ctx, objective, shape)
+        if params.from_kept:
+            return _reuse_kept(microscope, params, ctx, objective, shape)
         if ctx.dry_run:
             raise PluginRunError(
                 self.name,
@@ -280,11 +311,7 @@ class CameraCalibrationPlugin:
         for (label, _dx_um, _dy_um), (lit, spread) in zip(probes, signals, strict=True):
             if not lit:
                 raise PluginRunError(
-                    self.name,
-                    f"the frame after the {label} is dark or flat "
-                    f"({_spread_detail(spread, bit_depth)}): did the light go off, "
-                    f"or did the step of {step_um:g} µm leave the lit sample? the "
-                    "stage was sent back to its start",
+                    self.name, _dark_probe_reason(label, spread, bit_depth, step_um)
                 )
 
         fitted = fit(shift_x, shift_y, step_um=step_um, image_shape_px=shape)
@@ -376,7 +403,7 @@ class CameraCalibrationPlugin:
                 objective if objective is not None else "this stand",
                 fitted.pixel_size_um,
             )
-        return CameraCalibration(
+        measured = CameraCalibration(
             objective=objective,
             image_shape_px=shape,
             matrix_um_per_px=fitted.matrix_um_per_px,
@@ -390,6 +417,51 @@ class CameraCalibrationPlugin:
             reused_from=None,
             assumed=tuple(assumed),
         )
+        # Only a measurement is kept: never a dry run (it cannot measure, above) and
+        # never a reuse of either kind (they returned before), m3 §30.5.
+        return _kept_for_the_stand(microscope, ctx, measured)
+
+
+def _kept_for_the_stand(
+    microscope: Microscope, ctx: RunContext, measured: CameraCalibration
+) -> CameraCalibration:
+    """``measured``, once kept as the stand's latest calibration at its objective (m3 §30.5).
+
+    A failed keep never fails the measurement (FM-34, FM-108): the calibration is the
+    run's result, and the stage already moved for it. A WARNING names the store's
+    file and the error, and the result says, in its last ``assumed`` line, that a
+    ``from_kept`` will not find it. A home the OS cannot name (``Path.home()`` raises
+    ``RuntimeError``) and a profile with an empty name (the record refuses it) are
+    such failures too.
+    """
+    name = CameraCalibrationPlugin.name
+    profile = microscope.profile.microscope.name
+    where = "the stand's store"
+    try:
+        where = kept_path(
+            stand_data_root(), name, profile, measured.objective
+        ).as_posix()
+        keep(
+            KeptRecord(
+                kind="camera-calibration",
+                profile=profile,
+                objective=measured.objective,
+                measured_utc=datetime.now(timezone.utc).replace(microsecond=0),
+                run_doc=ctx.run_doc.as_posix(),
+                result=measured.model_dump(mode="json"),
+            )
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        ctx.logger.warning(
+            "the camera calibration was not kept for the stand in %s: %s", where, exc
+        )
+        why = (exc.strerror if isinstance(exc, OSError) else None) or type(exc).__name__
+        line = f"not kept for the stand ({why}): a from_kept will not find it"
+        # Through validation, never `model_copy`, which skips it.
+        return CameraCalibration.model_validate(
+            {**measured.model_dump(), "assumed": [*measured.assumed, line]}
+        )
+    return measured
 
 
 def _usable(pixel_size_um: float) -> bool:
@@ -449,6 +521,18 @@ def _spread_detail(spread: float, bit_depth: int) -> str:
     return (
         f"the 1st to 99th percentile spans {spread:.0f} counts, "
         f"under {signal_floor_counts(bit_depth):g}"
+    )
+
+
+def _dark_probe_reason(
+    label: str, spread: float, bit_depth: int, step_um: float
+) -> str:
+    """Why a probe frame with no light is refused, the stage back at its start: the measurement's and the check's text."""
+    return (
+        f"the frame after the {label} is dark or flat "
+        f"({_spread_detail(spread, bit_depth)}): did the light go off, "
+        f"or did the step of {step_um:g} µm leave the lit sample? the "
+        "stage was sent back to its start"
     )
 
 
@@ -845,3 +929,302 @@ def _reuse(
             "assumed": [*found.assumed, line],
         }
     )
+
+
+#: A kept record dated this far after the PC's clock is refused: a clock set back,
+#: or a record copied from a PC whose clock ran ahead (m3 §30.5 step 3).
+_FUTURE_TOLERANCE_S = 60.0
+#: A ``<reason>`` of a kept record that cannot be read is cut to this many
+#: characters in the refusal, so that the text stays under the strip's 160 with the
+#: Ti2-E's longest label (FM-205); the WARNING carries it whole.
+_KEPT_REASON_CHARS = 60
+#: The line a dry run's reuse of the kept calibration carries in place of the check's.
+_NOT_CHECKED_LINE = "not checked on the plate: a dry run moves nothing"
+
+
+def _reuse_kept(
+    microscope: Microscope,
+    params: CameraCalibrationParams,
+    ctx: RunContext,
+    objective: str | None,
+    shape: tuple[int, int],
+) -> CameraCalibration:
+    """The stand's kept calibration at this objective, once it is young enough and a check on the plate says it still holds (m3 §30.5).
+
+    ADR-0012 reuses a measurement of the stand by default, and a camera that was
+    turned by 0.9° between two sessions (#737) would put every position of the
+    morning's list off the cells: so the kept calibration is refused past the
+    profile's age, and checked with two probes of its own step and a return. The
+    check compares the **matrix** the two probes give with the kept one (turn,
+    scale, mirror), not each probe's error, which a sparse field pulls by half a
+    percent (§30.1); each probe's peak is looked for in a window around where the
+    kept calibration puts it, so that two cells over the camera's own pattern
+    suffice. The kept calibration, not the check's matrix, is the result: it was
+    measured on a field an expert chose, and the check says only that it holds.
+
+    Every refusal ends with one next action. A dry run refuses as a real run does
+    for nothing kept, the age or the shape, and skips only the check, saying so.
+    """
+    name = CameraCalibrationPlugin.name
+    profile = microscope.profile.microscope.name
+    limits = microscope.profile.kept
+    at = objective if objective is not None else "no objective"
+    label = kept_label(name, profile, objective)
+
+    # 1. The record, read and validated; the reason is raised outside the handler.
+    problem: str | None = None
+    record: KeptRecord | None = None
+    try:
+        record = read_kept(name, profile=profile, objective=objective)
+    except KeptError as exc:
+        problem = exc.reason
+    if record is None and problem is None:
+        raise PluginRunError(
+            name,
+            f"no camera calibration is kept for {profile} at {at}: an expert runs "
+            "camera-calibration there, on a field with cells",
+        )
+    kept: CameraCalibration | None = None
+    if record is not None:
+        try:
+            kept = CameraCalibration.model_validate(record.result)
+        except ValidationError as exc:
+            first = exc.errors()[0]
+            where = ".".join(str(part) for part in first["loc"]) or "result"
+            problem = f"its result: {where}: {first['msg']}"
+    if kept is not None and kept.objective != objective:
+        problem = f"its result is of {kept.objective or 'no objective'}"
+    elif kept is not None and kept.step_um > _MAX_STEP_UM:
+        # A hand-edited step would be sent as an absolute move no jog guard covers
+        # (FM-121): a measurement never keeps one over the largest probe.
+        problem = f"its step of {kept.step_um:g} µm is over {_MAX_STEP_UM:g} µm"
+    if problem is not None or kept is None or record is None:
+        reason = problem or "it holds no result"
+        ctx.logger.warning("the kept calibration %s cannot be read: %s", label, reason)
+        raise PluginRunError(
+            name,
+            f"the kept calibration at {at} cannot be read "
+            f"({_cut(reason, _KEPT_REASON_CHARS)}): an expert redoes it",
+        )
+
+    # 2. The frame shape: a calibration of another binning is silently wrong.
+    if kept.image_shape_px != shape:
+        (kept_h, kept_w), (h, w) = kept.image_shape_px, shape
+        raise PluginRunError(
+            name,
+            f"the kept calibration at {at} is of a {kept_h} x {kept_w} frame, the "
+            f"camera gives {h} x {w}: an expert redoes it at this binning",
+        )
+
+    # 3. The age, against this PC's clock.
+    date = record.measured_utc.date().isoformat()
+    age_s = (datetime.now(timezone.utc) - record.measured_utc).total_seconds()
+    if age_s < -_FUTURE_TOLERANCE_S:
+        raise PluginRunError(
+            name,
+            f"the kept calibration at {at} is dated {date}, after this PC's clock: "
+            "an expert redoes it",
+        )
+    max_age_days = limits.camera_calibration_max_age_days
+    age_days = age_s / 86400.0
+    if age_days > max_age_days:
+        raise PluginRunError(
+            name,
+            f"the kept calibration at {at} was measured {date}, {age_days:.1f} days "
+            f"ago, over the {max_age_days:g} days the profile allows: an expert "
+            "redoes it",
+        )
+
+    reuse_line = _REUSE_LINE.format(
+        where=label, when=record.measured_utc.isoformat(timespec="seconds")
+    )
+    # 4. A dry run moves nothing: the kept calibration, unchecked, and said so.
+    if ctx.dry_run:
+        return _kept_result(kept, label, (reuse_line, _NOT_CHECKED_LINE))
+
+    # 5 and 6. The check on the plate, then its judgement.
+    turn_deg, scale_pct = _check_on_the_plate(microscope, params, ctx, kept, date, at)
+    max_turn = limits.camera_calibration_max_turn_deg
+    max_scale = limits.camera_calibration_max_scale_pct
+    checked = (
+        f"checked on the plate: turned {turn_deg:+.2f}°, pixel size "
+        f"{scale_pct:+.2f} % since measured ({max_turn:g}° and {max_scale:g} % allowed)"
+    )
+    # 7. The kept calibration, with the date of its measurement (#735).
+    return _kept_result(kept, label, (reuse_line, checked))
+
+
+def _check_on_the_plate(
+    microscope: Microscope,
+    params: CameraCalibrationParams,
+    ctx: RunContext,
+    kept: CameraCalibration,
+    date: str,
+    at: str,
+) -> tuple[float, float]:
+    """Two probes of the kept step and a return, and the turn and scale they read; raise when the camera changed.
+
+    The loop is the measurement's (FM-85, FM-88, FM-64): the stage waited for
+    before its start is read, the reference judged before anything moves, a stop
+    or a fault leaves the stage where it is with a WARNING, and the return runs
+    before anything is judged. Returns ``(turn_deg, scale_pct)`` within the
+    profile's limits.
+
+    Raises:
+        PluginRunError: The kept step is too short to check, a probe frame is
+            dark, the field cannot be read, the image moved out of the window, the
+            shifts are no rigid camera's, or the camera turned, rescaled or
+            mirrored beyond the profile's limits.
+        StopRequested: The operator stopped it; the stage is where it was.
+    """
+    name = CameraCalibrationPlugin.name
+    limits = microscope.profile.kept
+    xy = microscope.require(XYStage)
+    camera = microscope.require(Camera)
+    bit_depth = int(camera.bit_depth())
+    step_um = kept.step_um
+    shape = kept.image_shape_px
+    probes = (("+X check", step_um, 0.0), ("+Y check", 0.0, step_um))
+    # Where the kept calibration puts the content, known before anything moves: a
+    # probe too short for a window that clears the camera's own pattern at zero
+    # shift is refused here, not after a move (the algorithm would raise there).
+    expected: list[tuple[float, float]] = []
+    for _label, dx_um, dy_um in probes:
+        try:
+            shift = expected_shift_px(kept.matrix_um_per_px, dx_um, dy_um)
+        except ValueError:
+            shift = (0.0, 0.0)
+        expected.append(shift)
+    if (
+        any(
+            not math.hypot(*shift) - check_window_px(shift) > FIXED_PATTERN_EXCLUDE_PX
+            for shift in expected
+        )
+        or not min(shape) > 4 * FIXED_PATTERN_EXCLUDE_PX
+    ):
+        short_px = min(math.hypot(*shift) for shift in expected)
+        raise PluginRunError(
+            name,
+            f"the kept calibration at {at} probes {short_px:.0f} px, too short to "
+            "check against the camera's own pattern: an expert redoes it with a "
+            "longer step_um",
+        )
+
+    settle_s = params.settle_ms / 1000.0
+    xy.wait()
+    start = xy.position_um()
+    reference = _checked_frame(name, camera.snap(), shape, bit_depth)
+    nears: list[AwayShift] = []
+    frames: list[npt.NDArray[Any]] = []
+    signals: list[tuple[bool, float]] = []
+    away = False
+    try:
+        for done, ((label, dx_um, dy_um), shift) in enumerate(
+            zip(probes, expected, strict=True), start=1
+        ):
+            ctx.raise_if_stopped()
+            away = True
+            xy.move_to_um(start.x_um + dx_um, start.y_um + dy_um)
+            ctx.wait_s(settle_s)
+            frame = camera.snap()
+            frames.append(frame)
+            nears.append(
+                measure_shift_near(
+                    reference, frame, shift, radius_px=check_window_px(shift)
+                )
+            )
+            signals.append((carries_signal(frame, bit_depth), signal_spread(frame)))
+            ctx.progress(done, 3, label)
+        ctx.raise_if_stopped()
+        xy.move_to_um(start.x_um, start.y_um)
+        away = False
+        ctx.wait_s(settle_s)
+        ctx.progress(3, 3, "return")
+    except BaseException:
+        if away:
+            _warn_left(ctx, xy, start)
+        raise
+
+    for (label, _dx_um, _dy_um), (lit, spread) in zip(probes, signals, strict=True):
+        if not lit:
+            raise PluginRunError(
+                name, _dark_probe_reason(label, spread, bit_depth, step_um)
+            )
+
+    # A probe whose peak does not stand out of the rest: a camera that moved the
+    # image out of the window, or a field the check cannot read.
+    if not all(near.peak_ratio >= MIN_PEAK_RATIO for near in nears):
+        for near, frame, shift in zip(nears, frames, expected, strict=True):
+            if near.peak_ratio >= MIN_PEAK_RATIO:
+                continue
+            look = measure_shift_away_from_zero(reference, frame)
+            off_col = look.shift.d_col_px - shift[0]
+            off_row = look.shift.d_row_px - shift[1]
+            outside = max(abs(off_col), abs(off_row)) > check_window_px(shift)
+            if look.peak_ratio >= MIN_PEAK_RATIO and outside:
+                raise PluginRunError(
+                    name,
+                    f"the image moved {math.hypot(off_col, off_row):.0f} px from "
+                    f"where the kept calibration of {date} puts it: the camera was "
+                    "turned or changed; an expert redoes it",
+                )
+        ratio_x, ratio_y = (near.peak_ratio for near in nears)
+        raise PluginRunError(
+            name,
+            f"the check could not read this field (its peaks stand {ratio_x:.1f} and "
+            f"{ratio_y:.1f} times the next, {MIN_PEAK_RATIO:g} asked): move to a "
+            "field with cells and run again",
+        )
+
+    near_x, near_y = nears
+    fitted = fit(near_x.shift, near_y.shift, step_um=step_um, image_shape_px=shape)
+    # "Barely correlate" is not a refusal here: the window and its ratio judged
+    # each peak, and two cells over a still background correlate poorly overall.
+    if any(note != BARELY_CORRELATE_NOTE for note in fitted.notes):
+        raise PluginRunError(
+            name,
+            "the check's shifts do not fit a rigid camera (did each axis move its "
+            "full command?): an expert checks the stage",
+        )
+    found = drift(kept.rotation_deg, kept.pixel_size_um, kept.mirrored, fitted)
+    if found.mirrored_changed:
+        raise PluginRunError(
+            name,
+            f"the camera's image is mirrored against the kept calibration of {date}: "
+            "an expert redoes it",
+        )
+    max_turn = limits.camera_calibration_max_turn_deg
+    max_scale = limits.camera_calibration_max_scale_pct
+    # `not <=`, so that a turn or a scale that is not a number is a refusal.
+    if not (abs(found.turn_deg) <= max_turn and abs(found.scale_pct) <= max_scale):
+        raise PluginRunError(
+            name,
+            f"the camera turned {found.turn_deg:+.2f}° and its pixel size changed "
+            f"{found.scale_pct:+.2f} % since the kept calibration of {date} "
+            f"({max_turn:g}° and {max_scale:g} % allowed): an expert redoes it",
+        )
+    return found.turn_deg, found.scale_pct
+
+
+def _kept_result(
+    kept: CameraCalibration, label: str, lines: tuple[str, ...]
+) -> CameraCalibration:
+    """The kept calibration as this run's result: reused from ``label``, its lines after the kept ones.
+
+    The reuse line comes first among the new ones, with the measurement's time, so
+    that ``measured_of_a_reuse`` reads it and a later ``from_run_doc`` of this run
+    keeps the measurement's date (#735). Through validation, never ``model_copy``.
+    """
+    return CameraCalibration.model_validate(
+        {
+            **kept.model_dump(),
+            "reused_from": label,
+            "return_error_um": None,
+            "assumed": [*kept.assumed, *lines],
+        }
+    )
+
+
+def _cut(text: str, limit: int) -> str:
+    """``text`` cut to ``limit`` characters, the last one ``…`` when it was longer."""
+    return text if len(text) <= limit else text[: limit - 1] + "…"
