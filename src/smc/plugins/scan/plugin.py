@@ -864,7 +864,8 @@ class ScanPlugin:
                 in_step = False
                 focus.switched = False
                 # Six marks of one clock, ``perf_counter`` and no other (``monotonic``
-                # ticks every 15.6 ms on Windows, and ``t_s`` reads it): where the
+                # ticks every 15.6 ms on Windows below Python 3.13, FM-197, and
+                # ``t_s`` reads it, so ``t_s`` differences are as coarse): where the
                 # field's own time goes is their differences (m3 §31.2 D1). Every
                 # later mark starts at this one, so that a field that fails before
                 # reading it adds nothing to a part it never reached; such a field

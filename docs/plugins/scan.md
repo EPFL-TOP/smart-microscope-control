@@ -774,6 +774,11 @@ the engage after the last field, and the time of a field that failed (it has no 
 no `timing`). The engage that follows a focus step is in the **next** field's `focus_s`:
 it is that field's lock handling.
 
+The parts are read from `time.perf_counter()` and a frame's `t_s` from `time.monotonic()`,
+which ticks every 15.6 ms on Windows below Python 3.13: there, a difference of two `t_s` is
+off by up to one tick, and the parts are the finer of the two. To compare a field's cost with
+the time between two frames, compare the parts, not `t_s` differences.
+
 `timing` is attached to the frame **after** the file is written, so the TIFF's metadata is
 the frame's record as it was before it existed (see above). Each part is clamped at `0.0`
 before it is recorded: a clock that ran backwards must not end a night's scan. A frame

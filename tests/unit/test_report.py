@@ -1501,7 +1501,11 @@ def test_the_report_says_where_the_scans_time_went() -> None:
         < text.index("<h2>Plate maps</h2>")
     )
     assert page.unbalanced == []
-    assert _find(page, "table", "density")  # the table's class is the density table's
+    # The time table has the density table's class (and its head), whatever the
+    # density section's own table says: it is the one that follows the heading.
+    assert text.split(_TIME_HEADING, 1)[1].startswith(
+        '<table class="density"><thead><tr><th>Well</th>'
+    )
 
 
 def test_a_scan_without_well_timing_has_no_time_section() -> None:

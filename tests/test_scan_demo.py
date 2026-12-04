@@ -5734,6 +5734,85 @@ def test_the_focus_part_is_zero_without_a_focus_step_and_the_snap_is_the_whole_s
         assert frame.timing.focus_s == 0.0
 
 
+class _CostlyZRead(_LimitedZ):
+    """The focus drive of ``_LimitedZ`` whose position read takes ``cost_s()`` of the test's clock."""
+
+    def __init__(
+        self,
+        inner: ZStage,
+        limits: Limits | None,
+        advance: Callable[[float], None],
+        cost_s: Callable[[], float],
+    ) -> None:
+        super().__init__(inner, limits)
+        self.advance = advance
+        self.cost_s = cost_s
+
+    def position_um(self) -> float:
+        self.advance(self.cost_s())
+        return super().position_um()
+
+
+def test_the_snap_part_holds_the_z_and_offset_reads_and_the_tail_is_in_no_part(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-157, FM-43: the Z read and the autofocus's offset read come before the
+    # snap and are its (the focus part ends where they begin), and the frame handed
+    # to the page after the write is in no part at all (the write ends where it
+    # begins). Each has a cost of its own, different in every field (the stage's
+    # move number is the field's), so that a mark moved past a read, or past the
+    # hand-over, is another number.
+    advance = _scripted_clock(monkeypatch)
+    af = _Autofocus(engaged=True, locked=True)
+    rig.microscope.override(Autofocus, af)
+    z = _CostlyZRead(
+        rig.microscope.require(ZStage),
+        Limits(-1000.0, 1000.0),
+        advance,
+        lambda: 0.011 + 0.0002 * rig.stage.moves,
+    )
+    rig.microscope.override(ZStage, z)
+    rig.stage.after_move = lambda n: advance(0.1 + 0.01 * n)
+    lock_read = af.is_locked
+
+    def lock_read_with_a_cost() -> bool:
+        advance(0.02)
+        return lock_read()
+
+    af.is_locked = lock_read_with_a_cost  # type: ignore[method-assign]
+    offset_read = af.offset_native
+
+    def offset_read_with_a_cost() -> float:
+        advance(0.007 + 0.0001 * rig.stage.moves)
+        return offset_read()
+
+    af.offset_native = offset_read_with_a_cost  # type: ignore[method-assign]
+    rig.camera.watch = lambda: advance(0.05 + 0.001 * rig.camera.snaps)
+    encode = scan_plugin.encode_frame
+    encodes = [0]
+
+    def encoding(pixels: Any, meta: ScanFrame) -> bytes:
+        encodes[0] += 1
+        advance(0.2 + 0.001 * encodes[0])
+        return encode(pixels, meta)
+
+    monkeypatch.setattr(scan_plugin, "encode_frame", encoding)
+
+    result = _result(_scan(rig, cell_focus="off", on_frame=lambda _shown: advance(0.5)))
+
+    assert len(result.frames) == 12
+    for k, frame in enumerate(result.frames, start=1):
+        # focus: the lock read only. snap: the loop's Z read and the sample
+        # camera's own (it reads Z to blur what it images: measured, two reads a
+        # field), the offset read and the camera's snap. write: the encoding, and
+        # not the 0.5 s of the hand-over.
+        z_read = 0.011 + 0.0002 * k
+        snap_s = 2 * z_read + (0.007 + 0.0001 * k) + (0.05 + 0.001 * k)
+        assert _timing_of(frame) == pytest.approx(
+            (0.1 + 0.01 * k, 0.02, snap_s, 0.2 + 0.001 * k), abs=1e-9
+        ), frame.name
+
+
 @pytest.mark.wallclock
 def test_the_parts_add_up_to_the_time_between_frames(
     rig: _Rig, monkeypatch: pytest.MonkeyPatch
@@ -5743,7 +5822,15 @@ def test_the_parts_add_up_to_the_time_between_frames(
     # the demo, an interval's residual is 15 to 43 µs inside a well and 0.7 to
     # 1.6 ms on a well's first field; no tolerance here is under 20 ms or 5 %, and
     # the smallest part is 30 ms, so a part left out of the sum shows and a runner
-    # that stalls a little does not (FM-44).
+    # that stalls a little does not (FM-44). ``t_s`` and the parts read one clock
+    # here: ``time.monotonic`` ticks every 15.625 ms on Windows below Python 3.13
+    # (FM-197), which would eat most of the 20 ms between a frame's ``t_s`` and the
+    # parts of a clock a thousand times finer.
+    monkeypatch.setattr(
+        scan_plugin,
+        "time",
+        SimpleNamespace(monotonic=time.perf_counter, perf_counter=time.perf_counter),
+    )
     rig.stage.after_move = lambda _n: time.sleep(0.05)
     rig.camera.watch = lambda: time.sleep(0.03)
     encode = scan_plugin.encode_frame
@@ -5810,6 +5897,13 @@ def test_a_failed_field_has_no_timing_and_is_not_summed(rig: _Rig) -> None:
     ]
 
 
+def _says_nothing_of_its_time(caplog: pytest.LogCaptureFixture) -> None:
+    """No frame, no line: the scan logs nothing of its time, and not the word ``None`` for it."""
+    messages = [r.getMessage() for r in caplog.records if r.name == LOGGER]
+    assert not [m for m in messages if "own time" in m]
+    assert "None" not in messages
+
+
 def test_a_dry_run_records_no_timing(
     demo_microscope_dry: Microscope, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -5826,8 +5920,7 @@ def test_a_dry_run_records_no_timing(
     stored = _stored(rig).result
     assert stored is not None
     assert "well_timing" not in stored
-    # No frame, no line: the scan logs nothing of its time.
-    assert not [r for r in caplog.records if "own time" in r.getMessage()]
+    _says_nothing_of_its_time(caplog)
 
 
 def test_a_dry_run_that_resumes_a_real_scan_sums_no_frame_it_does_not_return(
@@ -5855,7 +5948,7 @@ def test_a_dry_run_that_resumes_a_real_scan_sums_no_frame_it_does_not_return(
     assert record.dry_run is True
     assert result.frames == ()
     assert result.well_timing == ()
-    assert not [r for r in caplog.records if "own time" in r.getMessage()]
+    _says_nothing_of_its_time(caplog)
 
 
 def test_a_clock_that_runs_backwards_does_not_end_the_scan(
