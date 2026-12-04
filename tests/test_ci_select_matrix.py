@@ -156,6 +156,27 @@ def test_the_full_label_is_in_the_label_file_that_the_bootstrap_creates(sel) -> 
     assert sel.FULL_LABEL in {label["name"] for label in labels}
 
 
+def test_the_track_label_is_in_the_label_file_that_the_bootstrap_creates() -> None:
+    # `scripts/github/bootstrap.py` makes the labels of a new repository from this file: the
+    # label that `tracks.py` reads an issue's track from (ADR-0010) must be in it, or a copy
+    # of the repository has no analysis track and no way to mark an issue for it (#690).
+    name = "smc_dev_tracks"  # the name point.py, lane.py and test_dev_tracks.py give it
+    tracks = sys.modules.get(name)
+    if tracks is None:
+        spec = importlib.util.spec_from_file_location(
+            name, ROOT / "scripts" / "dev" / "tracks.py"
+        )
+        assert spec is not None
+        assert spec.loader is not None
+        tracks = importlib.util.module_from_spec(spec)
+        sys.modules[name] = tracks
+        spec.loader.exec_module(tracks)
+    labels = json.loads(
+        (ROOT / "scripts" / "github" / "labels.json").read_text(encoding="utf-8")
+    )
+    assert tracks.TRACK_LABEL in {label["name"] for label in labels}
+
+
 def test_the_workflow_keeps_the_names_of_its_jobs() -> None:
     text = CI_YML.read_text(encoding="utf-8")
     assert re.search(r"^    name: lint & types\s*$", text, re.MULTILINE)

@@ -158,5 +158,10 @@
     "name": "ci: full",
     "color": "FBCA04",
     "description": "Run the full CI matrix on this PR (ADR-0009)"
+  },
+  {
+    "name": "track: analysis",
+    "color": "0E8A16",
+    "description": "Analysis track: work on acquired data. No track label: the stand track"
   }
 ]
