@@ -11,6 +11,7 @@ bound, never on a sleep (FM-44). The whole of ``PLATE_TO_NIS`` runs on the demo 
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone, tzinfo
@@ -24,8 +25,8 @@ from pydantic import BaseModel
 import smc.ui.session as session_module
 from smc.drive import DriveResult
 from smc.hardware import Microscope
-from smc.hardware.capabilities import ObjectiveTurret, XYStage
-from smc.hardware.errors import MotionStoppedError
+from smc.hardware.capabilities import Autofocus, ObjectiveTurret, XYStage
+from smc.hardware.errors import CoreError, MicroscopeHaltedError, MotionStoppedError
 from smc.hardware.profile import (
     HolderSection,
     Profile,
@@ -35,8 +36,24 @@ from smc.hardware.profile import (
 from smc.plugins import PluginRunError
 from smc.plugins.api import PluginParams, PluginResult, RunContext
 from smc.plugins.registry import GROUP
-from smc.plugins.slots import CameraCalibration, holder_estimate, well_geometry
-from smc.recipes import Ask, Connect, GoTo, Recipe, RecipeFacts, Run, Step, Turn
+from smc.plugins.slots import (
+    CameraCalibration,
+    FocusAnchor,
+    FocusMapUse,
+    holder_estimate,
+    well_geometry,
+)
+from smc.recipes import (
+    Ask,
+    Connect,
+    Engage,
+    GoTo,
+    Recipe,
+    RecipeFacts,
+    Run,
+    Step,
+    Turn,
+)
 from smc.run import (
     ReadRecord,
     RecipeEvent,
@@ -48,7 +65,7 @@ from smc.run import (
 )
 from smc.testing import FakeCore
 from smc.ui.controller import PlatePage, RecipeLine
-from smc.ui.guide import RECIPE_DRY_RUN_END
+from smc.ui.guide import FOCUS_MAP_NONE, RECIPE_DRY_RUN_END, KeptMap
 
 WAIT_S = 10.0
 TEN = "Nikon 10X S Fluor"
@@ -683,7 +700,11 @@ def test_a_dry_run_ends_after_its_last_step_and_says_why(
     page.run_recipe(dry)
     assert page.join(WAIT_S)
 
-    assert page.status().outcome == f"Run the recipe: {RECIPE_DRY_RUN_END}"
+    # D14's line names the profile's scan objective (m5 §28.8).
+    assert page.status().outcome == (
+        f"Run the recipe: {RECIPE_DRY_RUN_END.format(scan=FORTY)}"
+    )
+    assert FORTY in RECIPE_DRY_RUN_END.format(scan=FORTY)
     assert {e.step for e in _events(run_doc)} == {"stand", "plate-on"}
 
 
@@ -937,6 +958,47 @@ def test_a_stopped_scans_checkpoint_is_not_put_out_of_date_by_the_recipe(
     assert _Stub.ran == []
 
 
+#: A step that makes what its scan reads, then the scan: the shape of version 2's focus map
+#: (``scan-plan``, then the 10x ``scan``, m5 §28.8).
+FEED_THEN_SCAN = Recipe(
+    name="test-feed-scan",
+    version=1,
+    title="A test step that feeds its scan",
+    steps=(
+        RECIPE.steps[0],
+        Step(
+            "map",
+            lambda f: "The map",
+            (Run("camera-calibration"), Run("scan")),
+            lambda f: f.unusable("scan"),
+        ),
+    ),
+)
+
+
+def test_a_step_stopped_in_its_scan_continues_it_past_what_it_already_made(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # #777's review: the focus map's step restarts at its first action (D6), a tool it
+    # already made and will not run again. The click must not be refused for that tool
+    # putting the stopped scan's checkpoint out of date (FM-236): it continues the scan.
+    page = make_page()
+    _Stub.behaviour["scan"] = "wait"
+
+    outcome = _stop_inside(page, FEED_THEN_SCAN, "scan")
+
+    assert outcome == "Run the recipe stopped at The map: Scan stopped"
+    page.resume()
+    _Stub.behaviour.clear()
+    outcome = _click(page, FEED_THEN_SCAN)
+
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    # The calibration this step made is not run again, and the scan is continued (FM-172).
+    assert _Stub.ran == ["camera-calibration", "scan", "scan"]
+    assert _Stub.resumed == [False, True]
+    assert _actions(run_doc, "map", "camera-calibration") == ["done", "done"]
+
+
 # --- the layers of pairs, the drive and the facts -----------------------------------------
 
 
@@ -1093,3 +1155,355 @@ def test_a_turn_that_did_not_reach_says_so_again_when_the_next_click_finds_it_in
             f"what it was asked: {said}",
         ),
     ]
+
+
+#: A recipe whose second step only reads one fact: what the facts of m5 §28.8.3 say.
+def _probe(closed: Callable[[RecipeFacts], str | None]) -> Recipe:
+    return Recipe(
+        name="probe",
+        version=1,
+        title="A probe of the facts",
+        steps=(
+            Step("stand", lambda f: "The stand", (Connect(),), lambda f: None),
+            Step("probe", lambda f: "The probe", (), closed),
+        ),
+    )
+
+
+def _kept(
+    objective: str | None,
+    problem: str | None = None,
+    scanned_utc: datetime | None = None,
+) -> KeptMap:
+    return KeptMap(
+        file="run.focus-map.json",
+        wells=("B2", "B3"),
+        objective=objective,
+        scanned_utc=scanned_utc,
+        problem=problem,
+    )
+
+
+def test_the_focus_map_fact_says_why_the_kept_map_is_not_the_registrations(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The words the map step closes with (m5 §28.8.3), read from the session's kept map.
+    page = make_page()
+    probe = _probe(lambda f: f.focus_map_problem)
+    kept: dict[str, KeptMap | None] = {"map": None}
+    monkeypatch.setattr(
+        session_module.StandSession, "kept_focus_map", lambda self: kept["map"]
+    )
+
+    assert (
+        _click(page, probe) == f"Run the recipe stopped at The probe: {FOCUS_MAP_NONE}"
+    )
+
+    kept["map"] = _kept(None, problem="it holds no scan")
+    assert _click(page, probe) == (
+        "Run the recipe stopped at The probe: the kept focus map run.focus-map.json "
+        "cannot be read (it holds no scan)"
+    )
+
+    kept["map"] = _kept(FORTY)
+    assert _click(page, probe) == (
+        "Run the recipe stopped at The probe: the kept focus map run.focus-map.json was "
+        f"scanned at {FORTY}, not at {TEN}"
+    )
+
+    # The document's last scan is at the 10X and the kept copy is not it: its copy could not
+    # be written, or it had no locked frame, and the file is an older map (#777's review).
+    last = datetime(2026, 12, 4, 10, 0, tzinfo=timezone.utc)
+    write_stage(
+        run_doc,
+        StageRecord(
+            plugin="scan",
+            provides="scan",
+            attempt="ten",
+            status=StageStatus.done,
+            started_utc=last,
+            finished_utc=last,
+            profile="demo",
+            dry_run=False,
+            smc_version="0",
+            params={},
+            result={"objective": TEN},
+        ),
+    )
+    kept["map"] = _kept(TEN, scanned_utc=last - timedelta(hours=1))
+    assert _click(page, probe) == (
+        "Run the recipe stopped at The probe: the kept focus map run.focus-map.json is "
+        f"an older scan than this run document's last scan at {TEN}, which kept no "
+        "copy: its line says why; scan the wells again with the autofocus locked"
+    )
+
+    kept["map"] = _kept(TEN, scanned_utc=last)
+    assert _click(page, probe).startswith("Run the recipe: done in ")
+
+
+def test_a_kept_map_is_not_compared_with_a_last_scan_at_another_objective(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # After the 40x scan the document's last scan is the 40x's: the map is the 10x's copy,
+    # older by design, and stands.
+    page = make_page()
+    probe = _probe(lambda f: f.focus_map_problem)
+    then = datetime(2026, 12, 4, 10, 0, tzinfo=timezone.utc)
+    write_stage(
+        run_doc,
+        StageRecord(
+            plugin="scan",
+            provides="scan",
+            attempt="forty",
+            status=StageStatus.done,
+            started_utc=then,
+            finished_utc=then,
+            profile="demo",
+            dry_run=False,
+            smc_version="0",
+            params={},
+            result={"objective": FORTY},
+        ),
+    )
+    monkeypatch.setattr(
+        session_module.StandSession,
+        "kept_focus_map",
+        lambda self: _kept(TEN, scanned_utc=then - timedelta(hours=1)),
+    )
+
+    assert _click(page, probe).startswith("Run the recipe: done in ")
+
+
+def test_a_well_the_map_scan_left_out_is_named_on_the_recipes_last_line(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # A 40x scan that anchored B3 ``none`` (D23) leaves it out and still ends done: the NIS
+    # list holds B2 only, and the operator reads it at the end, in the scan's own words
+    # (#777's review), never only in the scan step's event.
+    page = make_page()
+    then = datetime(2026, 12, 4, 10, 0, tzinfo=timezone.utc)
+    used = FocusMapUse(
+        run_doc="run.focus-map.json",
+        scan_attempt="ten",
+        measured="2026-12-04 09:00:00 UTC",
+        start_anchor_um=0.5,
+        anchors=(
+            FocusAnchor(
+                well="B2", source="start", anchor_um=0.5, tries=(), duration_s=1.0
+            ),
+            FocusAnchor(
+                well="B3", source="none", anchor_um=None, tries=(), duration_s=1.0
+            ),
+        ),
+        start_well="B2",
+    )
+    write_stage(
+        run_doc,
+        StageRecord(
+            plugin="scan",
+            provides="scan",
+            attempt="forty",
+            status=StageStatus.done,
+            started_utc=then,
+            finished_utc=then,
+            profile="demo",
+            dry_run=False,
+            smc_version="0",
+            params={},
+            result={"objective": FORTY, "focus_map": used.model_dump(mode="json")},
+        ),
+    )
+    left = (
+        "left out of the list: B3: no sweep near its centre found a peak (0 tried), "
+        "and the operator focused in B2: the well was not scanned"
+    )
+
+    outcome = _click(page, _probe(lambda f: None))
+
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    assert outcome.endswith(f" operator actions: the list for NIS-Elements; {left}"), (
+        outcome
+    )
+    # A click after the end says it again: the list is the same list.
+    assert _click(page, _probe(lambda f: None)) == (
+        f"Run the recipe: done: the list for NIS-Elements; {left}; a new plate needs a "
+        "new run document"
+    )
+
+
+def test_the_lock_fact_is_false_on_a_read_that_fails_and_logged_once(
+    make_page: Callable[..., PlatePage],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    page = make_page()
+    probe = _probe(lambda f: None if f.autofocus_locked else "not locked")
+    stand = page.session._microscope
+    assert stand is not None
+    autofocus = stand.require(Autofocus)
+
+    def fails() -> bool:
+        raise CoreError("is_locked failed on the fake")
+
+    monkeypatch.setattr(autofocus, "is_locked", fails)
+    with caplog.at_level(logging.WARNING, logger="smc.ui.session"):
+        assert _click(page, probe) == "Run the recipe stopped at The probe: not locked"
+        assert _click(page, probe) == "Run the recipe stopped at The probe: not locked"
+
+    line = (
+        "autofocus: its lock could not be read: CoreError: is_locked failed on the fake"
+    )
+    lines = [r.getMessage() for r in caplog.records if "its lock" in r.getMessage()]
+    # One line for the streak, not one a step (FM-62).
+    assert lines == [line]
+    # A read that succeeds ends the streak: the next failing one is said again.
+    monkeypatch.undo()
+    assert _click(page, probe) == "Run the recipe stopped at The probe: not locked"
+    monkeypatch.setattr(autofocus, "is_locked", fails)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="smc.ui.session"):
+        _click(page, probe)
+    assert [r.getMessage() for r in caplog.records if "its lock" in r.getMessage()] == [
+        line
+    ]
+    monkeypatch.undo()
+    # A stand with no autofocus reads as not locked, never as locked.
+    real_get = stand.get
+    monkeypatch.setattr(
+        stand,
+        "get",
+        lambda wanted: None if wanted is Autofocus else real_get(wanted),
+    )
+    autofocus.engage()
+    assert _click(page, probe) == "Run the recipe stopped at The probe: not locked"
+    monkeypatch.undo()
+
+    assert _click(page, probe).startswith("Run the recipe: done in ")
+
+
+#: The lock step alone after the stand, closed always: what ``Engage`` ends with is read.
+ENGAGE_RECIPE = Recipe(
+    name="test-engage",
+    version=1,
+    title="A test engage",
+    steps=(
+        RECIPE.steps[0],
+        Step("lock", lambda f: "The lock", (Engage(),), lambda f: None),
+    ),
+)
+
+
+def _engage_end(run_doc: Path) -> tuple[str | None, str]:
+    [ended] = [
+        e for e in _events(run_doc) if e.action == "engage" and e.kind == "ended"
+    ]
+    return ended.how, ended.text
+
+
+def test_an_engage_that_does_not_lock_fails_with_the_one_thing_to_do(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2,B3")
+    seen: list[str | None] = []
+
+    def no_lock(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+        # The activity is named for the engage while it goes (the strip, STOP).
+        seen.append(page.status().running)
+        return DriveResult("autofocus did not lock; it is off", reached=False)
+
+    monkeypatch.setattr(session_module.drive, "engage_autofocus", no_lock)
+
+    outcome = _click(page, ENGAGE_RECIPE)
+
+    text = (
+        "autofocus engage: autofocus did not lock; it is off; lock the autofocus on the "
+        f"cells in B2 at {TEN} by hand, then press Run the recipe"
+    )
+    assert outcome == f"Run the recipe stopped at The lock: {text}"
+    assert _engage_end(run_doc) == ("failed", text)
+    assert seen == ["engage"]
+
+
+@pytest.mark.parametrize("stopped", [True, False], ids=["stop-pressed", "no-stop"])
+@pytest.mark.parametrize("error", [MotionStoppedError, MicroscopeHaltedError])
+def test_a_halt_during_the_engage_is_the_stands_and_not_a_refusal(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stopped: bool,
+    error: type[Exception],
+) -> None:
+    # PFS drives Z while it engages (FM-118): a STOP inside it ends the action stopped, a
+    # halt without one is a failure with its own words (FM-64), as at a Turn.
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2")
+
+    def halted(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+        if stopped:
+            current = page.session._current_run
+            assert current is not None
+            current[1].set()
+        if error is MicroscopeHaltedError:
+            raise MicroscopeHaltedError()
+        raise MotionStoppedError("autofocus Autofocus")
+
+    monkeypatch.setattr(session_module.drive, "engage_autofocus", halted)
+
+    _click(page, ENGAGE_RECIPE)
+
+    how, text = _engage_end(run_doc)
+    if stopped:
+        assert (how, text) == ("stopped", "autofocus engage stopped by STOP")
+    else:
+        assert how == "failed"
+        assert text.startswith(f"autofocus engage: {error.__name__}: ")
+        assert "by hand" not in text
+
+
+def test_a_hardware_error_of_the_engage_fails_with_its_line(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2")
+
+    def broken(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+        raise CoreError("PFS does not answer")
+
+    monkeypatch.setattr(session_module.drive, "engage_autofocus", broken)
+
+    _click(page, ENGAGE_RECIPE)
+
+    assert _engage_end(run_doc) == (
+        "failed",
+        "autofocus engage: CoreError: PFS does not answer",
+    )
+
+
+def test_an_engage_that_locks_is_done(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2")
+    monkeypatch.setattr(
+        session_module.drive,
+        "engage_autofocus",
+        lambda stand, timeout_s=None: DriveResult("autofocus locked"),
+    )
+
+    assert _click(page, ENGAGE_RECIPE).startswith("Run the recipe: done in ")
+    assert _engage_end(run_doc) == ("done", "autofocus engage: autofocus locked")

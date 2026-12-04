@@ -7,17 +7,21 @@ by stamp, as the worker would write them, so that each rule of ``next_position``
 
 from __future__ import annotations
 
+from dataclasses import fields
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 
 from smc.recipes import (
+    Action,
     Ask,
     Connect,
+    Engage,
     GoTo,
     Position,
     Recipe,
+    RecipeFacts,
     Run,
     Step,
     StepTime,
@@ -111,6 +115,18 @@ def test_action_names_are_what_the_timeline_and_the_strip_say() -> None:
     ]
     assert action_name(Ask("focus-scan", lambda f: "")) == "ask focus-scan"
     assert action_name(Run("nis-export")) == "nis-export"
+
+
+def test_engage_is_an_action_and_the_new_facts_default_to_unknown() -> None:
+    # m5 §28.8.3: a sixth action, and two facts last with defaults, so that a recipe of
+    # version 1's shape builds its facts as before.
+    assert action_name(Engage()) == "engage"
+    assert Engage in get_args(Action)
+    names = [f.name for f in fields(RecipeFacts)]
+    assert names[-2:] == ["autofocus_locked", "focus_map_problem"]
+    defaults = {f.name: f.default for f in fields(RecipeFacts)}
+    assert defaults["autofocus_locked"] is False
+    assert defaults["focus_map_problem"] is None
 
 
 def test_merge_pairs_lets_the_later_layer_win_and_keeps_order() -> None:

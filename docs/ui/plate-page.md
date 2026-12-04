@@ -1095,11 +1095,11 @@ files and the run document's path are a scroll of the panel down.
 ### Run the recipe
 
 *Run the recipe*, in the strip beside *Connect*, runs **the recipe from the plate to the NIS
-list** (ADR-0012, m5 §28): session 7's chain at the Ti2-E, in thirteen steps, with today's tools.
-It is the skeleton of the operator's tool and the **baseline** of its time budget; the tool's own
-page replaces the button
+list** (ADR-0012, m5 §28): session 7's chain at the Ti2-E, in fifteen steps (version 2, m5
+§28.8), with today's tools. It is the skeleton of the operator's tool and the **baseline** of its
+time budget; the tool's own page replaces the button
 ([#782](https://github.com/EPFL-TOP/smart-microscope-control/issues/782)). The line under the
-strip, above the step bar, says where it is (`Step 4 of 13, The focus at 2-Plan Fluor 10x: ...`),
+strip, above the step bar, says where it is (`Step 4 of 15, The focus at 2-Plan Fluor 10x: ...`),
 on every screen and in every tab.
 
 **What it runs**: Connect; the plate and the wells; the turn to the profile's registration
@@ -1107,11 +1107,19 @@ objective; a drive to the first well clicked; the camera calibration there, **th
 one** (`from_kept=true`, checked on the plate); the registration from the walls of wells **smc
 chooses** from the holder's estimate (far apart, within the stage's travel, `plate-walls` with no
 `refs`: [`plate-walls`](../plugins/plate-walls.md#letting-smc-choose-the-wells); the wells
-clicked are not its references); the turn to the scan objective and a drive to the first well; the
-scan objective's kept calibration, into its own `calibrations/position-<n>.json`; the fields of
-the wells clicked at the scan objective; the scan with the cells counted as it goes; the density,
-the route and the report; the list for NIS-Elements. Each tool gets the profile's suggested
-values, then the loaded preset's, then the recipe's own, the later winning.
+clicked are not its references); **the autofocus locked again** in the first well clicked
+(*The autofocus at <the 10x>*: `plate-walls` switched it off for the walls, and the recipe
+engages it at the offset your lock at the 10× made seen); **the focus map** (*The focus map at
+<the 10x>*: the wells clicked scanned at the 10× under the lock, which the page keeps as the map,
+as it keeps any such scan, with no cells counted); the turn to the scan objective and a drive to
+the first well; the scan objective's kept calibration, into its own
+`calibrations/position-<n>.json`; the fields of the wells clicked at the scan objective; **one
+scan of all of them** with the cells counted as it goes, each well at its own plane: the map's Z
+plus that well's anchor, which smc measures by sweeps near the well's centre
+([`cell_focus=map`](../plugins/scan.md#the-focus-from-the-10-lock-map-cell_focusmap), with the
+autofocus off); the density, the route and the report; **one list** for NIS-Elements over every
+well. Each tool gets the profile's suggested values, then the loaded preset's, then the recipe's
+own, the later winning.
 
 **Its three stops**, each one line on the strip and under it; the activity ends at each, so that
 Live, the Z buttons and the map are yours:
@@ -1120,13 +1128,34 @@ Live, the Z buttons and the map are yours:
    the *Plate* screen's plate, the plate on the stage, the wells clicked on the map (all are
    scanned; in a real run they are **not** the registration's wells, which smc chooses). Pressing
    *Run the recipe* again is also your confirmation of the two turns it names.
-2. *Focus on the cells in B2 at the 10× with Live and the Z buttons, end Live, then press Run the
-   recipe*.
+2. *Focus on the cells in B2 at the 10× with Live and the Z buttons, lock the autofocus there,
+   end Live, then press Run the recipe*: **lock it** with the drive bar's *Autofocus on* (or the
+   stand's own button) once the cells are sharp. The layer engages again only at an offset it has
+   seen locked at that objective, so this lock is what the recipe relocks at after the
+   registration, and what the focus map is taken under.
 3. *At the 40×, focus up from below to the first sharp plane of cells in B2, end Live, then press
-   Run the recipe*: the 40×'s cells lie under the 10×'s focus, and the turn lands below them.
+   Run the recipe; smc focuses the other wells*: the 40×'s cells lie under the 10×'s focus, and
+   the turn lands below them. **One focus, in the first well only**: every other well is brought
+   to its own plane by the map and its anchor
+   ([#760](https://github.com/EPFL-TOP/smart-microscope-control/issues/760) will remove this last
+   stop). Your start is checked against the map's Z in B2: a start above it is refused before
+   anything moves, as the plane above the glass
+   ([`scan`](../plugins/scan.md#against-the-focus-map-in-a-map-scan)).
 
 After the third it runs to the list without stopping, and the strip ends `Run the recipe: done in
-<m> min, <n> operator actions: <the list's file>`.
+<m> min, <n> operator actions: <the list's file>`. A well whose anchor found no plane near its
+centre is **not scanned** and is not in the list: the strip's last line then ends `; left out
+of the list: B3: no sweep near its centre found a peak (3 tried), and the operator focused in B2:
+the well was not scanned`, the scan's own words for each such well (a question to you instead is
+[#804](https://github.com/EPFL-TOP/smart-microscope-control/issues/804)'s); the profile's
+`[suggest.scan] focus_range_um` widens how far the anchors look.
+
+**When *The autofocus at <the 10x>* fails** (`... the autofocus engages only at an offset seen
+locked ...; lock the autofocus on the cells in B2 at <the 10x> by hand, then press Run the
+recipe`, or `autofocus did not lock`): you did not lock at the second stop, the stand was
+connected again since, or the lock did not come. Focus on the cells in the first well at the 10×,
+lock the autofocus by hand, end Live, and press *Run the recipe*: it drives back to the well and
+engages again.
 
 **A failure names its next action** in the tool's own words (`Run the recipe stopped at The
 camera at <the 40x>: ... an expert runs camera-calibration there, on a field with cells`): do
@@ -1150,11 +1179,14 @@ so.
 
 **In a dry run** it does what a dry run can: the calibrations are the kept ones, unchecked, the
 registration is computed from the wells clicked at the holder's estimates (`plate-registration`: a
-dry run measures no wall, so it chooses nothing), and nothing turns: the
-recipe stops at the turn to the scan objective (`a dry run turns no turret: ...`). With the turret
-at the scan objective, it goes on to the scan, which takes no frame, and ends `Run the recipe: a
-dry run ends after the scan: it takes no frame, so the cells, the route and the list need the
-stand`.
+dry run measures no wall, so it chooses nothing), the lock is the commanded one, and the focus
+map's scan walks the fields and takes no frame, so no map is kept. It ends there: `Run the recipe:
+a dry run ends after the focus map: it takes no frame, so the map, the <the 40x> scan, the cells,
+the route and the list need the stand`.
+
+**A run document of version 1** (a recipe started before version 2) is refused: `this run
+document holds the timeline of plate-to-nis v1`. Finish it on the bench, or start the recipe on a
+new run document.
 
 **Its timeline** is in the run document (`recipe`: each step's and action's start and end, each
 ask and answer, stamped in UTC). What a hardware session reports against the budget (20 min from
@@ -1169,7 +1201,9 @@ whole and the count of the operator's actions.
 
 **Not verified yet**: the recipe at the Ti2-E, the baseline (one whole well at the 40×, from the
 plate on the stage to the list loaded in NIS, `recipe_times.py` on its run document), and the
-button and its line in a browser over RDP.
+button and its line in a browser over RDP; for version 2, the lock at the 10× stop and its
+`Engage` after `plate-walls`, the map's minutes per well, the anchors' spread with the default
+`focus_range_um` of 10 µm, and the second well's frames in focus.
 
 ### The expert view and the map
 
