@@ -132,7 +132,7 @@ def test_the_button_runs_the_recipe_and_the_line_draws_its_status(
     # The recipe connected the stand (its first step), and the demo's profile names no
     # objectives for it: the first step says so, in the line and on the strip.
     assert page.connected
-    expected = f"Step 1 of 13, The stand: stopped: {NO_RECIPE_OBJECTIVES}"
+    expected = f"Step 1 of 15, The stand: stopped: {NO_RECIPE_OBJECTIVES}"
     assert view.recipe_text.object == expected
     assert view.recipe_text.visible
     assert page.status().outcome == (

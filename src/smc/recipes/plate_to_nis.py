@@ -310,7 +310,15 @@ def _mapped(facts: RecipeFacts) -> str | None:
 
 
 def _map_scan_pairs(facts: RecipeFacts) -> tuple[str, ...]:
-    """Only locked frames make the map (FM-154): the 10x scan requires the lock."""
+    """Only locked frames make the map (FM-154): the 10x scan requires the lock.
+
+    A dry run locks nothing: ``lock-register``'s engage is the commanded outcome and the
+    stand still reads the autofocus off, so ``required`` would refuse the dry run's own map
+    scan before D14's end. It takes no frame and keeps no map either way, so a dry run asks
+    for the lock ``if-engaged`` and walks the fields.
+    """
+    if facts.dry_run:
+        return ("autofocus=if-engaged",)
     return ("autofocus=required",)
 
 

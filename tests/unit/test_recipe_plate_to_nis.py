@@ -225,6 +225,9 @@ def test_map_scans_the_wells_at_the_register_objective_with_the_autofocus_requir
     assert scan.plugin == "scan"
     assert scan.pairs(_facts()) == ("autofocus=required",)
     assert scan.count_cells is False
+    # A dry run locks nothing (the engage is commanded, the stand reads it off): its map
+    # scan walks the fields with the lock if engaged, and keeps no map (D14).
+    assert scan.pairs(_facts(dry_run=True)) == ("autofocus=if-engaged",)
     # Closed on the kept map; a dry run, which keeps none, on its scan.
     assert step.closed(_facts()) is None
     assert step.closed(_facts(focus_map_problem="no map")) == "no map"
