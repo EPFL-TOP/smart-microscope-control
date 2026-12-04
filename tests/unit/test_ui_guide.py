@@ -55,6 +55,7 @@ from smc.plugins.slots import (
     WellFit,
     WellRef,
 )
+from smc.plugins.slots.plate import WellPassedOver
 from smc.ui.controller import (
     _CHECKLIST,
     ChainEnd,
@@ -921,7 +922,12 @@ def _fit(well: str, centre: tuple[float, float], frames: tuple[int, ...]) -> Wel
 
 
 def _walls_result(
-    residual: float | None, *, wells: tuple[WellFit, ...], plate: str = "24-well"
+    residual: float | None,
+    *,
+    wells: tuple[WellFit, ...],
+    plate: str = "24-well",
+    passed_over: tuple[WellPassedOver, ...] = (),
+    chosen: bool = False,
 ) -> PlateResult:
     return PlateResult(
         plate=plate,
@@ -940,8 +946,48 @@ def _walls_result(
             frames=sum(w.n_points for w in wells),
             folder="plate-walls/abc",
             elapsed_s=16.5,
+            chosen=chosen or bool(passed_over),
+            passed_over=passed_over,
         ),
     )
+
+
+def test_walls_card_lines_show_the_wells_passed_over_between_the_wells_and_the_plate() -> (
+    None
+):
+    # m3 §33.7: smc chose the wells and passed B2 and B5 over; the line names them, in the
+    # order tried, and the card cuts a line at 80 characters.
+    passed = (
+        WellPassedOver(
+            well="B2", recorded_xy_um=(-28775.0, 9400.0), why="no wall on the +X side"
+        ),
+        WellPassedOver(
+            well="B5", recorded_xy_um=(29575.0, 9400.0), why="wall lost on the -Y side"
+        ),
+    )
+    result = _walls_result(
+        3.24,
+        wells=(
+            _fit("C5", (1.0, 2.0), (2, 3, 2, 3)),
+            _fit("B3", (10182.04, -10087.93), (3, 4, 3, 4)),
+        ),
+        passed_over=passed,
+    )
+
+    lines = walls_card_lines(result)
+
+    assert lines == (
+        "C5: centre (1.0, 2.0) µm, 15298 µm across, 10 frames",
+        "B3: centre (10182.0, -10087.9) µm, 15298 µm across, 14 frames",
+        "passed over: B2, B5",
+        "plate 24-well: residual 3.2 µm, rotation 0.12°",
+    )
+    # A chosen registration that lost no well has the card of one that was given wells.
+    clean = _walls_result(
+        3.24, wells=(_fit("C5", (1.0, 2.0), (2, 3, 2, 3)),), chosen=True
+    )
+    assert not any(line.startswith("passed over") for line in walls_card_lines(clean))
+    assert max(len(line) for line in lines) <= 80
 
 
 def test_walls_card_lines_show_each_well_then_the_plate() -> None:

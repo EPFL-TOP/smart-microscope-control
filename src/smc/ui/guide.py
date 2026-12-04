@@ -1446,7 +1446,9 @@ def walls_card_lines(result: PlateResult) -> tuple[str, ...]:
     the diameter and the frames its four sides took; then one for the plate, with
     the residual and the rotation. The generic card shows a result's first keys and
     cuts the walls, the part an operator reads. ``residual unknown`` when nothing
-    measured it: an unknown is not a zero.
+    measured it: an unknown is not a zero. When smc chose the wells and passed some
+    over (they lost their wall, m3 §33.7), one line names them between the wells and
+    the plate: ``passed over: B2, B5``; a registration with none has the card it had.
     """
     lines: list[str] = []
     if result.walls is not None:
@@ -1456,6 +1458,10 @@ def walls_card_lines(result: PlateResult) -> tuple[str, ...]:
             lines.append(
                 f"{fit.well}: centre ({x_um:.1f}, {y_um:.1f}) µm, "
                 f"{fit.diameter_um:.0f} µm across, {frames} frames"
+            )
+        if result.walls.passed_over:
+            lines.append(
+                "passed over: " + ", ".join(p.well for p in result.walls.passed_over)
             )
     residual = (
         "residual unknown"
