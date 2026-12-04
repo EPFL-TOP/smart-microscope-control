@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import pytest
@@ -103,6 +103,104 @@ def test_one_file_is_one_path_whatever_the_shell_wrote_in_front_of_it(
     # PowerShell completes with `.\`: the file fell to the stand without a word (FM-24).
     assert tracks.path_track(spelling, rules) == "analysis"
     assert tracks.path_track(spelling.replace("builtin", "api"), rules) == "stand"
+
+
+@pytest.mark.parametrize(
+    ("path", "root", "want"),
+    [
+        # a Windows path under a Windows root, however each is spelled (#690)
+        ("C:\\work\\smc\\src\\smc\\x.py", "C:/work/smc", "src/smc/x.py"),
+        ("C:/work/smc/src/smc/x.py", "C:/work/smc", "src/smc/x.py"),
+        ("C:\\work\\smc\\src\\smc\\x.py", "C:\\work\\smc\\", "src/smc/x.py"),
+        # Windows paths are not case-sensitive: `c:\Work\SMC` is the same directory
+        ("c:\\Work\\SMC\\src\\smc\\x.py", "C:/work/smc", "src/smc/x.py"),
+        # a POSIX path under a POSIX root (a Mac's or a Linux runner's checkout)
+        ("/home/me/smc/src/smc/x.py", "/home/me/smc", "src/smc/x.py"),
+    ],
+)
+def test_a_path_under_the_repository_root_is_read_from_the_root_however_it_is_written(
+    tracks: Any, path: str, root: str, want: str
+) -> None:
+    assert tracks.repo_relative(path, root) == want
+
+
+@pytest.mark.parametrize(
+    ("path", "root"),
+    [
+        # a directory that only starts like the root: `smc2` is not under `smc`
+        ("C:\\work\\smc2\\src\\smc\\x.py", "C:/work/smc"),
+        ("/home/me/smc2/src/smc/x.py", "/home/me/smc"),
+        ("D:\\work\\smc\\src\\smc\\x.py", "C:/work/smc"),
+        # a POSIX path is case-sensitive, and only a drive-letter path is folded
+        ("/home/ME/smc/src/smc/x.py", "/home/me/smc"),
+        # a path from the root of the repository, as git prints it or CODEOWNERS writes it
+        ("src/smc/x.py", "C:/work/smc"),
+        ("/docs/algorithms/README.md", "C:/work/smc"),
+    ],
+)
+def test_a_directory_that_only_starts_like_the_root_is_not_under_it(
+    tracks: Any, path: str, root: str
+) -> None:
+    assert tracks.repo_relative(path, root) == path
+
+
+def test_an_absolute_path_in_the_repository_has_the_track_of_the_file_it_names(
+    tracks: Any, rules: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `C:\...` fell to the stand without a word: only a false "needs the owner" in /plan's
+    # and /review's check, but a check that reads every path of a Windows session wrong.
+    monkeypatch.setattr(tracks, "ROOT", PureWindowsPath("C:/work/smc"))
+    for spelling in ("C:\\work\\smc\\{}", "C:/work/smc/{}", "c:\\WORK\\smc\\{}"):
+        assert (
+            tracks.path_track(spelling.format("src\\smc\\selection\\builtin.py"), rules)
+            == "analysis"
+        )
+        assert (
+            tracks.path_track(spelling.format("src\\smc\\selection\\api.py"), rules)
+            == "stand"
+        )
+
+
+def test_the_path_of_a_file_of_this_checkout_has_its_track_in_the_spelling_of_this_os(
+    tracks: Any, rules: Any
+) -> None:
+    # A drive-letter path on the Windows job, a POSIX one on the others: the case of #690.
+    here = ROOT / "src" / "smc" / "selection"
+    assert tracks.path_track(str(here / "builtin.py"), rules) == "analysis"
+    assert tracks.path_track(str(here / "api.py"), rules) == "stand"
+
+
+@pytest.mark.parametrize("root", ["C:/work/smc", "C:/Data/[old]/smc"])
+def test_the_paths_mode_reads_an_absolute_path_in_the_repository(
+    tracks: Any,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    root: str,
+) -> None:
+    # A root of its own, in ASCII: the checkout of a developer's PC may sit under a name with an
+    # accent, which the printed line turns to `?` (FM-20). A `[` in a directory above the
+    # checkout is no wildcard of the file, so it is not refused as one.
+    monkeypatch.setattr(tracks, "ROOT", PureWindowsPath(root))
+    shown = root.replace("/", "\\") + "\\src\\smc\\selection\\builtin.py"
+    assert tracks.main([shown, "pyproject.toml"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"analysis  {shown}",
+        "stand     pyproject.toml",
+    ]
+
+
+def test_a_drive_letter_path_outside_the_repository_is_refused_by_name(
+    tracks: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # It would read as the stand's, and a path of the analysis track written that way would be
+    # sent to the owner without a word: the run ends and says which path and where the root is.
+    monkeypatch.setattr(tracks, "ROOT", PureWindowsPath("C:/work/smc"))
+    with pytest.raises(SystemExit) as stop:
+        tracks.main(["pyproject.toml", "D:\\elsewhere\\src\\smc\\x.py"])
+    assert stop.value.code == 2
+    err = capsys.readouterr().err
+    assert "D:\\elsewhere\\src\\smc\\x.py" in err
+    assert "C:/work/smc" in err
 
 
 def test_a_star_of_a_pattern_does_not_cross_a_slash(tracks: Any) -> None:

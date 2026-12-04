@@ -136,6 +136,19 @@ the plan, do what it unlocks (labels, dependents), and end the session.
   `ValueError` in 2025.5.10, #23; `argparse` differed across 3.13 and
   3.14, #177). A formula the design fixes is copied from it, not re-typed
   (#21's grid size disagreed with §7.2).
+- **A plan that adds a field to `ScanParams`** names
+  `tests/unit/test_preset_from_document.py` in its *Files*: the full suite
+  fails until a line for the field is added there (#731).
+- **A walk with the cell model needs torch**, which the worktree's `.venv`
+  lacks and `../nikon-control/.venv` has. Run the worktree's `.venv/bin/python`
+  with that venv's `site-packages` **appended** to `sys.path` (`sys.path.append(
+  "<nikon-control>/.venv/lib/python3.13/site-packages")` first in the script:
+  smc's own dependencies win, and its entry points are there: measured,
+  `torch 2.13.0` and the plugin `cells` found). Never that venv's python with
+  `PYTHONPATH=src` for a probe that loads a plugin by name: smc is not
+  installed in it, so no entry point exists and the run ends `no plugin named
+  'cells'` (#741). A script that imports the modules directly, like
+  `scripts/dev/cells_check.py`, needs no entry point and keeps its own recipe.
 - **A new checklist entry is named by its text, never by a number.** The
   develop session takes the next free id when it writes the entry
   (`scripts/dev/next_fm_id.py`): #131's plan named FM-85, which #130 had
