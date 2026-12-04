@@ -599,16 +599,19 @@ def test_an_open_pr_from_the_issues_branch_is_the_merge_to_wait_for_and_the_one_
     assert _state(_seg("develop"), facts) == ("done", "PR #12")
 
 
-def test_a_branch_of_another_issue_or_a_design_branch_is_not_the_issues_pr() -> None:
+def test_a_branch_of_another_issue_or_a_decision_branch_is_not_the_issues_pr() -> None:
     # Only `<type>/<N>-<slug>` for this very number: `feat/55-x` is not #5's (a prefix of the
-    # digits), and neither are a number with no slug of its own, a branch with no number, and the
-    # two branches that close nothing: a plan's design PR is `docs/<N>-<slug>` and would end the
-    # develop before it starts (scripts/ci/check_closing_refs.py reads the branch the same way).
+    # digits), and neither are a number with no slug of its own, a branch with no number, another
+    # issue's `docs/` branch and an `adr/` branch, which is a decision and never a develop's PR
+    # (scripts/ci/check_closing_refs.py reads the branch the same way). A `docs/<N>-<slug>`
+    # branch is the issue's own, by the rule of the test below.
     for branch in (
         "feat/6-the-slug",
         "feat/55-the-slug",
         "feat/the-slug",
-        "docs/5-the-slug",
+        "docs/6-the-slug",
+        "docs/55-the-slug",
+        "docs/the-slug",
         "adr/5-the-slug",
         "",
         "worktree-agent-a25c2fd155f236077",
@@ -622,6 +625,95 @@ def test_a_branch_of_another_issue_or_a_design_branch_is_not_the_issues_pr() -> 
     # a PR closed without a merge is no one's, by its branch either
     closed = _refs_only(12, 5, state="CLOSED", at=AFTER)
     assert _state(_seg("merge"), _facts([_issue(5)], [closed]))[0] == "owner"
+
+
+# --- a docs issue is built on a `docs/` branch (#718, the lane of 2026-11-26 on #673) ---------
+
+
+def _docs_pr(number: int, issue: int, **kw: Any) -> dict:
+    """The PR of a docs issue's build: it says ``Refs #<issue>``, as the CI check requires."""
+    kw.setdefault("branch", f"docs/{issue}-the-slug")
+    kw.setdefault("at", AFTER)
+    return _pr(number, (), **kw)
+
+
+def test_a_docs_branch_of_the_issue_is_the_feature_and_develop_steps_pr_unless_the_plan_names_it_as_its_design_pr() -> (
+    None
+):
+    # The case of #673: a docs issue is done on `docs/673-...` with `Refs #673` (the closing
+    # references check refuses `Closes` there), so the lane never saw its PR: it started the
+    # `/feature` again after the merge and the review and the merge read `no PR for #673`.
+    # The body of the PR is not read (the listing has none): its design PR is told by the plan.
+    open_pr = _facts([_issue(5)], [_docs_pr(12, 5)])
+    for kind in ("feature", "develop"):
+        assert _state(_seg(kind), open_pr) == ("done", "PR #12"), kind
+    assert _state(_seg("review"), open_pr) == ("session", "review 12")
+    assert _state(_seg("merge"), open_pr) == ("wait", "merge #12")
+    merged = _facts([_issue(5)], [_docs_pr(12, 5, state="MERGED")])
+    assert _state(_seg("merge"), merged) == ("done", "PR #12 merged")
+    assert _state(_seg("review"), merged) == ("done", "PR #12 merged")
+    lanes = lane.parse_point(
+        "**S2 \N{EM DASH} one docs issue**\n"
+        "S2.1 `/feature 5` (Sonnet) \N{RIGHTWARDS ARROW} `/review` (Sonnet)"
+        " \N{RIGHTWARDS ARROW} merge\n"
+    )
+    rows = lane.lane_status(lanes, "S2", merged, T0)
+    assert [state for _, _, state, _ in rows] == ["done", "done", "done"]
+    view = lane.render("S2", rows, merged, {"createdAt": T0, "id": "IC_1"}, 51)
+    assert view.lines[-1] == "NEXT: done"
+
+    # A plan's design PR is on the Ready line, and is not the develop's PR: the develop
+    # still waits for its merge, as before.
+    plan = _plan(
+        AFTER,
+        "**Depends on**: none\n\n**Ready for /develop**: blocked by #12",
+    )
+    designed = _facts([_issue(5, (plan,))], [_docs_pr(12, 5)], pr_numbers=[12])
+    assert _state(_seg("develop"), designed) == ("wait", "merge #12")
+    assert _state(_seg("feature"), designed) == ("session", "feature 5")
+    assert _state(_seg("merge"), designed)[0] == "owner"
+    assert _state(_seg("review"), designed) == ("owner", "no PR for #5")
+    assert _state(_seg("design-merge"), designed) == ("wait", "merge #12")
+    # ... while a second `docs/5-...` PR, not on the Ready line, is the build's
+    both = _facts(
+        [_issue(5, (plan,))],
+        [_docs_pr(12, 5, state="MERGED"), _docs_pr(13, 5)],
+        refs={12: "merged"},
+        pr_numbers=[12, 13],
+    )
+    assert _state(_seg("develop"), both) == ("done", "PR #13")
+    assert _state(_seg("merge"), both) == ("wait", "merge #13")
+    assert _state(_seg("design-merge"), both) == ("done", "design PR merged")
+
+    # A `/plan` step does not read a PR at all: a design PR with no plan posted is not "done".
+    assert _state(_seg("plan"), _facts([_issue(5)], [_docs_pr(12, 5)])) == (
+        "session",
+        "plan 5",
+    )
+
+
+def test_a_docs_pr_older_than_the_point_or_closed_or_of_another_issue_is_not_this_steps() -> (
+    None
+):
+    # The date guard of the branch link holds for `docs/` too: an earlier cycle's merged docs PR
+    # must not read as done when this Point lists the issue again (a silent skip, #614).
+    old = _docs_pr(12, 5, state="MERGED", at=BEFORE)
+    assert _state(_seg("feature"), _facts([_issue(5)], [old])) == (
+        "session",
+        "feature 5",
+    )
+    on_time = _docs_pr(12, 5, at=T0)
+    assert _state(_seg("feature"), _facts([_issue(5)], [on_time])) == ("done", "PR #12")
+    closed = _docs_pr(12, 5, state="CLOSED")
+    assert _state(_seg("merge"), _facts([_issue(5)], [closed]))[0] == "owner"
+    other = _docs_pr(12, 6)
+    assert _state(_seg("feature"), _facts([_issue(5)], [other])) == (
+        "session",
+        "feature 5",
+    )
+    # the newest of a code PR and a docs PR wins, as it does for two code PRs
+    mixed = [_refs_only(13, 5, at=BEFORE), _docs_pr(12, 5)]
+    assert _state(_seg("merge"), _facts([_issue(5)], mixed)) == ("wait", "merge #12")
 
 
 def test_a_pr_from_the_issues_branch_older_than_the_point_is_the_last_points_work() -> (
