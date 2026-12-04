@@ -35,6 +35,7 @@ from smc.hardware.errors import (
     HardwareError,
     MicroscopeHaltedError,
     MotionInProgressError,
+    MotionStoppedError,
     SafetyRefusedError,
     TurnZNotRestoredError,
 )
@@ -1598,3 +1599,129 @@ def test_turn_z_not_restored_error_pickles_with_its_attributes() -> None:
     error = TurnZNotRestoredError("text", objective=FORTY, z_um=3652.5)
     copy = pickle.loads(pickle.dumps(error))
     assert (str(copy), copy.objective, copy.z_um) == ("text", FORTY, 3652.5)
+
+
+def _left_low(cause: str) -> str:
+    return (
+        "objective_turret: Z was lowered to 3700.00 µm for the turn and is left low, "
+        f"away from the sample ({cause}); focus up from there"
+    )
+
+
+def test_a_turn_that_fails_after_the_lowering_leaves_z_low_and_says_so(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # FM-88: no restore after a failure; the WARNING is where the operator learns
+    # that Z is 500 µm under the sample (adversarial review of #776).
+    fake_clock(monkeypatch)
+    with ti2(_lowering(), core=_from(4195.0)) as (core, microscope):
+
+        def jammed(label: str, text: str) -> None:
+            raise RuntimeError("Nosepiece: jammed")
+
+        core.setStateLabel = jammed  # type: ignore[method-assign]
+        with caplog.at_level(logging.WARNING), pytest.raises(HardwareError) as failed:
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        del core.setStateLabel
+        assert [m for m in core.log if m.startswith("setPosition")] == [LOWER]
+        assert core.getPosition("ZDrive") == pytest.approx(3700.0)
+        assert caplog.messages[-1] == _left_low(str(failed.value))
+
+
+def test_a_step_over_500_um_toward_the_sample_is_not_restored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The side of D3's bound that matters: from 3750 µm the target 4350 µm lies
+    # inside the soft limits, so only the bound refuses a step of +600 µm.
+    fake_clock(monkeypatch)
+    with ti2(_lowering(), core=_from(3750.0, delta_um=600.0)) as (core, microscope):
+        with pytest.raises(TurnZNotRestoredError) as kept_low:
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        assert str(kept_low.value) == _not_restored(
+            "the stand moved Z by +600.00 µm on the turn, more than an objective's "
+            "step (500 µm)",
+            "Z reads 4300.00 µm",
+        )
+        assert core.log == [LOWER, TURN_40]
+
+
+def _stopping_z(
+    core: FakeCore, microscope: Microscope, *, after_the_turn: bool
+) -> None:
+    """Make the first Z segment sent (before or after the turn) press the Z stop."""
+    real = core.setPosition
+    pressed: list[bool] = []
+
+    def stopping(label: str, z_um: float) -> None:
+        real(label, z_um)
+        if not pressed and (TURN_40 in core.log) == after_the_turn:
+            pressed.append(True)
+            microscope.require(ZStage).stop()
+
+    core.setPosition = stopping  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize("after_the_turn", [False, True], ids=["lowering", "back"])
+def test_a_z_stop_during_the_lowering_or_the_move_back_passes_unchanged(
+    after_the_turn: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-64: a plugin that ends its loop on MotionStoppedError must see one, not
+    # "could not be lowered" nor TurnZNotRestoredError.
+    fake_clock(monkeypatch)
+    profile = _lowering(stop_refused_by=["focus"], max_z_segment_um=100.0)
+    with ti2(profile, core=_from(4195.0)) as (core, microscope):
+        _stopping_z(core, microscope, after_the_turn=after_the_turn)
+        with pytest.raises(MotionStoppedError):
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        del core.setPosition
+        assert (TURN_40 in core.log) is after_the_turn
+
+
+def test_a_halt_during_the_settle_after_a_lowering_passes_as_a_halt(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The settle gives up on a halt and reads nothing more: that is a halt
+    # (FM-64), not "Z could not be read" (adversarial review of #776).
+    fake_clock(monkeypatch)
+    with ti2(_lowering(), core=_from(4195.0)) as (core, microscope):
+        real = core.getPosition
+        pressed: list[bool] = []
+
+        def halting(label: str | None = None) -> float:
+            if not pressed and core.getStateLabel("Nosepiece") == FORTY:
+                pressed.append(True)
+                microscope.stop()
+            return real(label)
+
+        core.getPosition = halting  # type: ignore[method-assign]
+        with caplog.at_level(logging.WARNING), pytest.raises(MicroscopeHaltedError):
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        del core.getPosition
+        assert [m for m in core.log if m.startswith("setPosition")] == [LOWER]
+        assert caplog.messages[-1].startswith(
+            "objective_turret: Z was lowered to 3700.00 µm for the turn and is left low"
+        )
+        microscope.resume()
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry-run"])
+def test_a_height_on_a_stand_with_no_focus_drive_turns_and_says_the_guard_cannot_run(
+    dry_run: bool, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    with ti2(_lowering(), core=_from(4195.0), dry_run=dry_run) as (core, microscope):
+        real = microscope._lookup
+
+        def lookup(capability: type) -> object | None:
+            return None if capability is ZStage else real(capability)
+
+        monkeypatch.setattr(microscope, "_lookup", lookup)
+        with caplog.at_level(logging.INFO):
+            assert (
+                microscope.require(ObjectiveTurret).select(FORTY, confirm=True) == FORTY
+            )
+        assert core.log == ([] if dry_run else [TURN_40])
+        assert (
+            "objective_turret: the profile's [safety] turret_turn_z_um is set, but the "
+            "stand has no focus drive: Z is not lowered for the turn"
+        ) in caplog.messages
+        assert [m for m in caplog.messages if "would lower" in m] == []

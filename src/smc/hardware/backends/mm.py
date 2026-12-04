@@ -3456,13 +3456,21 @@ class MMObjectiveTurret:
 
         Then, only when the turn lowered Z, the move back (m2 §15.5 step 5),
         after the condenser: a condenser that raises leaves Z low, away from
-        the sample, since a restore never runs after a failure (FM-88).
+        the sample, since a restore never runs after a failure (FM-88); a
+        WARNING then says where Z was left, whatever ended the call.
         """
         landed, lowered = self._turn(description, label)
-        if follow is not None:
-            self._follow(follow, label, landed)
-        if lowered is not None:
-            self._bring_back(lowered, label, landed)
+        try:
+            if follow is not None:
+                self._follow(follow, label, landed)
+            if lowered is not None:
+                self._bring_back(lowered, label, landed)
+        except TurnZNotRestoredError:
+            raise  # its own text says where Z is
+        except BaseException as exc:
+            if lowered is not None:
+                _say_left_low(lowered.height, _named(exc))
+            raise
         return landed
 
     def _follow(self, follow: _Follow, label: str, landed: str) -> None:
@@ -3564,6 +3572,10 @@ class MMObjectiveTurret:
                 label,
             )
             return
+        if lowered.z_landed is None and self._executor.halted:
+            # The settle gave up on a halt (FM-64): the halt is the caller's to
+            # see, not "Z could not be read".
+            raise MicroscopeHaltedError
         if lowered.z_landed is None:
             raise self._not_restored(
                 lowered, landed, "Z could not be read once still after the turn", None
@@ -3646,6 +3658,13 @@ class MMObjectiveTurret:
         watched = None if self._executor.dry_run else zstage
         z_before = None if watched is None else self._z_read(watched)
         lowering = None if watched is None else self._lower(watched, label, z_before)
+        if zstage is None and self._turn_z_um is not None:
+            # The profile promises a guard the stand cannot give: say so rather
+            # than turn as if it ran.
+            logger.warning(
+                "objective_turret: the profile's [safety] turret_turn_z_um is set, "
+                "but the stand has no focus drive: Z is not lowered for the turn"
+            )
         if (
             self._executor.dry_run
             and zstage is not None
@@ -3671,17 +3690,23 @@ class MMObjectiveTurret:
             outcome.append(_reread(read, lambda seen: seen == label))
             return outcome[0].value
 
-        landed = self._executor.do(
-            description,
-            Step(
-                log=description,
-                send=lambda: core.setStateLabel(turret, label),
-                readback=readback,
-                dry_result=label,
-            ),
-            motion=self._motion,
-            timeout_s=_core_timeout(core),
-        )
+        try:
+            landed = self._executor.do(
+                description,
+                Step(
+                    log=description,
+                    send=lambda: core.setStateLabel(turret, label),
+                    readback=readback,
+                    dry_result=label,
+                ),
+                motion=self._motion,
+                timeout_s=_core_timeout(core),
+            )
+        except BaseException as exc:
+            # No restore after a failure (FM-88); the operator must know Z is low.
+            if lowering is not None:
+                _say_left_low(lowering[1], _named(exc))
+            raise
         if outcome and not outcome[0].fresh:
             logger.warning(
                 "objective_turret %r: reads %r after %g s, although %r was set; the "
@@ -3910,6 +3935,22 @@ class _Lowered:
     height: float
     z_lowered: float
     z_landed: float | None
+
+
+def _say_left_low(height: float, cause: str) -> None:
+    """WARNING that a turn which lowered Z ended early and left it low (m2 §15.2 D4).
+
+    A restore never runs after a failure (FM-88), so Z stays at the height, or
+    where a stop or the stand left it, away from the sample. The exception
+    passes unchanged; this line is where the operator learns Z is low. Its
+    cause is text, never the exception (FM-98).
+    """
+    logger.warning(
+        "objective_turret: Z was lowered to %s µm for the turn and is left low, away "
+        "from the sample (%s); focus up from there",
+        _um(height),
+        cause,
+    )
 
 
 def _condenser_name(condenser: Condenser) -> str:

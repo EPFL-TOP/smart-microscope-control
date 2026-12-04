@@ -5489,12 +5489,22 @@ class PlatePage:
 
         def turn() -> DriveResult:
             stand = self._stand()
+            doc, unreadable = self._document()
             ceiling = turn_ceiling(
                 stand.profile.focus_plane.glass_under_focus_of,
-                self._registered_plate(self._document()[0]),
+                self._registered_plate(doc),
                 label,
             )
-            return drive.set_objective(stand, label, confirm=confirm, ceiling=ceiling)
+            done = drive.set_objective(stand, label, confirm=confirm, ceiling=ceiling)
+            if unreadable is None or not stand.profile.focus_plane.glass_under_focus_of:
+                return done
+            # A document that could not be read (a sync client holding it,
+            # FM-24) must not read as "no registration": say the check did not run.
+            return DriveResult(
+                f"{done.text}; not checked against the registration's focus: the "
+                f"run document could not be read ({unreadable})",
+                done.reached,
+            )
 
         self._drive("objective set", ObjectiveTurret, turn)
 

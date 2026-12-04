@@ -351,6 +351,12 @@ def set_objective(
     offset_before = None if autofocus is None else _read_offset(autofocus)
     not_restored = _turn(turret, label, confirm=confirm)
     if not_restored is not None:
+        # The operator is told to focus up: the offset the stand put in place
+        # matters then as on any turn (m2 §8.11 D8).
+        if autofocus is not None and offset_before is not None:
+            not_restored += _offset_clause(
+                autofocus, offset_before, _read_offset(autofocus)
+            )
         return DriveResult(not_restored, reached=False)
     current = turret.current()
     if microscope.dry_run:
@@ -358,6 +364,10 @@ def set_objective(
             _dry_turn_text(label, current, condenser, lowered=lowered, ceiling=capped)
         )
     z_mid = None if zstage is None else _read_z(zstage)
+    if z_mid is not None and not math.isfinite(z_mid):
+        # NaN compares false both ways (FM-104): read as a number, it would send
+        # the ceiling's move from a Z nobody knows, possibly a rise.
+        z_mid = None
     reached = True
     if zstage is None:
         clauses = ""

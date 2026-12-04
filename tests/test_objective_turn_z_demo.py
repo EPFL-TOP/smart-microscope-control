@@ -23,7 +23,13 @@ from smc.hardware import Microscope
 from smc.hardware.capabilities import ZStage
 from smc.hardware.profile import FocusPlaneSection, Profile, SafetySection
 from smc.plugins.slots import PlateResult
-from smc.run import StageRecord, StageStatus, write_stage
+from smc.run import (
+    RunDocument,
+    RunDocumentError,
+    StageRecord,
+    StageStatus,
+    write_stage,
+)
 from smc.ui.controller import PlatePage
 
 pytestmark = pytest.mark.demo
@@ -135,3 +141,30 @@ def test_a_turn_from_the_page_caps_the_40x_at_the_registrations_focus(
         f"profile's [focus_plane] puts the glass plane under {FORTY!r} under it"
     )
     assert stand.require(ZStage).position_um() == pytest.approx(FOCUS_Z_UM)
+
+
+def test_a_run_document_that_cannot_be_read_is_said_not_taken_for_no_plate(
+    stand: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A file held by a sync client or an antivirus (FM-24): the turn runs, uncapped,
+    # and the outcome says the check did not run (adversarial review of #776).
+    run_doc = tmp_path / "run.json"
+    _seed_plate(run_doc)
+    page = PlatePage(stand, run_doc)
+    try:
+
+        def held(cls: type[RunDocument], path: Path) -> RunDocument:
+            raise RunDocumentError(Path("run.json"), "held by another program")
+
+        monkeypatch.setattr(RunDocument, "load_or_new", classmethod(held))
+        page.objective(FORTY, confirm=True)
+        assert page.join(30.0)
+        outcome = page.status().outcome
+    finally:
+        monkeypatch.undo()
+        page.close()
+    assert outcome.endswith(
+        "(+0.00 µm); not checked against the registration's focus: the run document "
+        "could not be read (run.json: held by another program)"
+    )
+    assert stand.require(ZStage).position_um() == pytest.approx(START_Z_UM)
