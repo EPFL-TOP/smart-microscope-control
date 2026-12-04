@@ -12168,6 +12168,73 @@ focus and in another; how often the well-to-well difference of the bottom
 stacks of 101 planes at 1 µm through both planes (cells, a sparse field, an
 empty field) and once lower for the glass's underside.
 
+### 29.11 Against the focus map, in a `map` scan (#777)
+
+The recipe of m5 §28.8 locks the autofocus at the 10× before its map, so `plate-walls` switches it off
+and records no Z (29.2 D2), and a `map` scan has nothing to check its start against. The map itself is a
+better reference: its locked frames are the 10×'s focus **in each well**, where the plate's Z is one Z
+read in the registration's last well (the bottom differs by up to 31 µm between wells, 29.1). So a `map`
+scan checks the operator's start against the map's Z where the operator focused, by the same sign and the
+same profile relation. **Fixed by #777's plan** (the owner, 2026-12-04); additive: a field of
+`StartPlane`, a pure function, a check of `prepare_map` and one branch of `_check_start_plane`.
+
+**D6. A `map` scan's start is compared with the map's Z under the operator, not with the plate's.** The
+operator's start anchor `z_start - map.z_at(start_well, x0, y0)` (§21.12 D18, check 5) is exactly the
+difference to compare: a start anchor above 0 is a start above the 10×'s focus there, refused as D4
+refuses it (margin 0). The relation is the profile's `[focus_plane]`, between the scan's objective and the
+map scan's objective (the copy's `ScanResult.objective`). The plate's `focus_z_um` is not read for a `map`
+scan: the map's Z is measured in the very well where the operator focused.
+- Not chosen: *both, the plate's and the map's*: two references that differ by the bottom's slope between
+  two wells, one of which is taken in another well.
+- Not chosen: *the start anchor's sign without the profile*: stand knowledge (D3).
+
+**`objectives.py`**: `StartPlane` gains, last, `against: str = "the Z plate-walls ran at"`, the words its
+`text()` uses for the reference in each of its two compared texts (`... lies <d> µm above <against> under
+<reference> (<r> µm) ...`), so that §29.5's texts are unchanged byte for byte. And:
+
+```python
+def start_plane_on_map(
+    under_focus_of: Mapping[str, str],
+    map_objective: str | None,
+    objective: str,
+    z_um: float,
+    map_z_um: float,
+    well: str,
+) -> StartPlane | None: ...
+```
+
+`None` when `under_focus_of` is empty or `map_objective == objective`; `ValueError` for a `z_um` or
+`map_z_um` that is not finite (FM-104); a `why_not` when `objective` is not a key (29.5's first text) or
+when `map_objective` is not the key's value: `the focus map was scanned under <map_objective, or "no named
+objective">, and the profile's [focus_plane] puts the glass plane under <objective> under <reference>'s
+focus`; otherwise the compared `StartPlane` with `against = f"the focus map's Z here in {well}"`.
+
+**`scan/map_focus.py`**: `_Loaded` gains `objective: str | None` (the map scan's `ScanResult.objective`).
+`prepare_map` gains the keyword `objective: str | None` (the plan's) and, **after check 5 and before check
+6**, when not resumed and `groups` is not empty and `params.check_start_plane`: `start_plane_on_map(
+microscope.profile.focus_plane.glass_under_focus_of, loaded.objective, objective, z_start, z_start -
+start_anchor, start_well)`; `above` raises §29.6's refusal (`plane.text()` and the same tail, outside any
+handler, FM-98); otherwise its `text()` (when not `None`) is kept on `MapFocus` as `start_plane_line` and
+goes into `assumed` where §29.6's line goes. Dry run included: it reads nothing more than check 5 read.
+
+**`scan/plugin.py`**: `_check_start_plane`'s step 3 becomes: a `map` scan, **resumed or not**, returns
+the resumed line as today when resumed, and `None` when not (its check is `prepare_map`'s, D6). Steps 1
+and 2 come first as today, so a profile with no relation, a plan at the plate's objective and
+`check_start_plane=false` read as before.
+
+**Tests** — `tests/unit/test_start_plane.py` (edit): `start_plane_on_map` with the Ti2-E's labels: a start
+27.0 µm above the map is `above` and its text names `the focus map's Z here in C5`; 23.0 µm under passes;
+equal passes (`0.0 µm under`); `None` for an empty relation and for a map at the scan's objective; the two
+`why_not`s; `nan` refused for each Z; §29.5's texts unchanged (the `against` default).
+`tests/test_scan_map_start_plane_demo.py` (new): on the demo with `[focus_plane]` set by `model_copy` and a
+map document made by a locked scan of the rig (as `tests/test_scan_demo.py`'s map tests make one), a `map`
+scan at the 40× started 2.0 µm above the map's Z is refused with nothing moved (moves and snaps counted),
+dry run too; 2.0 µm under passes with the map's line in `assumed`; the plate's `focus_z_um` set far above
+does not refuse a `map` scan (it is not read); `check_start_plane=false` passes with its line.
+
+**Failure modes**: FM-98, FM-104, FM-207 (the difference is never carried: only its sign is checked),
+FM-215 (the reference is read in the operator's own well).
+
 ## 30. The stand's measurements kept per stand and objective (#773)
 
 ADR-0012 (*What is reused by default*) decides that a measurement of the stand is
