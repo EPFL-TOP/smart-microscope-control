@@ -10213,7 +10213,8 @@ worktree's `src`:
 - **D3. The wells clicked are the wells scanned and the registration's references** (the owner, 2026-12-04).
   `plate-walls` gets the first six wells of the page's selection, in click order, at the holder's
   estimates; one well clicked gets the reachable far corner farthest from it as a second reference. #775
-  replaces this with smc's own choice.
+  replaces this with smc's own choice in a real run (m3 §33: `plate-walls` with no `refs` chooses
+  the wells, and the wells clicked are the wells scanned only); a dry run keeps this rule.
 - **D4. The calibrations are the stand's kept ones** (`from_kept=true`, m3 §30.6), at both objectives: the
   10×'s into the run document, the 40×'s into the objective's own document (`calibrations/position-<n>.json`,
   §18.6), where `scan-plan` finds it. One missing, too old or failing its check stops the recipe with the
