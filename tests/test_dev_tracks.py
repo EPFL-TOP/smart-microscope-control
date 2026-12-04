@@ -170,12 +170,23 @@ def test_the_path_of_a_file_of_this_checkout_has_its_track_in_the_spelling_of_th
     assert tracks.path_track(str(here / "api.py"), rules) == "stand"
 
 
+@pytest.mark.parametrize("root", ["C:/work/smc", "C:/Data/[old]/smc"])
 def test_the_paths_mode_reads_an_absolute_path_in_the_repository(
-    tracks: Any, capsys: pytest.CaptureFixture[str]
+    tracks: Any,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    root: str,
 ) -> None:
-    here = str(ROOT / "src" / "smc" / "selection" / "builtin.py")
-    assert tracks.main([here]) == 0
-    assert capsys.readouterr().out.splitlines() == [f"analysis  {here}"]
+    # A root of its own, in ASCII: the checkout of a developer's PC may sit under a name with an
+    # accent, which the printed line turns to `?` (FM-20). A `[` in a directory above the
+    # checkout is no wildcard of the file, so it is not refused as one.
+    monkeypatch.setattr(tracks, "ROOT", PureWindowsPath(root))
+    shown = root.replace("/", "\\") + "\\src\\smc\\selection\\builtin.py"
+    assert tracks.main([shown, "pyproject.toml"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"analysis  {shown}",
+        "stand     pyproject.toml",
+    ]
 
 
 def test_a_drive_letter_path_outside_the_repository_is_refused_by_name(

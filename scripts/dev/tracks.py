@@ -300,7 +300,9 @@ def main(argv: list[str] | None = None) -> int:
     # cmd.exe and PowerShell pass a wildcard on as it is, and bash does when it matches nothing:
     # `src/smc/selection/*.py` would read as one path of the analysis track, with api.py and
     # registry.py, which are the stand's, among the files it stands for.
-    wild = [p for p in ns.paths if any(c in p for c in "*?[")]
+    # Only the part under the checkout's root is looked at: a `[` in the directory the checkout
+    # sits in (`C:\Data\[old]\smc`) is no wildcard of the file.
+    wild = [p for p in ns.paths if any(c in repo_relative(p) for c in "*?[")]
     if wild:
         ap.error(f"name the files, a wildcard stands for several tracks: {wild[0]}")
     # A drive-letter path that is not under the root cannot be placed: it would read as the

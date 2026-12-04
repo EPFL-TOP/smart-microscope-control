@@ -711,9 +711,44 @@ def test_a_docs_pr_older_than_the_point_or_closed_or_of_another_issue_is_not_thi
         "session",
         "feature 5",
     )
-    # the newest of a code PR and a docs PR wins, as it does for two code PRs
-    mixed = [_refs_only(13, 5, at=BEFORE), _docs_pr(12, 5)]
-    assert _state(_seg("merge"), _facts([_issue(5)], mixed)) == ("wait", "merge #12")
+    # the newest of a code PR and a docs PR wins, as it does for two code PRs, whatever the
+    # numbers say: the lower number is the newer here, and then the older
+    later = "2026-11-11T16:30:00Z"
+    docs_newer = [_refs_only(13, 5, at=AFTER), _docs_pr(12, 5, at=later)]
+    assert _state(_seg("merge"), _facts([_issue(5)], docs_newer)) == (
+        "wait",
+        "merge #12",
+    )
+    code_newer = [_refs_only(13, 5, at=later), _docs_pr(12, 5, at=AFTER)]
+    assert _state(_seg("merge"), _facts([_issue(5)], code_newer)) == (
+        "wait",
+        "merge #13",
+    )
+
+
+def test_the_design_pr_is_told_by_the_latest_plan_of_this_issue_only() -> None:
+    # A re-plan after a deviation can drop or add the design PR on its Ready line, and a plan
+    # of another issue names its own: only the newest `## Plan` of the issue itself counts.
+    names = _plan(
+        AFTER, "**Depends on**: none\n\n**Ready for /develop**: blocked by #12"
+    )
+    drops = _plan(
+        "2026-11-11T16:00:00Z", "**Depends on**: none\n\n**Ready for /develop**: yes"
+    )
+    pr = _docs_pr(12, 5)
+    # the old plan named it, the newest does not: it is the build's PR
+    replanned = _facts([_issue(5, (names, drops))], [pr], pr_numbers=[12])
+    assert _state(_seg("develop"), replanned) == ("done", "PR #12")
+    # the old plan did not, the newest does: it is the design PR
+    newer = _plan(
+        "2026-11-11T17:00:00Z",
+        "**Depends on**: none\n\n**Ready for /develop**: blocked by #12",
+    )
+    named_last = _facts([_issue(5, (drops, newer))], [pr], pr_numbers=[12])
+    assert _state(_seg("develop"), named_last) == ("wait", "merge #12")
+    # another issue's plan naming #12 says nothing about issue 5's PR
+    other = _facts([_issue(6, (names,)), _issue(5)], [pr], pr_numbers=[12])
+    assert _state(_seg("develop"), other) == ("done", "PR #12")
 
 
 def test_a_pr_from_the_issues_branch_older_than_the_point_is_the_last_points_work() -> (

@@ -162,6 +162,10 @@ def main(argv: list[str] | None = None) -> int:
             filename,
             "--dir",
             tmp,
+            # `gh` creates the file when the body starts: a try that was cut leaves it, and
+            # the next one stops with "already exists" (measured), which is not transient.
+            # The directory is this run's own, so nothing is lost by overwriting.
+            "--clobber",
         )
         dest.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(Path(tmp) / filename) as zf:

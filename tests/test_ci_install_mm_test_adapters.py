@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -28,7 +30,6 @@ OTHER_DIV_TAG = "72.20250901"
 RELEASES = json.dumps(
     [{"tag_name": t} for t in (OLDER_TAG, OTHER_DIV_TAG, TAG)],
 )
-ZIP_NAME = "mm-test-adapters-test-plat.zip"
 
 
 @pytest.fixture
@@ -44,16 +45,21 @@ def mod(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "device_interface_version", lambda: DIV)
     monkeypatch.setattr(module, "platform_string", lambda: "test-plat")
-    # The macOS-only `xattr` is a real process: this test host is whichever it is.
-    monkeypatch.setattr(module.platform, "system", lambda: "Linux")
+    # The macOS-only `xattr` is a real process: this test host is whichever it is. Only the
+    # script's own name is replaced: `platform.system` itself is read at import by
+    # `pymmcore_plus.install`, which would keep "Linux" for the rest of the pytest process.
+    monkeypatch.setattr(module, "platform", SimpleNamespace(system=lambda: "Linux"))
     return module
 
 
 class FakeGh:
     """A runner that answers ``gh`` from a script: one answer per call, in order.
 
-    An answer is ``(returncode, stdout, stderr)``, or an exception to raise. A call that
-    downloads writes the zip where ``--dir`` says, as ``gh release download`` does.
+    An answer is ``(returncode, stdout, stderr)``, ``(returncode, stdout, stderr, True)``
+    for a download that was cut after the file was created (``gh`` creates it when the
+    body starts), or an exception to raise. A call that downloads writes the zip where
+    ``--dir`` says, as ``gh release download`` does, and refuses to write over a file that
+    is there without ``--clobber``, as it does (measured: ``already exists``).
     """
 
     def __init__(self, *answers: Any) -> None:
@@ -64,18 +70,29 @@ class FakeGh:
     def run(self, cmd: list[str], **kwargs: Any) -> Any:
         self.calls.append(cmd)
         assert cmd[0] == "gh"
-        # A `gh` child never shares the console (FM-22) and reads UTF-8 (FM-21).
+        # A `gh` child never shares the console (FM-22) and reads UTF-8 (FM-21), and its
+        # undecodable bytes do not end the run (errors="replace").
         assert kwargs["capture_output"] is True
         assert kwargs["encoding"] == "utf-8"
+        assert kwargs["errors"] == "replace"
+        assert kwargs["stdin"] is subprocess.DEVNULL
+        assert kwargs["creationflags"] == getattr(subprocess, "CREATE_NO_WINDOW", 0)
         assert self.answers, f"an unexpected call: {cmd}"
+        downloads = cmd[1:3] == ["release", "download"]
+        if downloads:
+            target = Path(cmd[cmd.index("--dir") + 1]) / cmd[cmd.index("--pattern") + 1]
+            if target.exists() and "--clobber" not in cmd:
+                text = f"{target} already exists (use `--clobber` to overwrite file)"
+                return SimpleNamespace(returncode=1, stdout="", stderr=text)
         answer = self.answers.pop(0)
         if isinstance(answer, BaseException):
             raise answer
-        code, out, err = answer
-        if code == 0 and cmd[1:3] == ["release", "download"]:
-            target = Path(cmd[cmd.index("--dir") + 1]) / cmd[cmd.index("--pattern") + 1]
+        code, out, err, *cut = answer
+        if downloads and code == 0:
             with zipfile.ZipFile(target, "w") as zf:
                 zf.writestr("mmgr_dal_DemoCamera.txt", "adapter")
+        elif downloads and cut:
+            target.write_bytes(b"PK\x03\x04 cut here")
         return SimpleNamespace(returncode=code, stdout=out, stderr=err)
 
     def sleep(self, seconds: float) -> None:
@@ -116,6 +133,24 @@ def test_a_503_on_the_download_is_retried_too(
     _install(mod, fake, monkeypatch)
     assert mod.main(["--dest", str(tmp_path)]) == 0
     assert [c[1] for c in fake.calls] == ["api", "release", "release"]
+    assert (tmp_path / f"Micro-Manager-{TAG}" / "mmgr_dal_DemoCamera.txt").is_file()
+
+
+def test_a_download_cut_in_the_middle_is_retried_into_the_same_directory(
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # `gh` creates the zip when the body starts: a cut leaves a partial file, and the next try
+    # stops with "already exists" (not transient) unless it overwrites. Measured with `gh` 2.105.
+    cut = (
+        1,
+        "",
+        "wsarecv: An existing connection was forcibly closed by the remote host.",
+    )
+    fake = FakeGh(OK_RELEASES, (*cut, True), OK_DOWNLOAD)
+    _install(mod, fake, monkeypatch)
+    assert mod.main(["--dest", str(tmp_path)]) == 0
+    assert [c[1] for c in fake.calls] == ["api", "release", "release"]
+    assert all("--clobber" in c for c in fake.calls[1:])
     assert (tmp_path / f"Micro-Manager-{TAG}" / "mmgr_dal_DemoCamera.txt").is_file()
 
 
@@ -199,6 +234,51 @@ def test_a_network_error_is_retried_like_a_5xx(
     mod: ModuleType, monkeypatch: pytest.MonkeyPatch, stderr: str
 ) -> None:
     fake = FakeGh((1, "", stderr), (0, "answer", ""))
+    _install(mod, fake, monkeypatch)
+    assert mod.gh("api", "repos/x/releases") == "answer"
+    assert fake.sleeps == [5]
+
+
+# One stderr per row of the table, each matching that row and no other, and none with an
+# `HTTP 5xx` code: a row that is dropped or misspelled in a later edit turns that GitHub
+# hiccup back into a red job, and only its own case can say so (FM-43).
+ROW_CASES = {
+    r"HTTP 5\d\d": "HTTP 599: not a status gh knows",
+    "bad gateway": "gh: Bad Gateway",
+    "service unavailable": "gh: Service Unavailable",
+    r"gateway time-?out": "gh: Gateway Time-out",
+    "server error": "gh: Internal Server Error",
+    "unexpected end of JSON input": "unexpected end of JSON input",
+    "unexpected EOF": "unexpected EOF",
+    r": EOF\b": "Get https://api.github.com/x: EOF",
+    "timed out": "the request timed out",
+    "timeout": "dial tcp 140.82.0.5:443: i/o timeout",
+    "deadline exceeded": "context deadline exceeded",
+    "connection reset": "read: connection reset by peer",
+    "forcibly closed": "wsarecv: An existing connection was forcibly closed by the host.",
+    "connection attempt failed": "A connection attempt failed: the party did not respond",
+    "connection was aborted": "An established connection was aborted by the software",
+}
+
+
+def test_every_row_of_the_transient_table_has_a_case_that_only_it_matches(
+    mod: ModuleType,
+) -> None:
+    rows = mod._TRANSIENT.pattern.split("|")
+    assert sorted(rows) == sorted(ROW_CASES), (
+        "a row without a case, or a case without a row"
+    )
+    for row, stderr in ROW_CASES.items():
+        assert re.search(row, stderr, re.IGNORECASE), row
+        others = [r for r in rows if r != row and re.search(r, stderr, re.IGNORECASE)]
+        assert others == [], f"{stderr!r} is matched by {others} too"
+
+
+@pytest.mark.parametrize("row", sorted(ROW_CASES))
+def test_a_failure_that_only_one_row_of_the_table_names_is_retried(
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch, row: str
+) -> None:
+    fake = FakeGh((1, "", ROW_CASES[row]), (0, "answer", ""))
     _install(mod, fake, monkeypatch)
     assert mod.gh("api", "repos/x/releases") == "answer"
     assert fake.sleeps == [5]

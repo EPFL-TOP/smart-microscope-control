@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -54,16 +55,33 @@ class FakeGh:
     def run(self, cmd: list[str], **kwargs: Any) -> Any:
         self.calls.append(cmd)
         assert cmd[0] == "gh"
-        # A `gh` child never shares the console (FM-22) and reads UTF-8 (FM-21).
+        # A `gh` child never shares the console (FM-22) and reads UTF-8 (FM-21), and its
+        # undecodable bytes do not end the run (errors="replace").
         assert kwargs["capture_output"] is True
         assert kwargs["encoding"] == "utf-8"
+        assert kwargs["errors"] == "replace"
+        assert kwargs["stdin"] is subprocess.DEVNULL
+        assert kwargs["creationflags"] == getattr(subprocess, "CREATE_NO_WINDOW", 0)
         if "-X" not in cmd:
             code, err = self.read or (0, "")
+            # The names, one per line, only for the jq that asks for them: any other
+            # expression prints something else, and the script would find no label (a green
+            # run that removes nothing, the defect the workflow exists to end).
+            asked = cmd[cmd.index("--jq") + 1] if "--jq" in cmd else None
+            names = (
+                self.labels
+                if asked == ".[].name"
+                else [str(7000 + i) for i in range(3)]
+            )
             return SimpleNamespace(
                 returncode=code,
-                stdout="".join(f"{n}\n" for n in self.labels),
+                stdout="".join(f"{n}\n" for n in names),
                 stderr=err,
             )
+        if cmd[1:4] != ["api", "-X", "DELETE"]:
+            # Any other verb is refused by GitHub: the label stays.
+            text = "gh: Method Not Allowed (HTTP 405)"
+            return SimpleNamespace(returncode=1, stdout="", stderr=text)
         path = cmd[-1]
         code, err = self.delete.get(path, (0, ""))
         return SimpleNamespace(returncode=code, stdout="", stderr=err)
