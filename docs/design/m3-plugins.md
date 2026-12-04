@@ -12713,10 +12713,15 @@ out) and `docs/plugins/report.md` (the item above).
 - `tests/unit/test_report.py` (edit): the section, its numbers and its absence.
 - `tests/test_scan_demo.py` (edit): a scripted clock for the attribution (each part
   has its own cost, the focus step too, FM-203), the resume, the dry run, the TIFF,
-  and, `@pytest.mark.wallclock`, the real clock's sum against `t_s`; the two existing
-  tests of §31.1's last point are changed.
+  and, `@pytest.mark.wallclock`, the real clock's sum against `t_s` (sleeps of 50, 30
+  and 40 ms in the stage, the camera and the encoding; the residual of an interval
+  inside a well at most 20 ms and of the whole scan at most 5 %, against the 40 µs
+  observed: a part dropped from the sum shows, a stalled runner does not, FM-44); the
+  two existing tests of §31.1's last point are changed.
+- A clock that runs backwards must not end a night's scan: each difference is
+  clamped at 0.0 before the model sees it, and a test says so.
 
-**Failure modes**: FM-32, FM-43, FM-44, FM-98, FM-106, FM-107, FM-124, FM-157, FM-203.
+**Failure modes**: FM-32, FM-43, FM-44, FM-106, FM-107, FM-124, FM-157, FM-203.
 
 ### 31.8 Not verified (for the owner)
 
