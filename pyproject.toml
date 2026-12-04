@@ -2,6 +2,7 @@
 requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"
 
+
 [project]
 name = "smart-microscope-control"
 version = "0.0.1"
@@ -35,7 +36,7 @@ dependencies = [
   "pydantic>=2.7",
   # typer 0.29 rewrites the usage-error and help text that two CLI tests assert on; the
   # suite is written against 0.27 to 0.28. Moving to 0.29 is #398.
-  "typer>=0.12,<0.29",
+  "typer>=0.12,<0.30",
   "rich>=13",
   # Serial ports with their USB IDs for `smc discover` (the survey of a PC).
   "pyserial>=3.5",
@@ -76,7 +77,7 @@ detect = ["torch>=2.2", "torchvision>=0.17"]
 # server's extra, not the acquisition PC's: the client of a served model is the standard library,
 # numpy and tifffile. The `detect` lines written out (a test compares them), and the kit pinned
 # exactly: the lab runs 0.0.12 and its wire was read from that version.
-serve = ["torch>=2.2", "torchvision>=0.17", "imaging-server-kit==0.0.12"]
+serve = ["torch>=2.2", "torchvision>=0.17", "imaging-server-kit==0.3.0"]
 # Zeiss stands reached through Zeiss MTB 2011 (.NET) — Windows only.
 zeiss = ["pythonnet>=3.0; sys_platform == 'win32'"]
 # The plate page (m3 §15, ADR-0006): Panel on Bokeh; imported only by `smc.ui.plate_page`.
