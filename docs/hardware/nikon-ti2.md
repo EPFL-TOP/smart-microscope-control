@@ -17,7 +17,8 @@ ran a 10× scan with PFS, took the 40× into a well with water and loaded the
 export's positions in NIS-Elements. **Session 6** (2026-11-24, #620; [its section](#session-6--cells-at-the-10-with-pfs-whole-wells-at-the-40-without-it-no-40-lock))
 scanned cells at the 10× with PFS and whole wells at the 40× without it, and
 found that the 40× reads PFSOffset back +1 at 0 and 1, so no lock from the
-floor can be tried there.
+floor can be tried there. What the sessions say about PFS, taken together,
+is [nikon-ti2-pfs.md](nikon-ti2-pfs.md).
 
 Curated by the design session from the raw survey in `local/surveys/nikon-ti2/` (private, never committed)
 (issue #16), collected 2026-09-25 with the hardware connected and the
@@ -298,6 +299,9 @@ is not on `PATH`.
   **No Hamamatsu is fitted.**
 
 ### PFS
+
+The whole picture of the Perfect Focus System, from the principle to the
+protocol of the next visit, is [nikon-ti2-pfs.md](nikon-ti2-pfs.md) (#742).
 
 Read on 2026-10-14 with continuous focus off: `FocusMaintenance` `Off`
 (`Off`/`On`, writable), `PFS in Range` `Out of Range` (read-only),
@@ -682,8 +686,9 @@ fake-only whole-unit test).
 2026-11-10, the owner at the stand, commit `caaa60e`. Report: #405, with
 the raw excerpts; the folder stays in `local/surveys/nikon-ti2/session3/`
 and `local/scans/2026-11-10/`. The sample was session 2's 24-well plate,
-a **Greiner** with a standard plastic bottom (reference not read), holding
-debris and no cells. The 4×, 10× and 40× were used, the lever at 1.0×,
+a **Greiner 24 Well SensoPlate with a glass bottom** (662892 / 662896),
+holding debris and no cells. It was called "standard plastic" at the stand,
+a slip the owner corrected on 2026-11-11 (#402). The 4×, 10× and 40× were used, the lever at 1.0×,
 the Prime 95B on the left port (`L100`).
 
 ### Z, the offset and the turns
@@ -742,7 +747,7 @@ the Prime 95B on the left port (`L100`).
   1.7 µm over 1.4 mm) and through a 7.5 mm move inside a well (+2.1 µm).
   An engage at an offset already seen locked moved Z by −0.04 µm (D1).
 - The 40× (Plan Apo λD, working distance 0.17–0.25 mm) focused through the
-  plate's standard plastic bottom at Z 4005–4011 µm, 344 µm under the
+  plate's glass bottom at Z 4005–4011 µm, 344 µm under the
   4350 µm limit. The lab uses this plate at the 40×.
 
 ### The camera
