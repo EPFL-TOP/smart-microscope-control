@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import math
 import pickle
+import re
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -40,7 +41,7 @@ from smc.plugins.plate_walls.loop import (
     WellRefused,
 )
 from smc.plugins.plate_walls.plugin import PlateWallsParams, PlateWallsPlugin
-from smc.plugins.slots import PlateCheckResult
+from smc.plugins.slots import PlateCheckResult, WellRef
 from smc.plugins.slots.plate import WellPassedOver
 from smc.run import RunDocument, StageRecord, StageStatus
 from smc.testing.fixtures import SampleMicroscopeFactory
@@ -234,6 +235,9 @@ def _refusal(stand: Microscope, run_doc: Path, **params: Any) -> PluginRunError:
     assert raised.value.__context__ is None
     assert raised.value.__cause__ is None
     assert _stored(run_doc).status is StageStatus.failed
+    # A `WellRefused` never leaves `run`: the run document keeps `<Type>: <message>`, and a
+    # failure that ends the run is the plain error (m3 §33.4).
+    assert type(raised.value) is PluginRunError
     return raised.value
 
 
@@ -693,6 +697,69 @@ def test_refs_given_leave_the_old_behaviour_alone(
     assert refused.reason == (
         "give at least two wells in refs, each with the stage position where it was "
         "centred by eye"
+    )
+
+
+def test_a_lost_wall_with_refs_given_is_the_plain_refusal_it_always_was(
+    holder_stand: Stand, tmp_path: Path
+) -> None:
+    """The flag is the plugin's: with refs given a well is never passed over, and the shared loop raises the plain error the run document keeps as ``PluginRunError: ...``."""
+    stand, camera, blanks = holder_stand(_sample())
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    blanks.everything = True
+    refs = (
+        WellRef(well="A1", x_um=EXACT[0], y_um=EXACT[1]),
+        WellRef(well="H12", x_um=_estimate("H12")[0], y_um=_estimate("H12")[1]),
+    )
+
+    refused = _refused(stand, run_doc, refs)
+
+    assert type(refused) is PluginRunError
+    assert refused.reason.startswith("no wall found on A1's +X side in 17 frames")
+    assert (_stored(run_doc).error or "").startswith("PluginRunError: ")
+    # One well walked, the second never tried.
+    assert camera.snaps == FULL_WALK
+
+
+def test_a_residual_too_large_for_a_chosen_registration_says_to_run_it_again(
+    holder_stand: Stand, tmp_path: Path
+) -> None:
+    """Nobody recorded the wells, so the fit's refusal does not say to record one again (m3 §33.6)."""
+    stand, camera, _ = holder_stand(_sample())
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+
+    refused = _refusal(stand, run_doc, max_residual_um=0.001)
+
+    assert re.fullmatch(
+        r"[A-H]\d+ is 0 µm from where the other wells put it \(bound 0\.001 µm\): "
+        r"run it again, or check the plate type",
+        refused.reason,
+    )
+
+
+def test_fewer_wells_than_asked_for_want_of_room_say_so(
+    holder_stand: Stand, tmp_path: Path
+) -> None:
+    """Three asked, two candidates: E6 and E7 are the only wells whose walk the limits allow, and the line says that room, not the bound of tries, ended it."""
+    # By hand: a well keeps its walk when its centre ± 4 800 µm is inside the limits. The
+    # centres lie at x = -49 500 + 9 000 c and y = 31 500 - 9 000 r: x = -4 500 and 4 500
+    # (columns 6 and 7) are inside ±9 400 with room; y = -4 500 (row E) is inside
+    # (-9 300, 1 000) at its walls (-9 300 and 300), and y = 4 500 is not (9 300).
+    limits = ((-9400.0, 9400.0), (-9300.0, 1000.0))
+    stand, camera, _ = holder_stand(_sample(), limits=limits)
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+
+    result = _result(_choose(stand, run_doc, wells_to_measure=3, spare_wells=2))
+
+    assert [ref.well for ref in result.refs] == ["E6", "E7"]
+    assert result.assumed == (
+        CHOSEN_LINE + "E6, E7",
+        "2 of the 3 wells asked were measured: no other well keeps its walls inside the "
+        "stage's soft limits",
+        TWO_WELLS,
     )
 
 
