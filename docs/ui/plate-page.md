@@ -1134,7 +1134,11 @@ what was answered, never runs again a tool the step already ran to a usable resu
 a stopped scan rather than starting it afresh. STOP stops it before its next action (`Run the
 recipe stopped before <action>: STOP was pressed`); *Resume*, then *Run the recipe*, goes on.
 Live refuses the click (`live is running`): end it first. A plate needs a new run document: on
-one whose recipe is done, the click says so and writes nothing.
+one whose recipe is done, the click says so and writes nothing; on one that holds a stopped scan
+the recipe would put out of date before it reaches it (a scan of the bench), the click says so as
+*Run all that are left* does, and runs nothing: continue it or start it again on the Scan screen,
+or start the recipe on a new run document. A run document another program holds for a moment
+ends the click with its words (`Run the recipe: run document: ...`); press again.
 
 **What it needs**: the profile's `[recipe]` with `register_objective` and `scan_objective` (the
 turret's labels; the Ti2-E's are its 10× and 40×), the profile's `[holder] plate_centre_xy_um`,
