@@ -124,7 +124,8 @@ def scrub_document(document: RunDocument) -> tuple[RunDocument, tuple[str, ...]]
     document before it is returned, so a scrub that broke the document fails
     here and not in the reader. The pointers go into the manifest, in the
     order of the file: the stages as it has them, and in a record ``params``,
-    ``result``, ``checkpoint`` then ``error``.
+    ``result``, ``checkpoint`` then ``error``; then the texts of the recipe's
+    timeline, in the order of its events.
     """
     dumped = document.model_dump(mode="json")
     pointers: list[str] = []
@@ -134,4 +135,13 @@ def scrub_document(document: RunDocument) -> tuple[RunDocument, tuple[str, ...]]
                 record[field] = _walk(
                     record[field], ["stages", str(stage), field], pointers
                 )
+    # The recipe's timeline after the stages (m5 §28.3): an event's text is a plugin's
+    # outcome, which can quote the run folder or a file it could not open. Its other
+    # fields are stamps, kinds and names.
+    timeline = dumped.get("recipe")
+    if timeline is not None:
+        for index, event in enumerate(timeline["events"]):
+            event["text"] = _walk(
+                event["text"], ["recipe", "events", str(index), "text"], pointers
+            )
     return RunDocument.model_validate(dumped), tuple(pointers)
