@@ -7,7 +7,8 @@
   (2026-10-28), §11.11 for #224 (2026-10-30); §12 for #205 (2026-10-28);
   §13 for #340 (2026-11-05); §8.11 D8 and §12.10's amendments for #407
   (2026-11-10); §11.12 for #221 (2026-11-14), §11.12.8 for #508 (2026-11-16);
-  §12.13 for #539 (2026-11-18); §14 for #628 (2026-12-02).
+  §12.13 for #539 (2026-11-18); §14 for #628 (2026-12-02); §15 for #776
+  (2026-12-04).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1, this document is the contract between issues that are
   built in parallel. Names, module paths and signatures below are fixed; an
@@ -5736,3 +5737,273 @@ DeviceType.State, ...)` through `FakeCore.demo_like(extra_devices=...)` or uses 
 - The 4×'s position.
 - Whether the Ti2-E moves anything else when its condenser turns (the DIC prism of the 40× slider, the
   analyzer in `FilterTurret2`).
+
+## 15. A turn that lowers Z first and brings the new objective back to its plane (#776)
+
+At session 7 (#737) every turn of the objective went through a console line first, `smc autofocus
+disengage && smc z move 3695 && smc objective set … --confirm`, because the page's *Change
+objective* turns at whatever Z the stand stands at. The owner's direction (#733) is a set-up with no
+console. This section puts the lowering into the layer's turn, so that every caller gets it (the
+CLI, the page, the recipe of #772, `objective-offsets`), and has the drive keep the new objective
+under the registration's focus where #731's check would refuse a plane above it. It moves Z toward
+the sample only as far as the stand itself would have moved it.
+
+### 15.1 What is known
+
+- **A Ti2-E turn takes Z down to 500 µm and back inside the call, whatever the start**, then adds
+  its own step per objective (§13.1; session 3, #401, from starts of 561 to 4195 µm, without a
+  plate): +8.7 µm for the 4×, −47.5 µm for the 40× from the 10×. Session 7 read −47.58, −50.02 and
+  −47.34 µm to the 40× and +47.32, +47.02 and +47.08 µm back (#737), from Z lowered by hand to 480,
+  3695 and 3697 µm before the turns.
+- **Where the 40× lands is where the stand puts it from the Z before the turn.** From a 10× focus
+  near 4195 µm that is about 4148 µm. The 40×'s plane of cells lay 23 to 130 µm under the 10×'s
+  focus at every visit, and the one plane seen above it held objects in suspension (m3 §29.1).
+- **The operator lowered Z to the 10×'s focus minus about 500 µm** before every turn of session 7,
+  and focused up by eye after it. Nothing smc reads says how close an objective may come to the
+  plate while the turret swings; the stand's own drop to 500 µm was read without a plate (§13.1).
+- **What a turn does today** (§8.3, §8.11, §14.5): the confirmation, the label, then one compound:
+  the autofocus switched off and left off, Z read, the turn, the wait until Z is still, a line
+  about what the stand did to Z, then the condenser.
+- **A Z move nested in that compound runs**, measured on 2026-12-04 on `test_mm_channels.ti2_core()`
+  with `[safety] stop_refused_by = ["focus"]` and `max_z_segment_um = 100.0`: one
+  `executor.compound` holding `ZStage.move_to_um(3700.0, keep_autofocus=False)`,
+  `ObjectiveTurret.select(FORTY, confirm=True)` and a second `move_to_um`, from 4195.0 µm with
+  `move_z_on_turn(FORTY, -47.5)`, sent five segments down to 3700.0, the turn, then five segments
+  up to 4147.5 µm, in that order in the fake's log; Z read 3652.5 µm after the turn. In dry run
+  `move_to_um(100.0)` returned 100.0 and Z still read 0.0.
+- **`ZStage.move_to_um`** checks the soft limits and no jog limit (an absolute move); with
+  `keep_autofocus=False` it neither suspends nor relocks.
+- **The plate's registration records its focus** (`PlateResult.focus_z_um`, under
+  `PlateResult.objective`, m3 §29.4), and `[focus_plane] glass_under_focus_of` says under which
+  objective's focus another objective's glass plane lies (m3 §29.3): the 40× under the 10× on the
+  Ti2-E. `scan` refuses a start above that focus (m3 §29.6).
+
+### 15.2 Decisions
+
+- **D1. The lowering is the layer's, inside the turn's compound.** A guard every caller gets and
+  none can skip, as the autofocus's switch-off (§8.3) and the condenser (§14.2 D3) are.
+  `ObjectiveTurret.select` keeps its signature and its return (the label read back).
+- **D2. The height is an absolute Z from the profile**, `[safety] turret_turn_z_um`, and Z is moved
+  to it only when it lies nearer the sample than that height. A turn never moves Z toward the sample
+  before the turret swings. Absolute, not a distance under Z: a height is safe whatever Z the turn
+  starts from, and it is what the owner checks at the stand. It needs `[safety] z_away_from_sample`:
+  which side is "nearer the sample" is seen at the stand, never guessed (#98). Omitted: no lowering,
+  and a turn is what it was before.
+  - Not chosen: *a distance under the Z before the turn* (the operator's "focus minus 500"): it is
+    safe only if Z was at a focus, which a turn from an unknown state cannot assume.
+  - Not chosen: *no lowering on the Ti2-E, since the stand drops to 500 µm itself*: that drop was
+    read without a plate, another stand need not drop at all, and the owner's checklist lowers by
+    hand today.
+- **D3. After the turn, Z goes back to the Z before the turn plus the stand's own step, as read on
+  this turn**: `z_before + (z_landed − z_lowered)`, where `z_lowered` is the read after the lowering
+  and `z_landed` the read once Z is still after the turn (§8.11 D2). That is where the stand alone
+  would have put the new objective, so the guard never brings it nearer the sample than a turn
+  without it. It is the stand's correction measured where it happens, not an offset from a record:
+  §13.2's "the layer applies no Z offset" holds. A stand that moves no Z on a turn has a step of 0,
+  and Z goes back to `z_before`.
+  - Not chosen: *the profile's parfocal steps*. The Ti2-E's are in comments only (+8.7, −47.5 µm),
+    `[objectives.offsets] z_offset_um` is written by no tool (`objective-offsets` measures no Z), and
+    the step read on the turn is the measurement itself: measured beats assumed.
+  - Bound: a step larger than `MAX_Z_OFFSET_UM` (500 µm, §13.3) is not an objective's step (a read
+    of the stand's escape, FM-195, or another fault): Z is left where it is, low.
+- **D4. Z goes back only after a turn that reached its label, with Z still, and after the
+  condenser.** A failure on the way (Z not read after the turn, Z still changing at the bound, the
+  turret reading another label, the condenser raising) leaves Z at the lowered height plus whatever
+  the stand did, away from the sample: a restore never runs after a failure (FM-88). The order in
+  the compound: switch-off, read Z, lower, turn, wait until still (and its line), the condenser,
+  the move back.
+- **D5. Z not brought back is an error of its own, raised after the turret turned.**
+  `TurnZNotRestoredError(HardwareError)` carries the objective read back and the Z read last; its
+  text says the turret turned, Z was lowered, why it was not brought back, and where Z is. A caller
+  that turns and goes on (`objective-offsets`) stops there, at a safe Z; the drive makes it a result
+  that is not reached. `MicroscopeHaltedError` and `MotionStoppedError` pass unchanged (FM-64).
+- **D6. Z that cannot be read before the turn, with a height set, refuses the turn.** Whether Z lies
+  above the height is not known, and a move "down" to it could be a rise. The autofocus has been
+  switched off by then (its line says so); nothing turned.
+- **D7. The drive caps the new objective at the registration's focus where the profile puts its
+  glass plane under it** (m3 §29): after the turn, when the caller passes a ceiling, the objective
+  reads the label asked, `z_away_from_sample` is `"decreasing"` and Z reads above the ceiling, one
+  `ZStage.move_to_um(ceiling)` moves it down. Downward only, so always away from the sample; outside
+  the layer, because the plate is the run document's, not the stand's. A turn then never leaves the
+  40× where `scan`'s start check would refuse it.
+  - The ceiling applies to an objective whose `[focus_plane]` reference is the plate's objective,
+    never to the plate's own objective (a turn back to the 10× is not capped): the relation and the
+    plate field of `start_plane` (m3 §29.5).
+  - Not chosen: *Z to the registration's focus plus a step*: the 40×'s plane lay 23 to 130 µm under
+    the 10×'s focus (FM-207), so any such target is a guess; the ceiling is a fact of its sign only.
+  - Not chosen: *the ceiling in the layer, through a keyword of `select`*: every implementation of
+    `ObjectiveTurret` in the tests would change, and the plate is not the layer's.
+- **D8. Dry run says what it would do, reading Z and sending nothing.** The layer logs one line; the
+  drive reads Z (a read, allowed in dry run) and its text names the height, the move back and the
+  ceiling.
+- **D9. The Ti2-E's height is 3700.0 µm, chosen** from session 7's console lines (3695 and 3697 µm:
+  the 10×'s focus on the Greiner 24-well minus 500 µm), inside its soft limits [10, 4350]. For the
+  owner to confirm at the next visit, with the clearance checked under the 40× (§15.9).
+
+### 15.3 Profile — `profile.py`
+
+```toml
+[safety]
+# turret_turn_z_um = 3700.0  # Z is lowered to this before the objective turret turns, when it lies nearer the sample; needs z_away_from_sample (m2 §15)
+```
+
+`SafetySection` gains, after `turret_requires_confirm`, the field `turret_turn_z_um: float | None =
+None` (comment: "Z the focus drive is lowered to before the objective turret turns, when Z lies
+nearer the sample than it; None: Z is not moved for a turn (m2 §15).") and the method
+`turn_z_for(self, z_um: float) -> float | None`.
+
+Validation, each a `ValueError` naming the key, as the other `[safety]` keys are:
+- a boolean is refused (`_no_boolean`); the value is finite;
+- with `z_soft_limits_um` set, it lies inside them: `turret_turn_z_um <v> lies outside
+  z_soft_limits_um [<lo>, <hi>]: a turn could not lower Z to it`;
+- `z_away_from_sample` is set: `turret_turn_z_um needs [safety] z_away_from_sample: which side of
+  the height is nearer the sample is seen at the stand, never guessed (#98)`.
+
+`turn_z_for(z_um)` returns `turret_turn_z_um` when it is set and `z_um` lies nearer the sample than
+it (`z_um > turret_turn_z_um` with `"decreasing"`, `z_um < turret_turn_z_um` with `"increasing"`),
+else `None` (no key, or Z at or past the height). Pure, reads the profile only; the layer and the
+drive both call it, so the two never disagree. A `z_um` that is not finite is a `ValueError`
+(FM-104).
+
+`Profile.demo()` and `profiles/demo.toml` stay equal: the demo sets no height; `demo.toml` and
+`profiles/README.md` carry the commented line, and the README's table gains the key.
+`profiles/nikon-ti2.toml` gains, after `turret_requires_confirm`, `turret_turn_z_um = 3700.0` with
+D9's provenance in its comment.
+
+### 15.4 Errors — `errors.py`
+
+`TurnZNotRestoredError(HardwareError)`: "The turret turned; Z, lowered for the turn, was not brought
+back (m2 §15)." Its `__init__(self, message: str, *, objective: str, z_um: float | None)` keeps
+`objective` (the label read back) and `z_um` (the last Z read, `None` when none could be) as
+attributes. It joins `__all__` and `smc.hardware`'s exports.
+
+### 15.5 The turn — `MMObjectiveTurret`
+
+`__init__` gains the keywords `turn_z_um: float | None = None` (the profile's height, a plain number)
+and `turn_z_for: Callable[[float], float | None] = lambda z_um: None` (the profile section's bound
+method, FM-92, as `offset_of`); `_build` passes `self.profile.safety.turret_turn_z_um` and
+`self.profile.safety.turn_z_for`. §14.5's compound becomes, for a turn that is sent (not `already
+at`):
+
+1. The switch-off, then `z_before` (both unchanged).
+2. **New**, when the stand has a focus drive and `turn_z_um` is set:
+   - `z_before` is `None`: `HardwareError` `objective_turret: not turned to '<label>': Z could not be
+     read before the turn, and the profile's [safety] turret_turn_z_um lowers it to <h> µm first;
+     nothing turned` (the read's WARNING has the cause; D6).
+   - `h = turn_z_for(z_before)` is not `None`: `ZStage.move_to_um(h, keep_autofocus=False)`, a
+     nested action; INFO `objective_turret: Z lowered from <z_before> to <h> µm before the turn
+     ([safety] turret_turn_z_um)`; `z_lowered` is the read after it. A `HardwareError` of that move
+     (neither halted nor stopped, which pass) becomes `HardwareError` `objective_turret: not turned
+     to '<label>': Z could not be lowered to <h> µm first (<cause>); nothing turned`, raised outside
+     the `except` (FM-98).
+3. The turn, the wait until Z is still and its line (unchanged; the line then says what the stand
+   did from `z_lowered`).
+4. The condenser (unchanged, §14.5).
+5. **New**, only when step 2 lowered — the move back (D3, D4), in this order:
+   - the objective reads another label than `label`: WARNING `objective_turret: Z is left at <z> µm,
+     where the turn left it: the objective reads '<read>', not '<label>'`; no move, and the label is
+     returned as before (the drive already says `although`);
+   - `z_landed` is `None` (`_settle_z` returned `None`: not read, still changing at the bound, or
+     halted): `TurnZNotRestoredError`, reason `Z could not be read once still after the turn`;
+   - `abs(z_landed - z_lowered) > MAX_Z_OFFSET_UM`: `TurnZNotRestoredError`, reason `the stand moved
+     Z by <+d> µm on the turn, more than an objective's step (500 µm)`;
+   - else `target = z_before + (z_landed - z_lowered)` and `ZStage.move_to_um(target,
+     keep_autofocus=False)`, then INFO `objective_turret: Z brought back to <z> µm: <z_before> µm
+     before the turn plus the stand's own step of <+d> µm`. A `HardwareError` of that move (a soft
+     limit's `SafetyRefusedError` included; neither halted nor stopped) becomes
+     `TurnZNotRestoredError`, reason `the move to <target> µm failed: <cause>`.
+
+   The text of `TurnZNotRestoredError`: `objective_turret: turned to '<read>'; Z was lowered to <h>
+   µm for the turn and not brought back (<reason>): Z reads <z> µm, away from the sample; focus up
+   from there` (`Z could not be read` in place of `Z reads <z> µm` when it cannot be). Z values are
+   written with two decimals.
+
+In dry run nothing is read around the turn, as before, and step 2 logs, in place of a move, INFO
+`[dry-run] objective_turret: would lower Z to <h> µm before the turn where it lies nearer the
+sample, and bring it back by the stand's own step after it` when `turn_z_um` is set.
+
+### 15.6 The ceiling — `smc/plugins/objectives.py`
+
+Pure, beside `start_plane` (m3 §29.5): a frozen dataclass `TurnCeiling` with `z_um: float` (the Z
+`plate-walls` ran at) and `objective: str` (the plate's objective, under whose focus it was read),
+and
+
+```python
+def turn_ceiling(
+    under_focus_of: Mapping[str, str], plate: PlateResult | None, objective: str
+) -> TurnCeiling | None: ...
+```
+
+It returns `TurnCeiling(plate.focus_z_um, plate.objective)` when `plate` is not `None`,
+`under_focus_of.get(objective)` is `plate.objective` (not `None`), and `plate.focus_z_um` is a
+finite number; else `None`. It never raises.
+
+### 15.7 Drive, CLI and the page — `drive.py`, `cli.py`, `ui/controller.py`
+
+`set_objective(microscope, label, *, confirm, ceiling: TurnCeiling | None = None) -> DriveResult`
+(`TurnCeiling` imported under `TYPE_CHECKING`). The module docstring's "one capability call" gains
+its exception: a turn may add one move of Z down to the ceiling (D7).
+
+- **Reads**: `z_before` as today, and now in dry run too when the profile sets a height or a ceiling
+  is given (a read; a failed read in dry run drops the Z words). `lowered` is
+  `microscope.profile.safety.turn_z_for(z_before)` when `z_before` is not `None`.
+- **`TurnZNotRestoredError`** from `select` is caught: `DriveResult(<its text without the
+  "objective_turret: " prefix>, reached=False)`, nothing more read. Every other exception passes as
+  today.
+- **The Z clause**, after the turn (`z_mid` is today's after-read):
+  - lowered: `; Z went down to <h> µm for the turn and came back by the stand's own step: from
+    <z_before> to <z_mid> µm (<+d> µm)`;
+  - not lowered: today's `_z_clause`.
+- **The ceiling clause**, right after, only when `ceiling` is given and the objective reads `label`:
+  - `z_away_from_sample` is not `"decreasing"`: `; not checked against the registration's focus:
+    [safety] z_away_from_sample is not "decreasing"`;
+  - `z_mid` is `None`: `; not checked against the registration's focus under '<R>': Z could not be
+    read`;
+  - `z_mid > ceiling.z_um`: `ZStage.move_to_um(ceiling.z_um, keep_autofocus=False)`, then `; then
+    down to <z> µm, the registration's focus under '<R>': the profile's [focus_plane] puts the glass
+    plane under '<label>' under it`. A `HardwareError` of that move (neither halted nor stopped):
+    `; not lowered to the registration's focus under '<R>' (<c> µm): <cause>` and `reached=False`
+    (`scan` would refuse that plane);
+  - otherwise: `; at or under the registration's focus under '<R>' (<c> µm)`.
+- The offset and condenser clauses follow, unchanged.
+- **Dry run**: `[dry-run] would lower Z from <z> to <h> µm, turn to '<label>' and bring Z back by
+  the stand's own step` when it would lower, else today's `[dry-run] would turn to '<label>'`; then
+  `, no higher than <c> µm (the registration's focus under '<R>')` when a ceiling applies; then the
+  condenser's words and `; the turret is at '<current>'` as §14.8 has them. Example: `[dry-run] would
+  lower Z from 4195.00 to 3700.00 µm, turn to '3-Plan Apo LmbdD0.25 40x' and bring Z back by the
+  stand's own step, no higher than 4195.02 µm (the registration's focus under '2-Plan Fluor 10x')
+  and set the condenser to '7-N2'; the turret is at '2-Plan Fluor 10x', the condenser at '2-Ph1'`.
+- **CLI**: `smc objective set` passes no ceiling (it has no run document). Its help gains: "Where
+  the profile sets [safety] turret_turn_z_um, Z goes down to it before the turn and comes back by
+  the stand's own step after it."
+- **The page**: `PlatePage.objective` (`ui/controller.py`) passes `ceiling=turn_ceiling(<the stand's
+  profile>.focus_plane.glass_under_focus_of, self._registered_plate(self._document()[0]), label)`.
+  Its outcome is the drive's text. The confirmation's words are unchanged (the tool's page, #782,
+  words its own).
+- **The recipe (#772)** turns through `set_objective` with the same ceiling; whichever of #772 and
+  #776 is merged second wires it.
+
+### 15.8 Tests
+
+- `tests/unit/test_profile_turret_turn_z.py` (new): the key loads; each refusal of §15.3;
+  `turn_z_for` on each side, at the height, in each direction, with no key; `nikon-ti2.toml` loads
+  with 3700.0.
+- `tests/unit/test_mm_objective_turret.py`: the order in the fake's log; no lowering at or under the
+  height; each branch of §15.5 step 5 with its whole text (FM-45); an unreadable Z before the turn
+  refuses with nothing turned; a failed lowering turns nothing; halted and stopped pass; dry run
+  sends nothing and logs its line; a profile with segments (the measured case of §15.1).
+- `tests/unit/test_objective_turn_ceiling.py` (new): `turn_ceiling`'s cases.
+- `tests/unit/test_drive.py`: §15.7's texts, each clause, dry run, the caught error.
+- `tests/test_objective_turn_z_demo.py` (new): on `demo_core` with the demo profile given a height
+  and `z_away_from_sample`, a turn through the page's controller lowers Z and brings it back (the
+  demo moves no Z on a turn: a step of 0), and a registered plate with a focus caps it.
+
+### 15.9 Not verified
+
+- That 3700 µm clears the 40× under a loaded plate while the turret swings, on the Greiner 24-well
+  and on a glass-bottom dish (a `/hardware-session` step: a turn 10× → 40× → 10× from each plate's
+  10× focus through the page, reading the drive's text and `smc z get` after each).
+- The time a turn costs with the lowering: about 500 µm down and back in segments of 100 µm
+  (`max_z_segment_um`), on top of the stand's 1-4 s.
+- That the stand's step read on a turn from 3700 µm equals the one from a focus (session 3 read it
+  from 561 to 4195 µm, without a plate; session 7's turns from 3695 and 3697 µm agree).
