@@ -51,7 +51,11 @@ In this order:
    checks and checkpoint, the frames handed to the page and the fields that failed are not
    in it: the scan step's time is longer by that much.* A scan that did not record it (a
    dry run, a scan written before it existed) has no such section, and its page is
-   written as before. The well names are escaped like every text of a record.
+   written as before. A scan stopped under an smc that did not record the time of a field
+   and resumed under one that does has frames with no timing: they are in no row, the
+   *Fields* cell of their well reads `3 of 4` (and *All wells*'s `7 of 12`), and the note
+   adds how many of the scan's frames carry none. The well names are escaped like every
+   text of a record.
 4. **A plate map per class.** Every well of the plate in stage µm with A1 at the top
    left, whatever the plate's rotation. A scanned well is filled on **one scale per
    class**, white to the class's colour, linear from 0 to the largest density of
