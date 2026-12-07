@@ -10471,7 +10471,8 @@ def append_recipe_event(
 ```
 
 - A `how` on another kind than `ended`, or none on `ended`, is a `ValidationError`; so is a naive `utc`
-  (FM-125). `text` is cut to 600 characters with `…` by the writer, never refused.
+  (FM-125). `text` is cut to 600 characters by the writer, never refused: a longer one keeps its first
+  characters and its last words with ` … ` between them (§28.11, #822; until then the cut was at its end).
 - `append_recipe_event` loads the document (`load_or_new`), refuses a timeline of another recipe or version
   with `RunDocumentError(path, "this run document holds the timeline of <recipe> v<version>")`, appends, and
   writes as `write_stage` does (atomically, FM-38). It returns what it wrote.
@@ -10674,7 +10675,8 @@ On `main` `6b3f00c`, read in the code and measured with the main `.venv` on this
   drive's commanded outcome. **The one thing to do goes first** (#813): the timeline cuts an event's text at
   its end (600 characters, §28.3) and the Ti2-E's refusal of an engage at an unseen offset is about 598
   characters, so with the thing to do after it the cut kept the refusal and lost the thing to do; first, the
-  cut drops the end of the stand's words, and the strip, which is not cut, loses nothing. Not chosen: *a
+  cut drops the middle of the stand's words (§28.11 D25: the cut keeps both ends, so the layer's own advice
+  at the end of a long text survives too), and the strip, which is not cut, loses nothing. Not chosen: *a
   higher cut for an `ended` event* (a second bound beside the page's card bound of §2.4), and *the refusal's
   first sentence only* (it drops the layer's own advice from the strip, and splits free text on a full stop).
 - **D14. A dry run ends after the map** (`dry_run_ends_after="map"`): a dry-run scan writes no frame, so no
@@ -11060,6 +11062,84 @@ takes what the step made when the step's own check refused it.
 
 **Not verified (for the owner)**: at the Ti2-E, a STOP in the map's 10× scan, *Resume* and the next click: the lock
 in the first well clicked at the operator's offset, and the scan continued under it.
+
+### 28.11 The timeline's cut keeps both ends of a long text (#822)
+
+Fixed by #822's plan (`/feature` session, 2026-12-07). #820 put the engage's own next action first, so the
+timeline's cut at the end of a text (§28.3) no longer loses it. A text that is the layer's own and ends with its
+one thing to do cannot be put first by the page, and the cut dropped exactly that.
+
+#### 28.11.1 What is known (2026-12-07, on `main` `c88d660`)
+
+- **The engage check's `HardwareError` loses its advice** (measured with the layer's own template, `mm.py`'s
+  `autofocus <label>: not engaged: <reason>; it was on and searching, and it could not be switched off
+  (<cause>); it may still move Z: stop() and check the stand, then resume()`, the Ti2-E's reason for an
+  offset not seen locked of 440 characters, `_one_line`, and `_recipe_engage`'s prefix
+  `autofocus engage: HardwareError:` in front): 536 characters with no cause, 596 with a cause of 60,
+  **636 with a cause of 100** (a Micro-Manager timeout), 696 with 160. The page says its tail
+  `; it may still move Z: press STOP and check the stand, then press Resume`; the old cut kept the first 599
+  characters and dropped it from the run document, while the strip, which is not cut, showed it. The longest
+  advice that `page_words` says is 95 characters (`_LAYER_PHRASES`).
+- **Nothing reads an event's `text` but people and the scrub** (read in `src/smc/recipes`, `src/smc/ui`,
+  `src/smc/data`, `scripts/dev`): `recipe_times.py` reads stamps, kinds, steps and `how`. A hardware session
+  reads the texts in the run document.
+- **The scrub finds a path only where it starts** (`smc.data.scrub`, FM-259): `_INSIDE` takes a POSIX path at a
+  `/` that does not follow a word character, so `ab/alice/run1/x.json` is left alone. An end cut keeps a prefix,
+  which always starts a path where the path started; a tail that opens inside a path component would not.
+
+#### 28.11.2 Decisions
+
+- **D25. The cut keeps both ends.** A text of at most `RECIPE_TEXT_CHARS` (600) is kept as it is. A longer
+  one is cut to `<head> … <tail>`:
+  - `tail` is the last `RECIPE_TEXT_TAIL_CHARS` (200) characters **from the first word that starts in them**:
+    the fragment of a word that the window opens in is left out (a path that starts in the removed middle and
+    continues in the tail would otherwise open with a piece the scrub does not find, and leave an account name in
+    a run document that goes to the lab's share and a collaborator's laptop);
+  - `head` is the first `RECIPE_TEXT_CHARS - 3 - RECIPE_TEXT_TAIL_CHARS` (397) characters, the blank at its
+    end taken off; the marker is a blank, an ellipsis and a blank, so that the head's last word and the tail's
+    first never join into one token;
+  - the whole is at most 600 characters. A text with no blank in its last 200 characters (one long path) has no
+    tail worth keeping: it is cut at its end, `text[:599] + "…"`, as before.
+  - 200 for the tail because the longest advice is 95 characters and the cause it follows about 100; 397 for
+    the head because it holds the one thing to do that D13 puts first (about 130 characters) and the start of
+    the layer's words. The marker is the cut's only visible trace in the run document, and the strip is not cut.
+  - Not chosen: *a second bound for `ended` events* (D13's reason, and every text a plugin writes would grow the
+    run document that the share and the scrub carry), *a tail of the last sentence* (it splits free text on a full
+    stop), and *the page putting the advice first* (it cannot: the text is the layer's own).
+- **No `SCHEMA_VERSION` bump**: no field changes, and a document written with the old cut loads as it did.
+
+#### 28.11.3 Interface
+
+`smc/run/document.py` (and `smc.run`, which exports the constant):
+
+```python
+RECIPE_TEXT_TAIL_CHARS = 200
+
+
+def _cut_text(text: str) -> str: ...
+```
+
+`append_recipe_event` puts the event's text on one line and passes it through `_cut_text`; nothing else of §28.3
+changes.
+
+#### 28.11.4 Tests
+
+- `tests/unit/test_run_document.py` (edit): a text over the bound keeps its first 397 characters and its last
+  words, holds ` … `, and is at most 600 (601, 700 and 5000 characters); one of exactly 600 is not cut; the tail
+  starts at a word; a text with no blank in its last 200 is cut at its end.
+- `tests/unit/test_dataset_scrub.py` (edit): a path that the tail's window starts inside leaves no account name
+  after `append_recipe_event` and `scrub_document`.
+- `tests/unit/test_plate_page_recipe.py` (edit): the engage's `HardwareError` with a cause of 100 characters
+  keeps `check the stand, then press Resume` in the event of the action and in the step's, and the strip is whole.
+- `tests/test_dev_recipe_times.py` (edit): a timeline with a cut text is read as before.
+
+**Failure modes**: FM-205 (its *Open* line is closed here), FM-38, FM-107, FM-259.
+
+#### 28.11.5 What this does not do
+
+- It does not change the card's, the strip's or any plugin's bound, or the order of the engage's words (D13).
+- It does not read a run document of a real stand: the cut was checked on the layer's template, not on a text a
+  stand wrote.
 
 ## 29. The stand session out of the page's controller (#780)
 
