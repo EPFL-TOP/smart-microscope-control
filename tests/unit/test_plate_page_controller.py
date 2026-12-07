@@ -4840,8 +4840,10 @@ def test_a_live_frame_of_the_wrong_shape_ends_live_and_keeps_the_last_good_frame
 
 
 def test_a_live_whose_camera_fails_keeps_no_exception(
-    page: PlatePage, fake_microscope: Microscope
+    page: PlatePage, fake_microscope: Microscope, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The snap is tried again three times (m5 §5.1, #843): four errors, none kept.
+    monkeypatch.setattr(session_module, "LIVE_RETRY_WAIT_S", 0.0)
     raised: list[weakref.ref[BaseException]] = []
 
     def failing() -> HardwareError:
@@ -4854,11 +4856,12 @@ def test_a_live_whose_camera_fails_keeps_no_exception(
     try:
         page.live(True)
         assert page.join(10.0)
-        assert len(raised) == 1
+        assert len(raised) == 4
         # Dead without the cyclic collector: nothing the page holds reaches it (FM-98).
-        assert raised[0]() is None
+        assert [error() for error in raised] == [None] * 4
         assert page.status().outcome == (
-            "live ended after 0 frames: HardwareError: the camera timed out after 5 s"
+            "live ended after 0 frames: HardwareError: the camera timed out after 5 s "
+            "(the snap failed 4 times in a row)"
         )
         assert page.frame() is None
         assert page.status().running is None

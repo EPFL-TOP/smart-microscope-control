@@ -1538,8 +1538,15 @@ a stale *End live* after a camera fault, with no live running, ends nothing and 
 new live (if another tab has started a live since, it ends that one: live belongs to the
 page, not to a tab). **STOP**
 ends it **and halts the stand**, as it halts a run (`live told to stop; stopped: the
-stand is halted (Resume clears the halt)`). A frame that fails, or that is not 2-D `uint8` or `uint16`, ends
-live with `live ended after <n> frames: <why>`, and the last good frame stays. Live is
+stand is halted (Resume clears the halt)`). A frame that is not 2-D `uint8` or `uint16`, or that fails
+because the stand refuses (halted, a stage still moving, the camera held by a call that hangs), ends
+live with `live ended after <n> frames: <why>`, and the last good frame stays. **A snap that fails
+because the camera's device faults** (the Ti2-E's lamp error -9, five times in two minutes in session 8)
+is tried again, up to three times in a row and half a second apart (both figures are assumed, not
+measured): the line under the strip reads `live: <n> frames; the camera failed, trying again (1 of 3)`,
+the log has one WARNING per failed snap with the fault's text, and live goes on at the next good
+frame. The fourth failure in a row ends it with `live ended after <n> frames: <why> (the snap failed 4
+times in a row)`. STOP and *End live* end the wait at once. Live is
 disabled with `this stand has no Camera` when the stand has none, and while another
 activity goes. **A closed or reloaded tab does not end live**: the page belongs to the
 server, so a live view with no tab open keeps the camera taking frames until STOP,

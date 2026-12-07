@@ -434,9 +434,34 @@ class PlatePage:
 - **Its outcome** (§6.3 adds what the last drive action and a switch-off at the
   end say after it): ended by its event (`live(False)`, STOP, `close()`): `live
   ended: <n> frames in <s:.1f> s` (the rate the owner reads at a stand); a
-  frame that fails ends it: `live ended after <n> frames: <text>`; the last
-  good frame stays `frame()`. A live while the stand is halted ends at its
-  first frame with the facade's refusal, as a snap does.
+  frame that fails ends it: `live ended after <n> frames: <text>` (after the
+  tries below for a device fault); the last good frame stays `frame()`. A live
+  while the stand is halted ends at its first frame with the facade's refusal,
+  as a snap does.
+- **A snap that fails with a device fault is tried again** (#843). At the Ti2-E
+  (session 8) the lamp's error -9 (`HardwareError: camera: snapImage() failed
+  (Error in device "DiaLamp": ... (-9))`) ended live five times in about two
+  minutes, and the next snap worked; a scan already tolerates failed fields
+  (`max_failed_in_row`). `_take_frame` returns the text of a **bare**
+  `HardwareError` (what the fault translator raises for a core's `RuntimeError`)
+  as a private `str` subclass, `_DeviceFault`, so that its answer is still `Frame
+  | str`; the loop tries that failure again up to `LIVE_SNAP_RETRIES = 3` times
+  in a row, `LIVE_RETRY_WAIT_S = 0.5` apart, **both assumed** (nothing says how
+  long a fault lasts; the log of the next live at the stand does). Each failed
+  snap is one WARNING on `smc.ui.session` (`live: the snap failed after <n>
+  frames (try <k> of 3): <text>`: a frame never logs, FM-148, and a failure is at
+  most four lines in a row) and the run line reads `live: <n> frames; the camera
+  failed, trying again (<k> of 3)` until a good frame, which also starts the
+  count again. The wait is on live's event, so STOP and End live end it at once
+  (FM-83), and the next turn of the loop takes a waiting drive action as between
+  two frames: live goes on, and an action is dropped, or a switch-off run, only
+  when live ends (FM-88, FM-180). No new series (§24.4): nothing moved. The
+  fourth failure in a row ends live with `live ended after <n> frames: <text>
+  (the snap failed 4 times in a row)`. **Every other failure ends live at the
+  first one, as before**: a halt, a lock held by a hung driver (FM-15, a second
+  snap would wait as long again), a stage still moving, a missing camera, a
+  frame of the wrong shape. A camera that fails every other frame is not ended by
+  the count (a good frame resets it); its log has one line per failure.
 
 ### 5.2 How live gives way
 

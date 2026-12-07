@@ -199,6 +199,8 @@ __all__ = [
     "JOG_WALL_MARGIN_UM",
     "LIVE_FINISH_TIMEOUT_S",
     "LIVE_PERIOD_S",
+    "LIVE_RETRY_WAIT_S",
+    "LIVE_SNAP_RETRIES",
     "NO_PAGE",
     "PAGE_PARAMS",
     "CalibrationRead",
@@ -303,6 +305,18 @@ _WAIT_SLICE_S = 0.1
 #: A live view takes a frame at most once in this many seconds: the cap is a period,
 #: so a camera slower than 10 frames a second runs at its own rate (m5 §5.1).
 LIVE_PERIOD_S = 0.1
+
+#: A snap that fails with a device fault is tried again this many times in a row before live
+#: ends with its error (m5 §5.1, #843): at the Ti2-E the lamp's error -9 ended live five times
+#: in two minutes and the next snap worked. **Assumed**, not measured: the log lines of the
+#: next live at the stand say whether three cover its faults. A scan's own figure is
+#: ``max_failed_in_row``. A good frame starts the count again.
+LIVE_SNAP_RETRIES = 3
+
+#: How long live waits, on its event, before it tries a failed snap again (m5 §5.1, #843);
+#: STOP and End live end the wait at once. **Assumed**: the faults came back to back for two
+#: minutes and then not for twenty-five, and nothing says how long one lasts.
+LIVE_RETRY_WAIT_S = 0.5
 
 #: How long a counting scan waits, after the scan's stage, for the frames still waiting to
 #: be detected (m5 §27.2 D3), **chosen**: the backlog holds at most 64 Prime 95B frames, 54 s
@@ -972,6 +986,20 @@ def _light_lacks_text(light: LightSource, on: bool | None) -> str | None:
     if on is None:
         return f"the light source {light.device()} has no on/off that smc knows"
     return None
+
+
+class _DeviceFault(str):
+    """The text of a frame that failed on a device fault, which live tries again (m5 §5.1, #843).
+
+    A ``str`` so that ``_take_frame`` keeps its ``Frame | str`` answer and whoever wraps it
+    (a test) keeps working; the class is the only thing it adds, and it holds no exception
+    (FM-98). It is given for a **bare** ``HardwareError`` alone, what the fault translator
+    raises for a core's ``RuntimeError`` (the lamp's error -9 at the Ti2-E): a halt, a lock
+    held by a hung driver (FM-15), a stage still moving and a missing camera are the layer's
+    answers, and a second snap would say the same.
+    """
+
+    __slots__ = ()
 
 
 def _then(text: str, last: str | None) -> str:
@@ -3367,7 +3395,8 @@ class StandSession:
         At the top of each turn, before the frame, the worker takes the drive action
         that waits (m5 §6.3) and runs it outside the lock: one thread on the
         devices, and the next frame shows where it went. A drive action that fails
-        is its outcome, and live goes on; only a frame that fails ends live.
+        is its outcome, and live goes on; only a frame that fails, after the tries
+        ``_live_frames`` gives a device fault, ends live.
         Whatever ends the loop, the event is set **first**, then the action still
         waiting is taken under the lock: a failed frame ends the loop without the
         event, and a ``_drive`` that took the lock after the drop would otherwise
@@ -3434,10 +3463,21 @@ class StandSession:
         Every frame carries a series number (m5 §24.4): a new one at the start and
         right after each action this loop ran, so that a view's mean never blends
         the frames before a move with the ones after it. The switch-off ``_live``
-        runs when the loop has ended takes none: no frame follows it.
+        runs when the loop has ended takes none: no frame follows it. A failed snap
+        takes none either: nothing moved, and the frames around it are one view.
+
+        A snap that fails with a device fault (``_DeviceFault``) is tried again, up to
+        ``LIVE_SNAP_RETRIES`` times in a row, ``LIVE_RETRY_WAIT_S`` apart (#843: the
+        lamp's error -9 ended live five times in two minutes at the Ti2-E, and the next
+        snap worked). Each failure is one WARNING with its text, and the run line says
+        it. The wait is on ``event``, so STOP and End live end it at once; the next
+        turn of the loop takes a waiting drive action, as between two frames. A good
+        frame starts the count again. Any other failure, and the last of the tries,
+        ends live with the error.
         """
         started = time.monotonic()
         frames = 0
+        failed_in_row = 0
         last: str | None = None
         series = self._next_series()
         while not event.is_set():
@@ -3460,20 +3500,58 @@ class StandSession:
                     break
             taken = self._take_frame(series=series)
             if isinstance(taken, str):
-                return _then(f"live ended after {frames} frames: {taken}", last)
-            frames += 1
-            # Not on the progress queue: its only reader is a session's tick, and a
-            # live view outlives every session, so with no tab open it would grow by
-            # ten items a second for as long as the camera runs. The latest count is
-            # all ``status()`` ever keeps of a queue.
-            with self._lock:
-                self._progress = Progress(
-                    plugin="live", done=frames, total=None, message="frames"
+                if not isinstance(taken, _DeviceFault):
+                    return _then(f"live ended after {frames} frames: {taken}", last)
+                if failed_in_row >= LIVE_SNAP_RETRIES:
+                    # With no tries at all (a test's setting) there is no count to say.
+                    tries = (
+                        f" (the snap failed {failed_in_row + 1} times in a row)"
+                        if failed_in_row
+                        else ""
+                    )
+                    return _then(
+                        f"live ended after {frames} frames: {taken}{tries}", last
+                    )
+                failed_in_row += 1
+                # One line per failed snap, with the fault's own text: a frame never logs
+                # (FM-148), and a failure is at most four lines in a row.
+                log.warning(
+                    "live: the snap failed after %d frames (try %d of %d): %s",
+                    frames,
+                    failed_in_row,
+                    LIVE_SNAP_RETRIES,
+                    taken,
                 )
+                self._report_live(
+                    frames,
+                    f"frames; the camera failed, trying again "
+                    f"({failed_in_row} of {LIVE_SNAP_RETRIES})",
+                )
+                # On the event, so that STOP and End live end the wait at once (FM-83);
+                # the top of the loop then takes a waiting drive action, as between two
+                # frames: live goes on, and an action is dropped only when it ends.
+                event.wait(LIVE_RETRY_WAIT_S)
+                continue
+            frames += 1
+            failed_in_row = 0
+            self._report_live(frames, "frames")
             event.wait(max(0.0, LIVE_PERIOD_S - (time.monotonic() - began)))
         return _then(
             f"live ended: {frames} frames in {time.monotonic() - started:.1f} s", last
         )
+
+    def _report_live(self, frames: int, message: str) -> None:
+        """Live's line while it goes: ``live: <frames> <message>``.
+
+        Not on the progress queue: its only reader is a session's tick, and a live view
+        outlives every session, so with no tab open it would grow by ten items a second for
+        as long as the camera runs. The latest count is all ``status()`` ever keeps of a
+        queue.
+        """
+        with self._lock:
+            self._progress = Progress(
+                plugin="live", done=frames, total=None, message=message
+            )
 
     def _next_series(self) -> int:
         """The next series number for a live's frames (m5 §24.4); the lock is held for the integer only.
@@ -3547,7 +3625,8 @@ class StandSession:
                 )
                 self._frame = taken
         except Exception as exc:
-            return f"{type(exc).__name__}: {_one_line(exc)}"
+            text = f"{type(exc).__name__}: {_one_line(exc)}"
+            return _DeviceFault(text) if type(exc) is HardwareError else text
         return taken
 
     def jog_xy(
