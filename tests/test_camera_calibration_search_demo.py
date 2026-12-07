@@ -29,12 +29,19 @@ from smc.hardware import Microscope
 from smc.hardware.capabilities import XY, Camera, Limits, XYStage
 from smc.hardware.errors import HardwareError
 from smc.plugins import Progress, run_plugin
+from smc.plugins.api import RunContext
 from smc.plugins.camera_calibration import plugin as calibration_plugin
+from smc.plugins.camera_calibration.algorithm import (
+    MIN_RESPONSE,
+    measure_shift,
+    measure_shift_away_from_zero,
+)
 from smc.plugins.camera_calibration.plugin import (
     CameraCalibrationParams,
     CameraCalibrationPlugin,
     FieldRefused,
 )
+from smc.plugins.camera_calibration.search import scale_gap_pct
 from smc.plugins.errors import ParamsError, PluginRunError
 from smc.plugins.kept import read_kept
 from smc.plugins.params import parse_params
@@ -75,6 +82,7 @@ class _Stage:
         miss_um: float = 0.0,
         stop_after_move: tuple[int, threading.Event] | None = None,
         dead: bool = False,
+        short_move: tuple[int, float] | None = None,
     ) -> None:
         self._real = real
         self._fail_on_move = fail_on_move
@@ -82,6 +90,9 @@ class _Stage:
         # The numbered move lands ``miss_um`` further along X than it was sent.
         self._miss_move = miss_move
         self._miss_um = miss_um
+        # The numbered move goes only that share of the way from where the stage is,
+        # on both its axes: a stage whose Y scale is not its X scale (m3 §32.10).
+        self._short_move = short_move
         # The event is set once the numbered move has been made and has returned.
         self._stop_after_move = stop_after_move
         self._dead = dead
@@ -102,6 +113,13 @@ class _Stage:
             return self._real.position_um()
         if self.moves == self._miss_move:
             landed = self._real.move_to_um(x_um + self._miss_um, y_um)
+        elif self._short_move is not None and self.moves == self._short_move[0]:
+            here = self._real.position_um()
+            share = self._short_move[1]
+            landed = self._real.move_to_um(
+                here.x_um + share * (x_um - here.x_um),
+                here.y_um + share * (y_um - here.y_um),
+            )
         else:
             landed = self._real.move_to_um(x_um, y_um)
         if self._stop_after_move is not None and self.moves == self._stop_after_move[0]:
@@ -135,7 +153,8 @@ class _ScriptedCamera(SampleCamera):
     """The sample camera whose numbered snaps (from 1, over the whole run) are a flat or a full-scale frame.
 
     A flat frame carries no light and a full-scale one is saturated: the two things a
-    reference or a probe frame can be refused for before the fit is asked.
+    reference or a probe frame can be refused for before the fit is asked. A ``noise``
+    frame is uncorrelated with every other: the return check reads nothing in it.
     """
 
     def __init__(self, *args: Any, replace: dict[int, str], **kwargs: Any) -> None:
@@ -150,6 +169,10 @@ class _ScriptedCamera(SampleCamera):
             return np.full(SHAPE, 1000, dtype=np.uint16)
         if kind == "full":
             return np.full(SHAPE, 2 ** self.bit_depth() - 1, dtype=np.uint16)
+        if kind == "noise":
+            return np.random.default_rng(7).integers(
+                0, 4000, size=SHAPE, dtype=np.uint16
+            )
         return super().snap()
 
 
@@ -1140,3 +1163,340 @@ def test_the_progress_of_a_bounded_search_counts_the_fields_it_will_try(
     _failure(alone, tmp_path / "alone.json", progress=events_alone, **SEARCH)
     assert {event.total for event in events_alone} == {3}
     assert events_alone[0].message == "field 1 of 1: +X probe"
+
+
+# ----------------------------------- a field the measurement read weakly (m3 §32.10)
+
+#: The Ti2-E's 40x of session 8 (2026-12-07), read by the second look: the result a
+#: search kept at its first field, with a response of 0.445 and the X and Y scales
+#: 1.06 % apart. From the stand's run document; no path, no name.
+SPARSE_40X: dict[str, Any] = {
+    "assumed": [
+        "sparse field: the camera's own pattern won at zero shift, so both shifts are "
+        "the strongest peaks away from it (2.1 and 2.5 times the next, 1.5 asked)",
+        "the return could not be checked: on this field the camera's own pattern wins "
+        "the correlation at zero shift",
+    ],
+    "objective": "3-Plan Apo LmbdD0.25 40x",
+    "image_shape_px": [1412, 1412],
+    "matrix_um_per_px": [
+        [-0.2795478318165135, 0.01216116527379203],
+        [0.01263807371590152, 0.276606896423505],
+    ],
+    "pixel_size_um": 0.27834969348624616,
+    "rotation_deg": 177.41147852582176,
+    "mirrored": False,
+    "residual_um": 1.0464020442882715,
+    "response": 0.44513140040491506,
+    "return_error_um": None,
+    "step_um": 97.476008,
+    "reused_from": None,
+}
+#: The 40x of session 6 (2026-11-24), read by the first look: what a search wants.
+CLEAN_40X: dict[str, Any] = {
+    "assumed": [],
+    "objective": "3-Plan Apo LmbdD0.25 40x",
+    "image_shape_px": [1412, 1412],
+    "matrix_um_per_px": [
+        [-0.27684652017447264, 0.00790312646801235],
+        [0.008140220262052722, 0.2780319891446745],
+    ],
+    "pixel_size_um": 0.2775545385723288,
+    "rotation_deg": 178.31579633123346,
+    "mirrored": False,
+    "residual_um": 0.42173181113898284,
+    "response": 0.6929938073622754,
+    "return_error_um": 0.02781442906042002,
+    "step_um": 97.476008,
+    "reused_from": None,
+}
+SPARSE_REASON = (
+    "the camera's own pattern won at zero shift on this field, so only the second "
+    "look read it: a search passes over a field that sparse"
+)
+
+
+def _script_measurements(
+    monkeypatch: pytest.MonkeyPatch, results: list[dict[str, Any] | FieldRefused]
+) -> list[tuple[float, float]]:
+    """Put ``results`` in place of the measurement on a field, one per call, and say where the stage stood at each.
+
+    A ``FieldRefused`` in the list is raised, as the measurement refuses a field.
+    ``attempt`` reads the module's ``_measure_here`` when it is called, so the
+    replacement is seen by the search; it moves nothing and snaps nothing, so the
+    stage's moves are the search's own.
+    """
+    seen: list[tuple[float, float]] = []
+
+    def measure(
+        xy: XYStage, camera: Camera, ctx: RunContext, **kwargs: Any
+    ) -> CameraCalibration:
+        place = xy.position_um()
+        seen.append((place.x_um, place.y_um))
+        scripted = results[len(seen) - 1]
+        if isinstance(scripted, FieldRefused):
+            raise scripted
+        kwargs["progress"](3, "return")
+        return CameraCalibration.model_validate(scripted)
+
+    monkeypatch.setattr(calibration_plugin, "_measure_here", measure)
+    return seen
+
+
+class _BeadsOverAStillBackground(SampleCamera):
+    """Two beads that follow the stage over a background that does not: a field only the second look can read.
+
+    A copy of ``_BeadCamera`` and ``_StillBackgroundCamera`` of
+    ``test_camera_calibration_demo.py`` (a test module imports none of another's
+    private names). ``beads_px`` are the beads' pixels at the stage's first position,
+    3000 counts and 2.5 px wide over 100 counts and noise of 2.3; the content moves
+    against the stage at 1 µm a pixel. Over them a gradient of 600 counts and a fixed
+    pattern of 30, which win the correlation at zero shift: the first look reads a stage
+    that did not move. Away from the beads' start only that pattern is left. ``taken``
+    keeps every frame snapped.
+    """
+
+    def __init__(
+        self, *args: Any, beads_px: tuple[tuple[int, int], ...], **kwargs: Any
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._beads_px = beads_px
+        self._noise = np.random.default_rng(7)
+        self._origin: XY | None = None
+        rows, cols = np.mgrid[0 : SHAPE[0], 0 : SHAPE[1]]
+        self._still = (
+            400.0 * cols / SHAPE[1]
+            + 200.0 * rows / SHAPE[0]
+            + np.random.default_rng(12).normal(0.0, 30.0, SHAPE)
+        )
+        self.taken: list[np.ndarray] = []
+
+    def snap(self) -> np.ndarray:
+        microscope = self._microscope()
+        assert microscope is not None
+        here = microscope.require(XYStage).position_um()
+        if self._origin is None:
+            self._origin = here
+        rows, cols = np.mgrid[0 : SHAPE[0], 0 : SHAPE[1]]
+        beads = 100.0 + self._noise.normal(0.0, 2.3, SHAPE)
+        for row, col in self._beads_px:
+            d_col = col - (here.x_um - self._origin.x_um)
+            d_row = row + (here.y_um - self._origin.y_um)
+            squared = (rows - d_row) ** 2 + (cols - d_col) ** 2
+            beads += 3000.0 * np.exp(-squared / (2.0 * 2.5**2))
+        lit = np.rint(beads).astype(np.uint16)
+        frame = np.rint(lit + self._still).astype(np.uint16)
+        self.taken.append(frame)
+        return frame
+
+
+def test_the_sparse_40x_of_session_8_is_passed_over_and_the_next_field_is_used(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The recorded second line is the one the search reads a second-look read by: if the
+    # measurement rewords it, this says so before the search's judgement is blamed.
+    assert SPARSE_40X["assumed"][1] == calibration_plugin._BLIND_RETURN_LINE
+    microscope = _stand(demo_microscope_with_sample)
+    seen = _script_measurements(monkeypatch, [SPARSE_40X, CLEAN_40X])
+    caplog.set_level(logging.INFO, logger=LOGGER)
+
+    result = _result(_run(microscope, tmp_path / "run.json", **SEARCH))
+
+    assert [field.why for field in result.fields_tried] == ["sparse field", None]
+    assert len(seen) == 2
+    _close(seen[0], START)
+    _close(seen[1], SECOND)
+    _close(_here(microscope), SECOND)
+    # The result is the second measurement's, with the search's line first.
+    assert result.matrix_um_per_px == tuple(
+        tuple(row) for row in CLEAN_40X["matrix_um_per_px"]
+    )
+    assert result.response == CLEAN_40X["response"]
+    assert result.assumed[0].endswith("field 2 calibrated, 1 passed over")
+    assert len(result.assumed) == 1
+    # The store keeps the second, and not the sparse read of the first field.
+    kept = read_kept(KIND, profile="demo", objective=CLEAN_40X["objective"])
+    assert kept is not None
+    assert (
+        CameraCalibration.model_validate(kept.result).response
+        == (CLEAN_40X["response"])
+    )
+    # Routine, not a warning: one INFO line with the refusal's own words.
+    passed = [r for r in caplog.records if "passed over" in r.getMessage()]
+    assert [(r.levelno, r.getMessage()) for r in passed] == [
+        (logging.INFO, f"field 1 of 13 passed over: {SPARSE_REASON}")
+    ]
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_a_weak_read_on_a_field_the_stage_moved_to_is_passed_over_too(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The judgement is not the start's alone: field 1 is refused by the measurement,
+    # field 2 comes back weak (the stage stands at its readback, not at the origin),
+    # field 3 is the one the search keeps (adversarial review of #841).
+    microscope = _stand(demo_microscope_with_sample)
+    refused = FieldRefused(KIND, "no shift on this field", why=WHY_NONE)
+    seen = _script_measurements(monkeypatch, [refused, SPARSE_40X, CLEAN_40X])
+
+    result = _result(_run(microscope, tmp_path / "run.json", **SEARCH))
+
+    assert [field.why for field in result.fields_tried] == [
+        WHY_NONE,
+        "sparse field",
+        None,
+    ]
+    for place, expected in zip(seen, (START, SECOND, THIRD), strict=True):
+        _close(place, expected)
+    _close(_here(microscope), THIRD)
+    assert result.assumed[0].endswith("field 3 calibrated, 2 passed over")
+
+
+def test_a_search_that_passed_a_moved_field_over_as_weak_brings_the_stage_back(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    microscope = _stand(demo_microscope_with_sample)
+    stage = _stage(microscope)
+    _script_measurements(monkeypatch, [SPARSE_40X, SPARSE_40X])
+
+    reason = _failure(microscope, tmp_path / "run.json", search_max_fields=2, **SEARCH)
+
+    assert reason.splitlines()[1].endswith("+0,+0 sparse field; +940,+0 sparse field")
+    # The move to field 2 and the return, and nothing else: the measurement is scripted.
+    assert stage.targets == [pytest.approx(SECOND), pytest.approx(START)]
+    _close(_here(microscope), START)
+    assert read_kept(KIND, profile="demo", objective=SPARSE_40X["objective"]) is None
+
+
+def test_a_start_only_the_second_look_reads_is_passed_over_by_a_real_search_and_nothing_is_kept(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    # The seam between the measurement and the loop is a line the measurement writes
+    # only for a second-look read (FM-124): here a real second look writes it.
+    microscope = _stand(demo_microscope_with_sample)
+    camera = _BeadsOverAStillBackground(
+        microscope,
+        PlateSample(texture_std=0.0),
+        pixel_size_um=1.0,
+        shape=SHAPE,
+        beads_px=((120, 180), (250, 330)),
+    )
+    microscope.override(Camera, camera)
+    stage = _stage(microscope)
+
+    reason = _failure(microscope, tmp_path / "run.json", search_max_s=600.0, **SEARCH)
+
+    # The premise: at the start the first look reads a stage that did not move, and the
+    # second look, away from zero shift, reads the beads (4.8 and 4.9 times the next,
+    # measured; over 3 as the second look's own tests ask).
+    reference, probe_x, probe_y = camera.taken[:3]
+    for probe in (probe_x, probe_y):
+        first = measure_shift(reference, probe)
+        assert (first.d_col_px, first.d_row_px) == (0.0, 0.0)
+        assert first.response >= MIN_RESPONSE
+        assert measure_shift_away_from_zero(reference, probe).peak_ratio > 3.0
+    # Without the pass-over this start calibrated, and the search ended on it. The
+    # beads are out of every other frame: the pattern alone is no shift.
+    assert reason.splitlines()[1].startswith(
+        "Every field the search keeps in the well was tried; from the start, in µm: "
+        "+0,+0 sparse field; +940,+0 no usable shift"
+    )
+    assert read_kept(KIND, profile="demo", objective=_objective(microscope)) is None
+    assert stage.targets[-1] == pytest.approx(START, abs=0.05)
+    _close(_here(microscope), START)
+
+
+def test_a_return_that_could_not_be_checked_is_passed_over_with_its_own_word(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Dense cells at the start and at the second field. Snap 4 is the frame after
+    # field 1's return: noise, which correlates with nothing.
+    microscope = _stand(demo_microscope_with_sample)
+    microscope.override(
+        Camera,
+        _ScriptedCamera(
+            microscope,
+            PlateSample(
+                texture_std=0.0,
+                blobs=[
+                    Blob(x, y, 5.0, 3000.0)
+                    for x, y in _dense_around(START) + _dense_around(SECOND)
+                ],
+            ),
+            pixel_size_um=1.0,
+            shape=SHAPE,
+            replace={4: "noise"},
+        ),
+    )
+    caplog.set_level(logging.INFO, logger=LOGGER)
+
+    result = _result(_run(microscope, tmp_path / "run.json", **SEARCH))
+
+    assert [field.why for field in result.fields_tried] == ["no return check", None]
+    _close(_here(microscope), SECOND)
+    # The field that was kept had its return checked.
+    assert result.return_error_um is not None
+    passed = [r.getMessage() for r in caplog.records if "passed over" in r.getMessage()]
+    assert len(passed) == 1
+    assert passed[0].startswith("field 1 of 13 passed over: the return could not be ")
+
+
+def test_a_field_whose_scales_differ_is_passed_over_with_its_own_word(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The +Y probe is the second move and goes 97 % of the way on both axes, so the
+    # stage's Y scale is not its X scale: a gap of 3.2 % (measured; 98 % gives 2.1 and
+    # 99 % gives 1.05, too near the bound of 1 % to assert).
+    microscope = _stand(demo_microscope_with_sample, texture_std=40.0)
+    _stage(microscope, short_move=(2, 0.97))
+    caplog.set_level(logging.INFO, logger=LOGGER)
+
+    result = _result(_run(microscope, tmp_path / "run.json", **SEARCH))
+
+    assert [field.why for field in result.fields_tried] == ["scales differ", None]
+    passed = [r.getMessage() for r in caplog.records if "passed over" in r.getMessage()]
+    assert len(passed) == 1
+    said = re.search(
+        r"scales are (\d+\.\d+) % apart, more than the 1 % a search", passed[0]
+    )
+    assert said is not None, passed[0]
+    assert 2.0 < float(said.group(1)) < 5.0
+    # The field that was kept is a good one.
+    assert scale_gap_pct(result.matrix_um_per_px) < 0.5
+
+
+def test_a_stop_after_a_field_passed_over_as_weak_sends_no_move(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The new raise sits in the loop that moves the stage: a stop set where the INFO line
+    # is logged must end the run before the move to the next field (FM-88).
+    microscope = _stand(demo_microscope_with_sample)
+    stage = _stage(microscope)
+    seen = _script_measurements(monkeypatch, [SPARSE_40X, CLEAN_40X])
+    stop = threading.Event()
+    caplog.set_level(logging.INFO, logger=LOGGER)
+    handler = _stop_when_logged("field 1 of 13 passed over", stop)
+    try:
+        record = _run(microscope, tmp_path / "run.json", stop=stop, **SEARCH)
+    finally:
+        logging.getLogger(LOGGER).removeHandler(handler)
+
+    assert record.status is StageStatus.stopped
+    assert len(seen) == 1
+    assert stage.moves == 0
+    _close(_here(microscope), START)
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]

@@ -23,30 +23,45 @@ lines a failed search ends with. The loop that drives the stage is
 * **A failure says one next action in its first line** (FM-205): the strip of the
   page keeps 160 characters of a text and the card 600, and the angle brackets of
   a placeholder vanish there as a tag (#625), so no text here has one.
+* **A field the measurement accepted and labelled weak is passed over too** (m3
+  §32.10, #841): one only the second look read, one whose X and Y scales are more
+  than ``MAX_SCALE_GAP_PCT`` apart, one whose return could not be checked. The search
+  exists to find a field the measurement is sure of; ``weak_field`` says, from what the
+  measurement returned, whether it was.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Literal
+
+from smc.plugins.geometry import Matrix2
 
 __all__ = [
     "MAX_FIELDS",
+    "MAX_SCALE_GAP_PCT",
     "POINT_ORDER_DEG",
     "RING_FRACTIONS",
     "RING_TURN_DEG",
     "WALL_MARGIN_UM",
     "WHY_DARK",
     "WHY_LEFT",
+    "WHY_NO_RETURN",
     "WHY_NO_SHIFT",
     "WHY_SATURATED",
+    "WHY_SCALES",
+    "WHY_SPARSE",
     "SearchStop",
+    "WeakField",
     "candidate_fields",
     "failure_reason",
     "half_diagonal_um",
     "reach_um",
+    "scale_gap_pct",
     "stop_sentence",
+    "weak_field",
 ]
 
 #: The rings, as fractions of the reach, inner first. **Assumed** (FM-267).
@@ -70,10 +85,35 @@ WHY_DARK = "dark or flat"
 WHY_SATURATED = "saturated"
 WHY_LEFT = "left the sample"
 WHY_NO_SHIFT = "no usable shift"
+#: And the three that a measurement that went through is passed over for (m3 §32.10):
+#: each at most 15 characters, as the longest of the four above, so that a failure's
+#: worst case is as it was (FM-205).
+WHY_SPARSE = "sparse field"
+WHY_SCALES = "scales differ"
+WHY_NO_RETURN = "no return check"
+#: The most the camera's X and Y scales may differ, in per cent of their mean, on a field a
+#: search keeps. **Assumed** (FM-267): it lies between the two 40x results the Ti2-E
+#: recorded, 0.931 % (kept, first look, 2026-11-17) and 1.063 % (the sparse field of
+#: session 8), 0.13 % apart; the second look's flag, and not this bound, is what carries
+#: session 8's case. A failure that lists ``scales differ`` for every field is the number
+#: to bring back.
+MAX_SCALE_GAP_PCT = 1.0
 
 #: What ended a search: it ran out of fields, of time, hit the bound on the number of
 #: fields, or the frame leaves no room in this well for more than the start.
 SearchStop = Literal["exhausted", "time", "fields", "no-room"]
+
+
+@dataclass(frozen=True, slots=True)
+class WeakField:
+    """Why a search does not keep a measurement that went through: a ``WHY_*`` word and the text of the INFO line.
+
+    The text has no angle bracket and names no path, and its first line stays under the
+    strip's 160 characters (FM-205).
+    """
+
+    why: str
+    reason: str
 
 
 def _is_size(value: float) -> bool:
@@ -208,3 +248,59 @@ def failure_reason(
         "an expert redoes the calibration on the bench.\n"
         f"{sentence}; from the start, in µm: {offsets}"
     )
+
+
+def scale_gap_pct(matrix_um_per_px: Matrix2) -> float:
+    """How far apart the camera's X and Y scales are, in per cent of their mean.
+
+    The lengths of the matrix's two columns (the stage's µm along one pixel of the
+    camera's X and of its Y), not its diagonal: the columns are one length for square
+    pixels at any rotation and mirror, and the diagonal compares only an upright camera
+    (m3 §32.10 D3). ``inf`` when an entry is not finite or the columns have no length:
+    a matrix that is no camera has no scale to compare, and a caller that tests ``not
+    gap <= bound`` refuses it.
+    """
+    (m00, m01), (m10, m11) = matrix_um_per_px
+    x_um_per_px = math.hypot(m00, m10)
+    y_um_per_px = math.hypot(m01, m11)
+    mean = 0.5 * (x_um_per_px + y_um_per_px)
+    if not (math.isfinite(mean) and mean > 0.0):
+        return math.inf
+    return 100.0 * abs(x_um_per_px - y_um_per_px) / mean
+
+
+def weak_field(
+    *, matrix_um_per_px: Matrix2, read_away: bool, return_checked: bool
+) -> WeakField | None:
+    """Whether a search passes over a field its measurement accepted, and for what first cause (m3 §32.10 D1).
+
+    The measurement refuses a field it cannot fit; this is the second judgement, on a
+    result it labelled weak: ``read_away``, the second look read it (the camera's own
+    pattern won at zero shift, so the field holds almost none of the sample);
+    the X and Y scales more than ``MAX_SCALE_GAP_PCT`` apart; no return check, so where
+    the stage came back to is unknown. The first that applies is the one said: a
+    second-look read has no return check by construction, so its cause is the sparse
+    field, and a read with a gap says the gap before a return that was not checked.
+    ``None`` keeps the measurement.
+    """
+    if read_away:
+        return WeakField(
+            WHY_SPARSE,
+            "the camera's own pattern won at zero shift on this field, so only the "
+            "second look read it: a search passes over a field that sparse",
+        )
+    gap_pct = scale_gap_pct(matrix_um_per_px)
+    # `not <=`, so that a gap that is not a number is refused.
+    if not gap_pct <= MAX_SCALE_GAP_PCT:
+        return WeakField(
+            WHY_SCALES,
+            f"the camera's X and Y scales are {gap_pct:.2f} % apart, more than the "
+            f"{MAX_SCALE_GAP_PCT:g} % a search accepts",
+        )
+    if not return_checked:
+        return WeakField(
+            WHY_NO_RETURN,
+            "the return could not be checked on this field, so where the stage came "
+            "back to is unknown: a search passes it over",
+        )
+    return None
