@@ -14,6 +14,7 @@ from smc.plugins.scan.algorithm import sum_timing
 from smc.plugins.slots import FieldTiming, ScanFrame, ScanResult
 from smc.run import (
     RecipeEvent,
+    RunDocument,
     StageRecord,
     StageStatus,
     append_recipe_event,
@@ -99,6 +100,43 @@ def test_a_recipe_that_has_not_ended_says_so(
     out = capsys.readouterr().out.splitlines()
     assert out[-2] == "plate-on       0.0       0.0  -"
     assert out[-1] == "total: not ended, 0 operator actions"
+
+
+def test_a_timeline_that_holds_a_cut_text_is_read_as_one_that_holds_none(
+    rt: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The writer keeps both ends of a long text (m5 §28.11 D25, #822); the table reads
+    # stamps, kinds, steps and ends, never a text.
+    events = (
+        (0, "started", "stand", None, None),
+        (6, "ended", "stand", None, "failed"),
+    )
+    plain = tmp_path / "plain.json"
+    _write(plain, *events)
+    cut = tmp_path / "cut.json"
+    _write(cut, *events[:1])
+    long = " ".join(f"w{n:03d}" for n in range(1000))
+    append_recipe_event(
+        cut,
+        recipe="plate-to-nis",
+        version=1,
+        event=RecipeEvent(
+            utc=T0 + timedelta(seconds=6),
+            kind="ended",
+            step="stand",
+            how="failed",
+            text=long,
+        ),
+    )
+    assert rt.main([str(plain)]) == 0
+    expected = capsys.readouterr().out
+    stored = RunDocument.load(cut).recipe
+    assert stored is not None
+    assert " … " in stored.events[1].text
+
+    assert rt.main([str(cut)]) == 0
+
+    assert capsys.readouterr().out == expected
 
 
 def test_a_document_with_no_timeline_or_none_at_all_is_said_on_stderr(

@@ -48,6 +48,7 @@ from smc.run.files import AtomicWriteError, retry_on_permission_error, write_ato
 
 __all__ = [
     "RECIPE_TEXT_CHARS",
+    "RECIPE_TEXT_TAIL_CHARS",
     "SCHEMA_VERSION",
     "ReadRecord",
     "RecipeEvent",
@@ -64,6 +65,15 @@ __all__ = [
 #: (m5 §28.3): an ask is under 200 and a plugin's outcome may quote a path, which a run
 #: document carries to the lab's share and a collaborator's laptop.
 RECIPE_TEXT_CHARS = 600
+
+#: What a cut text keeps of its end (m5 §28.11 D25, #822): the layer's own text ends with
+#: its advice (``press STOP and check the stand, then press Resume``, 95 characters at
+#: most) after a cause of about 100, and the page cannot put it first.
+RECIPE_TEXT_TAIL_CHARS = 200
+
+#: Between the head and the tail of a cut text; blanks on both sides so that the head's
+#: last word and the tail's first never join into one token.
+_CUT_MARK = " … "
 
 #: Every change of the document's fields bumps this, and ``load`` migrates an
 #: older version in code: an unknown field is refused (FM-107), so an older smc
@@ -159,7 +169,8 @@ class RecipeEvent(BaseModel):
     step: str = Field(min_length=1)
     action: str | None = None
     how: RecipeEnd | None = None
-    #: The ask, or the end's outcome: one line, cut by the writer (``RECIPE_TEXT_CHARS``).
+    #: The ask, or the end's outcome: one line, cut by the writer to ``RECIPE_TEXT_CHARS``,
+    #: keeping both ends of a longer one (m5 §28.11).
     text: str = ""
 
     @model_validator(mode="after")
@@ -476,7 +487,8 @@ def append_recipe_event(
 
     Read fresh and written as ``write_stage`` writes (FM-38), so the stages a plugin
     wrote meanwhile survive. The event's text is put on one line and cut to
-    ``RECIPE_TEXT_CHARS`` with ``…``, never refused: an outcome is the plugin's text.
+    ``RECIPE_TEXT_CHARS`` keeping both its ends with `` … `` between (``_cut_text``), never
+    refused: an outcome is the plugin's text, and its advice is at its end.
     A document that holds the timeline of another recipe, or of another version of
     this one, is refused and left as it is: two recipes' stamps in one timeline could
     not be read as either's minutes.
@@ -499,10 +511,7 @@ def append_recipe_event(
             f"this run document holds the timeline of {timeline.recipe} "
             f"v{timeline.version}",
         )
-    text = " ".join(event.text.split())
-    if len(text) > RECIPE_TEXT_CHARS:
-        text = text[: RECIPE_TEXT_CHARS - 1] + "…"
-    added = event.model_copy(update={"text": text})
+    added = event.model_copy(update={"text": _cut_text(" ".join(event.text.split()))})
     written = current.model_copy(
         update={
             "recipe": timeline.model_copy(update={"events": (*timeline.events, added)})
@@ -510,6 +519,34 @@ def append_recipe_event(
     )
     _write_document(path, written)
     return written
+
+
+def _cut_text(text: str) -> str:
+    """``text`` (one line) as the timeline keeps it: whole up to ``RECIPE_TEXT_CHARS``, else both its ends (m5 §28.11 D25).
+
+    A cut at the end lost what a layer text says last: the engage check's ``HardwareError``
+    ends with its advice (``check the stand, then press Resume``), the page cannot put it
+    first, and a cause of 100 characters took the whole over the bound (#822). So the head
+    and the last ``RECIPE_TEXT_TAIL_CHARS`` characters stay, with ``_CUT_MARK`` between.
+
+    The tail starts at a word: the scrub finds a path only where it starts (FM-259), so a
+    tail that opened inside ``/home/alice/...`` would leave ``alice`` in a run document that
+    goes to the lab's share. A text with no blank in its last characters (one long path) has
+    no tail worth keeping and is cut at its end, as before.
+    """
+    if len(text) <= RECIPE_TEXT_CHARS:
+        return text
+    window = text[-RECIPE_TEXT_TAIL_CHARS:]
+    if text[-RECIPE_TEXT_TAIL_CHARS - 1] == " ":
+        tail = window
+    else:
+        # The window opens inside a word, or on its blank: what is before the first blank
+        # is the end of a word that started in the part that is cut away.
+        tail = window.partition(" ")[2]
+    if not tail:
+        return text[: RECIPE_TEXT_CHARS - 1] + "…"
+    head_chars = RECIPE_TEXT_CHARS - len(_CUT_MARK) - RECIPE_TEXT_TAIL_CHARS
+    return text[:head_chars].rstrip() + _CUT_MARK + tail
 
 
 def _write_document(path: Path, document: RunDocument) -> None:

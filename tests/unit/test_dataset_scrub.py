@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -19,11 +20,13 @@ from hypothesis import strategies as st
 
 from smc.data.scrub import _INSIDE, _STARTS_ABSOLUTE, scrub_document, scrub_text
 from smc.run import (
+    RECIPE_TEXT_TAIL_CHARS,
     RecipeEvent,
     RecipeTimeline,
     RunDocument,
     StageRecord,
     StageStatus,
+    append_recipe_event,
 )
 
 #: The three forms of the acceptance criteria and the paths the design lists, whole strings.
@@ -411,6 +414,49 @@ def test_the_recipe_timeline_texts_are_scrubbed() -> None:
     clean, _ = scrub_document(_document(_record("scan", "scan")))
     assert clean.recipe is None
     assert "recipe" not in clean.model_dump(mode="json")
+
+
+@pytest.mark.parametrize("opens_at", [2, 8], ids=["inside-home", "inside-alice"])
+def test_a_path_across_the_timelines_cut_does_not_leave_its_account_name(
+    tmp_path: Path, opens_at: int
+) -> None:
+    # m5 §28.11 D25 (#822): the cut keeps the last 200 characters of a long text, and the
+    # scrub finds a path only where it starts (FM-259). A tail that opened inside a path
+    # (`ome/alice/runs/run1/x.json`) would hide the account from it in a document that
+    # leaves the lab; the tail starts at a word, so the piece is left out.
+    path = "/home/alice/runs/run1/x.json"
+    words = " ".join(f"w{n:03d}" for n in range(100))
+    # The last 200 characters: the path from `opens_at` on, a blank and the rest.
+    rest_chars = RECIPE_TEXT_TAIL_CHARS - len(path[opens_at:]) - 1
+    rest = " ".join(["t"] * ((rest_chars + 1) // 2))
+    assert len(rest) == rest_chars
+    said = f"{words} {path} {rest}"
+    assert said[-RECIPE_TEXT_TAIL_CHARS:].startswith(f"{path[opens_at:]} t")
+    run_doc = tmp_path / "run.json"
+    append_recipe_event(
+        run_doc,
+        recipe="plate-to-nis",
+        version=1,
+        event=RecipeEvent(
+            utc=datetime(2026, 12, 7, 9, 0, tzinfo=timezone.utc),
+            kind="ended",
+            step="results",
+            action="report",
+            how="failed",
+            text=said,
+        ),
+    )
+    written = RunDocument.load(run_doc)
+    assert written.recipe is not None
+    assert " … " in written.recipe.events[0].text
+
+    scrubbed, _ = scrub_document(written)
+
+    assert scrubbed.recipe is not None
+    text = scrubbed.recipe.events[0].text
+    assert " … t t t" in text
+    assert "alice" not in text
+    assert "run1" not in text
 
 
 def test_a_key_is_never_rewritten() -> None:
