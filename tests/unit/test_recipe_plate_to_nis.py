@@ -34,6 +34,7 @@ from smc.recipes import (
     registration_refs,
 )
 from smc.recipes.plate_to_nis import (
+    ASK_FOCUS_LEFT_OUT,
     ASK_FOCUS_REGISTER,
     ASK_FOCUS_SCAN,
     ASK_PLATE_ON,
@@ -42,6 +43,7 @@ from smc.recipes.plate_to_nis import (
     NO_PLATE,
     NO_RECIPE_OBJECTIVES,
     NO_WELLS,
+    asked_well,
 )
 from smc.run import RunDocument, StageRecord, StageStatus
 
@@ -124,9 +126,10 @@ def _step(key: str) -> Any:
     return next(step for step in PLATE_TO_NIS.steps if step.key == key)
 
 
-def test_version_two_has_fifteen_steps_in_order() -> None:
-    # Session 7's chain, with the lock and the focus map after the registration (m5 §28.8).
-    assert (PLATE_TO_NIS.name, PLATE_TO_NIS.version) == ("plate-to-nis", 2)
+def test_version_three_has_fifteen_steps_in_order() -> None:
+    # Session 7's chain, with the lock and the focus map after the registration (m5 §28.8);
+    # version 3 asks for a well the 40x scan could not anchor (m5 §28.9 D16).
+    assert (PLATE_TO_NIS.name, PLATE_TO_NIS.version) == ("plate-to-nis", 3)
     assert PLATE_TO_NIS.title == "From the plate to the NIS list"
     # A dry-run scan writes no frame, so no map is kept (D14).
     assert PLATE_TO_NIS.dry_run_ends_after == "map"
@@ -242,11 +245,104 @@ def test_the_forty_scan_asks_for_the_map_with_the_autofocus_off() -> None:
     scan = _step("scan").actions[0]
     assert isinstance(scan, Run)
     assert scan.plugin == "scan"
-    assert scan.pairs(_facts()) == ("cell_focus=map", "autofocus=off")
+    assert scan.pairs(_facts()) == ("cell_focus=map", "autofocus=off", "unanchored=ask")
     assert scan.count_cells is True
     # The 10x scan of the map comes first, the 40x scan after its own fields.
     keys = [s.key for s in PLATE_TO_NIS.steps]
     assert keys.index("map") < keys.index("lay-out") < keys.index("scan")
+
+
+def _focus_map(asked: str | None) -> dict[str, Any]:
+    """A scan checkpoint's ``focus_map`` that names ``asked`` (m3 §21.12.8 D24)."""
+    use: dict[str, Any] = {
+        "run_doc": "run-10x.json",
+        "scan_attempt": "m1",
+        "measured": "2026-12-04T09:40:05+00:00",
+        "start_anchor_um": -2.0,
+        "anchors": [],
+        "start_well": "B2",
+    }
+    if asked is not None:
+        use["asked_well"] = asked
+    return use
+
+
+def _scan_record(status: StageStatus, checkpoint: dict[str, Any] | None) -> RunDocument:
+    record = _record("scan", status=status).model_copy(
+        update={"checkpoint": checkpoint}
+    )
+    return _document(record)
+
+
+def test_version_3_scans_with_unanchored_ask_and_asks_for_the_waiting_well() -> None:
+    # m5 §28.9 D16, D17: the scan's Run asks, after a failure, for the well its checkpoint
+    # names, with D18's question for that well.
+    scan = _step("scan").actions[0]
+    assert isinstance(scan, Run)
+    assert "unanchored=ask" in scan.pairs(_facts())  # type: ignore[operator]
+    asks = scan.asks
+    assert asks is not None
+    assert asks.key == "focus-well"
+    waiting = _facts(document=_scan_record(StageStatus.failed, _checkpoint("B3")))
+    assert asks.subject(waiting) == "B3"
+    assert asks.subject(_facts()) is None
+    assert asks.text(_facts(), "B3") == ASK_FOCUS_LEFT_OUT.format(
+        well="B3", scan=FORTY_X
+    )
+    # Every other Run of the recipe asks nothing.
+    others = [
+        action
+        for step in PLATE_TO_NIS.steps
+        for action in step.actions
+        if isinstance(action, Run) and action is not scan
+    ]
+    assert others
+    assert all(action.asks is None for action in others)
+
+
+def _checkpoint(asked: str | None) -> dict[str, Any]:
+    return {
+        "token": "0123456789ab",
+        "wells_done": [],
+        "frames": [],
+        "failed": [],
+        "focus_map": _focus_map(asked),
+    }
+
+
+def test_asked_well_reads_only_a_failed_scans_checkpoint() -> None:
+    assert asked_well(_scan_record(StageStatus.failed, _checkpoint("B3"))) == "B3"
+    # Not failed: a stopped or a done scan asks nothing.
+    assert asked_well(_scan_record(StageStatus.stopped, _checkpoint("B3"))) is None
+    assert asked_well(_scan_record(StageStatus.done, _checkpoint("B3"))) is None
+    # A failure with no checkpoint, or one that names no well.
+    assert asked_well(_scan_record(StageStatus.failed, None)) is None
+    assert asked_well(_scan_record(StageStatus.failed, _checkpoint(None))) is None
+    # A checkpoint this smc does not read is no question (a key it does not know, no map).
+    unread = _checkpoint("B3")
+    unread["focus_map"]["bogus"] = 1
+    assert asked_well(_scan_record(StageStatus.failed, unread)) is None
+    no_map = {**_checkpoint("B3"), "focus_map": None}
+    assert asked_well(_scan_record(StageStatus.failed, no_map)) is None
+    assert asked_well(RunDocument(created_utc=T0)) is None
+
+
+def test_the_left_out_question_is_under_200_characters_with_the_ti2_labels() -> None:
+    # m5 §28.9 D18, word for word, and FM-205's bound: one line under the button.
+    assert ASK_FOCUS_LEFT_OUT == (
+        "smc did not find the cells in {well}: at {scan}, focus up from below to the "
+        "first sharp plane of cells in {well}, end Live, then press Run the recipe."
+    )
+    scan = _step("scan").actions[0]
+    assert isinstance(scan, Run)
+    assert scan.asks is not None
+    for well in ("C5", "C12"):
+        text = scan.asks.text(_facts(), well)
+        assert "\n" not in text
+        assert len(STRIP + text) < 200, (len(STRIP + text), text)
+    # m5 §28.9.1 measured 176 and 178 characters.
+    assert len(STRIP + scan.asks.text(_facts(), "C5")) == 176
+    assert len(STRIP + scan.asks.text(_facts(), "C12")) == 178
 
 
 def test_registration_refs_are_the_clicked_wells_at_the_holders_estimate() -> None:

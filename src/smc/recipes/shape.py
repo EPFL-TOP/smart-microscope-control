@@ -29,6 +29,7 @@ from smc.run import RecipeEvent, RecipeTimeline, RunDocument
 __all__ = [
     "Action",
     "Ask",
+    "AskFor",
     "Connect",
     "Engage",
     "GoTo",
@@ -43,6 +44,8 @@ __all__ = [
     "TimelineSummary",
     "Turn",
     "action_name",
+    "ask_after",
+    "asked_for",
     "merge_pairs",
     "next_position",
     "no_pairs",
@@ -137,6 +140,22 @@ class Engage:
 
 
 @dataclass(frozen=True, slots=True)
+class AskFor:
+    """The question a ``Run`` ends with when its plugin waits for the operator in one well (m5 §28.9 D17).
+
+    Which well the plugin waits for is known only at the stand, so the question is not an
+    ``Ask`` written in the recipe: ``subject`` reads it from the facts after the run (``None``:
+    the run waits for no well), and ``text`` words the question for that well. ``key`` names the
+    question in the timeline: its ``asked`` and ``answered`` events' action is ``ask <key>
+    <well>`` (``asked_for``).
+    """
+
+    key: str
+    subject: Callable[[RecipeFacts], str | None]  # the well waited for; None: none
+    text: Callable[[RecipeFacts, str], str]  # the question, for that well
+
+
+@dataclass(frozen=True, slots=True)
 class Run:
     """Run ``plugin`` with its pairs, as its own button would.
 
@@ -145,6 +164,8 @@ class Run:
     ``into`` is ``objective-doc`` for a camera calibration into the document of the
     objective's turret position (m5 §18.6). ``count_cells`` makes a scan count the cells as it
     goes (m5 §27). ``in_dry_run`` is the plugin run instead in a dry run, with the same pairs.
+    ``asks`` is the question the run ends with when it fails waiting for the operator in one
+    well (m5 §28.9 D17); the next click answers it and the run goes on.
     """
 
     plugin: str
@@ -152,6 +173,7 @@ class Run:
     into: Literal["run-doc", "objective-doc"] = "run-doc"
     count_cells: bool = False
     in_dry_run: str | None = None
+    asks: AskFor | None = None
 
 
 Action: TypeAlias = Connect | Ask | GoTo | Turn | Engage | Run
@@ -313,8 +335,39 @@ def next_position(recipe: Recipe, timeline: RecipeTimeline | None) -> Position |
     return None
 
 
+def asked_for(asks: AskFor, subject: str) -> Ask:
+    """The ``Ask`` of ``asks`` for ``subject``: its key ``<key> <subject>``, so ``action_name`` gives ``ask <key> <subject>`` (m5 §28.9.3)."""
+    return Ask(f"{asks.key} {subject}", lambda facts: asks.text(facts, subject))
+
+
+def ask_after(
+    step: Step, action: Run, subject: str | None, timeline: RecipeTimeline | None
+) -> Ask | None:
+    """The question ``action`` ends with for ``subject``, or ``None`` (m5 §28.9 D17).
+
+    ``None`` when the run asks nothing, waits for no well, or when the step's history already
+    holds the operator's answer for that well: the answers stand (D6), so a run that fails again
+    for a well answered fails on the plugin's own words, which say what to do first.
+    """
+    if action.asks is None or subject is None:
+        return None
+    ask = asked_for(action.asks, subject)
+    name = action_name(ask)
+    if any(
+        event.kind == "answered" and event.action == name
+        for event in _step_events(step, timeline)
+    ):
+        return None
+    return ask
+
+
 def pending_ask(recipe: Recipe, timeline: RecipeTimeline | None) -> Ask | None:
-    """The ``Ask`` the next click answers: the one at ``next_position`` when the timeline's last event is its ``asked``; else ``None``."""
+    """The ``Ask`` the next click answers: the one at ``next_position`` when the timeline's last event is its ``asked``; else ``None``.
+
+    The action at ``next_position`` is an ``Ask``, or a ``Run`` with ``asks`` that ended
+    waiting for a well (m5 §28.9.3): the ``Run`` ended ``failed``, so it is the action left, and
+    the question is the one its ``asked`` names, ``ask <key> <well>``.
+    """
     if timeline is None or not timeline.events:
         return None
     position = next_position(recipe, timeline)
@@ -324,15 +377,16 @@ def pending_ask(recipe: Recipe, timeline: RecipeTimeline | None) -> Ask | None:
     if position.action >= len(step.actions):
         return None
     action = step.actions[position.action]
-    if not isinstance(action, Ask):
-        return None
     last = timeline.events[-1]
-    if (
-        last.kind == "asked"
-        and last.step == step.key
-        and last.action == action_name(action)
-    ):
-        return action
+    if last.kind != "asked" or last.step != step.key or last.action is None:
+        return None
+    if isinstance(action, Ask):
+        return action if last.action == action_name(action) else None
+    if isinstance(action, Run) and action.asks is not None:
+        prefix = f"ask {action.asks.key} "
+        subject = last.action.removeprefix(prefix)
+        if last.action.startswith(prefix) and subject:
+            return asked_for(action.asks, subject)
     return None
 
 
