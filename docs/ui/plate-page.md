@@ -1199,7 +1199,12 @@ python scripts/dev/recipe_times.py <run.json>
 ```
 
 one row per step (its minutes, the operator's minutes in it, how each pass ended), then the
-whole and the count of the operator's actions.
+whole and the count of the operator's actions. Under the rows of the focus map (`map`, the 10×
+scan) and of the scan (the 40×) it also prints where that scan's time went, one line: the
+time of a field and its four parts ([`scan`](../plugins/scan.md#where-each-fields-time-goes)),
+read from the run document and from the focus map the page kept beside it. A scan that recorded
+no timing (a dry run, an older run document) has no line, and what cannot be read is said on
+stderr.
 
 **Not verified yet**: the recipe at the Ti2-E, the baseline (one whole well at the 40×, from the
 plate on the stage to the list loaded in NIS, `recipe_times.py` on its run document), and the

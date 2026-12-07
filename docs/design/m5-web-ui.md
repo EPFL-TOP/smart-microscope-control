@@ -10507,7 +10507,7 @@ activity goes and its handler still refuses (FM-169); `tick` draws `status.recip
 
 `scripts/dev/recipe_times.py <run.json>`: `timeline_summary` as a table (step, minutes, operator minutes,
 ends), the total and the count of operator actions: what the hardware session reports (ADR-0012 *The time
-budget*).
+budget*). Under the `map` and `scan` rows it prints the scan's `timing_line()` (m3 §31.5, #815).
 
 ### 28.4 Docs
 

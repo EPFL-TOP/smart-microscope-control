@@ -26,6 +26,7 @@ issues:
 from __future__ import annotations
 
 import math
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -402,33 +403,55 @@ def _scan_time(scan: ScanResult) -> str:
     since the section reads nothing else. The note says what the four parts
     leave out, so that a reader who compares the total with the scan step's
     time is not surprised by the difference (m3 §31.2 D2).
+
+    A frame with no ``timing`` (a scan stopped under an smc that did not record
+    it and resumed under one that does) is in no sum and in no ``fields``: the
+    cell of its well, and of the last row, says ``<timed> of <frames>`` and the
+    note says how many frames are out, so that the table does not read as
+    describing fewer fields than the density table's without a word (m3 §31.4).
+    A scan whose every frame carries a timing has the section it always had.
     """
     if not scan.well_timing:
         return ""
+    untimed = Counter(frame.well for frame in scan.frames if frame.timing is None)
 
-    def row(name: str, fields: int, parts: Sequence[float]) -> str:
+    def row(name: str, fields: int, left_out: int, parts: Sequence[float]) -> str:
         cells = "".join(f"<td>{part:.2f}</td>" for part in parts)
         per_field_ms = math.fsum(parts) * 1000 / fields
-        return f"<tr><td>{name}</td><td>{fields}</td>{cells}<td>{per_field_ms:.0f}</td></tr>"
+        shown = f"{fields} of {fields + left_out}" if left_out else f"{fields}"
+        return f"<tr><td>{name}</td><td>{shown}</td>{cells}<td>{per_field_ms:.0f}</td></tr>"
 
     rows = [
         row(
             escape(each.well),
             each.fields,
+            untimed[each.well],
             (each.move_s, each.focus_s, each.snap_s, each.write_s),
         )
         for each in scan.well_timing
     ]
+    timed = sum(each.fields for each in scan.well_timing)
+    left_out = sum(untimed.values())
     rows.append(
         row(
             "All wells",
-            sum(each.fields for each in scan.well_timing),
+            timed,
+            left_out,
             [
                 math.fsum(getattr(each, part) for each in scan.well_timing)
                 for part in ("move_s", "focus_s", "snap_s", "write_s")
             ],
         )
     )
+    missing = ""
+    if left_out:
+        carry, they = ("carries", "it is") if left_out == 1 else ("carry", "they are")
+        missing = (
+            f" {left_out} of the scan's {_count(len(scan.frames), 'frame', 'frames')} "
+            f"{carry} no timing (taken by an smc that did not record it, then resumed): "
+            f"{they} in no row, and the per-field milliseconds are over the fields that "
+            f"were timed."
+        )
     head = (
         "<th>Well</th><th>Fields</th><th>Move (s)</th><th>Focus (s)</th>"
         "<th>Snap (s)</th><th>Write (s)</th><th>Per field (ms)</th>"
@@ -439,7 +462,7 @@ def _scan_time(scan: ScanResult) -> str:
         f"<tbody>{''.join(rows)}</tbody></table>"
         "<p class=\"note\">The fields' own time. The plate check, each well's checks and "
         "checkpoint, the frames handed to the page and the fields that failed are not "
-        "in it: the scan step's time is longer by that much.</p>"
+        f"in it: the scan step's time is longer by that much.{missing}</p>"
     )
 
 
