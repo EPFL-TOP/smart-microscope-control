@@ -1124,6 +1124,45 @@ def test_a_flagged_scan_runs_again_afresh(
     assert _ended_texts(run_doc, "made", "scan")[-1] != "Scan: already done"
 
 
+def test_a_flagged_run_the_step_did_not_make_runs_even_when_the_check_passes(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # The check is read only over a record the step made (D21): a passing check never takes a
+    # record from before the step (FM-236), so the first click runs the tool.
+    CHECK["passes"] = True
+    page = make_page()
+
+    assert _click(page, _made("alpha")).startswith("Run the recipe: done in ")
+
+    assert _Stub.ran == ["alpha"]
+    assert not any(
+        (text or "").endswith("already done")
+        for text in _ended_texts(run_doc, "made", "alpha")
+    )
+
+
+def test_a_flagged_scan_stopped_inside_is_continued_not_run_afresh(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # The flag reruns a done record only: a flagged scan stopped with a checkpoint is
+    # continued by the click after Resume, as an unflagged one is (FM-172, FM-297).
+    page = make_page()
+    _Stub.behaviour["scan"] = "wait"
+    recipe = _made("scan")
+
+    assert _stop_inside(page, recipe, "scan") == (
+        "Run the recipe stopped at The made: Scan stopped"
+    )
+    page.resume()
+    _Stub.behaviour.clear()
+    CHECK["passes"] = True
+
+    assert _click(page, recipe).startswith("Run the recipe: done in ")
+
+    assert _Stub.ran == ["scan", "scan"]
+    assert _Stub.resumed == [False, True]
+
+
 def test_the_checkpoint_guard_counts_a_flagged_run_that_will_run_again(
     make_page: Callable[..., PlatePage], run_doc: Path
 ) -> None:
@@ -1767,6 +1806,42 @@ def test_an_engage_that_locks_is_done(
 
     assert _click(page, ENGAGE_RECIPE).startswith("Run the recipe: done in ")
     assert _engage_end(run_doc) == ("done", "autofocus engage: autofocus locked")
+
+
+def test_an_engage_with_the_turret_at_another_objective_is_refused_before_it_moves(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Version 4 engages at every restart of the map (m5 §28.10 D20): an operator who turned to
+    # the 40X after a failure must not have the autofocus drive Z there (FM-12, FM-118; the
+    # adversarial review of #814).
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2")
+    engaged: list[str] = []
+
+    def engage(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+        engaged.append("engage")
+        return DriveResult("autofocus locked")
+
+    monkeypatch.setattr(session_module.drive, "engage_autofocus", engage)
+    page.session._stand().require(ObjectiveTurret).select(FORTY, confirm=True)
+
+    outcome = _click(page, ENGAGE_RECIPE)
+
+    text = (
+        f"autofocus engage: the turret reads {FORTY}, not {TEN}: turn it back to {TEN}, "
+        "then press Run the recipe"
+    )
+    assert outcome == f"Run the recipe stopped at The lock: {text}"
+    assert _engage_end(run_doc) == ("refused", text)
+    assert engaged == []
+
+    # Turned back, the next click engages.
+    page.session._stand().require(ObjectiveTurret).select(TEN, confirm=True)
+    assert _click(page, ENGAGE_RECIPE).startswith("Run the recipe: done in ")
+    assert engaged == ["engage"]
 
 
 # --- a Run that ends waiting for the operator in one well (m5 §28.9, #804) -----------------

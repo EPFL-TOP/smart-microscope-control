@@ -4702,10 +4702,24 @@ class StandSession:
         FM-205): the cut drops the end of the stand's words, never the one thing to do, and the
         strip, which is not cut, loses nothing. A halt or a motion stop is the stand's, as at
         a ``Turn`` (FM-64). ``_lock`` is not held across the engage (FM-70).
+
+        The turret must read the registration objective, read with the facts before the
+        action: version 4 engages at every restart of ``map`` (m5 §28.10 D20), long after the
+        turn of step 3 was checked, and an operator who turned to the 40x to look at the cells
+        after a failure would otherwise have PFS drive Z there, at a working distance of a
+        quarter of a millimetre, before the scan's own objective check refuses (the adversarial
+        review of #814, measured on ``demo-sample``; FM-12, FM-118). Refused, nothing moved.
         """
         name = "autofocus engage"
         if self._microscope is None:
             return "refused", f"{name}: {NOT_CONNECTED}"
+        register = facts.register_objective
+        if register is not None and facts.objective != register:
+            now = facts.objective or "no objective"
+            return "refused", (
+                f"{name}: the turret reads {now}, not {register}: turn it back to "
+                f"{register}, then press {RUN_THE_RECIPE}"
+            )
         well = facts.wells[0] if facts.wells else "the first well clicked"
         by_hand = (
             f"lock the autofocus on the cells in {well} at "

@@ -1176,7 +1176,10 @@ again.
 of the lock is left to you after the second stop. After **STOP in the map's scan** (the autofocus
 is then off), a click before *Resume* stops at the drive with `Go to failed: the microscope was
 stopped; press Resume to continue`; press *Resume*, then *Run the recipe*: it locks again in the
-first well and continues the scan where it stopped. After **a map that was not kept**, the step
+first well and continues the scan where it stopped. When the turret no longer reads the 10× (you
+turned it to look), the lock is refused before anything drives Z (`autofocus engage: the turret
+reads <the 40x>, not <the 10x>: turn it back to <the 10x>, then press Run the recipe`). After **a
+map that was not kept**, the step
 says why and what the next click does: `the scan at <the 10x> took no frame with the autofocus
 locked, so it is no focus map; press Run the recipe to lock the autofocus in B2 and scan the wells
 again`, or `the scan at <the 10x> could not be kept as run.focus-map.json: close any program that

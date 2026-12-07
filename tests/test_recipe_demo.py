@@ -681,21 +681,29 @@ def test_a_map_stopped_in_its_scan_locks_again_and_continues_after_resume(
     opened: list[Microscope],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # m5 §28.10 D20, D23 (#814, acceptance 2): STOP in the map's 10x scan, at its second well,
-    # switches the autofocus off. The click before Resume says to press it; the click after it
-    # locks again in B2 and continues the scan, with no lock by hand.
+    # m5 §28.10 D20, D23 (#814, acceptance 2): STOP in the map's 10x scan, at the start of the
+    # second well it visits, switches the autofocus off. The click before Resume says to press
+    # it; the click after it locks again in B2 and continues the scan from its checkpoint
+    # (FM-172), with no lock by hand: the first well visited is not scanned again.
     real = scan_plugin._check_well
     pressed: dict[str, PlatePage] = {}
+    calls: list[str] = []
 
-    def stop_at_b3(camera: Any, plan: Any, stand: Any, at: str) -> None:
-        page = pressed.pop("page", None)
-        if page is not None and at == " at well B3":
+    def stop_at_the_second_well(camera: Any, plan: Any, stand: Any, at: str) -> None:
+        calls.append(at)
+        starts = [call for call in calls if call.startswith(" at well ")]
+        page = pressed.get("page")
+        if (
+            page is not None
+            and starts
+            and at.startswith(" at well ")
+            and at != starts[0]
+        ):
+            del pressed["page"]
             page.stop()
-        elif page is not None:
-            pressed["page"] = page
         real(camera, plan, stand, at)
 
-    monkeypatch.setattr(scan_plugin, "_check_well", stop_at_b3)
+    monkeypatch.setattr(scan_plugin, "_check_well", stop_at_the_second_well)
     page = make_page()
     _to_the_lock_at_the_ten(page)
     pressed["page"] = page
@@ -707,7 +715,12 @@ def test_a_map_stopped_in_its_scan_locks_again_and_continues_after_resume(
     assert "page" not in pressed  # the STOP was pressed, once
     [stand] = opened
     assert stand.require(Autofocus).is_locked() is False
-    assert RunDocument.load(page.run_doc).stages["scan"].status is StageStatus.stopped
+    stopped = RunDocument.load(page.run_doc).stages["scan"]
+    assert stopped.status is StageStatus.stopped
+    # The first well visited is done and in the checkpoint: a resume continues after it.
+    first = calls[0].removeprefix(" at well ")
+    assert stopped.checkpoint is not None
+    assert stopped.checkpoint["wells_done"] == [first]
 
     # Before Resume: the drive at the head of the step says what to do.
     assert _click(page) == (
@@ -724,6 +737,8 @@ def test_a_map_stopped_in_its_scan_locks_again_and_continues_after_resume(
     )
     assert {frame.well for frame in mapped.frames} == {"B2", "B3"}
     assert all(frame.focus == "locked" for frame in mapped.frames)
+    # Continued, not scanned afresh: the first well's end was checked once, before the STOP.
+    assert calls.count(f" at the end of well {first}") == 1, calls
     scans = [
         (e.how, e.text)
         for e in _events(page)
