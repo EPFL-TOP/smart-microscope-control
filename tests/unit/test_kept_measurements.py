@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from smc.plugins.kept import (
     STAND_DATA_ENV,
     KeptError,
     KeptRecord,
+    StandDataError,
     keep,
     kept_label,
     kept_path,
@@ -101,9 +103,9 @@ def test_an_objective_label_with_spaces_and_a_slash_is_one_file_in_the_profile_f
 ) -> None:
     path = kept_path(tmp_path, _KIND, "nikon-ti2", "40x/0.95 Ph")
     assert path.parent == tmp_path / "nikon-ti2"
-    assert path.name == "camera-calibration@40x_0.95_Ph.json"
+    assert path.name == "camera-calibration@40x_0.95_ph.json"
     ti2 = kept_path(tmp_path, _KIND, "nikon-ti2", "3-Plan Apo LmbdD0.25 40x")
-    assert ti2.name == "camera-calibration@3-Plan_Apo_LmbdD0.25_40x.json"
+    assert ti2.name == "camera-calibration@3-plan_apo_lmbdd0.25_40x.json"
     keep(_record(profile="nikon-ti2", objective="40x/0.95 Ph"), root=tmp_path)
     assert [p.name for p in (tmp_path / "nikon-ti2").iterdir()] == [path.name]
 
@@ -112,6 +114,85 @@ def test_a_profile_name_of_dots_stays_in_the_store(tmp_path: Path) -> None:
     path = kept_path(tmp_path, _KIND, "..", "10x")
     assert path.parent.parent == tmp_path
     assert path.parent.name == "__"
+
+
+def test_two_labels_that_differ_only_in_case_are_one_file_on_every_system(
+    tmp_path: Path,
+) -> None:
+    # One file whatever the file system folds: the test passes on ext4 because the
+    # slug is lower case, not because the disk folds it, so Linux sees what NTFS does.
+    assert kept_path(tmp_path, _KIND, "demo", "40x") == kept_path(
+        tmp_path, _KIND, "demo", "40X"
+    )
+    keep(_record(objective="40x", result={"v": 1}), root=tmp_path)
+    keep(_record(objective="40X", result={"v": 2}), root=tmp_path)
+    assert [p.name for p in (tmp_path / "demo").iterdir()] == [
+        "camera-calibration@40x.json"
+    ]
+    # The record names the objective it was measured at: the replaced label's read
+    # is refused, never answered with the other's calibration.
+    with pytest.raises(KeptError) as info:
+        read_kept(_KIND, profile="demo", objective="40x", root=tmp_path)
+    assert info.value.reason == "it is of demo, 40X"
+    kept = read_kept(_KIND, profile="demo", objective="40X", root=tmp_path)
+    assert kept is not None
+    assert kept.result == {"v": 2}
+
+
+def test_a_slug_is_lower_case_and_ends_in_no_dot(tmp_path: Path) -> None:
+    def folder(profile: str) -> str:
+        return kept_path(tmp_path, _KIND, profile, "10x").parent.name
+
+    def file(objective: str) -> str:
+        return kept_path(tmp_path, _KIND, "demo", objective).name
+
+    # Windows strips a trailing dot from a folder's name: `nikon.` would be `nikon`.
+    assert folder("nikon.") == "nikon_"
+    assert folder("Nikon-Ti2") == "nikon-ti2"
+    assert file("40x.") == "camera-calibration@40x_.json"
+    assert folder("x..") == "x__"
+    assert folder("..") == "__"
+    assert folder(".") == "_"
+    assert folder("") == "_"
+    # A dot inside a name stays: only the trailing ones are written `_`. A leading one
+    # too: records written under `.5` or `.hidden` are still found.
+    assert folder("a.b") == "a.b"
+    assert file("0.25") == "camera-calibration@0.25.json"
+    assert folder(".hidden") == ".hidden"
+    assert file(".5") == "camera-calibration@.5.json"
+    # A trailing blank is `_` already, and then no dot is left to strip.
+    assert folder("nikon ") == "nikon_"
+
+
+@pytest.mark.parametrize(
+    ("profile", "folder"),
+    [
+        ("CON", "_con"),
+        ("con", "_con"),
+        ("NUL", "_nul"),
+        ("COM1", "_com1"),
+        ("LPT9", "_lpt9"),
+        ("Aux.log", "_aux.log"),
+        ("nul.tar.gz", "_nul.tar.gz"),
+        ("con.txt", "_con.txt"),
+        ("COM10", "com10"),
+        ("CONSOLE", "console"),
+        ("comx", "comx"),
+        ("a.con", "a.con"),
+    ],
+)
+def test_a_name_windows_keeps_for_a_device_is_written_under_another_folder(
+    tmp_path: Path, profile: str, folder: str
+) -> None:
+    # The `<kind>@` prefix keeps a *file* off the device names; a profile's folder has
+    # none, and Windows opens the device for `CON` and for `CON.txt` alike (FM-24).
+    assert kept_path(tmp_path, _KIND, profile, "10x").parent.name == folder
+    # Written and read back: on Windows this is the job that creates the folder.
+    written = keep(_record(profile=profile, objective="10x"), root=tmp_path)
+    assert written.parent == tmp_path / folder
+    read = read_kept(_KIND, profile=profile, objective="10x", root=tmp_path)
+    assert read is not None
+    assert read.profile == profile
 
 
 def test_no_objective_is_its_own_file(tmp_path: Path) -> None:
@@ -278,6 +359,73 @@ def test_a_store_named_with_a_tilde_is_the_home_folder(
     # directory would be a second store.
     monkeypatch.setenv(STAND_DATA_ENV, "~/smc-stand-data")
     assert stand_data_root() == Path.home() / "smc-stand-data"
+
+
+@pytest.mark.parametrize("value", ["stand-data", "./store", "..\\store"])
+def test_a_relative_store_is_refused_naming_the_setting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, value: str
+) -> None:
+    # A relative path is the working directory of each process that reads it: the
+    # service's is not the expert console's, and that is two stores with it set (FM-78).
+    elsewhere = tmp_path / "cwd"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setenv(STAND_DATA_ENV, value)
+    with pytest.raises(StandDataError) as info:
+        stand_data_root()
+    assert str(info.value) == f'SMC_STAND_DATA is the relative path "{value}"'
+    assert info.value.value == value
+    assert isinstance(info.value, RuntimeError)
+    # Neither a write nor a read goes anywhere, and no folder appears in the
+    # working directory.
+    with pytest.raises(StandDataError):
+        keep(_record())
+    with pytest.raises(StandDataError):
+        read_kept(_KIND, profile="demo", objective="x")
+    assert list(elsewhere.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' own forms of a path")
+@pytest.mark.parametrize(
+    ("value", "relative"),
+    [
+        ("C:store", True),  # a drive and no root: the drive's current folder
+        ("\\store", True),  # a root and no drive: the current drive
+        ("/store", True),
+        ("D:", True),
+        ("\\\\server\\share\\x", False),
+        ("C:/store", False),
+    ],
+)
+def test_windows_forms_of_a_path_that_are_not_full_are_refused(
+    monkeypatch: pytest.MonkeyPatch, value: str, relative: bool
+) -> None:
+    # Each is the current folder or drive of the process that reads it: the service's is
+    # not the expert console's (FM-78). `Path.is_absolute` decides, as on every system.
+    monkeypatch.setenv(STAND_DATA_ENV, value)
+    if relative:
+        with pytest.raises(StandDataError):
+            stand_data_root()
+    else:
+        assert stand_data_root() == Path(value)
+
+
+def test_an_absolute_store_and_a_tilde_one_are_not_relative(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv(STAND_DATA_ENV, str(tmp_path / "store"))
+    assert stand_data_root() == tmp_path / "store"
+    monkeypatch.setenv(STAND_DATA_ENV, "~/x")
+    assert stand_data_root() == Path.home() / "x"
+
+
+def test_a_stand_data_error_survives_a_worker_process() -> None:
+    import pickle
+
+    error = pickle.loads(pickle.dumps(StandDataError("..\\store")))
+    assert isinstance(error, StandDataError)
+    assert error.value == "..\\store"
+    assert str(error) == 'SMC_STAND_DATA is the relative path "..\\store"'
 
 
 def test_a_kept_error_survives_a_worker_process() -> None:
