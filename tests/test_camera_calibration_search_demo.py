@@ -1217,10 +1217,11 @@ SPARSE_REASON = (
 
 
 def _script_measurements(
-    monkeypatch: pytest.MonkeyPatch, results: list[dict[str, Any]]
+    monkeypatch: pytest.MonkeyPatch, results: list[dict[str, Any] | FieldRefused]
 ) -> list[tuple[float, float]]:
     """Put ``results`` in place of the measurement on a field, one per call, and say where the stage stood at each.
 
+    A ``FieldRefused`` in the list is raised, as the measurement refuses a field.
     ``attempt`` reads the module's ``_measure_here`` when it is called, so the
     replacement is seen by the search; it moves nothing and snaps nothing, so the
     stage's moves are the search's own.
@@ -1232,8 +1233,11 @@ def _script_measurements(
     ) -> CameraCalibration:
         place = xy.position_um()
         seen.append((place.x_um, place.y_um))
+        scripted = results[len(seen) - 1]
+        if isinstance(scripted, FieldRefused):
+            raise scripted
         kwargs["progress"](3, "return")
-        return CameraCalibration.model_validate(results[len(seen) - 1])
+        return CameraCalibration.model_validate(scripted)
 
     monkeypatch.setattr(calibration_plugin, "_measure_here", measure)
     return seen
@@ -1292,6 +1296,9 @@ def test_the_sparse_40x_of_session_8_is_passed_over_and_the_next_field_is_used(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    # The recorded second line is the one the search reads a second-look read by: if the
+    # measurement rewords it, this says so before the search's judgement is blamed.
+    assert SPARSE_40X["assumed"][1] == calibration_plugin._BLIND_RETURN_LINE
     microscope = _stand(demo_microscope_with_sample)
     seen = _script_measurements(monkeypatch, [SPARSE_40X, CLEAN_40X])
     caplog.set_level(logging.INFO, logger=LOGGER)
@@ -1323,6 +1330,49 @@ def test_the_sparse_40x_of_session_8_is_passed_over_and_the_next_field_is_used(
         (logging.INFO, f"field 1 of 13 passed over: {SPARSE_REASON}")
     ]
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_a_weak_read_on_a_field_the_stage_moved_to_is_passed_over_too(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The judgement is not the start's alone: field 1 is refused by the measurement,
+    # field 2 comes back weak (the stage stands at its readback, not at the origin),
+    # field 3 is the one the search keeps (adversarial review of #841).
+    microscope = _stand(demo_microscope_with_sample)
+    refused = FieldRefused(KIND, "no shift on this field", why=WHY_NONE)
+    seen = _script_measurements(monkeypatch, [refused, SPARSE_40X, CLEAN_40X])
+
+    result = _result(_run(microscope, tmp_path / "run.json", **SEARCH))
+
+    assert [field.why for field in result.fields_tried] == [
+        WHY_NONE,
+        "sparse field",
+        None,
+    ]
+    for place, expected in zip(seen, (START, SECOND, THIRD), strict=True):
+        _close(place, expected)
+    _close(_here(microscope), THIRD)
+    assert result.assumed[0].endswith("field 3 calibrated, 2 passed over")
+
+
+def test_a_search_that_passed_a_moved_field_over_as_weak_brings_the_stage_back(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    microscope = _stand(demo_microscope_with_sample)
+    stage = _stage(microscope)
+    _script_measurements(monkeypatch, [SPARSE_40X, SPARSE_40X])
+
+    reason = _failure(microscope, tmp_path / "run.json", search_max_fields=2, **SEARCH)
+
+    assert reason.splitlines()[1].endswith("+0,+0 sparse field; +940,+0 sparse field")
+    # The move to field 2 and the return, and nothing else: the measurement is scripted.
+    assert stage.targets == [pytest.approx(SECOND), pytest.approx(START)]
+    _close(_here(microscope), START)
+    assert read_kept(KIND, profile="demo", objective=SPARSE_40X["objective"]) is None
 
 
 def test_a_start_only_the_second_look_reads_is_passed_over_by_a_real_search_and_nothing_is_kept(
