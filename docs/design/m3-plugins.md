@@ -13590,6 +13590,7 @@ calibration` run first, and throwaway scripts that are not committed.
 
 ```python
 LISTED = 4
+MIN_WELLS = 2  # (#809) the one minimum; plugin.py's _MIN_WELLS is this value
 
 
 def wall_reach_um(radius_um: float, search_um: float) -> float: ...
@@ -13604,14 +13605,28 @@ def next_well(
     passed_over: Collection[str],
 ) -> str | None: ...
 def chosen_line(measured: Sequence[str]) -> str: ...
+def orientation_line(orientation: str) -> str: ...  # (#809)
 def passed_text(passed: Sequence[tuple[str, str]]) -> str: ...
+def size_why(diameter_um: float) -> str: ...  # (#809)
+def is_size_why(why: str) -> bool: ...  # (#809)
 def asked_line(
-    measured: int, asked: int, *, reason: Literal["bound", "no-room"], tried: int
+    measured: int,
+    asked: int,
+    *,
+    reason: Literal["bound", "no-room", "no-well"],  # "no-well": #809
+    tried: int,
 ) -> str: ...
 def failure_reason(
-    measured: int, passed: Sequence[tuple[str, str]], *, search_um: float
+    measured: int,
+    passed: Sequence[tuple[str, str]],
+    *,
+    search_um: float,
+    plate: str,  # (#809)
+    diameter_um: float,  # (#809)
 ) -> str: ...
 ```
+
+The texts and functions marked `#809` are fixed in 33.11.
 
 - **`wall_reach_um`** is `radius_um + search_um`: the farthest from a well's start that a
   frame of its walk, or the frame centred on its wall, can lie (D3). A value that is not
@@ -13762,12 +13777,13 @@ walk is built with `pass_over=True`.
    `total`, and a run in which no well is passed over ends at `(4 × want, 4 × want)`.
 4. After the loop, **fewer than two measured** is `PluginRunError(name, failure_reason(
    ...))`, raised inside the `try` so that the WARNING says where the stage was left; two or
-   more go to `_fit_plate`, whose residual refusal says `run it again, or check the plate
-   type` in this mode where it says `record it again` (nobody recorded anything).
+   more go to `_fit_plate`, whose residual refusal in this mode names `refs` where it
+   says `record it again` (nobody recorded anything; the text is 33.11 D12's, #809).
 5. The result: `WallImages(chosen=True, passed_over=...)`, `refs` the fitted centres **in
    the order measured** (not the plate's: the farthest-first order is what the page and
    a reader see), and `assumed` in this order: the autofocus line when it was switched
-   off, `chosen_line(measured)`, `passed_text(passed)` when any, the "no soft limits"
+   off, `chosen_line(measured)`, `orientation_line(orientation)` (#809, 33.11 D10),
+   `passed_text(passed)` when any, the "no soft limits"
    line when there are none, `asked_line(...)` when fewer than `wells_to_measure` were
    measured (reason `"no-room"` when `len(candidates)` cut `bound`, else `"bound"`), the
    two-wells line when two were measured, then the frames that could not be saved. The
@@ -13808,7 +13824,8 @@ A refusal after the autofocus was switched off still ends with `AUTOFOCUS_LEFT_O
   loses far wells to a plate that lies turned in its holder (a start error grows as
   0.0175 µm per µm per degree: 870 µm at 50 mm for 1°), the follow-up is to start each
   well from the pose fitted on the wells already measured; `center_xy_um −
-  recorded_xy_um` of the first rounds says whether it is needed.
+  recorded_xy_um` of the first rounds says whether it is needed. #809 kept it so
+  (33.11 D13).
 - **It does not retry a plate that fails its fit.** A well that the others do not put
   where it is, a rotation beyond the bound and a spacing off the plate's definition end
   the run as they do with `refs`; replacing the worst well would be a second loop around
@@ -13852,3 +13869,99 @@ that the farthest-first order and three wells are the right ones for the lab's p
 the time of three wells with the travel between them (session 7: about 8.6 s a well);
 the card and the strip's lines read at the stand; and `plate_centre_xy_um` kept right
 after a plate is taken out and put back.
+
+### 33.11 After #808: the orientation said, a next action by the reason, the records (#809)
+
+The review of #808 and its develop session left five things, none blocking. This
+section fixes what changes; everything of 33.1 to 33.10 that it does not name stands.
+The record keeps its schema: no field is added, `WallImages.frames` is counted as its
+name says.
+
+- **D10. The orientation is said, not checked.** The well grid of every round-well plate
+  of the registry is symmetric under a half turn about its centre, and the holder's
+  estimate is centred on that centre, so a plate declared `not-turned` that lies
+  `turned-180` starts every chosen well on its opposite's walls, fits with a residual
+  near zero and names every well for its opposite (FM-217). With `refs` the operator
+  named each well from the plate itself, and a wrong orientation is a rotation of 180°
+  that the fit refuses; in the chosen mode no one looked. Nothing in the walk can tell
+  the two apart (the walls are the same walls), and a check needs something the plate
+  does not show to the walk: a marked well, or the operator's answer on the page (the
+  tool of #782). So the record says it: `orientation_line(params.orientation)` is
+  `the plate is taken to lie <orientation>, and nothing checked it: a plate lying the
+  other way round registers as well, each well named for its opposite` (147
+  characters for either value, measured), in `assumed` **right after `chosen_line`**,
+  in the chosen mode only. A registration with `refs` is written byte for byte as
+  before (D1). A check is an issue of its own when the lead asks for one.
+- **D11. The next action follows the reason the wells were passed over.** A well's size
+  is the plate's property: with the wrong plate type every chosen well is passed over
+  for it, and "check that the light is on" sends the operator the wrong way.
+  `size_why(diameter_um)` is `measures <D:.0f> µm across` (the `why` of 33.4's table,
+  now built in one place, `choice.py`, which `loop.py` imports; `choice.py` imports
+  only `algorithm.py`, so there is no cycle), and `is_size_why(why)` reads it back.
+  `failure_reason` gains `plate` and `diameter_um` (the plate's nominal well, `2 ×
+  radius_um`); when at least one well was passed over and **every** well passed over
+  was passed over for its size, line 1 is `no registration: <m> of 2 wells measured,
+  <n> passed over for a size off the <plate> plate's <diameter:.0f> µm: check the
+  plate type, then run again.` (135 characters with nine wells on a 96-well, measured;
+  the whole stays under 600 with `AUTOFOCUS_LEFT_OFF`: 541 at the worst, measured).
+  Line 2 is unchanged. A mix of reasons keeps today's line 1. The loop does not stop
+  early on a second wrong size: the bound of tries is what ends it.
+- **D12. The residual's refusal in the chosen mode names `refs`.** The choice is
+  deterministic, so "run it again" walks the same wells. In the chosen mode the end of
+  `_fit_plate`'s residual refusal is `smc chooses the same wells each run: give refs
+  centred by eye, or check the plate type` (the whole is 154 characters with a
+  six-digit distance and the largest bound, measured); with `refs` it is `record it
+  again, or check the plate type`, as it was.
+- **D13. A plate seated turned by 2° or more is not handled, and D2 stands.** The demo
+  registers at 1.5° and fails from 2.0° (#808's develop session: every far well's start
+  error passes the search, and the five tries are all far wells). The registered
+  rotations of Ti2-E sessions 5 to 7 lay within 0.04° of the declared orientation
+  (33.1), so 1.5° is a margin of over thirty times what was seen. Starting a well from
+  a pose fitted mid-run would reverse D2 and add a second place for an error, and
+  choosing "away from the wells passed over" does not help a turned plate (every far
+  well fails the same way). The first rounds' `center_xy_um − recorded_xy_um` decide
+  (33.10): if a far well's grows towards half the search, an issue follows with those
+  numbers.
+- **D14. The smaller texts and records.**
+  - `check_walk_size(stage, n_wells, search_um, step_um, *, fewer: str = "")` appends
+    `, or <fewer>` when it is not empty; the chosen mode gives `lower wells_to_measure
+    (<w>) or spare_wells (<s>)`, so a run of 6 + 3 wells on the demo reads `up to 648
+    frames: use a lower magnification or a smaller search_um, or lower wells_to_measure
+    (6) or spare_wells (3)`. `objective-offsets`, `plate-check` and `refs` give
+    nothing and read what they read.
+  - **`WallImages.frames` counts every frame of the walk, the wells passed over
+    included**, as `elapsed_s` covers their time: the ratio of the two is the time of a
+    frame (33.10). Measured before the change on the demo, A1's +Y lost: 39 frames
+    recorded, 58 taken. `WellRefused` gains `frames: int = 0` (keyword-only, last,
+    carried by `__reduce__`): the frames the well took before its refusal. `_refusal`
+    gains a keyword `frames`; `_measure_side` gains a keyword `taken` (the frames of the
+    well's earlier sides) and its two refusals give `taken + frames`; the three of
+    `measure_well` give `taken`. `_measure_chosen` adds `refused.frames` to the series'
+    count in its handler (an int, no exception kept, FM-98). With `refs` a refusal ends
+    the run, so nothing changes there.
+  - `asked_line`'s `reason` gains `"no-well"`, whose clause is `the plate has no other
+    well to try`: the plugin gives it when fewer candidates than `wells_to_measure +
+    spare_wells` cut the tries **and the stage names no soft limits**; with limits it
+    stays `"no-room"`. Measured before the change on the demo (no limits, a 6-well, 6
+    asked and 1 spare, A1 lost): `5 of the 6 wells asked were measured: no other well
+    keeps its walls inside the stage's soft limits`, beside `NO_LIMITS_LINE`.
+  - **One minimum.** `choice.MIN_WELLS = 2` replaces `_MIN_MEASURED`; `plugin.py`'s
+    `_MIN_WELLS` is assigned from it (the page's copy, `WALLS_MIN_CENTRES`, is pinned
+    to that name by `tests/unit/test_ui_guide.py`), and `wells_to_measure`'s `ge` is
+    it. **One inside test.** `algorithm.within_limits(x_um, y_um, bounds) -> bool`
+    (`bounds` is `((x_low, x_high), (y_low, y_high))`, `low <= v <= high`) is the
+    test, and `loop.stage_bounds(xy)` turns `xy.limits_um()` into `bounds` or `None`;
+    `check_soft_limits`, `choice._walk_inside` and `plugin._candidates` use them, so the
+    seam of 33.3 is one function, not two kept in step by a test.
+
+**Tests (#809)**: in `tests/unit/test_plate_walls_choice.py` the new texts, their
+bounds and `is_size_why`; in `tests/test_plate_walls_auto_demo.py` a plate declared
+the wrong way round that registers and says so, the size failure's line 1, the
+residual's text, the walk bound's text, `frames` equal to the snaps with a well passed
+over, and the no-limits line on a 6-well; every chosen mode's `assumed` gains the
+orientation line after the chosen line. `tests/test_plate_walls_demo.py`,
+`tests/test_objective_offsets_demo.py` and `tests/test_plate_check_demo.py` stay
+unedited, the proof that `refs` and the two tools that share the loop are as they
+were.
+
+**Failure modes**: FM-64, FM-74, FM-98, FM-106, FM-124, FM-205, FM-217, FM-240.
