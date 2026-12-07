@@ -10717,6 +10717,147 @@ well to well with the scan's default `focus_range_um` (10 µm: a well whose anch
 anchor finds no peak and is not scanned, m3 §21.12 D23, and the profile's `[suggest.scan]` can widen it), and
 the frames of the second well in focus.
 
+### 28.9 A well the scan objective's scan could not anchor, asked of the operator (#804)
+
+Fixed by #804's plan (design session, 2026-12-07), at the owner's request of 2026-12-04: smc should not leave a
+well out of the scan when it could ask one question instead. Version 2 leaves a well whose anchor sweeps found
+no peak out of the 40× scan (m3 §21.12 D23) and names it on its last line. Version 3 runs that scan with
+`unanchored=ask` (m3 §21.12.8): the scan anchors every well before its first field and, when one has no
+anchor, ends asking for it; the recipe drives to that well's centre and asks the operator to focus there; the
+next click continues the scan, which reads the operator's focus as that well's anchor (m3 §21.12.8 D25) and
+asks for the next such well, or scans.
+
+#### 28.9.1 What is known (2026-12-07, planning #804)
+
+On `main` `969be81`, read in the code and measured with `python3` on the texts:
+
+- **An ask is fixed when the recipe is written**: an `Ask(key, text)` among a step's actions; `next_position`
+  holds it done once its key is answered in the step's history, and a step that waits at an ask stays open
+  (its own last event `started`). Which wells the scan cannot anchor is known only at the stand.
+- **The `scan` step's `Run` resumes a scan left `failed` with a reachable checkpoint** (D6), with the same
+  pairs: `check_ready`'s comparison passes because the operator's answer is read from the stage, not passed
+  as a parameter. A `failed` record keeps its checkpoint, whose `focus_map.asked_well` names the well the scan
+  waits for (m3 §21.12.8 D24).
+- **The question's length**: `Run the recipe: ` and the ask below with the Ti2-E's `3-Plan Apo LmbdD0.25 40x`
+  is 176 characters for `C5`, 178 for `C12` (measured), under the 200 of §28.3.
+- **The counting scan runs `cells` only after a scan that ended `done`** (`_count_as_it_scans`): a scan that
+  ends asking, before any field, has counted nothing.
+
+#### 28.9.2 Decisions
+
+- **D16. Version 3 of `PLATE_TO_NIS`**: the `scan` step's `Run` gains the pair `unanchored=ask` and the
+  question of D17 (`asks=AskFor("focus-well", asked_well, ASK_FOCUS_LEFT_OUT)`). Every other step is
+  version 2's. A timeline of version 1 or 2 is another recipe's (D15): a document whose recipe stopped in
+  version 2 is finished on the bench, or the recipe starts again in a new run document.
+- **D17. A `Run` may end with a question about one well.** `AskFor(key, subject, text)`: when the `Run` ends
+  `failed` and `subject(facts)`, on facts read after the run, names a well that this step's history has no
+  answer for, the worker writes the action's `ended`, `failed`, with its outcome, looks at STOP, drives to
+  that well's centre (`goto-well` with the parameters a click on the map sends, its `started` and `ended`
+  events named `goto-well`), writes `asked` with the action `ask <key> <well>` and the question, and ends the
+  activity with the step left open, as at an `Ask` (D7). The next click writes `answered` for it, stamped at
+  the click, and the step goes on at its `Run`, which resumes (D6). Each answer is one operator action in
+  `timeline_summary`.
+  - **A well answered already in this step is not asked again** (D6: the answers stand). The run's failure is
+    then the scan's refusal of the answer (the stage in another well, a plane above the glass), and the recipe
+    stops at the step with the scan's own words, the thing to do first (m3 §21.12.8 D25); the next click
+    resumes the scan again.
+  - A drive that does not reach the well ends the step as any failed action does (D8); the next click resumes
+    the scan, which refuses the stage's place with nothing moved, and the question is asked again after a
+    drive.
+  - Not chosen: *a step per well*: a recipe is data written before the plate is on the stage (D1).
+  - Not chosen: *no question: the scan's failure stops the step and the next click resumes*: the same moves,
+    but the operator's action is not counted, the step carries `failed` ends, and the line reads as a fault.
+  - Not chosen: *the question before the scan starts, from a tool of its own*: m3 §21.12.8 D24's second
+    alternative.
+- **D18. The question names the well, the objective and the plane**, as the 40×'s first focus does (§28.8
+  D12): `ASK_FOCUS_LEFT_OUT = "smc did not find the cells in {well}: at {scan}, focus up from below to the
+  first sharp plane of cells in {well}, end Live, then press Run the recipe."` The drive to the well's centre
+  comes first, so Live shows the well; the operator may move within it to find cells (the scan takes the
+  well of the map's nearest locked frame, m3 §21.12.8 D25).
+- **D19. The last line still names a well left out** (§28.8's `left out of the list`): with `ask` the scan
+  ends `done` only when every well had an anchor, so the line is empty on this recipe's runs, and stays for a
+  document a version-2 scan wrote.
+
+#### 28.9.3 Interface
+
+`smc/recipes/shape.py`:
+
+```python
+@dataclass(frozen=True, slots=True)
+class AskFor:
+    """The question a ``Run`` ends with when its plugin waits for the operator in one well (m5 §28.9 D17)."""
+
+    key: str
+    subject: Callable[[RecipeFacts], str | None]  # the well waited for; None: none
+    text: Callable[[RecipeFacts, str], str]  # the question, for that well
+```
+
+```python
+@dataclass(frozen=True, slots=True)
+class Run:  # gains, last
+    asks: AskFor | None = None
+```
+
+```python
+def asked_for(asks: AskFor, subject: str) -> Ask: ...
+def ask_after(
+    step: Step, action: Run, subject: str | None, timeline: RecipeTimeline | None
+) -> Ask | None: ...
+```
+
+- **`asked_for`**: `Ask(f"{asks.key} {subject}", <the text of asks for subject>)`, so that `action_name` gives
+  `ask <key> <subject>`, the action of its `asked` and `answered` events.
+- **`ask_after`**: `None` when `action.asks` is `None` or `subject` is `None`, or when the step's events hold
+  an `answered` whose action is `action_name(asked_for(action.asks, subject))`; else that `Ask`.
+- **`pending_ask`** also returns, when the action at `next_position` is a `Run` with `asks` and the
+  timeline's last event is an `asked` of that step whose action is `ask <asks.key> <subject>`,
+  `asked_for(asks, subject)`. `next_position` and `_first_action_left` are unchanged: the `Run` ended
+  `failed`, so it is the action left.
+- `AskFor`, `asked_for` and `ask_after` are exported.
+
+`smc/recipes/plate_to_nis.py`: `version=3`; `ASK_FOCUS_LEFT_OUT`; `_scan_pairs` adds `unanchored=ask`;
+`asked_well(document: RunDocument) -> str | None`, pure: the `scan` record's `focus_map.asked_well` when the
+record is `failed` and holds a checkpoint whose `focus_map` validates as a `FocusMapUse`, else `None` (a
+checkpoint this smc does not read is no question).
+
+The recipe's worker, `smc/ui/session.py`'s `StandSession`:
+
+- `_recipe_steps`: after an action that ended `failed`, when it is a `Run` with `asks`, the facts are read
+  again and `ask_after(step, action, action.asks.subject(facts), timeline)`; an `Ask` runs D17's drive and
+  question, else the step stops as before (`_recipe_stopped`).
+- `_recipe_goto(facts, event, well=None)`: `well` in place of `facts.wells[0]` when given.
+
+#### 28.9.4 Tests
+
+- `tests/unit/test_recipe_shape.py` (edit): `asked_for`'s key and text; `ask_after` with no `asks`, no subject,
+  a subject answered (`None`) and one not; `pending_ask` returns the `Run`'s question after its `asked`, and
+  `None` once answered or when the last event is another; `next_position` stays at the `Run`;
+  `timeline_summary` counts each answer.
+- `tests/unit/test_recipe_plate_to_nis.py` (edit): `version == 3`; the scan's pairs hold `unanchored=ask`; its
+  `asks`; `asked_well` on a `failed` record that names one, on a `done` record, on no checkpoint and on a
+  checkpoint that does not validate; the question under 200 characters with the Ti2-E's labels.
+- `tests/unit/test_plate_page_recipe.py` (edit, stub plugins): a `Run` with `asks` whose plugin fails with a
+  subject drives to that well and asks, the step open; the next click writes `answered` with the click's
+  stamp and runs the plugin again; a second failure with the same subject stops the step with the plugin's
+  words; STOP before the drive stops; a drive refused stops the step.
+- `tests/test_recipe_demo.py` (edit): on B2 and B3 with B3's anchor `none` on the first attempt, the recipe
+  stops with the question naming B3, the stage driven to B3; after the operator's focus and a click, the
+  recipe runs to the list with four operator actions, B3's anchor `operator`, its frames at the map plus that
+  anchor, and the route and the list hold stops in B2 and B3.
+
+**Failure modes**: FM-14, FM-64, FM-70, FM-98, FM-141, FM-172 (a click never discards the scan: it resumes),
+FM-205 (the question's length, and the scan's refusal with the thing to do first), FM-236.
+
+#### 28.9.5 What this does not do
+
+- It has no answer that leaves the well out: the recipe has one button (D11). A well with no cells at all is
+  focused on its bottom's plane by eye (debris, a scratch) and scanned, and the list has no stop there; the
+  tool's page (#782) may add the answer.
+- It does not ask in a dry run: a dry run ends after the map (D14), and a dry-run scan never anchors.
+
+**Not verified (for the owner)**: at the Ti2-E, a sparse well at the 40×: the question, the drive to the well,
+the operator's focus, and the well's frames in focus.
+
 ## 29. The stand session out of the page's controller (#780)
 
 Fixed by #780's plan (design session, 2026-12-04). ADR-0012 (*One process, one stand session*) takes the
