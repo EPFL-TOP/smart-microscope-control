@@ -499,7 +499,7 @@ and goes on.
 
 **What it leaves.** On success the stage **stays on the field that calibrated**, where the cells
 were last seen; `well` and `fields_tried` are in the result, the last field with no `why`, and the
-calibration is kept for the stand like any other, fields included. It never touches Z, the
+calibration is kept for the stand like any other that fits, fields included. It never touches Z, the
 autofocus or the light: with the autofocus off a field some millimetres away may be out of focus and
 is then passed over as `no usable shift`.
 
@@ -526,30 +526,52 @@ not on it, a dry run, `search_well` without `search_plate` (or the reverse), and
 ## The stand's kept calibration
 
 A run folder is per plate, and the operator's tool cannot ask which document holds
-yesterday's calibration. So **every calibration that succeeds is also kept on the
+yesterday's calibration. So **every calibration that succeeds and fits is also kept on the
 stand's PC** (ADR-0012, [m3 §30](../design/m3-plugins.md)), and `from_kept=true`
 reuses it with the date of its measurement, once it is young enough and a short check
-on the plate says the camera has not moved since. A dry run, a refusal and a reuse of
-either kind keep nothing.
+on the plate says the camera has not moved since. A dry run, a refusal, a measurement
+that fits poorly and a reuse of either kind keep nothing.
 
 **Where.** One JSON file per profile and objective, the latest measurement only:
 `<store>/<profile>/camera-calibration@<objective>.json`, every character of the names
-outside `A-Z a-z 0-9 . _ -` written `_` (`nikon-ti2/camera-calibration@3-Plan_Apo_LmbdD0.25_40x.json`;
-`no-objective` without a turret). The store is the folder the environment variable
+outside `A-Z a-z 0-9 . _ -` written `_`, then the name made one name on every system:
+**lower case** (`40x` and `40X` are one file on Windows and on a Mac, so they are one
+here, and the second measurement replaces the first), **no trailing dot** (Windows drops
+it: `nikon.` is `nikon_`) and **no device name** (a profile `CON`, or `Aux.log`, is the
+folder `_con`, `_aux.log`) (`nikon-ti2/camera-calibration@3-plan_apo_lmbdd0.25_40x.json`;
+`no-objective` without a turret). Two turret labels of one stand that differ only in case
+are therefore one objective to the store: the profile gives its positions distinct names.
+The store is the folder the environment variable
 **`SMC_STAND_DATA`** names, or `~/.smc/stand-data` when it is unset or blank: outside any
 run folder and outside the checkout. The bench's service and an expert's console may run
 under two Windows accounts, and two homes are two stores, so a stand's PC sets it for both
-([the service](../ui/service.md), [the PC's setup](../hardware/microscope-pc-setup.md)). The
+([the service](../ui/service.md), [the PC's setup](../hardware/microscope-pc-setup.md)), to
+**a full path**: a relative value (`stand-data`, `.\store`) would be a different folder for
+each process, and it is refused, not resolved (`~` is expanded first). The
 record names its profile, objective, the time of the measurement (UTC, to the second) and
 the run document that measured it; the run document of a reuse names only the label
 `kept:<profile>/<objective>`, never a path. A record is written whole or not at all; one
 that cannot be read, is not UTF-8 or JSON, is of another profile or objective, or is
-dated without a time zone is refused, never used.
+dated without a time zone is refused, never used. A record written with capitals by an
+earlier version is found where the file system folds case (Windows, a Mac) and reads as
+nothing kept where it does not (Linux): measure again, nothing is renamed.
+
+**A measurement that fits poorly is kept nowhere.** The store holds one record, the latest,
+and a quick probe of a short step would replace a good calibration with one its own
+precision line says to measure again (`step of 20 µm fits poorly (20 px, under a tenth of
+the 384 px frame): run again with step_um=96`); the next `from_kept` would then be refused
+as too short to check. So a measurement with a precision line is **not offered to the
+store**: the record kept before, if any, stays as it was, and the result's last `assumed`
+line says `not kept for the stand: it fits poorly, so the calibration kept before, if any,
+stands`. With nothing kept before, a `from_kept` is refused as `no camera calibration is
+kept ...`, which is the next action the precision line points to. A shorter step that fits
+is a good measurement and replaces a longer one.
 
 **A keep that fails does not fail the measurement.** The calibration is still the run's
 result, a WARNING names the store's file and the error, and its last `assumed` line says
-`not kept for the stand (<the OS's words>): a from_kept will not find it`. Set
-`SMC_STAND_DATA` to a folder the account can write, and measure again.
+`not kept for the stand (<the OS's words>): a from_kept will not find it` (for a relative
+`SMC_STAND_DATA`, `not kept for the stand (SMC_STAND_DATA is a relative path): ...`). Set
+`SMC_STAND_DATA` to a folder the account can write, as a full path, and measure again.
 
 **The reuse**, in this order; each refusal ends with the one next action:
 
@@ -557,7 +579,11 @@ result, a WARNING names the store's file and the error, and its last `assumed` l
    `no camera calibration is kept for nikon-ti2 at 2-Plan Fluor 10x: an expert runs
    camera-calibration there, on a field with cells`, or `the kept calibration at ...
    cannot be read (<reason, at most 60 characters>): an expert redoes it` (the WARNING
-   has the whole reason).
+   has the whole reason). A hand-edited record whose matrix cannot be inverted is one of
+   those, before anything moves and in a dry run too: `... cannot be read (its matrix
+   cannot be inverted, determinant 0): an expert redoes it`. A relative `SMC_STAND_DATA`
+   is told as `the stand's store is the relative path "stand-data": set SMC_STAND_DATA to
+   a full path and run again`.
 2. **The frame shape** is the camera's: `... is of a 1412 x 1412 frame, the camera
    gives 706 x 706: an expert redoes it at this binning`.
 3. **Its age** is within the profile's `[kept] camera_calibration_max_age_days` (14 by
