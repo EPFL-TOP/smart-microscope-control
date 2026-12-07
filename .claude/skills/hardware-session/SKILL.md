@@ -188,15 +188,31 @@ Produce a one-page checklist for the operator:
 
 ## During
 
-A session that sits beside the operator at the stand (on a laptop, never on
-the stand's PC) and walks the checklist with them. Used for the first time at
+A session that sits beside the operator at the stand, on a laptop or on the
+stand's PC itself, and walks the checklist with them. Used for the first time at
 Ti2-E session 3 (2026-11-10): it caught in the moment what sessions 1 and 2
 had missed (a Z read against the by-eye focus right after a PFS switch-on,
 an objective not seated, a plate whose pitch is not useq's).
-Ti2-E session 8 ran its guide on the stand's PC itself (#836). It read local
-files and needed no SSH, but it had no `gh`, and the stand's own SSH stayed
-open all day. Whether a guide may run there is the owner's decision; until
-it is taken, the laptop stays the rule.
+**On the stand's PC** (owner decision 2026-12-07, after Ti2-E session 8,
+#836): allowed, because it needs no SSH and reads the consoles at their
+source. A shell on that PC can reach the stand, so these guards hold:
+- **Before the guide starts**, the stand's checkout carries a deny rule in
+  `.claude/settings.local.json`, never committed, so that the rule "the
+  operator types" is enforced rather than kept by discipline:
+  ```json
+  {"permissions": {"deny": ["Bash(smc:*)", "Bash(python -m smc:*)", "Bash(pytest:*)"]}}
+  ```
+  The guide checks that the rule is in place before step 0. The operator
+  runs every `smc` command, `smc doctor` included.
+- `gh` is not on that PC, so the checklist and the session issue's notes
+  are copied into `local/surveys/<stand>/session<N>-guide/` beforehand.
+  Nothing is posted from there.
+- The notes stay in `session<N>-guide/`, outside `session<N>/` (§4).
+- `sshd` and its rule are read at the start and at the end, and are left
+  stopped and disabled (*Before* §12).
+- At the end, `session<N>/`, `session<N>-guide/` and the scan folders go to
+  the laptop or the lab share as one archive, before the session ends
+  (§5).
 
 1. **The operator types; the session reads.** It never runs a command that
    reaches the stand, except the SSH reads of *Before* §12. It never widens
