@@ -72,7 +72,9 @@ def test_a_checklist_without_a_repeated_id_reports_none(fm) -> None:
     assert fm.duplicate_ids("") == []
 
 
-def test_ids_that_differ_only_in_their_leading_digits_are_not_duplicates(fm) -> None:
+def test_an_id_is_compared_whole_not_by_its_leading_digits(fm) -> None:
+    text = "- **FM-27 A**\n- **FM-277 B**\n- **FM-2 C**\n- **FM-277 D**\n"
+    assert fm.duplicate_ids(text) == [277]
     assert fm.duplicate_ids("- **FM-27 A**\n- **FM-277 B**\n- **FM-2 C**\n") == []
 
 
