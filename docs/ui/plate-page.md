@@ -1228,8 +1228,16 @@ the plate on the stage to the list in NIS, 15 the aim) is printed by:
 python scripts/dev/recipe_times.py <run.json>
 ```
 
-one row per step (its minutes, the operator's minutes in it, how each pass ended), then the
-whole and the count of the operator's actions. Under the rows of the focus map (`map`, the 10×
+one row per step (its minutes, its recovery, the operator's minutes in it, how each pass ended),
+then the total with the count of asks answered, then a `wall:` line. The recovery is the time
+from a pass that ended `failed`, `stopped` or `refused` to the next start of a step (the same
+step's, in every timeline the recipe writes): the wait for the click that runs it again, an
+ask and its answer included. The `wall:`
+line is the run from its first stamp to its last and adds up: the steps' minutes, the
+recoveries, and what is in neither (the seconds between two steps, a pass that never ended).
+The count is of the asks answered, the only operator action the run document holds: the page's
+own jogs, Live starts and *Autofocus on* are in its console log, which has no time on any
+line, and the line says so. Under the rows of the focus map (`map`, the 10×
 scan) and of the scan (the 40×) it also prints where that scan's time went, one line: the
 time of a field and its four parts ([`scan`](../plugins/scan.md#where-each-fields-time-goes)),
 read from the run document and from the focus map the page kept beside it. A scan that recorded

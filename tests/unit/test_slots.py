@@ -570,7 +570,7 @@ SAMPLES: dict[type[BaseModel], Sample] = {
             "n_inside": 0,
         },
     ),
-    WallFrame: (_WALL_FRAME, {**_WALL_FRAME, "file": None}),
+    WallFrame: ({**_WALL_FRAME, "z_um": 4215.64}, {**_WALL_FRAME, "file": None}),
     WellFit: (_WELL_FIT, {**_WELL_FIT, "walls": []}),
     WallImages: (
         _WALLS,
@@ -1264,6 +1264,48 @@ def test_a_wall_side_is_a_stage_direction_and_nothing_else(side: str) -> None:
     assert _error_types(WallFrame, {**_WALL_FRAME, "side": side}) == ["literal_error"]
     for direction in ("+X", "+Y", "-X", "-Y"):
         WallFrame.model_validate({**_WALL_FRAME, "side": direction})
+
+
+def test_a_wall_frame_carries_the_z_it_was_taken_at() -> None:
+    # m3 §17.9.4 (#837): the drive's readback after the snap, kept in every dump.
+    frame = WallFrame.model_validate({**_WALL_FRAME, "z_um": 4215.64})
+    assert frame.z_um == 4215.64
+    for dump in (
+        frame.model_dump(),
+        frame.model_dump(mode="json"),
+        json.loads(frame.model_dump_json()),
+    ):
+        assert dump["z_um"] == 4215.64
+    assert WallFrame.model_validate(frame.model_dump(mode="json")) == frame
+    # A Z of exactly zero is a Z (the demo stage reads 0.0), not a missing one.
+    zero = WallFrame.model_validate({**_WALL_FRAME, "z_um": 0.0})
+    assert zero.model_dump(mode="json")["z_um"] == 0.0
+
+
+def test_a_wall_frame_without_z_is_written_as_before() -> None:
+    # An older smc refuses a key it does not know (FM-107): a record whose Z was
+    # not read must not grow one, in any dump, nested or not.
+    frame = WallFrame.model_validate(_WALL_FRAME)
+    assert frame.z_um is None
+    assert "z_um" not in frame.model_dump()
+    assert "z_um" not in frame.model_dump(mode="json")
+    assert "z_um" not in json.loads(frame.model_dump_json())
+    assert set(frame.model_dump(mode="json")) == set(_WALL_FRAME)
+    fit = WellFit.model_validate(_WELL_FIT)
+    assert all("z_um" not in wall for wall in fit.model_dump(mode="json")["walls"])
+    # Nested, each frame is left out by its own value: one with a Z keeps it.
+    mixed = WellFit.model_validate(
+        {**_WELL_FIT, "walls": [{**_WALL_FRAME, "z_um": 3.0}, _WALL_FRAME]}
+    )
+    walls = mixed.model_dump(mode="json")["walls"]
+    assert walls[0]["z_um"] == 3.0
+    assert "z_um" not in walls[1]
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+def test_a_wall_frames_z_must_be_a_finite_number(bad: float) -> None:
+    # Unknown is None, never nan (FM-32): a nan would be written as `NaN`.
+    assert _error_types(WallFrame, {**_WALL_FRAME, "z_um": bad})
 
 
 _TOUCH = {"well": "B3", "side": "+X", "x_um": 17967.9, "y_um": -10237.1}

@@ -16,16 +16,24 @@ from pydantic import ValidationError
 
 from smc.plugins.camera_calibration.search import (
     MAX_FIELDS,
+    MAX_SCALE_GAP_PCT,
     WHY_DARK,
     WHY_LEFT,
+    WHY_NO_RETURN,
     WHY_NO_SHIFT,
     WHY_SATURATED,
+    WHY_SCALES,
+    WHY_SPARSE,
+    WeakField,
     candidate_fields,
     failure_reason,
     half_diagonal_um,
     reach_um,
+    scale_gap_pct,
     stop_sentence,
+    weak_field,
 )
+from smc.plugins.geometry import Matrix2
 from smc.plugins.slots import CameraCalibration
 from smc.plugins.slots.camera_calibration import FieldTried
 
@@ -374,3 +382,188 @@ def test_a_field_tried_refuses_a_key_it_does_not_know_and_a_position_that_is_not
         FieldTried.model_validate({"x_um": 0.0, "y_um": 0.0, "colour": "red"})
     with pytest.raises(ValidationError):
         FieldTried(x_um=float("nan"), y_um=0.0)
+
+
+# ------------------------------------------------- a field read weakly (m3 §32.10)
+
+#: The matrices of the Ti2-E's recorded calibrations (the run documents of 2026-11-17 and
+#: of session 8, 2026-12-07), each with the gap worked out by hand from its columns:
+#: 100 * |cx - cy| / mean, with cx = hypot(m00, m10) and cy = hypot(m01, m11).
+_10X_SESSION_8: Matrix2 = (
+    (-1.1239745004099573, 0.04848017141382336),
+    (0.04848017141382336, 1.124293448906101),
+)
+_40X_NOV_17: Matrix2 = (
+    (-0.27677543840012847, 0.01399084633670979),
+    (0.012089916127917698, 0.27411413610781954),
+)
+_40X_SESSION_8: Matrix2 = (
+    (-0.2795478318165135, 0.01216116527379203),
+    (0.01263807371590152, 0.276606896423505),
+)
+_SQUARE: Matrix2 = ((1.0, 0.0), (0.0, -1.0))
+_SPARSE_REASON = (
+    "the camera's own pattern won at zero shift on this field, so only the second "
+    "look read it: a search passes over a field that sparse"
+)
+_NO_RETURN_REASON = (
+    "the return could not be checked on this field, so where the stage came back to "
+    "is unknown: a search passes it over"
+)
+
+
+def test_the_scale_bound_lies_between_the_recorded_40x_results() -> None:
+    assert scale_gap_pct(_10X_SESSION_8) == pytest.approx(0.028, abs=0.001)
+    assert scale_gap_pct(_40X_NOV_17) == pytest.approx(0.931, abs=0.001)
+    assert scale_gap_pct(_40X_SESSION_8) == pytest.approx(1.063, abs=0.001)
+
+    assert 0.931 < MAX_SCALE_GAP_PCT < 1.063
+    # The two kept, the sparse one of session 8 passed over, with its own text.
+    assert (
+        weak_field(
+            matrix_um_per_px=_10X_SESSION_8, read_away=False, return_checked=True
+        )
+        is None
+    )
+    assert (
+        weak_field(matrix_um_per_px=_40X_NOV_17, read_away=False, return_checked=True)
+        is None
+    )
+    assert weak_field(
+        matrix_um_per_px=_40X_SESSION_8, read_away=False, return_checked=True
+    ) == WeakField(
+        WHY_SCALES,
+        "the camera's X and Y scales are 1.06 % apart, more than the 1 % a search accepts",
+    )
+
+
+def _turned(matrix: Matrix2, angle_rad: float) -> Matrix2:
+    """``matrix`` with every column turned by ``angle_rad``: the camera turned on its mount."""
+    cos, sin = math.cos(angle_rad), math.sin(angle_rad)
+    (m00, m01), (m10, m11) = matrix
+    return (
+        (cos * m00 - sin * m10, cos * m01 - sin * m11),
+        (sin * m00 + cos * m10, sin * m01 + cos * m11),
+    )
+
+
+@pytest.mark.parametrize(
+    "matrix",
+    [
+        ((1.02, 0.0), (0.0, 1.00)),
+        ((1.00, 0.0), (0.0, 1.02)),
+        ((0.0, -1.00), (1.02, 0.0)),
+        ((-1.02, 0.0), (0.0, 1.00)),
+        _turned(((1.02, 0.0), (0.0, 1.00)), 0.5),
+        _turned(((-1.02, 0.0), (0.0, 1.00)), 2.0),
+    ],
+    ids=[
+        "x longer",
+        "y longer",
+        "turned a quarter",
+        "mirrored",
+        "0.5 rad",
+        "mirrored, 2 rad",
+    ],
+)
+def test_the_scale_gap_is_the_length_of_the_columns_at_any_rotation_and_mirror(
+    matrix: Matrix2,
+) -> None:
+    # Worked by hand: 100 * 0.02 / 1.01 = 1.980198, whichever way the camera lies.
+    assert scale_gap_pct(matrix) == pytest.approx(1.980198, abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "matrix",
+    [
+        ((0.0, 0.0), (0.0, 0.0)),
+        ((1.0, 0.0), (0.0, math.nan)),
+        ((math.inf, 0.0), (0.0, 1.0)),
+    ],
+    ids=["zeros", "nan", "inf"],
+)
+def test_a_matrix_that_is_no_camera_has_an_infinite_gap_and_is_passed_over(
+    matrix: Matrix2,
+) -> None:
+    assert scale_gap_pct(matrix) == math.inf
+
+    weak = weak_field(matrix_um_per_px=matrix, read_away=False, return_checked=True)
+
+    assert weak is not None
+    assert weak.why == WHY_SCALES
+
+
+def test_a_field_read_weakly_is_named_for_the_first_cause() -> None:
+    gap: Matrix2 = ((1.05, 0.0), (0.0, 1.0))
+    rows = [
+        # (matrix, read by the second look, return checked, the word said)
+        (_SQUARE, False, True, None),
+        (_SQUARE, True, False, WHY_SPARSE),
+        (gap, True, False, WHY_SPARSE),
+        (gap, False, True, WHY_SCALES),
+        (gap, False, False, WHY_SCALES),
+        (_SQUARE, False, False, WHY_NO_RETURN),
+    ]
+    for matrix, read_away, return_checked, expected in rows:
+        weak = weak_field(
+            matrix_um_per_px=matrix, read_away=read_away, return_checked=return_checked
+        )
+        assert (None if weak is None else weak.why) == expected, (
+            matrix,
+            read_away,
+            return_checked,
+        )
+
+
+def test_what_a_weak_field_says_is_short_and_has_no_angle_bracket() -> None:
+    sparse = weak_field(matrix_um_per_px=_SQUARE, read_away=True, return_checked=False)
+    no_return = weak_field(
+        matrix_um_per_px=_SQUARE, read_away=False, return_checked=False
+    )
+    # One column of no length is the widest gap there is: 100 * 2 / 1 = 200.
+    widest = weak_field(
+        matrix_um_per_px=((2.0, 0.0), (0.0, 0.0)), read_away=False, return_checked=True
+    )
+
+    assert sparse == WeakField(WHY_SPARSE, _SPARSE_REASON)
+    assert no_return == WeakField(WHY_NO_RETURN, _NO_RETURN_REASON)
+    assert widest is not None
+    assert (
+        "scales are 200.00 % apart, more than the 1 % a search accepts" in widest.reason
+    )
+    for weak in (sparse, no_return, widest):
+        assert weak is not None
+        assert len(weak.reason) < 160
+        for bad in "<>/\\":
+            assert bad not in weak.reason
+        assert 0 < len(weak.why) <= 15
+        assert weak.why == weak.why.strip()
+
+
+@pytest.mark.parametrize(
+    "why",
+    [
+        WHY_DARK,
+        WHY_SATURATED,
+        WHY_LEFT,
+        WHY_NO_SHIFT,
+        WHY_SPARSE,
+        WHY_SCALES,
+        WHY_NO_RETURN,
+    ],
+)
+def test_a_failure_with_every_why_stays_under_the_bounds(why: str) -> None:
+    # The worst case of §32.2: thirteen fields at the far end of a 24-well, the
+    # `exhausted` sentence (the longest), a well name of four characters.
+    text = failure_reason(
+        "AF48",
+        [(6524.0, -6524.0, why)] * 13,
+        seconds=59.0,
+        sentence=stop_sentence("exhausted", max_fields=13, max_s=60.0),
+    )
+
+    first = text.splitlines()[0]
+    assert len(first) < 160
+    assert len(text) < 600
+    assert "<" not in text
+    assert ">" not in text

@@ -49,7 +49,11 @@ harm.
   field's (``FieldRefused``); a stage that did not arrive, a fault, a stop and a soft
   limit end the run, because no other field cures them (FM-222). The stage stays on the
   field that calibrated and comes back to the start when none did, and only when the
-  search ended normally (FM-88).
+  search ended normally (FM-88). **A field the measurement accepted and labelled weak is
+  passed over too** (m3 §32.10, #841): one only the second look read, one whose X and Y
+  scales are more than 1 % apart, one whose return could not be checked, judged by
+  ``weak_field`` on what ``_measure_here`` returned. ``_measure_here`` itself is not
+  changed, so a plain run, which is the operator's own field, keeps a second-look read.
 * **Nothing is written to the layer or the profile.** The camera has no setter
   and a stage that changed the stand's configuration would be hidden state; the
   scan plan picks this slot by objective and frame shape, and a WARNING names
@@ -111,6 +115,7 @@ from smc.plugins.camera_calibration.search import (
     half_diagonal_um,
     reach_um,
     stop_sentence,
+    weak_field,
 )
 from smc.plugins.errors import PluginRunError
 from smc.plugins.kept import (
@@ -714,10 +719,14 @@ def _search(
     always finishes, so a search ends within ``max_s`` plus one attempt. **Only a
     ``FieldRefused`` goes on to the next field**: a stage that did not arrive, a fault,
     a stop and the layer's own refusal (a soft limit, FM-64) end the run, because no
-    other field cures them. A field that calibrates ends the search with the stage
-    left on it, where the cells were last seen; one that found nothing brings the
-    stage back to where it began, and only when it ended normally (FM-88): after a
-    stop or a fault a WARNING says where the stage is, and no move is sent.
+    other field cures them. A measurement that went through is passed over too, as a
+    ``FieldRefused`` the search raises itself, when ``weak_field`` says it is weak: a
+    second-look read, X and Y scales further apart than the bound, a return that could
+    not be checked (§32.10); a result that none of these touches is kept. A field that
+    calibrates ends the search with the stage left on it, where the cells were last
+    seen; one that found nothing brings the stage back to where it began, and only
+    when it ended normally (FM-88): after a stop or a fault a WARNING says where the
+    stage is, and no move is sent.
 
     ``attempt`` is the measurement on the field the stage is on, given a ``progress``
     hook; it is a function so that the reuse's check can run the same loop (§32.9).
@@ -761,7 +770,19 @@ def _search(
                 )
                 ctx.wait_s(settle_s)
             try:
-                calibrated = attempt(progress)
+                measured = attempt(progress)
+                # The measurement went through; whether a search keeps it is the
+                # search's judgement, on what the measurement returned (m3 §32.10).
+                # The seam is the one line the measurement appends only for a second
+                # look, and the return's own number: not its locals.
+                weak = weak_field(
+                    matrix_um_per_px=measured.matrix_um_per_px,
+                    read_away=_BLIND_RETURN_LINE in measured.assumed,
+                    return_checked=measured.return_error_um is not None,
+                )
+                if weak is not None:
+                    raise FieldRefused(name, weak.reason, why=weak.why)
+                calibrated = measured
             except FieldRefused as refused:
                 passed.append((here.x_um, here.y_um, refused.why))
                 # A field passed over is routine, not a warning: its text is the

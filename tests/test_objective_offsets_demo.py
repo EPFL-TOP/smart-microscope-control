@@ -299,6 +299,19 @@ class _ScriptedZ(_Z):
         return value
 
 
+class _RecordingZ(_Z):
+    """A focus drive that keeps every value ``position_um`` returned, in order."""
+
+    def __init__(self, inner: ZStage) -> None:
+        super().__init__(inner)
+        self.reads: list[float] = []
+
+    def position_um(self) -> float:
+        value = super().position_um()
+        self.reads.append(value)
+        return value
+
+
 class _Stage:
     """The stand's XY stage, counting the moves; each method is written out."""
 
@@ -688,6 +701,39 @@ def test_each_well_is_measured_under_the_target_where_the_sample_puts_it(
     assert measure.frames >= 2 * 4 * len(measure.wells)
     # Z reads where the demo left it, still.
     assert measure.z_after_turn_um == pytest.approx(0.0, abs=0.5)
+
+
+def test_the_offsets_wall_frames_record_the_z_of_their_target(
+    open_stand: Callable[..., Microscope],
+    run_doc: Path,
+    documents: Documents,
+    tmp_path: Path,
+) -> None:
+    # m3 §17.9.4 (#837): each wall frame carries the drive's readback after it, under
+    # every target. Z changes with a turn on a real stand, so no single value is
+    # asserted: each record's Z is one the drive returned, and each saved frame says
+    # the same as its record.
+    stand = open_stand()
+    z = _RecordingZ(stand.require(ZStage))
+    stand.override(ZStage, z)
+
+    result = _result(
+        _run(stand, run_doc, (FORTY, TWENTY), (documents.forty, documents.twenty))
+    )
+
+    assert [m.objective for m in result.measures] == [FORTY, TWENTY]
+    for measure in result.measures:
+        assert measure.folder is not None
+        for well in measure.wells:
+            for wall in well.fit.walls:
+                assert wall.z_um is not None
+                assert wall.z_um in z.reads
+                assert wall.file is not None
+                saved = tmp_path / measure.folder / wall.file
+                with tifffile.TiffFile(saved) as tif:
+                    shaped = tif.shaped_metadata
+                assert shaped is not None
+                assert shaped[0]["z_um"] == wall.z_um
 
 
 def test_offsets_are_given_from_the_profiles_reference(

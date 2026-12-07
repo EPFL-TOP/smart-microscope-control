@@ -408,6 +408,7 @@ class PlateWallsPlugin:
             folder=ctx.run_dir / "plate-walls" / token if params.save_frames else None,
             folder_text=f"plate-walls/{token}" if params.save_frames else None,
             no_wall_hint=_NO_WALL_HINT_CHOSEN if choosing else _NO_WALL_HINT,
+            z=microscope.get(ZStage),
             pass_over=choosing,
         )
 
