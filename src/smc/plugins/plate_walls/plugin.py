@@ -58,7 +58,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import useq
 from pydantic import Field, field_validator
@@ -89,11 +89,13 @@ from smc.plugins.plate_walls.algorithm import (
     walk_offsets_um,
 )
 from smc.plugins.plate_walls.choice import (
+    MIN_WELLS,
     asked_line,
     candidate_wells,
     chosen_line,
     failure_reason,
     next_well,
+    orientation_line,
     passed_text,
     wall_reach_um,
 )
@@ -112,6 +114,7 @@ from smc.plugins.plate_walls.loop import (
     measure_well,
     move,
     run_saying_autofocus_left_off,
+    stage_bounds,
     switch_off_autofocus,
     warn_left,
 )
@@ -133,7 +136,10 @@ if TYPE_CHECKING:
 __all__ = ["PlateWallsParams", "PlateWallsPlugin"]
 
 _NAME = "plate-walls"
-_MIN_WELLS = 2
+#: Which bound ended a series that measured fewer wells than were asked (``choice.asked_line``).
+_AskedReason = Literal["bound", "no-room", "no-well"]
+#: The one minimum is ``choice.MIN_WELLS`` (m3 §33 D14); the page's copy is pinned to this name.
+_MIN_WELLS = MIN_WELLS
 _MAX_WELLS = 6
 #: No stage travels a metre: a recorded centre this far out is a unit slip (FM-32).
 _MAX_CENTRE_UM = 1_000_000.0
@@ -233,7 +239,7 @@ class PlateWallsParams(PluginParams):
     )
     wells_to_measure: int = Field(
         3,
-        ge=2,
+        ge=MIN_WELLS,
         le=_MAX_WELLS,
         description=(
             "How many wells smc measures when it chooses them: far apart ones, the "
@@ -363,11 +369,24 @@ class PlateWallsPlugin:
         n_wells = (
             params.wells_to_measure + params.spare_wells if choosing else len(refs)
         )
-        check_walk_size(_NAME, n_wells, search_um, step_um)
+        check_walk_size(
+            _NAME,
+            n_wells,
+            search_um,
+            step_um,
+            # Only the tool that chooses its wells has these two to lower (m3 §33 D14).
+            fewer=(
+                f"lower wells_to_measure ({params.wells_to_measure}) or "
+                f"spare_wells ({params.spare_wells})"
+                if choosing
+                else ""
+            ),
+        )
         offsets = walk_offsets_um(radius_um, search_um, step_um)
         candidates: dict[str, tuple[float, float]] = {}
+        limited = False
         if estimate is not None:
-            candidates, limit_lines = _candidates(
+            candidates, limit_lines, limited = _candidates(
                 params, xy, estimate, radius_um, search_um
             )
         else:
@@ -441,18 +460,28 @@ class PlateWallsPlugin:
         assumed: list[str] = [AUTOFOCUS_OFF_LINE] if off.switched else []
         if choosing:
             assumed.append(chosen_line([f.well for f in fits]))
+            # Said, not checked: nothing in the walk tells a plate from the same plate
+            # turned by a half turn (m3 §33 D10, FM-217).
+            assumed.append(orientation_line(params.orientation))
             if series.passed:
                 assumed.append(
                     passed_text([(passed.well, passed.why) for passed in series.passed])
                 )
         assumed.extend(limit_lines)
         if choosing and len(fits) < params.wells_to_measure:
+            # The candidates, not the bound of tries, ended the series when there are fewer
+            # than the tries: the soft limits cut them when the stage names some, else
+            # the plate has too few wells and the limits are not to blame (m3 §33 D14).
+            reason: _AskedReason = (
+                "bound"
+                if len(candidates) >= n_wells
+                else ("no-room" if limited else "no-well")
+            )
             assumed.append(
                 asked_line(
                     len(fits),
                     params.wells_to_measure,
-                    # `no-room`: the candidates, not the bound of tries, ended the series.
-                    reason=("no-room" if len(candidates) < n_wells else "bound"),
+                    reason=reason,
                     tried=series.tried,
                 )
             )
@@ -582,26 +611,20 @@ def _candidates(
     estimate: useq.WellPlatePlan,
     radius_um: float,
     search_um: float,
-) -> tuple[dict[str, tuple[float, float]], list[str]]:
-    """The wells smc may choose from, and the ``assumed`` lines about the travel (m3 §33.6 step 7).
+) -> tuple[dict[str, tuple[float, float]], list[str], bool]:
+    """The wells smc may choose from, the ``assumed`` lines about the travel, and whether the stage names soft limits (m3 §33.6 step 7).
 
     A candidate is a well whose whole walk, to ``radius_um + search_um`` from its
     estimated centre on each side, lies inside the stage's soft limits, so that no
     frame of its walk is a move the layer will refuse (m3 §33 D3). A stage that names no
-    limits keeps every well and the result says that no travel was checked.
+    limits keeps every well and the result says that no travel was checked. The bool is
+    carried so that the run chooses the ``asked_line``'s reason from the fact and not from
+    the text of a line (m3 §33 D14).
 
     Raises:
         PluginRunError: Fewer than two wells are candidates. Nothing has moved.
     """
-    limits = xy.limits_um()
-    bounds = (
-        None
-        if limits is None
-        else (
-            (limits[0].low_um, limits[0].high_um),
-            (limits[1].low_um, limits[1].high_um),
-        )
-    )
+    bounds = stage_bounds(xy)
     problem = ""
     found: dict[str, tuple[float, float]] = {}
     try:
@@ -620,7 +643,7 @@ def _candidates(
     if problem:
         # Raised outside the handler: nothing here keeps the value error (FM-98).
         raise PluginRunError(_NAME, problem)
-    return found, ([NO_LIMITS_LINE] if bounds is None else [])
+    return found, ([NO_LIMITS_LINE] if bounds is None else []), bounds is not None
 
 
 def _measure_chosen(
@@ -660,11 +683,15 @@ def _measure_chosen(
         try:
             fit, taken = look.well(WellRef(well=name, x_um=start[0], y_um=start[1]))
         except WellRefused as refused:
-            why, text = refused.why, refused.reason
+            # Two strings and an int, no exception (FM-98).
+            why, text, spent = refused.why, refused.reason, refused.frames
         else:
             series.fits.append(fit)
             series.frames += taken
             continue
+        # The frames a well took before it was passed over are frames of the walk too, as
+        # ``elapsed_s`` covers their time (m3 §33 D14).
+        series.frames += spent
         series.passed.append(WellPassedOver(well=name, recorded_xy_um=start, why=why))
         look.sides.passed_over(sides_before)
         look.ctx.logger.info("%s: %s passed over (%s): %s", _NAME, name, why, text)
@@ -678,6 +705,8 @@ def _measure_chosen(
                 len(series.fits),
                 [(passed.well, passed.why) for passed in series.passed],
                 search_um=search_um,
+                plate=look.walk.plate,
+                diameter_um=2.0 * look.walk.radius_um,
             ),
         )
 
@@ -772,8 +801,8 @@ def _fit_plate(
     residual); the residual bound is this plugin's, 100 µm, because a wall's
     centre is measured to a micrometre or two and a well further out than that
     is a wrong well or a wrong plate. ``chosen`` is whether smc chose the wells:
-    nobody recorded them then, so the residual's refusal says to run it again and
-    not to record it again.
+    nobody recorded them then, and the choice is deterministic, so a run again walks
+    the same wells: the refusal names ``refs`` and not "record it again" (m3 §33 D12).
     """
     problem = ""
     try:
@@ -800,7 +829,11 @@ def _fit_plate(
             _NAME,
             f"{worst} is {distance:.0f} µm from where the other wells put it "
             f"(bound {params.max_residual_um:g} µm): "
-            f"{'run it again' if chosen else 'record it again'}, or check "
-            "the plate type",
+            + (
+                "smc chooses the same wells each run: give refs centred by eye, or "
+                "check the plate type"
+                if chosen
+                else "record it again, or check the plate type"
+            ),
         )
     return fitted, distance

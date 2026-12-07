@@ -199,12 +199,28 @@ profile`).
 **What the result says.** `refs` and `walls.wells` are in the order the wells were
 measured. `walls.chosen` is `true`, and `walls.passed_over` lists the wells passed over.
 `assumed` starts, after the autofocus's line when there is one, with `wells chosen by smc
-from the holder's estimate, not centred by eye: B2, C5, B4`; then `passed over: B3 (no
+from the holder's estimate, not centred by eye: B2, C5, B4`; then `the plate is taken to
+lie not-turned, and nothing checked it: a plate lying the other way round registers as
+well, each well named for its opposite` (the next paragraph); then `passed over: B3 (no
 wall on the +X side); C2 (wall lost on the -Y side)` when a well was passed over (four
 named, then `; and <k> more`); the no-soft-limits line; and, when fewer wells were
 measured than `wells_to_measure`, `2 of the 3 wells asked were measured: the bound of 5
 wells tried was reached` (or `no other well keeps its walls inside the stage's soft
-limits`). The plate page's card adds `passed over: B3, C2` between the wells and the plate.
+limits` when the stage names soft limits that cut the candidates, or `the plate has no
+other well to try` when it names none and the plate has too few wells). The plate page's
+card adds `passed over: B3, C2` between the wells and the plate.
+
+**The orientation is not checked.** The wells of every round-well plate of the registry
+form a grid that a half turn about its centre maps onto itself, and the holder's estimate
+is centred on that centre. A plate declared `not-turned` that lies `turned-180` (or the
+other way round) therefore starts every chosen well on the walls of its opposite, fits
+with a residual near zero and a rotation near zero, and **registers, with every well
+named for its opposite**: A1 of the registration is the plate's H12. With `refs` you
+named each well from the plate itself and the fit refuses a half turn; in this mode
+nobody looked, and nothing in the walls can tell the two apart. The `assumed` line above
+says it, in the strip, for every registration that smc chose the wells for: check which
+corner A1 is at before you trust the names, or declare the other orientation and run
+again. A check (a marked well, or your answer on the page) is not built.
 
 **How far the holder's estimate was off.** For a chosen well, `recorded_xy_um` is the
 estimated centre the stage started from, **not a measurement**: `center_xy_um −
@@ -229,6 +245,20 @@ turned) is the usual cause, then the light, then a bubble or liquid at the walls
 at the kept frames. An expert's way out is `refs` centred by eye, or the bench's
 registration.
 
+**The next thing to do follows the reason.** A well's size is the plate's property, not
+one well's: when **every** well passed over was passed over because it measured another
+size than the plate's (`measures 4800 µm across`), the wrong `plate` is the cause and the
+first line says so instead of the light:
+
+```text
+no registration: 0 of 2 wells measured, 5 passed over for a size off the 96-well plate's 6400 µm: check the plate type, then run again.
+Started where the holder puts each well and searched within 1600 µm of that; passed over: A1 (measures 4800 µm across); A12 (measures 4800 µm across); H1 (measures 4800 µm across); H12 (measures 4800 µm across); and 1 more. If it fails again, an expert registers the plate on the bench.
+```
+
+One well passed over for another reason keeps the first line above (the light, the
+holder): a mix of reasons is not the plate type alone. The second line is the same in
+both. The run does not stop at the second wrong size: the bound of wells tried ends it.
+
 **A plate page's recipe** (*Run the recipe*) registers this way in a real run: the wells
 clicked on the map are the wells **scanned**, not the registration's. A dry run keeps
 `plate-registration` with the clicked wells at the holder's estimates.
@@ -238,9 +268,11 @@ centring): that the holder's estimate starts every chosen well within its search
 first and the last wells' `center_xy_um − recorded_xy_um`); that the far wells' walls
 (B2 and C5 on the 24-well) are found with Z left where you focused at the first well
 (a plate's flatness); that farthest first and three wells suit the lab's plates; the
-time of three wells with the travel between them (Ti2-E session 7: about 8.6 s a well);
-the card's and the strip's lines read at the stand; and that `plate_centre_xy_um` is
-still right after a plate is taken out and put back.
+time of three wells with the travel between them (Ti2-E session 7: about 8.6 s a well,
+and the ratio of `walls.elapsed_s` to `walls.frames`, which counts the wells passed over
+too); the card's and the strip's lines read at the stand, among them the orientation
+line with a plate declared the wrong way round; and that `plate_centre_xy_um` is still
+right after a plate is taken out and put back.
 
 ## What you get
 
@@ -256,12 +288,17 @@ with:
   the calibration, the search distance, and the seconds the run took; and, when smc chose
   the wells, `chosen: true` and `passed_over` (the wells that lost their wall, each with
   where the stage was sent and why). Both keys are left out of the written result when
-  `refs` were given, so such a result is written as before.
+  `refs` were given, so such a result is written as before. **`walls.frames` counts every
+  frame of the walk, the wells passed over included**, as the seconds do: the ratio of the
+  two is the time of a frame. The sides' own `frames` are the measured wells' alone, so
+  with a well passed over they add up to less;
 - `assumed`: first, when the PFS was on, that it was switched off before anything moved
   (`the autofocus was switched off before anything moved, so that no lock crossed a
-  well's wall: engage it again on the sample`; a WARNING says it too); that the stage
-  reports no soft limits, when it does not; that **two wells** check their distance only,
-  a third checks the fit; and the frames that could not be saved.
+  well's wall: engage it again on the sample`; a WARNING says it too); when smc chose
+  the wells, which wells and that the plate's orientation was taken and not checked, then
+  the wells passed over; that the stage reports no soft limits, when it does not; that
+  **two wells** check their distance only, a third checks the fit; and the frames that
+  could not be saved.
 - `focus_z_um`: the Z it ran at, when it recorded one ([below](#the-z-it-records)).
   Absent from the written result when it did not, so a plate without it is written as
   before.
@@ -333,7 +370,7 @@ first group is checked **before anything moves**.
 | `a frame of <h> × <w> px is too small to find a wall in` | Frames under 128 px on a side hold too little wall. |
 | `the field of <f> µm holds a whole well of <d> µm: use a higher magnification` | The wall is then not a line across a frame. |
 | `search_um <s> is more than the well's radius <r> µm` | The search may not pass the well's centre. |
-| `up to <n> frames: use a lower magnification or a smaller search_um` | More than 600 frames could be needed. |
+| `up to <n> frames: use a lower magnification or a smaller search_um` | More than 600 frames could be needed. When smc chooses the wells it counts `wells_to_measure + spare_wells` wells, and the text goes on `, or lower wells_to_measure (<w>) or spare_wells (<s>)`: a 24-well at the 40× needs 640 frames for 5 wells, over the bound. |
 | `<well>'s <side> wall would be looked for at (<x>, <y>) µm, outside the stage's soft limits` | A frame of the walk would leave the travel: put the well further inside, or give a smaller `search_um`. |
 | `the autofocus could not be switched off before anything moved (<error>): nothing moved, and PFS may still be on: switch it off at the stand, then run plate-walls again` | The PFS was on, and switching it off or reading it back failed. Unknown counts as on: switch it off at the stand. |
 | `the autofocus still reads on after it was switched off: nothing moved: …` | The PFS did not go off. Switch it off at the stand. |
@@ -353,8 +390,9 @@ a WARNING:
 | `<well>'s wall points lie <rms> µm from a circle on average, more than <bound> µm: a frame may show something else than the wall …` | A bubble, a scratch or a label took the place of a wall (the bound is 2 % of the radius). Look at the frames. |
 | `the fit turns the plate by <r>°: it lies turned 180° from the declared orientation (<o>), or two reference wells are swapped; if A1 is at the other corner, declare orientation=<other>, else check the well names` | See the next paragraph. |
 | `the fit turns the plate by <r>°, beyond ±<m>°: a reference well is misidentified …` | The tilt from the declared orientation is past `max_rotation_deg`: a well is misnamed. |
-| `<well> is <n> µm from where the other wells put it (bound <b> µm): record it again, or check the plate type` | A well that the others do not put where it is, or a plate whose pitch is not the one named (a 96-well plate of pitch 9.03 mm fitted as 9.0 mm leaves two wells 196 µm off). When smc chose the wells it says `run it again` in place of `record it again`: nobody recorded anything. |
+| `<well> is <n> µm from where the other wells put it (bound <b> µm): record it again, or check the plate type` | A well that the others do not put where it is, or a plate whose pitch is not the one named (a 96-well plate of pitch 9.03 mm fitted as 9.0 mm leaves two wells 196 µm off). When smc chose the wells it ends `smc chooses the same wells each run: give refs centred by eye, or check the plate type` in place of `record it again, or check the plate type`: nobody recorded anything, and a run again walks the same wells. |
 | `no registration: <m> of 2 wells measured, <n> passed over: check that the light is on and the plate lies in its holder, then run again.` and a second line | With no `refs`: fewer than two wells kept their wall, so nothing was fitted; see [Letting smc choose the wells](#letting-smc-choose-the-wells). The wells chosen and passed over lose their wall one by one without ending the run: this is the end. |
+| `no registration: <m> of 2 wells measured, <n> passed over for a size off the <plate> plate's <d> µm: check the plate type, then run again.` and a second line | The same, when **every** well passed over was passed over for its size (`measures <D> µm across`): the `plate` is not the plate on the stage. |
 
 **When the PFS was switched off first.** Every refusal of this second table, when the run
 had switched the PFS off before anything moved, ends with `; the autofocus was switched
@@ -404,8 +442,8 @@ smc run plate-walls -p demo-sample --run-doc run.json --param plate=96-well
 It measures **A1, H12 and A9** (the demo stage reports no soft limits, so every well is a
 candidate and the result says that no travel was checked), in about 30 seconds and 24
 frames, and registers the plate at A1 (−49 500, 31 500) µm, rotation 0°, a residual well
-under a micrometre. `walls.chosen` is `true` and the first `assumed` line says which wells
-smc chose.
+under a micrometre. `walls.chosen` is `true`, the first `assumed` line says which wells
+smc chose and the second that the plate's orientation was taken, not checked.
 
 ## Not verified
 

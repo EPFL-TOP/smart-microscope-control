@@ -64,6 +64,7 @@ __all__ = [
     "walk_offsets_um",
     "wall_points_um",
     "why_no_wall",
+    "within_limits",
 ]
 
 #: A line is the mean of this many rows (or columns) of the frame: noise falls
@@ -465,6 +466,23 @@ def along_um(
         points[:, 1] - centre_xy_um[1]
     ) * outward_xy[1]
     return float(np.median(projection))
+
+
+def within_limits(
+    x_um: float,
+    y_um: float,
+    bounds: tuple[tuple[float, float], tuple[float, float]],
+) -> bool:
+    """Whether ``(x_um, y_um)`` lies inside the soft limits, by the layer's own test: ``low <= v <= high`` on both axes.
+
+    The one inside test of the plugin (m3 §33 D14): ``check_soft_limits`` asks it of the
+    frames of a walk, and the choice of the wells asks it of the farthest point of each
+    wall, so that a well the choice keeps is never a well whose walk the check refuses.
+    The edge counts as inside, as it does in the layer. ``bounds`` is
+    ``((x_low, x_high), (y_low, y_high))``, as ``[safety] xy_soft_limits_um`` has it.
+    """
+    (x_low, x_high), (y_low, y_high) = bounds
+    return x_low <= x_um <= x_high and y_low <= y_um <= y_high
 
 
 def walk_offsets_um(
