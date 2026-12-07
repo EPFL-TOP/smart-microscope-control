@@ -99,7 +99,7 @@ def test_the_next_button_connects_then_asks_for_the_focus_on_the_registration_sc
 
 def test_live_draws_a_frame_and_its_number(made: Callable[[], PlatePage]) -> None:
     page = made()
-    meter = FrameMeter()
+    meter = FrameMeter(window_s=0.001)  # the first frame drawn closes a window
     view = ToolView(page, meter)
     view.tick()
     to_the_focus_ask(view)
@@ -111,6 +111,14 @@ def test_live_draws_a_frame_and_its_number(made: Callable[[], PlatePage]) -> Non
             if view.frame_text.object != "frame -":
                 break
             page.join(0.1)
+        # FM-169: the button is disabled while Live goes, and a press that still comes is
+        # refused by the controller, shown as the line, and moves nothing.
+        view.tick()
+        assert view.next_button.disabled
+        before = position_key(page)
+        view.next_button.clicks += 1
+        assert view.message.object != ""
+        assert position_key(page) == before
     finally:
         view.end_live_button.clicks += 1
         assert page.join(WAIT_S)
@@ -123,6 +131,42 @@ def test_live_draws_a_frame_and_its_number(made: Callable[[], PlatePage]) -> Non
     assert len(view.image_view.source.data["image"]) == 1
     assert view.image_view.source.data["dw"][0] > 0
     assert view.seen_frame == number
+    assert meter.snapshot() is not None, "the frame drawn never reached the meter"
+    view.tick()
+    assert not view.next_button.disabled
+
+
+def test_the_z_buttons_move_the_stage_in_z(made: Callable[[], PlatePage]) -> None:
+    page = made()
+    view = ToolView(page, FrameMeter())
+    view.tick()
+    to_the_focus_ask(view)
+    before = page.status().z_um
+    assert before is not None
+
+    view.z_buttons[10].clicks += 1
+    assert page.join(WAIT_S)
+
+    after = page.status().z_um
+    assert after is not None
+    assert after - before == pytest.approx(10.0)
+    assert view.message.object == ""
+
+
+def test_a_handler_that_raises_becomes_the_message_and_the_next_one_clears_it(
+    made: Callable[[], PlatePage],
+) -> None:
+    view = ToolView(made(), FrameMeter())
+
+    def boom(event: object) -> None:
+        raise ValueError("no such well")
+
+    view.handler(boom)(None)
+
+    assert "ValueError" in view.message.object
+    assert "no such well" in view.message.object
+    view.handler(lambda event: None)(None)
+    assert view.message.object == ""
 
 
 def test_the_plate_is_registered_after_the_lock_and_the_next_button(
@@ -132,9 +176,12 @@ def test_the_plate_is_registered_after_the_lock_and_the_next_button(
     view = ToolView(page, FrameMeter())
     view.tick()
     to_the_focus_ask(view)
+    unlocked = page.status().autofocus
 
     view.lock_button.clicks += 1
     assert page.join(WAIT_S)
+    assert page.status().autofocus != unlocked, "the lock did not engage the autofocus"
+    assert view.message.object == ""
     press_next(view)
 
     assert screen_now(page) == "done"

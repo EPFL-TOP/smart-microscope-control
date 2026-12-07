@@ -246,7 +246,8 @@ def main() -> None:
     page = make_page(None)
     try:
         print(
-            f"serving the plate page on http://localhost:{args.port}/ - Ctrl-C stops it"
+            f"serving the plate page on http://localhost:{args.port}/ - Ctrl-C stops it",
+            flush=True,
         )
         pn.serve(
             {"": lambda: build(page)},

@@ -126,7 +126,10 @@ def make_page(run_doc: Path | None = None) -> PlatePage:
     One page for the process, built before the server starts: every tab gets a view over it
     (FM-146, FM-151). ``run_doc`` is ``SMC_SPIKE_RUN_DOC`` or a new folder's ``run.json`` when
     none is given. The stand's store is ``SMC_STAND_DATA`` when it is set, else a new folder,
-    set in the environment and seeded with the 10x's calibration.
+    set in the environment. Either way the 10x's calibration is kept there when the store
+    lacks it: a service's environment (``docs/ui/service.md``) sets ``SMC_STAND_DATA`` to a
+    folder that holds none of the demo's, and the recipe would stop at ``calibrate-register``
+    for good. The entry is the demo-sample's own and is never overwritten.
     """
     if run_doc is None:
         named = os.environ.get("SMC_SPIKE_RUN_DOC", "").strip()
@@ -139,7 +142,7 @@ def make_page(run_doc: Path | None = None) -> PlatePage:
     if not os.environ.get("SMC_STAND_DATA", "").strip():
         os.environ["SMC_STAND_DATA"] = tempfile.mkdtemp(prefix="smc-tool-spike-stand-")
         log.info("the spike's stand data is %s", os.environ["SMC_STAND_DATA"])
-        keep_register_calibration()
+    keep_register_calibration()
     run_doc.parent.mkdir(parents=True, exist_ok=True)
     session = StandSession.closed(
         Profile.load(DEMO_SAMPLE), run_doc, opener=demo_opener

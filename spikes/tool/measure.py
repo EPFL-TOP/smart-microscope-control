@@ -145,7 +145,9 @@ class Result:
     notes: list[str] = field(default_factory=list)
 
     def say(self, line: str) -> None:
-        print(f"[{self.name}] {line}", flush=True)
+        # A line may quote the child's log: a redirected stdout on Windows is cp1252 and strict.
+        shown = f"[{self.name}] {line}".encode("ascii", "replace").decode("ascii")
+        print(shown, flush=True)
         self.lines.append(line)
 
 

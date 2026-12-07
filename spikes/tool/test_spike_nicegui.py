@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import re
 import subprocess
 import sys
 import time
@@ -42,6 +43,14 @@ def run_doc(stand_data: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
 
 def the_page() -> PlatePage:
     return common.made[-1]
+
+
+CIRCLE = re.compile(r'<circle data-well="([^"]+)" cx="([^"]+)" cy="([^"]+)"')
+
+
+def drawn_centres(svg: str) -> dict[str, tuple[float, float]]:
+    """The pixel centre of each circle ``map_svg`` drew, by well name."""
+    return {name: (float(cx), float(cy)) for name, cx, cy in CIRCLE.findall(svg)}
 
 
 def pixel_of(page: PlatePage, well: str) -> tuple[float, float]:
@@ -88,9 +97,11 @@ async def to_the_focus_ask(user: User, page: PlatePage) -> None:
     await user.should_see(marker="frame", retries=60)
 
 
-async def test_a_click_on_b5_selects_b5(user: User, run_doc: Path) -> None:
+async def test_a_click_on_b5_selects_b5(run_doc: Path, user: User) -> None:
     await user.open("/")
     page = the_page()
+    # The fixture ran before ``user`` made the app's page: its run document is this test's own.
+    assert page.session.run_doc.resolve() == run_doc.resolve()
 
     click_map(user, page, "B5")
 
@@ -102,7 +113,7 @@ async def test_a_click_on_b5_selects_b5(user: User, run_doc: Path) -> None:
 
 
 async def test_the_next_button_connects_then_asks_for_the_focus_on_the_registration_screen(
-    user: User, run_doc: Path
+    run_doc: Path, user: User
 ) -> None:
     await user.open("/")
     page = the_page()
@@ -122,7 +133,7 @@ async def test_the_next_button_connects_then_asks_for_the_focus_on_the_registrat
     await user.should_not_see(marker="map")
 
 
-async def test_live_draws_a_frame_and_its_number(user: User, run_doc: Path) -> None:
+async def test_live_draws_a_frame_and_its_number(run_doc: Path, user: User) -> None:
     await user.open("/")
     page = the_page()
     await to_the_focus_ask(user, page)
@@ -143,15 +154,32 @@ async def test_live_draws_a_frame_and_its_number(user: User, run_doc: Path) -> N
     await ended(page)
 
 
+async def test_the_z_buttons_move_the_stage_in_z(run_doc: Path, user: User) -> None:
+    await user.open("/")
+    page = the_page()
+    await to_the_focus_ask(user, page)
+    before = page.status().z_um
+    assert before is not None
+
+    user.find(marker="z10").click()
+    await ended(page)
+
+    after = page.status().z_um
+    assert after is not None
+    assert after - before == pytest.approx(10.0)
+
+
 async def test_the_plate_is_registered_after_the_lock_and_the_next_button(
-    user: User, run_doc: Path
+    run_doc: Path, user: User
 ) -> None:
     await user.open("/")
     page = the_page()
     await to_the_focus_ask(user, page)
+    unlocked = page.status().autofocus
 
     user.find(marker="lock").click()
     await ended(page)
+    assert page.status().autofocus != unlocked, "the lock did not engage the autofocus"
     await press_next(user, page)
 
     await until(lambda: screen_now(page) == "done", "the done screen")
@@ -183,6 +211,21 @@ async def test_a_click_on_a_map_turned_by_180_deg_selects_the_well_under_it(
         a1 = next(w.center_um for w in view.wells if w.well == "A1")
         plain_px, turned_px = plain.to_px(*a1), flipped.to_px(*a1)
         assert turned_px == pytest.approx((wide - plain_px[0], high - plain_px[1]))
+        # What is drawn is where a click is read: each circle's centre is the transform's pixel.
+        for shown, transform in ((view, plain), (turned, flipped)):
+            drawn = drawn_centres(map_svg(shown, None, BIG_MAP_PX))
+            assert set(drawn) == {w.well for w in view.wells}
+            for well in view.wells:
+                assert drawn[well.well] == pytest.approx(
+                    transform.to_px(*well.center_um), abs=0.06
+                )
+        # A1 is at the back left of the stand: top left for the operator, bottom right when turned.
+        a1_plain = drawn_centres(map_svg(view, None, BIG_MAP_PX))["A1"]
+        a1_turned = drawn_centres(map_svg(turned, None, BIG_MAP_PX))["A1"]
+        assert a1_plain[0] < wide / 2
+        assert a1_plain[1] < high / 2
+        assert a1_turned[0] > wide / 2
+        assert a1_turned[1] > high / 2
         # The well chosen is the one filled.
         page.toggle("B5")
         chosen = map_svg(page.view(), None, BIG_MAP_PX)

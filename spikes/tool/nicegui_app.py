@@ -275,7 +275,7 @@ class ToolView:
                             on_click=self.guarded(
                                 lambda dz=step: page.jog_z(float(dz))
                             ),
-                        )
+                        ).mark(f"z{step}")
                     ui.button(
                         "Lock the autofocus",
                         on_click=self.guarded(lambda: page.autofocus(True)),
@@ -410,7 +410,10 @@ if __name__ in {"__main__", "__mp_main__"}:
     )
     PAGE = make_page(None)
     app.on_shutdown(shutdown)
-    print(f"serving the plate page on http://localhost:{args.port}/ - Ctrl-C stops it")
+    print(
+        f"serving the plate page on http://localhost:{args.port}/ - Ctrl-C stops it",
+        flush=True,
+    )
     try:
         ui.run(
             host="127.0.0.1",

@@ -22,6 +22,8 @@ from common import (
     screen_now,
 )
 
+from smc.hardware.profile import Profile
+from smc.plugins.kept import kept_path, stand_data_root
 from smc.recipes import PLATE_TO_NIS
 
 
@@ -57,13 +59,41 @@ def test_each_step_belongs_to_one_screen_and_done_has_none() -> None:
     assert not set(plate) & set(registration)
 
 
-def test_the_button_says_connect_before_the_stand_is_open(tmp_path: Path) -> None:
+def test_the_button_says_connect_before_the_stand_is_open(
+    stand_data: Path, tmp_path: Path
+) -> None:
+    # ``make_page`` keeps the 10x's calibration in the store, which needs the demo adapters:
+    # ``stand_data`` skips the test on a machine without them and owns the environment.
     page = make_page(tmp_path / "run" / "run.json")
     try:
         assert not page.connected
         assert next_label(page) == LABEL_CONNECT
         assert screen_now(page) == "plate"
         assert not page.connected, "reading the label opened the stand"
+    finally:
+        page.close()
+        page.release()
+
+
+def test_a_store_set_in_the_environment_gets_the_calibration_the_recipe_needs(
+    stand_data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A service sets ``SMC_STAND_DATA`` to a folder with no demo calibration: the page keeps one there."""
+    empty = tmp_path / "service-stand-data"
+    empty.mkdir()
+    monkeypatch.setenv("SMC_STAND_DATA", str(empty))
+    profile = Profile.load(common.DEMO_SAMPLE)
+    label = profile.recipe.register_objective
+    assert label is not None
+    kept = kept_path(
+        stand_data_root(), "camera-calibration", profile.microscope.name, label
+    )
+    assert not kept.exists()
+
+    page = make_page(tmp_path / "run" / "run.json")
+    try:
+        assert kept.is_file()
+        assert kept.is_relative_to(empty)
     finally:
         page.close()
         page.release()
