@@ -6128,6 +6128,7 @@ class WallFrame(SlotValue):
     n_points: int = Field(ge=0)
     frames: int = Field(ge=1)
     file: str | None = None
+    z_um: float | None = None  # since #837, §17.9 D3
 ```
 
 ```python
@@ -6194,6 +6195,7 @@ MAX_RMS_FRACTION = 0.02
 MIN_FRAME_SIDE_PX = 128
 MAX_FRAMES = 600
 WALL_LEVEL = 0.1
+INSIDE_LEVEL = 0.2  # since #837, §17.9 D1
 MIN_PLASTIC_UM = 1400.0
 SHOULDER_PX = 2 * BAND_PX
 SIDES: tuple[WallSide, ...] = ("+X", "+Y", "-X", "-Y")
@@ -6259,6 +6261,9 @@ def encode_wall_frame(frame: npt.NDArray[Any], meta: dict[str, Any]) -> bytes: .
      MIN_CLASS_FRACTION`, or when the bright class's mean is not positive, or
      when `dark_ratio`, the dark class's mean over the bright class's, exceeds
      `MAX_DARK_RATIO` (a frame inside a well, shading included, §17.1).
+     Since #837 the classes of `dark_ratio` (and of the bright mean's test)
+     are split at `low + INSIDE_LEVEL × (high − low)`, not at `threshold`; the
+     count against `MIN_CLASS_FRACTION` stays at `threshold` (§17.9 D1).
   3. **The lines.** `v = M⁻¹ · outward_xy` is the outward direction in pixels
      (`(d_col, d_row)`, §3.1's convention). When `|v_col| >= |v_row|` the lines
      are bands of `BAND_PX` rows (from row 0, the rows left over dropped),
@@ -6267,7 +6272,9 @@ def encode_wall_frame(frame: npt.NDArray[Any], meta: dict[str, Any]) -> bytes: .
      along the rows. `n_lines` counts the bands.
   4. **A line's point** (#409). A line counts only when the mean of its
      first `BAND_PX` samples, at the inward end, is at least `threshold`: it
-     starts inside a well. The plastic is the darkest thing in a brightfield
+     starts inside a well. Since #837 that level is `plastic + INSIDE_LEVEL ×
+     (inside − plastic)`, on the band means' levels of step 4.2 (§17.9 D1);
+     the runs of step 4.1 stay below `threshold`. The plastic is the darkest thing in a brightfield
      frame, and it reaches the frame's edge, or the neighbour's wall at least
      a gap between wells further out. The meniscus also falls below the
      midpoint, but it is paler than the plastic, or ends inside the frame
@@ -6869,6 +6876,197 @@ image and keeps no image of it.
   section.
 - `objective-offsets` at the 40× on B5's −Y wall: whether `_seen.tif` shows
   a bubble at its far end.
+
+### 17.9 A dim inside beside a bright rim, and the Z of each wall frame (#837)
+
+At Ti2-E session 8 (#836, F15, F17, F20) every wall lost was a +X wall: B2
+and C2 at Z ≈ 4130 (`b1`), B2, B5, C2 and C5 at the cells' plane, Z ≈ 4215
+(`b1-2`, so the registration failed), and B5 in the scan's plate check at
+Z ≈ 4211 (so the scan failed). The plate had not moved, and each lost frame
+shows the wall, sharp and in place. Near these walls the inside of the well
+is a dim plateau (472–525 counts on a black level of 100), and the wall's
+bright rim (900–1130) sets the frame's 98th percentile. The midpoint of
+§17.3 step 1 then falls on the plateau. Step 4 keeps a line only when it
+starts at or above that midpoint, so every line starts "dark". Z enters
+through the rim alone: from 4130 to 4215 the rim brightens by about 20 %,
+the midpoint rises from 500 to 562, and the plateau stays where it was.
+
+#### 17.9.1 What was measured (2026-12-07, planning #837)
+
+Measured on the 201 wall frames under `local/scans/` (private, FM-50): the
+frames of sessions 3 to 8, `plate-walls`' and the plate check's, with each
+day's camera calibration from its `run.json` (session 3's from §17.1). A
+replica of `_look` with the two levels as switches gave `find_wall`'s points
+exactly on all 201 under the midpoint rule.
+
+- **The nine lost frames** (session 8's `walk1` frames at the nominal +X
+  wall, and the plate check's B5 one) are found under D1, with 176 of 176
+  lines each. Their walls' points lie 7 744 to 7 814 µm, by the median, from
+  the well centres that `b1-2`'s registration (`65bd50a5da2b`) puts there.
+  That run's own B5 +X centred frame lies 7 785 µm away, and the fitted
+  radii are 7 767 to 7 830 µm. Their dark part is 0.17 to 0.19 of the bright
+  part under D1, against 0.25 to 0.30 when the classes are split at the
+  midpoint.
+- **The frames with no wall stay refused**: the 48 walk frames of the lost
+  sides at `r ± k·s`. The 40 inside a well have a dark part of 0.74 to 0.96
+  under D1 (0.77 to 0.96 at the midpoint). The 8 frames on the plastic and
+  the neighbour's wall (`walk6`) start dark.
+- **The walls that were found do not move.** For the 36 wells with four
+  centred frames, D1's circle is within 0.7 µm of the midpoint rule's for 31
+  of them. Session 8's B5 moves by 2.2 and 2.3 µm. 2026-12-01's C5 moves by
+  0.9 µm, and its B5 by 4.2 and 7.6 µm, with the rms going from 42.8 to 39.2
+  and from 38.8 to 32.8 µm. Lines that started under the midpoint and are
+  now read add 1 to 8 points to 84 of the frames. Session 8's B5 +X frames
+  gain 19, 48 and 51 lines of its dim inside (125 → 176 in `65bd50a5da2b`).
+  Those lines lie on the same wall as the others.
+- **Why the dark-ratio split moves too.** Session 8's `walk1` and `walk3`
+  frames (1 191 µm apart) were stitched, and windows slid along them, to
+  put the wall at −800 to +900 µm from the frame's centre, outward
+  positive. Without the split moved (variant A of #837), the wall of
+  `b1-2`'s C2 is lost from +400 µm outwards. Its frame is then mostly
+  plateau, which the midpoint puts in the dark class, so the dark part is
+  0.53 to 0.59 of the bright one and is refused as shading. With D1, each of
+  the eight sides is found within 10 px of its wall over at least −650 to
+  +700 µm. That span is wider than the walk's step of 1 191 µm, so a wall
+  anywhere within the search lies in a frame that finds it. Variant A's span
+  of −700 to +350 µm is narrower than the step, which leaves a band that no
+  frame of the walk finds. Levels of 0.15 and 0.3 gave the same spans as 0.2.
+- **Why the runs stay at the midpoint.** Moving the runs' level to 0.2 as well
+  moves walls that were found: B3 of `2aff9d46c429` by 19.5 µm (rms 3.4 →
+  10.8 µm), and B5 of 2026-12-01 by 12.7 µm. The runs carry #409's meniscus
+  rule, which was measured with the midpoint.
+- **On the code** (`INSIDE_LEVEL = 0.2` patched into `_look`): the whole
+  suite, run once with the class count and the ratio both split at 0.2,
+  failed in two places only: the asserted `dark_ratio` of
+  `test_a_shadow_joined_to_the_wall_is_not_taken_for_it[0.25]` and `[0.30]`.
+  With the class count back on the midpoint, as D1 fixes,
+  `test_plate_walls.py`, the demo tests of `plate-walls`, `plate-check`,
+  `objective-offsets`, the scan's plate check and the chosen wells gave the
+  same two failures (416 passed), the private frame tests of sessions 2 and
+  3 included. The new values are 0.0074802 and 0.0072417 (the plastic over
+  the shadow and the inside); the 0.16 case keeps 0.13236.
+- **Synthetic frames** (96 × 640, 1.125 µm per pixel, plastic 100, a rim of
+  48 columns at 1 000 counts against the wall, the inside a plateau at
+  `100 + ratio × 900`). For ratios 1.0, 0.7, 0.45, 0.3 and 0.25, with the
+  wall at 25, 50 and 85 % of the frame and the rim at 1 000 or 1 200, D1
+  finds 12 of 12 lines at `wall − 0.5`. The midpoint rule finds none below
+  0.7. At 0.15 every line starts dark. A plateau ramped from 0.40 to 0.55
+  with the wall at 85 % and 92 % is found by D1 (dark part 0.178). The
+  midpoint split refuses it as shading (0.617 and 0.681). Refused under D1:
+  plastic noise (dark part 0.94), a ramp of 6 000 to 9 000 (0.81), a
+  plastic stripe of 120 columns at the line's start, a dim frame walked the
+  wrong way, a dark disc that reaches no plastic, and a bright band on a
+  plateau at 0.7 (0.73).
+- **Z on the demo**: `Microscope.open(Profile.demo())` has a `ZStage`
+  (`MMZStage`) that reads 0.0 µm. `test_plate_walls_demo.py`'s `_Z` wrapper
+  counts reads before the first frame, and the sample camera reads Z
+  through the stand at every frame.
+
+#### 17.9.2 D1 — `INSIDE_LEVEL`, in `plate_walls/algorithm.py`
+
+`INSIDE_LEVEL = 0.2` (in `__all__`). It sets one fraction, read on each
+level pair as that pair is read today:
+
+- **A line starts inside a well** when the mean of its first `BAND_PX`
+  samples is at least `plastic + INSIDE_LEVEL × (inside − plastic)`. Those
+  are the band means' 2nd and 98th percentiles, already computed for `deep`
+  (§17.3 step 4.2), so the levels are computed before the line test.
+- **The classes of `dark_ratio`** are the pixels below `low + INSIDE_LEVEL ×
+  (high − low)` and the rest, with `low` and `high` the pixels' 2nd and
+  98th percentiles. The bright mean's test (`not above zero`) uses the same
+  split.
+- **Unchanged**: `threshold`, the midpoint, is still the level of the count
+  against `MIN_CLASS_FRACTION` (a frame of one level), of the runs below it
+  (§17.3 step 4.1), and `WallEdge.threshold`. `deep`, `WALL_LEVEL`,
+  `MIN_PLASTIC_UM`, the shoulder and `MAX_DARK_RATIO` stay as they are. So do
+  `why_no_wall`'s predicates (§17.8.2): word for word, `dark part` is now the
+  part below the split. The gate order stays the same. The class count still
+  comes first, so the split's dark class always holds at least 2 % of the
+  pixels and the bright class is never empty.
+- **Why 0.2**, for the constant's comment: the plastic sits at 0.00–0.01 of
+  the way from the plastic to the inside. The meniscus's darkest shadow
+  sits at 0.16 (§17.1), and a line that starts on a shadow joined to the
+  wall is inside the well. The dimmest inside seen at a wall starts at 0.38
+  (session 8, normalised to the rim). The 44 frames of four earlier days start
+  at 0.76 or more (#837's own replay). In the dark-ratio split, the plateau then goes with the
+  inside, so a frame that is mostly dim inside is not taken for shading.
+  The runs stay at the midpoint: #409's meniscus rule was measured there,
+  and moving them moves found walls by up to 19.5 µm (§17.9.1).
+- The comment of `MAX_DARK_RATIO` gives its numbers under the split: the
+  plastic's frames 0.17–0.19 (session 8), shading inside a well 0.74–0.96
+  (session 8's walk frames) and 0.81 on the ramp.
+
+#### 17.9.3 D2 — no Z of the walls' own
+
+None is added. Under D1 the walls read at Z 4130 as well as at 4215. A Z of
+their own would contradict the registration's `focus_z_um` (§29 D2) and make
+F18's relock across 85 µm part of every run.
+
+#### 17.9.4 D3 — the Z of each wall frame
+
+- **`WallFrame.z_um: float | None = None`** (`slots/plate.py`): the focus
+  drive's readback right after the frame was snapped. `None` means not read:
+  the stand has no `ZStage`, or the read failed or was not a finite number,
+  or the record was written before #837. Like `PlateResult.focus_z_um`, it is
+  left out of the written result when `None` (a wrap `model_serializer`,
+  FM-107), so a record without it is written key for key as before. One that
+  carries it is refused by an older smc, as `chosen` is (§33.5). It is a
+  readback whatever held Z: unlike `focus_z_um`, it is recorded under a lock
+  that was switched off too, because it says where the frame was taken, not
+  where the operator focused.
+- **Every frame the loop writes** carries `z_um` in its TIFF metadata, as a
+  number or `null`: `<well>_<side>.tif`, `_walk<k>.tif`, `_seen.tif` and
+  `_lost.tif`. Each frame carries its own readback, and the held tuples of
+  §17.8.3 carry it with the frame.
+- **Where Z comes from.** `WallWalk` gains `z: ZStage | None`, a field with
+  no default, placed before `pass_over`, so that a constructor that forgets
+  it fails mypy. The three tools pass `microscope.get(ZStage)`:
+  `plate-walls`, `objective-offsets`, and `prepare_check`, which gains the
+  keyword-only argument `z: ZStage | None`, also with no default, from
+  `plate-check` and from the scan. `_snap` returns `(frame, z_um)` and reads
+  Z after the shape check, through `_read_z(walk, ctx, where) -> float |
+  None`. That helper is private and reads nothing when `walk.z` is `None`.
+  `MicroscopeHaltedError` and `MotionStoppedError` pass (FM-64). Any other
+  `HardwareError`, or a read that is not finite, gives `None` with a
+  WARNING: `<stage> could not read Z for the frame at <where.text>
+  (<cause>): its z_um is not recorded`, `<cause>` being `_one_line(exc)` or
+  `Z read <value> µm`. A frame whose Z cannot be read is never a refusal.
+  The WARNING repeats at most once per frame, within `MAX_FRAMES` (FM-74).
+- Nothing moves Z, and no Z is read before the first frame, so
+  `test_the_wall_registration_records_the_z_it_ran_at`'s count of reads
+  before a frame stays at 1. `measure_well`'s signature does not change.
+
+#### 17.9.5 Tests
+
+- `tests/unit/test_plate_walls_dim_inside.py` (new): the synthetic frames of
+  §17.9.1, built by a helper in the module, each asserted on `find_wall` and
+  where a refusal is asserted on `why_no_wall`'s predicate. Then the private
+  frames of session 8 (`SMC_SESSION8_DIR`, else `<checkout>/local/scans/
+  2026-12-07`), skipped with the reason when absent, as §17.6's are.
+- `tests/unit/test_plate_walls.py` (edit): the two `dark_ratio` values of the
+  shadow test (§17.9.1).
+- `tests/unit/test_slots.py` (edit): `WallFrame` with `z_um` round-trips, is
+  left out of the dump when `None`, and refuses a value that is not finite.
+- `tests/test_plate_walls_demo.py`, `tests/test_plate_check_demo.py`,
+  `tests/test_objective_offsets_demo.py`, `tests/test_scan_plate_check_demo.py`
+  (edit): each tool's wall records and saved frames carry the Z read at
+  each frame. On `plate-walls`, a Z that cannot be read leaves `z_um` out
+  and the registration succeeds, and a halt in that read passes.
+
+**Failure modes**: FM-50 (the frames stay out of the repository), FM-64,
+FM-73, FM-74, FM-107, FM-142 (Z is a readback, as XY is), FM-222.
+
+#### 17.9.6 Not verified (for the owner)
+
+- At the Ti2-E: a registration and a plate check at the cells' plane on a
+  plate whose +X insides read dim, and the same wells at Z ≈ 4130. Session
+  9 images the same walls at five Z and records each well's state (#198).
+- Why the insides near these walls read dim (the wells' liquid and meniscus
+  is an untested inference).
+- At the 4× (#846) a frame is 3.9 mm wide. A dim plateau longer than
+  `MIN_PLASTIC_UM` that ends at the rim would be taken for the plastic's
+  run and give no point (no sample below `deep`): a refusal, not a wrong
+  centre. Nothing at the 4× was measured with a dim inside.
 
 ## 18. The plate in another objective's frame (#340)
 
