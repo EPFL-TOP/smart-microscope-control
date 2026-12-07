@@ -188,14 +188,16 @@ Produce a one-page checklist for the operator:
 
 ## During
 
-A session that sits beside the operator at the stand, on a laptop or on the
-stand's PC itself, and walks the checklist with them. Used for the first time at
+A session that sits beside the operator at the stand and walks the
+checklist with them, **on a laptop beside the stand: the default, and the
+owner's preference**. Used for the first time at
 Ti2-E session 3 (2026-11-10): it caught in the moment what sessions 1 and 2
 had missed (a Z read against the by-eye focus right after a PFS switch-on,
 an objective not seated, a plate whose pitch is not useq's).
 **On the stand's PC** (owner decision 2026-12-07, after Ti2-E session 8,
-#836): allowed, because it needs no SSH and reads the consoles at their
-source. A shell on that PC can reach the stand, so these guards hold:
+#836): allowed, but not recommended, when a laptop cannot be there or cannot
+reach the stand. It needs no SSH and reads the consoles at their source. A
+shell on that PC can reach the stand, so these guards hold:
 - **Before the guide starts**, the stand's checkout carries a deny rule in
   `.claude/settings.local.json`, never committed, so that the rule "the
   operator types" is enforced rather than kept by discipline:
