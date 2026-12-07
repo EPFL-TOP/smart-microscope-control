@@ -42,7 +42,12 @@ Produce a one-page checklist for the operator:
    checklist runs on, or computed by the tool's own rule: session 7 expected
    19 tools where `f8d0452` registers 18, and about 460 fields at
    `coverage=0.3`, which is a fraction of the well's *width* and gave 169
-   (#737, F3).
+   (#737, F3). A turn's expected Z is read in the code too: session 8
+   expected Z left at the drop height, and #776 brings it back to where it
+   was plus the stand's step (#836, F4). What smc chooses (the
+   registration's wells, a calibration's field) is written as its first
+   try, not as the result: session 8 named B2, C5, B4 and smc registered on
+   B5, C3, B3.
 6. What to paste back: raw outputs, `smc version`, commit hash.
 7. The console set-up of every step sets `SMC_PROFILE=<name>`: a command
    without `-p` otherwise opens the demo and says nothing (Ti2-E session
@@ -85,6 +90,11 @@ Produce a one-page checklist for the operator:
    objective in place, and its first move takes the plate off and turns
    with the drop on the turn's line (Ti2-E session 7: a plate from the week
    before and the 40× in place, #737, F1, F4).
+   **Step 1's answers gate the first step that uses the sample**: the guide
+   gives that step only once what each well holds and who worked on the
+   stand are written down. Session 8 never recorded either: the camera had
+   turned by 0.93°, and the walls' dim insides could not be traced to the
+   wells' state (#836, F10, #837).
 10. Right after any switch-on of an autofocus that drives Z to its
     offset's plane (the Ti2-E's PFS, from smc or from the stand's own
     button), the next line of the checklist reads Z and compares it with
@@ -101,6 +111,12 @@ Produce a one-page checklist for the operator:
       40×'s focus read 27 µm *above* the 10×'s, the session went on, and the
       scan and its NIS list were taken 47 µm above the glass (#731, F10,
       F16).
+    - The lower objective's by-eye focus is written into a variable
+      (`Z_eye10`) and **every later focus at that objective in the same
+      well is compared with it at once**, within ±15 µm, the recipe's
+      included. Session 8's recipe locked and mapped at the 10× 80 µm under
+      the morning's focus, on a plane with debris and no cells. Only the
+      40×'s start check saw it, 70 min later (#836, F16, #840).
     - After NIS-Elements (or any vendor program) has held the stand, the
       next smc step is `smc autofocus get` and `smc autofocus offset`. NIS
       leaves PFS **on** and its own offset: Ti2-E session 7 read `autofocus
@@ -147,6 +163,28 @@ Produce a one-page checklist for the operator:
       nikon-ti2` works and `smc -p nikon-ti2 doctor` is refused. Over SSH
       prefer `set SMC_PROFILE=<name>&&` (session 6, #620).
     - Every command that moves anything is still typed by the operator.
+    - Where the guide runs on the stand's PC (Ti2-E session 8), no SSH is
+      needed, and the first and last steps still read `Get-Service sshd` and
+      the rule's state. Session 8 found `sshd` running and set to
+      `Automatic` all day (#836, F7). `Stop-Service` and
+      `Set-NetFirewallRule` are PowerShell commands: typed in `cmd`
+      they fail (`'Stop-Service' is not recognized`), so the line names the
+      shell, and the guide reads the result.
+13. **A lock set with the knob** (the Ti2-E's PFS: under a lock the page's
+    Z buttons relock to the offset's plane, and the layer refuses an offset
+    move; #836, F14):
+    - The operator is **at the stand for every lock step**: a remote
+      operator cannot set it. Session 8's recipe waited 52 min at its 10×
+      ask.
+    - The floor is written right before the first lock, with **no turn in
+      between**: every turn to the 10× restores 9370, and the page then
+      refuses *Autofocus on*. Session 8 typed the floor three times (F11).
+    - After the knob, Live is held 5 s, hands off, before *End live*, so
+      that smc reads the last offset. Session 8's knob ended 11 units past
+      the last read, and the page refused to engage there (F19).
+    - A lock is made at the recipe's ask, not before it: the recipe's drive
+      to the well switches a lock off (m2 §12.2 D2), and session 8 lost 2 min
+      of knob that way.
 
 ## During
 
@@ -155,6 +193,10 @@ the stand's PC) and walks the checklist with them. Used for the first time at
 Ti2-E session 3 (2026-11-10): it caught in the moment what sessions 1 and 2
 had missed (a Z read against the by-eye focus right after a PFS switch-on,
 an objective not seated, a plate whose pitch is not useq's).
+Ti2-E session 8 ran its guide on the stand's PC itself (#836). It read local
+files and needed no SSH, but it had no `gh`, and the stand's own SSH stayed
+open all day. Whether a guide may run there is the owner's decision; until
+it is taken, the laptop stays the rule.
 
 1. **The operator types; the session reads.** It never runs a command that
    reaches the stand, except the SSH reads of *Before* §12. It never widens
@@ -171,6 +213,17 @@ an objective not seated, a plate whose pitch is not useq's).
    17794 at the 40×, 9370 at the 10×): the stand restores the last offset
    per objective, and session 6 left the 40× at 2 for the next users (#620,
    F8).
+   - **Every Z the operator pastes is compared with the command before
+     it**, and a miss of 1 µm or more is logged with both numbers. Session
+     8's end reads landed 7–8 µm off nineteen times, and smc printed no
+     warning (#838). Each turn's step is compared with the stand's known
+     steps (Ti2-E: ±47.4 µm between the 10× and the 40×, ±8.7 µm between
+     the 10× and the 4×). A step off by 8 µm brings the new objective 8 µm
+     nearer the sample.
+   - Before the first console command that reaches the stand, the guide
+     checks that the page is not connected. In session 8 the page held the
+     stand from 12:23 while C1's commands were refused, and the refusal
+     named the camera, not the page (#836, F1–F3, #411).
 3. On a blocking finding: record it with the raw lines, give the
    checklist's fallback if it has one, and move on; what has no fallback is
    left for the write-up, not improvised.
@@ -190,6 +243,11 @@ an objective not seated, a plate whose pitch is not useq's).
    - A run document keeps only the last attempt of each tool: a refusal met
      several times is pasted into the log each time. Session 6's
      calibration refusals on cells survive only in the notes (#625).
+   - The page's `-v` log carries no time on any line (#639): each page
+     action is timed in the notes as it happens.
+   - A jog line `z: move_by <d> µm to <T>` names the jog's **target** `T`,
+     not where Z ended; the read comes on its own line. Session 8's notes
+     took the targets for the relocks (#836, F14).
 5. **Before the guide's laptop leaves the stand's network**, three things
    are done, because after it they cannot be (Ti2-E session 6, #620):
    - the put-back is confirmed with the operator: plate off, objective and
@@ -229,5 +287,12 @@ From the raw log the operator pastes:
    guide's notes. The page's server console of Ti2-E session 5 held 16
    objective turns and a whole scan that the notes never saw (#550, F19
    and step 14).
+   - A cause the notes suspect is replayed on the frames or the reads
+     before it becomes a follow-up's premise. Session 8's notes suspected
+     the Z the walls were imaged at. The frames showed each wall sharp, and
+     the detector's threshold at fault (#837).
+   - The timeline is taken from the run documents' events, failed passes
+     included. `recipe_times.py` leaves a failure's recovery out of every
+     step (#842).
 6. Findings about the checklist or the commands go into this skill by a
    small PR.
