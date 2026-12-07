@@ -480,10 +480,10 @@ def test_a_recipe_whose_operator_did_not_lock_stops_at_lock_register_and_goes_on
     outcome = _click(page)
 
     assert outcome == (
-        f"Run the recipe stopped at The autofocus at {TEN}: autofocus engage: the "
-        "autofocus engages only at an offset seen locked with this objective, and none "
-        f"was; lock the autofocus on the cells in B2 at {TEN} by hand, then press Run "
-        "the recipe"
+        f"Run the recipe stopped at The autofocus at {TEN}: autofocus engage: lock the "
+        f"autofocus on the cells in B2 at {TEN} by hand, then press Run the recipe; the "
+        "stand said: the autofocus engages only at an offset seen locked with this "
+        "objective, and none was"
     )
     assert not page.focus_map_path.exists()
 

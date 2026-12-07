@@ -10632,12 +10632,18 @@ On `main` `6b3f00c`, read in the code and measured with the main `.venv` on this
   - Not chosen now: *the 40× fields chosen by the cells found in the map's 10× frames* (m3 §28, the
     `low-mag-survey` selector): the map's document is that survey, so it is the next round's (#785), once the
     baseline of a whole well at the 40× is measured.
-- **D13. `Engage` fails with the layer's words and one next action.** A lock that is refused (no offset seen
+- **D13. `Engage` fails with one next action and the layer's words.** A lock that is refused (no offset seen
   at `<register>`: the operator did not lock, or the stand was connected again since) or that does not lock
-  (`reached=False`) ends the step `failed`: `<the drive's text>; lock the autofocus on the cells in <well>
-  at <register> by hand, then press Run the recipe`. The next click runs the step again from its `GoTo`
-  (D6), then engages at the offset the operator's lock made seen. A halt passes as at a `Turn` (FM-64); a
-  `HardwareError` is `failed` with its text. In a dry run the engage is the drive's commanded outcome.
+  (`reached=False`) ends the step `failed`: `autofocus engage: lock the autofocus on the cells in <well>
+  at <register> by hand, then press Run the recipe; the stand said: <the drive's text>`. The next click runs
+  the step again from its `GoTo` (D6), then engages at the offset the operator's lock made seen. A halt
+  passes as at a `Turn` (FM-64); a `HardwareError` is `failed` with its text. In a dry run the engage is the
+  drive's commanded outcome. **The one thing to do goes first** (#813): the timeline cuts an event's text at
+  its end (600 characters, §28.3) and the Ti2-E's refusal of an engage at an unseen offset is about 598
+  characters, so with the thing to do after it the cut kept the refusal and lost the thing to do; first, the
+  cut drops the end of the stand's words, and the strip, which is not cut, loses nothing. Not chosen: *a
+  higher cut for an `ended` event* (a second bound beside the page's card bound of §2.4), and *the refusal's
+  first sentence only* (it drops the layer's own advice from the strip, and splits free text on a full stop).
 - **D14. A dry run ends after the map** (`dry_run_ends_after="map"`): a dry-run scan writes no frame, so no
   map is kept and the 40× scan's `map` would refuse. D9's line becomes `Run the recipe: a dry run ends after
   the focus map: it takes no frame, so the map, the 40x scan, the cells, the route and the list need the
