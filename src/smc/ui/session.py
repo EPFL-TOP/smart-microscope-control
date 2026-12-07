@@ -4636,10 +4636,13 @@ class StandSession:
         step's ``GoTo`` brought the stage back to the first well, where the operator locked, so
         PFS drives Z to that offset's plane there (FM-118). A lock that is refused (no offset
         seen at the registration objective: the operator did not lock, or the stand was
-        connected again since) or that does not come ends ``failed`` with the layer's words and
-        the one thing to do; the next click runs the step again from its ``GoTo`` (D6). A halt
-        or a motion stop is the stand's, as at a ``Turn`` (FM-64). ``_lock`` is not held across
-        the engage (FM-70).
+        connected again since) or that does not come ends ``failed`` with the one thing to do
+        and then the layer's words; the next click runs the step again from its ``GoTo`` (D6).
+        The thing to do goes first because the timeline cuts an event's text at its end
+        (``RECIPE_TEXT_CHARS``) and the Ti2-E's refusal alone is about 600 characters (#813,
+        FM-205): the cut drops the end of the stand's words, never the one thing to do, and the
+        strip, which is not cut, loses nothing. A halt or a motion stop is the stand's, as at
+        a ``Turn`` (FM-64). ``_lock`` is not held across the engage (FM-70).
         """
         name = "autofocus engage"
         if self._microscope is None:
@@ -4661,10 +4664,10 @@ class StandSession:
                     return "stopped", f"{name} stopped by STOP"
                 return "failed", f"{name}: {type(exc).__name__}: {_one_line(exc)}"
             if isinstance(exc, SafetyRefusedError):
-                return "failed", f"{name}: {_one_line(exc)}; {by_hand}"
+                return "failed", f"{name}: {by_hand}; the stand said: {_one_line(exc)}"
             return "failed", f"{name}: {type(exc).__name__}: {_one_line(exc)}"
         if not done.reached:
-            return "failed", f"{name}: {done.text}; {by_hand}"
+            return "failed", f"{name}: {by_hand}; the stand said: {done.text}"
         return "done", f"{name}: {done.text}"
 
     def _recipe_connect(self, event: threading.Event) -> tuple[RecipeEnd, str]:

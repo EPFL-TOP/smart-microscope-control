@@ -26,7 +26,12 @@ import smc.ui.session as session_module
 from smc.drive import DriveResult
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Autofocus, ObjectiveTurret, XYStage
-from smc.hardware.errors import CoreError, MicroscopeHaltedError, MotionStoppedError
+from smc.hardware.errors import (
+    CoreError,
+    MicroscopeHaltedError,
+    MotionStoppedError,
+    SafetyRefusedError,
+)
 from smc.hardware.profile import (
     HolderSection,
     Profile,
@@ -55,6 +60,7 @@ from smc.recipes import (
     Turn,
 )
 from smc.run import (
+    RECIPE_TEXT_CHARS,
     ReadRecord,
     RecipeEvent,
     RunDocument,
@@ -1424,12 +1430,68 @@ def test_an_engage_that_does_not_lock_fails_with_the_one_thing_to_do(
     outcome = _click(page, ENGAGE_RECIPE)
 
     text = (
-        "autofocus engage: autofocus did not lock; it is off; lock the autofocus on the "
-        f"cells in B2 at {TEN} by hand, then press Run the recipe"
+        "autofocus engage: lock the autofocus on the "
+        f"cells in B2 at {TEN} by hand, then press Run the recipe; "
+        "the stand said: autofocus did not lock; it is off"
     )
     assert outcome == f"Run the recipe stopped at The lock: {text}"
     assert _engage_end(run_doc) == ("failed", text)
     assert seen == ["engage"]
+
+
+def _words_of(length: int) -> str:
+    """A refusal of exactly ``length`` characters, made of words like the layer's, so that nothing in it is the tail.
+
+    It ends on a letter: the page puts a message on one line, which strips a trailing space.
+    """
+    sentence = (
+        "the autofocus engages only at an offset seen locked with this objective, "
+    )
+    return (sentence * (length // len(sentence) + 1))[: length - 1] + "x"
+
+
+@pytest.mark.parametrize("length", [598, 3000], ids=["the-stands-598", "far-longer"])
+@pytest.mark.parametrize("ending", ["refused", "not-locked"])
+def test_an_engage_refusal_as_long_as_the_stands_keeps_the_one_thing_to_do_under_the_timelines_cut(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ending: str,
+    length: int,
+) -> None:
+    # The Ti2-E's refusal of an engage at an unseen offset is about 598 characters (#813):
+    # with the one thing to do after it, the whole was 711 and the timeline's 600-character
+    # cut kept the refusal and lost "by hand, then press Run the recipe" (FM-205).
+    said = _words_of(length)
+    assert len(said) == length
+
+    def engage(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+        if ending == "refused":
+            raise SafetyRefusedError(said)
+        return DriveResult(said, reached=False)
+
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2,B3")
+    monkeypatch.setattr(session_module.drive, "engage_autofocus", engage)
+
+    outcome = _click(page, ENGAGE_RECIPE)
+
+    by_hand = "by hand, then press Run the recipe"
+    how, kept = _engage_end(run_doc)
+    assert how == "failed"
+    assert len(kept) <= RECIPE_TEXT_CHARS
+    assert by_hand in kept
+    # The step's own end carries the same words, cut by the same writer.
+    [step_end] = [
+        e
+        for e in _events(run_doc)
+        if e.step == "lock" and e.action is None and e.kind == "ended"
+    ]
+    assert by_hand in step_end.text
+    # The strip is not cut: the stand's words are all there, after the thing to do.
+    assert outcome.endswith(f"the stand said: {said}")
+    assert outcome.index(by_hand) < outcome.index(said)
 
 
 @pytest.mark.parametrize("stopped", [True, False], ids=["stop-pressed", "no-stop"])
