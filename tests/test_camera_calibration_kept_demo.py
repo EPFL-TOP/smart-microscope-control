@@ -40,6 +40,7 @@ from smc.plugins.camera_calibration.plugin import (
     CameraCalibrationPlugin,
     calibration_dated,
     measured_of_a_reuse,
+    precision_reasons_of,
 )
 from smc.plugins.errors import PluginRunError
 from smc.plugins.kept import (
@@ -857,7 +858,9 @@ def _ti2(microscope: Microscope) -> Microscope:
 
 
 def test_every_refusal_is_under_160_characters_with_the_ti2_longest_label(
-    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     microscope = _ti2(_textured(demo_microscope_with_sample))
     assert _objective(microscope) == TI2_OBJECTIVE
@@ -891,6 +894,19 @@ def test_every_refusal_is_under_160_characters_with_the_ti2_longest_label(
     reasons["moved"] = _refusal(microscope, tmp_path / "h.json", from_kept=True)
     _sparse(microscope, cells_um=())
     reasons["unread field"] = _refusal(microscope, tmp_path / "i.json", from_kept=True)
+    # #793: a matrix that cannot be inverted, and a relative store (its value cut to 40).
+    _seed(
+        CameraCalibration.model_validate(
+            {**upright.model_dump(), "matrix_um_per_px": ((1.0, 0.0), (0.0, 0.0))}
+        ),
+        profile=TI2_PROFILE,
+    )
+    reasons["matrix"] = _refusal(microscope, tmp_path / "j.json", from_kept=True)
+    typed = "a-relative-folder-" + "x" * 80
+    monkeypatch.setenv(STAND_DATA_ENV, typed)
+    reasons["relative store"] = _refusal(
+        microscope, tmp_path / "k.json", from_kept=True
+    )
 
     for what, reason in reasons.items():
         assert len(reason) < 160, (what, len(reason), reason)
@@ -899,6 +915,13 @@ def test_every_refusal_is_under_160_characters_with_the_ti2_longest_label(
         assert ">" not in reason, (what, reason)
     assert TI2_OBJECTIVE in reasons["nothing kept"]
     assert reasons["turned"].startswith("the camera turned -")
+    assert TI2_OBJECTIVE in reasons["matrix"]
+    assert "its matrix cannot be inverted, determinant 0" in reasons["matrix"]
+    # The value is cut to 40 characters, the last one an ellipsis (the WARNING has it whole).
+    assert reasons["relative store"] == (
+        f'the stand\'s store is the relative path "{typed[:39]}…": set '
+        "SMC_STAND_DATA to a full path and run again"
+    )
 
 
 # ------------------------------------- the review of #773: what each guard holds
@@ -1196,3 +1219,258 @@ def test_a_kept_result_of_another_objective_is_refused(
     reason = _refusal(microscope, tmp_path / "run.json", from_kept=True)
 
     assert "cannot be read (its result is of another objective)" in reason
+
+
+# --------------------------------- #793: what the review of #791 left, each guard held
+
+
+#: The last ``assumed`` line of a measurement that fits poorly (m3 §30.9), written here.
+NOT_KEPT_POOR_FIT = (
+    "not kept for the stand: it fits poorly, so the calibration kept before, if any, "
+    "stands"
+)
+POOR_FIT_LINE = (
+    "step of 20 µm fits poorly (20 px, under a tenth of the 384 px frame): "
+    "run again with step_um=96"
+)
+
+
+def _with(calibration: CameraCalibration, **changes: object) -> CameraCalibration:
+    """``calibration`` with fields changed, through validation (never ``model_copy``)."""
+    return CameraCalibration.model_validate({**calibration.model_dump(), **changes})
+
+
+def test_a_measurement_that_fits_poorly_does_not_replace_the_kept_calibration(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    microscope = _textured(demo_microscope_with_sample)
+    good = _result(_run(microscope, tmp_path / "good.json"))
+    assert good.step_um == STEP_UM
+    path = kept_path(stand_data_root(), KIND, "demo", _objective(microscope))
+    before = path.read_bytes()
+
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        quick = _result(_run(microscope, tmp_path / "quick.json", step_um=20.0))
+
+    # The precision line stays first, where the page's strip reads it; the new one is last.
+    assert quick.assumed[0] == POOR_FIT_LINE
+    assert quick.assumed[-1] == NOT_KEPT_POOR_FIT
+    assert len(NOT_KEPT_POOR_FIT) == 86
+    assert "<" not in NOT_KEPT_POOR_FIT
+    assert ">" not in NOT_KEPT_POOR_FIT
+    infos = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == LOGGER and r.levelno == logging.INFO
+    ]
+    assert (
+        "the camera calibration was not kept for the stand: it fits poorly "
+        "(20 px, under a tenth of the 384 px frame)"
+    ) in infos
+    # The record is byte for byte as it was, and a reuse still reads the step of 96.
+    assert path.read_bytes() == before
+    assert [p.name for p in path.parent.iterdir()] == [path.name]
+    reused = _result(_run(microscope, tmp_path / "reuse.json", from_kept=True))
+    assert reused.step_um == STEP_UM
+    # The run's own result is that measurement: its document says the same.
+    assert _result(RunDocument.load(tmp_path / "quick.json").stages[KIND]) == quick
+
+
+def test_a_measurement_that_fits_poorly_is_kept_nowhere_when_nothing_is_kept(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    microscope = _textured(demo_microscope_with_sample)
+
+    quick = _result(_run(microscope, tmp_path / "quick.json", step_um=20.0))
+
+    assert quick.assumed[-1] == NOT_KEPT_POOR_FIT
+    assert list(stand_data_root().rglob("*")) == []
+    reason = _refusal(microscope, tmp_path / "reuse.json", from_kept=True)
+    assert reason.startswith("no camera calibration is kept for demo at ")
+
+
+def test_a_measurement_that_fits_replaces_a_kept_one_that_fits_poorly(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    microscope = _textured(demo_microscope_with_sample)
+    seeded = _seed(_with(_upright(_objective(microscope)), step_um=20.0))
+    assert seeded.result["step_um"] == 20.0
+    path = kept_path(stand_data_root(), KIND, "demo", _objective(microscope))
+
+    good = _result(_run(microscope, tmp_path / "good.json"))
+
+    assert good.assumed == ()
+    kept = read_kept(KIND, profile="demo", objective=_objective(microscope))
+    assert kept is not None
+    assert CameraCalibration.model_validate(kept.result).step_um == STEP_UM
+    assert [p.name for p in path.parent.iterdir()] == [path.name]
+
+
+@pytest.mark.parametrize("step_um", [20.0, STEP_UM])
+def test_the_decision_to_keep_is_the_measurements_own_judgement(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path, step_um: float
+) -> None:
+    microscope = _textured(demo_microscope_with_sample)
+
+    result = _result(_run(microscope, tmp_path / "run.json", step_um=step_um))
+
+    # Not empty exactly when the measurement wrote its own precision line.
+    says_so = any(
+        line.startswith("step of ") and "fits poorly" in line for line in result.assumed
+    )
+    assert says_so is (step_um == 20.0)
+    assert bool(precision_reasons_of(result)) is says_so
+    kept = read_kept(KIND, profile="demo", objective=_objective(microscope))
+    assert (kept is None) is says_so
+
+
+def test_a_residual_over_its_share_of_the_step_is_a_reason_not_to_keep() -> None:
+    base = _upright("10x")
+    # 40 % of the step is far over the share the measurement tolerates (5 %); 1 % is not.
+    over = _with(base, residual_um=0.4 * base.step_um)
+    under = _with(base, residual_um=0.01 * base.step_um)
+    assert len(precision_reasons_of(over)) == 1
+    assert precision_reasons_of(over)[0].startswith(
+        "residual 38.4 µm, 40 % of the step"
+    )
+    assert precision_reasons_of(under) == ()
+    # A short step is a reason of its own: 20 px of a 384 px frame.
+    assert precision_reasons_of(_with(base, step_um=20.0)) == (
+        "20 px, under a tenth of the 384 px frame",
+    )
+
+
+@pytest.mark.parametrize(
+    ("matrix", "determinant"),
+    [
+        (((1.0, 0.0), (0.0, 0.0)), "0"),
+        (((1.0, 2.0), (0.5, 1.0)), "0"),
+        # A determinant of -0.0 reads as "0", not as a sign; one under the floor of
+        # 1e-12 is told as it is, to three figures.
+        (((-1.0, 0.0), (0.0, 0.0)), "0"),
+        (((1e-7, 0.0), (0.0, 1e-7)), "1e-14"),
+    ],
+    ids=["a-zero-row", "parallel-rows", "negative-zero", "under-the-floor"],
+)
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real-run", "dry-run"])
+def test_a_kept_matrix_that_cannot_be_inverted_is_refused_naming_the_matrix_before_anything_moves(
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    matrix: tuple[tuple[float, float], tuple[float, float]],
+    determinant: str,
+    dry_run: bool,
+) -> None:
+    if dry_run:
+        microscope = request.getfixturevalue("demo_microscope_dry")
+        microscope.override(
+            Camera,
+            SampleCamera(microscope, PlateSample(), pixel_size_um=1.0, shape=SHAPE),
+        )
+    else:
+        microscope = _textured(request.getfixturevalue("demo_microscope_with_sample"))
+    _seed(_with(_upright(_objective(microscope)), matrix_um_per_px=matrix))
+    stage = _counting(microscope)
+
+    reason = _refusal(microscope, tmp_path / "run.json", from_kept=True)
+
+    assert reason == (
+        f"the kept calibration at {_objective(microscope)} cannot be read (its "
+        f"matrix cannot be inverted, determinant {determinant}): an expert redoes it"
+    )
+    # Not the probe that a longer step cannot cure.
+    assert "too short" not in reason
+    assert "step_um" not in reason
+    assert stage.moves == 0
+
+
+def test_a_relative_store_is_a_refusal_on_the_reuse_and_a_last_assumed_line_on_the_keep(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv(STAND_DATA_ENV, "stand-data")
+    microscope = _textured(demo_microscope_with_sample)
+
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        result = _result(_run(microscope, tmp_path / "run.json"))
+
+    assert result.assumed[-1] == (
+        "not kept for the stand (SMC_STAND_DATA is a relative path): a from_kept "
+        "will not find it"
+    )
+    warnings = [r.getMessage() for r in caplog.records if r.name == LOGGER]
+    assert any(
+        'SMC_STAND_DATA is the relative path "stand-data"' in line for line in warnings
+    ), warnings
+    stage = _counting(microscope)
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        reason = _refusal(microscope, tmp_path / "reuse.json", from_kept=True)
+
+    assert reason == (
+        'the stand\'s store is the relative path "stand-data": set SMC_STAND_DATA to '
+        "a full path and run again"
+    )
+    assert stage.moves == 0
+    # The refusal's value is cut to 40 characters; the WARNING has it whole (FM-205).
+    assert any(
+        'SMC_STAND_DATA is the relative path "stand-data"' in r.getMessage()
+        for r in caplog.records
+        if r.name == LOGGER
+    )
+    # Neither the keep nor the reuse made the folder where the working directory is.
+    assert list(cwd.iterdir()) == []
+
+
+def test_a_measurement_that_fits_poorly_is_judged_before_the_store_is_touched(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # A store that cannot be used (a relative path) changes nothing for a measurement
+    # that is not kept anyway: the line says it fits poorly, not that the store failed.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(STAND_DATA_ENV, "stand-data")
+    microscope = _textured(demo_microscope_with_sample)
+
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        quick = _result(_run(microscope, tmp_path / "quick.json", step_um=20.0))
+
+    assert quick.assumed[-1] == NOT_KEPT_POOR_FIT
+    assert not any("SMC_STAND_DATA" in line for line in quick.assumed)
+    records = [r for r in caplog.records if r.name == LOGGER]
+    assert not [r for r in records if r.levelno >= logging.WARNING], records
+    assert any("it fits poorly (" in r.getMessage() for r in records)
+
+
+def test_the_info_of_a_measurement_that_fits_poorly_lists_every_reason(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(
+        "smc.plugins.camera_calibration.plugin.precision_reasons",
+        lambda fitted, step_um, image_shape_px: (
+            "20 px, under a tenth of the 384 px frame",
+            "residual 60.0 µm, 300 % of the step",
+        ),
+    )
+    microscope = _textured(demo_microscope_with_sample)
+
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        _result(_run(microscope, tmp_path / "run.json"))
+
+    infos = [r.getMessage() for r in caplog.records if r.name == LOGGER]
+    assert (
+        "the camera calibration was not kept for the stand: it fits poorly "
+        "(20 px, under a tenth of the 384 px frame; residual 60.0 µm, 300 % of the step)"
+    ) in infos

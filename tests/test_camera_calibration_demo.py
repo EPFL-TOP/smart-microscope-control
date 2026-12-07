@@ -76,6 +76,11 @@ pytestmark = pytest.mark.demo
 SHAPE = (384, 512)  # (height, width): not square, on purpose (FM-73)
 STEP_UM = 96.0  # 0.25 * 384 rows * 1.0 µm per pixel
 LOGGER = "smc.plugins.camera-calibration"
+#: The last line of a measurement that fits poorly: it is kept nowhere (m3 §30.9, #793).
+NOT_KEPT_POOR_FIT = (
+    "not kept for the stand: it fits poorly, so the calibration kept before, if any, "
+    "stands"
+)
 #: What the operator reads when the shifts are not a camera's (the design's text).
 RIGIDITY_NOTE = (
     "the shifts do not fit a rigid camera: did each axis move its full command?"
@@ -1937,12 +1942,14 @@ def test_the_sparse_field_line_comes_before_the_precision_line(
     reference, probe_x, probe_y = camera.taken[:3]
     _first_look_reads_zero(reference, probe_x)
     _first_look_reads_zero(reference, probe_y)
-    assert len(result.assumed) == 3
+    assert len(result.assumed) == 4
     assert result.assumed[0].startswith("sparse field: the camera's own pattern won")
     assert result.assumed[1].startswith(
         "step of 30 µm fits poorly (30 px, under a tenth"
     )
     assert result.assumed[2] == BLIND_RETURN
+    # A measurement that fits poorly is kept nowhere (m3 §30.9, #793), and says so last.
+    assert result.assumed[3] == NOT_KEPT_POOR_FIT
 
 
 def test_the_sparse_field_line_is_one_short_line_at_the_largest_ratios() -> None:
@@ -2627,9 +2634,10 @@ def test_the_precision_line_comes_before_the_returns_lines(
 
     result = _result(_run(microscope, tmp_path, step_um=20.0))
 
-    assert len(result.assumed) == 2
+    assert len(result.assumed) == 3
     assert result.assumed[0].startswith("step of 20 µm fits poorly")
     assert result.assumed[1].startswith("the stage came back")
+    assert result.assumed[2] == NOT_KEPT_POOR_FIT
 
 
 def test_a_fallback_step_of_a_few_pixels_is_named_with_a_suggested_step(
@@ -2654,6 +2662,7 @@ def test_a_fallback_step_of_a_few_pixels_is_named_with_a_suggested_step(
         "step of 50 µm: no pixel size was known",
         "step of 50 µm fits poorly (18 px, under a tenth of the 384 px frame): "
         "run again with step_um=260",
+        NOT_KEPT_POOR_FIT,
     )
     # The suggestion is a step the plugin accepts, and it fits without a note.
     again = _result(_run(demo_microscope, tmp_path, step_um=260.0))
@@ -2671,6 +2680,7 @@ def test_a_given_step_of_a_few_pixels_is_named_too(
     assert result.assumed == (
         "step of 20 µm fits poorly (20 px, under a tenth of the 384 px frame): "
         "run again with step_um=96",
+        NOT_KEPT_POOR_FIT,
     )
 
 
@@ -2695,6 +2705,7 @@ def test_a_poor_fit_at_the_default_step_is_named_without_a_step_to_suggest(
     assert result.step_um == STEP_UM
     assert result.assumed == (
         f"step of {STEP_UM:g} µm fits poorly (residual 60.0 µm, 6 % of the step)",
+        NOT_KEPT_POOR_FIT,
     )
 
 
