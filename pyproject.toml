@@ -168,6 +168,8 @@ convention = "google"
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["D", "T20", "S101", "TID251"]
 "scripts/**" = ["D", "T20", "TID251"]
+# The tool spike's scripts talk and are deleted after the decision (#781).
+"spikes/**" = ["D", "T20"]
 "src/smc/cli.py" = ["T20"]   # the CLI is allowed to talk
 # The only packages that may import the Micro-Manager bindings (CLAUDE.md):
 # the hardware layer, the read-only survey (throwaway cores, design §10) and
