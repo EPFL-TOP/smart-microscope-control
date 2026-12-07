@@ -127,6 +127,16 @@ For each well, in the order given, and each of its four walls in the order `+X`,
 3. After the four walls, it fits a circle to the points: the well's centre and
    diameter.
 
+A line of a frame counts only when it **starts inside a well**: its first samples lie at
+least 0.2 of the way from the plastic's level to the inside's, not above the frame's
+midpoint. Beside a wall's bright rim the inside of a well can be a dim plateau, and the
+midpoint falls on it: every line then read as starting on the plastic, and a sharp,
+well placed wall was lost (Ti2-E session 8: the +X walls of four wells, #837). A shadow
+of the meniscus joined to the wall, at 0.16 of the way, is still inside the well; the
+plastic, at 0.00 to 0.01, is not. The frame's two classes are split at the same 0.2 when
+its dark part is judged (the plastic is far darker than any inside; a plateau is not a
+plastic). The runs that find the plastic stay at the midpoint.
+
 Then it fits the plate to the centres, as `plate-registration` does, and checks that
 no well is further than `max_residual_um` from where the others put it. The stage
 moves a last time, to the last well's fitted centre.
@@ -284,7 +294,8 @@ with:
 - `walls`: per well, where you put the stage (`recorded_xy_um`), the fitted
   `center_xy_um`, `diameter_um`, `size_error` (the diameter over the plate's, minus 1),
   `rms_um` (how far the points lie from the circle) and, per wall, where the frame was
-  taken, its edge points and how many frames the side took; the pixel size and frame of
+  taken, the Z read right after it (`z_um`, [below](#the-z-of-each-wall-frame)), its edge
+  points and how many frames the side took; the pixel size and frame of
   the calibration, the search distance, and the seconds the run took; and, when smc chose
   the wells, `chosen: true` and `passed_over` (the wells that lost their wall, each with
   where the stage was sent and why). Both keys are left out of the written result when
@@ -329,9 +340,26 @@ left it. Focus by eye again at the registration's objective before you run it ag
 
 The other registrations (`plate-registration`, `plate-finding`) record none.
 
+### The Z of each wall frame
+
+Each wall's record, `walls.wells[].walls[].z_um`, holds the focus drive's readback right
+after that frame was taken, as `x_um` and `y_um` hold the stage's: it says in which plane
+a wall looked as it did, which the logs alone cannot (Ti2-E session 8 rebuilt it from
+them). The tools that image walls record it alike: `plate-walls`, `plate-check` and the
+scan's plate check, and `objective-offsets` (under each target, where Z changes with the
+turn). Nothing moves Z for it, and no Z is read before the first frame.
+
+It is **left out of the written result** when it was not read, so a result without it is
+written as before: the stand has no focus drive, or the read failed or was not a number
+(a WARNING names the frame: `plate-walls could not read Z for the frame at A1's +X wall
+(…): its z_um is not recorded`; the wall is found without it and the run goes on). A halt
+or a stop in that read ends the run as it always did. A plate whose walls carry `z_um` is
+refused by an older smc, which does not know the key.
+
 **Frames.** With `save_frames` (the default) the centred frame of each wall is a TIFF,
 `plate-walls/<token>/<well>_<side>.tif` beside the run document (`B3_+X.tif`), with the
-well, the side and the stage's readback as its metadata. Look at them when a well is
+well, the side and the stage's readback, Z included, as its metadata (`z_um` is `null`
+when it was not read). Look at them when a well is
 refused: a bubble, a scratch or a label shows. A frame that cannot be written is a line
 in `assumed`, never a failure of the registration.
 
@@ -341,8 +369,8 @@ what the side saw (`save_frames` as above):
 - no wall in the whole walk: the walk's first 7 frames, the nearest to the nominal wall,
   as `<well>_<side>_walk<k>.tif` (`B5_+X_walk1.tif` is the frame at the nominal wall,
   `k` counts in the order they were taken). Their metadata add `walk_offset_um`, the
-  distance from the recorded centre each frame was sent to; `x_um` and `y_um` are where
-  the stage read;
+  distance from the recorded centre each frame was sent to; `x_um`, `y_um` and `z_um`
+  are where the stage and the focus drive read;
 - a wall seen and lost in the frame centred on it: the walk's frame that saw it,
   `<well>_<side>_seen.tif`, and the centred frame that lost it, `<well>_<side>_lost.tif`.
   `walk_offset_um` of the second is the distance the walk found.
