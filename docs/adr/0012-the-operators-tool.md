@@ -1,6 +1,6 @@
 # 0012 — The operator's tool: a simple page beside the bench
 
-- **Status**: proposed
+- **Status**: accepted
 - **Date**: 2026-12-03
 - **Issue**: #768
 - **Amends**: [0006](0006-user-interface.md) (the shell is the whole
