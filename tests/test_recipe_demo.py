@@ -257,10 +257,23 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
     assert script.main([str(page.run_doc)]) == 0
     printed = capsys.readouterr().out.splitlines()
     assert printed[0] == "recipe plate-to-nis v2"
-    assert [line.split()[0] for line in printed[2:-1]] == [
-        s.key for s in PLATE_TO_NIS.steps
-    ]
+    rows = [line for line in printed[2:-1] if not line.startswith(" ")]
+    assert [line.split()[0] for line in rows] == [s.key for s in PLATE_TO_NIS.steps]
     assert printed[-1].endswith(" min, 3 operator actions")
+    # Where each scan's time went, under its own step (m3 §31.5, #815): the 10x map's from the
+    # copy the page kept, the 40x scan's from the run document, which replaced the map's.
+    map_line = map_scan.timing_line()
+    scan_line = scanned.timing_line()
+    assert map_line is not None
+    assert scan_line is not None
+    assert map_line != scan_line
+    under = {
+        row.split()[0]: printed[printed.index(row) + 1]
+        for row in rows
+        if row.split()[0] in ("map", "scan")
+    }
+    assert under == {"map": f"  {map_line}", "scan": f"  {scan_line}"}
+    assert sum(1 for line in printed if "own time" in line) == 2
 
 
 def test_a_well_the_forty_scan_did_not_anchor_is_named_on_the_last_line(
@@ -365,7 +378,7 @@ def test_a_missing_kept_calibration_stops_at_calibrate_scan_and_the_next_click_r
 
 
 def test_a_dry_run_recipe_ends_after_the_map_and_says_why(
-    make_page: Callable[..., PlatePage],
+    make_page: Callable[..., PlatePage], capsys: pytest.CaptureFixture[str]
 ) -> None:
     page = make_page(dry_run=True)
     assert _click(page) == f"Run the recipe: {ASKS['plate-on']}"
@@ -400,6 +413,13 @@ def test_a_dry_run_recipe_ends_after_the_map_and_says_why(
     made = {e.step for e in _events(page)}
     assert made <= set(keys[: keys.index("map") + 1])
     assert {"lock-register", "map"} <= made
+    # The map's scan took no frame, so it recorded no timing: the table has the map's row
+    # as it has any step's, with no line under it (#815).
+    assert _recipe_times().main([str(page.run_doc)]) == 0
+    printed = capsys.readouterr()
+    assert "own time" not in printed.out
+    assert any(line.startswith("map ") for line in printed.out.splitlines())
+    assert printed.err == ""
 
 
 class _RefusesUntilLocked:
