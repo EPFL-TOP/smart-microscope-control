@@ -26,6 +26,7 @@ import pytest
 from pymmcore_plus import CMMCorePlus
 
 import smc.drive as drive_module
+import smc.ui.session as session_module
 from smc.hardware import Microscope
 from smc.hardware.capabilities import (
     XY,
@@ -129,6 +130,17 @@ def _fresh_state() -> Iterator[None]:
         yield
     finally:
         Slow.release.set()
+
+
+@pytest.fixture(autouse=True)
+def _live_without_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed frame ends live at once here: these tests are about how live *ends*.
+
+    Their camera fails with a bare ``HardwareError``, which live now tries again three times
+    (m5 §5.1, #843), and a drive action handed to live is then run between the tries, not
+    dropped. The retries have their own tests (``test_plate_page_live_retries.py``).
+    """
+    monkeypatch.setattr(session_module, "LIVE_SNAP_RETRIES", 0)
 
 
 @pytest.fixture
