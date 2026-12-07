@@ -143,7 +143,14 @@ def scan_lines(
             continue
         source = doc
         if kept is not None:
-            if not kept.is_file():
+            # Before Python 3.14 ``is_file`` raises the OSErrors it does not know (a share
+            # that dropped, a placeholder that is not there): a line, not a traceback (FM-116).
+            try:
+                present = kept.is_file()
+            except OSError as exc:
+                print(f"recipe_times: step {step}: {exc}", file=sys.stderr)
+                continue
+            if not present:
                 continue
             try:
                 source = RunDocument.load(kept)

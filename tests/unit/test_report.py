@@ -1610,7 +1610,7 @@ def test_one_frame_with_no_timing_is_marked_in_the_singular() -> None:
     ) in text
 
 
-def test_a_scan_whose_frames_all_carry_a_timing_says_nothing_of_the_others() -> None:
+def test_a_scan_whose_frames_are_all_timed_has_the_table_as_before() -> None:
     records = _records()
     scan = _timed(
         records,
@@ -1621,6 +1621,8 @@ def test_a_scan_whose_frames_all_carry_a_timing_says_nothing_of_the_others() -> 
 
     text, _ = _page(records, scan=scan)
 
+    # The note is the §31.4 paragraph and nothing after it, and the cells are the numbers alone.
+    assert _TIME_NOTE in text
     assert "carry no timing" not in text
     assert "carries no timing" not in text
     assert [row[1] for row in _time_rows(text)[1:]] == ["4", "4"]

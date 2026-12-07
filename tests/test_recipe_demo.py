@@ -413,8 +413,10 @@ def test_a_dry_run_recipe_ends_after_the_map_and_says_why(
     made = {e.step for e in _events(page)}
     assert made <= set(keys[: keys.index("map") + 1])
     assert {"lock-register", "map"} <= made
-    # The map's scan took no frame, so it recorded no timing: the table has the map's row
-    # as it has any step's, with no line under it (#815).
+    # A dry run keeps no copy of the map and has no scan step yet, so the script reads no
+    # record: the table prints as it always did and nothing goes to stderr. What a record
+    # with no timing does is pinned by test_dev_recipe_times.py, on documents built by hand
+    # (#815).
     assert _recipe_times().main([str(page.run_doc)]) == 0
     printed = capsys.readouterr()
     assert "own time" not in printed.out

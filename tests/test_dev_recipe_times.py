@@ -160,10 +160,16 @@ def _frame(well: str, index: int, parts: tuple[float, ...] | None) -> ScanFrame:
 def _scan_record(
     frames: list[ScanFrame],
     *,
-    finished_s: float,
+    finished_s: float | None,
     result: dict[str, object] | None = None,
+    status: StageStatus = StageStatus.done,
+    with_result: bool = True,
 ) -> StageRecord:
-    """A finished ``scan`` stage whose result is what the loop writes for ``frames``, ended ``finished_s`` after ``T0``."""
+    """A ``scan`` stage whose result is what the loop writes for ``frames``, ended ``finished_s`` after ``T0``.
+
+    ``finished_s=None`` is a record that never ended and ``with_result=False`` one that has
+    no result, as a stopped or a failed scan leaves (the runner writes ``result=None`` unless done).
+    """
     done = ScanResult(
         assumed=[],
         folder="scan/0123456789ab",
@@ -180,14 +186,20 @@ def _scan_record(
         plugin="scan",
         provides="scan",
         attempt="scan-attempt",
-        status=StageStatus.done,
-        started_utc=T0 + timedelta(seconds=finished_s - 5),
-        finished_utc=T0 + timedelta(seconds=finished_s),
+        status=status,
+        started_utc=T0 + timedelta(seconds=0 if finished_s is None else finished_s - 5),
+        finished_utc=None if finished_s is None else T0 + timedelta(seconds=finished_s),
         profile="demo-sample",
         dry_run=False,
         smc_version="0.0.1",
         params={},
-        result=result if result is not None else done.model_dump(mode="json"),
+        result=(
+            None
+            if not with_result
+            else result
+            if result is not None
+            else done.model_dump(mode="json")
+        ),
     )
 
 
@@ -385,3 +397,127 @@ def test_a_step_that_never_ended_has_no_line(
         f"  {MAP_SENTENCE}",
         "scan       0.0       0.0  -",
     ]
+
+
+def test_a_record_that_ended_on_the_edge_of_the_steps_minutes_is_read(
+    rt: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The stage's end is stamped just before the step's, and a coarse clock (Windows below
+    # Python 3.13 ticks every 15.6 ms) can give two equal stamps: equal is inside.
+    run_doc = tmp_path / "run.json"
+    _two_scan_steps(run_doc)
+    write_stage(run_doc, _scan_record(_forty_frames(), finished_s=600))
+    _kept_map(run_doc, _scan_record(_ten_frames(), finished_s=0))
+
+    assert rt.main([str(run_doc)]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[2:-1] == [
+        "map        2.0       0.0  done",
+        f"  {MAP_SENTENCE}",
+        "scan       5.0       0.0  done",
+        f"  {SCAN_SENTENCE}",
+    ]
+    assert captured.err == ""
+
+
+def test_a_record_that_ended_in_the_first_pass_of_a_step_passed_twice_is_read(
+    rt: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_doc = tmp_path / "run.json"
+    _write(
+        run_doc,
+        (300, "started", "scan", None, None),
+        (400, "ended", "scan", None, "stopped"),
+        (450, "started", "scan", None, None),
+        (600, "ended", "scan", None, "done"),
+    )
+    write_stage(run_doc, _scan_record(_forty_frames(), finished_s=390))
+
+    assert rt.main([str(run_doc)]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[3] == f"  {SCAN_SENTENCE}"
+    assert captured.err == ""
+
+
+def test_a_scan_that_left_no_result_or_no_end_is_a_row_with_no_line_and_no_complaint(
+    rt: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A stopped or failed scan is written with no result (a failure is the step's ``failed``,
+    # not a document that does not read), and a record with no end has nothing to compare.
+    run_doc = tmp_path / "run.json"
+    _two_scan_steps(run_doc)
+    write_stage(
+        run_doc,
+        _scan_record(
+            _forty_frames(),
+            finished_s=590,
+            status=StageStatus.stopped,
+            with_result=False,
+        ),
+    )
+    _kept_map(run_doc, _scan_record(_ten_frames(), finished_s=None))
+
+    assert rt.main([str(run_doc)]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[2:-1] == [
+        "map        2.0       0.0  done",
+        "scan       5.0       0.0  done",
+    ]
+    assert captured.err == ""
+
+
+def test_a_kept_copy_beside_a_timeline_with_no_map_step_is_not_opened(
+    rt: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A recipe that stopped before the map: whatever lies in the page's copy is not this
+    # run's business yet, and not a line on stderr.
+    run_doc = tmp_path / "run.json"
+    _write(
+        run_doc,
+        (0, "started", "stand", None, None),
+        (6, "ended", "stand", None, "done"),
+    )
+    run_doc.with_name("run.focus-map.json").write_text("not json", encoding="utf-8")
+
+    assert rt.main([str(run_doc)]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[2:-1] == ["stand       0.1       0.0  done"]
+    assert captured.err == ""
+
+
+def test_a_kept_copy_that_cannot_be_looked_at_is_said_on_stderr_and_the_scan_still_reads(
+    rt: ModuleType,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # On Python before 3.14, ``Path.is_file`` raises the OSErrors it does not know (a share
+    # that dropped, a placeholder that is not there): the table must still print (FM-116).
+    run_doc = tmp_path / "run.json"
+    _two_scan_steps(run_doc)
+    write_stage(run_doc, _scan_record(_forty_frames(), finished_s=590))
+    _kept_map(run_doc, _scan_record(_ten_frames(), finished_s=110))
+    real = Path.is_file
+
+    def refuse(self: Path) -> bool:
+        if self.name.endswith(".focus-map.json"):
+            raise PermissionError(13, "the share refused")
+        return real(self)
+
+    monkeypatch.setattr(Path, "is_file", refuse)
+
+    assert rt.main([str(run_doc)]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.out.splitlines()[2:-1] == [
+        "map        2.0       0.0  done",
+        "scan       5.0       0.0  done",
+        f"  {SCAN_SENTENCE}",
+    ]
+    (said,) = captured.err.splitlines()
+    assert said.startswith("recipe_times: step map: ")
+    assert "the share refused" in said
