@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from smc.plugins.scan.algorithm import sum_timing
 from smc.plugins.slots import FieldTiming, ScanFrame, ScanResult
+from smc.recipes import timeline_summary
 from smc.run import (
     RecipeEvent,
+    RecipeTimeline,
     StageRecord,
     StageStatus,
     append_recipe_event,
@@ -55,6 +61,22 @@ def _write(
         )
 
 
+#: What the count's line says it leaves out: the run document holds the asks answered and no
+#: jog, Live start or lock of the page (#842, #639).
+NOT_RECORDED = "(jogs, Live starts and locks on the page are not in the run document)"
+
+
+def _total(minutes: str, asks: int) -> str:
+    return f"total: {minutes}, asks answered: {asks} {NOT_RECORDED}"
+
+
+def _wall(wall: str, steps: str, recovery: str, elsewhere: str) -> str:
+    return (
+        f"wall: {wall} min, first stamp to last = {steps} in the steps + "
+        f"{recovery} recovering from a failure + {elsewhere} elsewhere"
+    )
+
+
 def test_the_table_says_each_steps_minutes_the_whole_and_the_actions(
     rt: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -75,10 +97,11 @@ def test_the_table_says_each_steps_minutes_the_whole_and_the_actions(
 
     assert capsys.readouterr().out.splitlines() == [
         "recipe plate-to-nis v1",
-        "step       minutes  operator  ends",
-        "stand          0.1       0.0  done",
-        "plate-on       4.2       3.0  failed, done",
-        "total: 5.3 min, 1 operator actions",
+        "step       minutes  recovery  operator  ends",
+        "stand          0.1       0.0       0.0  done",
+        "plate-on       4.2       1.0       3.0  failed, done",
+        _total("5.3 min", 1),
+        _wall("5.3", "4.3", "1.0", "0.0"),
     ]
 
 
@@ -97,8 +120,10 @@ def test_a_recipe_that_has_not_ended_says_so(
     assert rt.main([str(run_doc)]) == 0
 
     out = capsys.readouterr().out.splitlines()
-    assert out[-2] == "plate-on       0.0       0.0  -"
-    assert out[-1] == "total: not ended, 0 operator actions"
+    assert out[-3] == "plate-on       0.0       0.0       0.0  -"
+    assert out[-2] == _total("not ended", 0)
+    # The six seconds of the ask the step was waiting at are in no closed pass: elsewhere.
+    assert out[-1] == _wall("1.1", "1.0", "0.0", "0.1")
 
 
 def test_a_document_with_no_timeline_or_none_at_all_is_said_on_stderr(
@@ -113,6 +138,407 @@ def test_a_document_with_no_timeline_or_none_at_all_is_said_on_stderr(
     assert "holds no recipe timeline" in capsys.readouterr().err
     assert rt.main([str(tmp_path / "missing.json")]) == 2
     assert "does not exist" in capsys.readouterr().err
+
+
+# ------------------------------- the minutes between a failed pass and its retry (#842)
+
+
+def test_the_minutes_between_a_failed_pass_and_its_retry_are_the_steps_recovery(
+    rt: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The shape of session 8's ``b1-2`` (Ti2-E): the registration failed and was run again
+    # five minutes later, the lock failed and was run again seven minutes later, and the
+    # scan ended failed. The old table added up to a third of the run; every second of the
+    # run is now in a step's minutes, a step's recovery, or "elsewhere".
+    run_doc = tmp_path / "run.json"
+    _write(
+        run_doc,
+        (0, "started", "stand", None, None),
+        (1, "ended", "stand", None, "done"),
+        (1, "started", "plate-on", None, None),
+        (2, "asked", "plate-on", "ask plate-on", None),
+        (182, "answered", "plate-on", "ask plate-on", None),
+        (182, "ended", "plate-on", None, "done"),
+        (182, "started", "register", None, None),
+        (222, "ended", "register", None, "failed"),
+        (522, "started", "register", None, None),
+        (560, "ended", "register", None, "done"),
+        (560, "started", "lock-register", None, None),
+        (561, "ended", "lock-register", None, "failed"),
+        (981, "started", "lock-register", None, None),
+        (982, "ended", "lock-register", None, "done"),
+        (982, "started", "map", None, None),
+        (1000, "ended", "map", None, "failed"),
+    )
+
+    assert rt.main([str(run_doc)]) == 0
+
+    assert capsys.readouterr().out.splitlines() == [
+        "recipe plate-to-nis v1",
+        "step            minutes  recovery  operator  ends",
+        "stand               0.0       0.0       0.0  done",
+        "plate-on            3.0       0.0       3.0  done",
+        "register            1.3       5.0       0.0  failed, done",
+        "lock-register       0.0       7.0       0.0  failed, done",
+        "map                 0.3       0.0       0.0  failed",
+        _total("not ended", 1),
+        _wall("16.7", "4.7", "12.0", "0.0"),
+    ]
+
+
+def test_a_retry_that_waited_at_an_ask_counts_the_wait_in_the_recovery_and_the_operator_minutes(
+    rt: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A run that fails for a well asks for it after its failed end (m5 §28.9): the ask is
+    # stamped between the failed end and the retry's start, and the operator's minute is in
+    # both columns, as the minutes of a step already hold its asks.
+    run_doc = tmp_path / "run.json"
+    _write(
+        run_doc,
+        (0, "started", "register", None, None),
+        (60, "ended", "register", None, "failed"),
+        (62, "asked", "register", "ask register B2", None),
+        (122, "answered", "register", "ask register B2", None),
+        (180, "started", "register", None, None),
+        (240, "ended", "register", None, "done"),
+    )
+
+    assert rt.main([str(run_doc)]) == 0
+
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        "register       2.0       2.0       1.0  failed, done",
+        _total("4.0 min", 1),
+        _wall("4.0", "2.0", "2.0", "0.0"),
+    ]
+
+
+def test_a_stopped_or_refused_pass_run_again_later_is_a_recovery_too(
+    rt: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_doc = tmp_path / "run.json"
+    _write(
+        run_doc,
+        (0, "started", "plate-on", None, None),
+        (30, "ended", "plate-on", None, "refused"),
+        (90, "started", "plate-on", None, None),
+        (150, "ended", "plate-on", None, "stopped"),
+        (270, "started", "plate-on", None, None),
+        (330, "ended", "plate-on", None, "done"),
+    )
+
+    assert rt.main([str(run_doc)]) == 0
+
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        "plate-on       2.5       3.0       0.0  refused, stopped, done",
+        _total("5.5 min", 0),
+        _wall("5.5", "2.5", "3.0", "0.0"),
+    ]
+
+
+def test_a_run_that_ended_on_a_failure_has_no_recovery_to_count(
+    rt: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # No retry yet: an interval with no end is not counted, as a pass with none is not. What
+    # follows the failed end (here an ask, stamped last) is in no column but "elsewhere".
+    run_doc = tmp_path / "run.json"
+    _write(
+        run_doc,
+        (0, "started", "stand", None, None),
+        (60, "ended", "stand", None, "failed"),
+    )
+    asked = tmp_path / "asked.json"
+    _write(
+        asked,
+        (0, "started", "stand", None, None),
+        (60, "ended", "stand", None, "failed"),
+        (90, "asked", "stand", "ask stand", None),
+    )
+
+    assert rt.main([str(run_doc)]) == 0
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        "stand       1.0       0.0       0.0  failed",
+        _total("not ended", 0),
+        _wall("1.0", "1.0", "0.0", "0.0"),
+    ]
+    assert rt.main([str(asked)]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == _wall("1.5", "1.0", "0.0", "0.5")
+
+
+def test_time_between_two_steps_and_a_pass_with_no_end_are_elsewhere_not_recovery(
+    rt: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A step that ended done is not a failure to recover from: the two minutes before the
+    # next one starts are between steps. A pass that never ended (the process died inside
+    # it, and the step started again) is not counted as the step's minutes either.
+    between = tmp_path / "between.json"
+    _write(
+        between,
+        (0, "started", "a", None, None),
+        (60, "ended", "a", None, "done"),
+        (180, "started", "b", None, None),
+        (240, "ended", "b", None, "done"),
+    )
+    cut_off = tmp_path / "cut-off.json"
+    _write(
+        cut_off,
+        (0, "started", "a", None, None),
+        (60, "started", "a", None, None),
+        (120, "ended", "a", None, "done"),
+    )
+    # The retry's own pass was cut off too (second start at 180): the minute from 120 to 180
+    # is a pass with no end, and the recovery (60 to 120) is not counted a second time.
+    retried = tmp_path / "retried.json"
+    _write(
+        retried,
+        (0, "started", "a", None, None),
+        (60, "ended", "a", None, "failed"),
+        (120, "started", "a", None, None),
+        (180, "started", "a", None, None),
+        (240, "ended", "a", None, "done"),
+    )
+
+    assert rt.main([str(between)]) == 0
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        "a          1.0       0.0       0.0  done",
+        "b          1.0       0.0       0.0  done",
+        _total("4.0 min", 0),
+        _wall("4.0", "2.0", "0.0", "2.0"),
+    ]
+    assert rt.main([str(cut_off)]) == 0
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        "a          1.0       0.0       0.0  done",
+        _total("2.0 min", 0),
+        _wall("2.0", "1.0", "0.0", "1.0"),
+    ]
+    assert rt.main([str(retried)]) == 0
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        "a          2.0       1.0       0.0  failed, done",
+        _total("4.0 min", 0),
+        _wall("4.0", "2.0", "1.0", "1.0"),
+    ]
+
+
+def test_the_wall_lines_parts_add_up_to_its_whole_as_printed(
+    rt: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A pass of 100 s, a recovery of 100 s: each rounds to 1.7 and the run, 200 s, to 3.3.
+    # The line is the one that says it adds up, so it shows 1.7 + 1.6, the tenth the whole
+    # lacks given to the part with the largest remainder, not 1.7 + 1.7 under 3.3.
+    run_doc = tmp_path / "run.json"
+    _write(
+        run_doc,
+        (0, "started", "a", None, None),
+        (100, "ended", "a", None, "failed"),
+        (200, "started", "a", None, None),
+        (200, "ended", "a", None, "done"),
+    )
+
+    assert rt.main([str(run_doc)]) == 0
+
+    out = capsys.readouterr().out.splitlines()
+    assert out[2] == "a          1.7       1.7       0.0  failed, done"
+    assert out[-1] == _wall("3.3", "1.7", "1.6", "0.0")
+
+
+def test_the_count_is_of_asks_answered_and_says_what_it_leaves_out(
+    rt: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Session 8's ``b1`` read "2 operator actions" beside 123 Z jogs and 3 Live starts: they
+    # are in the page's console, never in the run document, which holds the asks only.
+    run_doc = tmp_path / "run.json"
+    _write(
+        run_doc,
+        (0, "started", "plate-on", None, None),
+        (6, "asked", "plate-on", "ask plate-on", None),
+        (66, "answered", "plate-on", "ask plate-on", None),
+        (66, "ended", "plate-on", None, "done"),
+    )
+
+    assert rt.main([str(run_doc)]) == 0
+
+    total = capsys.readouterr().out.splitlines()[-2]
+    assert total == (
+        "total: 1.1 min, asks answered: 1 (jogs, Live starts and locks on the page "
+        "are not in the run document)"
+    )
+    assert "operator actions" not in total
+
+
+def _timeline(
+    *events: tuple[float, str, str, str | None, str | None],
+) -> RecipeTimeline:
+    return RecipeTimeline(
+        recipe="plate-to-nis",
+        version=1,
+        events=tuple(
+            RecipeEvent(
+                utc=T0 + timedelta(seconds=seconds),
+                kind=kind,  # type: ignore[arg-type]
+                step=step,
+                action=action,
+                how=how,  # type: ignore[arg-type]
+            )
+            for seconds, kind, step, action, how in events
+        ),
+    )
+
+
+def test_two_stamps_out_of_order_count_no_negative_recovery(rt: ModuleType) -> None:
+    # An ``answered`` carries the operator's click, not the time the worker wrote it, and a
+    # coarse clock gives two stamps in one tick: the retry may be stamped before the failed
+    # end by a few milliseconds. Never a minus sign in the table, never time counted twice.
+    timeline = _timeline(
+        (0, "started", "register", None, None),
+        (10, "ended", "register", None, "failed"),
+        (9.99, "started", "register", None, None),
+        (20, "ended", "register", None, "done"),
+    )
+
+    assert rt.recovery_minutes(timeline) == {"register": 0.0}
+    split = rt.time_split(timeline, timeline_summary(timeline))
+    assert split.recovery_minutes == 0.0
+    assert split.elsewhere_minutes >= 0.0
+    # The wall time is the earliest stamp to the latest, not the first written to the last:
+    # here the last one written is the click, stamped before the step's end.
+    clicked = _timeline(
+        (0, "started", "plate-on", None, None),
+        (60, "ended", "plate-on", None, "done"),
+        (50, "answered", "plate-on", "ask plate-on", None),
+    )
+    assert rt.time_split(
+        clicked, timeline_summary(clicked)
+    ).wall_minutes == pytest.approx(1.0)
+    # ... and an early stamp written later counts, too (a coarse clock, a click's own time).
+    early = _timeline(
+        (60, "started", "plate-on", None, None),
+        (120, "ended", "plate-on", None, "done"),
+        (0, "answered", "plate-on", "ask plate-on", None),
+    )
+    assert rt.time_split(early, timeline_summary(early)).wall_minutes == (
+        pytest.approx(2.0)
+    )
+
+
+def test_a_run_that_failed_inside_an_open_step_is_no_recovery(rt: ModuleType) -> None:
+    # A run that fails for a well asks for it and the step stays open (m5 §28.9 D17): the
+    # action ended ``failed`` and the page drives to the well while the step's own pass goes
+    # on. Only the step's own failed end opens a recovery; an action's end inside the pass
+    # is already in the step's minutes, so it is not counted a second time.
+    timeline = _timeline(
+        (0, "started", "register", None, None),
+        (0, "started", "register", "plate-walls", None),
+        (200, "ended", "register", "plate-walls", "failed"),
+        (200.4, "started", "register", "goto-well", None),
+        (201, "asked", "register", "ask register B2", None),
+        (260, "answered", "register", "ask register B2", None),
+        (260, "started", "register", "plate-walls", None),
+        (300, "ended", "register", "plate-walls", "done"),
+        (300, "ended", "register", None, "done"),
+    )
+
+    assert rt.recovery_minutes(timeline) == {}
+    split = rt.time_split(timeline, timeline_summary(timeline))
+    assert split.steps_minutes == pytest.approx(5.0)
+    assert split.recovery_minutes == 0.0
+    assert split.elsewhere_minutes == 0.0
+
+
+def test_a_failed_pass_is_the_failed_steps_recovery_whichever_step_starts_next(
+    rt: ModuleType,
+) -> None:
+    # Decided in the plan: the recovery belongs to the step that failed. The recipe retries
+    # the first step not done, so it is the same step in every timeline it writes; here the
+    # next start is another step's and the minute is still the failed step's.
+    timeline = _timeline(
+        (0, "started", "a", None, None),
+        (30, "ended", "a", None, "failed"),
+        (90, "started", "b", None, None),
+        (120, "ended", "b", None, "done"),
+    )
+
+    assert rt.recovery_minutes(timeline) == {"a": pytest.approx(1.0)}
+
+
+def test_a_timeline_with_no_event_has_a_wall_time_of_zero(rt: ModuleType) -> None:
+    empty = _timeline()
+
+    split = rt.time_split(empty, timeline_summary(empty))
+
+    assert (split.wall_minutes, split.steps_minutes, split.recovery_minutes) == (
+        0.0,
+        0.0,
+        0.0,
+    )
+    assert rt.recovery_minutes(empty) == {}
+
+
+#: One pass of a generated step: the seconds before it starts, its length, how it ended
+#: (``None``: it never ended) and the seconds an ask held after a failed end (``None``: no ask).
+_PASS = st.tuples(
+    st.integers(0, 600),
+    st.integers(0, 600),
+    st.sampled_from([None, "done", "failed", "stopped", "refused"]),
+    st.one_of(st.none(), st.integers(0, 300)),
+)
+
+
+@given(steps=st.lists(st.lists(_PASS, min_size=1, max_size=4), min_size=1, max_size=5))
+def test_recovery_never_overlaps_a_pass_or_the_rest_of_the_wall_time(
+    rt: ModuleType, steps: list[list[tuple[int, int, str | None, int | None]]]
+) -> None:
+    # The stretches of time that the table names are disjoint: a pass, a recovery and the
+    # rest are the whole run, never more. ``elsewhere`` is the remainder clamped at 0, so a
+    # stretch counted twice would break the sum only when nothing is left to take it from;
+    # the recovery is therefore also compared with what the generator knows it to be: from
+    # each pass that ended otherwise than ``done`` to the next pass's start. A pass that is
+    # long enough holds a ``Run`` that failed and a ``goto-well`` after it (m5 §28.9 D17):
+    # action events inside an open step are no recovery.
+    events: list[tuple[float, str, str, str | None, str | None]] = []
+    now = 0.0
+    failed_at: float | None = None
+    expected = 0.0
+    for index, passes in enumerate(steps):
+        key = f"step-{index}"
+        for lead, length, how, ask in passes:
+            now += lead
+            events.append((now, "started", key, None, None))
+            if failed_at is not None:
+                expected += (now - failed_at) / 60.0
+                failed_at = None
+            if length >= 3:
+                events.append((now, "started", key, "plate-walls", None))
+                events.append((now + 1, "ended", key, "plate-walls", "failed"))
+                events.append((now + 2, "started", key, "goto-well", None))
+            now += length
+            if how is None:
+                continue
+            events.append((now, "ended", key, None, how))
+            failed_at = None if how == "done" else now
+            if how != "done" and ask is not None:
+                now += 1
+                events.append((now, "asked", key, f"ask {key}", None))
+                now += ask
+                events.append((now, "answered", key, f"ask {key}", None))
+    timeline = _timeline(*events)
+
+    split = rt.time_split(timeline, timeline_summary(timeline))
+
+    assert split.recovery_minutes == pytest.approx(expected, abs=1e-6)
+    assert split.elsewhere_minutes >= 0.0
+    assert split.steps_minutes + split.recovery_minutes + split.elsewhere_minutes == (
+        pytest.approx(split.wall_minutes, abs=1e-6)
+    )
+    # And as printed, to the tenth: the three parts of the line add up to its whole.
+    summary = timeline_summary(timeline)
+    line = rt.table("r", 1, summary, rt.recovery_minutes(timeline), split)[-1]
+    shown = re.fullmatch(
+        r"wall: (\S+) min, first stamp to last = (\S+) in the steps \+ (\S+) "
+        r"recovering from a failure \+ (\S+) elsewhere",
+        line,
+    )
+    assert shown is not None, line
+    whole, *parts = (Decimal(value) for value in shown.groups())
+    assert sum(parts) == whole, line
 
 
 # ------------------------------------------- the scan's time under its step (m3 §31.5, #815)
@@ -251,12 +677,13 @@ def test_the_time_of_each_scan_is_printed_under_its_step(
     captured = capsys.readouterr()
     assert captured.out.splitlines() == [
         "recipe plate-to-nis v1",
-        "step   minutes  operator  ends",
-        "map        2.0       0.0  done",
+        "step   minutes  recovery  operator  ends",
+        "map        2.0       0.0       0.0  done",
         f"  {MAP_SENTENCE}",
-        "scan       5.0       0.0  done",
+        "scan       5.0       0.0       0.0  done",
         f"  {SCAN_SENTENCE}",
-        "total: 10.0 min, 0 operator actions",
+        _total("10.0 min", 0),
+        _wall("10.0", "7.0", "0.0", "3.0"),
     ]
     assert captured.err == ""
 
@@ -277,10 +704,11 @@ def test_a_scan_with_no_timing_has_no_line_and_its_row_is_as_before(
     captured = capsys.readouterr()
     assert captured.out.splitlines() == [
         "recipe plate-to-nis v1",
-        "step   minutes  operator  ends",
-        "map        2.0       0.0  done",
-        "scan       5.0       0.0  done",
-        "total: 10.0 min, 0 operator actions",
+        "step   minutes  recovery  operator  ends",
+        "map        2.0       0.0       0.0  done",
+        "scan       5.0       0.0       0.0  done",
+        _total("10.0 min", 0),
+        _wall("10.0", "7.0", "0.0", "3.0"),
     ]
     assert captured.err == ""
 
@@ -294,9 +722,9 @@ def test_a_scan_step_with_no_record_and_no_kept_copy_is_a_row_like_any_other(
     assert rt.main([str(run_doc)]) == 0
 
     captured = capsys.readouterr()
-    assert captured.out.splitlines()[2:-1] == [
-        "map        2.0       0.0  done",
-        "scan       5.0       0.0  done",
+    assert captured.out.splitlines()[2:-2] == [
+        "map        2.0       0.0       0.0  done",
+        "scan       5.0       0.0       0.0  done",
     ]
     assert captured.err == ""
 
@@ -315,9 +743,9 @@ def test_a_record_that_ended_outside_the_steps_minutes_is_not_put_under_it(
     assert rt.main([str(run_doc)]) == 0
 
     captured = capsys.readouterr()
-    assert captured.out.splitlines()[2:-1] == [
-        "map        2.0       0.0  done",
-        "scan       5.0       0.0  done",
+    assert captured.out.splitlines()[2:-2] == [
+        "map        2.0       0.0       0.0  done",
+        "scan       5.0       0.0       0.0  done",
     ]
     assert captured.err.splitlines() == [
         "recipe_times: step map: the scan on record ended outside this step's minutes",
@@ -338,9 +766,9 @@ def test_a_scan_that_does_not_read_is_said_on_stderr_and_the_table_still_prints(
     assert rt.main([str(run_doc)]) == 0
 
     captured = capsys.readouterr()
-    assert captured.out.splitlines()[2:-1] == [
-        "map        2.0       0.0  done",
-        "scan       5.0       0.0  done",
+    assert captured.out.splitlines()[2:-2] == [
+        "map        2.0       0.0       0.0  done",
+        "scan       5.0       0.0       0.0  done",
     ]
     map_said, scan_said = captured.err.splitlines()
     assert map_said.startswith("recipe_times: step map: ")
@@ -367,8 +795,8 @@ def test_a_scan_resumed_in_a_later_pass_has_its_line_under_the_step(
     assert rt.main([str(run_doc)]) == 0
 
     captured = capsys.readouterr()
-    assert captured.out.splitlines()[2:-1] == [
-        "scan       4.2       0.0  stopped, done",
+    assert captured.out.splitlines()[2:-2] == [
+        "scan       4.2       0.8       0.0  stopped, done",
         f"  {SCAN_SENTENCE}",
     ]
     assert captured.err == ""
@@ -392,10 +820,10 @@ def test_a_step_that_never_ended_has_no_line(
     assert rt.main([str(run_doc)]) == 0
 
     out = capsys.readouterr().out.splitlines()
-    assert out[2:-1] == [
-        "map        2.0       0.0  done",
+    assert out[2:-2] == [
+        "map        2.0       0.0       0.0  done",
         f"  {MAP_SENTENCE}",
-        "scan       0.0       0.0  -",
+        "scan       0.0       0.0       0.0  -",
     ]
 
 
@@ -412,10 +840,10 @@ def test_a_record_that_ended_on_the_edge_of_the_steps_minutes_is_read(
     assert rt.main([str(run_doc)]) == 0
 
     captured = capsys.readouterr()
-    assert captured.out.splitlines()[2:-1] == [
-        "map        2.0       0.0  done",
+    assert captured.out.splitlines()[2:-2] == [
+        "map        2.0       0.0       0.0  done",
         f"  {MAP_SENTENCE}",
-        "scan       5.0       0.0  done",
+        "scan       5.0       0.0       0.0  done",
         f"  {SCAN_SENTENCE}",
     ]
     assert captured.err == ""
@@ -462,9 +890,9 @@ def test_a_scan_that_left_no_result_or_no_end_is_a_row_with_no_line_and_no_compl
     assert rt.main([str(run_doc)]) == 0
 
     captured = capsys.readouterr()
-    assert captured.out.splitlines()[2:-1] == [
-        "map        2.0       0.0  done",
-        "scan       5.0       0.0  done",
+    assert captured.out.splitlines()[2:-2] == [
+        "map        2.0       0.0       0.0  done",
+        "scan       5.0       0.0       0.0  done",
     ]
     assert captured.err == ""
 
@@ -485,7 +913,9 @@ def test_a_kept_copy_beside_a_timeline_with_no_map_step_is_not_opened(
     assert rt.main([str(run_doc)]) == 0
 
     captured = capsys.readouterr()
-    assert captured.out.splitlines()[2:-1] == ["stand       0.1       0.0  done"]
+    assert captured.out.splitlines()[2:-2] == [
+        "stand       0.1       0.0       0.0  done"
+    ]
     assert captured.err == ""
 
 
@@ -513,9 +943,9 @@ def test_a_kept_copy_that_cannot_be_looked_at_is_said_on_stderr_and_the_scan_sti
     assert rt.main([str(run_doc)]) == 0
 
     captured = capsys.readouterr()
-    assert captured.out.splitlines()[2:-1] == [
-        "map        2.0       0.0  done",
-        "scan       5.0       0.0  done",
+    assert captured.out.splitlines()[2:-2] == [
+        "map        2.0       0.0       0.0  done",
+        "scan       5.0       0.0       0.0  done",
         f"  {SCAN_SENTENCE}",
     ]
     (said,) = captured.err.splitlines()
