@@ -21,6 +21,13 @@ in the first well clicked (the start anchor); #760 removes that last focus stop 
 stand's stacks say how to find the first sharp plane from below. A timeline of version 1 is
 another recipe's (D15): it is finished on the bench, or the recipe starts in a new run document.
 
+**Version 3** (#804, m5 §28.9) leaves no well out. Version 2's scan left out a well where no
+anchor sweep found a peak (m3 §21.12 D23) and named it on the last line. Version 3 scans with
+``unanchored=ask``: the scan anchors every well before its first field and, when one has no
+anchor, ends waiting for the operator's focus there; the recipe drives to that well and asks
+(``ASK_FOCUS_LEFT_OUT``), and the next click resumes the scan, which takes the operator's focus
+as the well's anchor (m3 §21.12.8 D25). A timeline of version 2 is another recipe's (D16).
+
 The objectives are the profile's ``[recipe]`` (D5); the calibrations are the stand's kept ones
 (``from_kept``, m3 §30.6, D4). **The registration's wells are smc's** in a real run (m5 §28.2
 D3, m3 §33): ``plate-walls`` gets the plate and its orientation and chooses the wells from the
@@ -38,6 +45,7 @@ from pydantic import ValidationError
 
 from smc.plugins.slots import (
     CameraCalibration,
+    FocusMapUse,
     WellRef,
     holder_estimate,
     normalise_well,
@@ -45,6 +53,7 @@ from smc.plugins.slots import (
 )
 from smc.recipes.shape import (
     Ask,
+    AskFor,
     Connect,
     Engage,
     GoTo,
@@ -54,8 +63,10 @@ from smc.recipes.shape import (
     Step,
     Turn,
 )
+from smc.run import RunDocument, StageStatus
 
 __all__ = [
+    "ASK_FOCUS_LEFT_OUT",
     "ASK_FOCUS_REGISTER",
     "ASK_FOCUS_SCAN",
     "ASK_PLATE_ON",
@@ -66,6 +77,7 @@ __all__ = [
     "NO_RECIPE_OBJECTIVES",
     "NO_WELLS",
     "PLATE_TO_NIS",
+    "asked_well",
     "registration_refs",
 ]
 
@@ -87,6 +99,14 @@ ASK_FOCUS_REGISTER = (
 ASK_FOCUS_SCAN = (
     "At {scan}, focus up from below to the first sharp plane of cells in {well}, end "
     "Live, then press Run the recipe; smc focuses the other wells."
+)
+#: The question after a scan that waits for the operator in a well no anchor sweep found a
+#: peak in (m5 §28.9 D18): the recipe drives to the well's centre first, so Live shows it;
+#: the operator may move within the well to find cells (the scan takes the well of the map's
+#: nearest locked frame, m3 §21.12.8 D25).
+ASK_FOCUS_LEFT_OUT = (
+    "smc did not find the cells in {well}: at {scan}, focus up from below to the first "
+    "sharp plane of cells in {well}, end Live, then press Run the recipe."
 )
 #: Why ``lock-register`` is not closed: the autofocus does not read locked (m5 §28.8.3).
 NO_LOCK = "the autofocus is not locked at {register}"
@@ -326,9 +346,36 @@ def _scan_pairs(facts: RecipeFacts) -> tuple[str, ...]:
     """The 40x scan's focus from the kept map; the page gives it ``focus_map`` (m5 §25 D3).
 
     ``autofocus=off``: a turn switches the autofocus off (FM-12), and one left on is refused
-    in the scan's own words rather than by ``map``'s D21 after its checks.
+    in the scan's own words rather than by ``map``'s D21 after its checks. ``unanchored=ask``:
+    a well no anchor sweep found a peak in is asked of the operator, not left out (m5 §28.9
+    D16).
     """
-    return ("cell_focus=map", "autofocus=off")
+    return ("cell_focus=map", "autofocus=off", "unanchored=ask")
+
+
+def asked_well(document: RunDocument) -> str | None:
+    """The well the scan waits for the operator's focus in, or ``None`` (m5 §28.9.3).
+
+    The ``scan`` record's ``focus_map.asked_well`` when the record is ``failed`` and holds a
+    checkpoint whose ``focus_map`` validates as a ``FocusMapUse``. A checkpoint this smc does
+    not read is no question: the step stops on the scan's own words.
+    """
+    record = document.provider("scan")
+    if (
+        record is None
+        or record.status is not StageStatus.failed
+        or record.checkpoint is None
+    ):
+        return None
+    try:
+        use = FocusMapUse.model_validate(record.checkpoint.get("focus_map"))
+    except ValidationError:
+        return None
+    return use.asked_well
+
+
+def _ask_left_out(facts: RecipeFacts, well: str) -> str:
+    return ASK_FOCUS_LEFT_OUT.format(well=well, scan=_scan(facts))
 
 
 def _from_kept(facts: RecipeFacts) -> tuple[str, ...]:
@@ -337,7 +384,7 @@ def _from_kept(facts: RecipeFacts) -> tuple[str, ...]:
 
 PLATE_TO_NIS = Recipe(
     name="plate-to-nis",
-    version=2,
+    version=3,
     title="From the plate to the NIS list",
     steps=(
         Step("stand", lambda f: "The stand", (Connect(),), _stand_closed),
@@ -437,7 +484,17 @@ PLATE_TO_NIS = Recipe(
         Step(
             "scan",
             lambda f: "The scan, the cells counted as it goes",
-            (Run("scan", _scan_pairs, count_cells=True),),
+            (
+                Run(
+                    "scan",
+                    _scan_pairs,
+                    count_cells=True,
+                    # m5 §28.9 D17: a scan that ends waiting for the operator in a well.
+                    asks=AskFor(
+                        "focus-well", lambda f: asked_well(f.document), _ask_left_out
+                    ),
+                ),
+            ),
             _scanned,
         ),
         Step(

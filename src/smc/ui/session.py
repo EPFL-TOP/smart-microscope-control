@@ -131,6 +131,7 @@ from smc.recipes import (
     Step,
     Turn,
     action_name,
+    ask_after,
     merge_pairs,
     next_position,
     pending_ask,
@@ -4602,10 +4603,66 @@ class StandSession:
                 recipe, "ended", step.key, name, how=how, text=outcome
             )
             at.action = None
+            if how == "failed" and isinstance(action, Run) and action.asks is not None:
+                # m5 §28.9 D17: a run that ended waiting for the operator in one well, on facts
+                # read after it, asks for that well, unless this step was answered for it.
+                again = self._recipe_facts()
+                if not isinstance(again, str):
+                    well = action.asks.subject(again)
+                    ask = ask_after(step, action, well, timeline)
+                    if ask is not None and well is not None:
+                        return self._recipe_ask_after(
+                            recipe, at, again, ask, well, event
+                        )
             if how != "done":
                 # A failed or refused action ends its step and the recipe, with its own words
                 # (D8): the next click runs the step again from its first action not an ask.
                 return self._recipe_stopped(recipe, at, how, outcome)
+
+    def _recipe_ask_after(
+        self,
+        recipe: Recipe,
+        at: _RecipeAt,
+        facts: RecipeFacts,
+        ask: Ask,
+        well: str,
+        event: threading.Event,
+    ) -> str:
+        """D17's drive and question after a ``Run`` that ended waiting for ``well`` (m5 §28.9).
+
+        The run's own ``ended``, ``failed``, is written; the step's is not: the step stays open
+        at the ``Run``, as at an ``Ask`` (D7), and the next click answers, stamped at the click,
+        and resumes the run. STOP is looked at before the drive (D8). The drive is ``goto-well``
+        to the well's centre with the parameters a click on the map sends, so that Live shows
+        the well; a drive that does not reach it ends the step as any failed action does.
+        """
+        drive = action_name(GoTo())
+        if event.is_set():
+            self._recipe_event(
+                recipe,
+                "ended",
+                at.key,
+                how="stopped",
+                text=f"STOP was pressed before {drive}",
+            )
+            at.open = False
+            self._publish_recipe(
+                recipe, at, f"stopped before {drive}: STOP was pressed"
+            )
+            return f"{RUN_THE_RECIPE} stopped before {drive}: STOP was pressed"
+        self._recipe_event(recipe, "started", at.key, drive)
+        at.action = drive
+        self._publish_recipe(recipe, at, f"{drive}…")
+        how, outcome = self._recipe_goto(facts, event, well=well)
+        self._recipe_event(recipe, "ended", at.key, drive, how=how, text=outcome)
+        at.action = None
+        if how != "done":
+            return self._recipe_stopped(recipe, at, how, outcome)
+        text = ask.text(facts)
+        self._recipe_event(recipe, "asked", at.key, action_name(ask), text=text)
+        # The activity ends here (D7): the stand is the operator's until the next click.
+        self._publish_recipe(recipe, at, text, asking=True)
+        return f"{RUN_THE_RECIPE}: {text}"
 
     def _recipe_action(
         self,
@@ -4680,15 +4737,19 @@ class StandSession:
         return ("done" if self._microscope is not None else "failed"), outcome
 
     def _recipe_goto(
-        self, facts: RecipeFacts, event: threading.Event
+        self, facts: RecipeFacts, event: threading.Event, *, well: str | None = None
     ) -> tuple[RecipeEnd, str]:
-        """``GoTo``: the centre of the first well clicked, with the parameters a click on the map sends (``_goto_params``)."""
+        """``GoTo``: the centre of the first well clicked, with the parameters a click on the map sends (``_goto_params``).
+
+        ``well`` drives to that well instead: the one a ``Run`` ended waiting for (m5 §28.9 D17).
+        """
         title = tool_title("goto-well")
-        if not facts.wells:
+        target = well if well is not None else (facts.wells[0] if facts.wells else None)
+        if target is None:
             return "refused", f"{title}: {SELECT_WELLS}"
         try:
             _name, params, _going, _estimated = self._activity_page.goto_params(
-                facts.wells[0], "centre"
+                target, "centre"
             )
         except (ValueError, RuntimeError) as exc:
             return "refused", f"{title}: {_one_line(exc)}"

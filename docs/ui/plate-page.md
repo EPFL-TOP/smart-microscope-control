@@ -1095,8 +1095,8 @@ files and the run document's path are a scroll of the panel down.
 ### Run the recipe
 
 *Run the recipe*, in the strip beside *Connect*, runs **the recipe from the plate to the NIS
-list** (ADR-0012, m5 §28): session 7's chain at the Ti2-E, in fifteen steps (version 2, m5
-§28.8), with today's tools. It is the skeleton of the operator's tool and the **baseline** of its
+list** (ADR-0012, m5 §28): session 7's chain at the Ti2-E, in fifteen steps (version 3, m5
+§28.8 and §28.9), with today's tools. It is the skeleton of the operator's tool and the **baseline** of its
 time budget; the tool's own page replaces the button
 ([#782](https://github.com/EPFL-TOP/smart-microscope-control/issues/782)). The line under the
 strip, above the step bar, says where it is (`Step 4 of 15, The focus at 2-Plan Fluor 10x: ...`),
@@ -1142,13 +1142,25 @@ Live, the Z buttons and the map are yours:
    anything moves, as the plane above the glass
    ([`scan`](../plugins/scan.md#against-the-focus-map-in-a-map-scan)).
 
-After the third it runs to the list without stopping, and the strip ends `Run the recipe: done in
-<m> min, <n> operator actions: <the list's file>`. A well whose anchor found no plane near its
-centre is **not scanned** and is not in the list: the strip's last line then ends `; left out
-of the list: B3: no sweep near its centre found a peak (3 tried), and the operator focused in B2:
-the well was not scanned`, the scan's own words for each such well (a question to you instead is
-[#804](https://github.com/EPFL-TOP/smart-microscope-control/issues/804)'s); the profile's
-`[suggest.scan] focus_range_um` widens how far the anchors look.
+After the third it runs to the list, and the strip ends `Run the recipe: done in <m> min, <n>
+operator actions: <the list's file>`.
+
+**A well whose anchor found no plane near its centre is asked of you** (version 3, m5 §28.9): the
+scan measures every well's anchor before its first field, so this comes minutes after the third
+stop, not hours into the scan. The recipe drives to that well's centre and stops with *smc did
+not find the cells in B3: at <the 40x>, focus up from below to the first sharp plane of cells in
+B3, end Live, then press Run the recipe.* Focus there (you may move within the well to find
+cells) and press *Run the recipe*: the scan continues, takes your focus as that well's anchor
+([`unanchored=ask`](../plugins/scan.md#a-well-no-sweep-anchored-unanchoredask)), asks the next
+such well the same way, or scans. Each answer is one more operator action. When the scan refuses
+your answer (the stage in another well, or a plane above the glass), the recipe stops with the
+scan's words, the thing to do first; do it and press again: the well is not asked a second time.
+There is no answer that leaves the well out. The profile's `[suggest.scan] focus_range_um` widens
+how far the anchors look.
+
+A run document whose scan was taken by **version 2** left such a well out instead: the strip's
+last line ends `; left out of the list: B3: no sweep near its centre found a peak (3 tried), and
+the operator focused in B2: the well was not scanned`, the scan's own words for each such well.
 
 **When *The autofocus at <the 10x>* fails** (`autofocus engage: lock the autofocus on the cells
 in B2 at <the 10x> by hand, then press Run the recipe; the stand said: the autofocus engages only
@@ -1186,8 +1198,8 @@ map's scan walks the fields and takes no frame, so no map is kept. It ends there
 a dry run ends after the focus map: it takes no frame, so the map, the <the 40x> scan, the cells,
 the route and the list need the stand`.
 
-**A run document of version 1** (a recipe started before version 2) is refused: `this run
-document holds the timeline of plate-to-nis v1`. Finish it on the bench, or start the recipe on a
+**A run document of an older version** (a recipe started before version 3) is refused: `this run
+document holds the timeline of plate-to-nis v2`. Finish it on the bench, or start the recipe on a
 new run document.
 
 **Its timeline** is in the run document (`recipe`: each step's and action's start and end, each
@@ -1210,7 +1222,8 @@ stderr.
 plate on the stage to the list loaded in NIS, `recipe_times.py` on its run document), and the
 button and its line in a browser over RDP; for version 2, the lock at the 10× stop and its
 `Engage` after `plate-walls`, the map's minutes per well, the anchors' spread with the default
-`focus_range_um` of 10 µm, and the second well's frames in focus.
+`focus_range_um` of 10 µm, and the second well's frames in focus; for version 3, at a sparse well
+at the 40×, the question, the drive to the well, your focus there and the well's frames in focus.
 
 ### The expert view and the map
 

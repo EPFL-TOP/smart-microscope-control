@@ -50,6 +50,7 @@ from smc.plugins.slots import (
 )
 from smc.recipes import (
     Ask,
+    AskFor,
     Connect,
     Engage,
     GoTo,
@@ -116,6 +117,11 @@ class _Stub:
         how = _Stub.behaviour.get(self.name, "done")
         if how == "fail":
             raise PluginRunError(self.name, "it broke: an expert looks at it")
+        if how == "wait_then_fail":
+            # Fails after STOP was pressed, in its own words, not inside a move.
+            _Stub.started[self.name].set()
+            _Stub.release[self.name].wait(WAIT_S)
+            raise PluginRunError(self.name, "it broke: an expert looks at it")
         if how == "hold":
             # The run document is held by another program from now on (a sync client).
             HELD["on"] = True
@@ -151,7 +157,7 @@ class Scan(_Stub):
 
     def run(self, microscope: Any, params: AnyParams, ctx: RunContext) -> NoResult:
         _Stub.resumed.append(ctx.checkpoint(ScanCheckpoint) is not None)
-        if _Stub.behaviour.get(self.name) in ("wait", "fail"):
+        if _Stub.behaviour.get(self.name) in ("wait", "fail", "wait_then_fail"):
             ctx.save_checkpoint(ScanCheckpoint(fields=1))
         return super().run(microscope, params, ctx)
 
@@ -1569,3 +1575,223 @@ def test_an_engage_that_locks_is_done(
 
     assert _click(page, ENGAGE_RECIPE).startswith("Run the recipe: done in ")
     assert _engage_end(run_doc) == ("done", "autofocus engage: autofocus locked")
+
+
+# --- a Run that ends waiting for the operator in one well (m5 §28.9, #804) -----------------
+
+#: The well the stub scan waits for when its record is failed: what the Run's question reads.
+WAITING: dict[str, str | None] = {"well": None}
+ASK_WELL = "Focus in {well}, then press Run the recipe."
+
+
+def _waiting_well(facts: RecipeFacts) -> str | None:
+    record = facts.document.stages.get("scan")
+    if record is None or record.status is not StageStatus.failed:
+        return None
+    return WAITING["well"]
+
+
+ASKING_RECIPE = Recipe(
+    name="test-ask-for",
+    version=1,
+    title="A test scan that asks",
+    steps=(
+        RECIPE.steps[0],
+        Step(
+            "scan",
+            lambda f: "The scan",
+            (
+                Run(
+                    "scan",
+                    asks=AskFor(
+                        "focus-well",
+                        _waiting_well,
+                        lambda f, well: ASK_WELL.format(well=well),
+                    ),
+                ),
+            ),
+            lambda f: f.unusable("scan"),
+        ),
+    ),
+)
+
+
+@pytest.fixture
+def waiting_page(make_page: Callable[..., PlatePage]) -> Iterator[PlatePage]:
+    """A connected page with a plate and two wells clicked; the stub scan fails waiting for D5."""
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2,B3")
+    _Stub.behaviour["scan"] = "fail"
+    WAITING["well"] = "D5"
+    try:
+        yield page
+    finally:
+        WAITING["well"] = None
+
+
+def _at_centre(page: PlatePage, well: str) -> None:
+    plan = holder_estimate("96-well", (0.0, 0.0), page.orientation)
+    x_um, y_um = well_geometry(plan, well).center_um
+    at = page.session._stand().require(XYStage).position_um()
+    assert (at.x_um, at.y_um) == pytest.approx((x_um, y_um), abs=1.0)
+
+
+def test_a_run_that_ends_waiting_for_a_well_drives_there_and_asks(
+    waiting_page: PlatePage, run_doc: Path
+) -> None:
+    page = waiting_page
+
+    outcome = _click(page, ASKING_RECIPE)
+
+    question = ASK_WELL.format(well="D5")
+    assert outcome == f"Run the recipe: {question}"
+    # The run's own end is written, failed, with its words; the drive's two events are named
+    # goto-well; the step's own end is not written: it waits open, as at an Ask (D7).
+    assert _of(_events(run_doc), "scan") == [
+        ("started", None, None),
+        ("started", "scan", None),
+        ("ended", "scan", "failed"),
+        ("started", "goto-well", None),
+        ("ended", "goto-well", "done"),
+        ("asked", "ask focus-well D5", None),
+    ]
+    events = _events(run_doc)
+    assert events[-1].text == question
+    assert "it broke" in next(
+        e.text for e in events if e.action == "scan" and e.kind == "ended"
+    )
+    _at_centre(page, "D5")
+    status = page.status()
+    assert status.recipe is not None
+    assert status.recipe.asking is True
+    assert status.recipe.text == f"Step 2 of 2, The scan: {question}"
+    assert status.running is None
+
+
+def test_the_answer_resumes_the_run_and_is_stamped_at_the_click(
+    waiting_page: PlatePage, run_doc: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = waiting_page
+    _click(page, ASKING_RECIPE)
+    _Stub.behaviour.clear()
+    # The worker is held until after the click returned, on a clock that never gives the same
+    # instant twice: the answer carries the one stamp taken during the click (FM-197).
+    go = threading.Event()
+    original = session_module.StandSession._recipe_steps
+
+    def held(self: PlatePage, *args: Any) -> str:
+        go.wait(WAIT_S)
+        return original(self, *args)
+
+    monkeypatch.setattr(session_module.StandSession, "_recipe_steps", held)
+    monkeypatch.setattr(session_module, "datetime", _Ticking)
+    _Ticking.given = []
+    page.run_recipe(ASKING_RECIPE)
+    during_the_click = list(_Ticking.given)
+    go.set()
+    assert page.join(WAIT_S)
+
+    outcome = page.status().outcome
+    assert outcome is not None
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    assert outcome.endswith(" min, 1 operator actions: the list for NIS-Elements")
+    events = _events(run_doc)
+    answered = next(e for e in events if e.kind == "answered")
+    assert answered.action == "ask focus-well D5"
+    assert answered.utc == during_the_click[0]
+    # The run goes on: the scan resumed from its checkpoint (D6), never afresh (FM-172).
+    assert _Stub.resumed == [False, True]
+    assert _of(events, "scan")[-4:] == [
+        ("answered", "ask focus-well D5", None),
+        ("started", "scan", None),
+        ("ended", "scan", "done"),
+        ("ended", None, "done"),
+    ]
+
+
+def test_a_second_failure_for_a_well_answered_stops_the_step_with_the_tools_words(
+    waiting_page: PlatePage, run_doc: Path
+) -> None:
+    page = waiting_page
+    _click(page, ASKING_RECIPE)
+
+    # The operator answered, and the scan refuses the answer for the same well.
+    outcome = _click(page, ASKING_RECIPE)
+
+    assert outcome == (
+        "Run the recipe stopped at The scan: Scan failed: scan: it broke: an expert "
+        "looks at it"
+    )
+    assert _of(_events(run_doc), "scan")[-4:] == [
+        ("answered", "ask focus-well D5", None),
+        ("started", "scan", None),
+        ("ended", "scan", "failed"),
+        ("ended", None, "failed"),
+    ]
+    # One drive and one question in all: the answer stands (D6).
+    events = _events(run_doc)
+    assert sum(1 for e in events if e.kind == "asked") == 1
+    assert (
+        sum(1 for e in events if e.action == "goto-well" and e.kind == "started") == 1
+    )
+    # The next click resumes the scan again, and asks nothing.
+    outcome = _click(page, ASKING_RECIPE)
+    assert outcome.startswith("Run the recipe stopped at The scan: Scan failed: ")
+    assert _Stub.resumed == [False, True, True]
+    assert sum(1 for e in _events(run_doc) if e.kind == "asked") == 1
+    # Another well the scan then waits for is asked, after its own drive.
+    WAITING["well"] = "B3"
+    assert _click(page, ASKING_RECIPE) == (
+        f"Run the recipe: {ASK_WELL.format(well='B3')}"
+    )
+    _at_centre(page, "B3")
+
+
+def test_stop_before_the_drive_to_the_asked_well_stops_the_recipe(
+    waiting_page: PlatePage, run_doc: Path
+) -> None:
+    page = waiting_page
+    _Stub.behaviour["scan"] = "wait_then_fail"
+    page.run_recipe(ASKING_RECIPE)
+    assert _Stub.started["scan"].wait(WAIT_S)
+    page.stop()
+    _Stub.release["scan"].set()
+    assert page.join(WAIT_S)
+
+    assert page.status().outcome == (
+        "Run the recipe stopped before goto-well: STOP was pressed"
+    )
+    assert _of(_events(run_doc), "scan")[-2:] == [
+        ("ended", "scan", "failed"),
+        ("ended", None, "stopped"),
+    ]
+    assert not [e for e in _events(run_doc) if e.action == "goto-well"]
+    assert not [e for e in _events(run_doc) if e.kind == "asked"]
+
+
+def test_a_drive_that_does_not_reach_the_well_stops_the_step(
+    waiting_page: PlatePage, run_doc: Path
+) -> None:
+    # A well the plate does not hold: the drive does not reach it, and the step ends as any
+    # action that did not end done does, with the drive's own words (D8); nothing is asked.
+    WAITING["well"] = "Z99"
+
+    outcome = _click(waiting_page, ASKING_RECIPE)
+
+    events = _events(run_doc)
+    drive = next(e for e in events if e.action == "goto-well" and e.kind == "ended")
+    assert drive.how != "done"
+    assert outcome == f"Run the recipe stopped at The scan: {drive.text}"
+    assert _of(events, "scan")[-3:] == [
+        ("started", "goto-well", None),
+        ("ended", "goto-well", drive.how),
+        ("ended", None, drive.how),
+    ]
+    assert not [e for e in events if e.kind == "asked"]
+    # The next click resumes the scan, and asks again after a drive (D17).
+    WAITING["well"] = "D5"
+    assert _click(waiting_page, ASKING_RECIPE) == (
+        f"Run the recipe: {ASK_WELL.format(well='D5')}"
+    )
+    assert _Stub.resumed == [False, True]
