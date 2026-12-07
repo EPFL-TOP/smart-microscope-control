@@ -457,6 +457,9 @@ def test_a_path_across_the_timelines_cut_does_not_leave_its_account_name(
     assert " … t t t" in text
     assert "alice" not in text
     assert "run1" not in text
+    # What leaks when the window opens inside a component is that component's end: `ome/`
+    # or `ice/`, which the scrub would not have found either.
+    assert f"{path[opens_at:].split('/')[0]}/" not in text
 
 
 def test_a_key_is_never_rewritten() -> None:

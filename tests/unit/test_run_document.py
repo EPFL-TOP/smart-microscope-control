@@ -914,31 +914,36 @@ def _words(count: int) -> str:
     return " ".join(f"w{n:03d}" for n in range(count))
 
 
-def _kept(tmp_path: Path, text: str, name: str = "run.json") -> str:
-    """What the writer keeps of an ``ended`` event's ``text``, read back from the document ``name``."""
+def _kept(
+    tmp_path: Path, text: str, name: str = "run.json", kind: str = "ended"
+) -> str:
+    """What the writer keeps of an event's ``text`` (an ``ended`` one unless ``kind`` says), read back from the document ``name``."""
     path = tmp_path / name
+    fields: dict[str, Any] = {"how": "failed"} if kind == "ended" else {}
     append_recipe_event(
         path,
         recipe="plate-to-nis",
         version=1,
-        event=_event("ended", action="engage", how="failed", text=text),
+        event=_event(kind, action="engage", text=text, **fields),
     )
     loaded = RunDocument.load(path)
     assert loaded.recipe is not None
-    [ended] = loaded.recipe.events
-    return ended.text
+    [event] = loaded.recipe.events
+    return event.text
 
 
+@pytest.mark.parametrize("kind", ["started", "ended", "asked", "answered"])
 @pytest.mark.parametrize("words", [121, 140, 1000], ids=["just-over", "700", "5000"])
 def test_a_long_event_text_keeps_both_ends_within_the_bound(
-    tmp_path: Path, words: int
+    tmp_path: Path, words: int, kind: str
 ) -> None:
     # m5 §28.11 D25 (#822): a layer text that ends with its advice cannot be put first by
-    # the page, so the cut that ended it lost the advice. Both ends stay.
+    # the page, so the cut that ended it lost the advice. Both ends stay, of an event of
+    # any kind: the page writes an ask's text as well as an outcome's.
     said = _words(words)
     assert len(said) > RECIPE_TEXT_CHARS
 
-    kept = _kept(tmp_path, said)
+    kept = _kept(tmp_path, said, kind=kind)
 
     head, marker, tail = kept.partition(" … ")
     assert marker == " … "
@@ -965,6 +970,29 @@ def test_a_text_of_exactly_the_bound_is_not_cut_and_one_more_is(
     kept = _kept(tmp_path, over, name="over.json")
     assert " … " in kept
     assert len(kept) <= RECIPE_TEXT_CHARS
+
+
+def test_the_cut_is_taken_on_the_text_as_one_line(tmp_path: Path) -> None:
+    # The bound is on the line the document keeps (m5 §28.11.3): runs of blanks and line
+    # breaks count once, so a text that is long only for them is not cut, and a long one
+    # keeps the head and the tail of its one-line form.
+    padded = "\n".join(f"    step {n:03d}: ok" + " " * 30 for n in range(14))
+    one_line = " ".join(padded.split())
+    assert len(padded) > RECIPE_TEXT_CHARS >= len(one_line)
+    assert _kept(tmp_path, padded) == one_line
+
+    long_padded = "\n".join(f"    step {n:03d}: ok" + " " * 30 for n in range(100))
+    one_line = " ".join(long_padded.split())
+    assert len(one_line) > RECIPE_TEXT_CHARS
+
+    kept = _kept(tmp_path, long_padded, name="long.json")
+
+    head, marker, tail = kept.partition(" … ")
+    assert marker
+    head_chars = RECIPE_TEXT_CHARS - len(" … ") - RECIPE_TEXT_TAIL_CHARS
+    assert head == one_line[:head_chars].rstrip()
+    assert one_line.endswith(tail)
+    assert len(tail) > RECIPE_TEXT_TAIL_CHARS - 20
 
 
 def test_the_tail_of_a_cut_text_starts_at_a_word(tmp_path: Path) -> None:
