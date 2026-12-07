@@ -789,10 +789,16 @@ class ScanPlugin:
         # Whether the next engage is the first after a wall's switch-off; a
         # field that reads locked, or any engage made, ends its claim.
         after_wall = False
-        if mapping is not None and resumed_map is None and groups:
+        if (
+            mapping is not None
+            and groups
+            and (resumed_map is None or mapping.operator_well is not None)
+        ):
             # Before the first move (FM-141): the start anchor is read from the
             # stage, and a stop during the first well's sweeps leaves Z on a sweep
             # plane; a resume without this checkpoint would read its anchor there.
+            # So is the operator's focus in the well a scan asked for (m3
+            # §21.12.8 D25), and the asked well is cleared with it.
             ctx.save_checkpoint(
                 ScanCheckpoint(
                     token=token,
@@ -802,6 +808,16 @@ class ScanPlugin:
                     focus_map=mapping.record(),
                 )
             )
+        # m3 §21.12.8 D24: with unanchored=ask, every well left is anchored at the
+        # attempt's first well, before its first field, so that a well no sweep
+        # anchored is asked minutes after the start, not hours into the scan. A
+        # dry run never anchors, so it never asks.
+        anchor_pass = (
+            mapping is not None
+            and z_stage is not None
+            and params.unanchored == "ask"
+            and not ctx.dry_run
+        )
         t0 = time.monotonic()
         for well, fields in groups:
             _check_well(camera, plan, stand, f" at well {well}")
@@ -829,6 +845,55 @@ class ScanPlugin:
                 # ``t_s`` counts from the attempt's first field: the check's
                 # 20 s are not the first frame's time (#576, item 7).
                 t0 = time.monotonic()
+            if anchor_pass and mapping is not None and z_stage is not None:
+                anchor_pass = False
+                for other, its_fields in groups:
+                    if mapping.anchored(other) is not None:
+                        # Kept from the checkpoint (D18), or the operator's (D25).
+                        continue
+                    anchor_well(
+                        other,
+                        its_fields,
+                        centres[other],
+                        xy=xy,
+                        z=z_stage,
+                        camera=camera,
+                        state=mapping,
+                        params=params,
+                        tolerance_um=tolerance_um,
+                        ctx=ctx,
+                        done=done,
+                        total=total,
+                    )
+                    # A stop in the pass keeps the anchors measured: a resume
+                    # does not sweep them again.
+                    ctx.save_checkpoint(
+                        ScanCheckpoint(
+                            token=token,
+                            wells_done=tuple(wells_done),
+                            frames=tuple(frames),
+                            failed=tuple(failed),
+                            focus_map=mapping.record(),
+                        )
+                    )
+                asking = mapping.asked([left for left, _ in groups])
+                if asking is not None:
+                    asked_well, question = asking
+                    # The record ends ``failed`` with its checkpoint, which names
+                    # the well: the next --resume reads the operator's focus there
+                    # (D25). Raised outside any handler (FM-98).
+                    ctx.save_checkpoint(
+                        ScanCheckpoint(
+                            token=token,
+                            wells_done=tuple(wells_done),
+                            frames=tuple(frames),
+                            failed=tuple(failed),
+                            focus_map=mapping.record().model_copy(
+                                update={"asked_well": asked_well}
+                            ),
+                        )
+                    )
+                    raise PluginRunError(_NAME, question)
             if (
                 mapping is not None
                 and z_stage is not None
@@ -1209,6 +1274,10 @@ class ScanPlugin:
             # After the plate's lines, before the focus step's (m3 §29.6): what the
             # frames' Z rests on, said whether the plane was compared or not.
             assumed.append(start_plane_line)
+        if mapping is not None and mapping.operator_plane_line is not None:
+            # The same comparison on the operator's focus in the well the scan
+            # asked for (m3 §21.12.8 D25), after the start's.
+            assumed.append(mapping.operator_plane_line)
         if focus.off_by_focus and af is not None and not ctx.dry_run:
             # The last field's step left the autofocus off and no next field
             # locks it: one engage, on a normal end only (a failure or a stop

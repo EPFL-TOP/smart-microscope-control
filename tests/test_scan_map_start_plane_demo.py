@@ -101,14 +101,21 @@ class _Stage:
 
 
 class _Camera(SampleCamera):
-    """A sample camera that counts snaps."""
+    """A sample camera that counts snaps, and sees nothing within 3000 µm of ``flat_at`` (#804)."""
 
     def __init__(self, microscope: Microscope) -> None:
         super().__init__(microscope, PlateSample(), pixel_size_um=PIXEL_UM, shape=SHAPE)
         self.snaps = 0
+        self.flat_at: tuple[float, float] | None = None
+        self.where: Callable[[], XY] | None = None
 
     def snap(self) -> npt.NDArray[np.uint16]:
         self.snaps += 1
+        if self.flat_at is not None and self.where is not None:
+            here = self.where()
+            cx, cy = self.flat_at
+            if np.hypot(here.x_um - cx, here.y_um - cy) <= 3000.0:
+                return np.full(SHAPE, 1000, dtype=np.uint16)
         return super().snap()
 
 
@@ -296,6 +303,7 @@ def open_rig(demo_core: CMMCorePlus, tmp_path: Path) -> Iterator[Callable[..., _
         microscope.override(Camera, camera)
         stage = _Stage(microscope.require(XYStage))
         microscope.override(XYStage, stage)
+        camera.where = stage.position_um
         if start_z_um is not None:
             microscope.require(ZStage).move_to_um(start_z_um)
         z = _Z(microscope.require(ZStage))
@@ -531,3 +539,80 @@ def test_a_z_the_comparison_cannot_read_is_refused_with_nothing_moved(
     reason = _refused(rig)
 
     assert reason == "Z nan µm is not a number before the scan; nothing moved"
+
+
+# --- the operator's focus in a well the scan asked for (m3 §21.12.8 D25, #804) -------
+
+
+def _asked_for_a2(rig: _Rig) -> dict[str, Any] | None:
+    """A2's sweeps find nothing: the ``ask`` scan ends asking for it; its checkpoint."""
+    rig.camera.flat_at = CENTRES_UM["A2"]
+    with pytest.raises(PluginRunError) as raised:
+        _scan(rig, unanchored="ask")
+    assert raised.value.reason.startswith("focus by eye on the cells in A2, then run")
+    rig.camera.flat_at = None
+    stored = RunDocument.load(rig.run_doc).stages["scan"]
+    assert stored.checkpoint is not None
+    assert stored.checkpoint["focus_map"]["asked_well"] == "A2"
+    return stored.checkpoint
+
+
+def _answer_in_a2(rig: _Rig, z_um: float) -> None:
+    """The operator in A2, by hand: neither move is the scan's."""
+    rig.stage.inner.move_to_um(9050.0, 25.0)
+    rig.z._inner.move_to_um(z_um)
+    rig.stage.moves = 0
+    rig.z.moves = 0
+    rig.camera.snaps = 0
+
+
+def test_an_operators_focus_above_the_map_in_the_asked_well_is_refused_with_nothing_moved(
+    open_rig: Callable[..., _Rig],
+) -> None:
+    # The start (Z 0.0) lies under the map; the answer in A2 lies 2.0 µm above it.
+    rig = open_rig(start_z_um=0.0)
+    asked = _asked_for_a2(rig)
+    _answer_in_a2(rig, MAP_Z_UM + 2.0)
+
+    with pytest.raises(PluginRunError) as raised:
+        _scan(rig, unanchored="ask", resume=True)
+
+    assert raised.value.__context__ is None
+    assert raised.value.reason == (
+        "lower Z under the glass, focus up to the first sharp plane of cells in A2, "
+        "then run scan --resume: the start Z 12.00 µm lies 2.0 µm above the focus "
+        f"map's Z here in A2 under {FORTY} (10.00 µm), and the profile's [focus_plane] "
+        f"puts the glass plane under {IN_PLACE} under that focus: this is probably a "
+        "plane above the glass (#731); nothing moved"
+    )
+    assert (rig.stage.moves, rig.z.moves, rig.camera.snaps) == (0, 0, 0)
+    # The checkpoint is the asked one: the next --resume reads the focus again.
+    assert RunDocument.load(rig.run_doc).stages["scan"].checkpoint == asked
+
+
+def test_an_operators_focus_under_the_map_in_the_asked_well_passes_with_its_line(
+    open_rig: Callable[..., _Rig], caplog: pytest.LogCaptureFixture
+) -> None:
+    rig = open_rig(start_z_um=0.0)
+    _asked_for_a2(rig)
+    _answer_in_a2(rig, MAP_Z_UM - 2.0)
+    line = (
+        "the start Z 8.00 µm lies 2.0 µm under the focus map's Z here in A2 under "
+        f"{FORTY} (10.00 µm), as the profile's [focus_plane] has the glass plane under "
+        f"{IN_PLACE}; whether it is the glass's first sharp plane was not measured"
+    )
+
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        result = _result(_scan(rig, unanchored="ask", resume=True))
+
+    # After the resume's own line: the start's anchor is the first attempt's.
+    assert _start_lines(result.assumed) == [
+        "the start plane was not checked: a resumed map scan keeps the anchor its "
+        "first attempt read (m3 §21.12 D18)",
+        line,
+    ]
+    assert _logged(caplog, line) == [logging.INFO]
+    assert result.focus_map is not None
+    (a2,) = [a for a in result.focus_map.anchors if a.well == "A2"]
+    assert a2.source == "operator"
+    assert a2.anchor_um == pytest.approx(-2.0, abs=1e-9)
