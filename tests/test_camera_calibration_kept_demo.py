@@ -1343,15 +1343,23 @@ def test_a_residual_over_its_share_of_the_step_is_a_reason_not_to_keep() -> None
 
 
 @pytest.mark.parametrize(
-    "matrix",
-    [((1.0, 0.0), (0.0, 0.0)), ((1.0, 2.0), (0.5, 1.0))],
-    ids=["a-zero-row", "parallel-rows"],
+    ("matrix", "determinant"),
+    [
+        (((1.0, 0.0), (0.0, 0.0)), "0"),
+        (((1.0, 2.0), (0.5, 1.0)), "0"),
+        # A determinant of -0.0 reads as "0", not as a sign; one under the floor of
+        # 1e-12 is told as it is, to three figures.
+        (((-1.0, 0.0), (0.0, 0.0)), "0"),
+        (((1e-7, 0.0), (0.0, 1e-7)), "1e-14"),
+    ],
+    ids=["a-zero-row", "parallel-rows", "negative-zero", "under-the-floor"],
 )
 @pytest.mark.parametrize("dry_run", [False, True], ids=["real-run", "dry-run"])
 def test_a_kept_matrix_that_cannot_be_inverted_is_refused_naming_the_matrix_before_anything_moves(
     request: pytest.FixtureRequest,
     tmp_path: Path,
     matrix: tuple[tuple[float, float], tuple[float, float]],
+    determinant: str,
     dry_run: bool,
 ) -> None:
     if dry_run:
@@ -1369,7 +1377,7 @@ def test_a_kept_matrix_that_cannot_be_inverted_is_refused_naming_the_matrix_befo
 
     assert reason == (
         f"the kept calibration at {_objective(microscope)} cannot be read (its "
-        "matrix cannot be inverted, determinant 0): an expert redoes it"
+        f"matrix cannot be inverted, determinant {determinant}): an expert redoes it"
     )
     # Not the probe that a longer step cannot cure.
     assert "too short" not in reason
@@ -1402,12 +1410,67 @@ def test_a_relative_store_is_a_refusal_on_the_reuse_and_a_last_assumed_line_on_t
     ), warnings
     stage = _counting(microscope)
 
-    reason = _refusal(microscope, tmp_path / "reuse.json", from_kept=True)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        reason = _refusal(microscope, tmp_path / "reuse.json", from_kept=True)
 
     assert reason == (
         'the stand\'s store is the relative path "stand-data": set SMC_STAND_DATA to '
         "a full path and run again"
     )
     assert stage.moves == 0
+    # The refusal's value is cut to 40 characters; the WARNING has it whole (FM-205).
+    assert any(
+        'SMC_STAND_DATA is the relative path "stand-data"' in r.getMessage()
+        for r in caplog.records
+        if r.name == LOGGER
+    )
     # Neither the keep nor the reuse made the folder where the working directory is.
     assert list(cwd.iterdir()) == []
+
+
+def test_a_measurement_that_fits_poorly_is_judged_before_the_store_is_touched(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # A store that cannot be used (a relative path) changes nothing for a measurement
+    # that is not kept anyway: the line says it fits poorly, not that the store failed.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(STAND_DATA_ENV, "stand-data")
+    microscope = _textured(demo_microscope_with_sample)
+
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        quick = _result(_run(microscope, tmp_path / "quick.json", step_um=20.0))
+
+    assert quick.assumed[-1] == NOT_KEPT_POOR_FIT
+    assert not any("SMC_STAND_DATA" in line for line in quick.assumed)
+    records = [r for r in caplog.records if r.name == LOGGER]
+    assert not [r for r in records if r.levelno >= logging.WARNING], records
+    assert any("it fits poorly (" in r.getMessage() for r in records)
+
+
+def test_the_info_of_a_measurement_that_fits_poorly_lists_every_reason(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(
+        "smc.plugins.camera_calibration.plugin.precision_reasons",
+        lambda fitted, step_um, image_shape_px: (
+            "20 px, under a tenth of the 384 px frame",
+            "residual 60.0 µm, 300 % of the step",
+        ),
+    )
+    microscope = _textured(demo_microscope_with_sample)
+
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        _result(_run(microscope, tmp_path / "run.json"))
+
+    infos = [r.getMessage() for r in caplog.records if r.name == LOGGER]
+    assert (
+        "the camera calibration was not kept for the stand: it fits poorly "
+        "(20 px, under a tenth of the 384 px frame; residual 60.0 µm, 300 % of the step)"
+    ) in infos

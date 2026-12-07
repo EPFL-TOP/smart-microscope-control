@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -153,9 +154,12 @@ def test_a_slug_is_lower_case_and_ends_in_no_dot(tmp_path: Path) -> None:
     assert folder("..") == "__"
     assert folder(".") == "_"
     assert folder("") == "_"
-    # A dot inside a name stays: only the trailing ones are written `_`.
+    # A dot inside a name stays: only the trailing ones are written `_`. A leading one
+    # too: records written under `.5` or `.hidden` are still found.
     assert folder("a.b") == "a.b"
     assert file("0.25") == "camera-calibration@0.25.json"
+    assert folder(".hidden") == ".hidden"
+    assert file(".5") == "camera-calibration@.5.json"
     # A trailing blank is `_` already, and then no dot is left to strip.
     assert folder("nikon ") == "nikon_"
 
@@ -379,6 +383,31 @@ def test_a_relative_store_is_refused_naming_the_setting(
     with pytest.raises(StandDataError):
         read_kept(_KIND, profile="demo", objective="x")
     assert list(elsewhere.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' own forms of a path")
+@pytest.mark.parametrize(
+    ("value", "relative"),
+    [
+        ("C:store", True),  # a drive and no root: the drive's current folder
+        ("\\store", True),  # a root and no drive: the current drive
+        ("/store", True),
+        ("D:", True),
+        ("\\\\server\\share\\x", False),
+        ("C:/store", False),
+    ],
+)
+def test_windows_forms_of_a_path_that_are_not_full_are_refused(
+    monkeypatch: pytest.MonkeyPatch, value: str, relative: bool
+) -> None:
+    # Each is the current folder or drive of the process that reads it: the service's is
+    # not the expert console's (FM-78). `Path.is_absolute` decides, as on every system.
+    monkeypatch.setenv(STAND_DATA_ENV, value)
+    if relative:
+        with pytest.raises(StandDataError):
+            stand_data_root()
+    else:
+        assert stand_data_root() == Path(value)
 
 
 def test_an_absolute_store_and_a_tilde_one_are_not_relative(

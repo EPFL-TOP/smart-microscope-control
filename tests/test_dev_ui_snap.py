@@ -2490,6 +2490,38 @@ def test_the_check_serves_and_runs_its_chain_with_a_store_in_its_work_folder(
     ).exists()  # made by the first keep, not by the script
 
 
+def test_every_step_of_the_chain_is_started_with_the_stands_own_environment(
+    snap, monkeypatch, tmp_path
+) -> None:
+    # The seeds are the real writers of the store: a step that took `os.environ` instead of
+    # the Stand's environment would keep its calibration in the caller's store (FM-293),
+    # whatever the server's own environment says.
+    monkeypatch.setenv("SMC_STAND_DATA", "/real/store")
+    seen: list[dict[str, str]] = []
+
+    def run_step(command, **kw: Any):
+        seen.append(dict(kw["env"]))
+        return snap.StepOutcome("camera-calibration", 0, 0.1, "")
+
+    monkeypatch.setattr(snap, "run_step", run_step)
+    env = snap.child_env(os.environ, tmp_path / "stand-data")
+    stand = snap.Stand(
+        "py", Path("/p.toml"), Path("/work/run.json"), Path("/c.log"), env
+    )
+    stand.run_chain([snap.CALIBRATION_STEP])
+
+    def failing_step(command, **kw: Any):
+        seen.append(dict(kw["env"]))
+        words = "x camera-calibration: the probe left the frame"
+        return snap.StepOutcome("camera-calibration", 1, 0.1, words)
+
+    monkeypatch.setattr(snap, "run_step", failing_step)
+    stand.run_failing(snap.CALIBRATION_STEP)
+
+    # The run of the chain and the run of a seed that must fail: both the Stand's.
+    assert [e["SMC_STAND_DATA"] for e in seen] == [str(tmp_path / "stand-data")] * 2
+
+
 def test_the_scripts_store_setting_is_the_stores_own_name(snap) -> None:
     from smc.plugins.kept import STAND_DATA_ENV
 

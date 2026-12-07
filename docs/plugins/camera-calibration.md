@@ -547,7 +547,11 @@ run folder and outside the checkout. The bench's service and an expert's console
 under two Windows accounts, and two homes are two stores, so a stand's PC sets it for both
 ([the service](../ui/service.md), [the PC's setup](../hardware/microscope-pc-setup.md)), to
 **a full path**: a relative value (`stand-data`, `.\store`) would be a different folder for
-each process, and it is refused, not resolved (`~` is expanded first). The
+each process, and it is refused, not resolved (`~` is expanded first). On Windows a full path
+starts with a drive letter and a separator (`C:\smc\stand-data`) or is `\\server\share\...`;
+`\smc\stand-data` (no drive) and `C:store` (no separator) are the current drive's and the
+drive's current folder, so they are refused too, and the quotes and `%VAR%` of a value typed
+in `cmd` are part of it, not expanded. The
 record names its profile, objective, the time of the measurement (UTC, to the second) and
 the run document that measured it; the run document of a reuse names only the label
 `kept:<profile>/<objective>`, never a path. A record is written whole or not at all; one
