@@ -316,9 +316,14 @@ def _look(
     # are taken with the classes split lower, at INSIDE_LEVEL (§17.9.2): a dim inside
     # beside a bright rim goes with the inside, not with the plastic. The class count
     # passed, so the 2nd percentile is under the split and the dark part is never
-    # empty, and the 98th is over it, so the bright part never is.
+    # empty, and the 98th is over it, so the bright part never is. Never, for counts a
+    # whole count apart: a float frame whose two levels are a rounding apart (or whose
+    # range overflows) puts the split on the 2nd percentile, and the mean of nothing
+    # is a nan that no gate refuses.
     split = float(low) + INSIDE_LEVEL * (float(high) - float(low))
     dark_part = pixels < split
+    if not (dark_part.any() and not dark_part.all()):
+        return f"{levels} and its two parts cannot be told apart"
     bright_mean = float(pixels[~dark_part].mean())
     if not bright_mean > 0.0:
         return f"{levels} and its bright part is not above zero"

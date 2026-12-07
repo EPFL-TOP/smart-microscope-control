@@ -1587,6 +1587,8 @@ def test_a_frame_of_another_shape_than_the_calibrations_is_refused(
     camera = _on_fake(fake_microscope, spoil=binned)
     run_doc = tmp_path / "run.json"
     _seed(run_doc, fake_microscope)
+    z = _Z(fake_microscope.require(ZStage), camera)
+    fake_microscope.override(ZStage, z)
 
     refused = _refused(fake_microscope, run_doc, _refs("A1", "H12"))
 
@@ -1595,6 +1597,9 @@ def test_a_frame_of_another_shape_than_the_calibrations_is_refused(
         "camera's binning and region"
     )
     assert camera.snaps == 2
+    # Z is read after the shape check (#837): the first frame's read was made, and the
+    # refused second frame cost none.
+    assert z.reads_after_a_frame == 1
 
 
 def test_a_wall_lost_in_the_frame_centred_on_it_is_refused(
@@ -3438,22 +3443,27 @@ def test_a_z_that_is_not_a_number_after_a_frame_is_not_recorded_either(
     )
 
 
+@pytest.mark.parametrize(
+    "fault",
+    [MicroscopeHaltedError(), MotionStoppedError("the focus drive was stopped")],
+    ids=["halt", "motion-stopped"],
+)
 def test_a_halt_in_a_wall_frames_z_read_passes(
     demo_microscope_with_sample: SampleMicroscopeFactory,
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
+    fault: Exception,
 ) -> None:
-    """A halt is not a Z that could not be read: it ends the run as the halt it is (FM-64), with the stage's place said."""
+    """A halt or a motion stop is not a Z that could not be read: it ends the run as what it is (FM-64), with the stage's place said."""
     stand, camera = _on_demo(demo_microscope_with_sample)
     run_doc = tmp_path / "run.json"
     _calibrate(stand, camera, run_doc)
-    fault = MicroscopeHaltedError()
     z = _Z(stand.require(ZStage), camera, raises_after_a_frame=fault)
     stand.override(ZStage, z)
 
     with (
         caplog.at_level(logging.WARNING, logger="smc"),
-        pytest.raises(MicroscopeHaltedError) as info,
+        pytest.raises(type(fault)) as info,
     ):
         _run(stand, run_doc, _refs("A1", "H12"))
 

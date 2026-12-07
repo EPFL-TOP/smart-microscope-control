@@ -150,6 +150,24 @@ def test_a_dim_inside_that_fills_most_of_the_frame_is_not_taken_for_shading(
     assert edge.dark_ratio < 0.25
 
 
+def test_a_float_frame_whose_two_levels_are_a_rounding_apart_is_refused_not_averaged_empty() -> (
+    None
+):
+    # Two values two ulp apart (1e4 and 1e4 + 3.7e-12), 30 % of the columns at the lower:
+    # the class count at the midpoint passes, and 0.2 of the way from the 2nd to the
+    # 98th percentile rounds to the 2nd, so that nothing lies under the split. A
+    # real camera's counts are a whole count apart at least; a float frame from a
+    # file need not be. The mean of an empty part would be a nan, which no gate
+    # refuses (and a RuntimeWarning, an error in this module), where the midpoint
+    # rule gave a plain refusal.
+    frame = np.full((_HEIGHT, _WIDTH), 1e4)
+    frame[:, 192:] = 1e4 + 3.7e-12
+    assert find_wall(frame, outward_xy=(1.0, 0.0), matrix=_MATRIX) is None
+    reason = why_no_wall(frame, outward_xy=(1.0, 0.0), matrix=_MATRIX)
+    assert reason is not None
+    assert "its two parts cannot be told apart" in reason
+
+
 def _plastic_stripe_at_the_start() -> npt.NDArray[np.uint16]:
     # A plateau at 505 with plastic in columns 0-119, a rim of 560 and the wall:
     # every line starts on the plastic, whatever follows.
