@@ -399,7 +399,7 @@ def test_the_child_does_not_inherit_the_operators_profile(snap) -> None:
         "PATH": "/bin",
         "PYTHONIOENCODING": "cp1252",
     }
-    env = snap.child_env(base)
+    env = snap.child_env(base, Path("/work/stand-data"))
     assert "SMC_PROFILE" not in env
     assert "SMC_PROFILES" not in env
     assert env["PYTHONIOENCODING"] == "utf-8"
@@ -407,6 +407,24 @@ def test_the_child_does_not_inherit_the_operators_profile(snap) -> None:
     assert env["PYTHONUNBUFFERED"] == "1"
     assert env["PATH"] == "/bin"
     assert base["SMC_PROFILE"] == "nikon-ti2"  # the caller's mapping is left alone
+
+
+@pytest.mark.parametrize("key", ["SMC_STAND_DATA", "smc_stand_data"])
+def test_the_child_keeps_its_stand_data_in_the_work_folder_whatever_the_environment_says(
+    snap, tmp_path, key
+) -> None:
+    base = {key: "/real/store", "PATH": "/bin"}
+    work_store = tmp_path / "stand-data"
+    env = snap.child_env(base, work_store)
+    # One key, whatever its case in the caller's mapping (Windows folds it), and it is
+    # the work folder's: a seeded calibration is never kept in the developer's store.
+    assert [k for k in env if k.upper() == "SMC_STAND_DATA"] == ["SMC_STAND_DATA"]
+    assert env["SMC_STAND_DATA"] == str(work_store)
+    assert env["PATH"] == "/bin"
+    assert base == {
+        key: "/real/store",
+        "PATH": "/bin",
+    }  # the caller's mapping is left alone
 
 
 def test_the_chain_is_the_documented_workflow_on_the_demo_sample_stand(snap) -> None:
@@ -2431,6 +2449,51 @@ def test_the_stand_knows_whether_its_camera_images_a_sample(
     # The sample stand's camera images one; the plain demo's does not, so a seed there is a
     # run that fails and the Stand screen has nothing to say about it.
     assert seen == {"demo-sample": True, "demo": False}
+
+
+def test_the_check_serves_and_runs_its_chain_with_a_store_in_its_work_folder(
+    snap, monkeypatch, tmp_path
+) -> None:
+    # A machine-wide setting, as a stand's PC has (docs/hardware/microscope-pc-setup.md).
+    monkeypatch.setenv("SMC_STAND_DATA", "/real/store")
+    work = tmp_path / "work"
+    work.mkdir()
+    out = tmp_path / "out"
+    out.mkdir()
+    served: list[dict[str, str]] = []
+    handed: list[dict[str, str]] = []
+
+    def drive(pw, context, **kw: Any) -> tuple[list, list, int]:
+        handed.append(dict(kw["stand"].env))
+        return [], [], 0
+
+    def popen(*args: Any, **kwargs: Any) -> MagicMock:
+        served.append(dict(kwargs["env"]))
+        return MagicMock()
+
+    monkeypatch.setattr(snap, "drive", drive)
+    monkeypatch.setattr(snap, "free_port", lambda: 1)
+    monkeypatch.setattr(snap, "wait_for_serving", lambda server, log: None)
+    monkeypatch.setattr(snap.subprocess, "Popen", popen)
+    outcome = snap.StopOutcome("sigint", 0, 0.1, "stopped by SIGINT, exit 0", True)
+    monkeypatch.setattr(snap, "stop_server", lambda server: outcome)
+    monkeypatch.setattr(snap, "_say", lambda text="": None)
+    args = snap.build_parser().parse_args(["--stand", "demo-sample", "--out", str(out)])
+    snap._serve_and_drive(args, SimpleNamespace(), MagicMock(), Path("/p"), out, work)
+    # The server and every step of the chain (they share the Stand's environment) keep
+    # the stand's store in the work folder, which goes with it; none is the real one.
+    expected = str(work / "stand-data")
+    assert [env["SMC_STAND_DATA"] for env in served] == [expected]
+    assert [env["SMC_STAND_DATA"] for env in handed] == [expected]
+    assert not (
+        work / "stand-data"
+    ).exists()  # made by the first keep, not by the script
+
+
+def test_the_scripts_store_setting_is_the_stores_own_name(snap) -> None:
+    from smc.plugins.kept import STAND_DATA_ENV
+
+    assert snap._STAND_DATA_ENV == STAND_DATA_ENV
 
 
 def _evaluating(answer: object) -> MagicMock:
