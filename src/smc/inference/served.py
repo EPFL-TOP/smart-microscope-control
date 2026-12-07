@@ -479,7 +479,7 @@ def _parse_address(address: str) -> tuple[str, int, bool]:
     in a host (``http://10.0.0.5 :8000``) and ``http.client`` then raises
     ``InvalidURL``, with the host in its text, when the connection is built: outside
     every ``try`` of the wire, so it would be neither a ``ModelError`` nor a
-    ``ServedError`` and would reach the run folder's diagnosis (FM-277).
+    ``ServedError`` and would reach the run folder's diagnosis (FM-304).
 
     Raises:
         ModelError: ``address`` is not of that shape.

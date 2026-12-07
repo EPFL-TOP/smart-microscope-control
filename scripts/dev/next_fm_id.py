@@ -33,6 +33,18 @@ def next_id(texts: list[str]) -> str:
     return f"FM-{max(ids, default=0) + 1:02d}"
 
 
+def duplicate_ids(text: str) -> list[int]:
+    """The ids that more than one definition line of ``text`` carries, sorted.
+
+    Two PRs that each take the next free id from their own branch and merge in a
+    row put two entries under one id with no textual conflict (#685 and #688:
+    FM-276 and FM-277, found by #714), and every later reference is ambiguous.
+    ``tests/test_dev_next_fm_id.py`` runs this over the checklist on disk.
+    """
+    ids = [int(n) for n in _ID.findall(text)]
+    return sorted({n for n in ids if ids.count(n) > 1})
+
+
 def main() -> int:
     proc = subprocess.run(
         ["git", "log", "--all", "-p", "--", CHECKLIST],

@@ -46,6 +46,46 @@ def test_no_entry_starts_at_one(fm) -> None:
     assert fm.next_id(["no ids here, PFM-3x"]) == "FM-01"
 
 
+def test_a_definition_id_that_appears_twice_is_reported(fm) -> None:
+    # #685 and #688 each took the next free id from its own branch and both merged:
+    # FM-276 and FM-277 were defined twice (#714). A mention is no definition.
+    text = (
+        "- **FM-275 A** text\n"
+        "- **FM-276 B** text\n"
+        "- **FM-277 C** text, see FM-278\n"
+        "- **FM-276 D** text\n"
+        "- **FM-277 E** text\n"
+        "- **FM-277 F** text\n"
+    )
+    assert fm.duplicate_ids(text) == [276, 277]
+
+
+def test_a_mention_of_an_id_is_not_a_second_definition(fm) -> None:
+    text = "- **FM-9 A** text, see FM-10\n- **FM-10 B** text, after FM-9 and FM-9\n"
+    assert fm.duplicate_ids(text) == []
+
+
+def test_a_checklist_without_a_repeated_id_reports_none(fm) -> None:
+    # Ids are not in order in the file (one section per topic) and some are never used.
+    text = "- **FM-254 A**\n- **FM-20 B**\n- **FM-302 C**\n- **FM-286 D**\n"
+    assert fm.duplicate_ids(text) == []
+    assert fm.duplicate_ids("") == []
+
+
+def test_ids_that_differ_only_in_their_leading_digits_are_not_duplicates(fm) -> None:
+    assert fm.duplicate_ids("- **FM-27 A**\n- **FM-277 B**\n- **FM-2 C**\n") == []
+
+
+def test_no_failure_mode_id_is_defined_twice_in_the_checklist(fm) -> None:
+    # Each PR takes the next free id from its own branch, and two that merge in a row
+    # can take the same one without a textual conflict (#714): the second to merge turns
+    # `main` red here instead of leaving two entries under one id.
+    on_disk = (ROOT / "docs" / "design" / "failure-modes.md").read_text(
+        encoding="utf-8"
+    )
+    assert fm.duplicate_ids(on_disk) == []
+
+
 @pytest.mark.skipif(
     not (ROOT / ".git").exists(),
     reason="needs the repository's history: mutant.py's scratch copies have no .git (#14)",
