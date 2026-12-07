@@ -47,6 +47,7 @@ from smc.plugins.slots import (
     ObjectiveOffsetsResult,
     OffsetFromFocus,
     OffsetWell,
+    OperatorFocus,
     PlannedField,
     PlanSelection,
     PlateCheck,
@@ -300,6 +301,33 @@ _FOCUS_MAP_USE: dict[str, Any] = {
             "duration_s": 0.5,
         },
     ],
+}
+#: The operator's focus in a well the scan asked for (m3 §21.12.8 D25): every
+#: number a different one, so that a field swapped for another reads as a
+#: different record; the anchor is z_um - map_z_um = -9.25.
+_OPERATOR_FOCUS: dict[str, Any] = {
+    "x_um": 9100.5,
+    "y_um": 50.25,
+    "z_um": 1572.25,
+    "map_z_um": 1581.5,
+}
+#: A well no sweep anchored, focused by the operator when the scan asked: its
+#: tries are the "none" anchor's, kept (D25).
+_FOCUS_ANCHOR_OPERATOR: dict[str, Any] = {
+    **_FOCUS_ANCHOR_NONE,
+    "well": "C5",
+    "source": "operator",
+    "anchor_um": -9.25,
+    "tries": [{**_ANCHOR_TRY_FAILED, "name": "C5_0771"}],
+    "operator": _OPERATOR_FOCUS,
+}
+#: A checkpoint an ``unanchored=ask`` attempt ended with (D24): C3 waits for the
+#: operator's focus (a well not reached yet, so no anchor of its own here: a
+#: "none" anchor's None would empty the full sample), C5 already holds it.
+_FOCUS_MAP_USE_ASKED: dict[str, Any] = {
+    **_FOCUS_MAP_USE,
+    "anchors": [*_FOCUS_MAP_USE["anchors"], _FOCUS_ANCHOR_OPERATOR],
+    "asked_well": "C3",
 }
 #: One field's time (m3 §31): every part a different number, so that a part
 #: swapped for another in a model reads as a different record (FM-157).
@@ -627,8 +655,9 @@ SAMPLES: dict[type[BaseModel], Sample] = {
     ),
     AnchorTry: (_ANCHOR_TRY, _ANCHOR_TRY_UNMOVED),
     FocusAnchor: (_FOCUS_ANCHOR, _FOCUS_ANCHOR_NONE),
+    OperatorFocus: (_OPERATOR_FOCUS, _OPERATOR_FOCUS),
     FocusMapUse: (
-        _FOCUS_MAP_USE,
+        _FOCUS_MAP_USE_ASKED,
         # A checkpoint written before #688 holds no start_well.
         {**_FOCUS_MAP_USE, "anchors": [_FOCUS_ANCHOR_NONE], "start_well": None},
     ),
@@ -1707,6 +1736,85 @@ def test_a_focus_map_use_without_a_start_well_is_an_older_checkpoint() -> None:
     )
 
 
+def test_an_operator_anchor_holds_its_focus_and_no_peak() -> None:
+    # m3 §21.12.8 D25: a well no sweep anchored, focused by the operator when the
+    # scan asked. Like "start", it holds no peak and an anchor; its focus is kept.
+    operator = FocusAnchor.model_validate(_FOCUS_ANCHOR_OPERATOR)
+    assert operator.operator == OperatorFocus.model_validate(_OPERATOR_FOCUS)
+    assert FocusAnchor.model_validate(operator.model_dump(mode="json")) == operator
+    # The focus is set exactly when the source is "operator", from both sides.
+    no_focus = {**_FOCUS_ANCHOR_OPERATOR, "operator": None}
+    assert _error_types(FocusAnchor, no_focus) == ["value_error"]
+    assert _error_types(
+        FocusAnchor, _without(_FOCUS_ANCHOR_OPERATOR, ("operator",))
+    ) == ["value_error"]
+    for other in (
+        {**_FOCUS_ANCHOR, "operator": _OPERATOR_FOCUS},
+        {**_FOCUS_ANCHOR_NONE, "operator": _OPERATOR_FOCUS},
+        {
+            **_FOCUS_ANCHOR_NONE,
+            "source": "start",
+            "anchor_um": -81.75,
+            "operator": _OPERATOR_FOCUS,
+        },
+    ):
+        assert _error_types(FocusAnchor, other) == ["value_error"]
+    # No peak, and an anchor: a peak would have made it "swept", no anchor "none".
+    peak = {**_FOCUS_ANCHOR_OPERATOR, "tries": _FOCUS_ANCHOR["tries"]}
+    assert _error_types(FocusAnchor, peak) == ["value_error"]
+    assert _error_types(FocusAnchor, {**_FOCUS_ANCHOR_OPERATOR, "anchor_um": None}) == [
+        "value_error"
+    ]
+    # The operator's numbers refuse what is not finite.
+    for key in _OPERATOR_FOCUS:
+        assert _error_types(OperatorFocus, {**_OPERATOR_FOCUS, key: math.nan})
+
+
+def test_an_anchor_and_a_map_use_without_the_new_fields_dump_no_new_key() -> None:
+    # FM-107: a scan without unanchored=ask is written byte for byte as before #804,
+    # so an older smc still reads it: its model refuses a key it does not know.
+    for sample in (_FOCUS_ANCHOR, _FOCUS_ANCHOR_NONE):
+        anchor = FocusAnchor.model_validate(sample)
+        for dump in (
+            anchor.model_dump(),
+            anchor.model_dump(mode="json"),
+            json.loads(anchor.model_dump_json()),
+        ):
+            assert list(dump) == list(sample)
+    use = FocusMapUse.model_validate(_FOCUS_MAP_USE)
+    for dump in (
+        use.model_dump(),
+        use.model_dump(mode="json"),
+        json.loads(use.model_dump_json()),
+    ):
+        assert "asked_well" not in dump
+        assert all("operator" not in anchor for anchor in dump["anchors"])
+    # start_well keeps its null: only the new key is left out (#804's plan).
+    unset = {**_FOCUS_MAP_USE, "start_well": None}
+    assert (
+        FocusMapUse.model_validate(unset).model_dump(mode="json")["start_well"] is None
+    )
+    # The JSON text is the one written before #804: same keys, same order.
+    assert list(use.model_dump(mode="json")) == [
+        "run_doc",
+        "scan_attempt",
+        "measured",
+        "start_anchor_um",
+        "anchors",
+        "start_well",
+    ]
+    # Set, each is written and read back.
+    asked = FocusMapUse.model_validate(_FOCUS_MAP_USE_ASKED)
+    dumped = asked.model_dump(mode="json")
+    assert dumped["asked_well"] == "C3"
+    assert dumped["anchors"][-1]["operator"] == _OPERATOR_FOCUS
+    assert "operator" not in dumped["anchors"][0]
+    assert FocusMapUse.model_validate(dumped) == asked
+    # Nested in a scan result, each is left out by its own rule.
+    result = ScanResult.model_validate({**_SCAN, "focus_map": _FOCUS_MAP_USE})
+    assert "asked_well" not in result.model_dump(mode="json")["focus_map"]
+
+
 def test_a_cell_focus_result_names_one_file_per_plane_or_none() -> None:
     two = {**_CELL_FOCUS, "files": _CELL_FOCUS["files"][:2]}
     assert _error_types(CellFocusResult, two) == ["value_error"]
@@ -1988,6 +2096,7 @@ SLOTS_MAP = {
     "ObjectiveOffsetsResult",
     "OffsetFromFocus",
     "OffsetWell",
+    "OperatorFocus",
     "PlanSelection",
     "PlannedField",
     "PlateCheck",

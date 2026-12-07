@@ -28,6 +28,7 @@ __all__ = [
     "FocusAnchor",
     "FocusMapUse",
     "FocusSweep",
+    "OperatorFocus",
 ]
 
 
@@ -156,6 +157,20 @@ class AnchorTry(SlotValue):
         return self
 
 
+class OperatorFocus(SlotValue):
+    """Where the operator focused in a well the scan asked for (m3 §21.12.8 D25).
+
+    ``x_um``, ``y_um`` are the XY read on the resume that took the focus,
+    ``z_um`` the Z read then (the operator's focus), and ``map_z_um`` the map's
+    Z there, in the asked well: the well's anchor is ``z_um - map_z_um``.
+    """
+
+    x_um: float
+    y_um: float
+    z_um: float
+    map_z_um: float
+
+
 class FocusAnchor(SlotValue):
     """A well's anchor: the offset added to the map's Z at every field of the well.
 
@@ -165,14 +180,18 @@ class FocusAnchor(SlotValue):
     the start anchors it; ``none``: no try found a peak in any other well,
     where the 10x -> 40x difference is not known (it moved by 48 µm between
     two wells, m3 §21.12.1): the well is not scanned (D23, #688), and
-    ``anchor_um`` is ``None``.
+    ``anchor_um`` is ``None``; ``operator``: ``none``, and the operator focused
+    in it when the scan asked (``unanchored=ask``, m3 §21.12.8 D25), so
+    ``operator`` holds that focus and the well is scanned.
     """
 
     well: str
-    source: Literal["swept", "start", "none"]
+    source: Literal["swept", "start", "none", "operator"]
     anchor_um: float | None
     tries: tuple[AnchorTry, ...]
     duration_s: float = Field(ge=0.0)
+    #: ``operator``: the operator's focus that anchors the well; ``None`` otherwise.
+    operator: OperatorFocus | None = None
 
     @model_validator(mode="after")
     def _each_source_has_its_peaks_and_its_anchor(self) -> FocusAnchor:
@@ -182,14 +201,33 @@ class FocusAnchor(SlotValue):
         if (peaks > 0) != (self.source == "swept"):
             raise ValueError(
                 f"an anchor of source 'swept' holds a try with a peak and one of "
-                f"'start' or 'none' none, got source={self.source!r} with {peaks} peaks"
+                f"'start', 'none' or 'operator' none, got source={self.source!r} "
+                f"with {peaks} peaks"
             )
         if (self.anchor_um is None) != (self.source == "none"):
             raise ValueError(
                 f"anchor_um is None exactly when source is 'none' (the well is not "
                 f"scanned), got source={self.source!r} and anchor_um={self.anchor_um!r}"
             )
+        if (self.operator is not None) != (self.source == "operator"):
+            raise ValueError(
+                f"operator is set exactly when source is 'operator', got "
+                f"source={self.source!r} and operator "
+                f"{'set' if self.operator is not None else 'None'}"
+            )
         return self
+
+    @model_serializer(mode="wrap")
+    def _leave_out_the_operator_when_unused(
+        self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
+    ) -> dict[str, Any]:
+        # An anchor the operator did not give is written exactly as before
+        # #804, so an older smc still reads the scan: its model refuses a key
+        # it does not know (FM-107).
+        data: dict[str, Any] = handler(self)
+        if self.operator is None:
+            data.pop("operator", None)
+        return data
 
 
 class FocusMapUse(SlotValue):
@@ -205,6 +243,9 @@ class FocusMapUse(SlotValue):
     flat anchor keeps the start anchor. It is ``None`` when every well was done
     before the attempt that set the start, and in a checkpoint written before
     #688: no well is then the operator's, and a flat well there is not scanned.
+    ``asked_well`` is the well an ``unanchored=ask`` attempt ended asking the
+    operator to focus in (m3 §21.12.8 D24), ``None`` otherwise: the next
+    resume reads the operator's focus there (D25).
     """
 
     run_doc: str
@@ -213,6 +254,18 @@ class FocusMapUse(SlotValue):
     start_anchor_um: float
     anchors: tuple[FocusAnchor, ...]
     start_well: str | None = None
+    asked_well: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _leave_out_the_asked_well_when_unset(
+        self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
+    ) -> dict[str, Any]:
+        # A map use that asked nothing is written exactly as before #804
+        # (FM-107); ``start_well`` keeps its ``null``, as it was written.
+        data: dict[str, Any] = handler(self)
+        if self.asked_well is None:
+            data.pop("asked_well", None)
+        return data
 
 
 class CellFocusResult(PluginResult):
