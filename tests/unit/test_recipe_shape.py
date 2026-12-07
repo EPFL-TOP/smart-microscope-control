@@ -359,9 +359,18 @@ def test_asked_for_names_the_question_by_its_key_and_its_well() -> None:
     assert ask.key == "focus-well B3"
     assert action_name(ask) == "ask focus-well B3"
     assert ask.text(None) == "Focus in B3."  # type: ignore[arg-type]
-    # The Run's own field, last, with no question by default: every Run of version 2 asks nothing.
-    assert [f.name for f in fields(Run)][-1] == "asks"
+    # The Run's own field, before the restart flag (m5 §28.10.3), with no question by default:
+    # every Run of version 2 asks nothing.
+    assert [f.name for f in fields(Run)][-2:] == ["asks", "rerun_unless_closed"]
     assert Run("scan").asks is None
+
+
+def test_run_reruns_nothing_by_default() -> None:
+    # m5 §28.10 D21: a record the step made is taken as it is unless the Run says otherwise,
+    # so that every Run of version 3 restarts as it did.
+    assert [f.name for f in fields(Run)][-1] == "rerun_unless_closed"
+    assert Run("scan").rerun_unless_closed is False
+    assert Run("scan", rerun_unless_closed=True).rerun_unless_closed is True
 
 
 def test_ask_after_does_not_ask_a_well_answered_in_the_step() -> None:
