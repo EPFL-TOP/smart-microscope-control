@@ -460,8 +460,16 @@ class PlatePage:
   (the snap failed 4 times in a row)`. **Every other failure ends live at the
   first one, as before**: a halt, a lock held by a hung driver (FM-15, a second
   snap would wait as long again), a stage still moving, a missing camera, a
-  frame of the wrong shape. A camera that fails every other frame is not ended by
-  the count (a good frame resets it); its log has one line per failure.
+  frame of the wrong shape; and a snap that fails after live was ended (End live
+  while it was in flight) ends it with that error and no count, since a retry
+  would be logged and never made. The strip is kept before the line is logged
+  (FM-62). A camera that fails every other frame is not ended by the count (a
+  good frame resets it); its log has one line per failure. **Known limits**: the
+  class is the whole test, so a configuration error that the camera role raises
+  as a bare `HardwareError` (the core's current camera is not the profile's) is
+  tried again for its 1.5 s and says `the camera failed`; and a fault that
+  outlasts 1.5 s ends live as before. The log lines are what the next session at
+  the stand reads to set the two figures.
 
 ### 5.2 How live gives way
 

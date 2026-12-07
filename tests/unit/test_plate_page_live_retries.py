@@ -16,6 +16,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import pytest
@@ -24,11 +25,15 @@ import smc.ui.session as session_module
 from smc.hardware import Microscope
 from smc.hardware.capabilities import XY, Camera
 from smc.hardware.errors import (
+    CapabilityMissingError,
+    DeviceTimeoutError,
     HardwareError,
     MicroscopeBusyError,
     MicroscopeHaltedError,
     MotionInProgressError,
+    SafetyRefusedError,
 )
+from smc.hardware.roles import Role
 from smc.ui.controller import PlatePage
 from smc.ui.frames import Frame
 
@@ -254,6 +259,33 @@ def test_a_failure_that_is_not_a_device_fault_ends_live_at_once(
             "if it never settles, press STOP, check the stand, then press Resume",
             id="motion",
         ),
+        pytest.param(
+            lambda: SafetyRefusedError("the jog is longer than the limit"),
+            "SafetyRefusedError: the jog is longer than the limit",
+            id="safety-refused",
+        ),
+        pytest.param(
+            lambda: CapabilityMissingError("Camera", Role.camera, ("xy_stage",)),
+            "CapabilityMissingError: Camera needs the 'camera' role, which no loaded "
+            "device fills (available roles: xy_stage). Assign one in the profile under "
+            "[roles.assign], or check `smc devices` for candidates.",
+            id="no-camera",
+        ),
+        pytest.param(
+            lambda: DeviceTimeoutError("the camera stayed busy for 5 s"),
+            "DeviceTimeoutError: the camera stayed busy for 5 s",
+            id="device-timeout",
+        ),
+        pytest.param(
+            lambda: ValueError("the exposure is not a number"),
+            "ValueError: the exposure is not a number",
+            id="value-error",
+        ),
+        pytest.param(
+            lambda: RuntimeError("an adapter's own error"),
+            "RuntimeError: an adapter's own error",
+            id="plain-runtime-error",
+        ),
     ],
 )
 def test_a_refusal_is_not_tried_again(
@@ -262,8 +294,10 @@ def test_a_refusal_is_not_tried_again(
     make: Callable[[], Exception],
     said: str,
 ) -> None:
-    # A halt, a lock held by a hung driver (FM-15) and a stage still moving are the layer's
-    # answers: a second snap in half a second says the same, and a halt must stay a halt.
+    # A halt, a lock held by a hung driver (FM-15), a stage still moving, a missing camera and
+    # any error that is not the translator's bare HardwareError are no device fault: a second
+    # snap in half a second says the same, and a halt must stay a halt. An allow list: a deny
+    # list of these classes would pass the first three and retry the rest.
     camera = ScriptedCamera(then="fail", fail_with=make)
     fake_microscope.override(Camera, camera)
     page.live(True)
@@ -379,3 +413,116 @@ def test_a_drive_action_waiting_when_a_snap_fails_is_run_between_the_retries(
         r"live ended: \d+ frames in \d+\.\d s; stage jog: XY \(10\.00, 0\.00\) µm",
         page.status().outcome or "",
     )
+
+
+def test_a_refusal_after_a_device_fault_ends_live_without_a_count(
+    page: PlatePage, fake_microscope: Microscope
+) -> None:
+    # The count belongs to device faults in a row: a halt that follows one is a halt.
+    calls = iter([_device_fault, MicroscopeHaltedError])
+    camera = ScriptedCamera(("ok", "fail", "fail"), fail_with=lambda: next(calls)())
+    fake_microscope.override(Camera, camera)
+    page.live(True)
+    assert page.join(BOUND_S)
+    assert camera.snaps == 3
+    assert page.status().outcome == (
+        "live ended after 1 frames: MicroscopeHaltedError: "
+        "the microscope was stopped; press Resume to continue"
+    )
+
+
+def test_end_live_while_a_snap_is_in_flight_and_fails_ends_live_with_its_error(
+    page: PlatePage,
+    fake_microscope: Microscope,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The operator ended live and the snap in flight then failed: nothing is tried again, and
+    # the fault is live's end as before (a retry would be logged and never made).
+    camera = ScriptedCamera(("ok", "block-fail"))
+    fake_microscope.override(Camera, camera)
+    with caplog.at_level(logging.WARNING, logger="smc.ui.session"):
+        try:
+            page.live(True)
+            _wait_for_snaps(camera, 2)
+            page.live(False)
+        finally:
+            camera.release.set()
+        assert page.join(BOUND_S)
+    assert (
+        page.status().outcome
+        == f"live ended after 1 frames: HardwareError: {TIMED_OUT}"
+    )
+    assert _warnings(caplog) == []
+
+
+class _RecordingEvent:
+    """A live's event that records what it is waited for, and is set by its first wait."""
+
+    def __init__(self) -> None:
+        self.waited: list[float] = []
+        self._set = False
+
+    def is_set(self) -> bool:
+        return self._set
+
+    def set(self) -> None:
+        self._set = True
+
+    def wait(self, timeout: float | None = None) -> bool:
+        assert timeout is not None
+        self.waited.append(timeout)
+        self._set = True
+        return True
+
+
+def test_the_wait_before_a_retry_is_the_retry_wait_not_the_frame_period(
+    page: PlatePage,
+    fake_microscope: Microscope,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The sentinel differs from every other figure of the loop, so that a wait on the frame's
+    # period, or none, fails here and not at the stand.
+    monkeypatch.setattr(session_module, "LIVE_RETRY_WAIT_S", 7.0)
+    fake_microscope.override(Camera, ScriptedCamera(("fail",)))
+    event = _RecordingEvent()
+    outcome = page.session._live_frames(cast("threading.Event", event))
+    assert event.waited == [7.0]
+    assert re.fullmatch(r"live ended: 0 frames in \d+\.\d s", outcome), outcome
+
+
+def test_the_figures_the_docs_quote_are_the_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # m5 §5.1 and docs/ui/plate-page.md say three tries, half a second apart (assumed).
+    monkeypatch.undo()  # the module's autouse fixture set the wait to 0
+    assert session_module.LIVE_SNAP_RETRIES == 3
+    assert session_module.LIVE_RETRY_WAIT_S == 0.5
+
+
+def test_a_failed_snap_is_kept_on_the_run_line_before_it_is_logged(
+    page: PlatePage, fake_microscope: Microscope
+) -> None:
+    # A console that blocks (a selection in a Windows window) holds the worker inside the
+    # log call: what the strip says must be kept first (FM-62, FM-148).
+    seen: list[str] = []
+
+    class Spy(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            if record.levelno == logging.WARNING:
+                with page.session._lock:
+                    progress = page.session._progress
+                seen.append("" if progress is None else progress.message)
+
+    spy = Spy()
+    logger = logging.getLogger("smc.ui.session")
+    logger.addHandler(spy)
+    try:
+        camera = ScriptedCamera(("ok", "fail"))
+        fake_microscope.override(Camera, camera)
+        page.live(True)
+        _wait_for_snaps(camera, 4)
+        page.live(False)
+        assert page.join(BOUND_S)
+    finally:
+        logger.removeHandler(spy)
+    assert seen == ["frames; the camera failed, trying again (1 of 3)"]

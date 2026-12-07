@@ -3500,7 +3500,10 @@ class StandSession:
                     break
             taken = self._take_frame(series=series)
             if isinstance(taken, str):
-                if not isinstance(taken, _DeviceFault):
+                if not isinstance(taken, _DeviceFault) or event.is_set():
+                    # Not a fault a second snap can mend, or live was ended while this
+                    # snap was in flight: nothing is tried again, and the fault is the
+                    # end's text as before (a retry would be logged and never made).
                     return _then(f"live ended after {frames} frames: {taken}", last)
                 if failed_in_row >= LIVE_SNAP_RETRIES:
                     # With no tries at all (a test's setting) there is no count to say.
@@ -3513,6 +3516,13 @@ class StandSession:
                         f"live ended after {frames} frames: {taken}{tries}", last
                     )
                 failed_in_row += 1
+                # What the strip says is kept first, then logged (FM-62, FM-148): a console
+                # that blocks holds the worker in the log call, and must not hide the fault.
+                self._report_live(
+                    frames,
+                    f"frames; the camera failed, trying again "
+                    f"({failed_in_row} of {LIVE_SNAP_RETRIES})",
+                )
                 # One line per failed snap, with the fault's own text: a frame never logs
                 # (FM-148), and a failure is at most four lines in a row.
                 log.warning(
@@ -3521,11 +3531,6 @@ class StandSession:
                     failed_in_row,
                     LIVE_SNAP_RETRIES,
                     taken,
-                )
-                self._report_live(
-                    frames,
-                    f"frames; the camera failed, trying again "
-                    f"({failed_in_row} of {LIVE_SNAP_RETRIES})",
                 )
                 # On the event, so that STOP and End live end the wait at once (FM-83);
                 # the top of the loop then takes a waiting drive action, as between two
