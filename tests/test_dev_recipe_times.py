@@ -408,6 +408,68 @@ def test_two_stamps_out_of_order_count_no_negative_recovery(rt: ModuleType) -> N
     assert rt.time_split(
         clicked, timeline_summary(clicked)
     ).wall_minutes == pytest.approx(1.0)
+    # ... and an early stamp written later counts, too (a coarse clock, a click's own time).
+    early = _timeline(
+        (60, "started", "plate-on", None, None),
+        (120, "ended", "plate-on", None, "done"),
+        (0, "answered", "plate-on", "ask plate-on", None),
+    )
+    assert rt.time_split(early, timeline_summary(early)).wall_minutes == (
+        pytest.approx(2.0)
+    )
+
+
+def test_a_run_that_failed_inside_an_open_step_is_no_recovery(rt: ModuleType) -> None:
+    # A run that fails for a well asks for it and the step stays open (m5 §28.9 D17): the
+    # action ended ``failed`` and the page drives to the well while the step's own pass goes
+    # on. Only the step's own failed end opens a recovery; an action's end inside the pass
+    # is already in the step's minutes, so it is not counted a second time.
+    timeline = _timeline(
+        (0, "started", "register", None, None),
+        (0, "started", "register", "plate-walls", None),
+        (200, "ended", "register", "plate-walls", "failed"),
+        (200.4, "started", "register", "goto-well", None),
+        (201, "asked", "register", "ask register B2", None),
+        (260, "answered", "register", "ask register B2", None),
+        (260, "started", "register", "plate-walls", None),
+        (300, "ended", "register", "plate-walls", "done"),
+        (300, "ended", "register", None, "done"),
+    )
+
+    assert rt.recovery_minutes(timeline) == {}
+    split = rt.time_split(timeline, timeline_summary(timeline))
+    assert split.steps_minutes == pytest.approx(5.0)
+    assert split.recovery_minutes == 0.0
+    assert split.elsewhere_minutes == 0.0
+
+
+def test_a_failed_pass_is_the_failed_steps_recovery_whichever_step_starts_next(
+    rt: ModuleType,
+) -> None:
+    # Decided in the plan: the recovery belongs to the step that failed. The recipe retries
+    # the first step not done, so it is the same step in every timeline it writes; here the
+    # next start is another step's and the minute is still the failed step's.
+    timeline = _timeline(
+        (0, "started", "a", None, None),
+        (30, "ended", "a", None, "failed"),
+        (90, "started", "b", None, None),
+        (120, "ended", "b", None, "done"),
+    )
+
+    assert rt.recovery_minutes(timeline) == {"a": pytest.approx(1.0)}
+
+
+def test_a_timeline_with_no_event_has_a_wall_time_of_zero(rt: ModuleType) -> None:
+    empty = _timeline()
+
+    split = rt.time_split(empty, timeline_summary(empty))
+
+    assert (split.wall_minutes, split.steps_minutes, split.recovery_minutes) == (
+        0.0,
+        0.0,
+        0.0,
+    )
+    assert rt.recovery_minutes(empty) == {}
 
 
 #: One pass of a generated step: the seconds before it starts, its length, how it ended
@@ -425,19 +487,33 @@ def test_recovery_never_overlaps_a_pass_or_the_rest_of_the_wall_time(
     rt: ModuleType, steps: list[list[tuple[int, int, str | None, int | None]]]
 ) -> None:
     # The stretches of time that the table names are disjoint: a pass, a recovery and the
-    # rest are the whole run, never more. ``elsewhere`` is clamped at 0, so a pair counted
-    # twice would break the sum.
+    # rest are the whole run, never more. ``elsewhere`` is the remainder clamped at 0, so a
+    # stretch counted twice would break the sum only when nothing is left to take it from;
+    # the recovery is therefore also compared with what the generator knows it to be: from
+    # each pass that ended otherwise than ``done`` to the next pass's start. A pass that is
+    # long enough holds a ``Run`` that failed and a ``goto-well`` after it (m5 §28.9 D17):
+    # action events inside an open step are no recovery.
     events: list[tuple[float, str, str, str | None, str | None]] = []
     now = 0.0
+    failed_at: float | None = None
+    expected = 0.0
     for index, passes in enumerate(steps):
         key = f"step-{index}"
         for lead, length, how, ask in passes:
             now += lead
             events.append((now, "started", key, None, None))
+            if failed_at is not None:
+                expected += (now - failed_at) / 60.0
+                failed_at = None
+            if length >= 3:
+                events.append((now, "started", key, "plate-walls", None))
+                events.append((now + 1, "ended", key, "plate-walls", "failed"))
+                events.append((now + 2, "started", key, "goto-well", None))
             now += length
             if how is None:
                 continue
             events.append((now, "ended", key, None, how))
+            failed_at = None if how == "done" else now
             if how != "done" and ask is not None:
                 now += 1
                 events.append((now, "asked", key, f"ask {key}", None))
@@ -447,6 +523,7 @@ def test_recovery_never_overlaps_a_pass_or_the_rest_of_the_wall_time(
 
     split = rt.time_split(timeline, timeline_summary(timeline))
 
+    assert split.recovery_minutes == pytest.approx(expected, abs=1e-6)
     assert split.elsewhere_minutes >= 0.0
     assert split.steps_minutes + split.recovery_minutes + split.elsewhere_minutes == (
         pytest.approx(split.wall_minutes, abs=1e-6)
