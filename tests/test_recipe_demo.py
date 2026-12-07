@@ -28,15 +28,19 @@ from smc.hardware.capabilities import (
     FocusStabilized,
     FocusStep,
     ObjectiveTurret,
+    XYStage,
+    ZStage,
 )
 from smc.hardware.errors import SafetyRefusedError
 from smc.hardware.profile import Profile
 from smc.plugins import load, parse_params, run_plugin
+from smc.plugins.cell_focus.focus_map import FocusMap, MapPoint
 from smc.plugins.kept import kept_path, stand_data_root
 from smc.plugins.nis_export.format import decode
 from smc.plugins.scan import plugin as scan_plugin
 from smc.plugins.slots import (
     FocusAnchor,
+    FocusMapUse,
     NisExportResult,
     PlateResult,
     RouteResult,
@@ -44,7 +48,12 @@ from smc.plugins.slots import (
     ScanResult,
 )
 from smc.recipes import PLATE_TO_NIS, timeline_summary
-from smc.recipes.plate_to_nis import ASK_FOCUS_REGISTER, ASK_FOCUS_SCAN, ASK_PLATE_ON
+from smc.recipes.plate_to_nis import (
+    ASK_FOCUS_LEFT_OUT,
+    ASK_FOCUS_REGISTER,
+    ASK_FOCUS_SCAN,
+    ASK_PLATE_ON,
+)
 from smc.run import RecipeEvent, RunDocument, StageStatus
 from smc.run.files import retry_on_permission_error
 from smc.ui.controller import PlatePage
@@ -183,7 +192,7 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
     # The fifteen steps, each ended done once; the three answers are the operator's actions.
     timeline = doc.recipe
     assert timeline is not None
-    assert (timeline.recipe, timeline.version) == ("plate-to-nis", 2)
+    assert (timeline.recipe, timeline.version) == ("plate-to-nis", 3)
     summary = timeline_summary(timeline)
     assert [step.step for step in summary.steps] == [s.key for s in PLATE_TO_NIS.steps]
     assert len(summary.steps) == 15
@@ -256,7 +265,7 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
     script = _recipe_times()
     assert script.main([str(page.run_doc)]) == 0
     printed = capsys.readouterr().out.splitlines()
-    assert printed[0] == "recipe plate-to-nis v2"
+    assert printed[0] == "recipe plate-to-nis v3"
     rows = [line for line in printed[2:-1] if not line.startswith(" ")]
     assert [line.split()[0] for line in rows] == [s.key for s in PLATE_TO_NIS.steps]
     assert printed[-1].endswith(" min, 3 operator actions")
@@ -276,16 +285,18 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
     assert sum(1 for line in printed if "own time" in line) == 2
 
 
-def test_a_well_the_forty_scan_did_not_anchor_is_named_on_the_last_line(
+def test_a_well_the_forty_scan_did_not_anchor_is_asked_and_scanned_at_the_operators_focus(
     make_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # At the Ti2-E the likely case (#777's review): the anchors' sweeps of B3 find no plane,
-    # B3 is not scanned (D23), and the scan, so the recipe, still ends done with a list of B2
-    # alone. The last line says which well is missing, in the scan's own words.
+    # At the Ti2-E the likely case (#777's review): the anchors' sweeps of B3 find no plane.
+    # Version 3 leaves no well out (m5 §28.9): the scan ends asking for B3, the recipe drives
+    # there and asks, and after the operator's focus and a click B3 is scanned at that focus.
     real = scan_plugin.anchor_well
+    calls: list[str] = []
 
-    def flat_in_b3(well: str, *args: Any, **kwargs: Any) -> FocusAnchor:
-        if well != "B3":
+    def flat_in_b3_once(well: str, *args: Any, **kwargs: Any) -> FocusAnchor:
+        calls.append(well)
+        if well != "B3" or calls.count("B3") > 1:
             return real(well, *args, **kwargs)
         state = kwargs["state"]
         anchor = FocusAnchor(
@@ -294,9 +305,49 @@ def test_a_well_the_forty_scan_did_not_anchor_is_named_on_the_last_line(
         state.anchors[well] = anchor
         return anchor
 
-    monkeypatch.setattr(scan_plugin, "anchor_well", flat_in_b3)
+    monkeypatch.setattr(scan_plugin, "anchor_well", flat_in_b3_once)
     page = make_page()
     _to_the_focus_at_the_forty(page)
+
+    outcome = _click(page)
+
+    # m5 §28.9 D18's question, after the drive to B3 (D17).
+    assert outcome == (
+        f"Run the recipe: {ASK_FOCUS_LEFT_OUT.format(well='B3', scan=FORTY)}"
+    )
+    doc = RunDocument.load(page.run_doc)
+    assert doc.stages["scan"].status is StageStatus.failed
+    assert doc.stages["goto-well"].params["well"] == "B3"
+    events = _events(page)
+    assert events[-1].kind == "asked"
+    assert events[-1].action == "ask focus-well B3"
+    drives = [e for e in events if e.action == "goto-well" and e.kind == "ended"]
+    assert drives[-1].step == "scan"
+    assert drives[-1].how == "done"
+    # No field was scanned before the question: the anchors came first (m3 §21.12.8 D24).
+    assert "B3" in calls
+    assert doc.stages["scan"].checkpoint is not None
+    assert doc.stages["scan"].checkpoint["frames"] == []
+
+    # The operator focuses in B3, where the drive left the stage: at the map's Z there plus
+    # B2's anchor, the plane the sample's cells lie on in every well of the demo.
+    stand = page.session._stand()
+    here = stand.require(XYStage).position_um()
+    use = FocusMapUse.model_validate(doc.stages["scan"].checkpoint["focus_map"])
+    b2 = next(a for a in use.anchors if a.well == "B2")
+    assert b2.anchor_um is not None
+    mapped = ScanResult.model_validate(
+        RunDocument.load(page.focus_map_path).stages["scan"].result
+    )
+    focus_map = FocusMap(
+        [
+            MapPoint(f.well, f.x_um, f.y_um, f.z_um)
+            for f in mapped.frames
+            if f.focus == "locked" and f.z_um is not None
+        ]
+    )
+    operator_z = focus_map.z_at("B3", here.x_um, here.y_um) + b2.anchor_um
+    stand.require(ZStage).move_to_um(operator_z)
 
     outcome = _click(page)
 
@@ -304,13 +355,22 @@ def test_a_well_the_forty_scan_did_not_anchor_is_named_on_the_last_line(
     exported = NisExportResult.model_validate(doc.stages["nis-export"].result)
     file = page.run_doc.parent / exported.file
     assert outcome.startswith("Run the recipe: done in "), outcome
-    assert outcome.endswith(
-        f" min, 3 operator actions: {file}; left out of the list: B3: no sweep near "
-        "its centre found a peak (0 tried), and the operator focused in B2: the well "
-        "was not scanned"
-    ), outcome
+    assert outcome.endswith(f" min, 4 operator actions: {file}"), outcome
+    assert "left out of the list" not in outcome
+    scanned = ScanResult.model_validate(doc.stages["scan"].result)
+    assert scanned.focus_map is not None
+    anchors = {anchor.well: anchor for anchor in scanned.focus_map.anchors}
+    assert anchors["B3"].source == "operator"
+    assert anchors["B3"].anchor_um is not None
+    for frame in scanned.frames:
+        assert frame.cell_focus is not None
+        assert frame.cell_focus.anchor_um == anchors[frame.well].anchor_um
+    assert {frame.well for frame in scanned.frames} == {"B2", "B3"}
     routed = RouteResult.model_validate(doc.stages["route"].result)
-    assert {stop.well for stop in routed.positions} == {"B2"}
+    assert {stop.well for stop in routed.positions} == {"B2", "B3"}
+    points: Any = decode(file.read_bytes())
+    named = {stop.name: stop.well for stop in routed.positions}
+    assert {named[point.name] for point in points} == {"B2", "B3"}
 
 
 def _recipe_times() -> ModuleType:

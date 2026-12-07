@@ -578,6 +578,49 @@ sweeps around the target, then moves back to it: **the check measures the map, i
 not correct it**, and the frame is still the map's. A check sweep that would leave the
 soft limits or the Z jog limit is not made, and a WARNING and `assumed` say so.
 
+### A well no sweep anchored (`unanchored=ask`)
+
+With `unanchored=ask` (m3 §21.12.8), such a well is **asked of you instead of left out**.
+At the attempt's first well, after its well check and the plate check and before its first
+field, the scan anchors **every well left** in scan order, saving the checkpoint after each
+(a stop there keeps the anchors measured; a resume does not sweep them again). When one of
+them found no peak and is not your well, the scan **ends `failed` before any field**, asking
+for the first such well in scan order:
+
+```text
+focus by eye on the cells in A2, then run scan --resume: no sweep near the centre of A2 found a peak (4 tried), and the 10x -> 40x difference there is not known; the wells waiting for the operator's focus: A2, B2
+```
+
+The questions come minutes after the start, while you are at the stand; the long part runs
+unattended after the last answer. **What to do**: move the stage into the named well (the
+map's locked frame nearest the stage must lie in that well, within the map scan's larger
+field side), focus by eye on its cells, and run the same command with `--resume`. The resume
+reads the stage's XY and Z **before anything moves**: that well's anchor becomes your focus
+there (`source` `operator`, `anchor_um` the Z minus the map's Z at the XY, its tries kept,
+and `operator` with the XY, the Z and the map's Z), saved at once, before the first move.
+The next well that found no peak is asked in turn; when none is left, the fields are
+scanned. The start anchor and `start_well` stay the first attempt's.
+
+A resume refuses your answer with nothing moved and the checkpoint as it was, so the next
+`--resume` reads again, the one thing to do first:
+
+- the stage in another well or far from the map: `focus by eye on the cells in A2, then run
+  scan --resume: the scan waits for the operator's focus in A2, and the stage at (0.0, 0.0)
+  µm is 0.0 µm from the map's nearest locked frame (A1_0012 in A1)` (`the stage reads (<x>,
+  <y>) µm` for a read that is not a number);
+- with `check_start_plane` and a profile whose `[focus_plane]` relates the two objectives
+  ([the start plane](#against-the-focus-map-in-a-map-scan)), a focus above the map's Z in
+  that well: `lower Z under the glass, focus up to the first sharp plane of cells in A2, then
+  run scan --resume: <the comparison>; nothing moved`. A passing comparison is a line of
+  `assumed` after the start's.
+
+Your anchor is not bounded by the start anchor (there, the 10× → 40× difference is exactly
+what is not known); check 6 bounds that well's fields by it, from the Z this attempt starts
+at, your focus. `assumed` gives the well's line `A2: <why>: the operator focused in it at
+(<x>, <y>) µm, <a> µm from the map`, without `(an earlier attempt)` in the attempt that read
+it. A dry run anchors no well, so it never asks. `unanchored=skip`, the default, leaves the
+scan as above, and its checkpoint and result are written byte for byte as before.
+
 ### Before anything moves
 
 After check 9's (a dry run too), in this order:
@@ -601,7 +644,9 @@ After check 9's (a dry run too), in this order:
    and `start_well` are the ones the checkpoint holds, the operator's focus when the scan
    started, because a stop during a sweep leaves Z on a sweep plane up to `focus_range_um`
    away from it. **Refocusing by eye before a resume therefore changes nothing**: to
-   anchor again, run the scan again without `--resume`.
+   anchor again, run the scan again without `--resume`. The one exception is the well an
+   `unanchored=ask` scan asked for ([above](#a-well-no-sweep-anchored-unanchoredask)): the
+   resume reads your focus there, between this check and the next.
 6. Every planned field's `map + start anchor ± focus_range_um` lies inside the soft limits
    and within the Z jog limit of the Z the scan starts at (the moves are absolute, so the
    layer's jog guard does not reach them): `the focus from the map would reach <z> µm at
