@@ -743,7 +743,7 @@ class ScanPlugin:
         # The last check before anything moves (m3 §27.5): a plate lifted and
         # put back since it was registered is refused before its first frame.
         check_setup, check_skipped = _prepare_plate_check(
-            ctx, xy, plan, params, nothing_left=not groups
+            ctx, xy, z_stage, plan, params, nothing_left=not groups
         )
         plate_check: PlateCheck | None = None
         # The check walk's own lines (the soft limits' when the stage reports
@@ -1390,6 +1390,7 @@ class ScanPlugin:
 def _prepare_plate_check(
     ctx: RunContext,
     xy: XYStage,
+    z: ZStage | None,
     plan: ScanPlanResult,
     params: ScanParams,
     *,
@@ -1419,7 +1420,7 @@ def _prepare_plate_check(
     token = new_token()
     problem: str | None = None
     try:
-        return _prepared_check(ctx, xy, plan, params, plate, shift_um, token), None
+        return _prepared_check(ctx, xy, z, plan, params, plate, shift_um, token), None
     except PluginRunError as exc:
         problem = exc.reason
     # Raised outside the handler (FM-98). A refusal of the check's walk is not
@@ -1430,13 +1431,14 @@ def _prepare_plate_check(
 def _prepared_check(
     ctx: RunContext,
     xy: XYStage,
+    z: ZStage | None,
     plan: ScanPlanResult,
     params: ScanParams,
     plate: PlateResult,
     shift_um: tuple[float, float],
     token: str,
 ) -> CheckSetup:
-    """``prepare_check`` with the scan's arguments (m3 §27.5)."""
+    """``prepare_check`` with the scan's arguments (m3 §27.5); ``z`` is the drive its frames' Z is read from (§17.9.4)."""
     return prepare_check(
         _NAME,
         xy,
@@ -1453,6 +1455,7 @@ def _prepared_check(
         folder=ctx.run_dir / "plate-check" / token,
         folder_text=f"plate-check/{token}",
         again=_PLATE_AGAIN,
+        z=z,
     )
 
 

@@ -414,6 +414,7 @@ class ObjectiveOffsetsPlugin:
                         "objective did, and that search_um "
                         f"({item.search_um:g} µm) covers the offset"
                     ),
+                    z=z_stage,
                 )
 
                 def on_side(text: str, target: str = item.target) -> None:

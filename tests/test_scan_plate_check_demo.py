@@ -32,6 +32,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 import pytest
+import tifffile
 
 from plate_check_stand import (
     FORTY,
@@ -53,6 +54,7 @@ from smc.hardware.capabilities import (
     Limits,
     ObjectiveTurret,
     XYStage,
+    ZStage,
 )
 from smc.hardware.profile import Profile
 from smc.plugins import (
@@ -586,6 +588,31 @@ def test_a_scan_of_a_plate_that_did_not_move_records_its_check_and_says_so(
     assert {(p.done, p.total) for p in checking} == {(0, 4)}
     assert seen[0].message == "checking the plate: A1 +X"
     assert seen.index(checking[-1]) == 7
+
+
+def test_the_scans_plate_check_records_the_z_of_its_frames(
+    stands: list[Microscope], documents: Documents, tmp_path: Path
+) -> None:
+    # m3 §17.9.4 (#837), through the scan's own call of `prepare_check` (the second
+    # caller, after the `plate-check` tool): the drive's readback after each frame, in
+    # the record and in the saved frame. 2.0 µm of blur is 0.2 px.
+    rig = _rig(stands, documents, tmp_path)
+    rig.stand.require(ZStage).move_to_um(2.0)
+
+    result = _result(_scan(rig))
+
+    check = result.plate_check
+    assert check is not None
+    walls = [wall for well in check.wells for wall in well.fit.walls]
+    assert len(walls) == 8
+    assert [wall.z_um for wall in walls] == pytest.approx([2.0] * 8)
+    assert check.folder is not None
+    assert walls[0].file is not None
+    saved = rig.run_doc.parent / check.folder / walls[0].file
+    with tifffile.TiffFile(saved) as tif:
+        shaped = tif.shaped_metadata
+    assert shaped is not None
+    assert shaped[0]["z_um"] == pytest.approx(2.0)
 
 
 def test_a_plate_moved_within_the_bound_passes_with_its_distance(

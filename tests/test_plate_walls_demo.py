@@ -177,6 +177,9 @@ class _Camera(SampleCamera):
         )
         self._stand = weakref.ref(microscope)
         self.snaps = 0
+        #: True while the camera renders a frame: it reads Z through the stand then,
+        #: and a test that makes the drive fail after a frame must not make it fail there.
+        self.in_snap = False
         self.positions: list[tuple[float, float]] = []
         self._before = before
         self._spoil = spoil
@@ -193,7 +196,11 @@ class _Camera(SampleCamera):
         self.positions.append((here.x_um, here.y_um))
         if self._before is not None:
             self._before(self.snaps)
-        frame = super().snap()
+        self.in_snap = True
+        try:
+            frame = super().snap()
+        finally:
+            self.in_snap = False
         return frame if self._spoil is None else self._spoil(self.snaps, frame)
 
 
@@ -822,6 +829,8 @@ def test_a_side_with_no_wall_keeps_the_nearest_frames_of_its_walk(
     stand, camera = _on_demo(demo_microscope_with_sample)
     run_doc = tmp_path / "run.json"
     calibration = _calibrate(stand, camera, run_doc)
+    # The demo stand has a focus drive: each kept frame says where it read (#837).
+    stand.require(ZStage).move_to_um(2.0)
     truth = _truth("H12")
     refs = (
         _refs("A1")[0],
@@ -854,6 +863,7 @@ def test_a_side_with_no_wall_keeps_the_nearest_frames_of_its_walk(
         assert pixels.shape == SHAPE
         assert (meta["well"], meta["side"]) == ("H12", "+X")
         assert (meta["x_um"], meta["y_um"]) == pytest.approx(walked[k - 1], abs=0.05)
+        assert meta["z_um"] == pytest.approx(2.0)
         assert meta["walk_offset_um"] == pytest.approx(offsets[k - 1])
     # The first frame is the nominal wall: its offset is the radius.
     assert _read_frame(folder / "H12_+X_walk1.tif")[1]["walk_offset_um"] == RADIUS_UM
@@ -1577,6 +1587,8 @@ def test_a_frame_of_another_shape_than_the_calibrations_is_refused(
     camera = _on_fake(fake_microscope, spoil=binned)
     run_doc = tmp_path / "run.json"
     _seed(run_doc, fake_microscope)
+    z = _Z(fake_microscope.require(ZStage), camera)
+    fake_microscope.override(ZStage, z)
 
     refused = _refused(fake_microscope, run_doc, _refs("A1", "H12"))
 
@@ -1585,6 +1597,9 @@ def test_a_frame_of_another_shape_than_the_calibrations_is_refused(
         "camera's binning and region"
     )
     assert camera.snaps == 2
+    # Z is read after the shape check (#837): the first frame's read was made, and the
+    # refused second frame cost none.
+    assert z.reads_after_a_frame == 1
 
 
 def test_a_wall_lost_in_the_frame_centred_on_it_is_refused(
@@ -1638,6 +1653,8 @@ def test_a_lost_wall_keeps_the_frame_that_saw_it_and_the_frame_that_lost_it(
     camera = _on_fake(fake_microscope, spoil=blank)
     run_doc = tmp_path / "run.json"
     _seed(run_doc, fake_microscope)
+    # The fake stand has a focus drive too: both frames say where it read (#837).
+    fake_microscope.require(ZStage).move_to_um(2.0)
     truth = _truth("A1")
     refs = (
         WellRef(well="A1", x_um=truth[0], y_um=truth[1]),
@@ -1652,6 +1669,8 @@ def test_a_lost_wall_keeps_the_frame_that_saw_it_and_the_frame_that_lost_it(
         "A1_+X_seen.tif",
     ]
     seen, seen_meta = _read_frame(folder / "A1_+X_seen.tif")
+    assert seen_meta["z_um"] == pytest.approx(2.0)
+    assert _read_frame(folder / "A1_+X_lost.tif")[1]["z_um"] == pytest.approx(2.0)
     assert np.array_equal(seen, first[0])
     assert (seen_meta["well"], seen_meta["side"]) == ("A1", "+X")
     assert (seen_meta["x_um"], seen_meta["y_um"]) == pytest.approx(
@@ -3077,7 +3096,9 @@ class _Z:
     misbehaves only until the camera has taken its first frame: the registration's
     own read comes before it, and ``reads_before_a_frame`` counts that one.
     ``raises`` is raised by such a read, ``reads_as`` replaces what it reads, and
-    ``moves`` counts what the run asked of the drive. It implements the seven
+    ``moves`` counts what the run asked of the drive. ``raises_after_a_frame`` is
+    raised by the reads the loop makes once a frame was taken (m3 §17.9.4), not by
+    the camera's own read inside ``snap``. It implements the seven
     methods of ``ZStage``: ``Microscope.override`` refuses an implementation that
     lacks one (a wrapper that delegates through ``__getattr__`` is refused).
     """
@@ -3089,12 +3110,17 @@ class _Z:
         *,
         raises: BaseException | None = None,
         reads_as: float | None = None,
+        raises_after_a_frame: BaseException | None = None,
+        reads_as_after_a_frame: float | None = None,
     ) -> None:
         self._inner = inner
         self._camera = camera
         self._raises = raises
         self._reads_as = reads_as
+        self._raises_after_a_frame = raises_after_a_frame
+        self._reads_as_after_a_frame = reads_as_after_a_frame
         self.reads_before_a_frame = 0
+        self.reads_after_a_frame = 0
         self.moves = 0
 
     def position_um(self) -> float:
@@ -3104,6 +3130,12 @@ class _Z:
                 raise self._raises
             if self._reads_as is not None:
                 return self._reads_as
+        elif not self._camera.in_snap:
+            self.reads_after_a_frame += 1
+            if self._raises_after_a_frame is not None:
+                raise self._raises_after_a_frame
+            if self._reads_as_after_a_frame is not None:
+                return self._reads_as_after_a_frame
         return self._inner.position_um()
 
     def move_to_um(self, z_um: float, *, keep_autofocus: bool = True) -> float:
@@ -3285,4 +3317,191 @@ def test_a_stand_without_a_focus_drive_records_no_z_and_says_nothing(
 
     assert result.focus_z_um is None
     assert result.assumed == TODAY_ASSUMED
+    assert _warnings(caplog) == []
+
+
+# ------------------------------------- the Z of each wall frame (m3 §17.9.4, #837)
+
+#: What the loop says of a frame whose Z it could not read: a WARNING, never a refusal.
+FRAME_Z_UNREAD_WARNING = (
+    "plate-walls could not read Z for the frame at {where} ({cause}): "
+    "its z_um is not recorded"
+)
+
+
+def _wall_frames(result: PlateResult) -> list[Any]:
+    """Every wall record of the plate, in the order the wells and their sides were measured."""
+    assert result.walls is not None
+    return [wall for fit in result.walls.wells for wall in fit.walls]
+
+
+def _stored_walls(stored: dict[str, Any]) -> list[dict[str, Any]]:
+    """The same records as the run document keeps them: plain dicts, a key left out when it holds nothing."""
+    return [wall for fit in stored["walls"]["wells"] for wall in fit["walls"]]
+
+
+def test_each_wall_frame_records_the_z_it_was_taken_at(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    """The drive's readback right after each frame, in the record and in the saved frame (m3 §17.9.4)."""
+    stand, camera = _on_demo(demo_microscope_with_sample)
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    # The sample's blur grows with |z|: 3.0 µm is 0.3 px, which the walls survive.
+    z = _Z(stand.require(ZStage), camera)
+    z.move_to_um(3.0)
+    z.moves = 0
+    stand.override(ZStage, z)
+
+    result = _result(_run(stand, run_doc, _refs("A1", "H12")))
+
+    frames = _wall_frames(result)
+    assert len(frames) == 8
+    assert [wall.z_um for wall in frames] == pytest.approx([3.0] * 8)
+    stored = _stored(run_doc).result
+    assert stored is not None
+    assert [wall["z_um"] for wall in _stored_walls(stored)] == pytest.approx([3.0] * 8)
+    assert result.walls is not None
+    assert result.walls.folder is not None
+    for wall in frames:
+        _, meta = _read_frame(tmp_path / result.walls.folder / wall.file)
+        assert meta["z_um"] == pytest.approx(3.0)
+    # The registration's own read comes before the first frame, as it did, and
+    # each frame is read once after it; nothing moved Z (FM-88).
+    assert (z.reads_before_a_frame, z.moves) == (1, 0)
+    assert z.reads_after_a_frame == camera.snaps
+
+
+def test_a_wall_frame_whose_z_cannot_be_read_is_recorded_without_it(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Z is not what a wall is found by: a WARNING per frame, the run is ``done``, and the record is as before #837."""
+    stand, camera = _on_demo(demo_microscope_with_sample)
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    z = _Z(
+        stand.require(ZStage),
+        camera,
+        raises_after_a_frame=HardwareError("drive asleep"),
+    )
+    z.move_to_um(3.0)
+    stand.override(ZStage, z)
+
+    with caplog.at_level(logging.WARNING, logger="smc"):
+        record = _run(stand, run_doc, _refs("A1", "H12"))
+
+    result = _result(record)
+    # The registration's focus is read before the first frame: it is still there.
+    assert result.focus_z_um == pytest.approx(3.0)
+    frames = _wall_frames(result)
+    assert [wall.z_um for wall in frames] == [None] * 8
+    stored = _stored(run_doc).result
+    assert stored is not None
+    assert all("z_um" not in wall for wall in _stored_walls(stored))
+    assert result.walls is not None
+    assert result.walls.folder is not None
+    for wall in frames:
+        _, meta = _read_frame(tmp_path / result.walls.folder / wall.file)
+        assert "z_um" in meta
+        assert meta["z_um"] is None
+    warnings = _warnings(caplog)
+    assert warnings[0] == FRAME_Z_UNREAD_WARNING.format(
+        where="A1's +X wall", cause="HardwareError: drive asleep"
+    )
+    # Once per frame, and for no other reason.
+    assert len(warnings) == camera.snaps
+    assert all(" could not read Z for the frame at " in line for line in warnings)
+
+
+@pytest.mark.parametrize(
+    ("reads", "cause"),
+    [(math.nan, "Z read nan µm"), (math.inf, "Z read inf µm")],
+    ids=["nan", "inf"],
+)
+def test_a_z_that_is_not_a_number_after_a_frame_is_not_recorded_either(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    reads: float,
+    cause: str,
+) -> None:
+    """A nan in a record would be written as ``NaN``, and the slot refuses it (FM-32): unknown is ``None``."""
+    stand, camera = _on_demo(demo_microscope_with_sample)
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    z = _Z(stand.require(ZStage), camera, reads_as_after_a_frame=reads)
+    stand.override(ZStage, z)
+
+    with caplog.at_level(logging.WARNING, logger="smc"):
+        result = _result(_run(stand, run_doc, _refs("A1", "H12")))
+
+    assert [wall.z_um for wall in _wall_frames(result)] == [None] * 8
+    assert _warnings(caplog)[0] == FRAME_Z_UNREAD_WARNING.format(
+        where="A1's +X wall", cause=cause
+    )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [MicroscopeHaltedError(), MotionStoppedError("the focus drive was stopped")],
+    ids=["halt", "motion-stopped"],
+)
+def test_a_halt_in_a_wall_frames_z_read_passes(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    fault: Exception,
+) -> None:
+    """A halt or a motion stop is not a Z that could not be read: it ends the run as what it is (FM-64), with the stage's place said."""
+    stand, camera = _on_demo(demo_microscope_with_sample)
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    z = _Z(stand.require(ZStage), camera, raises_after_a_frame=fault)
+    stand.override(ZStage, z)
+
+    with (
+        caplog.at_level(logging.WARNING, logger="smc"),
+        pytest.raises(type(fault)) as info,
+    ):
+        _run(stand, run_doc, _refs("A1", "H12"))
+
+    assert info.value is fault
+    assert _stored(run_doc).status is StageStatus.failed
+    # The first frame was taken, and its Z read raised: nothing else was.
+    assert camera.snaps == 1
+    (line,) = _warnings(caplog)
+    assert line.startswith(
+        "plate-walls stopped at A1's +X wall: the stage is left at ("
+    )
+
+
+def test_a_stand_without_a_focus_drive_saves_its_wall_frames_without_a_z(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No ``ZStage``: no Z to read and nothing to warn about, in the record and in each saved frame."""
+    stand, camera = _on_demo(demo_microscope_with_sample)
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    real_get = stand.get
+    monkeypatch.setattr(
+        stand, "get", lambda wanted: None if wanted is ZStage else real_get(wanted)
+    )
+
+    with caplog.at_level(logging.WARNING, logger="smc"):
+        result = _result(_run(stand, run_doc, _refs("A1", "H12")))
+
+    assert [wall.z_um for wall in _wall_frames(result)] == [None] * 8
+    stored = _stored(run_doc).result
+    assert stored is not None
+    assert all("z_um" not in wall for wall in _stored_walls(stored))
+    assert result.walls is not None
+    assert result.walls.folder is not None
+    for wall in _wall_frames(result):
+        _, meta = _read_frame(tmp_path / result.walls.folder / wall.file)
+        assert meta["z_um"] is None
     assert _warnings(caplog) == []

@@ -319,11 +319,13 @@ def test_the_plastics_minimum_length_is_read_along_the_line_under_a_turned_camer
 
 
 @pytest.mark.parametrize(
-    "shadow",
-    [8_210, 12_700, 15_175],
+    ("shadow", "dark_ratio"),
+    [(8_210, 0.13236), (12_700, 0.0074802), (15_175, 0.0072417)],
     ids=["0.16 of the way", "0.25", "0.30"],
 )
-def test_a_shadow_joined_to_the_wall_is_not_taken_for_it(shadow: int) -> None:
+def test_a_shadow_joined_to_the_wall_is_not_taken_for_it(
+    shadow: int, dark_ratio: float
+) -> None:
     # B5's +X and -X frames at the 4x (#409, §17.1): going outwards the inside
     # (50 000) falls to a shadow joined to the wall (12 700, 0.25 of the way from
     # the plastic; 0.16 to 0.30 measured), which lies below the midpoint, and
@@ -339,11 +341,16 @@ def test_a_shadow_joined_to_the_wall_is_not_taken_for_it(shadow: int) -> None:
     # halfway between the last shadow column and the first plastic one.
     assert edge.points_px[:, 0] == pytest.approx(539.5)
     assert edge.points_px.shape == (8, 2)
-    # The midpoint stays the one that splits the two classes.
+    # The midpoint stays the one that splits the two classes for their count and
+    # the runs (#837).
     assert edge.threshold == pytest.approx(25_125.0)
-    assert edge.dark_ratio == pytest.approx(
-        (240 * shadow + 60 * 250) / 300 / 50_000, rel=1e-3
-    )
+    # The ratio's dark part is what lies under 0.2 of the way from the plastic to the
+    # inside, 250 + 0.2 x 49 750 = 9 950, written out (#837, m3 §17.9.1): the shadow
+    # at 8 210 (0.16) is in it, with the plastic, (240 x 8 210 + 60 x 250) / 300 /
+    # 50 000; at 12 700 and 15 175 it goes with the inside and the plastic is alone,
+    # 250 / ((240 x shadow + 300 x 50 000) / 540). The values are the design's, not
+    # recomputed from the constant, so that this test pins the level too.
+    assert edge.dark_ratio == pytest.approx(dark_ratio, rel=1e-3)
 
 
 def test_a_run_that_never_reaches_the_deep_level_gives_no_point() -> None:

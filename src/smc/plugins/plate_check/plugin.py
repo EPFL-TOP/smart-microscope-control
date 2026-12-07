@@ -35,7 +35,13 @@ from typing import TYPE_CHECKING
 
 from pydantic import Field
 
-from smc.hardware.capabilities import Autofocus, Camera, ObjectiveTurret, XYStage
+from smc.hardware.capabilities import (
+    Autofocus,
+    Camera,
+    ObjectiveTurret,
+    XYStage,
+    ZStage,
+)
 from smc.hardware.profile import MAX_XY_OFFSET_UM
 from smc.plugins.api import PluginParams, RunContext
 from smc.plugins.camera_calibration.plugin import calibration_from
@@ -210,6 +216,7 @@ class PlateCheckPlugin:
             folder=ctx.run_dir / "plate-check" / token if params.save_frames else None,
             folder_text=f"plate-check/{token}" if params.save_frames else None,
             again=AGAIN,
+            z=microscope.get(ZStage),
         )
         assumed = list(setup.assumed)
 
