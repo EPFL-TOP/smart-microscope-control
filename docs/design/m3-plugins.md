@@ -12474,6 +12474,12 @@ class KeptError(Exception):
     def __init__(self, label: str, reason: str) -> None: ...
 
 
+class StandDataError(RuntimeError):
+    value: str
+
+    def __init__(self, value: str) -> None: ...
+
+
 def stand_data_root() -> Path: ...
 def kept_label(kind: str, profile: str, objective: str | None) -> str: ...
 def kept_path(root: Path, kind: str, profile: str, objective: str | None) -> Path: ...
@@ -12492,15 +12498,44 @@ def read_kept(
   account (`docs/ui/service.md`), the expert may run `smc run` as another, and two
   homes are two stores. So the service's `AppEnvironmentExtra` gains
   `SMC_STAND_DATA=C:\smc\stand-data`, and `docs/hardware/microscope-pc-setup.md`
-  says to set it as a machine environment variable on a stand's PC.
+  says to set it as a machine environment variable on a stand's PC. **A value that
+  is not an absolute path, once `~` is expanded, is a `StandDataError`** (a
+  `RuntimeError`, so that the two callers that already catch one for a home the OS
+  cannot name catch it too; `value` is what the variable holds, as typed): a relative
+  path is a different folder for each process, the service's working directory is
+  not the expert's console's, and that is the two-stores failure above again, with
+  the variable set. It is refused, not resolved: resolving would pin it to the
+  working directory of whichever process read it first. (Added by #793; #791
+  returned the relative path as it was.)
 - **Layout.** `<root>/<profile slug>/<kind>@<objective slug>.json`. A slug keeps
-  `[A-Za-z0-9._-]` and turns every other character into `_` (`3-Plan Apo LmbdD0.25
-  40x` gives `3-Plan_Apo_LmbdD0.25_40x`); no objective (no turret) is
-  `no-objective`. The `<kind>@` prefix keeps a file name off Windows' reserved
-  names (`CON`, `NUL`). The record holds the real profile and objective: a record
-  whose `profile`, `kind` or `objective` is not the one asked (two labels with one
-  slug, a file copied by hand) is a `KeptError` (`it is of <profile>,
-  <objective>`), never another stand's calibration.
+  `[A-Za-z0-9._-]` and turns every other character into `_`, then is made one name
+  on every system (#793):
+  - **lower case**: `40x` and `40X` are one file on NTFS and on the default APFS
+    and two on ext4, and the second `keep` replaced the first on the first two
+    only. With the slug in lower case it is one file everywhere, so the second
+    `keep` replaces the first on every system and a test on Linux sees what
+    Windows does; `read_kept` of the first label then refuses the record (`it is of
+    <profile>, 40X`), never uses it. Two turret labels of one stand that differ only
+    in case are one objective to the store: the profile gives its positions
+    distinct names;
+  - **no trailing dot**: Windows strips it from a folder name, so `nikon.` and
+    `nikon` would be one folder; each trailing dot is written `_`. A name of dots
+    only (`..`) is therefore all `_`, and an empty name is `_`;
+  - **no device name**: a slug whose part before its first dot is one of
+    `smc.plugins.scan.algorithm.RESERVED_NAMES` (`CON`, `PRN`, `AUX`, `NUL`,
+    `COM0`..`COM9`, `LPT0`..`LPT9`, any case; `con.txt` is the console too, `COM10`
+    and `CONSOLE` are not) gets a `_` in front: the profile `CON` is the folder
+    `_con`. The `<kind>@` prefix keeps a *file* name off the device names; the
+    profile's folder has none, so the rule is for it.
+
+  `3-Plan Apo LmbdD0.25 40x` gives `3-plan_apo_lmbdd0.25_40x`; no objective (no
+  turret) is `no-objective`. A record written with capitals by #791's code is found
+  where the file system folds case (NTFS, APFS: a stand's PC, the owner's Mac) and
+  is not found where it does not (ext4): there it reads as nothing kept, and an
+  expert measures again; nothing is renamed. The record holds the real profile and
+  objective: a record whose `profile`, `kind` or `objective` is not the one asked
+  (two labels with one slug, a file copied by hand) is a `KeptError` (`it is of
+  <profile>, <objective>`), never another stand's calibration.
 - **`kept_label`** is `kept:<profile>/<objective or "no objective">`: what a reuse
   names in `reused_from` and in its `assumed` line, a key and not a path (FM-50: an
   absolute path names a user's folder, and the run document leaves the PC).
@@ -12508,8 +12543,8 @@ def read_kept(
   `smc.run.files.write_atomically(path, data)` (FM-38, FM-24: a temporary in the
   same folder, then `os.replace`, retried on `PermissionError`; parents made) and
   returns the path. It replaces the record of the same kind, profile and objective:
-  **the store keeps the latest measurement only** (§30.9). Raises
-  `AtomicWriteError` (an `OSError`).
+  **the store keeps the latest measurement only**, and the plugin does not offer
+  it one that fits poorly (§30.5, §30.9). Raises `AtomicWriteError` (an `OSError`).
 - **`read_kept`** returns `None` when the file does not exist. A file that cannot
   be read (`OSError`), is not UTF-8, is not JSON, does not validate as a
   `KeptRecord` (a naive `measured_utc` included, FM-125), or names another
@@ -12583,8 +12618,12 @@ def drift(
   the content moves against the stage). A matrix whose determinant is not over
   `_MIN_DETERMINANT` in absolute value is a `ValueError`.
 - **`check_window_px`** is `max(2 * PEAK_SEPARATION_PX, ceil(CHECK_WINDOW_SHARE *
-  hypot(*expected_px)))`: 20 px on the demo's 96-px probe (5 % is 5 px there), 15
-  px on a 300-px probe; a turn of about 3° or more lands outside it.
+  hypot(*expected_px)))`: 20 px on the demo's 96-px probe (5 % is 5 px there) and
+  on the Ti2-E's 300-px one (5 % is 15 px there, under the 20), 5 % of a probe
+  longer than 400 px. A turn lands outside it from about 3° up (3.8° on a 300-px
+  probe, 12° on a 96-px one: the content moves `2 L sin(turn / 2)`). The first
+  text said 15 px on a 300-px probe, which its own formula does not give; the code
+  and its docstring always said 20 (#793).
 - **`measure_shift_near`** is `measure_shift_away_from_zero`'s correlation (the same
   checks of the frames, normalisation, zeroed cells within `exclude_px` of zero
   shift, refinement at `UPSAMPLE` and `response`), with the integer peak taken
@@ -12623,15 +12662,29 @@ A `model_validator(mode="after")` refuses `from_run_doc` with `from_kept`:
 before anything is written. `reuses_from` does not change: `from_kept` names no
 document.
 
-**A measurement that succeeds is kept.** Once the result is built (never in a dry
-run, which cannot measure, and never for a reuse of either kind), `run` calls
+**A measurement that succeeds and fits is kept.** Once the result is built (never in
+a dry run, which cannot measure, and never for a reuse of either kind), `run` calls
 `keep` with `KeptRecord(kind="camera-calibration", profile=<profile name>,
 objective=<result.objective>, measured_utc=<now, UTC, microseconds dropped>,
 run_doc=ctx.run_doc.as_posix(), result=result.model_dump(mode="json"))`. An
 `OSError` from it does not fail the run (FM-34, FM-108: the measurement is the
 result): a WARNING names the store's file and the error, and the result is rebuilt
 (`model_validate`) with one more `assumed` line, last: `not kept for the stand
-(<strerror, else the error's class name>): a from_kept will not find it`.
+(<strerror, else the error's class name>): a from_kept will not find it`. A
+`StandDataError` (§30.2) is such a failure too, its `<...>` being `SMC_STAND_DATA is
+a relative path`.
+
+**A measurement that fits poorly is not offered to `keep`** (#793, §30.9). Before
+anything of the store is touched, `precision_reasons_of(result)` (new, public: the
+measurement's `precision_reasons` on a `Fit` rebuilt from the result's matrix,
+pixel size, rotation, mirror and residual, with `result.step_um` and
+`result.image_shape_px`) is read; when it is not empty, an INFO `the camera
+calibration was not kept for the stand: it fits poorly (<reasons, "; " apart>)` is
+logged and the result is rebuilt (`model_validate`) with one more `assumed` line,
+last: `not kept for the stand: it fits poorly, so the calibration kept before, if
+any, stands`. The precision line the measurement wrote stays first, where the
+page's strip reads it (FM-205). Tests that assert the exact `assumed` of a
+measurement with a precision line gain that line.
 
 **`from_kept=true`**, in this order. Each refusal is a `PluginRunError` of
 `camera-calibration` whose text ends with **one next action**; `<obj>` is the
@@ -12642,7 +12695,19 @@ objective in place (`no objective` without a turret), `<label>` is `kept_label`,
    `None`: `no camera calibration is kept for <profile> at <obj>: an expert runs
    camera-calibration there, on a field with cells`. A `KeptError`, or a result that
    does not validate as `CameraCalibration`: `the kept calibration at <obj> cannot
-   be read (<reason>): an expert redoes it`.
+   be read (<reason>): an expert redoes it`. So is a kept step over 2000 µm
+   (`its step of <step:g> µm is over 2000 µm`) and, from #793, **a kept matrix that
+   cannot be inverted** (`expected_shift_px` of it raises: a hand-edited record
+   whose determinant is not over `_MIN_DETERMINANT`): `its matrix cannot be
+   inverted, determinant <det:.3g>`, judged by calling `expected_shift_px` on the
+   matrix and not by a second copy of its test, before anything moves and in a dry
+   run too. #791 let the check turn that `ValueError` into a shift of `(0, 0)`, and
+   the refusal read `probes 0 px, too short ... a longer step_um`, which a longer
+   step cannot cure; `_check_on_the_plate` no longer catches it, since step 1 has
+   judged the matrix. The folder of the store is read here too: a `StandDataError`
+   is `the stand's store is the relative path "<value, 40 characters at most>": set
+   SMC_STAND_DATA to a full path and run again`, a home the OS cannot name is the
+   text of #791, unchanged.
 2. The frame shape: `the kept calibration at <obj> is of a <kept h> x <kept w>
    frame, the camera gives <h> x <w>: an expert redoes it at this binning`.
 3. The age, against `datetime.now(timezone.utc)`. Dated more than 60 s after it:
@@ -12713,9 +12778,20 @@ issues, #772 or #773, merges second writes that line.
 - `tests/test_camera_calibration_kept_demo.py` (new): §30.5 on
   `demo_microscope_with_sample`; the sparse field is #625's still background, in a
   small camera class of the module's own.
+- #793 adds to the store's and the plugin's modules: two labels that differ only in
+  case are one file (the test of it passes on Linux because the slug is lower case,
+  not because the file system folds it), a trailing dot, a device name (a record of
+  the profile `CON` is written and read back, which Windows' jobs run for real), a
+  relative `SMC_STAND_DATA` (a refusal, with no folder made in the working
+  directory), a measurement that fits poorly (not kept, and the previous record is
+  byte for byte as it was), and a kept matrix that cannot be inverted (a refusal
+  that names the matrix, with no move). `/ui-check`'s script keeps its children's
+  store in its own work folder (`scripts/dev/ui_snap.py`).
 
 **Failure modes**: FM-21, FM-24, FM-34, FM-38, FM-50, FM-64, FM-78, FM-85, FM-88,
-FM-108, FM-120, FM-125, FM-128, FM-205, FM-222, FM-269, FM-288.
+FM-108, FM-120, FM-125, FM-128, FM-205, FM-222, FM-269, FM-288; from #793 FM-293
+for the script (a tool that runs the real code writes in the real store as a
+test did).
 
 ### 30.8 Not verified (for the owner)
 
@@ -12732,6 +12808,43 @@ A history of kept measurements (the drift over months), a command that lists wha
 is kept, the bench's Stand screen offering the kept calibration, and the tool's
 display of its age (#782) are later issues. A calibration that finds its own field
 is #774 (§32).
+
+**A measurement that fits poorly is not kept** (#793; the choice of the owner, who
+decides it by merging this section). The store holds one record per kind, stand and
+objective, the latest, and #791 kept every measurement that succeeded, a
+measurement with a precision line (`step of 20 µm fits poorly (20 px, under a tenth
+of the 384 px frame)`) included: an expert's quick probe of a short step replaced a
+good record, and the next `from_kept` was refused as too short to check. The rule:
+
+- A measurement for which `precision_reasons` gives a reason (the probe under a tenth
+  of the frame, or a residual over its share of the step) is **not offered to the
+  store**: the record kept before, if any, stays byte for byte as it was. The
+  algorithm's own words for those reasons are that they are "reasons to measure
+  again" (`precision_reasons`); the stand's default is not a calibration its
+  measurer said to redo. The run's own result is still that measurement.
+- The judgement is the measurement's, not a second one: it is recomputed from the
+  result's own numbers (`pixel_size_um`, `residual_um`, `step_um`,
+  `image_shape_px`) by the function `precision_reasons` already is, so the line
+  `_measure_here` wrote and the decision to keep cannot differ.
+- **A shorter step is no criterion of its own**: a step under a tenth of the frame
+  is already a precision reason, and a shorter step that fits is a good measurement
+  that may replace a longer one (the newest of two that fit is kept, as before).
+  Nothing is compared with the kept record, so the keep reads nothing and has no
+  race.
+- Nothing kept and a measurement that fits poorly: nothing is kept, and a
+  `from_kept` is refused as `no camera calibration is kept ...: an expert runs
+  camera-calibration there`, which is the next action the precision line already
+  points to (`run again with step_um=...`).
+
+Three other ways were weighed and not taken: **keep the latest whatever it says**
+(#791: a quick probe destroys the stand's good calibration, and the stand's default
+is whichever expert measured last); **keep it beside the good one** (two records
+per objective, which §30.2's layout, `read_kept` and the age limit have no place
+for, and a new rule for which of the two a reuse reads); **replace a record only
+when the kept one fits poorly too, or none is kept** (it makes a poor calibration
+the stand's default when nothing better is kept, and the check on the plate then
+compares the camera with it). If the owner prefers the last, the change is one read
+of the store before the keep, and the second bullet stands.
 
 ## 31. Where each field's time goes in the scan (#778)
 
