@@ -7068,6 +7068,69 @@ FM-73, FM-74, FM-107, FM-142 (Z is a readback, as XY is), FM-222.
   run and give no point (no sample below `deep`): a refusal, not a wrong
   centre. Nothing at the 4× was measured with a dim inside.
 
+### 17.10 The walls at any magnification (#846)
+
+Fixed by #846's plan (design session, 2026-12-07). The recipe registers the plate at the stand's
+lowest-magnification objective that is calibrated (m5 §28.11): the 4× on the Ti2-E once its camera
+calibration is kept, the 10× elsewhere. This section says why `plate-walls` needs no change of its own
+for that, and fixes the test that keeps it so.
+
+#### 17.10.1 What was measured (2026-12-07, planning #846)
+
+On `main` `a136aea`, with a throwaway test beside `tests/test_plate_walls_demo.py` (the 96-well
+`PlateSample`, the camera turned 30° and mirrored, A1, H12 and H1 at their rough references,
+`camera-calibration` first on the same run document):
+
+| pixel size | frame | frames taken | worst centre error | residual |
+|---|---|---|---|---|
+| 0.65 µm | 384 × 512 | 42 | 0.020 µm | 0.013 µm |
+| 1.625 µm | 384 × 512 | 24 | 0.047 µm | 0.032 µm |
+| 1.583 µm (0.65 × 2.739 / 1.124, the Ti2-E's 4× to 10×) | 384 × 512 | 26 | 0.042 µm | 0.033 µm |
+| 0.65 µm | 1200 × 1200 | 24 | 0.011 µm | 0.007 µm |
+| 1.625 µm | 1200 × 1200 | 24 | 0.022 µm | 0.012 µm |
+
+And on `demo-sample` with a profile that gives the demo turret's `Objective-2` a pixel size of 2.5 µm
+(the demo's 10× reads 1.0 µm, from the demo configuration's own pixel size, not the profile's 0.65):
+`camera-calibration` there measured 2.500 µm and kept it; `from_kept=true` reused it; `plate-walls` with
+no `refs` chose its wells from the holder's estimate and registered the plate in 24 frames, 0.89 s,
+residual 0.003 µm, `PlateResult.objective == "Objective-2"`, `walls.pixel_size_um` 2.500.
+
+#### 17.10.2 Decisions
+
+- **D1. Every bound that is a length on the plate is in µm or a fraction already; the two in pixels
+  describe the line's sampling and stay.** In µm or a fraction: the search (`DEFAULT_SEARCH_FRACTION` of
+  the radius, `search_um` in µm), the walk's step (`STEP_FRACTION` of the frame's smaller side, times the
+  calibration's pixel size), `MIN_PLASTIC_UM`, the circle's `MAX_RMS_FRACTION`, the fit's floor
+  (`2.0 × pixel_size_um`), `max_residual_um`, the plate fit's `DIAMETER_TOLERANCE` and
+  `SCALE_TOLERANCE`, `check_frame`'s field against the well's diameter. In pixels: `BAND_PX` (a line is
+  the mean of 8 rows: the noise of a line, a property of the camera's samples) and `SHOULDER_PX`
+  (`2 × BAND_PX`: a wall crossing a band at 45° spreads its fall over the band's width, in the same
+  samples). Neither is a length of the plate, and the meniscus rule they serve was measured at the 4×
+  (B5, #409, §17.1). `MIN_FRAME_SIDE_PX` is the camera's frame, not the plate.
+  - Not chosen: *`BAND_PX` in µm*: at the 4× a band of 9 µm would be 3 rows, and a line's noise would
+    rise by the root of 8/3 for no gain in where the wall is.
+- **D2. At the 4× `MIN_PLASTIC_UM` takes effect.** At the 10× on the Ti2-E (1200 px at 1.124 µm) a line
+  is 1 349 µm long, under 1 400, so only a run that reaches the line's end is the plastic; at the 4×
+  (3 287 µm) a run of 1 400 µm inside the frame is too. Its value is the 4×'s own (a meniscus shadow of
+  972 µm at most, B5) and stays; §17.9.6's item is the case left to measure.
+- **D3. The result names the objective and the pixel size it used**, as it does today:
+  `PlateResult.objective` (the turret's label) and `walls.pixel_size_um` (the calibration's, measured: the
+  plugin refuses without a `camera-calibration` of the objective in place, `check_calibration`). A
+  calibration reused from the stand's store says so in its own record (`from_kept`, §30). No new field.
+
+#### 17.10.3 Tests
+
+- `tests/test_plate_walls_magnification_demo.py` (new): the same plate and the same rough references
+  registered at 0.65 µm and at 1.625 µm per pixel on a 384 × 512 frame, the camera turned 30° and
+  mirrored as in `test_plate_walls_demo.py` (a `SampleCamera` built at each size on
+  `demo_microscope_with_sample`, as 17.10.1's measurement did; that module's `_Camera` fixes 0.65 µm):
+  each centre within 1.0 µm of the plate's truth at both sizes, `walls.pixel_size_um` within 3 % of the
+  size rendered, and fewer frames at the larger size than at the smaller. The expected centres come from
+  the plate's geometry (`_truth`), never from a result (FM-124).
+
+**Not verified (for the owner)**: real walls at the Ti2-E's 4×, with the condenser where the 10× leaves
+it (m5 §28.11 D9), and §17.9.6's dim inside at the 4×.
+
 ## 18. The plate in another objective's frame (#340)
 
 A plate registered with the 4× or the 10× is scanned with the 40×. The
