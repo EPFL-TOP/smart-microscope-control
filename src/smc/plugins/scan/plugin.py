@@ -341,6 +341,17 @@ class ScanParams(PluginParams):
             "checks none."
         ),
     )
+    unanchored: Literal["skip", "ask"] = Field(
+        "skip",
+        description=(
+            "cell_focus=map: what a well no anchor sweep found a peak in gets, "
+            "outside the well the operator focused in. skip leaves it out of the "
+            "scan; ask anchors every well before the first field, and ends the scan "
+            "asking the operator to focus by eye in the first such well: run scan "
+            "--resume with the stage there, and that focus anchors it (m3 "
+            "§21.12.8)."
+        ),
+    )
 
     @model_validator(mode="after")
     def _a_sweep_with_planes(self) -> ScanParams:
@@ -358,6 +369,8 @@ class ScanParams(PluginParams):
             raise ValueError("focus_map is read only with cell_focus=map")
         if self.map_check_every > 0 and self.cell_focus != "map":
             raise ValueError("map_check_every is read only with cell_focus=map")
+        if self.unanchored == "ask" and self.cell_focus != "map":
+            raise ValueError("unanchored is read only with cell_focus=map")
         return self
 
 

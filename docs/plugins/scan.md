@@ -47,6 +47,7 @@ smc run scan -p <profile> --run-doc run.json --dry-run
 | `focus_score` | `brenner` | `brenner`, `normalized-variance`, `gradient-energy` or `laplacian-variance`. `focus_step_um` and `focus_score` are chosen, not measured. |
 | `focus_map` | none | `cell_focus=map` only, and required by it: a **copy** of the run document whose `scan` was taken with the autofocus locked on this registration of the plate (the 10× scan the fields were planned from). Never the run document this run writes: that one is refused before anything is written. |
 | `map_check_every` | 0 | `cell_focus=map` only: a field whose index in its well is a multiple of this also sweeps around the map's Z, and its frame stays at the map's Z (0 to 100 000; 0 checks none). |
+| `unanchored` | `skip` | `cell_focus=map` only: a well where no anchor sweep found a peak, outside the well you focused in. `skip` leaves it out of the scan; `ask` anchors every well before the first field and ends the scan asking you to focus by eye in the first such well, then `--resume` takes that focus as its anchor ([below](#a-well-no-sweep-anchored-unanchoredask)). |
 
 ## What is checked before anything moves
 
