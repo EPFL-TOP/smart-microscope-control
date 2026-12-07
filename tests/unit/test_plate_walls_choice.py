@@ -501,6 +501,21 @@ def test_a_failure_whose_wells_were_all_passed_over_for_their_size_names_the_pla
         assert second[0].isupper()
 
 
+def test_the_size_line_names_the_plate_and_the_diameter_it_is_given() -> None:
+    # A second plate, so that neither the name nor the diameter can be the 96-well's by
+    # accident: the 24-well's nominal well is 15.6 mm (twice a radius of 7 800 µm).
+    passed = [(f"B{k}", size_why(12000.0)) for k in range(2, 5)]
+
+    first, _ = failure_reason(
+        0, passed, search_um=3900.0, plate="24-well", diameter_um=15600.0
+    ).split("\n")
+
+    assert first == (
+        "no registration: 0 of 2 wells measured, 3 passed over for a size off the "
+        "24-well plate's 15600 µm: check the plate type, then run again."
+    )
+
+
 def test_a_failure_with_one_other_reason_keeps_the_light_and_the_holder() -> None:
     # Four wells passed over for their size and one for no wall: a mix is not the plate's
     # type alone, and "check the plate type" would hide the light (§33 D11).

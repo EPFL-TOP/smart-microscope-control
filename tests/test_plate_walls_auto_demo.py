@@ -1157,6 +1157,49 @@ def test_a_well_of_another_size_is_passed_over_and_named_in_the_failure(
     )
 
 
+def test_the_size_failure_names_the_plate_it_was_given_and_that_plates_well(
+    holder_stand: Stand, tmp_path: Path
+) -> None:
+    """The plate and the nominal well of line 1 are the run's own, not the 96-well's: a 48-well (11.1 mm wells, 13 mm pitch) under a sample whose wells are 8.0 mm across."""
+    # By hand: the 48-well is 6 rows by 8 columns, its grid centred on the holder (the origin),
+    # so A1 is 3.5 columns left and 2.5 rows above it: (-45 500, 32 500) µm. Its wall lies
+    # 4 000 µm from a centre, 1 550 µm inside the nominal 5 550 µm and within a search of
+    # 2 000 µm, so each well is measured, at 8 000 µm: 28 % under 11 100 µm.
+    narrow = PlateSample(
+        useq.WellPlate(
+            name="narrow-48",
+            rows=6,
+            columns=8,
+            well_spacing=(13.0, 13.0),
+            well_size=(8.0, 8.0),
+            circular_wells=True,
+        ),
+        (-45500.0, 32500.0),
+        0.0,
+        seed=11,
+    )
+    stand, camera, _ = holder_stand(narrow)
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+
+    # Two wells asked and no spare: the two tries are all there is, and the walks are long.
+    refused = _refusal(
+        stand,
+        run_doc,
+        plate="48-well",
+        search_um=2000.0,
+        wells_to_measure=2,
+        spare_wells=0,
+    )
+
+    first, second = refused.reason.split("\n")
+    assert first == (
+        "no registration: 0 of 2 wells measured, 2 passed over for a size off the "
+        "48-well plate's 11100 µm: check the plate type, then run again."
+    )
+    assert "measures 8000 µm across" in second
+
+
 def test_a_circle_that_does_not_hold_is_passed_over_and_named_in_the_failure(
     holder_stand: Stand, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
