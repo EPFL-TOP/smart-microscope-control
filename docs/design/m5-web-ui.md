@@ -10858,6 +10858,176 @@ FM-205 (the question's length, and the scan's refusal with the thing to do first
 **Not verified (for the owner)**: at the Ti2-E, a sparse well at the 40×: the question, the drive to the well,
 the operator's focus, and the well's frames in focus.
 
+### 28.10 A restart of the focus map's step (#814)
+
+Fixed by #814's plan (design session, 2026-12-07). Two ways a restart of version 3's `map` step left the operator
+with no way through the recipe's button: a 10× scan that ended `done` and kept no map, and a 10× scan stopped by
+STOP. Version 4 locks the autofocus at the head of `map` (so the `lock-register` step goes into it), and lets a
+`Run` that the step's own check refused run again on the next click. The same rule ends the first item of #800
+(`calibrate-register` refused by its check on a record the step made).
+
+#### 28.10.1 What is known (2026-12-07, planning #814)
+
+On `main` `3746026`, read in the code and measured on `demo-sample` with a throwaway test beside
+`tests/test_recipe_demo.py` (B2 and B3 clicked, the operator's lock at the 10×, the version-3 recipe):
+
+- **A `done` map scan with no kept copy blocks every click** (measured). With `write_atomically` refusing the
+  copy (`PermissionError`, FM-296), the step ends `failed` on `No focus map kept yet: …`; the cause taken away, the
+  next click answers `Field layout: already done`, `Scan: already done` and fails on the same words: `_made_by_step`
+  takes the step's own `done` records (FM-236) and the check refuses the same facts again. The way out was a scan
+  from the bench. A scan with no `locked` frame (FM-154) is the same: `_keep_focus_map` keeps nothing and says
+  nothing, and the step's text told the operator to scan from the bench.
+- **A map scan stopped by STOP leaves the autofocus off** (measured: `engaged False, locked False` after STOP;
+  `Microscope.stop()` switches it off before the stages, m2 §13). The record is `stopped` with a checkpoint. A
+  click before *Resume* is refused with `Scan: Press Resume (top right) first: the stand is halted.`; after
+  *Resume*, the resumed scan refuses: `autofocus=required, and the autofocus is off: engage PFS on the stand and
+  let it lock on the sample before the scan`. A lock by hand then lets the next click continue the scan.
+- **A STOP does not forget the offsets seen locked** (read in the code: the backend's `_seen` grows on a lock read
+  and drops only an offset that drove Z out of bounds; `stop()` and `resume()` do not touch it). So the layer's
+  engage after a STOP and a *Resume* is accepted at the offset the operator locked at `focus-register`, with no
+  operator action.
+- **A resumed scan switches the autofocus off before its first well too** (read in the code: `_switch_off_at_wall`
+  runs at the head of every well group, the first group of a resume included): a lock made in the first well clicked
+  never crosses a wall into the well the scan continues in (FM-223).
+- **Every other step's check is its slot's usability**, which `_made_by_step` already requires of a record it
+  takes, except three: `calibrate-register` (the objective), `map` (the kept copy) and `scan` (the cells, which
+  run again on their own path when they did not end; the 40× scan is not run again for them).
+- **The prototype, measured** (version 4 as below, the flag read in `_recipe_scan` only): the stopped map scan
+  continues on the click after *Resume* with no lock by hand, and the click before *Resume* stops at `map` on
+  `Go to failed: the microscope was stopped; press Resume to continue`; the scan whose copy was refused is scanned
+  again on the next click, a new attempt, and the recipe goes on to the ask at the 40×. Of the recipe's tests
+  (`test_recipe_*.py`, `test_plate_page_recipe*.py`), the eight that failed name `lock-register`, the fifteen
+  steps (`Step 1 of 15` included), `map`'s two actions or `asks` as `Run`'s last field; ruff and mypy passed.
+
+#### 28.10.2 Decisions
+
+- **D20. Version 4 of `PLATE_TO_NIS`: `map` locks before it scans.** `map`'s actions are `GoTo()`, `Engage()`,
+  `Run("scan-plan", _map_pairs)`, `Run("scan", _map_scan_pairs, rerun_unless_closed=True)`; the `lock-register`
+  step goes. Fourteen steps: `stand`, `plate-on`, `register-objective`, `focus-register`, `calibrate-register`,
+  `register`, `map`, `scan-objective`, `focus-scan`, `calibrate-scan`, `lay-out`, `scan`, `results`, `export`. A
+  restart of `map` runs again from its `GoTo` (D6): the stage goes to the first well clicked and the layer locks
+  there at the offset the operator's lock made seen, whatever left the autofocus off (a STOP, a failed check, a
+  lock lost in the wells); a scan the step had begun then resumes under that lock (FM-172), and the scan switches
+  it off before its first well (FM-223). An engage refused or not locked ends `map` with D13's words, unchanged;
+  the step's title is `map`'s. `NO_LOCK` and `_locked` go; `RecipeFacts.autofocus_locked` stays (a recipe's check
+  may read it; none does in version 4).
+  - Not chosen: *keep `lock-register` and add `GoTo`, `Engage` to `map` as well*: two locks in a row on every
+    run, and two steps that end on the same lock.
+  - Not chosen: *run `lock-register` again when `map` restarts after a STOP*: a restart that reaches back into the
+    step before is not D6's (a step restarts from its own first action), and the recipe stays data (D1).
+  - Not chosen: *an `Engage` with no `GoTo`*: after a STOP the stage stands where the scan stopped, between two
+    wells as likely as in one, and a lock over a wall follows its reference to another plane (FM-223).
+  - Not chosen: *the scan engages on a resume by itself*: `autofocus=required` is the operator's promise that the
+    lock is on, checked before the first move (m3 §5.7); the recipe holds the place where the lock was made.
+- **D21. A `Run` may run again when its step's own check refuses what it made.** `Run.rerun_unless_closed`
+  (default `False`): a record the step made (`_made_by_step`) is taken only when `step.closed` passes on the facts
+  read before the action; otherwise the plugin runs again, a new attempt (a `done` record has no checkpoint, so
+  nothing is resumed and nothing reachable is discarded, FM-172). It is set on two `Run`s: `map`'s scan, and
+  `calibrate-register`'s `camera-calibration` (#800, item 1: a calibration of another objective than
+  `<register>`, after the turret was turned during the 10×'s focus, is measured again once the turret is back).
+  The checkpoint guard (`_recipe_drops_a_checkpoint`, FM-236) applies the same rule as the run: a `Run` that will
+  run again is the tool the recipe goes on with (FM-297).
+  - A check that passes at the restart takes the record and runs nothing: a copy of the map put in place by hand
+    (the temporary beside the file, renamed as the scan's line says) closes the step on the next click.
+  - Not chosen: *every `Run` runs again after a failed check*: the 40× scan's check fails on `cells`, and a
+    restart would scan the wells again for a count. Every other step's check is its slot's usability (28.10.1),
+    which a record taken already passes, so the flag would change nothing there.
+  - Not chosen: *keep the map again from the run document* (a second copy, with no scan): it does nothing for a
+    scan with no locked frame, and the copy would be of a document the timeline has written to since.
+- **D22. The `map` step's failure says what the next click does.** The facts' `focus_map_problem`, when the run
+  document's last scan is `done` at `<register>` and the kept copy is not that scan (none, or an older one):
+  `MAP_NO_LOCKED_FRAME` when the scan holds no frame that names the plate's bottom (`_holds_a_locked_frame`,
+  FM-154), else `MAP_NOT_COPIED` (FM-296); they replace version 3's `older scan` text and, in these two cases,
+  `FOCUS_MAP_NONE` (whose words send the operator to the bench). The step's `closed` (`_mapped`, not a dry run)
+  ends every problem with `MAP_AGAIN`. Measured with the Ti2-E's `2-Plan Fluor 10x` and `B12`: at most 189
+  characters, 250 with the strip's prefix (`Run the recipe stopped at The focus map at 2-Plan Fluor 10x:` and a
+  space), under the timeline's cut of 600 (§28.3).
+- **D23. A click on a halted stand** is unchanged in kind: `map` stops at its `GoTo` with the layer's words in the
+  page's (`Go to failed: the microscope was stopped; press Resume to continue`, measured), and the click after
+  *Resume* runs the step again from its `GoTo`.
+- **D24. A timeline of version 1, 2 or 3 is another recipe's** (D15): a document whose recipe stopped in version 3
+  is finished on the bench, or the recipe starts again in a new run document.
+
+#### 28.10.3 Interface
+
+`smc/recipes/shape.py`:
+
+```python
+@dataclass(frozen=True, slots=True)
+class Run:  # gains, last
+    # m5 §28.10 D21: a record the step made is taken only when the step's check passes
+    rerun_unless_closed: bool = False
+```
+
+`smc/recipes/plate_to_nis.py`: `version=4`; the fourteen steps of D20; `calibrate-register`'s
+`Run("camera-calibration", _from_kept, rerun_unless_closed=True)`; `NO_LOCK` and `_locked` removed;
+
+```python
+MAP_AGAIN = (
+    "press Run the recipe to lock the autofocus in {well} and scan the wells again"
+)
+```
+
+and `_mapped(facts)`: in a dry run `facts.unusable("scan")` (unchanged); else `None` when
+`facts.focus_map_problem` is `None`, otherwise the problem without a final full stop, a semicolon, a space and
+`MAP_AGAIN.format(well=_well(facts))`.
+
+`smc/ui/guide.py`, beside `FOCUS_MAP_NONE`:
+
+```python
+MAP_NO_LOCKED_FRAME = "the scan at {register} took no frame with the autofocus locked, so it is no focus map"
+MAP_NOT_COPIED = (
+    "the scan at {register} could not be kept as {file}: close any program that holds "
+    "that file open"
+)
+```
+
+`smc/ui/session.py`'s `StandSession`:
+
+- `_focus_map_problem(register, doc)`, in this order: `last = doc.provider("scan")`, `ours` when `last` is
+  `done` and its result's `objective` is `register`; `ours` and not `_holds_a_locked_frame(last)` gives
+  `MAP_NO_LOCKED_FRAME`; no kept copy gives `MAP_NOT_COPIED` when `ours`, else `FOCUS_MAP_NONE`; a copy with a
+  `problem`, or of another objective, gives version 3's texts; `ours` and a copy whose `scanned_utc` is not
+  `last.finished_utc` gives `MAP_NOT_COPIED`; else `None`. `{register}` is `register` or `the registration
+  objective`, `{file}` is `self.focus_map_path.name`.
+- `_keeps_what_it_made(plugin, step, action, facts, timeline) -> bool`: `_made_by_step(plugin, step.key,
+  timeline)`, and, for an `action` with `rerun_unless_closed`, `facts` is not `None` and `step.closed(facts)` is
+  `None`. `_recipe_run` asks it in place of `_made_by_step` for the plugin; `_recipe_scan` (which now takes the
+  `facts`) for the scan, `cells` keeping `_made_by_step`; `_recipe_drops_a_checkpoint` for each `Run`'s plugin of
+  the start step, with the facts read once (`_recipe_facts()`, a `str` read as `None`: the tool will run) and only
+  when that step holds a `Run` with the flag.
+
+#### 28.10.4 Tests
+
+- `tests/unit/test_recipe_plate_to_nis.py` (edit): `version == 4`; the fourteen keys in order; `map`'s actions
+  (`GoTo`, `Engage`, the two `Run`s, only the scan flagged); the two flagged `Run`s of the whole recipe;
+  `_mapped` ends a problem with `MAP_AGAIN` for the first well clicked and reads `scan` in a dry run; the lengths of
+  D22.
+- `tests/unit/test_recipe_shape.py` (edit): `rerun_unless_closed` is `Run`'s last field and `False` by default.
+- `tests/unit/test_plate_page_recipe.py` (edit, stub plugins): a flagged `Run` the step made is run again when the
+  step's check still refuses it, and taken when the check passes at the restart; an unflagged one is taken; a
+  flagged scan runs again afresh (`resume=False`); the checkpoint guard refuses a click whose flagged `Run` will run
+  again over a stage it would put out of date, and lets it pass when the check passes; the facts' texts of D22.
+- `tests/unit/test_plate_page_recipe_view.py` (edit): `Step 1 of 14`.
+- `tests/test_recipe_demo.py` (edit): version 4 and fourteen steps in the walk; the operator who did not lock
+  stops at `map`; the dry run's steps; a map scan whose copy is refused, then allowed: the next click scans again
+  (a new attempt) and reaches the ask at the 40×, with the kept map that attempt's; a STOP in the map scan's second
+  well: the click before *Resume* says to press it, the click after it continues the scan with no lock by hand and
+  reaches the ask at the 40×, every frame of the kept map `locked`.
+
+**Failure modes**: FM-12, FM-64, FM-70, FM-118 (the engage in the first well, where the operator locked), FM-154,
+FM-172, FM-205, FM-223, FM-236, FM-296, FM-297, and a new entry for the shape both issues share: a restart that
+takes what the step made when the step's own check refused it.
+
+#### 28.10.5 What this does not do
+
+- It does not decide whether a restart that runs a `Run` again asks first: the next click is the operator's.
+- It does not word `calibrate-register`'s check (#800), make the button wait for *Resume*, or keep the cause of a
+  copy not written in the run document (the scan's line holds it, the timeline's `ended` of the scan too).
+
+**Not verified (for the owner)**: at the Ti2-E, a STOP in the map's 10× scan, *Resume* and the next click: the lock
+in the first well clicked at the operator's offset, and the scan continued under it.
+
 ## 29. The stand session out of the page's controller (#780)
 
 Fixed by #780's plan (design session, 2026-12-04). ADR-0012 (*One process, one stand session*) takes the
