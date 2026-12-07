@@ -19,8 +19,8 @@ from smc.plugins.slots import FieldTiming, ScanFrame, ScanResult
 from smc.recipes import timeline_summary
 from smc.run import (
     RecipeEvent,
-    RunDocument,
     RecipeTimeline,
+    RunDocument,
     StageRecord,
     StageStatus,
     append_recipe_event,
