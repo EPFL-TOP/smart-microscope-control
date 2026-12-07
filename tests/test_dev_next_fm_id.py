@@ -60,6 +60,13 @@ def test_a_definition_id_that_appears_twice_is_reported(fm) -> None:
     assert fm.duplicate_ids(text) == [276, 277]
 
 
+def test_the_repeated_ids_come_back_in_numeric_order(fm) -> None:
+    # A set of small ints iterates out of order ({7, 8} gives [8, 7]), so a list built
+    # from one without `sorted` is caught only by ids chosen for it.
+    text = "- **FM-8 A**\n- **FM-7 B**\n- **FM-8 C**\n- **FM-7 D**\n"
+    assert fm.duplicate_ids(text) == [7, 8]
+
+
 def test_a_mention_of_an_id_is_not_a_second_definition(fm) -> None:
     text = "- **FM-9 A** text, see FM-10\n- **FM-10 B** text, after FM-9 and FM-9\n"
     assert fm.duplicate_ids(text) == []
@@ -86,6 +93,10 @@ def test_no_failure_mode_id_is_defined_twice_in_the_checklist(fm) -> None:
         encoding="utf-8"
     )
     assert fm.duplicate_ids(on_disk) == []
+    # The check is vacuous if the entries' shape stops matching its pattern (a `*`
+    # bullet, two spaces): every bullet that opens with a bold FM id is seen by it.
+    bullets = re.findall(r"^\s*[-*+]\s+\*\*FM-\d+", on_disk, re.MULTILINE)
+    assert len(bullets) == len(fm._ID.findall(on_disk)) > 0
 
 
 @pytest.mark.skipif(
