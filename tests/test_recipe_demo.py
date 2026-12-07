@@ -268,9 +268,12 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
     assert script.main([str(page.run_doc)]) == 0
     printed = capsys.readouterr().out.splitlines()
     assert printed[0] == "recipe plate-to-nis v4"
-    rows = [line for line in printed[2:-1] if not line.startswith(" ")]
+    rows = [line for line in printed[2:-2] if not line.startswith(" ")]
     assert [line.split()[0] for line in rows] == [s.key for s in PLATE_TO_NIS.steps]
-    assert printed[-1].endswith(" min, 3 operator actions")
+    assert " min, asks answered: 3 (" in printed[-2]
+    # A run with no failure has no recovery: the wall time is the steps' and what lies between them.
+    assert printed[-1].startswith("wall: ")
+    assert " + 0.0 recovering from a failure + " in printed[-1]
     # Where each scan's time went, under its own step (m3 §31.5, #815): the 10x map's from the
     # copy the page kept, the 40x scan's from the run document, which replaced the map's.
     map_line = map_scan.timing_line()

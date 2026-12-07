@@ -1,8 +1,8 @@
-"""The minutes of each step of a recipe and the count of the operator's actions, from a run document (m5 §28.3, #772).
+"""The minutes of each step of a recipe and the count of the asks answered, from a run document (m5 §28.3, #772, #842).
 
 ADR-0012 sets the operator's tool a time budget: 20 minutes from the plate on the
 stage to the list loaded in NIS-Elements for a whole well at the 40x, 15 the aim,
-and the count of the operator's actions is a measure as much as the minutes. A
+and the operator's part is a measure as much as the minutes. A
 recipe run from the bench (*Run the recipe*) stamps every step, action, ask and
 answer into its run document; this script reads them with the recipe's own
 ``timeline_summary`` and prints what a hardware session reports::
@@ -10,10 +10,23 @@ answer into its run document; this script reads them with the recipe's own
     python scripts/dev/recipe_times.py <run.json>
 
 One row per step, in the order the timeline names them: its minutes (its
-started-to-ended intervals, an ask's wait included), the operator's minutes in
-it (asked to answered) and how each of its passes ended; then the whole, from
-the first stamp to the last step's end, and the count of answers. An interval
-with no end is not counted.
+started-to-ended intervals, an ask's wait included), its recovery (from each of its
+passes that ended ``failed``, ``stopped`` or ``refused`` to the start of the next pass:
+the retry's wait, an ask and the operator's answer included), the operator's minutes in
+it (asked to answered) and how each of its passes ended. An interval with no end is not
+counted.
+
+Then two lines. ``total`` is the budget's own measure, from the first stamp to the end
+of the last step, and the count of asks answered. ``wall`` is the run from its first
+stamp to its last, split into three parts that add up to it, as printed (rounded together
+to the tenth): the steps' minutes, the recoveries, and what is in neither (the seconds
+between two steps, a pass that never ended). Session 8's ``b1-2`` lasted 18 minutes and
+its rows added up to 6.7, because the two failures and their retries were in no row.
+
+The count is of the **asks answered**, the only operator action the run document holds
+(m5 §28.3). The page's own jogs, Live starts, *Autofocus on* and turns are in its console
+log, which has no time on any line (#639), and nothing writes them into the run document:
+the line says so, so that "2" is not read as the whole of what the operator did.
 
 Under the row of each step that took a scan (``map``, the 10x scan, and ``scan``, the 40x
 one) comes where that scan's time went: ``ScanResult.timing_line()``, the time of a field
@@ -33,8 +46,10 @@ it cannot be read or for a usage error.
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -51,26 +66,71 @@ from smc.run import (
 )
 from smc.ui.guide import focus_map_file
 
+#: What the count's line says it leaves out (#842, #639): the run document holds the asks
+#: answered and no jog, Live start or lock of the page.
+NOT_RECORDED = "(jogs, Live starts and locks on the page are not in the run document)"
+
+
+@dataclass(frozen=True, slots=True)
+class TimeSplit:
+    """The run from its first stamp to its last, in the three parts the table names (#842).
+
+    ``elsewhere_minutes`` is what is left: the seconds between two steps, a pass or a
+    recovery that never ended. It is a remainder clamped at 0, so a stretch of time counted
+    in two parts would show as a sum above the wall time, never as a negative part.
+    """
+
+    wall_minutes: float
+    steps_minutes: float
+    recovery_minutes: float
+    elsewhere_minutes: float
+
+
+def _tenths(split: TimeSplit) -> tuple[int, int, int, int]:
+    """The wall time and its three parts in tenths of a minute, rounded together so that the parts add up to the wall.
+
+    Rounding each alone shows 1.7 + 1.7 = 3.4 under a wall of 3.3 (two parts of 100 s in a run
+    of 200 s), and session 8's ``b1-2`` read 6.6 + 11.9 under 18.4: a line that says it adds
+    up must. The parts are floored and the tenths the wall still lacks go to the largest
+    remainders. A row's own number is rounded alone, as it always was.
+    """
+    wall = round(split.wall_minutes * 10)
+    exact = [
+        split.steps_minutes * 10,
+        split.recovery_minutes * 10,
+        split.elsewhere_minutes * 10,
+    ]
+    parts = [math.floor(value) for value in exact]
+    lacking = wall - sum(parts)
+    by_remainder = sorted(range(3), key=lambda i: exact[i] - parts[i], reverse=True)
+    for index in by_remainder[: max(0, lacking)]:
+        parts[index] += 1
+    return wall, parts[0], parts[1], parts[2]
+
 
 def table(
     recipe: str,
     version: int,
     summary: TimelineSummary,
+    recovery: Mapping[str, float],
+    split: TimeSplit,
     scan_lines: Mapping[str, str] | None = None,
 ) -> list[str]:
-    """The lines the script prints for a timeline's summary: the steps, the whole and the actions.
+    """The lines the script prints for a timeline's summary: the steps, the whole, the asks and the wall time.
 
+    ``recovery`` maps a step's key to its recovery minutes (a step with none reads 0.0);
     ``scan_lines`` maps a step's key to the sentence printed under its row.
     """
     width = max([len("step"), *(len(step.step) for step in summary.steps)])
     lines = [
         f"recipe {recipe} v{version}",
-        f"{'step':<{width}}  {'minutes':>8}  {'operator':>8}  ends",
+        f"{'step':<{width}}  {'minutes':>8}  {'recovery':>8}  {'operator':>8}  ends",
     ]
     for step in summary.steps:
         ends = ", ".join(step.ends) if step.ends else "-"
         lines.append(
             f"{step.step:<{width}}  {step.minutes:>8.1f}  "
+            f"{recovery.get(step.step, 0.0):>8.1f}  "
             f"{step.operator_minutes:>8.1f}  {ends}"
         )
         if scan_lines is not None and step.step in scan_lines:
@@ -80,8 +140,63 @@ def table(
         if summary.total_minutes is None
         else f"{summary.total_minutes:.1f} min"
     )
-    lines.append(f"total: {total}, {summary.operator_actions} operator actions")
+    lines.append(
+        f"total: {total}, asks answered: {summary.operator_actions} {NOT_RECORDED}"
+    )
+    wall, steps, recovering, elsewhere = (value / 10 for value in _tenths(split))
+    lines.append(
+        f"wall: {wall:.1f} min, first stamp to last = {steps:.1f} in the steps + "
+        f"{recovering:.1f} recovering from a failure + {elsewhere:.1f} elsewhere"
+    )
     return lines
+
+
+def recovery_minutes(timeline: RecipeTimeline) -> dict[str, float]:
+    """Per step, the minutes from each pass of it that did not end ``done`` to the start of the next pass (#842).
+
+    ``timeline_summary`` counts the passes (started to ended), so the wait between a failed
+    pass and the click that runs it again was in no row: at the Ti2-E (session 8, ``b1-2``)
+    two such waits held 64 % of the run. A pass that ended ``failed``, ``stopped`` or
+    ``refused`` opens the recovery, which runs to the next ``started`` of a step (the retry's
+    own, never an action's): an ask and its answer stamped in between are inside it. A step
+    that ended ``done`` has none, so the time before the next step is not a failure's. A
+    recovery with no later start (the run stopped there) is not counted, as a pass with no
+    end is not: its time is in ``TimeSplit.elsewhere_minutes``. A negative gap (an
+    ``answered`` is stamped with the click's time, and a coarse clock gives two stamps in
+    one tick) counts as 0.
+    """
+    recovery: dict[str, float] = {}
+    since: tuple[str, datetime] | None = None
+    for event in timeline.events:
+        if event.action is not None:
+            continue
+        if event.kind == "started":
+            if since is not None:
+                step, failed_at = since
+                gap = (event.utc - failed_at).total_seconds() / 60.0
+                recovery[step] = recovery.get(step, 0.0) + max(0.0, gap)
+            since = None
+        elif event.kind == "ended":
+            since = None if event.how == "done" else (event.step, event.utc)
+    return recovery
+
+
+def time_split(timeline: RecipeTimeline, summary: TimelineSummary) -> TimeSplit:
+    """The wall time of the timeline and its three parts: the steps, the recoveries and what is in neither (#842).
+
+    The wall time is the earliest stamp to the latest (not the first to the last written,
+    which an ``answered`` stamped with the click's time can put out of order).
+    """
+    stamps = [event.utc for event in timeline.events]
+    wall = 0.0 if not stamps else (max(stamps) - min(stamps)).total_seconds() / 60.0
+    steps = sum(step.minutes for step in summary.steps)
+    recovery = sum(recovery_minutes(timeline).values())
+    return TimeSplit(
+        wall_minutes=wall,
+        steps_minutes=steps,
+        recovery_minutes=recovery,
+        elsewhere_minutes=max(0.0, wall - steps - recovery),
+    )
 
 
 def _own_events(timeline: RecipeTimeline, step: str) -> list[RecipeEvent]:
@@ -181,10 +296,13 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+    summary = timeline_summary(timeline)
     lines = table(
         timeline.recipe,
         timeline.version,
-        timeline_summary(timeline),
+        summary,
+        recovery_minutes(timeline),
+        time_split(timeline, summary),
         scan_lines(ns.run_doc, doc, timeline),
     )
     for line in lines:

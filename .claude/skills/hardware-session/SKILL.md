@@ -310,7 +310,10 @@ From the raw log the operator pastes:
      the Z the walls were imaged at. The frames showed each wall sharp, and
      the detector's threshold at fault (#837).
    - The timeline is taken from the run documents' events, failed passes
-     included. `recipe_times.py` leaves a failure's recovery out of every
-     step (#842).
+     included. `recipe_times.py` prints each step's recovery (a failed pass
+     to its retry) and a `wall:` line that adds up to the run (#842); its
+     count is of the asks answered only: the operator's jogs, Live starts
+     and locks are in the page's console log, which has no times (#639), and
+     are counted from it by hand.
 6. Findings about the checklist or the commands go into this skill by a
    small PR.
