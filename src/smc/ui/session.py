@@ -160,6 +160,8 @@ from smc.ui.guide import (
     COUNT_CELLS_DRY,
     COUNT_CELLS_UNPARSED,
     FOCUS_MAP_NONE,
+    MAP_NO_LOCKED_FRAME,
+    MAP_NOT_COPIED,
     NOT_CONNECTED,
     RECIPE_DRY_RUN_END,
     RUN_ALL_LABEL,
@@ -4700,10 +4702,24 @@ class StandSession:
         FM-205): the cut drops the end of the stand's words, never the one thing to do, and the
         strip, which is not cut, loses nothing. A halt or a motion stop is the stand's, as at
         a ``Turn`` (FM-64). ``_lock`` is not held across the engage (FM-70).
+
+        The turret must read the registration objective, read with the facts before the
+        action: version 4 engages at every restart of ``map`` (m5 §28.10 D20), long after the
+        turn of step 3 was checked, and an operator who turned to the 40x to look at the cells
+        after a failure would otherwise have PFS drive Z there, at a working distance of a
+        quarter of a millimetre, before the scan's own objective check refuses (the adversarial
+        review of #814, measured on ``demo-sample``; FM-12, FM-118). Refused, nothing moved.
         """
         name = "autofocus engage"
         if self._microscope is None:
             return "refused", f"{name}: {NOT_CONNECTED}"
+        register = facts.register_objective
+        if register is not None and facts.objective != register:
+            now = facts.objective or "no objective"
+            return "refused", (
+                f"{name}: the turret reads {now}, not {register}: turn it back to "
+                f"{register}, then press {RUN_THE_RECIPE}"
+            )
         well = facts.wells[0] if facts.wells else "the first well clicked"
         by_hand = (
             f"lock the autofocus on the cells in {well} at "
@@ -4822,8 +4838,10 @@ class StandSession:
         ``merge_pairs(<the profile's [suggest.<plugin>]>, <the preset's>, <the recipe's>)``,
         then ``_prepare`` (a ``str`` is ``refused``) and ``_run_plugin``. A plugin this step
         already ran to a result that is still usable is not run again (FM-236: a step that
-        restarts never replaces what it made, a scan above all); the scan and a calibration into
-        the objective's document have their own paths.
+        restarts never replaces what it made, a scan above all), unless the ``Run`` is flagged
+        ``rerun_unless_closed`` and the step's own check refuses it (``_keeps_what_it_made``,
+        m5 §28.10 D21); the scan and a calibration into the objective's document have their
+        own paths.
         """
         plugin = (
             action.in_dry_run
@@ -4838,8 +4856,10 @@ class StandSession:
         if action.into == "objective-doc":
             return self._recipe_calibrate_into(plugin, pairs, facts, preset, event)
         if plugin == "scan":
-            return self._recipe_scan(step, action, pairs, timeline, loaded, event)
-        if self._made_by_step(plugin, step.key, timeline):
+            return self._recipe_scan(
+                step, action, pairs, facts, timeline, loaded, event
+            )
+        if self._keeps_what_it_made(plugin, step, action, facts, timeline):
             return "done", f"{tool_title(plugin)}: already done"
         self._begin_tool(plugin, event)
         prepared = self._prepare(plugin, pairs)
@@ -4898,6 +4918,7 @@ class StandSession:
         step: Step,
         action: Run,
         pairs: Sequence[str],
+        facts: RecipeFacts,
         timeline: RecipeTimeline,
         loaded: LoadedPreset | None,
         event: threading.Event,
@@ -4909,14 +4930,17 @@ class StandSession:
         one. The counting scan's body runs ``cells`` itself, so ``cells`` is never run again
         after it (FM-236); its end is read from the document. A scan this step already made,
         still usable, is not run again: only the cells that did not end are (a restart after a
-        ``cells`` that failed). A dry run takes no frame and counts nothing (D9).
+        ``cells`` that failed). The exception is a flagged scan the step's check refuses
+        (``_keeps_what_it_made``, m5 §28.10 D21: the map scan that kept no map): it is run
+        again, afresh, since a ``done`` record holds no checkpoint. A dry run takes no frame
+        and counts nothing (D9).
         """
         title = tool_title("scan")
         preset = None if loaded is None else loaded.file.name
         cells_pairs = self._layered_pairs("cells", loaded)
         counted = action.count_cells and not self._dry_run
         said: list[str] = []
-        if self._made_by_step("scan", step.key, timeline):
+        if self._keeps_what_it_made("scan", step, action, facts, timeline):
             said.append(f"{title}: already done")
         else:
             doc, _unreadable = self.document()
@@ -5022,6 +5046,31 @@ class StandSession:
             and self.unusable(doc, record.provides) is None
         )
 
+    def _keeps_what_it_made(
+        self,
+        plugin: str,
+        step: Step,
+        action: Run,
+        facts: RecipeFacts | None,
+        timeline: RecipeTimeline,
+    ) -> bool:
+        """Whether a restart of ``step`` takes ``plugin``'s record as the step's own and runs nothing (m5 §28.10 D21).
+
+        ``_made_by_step`` (FM-236), and, for a ``Run`` flagged ``rerun_unless_closed``, the
+        step's own check passing on ``facts``, read before the action. Without the second
+        test a step whose check refused what it made (the map scan with no kept copy, FM-296,
+        or no locked frame, FM-154; a calibration of another objective, #800) took the same
+        record at every click and failed on the same words, with no way out from the button.
+        ``facts`` ``None`` (a document that could not be read for them) is a check that does
+        not pass: the tool runs. The run and the checkpoint guard both ask this, so that they
+        agree on which tool the recipe goes on with (FM-297).
+        """
+        if not self._made_by_step(plugin, step.key, timeline):
+            return False
+        if not action.rerun_unless_closed:
+            return True
+        return facts is not None and step.closed(facts) is None
+
     def _layered_pairs(self, plugin: str, loaded: LoadedPreset | None) -> list[str]:
         """The profile's ``[suggest.<plugin>]`` pairs, then the preset's, the preset's winning by key (m5 §10.5, §28.3)."""
         suggestion = self._suggested.get(plugin)
@@ -5111,43 +5160,40 @@ class StandSession:
         return locked
 
     def _focus_map_problem(self, register: str | None, doc: RunDocument) -> str | None:
-        """Why the page's kept focus map cannot be the 40x scan's, in the words the ``map`` step closes with; ``None`` when it can (m5 §28.8.3).
+        """Why the page's kept focus map cannot be the 40x scan's, in the words the ``map`` step closes with; ``None`` when it can (m5 §28.8.3, §28.10.3).
 
-        Beyond the design's three answers, one more (#777's review): when the run document's
-        last scan was taken at the registration objective and the kept copy is not that scan
-        (a copy that could not be written, FM-24, or a scan with no frame locked, FM-154),
-        the file beside the document is an older map, and a step that closed on it would
-        hand the 40x scan Z values from another scan. The two are told apart by the scan's
-        end, which the copy holds byte for byte when it was taken.
+        When the run document's last scan is ``done`` at the registration objective (``ours``)
+        and the kept copy is not that scan, the file beside the document is none or an older
+        map, and a step that closed on it would hand the 40x scan Z values from another scan
+        (#777's review). Then the words say why this scan kept no copy (m5 §28.10 D22): no frame
+        with the autofocus locked (FM-154), else a copy that could not be written (FM-296).
+        They replace ``FOCUS_MAP_NONE`` there, which sends the operator to the bench; the
+        recipe's ``map`` adds what the next click does. A copy is that scan when it holds its
+        end byte for byte (``scanned_utc``). The order is the design's and fixed.
         """
+        at = register or "the registration objective"
+        last = doc.provider("scan")
+        ours = (
+            last is not None
+            and last.status is StageStatus.done
+            and last.result is not None
+            and last.result.get("objective") == register
+        )
+        if ours and last is not None and not _holds_a_locked_frame(last):
+            return MAP_NO_LOCKED_FRAME.format(register=at)
+        not_copied = MAP_NOT_COPIED.format(register=at, file=self.focus_map_path.name)
         kept = self.kept_focus_map()
         if kept is None:
-            return FOCUS_MAP_NONE
+            return not_copied if ours else FOCUS_MAP_NONE
         if kept.problem is not None:
             return f"the kept focus map {kept.file} cannot be read ({kept.problem})"
-        at = register or "the registration objective"
         if kept.objective != register:
             scanned = kept.objective or "no named objective"
             return (
                 f"the kept focus map {kept.file} was scanned at {scanned}, not at {at}"
             )
-        last = doc.provider("scan")
-        last_objective = (
-            None
-            if last is None or last.result is None
-            else last.result.get("objective")
-        )
-        if (
-            last is not None
-            and last.status is StageStatus.done
-            and last_objective == register
-            and last.finished_utc != kept.scanned_utc
-        ):
-            return (
-                f"the kept focus map {kept.file} is an older scan than this run "
-                f"document's last scan at {at}, which kept no copy: its line says why; "
-                "scan the wells again with the autofocus locked"
-            )
+        if ours and last is not None and last.finished_utc != kept.scanned_utc:
+            return not_copied
         return None
 
     def _recipe_drops_a_checkpoint(
@@ -5169,10 +5215,24 @@ class StandSession:
         the one the recipe goes on with. Without this, the focus map's step stopped in its scan
         (#777) restarted at its ``scan-plan``, already done, and the click was refused for a
         ``scan-plan`` it would not run, with the stopped scan it would continue behind it.
+
+        A ``Run`` flagged ``rerun_unless_closed`` is asked as the run asks it
+        (``_keeps_what_it_made``, m5 §28.10 D21): one its step's check refuses runs again, so
+        it is left (FM-297: a guard that asked only ``_made_by_step`` would let a click through
+        that then puts a checkpoint out of date). The facts for that check are read once, and
+        only when the start step holds such a ``Run``; a document they cannot be read from is
+        a check that does not pass, so the tool counts as one that will run.
         """
         tools: list[str] = []
         going_on: tuple[str, ...] | None = None
         timeline = doc.recipe
+        facts: RecipeFacts | None = None
+        if timeline is not None and any(
+            isinstance(action, Run) and action.rerun_unless_closed
+            for action in recipe.steps[start.step].actions[start.action :]
+        ):
+            read = self._recipe_facts()
+            facts = None if isinstance(read, str) else read
         for index in range(start.step, len(recipe.steps)):
             step = recipe.steps[index]
             first = start.action if index == start.step else 0
@@ -5192,7 +5252,13 @@ class StandSession:
                         ran = [
                             tool
                             for tool in ran
-                            if not self._made_by_step(tool, step.key, timeline)
+                            if not (
+                                self._keeps_what_it_made(
+                                    tool, step, action, facts, timeline
+                                )
+                                if tool == plugin
+                                else self._made_by_step(tool, step.key, timeline)
+                            )
                         ]
                     if not ran:
                         continue

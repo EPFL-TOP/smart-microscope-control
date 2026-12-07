@@ -53,11 +53,13 @@ from smc.recipes.plate_to_nis import (
     ASK_FOCUS_REGISTER,
     ASK_FOCUS_SCAN,
     ASK_PLATE_ON,
+    MAP_AGAIN,
 )
 from smc.run import RecipeEvent, RunDocument, StageStatus
 from smc.run.files import retry_on_permission_error
+from smc.ui import session as session_module
 from smc.ui.controller import PlatePage
-from smc.ui.guide import RECIPE_DRY_RUN_END
+from smc.ui.guide import MAP_NOT_COPIED, RECIPE_DRY_RUN_END
 
 pytestmark = pytest.mark.demo
 
@@ -189,13 +191,13 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
     file = page.run_doc.parent / exported.file
     assert outcome.startswith("Run the recipe: done in "), outcome
     assert outcome.endswith(f" min, 3 operator actions: {file}"), outcome
-    # The fifteen steps, each ended done once; the three answers are the operator's actions.
+    # The fourteen steps, each ended done once; the three answers are the operator's actions.
     timeline = doc.recipe
     assert timeline is not None
-    assert (timeline.recipe, timeline.version) == ("plate-to-nis", 3)
+    assert (timeline.recipe, timeline.version) == ("plate-to-nis", 4)
     summary = timeline_summary(timeline)
     assert [step.step for step in summary.steps] == [s.key for s in PLATE_TO_NIS.steps]
-    assert len(summary.steps) == 15
+    assert len(summary.steps) == 14
     assert all(step.ends == ("done",) for step in summary.steps), summary.steps
     assert summary.operator_actions == 3
     assert summary.total_minutes is not None
@@ -261,11 +263,11 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
     stops = sorted(routed.positions, key=lambda stop: stop.order)
     assert [point.name for point in points] == [stop.name for stop in stops]
     assert {stop.well for stop in stops} == {"B2", "B3"}
-    # What the hardware session reports: the fifteen steps and the three actions.
+    # What the hardware session reports: the fourteen steps and the three actions.
     script = _recipe_times()
     assert script.main([str(page.run_doc)]) == 0
     printed = capsys.readouterr().out.splitlines()
-    assert printed[0] == "recipe plate-to-nis v3"
+    assert printed[0] == "recipe plate-to-nis v4"
     rows = [line for line in printed[2:-1] if not line.startswith(" ")]
     assert [line.split()[0] for line in rows] == [s.key for s in PLATE_TO_NIS.steps]
     assert printed[-1].endswith(" min, 3 operator actions")
@@ -472,7 +474,7 @@ def test_a_dry_run_recipe_ends_after_the_map_and_says_why(
     keys = [s.key for s in PLATE_TO_NIS.steps]
     made = {e.step for e in _events(page)}
     assert made <= set(keys[: keys.index("map") + 1])
-    assert {"lock-register", "map"} <= made
+    assert "map" in made
     # A dry run keeps no copy of the map and has no scan step yet, so the script reads no
     # record: the table prints as it always did and nothing goes to stderr. What a record
     # with no timing does is pinned by test_dev_recipe_times.py, on documents built by hand
@@ -545,7 +547,7 @@ class _RefusesUntilLocked:
         return self._inner.stabilize_now(reference)
 
 
-def test_a_recipe_whose_operator_did_not_lock_stops_at_lock_register_and_goes_on_once_locked(
+def test_a_recipe_whose_operator_did_not_lock_stops_at_the_map_and_goes_on_once_locked(
     make_page: Callable[..., PlatePage], opened: list[Microscope]
 ) -> None:
     page = make_page()
@@ -557,12 +559,13 @@ def test_a_recipe_whose_operator_did_not_lock_stops_at_lock_register_and_goes_on
     page.select_text("B2,B3")
     assert _click(page) == f"Run the recipe: {ASKS['focus-register']}"
 
-    # The operator focused and did not lock: the layer refuses the engage, and the recipe
-    # stops at lock-register with its words and the one thing to do (D13).
+    # The operator focused and did not lock: the layer refuses the engage at the head of the
+    # map's step (m5 §28.10 D20), and the recipe stops there with its words and the one thing
+    # to do (D13).
     outcome = _click(page)
 
     assert outcome == (
-        f"Run the recipe stopped at The autofocus at {TEN}: autofocus engage: lock the "
+        f"Run the recipe stopped at The focus map at {TEN}: autofocus engage: lock the "
         f"autofocus on the cells in B2 at {TEN} by hand, then press Run the recipe; the "
         "stand said: the autofocus engages only at an offset seen locked with this "
         "objective, and none was"
@@ -575,8 +578,8 @@ def test_a_recipe_whose_operator_did_not_lock_stops_at_lock_register_and_goes_on
     assert _click(page) == f"Run the recipe: {ASKS['focus-scan']}"
 
     events = _events(page)
-    locked = [e for e in events if e.step == "lock-register" and e.action is None]
-    assert [(e.kind, e.how) for e in locked] == [
+    mapped = [e for e in events if e.step == "map" and e.action is None]
+    assert [(e.kind, e.how) for e in mapped] == [
         ("started", None),
         ("ended", "failed"),
         ("started", None),
@@ -585,15 +588,160 @@ def test_a_recipe_whose_operator_did_not_lock_stops_at_lock_register_and_goes_on
     actions = [
         (e.action, e.how)
         for e in events
-        if e.step == "lock-register" and e.kind == "ended" and e.action is not None
+        if e.step == "map" and e.kind == "ended" and e.action is not None
     ]
     assert actions == [
         ("goto-well", "done"),
         ("engage", "failed"),
         ("goto-well", "done"),
         ("engage", "done"),
+        ("scan-plan", "done"),
+        ("scan", "done"),
     ]
     # One run of plate-walls, started and ended.
     assert [e.kind for e in events if e.action == "plate-walls"] == ["started", "ended"]
     assert sum(1 for e in events if e.kind == "asked") == 3
     assert page.focus_map_path.is_file()
+
+
+def _to_the_lock_at_the_ten(page: PlatePage) -> None:
+    """The first two clicks, then the operator's lock at the 10x: the next click registers and maps."""
+    assert _click(page) == f"Run the recipe: {ASKS['plate-on']}"
+    page.choose_plate("96-well")
+    page.select_text("B2,B3")
+    assert _click(page) == f"Run the recipe: {ASKS['focus-register']}"
+    _lock_by_hand(page)
+
+
+def test_a_map_scan_whose_copy_was_not_kept_is_scanned_again_by_the_next_click(
+    make_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §28.10 D21, D22 (#814, acceptance 1): the 10x scan ends done and its copy is refused
+    # (FM-296, a program holds the file); the step says so and what the next click does, and
+    # that click, the cause gone, scans again with no bench tool.
+    real = session_module.write_atomically
+
+    def refused(path: Path, data: bytes, *args: Any, **kwargs: Any) -> Any:
+        if path.name.endswith("focus-map.json"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, data, *args, **kwargs)
+
+    monkeypatch.setattr(session_module, "write_atomically", refused)
+    page = make_page()
+    _to_the_lock_at_the_ten(page)
+
+    outcome = _click(page)
+
+    not_copied = MAP_NOT_COPIED.format(register=TEN, file=page.focus_map_path.name)
+    assert page.focus_map_path.name == "run.focus-map.json"
+    assert outcome == (
+        f"Run the recipe stopped at The focus map at {TEN}: {not_copied}; "
+        f"{MAP_AGAIN.format(well='B2')}"
+    )
+    assert not page.focus_map_path.exists()
+    first = RunDocument.load(page.run_doc).stages["scan"]
+    assert first.status is StageStatus.done
+
+    # The cause gone, the next click locks again in B2 and scans again: a new attempt.
+    monkeypatch.setattr(session_module, "write_atomically", real)
+    assert _click(page) == f"Run the recipe: {ASKS['focus-scan']}"
+
+    record = RunDocument.load(page.run_doc).stages["scan"]
+    assert record.attempt != first.attempt
+    kept = RunDocument.load(page.focus_map_path).stages["scan"]
+    assert kept.attempt == record.attempt
+    assert kept.finished_utc == record.finished_utc
+    scans = [
+        e
+        for e in _events(page)
+        if e.step == "map" and e.action == "scan" and e.kind == "ended"
+    ]
+    assert [e.how for e in scans] == ["done", "done"]
+    assert not scans[1].text.startswith("Scan: already done"), scans[1].text
+    # The fields the step made are taken; the drive and the lock run again.
+    actions = [
+        (e.action, e.how)
+        for e in _events(page)
+        if e.step == "map" and e.kind == "ended" and e.action is not None
+    ]
+    assert actions == [
+        ("goto-well", "done"),
+        ("engage", "done"),
+        ("scan-plan", "done"),
+        ("scan", "done"),
+        ("goto-well", "done"),
+        ("engage", "done"),
+        ("scan-plan", "done"),
+        ("scan", "done"),
+    ]
+
+
+def test_a_map_stopped_in_its_scan_locks_again_and_continues_after_resume(
+    make_page: Callable[..., PlatePage],
+    opened: list[Microscope],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # m5 §28.10 D20, D23 (#814, acceptance 2): STOP in the map's 10x scan, at the start of the
+    # second well it visits, switches the autofocus off. The click before Resume says to press
+    # it; the click after it locks again in B2 and continues the scan from its checkpoint
+    # (FM-172), with no lock by hand: the first well visited is not scanned again.
+    real = scan_plugin._check_well
+    pressed: dict[str, PlatePage] = {}
+    calls: list[str] = []
+
+    def stop_at_the_second_well(camera: Any, plan: Any, stand: Any, at: str) -> None:
+        calls.append(at)
+        starts = [call for call in calls if call.startswith(" at well ")]
+        page = pressed.get("page")
+        if (
+            page is not None
+            and starts
+            and at.startswith(" at well ")
+            and at != starts[0]
+        ):
+            del pressed["page"]
+            page.stop()
+        real(camera, plan, stand, at)
+
+    monkeypatch.setattr(scan_plugin, "_check_well", stop_at_the_second_well)
+    page = make_page()
+    _to_the_lock_at_the_ten(page)
+    pressed["page"] = page
+
+    outcome = _click(page)
+
+    title = f"The focus map at {TEN}"
+    assert outcome == f"Run the recipe stopped at {title}: Scan stopped", outcome
+    assert "page" not in pressed  # the STOP was pressed, once
+    [stand] = opened
+    assert stand.require(Autofocus).is_locked() is False
+    stopped = RunDocument.load(page.run_doc).stages["scan"]
+    assert stopped.status is StageStatus.stopped
+    # The first well visited is done and in the checkpoint: a resume continues after it.
+    first = calls[0].removeprefix(" at well ")
+    assert stopped.checkpoint is not None
+    assert stopped.checkpoint["wells_done"] == [first]
+
+    # Before Resume: the drive at the head of the step says what to do.
+    assert _click(page) == (
+        f"Run the recipe stopped at {title}: Go to failed: the microscope was stopped; "
+        "press Resume to continue"
+    )
+
+    # After Resume, with no lock by hand: the step locks again in B2 and continues the scan.
+    page.resume()
+    assert _click(page) == f"Run the recipe: {ASKS['focus-scan']}"
+
+    mapped = ScanResult.model_validate(
+        RunDocument.load(page.focus_map_path).stages["scan"].result
+    )
+    assert {frame.well for frame in mapped.frames} == {"B2", "B3"}
+    assert all(frame.focus == "locked" for frame in mapped.frames)
+    # Continued, not scanned afresh: the first well's end was checked once, before the STOP.
+    assert calls.count(f" at the end of well {first}") == 1, calls
+    scans = [
+        (e.how, e.text)
+        for e in _events(page)
+        if e.step == "map" and e.action == "scan" and e.kind == "ended"
+    ]
+    assert [how for how, _text in scans] == ["stopped", "done"]

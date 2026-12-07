@@ -166,6 +166,13 @@ class Run:
     goes (m5 §27). ``in_dry_run`` is the plugin run instead in a dry run, with the same pairs.
     ``asks`` is the question the run ends with when it fails waiting for the operator in one
     well (m5 §28.9 D17); the next click answers it and the run goes on.
+
+    ``rerun_unless_closed`` (m5 §28.10 D21): a record this step already made is taken, on a
+    restart, only when the step's own check passes on the facts read before the action;
+    otherwise the plugin runs again, a new attempt. Without it a step whose check refused what
+    the step made (a map scan that kept no copy, a calibration of another objective) took the
+    same record at every click and failed on the same words (FM-236's rule, #814, #800). A
+    ``done`` record holds no checkpoint, so nothing is resumed and nothing reachable is lost.
     """
 
     plugin: str
@@ -174,6 +181,7 @@ class Run:
     count_cells: bool = False
     in_dry_run: str | None = None
     asks: AskFor | None = None
+    rerun_unless_closed: bool = False
 
 
 Action: TypeAlias = Connect | Ask | GoTo | Turn | Engage | Run

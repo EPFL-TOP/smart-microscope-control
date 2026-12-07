@@ -38,14 +38,15 @@ from smc.recipes.plate_to_nis import (
     ASK_FOCUS_REGISTER,
     ASK_FOCUS_SCAN,
     ASK_PLATE_ON,
+    MAP_AGAIN,
     NO_HOLDER,
-    NO_LOCK,
     NO_PLATE,
     NO_RECIPE_OBJECTIVES,
     NO_WELLS,
     asked_well,
 )
-from smc.run import RunDocument, StageRecord, StageStatus
+from smc.run import RECIPE_TEXT_CHARS, RunDocument, StageRecord, StageStatus
+from smc.ui.guide import FOCUS_MAP_NONE, MAP_NO_LOCKED_FRAME, MAP_NOT_COPIED
 
 TEN_X = "2-Plan Fluor 10x"
 FORTY_X = "3-Plan Apo LmbdD0.25 40x"
@@ -126,10 +127,11 @@ def _step(key: str) -> Any:
     return next(step for step in PLATE_TO_NIS.steps if step.key == key)
 
 
-def test_version_three_has_fifteen_steps_in_order() -> None:
-    # Session 7's chain, with the lock and the focus map after the registration (m5 §28.8);
-    # version 3 asks for a well the 40x scan could not anchor (m5 §28.9 D16).
-    assert (PLATE_TO_NIS.name, PLATE_TO_NIS.version) == ("plate-to-nis", 3)
+def test_version_four_has_fourteen_steps_in_order() -> None:
+    # Session 7's chain, with the focus map after the registration (m5 §28.8); version 3 asks
+    # for a well the 40x scan could not anchor (m5 §28.9 D16); version 4 locks at the head of
+    # the map's own step, so that a restart of it locks again (m5 §28.10 D20).
+    assert (PLATE_TO_NIS.name, PLATE_TO_NIS.version) == ("plate-to-nis", 4)
     assert PLATE_TO_NIS.title == "From the plate to the NIS list"
     # A dry-run scan writes no frame, so no map is kept (D14).
     assert PLATE_TO_NIS.dry_run_ends_after == "map"
@@ -141,7 +143,6 @@ def test_version_three_has_fifteen_steps_in_order() -> None:
         ("focus-register", f"The focus at {TEN_X}"),
         ("calibrate-register", f"The camera at {TEN_X}"),
         ("register", "The plate registered"),
-        ("lock-register", f"The autofocus at {TEN_X}"),
         ("map", f"The focus map at {TEN_X}"),
         ("scan-objective", f"{FORTY_X} in place"),
         ("focus-scan", f"The focus at {FORTY_X}"),
@@ -164,8 +165,7 @@ def test_version_three_has_fifteen_steps_in_order() -> None:
         ("GoTo", "Ask"),
         ("camera-calibration",),
         ("plate-walls",),
-        ("GoTo", "Engage"),
-        ("scan-plan", "scan"),
+        ("GoTo", "Engage", "scan-plan", "scan"),
         ("Turn",),
         ("GoTo", "Ask"),
         ("camera-calibration",),
@@ -194,31 +194,26 @@ def test_version_three_has_fifteen_steps_in_order() -> None:
     assert runs["lay-out"].pairs(facts) == ("wells=B2,B3", f"objective={FORTY_X}")
     assert [type(a) for a in _step("stand").actions] == [Connect]
     assert [type(a) for a in _step("focus-scan").actions] == [GoTo, Ask]
-    assert len(PLATE_TO_NIS.steps) == 15
+    assert len(PLATE_TO_NIS.steps) == 14
 
 
-def test_lock_register_engages_after_a_goto_and_closes_on_the_lock() -> None:
-    # In the first well, never across a wall (FM-223): goto-well switches the autofocus
-    # off before its move, so the engage comes after it.
-    step = _step("lock-register")
-    assert [type(a) for a in step.actions] == [GoTo, Engage]
-    # Right after the registration, before the map.
-    keys = [s.key for s in PLATE_TO_NIS.steps]
-    assert keys.index("lock-register") == keys.index("register") + 1
-    assert NO_LOCK == "the autofocus is not locked at {register}"
-    assert step.closed(_facts()) == f"the autofocus is not locked at {TEN_X}"
-    assert step.closed(_facts(autofocus_locked=True)) is None
-    # A dry run locks nothing: the step is closed there.
-    assert step.closed(_facts(dry_run=True)) is None
-
-
-def test_map_scans_the_wells_at_the_register_objective_with_the_autofocus_required() -> (
-    None
-):
+def test_map_locks_in_the_first_well_then_scans_at_the_register_objective() -> None:
+    # m5 §28.10 D20: the lock is the head of the map's own step, so that every restart of it
+    # (after a STOP, a failed check, a lock lost) drives to the first well and locks there. In
+    # the first well, never across a wall (FM-223): goto-well switches the autofocus off
+    # before its move, so the engage comes after it.
     step = _step("map")
-    plan, scan = step.actions
+    goto, engage, plan, scan = step.actions
+    assert isinstance(goto, GoTo)
+    assert isinstance(engage, Engage)
     assert isinstance(plan, Run)
     assert isinstance(scan, Run)
+    # Right after the registration, and no step of its own for the lock any more.
+    keys = [s.key for s in PLATE_TO_NIS.steps]
+    assert keys.index("map") == keys.index("register") + 1
+    assert "lock-register" not in keys
+    assert not hasattr(plate_to_nis_module, "NO_LOCK")
+    assert not hasattr(plate_to_nis_module, "_locked")
     assert plan.plugin == "scan-plan"
     assert plan.pairs(_facts()) == ("wells=B2,B3", f"objective={TEN_X}")
     # The refusals of the fields' own step.
@@ -231,14 +226,90 @@ def test_map_scans_the_wells_at_the_register_objective_with_the_autofocus_requir
     # A dry run locks nothing (the engage is commanded, the stand reads it off): its map
     # scan walks the fields with the lock if engaged, and keeps no map (D14).
     assert scan.pairs(_facts(dry_run=True)) == ("autofocus=if-engaged",)
-    # Closed on the kept map; a dry run, which keeps none, on its scan.
+    # Only the scan runs again when the step's check refused what it made (D21): the fields
+    # are the slot's own, which a record taken already passes.
+    assert scan.rerun_unless_closed is True
+    assert plan.rerun_unless_closed is False
+    # Closed on the kept map.
     assert step.closed(_facts()) is None
-    assert step.closed(_facts(focus_map_problem="no map")) == "no map"
+
+
+def test_only_the_map_scan_and_the_register_calibration_rerun_unless_closed() -> None:
+    # m5 §28.10 D21: exactly two Runs. The 40x scan is never flagged: its check fails on the
+    # cells, and a restart would scan the wells again for a count.
+    flagged = [
+        (step.key, action.plugin)
+        for step in PLATE_TO_NIS.steps
+        for action in step.actions
+        if isinstance(action, Run) and action.rerun_unless_closed
+    ]
+    assert flagged == [("calibrate-register", "camera-calibration"), ("map", "scan")]
+    calibration = _step("calibrate-register").actions[0]
+    assert calibration.pairs(_facts()) == ("from_kept=true",)
+    assert calibration.into == "run-doc"
+
+
+def test_a_map_problem_ends_with_what_the_next_click_does() -> None:
+    # m5 §28.10 D22: the problem without its final full stop, then MAP_AGAIN for the first
+    # well clicked.
+    assert MAP_AGAIN == (
+        "press Run the recipe to lock the autofocus in {well} and scan the wells again"
+    )
+    step = _step("map")
+    assert step.closed(_facts(focus_map_problem=FOCUS_MAP_NONE)) == (
+        "No focus map kept yet: scan the wells with the autofocus locked first; the "
+        "page keeps that scan as the map; press Run the recipe to lock the autofocus in "
+        "B2 and scan the wells again"
+    )
+    assert step.closed(_facts(focus_map_problem="no map")) == (
+        "no map; press Run the recipe to lock the autofocus in B2 and scan the wells again"
+    )
+    # With no well clicked, the words the other texts use for it.
+    assert step.closed(_facts(wells=(), focus_map_problem="no map")) == (
+        "no map; press Run the recipe to lock the autofocus in the first well clicked "
+        "and scan the wells again"
+    )
+
+
+def test_a_dry_run_map_closes_on_the_scan() -> None:
+    # A dry run's scan writes no frame and keeps no map (D14): its step is closed when the
+    # scan is usable, whatever the kept map's problem, and says nothing of a next click.
+    step = _step("map")
     assert step.closed(_facts(dry_run=True, focus_map_problem="no map")) == (
         "the run document has no scan; smc run --list shows which plugin provides it"
     )
     scanned = _document(_record("scan").model_copy(update={"dry_run": True}))
     assert step.closed(_facts(dry_run=True, document=scanned)) is None
+    assert (
+        step.closed(_facts(dry_run=True, document=scanned, focus_map_problem="no map"))
+        is None
+    )
+
+
+def test_the_map_failure_fits_the_timelines_cut_with_the_ti2_labels() -> None:
+    # m5 §28.10 D22: every text the map's check can end with, at the Ti2-E's labels, fits the
+    # timeline's cut (RECIPE_TEXT_CHARS), so that the next click's words are never cut off.
+    file = "run.focus-map.json"
+    problems = [
+        FOCUS_MAP_NONE,
+        MAP_NO_LOCKED_FRAME.format(register=TEN_X),
+        MAP_NOT_COPIED.format(register=TEN_X, file=file),
+        f"the kept focus map {file} was scanned at {FORTY_X}, not at {TEN_X}",
+    ]
+    step = _step("map")
+    texts = [
+        step.closed(_facts(wells=("B12",), focus_map_problem=problem))
+        for problem in problems
+    ]
+    lengths = [len(text) for text in texts if text is not None]
+    assert len(lengths) == len(problems)
+    for text in texts:
+        assert text is not None
+        assert "\n" not in text
+        assert text.endswith("in B12 and scan the wells again")
+    assert max(lengths) <= RECIPE_TEXT_CHARS
+    # m5 §28.10.2 D22 measured 189 at most.
+    assert max(lengths) == 189, lengths
 
 
 def test_the_forty_scan_asks_for_the_map_with_the_autofocus_off() -> None:
@@ -510,7 +581,7 @@ def test_each_step_closes_on_its_check() -> None:
     assert closed["plate-on"](ok) is None
     assert closed["plate-on"](_facts(plate=None)) == NO_PLATE
     assert closed["plate-on"](_facts(wells=())) == NO_WELLS
-    # 3 and 9. The turret reads the objective; a dry run says it turns nothing.
+    # 3 and 8. The turret reads the objective; a dry run says it turns nothing.
     assert closed["register-objective"](ok) is None
     assert closed["scan-objective"](_facts(objective=FORTY_X)) is None
     assert closed["scan-objective"](ok) == (
@@ -520,7 +591,7 @@ def test_each_step_closes_on_its_check() -> None:
         f"a dry run turns no turret: {TEN_X} is in place, not {FORTY_X}, so the steps "
         f"from here need the stand"
     )
-    # 4 and 10. The focus is the operator's: always closed.
+    # 4 and 9. The focus is the operator's: always closed.
     assert closed["focus-register"](ok) is None
     assert closed["focus-scan"](ok) is None
     # 5. The run document's calibration, usable and of the registration objective.
@@ -545,17 +616,17 @@ def test_each_step_closes_on_its_check() -> None:
     assert closed["register"](ok) is not None
     walls = _document(_record("plate-walls", provides="plate"))
     assert closed["register"](_facts(document=walls)) is None
-    # 11. The scan objective's own document.
+    # 10. The scan objective's own document.
     assert closed["calibrate-scan"](ok) is None
     assert closed["calibrate-scan"](_facts(scan_calibration_problem="none")) == "none"
-    # 12, 14, 15. Their slots.
+    # 11, 13, 14. Their slots.
     plan = _document(_record("scan-plan"))
     assert closed["lay-out"](_facts(document=plan)) is None
     assert closed["lay-out"](ok) is not None
     assert closed["results"](_facts(document=_document(_record("report")))) is None
     assert closed["results"](_facts(document=_document(_record("density")))) is not None
     assert closed["export"](_facts(document=_document(_record("nis-export")))) is None
-    # 13. The scan and the cells, but the cells not in a dry run (it takes no frame).
+    # 12. The scan and the cells, but the cells not in a dry run (it takes no frame).
     scanned = _document(_record("scan"))
     assert closed["scan"](_facts(document=scanned)) == (
         "the run document has no cells; smc run --list shows which plugin provides it"
