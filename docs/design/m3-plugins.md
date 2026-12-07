@@ -13463,6 +13463,9 @@ A saturated or dark reference may be the light and not the field; the search can
 tell, and a reference refused before any probe costs one move and one snap, so it
 goes on, and the failure's line 2 shows `dark or flat` thirteen times.
 
+These are the refusals of a measurement. A measurement that **went through** and is
+read weakly is passed over too, on what it returned: §32.10 (#841).
+
 ### 32.4 The result — `slots/camera_calibration.py`
 
 ```python
@@ -13637,6 +13640,147 @@ field meets that, and the same loop over fields (`_search` takes the attempt as 
 function) is the follow-up. A survey that ranks the fields by a cheap texture score
 before the first attempt, ring distances from the profile (#779's), and skipping the
 fields outside the soft limits are later issues.
+
+### 32.10 After session 8: a field the measurement read weakly is passed over (#841)
+
+Ti2-E session 8 (#836, F12): the 40× search accepted its first field, the one the 10×
+calibration had left (no XY move was made at the 40×), and the result was kept for the
+stand: `field 1 calibrated, 0 passed over`, then `sparse field: the camera's own pattern
+won at zero shift ...` and `the return could not be checked`, with a response of 0.445
+and the X and Y scales 1.06 % apart. §32.3 passes over a field that the measurement
+**refuses**; this field the measurement **accepted and labelled weak**, and the search,
+which exists to find a field the measurement is sure of, took it. This section adds
+three refusals of a field, made on what the measurement returned. Everything of 32.1 to
+32.9 that it does not name stands: no parameter, no field of the result and no
+signature of `_measure_here` changes.
+
+**What was measured (2026-12-07, planning #841).** Every camera calibration measured at
+the Ti2-E whose result is on file: eight, from the run documents of 2026-11-10 to
+2026-12-07 (the stand's kept records of session 8 are two of them). The gap is D3's.
+
+| Date | Objective | Read by | Response | X/Y gap | Residual (µm) | Return error (µm) |
+|---|---|---|---|---|---|---|
+| 2026-11-10 | 10× | first look | 0.710 | 0.162 % | 0.64 | 0.0 |
+| 2026-11-10 | 40× | first look | 0.835 | 0.067 % | 0.54 | 0.03 |
+| 2026-11-17 | 10× | first look | 0.944 | 0.059 % | 0.44 | 0.0 |
+| 2026-11-17 | 40× | first look | 0.755 | 0.931 % | 1.38 | 0.03 |
+| 2026-11-24 (session 6) | 40× | first look | 0.693 | 0.424 % | 0.42 | 0.03 |
+| 2026-12-01 (session 7) | 10× | **second look** | 0.118 | 0.025 % | 0.90 | unknown |
+| 2026-12-07 (session 8) | 10× | first look | 0.600 | 0.028 % | 0.11 | 0.0 |
+| 2026-12-07 (session 8) | 40× | **second look** | 0.445 | 1.063 % | 1.05 | unknown |
+
+- **The flag tells a sparse read; the numbers do not.** The two results the second look
+  read are exactly the two whose return is unknown (its check is blind, §4.4). Their
+  response is 0.118 and 0.445, the first-look results' 0.600 to 0.944; but on the demo,
+  the field of two beads over a still background that
+  `test_two_beads_over_a_still_background_are_calibrated_by_the_second_look_and_it_says_so`
+  uses, a second-look result has a response of 0.94 and a gap of 0.10 % (measured, on
+  `main` `1239051`). So the response separates the stand's eight and none of the demo's.
+- **The gap is quiet at the 10× and not at the 40×.** The 10×'s four results lie within
+  0.162 %, the 40×'s are 0.067, 0.424, 0.931 and 1.063 %. The stage's own repeatability
+  is not the floor: the return error of the 40× is 0.03 µm on a probe of 97.5 µm.
+- **The same day, the 40×'s response over the 10×'s** is 1.18 (2026-11-10), 0.80
+  (2026-11-17) and 0.74 (2026-12-07, the sparse read), so no floor relative to the lower
+  objective separates them either.
+- A search over a plate with a still background at the demo (a camera that adds a fixed
+  pattern to a `PlateSample`, amplitude 0.25 of the pattern of the second look's tests)
+  reads its two-cell start by the second look and its 40-cell field by the first;
+  at 0.20 the start is read by the first look and at 0.30 the 40-cell field by the
+  second. That window is too narrow to build a test on, so the tests of D6 do not use it.
+
+- **D1. Three refusals, in this order, each with a word of its own.** After
+  `attempt(progress)` returns, `weak_field(matrix_um_per_px=..., read_away=...,
+  return_checked=...)` (new, in `search.py`, pure) says whether the search keeps the
+  measurement, and if not, a `WeakField(why, reason)`:
+  1. **`read_away`**: the second look read it. `why = WHY_SPARSE = "sparse field"`,
+     `reason` `the camera's own pattern won at zero shift on this field, so only the
+     second look read it: a search passes over a field that sparse`.
+  2. **`not scale_gap_pct(matrix) <= MAX_SCALE_GAP_PCT`**: `why = WHY_SCALES = "scales
+     differ"`, `reason` `the camera's X and Y scales are <gap:.2f> % apart, more than
+     the <MAX_SCALE_GAP_PCT:g> % a search accepts`. `not <=`, so that a gap that is not a
+     number is refused.
+  3. **`not return_checked`** (`return_error_um is None`): `why = WHY_NO_RETURN = "no
+     return check"`, `reason` `the return could not be checked on this field, so where
+     the stage came back to is unknown: a search passes it over`.
+
+  The first that applies is the one said. A second-look read has no return check by
+  construction, so its cause is the sparse field, and a gap or a missing return on top
+  of it is not news; a read with a gap says the gap before a return that was not
+  checked. Each `why` is at most 15 characters, as the longest of the four of §32.3,
+  so the failure's worst case of §32.2 is unchanged (546 characters with the `exhausted`
+  sentence and thirteen fields at ±6524 µm, line 1 at 95; measured). Each
+  `reason` is under 160 characters, has no angle bracket (the placeholders above stand
+  for the value) and names no path (FM-205, FM-288).
+- **D2. Where the search decides, and how it knows.** In `_search`, inside the `try` that
+  already catches `FieldRefused`, on what `attempt` returned: a `weak_field` that is not
+  `None` raises `FieldRefused(name, weak.reason, why=weak.why)` there, so the pass-over,
+  the INFO line, the entry of `fields_tried` and the next field are the ones of §32.5
+  step 4, in one place. `_measure_here` is not changed, so a plain run, which is the
+  operator's own field, is as it was (D5). The loop reads the result, not the
+  measurement's locals: `read_away` is `_BLIND_RETURN_LINE in measured.assumed`, the one
+  line `_measure_here` writes only for a second-look read (an equality on a module
+  constant, no parsing), and `return_checked` is `measured.return_error_um is not None`.
+  The seam between the measurement and the loop is tested through a real second look
+  (FM-124, D6).
+- **D3. The scale gap, its bound, and what is not a bound.** `scale_gap_pct(m)` is
+  `100 * abs(cx - cy) / (0.5 * (cx + cy))`, `cx = hypot(m00, m10)` and `cy = hypot(m01,
+  m11)`: the lengths of the matrix's two columns, the stage's µm along one pixel of the
+  camera's X and of its Y, which are one length for square pixels at any rotation and
+  mirror (the issue's 1.05 % is the diagonal entries, 0.2795 against 0.2766, which
+  compare only an upright camera; the columns give 1.063 %). It is `inf` when an entry is
+  not finite or the columns have no length: a matrix that is no camera has no scale to
+  compare. **`MAX_SCALE_GAP_PCT = 1.0`**, between the 40× of 2026-11-17 (0.931 %, no
+  `assumed` line) and the sparse 40× of session 8 (1.063 %): it is **assumed** (FM-267), the two values lie 0.13 % apart, and the flag
+  of D1 carries session 8's case, not this bound. The bound is the guard for a
+  pattern that pulls a probe without winning it (inference: on the demo a stripe
+  pattern did this, a first look read with a gap over 1 %; no stand result shows it).
+  A failure that lists `scales differ` for every field of a 40× well is the number to
+  bring back. **No floor on the response**, absolute or relative to the lower objective
+  (the bullets above), and none on the residual, which is the same anisotropy scaled by
+  the half frame and is higher on the accepted 2026-11-17 result (1.38 µm) than on the
+  refused one (1.05 µm). A bound on a number that does not separate the stand's cases
+  would be one chosen on the demo (FM-267).
+- **D4. What a pass-over does and leaves.** It is a refusal of §32.5 step 4: the entry
+  `FieldTried(x, y, why)` with the stage's readback, one INFO line `field <i> of <n>
+  passed over: <reason>`, the next field, and a place in the bounds of the series (the
+  count and the time do not move, FM-232). The measurement had returned the stage to
+  the field's start before the fit (§4.2), so the next move starts from there. A stop, a
+  halt, a fault or a layer refusal still propagates: only `FieldRefused` is caught, and
+  no move is sent after (FM-64, FM-88). A search whose every field is passed over ends
+  as §32.5 step 6 says, nothing kept and the stage back at its start, and line 2 of the
+  failure lists the words (`+0,+0 sparse field; +940,+0 no usable shift; ...`). Thirteen
+  attempts at 4.1 s a field (session 8) are 53 s before the moves between them: the
+  default `search_max_s` of 60 s may end the search before the last field, and line 2
+  then says `The time bound of 60 s was reached`.
+- **D5. What is as it was.** A plain run on a sparse field returns the second look's
+  result, labelled, and `_kept_for_the_stand` keeps it (§30.5); a reuse and the check of
+  `from_kept` (§32.9) are not changed. Whether the store should refuse a calibration
+  that only the second look could read is a question of its own (§30.9), not decided
+  here: a plain run is a field the operator chose. **The 40× calibration kept at the
+  Ti2-E in session 8 is such a read**, so the first search at the 40× replaces it.
+- **D6. What the build proves.** Pure, `test_camera_calibration_search.py`: the three
+  refusals and their order; the gap on the recorded matrices of 2026-11-17 (0.931 %,
+  kept) and of session 8 (1.063 %, passed over) and the 10× of session 8 (0.028 %);
+  the gap at any rotation and mirror and `inf` for a matrix that is no camera; the
+  texts' bounds. Demo, `test_camera_calibration_search_demo.py`: a start read only by
+  the second look (two beads over a still background, ratios over 3 asserted as the
+  second look's own tests do) is passed over by a real search, nothing is kept and the
+  stage comes back; the recorded sparse 40× of session 8, scripted in place of
+  `_measure_here`, is passed over and the recorded 40× of session 6 is used on the next
+  field; a stage that goes 97 % of the +Y probe (a gap of 3.2 %, measured) is passed
+  over as `scales differ`; a frame after the return that is noise is passed over as
+  `no return check`; a stop after a field passed over sends no move.
+- **D7. Not here.** Choosing the 40× field from the 10× map's cells, where the map
+  exists (#733's build, the recipe's `map` step); a dark first field and where a second
+  search starts (#817); a response floor; the kept store's policy for a second-look
+  read (D5); a longer probe at the 40× (its first-look gaps are 0.07, 0.42 and 0.93 %, the
+  10×'s 0.03 to 0.16 %, with probes of 310 to 360 px at both).
+
+**Not verified (for the owner).** At the Ti2-E: the search at the 40× in a well with
+sparse cells (which field passed, how many were passed over as `sparse field`, `scales
+differ` and `no return check`, the time); that 1.0 % lets a good 40× field pass; the
+kept 40× calibration replaced by a first-look read and checked on a plate (the check of
+the kept 40× was never made, #836).
 
 ## 33. The plate registered from the holder's estimate: smc chooses the wells (#775)
 
