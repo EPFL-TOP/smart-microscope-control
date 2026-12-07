@@ -255,6 +255,10 @@ and says nothing.
 A dry run cannot measure (`a dry run cannot measure the camera; run it without
 --dry-run`), but it may reuse.
 
+A plain run keeps a calibration the second look read, as it is the operator's own field.
+**A search passes over a field the second look had to read** and tries the next one
+([below](#letting-smc-find-the-field)).
+
 ## The result
 
 The slot `camera-calibration` holds a `CameraCalibration`
@@ -272,7 +276,7 @@ The slot `camera-calibration` holds a `CameraCalibration`
 | `return_error_um` | How far the stage came back from where it started, measured on the last frame; `null` (unknown, not zero) when that frame did not correlate, when the second look read the probes (the check is blind there, below) or when the calibration was reused. |
 | `step_um` | The probe distance used. |
 | `reused_from` | The run document this was copied from, as typed but written with forward slashes (`as_posix()`), and never resolved; `null` for a measurement. |
-| `well`, `fields_tried` | Only when a search chose the field ([below](#letting-smc-find-the-field)): the well it looked in, and each field it tried in order with the stage's readback there (`x_um`, `y_um`) and `why` it was passed over (`dark or flat`, `saturated`, `left the sample`, `no usable shift`); the last is where it calibrated and has no `why`. **Left out of the dump when there was no search**, so a calibration without one is written exactly as before; a reuse keeps those of the measurement it copies. |
+| `well`, `fields_tried` | Only when a search chose the field ([below](#letting-smc-find-the-field)): the well it looked in, and each field it tried in order with the stage's readback there (`x_um`, `y_um`) and `why` it was passed over (`dark or flat`, `saturated`, `left the sample`, `no usable shift`, and for a measurement that went through and was read weakly `sparse field`, `scales differ`, `no return check`); the last is where it calibrated and has no `why`. **Left out of the dump when there was no search**, so a calibration without one is written exactly as before; a reuse keeps those of the measurement it copies. |
 | `assumed` | What it rests on that was not measured: see below. |
 
 `assumed` can hold: `field search in B2 took the stage's start as the well's centre, not
@@ -443,7 +447,11 @@ The calibration needs a field with cells, and ADR-0012 asks that the operator ne
 choose one: with `search_well` smc looks in the well for a field on which the
 calibration passes its own test, and calibrates there ([m3 §32](../design/m3-plugins.md)).
 At the Ti2-E (session 7, #737) the 10x on cells calibrated in 4.4 s, and the 40x on a
-field of two cells was refused (peaks 1.6 and 1.2 times the next, 1.5 asked).
+field of two cells was refused (peaks 1.6 and 1.2 times the next, 1.5 asked). In session 8
+(#836) the 40x search **accepted** its first field, a sparse one the second look read
+(`field 1 calibrated, 0 passed over`, a response of 0.445, the X and Y scales 1.06 % apart, the
+return not checked) and kept it for the stand: a search now passes such a field over
+(*What is passed over*, below).
 
 ```text
 smc run goto-well -p <profile> --run-doc run.json --param plate=96-well --param well=B2
@@ -497,6 +505,31 @@ fields the readback must be within the larger of 10 µm and 2 % of the move from
 forced). A saturated or dark reference may be the light and not the field; the search cannot tell,
 and goes on.
 
+**A measurement that went through and was read weakly is passed over too**
+([m3 §32.10](../design/m3-plugins.md), issue 841): the search exists to find a field the measurement
+is sure of, and a calibration it labelled weak is not one. Three refusals, made by the search on what
+the measurement returned, the first that applies being the one said:
+
+1. `sparse field`: only the second look read it (the result's `assumed` says the camera's own pattern
+   won at zero shift). A second-look read has no return check by construction, so this is its cause.
+2. `scales differ`: the camera's X and Y scales are more than **1.0 %** apart, the lengths of the two
+   columns of the matrix in per cent of their mean (good at any rotation and mirror). **The 1.0 % is
+   assumed**: it lies between the two 40x results recorded at the Ti2-E, 0.931 % (a first-look read,
+   kept) and 1.063 % (the sparse field of session 8), 0.13 % apart, and it is the second look's flag,
+   not this bound, that carries session 8's case. The 10x's four results lie within 0.16 %.
+3. `no return check`: the frame after the return did not correlate, so where the stage came back to
+   is unknown.
+
+There is **no floor on the response and no bound on the residual**: of the eight calibrations on file
+the response of the second-look reads is 0.118 and 0.445 against 0.600 to 0.944, but on the demo a
+second-look read has a response of 0.94, and the residual of the accepted 40x of 2026-11-17 (1.38 µm)
+is higher than that of the refused one (1.05 µm). A bound on a number that does not separate the
+stand's cases would be one chosen on the demo. **A plain run is as it was**: it keeps a second-look
+read, labelled, as it is the operator's own field. The 40x kept at the Ti2-E in session 8 is such a
+read, so the first search at the 40x replaces it. Each field passed over costs a whole attempt (4.1 s
+at the 40x), so a well that is sparse everywhere ends on the default `search_max_s` of 60 s before the
+last field, and line 2 of the failure says so.
+
 **What it leaves.** On success the stage **stays on the field that calibrated**, where the cells
 were last seen; `well` and `fields_tried` are in the result, the last field with no `why`, and the
 calibration is kept for the stand like any other that fits, fields included. It never touches Z, the
@@ -514,7 +547,8 @@ Every field the search keeps in the well was tried; from the start, in µm: +0,+
 
 Line 1 is the one next action; line 2 says which bound ended it (`The time bound of 60 s was
 reached`, `The bound of 5 fields was reached`) and lists the fields in the order tried, offsets from
-the start.
+the start, each with its word: `+0,+0 sparse field; +940,+0 no usable shift; ...`. A line 2 that
+lists `scales differ` for every field of a 40x well is the number to bring back (the 1.0 % bound).
 
 **Refused before anything moves**, each with its next action: a camera that reports no pixel size
 (`measure on one field first (leave search_well out)`), a plate `useq` does not know, a well that is
@@ -715,6 +749,15 @@ time, the autofocus on and off between fields); whether the 1000 µm margin keep
 the glued edge and whether the rings (0.5 and 1.0 of the reach) and their order are right for the
 lab's plates (the first rounds read them in `fields_tried`); and the failure's text, read at the
 stand. The 10 µm and 2 % of a move that did not arrive are assumed as well.
+
+The passing over of a field read weakly (#841, [m3 §32.10](../design/m3-plugins.md)) was built
+from the eight calibrations on file (the run documents of the Ti2-E, 2026-11-10 to 2026-12-07), the
+two recorded 40x results played in place of the measurement, and the demo stand. **Not run at a
+stand**: the search at the 40x in a well with sparse cells (which field passed, how many were passed
+over as `sparse field`, `scales differ` and `no return check`, the time); that the 1.0 % bound on the
+X and Y scales lets a good 40x field pass (it lies 0.07 % above the 40x of 2026-11-17, 0.931 %, and
+that is all the evidence there is); and the kept 40x calibration (a second-look read) replaced by a
+first-look read and checked on a plate (the check of the kept 40x was never made, #836).
 
 The stage's own line (#614) was built on a stage double that goes nowhere and on the demo
 stage. **Not run at a stand**: a calibration with the stage disabled or held by the vendor
