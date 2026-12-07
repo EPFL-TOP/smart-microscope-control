@@ -9073,7 +9073,9 @@ the meniscus (#636) and the map is least sure (21.12.1).
   check's sweep leaves Z on a sweep plane, up to `focus_range_um` from the
   operator's focus, and an anchor read there would centre every later well's
   sweeps off the cells (FM-141). Refocusing by eye before a resume therefore
-  changes nothing; to anchor again, run the scan again without `--resume`.
+  changes nothing, but in the well a scan with `unanchored=ask` stopped to
+  ask for (21.12.8 D25); to anchor again, run the scan again without
+  `--resume`.
 - Not chosen: *the operator's focus alone, in every well*: on 2026-11-24 the
   difference moved by 48 µm between B4 and C4 (21.12.1), and an anchor of
   three peaks costs under a minute a well.
@@ -9147,7 +9149,9 @@ is not bounded by anything the scan measured.
   decision about one well, not a stage that fails field after field.
 - What the operator does: in a copy of the run document, plan that well
   alone (`scan-plan` with `wells=<well>`), focus by eye on its cells, and
-  scan it there (`docs/plugins/scan.md`). When no well of the scan was
+  scan it there (`docs/plugins/scan.md`). With `unanchored=ask` the scan asks
+  instead, before its first field, and scans the well at the operator's
+  focus (21.12.8, #804). When no well of the scan was
   scanned for this reason, the scan ends `failed` (§8: a scan of nothing is
   not `done`), and its text says the same, not "check the stage" (#712).
 - **A try that did not sweep is not a flat try (#712).** A try ends without
@@ -9533,6 +9537,164 @@ At the Ti2-E, on a plate with cells (#623's acceptance):
    40× sets what "sharp" means here;
 5. focus by eye in the second well and compare with its anchor: whether the
    10× → 40× difference holds from one well to the next (21.12.1).
+
+#### 21.12.8 A well no sweep anchored, focused by the operator (#804)
+
+D23 leaves a well out of the scan when no sweep near its centre finds a
+peak and the operator did not focus in it. The owner asked (2026-12-04) that
+smc ask one question instead: the operator focuses in that well, and the well
+is scanned at that focus. **Fixed by #804's plan** (design session,
+2026-12-07). Additive: a value of a new parameter whose default is D23, a
+value of `FocusAnchor.source`, two optional fields left out of the dump when
+unset, and one branch each of `prepare_map`, `_check_reach` and the scan's
+loop. A scan without `unanchored=ask` runs, and is written, byte for byte as
+before.
+
+**What is known** (on `main` `969be81`, read in the code):
+- A well anchored `none` is appended to `wells_done` with its failed fields
+  and saved in the checkpoint, so a `--resume` never anchors it again; a
+  resume keeps the start anchor and `start_well` and skips check 5 (D18).
+- `check_ready` refuses to resume a record that is `done`, and a resume
+  whose parameters differ from the record's. A record that ends `failed`
+  keeps its last checkpoint (`_ended`), and `reachable_checkpoint` accepts
+  it: the page's *Continue the scan* and the recipe resume it (m5 §28.2 D6).
+- A well's anchor is measured before its own first field (D18): at 0.4–0.75
+  s a field (D16), a 1544-field well takes 10–19 min, so a well left out is
+  known that long after the one before it, and the last one hours after the
+  start.
+
+**D24. With `unanchored=ask`, every well is anchored before the first field,
+and a well with no anchor ends the scan with one question.** `ScanParams`
+gains, after `map_check_every`, `unanchored: Literal["skip", "ask"] =
+"skip"`; `skip` is D23. With `ask`, not in a dry run, at the attempt's first
+well, after its well check and the plate check and before its first field,
+the scan anchors every well left that holds no anchor yet (`anchor_well`, in
+scan order, called from `plugin.py`), saving the checkpoint after each. When
+a well left is then anchored `none`, the first such well in scan order is the
+**asked well**: the checkpoint is saved with `focus_map.asked_well` set to it,
+and the scan ends with a `PluginRunError` (the record `failed`, no field
+scanned by this attempt):
+`focus by eye on the cells in <well>, then run scan --resume: <why>, and the
+10x -> 40x difference there is not known; the wells waiting for the
+operator's focus: <wells>`, `<why>` §21.12.5's for `the centre of <well>`,
+`<wells>` every well left anchored `none`, in scan order. Every other well
+keeps its anchor. The questions therefore come minutes after the start,
+while the operator is at the stand, and the long part runs unattended after
+the last answer.
+- Not chosen: *ask when the scan reaches the well* (the issue's form (a) as
+  it was written): the operator is called back at the time of each such
+  well, hours apart, and the wells after it wait for the answer.
+- Not chosen: *the anchors measured by a tool of their own before the scan
+  and recorded in a slot* (the issue's form (b)): a plugin, a slot and a
+  reader in the scan for what the scan's checkpoint already carries, with
+  check 5, D19 and §29.11 made twice.
+- Not chosen: *`ask` as the default*: `smc run scan` would end `failed`
+  where it ends `done` today. The recipe asks for it (m5 §28.9); an expert
+  passes it.
+- Not chosen: *the anchors first with `skip` too*: a change of the order of
+  every map scan's moves, with no question to ask.
+
+**D25. A resume takes the operator's focus as the asked well's anchor, read
+before anything moves.** On a resume whose checkpoint names an `asked_well`
+that is a well left, `prepare_map` reads, after check 4 and before check 6,
+the stage's XY (Z is `z_start`, read by §21.6's checks, as check 5 reads
+it). The map's locked frame nearest that XY must lie within the map scan's
+larger field side (check 5's bound) **and in the asked well**. The asked
+well's anchor becomes `source="operator"`, `anchor_um = z_start -
+map.z_at(well, x, y)`, its tries those of its `none` anchor, with
+`operator=OperatorFocus(...)`; it replaces the `none` anchor in place, so
+the record stays in scan order. §29.11's comparison (D6) is made on it as on
+the start, `<well>` the asked well, when `params.check_start_plane` and the
+plan names an objective. Then the checkpoint is saved at once, `asked_well`
+cleared, **before the first move**: after a move Z is no longer the
+operator's focus, and a stop would leave nothing to read it from (FM-141).
+The start anchor and `start_well` stay the first attempt's (D18). The anchor
+pass of D24 then goes on: the next well anchored `none` is asked in turn, and
+when none is left the fields are scanned.
+- Each refusal is a `PluginRunError` with nothing moved and the checkpoint as
+  it was, so the next `--resume` reads again; the one thing to do comes
+  first (FM-205: the recipe's timeline cuts a text at its end):
+  - the XY read is not finite, the nearest locked frame lies beyond the
+    bound, or in another well: `focus by eye on the cells in <well>, then run
+    scan --resume: the scan waits for the operator's focus in <well>, and the
+    stage at (<x>, <y>) µm is <d> µm from the map's nearest locked frame
+    (<name> in <other well>)` (`the stage reads (<x>, <y>) µm` for a read that
+    is not finite);
+  - §29.11's `above`: `lower Z under the glass, focus up to the first sharp
+    plane of cells in <well>, then run scan --resume: <plane.text()>; nothing
+    moved` (`check_start_plane` is the first attempt's parameter: a resume
+    cannot change it).
+- The operator's anchor is not bounded by the start anchor: where no sweep
+  found a peak, the difference is exactly what is not known (D23). D19
+  bounds its fields: check 6 reads, for a well anchored `operator`, that
+  anchor in place of the start anchor, and each field's target is checked
+  again at the field, from this attempt's `z_start`, as on any resume.
+- A dry-run attempt never anchors, so it never asks; on a dry-run resume of
+  a checkpoint that names an asked well, the same reads are made (check 5
+  reads in a dry run) and nothing moves.
+- Not chosen: *refuse a Z that did not move since the scan asked*: the
+  start's focus has no such check, a Z the operator left where it was is
+  their answer, and §29.11 still refuses a plane above the glass. A stand
+  that refocuses nothing on a click is the recipe's question to word well
+  (m5 §28.9 D18).
+- Not chosen: *the well the stage stands in, whichever it is*: the question
+  named one well, and a focus in another would anchor it out of turn under a
+  text that names the first.
+
+**Slots** (§21.12.4):
+
+```python
+class OperatorFocus(SlotValue):
+    x_um: float  # the XY read on the resume that took it
+    y_um: float
+    z_um: float  # the Z read then: the operator's focus
+    map_z_um: float  # the map's Z there, in the asked well; anchor_um = z_um - map_z_um
+```
+
+```python
+class FocusAnchor(SlotValue):  # source gains "operator"; operator is new, last
+    # "operator": none, and the operator focused in it when the scan asked (D25)
+    source: Literal["swept", "start", "none", "operator"]
+    operator: OperatorFocus | None = None  # set exactly when source == "operator"
+```
+
+```python
+class FocusMapUse(SlotValue):  # gains, last
+    # D24: the well the attempt ended asking the operator to focus in; None otherwise
+    asked_well: str | None = None
+```
+
+The validators: an anchor of source `operator`, like `start`, holds no try
+with a peak and an `anchor_um`; `operator` is set exactly when `source ==
+"operator"`. Wrap serializers leave `operator` and `asked_well` out of the
+dump when they are `None`, so an anchor and a map use without them are
+written as before (FM-107). `OperatorFocus` is exported from
+`slots/__init__.py`.
+
+**In the scan** (§21.12.5):
+- `ScanParams`' validator adds `unanchored=ask` without `map`: `unanchored
+  is read only with cell_focus=map`.
+- `MapFocus` gains `operator_well: str | None = None`, the well whose anchor
+  this attempt took from the operator's focus. `not_scanned` and
+  `wells_not_scanned` are unchanged: an `operator` anchor is scanned.
+- `assumed`, per well anchored `operator`: `<well>: <why>: the operator
+  focused in it at (<x>, <y>) µm, <a> µm from the map` (one decimal for the
+  XY, two for the anchor), with ` (an earlier attempt)` when a checkpoint
+  holds it and this attempt did not take it. The anchors' time line counts
+  the anchors this attempt measured, as before.
+
+**Tests**: `tests/test_scan_map_ask_demo.py` (new), on the rig of
+`tests/test_scan_map_start_plane_demo.py` with a camera whose frames are flat
+in one well while a flag is set; `tests/test_scan_map_start_plane_demo.py`
+(§29.11 on the operator's focus); `tests/unit/test_slots.py`;
+`tests/unit/test_preset_from_document.py` (the new field, #731's rule).
+
+**Failure modes**: FM-30, FM-64, FM-98, FM-107, FM-111, FM-141, FM-142,
+FM-205, FM-207, FM-215.
+
+**Not verified (for the owner)**: at the Ti2-E, on a sparse well at the 40×:
+the question, the operator's focus there, the well's frames in focus, and
+its anchor against the start anchor.
 
 ## 22. The lab's own plate definitions (#400)
 
