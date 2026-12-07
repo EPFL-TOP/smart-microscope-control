@@ -36,6 +36,7 @@ from smc.plugins.errors import PluginRunError
 from smc.plugins.geometry import Matrix2, pixel_matrix, stage_of_pixel
 from smc.plugins.plate_walls.algorithm import (
     BAND_PX,
+    INSIDE_LEVEL,
     MAX_FRAMES,
     MAX_RMS_FRACTION,
     OUTWARD,
@@ -339,11 +340,19 @@ def test_a_shadow_joined_to_the_wall_is_not_taken_for_it(shadow: int) -> None:
     # halfway between the last shadow column and the first plastic one.
     assert edge.points_px[:, 0] == pytest.approx(539.5)
     assert edge.points_px.shape == (8, 2)
-    # The midpoint stays the one that splits the two classes.
+    # The midpoint stays the one that splits the two classes for their count and
+    # the runs (#837).
     assert edge.threshold == pytest.approx(25_125.0)
-    assert edge.dark_ratio == pytest.approx(
-        (240 * shadow + 60 * 250) / 300 / 50_000, rel=1e-3
-    )
+    # The ratio's dark part is what lies under INSIDE_LEVEL of the way from the
+    # plastic to the inside, 9 950: the shadow at 8 210 (0.16) is in it, with the
+    # plastic; at 12 700 and 15 175 it goes with the inside and the plastic is
+    # alone, 0.0074802 and 0.0072417 of the bright part.
+    split = 250 + INSIDE_LEVEL * (50_000 - 250)
+    if shadow < split:
+        expected = (240 * shadow + 60 * 250) / 300 / 50_000
+    else:
+        expected = 250 / ((240 * shadow + 300 * 50_000) / 540)
+    assert edge.dark_ratio == pytest.approx(expected, rel=1e-3)
 
 
 def test_a_run_that_never_reaches_the_deep_level_gives_no_point() -> None:
