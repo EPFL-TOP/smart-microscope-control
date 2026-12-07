@@ -20,6 +20,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -33,6 +34,7 @@ from smc.hardware.capabilities import XY, Camera, Limits, XYStage, ZStage
 from smc.hardware.profile import Profile
 from smc.plugins import PluginRunError, Progress, run_plugin
 from smc.plugins.geometry import pixel_matrix
+from smc.plugins.scan import plugin as scan_plugin
 from smc.plugins.scan.plugin import ScanCheckpoint, ScanParams, ScanPlugin
 from smc.plugins.scan_plan.plugin import ScanPlanParams, ScanPlanPlugin
 from smc.plugins.slots import (
@@ -284,8 +286,8 @@ def open_rig(demo_core: CMMCorePlus, tmp_path: Path) -> Iterator[Callable[..., _
     """
     opened: list[Microscope] = []
 
-    def make(*, flat: tuple[str, ...] = ()) -> _Rig:
-        microscope = Microscope.from_core(demo_core, Profile.demo(), dry_run=False)
+    def make(*, flat: tuple[str, ...] = (), dry_run: bool = False) -> _Rig:
+        microscope = Microscope.from_core(demo_core, Profile.demo(), dry_run=dry_run)
         opened.append(microscope)
         run_doc = tmp_path / "run.json"
         _seed_plate(run_doc)
@@ -537,18 +539,55 @@ def test_a_resume_with_the_stage_far_from_the_map_is_refused_with_nothing_moved(
     rig = open_rig(flat=("A2",))
     _asked(rig)
     before = RunDocument.load(rig.run_doc).stages["scan"].checkpoint
-    # 5000 µm from A1's top frame, farther from every other.
-    rig.operator_focuses(0.0, 5200.0, ANSWER_Z_UM)
+    # In A2, and its nearest locked frame is A2's: 400 µm from the frame at
+    # (9000, 200), beyond the field side of 128 µm (D25's distance, not its well).
+    rig.operator_focuses(9000.0, 600.0, ANSWER_Z_UM)
     rig.reset_counts()
 
     reason = _asked(rig, resume=True)
 
     assert reason == (
-        f"{_waits('A2')}at (0.0, 5200.0) µm is 5000.0 µm from the map's nearest locked "
-        "frame (A1_0022 in A1)"
+        f"{_waits('A2')}at (9000.0, 600.0) µm is 400.0 µm from the map's nearest "
+        "locked frame (A2_0022 in A2)"
     )
     assert (rig.stage.moves, rig.z.moves, rig.camera.snaps) == (0, 0, 0)
     assert RunDocument.load(rig.run_doc).stages["scan"].checkpoint == before
+
+
+def test_a_dry_run_with_ask_anchors_nothing_and_asks_nothing(
+    open_rig: Callable[..., _Rig],
+) -> None:
+    # A dry run sweeps no anchor, so it has no well to ask for: a question there
+    # could not be answered, the stage having moved nowhere.
+    rig = open_rig(flat=("A2",), dry_run=True)
+
+    record = _scan(rig)
+
+    assert record.status is StageStatus.done, record.error
+    assert record.result is not None
+    assert "asked_well" not in record.result["focus_map"]
+    assert (rig.z.moves, rig.camera.snaps) == (0, 0)
+
+
+def test_the_first_frames_time_counts_from_after_the_anchor_pass(
+    open_rig: Callable[..., _Rig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #576 item 7: t_s counts from the attempt's first field. The clock here is the
+    # camera's snaps, 100 s each, so the pass's sweeps would show in the first t_s.
+    rig = open_rig()
+    clock = SimpleNamespace(
+        perf_counter=scan_plugin.time.perf_counter,
+        monotonic=lambda: 100.0 * rig.camera.snaps,
+    )
+    monkeypatch.setattr(scan_plugin, "time", clock)
+
+    result = _result(_scan(rig))
+
+    assert result.focus_map is not None
+    swept = sum(_sweeps(a) for a in result.focus_map.anchors)
+    assert swept > 0
+    # The first frame's own snap only.
+    assert result.frames[0].t_s == 100.0
 
 
 def test_two_flat_wells_are_asked_one_at_a_time_in_scan_order(

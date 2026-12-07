@@ -894,6 +894,9 @@ class ScanPlugin:
                         )
                     )
                     raise PluginRunError(_NAME, question)
+                # As after the plate check: the pass's sweeps, minutes on a full
+                # plate, are not the first frame's time (#576, item 7).
+                t0 = time.monotonic()
             if (
                 mapping is not None
                 and z_stage is not None

@@ -36,7 +36,7 @@ from smc.plugins.scan.map_focus import (
     focus_field,
 )
 from smc.plugins.scan.plugin import ScanParams
-from smc.plugins.slots import FocusAnchor, FocusMapUse, PlannedField
+from smc.plugins.slots import FocusAnchor, FocusMapUse, OperatorFocus, PlannedField
 
 pytestmark = pytest.mark.demo
 
@@ -379,6 +379,46 @@ def test_a_field_at_the_bound_is_not_beyond_it_and_the_first_farthest_wins_a_tie
     assert line is not None
     assert line.startswith("4 of 5 fields lie more than 100.0 µm from every locked")
     assert "the farthest A1_0002 at 120.0 µm" in line
+
+
+def _operator_anchor(anchor_um: float) -> FocusAnchor:
+    """A1 anchored by the operator's focus when the scan asked for it (D25)."""
+    return FocusAnchor(
+        well="A1",
+        source="operator",
+        anchor_um=anchor_um,
+        tries=(),
+        duration_s=0.0,
+        operator=OperatorFocus(x_um=50.0, y_um=50.0, z_um=anchor_um, map_z_um=0.0),
+    )
+
+
+def test_check_6_bounds_an_operator_well_by_its_own_anchor_not_the_start_anchor() -> (
+    None
+):
+    # The start anchor 0 puts A1's reach at ±10 µm, inside a bound of 15; the
+    # operator's anchor 8 puts it at 18 µm, beyond it: refused before anything moves.
+    state = _state(jog_um=15.0, anchors=(_operator_anchor(8.0),))
+
+    with pytest.raises(PluginRunError) as raised:
+        _check_reach(state, [("A1", [_PLANNED])], 10.0)
+
+    assert str(raised.value).endswith(
+        "the focus from the map would reach 18.00 µm at A1_0000, 18.00 µm from the "
+        "Z the scan starts at, beyond the Z jog limit of 15 µm"
+    )
+
+
+def test_check_6_reads_an_operator_wells_anchor_against_the_soft_limits_too() -> None:
+    # Under the soft limits [-12, 12], the start anchor's ±10 fits and the
+    # operator's -4 reaches -14; an operator anchor of 1 fits (11).
+    refused = _state(limits=Limits(-12.0, 12.0), anchors=(_operator_anchor(-4.0),))
+    with pytest.raises(PluginRunError, match=r"reach -14\.00 µm at A1_0000, outside"):
+        _check_reach(refused, [("A1", [_PLANNED])], 10.0)
+
+    kept = _state(limits=Limits(-12.0, 12.0), anchors=(_operator_anchor(1.0),))
+    _check_reach(kept, [("A1", [_PLANNED])], 10.0)
+    assert (kept.planned_lo_um, kept.planned_hi_um) == (1.0, 1.0)
 
 
 def test_the_z_jog_limit_is_the_profiles_else_the_layers_default(
