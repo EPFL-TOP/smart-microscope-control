@@ -28,6 +28,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 import pytest
+import tifffile
 
 from plate_check_stand import (
     FORTY,
@@ -49,6 +50,7 @@ from smc.hardware.capabilities import (
     Limits,
     ObjectiveTurret,
     XYStage,
+    ZStage,
 )
 from smc.hardware.profile import Profile
 from smc.plugins import PluginRunError, Progress, RunContext, load, run_plugin
@@ -323,6 +325,28 @@ def test_a_plate_that_did_not_move_passes_under_its_own_objective(
     )
     # The stage ends on the last well's fitted centre (FM-142: its readback).
     assert _here(rig) == pytest.approx(check.wells[-1].fit.center_xy_um, abs=0.1)
+
+
+def test_a_checks_wall_records_carry_the_z_of_their_frames(
+    stands: list[Microscope], run_doc: Path
+) -> None:
+    # m3 §17.9.4 (#837): the drive's readback after each frame, in the record and in
+    # the saved frame. The sample's blur grows with |z|: 2.0 µm is 0.2 px.
+    rig = _rig(stands)
+    rig.stand.require(ZStage).move_to_um(2.0)
+
+    result = _result(_run(rig, run_doc))
+
+    walls = [wall for well in result.check.wells for wall in well.fit.walls]
+    assert len(walls) == 8
+    assert [wall.z_um for wall in walls] == pytest.approx([2.0] * 8)
+    assert result.check.folder is not None
+    assert walls[0].file is not None
+    saved = run_doc.parent / result.check.folder / walls[0].file
+    with tifffile.TiffFile(saved) as tif:
+        shaped = tif.shaped_metadata
+    assert shaped is not None
+    assert shaped[0]["z_um"] == pytest.approx(2.0)
 
 
 def test_the_check_is_recorded_in_its_slot_with_when(
