@@ -81,10 +81,21 @@ New findings arrive as *Hardware session report* issues and land here.
   whatever offset was locked before (#550); session 6 saw 17794 and 9370
   again, after offsets of 7987 and 2. NIS-Elements left PFS **on** and the
   40×'s offset at 8, set on purpose for an experiment; the stand still
-  restored 17794 at the next turn to the 40× (session 7, #737).
+  restored 17794 at the next turn to the 40× (session 7, #737). Session 8
+  saw 9370 restored at the 10× after the knob had set 7057 and 7554, so a
+  floor written at the 10× is undone by a turn away and back (#836).
+- **At the 10×, PFS's lock plane follows the offset linearly**: Z ≈ 3020.3 +
+  0.1575 × offset µm, good to about 4 µm, from three independent points on
+  session 8's plate (#836, #839). Under a lock, the page's Z buttons relock
+  to that plane, so only the knob moves it.
 - **XY and Z moves return only once they have ended**, and neither reads
   busy: 10 mm of XY in about 0.6 s, 50 µm of Z in 0.2–0.35 s (#221). A read
-  takes under 0.05 ms (a cache in the adapter, inferred).
+  takes under 0.05 ms (a cache in the adapter, inferred). **But in session 8
+  an end read landed 7.3–8.1 µm off its target**, in either direction, at 8
+  of 18 `smc z move` and turn drops and 3 of 145 page jogs. Z also read 8 µm
+  off at rest, with no command, for up to 10 min, then came back. Nothing in
+  smc compared the last segment's read with its target (#836, #838). Session
+  7's 10× scan read the same 7.9 µm at two fields.
 - **A nosepiece turn** returns after 1.0–4.4 s, more from higher up, and
   never reads busy; the stand switches PFS off by itself and moves Z by
   itself: down to a 500 µm escape height and back **inside the call**
@@ -128,7 +139,8 @@ New findings arrive as *Hardware session report* issues and land here.
   session 5, the turret unchanged (**inferred:** the camera was turned on
   its port, after work on the microscope; a calibration older than
   2026-11-24 is suspect for rotation; #620). Session 7: 1.125514 µm and
-  178.456° at 10×, +0.13° in a week (#737). The Prime 95B is on the left
+  178.456° at 10×, +0.13° in a week (#737). Session 8: 1.125179 µm and
+  177.530°, **−0.93° in six days**, and the 40× at 177.412° (#836). The Prime 95B is on the left
   port (`LightPath` `L100`); a frame with the light path elsewhere is dark
   (#408). Cells at the 40× in a 24-well plate fill about 2 % of the
   camera's range at 10 ms (session 6).
