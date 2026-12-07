@@ -72,7 +72,13 @@ from smc.run import (
 )
 from smc.testing import FakeCore
 from smc.ui.controller import PlatePage, RecipeLine
-from smc.ui.guide import FOCUS_MAP_NONE, RECIPE_DRY_RUN_END, KeptMap
+from smc.ui.guide import (
+    FOCUS_MAP_NONE,
+    MAP_NO_LOCKED_FRAME,
+    MAP_NOT_COPIED,
+    RECIPE_DRY_RUN_END,
+    KeptMap,
+)
 
 WAIT_S = 10.0
 TEN = "Nikon 10X S Fluor"
@@ -205,6 +211,8 @@ class Calibration:
 TOOLS = ("alpha", "beta", "scan", "cells")
 #: When set, ``alpha`` gets a key it does not take: its run is refused by the page's checks.
 REFUSE_ALPHA: dict[str, bool] = {"on": False}
+#: Whether the check of ``_made``'s step passes (m5 §28.10 D21).
+CHECK: dict[str, bool] = {"passes": False}
 
 
 def _alpha_pairs(facts: RecipeFacts) -> tuple[str, ...]:
@@ -337,6 +345,7 @@ def _fresh_state() -> Iterator[None]:
     _Stub.started = {name: threading.Event() for name in TOOLS}
     _Stub.release = {name: threading.Event() for name in TOOLS}
     REFUSE_ALPHA["on"] = False
+    CHECK["passes"] = False
     HELD["on"] = False
     try:
         yield
@@ -1011,6 +1020,161 @@ def test_a_step_stopped_in_its_scan_continues_it_past_what_it_already_made(
     assert _actions(run_doc, "map", "camera-calibration") == ["done", "done"]
 
 
+# --- a Run that runs again when its step's check refuses it (m5 §28.10 D21) ---------------
+
+REFUSED = "the check refuses what the step made"
+
+
+def _checked(facts: RecipeFacts) -> str | None:
+    """The step's own check: it reads a toggle, as ``map``'s reads the kept copy."""
+    return None if CHECK["passes"] else REFUSED
+
+
+def _made(plugin: str, *, flag: bool = True) -> Recipe:
+    """The stand, then one step of one ``Run`` of ``plugin``, closed by ``_checked``."""
+    return Recipe(
+        name="test-made",
+        version=1,
+        title="A test step whose check reads a toggle",
+        steps=(
+            RECIPE.steps[0],
+            Step(
+                "made",
+                lambda f: "The made",
+                (Run(plugin, rerun_unless_closed=flag),),
+                _checked,
+            ),
+        ),
+    )
+
+
+def _ended_texts(run_doc: Path, step: str, action: str) -> list[str | None]:
+    return [
+        e.text
+        for e in _events(run_doc)
+        if e.step == step and e.action == action and e.kind == "ended"
+    ]
+
+
+def test_a_flagged_run_the_step_made_runs_again_when_the_steps_check_still_refuses_it(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    page = make_page()
+    recipe = _made("alpha")
+    assert _click(page, recipe) == f"Run the recipe stopped at The made: {REFUSED}"
+    first = RunDocument.load(run_doc).stages["alpha"].attempt
+
+    # The check still refuses: the tool runs again, a new attempt, not "already done".
+    assert _click(page, recipe) == f"Run the recipe stopped at The made: {REFUSED}"
+
+    assert _Stub.ran == ["alpha", "alpha"]
+    assert RunDocument.load(run_doc).stages["alpha"].attempt != first
+    assert not any(
+        (text or "").endswith("already done")
+        for text in _ended_texts(run_doc, "made", "alpha")
+    )
+
+
+def test_a_flagged_run_the_step_made_is_taken_when_the_check_passes_at_the_restart(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # The renamed-copy path (D21): what the step made is taken once its check passes.
+    page = make_page()
+    recipe = _made("alpha")
+    assert _click(page, recipe) == f"Run the recipe stopped at The made: {REFUSED}"
+    CHECK["passes"] = True
+
+    assert _click(page, recipe).startswith("Run the recipe: done in ")
+
+    assert _Stub.ran == ["alpha"]
+    assert _ended_texts(run_doc, "made", "alpha")[-1] == "alpha: already done"
+    assert _of(_events(run_doc), "made")[-1] == ("ended", None, "done")
+
+
+def test_an_unflagged_run_the_step_made_is_not_run_again_after_a_failed_check(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # FM-236 unchanged for every Run without the flag: a restart never replaces what the
+    # step made, whatever its check says.
+    page = make_page()
+    recipe = _made("alpha", flag=False)
+    assert _click(page, recipe) == f"Run the recipe stopped at The made: {REFUSED}"
+
+    assert _click(page, recipe) == f"Run the recipe stopped at The made: {REFUSED}"
+
+    assert _Stub.ran == ["alpha"]
+    assert _ended_texts(run_doc, "made", "alpha")[-1] == "alpha: already done"
+
+
+def test_a_flagged_scan_runs_again_afresh(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # A done record holds no checkpoint: the scan that runs again is a new run, never a
+    # resume (D21, FM-172).
+    page = make_page()
+    recipe = _made("scan")
+    assert _click(page, recipe) == f"Run the recipe stopped at The made: {REFUSED}"
+    first = RunDocument.load(run_doc).stages["scan"].attempt
+
+    assert _click(page, recipe) == f"Run the recipe stopped at The made: {REFUSED}"
+
+    assert _Stub.ran == ["scan", "scan"]
+    assert _Stub.resumed == [False, False]
+    assert RunDocument.load(run_doc).stages["scan"].attempt != first
+    assert _ended_texts(run_doc, "made", "scan")[-1] != "Scan: already done"
+
+
+def test_the_checkpoint_guard_counts_a_flagged_run_that_will_run_again(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # FM-297: the guard asks what the run asks. A calibration the step made, which its check
+    # refuses, will run again on the click, and a stopped scan reads it: the click is
+    # refused before anything is written. Once the check passes it is not run, and the
+    # click goes on.
+    page = make_page()
+    recipe = _made("camera-calibration")
+    assert _click(page, recipe) == f"Run the recipe stopped at The made: {REFUSED}"
+    calibration = RunDocument.load(run_doc).stages["camera-calibration"]
+    then = datetime.now(timezone.utc)
+    write_stage(
+        run_doc,
+        StageRecord(
+            plugin="scan",
+            provides="scan",
+            attempt="bench",
+            status=StageStatus.stopped,
+            started_utc=then,
+            finished_utc=then,
+            profile="demo",
+            dry_run=False,
+            smc_version="0",
+            params={},
+            checkpoint={"fields": 1},
+            reads={
+                "camera-calibration": ReadRecord(
+                    plugin="camera-calibration", attempt=calibration.attempt
+                )
+            },
+        ),
+    )
+    before = run_doc.read_bytes()
+
+    outcome = _click(page, recipe)
+
+    assert outcome.startswith(
+        "Run the recipe: Camera calibration would put the checkpoint of the "
+    ), outcome
+    assert outcome.endswith(
+        "out of date: Continue the scan or Start again, on the Scan screen, first"
+    )
+    assert run_doc.read_bytes() == before
+    assert _Stub.ran == ["camera-calibration"]
+
+    CHECK["passes"] = True
+    assert _click(page, recipe).startswith("Run the recipe: done in ")
+    assert _Stub.ran == ["camera-calibration"]
+
+
 # --- the layers of pairs, the drive and the facts -----------------------------------------
 
 
@@ -1225,32 +1389,60 @@ def test_the_focus_map_fact_says_why_the_kept_map_is_not_the_registrations(
         f"scanned at {FORTY}, not at {TEN}"
     )
 
-    # The document's last scan is at the 10X and the kept copy is not it: its copy could not
-    # be written, or it had no locked frame, and the file is an older map (#777's review).
+    # The document's last scan is at the 10X and the kept copy is not it (#777's review): the
+    # words say why this scan kept none (m5 §28.10 D22), with an older copy and with none.
     last = datetime(2026, 12, 4, 10, 0, tzinfo=timezone.utc)
-    write_stage(
-        run_doc,
-        StageRecord(
-            plugin="scan",
-            provides="scan",
-            attempt="ten",
-            status=StageStatus.done,
-            started_utc=last,
-            finished_utc=last,
-            profile="demo",
-            dry_run=False,
-            smc_version="0",
-            params={},
-            result={"objective": TEN},
-        ),
+
+    def scanned(frames: list[dict[str, Any]]) -> None:
+        write_stage(
+            run_doc,
+            StageRecord(
+                plugin="scan",
+                provides="scan",
+                attempt="ten",
+                status=StageStatus.done,
+                started_utc=last,
+                finished_utc=last,
+                profile="demo",
+                dry_run=False,
+                smc_version="0",
+                params={},
+                result={"objective": TEN, "frames": frames},
+            ),
+        )
+
+    # No frame with the autofocus locked (FM-154): no map, whatever the file holds.
+    scanned([{"focus": "off"}])
+    no_lock = (
+        f"Run the recipe stopped at The probe: the scan at {TEN} took no frame with the "
+        "autofocus locked, so it is no focus map"
+    )
+    assert no_lock == (
+        f"Run the recipe stopped at The probe: {MAP_NO_LOCKED_FRAME.format(register=TEN)}"
     )
     kept["map"] = _kept(TEN, scanned_utc=last - timedelta(hours=1))
-    assert _click(page, probe) == (
-        "Run the recipe stopped at The probe: the kept focus map run.focus-map.json is "
-        f"an older scan than this run document's last scan at {TEN}, which kept no "
-        "copy: its line says why; scan the wells again with the autofocus locked"
-    )
+    assert _click(page, probe) == no_lock
+    kept["map"] = None
+    assert _click(page, probe) == no_lock
+    # A frame locked by a cell focus sweep is no point of the map either.
+    scanned([{"focus": "locked", "cell_focus": {"plane": 1}}])
+    assert _click(page, probe) == no_lock
 
+    # Locked frames, and the copy not written (FM-296): with none, and with an older copy.
+    scanned([{"focus": "locked"}])
+    not_copied = (
+        f"Run the recipe stopped at The probe: the scan at {TEN} could not be kept as "
+        "run.focus-map.json: close any program that holds that file open"
+    )
+    assert not_copied == (
+        "Run the recipe stopped at The probe: "
+        + MAP_NOT_COPIED.format(register=TEN, file="run.focus-map.json")
+    )
+    assert _click(page, probe) == not_copied
+    kept["map"] = _kept(TEN, scanned_utc=last - timedelta(hours=1))
+    assert _click(page, probe) == not_copied
+
+    # The copy is that scan: the map stands.
     kept["map"] = _kept(TEN, scanned_utc=last)
     assert _click(page, probe).startswith("Run the recipe: done in ")
 
