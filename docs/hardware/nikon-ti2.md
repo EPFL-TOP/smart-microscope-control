@@ -1,7 +1,7 @@
-# Nikon Ti2-E — PC survey and the sessions at the stand (0, 1, 2, 3, 5 and 6)
+# Nikon Ti2-E — PC survey and the sessions at the stand (0, 1, 2, 3, 5, 6, 7 and 8)
 
 
-Seven visits are curated here. The **PC survey** (2026-09-25, below down to
+Nine visits are curated here. The **PC survey** (2026-09-25, below down to
 *Surprises*) read the PC without initialising anything. **Session 0**
 (2026-10-07, state re-read 2026-10-14; [its section](#session-0--the-stand-through-pymmcore))
 initialised the stand through pymmcore and moved nothing. Session 0
@@ -17,7 +17,12 @@ ran a 10× scan with PFS, took the 40× into a well with water and loaded the
 export's positions in NIS-Elements. **Session 6** (2026-11-24, #620; [its section](#session-6--cells-at-the-10-with-pfs-whole-wells-at-the-40-without-it-no-40-lock))
 scanned cells at the 10× with PFS and whole wells at the 40× without it, and
 found that the 40× reads PFSOffset back +1 at 0 and 1, so no lock from the
-floor can be tried there. What the sessions say about PFS, taken together,
+floor can be tried there. **Session 7** (2026-12-01, #737; [its section](#session-7--a-40-scan-of-cells-into-nis-pfsoffset-as-written-without-a-plate-no-offsets))
+took a 40× scan of cells to a list loaded in NIS-Elements. **Session 8**
+(2026-12-07, #836; [its section](#session-8--both-calibrations-kept-the-recipe-to-the-40-turn-no-baseline))
+kept both camera calibrations and ran *Run the recipe* to the turn to the
+40×. It found Z's end reads 8 µm off their targets, and +X walls lost by the
+detector's threshold. What the sessions say about PFS, taken together,
 is [nikon-ti2-pfs.md](nikon-ti2-pfs.md).
 
 Curated by the design session from the raw survey in `local/surveys/nikon-ti2/` (private, never committed)
@@ -1349,3 +1354,176 @@ were not copied.
 - The 10× focus map, `cell_focus=map` and `fields_from` at the stand
   (#634, #637, #688); a whole well at the 40× from the page; a Z-stack.
 - The plate check twice and on a lifted plate.
+
+## Session 8 — both calibrations kept, the recipe to the 40× turn, no baseline
+
+2026-12-07, the owner at the stand from 12:21 to about 17:17 CET, commit
+`4d37628`. **The guide ran on the stand's PC itself** (local file reads, no
+`gh`, no SSH used), not on a laptop beside it. Report: #836, with the raw
+excerpts. The folders stay in `local/surveys/nikon-ti2/session8/` (the
+consoles, the kept calibrations), `local/surveys/nikon-ti2/session8-guide/`
+(the checklist, the notes) and `local/scans/2026-12-07/`. One **Greiner 24
+Well SensoPlate, glass bottom** (`greiner-662892-24-well`), A1 at the back
+left, cells in medium in at least two wells. C3 was used throughout; what each
+well held was not recorded. The plate stayed on, unmoved, from about 13:12.
+
+The goal was round 1 of #733's baseline: one whole well at the 40× through
+*Run the recipe*, to the list in NIS. It did not end. `b1` stopped at the
+40×'s focus (F16), and its rerun `b1-2` at the scan's plate check (F20). The
+PFS protocol (`nikon-ti2-pfs.md` §6) was not reached.
+
+### Z: end reads about 8 µm off the target (#838)
+
+- **An end read lands 7.3–8.1 µm from its target, in either direction, and
+  smc says nothing.** 145 page jogs and 18 other moves were read against their
+  targets:
+  - 19 reads are ≥ 1 µm off. Seventeen of them sit at 7.28–8.06 µm, none
+    between 1.24 and 7.28.
+  - `smc z move 4100` read 4107.28 three times, from different starts.
+  - Page jogs: 3 of 145 missed. `smc z move` and the turns' drops: 8 of 18.
+  - PFS was off at every miss, and the knob was not touched.
+- **At rest too.** Z reads 8 µm off with no command and comes back by itself:
+  - 4092.06 was read by 12 separate processes over 10 min, after a move whose
+    end read was 4100.00;
+  - 4130.10 at the end of a Live read 4137.98 at the turn seconds later;
+  - a turn's drop was refused by the segment guard at 4036.12 for 4044.12.
+    Z read 4044.02 a minute later.
+- **The turn's measured step inherits the error**, because Z comes back to
+  "before plus the step":
+  - the first turn of the day read +39.30 µm for the stand's +47.2;
+  - 10× → 4× read +0.74 for session 3's +8.7.
+
+  So a step misread by 8 µm can bring the new objective 8 µm nearer the sample.
+- **Seen once before.** Session 7's 10× scan read 4196.3 at two fields against
+  4204.2–4204.3 elsewhere: the same 7.9 µm, recorded there as not explained.
+- Not settled: a drive that lands or rests 8 µm away, or a read 8 µm off. A
+  focus score at the 40× is the independent witness (#838's protocol).
+  ZDrive's `Speed` and `Tolerance` were last read on 2026-10-14.
+
+### Turns
+
+- **#776 works, with and without a plate.** Z goes down to 3700 µm, the turret
+  turns, and Z comes back to where it was plus the stand's step. Measured at
+  10× → 40×: −47.34, −47.38, −47.46 µm; at 40× → 10×: +47.10, +47.20,
+  +47.22 µm. #753's condenser followed every turn: `2-Ph1` for the 10×,
+  `7-N2` for the 40×; the 4× has no position in `[condenser]`.
+- **Durations**: 12.4 s inside the recipe with a plate (drop, turn, return,
+  condenser). From the console, smc's start included: 12.8 and 14.6 s, and
+  7.9 s without a drop.
+- **The stand restores its own offsets at every turn**: 9370 at the 10× and
+  17794 at the 40×, whatever the knob had set (7057, 7554). Turning away from
+  the 10× and back undoes a floor written there. The 4× kept the 10× lock's
+  offset, 7554 (inference).
+- The 10×'s offset read 7803 at a turn at 14:39 with no smc line that writes
+  it. Only the stand's knob or button could have.
+
+### PFS at the 10× (#839)
+
+- **First lock from the floor**: 2.4–2.5 s, Z −1100 µm (three times). Relock
+  at a seen offset: 1.0 s.
+- **The offset → plane law at the 10×**, from three independent points:
+  - offset 0, from 15 jog starts;
+  - 7057, from the map's 109 fields;
+  - 7554–7556.
+
+  It reads **Z ≈ 3020.3 + 0.1575 × offset µm**, good to about 4 µm over 7500
+  units. 9370 would name Z ≈ 4496, about 280 µm above the cells of this plate.
+- **Under a lock the page's Z buttons relock to the offset's plane**: 15 jogs,
+  each starting from 3018.8–3021.1. So the lock is set with the knob, at the
+  stand. Measured here for the first time: `docs/ui/plate-page.md` said "may".
+- The knob swept the offset from 0 to 7545 in about 2 min, 73 values read.
+- **An engage from 85 µm under the lock's plane** drove Z to it in ≤ 0.31 s and
+  tripped `max_engage_excursion_um` (50 µm) at 4215.64.
+- The knob's last offset, 7556, was 11 units past the last value smc read, so
+  the page refused to engage there: "not seen locked".
+
+### The camera (kept per stand, #773)
+
+| Objective | Pixel size | Rotation | Residual | Where |
+|---|---|---|---|---|
+| 10× | 1.125179 µm | 177.530° | 0.11 µm | cells in C3, Ph1, 2.7 s; X/Y scales 0.03 % apart |
+| 40× | 0.278350 µm | 177.412° | 1.05 µm | a sparse field, 4.1 s; response 0.445; X/Y 1.05 % apart (#841) |
+
+- **The camera turned by −0.93° since session 7** (178.46°), the size of
+  session 6's event. Who worked on the stand is not known. The 40×'s rotation
+  agrees with the 10×'s.
+- **The kept 10× calibration, checked on the plate by the recipe**: −0.09° and
+  −0.20 %, then +0.10° and +0.10 % (0.5° and 1.5 % allowed).
+- The 40×'s field was the one the 10× calibration left: no XY move was made at
+  the 40×, and the field search accepted its first field.
+
+### The plate and the walls (#837)
+
+- **`plate-walls` with wells chosen by smc (#775)** registered on B5, C3, B3
+  twice: residual 24.7 and 23.3 µm, rotation 179.915° and 179.921°, scale
+  error −0.07 %. B2 and C2 were passed over both times.
+- **The holder's estimate** lies 0.19–0.26 mm from the registered centres, in a
+  consistent direction, about (−63, +203) µm.
+- **The scan's plate check** passed at Z ≈ 4130 (B5 2.4 µm, C3 4.1 µm; bound
+  25 µm, 17.5 s).
+- **At the cells' plane (≈ 4211–4215) the +X walls of B2, B5, C2 and C5 were
+  lost**: the registration failed, and so did the plate check before the scan.
+  - The frames show each wall sharp and in place.
+  - The detector keeps a line only if it *starts* above the frame's midpoint
+    between its 2nd and 98th percentiles. Near these walls the inside of the
+    well is a dim plateau (472–525 counts on a black of 100), and the wall's
+    bright rim sets the 98th percentile.
+  - From 4130 to 4215 the rim brightens by about 20 %; the midpoint follows it
+    (500 → 562) and the plateau does not (512 → 522).
+  - B3 and C3's insides read about 1000 and pass at every Z.
+  - Why the insides near these walls read dim on this plate is not settled:
+    sessions 6 and 7 found B2's and C2's +X walls with bright insides.
+- The wall frames' sidecars record `x_um` and `y_um`, not Z.
+
+### Focus planes in C3
+
+| Plane | Z (µm) |
+|---|---|
+| cells, 10× | 4211.48, 4215.98, 4211.64 (by eye, then twice under the lock) |
+| cells, 40× | ≈ 4195, 4198.58 |
+| 10× minus 40× on cells | 16.5, 17.4, 13.1 µm (session 7: 23) |
+| `b1`'s 10× focus by eye, lock and map | 4118.5; 4123.5–4135.5 (rms 3 µm over the well) |
+
+- **`b1`'s plane is about 80 µm under the cells**, and its frames show small
+  round objects with rings and no cell layer. Inferred: the glass bottom's
+  lower face. #731's check refused the 40× start against this map 70 min
+  later (#840).
+- The operator's first pass went up to 4202.86, 9–13 µm short of the cells,
+  and turned back.
+
+### Scans, the page and the recipe
+
+- **The 10× map of C3 under the lock**: 109 fields in 68.3 s, all `locked`,
+  465 ms a field (move 270, focus 10, snap 173, write 11 ms). The first field
+  took a 1.55 s move and a 1.12 s focus. The well is flat to about ±2 µm over
+  15 mm.
+- **Live** runs at 5.5–5.9 frames/s at 10 ms exposure. A `DiaLamp` error −9 in
+  `snapImage()` ended Live five times in 2 min, then never again in the day
+  (#843).
+- **A second smc process cannot open the stand while the page holds it**: the
+  load fails on PVCAM's `pl_cam_open`, which the message names instead of the
+  page (#411).
+- **The recipe's own time**, from the plate to the 40× turn in `b1`: 2.2 min
+  of 70.6. The rest was the operator's asks: 52 min of it was an ask waiting
+  for an operator away from the stand, at the knob's step.
+- `recipe_times.py` leaves the recovery between a failed pass and its retry
+  out of every step, and counts only the asks as operator actions (#842).
+- **The page's `-v` logs carry no time on any line** (#639).
+- `chcp 65001` works in `conhost`: `type` shows `µm`, `✓` and `✗` as written.
+
+### SSH (read-only)
+
+The guide ran on the stand and used no SSH. `sshd` nonetheless ran all day,
+set to start automatically, with its rule enabled for one address.
+`Stop-Service sshd` typed in `cmd` fails: it is a PowerShell command. At
+17:10 `sshd` read Stopped, still `Automatic`, and the rule was still enabled.
+
+### Not settled by session 8
+
+- Round 1 of the baseline (#733); the list in NIS on cells, with frames saved
+  at each stop.
+- The cause of the 8 µm reads (#838).
+- The first lock at the 40× (#539) and PFSOffset's read-back with a plate in
+  water (#621): the PFS protocol was not reached for the second visit running.
+- The kept 40× calibration checked on a plate (#841).
+- The recipe on two wells with a STOP (#777, #810).
