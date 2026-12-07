@@ -28,6 +28,14 @@ anchor, ends waiting for the operator's focus there; the recipe drives to that w
 (``ASK_FOCUS_LEFT_OUT``), and the next click resumes the scan, which takes the operator's focus
 as the well's anchor (m3 §21.12.8 D25). A timeline of version 2 is another recipe's (D16).
 
+**Version 4** (#814, m5 §28.10) lets a restart of the map through. ``lock-register`` goes into
+the head of ``map`` (``GoTo``, ``Engage``, then the fields and the scan), so that a restart of
+``map`` locks again in the first well, after a STOP too (D20); and the map's scan and the
+registration's calibration are flagged ``rerun_unless_closed`` (D21), so that a record the step
+made and its own check refused (a map scan that kept no map, a calibration of another objective)
+is made again by the next click rather than taken again. Fourteen steps. A timeline of version 3
+is another recipe's (D24).
+
 The objectives are the profile's ``[recipe]`` (D5); the calibrations are the stand's kept ones
 (``from_kept``, m3 §30.6, D4). **The registration's wells are smc's** in a real run (m5 §28.2
 D3, m3 §33): ``plate-walls`` gets the plate and its orientation and chooses the wells from the
@@ -70,9 +78,9 @@ __all__ = [
     "ASK_FOCUS_REGISTER",
     "ASK_FOCUS_SCAN",
     "ASK_PLATE_ON",
+    "MAP_AGAIN",
     "MAX_REFS",
     "NO_HOLDER",
-    "NO_LOCK",
     "NO_PLATE",
     "NO_RECIPE_OBJECTIVES",
     "NO_WELLS",
@@ -87,8 +95,8 @@ ASK_PLATE_ON = (
     "scan; the recipe then turns to {register} and later to {scan}."
 )
 #: The second stop: the focus by eye at the registration's objective, and the lock there: the
-#: layer engages only at an offset it has seen locked (m2 §12.2 D1), so ``lock-register``
-#: relocks at the operator's (m5 §28.8 D12).
+#: layer engages only at an offset it has seen locked (m2 §12.2 D1), so ``map``'s engage
+#: relocks at the operator's (m5 §28.8 D12, §28.10 D20).
 ASK_FOCUS_REGISTER = (
     "Focus on the cells in {well} at {register} with Live and the Z buttons, lock the "
     "autofocus there, end Live, then press Run the recipe."
@@ -108,8 +116,12 @@ ASK_FOCUS_LEFT_OUT = (
     "smc did not find the cells in {well}: at {scan}, focus up from below to the first "
     "sharp plane of cells in {well}, end Live, then press Run the recipe."
 )
-#: Why ``lock-register`` is not closed: the autofocus does not read locked (m5 §28.8.3).
-NO_LOCK = "the autofocus is not locked at {register}"
+#: What the next click does after the ``map`` step's check refused (m5 §28.10 D22): the step
+#: restarts at its ``GoTo``, locks again in the first well clicked and, its scan flagged
+#: ``rerun_unless_closed`` (D21), scans again; so the operator needs no bench tool.
+MAP_AGAIN = (
+    "press Run the recipe to lock the autofocus in {well} and scan the wells again"
+)
 
 NO_RECIPE_OBJECTIVES = (
     "the profile names no [recipe] objectives: an expert adds register_objective and "
@@ -166,7 +178,7 @@ def _plate_on_closed(facts: RecipeFacts) -> str | None:
 
 
 def _in_place(label: str | None, facts: RecipeFacts) -> str | None:
-    """The turret reads ``label`` (steps 3 and 9).
+    """The turret reads ``label`` (steps 3 and 8).
 
     A dry run turns no turret (the layer logs the turn and sends nothing): the line says so,
     so that a dry run that stops here is not read as a turret that did not answer.
@@ -207,7 +219,7 @@ def _calibrated_at_register(facts: RecipeFacts) -> str | None:
 
 
 def _scanned(facts: RecipeFacts) -> str | None:
-    """The scan is usable, and the cells counted as it went unless a dry run (step 13)."""
+    """The scan is usable, and the cells counted as it went unless a dry run (step 12)."""
     problem = facts.unusable("scan")
     if problem is not None or facts.dry_run:
         return problem
@@ -311,31 +323,29 @@ def _map_pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
     return (f"wells={','.join(facts.wells)}", f"objective={facts.register_objective}")
 
 
-def _locked(facts: RecipeFacts) -> str | None:
-    """The autofocus reads locked (step 7); a dry run locks nothing, so it is closed there."""
-    if facts.autofocus_locked or facts.dry_run:
-        return None
-    return NO_LOCK.format(register=_register(facts))
-
-
 def _mapped(facts: RecipeFacts) -> str | None:
-    """The page's kept map is readable and of the registration objective (step 8).
+    """The page's kept map is readable and of the registration objective (step 7).
 
     A dry run's scan writes no frame, so no map is kept: there the step is closed when the
-    scan is usable (D14), and the recipe ends after it.
+    scan is usable (D14), and the recipe ends after it. Otherwise a problem ends with what
+    the next click does (m5 §28.10 D22): the click locks again and scans again, so the
+    operator is never sent to the bench for a map the recipe can make.
     """
     if facts.dry_run:
         return facts.unusable("scan")
-    return facts.focus_map_problem
+    problem = facts.focus_map_problem
+    if problem is None:
+        return None
+    return f"{problem.removesuffix('.')}; {MAP_AGAIN.format(well=_well(facts))}"
 
 
 def _map_scan_pairs(facts: RecipeFacts) -> tuple[str, ...]:
     """Only locked frames make the map (FM-154): the 10x scan requires the lock.
 
-    A dry run locks nothing: ``lock-register``'s engage is the commanded outcome and the
-    stand still reads the autofocus off, so ``required`` would refuse the dry run's own map
-    scan before D14's end. It takes no frame and keeps no map either way, so a dry run asks
-    for the lock ``if-engaged`` and walks the fields.
+    A dry run locks nothing: ``map``'s engage is the commanded outcome and the stand still
+    reads the autofocus off, so ``required`` would refuse the dry run's own map scan before
+    D14's end. It takes no frame and keeps no map either way, so a dry run asks for the lock
+    ``if-engaged`` and walks the fields.
     """
     if facts.dry_run:
         return ("autofocus=if-engaged",)
@@ -384,7 +394,7 @@ def _from_kept(facts: RecipeFacts) -> tuple[str, ...]:
 
 PLATE_TO_NIS = Recipe(
     name="plate-to-nis",
-    version=3,
+    version=4,
     title="From the plate to the NIS list",
     steps=(
         Step("stand", lambda f: "The stand", (Connect(),), _stand_closed),
@@ -422,7 +432,10 @@ PLATE_TO_NIS = Recipe(
         Step(
             "calibrate-register",
             lambda f: f"The camera at {_register(f)}",
-            (Run("camera-calibration", _from_kept),),
+            # m5 §28.10 D21 (#800, item 1): a calibration of another objective than the
+            # registration's, after the turret was turned during the focus, is measured again
+            # once the turret is back, not taken again at every click.
+            (Run("camera-calibration", _from_kept, rerun_unless_closed=True),),
             _calibrated_at_register,
             reuses="the stand's kept camera calibration, checked on the plate",
         ),
@@ -435,19 +448,22 @@ PLATE_TO_NIS = Recipe(
             lambda f: f.unusable("plate"),
         ),
         # plate-walls switched the autofocus off for the walls (FM-223): it is locked again in
-        # the first well, at the offset the operator locked at focus-register (D12, D13).
-        Step(
-            "lock-register",
-            lambda f: f"The autofocus at {_register(f)}",
-            (GoTo(), Engage()),
-            _locked,
-        ),
-        # The wells clicked at the registration objective under the lock: the page keeps the
-        # scan as the focus map (m5 §25 D1). It counts no cells.
+        # the first well, at the offset the operator locked at focus-register (D12, D13), at
+        # the head of the map's own step, so that every restart of it locks again, after a
+        # STOP too (m5 §28.10 D20). The GoTo stays before the Engage: a lock over a wall
+        # follows its reference to another plane. The wells clicked are then scanned at the
+        # registration objective under the lock: the page keeps the scan as the focus map
+        # (m5 §25 D1). It counts no cells. A scan the step made that kept no map is scanned
+        # again on the next click (D21).
         Step(
             "map",
             lambda f: f"The focus map at {_register(f)}",
-            (Run("scan-plan", _map_pairs), Run("scan", _map_scan_pairs)),
+            (
+                GoTo(),
+                Engage(),
+                Run("scan-plan", _map_pairs),
+                Run("scan", _map_scan_pairs, rerun_unless_closed=True),
+            ),
             _mapped,
         ),
         Step(

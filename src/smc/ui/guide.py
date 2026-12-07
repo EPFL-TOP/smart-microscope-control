@@ -112,6 +112,8 @@ __all__ = [
     "LEFT_NOT_KNOWN_NO_TIMING",
     "LIVE_MISS_WORDS",
     "MAP_FIELDS_UP_TO",
+    "MAP_NOT_COPIED",
+    "MAP_NO_LOCKED_FRAME",
     "MAX_POSITIONS",
     "MEASURE_AFTER_THE_SCAN",
     "MEASURE_NOT_IN_A_DRY_RUN",
@@ -511,6 +513,16 @@ CELL_FOCUS_WORDS = "How the scan focuses on the cells"
 FOCUS_MAP_NONE = (
     "No focus map kept yet: scan the wells with the autofocus locked first; "
     "the page keeps that scan as the map."
+)
+#: Why the recipe's ``map`` step is not closed when the run document's last scan is the
+#: registration objective's own and kept no map (m5 §28.10 D22): a scan with no frame locked
+#: (FM-154), and a copy that could not be written (FM-296). They replace ``FOCUS_MAP_NONE``
+#: there, whose words send the operator to the bench, and the recipe adds what the next click
+#: does (``MAP_AGAIN``).
+MAP_NO_LOCKED_FRAME = "the scan at {register} took no frame with the autofocus locked, so it is no focus map"
+MAP_NOT_COPIED = (
+    "the scan at {register} could not be kept as {file}: close any program that holds "
+    "that file open"
 )
 SCAN_MAP_RESUME_NOTE = (
     "Continue the scan keeps the focus this scan started with: focusing again now "
