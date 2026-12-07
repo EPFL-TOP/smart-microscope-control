@@ -1150,10 +1150,12 @@ the well was not scanned`, the scan's own words for each such well (a question t
 [#804](https://github.com/EPFL-TOP/smart-microscope-control/issues/804)'s); the profile's
 `[suggest.scan] focus_range_um` widens how far the anchors look.
 
-**When *The autofocus at <the 10x>* fails** (`... the autofocus engages only at an offset seen
-locked ...; lock the autofocus on the cells in B2 at <the 10x> by hand, then press Run the
-recipe`, or `autofocus did not lock`): you did not lock at the second stop, the stand was
-connected again since, or the lock did not come. Focus on the cells in the first well at the 10×,
+**When *The autofocus at <the 10x>* fails** (`autofocus engage: lock the autofocus on the cells
+in B2 at <the 10x> by hand, then press Run the recipe; the stand said: the autofocus engages only
+at an offset seen locked ...`, or `... the stand said: autofocus did not lock`): the thing to do
+comes first and the stand's words after it, so that the run document, which cuts a long text at
+its end, keeps it. You did not lock at the second stop, the stand was connected again since, or
+the lock did not come. Focus on the cells in the first well at the 10×,
 lock the autofocus by hand, end Live, and press *Run the recipe*: it drives back to the well and
 engages again.
 
