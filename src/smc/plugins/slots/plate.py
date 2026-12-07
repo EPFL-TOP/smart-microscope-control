@@ -297,7 +297,10 @@ class WallImages(SlotValue):
     run-relative (``plate-walls/<token>``), ``None`` when frames are not saved;
     ``elapsed_s`` runs from the first move to the result. Both ``objective``
     and ``folder`` are required fields that may hold ``None``: a producer must
-    say that it does not know.
+    say that it does not know. ``frames`` counts every frame of the walk, the wells
+    passed over included, as ``elapsed_s`` covers their time: the ratio of the two is
+    the time of a frame (m3 §33 D14). ``wells`` holds the measured wells only, so a
+    well's ``WallFrame.frames`` do not add up to ``frames`` when a well was passed over.
 
     ``chosen`` is true when smc chose the wells from the holder's estimate and
     nobody recorded where they were (m3 §33): each ``WellFit.recorded_xy_um`` is then

@@ -50,7 +50,9 @@ from smc.plugins.plate_walls.algorithm import (
     fit_circle,
     wall_points_um,
     why_no_wall,
+    within_limits,
 )
+from smc.plugins.plate_walls.choice import size_why
 from smc.plugins.slots import (
     CameraCalibration,
     WallFrame,
@@ -77,6 +79,7 @@ __all__ = [
     "measure_well",
     "move",
     "run_saying_autofocus_left_off",
+    "stage_bounds",
     "switch_off_autofocus",
     "warn_left",
 ]
@@ -157,34 +160,49 @@ class WellRefused(PluginRunError):  # noqa: N818 (the name is fixed by m3 §33.4
     document keeps an error as ``<Type>: <message>`` and the plate page prints it, so
     the tool catches it inside its loop, and what ends a run is a plain
     ``PluginRunError``.
+
+    ``frames`` is how many frames the well took before it was refused: a well passed over
+    took them, and ``WallImages.frames`` counts every frame of the walk, as ``elapsed_s``
+    covers its time (m3 §33 D14).
     """
 
-    def __init__(self, plugin: str, reason: str, *, well: str, why: str) -> None:
+    def __init__(
+        self, plugin: str, reason: str, *, well: str, why: str, frames: int = 0
+    ) -> None:
         super().__init__(plugin, reason)
         self.well = well
         self.why = why
+        self.frames = frames
 
     def __reduce__(self) -> tuple[Any, ...]:
         # A keyword-only argument cannot be given to the class by pickle: a function
         # does it, as the layer's errors do (``smc.plugins.errors``).
-        return (_rebuild_well_refused, (self.plugin, self.reason, self.well, self.why))
+        return (
+            _rebuild_well_refused,
+            (self.plugin, self.reason, self.well, self.why, self.frames),
+        )
 
 
-def _rebuild_well_refused(plugin: str, reason: str, well: str, why: str) -> WellRefused:
+def _rebuild_well_refused(
+    plugin: str, reason: str, well: str, why: str, frames: int = 0
+) -> WellRefused:
     """What ``WellRefused.__reduce__`` calls to build the error again in another process."""
-    return WellRefused(plugin, reason, well=well, why=why)
+    return WellRefused(plugin, reason, well=well, why=why, frames=frames)
 
 
-def _refusal(walk: WallWalk, well: str, text: str, why: str) -> PluginRunError:
+def _refusal(
+    walk: WallWalk, well: str, text: str, why: str, *, frames: int
+) -> PluginRunError:
     """The refusal of a well's measurement: a ``WellRefused`` when the tool passes wells over, else the plain error it always was.
 
     The text is the same either way, so ``objective-offsets`` and ``plate-check``, which
     share ``measure_well``, raise what they raised, with the type the run document keeps
     (``PluginRunError: ...``). The caller raises the result, outside any handler of the
-    error it stands for (FM-98).
+    error it stands for (FM-98). ``frames`` is every frame the well took up to this
+    refusal; only a ``WellRefused`` carries it.
     """
     if walk.pass_over:
-        return WellRefused(walk.stage, text, well=well, why=why)
+        return WellRefused(walk.stage, text, well=well, why=why, frames=frames)
     return PluginRunError(walk.stage, text)
 
 
@@ -293,13 +311,18 @@ def checked_search(
     return value
 
 
-def check_walk_size(stage: str, n_wells: int, search_um: float, step_um: float) -> None:
+def check_walk_size(
+    stage: str, n_wells: int, search_um: float, step_um: float, *, fewer: str = ""
+) -> None:
     """Refuse a run that could take more than ``MAX_FRAMES`` frames, counted before any walk is built (FM-74).
 
     The worst case is every side walking its whole list and then taking its
     centred frame. The length of a walk is arithmetic (``1 + 2 * floor(search /
     step)``), in Python ints and capped, so that a pixel size far too small does
-    not make the count itself an allocation.
+    not make the count itself an allocation. ``fewer`` is what else lowers the
+    count, for a tool whose wells are a parameter (``plate-walls`` choosing its wells
+    gives ``lower wells_to_measure (3) or spare_wells (2)``, m3 §33 D14): the refusal
+    then ends ``, or <fewer>``; the others give nothing and read what they read.
     """
     ratio = search_um / step_um
     steps = min(math.floor(ratio), MAX_FRAMES) if math.isfinite(ratio) else MAX_FRAMES
@@ -307,8 +330,28 @@ def check_walk_size(stage: str, n_wells: int, search_um: float, step_um: float) 
     if worst > MAX_FRAMES:
         raise PluginRunError(
             stage,
-            f"up to {worst} frames: use a lower magnification or a smaller search_um",
+            f"up to {worst} frames: use a lower magnification or a smaller search_um"
+            + (f", or {fewer}" if fewer else ""),
         )
+
+
+def stage_bounds(
+    xy: XYStage,
+) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """The stage's soft limits as ``((x_low, x_high), (y_low, y_high))``, or ``None`` when it names none.
+
+    ``limits_um()`` is converted here once, for ``check_soft_limits`` and for the choice of
+    the wells (``algorithm.within_limits`` takes this shape), so that the two cannot read
+    the same limits two ways (m3 §33 D14). ``None`` is unknown, not unlimited.
+    """
+    limits = xy.limits_um()
+    if limits is None:
+        return None
+    x_limits, y_limits = limits
+    return (
+        (x_limits.low_um, x_limits.high_um),
+        (y_limits.low_um, y_limits.high_um),
+    )
 
 
 def check_soft_limits(
@@ -316,7 +359,7 @@ def check_soft_limits(
 ) -> list[str]:
     """Refuse a walk that leaves the stage's soft limits; say when there are none to check.
 
-    The test is the layer's own (``low <= v <= high`` on both axes), so a walk
+    The test is the layer's own (``within_limits``: ``low <= v <= high`` on both axes), so a walk
     frame that passes here is one the move will not refuse. The frame centred on
     the wall is not one of them: it lies at the wall's measured distance, which can
     be a step past the walk's last offset, and the layer refuses it if it leaves the
@@ -324,19 +367,15 @@ def check_soft_limits(
     stand does not say, and then the result says that no travel was checked: what
     is true of the layer, not what to do about it.
     """
-    limits = xy.limits_um()
-    if limits is None:
+    bounds = stage_bounds(xy)
+    if bounds is None:
         return [NO_LIMITS_LINE]
-    x_limits, y_limits = limits
     for ref in refs:
         for side in SIDES:
             ox, oy = OUTWARD[side]
             for d in offsets:
                 x, y = ref.x_um + ox * d, ref.y_um + oy * d
-                if not (
-                    x_limits.low_um <= x <= x_limits.high_um
-                    and y_limits.low_um <= y <= y_limits.high_um
-                ):
+                if not within_limits(x, y, bounds):
                     raise PluginRunError(
                         stage,
                         f"{ref.well}'s {side} wall would be looked for at "
@@ -525,7 +564,16 @@ def measure_well(
     for side in SIDES:
         where.text = f"{well}'s {side} wall"
         wall, wall_points = _measure_side(
-            xy, camera, ctx, walk, well, recorded, side, offsets, save_errors
+            xy,
+            camera,
+            ctx,
+            walk,
+            well,
+            recorded,
+            side,
+            offsets,
+            save_errors,
+            taken=taken,
         )
         wall_frames.append(wall)
         points.append(wall_points)
@@ -539,7 +587,7 @@ def measure_well(
         problem = f"{well}'s walls do not fit a circle: {exc}"
     if problem:
         # Raised outside the handler: nothing here keeps the fit's error (FM-98).
-        raise _refusal(walk, well, problem, "walls do not make a circle")
+        raise _refusal(walk, well, problem, "walls do not make a circle", frames=taken)
 
     nominal_um = 2.0 * walk.radius_um
     size_error = fit.diameter_um / nominal_um - 1.0
@@ -551,7 +599,8 @@ def measure_well(
             f"{well} measures {fit.diameter_um:.0f} µm across and the {walk.plate} "
             f"plate's wells {nominal_um:.0f} µm: is it the right plate type? Its "
             f"walls were imaged at {seen_at} µm",
-            f"measures {fit.diameter_um:.0f} µm across",
+            size_why(fit.diameter_um),
+            frames=taken,
         )
     bound_um = MAX_RMS_FRACTION * walk.radius_um
     if fit.rms_um > bound_um:
@@ -563,6 +612,7 @@ def measure_well(
             "wall (a bubble, a scratch, a label); look at its frames, imaged at "
             f"{seen_at} µm",
             "wall points off a circle",
+            frames=taken,
         )
     return (
         WellFit(
@@ -589,6 +639,8 @@ def _measure_side(
     side: WallSide,
     offsets: tuple[float, ...],
     save_errors: list[str],
+    *,
+    taken: int,
 ) -> tuple[WallFrame, npt.NDArray[np.float64]]:
     """One wall: walk until it is found, centre a frame on it, and keep that frame's points alone.
 
@@ -670,6 +722,7 @@ def _measure_side(
             f"({recorded[0] + 0.0:.1f}, {recorded[1] + 0.0:.1f}) µm{first_side}; "
             f"the frame at the nominal wall {shown}{kept}: {hint}",
             f"no wall on the {side} side",
+            frames=taken + frames,
         )
 
     ctx.raise_if_stopped()
@@ -710,6 +763,7 @@ def _measure_side(
             f"frame {shown}{kept}; a bubble or a speck at the wall may end a frame "
             "as the plastic does: another well may have none",
             f"wall lost on the {side} side",
+            frames=taken + frames,
         )
 
     file = _save(

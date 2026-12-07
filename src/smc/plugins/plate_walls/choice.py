@@ -26,30 +26,39 @@ import math
 from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Literal
 
-from smc.plugins.plate_walls.algorithm import OUTWARD, SIDES
+from smc.plugins.plate_walls.algorithm import OUTWARD, SIDES, within_limits
 
 if TYPE_CHECKING:
     import useq
 
 __all__ = [
     "LISTED",
+    "MIN_WELLS",
     "asked_line",
     "candidate_wells",
     "chosen_line",
     "failure_reason",
+    "is_size_why",
     "next_well",
+    "orientation_line",
     "passed_text",
+    "size_why",
     "wall_reach_um",
 ]
 
 #: How many wells ``passed_text`` names before it counts the rest: the card and the strip
 #: cut a line, and nine wells with their reasons would not fit one.
 LISTED = 4
+#: The wells a registration needs at least: two fix the rotation (m3 §17). The one minimum
+#: (m3 §33 D14): the plugin's ``_MIN_WELLS`` and ``wells_to_measure``'s bound are this value.
+MIN_WELLS = 2
 #: Distances are compared at this resolution (µm): two wells the same distance away by the
 #: plate's geometry differ in the last bits of a float, and the plate's order must decide.
 _RESOLUTION_UM = 0.001
-#: The wells a registration needs at least: two fix the rotation (m3 §17).
-_MIN_MEASURED = 2
+#: The two ends of the ``why`` of a well passed over for its size (m3 §33 D11), which
+#: ``size_why`` writes and ``is_size_why`` reads back.
+_SIZE_WHY_START = "measures "
+_SIZE_WHY_END = " µm across"
 
 
 def wall_reach_um(radius_um: float, search_um: float) -> float:
@@ -110,12 +119,12 @@ def _walk_inside(
     limits: tuple[tuple[float, float], tuple[float, float]],
     reach_um: float,
 ) -> bool:
-    """Whether the centre and the four walls' farthest points lie inside the limits, by ``check_soft_limits``' own test."""
-    (x_low, x_high), (y_low, y_high) = limits
+    """Whether the four walls' farthest points lie inside the limits, by ``check_soft_limits``' own test (``within_limits``, m3 §33 D14)."""
     for side in SIDES:
         ox, oy = OUTWARD[side]
-        x, y = centre[0] + ox * reach_um, centre[1] + oy * reach_um
-        if not (x_low <= x <= x_high and y_low <= y <= y_high):
+        if not within_limits(
+            centre[0] + ox * reach_um, centre[1] + oy * reach_um, limits
+        ):
             return False
     return True
 
@@ -176,6 +185,35 @@ def chosen_line(measured: Sequence[str]) -> str:
     )
 
 
+def orientation_line(orientation: str) -> str:
+    """The ``assumed`` line that says the declared orientation was taken and not checked (m3 §33 D10, FM-217).
+
+    The well grid of every round-well plate is symmetric under a half turn about its
+    centre, and the holder's estimate is centred on that centre, so a plate that lies
+    ``turned-180`` and is declared ``not-turned`` starts every chosen well on its
+    opposite's walls and fits with a residual near zero. Nothing in the walk can tell the
+    two apart, so the record says it instead. With ``refs`` the operator named each well
+    from the plate itself, and the line is not written.
+    """
+    return (
+        f"the plate is taken to lie {orientation}, and nothing checked it: a plate "
+        "lying the other way round registers as well, each well named for its opposite"
+    )
+
+
+def size_why(diameter_um: float) -> str:
+    """The ``why`` of a well passed over for its size: ``measures 6900 µm across`` (m3 §33 D11).
+
+    Built here so that ``is_size_why`` reads the very text ``loop.py`` raises with.
+    """
+    return f"{_SIZE_WHY_START}{diameter_um:.0f}{_SIZE_WHY_END}"
+
+
+def is_size_why(why: str) -> bool:
+    """Whether ``why`` is a ``size_why``: a well's size is the plate's property, not one well's (m3 §33 D11)."""
+    return why.startswith(_SIZE_WHY_START) and why.endswith(_SIZE_WHY_END)
+
+
 def passed_text(passed: Sequence[tuple[str, str]]) -> str:
     """``passed over: B3 (no wall on the +X side); ...``: the first ``LISTED`` wells with their reasons, then how many more.
 
@@ -189,31 +227,56 @@ def passed_text(passed: Sequence[tuple[str, str]]) -> str:
 
 
 def asked_line(
-    measured: int, asked: int, *, reason: Literal["bound", "no-room"], tried: int
+    measured: int,
+    asked: int,
+    *,
+    reason: Literal["bound", "no-room", "no-well"],
+    tried: int,
 ) -> str:
-    """The line for a registration that measured fewer wells than were asked (FM-106): how many, and which bound ended it."""
-    ended = (
-        f"the bound of {tried} wells tried was reached"
-        if reason == "bound"
-        else "no other well keeps its walls inside the stage's soft limits"
-    )
+    """The line for a registration that measured fewer wells than were asked (FM-106): how many, and which bound ended it.
+
+    ``no-room`` is the soft limits that left too few candidates; ``no-well`` is the plate
+    having too few wells when the stage names no limits to blame (m3 §33 D14).
+    """
+    ended = {
+        "bound": f"the bound of {tried} wells tried was reached",
+        "no-room": "no other well keeps its walls inside the stage's soft limits",
+        "no-well": "the plate has no other well to try",
+    }[reason]
     return f"{measured} of the {asked} wells asked were measured: {ended}"
 
 
 def failure_reason(
-    measured: int, passed: Sequence[tuple[str, str]], *, search_um: float
+    measured: int,
+    passed: Sequence[tuple[str, str]],
+    *,
+    search_um: float,
+    plate: str,
+    diameter_um: float,
 ) -> str:
     """Why no registration: two lines, one next action, the wells passed over and why.
 
     Line 1 ends with a full stop and says what to check; line 2 opens with a capital,
     because the page shows a failure on one line. Both are bounded, with every well
     passed over counted and four named (FM-205, FM-288).
+
+    The next action follows the reason (m3 §33 D11). A well's size is the plate's
+    property: when at least one well was passed over and **every** one was passed over
+    for its size, the plate type is wrong and "check that the light is on" would send the
+    operator the wrong way. A mix of reasons keeps the light and the holder.
     """
-    first = (
-        f"no registration: {measured} of {_MIN_MEASURED} wells measured, "
-        f"{len(passed)} passed over: check that the light is on and the plate lies in "
-        "its holder, then run again."
-    )
+    if passed and all(is_size_why(why) for _, why in passed):
+        first = (
+            f"no registration: {measured} of {MIN_WELLS} wells measured, "
+            f"{len(passed)} passed over for a size off the {plate} plate's "
+            f"{diameter_um:.0f} µm: check the plate type, then run again."
+        )
+    else:
+        first = (
+            f"no registration: {measured} of {MIN_WELLS} wells measured, "
+            f"{len(passed)} passed over: check that the light is on and the plate lies in "
+            "its holder, then run again."
+        )
     started = (
         "Started where the holder puts each well and searched within "
         f"{search_um:.0f} µm of that"

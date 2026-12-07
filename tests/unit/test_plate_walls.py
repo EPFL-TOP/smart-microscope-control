@@ -32,6 +32,7 @@ import useq
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from smc.plugins.errors import PluginRunError
 from smc.plugins.geometry import Matrix2, pixel_matrix, stage_of_pixel
 from smc.plugins.plate_walls.algorithm import (
     BAND_PX,
@@ -48,7 +49,9 @@ from smc.plugins.plate_walls.algorithm import (
     walk_offsets_um,
     wall_points_um,
     why_no_wall,
+    within_limits,
 )
+from smc.plugins.plate_walls.loop import check_walk_size
 from smc.plugins.slots import well_geometry
 from smc.testing.synthetic import PlateSample
 
@@ -1060,6 +1063,58 @@ def test_a_walk_is_bounded_before_it_is_built() -> None:
     assert len(walk_offsets_um(7800.0, 299.9, 1.0)) == 599  # the floor, not 600.8
     with pytest.raises(ValueError, match=str(MAX_FRAMES)):
         walk_offsets_um(7800.0, 300.0, 1.0)  # 601
+
+
+def test_check_walk_size_names_what_lowers_the_wells_only_when_told() -> None:
+    # 9 wells, a search of 3 steps: 4 sides * (1 + 2 * 3 + 1) = 32 frames a well, 288 in all
+    # is under the bound; 6 wells and 3 spare at 72 frames each is 648 (m3 §33 D14's example).
+    check_walk_size("plate-walls", 9, 3.0, 1.0)
+    with pytest.raises(PluginRunError) as plain:
+        check_walk_size("plate-walls", 9, 8.0, 1.0)
+    # Nothing given: the text is what it always was (objective-offsets, plate-check, refs).
+    assert plain.value.reason == (
+        "up to 648 frames: use a lower magnification or a smaller search_um"
+    )
+    with pytest.raises(PluginRunError) as told:
+        check_walk_size(
+            "plate-walls",
+            9,
+            8.0,
+            1.0,
+            fewer="lower wells_to_measure (6) or spare_wells (3)",
+        )
+    assert told.value.reason == (
+        "up to 648 frames: use a lower magnification or a smaller search_um, or lower "
+        "wells_to_measure (6) or spare_wells (3)"
+    )
+    # An empty `fewer` is nothing given: no dangling ", or ".
+    with pytest.raises(PluginRunError) as empty:
+        check_walk_size("plate-walls", 9, 8.0, 1.0, fewer="")
+    assert empty.value.reason == plain.value.reason
+    assert empty.value.plugin == "plate-walls"
+
+
+@pytest.mark.parametrize(
+    ("x_um", "y_um", "inside"),
+    [
+        (-100.0, -50.0, True),  # both low edges: the edge counts as inside
+        (100.0, 50.0, True),  # both high edges
+        (0.0, 0.0, True),
+        (-100.001, 0.0, False),  # a hair beyond each of the four edges
+        (100.001, 0.0, False),
+        (0.0, -50.001, False),
+        (0.0, 50.001, False),
+        (50.0, 100.0, False),  # axes not swapped: 100 is inside x's range, not y's
+        (-100.0, 50.001, False),  # one axis on its edge does not excuse the other
+    ],
+)
+def test_within_limits_counts_the_edges_as_inside(
+    x_um: float, y_um: float, inside: bool
+) -> None:
+    # x spans ±100 and y only ±50, so a swapped axis shows (FM-73).
+    bounds = ((-100.0, 100.0), (-50.0, 50.0))
+
+    assert within_limits(x_um, y_um, bounds) is inside
 
 
 # --- fit_circle -------------------------------------------------------------------

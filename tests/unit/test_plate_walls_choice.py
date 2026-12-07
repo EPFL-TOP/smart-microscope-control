@@ -36,15 +36,23 @@ from smc.plugins import PluginRunError
 from smc.plugins.plate_walls.algorithm import walk_offsets_um
 from smc.plugins.plate_walls.choice import (
     LISTED,
+    MIN_WELLS,
     asked_line,
     candidate_wells,
     chosen_line,
     failure_reason,
+    is_size_why,
     next_well,
+    orientation_line,
     passed_text,
+    size_why,
     wall_reach_um,
 )
-from smc.plugins.plate_walls.loop import AUTOFOCUS_LEFT_OFF, check_soft_limits
+from smc.plugins.plate_walls.loop import (
+    AUTOFOCUS_LEFT_OFF,
+    check_soft_limits,
+    stage_bounds,
+)
 from smc.plugins.plate_walls.plugin import PlateWallsParams
 from smc.plugins.slots import WellRef, holder_estimate
 
@@ -206,6 +214,22 @@ class _Stage:
         return Limits(x_low, x_high), Limits(y_low, y_high)
 
 
+class _NoLimitsStage:
+    """A stage that names no soft limits (``None`` is unknown, not unlimited)."""
+
+    def limits_um(self) -> None:
+        return None
+
+
+def test_stage_bounds_turns_the_stages_limits_into_the_shape_of_the_inside_test() -> (
+    None
+):
+    # One conversion for the choice and for the walk's check (m3 §33 D14): x first, y
+    # second, low before high, and None kept as None.
+    assert stage_bounds(cast("Any", _Stage())) == TI2E_LIMITS
+    assert stage_bounds(cast("Any", _NoLimitsStage())) is None
+
+
 def test_every_candidate_passes_the_soft_limit_check_of_its_own_walk() -> None:
     # The seam (FM-124, FM-240): the candidates are chosen by one function and the walk is
     # checked by another, and a candidate must never be refused by it. The walks are the
@@ -217,7 +241,9 @@ def test_every_candidate_passes_the_soft_limit_check_of_its_own_walk() -> None:
         (_well96(), 3200.0, 1600.0),
     ):
         offsets = walk_offsets_um(radius_um, search_um, step_um)
-        found = candidate_wells(plan, TI2E_LIMITS, wall_reach_um(radius_um, search_um))
+        found = candidate_wells(
+            plan, stage_bounds(stage), wall_reach_um(radius_um, search_um)
+        )
         assert found
         for name, (x, y) in found.items():
             assert (
@@ -371,6 +397,41 @@ def test_passed_text_lists_four_wells_and_counts_the_rest() -> None:
     assert passed_text([]) == ""
 
 
+@pytest.mark.parametrize("orientation", ["not-turned", "turned-180"])
+def test_the_orientation_line_names_the_orientation_and_the_half_turn(
+    orientation: str,
+) -> None:
+    line = orientation_line(orientation)
+
+    assert line == (
+        f"the plate is taken to lie {orientation}, and nothing checked it: a plate "
+        "lying the other way round registers as well, each well named for its opposite"
+    )
+    # §33 D10 measured 147 characters for either value: one line of the strip.
+    assert len(line) == 147
+    for ch in "<>/\\":
+        assert ch not in line
+
+
+def test_size_why_is_read_back_and_no_other_why_is() -> None:
+    assert size_why(6900.0) == "measures 6900 µm across"
+    assert size_why(12345.6) == "measures 12346 µm across"
+    assert is_size_why(size_why(6900.0))
+    assert is_size_why(size_why(12345.6))
+    # The four other whys of §33.4's table.
+    for other in (
+        "no wall on the +X side",
+        "wall lost on the -Y side",
+        "walls do not make a circle",
+        "wall points off a circle",
+    ):
+        assert not is_size_why(other)
+    # Both ends are needed: a text that only starts or only ends like one is not one.
+    assert not is_size_why("measures a lot")
+    assert not is_size_why("it is 6900 µm across")
+    assert not is_size_why("")
+
+
 def test_asked_line_says_which_bound_ended_it() -> None:
     assert asked_line(2, 3, reason="bound", tried=5) == (
         "2 of the 3 wells asked were measured: the bound of 5 wells tried was reached"
@@ -381,10 +442,92 @@ def test_asked_line_says_which_bound_ended_it() -> None:
     )
 
 
+def test_asked_line_with_no_soft_limits_blames_the_plate_not_the_limits() -> None:
+    # A stage that names no limits has none to blame: the plate had too few wells (§33 D14).
+    line = asked_line(5, 6, reason="no-well", tried=5)
+
+    assert (
+        line
+        == "5 of the 6 wells asked were measured: the plate has no other well to try"
+    )
+    assert "soft limits" not in line
+
+
+def test_the_one_minimum_is_two_wells_and_the_plugin_reads_it() -> None:
+    from smc.plugins.plate_walls import plugin
+
+    assert MIN_WELLS == 2
+    assert plugin._MIN_WELLS == MIN_WELLS
+    # `wells_to_measure` accepts the minimum and refuses one below it, by the same name.
+    assert PlateWallsParams(wells_to_measure=MIN_WELLS).wells_to_measure == MIN_WELLS
+    with pytest.raises(ValidationError, match="wells_to_measure"):
+        PlateWallsParams(wells_to_measure=MIN_WELLS - 1)
+    # ... and the failure counts against it.
+    assert f"of {MIN_WELLS} wells measured" in failure_reason(
+        0, [], search_um=1.0, plate="96-well", diameter_um=6400.0
+    )
+
+
+def test_a_failure_whose_wells_were_all_passed_over_for_their_size_names_the_plate_type() -> (
+    None
+):
+    passed = [(f"A{k}", size_why(6900.0)) for k in range(1, 6)]
+
+    for measured, line_1 in (
+        (
+            0,
+            "no registration: 0 of 2 wells measured, 5 passed over for a size off the "
+            "96-well plate's 6400 µm: check the plate type, then run again.",
+        ),
+        (
+            1,
+            "no registration: 1 of 2 wells measured, 5 passed over for a size off the "
+            "96-well plate's 6400 µm: check the plate type, then run again.",
+        ),
+    ):
+        reason = failure_reason(
+            measured, passed, search_um=1600.0, plate="96-well", diameter_um=6400.0
+        )
+
+        first, second = reason.split("\n")
+        assert first == line_1
+        assert "light" not in first
+        assert first.endswith(".")
+        # Line 2 is as it was: where the wells started, the search, the wells and why.
+        assert second.startswith(
+            "Started where the holder puts each well and searched within 1600 µm of "
+            "that; passed over: A1 (measures 6900 µm across); "
+        )
+        assert second[0].isupper()
+
+
+def test_a_failure_with_one_other_reason_keeps_the_light_and_the_holder() -> None:
+    # Four wells passed over for their size and one for no wall: a mix is not the plate's
+    # type alone, and "check the plate type" would hide the light (§33 D11).
+    passed = [(f"A{k}", size_why(6900.0)) for k in range(1, 5)]
+    passed.append(("A5", "no wall on the +X side"))
+
+    first, _ = failure_reason(
+        0, passed, search_um=1600.0, plate="96-well", diameter_um=6400.0
+    ).split("\n")
+
+    assert first == (
+        "no registration: 0 of 2 wells measured, 5 passed over: check that the light is "
+        "on and the plate lies in its holder, then run again."
+    )
+    # `all` of an empty list is true, so no well passed over must not read as a size.
+    nothing, _ = failure_reason(
+        0, [], search_um=1600.0, plate="96-well", diameter_um=6400.0
+    ).split("\n")
+    assert "check that the light is on" in nothing
+
+
 def test_a_failure_is_two_lines_and_one_next_action() -> None:
     passed = [("B3", "no wall on the +X side"), ("C2", "wall lost on the -Y side")]
 
-    reason = failure_reason(1, passed, search_um=3915.0)
+    reason = failure_reason(
+        1, passed, search_um=3915.0, plate="96-well", diameter_um=6400.0
+    )
 
     first, second = reason.split("\n")
     assert first == (
@@ -406,7 +549,9 @@ def test_a_failure_stays_under_the_bounds_in_the_worst_case() -> None:
     # sentence a refusal gets after the autofocus was switched off (FM-205, FM-288).
     passed = [(f"A{k}", "walls do not make a circle") for k in range(1, 10)]
 
-    reason = failure_reason(0, passed, search_um=3915.0)
+    reason = failure_reason(
+        0, passed, search_um=3915.0, plate="96-well", diameter_um=6400.0
+    )
 
     first, second = reason.split("\n")
     assert len(first) == 131
@@ -415,6 +560,21 @@ def test_a_failure_stays_under_the_bounds_in_the_worst_case() -> None:
     assert len(reason + AUTOFOCUS_LEFT_OFF) < 600
     for ch in "<>/\\":
         assert ch not in reason + AUTOFOCUS_LEFT_OFF
+
+    # The same nine wells passed over for their size, with a well of five digits (§33 D11
+    # measured 135 characters at line 1 and 541 for the whole at the worst).
+    sized = [(f"A{k}", size_why(12345.0)) for k in range(1, 10)]
+    size_reason = failure_reason(
+        0, sized, search_um=3915.0, plate="96-well", diameter_um=6400.0
+    )
+
+    size_first, size_second = size_reason.split("\n")
+    assert len(size_first) == 135
+    assert len(size_first) < 160
+    assert size_second.count("; and 5 more") == 1
+    assert len(size_reason + AUTOFOCUS_LEFT_OFF) < 600
+    for ch in "<>/\\":
+        assert ch not in size_reason + AUTOFOCUS_LEFT_OFF
 
 
 @pytest.mark.parametrize(
