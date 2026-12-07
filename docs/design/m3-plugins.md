@@ -12759,14 +12759,37 @@ that much.* A scan without `well_timing` gets no section and its report is writt
 as before. The page's list of what is on it (`docs/plugins/report.md`) gains the
 item.
 
-### 31.5 For the recipe's timeline (#772)
+**The frames a resume leaves out (#815).** A scan stopped and resumed sums every
+attempt's frames (D4), **except those that carry no `timing`**: the frames a scan
+took under an smc older than this section, which the checkpoint holds and a newer smc
+resumes. They are not a zero, so they are in no sum and in no `fields`, and the table
+marks them: when some frames carry no `timing`, the *Fields* cell of a well reads
+`<timed> of <frames>` (so does *All wells*'s), and the note gains one sentence after the
+text above: `<n> of the scan's <m> frames carry no timing (taken by an smc that did
+not record it, then resumed): they are in no row, and the per-field milliseconds are
+over the fields that were timed.` (`carries` and `it is` for one.) A well all
+of whose frames carry none has no row (D4), and that sentence is what says so. With
+every frame timed, the section is as it is above: the cell is the number alone and the
+note is the one paragraph. A scan with no timed frame at all has no section.
+
+### 31.5 For the recipe's timeline (#772, #815)
 
 The recipe's timeline is read with `scripts/dev/recipe_times.py <run.json>` (m5
-§28.3), which prints the minutes of each step. Under the scan step it prints
-`ScanResult.timing_line()` of the run document's `scan` result when that has
-`well_timing`, and nothing when it has none. Whichever of #772 and #778 merges second
-wires it: the call is one line, and its test reads the line of a scan run on the
-demo stand.
+§28.3), which prints the minutes of each step and, under the row of each step that
+took a scan, `ScanResult.timing_line()` of that scan, indented by two spaces. Two
+steps take one: `map` (the 10× scan), whose record is read from the copy the page
+keeps beside the run document (`<stem>.focus-map.json`, m5 §25 D1; the 40× scan
+replaces the 10×'s record in the document itself), and `scan` (the 40×), read from the
+document's own `scan` stage. A record is read **only when it ended inside its step's
+minutes** (the step's first `started` to its last `ended`, so a step that never ended
+has none): a copy left by an earlier scan, or the 10×'s record still in the document
+when the 40× step failed before it wrote its own, is not put under the wrong step.
+Nothing is printed for a scan with no `well_timing` (a dry run, a document written
+before §31), and the step's row is as it is for any step; what does not read (a copy
+that is not a run document, a result that does not validate, a record outside the
+step's minutes) is one line on stderr and the table still prints. #772 and #778 merged
+without it, and #815 wired it: `tests/test_dev_recipe_times.py` (documents built by
+hand, the sentences written out from the numbers) and the demo recipe's test read it.
 
 ### 31.6 Docs
 

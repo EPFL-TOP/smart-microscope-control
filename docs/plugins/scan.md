@@ -823,9 +823,20 @@ before it is recorded: a clock that ran backwards must not end a night's scan. A
 with no `timing` (taken by an smc before it existed, then resumed) is not summed and is not
 counted in `fields`: the mean a field costs is over the fields that were timed.
 
+**What a resume leaves out of the sums** is exactly those frames. A scan stopped and resumed
+sums every attempt's frames that carry a `timing` (the first attempt's included, with the
+times they were taken with); the ones it leaves out are the first attempt's frames taken by an
+smc older than [#778](https://github.com/EPFL-TOP/smart-microscope-control/issues/778), then
+resumed under a newer one. They are not zeros, so a well with some has fewer `fields` than
+frames, and a well with only such frames has no row. The report says so: its *Fields* cell
+reads `3 of 4` for a well that has an untimed frame, and the note under the table says how
+many of the scan's frames carry none.
+
 `ScanResult.timing_line()` is the sums as one sentence, `None` without `well_timing`: the
 scan logs it once at INFO when it ends, the report shows the table
-([`report`](report.md#what-is-on-the-page)), and a recipe's timeline reads the same text:
+([`report`](report.md#what-is-on-the-page)), and a recipe's timeline reads the same text
+(`scripts/dev/recipe_times.py` prints it under the step of the 10× map scan and under the
+step of the 40× scan, [`plate page`](../ui/plate-page.md)):
 
 ```text
 the fields' own time: 2.4 s over 3 fields in 2 wells, 810 ms a field: move 233 ms (29 %), focus 17 ms (2 %), snap 500 ms (62 %), write 60 ms (7 %)
