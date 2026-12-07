@@ -52,6 +52,7 @@ __all__ = [
     "plate_for_objective",
     "shift_between",
     "start_plane",
+    "start_plane_on_map",
     "turn_ceiling",
 ]
 
@@ -323,10 +324,16 @@ class StartPlane:
     z_um: float
     #: The objective under whose focus the profile puts ``objective``'s glass plane.
     reference: str | None
-    #: The Z plate-walls ran at under ``reference``; ``None``: not compared.
+    #: The Z compared with, read under ``reference`` (the Z plate-walls ran at, or
+    #: the focus map's in the operator's well); ``None``: not compared.
     reference_z_um: float | None
     #: Why it was not compared; ``None`` exactly when it was.
     why_not: str | None
+    #: The words for the reference Z in the two compared texts: the plate's Z by
+    #: default (m3 §29.5), the focus map's Z in the operator's well for a ``map``
+    #: scan (m3 §29.11), so that one class writes both and §29.5's texts stay as
+    #: they were, byte for byte.
+    against: str = "the Z plate-walls ran at"
 
     @property
     def above(self) -> bool:
@@ -359,8 +366,8 @@ class StartPlane:
         if self.above:
             return (
                 f"the start Z {self.z_um:.2f} µm lies "
-                f"{self.z_um - self.reference_z_um:.1f} µm above the Z plate-walls "
-                f"ran at under {self.reference} ({self.reference_z_um:.2f} µm), and "
+                f"{self.z_um - self.reference_z_um:.1f} µm above {self.against} "
+                f"under {self.reference} ({self.reference_z_um:.2f} µm), and "
                 f"the profile's [focus_plane] puts the glass plane under "
                 f"{self.objective} under that focus: this is probably a plane above "
                 "the glass (#731)"
@@ -368,8 +375,8 @@ class StartPlane:
         # `+ 0.0`: an equal Z gives -0.0, which `:.1f` would write as `-0.0`.
         under_um = -(self.z_um - self.reference_z_um) + 0.0
         return (
-            f"the start Z {self.z_um:.2f} µm lies {under_um:.1f} µm under the Z "
-            f"plate-walls ran at under {self.reference} "
+            f"the start Z {self.z_um:.2f} µm lies {under_um:.1f} µm under "
+            f"{self.against} under {self.reference} "
             f"({self.reference_z_um:.2f} µm), as the profile's [focus_plane] has "
             f"the glass plane under {self.objective}; whether it is the glass's "
             "first sharp plane was not measured"
@@ -438,6 +445,70 @@ def start_plane(
         )
         return StartPlane(objective, z_um, reference, None, why)
     return StartPlane(objective, z_um, reference, plate.focus_z_um, None)
+
+
+def start_plane_on_map(
+    under_focus_of: Mapping[str, str],
+    map_objective: str | None,
+    objective: str,
+    z_um: float,
+    map_z_um: float,
+    well: str,
+) -> StartPlane | None:
+    """``z_um`` against the focus map's Z in the operator's well, for a ``map`` scan (m3 §29.11).
+
+    The recipe locks the autofocus at the registration's objective before its map,
+    so ``plate-walls`` records no Z and the plate has nothing to compare with. The
+    map is the better reference anyway: its locked frames are the 10x's focus in
+    each well, where the plate's Z is one read in the registration's last well, and
+    the bottom differs by up to 31 µm between the wells of one plate (D6, FM-215).
+    Only the sign is checked, by the same profile relation as ``start_plane``: the
+    difference itself is never carried (FM-207).
+
+    ``None`` when ``under_focus_of`` is empty (the stand is not asked) or the map was
+    scanned under ``objective`` itself. Otherwise a ``StartPlane`` whose ``why_not``
+    is the first of: ``objective`` is not a key; the map was not scanned under the
+    key's value. Else the compared one, its reference named for the map's Z in
+    ``well``.
+
+    Raises:
+        ValueError: ``z_um`` or ``map_z_um`` is not finite, so that no comparison can
+            silently be false for ``nan`` (FM-104).
+    """
+    if not under_focus_of or map_objective == objective:
+        return None
+    for value in (z_um, map_z_um):
+        if not math.isfinite(value):
+            raise ValueError(f"Z {value} µm is not a number")
+    reference = under_focus_of.get(objective)
+    if reference is None:
+        return StartPlane(
+            objective,
+            z_um,
+            None,
+            None,
+            "the profile's [focus_plane] does not say under which objective's focus "
+            f"the glass plane under {objective} lies",
+        )
+    if map_objective != reference:
+        scanned = map_objective if map_objective is not None else "no named objective"
+        return StartPlane(
+            objective,
+            z_um,
+            reference,
+            None,
+            f"the focus map was scanned under {scanned}, and the profile's "
+            f"[focus_plane] puts the glass plane under {objective} under "
+            f"{reference}'s focus",
+        )
+    return StartPlane(
+        objective,
+        z_um,
+        reference,
+        map_z_um,
+        None,
+        against=f"the focus map's Z here in {well}",
+    )
 
 
 @dataclass(frozen=True)

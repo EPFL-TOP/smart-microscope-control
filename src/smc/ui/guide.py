@@ -2798,10 +2798,12 @@ NOTHING_LEFT = "Nothing is left: every step is done."
 #: The bench's temporary button that runs the recipe from the plate to the NIS list (m5 §28,
 #: #782 replaces it with the tool's page). Its outcomes begin with it.
 RUN_THE_RECIPE = "Run the recipe"
-#: Where a dry run of that recipe ends, and why (m5 §28.2 D9): the scan takes no frame.
+#: Where a dry run of that recipe ends, and why (m5 §28.8 D14): its 10x scan takes no frame,
+#: so no focus map is kept and the scan objective's scan would refuse. ``{scan}`` is the
+#: profile's ``[recipe] scan_objective``.
 RECIPE_DRY_RUN_END = (
-    "a dry run ends after the scan: it takes no frame, so the cells, the route and the "
-    "list need the stand"
+    "a dry run ends after the focus map: it takes no frame, so the map, the {scan} scan, "
+    "the cells, the route and the list need the stand"
 )
 #: What a chain that ended ``done`` adds to its line: the first assumption any of its tools
 #: made (m5 §17.12.11 D32, FM-165). The strip says the same line, cut at the same length, with

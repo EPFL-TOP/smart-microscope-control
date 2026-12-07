@@ -16,7 +16,12 @@ import math
 import pytest
 
 from smc.hardware.capabilities import ObjectiveOffset
-from smc.plugins.objectives import StartPlane, plate_for_objective, start_plane
+from smc.plugins.objectives import (
+    StartPlane,
+    plate_for_objective,
+    start_plane,
+    start_plane_on_map,
+)
 from smc.plugins.slots import PlateResult
 
 FOUR = "1-Plan Fluor 4x"
@@ -287,3 +292,125 @@ def test_a_start_plane_that_was_compared_says_so_exactly_when_it_has_no_reason()
     assert compared.reference_z_um is not None
     assert skipped.why_not is not None
     assert skipped.reference_z_um is None
+
+
+# -- against the focus map: start_plane_on_map (m3 §29.11, #777) -----------------------
+
+
+def test_a_start_above_the_maps_z_is_above_and_names_the_well() -> None:
+    # The wrong plane of session 7, plate 1, against a map whose locked 10x frames read
+    # 4195.02 µm in C5: the start anchor is +27.0 µm.
+    plane = start_plane_on_map(UNDER, TEN, FORTY, 4222.0, REFERENCE_Z_UM, "C5")
+
+    assert plane is not None
+    assert plane.above is True
+    assert plane.why_not is None
+    assert (plane.reference, plane.reference_z_um) == (TEN, REFERENCE_Z_UM)
+    assert plane.against == "the focus map's Z here in C5"
+    assert plane.text() == (
+        "the start Z 4222.00 µm lies 27.0 µm above the focus map's Z here in C5 under "
+        f"{TEN} (4195.02 µm), and the profile's [focus_plane] puts the glass plane "
+        f"under {FORTY} under that focus: this is probably a plane above the glass "
+        "(#731)"
+    )
+
+
+def test_a_start_under_or_at_the_maps_z_passes() -> None:
+    under = start_plane_on_map(UNDER, TEN, FORTY, 4172.02, REFERENCE_Z_UM, "C5")
+    equal = start_plane_on_map(UNDER, TEN, FORTY, REFERENCE_Z_UM, REFERENCE_Z_UM, "C5")
+
+    assert under is not None
+    assert under.above is False
+    assert under.text() == (
+        "the start Z 4172.02 µm lies 23.0 µm under the focus map's Z here in C5 under "
+        f"{TEN} (4195.02 µm), as the profile's [focus_plane] has the glass plane "
+        f"under {FORTY}; whether it is the glass's first sharp plane was not "
+        "measured"
+    )
+    assert equal is not None
+    assert equal.above is False
+    assert "lies 0.0 µm under the focus map's Z here in C5" in equal.text()
+    assert "-0.0" not in equal.text()
+
+
+@pytest.mark.parametrize(
+    ("under_focus_of", "map_objective", "why"),
+    [
+        ({}, TEN, None),
+        (UNDER, FORTY, None),
+        (
+            {FOUR: TEN},
+            TEN,
+            "the profile's [focus_plane] does not say under which objective's focus "
+            f"the glass plane under {FORTY} lies",
+        ),
+        (
+            UNDER,
+            FOUR,
+            f"the focus map was scanned under {FOUR}, and the profile's [focus_plane] "
+            f"puts the glass plane under {FORTY} under {TEN}'s focus",
+        ),
+        (
+            UNDER,
+            None,
+            "the focus map was scanned under no named objective, and the profile's "
+            f"[focus_plane] puts the glass plane under {FORTY} under {TEN}'s focus",
+        ),
+    ],
+    ids=[
+        "no-relation",
+        "map-at-the-scans-objective",
+        "objective-not-named",
+        "map-under-another-objective",
+        "map-under-no-named-objective",
+    ],
+)
+def test_start_plane_on_map_says_why_it_did_not_compare(
+    under_focus_of: dict[str, str], map_objective: str | None, why: str | None
+) -> None:
+    plane = start_plane_on_map(
+        under_focus_of, map_objective, FORTY, 4222.0, REFERENCE_Z_UM, "C5"
+    )
+
+    if why is None:
+        assert plane is None
+        return
+    assert plane is not None
+    assert plane.above is False
+    assert plane.reference_z_um is None
+    assert plane.why_not == why
+    assert plane.text() == (
+        f"the start plane was not checked against the registration's focus: {why}"
+    )
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+@pytest.mark.parametrize("which", ["start", "map"])
+def test_start_plane_on_map_refuses_a_z_that_is_not_a_number(
+    bad: float, which: str
+) -> None:
+    z_um, map_z_um = (bad, REFERENCE_Z_UM) if which == "start" else (4172.02, bad)
+
+    with pytest.raises(ValueError, match=r"Z .* µm is not a number"):
+        start_plane_on_map(UNDER, TEN, FORTY, z_um, map_z_um, "C5")
+
+
+def test_the_plate_walls_texts_are_unchanged_by_against() -> None:
+    # `against` defaults to §29.5's words, so a plate's comparison reads as it did before
+    # #777, byte for byte.
+    above = StartPlane(FORTY, 4222.0, TEN, REFERENCE_Z_UM, None)
+    under = StartPlane(FORTY, 4172.02, TEN, REFERENCE_Z_UM, None)
+
+    assert above.against == "the Z plate-walls ran at"
+    assert above.text() == (
+        "the start Z 4222.00 µm lies 27.0 µm above the Z plate-walls ran at under "
+        f"{TEN} (4195.02 µm), and the profile's [focus_plane] puts the glass plane "
+        f"under {FORTY} under that focus: this is probably a plane above the glass "
+        "(#731)"
+    )
+    assert under.text() == (
+        "the start Z 4172.02 µm lies 23.0 µm under the Z plate-walls ran at under "
+        f"{TEN} (4195.02 µm), as the profile's [focus_plane] has the glass plane "
+        f"under {FORTY}; whether it is the glass's first sharp plane was not "
+        "measured"
+    )

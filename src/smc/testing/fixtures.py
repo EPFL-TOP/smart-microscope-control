@@ -286,20 +286,21 @@ def replay_set(tmp_path_factory: pytest.TempPathFactory, mm_available: bool) -> 
     return document
 
 
-@pytest.fixture
-def replay_profile(tmp_path: Path, replay_set: Path) -> Path:
-    """A replay profile for ``replay_set``: ``demo-sample.toml`` without its sample, and a ``[replay]``.
+def replay_profile_text(run: Path) -> str:
+    """The text of a replay profile for the recording ``run``: ``demo-sample.toml`` without its sample, and a ``[replay]``.
 
     Named ``replay-demo``, so that a run document's profile says it was a replay. The
     recording's absolute path is written with forward slashes, which TOML takes as they are.
     ``[camera] pixel_size_um`` is the recording's own (the demo camera reads 1 µm per pixel where
     demo-sample's profile says 0.65): a replay refuses a profile whose size is not the recording's.
+    Public so that a test with a recording of its own builds its replay stand the way
+    ``replay_profile`` does (#777's two-well recording).
     """
     import re
 
     from smc.data import load_scan
 
-    recorded = load_scan(replay_set)
+    recorded = load_scan(run)
     text = _without_tables(
         _replay_demo_sample_toml().read_text(encoding="utf-8"), _REPLAY_DROPS
     )
@@ -311,13 +312,17 @@ def replay_profile(tmp_path: Path, replay_set: Path) -> Path:
         count=1,
         flags=re.M,
     )
-    # The two lines this fixture changes are still there.
+    # The two lines this function changes are still there.
     assert renamed != text
     assert sized != renamed
+    return f'{sized}\n[replay]\nruns = ["{run.as_posix()}"]\n'
+
+
+@pytest.fixture
+def replay_profile(tmp_path: Path, replay_set: Path) -> Path:
+    """A replay profile for ``replay_set`` (``replay_profile_text``), in the test's folder."""
     path = tmp_path / "replay-demo.toml"
-    path.write_text(
-        f'{sized}\n[replay]\nruns = ["{replay_set.as_posix()}"]\n', encoding="utf-8"
-    )
+    path.write_text(replay_profile_text(replay_set), encoding="utf-8")
     return path
 
 

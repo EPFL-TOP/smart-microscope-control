@@ -6,9 +6,10 @@ like code, never a file edited at the stand. This module holds the shape and the
 recipe's timeline, and nothing that runs: the controller (``PlatePage.run_recipe``) turns each
 action into a run, and the run document keeps the stamps (``RecipeTimeline``).
 
-An action is one of five: ``Connect``, ``Ask`` (the operator acts, and the recipe waits for the
+An action is one of six: ``Connect``, ``Ask`` (the operator acts, and the recipe waits for the
 next click), ``GoTo`` (to the first well clicked, as a click on the map), ``Turn`` (to one of the
-two objectives the profile's ``[recipe]`` names) and ``Run`` (a plugin, with its pairs). A step
+two objectives the profile's ``[recipe]`` names), ``Engage`` (the autofocus locked again at the
+offset the operator's lock made seen, m5 §28.8) and ``Run`` (a plugin, with its pairs). A step
 is closed by its check, read once at its end on facts read then (m5 §28.2 D6).
 
 Pure: it imports ``smc.run``, ``smc.plugins.slots`` and the standard library, never a backend
@@ -29,6 +30,7 @@ __all__ = [
     "Action",
     "Ask",
     "Connect",
+    "Engage",
     "GoTo",
     "ObjectiveRole",
     "Position",
@@ -79,6 +81,11 @@ class RecipeFacts:
     scan_calibration_problem: str | None
     profile: str
     objective_labels: tuple[str, ...]
+    #: The autofocus reads locked; ``False`` without one, or on a read that failed (m5 §28.8.3).
+    autofocus_locked: bool = False
+    #: ``None``: the page's kept focus map is readable and was scanned at the register
+    #: objective; else why not, in the words the ``map`` step closes with.
+    focus_map_problem: str | None = None
 
     def unusable(self, slot: str) -> str | None:
         """Why ``slot`` of the document cannot be read on this stand now, with the fix; ``None``: usable."""
@@ -120,6 +127,16 @@ class Turn:
 
 
 @dataclass(frozen=True, slots=True)
+class Engage:
+    """Lock the autofocus again at the offset the operator's lock made seen (m5 §28.8 D12).
+
+    ``plate-walls`` switches the autofocus off for the walls and leaves it off (FM-223); the
+    layer engages only at an offset it has seen locked at the objective in place, so this
+    action asks no operator: it relocks where the operator locked at the registration's focus.
+    """
+
+
+@dataclass(frozen=True, slots=True)
 class Run:
     """Run ``plugin`` with its pairs, as its own button would.
 
@@ -137,7 +154,7 @@ class Run:
     in_dry_run: str | None = None
 
 
-Action: TypeAlias = Connect | Ask | GoTo | Turn | Run
+Action: TypeAlias = Connect | Ask | GoTo | Turn | Engage | Run
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,7 +216,7 @@ class TimelineSummary:
 
 
 def action_name(action: Action) -> str:
-    """What the timeline's ``action`` holds and the strip names: ``connect``, ``ask <key>``, ``goto-well``, ``turn <role>``, the plugin."""
+    """What the timeline's ``action`` holds and the strip names: ``connect``, ``ask <key>``, ``goto-well``, ``turn <role>``, ``engage``, the plugin."""
     if isinstance(action, Connect):
         return "connect"
     if isinstance(action, Ask):
@@ -208,6 +225,8 @@ def action_name(action: Action) -> str:
         return "goto-well"
     if isinstance(action, Turn):
         return f"turn {action.to}"
+    if isinstance(action, Engage):
+        return "engage"
     return action.plugin
 
 

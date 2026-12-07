@@ -70,6 +70,7 @@ from smc.hardware.errors import (
     MicroscopeBusyError,
     MicroscopeHaltedError,
     MotionStoppedError,
+    SafetyRefusedError,
     StopRefusedError,
 )
 from smc.hardware.microscope import autofocus_known, describe_autofocus
@@ -103,10 +104,12 @@ from smc.plugins.presets import (
     PresetFile,
 )
 from smc.plugins.runner import reachable_checkpoint
+from smc.plugins.scan.map_focus import wells_not_scanned
 from smc.plugins.scan_plan.plugin import ScanPlanParams
 from smc.plugins.slots import (
     CameraCalibration,
     Cell,
+    FocusMapUse,
     PlateResult,
     ScanPlanResult,
     WellGeometry,
@@ -118,6 +121,7 @@ from smc.recipes import (
     PLATE_TO_NIS,
     Ask,
     Connect,
+    Engage,
     GoTo,
     Position,
     Recipe,
@@ -154,6 +158,7 @@ from smc.ui.guide import (
     CALIBRATIONS_FOLDER,
     COUNT_CELLS_DRY,
     COUNT_CELLS_UNPARSED,
+    FOCUS_MAP_NONE,
     NOT_CONNECTED,
     RECIPE_DRY_RUN_END,
     RUN_ALL_LABEL,
@@ -1043,6 +1048,34 @@ def _holds_a_locked_frame(record: StageRecord) -> bool:
     )
 
 
+def _left_out_of_the_list(doc: RunDocument) -> str:
+    """What the recipe's last line adds for the wells the last scan did not scan, or ``""`` (#777's review).
+
+    A map scan that anchors a well ``none`` (D23: the operator did not focus there and no
+    sweep found a plane) leaves it out and still ends ``done``, and so does the recipe: the NIS
+    list then holds fewer wells than were clicked. The scan's own line for each such well goes
+    on the recipe's last line, so that the operator does not have to find it in the scan's
+    timeline event. Only the record's ``focus_map`` is read, not the whole ``ScanResult`` (a
+    scan of thousands of frames, as ``_holds_a_locked_frame``); a ``focus_map`` that does not
+    validate says nothing here, as a scan that did not use the map does.
+    """
+    record = doc.stages.get("scan")
+    used = (
+        None
+        if record is None or record.result is None
+        else record.result.get("focus_map")
+    )
+    if used is None:
+        return ""
+    try:
+        lines = wells_not_scanned(FocusMapUse.model_validate(used))
+    except ValidationError:
+        return ""
+    if not lines:
+        return ""
+    return f"; left out of the list: {'; '.join(lines)}"
+
+
 def _read_calibration(path: str, *, profile: str, dry_run: bool) -> CalibrationRead:
     """The calibration document ``path`` names, read as the tool reads it, or why it cannot be (m5 §18.3).
 
@@ -1595,6 +1628,9 @@ class StandSession:
         self._light_read_raised: weakref.ref[Microscope] | None = None
         # Whether ``objective_labels()`` has logged the failure of its streak.
         self._labels_failure_logged = False
+        # Whether the recipe's read of the autofocus's lock has logged the failure of its
+        # streak (m5 §28.8.3).
+        self._lock_read_failure_logged = False
         # The page of the activity that goes (m5 §29.2 D3): set with the activity, under
         # ``_lock``, and given back to ``NO_PAGE`` when it ends, so that the session never keeps
         # a page after the activity it was lent to. Read by the worker, which alone runs it.
@@ -3049,6 +3085,7 @@ class StandSession:
                 self._light_lacks_found = None
                 self._light_read_raised = None
                 self._labels_failure_logged = False
+                self._lock_read_failure_logged = False
         if closed:
             try:
                 microscope.close()
@@ -3102,6 +3139,7 @@ class StandSession:
             self._light_lacks_found = None
             self._light_read_raised = None
             self._labels_failure_logged = False
+            self._lock_read_failure_logged = False
         if microscope is None:  # unreachable: only an activity drops it
             return f"disconnect: {NOT_CONNECTED}"
         stand = self._profile.microscope.name
@@ -4482,7 +4520,8 @@ class StandSession:
             return self._recipe_end(
                 recipe,
                 at,
-                f"done: {self._export_file(doc)}; a new plate needs a new run document",
+                f"done: {self._export_file(doc)}{_left_out_of_the_list(doc)}; a new "
+                "plate needs a new run document",
             )
         dropped = self._recipe_drops_a_checkpoint(recipe, start, doc)
         if dropped is not None:
@@ -4506,7 +4545,7 @@ class StandSession:
             if position is None:
                 return self._recipe_done(recipe, at, timeline)
             if dry_end is not None and position.step > dry_end:
-                return self._recipe_end(recipe, at, RECIPE_DRY_RUN_END)
+                return self._recipe_end(recipe, at, self._dry_run_end_line())
             step = recipe.steps[position.step]
             facts = self._recipe_facts()
             if isinstance(facts, str):
@@ -4571,7 +4610,7 @@ class StandSession:
     def _recipe_action(
         self,
         step: Step,
-        action: Connect | GoTo | Turn | Run,
+        action: Connect | GoTo | Turn | Engage | Run,
         facts: RecipeFacts,
         timeline: RecipeTimeline,
         loaded: LoadedPreset | None,
@@ -4584,7 +4623,49 @@ class StandSession:
             return self._recipe_goto(facts, event)
         if isinstance(action, Turn):
             return self._recipe_turn(step, action, facts, timeline, event)
+        if isinstance(action, Engage):
+            return self._recipe_engage(facts, event)
         return self._recipe_run(step, action, facts, timeline, loaded, event)
+
+    def _recipe_engage(
+        self, facts: RecipeFacts, event: threading.Event
+    ) -> tuple[RecipeEnd, str]:
+        """``Engage``: the layer's engage at the offset the operator's lock made seen, with the profile's lock timeout (m5 §28.8 D12, D13).
+
+        ``plate-walls`` switched the autofocus off for the walls and left it off (FM-223); the
+        step's ``GoTo`` brought the stage back to the first well, where the operator locked, so
+        PFS drives Z to that offset's plane there (FM-118). A lock that is refused (no offset
+        seen at the registration objective: the operator did not lock, or the stand was
+        connected again since) or that does not come ends ``failed`` with the layer's words and
+        the one thing to do; the next click runs the step again from its ``GoTo`` (D6). A halt
+        or a motion stop is the stand's, as at a ``Turn`` (FM-64). ``_lock`` is not held across
+        the engage (FM-70).
+        """
+        name = "autofocus engage"
+        if self._microscope is None:
+            return "refused", f"{name}: {NOT_CONNECTED}"
+        well = facts.wells[0] if facts.wells else "the first well clicked"
+        by_hand = (
+            f"lock the autofocus on the cells in {well} at "
+            f"{facts.register_objective or 'the registration objective'} by hand, then "
+            f"press {RUN_THE_RECIPE}"
+        )
+        # The activity's name is the action's, as at a ``Turn``: the strip and STOP name what
+        # the timeline names (#777's review).
+        self._begin_tool(action_name(Engage()), event)
+        try:
+            done = drive.engage_autofocus(self._stand())
+        except Exception as exc:
+            if isinstance(exc, MotionStoppedError | MicroscopeHaltedError):
+                if event.is_set():
+                    return "stopped", f"{name} stopped by STOP"
+                return "failed", f"{name}: {type(exc).__name__}: {_one_line(exc)}"
+            if isinstance(exc, SafetyRefusedError):
+                return "failed", f"{name}: {_one_line(exc)}; {by_hand}"
+            return "failed", f"{name}: {type(exc).__name__}: {_one_line(exc)}"
+        if not done.reached:
+            return "failed", f"{name}: {done.text}; {by_hand}"
+        return "done", f"{name}: {done.text}"
 
     def _recipe_connect(self, event: threading.Event) -> tuple[RecipeEnd, str]:
         """``Connect``: the body ``connect()`` starts, when the stand is closed; done when it is open."""
@@ -4935,7 +5016,75 @@ class StandSession:
             ),
             profile=self._profile.microscope.name,
             objective_labels=labels,
+            autofocus_locked=self._autofocus_locked(),
+            focus_map_problem=self._focus_map_problem(section.register_objective, doc),
         )
+
+    def _autofocus_locked(self) -> bool:
+        """One read of the autofocus's lock for the recipe's facts (m5 §28.8.3); ``False`` without one, or on a read that failed.
+
+        A failure is logged at WARNING once per failing streak, as ``_labels_of`` does: the
+        recipe reads its facts at every step, and the line would repeat at each one.
+        """
+        with self.reading() as microscope:
+            if microscope is None:
+                return False
+            autofocus = microscope.get(Autofocus)
+            if autofocus is None:
+                return False
+            try:
+                locked = bool(autofocus.is_locked())
+            except Exception as exc:
+                if not self._lock_read_failure_logged:
+                    self._lock_read_failure_logged = True
+                    log.warning(
+                        "autofocus: its lock could not be read: %s: %s",
+                        type(exc).__name__,
+                        _one_line(exc),
+                    )
+                return False
+        self._lock_read_failure_logged = False
+        return locked
+
+    def _focus_map_problem(self, register: str | None, doc: RunDocument) -> str | None:
+        """Why the page's kept focus map cannot be the 40x scan's, in the words the ``map`` step closes with; ``None`` when it can (m5 §28.8.3).
+
+        Beyond the design's three answers, one more (#777's review): when the run document's
+        last scan was taken at the registration objective and the kept copy is not that scan
+        (a copy that could not be written, FM-24, or a scan with no frame locked, FM-154),
+        the file beside the document is an older map, and a step that closed on it would
+        hand the 40x scan Z values from another scan. The two are told apart by the scan's
+        end, which the copy holds byte for byte when it was taken.
+        """
+        kept = self.kept_focus_map()
+        if kept is None:
+            return FOCUS_MAP_NONE
+        if kept.problem is not None:
+            return f"the kept focus map {kept.file} cannot be read ({kept.problem})"
+        at = register or "the registration objective"
+        if kept.objective != register:
+            scanned = kept.objective or "no named objective"
+            return (
+                f"the kept focus map {kept.file} was scanned at {scanned}, not at {at}"
+            )
+        last = doc.provider("scan")
+        last_objective = (
+            None
+            if last is None or last.result is None
+            else last.result.get("objective")
+        )
+        if (
+            last is not None
+            and last.status is StageStatus.done
+            and last_objective == register
+            and last.finished_utc != kept.scanned_utc
+        ):
+            return (
+                f"the kept focus map {kept.file} is an older scan than this run "
+                f"document's last scan at {at}, which kept no copy: its line says why; "
+                "scan the wells again with the autofocus locked"
+            )
+        return None
 
     def _recipe_drops_a_checkpoint(
         self, recipe: Recipe, start: Position, doc: RunDocument
@@ -4949,13 +5098,21 @@ class StandSession:
         every other stage with a checkpoint ``--resume`` can reach is protected by the chain's
         own rule and words (``_chain_drops_a_checkpoint``), whichever of the left tools feeds it
         first.
+
+        A step that restarts runs again from its first action that is not an ``Ask`` (D6), and
+        its tools that already made a usable result since the step started are not run again
+        (``_made_by_step``): they are not left, and the first tool of the step that will run is
+        the one the recipe goes on with. Without this, the focus map's step stopped in its scan
+        (#777) restarted at its ``scan-plan``, already done, and the click was refused for a
+        ``scan-plan`` it would not run, with the stopped scan it would continue behind it.
         """
         tools: list[str] = []
-        going_on: tuple[str, ...] = ()
+        going_on: tuple[str, ...] | None = None
+        timeline = doc.recipe
         for index in range(start.step, len(recipe.steps)):
             step = recipe.steps[index]
             first = start.action if index == start.step else 0
-            for position, action in enumerate(step.actions[first:], start=first):
+            for action in step.actions[first:]:
                 if not isinstance(action, Run) or action.into != "run-doc":
                     continue
                 plugin = (
@@ -4966,9 +5123,20 @@ class StandSession:
                 ran = [plugin]
                 if action.count_cells and not self._dry_run:
                     ran.append("cells")
-                if index == start.step and position == start.action:
-                    going_on = tuple(ran)
+                if index == start.step:
+                    if timeline is not None:
+                        ran = [
+                            tool
+                            for tool in ran
+                            if not self._made_by_step(tool, step.key, timeline)
+                        ]
+                    if not ran:
+                        continue
+                    if going_on is None:
+                        going_on = tuple(ran)
                 tools.extend(ran)
+        if going_on is None:
+            going_on = ()
         if not tools:
             return None
         return self._chain_drops_a_checkpoint(
@@ -5009,6 +5177,11 @@ class StandSession:
         if recipe.dry_run_ends_after not in keys:
             return None
         return keys.index(recipe.dry_run_ends_after)
+
+    def _dry_run_end_line(self) -> str:
+        """D14's line, with the profile's scan objective in place of ``the 40x`` (m5 §28.8)."""
+        scan = self._profile.recipe.scan_objective or "scan objective's"
+        return RECIPE_DRY_RUN_END.format(scan=scan)
 
     def _export_file(self, doc: RunDocument) -> str:
         """The NIS list the recipe ended with, as the card names a file; the step's title when no record names one."""
@@ -5071,13 +5244,17 @@ class StandSession:
     def _recipe_done(
         self, recipe: Recipe, at: _RecipeAt, timeline: RecipeTimeline | None
     ) -> str:
-        """Every step ended ``done`` in this click: the minutes, the operator's actions and the file (ADR-0012)."""
+        """Every step ended ``done`` in this click: the minutes, the operator's actions, the file and the wells it leaves out (ADR-0012)."""
         summary = None if timeline is None else timeline_summary(timeline)
         minutes = 0.0 if summary is None else (summary.total_minutes or 0.0)
         actions = 0 if summary is None else summary.operator_actions
-        file = self._export_file(self.document()[0])
+        doc = self.document()[0]
+        file = self._export_file(doc)
         return self._recipe_end(
-            recipe, at, f"done in {minutes:.1f} min, {actions} operator actions: {file}"
+            recipe,
+            at,
+            f"done in {minutes:.1f} min, {actions} operator actions: {file}"
+            f"{_left_out_of_the_list(doc)}",
         )
 
     def _recipe_end(self, recipe: Recipe, at: _RecipeAt, text: str) -> str:

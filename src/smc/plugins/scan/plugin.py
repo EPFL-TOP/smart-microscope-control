@@ -721,7 +721,12 @@ class ScanPlugin:
                 groups,
                 autofocus_used=stand.used,
                 resumed=resumed_map,
+                objective=plan.objective,
             )
+            if mapping.start_plane_line is not None:
+                # A map scan's start is checked against the map, not the plate
+                # (m3 §29.11 D6): its line goes where §29.6's goes.
+                start_plane_line = mapping.start_plane_line
         # The last check before anything moves (m3 §27.5): a plate lifted and
         # put back since it was registered is refused before its first frame.
         check_setup, check_skipped = _prepare_plate_check(
@@ -1505,7 +1510,9 @@ def _check_start_plane(
     2. ``check_start_plane`` is false.
     3. A ``map`` scan resumed from its checkpoint: its fields' Z come from the map
        and the anchor its first attempt read, and Z may now lie on a sweep plane
-       (§21.12 D18). No Z is read.
+       (§21.12 D18). No Z is read. A ``map`` scan that is not resumed: nothing
+       here, no line; ``prepare_map`` compares its start with the map's Z in the
+       operator's well (§29.11 D6), and the plate's Z is not read.
     4. The stand has no focus drive.
     5. The plate is not usable: its record cannot be read (the plate check refuses
        it on its own terms, §27.5: this is a line, not a refusal), it was not read,
@@ -1537,6 +1544,10 @@ def _check_start_plane(
             "the start plane was not checked: a resumed map scan keeps the anchor "
             "its first attempt read (m3 §21.12 D18)"
         )
+    if params.cell_focus == "map":
+        # Its start is compared with the map's Z in the operator's well, by
+        # ``prepare_map`` (m3 §29.11 D6): the plate's Z is not read.
+        return None
     z_stage = microscope.get(ZStage)
     if z_stage is None:
         return _start_plane_skipped(
