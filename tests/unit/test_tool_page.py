@@ -35,7 +35,7 @@ from bokeh.events import Tap
 
 from smc.hardware import Microscope
 from smc.hardware.profile import Profile
-from smc.plugins.api import PluginParams, PluginResult, RunContext
+from smc.plugins.api import PluginParams, PluginResult, Progress, RunContext
 from smc.plugins.registry import GROUP
 from smc.recipes import PLATE_TO_NIS
 from smc.recipes.plate_to_nis import NO_RECIPE_OBJECTIVES
@@ -43,7 +43,7 @@ from smc.recipes.shape import action_name
 from smc.run.document import RecipeEvent, RunDocument, append_recipe_event
 from smc.testing import FakeCore
 from smc.ui import tool_page
-from smc.ui.controller import PlatePage, RecipeLine
+from smc.ui.controller import MapPose, PlanLayer, PlatePage, RecipeLine
 from smc.ui.frames import Frame
 from smc.ui.guide import RUN_THE_RECIPE, SCAN_HALTED
 from smc.ui.plate_page import PlatePageView, plate_drawing
@@ -61,6 +61,8 @@ from smc.ui.tool_page import (
     CHOOSE_THE_PLATE,
     DONE_DRY_RUN,
     DONE_FALLBACK,
+    FOCUS_HINT,
+    GOING_NO_FRAME,
     NO_FRAME_YET,
     NO_WELLS_YET,
     PLATE_NOT_NAMED,
@@ -233,11 +235,25 @@ def tap(view: ToolView, well: str) -> Any:
 
 
 def visible_screens(view: ToolView) -> list[str]:
-    return [
-        name
-        for name in ("plate", "focus", "ended", "done")
-        if getattr(view, f"{name}_screen").visible
-    ]
+    """The screens whose own rows are shown: the focus screen's are the image's Z row."""
+    rows = {
+        "plate": view.plate_screen,
+        "focus": view.controls,
+        "ended": view.ended_screen,
+        "done": view.done_screen,
+    }
+    return [name for name, row in rows.items() if row.visible]
+
+
+def halves(view: ToolView) -> bool:
+    """Whether the page is two halves: the image on the right, the two maps on the left (D13)."""
+    shown = (
+        view.right.visible,
+        view.plate_map.panel().visible,
+        view.well_map.panel().visible,
+    )
+    assert len(set(shown)) == 1, shown
+    return shown[0]
 
 
 # --- the screens ------------------------------------------------------------------------
@@ -255,7 +271,7 @@ def test_a_closed_stand_is_the_plate_screen_with_one_button_to_connect(
     assert view.button.visible
     assert not view.button.disabled
     assert view.lead.object == CONNECT_FIRST
-    assert not view.side.visible
+    assert not halves(view)
     assert not view.resume_button.visible
     assert view.strip.object.endswith("not connected")
     # The way to the expert's page is always there, in a new tab (D3).
@@ -441,7 +457,7 @@ def test_the_focus_screen_asks_the_question_and_offers_the_lock_at_its_first_que
     assert view.state is not None
     assert (view.state.screen, view.state.ask) == ("focus", "focus-map")
     assert visible_screens(view) == ["focus"]
-    assert view.side.visible
+    assert halves(view)
     assert view.lead.object == "Focus on the cells in B2."
     assert view.button.label == LABEL_FOCUSED
     assert view.lock_button.visible
@@ -555,7 +571,7 @@ def test_the_recipe_running_is_the_going_screen_with_the_line_and_no_button(
     assert (view.state.screen, view.state.step) == ("going", "map")
     assert visible_screens(view) == []
     assert not view.button.visible
-    assert view.side.visible
+    assert halves(view)
     assert view.lead.object == "Going on\N{HORIZONTAL ELLIPSIS}"
 
 
@@ -702,7 +718,7 @@ def test_the_link_to_the_nis_list_is_offered_for_a_file_of_the_run_folder_only(
     assert view._nis_link() == ""
 
 
-def test_the_maps_of_the_tool_hide_their_tools_and_draw_the_stage_on_the_one_shown(
+def test_the_maps_of_the_tool_hide_their_tools_and_axes_and_draw_the_stage_on_the_ones_shown(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     connect(page)
@@ -712,21 +728,52 @@ def test_the_maps_of_the_tool_hide_their_tools_and_draw_the_stage_on_the_one_sho
     monkeypatch.setattr(
         view.big_map, "draw_cross", lambda xy, label: crosses.append((xy, label))
     )
-    monkeypatch.setattr(
-        view.small_map,
-        "draw_cross",
-        lambda xy, label: pytest.fail("the small map is not shown on the plate screen"),
-    )
+    for hidden in (view.plate_map, view.well_map):
+        monkeypatch.setattr(
+            hidden,
+            "draw_cross",
+            lambda xy, label: pytest.fail("no small map is shown on the plate screen"),
+        )
 
     view.tick()
 
     # No toolbar and no colour bar: the operator taps wells, and zooms with nothing else.
-    assert view.big_map.figure.toolbar_location is None
-    assert view.small_map.figure.toolbar_location is None
-    # The small map's column is a third of the page: a title would be cut at its edge.
+    for plate_map in (view.big_map, view.plate_map, view.well_map):
+        assert plate_map.figure.toolbar_location is None
+    # The two maps of the left half share it with the words: the titles are the large map's.
     assert view.big_map.figure.title.visible
-    assert not view.small_map.figure.title.visible
+    assert not view.plate_map.figure.title.visible
+    assert not view.well_map.figure.title.visible
+    # No axis, tick, axis label or grid on any of the three (D19); each its own name.
+    for plate_map in (view.big_map, view.plate_map, view.well_map):
+        figure = plate_map.figure
+        assert [a.visible for a in (*figure.xaxis, *figure.yaxis)] == [False, False]
+        assert [g.visible for g in (*figure.xgrid, *figure.ygrid)] == [False, False]
+    assert [m.figure.name for m in (view.big_map, view.plate_map, view.well_map)] == [
+        "smc-tool-big-map",
+        "smc-tool-plate",
+        "smc-tool-well",
+    ]
     assert len(crosses) == 1
+
+    # On the focus screen the cross is on the whole plate and the zoom, not the large map.
+    advance(page, "plate-on", "focus-map", "focus-map")
+    monkeypatch.setattr(
+        view.big_map,
+        "draw_cross",
+        lambda xy, label: pytest.fail("the large map is not shown on the focus screen"),
+    )
+    shown_crosses: list[str] = []
+    for name, plate_map in (("plate", view.plate_map), ("well", view.well_map)):
+        monkeypatch.setattr(
+            plate_map,
+            "draw_cross",
+            lambda xy, label, name=name: shown_crosses.append(name),
+        )
+    update(view)
+    assert view.state is not None
+    assert view.state.screen == "focus"
+    assert shown_crosses == ["plate", "well"]
 
 
 def test_a_refusal_of_the_page_is_the_line_and_a_defect_is_a_line_and_a_log(
@@ -960,19 +1007,469 @@ def test_the_same_question_coming_back_after_a_refused_press_keeps_its_picture(
     assert view.image_view.figure.title.text.startswith("frame 8")
 
 
-def test_no_frame_is_drawn_while_another_screen_is_shown(
+def test_no_frame_is_read_on_the_plate_ended_and_done_screens(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # What the rule still prevents (D15): a frame read and sent, ten times a second, to an
+    # image that is hidden. The focus and going screens show it; the three others do not.
+    connect(page)
+    ask(page, "plate-on", "plate-on")
+    view = shown(page)
+    real_frame = page.frame
+    monkeypatch.setattr(
+        page,
+        "frame",
+        lambda: pytest.fail("a screen with no image reads no frame"),  # type: ignore[arg-type,return-value]
+    )
+    view.frame_tick()
+
+    stamp(page, "ended", "plate-on", how="stopped")
+    update(view)
+    assert view.state is not None
+    assert view.state.screen == "ended"
+    view.frame_tick()
+
+    # Try again, and every step to the end done.
+    for key in KEYS[KEYS.index("plate-on") :]:
+        stamp(page, "started", key)
+        stamp(page, "ended", key, how="done")
+    monkeypatch.setattr(page, "frame", real_frame)
+    update(view)
+    assert view.state.screen == "done"
+    monkeypatch.setattr(
+        page,
+        "frame",
+        lambda: pytest.fail("a screen with no image reads no frame"),  # type: ignore[arg-type,return-value]
+    )
+    view.frame_tick()
+
+
+def going(page: PlatePage, monkeypatch: pytest.MonkeyPatch, **fields: Any) -> None:
+    """The recipe's map step running: ``status()`` says ``fields`` over the page's own."""
+    reach(page, "map")
+    stamp(page, "started", "map")
+    real_status = page.status
+    monkeypatch.setattr(
+        page,
+        "status",
+        lambda: dataclasses.replace(
+            real_status(), **{"running": RUN_THE_RECIPE, **fields}
+        ),
+    )
+
+
+def test_a_frame_is_drawn_on_the_going_screen_but_not_the_one_from_before_it(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    number = hold_frames(page, monkeypatch)
+    going(page, monkeypatch)
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "going"
+    assert halves(view)
+    # No Z row and no button: STOP is the header's (D4).
+    assert not view.controls.visible
+    assert view.image_view.figure.title.text == GOING_NO_FRAME
+
+    # Frame 7 was the latest when the screen appeared: the operator's last Live frame.
+    view.frame_tick()
+    assert view.image_view.figure.title.text == GOING_NO_FRAME
+    number[0] = 8
+    view.frame_tick()
+    assert view.image_view.figure.title.text.startswith("frame 8")
+    number[0] = 9
+    view.frame_tick()
+    assert view.image_view.figure.title.text.startswith("frame 9")
+    # The going screen's ticks keep the frame: it is not cleared at each.
+    view.tick()
+    assert view.image_view.figure.title.text.startswith("frame 9")
+
+
+def _scan_status(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> Callable[..., None]:
+    """The recipe in its map step, its scan running: ``set(done=..., xy_um=..., dry_run=...)`` changes what ``status()`` says."""
+    reach(page, "map")
+    stamp(page, "started", "map")
+    real_status = page.status
+    said: dict[str, Any] = {"running": "scan", "progress": None}
+
+    def status() -> Any:
+        return dataclasses.replace(real_status(), **said)
+
+    monkeypatch.setattr(page, "status", status)
+
+    def set_(*, done: int | None = None, **fields: Any) -> None:
+        if done is not None:
+            said["progress"] = Progress("scan", done, 12, f"B2_{done:04d}")
+        said.update(fields)
+
+    return set_
+
+
+def _placed(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The page's view says its plate is registered: the cross names wells (the demo's is unplaced)."""
+    real_view = page.view
+    monkeypatch.setattr(
+        page,
+        "view",
+        lambda: dataclasses.replace(real_view(), pose=MapPose("registered")),
+    )
+
+
+def _with_plan(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> PlanLayer:
+    """The page's view holds a plan of twelve fields in B2 and C2 (the scan's numbering)."""
+    real_view = page.view
+    wells = {w.well: w.center_um for w in real_view().wells}
+    fields = tuple(
+        (wells[well][0] + 300.0 * i, wells[well][1])
+        for well in ("B2", "C2")
+        for i in range(-3, 3)
+    )
+    plan = PlanLayer(
+        count=len(fields),
+        wells=2,
+        fov_um=(200.0, 200.0),
+        fields=fields,
+        well_names=("B2", "C2"),
+    )
+    monkeypatch.setattr(
+        page, "view", lambda: dataclasses.replace(real_view(), plan=plan)
+    )
+    return plan
+
+
+def _marks(plate_map: Any) -> int:
+    return len(plate_map.imaged_source.data["x"])
+
+
+def test_the_imaged_fields_follow_the_progress_on_the_whole_plate_and_the_zoom(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    page.choose_plate("96-well")
+    plan = _with_plan(page, monkeypatch)
+    say = _scan_status(page, monkeypatch)
+    say(done=3)
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "going"
+
+    assert (_marks(view.plate_map), _marks(view.well_map)) == (3, 3)
+    assert view.well_map.imaged_source.data["x"] == [x for x, _ in plan.fields[:3]]
+    say(done=5)
+    view.tick()
+    assert (_marks(view.plate_map), _marks(view.well_map)) == (5, 5)
+
+
+def test_a_dry_run_scan_marks_no_field_and_a_lower_done_redraws_from_the_start(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    page.choose_plate("96-well")
+    _with_plan(page, monkeypatch)
+    say = _scan_status(page, monkeypatch)
+    say(done=5, dry_run=True)
+    view = shown(page)
+    assert (_marks(view.plate_map), _marks(view.well_map)) == (0, 0)
+
+    say(done=5, dry_run=False)
+    view.tick()
+    assert _marks(view.well_map) == 5
+    # A done below what was drawn is a new run: drawn from its start, not kept at 5.
+    say(done=2)
+    view.tick()
+    assert (_marks(view.plate_map), _marks(view.well_map)) == (2, 2)
+
+
+def test_a_redraw_during_a_scan_keeps_the_marks_of_the_progress(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Another tab's click, a new stamp: the maps are drawn again from the view, whose own
+    # layer is the record's (an older scan's), and the marks of the scan that runs stay.
+    connect(page)
+    page.choose_plate("96-well")
+    _with_plan(page, monkeypatch)
+    say = _scan_status(page, monkeypatch)
+    say(done=4)
+    view = shown(page)
+    assert _marks(view.well_map) == 4
+
+    view.refresh()
+    assert (_marks(view.plate_map), _marks(view.well_map)) == (4, 4)
+
+    # The same count is not sent again at the ticks (FM-145).
+    drawn: list[int] = []
+    setattr(view.well_map, "draw_imaged", lambda fields: drawn.append(len(fields)))  # noqa: B010
+    view.tick()
+    view.tick()
+    assert drawn == []
+    delattr(view.well_map, "draw_imaged")
+
+    # The scan ends: the count is forgotten, and the next refresh draws the record.
+    say(running=RUN_THE_RECIPE)
+    view.tick()
+    view.refresh()
+    assert (_marks(view.plate_map), _marks(view.well_map)) == (0, 0)
+
+
+def _centre(page: PlatePage, well: str) -> tuple[float, float]:
+    return next(w.center_um for w in page.view().wells if w.well == well)
+
+
+def test_the_zoom_frames_the_well_under_the_stage_and_keeps_it_between_wells(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    page.choose_plate("96-well")
+    page.select_text("C4, B3")
+    _placed(page, monkeypatch)
+    say = _scan_status(page, monkeypatch)
+    say(xy_um=None)
+    view = shown(page)
+    # Before the stage was over any well, the page's first chosen well.
+    assert page.selection[0] == "C4"
+    assert view.well_map.framed_well == "C4"
+    # The whole plate is the whole plate.
+    assert view.plate_map.framed_well is None
+
+    b3 = _centre(page, "B3")
+    say(xy_um=b3)
+    view.tick()
+    assert view.well_map.framed_well == "B3"
+    assert view.plate_map.framed_well is None
+    # The whole plate's cross names the well: which well the zoom is on.
+    assert view.plate_map.stage_source.data["text"] == ["over B3"]
+
+    # Between two wells (a wall, the move): the zoom stays on the last.
+    b4 = _centre(page, "B4")
+    say(xy_um=((b3[0] + b4[0]) / 2.0, b3[1]))
+    view.tick()
+    assert view.plate_map.stage_source.data["text"] == [""]
+    assert view.well_map.framed_well == "B3"
+    say(xy_um=None)
+    view.tick()
+    assert view.well_map.framed_well == "B3"
+
+    say(xy_um=_centre(page, "C4"))
+    view.tick()
+    assert view.well_map.framed_well == "C4"
+
+
+def test_the_zoom_is_framed_again_only_when_the_well_changes(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A frame is a reset of the ranges: at each tick it would undo the operator's wheel zoom,
+    # and send the frame ten times a minute for nothing.
+    connect(page)
+    page.choose_plate("96-well")
+    _placed(page, monkeypatch)
+    say = _scan_status(page, monkeypatch)
+    b3 = _centre(page, "B3")
+    say(xy_um=b3)
+    view = shown(page)
+    assert view.well_map.framed_well == "B3"
+    framed: list[str | None] = []
+    real = view.well_map.frame_well
+
+    def counted(well: str | None) -> None:
+        framed.append(well)
+        real(well)
+
+    monkeypatch.setattr(view.well_map, "frame_well", counted)
+
+    for dx in (0.0, 100.0, -100.0, 0.0):
+        say(xy_um=(b3[0] + dx, b3[1]))
+        view.tick()
+    assert framed == []
+
+    say(xy_um=_centre(page, "B4"))
+    view.tick()
+    view.tick()
+    assert framed == ["B4"]
+
+
+def test_the_focus_and_going_screens_are_two_halves_and_the_others_one_column(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # D13: the image on the right on the focus and going screens only; on the others the
+    # right half is hidden and the left takes the page's width.
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "plate"
+    assert not halves(view)
+    row = view.layout.objects[-1]
+    assert isinstance(row, pn.Row)
+    assert row.objects == [view.left, view.right]
+    assert view.left.sizing_mode == view.right.sizing_mode == "stretch_width"
+    # The lead, the button and the note are the left column's first rows on every screen.
+    assert view.left.objects[:4] == [
+        view.lead,
+        view.button,
+        view.focus_line,
+        view.note,
+    ]
+
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    update(view)
+    assert view.state.screen == "focus"
+    assert halves(view)
+    assert view.controls.visible
+
+    stamp(page, "ended", "focus-map", how="stopped")
+    update(view)
+    assert view.state.screen == "ended"
+    assert not halves(view)
+    assert not view.controls.visible
+
+
+def test_the_focus_line_says_how_to_see_single_pixels_on_the_focus_screen_only(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     connect(page)
     ask(page, "plate-on", "plate-on")
     view = shown(page)
+    assert not view.focus_line.visible
+
+    advance(page, "plate-on", "focus-map", "focus-map")
+    update(view)
+    assert view.focus_line.visible
+    assert view.focus_line.object == FOCUS_HINT
+    assert FOCUS_HINT == (
+        "Enlarge fills the window: turn the mouse wheel over the cells until single "
+        "pixels show, focus with the Z buttons under the frame, then Reduce and go on."
+    )
+    # The Z row is under the frame, in the image view's root: it stays in the enlarged view.
+    root = view.image_view.panel()
+    assert view.controls in root.objects
+    assert view.image_view.enlarge_toggle.visible
+
+    real_status = page.status
     monkeypatch.setattr(
         page,
-        "frame",
-        lambda: pytest.fail("the plate screen reads no frame"),  # type: ignore[arg-type,return-value]
+        "status",
+        lambda: dataclasses.replace(real_status(), running=RUN_THE_RECIPE),
     )
+    view.tick()
+    assert view.state is not None
+    assert view.state.screen == "going"
+    assert not view.focus_line.visible
 
+
+def _live_frames(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, side_px: int = 1412
+) -> list[int]:
+    """The page's latest frame is a ``side_px`` square numbered ``number[0]``, and Live goes."""
+    number = [7]
+    image = np.zeros((side_px, side_px), dtype=np.uint16)
+
+    def frame() -> Frame:
+        return Frame(
+            number=number[0],
+            image=image,
+            bit_depth=12,
+            exposure_ms=None,
+            pixel_size_um=0.65,
+            xy_um=None,
+            taken_utc=datetime.now(timezone.utc),
+            summary=f"live {number[0]}",
+        )
+
+    monkeypatch.setattr(page, "frame", frame)
+    monkeypatch.setattr(type(page), "is_live", property(lambda self: True))
+    return number
+
+
+def _sent_shape(view: ToolView) -> tuple[int, ...]:
+    return tuple(view.image_view.source.data["image"][0].shape)
+
+
+def test_live_is_sent_whole_while_enlarged_and_strided_when_reduced(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #885: a strided frame has half the camera's pixels, which no zoom gives back.
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    number = _live_frames(page, monkeypatch)
+    view = shown(page)
+
+    view.image_view.enlarge_toggle.value = True
+    number[0] = 8
     view.frame_tick()
+    assert _sent_shape(view) == (1412, 1412)
+
+    view.image_view.enlarge_toggle.value = False
+    number[0] = 9
+    view.frame_tick()
+    assert _sent_shape(view) == (706, 706)
+
+    # Live not going: a still frame is sent whole, enlarged or not.
+    monkeypatch.setattr(type(page), "is_live", property(lambda self: False))
+    number[0] = 10
+    view.frame_tick()
+    assert _sent_shape(view) == (1412, 1412)
+
+
+def test_the_frame_tick_keeps_drawing_live_while_enlarged(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    number = _live_frames(page, monkeypatch, side_px=16)
+    view = shown(page)
+    view.image_view.enlarge_toggle.value = True
+
+    for n in (8, 9, 10):
+        number[0] = n
+        view.frame_tick()
+        view.tick()  # the screen's tick keeps the view enlarged
+        assert view.image_view.figure.title.text.startswith(f"live {n}")
+        assert view.image_view.enlarge_toggle.value is True
+
+
+def test_the_image_is_reduced_at_a_change_of_screen(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # D21: an ended screen after a STOP is drawn in the page, not behind the enlarged frame.
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    view = shown(page)
+    view.image_view.enlarge_toggle.value = True
+    root = view.image_view.panel()
+    assert "smc-image-enlarged" in root.css_classes
+
+    stamp(page, "ended", "focus-map", how="stopped")
+    update(view)
+
+    assert view.state is not None
+    assert view.state.screen == "ended"
+    assert view.image_view.enlarge_toggle.value is False
+    assert list(root.css_classes) == ["smc-image-fit"]
+    assert not view.image_stop_button.visible
+
+
+def test_the_images_stop_shows_while_enlarged_and_stops_the_stand(
+    page: PlatePage,
+) -> None:
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    view = shown(page)
+    assert not view.image_stop_button.visible
+    # In the image's bar, beside *Enlarge*: in view over the enlarged frame.
+    bar = view.image_view.panel().objects[0]
+    assert view.image_stop_button in bar.objects
+
+    view.image_view.enlarge_toggle.value = True
+    assert view.image_stop_button.visible
+    view.image_stop_button.clicks += 1
+    view.tick()
+    assert page.status().halted
+    assert view.resume_button.visible
+
+    view.image_view.enlarge_toggle.value = False
+    assert not view.image_stop_button.visible
 
 
 # --- the presses that must not act, and the lines that say why ---------------------------
@@ -1276,9 +1773,10 @@ def test_every_handler_the_tool_registers_is_guarded(page: PlatePage) -> None:
         fn for fn in registered if getattr(fn, "__module__", "") == tool_page.__name__
     ]
 
-    # STOP, Resume, the one button, Live, End Live, the four Z steps, Lock, Clear, the plate
-    # list and the tap: a handler lost from the walk (a container, a screen) goes under it.
-    assert len(ours) == 13
+    # STOP, the image's STOP, Resume, the one button, Live, End Live, the four Z steps, Lock,
+    # Clear, the plate list and the tap: a handler lost from the walk (a container, a screen)
+    # goes under it.
+    assert len(ours) == 14
     assert [
         getattr(fn, "__qualname__", repr(fn))
         for fn in ours

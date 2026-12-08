@@ -317,6 +317,7 @@ __all__ = [
     "walls_card_lines",
     "walls_centres_problem",
     "walls_square_wells",
+    "well_label",
     "well_under",
     "wells_from_line",
     "wells_known_lines",
@@ -1707,7 +1708,15 @@ def stage_label(
     0.19 ms over the 1536 wells of the largest plate. The first well in the view's order
     that contains the point wins; wells do not overlap.
     """
-    well = well_under(wells, pose, xy_um)
+    return well_label(well_under(wells, pose, xy_um), pose)
+
+
+def well_label(well: str | None, pose: MapPose) -> str:
+    """``stage_label``'s text for a well already found by ``well_under``: ``""`` for none.
+
+    The operator's tool finds the well once per tick for its zoom and its cross (m5 §30.8
+    D18, FM-145), and words it here, so that the two say the same as the bench's label.
+    """
     if well is None:
         return ""
     note = {"estimated": " (estimated)", "seed": " (rotation assumed)"}
