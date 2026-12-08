@@ -55,6 +55,20 @@ pip install -e ".[detect]" marimo anywidget
 
 ## 3. Pre-flight at the stand
 
+**Lessons of session 8 (2026-12-07, #836) that apply today** (the branch carries `main` at `d8b5d3b`, with #874 and #854):
+- **Step 1 gates the sample, never dropped**: what each well holds (cells and medium, medium only, dry; lid on or off) ______;
+  who worked on the stand since 2026-12-07 ______; Windows Update history since 2026-12-01 ______ (the camera turned by
+  0.93 deg between sessions 7 and 8 with no answer).
+- **Z end reads**: session 8 read 19 of 163 Z moves 7.3-8.1 um off their target, silently. smc now says so: a WARNING
+  `Z <z> um, <d> um from the <t> um asked: read Z again before relying on it`. On such a warning: `smc z get` twice,
+  write both values, and do not turn or scan on that read. A turn's step outside its band brings Z back with a WARNING:
+  paste it.
+- **The plate**: session 8's was a Greiner 24 Well SensoPlate, glass bottom: `plate=greiner-662892-24-well` for
+  `plate-walls` and `search_plate`, if it is the one on the stage today ______. `plate-walls` now reads a dim inside
+  beside a bright rim (#854): session 8 lost every +X wall before it.
+- **The 10x PFS lock needed the knob and the console** in session 8: set the offset by the knob on the stand, then
+  `smc autofocus engage`; write the offset read ______.
+
 - [ ] NIS-Elements / Ti2 Control closed. Power: stand before controller.
 - [ ] Stage clear: ask who used the stand last (the stand is shared; another plate and any objective may be in place).
       Take their plate off before any turn; objective in place now: ______ (`smc objective get`).
