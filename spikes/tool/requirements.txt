@@ -1,5 +1,0 @@
-# The second framework of the tool spike (#781, ADR-0012). Outside pyproject.toml's
-# dependencies on purpose: no extra is added before the owner has chosen.
-# nicegui 4.1.0 needs Python >= 3.11; the last release for Python 3.10, the project's
-# floor, is 3.19.0.
-nicegui==4.1.0
