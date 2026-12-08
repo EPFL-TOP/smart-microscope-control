@@ -99,14 +99,14 @@ ASK_PLATE_ON = (
 #: relocks at the operator's (m5 §28.8 D12, §28.10 D20).
 ASK_FOCUS_REGISTER = (
     "Focus on the cells in {well} at {register} with Live and the Z buttons, lock the "
-    "autofocus there, end Live, then press Run the recipe."
+    "autofocus there, then go on."
 )
 #: The third stop: the 40x's plane of cells lies 23 to 130 µm under the 10x's focus and the
 #: turn lands about 47 µm under it (m3 §29.1, m2 §15), so the operator focuses **up**, in the
 #: first well only: the map and each well's anchor focus the others (#760 removes this stop).
 ASK_FOCUS_SCAN = (
-    "At {scan}, focus up from below to the first sharp plane of cells in {well}, end "
-    "Live, then press Run the recipe; smc focuses the other wells."
+    "At {scan}, focus up from below to the first sharp plane of cells in {well}, then "
+    "go on; smc focuses the other wells."
 )
 #: The question after a scan that waits for the operator in a well no anchor sweep found a
 #: peak in (m5 §28.9 D18): the recipe drives to the well's centre first, so Live shows it;
@@ -114,14 +114,15 @@ ASK_FOCUS_SCAN = (
 #: nearest locked frame, m3 §21.12.8 D25).
 ASK_FOCUS_LEFT_OUT = (
     "smc did not find the cells in {well}: at {scan}, focus up from below to the first "
-    "sharp plane of cells in {well}, end Live, then press Run the recipe."
+    "sharp plane of cells in {well}, then go on."
 )
 #: What the next click does after the ``map`` step's check refused (m5 §28.10 D22): the step
 #: restarts at its ``GoTo``, locks again in the first well clicked and, its scan flagged
-#: ``rerun_unless_closed`` (D21), scans again; so the operator needs no bench tool.
-MAP_AGAIN = (
-    "press Run the recipe to lock the autofocus in {well} and scan the wells again"
-)
+#: ``rerun_unless_closed`` (D21), scans again; so the operator needs no bench tool. The
+#: click is the one button of the operator's tool on its ended screen, whose label is
+#: ``smc.ui.tool.LABEL_TRY_AGAIN`` (m5 §30 D7; a test pins the two together, for this module
+#: imports no UI).
+MAP_AGAIN = "press Try again to lock the autofocus in {well} and scan the wells again"
 
 NO_RECIPE_OBJECTIVES = (
     "the profile names no [recipe] objectives: an expert adds register_objective and "

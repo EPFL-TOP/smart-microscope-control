@@ -179,6 +179,7 @@ __all__ = [
     "STOP_SEGMENT_AXES",
     "TIME_NOT_KNOWN",
     "TOOL_TITLES",
+    "TRY_AGAIN",
     "WALLS_DRY_RUN",
     "WALLS_MAX_CENTRES",
     "WALLS_MIN_CENTRES",
@@ -2807,9 +2808,13 @@ SCAN_FIRST = "scan first: step 4, Scan"
 RUN_ALL_LABEL = "Run all that are left"
 NOTHING_LEFT = "Nothing is left: every step is done."
 
-#: The bench's temporary button that runs the recipe from the plate to the NIS list (m5 §28,
-#: #782 replaces it with the tool's page). Its outcomes begin with it.
+#: The activity that runs the recipe from the plate to the NIS list (m5 §28): the bench's
+#: temporary button had this label until the operator's tool replaced it (m5 §30, #782), and
+#: its outcomes and its activity still begin with it.
 RUN_THE_RECIPE = "Run the recipe"
+#: The tool's button on its ended screen, which the texts that say what the next click does
+#: name (``MAP_AGAIN``, the engage's refusals; a test pins them to ``smc.ui.tool``'s label).
+TRY_AGAIN = "Try again"
 #: Where a dry run of that recipe ends, and why (m5 §28.8 D14): its 10x scan takes no frame,
 #: so no focus map is kept and the scan objective's scan would refuse. ``{scan}`` is the
 #: profile's ``[recipe] scan_objective``.

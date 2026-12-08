@@ -373,5 +373,7 @@ def test_nothing_but_the_page_view_reads_the_pages_frame_or_builds_a_mean() -> N
             builders.add(name)
     # Whole sets, so that the walk proves it found what it guards: an empty walk (a moved
     # test, a renamed folder) or a pattern that matches nothing is a failure, not a pass.
-    assert readers == {"ui/plate_page.py"}
+    # The operator's tool (m5 §30, #782) is the second view that reads the frame, to draw it
+    # as it is: it builds no mean, so it is a reader and never a builder.
+    assert readers == {"ui/plate_page.py", "ui/tool_page.py"}
     assert builders == {"ui/frames.py", "ui/plate_page.py"}

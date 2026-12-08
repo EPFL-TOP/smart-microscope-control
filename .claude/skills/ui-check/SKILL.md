@@ -288,8 +288,10 @@ window, Live, Drive).
    `--dry-run`**, and so does every walk that only reads: `scripts/dev/ui_snap.py`
    never presses a tool's own Run (only the guided screens' three buttons and the Results
    screen's *Run all that are left*, in dry run) and always serves in dry run.
-3. **It opens `http://localhost:<port>/`**, exactly as the command prints it: the
-   websocket accepts `localhost` only, not `127.0.0.1`.
+3. **It opens `http://localhost:<port>/bench`**, the plate page (the bench), as the
+   command prints it: the websocket accepts `localhost` only, not `127.0.0.1`. The
+   operator's tool is at `http://localhost:<port>/` (`docs/ui/tool.md`); `ui_snap.py`
+   does not walk it yet (#859).
 4. **It drives the page with the MCP's own tools.** What can be inspected: buttons,
    inputs, selects, tabs and the `pre` text panes, in Panel's shadow DOM (whether
    Claude in Chrome's page snapshot does not pierce it; see above). What cannot: the plate map and

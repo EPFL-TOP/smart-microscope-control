@@ -57,6 +57,9 @@ main_thread_only = pytest.mark.skipif(
 #: watchdog interrupts the main thread after the same bound, so a test that hangs ends.
 WAIT_S = 30.0
 
+#: The two routes the server serves, the operator's tool and the bench (m5 §30 D3).
+ROUTES = ("", "bench")
+
 
 class _Collect(logging.Handler):
     """What ``tornado.application`` lets through its filters, as (message, exception class)."""
@@ -251,7 +254,9 @@ def test_serve_drops_what_the_stop_logs_and_counts_it(
 
 
 @main_thread_only
+@pytest.mark.parametrize("route", ROUTES, ids=["the-tool", "the-bench"])
 def test_a_ctrl_c_with_a_session_open_prints_no_traceback(
+    route: str,
     page: PlatePage,
     collected: _Collect,
     monkeypatch: pytest.MonkeyPatch,
@@ -291,7 +296,7 @@ def test_a_ctrl_c_with_a_session_open_prints_no_traceback(
             deadline = time.monotonic() + WAIT_S
             while session is None and not ended.is_set():
                 try:
-                    session = pull_session(url=f"http://localhost:{port}/")
+                    session = pull_session(url=f"http://localhost:{port}/{route}")
                 except OSError:  # the server is not accepting connections yet
                     if time.monotonic() > deadline:
                         raise
@@ -349,10 +354,10 @@ def test_a_ctrl_c_with_a_session_open_prints_no_traceback(
         m for m, _ in collected.seen if m.startswith("Uncaught exception GET /ws")
     ] == []
     # The page's own log says what the stop did, once, in one line: that it closed the
-    # one open session. Bokeh 3.9 (Panel 1.9, the floor) closes quietly, so there is no
-    # record to drop and no line (measured, with a probe that stops the server with one
-    # session open); Bokeh 3.10 raises the assertion, and the line is the count of it,
-    # which `test_serve_drops_what_the_stop_logs_and_counts_it` asserts exactly.
+    # one open session, of the tool or of the bench. Bokeh 3.9 (Panel 1.9, the floor) closes
+    # quietly, so there is no record to drop and no line (measured, with a probe that stops
+    # the server with one session open); Bokeh 3.10 raises the assertion, and the line is the
+    # count of it, which `test_serve_drops_what_the_stop_logs_and_counts_it` asserts exactly.
     lines = [
         r.getMessage()
         for r in caplog.records

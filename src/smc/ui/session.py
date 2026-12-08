@@ -170,6 +170,7 @@ from smc.ui.guide import (
     SCAN_HALTED,
     SELECT_WELLS,
     STAND_HALTED,
+    TRY_AGAIN,
     CalibrationNumbers,
     GotoAnswer,
     KeptMap,
@@ -4804,13 +4805,13 @@ class StandSession:
             now = facts.objective or "no objective"
             return "refused", (
                 f"{name}: the turret reads {now}, not {register}: turn it back to "
-                f"{register}, then press {RUN_THE_RECIPE}"
+                f"{register}, then press {TRY_AGAIN}"
             )
         well = facts.wells[0] if facts.wells else "the first well clicked"
         by_hand = (
             f"lock the autofocus on the cells in {well} at "
             f"{facts.register_objective or 'the registration objective'} by hand, then "
-            f"press {RUN_THE_RECIPE}"
+            f"press {TRY_AGAIN}"
         )
         # The activity's name is the action's, as at a ``Turn``: the strip and STOP name what
         # the timeline names (#777's review).
