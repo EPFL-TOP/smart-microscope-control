@@ -211,6 +211,10 @@ class ToolView:
         #: The question the last tick drew, as ``(step, ask)``: a press or a lock is refused
         #: when the question that waits now is another (a tab that fell behind, FM-169).
         self._drawn: tuple[str | None, str | None] | None = None
+        #: The focus question whose picture the image view holds, as ``(step, ask)``. It is not
+        #: ``_drawn``: a tick of the going screen between two draws of the same question (a
+        #: press the worker refused) overwrites that one, and the picture is still the question's.
+        self._focus_question: tuple[str | None, str | None] | None = None
         #: The stamps' count and the ended activities' count at the last press that ran the
         #: recipe: when the activity has ended with the stamps unchanged, the worker refused.
         self._press: tuple[int, int] | None = None
@@ -652,17 +656,28 @@ class ToolView:
     def _draw(self, status: PageStatus, state: ToolState) -> None:
         screen = state.screen
         changed = screen != self._shown
+        # A focus question the operator has not seen yet: another than the one the picture is
+        # of, whether the screens between were drawn (the 40x one, after the map) or not (a slow
+        # tick). The same question coming back (a refused press) keeps its picture.
+        asked_anew = screen == "focus" and (
+            self._focus_question != (state.step, state.ask)
+        )
         self._shown = screen
         self.plate_screen.visible = screen == "plate"
         self.focus_screen.visible = screen == "focus"
         self.ended_screen.visible = screen == "ended"
         self.done_screen.visible = screen == "done"
         self.side.visible = screen in ("focus", "going")
-        if changed:
-            # The frame the page holds when the screen appears is the last field's, not the
-            # cells: only a frame taken after it is drawn (``frame_tick``).
+        if asked_anew:
+            # The frame the page holds when the question appears is the last field's, or the
+            # last question's (the 10x Live frame at the 40x question), not the cells: it is not
+            # drawn, the picture the view still holds from the last question is taken off, and
+            # only a frame taken after it is drawn (``frame_tick``).
             latest = self.page.frame()
             self._seen_frame = None if latest is None else latest.number
+            self.image_view.clear(NO_FRAME_YET)
+            self._focus_question = (state.step, state.ask)
+        if changed:
             self._draw_map(screen, reset_frame=True)
         selected = self.page.selection
         self.wells_line.object = (

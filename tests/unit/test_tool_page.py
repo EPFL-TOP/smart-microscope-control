@@ -817,11 +817,8 @@ def test_two_views_of_the_server_and_the_bench_draw_the_one_page(
     assert bench.select_input.value == "C4"
 
 
-def test_a_frame_taken_before_the_focus_screen_appeared_is_not_drawn(
-    page: PlatePage, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The frame the page holds when the screen appears is the last field's, not the cells.
-    connect(page)
+def hold_frames(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The page's latest frame is the one numbered ``number[0]``; change it to take a new one."""
     number = [7]
     image = np.full((8, 8), 100, dtype=np.uint8)
 
@@ -838,6 +835,15 @@ def test_a_frame_taken_before_the_focus_screen_appeared_is_not_drawn(
         )
 
     monkeypatch.setattr(page, "frame", frame)
+    return number
+
+
+def test_a_frame_taken_before_the_focus_screen_appeared_is_not_drawn(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The frame the page holds when the screen appears is the last field's, not the cells.
+    connect(page)
+    number = hold_frames(page, monkeypatch)
     ask(page, "focus-register", "focus-register")
     view = shown(page)
 
@@ -849,10 +855,109 @@ def test_a_frame_taken_before_the_focus_screen_appeared_is_not_drawn(
     assert view.image_view.figure.title.text.startswith("frame 8")
     drawn = view.image_view.source.data["image"][0]
     assert drawn.shape == (8, 8)
+    # The question is the same at the next ticks: the picture stays, it is not cleared at each.
+    view.tick()
+    view.tick()
+    assert view.image_view.figure.title.text.startswith("frame 8")
     # The same frame is not drawn again.
     view.image_view.clear("cleared")
     view.frame_tick()
     assert view.image_view.figure.title.text == "cleared"
+
+
+def test_a_second_focus_question_does_not_show_the_first_ones_picture(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The 40x question comes after the map, with the 10x Live frame still the page's latest:
+    # the operator would be asked to focus up in front of a sharp picture of another objective.
+    connect(page)
+    number = hold_frames(page, monkeypatch)
+    ask(page, "focus-register", "focus-register")
+    view = shown(page)
+    number[0] = 8
+    view.frame_tick()
+    assert view.image_view.figure.title.text.startswith("frame 8")
+
+    # The recipe goes through the steps between (the screen of the tool is "going"), then asks
+    # again: the page still holds frame 8.
+    real_status = page.status
+    running: list[str | None] = [RUN_THE_RECIPE]
+    monkeypatch.setattr(
+        page, "status", lambda: dataclasses.replace(real_status(), running=running[0])
+    )
+    view.tick()
+    assert view.state is not None
+    assert view.state.screen == "going"
+    advance(page, "focus-register", "focus-scan", "focus-scan")
+    running[0] = None
+    update(view)
+
+    assert view.state is not None
+    assert (view.state.screen, view.state.ask) == ("focus", "focus-scan")
+    assert view.image_view.figure.title.text == NO_FRAME_YET
+    view.frame_tick()
+    assert view.image_view.figure.title.text == NO_FRAME_YET
+
+    # A frame taken after the question is drawn.
+    number[0] = 9
+    view.frame_tick()
+    assert view.image_view.figure.title.text.startswith("frame 9")
+
+
+def test_a_question_that_follows_the_last_one_between_two_ticks_clears_the_picture_too(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A view that never drew the screen between the two questions (a slow tick, a tab that
+    # waited) sees the focus screen with another ask: that is a new question as well.
+    connect(page)
+    number = hold_frames(page, monkeypatch)
+    ask(page, "focus-register", "focus-register")
+    view = shown(page)
+    number[0] = 8
+    view.frame_tick()
+    assert view.image_view.figure.title.text.startswith("frame 8")
+
+    advance(page, "focus-register", "focus-scan", "focus-scan")
+    update(view)
+
+    assert view.state is not None
+    assert (view.state.screen, view.state.ask) == ("focus", "focus-scan")
+    assert view.image_view.figure.title.text == NO_FRAME_YET
+    view.frame_tick()
+    assert view.image_view.figure.title.text == NO_FRAME_YET
+    number[0] = 9
+    view.frame_tick()
+    assert view.image_view.figure.title.text.startswith("frame 9")
+
+
+def test_the_same_question_coming_back_after_a_refused_press_keeps_its_picture(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The press ended Live and the recipe went (the "going" screen for a tick), then the worker
+    # refused it with no stamp: the focus screen is back with the same question, and the picture
+    # the operator focused on is still the question's, under the refusal's line.
+    connect(page)
+    number = hold_frames(page, monkeypatch)
+    ask(page, "focus-register", "focus-register")
+    view = shown(page)
+    number[0] = 8
+    view.frame_tick()
+    assert view.image_view.figure.title.text.startswith("frame 8")
+
+    real_status = page.status
+    running: list[str | None] = [RUN_THE_RECIPE]
+    monkeypatch.setattr(
+        page, "status", lambda: dataclasses.replace(real_status(), running=running[0])
+    )
+    view.tick()
+    assert view.state is not None
+    assert view.state.screen == "going"
+    running[0] = None
+    view.tick()
+
+    assert view.state is not None
+    assert (view.state.screen, view.state.ask) == ("focus", "focus-register")
+    assert view.image_view.figure.title.text.startswith("frame 8")
 
 
 def test_no_frame_is_drawn_while_another_screen_is_shown(
