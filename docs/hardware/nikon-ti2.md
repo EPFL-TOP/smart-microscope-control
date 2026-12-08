@@ -1,7 +1,7 @@
-# Nikon Ti2-E — PC survey and the sessions at the stand (0, 1, 2, 3, 5, 6, 7 and 8)
+# Nikon Ti2-E — PC survey and the sessions at the stand (0, 1, 2, 3, 5, 6, 7, 8 and 9)
 
 
-Nine visits are curated here. The **PC survey** (2026-09-25, below down to
+Ten visits are curated here. The **PC survey** (2026-09-25, below down to
 *Surprises*) read the PC without initialising anything. **Session 0**
 (2026-10-07, state re-read 2026-10-14; [its section](#session-0--the-stand-through-pymmcore))
 initialised the stand through pymmcore and moved nothing. Session 0
@@ -22,7 +22,10 @@ took a 40× scan of cells to a list loaded in NIS-Elements. **Session 8**
 (2026-12-07, #836; [its section](#session-8--both-calibrations-kept-the-recipe-to-the-40-turn-no-baseline))
 kept both camera calibrations and ran *Run the recipe* to the turn to the
 40×. It found Z's end reads 8 µm off their targets, and +X walls lost by the
-detector's threshold. What the sessions say about PFS, taken together,
+detector's threshold. **Session 9** (2026-12-08, #884; [its section](#session-9--the-operators-tool-at--from-the-plate-to-the-40-ask-the-10-locked-high))
+walked the operator's tool at `/` from the plate to the 40× ask in 10 min,
+with no refusal. Its 10× lock sat about 18 µm above the cells, set by eye on
+a small Live image. What the sessions say about PFS, taken together,
 is [nikon-ti2-pfs.md](nikon-ti2-pfs.md).
 
 Curated by the design session from the raw survey in `local/surveys/nikon-ti2/` (private, never committed)
@@ -1527,3 +1530,118 @@ set to start automatically, with its rule enabled for one address.
   water (#621): the PFS protocol was not reached for the second visit running.
 - The kept 40× calibration checked on a plate (#841).
 - The recipe on two wells with a STOP (#777, #810).
+
+## Session 9 — the operator's tool at /, from the plate to the 40× ask, the 10× locked high
+
+2026-12-08, the owner at the stand from 15:17 to 15:53 CET, commit `6991d48`.
+The guide ran on a laptop beside the stand, with read-only SSH. Report: #884,
+with the raw excerpts. The folders stay in `local/surveys/nikon-ti2/session9/`
+(the consoles), `local/surveys/nikon-ti2/session9-guide/` (the checklist, the
+notes) and `local/scans/2026-12-08-s9/`. Session 8's **Greiner 24 Well
+SensoPlate, glass bottom** (`greiner-662892-24-well`) was still on the stage,
+lid on, with cells in C5 and B5. What the other wells held was not known: the
+owner's decision was that smc must calibrate whatever they hold. The analysis
+track's FOV experiment had used the stand that morning, and left the 10×, its
+offset 9370 and PFS off.
+
+The goal was one walk of the operator's tool at `/` (#872) on C5, from
+*Connect the stand* to the recipe's ask at the 40× (step 11 of 16). It was met
+with no ended step, no refusal and no retry. The 40× ask was not answered.
+
+### The tool's walk (#872, #870)
+
+| From (CET) | What | Time |
+|---|---|---|
+| 15:31:53 | *Connect the stand*, the plate ask answered | 59 s |
+| 15:32:54 | the 10× ask: focus by eye, the lock, the knob, 5 s hands off | 7 min 11 s |
+| 15:40:05 | smc alone, steps 5–11 | 2 min 10 s |
+
+- **#870 registered at the 10×** and passed over the 4×, which has no kept
+  calibration. Session 8's kept 10× calibration was checked on the plate:
+  −0.05° and −0.02 %. The camera has not turned since session 8.
+- Session 8's `b1` took 70.6 min over the same steps.
+- The turn to the 40× came back from the **last field's** Z, 4227.40: 6.6 µm
+  under C5's centre and 10.6 µm under the lock. The 40× ask started 23 µm
+  under its focus.
+
+### The walls at the cells' plane (#837)
+
+- **`plate-walls` registered at the cells' plane** (Z 4238.5–4238.8) on wells
+  of smc's choice: B2, C5, B4 (session 8: B5, C3, B3). Residual 27.1 µm,
+  rotation 179.898°, scale error −0.015 %, 28.9 s. No wall was lost; session 8
+  lost every +X wall at this plane.
+- C5, the well with cells, fits worst: rms 26.3 µm, against 6.5 (B2) and
+  14.7 µm (B4).
+- The holder's estimate lay 0.13–0.20 mm from the registered centres.
+- **The plate check** passed at the same plane: B2 0.67 µm, C5 5.29 µm (bound
+  25 µm), 20.4 s.
+
+### The 10× lock and the 40×'s focus (#839, #840, #885)
+
+| Plane in C5 | Z (µm) |
+|---|---|
+| cells, 10×, by eye | 4234.60 |
+| the lock, after the knob (offset 7669) | 4238 on the strip |
+| the 10× map under the lock, 109 fields | 4226.14–4239.76; 4233.98 at the centre |
+| cells, 40×, by eye (the stand's knob) | 4203.14 |
+| 10× lock minus 40× on cells | 35 µm (session 8: 13.1–17.4; session 7: 23) |
+
+- **The 10× lock sat about 18–20 µm above the cells** (inferred, from two
+  independent reads; no Z-stack was taken):
+  - the 40×'s difference, 35 µm, against 13–17 µm in session 8;
+  - the knob's offset, 7669, against 7545–7556 on cells in session 8:
+    +113 to +124 units at 0.1575 µm a unit.
+- **The likely cause is the tool's Live image** (#885): 520 px high, no
+  *Enlarge*. A cell spans 3–5 screen pixels at the 10×. The operator stepped
+  +1 µm through 4210–4215, the cells' plane by both reads, and went on. At
+  the 40× the owner found the focus easy.
+- **First lock from the floor** through the tool: 2.4 s, Z down to about 3020.
+  Relock at the knob's offset after the 5 s hands off: 1.0 s, no refusal.
+- **Under one offset Z spans 13.6 µm across C5**: a plane tilted 0.5 µm/mm,
+  and ±6 µm around it (rms 3.0). Session 8's law gives 4228.2 for 7669, the
+  low end of the map. So the law holds near where it was fitted (C3), and the
+  offset, not Z, is what is the same from well to well (inferred).
+- 30 of the map's 108 neighbouring fields read exactly the same Z (session 8:
+  32). That is either PFS holding Z within its dead band or a read not
+  refreshed. Not settled.
+
+### Z reads and turns (#838)
+
+- **No end read lay 1 µm or more from its target**, and no WARNING was printed:
+  13 page jogs, `smc z move 4150` (4150.00, then 4149.92) and two turns with
+  their 6-segment drops and returns. Session 8 read nineteen 7.3–8.1 µm off.
+  What differed is not known.
+- `smc doctor` reads `focus ZDrive: Speed 2.50mm/sec, Tolerance 0.000um` and
+  `xy stage XYStage: Speed 25.00mm/sec, Tolerance 0.000um`.
+- The turns' steps: 10× → 40× −47.50 µm, 40× → 10× +47.08 µm, both in their
+  bands. The stand restored 17794 and 9370, whatever the knob had set.
+- The recipe's turn took 8.9 s with a plate (drop, turn, return, condenser).
+
+### Scans and the page
+
+- **The 10× map of C5**: 109 fields, all `locked`, 589 ms a field (move 276,
+  focus 10, snap 292, write 11 ms). The snap took 292 ms against session 8's
+  173 ms at the same 10 ms exposure. Why is not settled.
+- **Live** ran 430 s in all and no snap failed (#843's retries were not
+  needed). The 40× Live ran at 5.9 frames/s.
+- `cmd` prints an unset variable as typed (`[%SMC_STAND_DATA%]`, not `[]`).
+- The account's home holds a space: an unquoted `%USERPROFILE%` path splits
+  in two and reads "cannot find the path".
+
+### SSH (read-only)
+
+Opened by the operator for the laptop's address at the start. The guide read
+the page's log and the run document, and copied the two folders. At 15:53
+`sshd` read Stopped, its rule was disabled, and port 22 no longer answered
+from the laptop.
+
+### Not settled by session 9
+
+- Round 1 of the baseline (#733): the 40× ask answered, the scan, the list, NIS.
+- **The 10× → 40× difference on cells**, measured from sharpness peaks rather
+  than by eye (`focus-on-cells` at both objectives in one field). It decides
+  whether session 9's 35 µm was the 10×'s error.
+- The cause of session 8's 8 µm reads (#838).
+- The PFS protocol (#539, #621), not reached for the third visit running.
+- The kept 40× calibration checked on a plate (#841). Two wells with a STOP
+  (#777, #810).

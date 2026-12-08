@@ -87,7 +87,11 @@ New findings arrive as *Hardware session report* issues and land here.
 - **At the 10×, PFS's lock plane follows the offset linearly**: Z ≈ 3020.3 +
   0.1575 × offset µm, good to about 4 µm, from three independent points on
   session 8's plate (#836, #839). Under a lock, the page's Z buttons relock
-  to that plane, so only the knob moves it.
+  to that plane, so only the knob moves it. **The law's constant depends on
+  where on the plate it is read**: in session 9 one offset, 7669, held Z at
+  4226–4240 µm across C5 (a 0.5 µm/mm tilt, ±6 µm around it), where the law
+  gives 4228. The offset, not Z, carries the cells' plane from well to well
+  (inferred; #884).
 - **XY and Z moves return only once they have ended**, and neither reads
   busy: 10 mm of XY in about 0.6 s, 50 µm of Z in 0.2–0.35 s (#221). A read
   takes under 0.05 ms (a cache in the adapter, inferred). **But in session 8
@@ -95,7 +99,9 @@ New findings arrive as *Hardware session report* issues and land here.
   of 18 `smc z move` and turn drops and 3 of 145 page jogs. Z also read 8 µm
   off at rest, with no command, for up to 10 min, then came back. Nothing in
   smc compared the last segment's read with its target (#836, #838). Session
-  7's 10× scan read the same 7.9 µm at two fields.
+  7's 10× scan read the same 7.9 µm at two fields. Session 9, with the
+  comparison in place (#874), read none ≥ 1 µm off in 13 jogs, one move and
+  two turns; ZDrive and XYStage both read `Tolerance 0.000um` (#884).
 - **A nosepiece turn** returns after 1.0–4.4 s, more from higher up, and
   never reads busy; the stand switches PFS off by itself and moves Z by
   itself: down to a 500 µm escape height and back **inside the call**
