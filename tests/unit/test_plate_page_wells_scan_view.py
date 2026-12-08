@@ -2330,6 +2330,71 @@ def test_the_scan_command_has_no_resume_once_a_continued_scan_runs_and_the_scree
     assert page.join(BOUND_S)
 
 
+def test_a_click_whose_tick_read_the_old_worker_before_the_scan_cleared_it_keeps_its_resume(
+    page: PlatePage, run_doc: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The interleaving of a loaded runner, made by hand: the tick read the status, the scan went on to write ``running``, and the tick drew the screen after (#889).
+
+    ``on_scan_continue`` ends in a tick, which reads the status at once and the screen's
+    record some draws later; the continued scan's thread clears the old counting worker and
+    writes its record in between. The status the tick holds is then the one of a worker that
+    is over, beside a scan that goes.
+    """
+    view = _stopped_view(page, run_doc)
+    ended = page.status().live
+    assert ended is not None
+    read = page.status
+
+    def read_then_let_the_scan_write_its_record() -> Any:
+        status = read()
+        # The scan is at its eighth field: its record says ``running`` and the worker is cleared.
+        assert StubScan.paused.wait(BOUND_S)
+        return dataclasses.replace(status, live=ended)
+
+    StubScan.pause_at = 8
+    monkeypatch.setattr(page, "status", read_then_let_the_scan_write_its_record)
+    _click(view.scan_continue_button)
+    assert "--resume" in _words(view.scan_command.object)
+    StubScan.release.set()
+    assert page.join(BOUND_S)
+
+
+def test_the_first_tick_of_an_activity_does_not_redraw_for_the_end_of_the_scan_before_it(
+    page: PlatePage, run_doc: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The counting worker of a stopped scan stays the page's latest until another scan replaces it; the redraw that drew the stop has drawn its end, and the next activity's first tick does not draw it again (#889).
+
+    The twin of the test above, without the interleaving: a continued scan clears the old
+    worker on its own thread, and a click whose tick read the status before that, and drew
+    the screen after the record said ``running``, lost its ``--resume`` one run in a few on
+    a loaded runner (two docs PRs, 2026-12-08). A tool that merely waits shows the same tick.
+    """
+    view = _stopped_view(page, run_doc)
+    ended = page.status().live
+    # The precondition: the first scan's worker still stands, over, as the status of any
+    # later activity holds it.
+    assert ended is not None
+    assert ended.scanning is False
+    redraws: list[str] = []
+    redraw = view.refresh
+
+    def spy() -> None:
+        redraws.append("refresh")
+        redraw()
+
+    monkeypatch.setattr(view, "refresh", spy)
+    page.run("slow", [])
+    assert Slow.started.wait(BOUND_S)
+    assert page.status().live == ended
+    view.tick()
+    assert redraws == []
+    Slow.release.set()
+    assert page.join(BOUND_S)
+    # What ends the tool is a redraw all the same (the run's end, drawn once).
+    view.tick()
+    assert redraws == ["refresh"]
+
+
 def test_the_start_again_arm_is_dropped_when_the_screen_changes(
     page: PlatePage, run_doc: Path
 ) -> None:

@@ -4102,10 +4102,29 @@ class PlatePageView:
             page.preset,
         )
 
+    def _note_the_end_of_the_counting_scan_this_redraw_draws(self) -> None:
+        """A redraw from a status with no activity going draws the end of the counting scan that status holds (#889).
+
+        The page keeps the worker of the latest counting scan after it ends, and the next
+        scan clears it **on its own thread**, a moment after ``run`` returns. A tick of the
+        next activity (a click's own, ``on_scan_continue``) can still read that worker, over,
+        beside a running activity: the tick then took it for the end of the counting scan
+        going now and redrew (``tick``'s second branch), and a redraw that reads the record
+        after the scan has written ``running`` loses the *Continue the scan* command's
+        ``--resume``: one run in a few on a loaded runner (m5 §17.12.11). The worker's end is
+        drawn by the redraw that ended its activity, so that redraw notes it here; the branch
+        stays for the end that comes while ``cells`` runs, which no redraw has drawn.
+        """
+        status = self._status
+        live = None if status is None else status.live
+        if status is not None and status.running is None and live is not None:
+            self._scan_ended_drawn = live.generation
+
     def refresh(self) -> None:
         """Read the run document again and redraw the map, the route and the checklist."""
         # Taken before the view is: a change made meanwhile is seen by the next tick.
         self._seen_state = self._shared_state()
+        self._note_the_end_of_the_counting_scan_this_redraw_draws()
         view = self.page.view()
         self._view = view
         # The one place the kept focus map's file is read (m5 §25 D3): never by the tick (FM-145).
