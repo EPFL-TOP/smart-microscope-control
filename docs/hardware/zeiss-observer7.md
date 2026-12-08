@@ -27,9 +27,32 @@ MTB no longer holds.
 - Measured without logging in (`dotnet.connect()` on that DLL, read-only): it
   loads, `ZEISS.MTB.Api` imports, all 14 names the backend uses exist, and
   `Login` and `GetRoot` have the signatures `DotNetMTB.login` calls.
+- **MTB 3.14 is a .NET 8 stack** (found at the same session, #878).
+  `MTB Server Console\MTBService.runtimeconfig.json` and
+  `MTBProviderConsole.runtimeconfig.json` (same content) say `"tfm": "net8.0"`,
+  framework `Microsoft.NETCore.App 8.0.0`; its connection is a zrpc client
+  (`zRpcFramework.dll`) logging through `Microsoft.Extensions.Logging`. pythonnet
+  loads .NET Framework 4.8.1 by default on Windows, which has no
+  `System.IAsyncDisposable`: with the DLL alone, every MTB device failed at
+  `MTBConnection()` with `TypeInitializationException` > `TypeLoadException:
+  Could not load type 'System.IAsyncDisposable'`. The PC has
+  `Microsoft.NETCore.App` 8.0.24, 8.0.34, 9.0.3 and 10.0.14
+  (`dotnet --list-runtimes`).
+- **Measured**: loading coreclr first fixes it. With no `Login` and no
+  `GetRoot`, `pythonnet.load('coreclr', runtime_config=<MTBService.runtimeconfig.json>)`
+  and then `connect(...)` and `MTBConnection()` gives `MTBConnection OK:
+  ZEISS.MTB.Api.MTBConnection` and zrpc's `info:` lines (the client connected
+  to `MTBServer_3.14.10`). The profile names that file:
+  `[zeiss] mtb_runtime_config` in `profiles/zeiss-observer7.toml`; smc loads
+  coreclr from it before the first `import clr` (m4 §5) and logs
+  `MTB .NET runtime: coreclr, <path>`. Without the key smc stays on .NET
+  Framework (MTB 2.12). zrpc's logger writes those `info:` lines to stdout
+  (the console), which is harmless but noisy: a follow-up if it gets in the
+  way.
 - **Not measured yet**: how MTB 3.14 behaves at `Login` and `GetRoot` (which
-  initialises the stand). `smc -v doctor -p zeiss-observer7` logs the DLL it
-  loaded (`MTB API: <path>`).
+  initialises the stand) under coreclr, and the contract suite on it.
+  `smc -v doctor -p zeiss-observer7` logs the DLL and the runtime it loaded
+  (`MTB API: <path>`, `MTB .NET runtime: coreclr, <path>`).
 
 ## System
 

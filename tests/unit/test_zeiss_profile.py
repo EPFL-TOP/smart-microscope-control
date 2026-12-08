@@ -91,6 +91,19 @@ def test_the_observer7_profile_names_the_mtb_3_14_dll() -> None:
     )
 
 
+def test_the_observer7_profile_names_mtb_3_14_net8_runtime_config() -> None:
+    # MTB 3.14 is a .NET 8 stack (MTBService.runtimeconfig.json: net8.0,
+    # Microsoft.NETCore.App 8.0.0) and pythonnet loads .NET Framework by
+    # default, which has no System.IAsyncDisposable: every MTB device failed at
+    # MTBConnection() at session 1 (#878). The parsed string, space and
+    # backslashes, is what Windows opens.
+    profile = Profile.load(PROFILES / "zeiss-observer7.toml")
+    assert profile.zeiss.mtb_runtime_config == (
+        "C:\\Program Files\\Carl Zeiss\\MTB 2011 - 3.14.10.0\\"
+        "MTB Server Console\\MTBService.runtimeconfig.json"
+    )
+
+
 def test_zeiss_profile_resolves_every_role_on_the_fake_stand(
     zeiss_fake_microscope: Microscope,
 ) -> None:
