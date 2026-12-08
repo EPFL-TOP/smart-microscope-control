@@ -18,7 +18,6 @@ from __future__ import annotations
 import dataclasses
 import logging
 import shutil
-import statistics
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -447,10 +446,19 @@ def test_a_resumed_scan_resumes_its_detections(rig: Rig) -> None:
 def test_the_scan_takes_no_longer_with_live_cells(
     registered: Registered, tmp_path: Path
 ) -> None:
-    """AC1: three scans with the listener and three without, alternating; the median with it is at most 1.15 times the other (measured: 2 %, §10.1)."""
+    """AC1: five scans with the listener and five without, alternating; the best with it is at most 1.15 times the best without (measured: 2 %, §10.1).
+
+    The best of each side, not the median of three: a runner's stall only ever adds to a scan,
+    so the fastest scans of each side carry the least of it, and the bound is the design's,
+    unchanged (#889). The nightly of 2026-12-08 on Windows py3.14 ran ``without`` in 4.51,
+    12.18 and 4.13 s and ``with`` in 5.24, 5.50 and 4.48 s, the same scan from 4.13 to
+    12.18 s: the medians (4.51 and 5.24) read 1.16 and failed by 1 %, the bests (4.13 and
+    4.48) read 1.08. Measured on a quiet dev machine over ten alternating pairs: 1.62 to
+    1.66 s without, 1.55 to 1.59 s with (0.95).
+    """
     without: list[float] = []
     with_live: list[float] = []
-    for k in range(3):
+    for k in range(5):
         for listened in (False, True):
             rig = _rig(
                 registered, tmp_path / f"{'with' if listened else 'without'}-{k}"
@@ -465,11 +473,7 @@ def test_the_scan_takes_no_longer_with_live_cells(
                 assert live.wait_ended(5.0)
             (with_live if listened else without).append(seconds)
 
-    median_without, median_with = (
-        statistics.median(without),
-        statistics.median(with_live),
-    )
-    assert median_with <= 1.15 * median_without, (
+    assert min(with_live) <= 1.15 * min(without), (
         f"scans without the listener took {[f'{s:.2f}' for s in without]} s, with it "
         f"{[f'{s:.2f}' for s in with_live]} s"
     )

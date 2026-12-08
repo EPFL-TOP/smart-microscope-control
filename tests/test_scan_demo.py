@@ -5814,18 +5814,38 @@ def test_the_snap_part_holds_the_z_and_offset_reads_and_the_tail_is_in_no_part(
 
 
 @pytest.mark.wallclock
+@pytest.mark.parametrize("stall_s", [0.0, 0.12], ids=["quiet", "stalled-at-each-well"])
 def test_the_parts_add_up_to_the_time_between_frames(
-    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch, stall_s: float
 ) -> None:
     # The real clock, with a sleep in each of the three calls a field makes: 50 ms
-    # in the stage, 30 ms in the camera, 40 ms in the TIFF's encoding. Measured on
-    # the demo, an interval's residual is 15 to 43 µs inside a well and 0.7 to
-    # 1.6 ms on a well's first field; no tolerance here is under 20 ms or 5 %, and
-    # the smallest part is 30 ms, so a part left out of the sum shows and a runner
-    # that stalls a little does not (FM-44). ``t_s`` and the parts read one clock
-    # here: ``time.monotonic`` ticks every 15.625 ms on Windows below Python 3.13
-    # (FM-197), which would eat most of the 20 ms between a frame's ``t_s`` and the
-    # parts of a clock a thousand times finer.
+    # in the stage, 30 ms in the camera, 40 ms in the TIFF's encoding. What the parts
+    # leave over in an interval is the time the loop spends between its timed calls:
+    # measured on the demo, 15 to 43 µs inside a well and 0.7 to 1.6 ms on a well's
+    # first field (the checkpoint a well ends with is a write of the run document,
+    # which Windows retries four times 50 ms apart when antivirus holds the file, FM-24:
+    # 218 ms is about what one such write costs, not observed). A part left out of the
+    # sum leaves its 30 ms or more in *every* interval, and a runner that stalls, or a
+    # write that is retried, leaves a stall in *some*, only ever added, and only in the
+    # intervals that change well: so the claim is made on the median of the leftovers,
+    # which two stalled intervals of eleven do not move. The
+    # 5 % bound on the whole (194 ms) missed on the push to ``main`` of 2026-12-07,
+    # Windows py3.14: 3.662 s of parts in a span of 3.880 s (#889). ``stall_s`` makes
+    # that run's case by hand, a stall in the two checks of each well's start and end:
+    # 0.48 s of the span, which the old bounds (5 % of the whole, 20 ms for each interval
+    # inside a well) did not take and these do. The other side has no stall in it: the
+    # parts lie inside the interval, on one clock, so a leftover is never short by more
+    # than the few microseconds between a frame's ``t_s`` and its write (a part counted
+    # twice is short by 30 ms or more). ``t_s`` and the parts read one clock here:
+    # ``time.monotonic`` ticks every 15.625 ms on Windows below Python 3.13 (FM-197),
+    # which would eat most of the smallest part.
+    check_well = scan_plugin._check_well
+
+    def stalled_check(*args: Any, **kwargs: Any) -> None:
+        time.sleep(stall_s)
+        check_well(*args, **kwargs)
+
+    monkeypatch.setattr(scan_plugin, "_check_well", stalled_check)
     monkeypatch.setattr(
         scan_plugin,
         "time",
@@ -5848,11 +5868,17 @@ def test_the_parts_add_up_to_the_time_between_frames(
         (_, _, _, write_s), (move_s, focus_s, snap_s, _) = _timing_of(a), _timing_of(b)
         return write_s + move_s + focus_s + snap_s
 
-    for a, b in itertools.pairwise(frames):
-        if a.well == b.well:
-            assert abs((b.t_s - a.t_s) - between(a, b)) < 0.02, (a.name, b.name)
-    summed = sum(between(a, b) for a, b in itertools.pairwise(frames))
-    assert summed == pytest.approx(frames[-1].t_s - frames[0].t_s, rel=0.05)
+    left_over = [(b.t_s - a.t_s) - between(a, b) for a, b in itertools.pairwise(frames)]
+    shown = [round(seconds * 1000, 1) for seconds in left_over]
+    assert len(left_over) == 11, shown
+    # The median is robust to the intervals that change well only while they are a few.
+    assert sum(a.well != b.well for a, b in itertools.pairwise(frames)) == 2, shown
+    if stall_s:
+        # The stall landed between the timed calls, or the case is the quiet one again.
+        assert max(left_over) > stall_s, shown
+    smallest_part_s = 0.03
+    assert min(left_over) > -smallest_part_s / 2, shown
+    assert statistics.median(left_over) < smallest_part_s / 2, shown
     for frame in frames:
         move_s, _, snap_s, write_s = _timing_of(frame)
         # A tenth under the sleep: the call took at least what it slept.
