@@ -10,6 +10,7 @@ import codecs
 import json
 import os
 import pickle
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from pydantic import ValidationError
 
 from smc.run import (
     RECIPE_TEXT_CHARS,
+    RECIPE_TEXT_TAIL_CHARS,
     SCHEMA_VERSION,
     ReadRecord,
     RecipeEvent,
@@ -898,12 +900,155 @@ def test_a_recipe_timeline_round_trips_and_survives_write_stage(
     ended = loaded.recipe.events[1]
     assert ended.action == "connect"
     assert ended.how == "done"
-    # One line, cut by the writer to the bound with its mark, never refused.
+    # One line, cut by the writer to the bound with its mark, never refused. The text ends
+    # in one long word, which has no tail worth keeping: it is cut at its end.
     assert len(ended.text) == RECIPE_TEXT_CHARS
     assert ended.text.startswith("two lines xxx")
     assert ended.text.endswith("…")
     assert ended.utc == T0 + timedelta(seconds=3)
     assert "recipe" in json.loads(path.read_text(encoding="ascii"))
+
+
+def _words(count: int) -> str:
+    """``count`` numbered words on one line, so that a cut text shows which of them it kept."""
+    return " ".join(f"w{n:03d}" for n in range(count))
+
+
+def _kept(
+    tmp_path: Path, text: str, name: str = "run.json", kind: str = "ended"
+) -> str:
+    """What the writer keeps of an event's ``text`` (an ``ended`` one unless ``kind`` says), read back from the document ``name``."""
+    path = tmp_path / name
+    fields: dict[str, Any] = {"how": "failed"} if kind == "ended" else {}
+    append_recipe_event(
+        path,
+        recipe="plate-to-nis",
+        version=1,
+        event=_event(kind, action="engage", text=text, **fields),
+    )
+    loaded = RunDocument.load(path)
+    assert loaded.recipe is not None
+    [event] = loaded.recipe.events
+    return event.text
+
+
+@pytest.mark.parametrize("kind", ["started", "ended", "asked", "answered"])
+@pytest.mark.parametrize("words", [121, 140, 1000], ids=["just-over", "700", "5000"])
+def test_a_long_event_text_keeps_both_ends_within_the_bound(
+    tmp_path: Path, words: int, kind: str
+) -> None:
+    # m5 §28.11 D25 (#822): a layer text that ends with its advice cannot be put first by
+    # the page, so the cut that ended it lost the advice. Both ends stay, of an event of
+    # any kind: the page writes an ask's text as well as an outcome's.
+    said = _words(words)
+    assert len(said) > RECIPE_TEXT_CHARS
+
+    kept = _kept(tmp_path, said, kind=kind)
+
+    head, marker, tail = kept.partition(" … ")
+    assert marker == " … "
+    assert len(kept) <= RECIPE_TEXT_CHARS
+    head_chars = RECIPE_TEXT_CHARS - len(" … ") - RECIPE_TEXT_TAIL_CHARS
+    assert head == said[:head_chars].rstrip()
+    # The tail is the text's last words, whole: at most the window, and the window's open
+    # word (a word of five characters with its blank at most) left out.
+    assert said.endswith(tail)
+    assert RECIPE_TEXT_TAIL_CHARS - 5 <= len(tail) <= RECIPE_TEXT_TAIL_CHARS
+    assert re.fullmatch(r"w\d{3}( w\d{3})*", tail)
+    assert tail.endswith(f"w{words - 1:03d}")
+
+
+def test_a_text_of_exactly_the_bound_is_not_cut_and_one_more_is(
+    tmp_path: Path,
+) -> None:
+    at_the_bound = _words(150)[: RECIPE_TEXT_CHARS - 1] + "x"
+    assert len(at_the_bound) == RECIPE_TEXT_CHARS
+    assert _kept(tmp_path, at_the_bound) == at_the_bound
+
+    over = _words(150)[:RECIPE_TEXT_CHARS] + "x"
+    assert len(over) == RECIPE_TEXT_CHARS + 1
+    kept = _kept(tmp_path, over, name="over.json")
+    assert " … " in kept
+    assert len(kept) <= RECIPE_TEXT_CHARS
+
+
+def test_the_cut_is_taken_on_the_text_as_one_line(tmp_path: Path) -> None:
+    # The bound is on the line the document keeps (m5 §28.11.3): runs of blanks and line
+    # breaks count once, so a text that is long only for them is not cut, and a long one
+    # keeps the head and the tail of its one-line form.
+    padded = "\n".join(f"    step {n:03d}: ok" + " " * 30 for n in range(14))
+    one_line = " ".join(padded.split())
+    assert len(padded) > RECIPE_TEXT_CHARS >= len(one_line)
+    assert _kept(tmp_path, padded) == one_line
+
+    long_padded = "\n".join(f"    step {n:03d}: ok" + " " * 30 for n in range(100))
+    one_line = " ".join(long_padded.split())
+    assert len(one_line) > RECIPE_TEXT_CHARS
+
+    kept = _kept(tmp_path, long_padded, name="long.json")
+
+    head, marker, tail = kept.partition(" … ")
+    assert marker
+    head_chars = RECIPE_TEXT_CHARS - len(" … ") - RECIPE_TEXT_TAIL_CHARS
+    assert head == one_line[:head_chars].rstrip()
+    assert one_line.endswith(tail)
+    assert len(tail) > RECIPE_TEXT_TAIL_CHARS - 20
+
+
+def test_the_tail_of_a_cut_text_starts_at_a_word(tmp_path: Path) -> None:
+    # The window of the last 200 characters opens inside a long word: the word's fragment
+    # is left out, because a path that started in the removed middle would otherwise open
+    # the tail with a piece the scrub does not find (FM-259).
+    long_word = "LONGWORD" * 4
+    rest = " ".join(["t"] * 95)
+    said = f"{_words(100)} {long_word} {rest}"
+    window = said[-RECIPE_TEXT_TAIL_CHARS:]
+    assert said[-RECIPE_TEXT_TAIL_CHARS - 1] != " "
+    fragment = window.split(" ")[0]
+    assert fragment
+    assert fragment in long_word
+
+    kept = _kept(tmp_path, said)
+
+    assert kept.endswith(f" … {rest}")
+    assert fragment not in kept.partition(" … ")[2]
+
+
+def test_a_tail_that_opens_on_a_word_is_kept_whole(tmp_path: Path) -> None:
+    # The blank before the window: its first word is whole, and nothing of it is dropped.
+    rest = " ".join([*["t"] * 99, "tt"])
+    assert len(rest) == RECIPE_TEXT_TAIL_CHARS
+    said = f"{_words(100)} {rest}"
+    assert said[-RECIPE_TEXT_TAIL_CHARS - 1] == " "
+
+    kept = _kept(tmp_path, said)
+
+    assert kept.endswith(f" … {rest}")
+    assert len(kept) <= RECIPE_TEXT_CHARS
+
+
+def test_the_head_that_ends_on_a_blank_does_not_double_it_before_the_mark(
+    tmp_path: Path,
+) -> None:
+    head_chars = RECIPE_TEXT_CHARS - len(" … ") - RECIPE_TEXT_TAIL_CHARS
+    rest = " ".join(["t"] * 100)
+    said = f"{'h' * (head_chars - 1)} {'m' * 100} {rest}"
+    assert said[head_chars - 1] == " "
+
+    kept = _kept(tmp_path, said)
+
+    assert kept == f"{'h' * (head_chars - 1)} … {rest}"
+
+
+def test_a_text_with_no_blank_in_its_tail_is_cut_at_its_end(tmp_path: Path) -> None:
+    # One long path has no tail worth keeping, and a piece of it from its middle could
+    # hide the account from the scrub: it is cut at its end, as it was before D25.
+    said = f"{_words(60)} /mnt/lab/alice/{'x' * 2000}"
+    assert " " not in said[-RECIPE_TEXT_TAIL_CHARS:]
+
+    kept = _kept(tmp_path, said)
+
+    assert kept == said[: RECIPE_TEXT_CHARS - 1] + "…"
 
 
 def test_a_timeline_of_another_recipe_is_refused_and_nothing_is_written(

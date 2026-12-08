@@ -28,6 +28,7 @@ from smc.hardware import Microscope
 from smc.hardware.capabilities import Autofocus, ObjectiveTurret, XYStage
 from smc.hardware.errors import (
     CoreError,
+    HardwareError,
     MicroscopeHaltedError,
     MotionStoppedError,
     SafetyRefusedError,
@@ -1729,6 +1730,67 @@ def test_an_engage_refusal_as_long_as_the_stands_keeps_the_one_thing_to_do_under
     # The strip is not cut: the stand's words are all there, after the thing to do.
     assert outcome.endswith(f"the stand said: {said}")
     assert outcome.index(by_hand) < outcome.index(said)
+
+
+def test_an_engage_hardware_error_with_a_100_character_cause_keeps_its_advice_in_the_run_document(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The layer's own text ends with its advice, which the page cannot put first (#822, m5
+    # §28.11 D25): mm.py's engage check when a search could not be switched off, with the
+    # Ti2-E's reason for an offset not seen locked and a Micro-Manager timeout as the cause.
+    cause = _words_of(100)
+    reason = (
+        "on this stand engaging drives Z to the plane the offset names "
+        "([autofocus] engage_drives_z_to_offset, m2 §12), and offset -12.3 has not been "
+        "seen locked with objective 'Nikon 10X S Fluor' since the stand was opened "
+        "(seen: none); each smc command and each Connect of the page opens the stand "
+        "anew, so a lock read by another one does not count"
+    )
+    said = (
+        f"autofocus PFS: not engaged: {reason}; it was on and searching, and it could "
+        f"not be switched off ({cause}); it may still move Z: stop() and check the "
+        f"stand, then resume()"
+    )
+
+    def engage(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+        raise HardwareError(said)
+
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2,B3")
+    monkeypatch.setattr(session_module.drive, "engage_autofocus", engage)
+
+    outcome = _click(page, ENGAGE_RECIPE)
+
+    advice = "check the stand, then press Resume"
+    whole = outcome.removeprefix("Run the recipe stopped at The lock: ")
+    # The premise: the page's text is over the timeline's bound (636 measured), and the strip,
+    # which is not cut, holds it all.
+    assert len(whole) > RECIPE_TEXT_CHARS
+    assert whole.startswith(
+        "autofocus engage: HardwareError: autofocus PFS: not engaged"
+    )
+    assert whole.endswith(f"it may still move Z: press STOP and {advice}")
+    how, kept = _engage_end(run_doc)
+    assert how == "failed"
+    assert len(kept) <= RECIPE_TEXT_CHARS
+    assert kept.startswith(
+        "autofocus engage: HardwareError: autofocus PFS: not engaged"
+    )
+    assert kept.endswith(f"it may still move Z: press STOP and {advice}")
+    assert " … " in kept
+    # The cause the advice follows stays beside it: the tail holds the whole of a 100-character
+    # cause and the advice after it (D25's 200 characters).
+    assert f"({cause}); it may still move Z" in kept
+    # The step's own end carries the same words, cut by the same writer.
+    [step_end] = [
+        e
+        for e in _events(run_doc)
+        if e.step == "lock" and e.action is None and e.kind == "ended"
+    ]
+    assert step_end.text == kept
 
 
 @pytest.mark.parametrize("stopped", [True, False], ids=["stop-pressed", "no-stop"])
