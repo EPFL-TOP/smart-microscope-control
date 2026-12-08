@@ -9,9 +9,9 @@ and why.
 | # | Title | Status |
 |---|-------|--------|
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | accepted |
-| [0002](0002-pymmcore-plus-as-the-hardware-core.md) | Python, Micro-Manager and pymmcore-plus as the hardware core | accepted |
+| [0002](0002-pymmcore-plus-as-the-hardware-core.md) | Python, Micro-Manager and pymmcore-plus as the hardware core | accepted (amended in part by 0013) |
 | [0003](0003-capabilities-roles-and-profiles.md) | The abstraction layer: capabilities, roles and profiles | accepted |
-| [0004](0004-plugin-architecture.md) | Tools are plugins over capabilities | accepted |
+| [0004](0004-plugin-architecture.md) | Tools are plugins over capabilities | accepted (amended in part by 0013) |
 | [0005](0005-testing-strategy.md) | Testing strategy: simulator first, hardware by session | accepted (amended in part by 0009) |
 | [0006](0006-user-interface.md) | User interface: one simple interface for every microscope | accepted |
 | [0007](0007-non-micromanager-hardware.md) | Hardware without a Micro-Manager adapter (Zeiss MTB, Viventis) | accepted (2026-11-16) |
@@ -20,6 +20,7 @@ and why.
 | [0010](0010-two-tracks.md) | Two tracks in one repository: the stand track and the analysis track (amends 0008, 0009) | accepted |
 | [0011](0011-where-the-models-run.md) | Where the models run: one detector interface, local or served by imaging-server-kit | accepted |
 | [0012](0012-the-operators-tool.md) | The operator's tool: a simple page beside the bench (amends 0006) | accepted |
+| [0013](0013-time-lapse-loop-and-tracker-protocol.md) | The time-lapse loop and the tracker protocol: smc owns the loop, LiLiTTool is a library (amends 0002, 0004) | accepted |
 
 ## Statuses
 

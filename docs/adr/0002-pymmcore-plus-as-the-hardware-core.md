@@ -1,6 +1,6 @@
 # 0002 — Python, Micro-Manager and pymmcore-plus as the hardware core
 
-- **Status**: accepted
+- **Status**: accepted (amended in part by [0013](0013-time-lapse-loop-and-tracker-protocol.md))
 - **Date**: 2026-09-22
 
 ## Context
