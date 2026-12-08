@@ -309,6 +309,21 @@ def test_map_pairs_use_the_map_objective_never_the_registrations() -> None:
     assert plan.pairs(replace(facts, map_objective=None)) == NO_RECIPE_OBJECTIVES
 
 
+def test_map_pairs_refuse_without_the_map_objectives_document_after_a_registration_elsewhere() -> (
+    None
+):
+    # The facts are read again at every action: the map's scan-plan never falls back to the
+    # profile's pixel size and an upright camera (the adversarial review of #846).
+    plan = _step("map").actions[3]
+    assert isinstance(plan, Run)
+    problem = "no calibration document at the map objective"
+    facts = _facts(register_objective=FOUR_X, map_calibration_problem=problem)
+    assert plan.pairs(facts) == problem
+    # Registered at the map objective, the run document's own calibration is the map's.
+    at_the_map = replace(facts, register_objective=TEN_X)
+    assert plan.pairs(at_the_map) == ("wells=B2,B3", f"objective={TEN_X}")
+
+
 def test_map_locks_in_the_first_well_then_scans_at_the_map_objective() -> None:
     # m5 §28.10 D20: the lock is the head of the map's own step, after its turn, so that
     # every restart of it (after a STOP, a failed check, a lock lost) drives to the first

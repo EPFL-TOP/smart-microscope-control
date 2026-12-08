@@ -1149,7 +1149,11 @@ Live, the Z buttons and the map are yours:
    *Run the recipe* again is also your confirmation of every turn it names: `the recipe then
    turns to <the 10x> and later to <the 40x>`, or, with a lower registration objective, `the
    recipe then turns to <the 10x>, to <the 4x> to register the plate, back to <the 10x> and later
-   to <the 40x>`.
+   to <the 40x>`. The choice depends on the plate (a field that holds a whole well is passed
+   over): when the plate you choose after this ask would make it an objective the ask did not
+   name, the recipe registers at the map objective instead and the turn's line says so (`… is not
+   among the turns the first ask named; a new run document asks again`). The turret never turns
+   to an objective you did not read.
 2. *Focus on the cells in B2 at the 10× with Live and the Z buttons, lock the autofocus there,
    end Live, then press Run the recipe*: **lock it** with the drive bar's *Autofocus on* (or the
    stand's own button) once the cells are sharp. The layer engages again only at an offset it has

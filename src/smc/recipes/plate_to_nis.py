@@ -377,11 +377,19 @@ def _map_pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
     registered at the map objective (``calibrate-register``), else the map objective's
     position document (``calibrate-map``), which ``scan-plan`` reads for a plate of another
     objective: never the registration objective's, whose fields would be another size.
+
+    For a plate registered elsewhere, the map objective's document must be usable here too,
+    not only at ``calibrate-map``'s check: the facts are read again at every action (D27),
+    and without the document ``scan-plan`` falls back to the profile's pixel size and an
+    upright camera with an ``assumed`` line, placing every field wrong on a turned camera
+    (the adversarial review of #846).
     """
     if facts.map_objective is None:
         return NO_RECIPE_OBJECTIVES
     if not facts.wells:
         return NO_WELLS
+    if not _registers_at_the_map(facts) and facts.map_calibration_problem is not None:
+        return facts.map_calibration_problem
     return (f"wells={','.join(facts.wells)}", f"objective={facts.map_objective}")
 
 

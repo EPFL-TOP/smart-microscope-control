@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import re
 import threading
 import time
 import weakref
@@ -310,6 +311,15 @@ _WAIT_SLICE_S = 0.1
 #: The register turn's why in a dry run (m5 §28.12 D34): it turns no turret and measures
 #: nothing, so the plate is registered at the map objective.
 REGISTER_DRY_RUN_WHY = "a dry run registers at the map's objective: it turns no turret"
+
+#: The register turn's why when the rule's choice is a label the first ask did not name: the
+#: operator's answer to that ask confirms every turn (m5 §28.12 D31, FM-14), and the choice
+#: depends on the plate, which may be chosen or changed after the ask was posted (the
+#: adversarial review of #846). The map objective is always named there.
+REGISTER_NOT_ASKED_WHY = (
+    "the map's objective: {label} ({why}) is not among the turns the first ask named; a "
+    "new run document asks again"
+)
 
 #: How far after this PC's clock a kept calibration may be dated before the recipe's choice
 #: refuses it: ``camera-calibration``'s own tolerance (``_FUTURE_TOLERANCE_S``, 60 s), so that
@@ -978,6 +988,20 @@ def _well_diameter_um(plate: str | None) -> float | None:
         return float(useq.WellPlate.from_str(plate).well_size[0]) * 1000.0
     except (ValueError, TypeError, KeyError):
         return None
+
+
+def _first_ask(timeline: RecipeTimeline | None) -> str | None:
+    """The text of the timeline's first ``asked``, the one whose answer confirms every turn (m5 §28.12 D31, FM-14); ``None`` before it."""
+    if timeline is None:
+        return None
+    return next(
+        (event.text for event in timeline.events if event.kind == "asked"), None
+    )
+
+
+def _names(text: str, label: str) -> bool:
+    """Whether ``text`` names ``label`` whole: ``Objective-2`` is not named by ``Objective-20``."""
+    return re.search(rf"(?<![\w-]){re.escape(label)}(?![\w-])", text) is not None
 
 
 def _ended_how(ended: _Ended) -> RecipeEnd:
@@ -5251,7 +5275,9 @@ class StandSession:
             )
         section = self._profile.recipe
         map_label = section.map_label
-        register, why = self._register_choice(labels, frame, view.plate)
+        register, why = self._register_choice(
+            labels, frame, view.plate, _first_ask(doc.recipe)
+        )
         return RecipeFacts(
             connected=self._microscope is not None,
             dry_run=self._dry_run,
@@ -5283,6 +5309,7 @@ class StandSession:
         labels: Sequence[str],
         frame: tuple[int, int] | None,
         plate: str | None,
+        asked: str | None,
     ) -> tuple[str | None, str]:
         """The registration objective and why, for the recipe's facts (m5 §28.12 D27, D34).
 
@@ -5293,6 +5320,12 @@ class StandSession:
         override or the map objective, with no why (the turn refuses before any line). The
         choice is made again at every read (the kept store changes only when an expert
         measures on the bench), never frozen in the timeline.
+
+        ``asked`` is the text of the first ask once it was posted: its answer confirms every
+        turn (D31, FM-14). The rule's choice depends on the plate, which the operator chooses
+        after that ask or changes later, so a choice the ask did not name falls back to the
+        map objective, which it always names: the turret never turns to an objective the
+        operator did not read (the adversarial review of #846).
         """
         section = self._profile.recipe
         map_label = section.map_label
@@ -5314,6 +5347,14 @@ class StandSession:
             override=None,
             well_diameter_um=_well_diameter_um(plate),
         )
+        if (
+            asked is not None
+            and choice.label != map_label
+            and not _names(asked, choice.label)
+        ):
+            return map_label, REGISTER_NOT_ASKED_WHY.format(
+                label=choice.label, why=choice.why
+            )
         return choice.label, choice.why
 
     def _register_candidates(

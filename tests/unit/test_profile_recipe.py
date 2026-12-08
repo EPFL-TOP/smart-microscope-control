@@ -118,6 +118,16 @@ def test_a_blank_recipe_objective_is_refused(
     assert f"{key} must name an objective by its turret label" in error
 
 
+@pytest.mark.parametrize("blank", ['""', '"   "'], ids=["empty", "spaces"])
+def test_a_blank_scan_objective_is_refused(tmp_path: Path, blank: str) -> None:
+    error = _load_error(
+        tmp_path,
+        f'[recipe]\nmap_objective = "{TEN_X}"\nscan_objective = {blank}\n',
+    )
+
+    assert "scan_objective must name an objective by its turret label" in error
+
+
 def test_the_scan_objective_equal_to_the_map_objective_is_refused(
     tmp_path: Path,
 ) -> None:
