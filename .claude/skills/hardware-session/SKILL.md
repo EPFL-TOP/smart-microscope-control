@@ -44,7 +44,9 @@ Produce a one-page checklist for the operator:
    `coverage=0.3`, which is a fraction of the well's *width* and gave 169
    (#737, F3). A turn's expected Z is read in the code too: session 8
    expected Z left at the drop height, and #776 brings it back to where it
-   was plus the stand's step (#836, F4). What smc chooses (the
+   was plus the stand's step (#836, F4); after a scan it comes back from
+   the last field's Z, not the well's centre (session 9: 10.6 µm under the
+   lock, #884). What smc chooses (the
    registration's wells, a calibration's field) is written as its first
    try, not as the result: session 8 named B2, C5, B4 and smc registered on
    B5, C3, B3.
@@ -70,9 +72,13 @@ Produce a one-page checklist for the operator:
      `plate-walls`, the 40× scan, the Results) is lost; a rerun of
      `objective-offsets` overwrote its first log (#737).
    - Every console's set-up runs `chcp 65001`: `type` of a log that smc wrote
-     in UTF-8 otherwise shows `µ` as `┬Á` and `✗` as `Ô£ù` (#737). The fix is
-     not yet tried at the stand: the first console of the next visit checks
-     it with `type` on a log holding `µ`.
+     in UTF-8 otherwise shows `µ` as `┬Á` and `✗` as `Ô£ù` (#737). It works
+     in `conhost` (Ti2-E sessions 8 and 9).
+   - Every path under `%USERPROFILE%` is quoted: the Ti2-E account's home
+     holds a space, and `dir %USERPROFILE%\.smc\…` split in two and read
+     "cannot find the path", a false stop of 4 min (session 9, #884, F2). An
+     unset variable is printed as typed in `cmd`: `echo [%SMC_STAND_DATA%]`
+     reads `[%SMC_STAND_DATA%]`, not `[]` (F1).
 8. Every item left over from earlier notes on the session issue goes
    into the checklist, or is marked as left for later.
 9. Ask the owner what is on the stage before writing wells, coverage or
@@ -89,7 +95,11 @@ Produce a one-page checklist for the operator:
    shared: step 1 expects another user's plate on the stage and any
    objective in place, and its first move takes the plate off and turns
    with the drop on the turn's line (Ti2-E session 7: a plate from the week
-   before and the 40× in place, #737, F1, F4).
+   before and the 40× in place, #737, F1, F4). When another user's
+   checklist for the same day is on the session issue, the prep reads it:
+   what it measures, what it keeps, what it leaves on the stand. Session 9's
+   guide took the analysis track's `from_kept=true` checks for calibrations
+   that had not reached the kept store (#884, F5).
    **Step 1's answers gate the first step that uses the sample**: the guide
    gives that step only once what each well holds and who worked on the
    stand are written down. Session 8 never recorded either: the camera had
@@ -117,6 +127,17 @@ Produce a one-page checklist for the operator:
       included. Session 8's recipe locked and mapped at the 10× 80 µm under
       the morning's focus, on a plane with debris and no cells. Only the
       40×'s start check saw it, 70 min later (#836, F16, #840).
+    - Under a lock, the plane is compared by its **offset** too: once the map
+      is written, the guide reads the frames' `pfs_offset` in the run
+      document and compares it with the stand's last offset on cells (Ti2-E
+      at the 10×: 7545–7556 in session 8, 0.1575 µm a unit), within ±50
+      units. Z under one offset differs from well to well (13.6 µm across
+      one well), and the offset does not. Session 9's lock read 7669, ~18 µm
+      above the cells, and its Z_eye10 had passed the Z band (#884, F4).
+    - On the tool at `/` the 10× Live frame is 520 px high, with no
+      *Enlarge* (#885): the operator zooms with the mouse wheel before
+      naming Z_eye10. In session 9 the owner could not tell a 10× focus on
+      it, and stepped through the cells' plane without seeing it (#884, F3).
     - After NIS-Elements (or any vendor program) has held the stand, the
       next smc step is `smc autofocus get` and `smc autofocus offset`. NIS
       leaves PFS **on** and its own offset: Ti2-E session 7 read `autofocus
