@@ -46,6 +46,11 @@ pymmcore 12.5.0.75.0), unless labelled *assumed*:
   seen once, so the number of stale reads is the test's, not a measurement.
   The demo never does it. A shutter's open state is not a property here, so
   it is not covered; it was not measured to lag.
+* **A Z read can lie off its target after a move** (``make_landings_off``; the
+  Ti2-E's end reads of Z moves lay about 8 µm from their targets, and some
+  arrived late, 40 to 60 s, session 8, #838, F5, F6, F21). Assumed shape: an
+  offset of the test's choosing for the next reads after each set, then the
+  target; the demo reads its target exactly.
 * **A turn can move Z by itself** (``move_z_on_turn``; the Ti2-E's nosepiece
   turn moved Z by +8.7 µm and the call returned while Z read 500.0 µm, 0.02 s
   before it read the new value, session 2, #330). Assumed shape: seen once.
@@ -190,6 +195,12 @@ class FakeCore:
       reads (``getPosition``, named or, for the focus slot's device, not)
       return the position held before the set; assumed shape: one Z read in
       504 returned the plane before, at the Ti2-E (session 6, F17, #622).
+    * ``make_landings_off(label, offset_um, *, reads)``: after each
+      ``setPosition`` of that ``Stage``, the next ``reads`` position reads
+      return the stored position plus ``offset_um`` (``reads=None``: every read
+      until the next set), then the stored position; assumed shape: Ti2-E
+      session 8 read 7.28-8.06 µm off at the end of 19 moves of 163, and some
+      reads arrived late (#838). Served after a turn's escape and a stale read.
     * ``move_z_on_turn(label, delta_um, *, escape_um=None, escape_reads=0)``: a
       turn of any ``State`` device to the position ``label`` adds ``delta_um``
       to the focus device's Z, and the next ``escape_reads`` reads of its
@@ -246,6 +257,11 @@ class FakeCore:
         #: held before that set and the stale reads still owed.
         self._stale_positions: dict[str, int] = {}
         self._held_position: dict[str, tuple[float, int]] = {}
+        #: ``Stage`` label -> ``(offset_um, reads)`` (``make_landings_off``), and,
+        #: per stage set since, the reads still owed at that offset: a label
+        #: present with ``None`` is owed every read until the next set.
+        self._landings_off: dict[str, tuple[float, int | None]] = {}
+        self._off_owed: dict[str, int | None] = {}
         #: Position label -> ``(delta_um, escape_um, escape_reads)``
         #: (``move_z_on_turn``); the escape the last such turn left, and the
         #: reads of the focus device's position it is still served for.
@@ -563,6 +579,50 @@ class FakeCore:
                 f"make_positions_stale: {label!r} names no loaded Stage device"
             )
         self._stale_positions[label] = reads
+
+    def make_landings_off(
+        self, label: str, offset_um: float, *, reads: int | None
+    ) -> None:
+        """Make a ``Stage`` read ``offset_um`` from its position for ``reads`` reads after a set.
+
+        The Ti2-E's Z read 4107.28 µm at the end of a move to 4100.00 µm, three
+        times from different starts, and read 4092.02 µm a moment after a read
+        of 4100.00 µm with no command between (session 8, #838, F5, F6, F21):
+        smc's own end read of 19 moves of 163 lay 7.28-8.06 µm from its target
+        and some reached it 40-60 s later. The demo, which reads the position it
+        was set to, cannot show it. After each ``setPosition(label, ...)``, the
+        next ``reads`` reads of that device's position (``getPosition(label)``
+        and, when ``label`` is the focus slot's device, ``getPosition()``) return
+        the stored position plus ``offset_um``, and the ones after it the stored
+        position, which is the target; ``reads=None``: every read until the next
+        set, a drive that never lands. Each set restarts the count, a set to the
+        position already held included. Served after a turn's escape
+        (``move_z_on_turn``) and a stale read (``make_positions_stale``), each of
+        which counts as a read of its own and costs none of these. Assumed shape:
+        the offset and the number of reads are the test's.
+
+        Raises:
+            ValueError: ``reads`` is below 1, ``offset_um`` is not a finite
+                number, or ``label`` names no loaded ``Stage`` device (an XY stage
+                included): a misspelt label would otherwise build a stand that
+                reads on target and a test that passes whatever the code does
+                (FM-119).
+        """
+        if reads is not None and (isinstance(reads, bool) or reads < 1):
+            raise ValueError(
+                f"make_landings_off: reads must be at least 1 or None, got {reads!r}"
+            )
+        if isinstance(offset_um, bool) or not math.isfinite(offset_um):
+            raise ValueError(
+                f"make_landings_off: offset_um must be a finite number, got "
+                f"{offset_um!r}"
+            )
+        found = self._devices.get(label)
+        if found is None or found.type != DeviceType.Stage:
+            raise ValueError(
+                f"make_landings_off: {label!r} names no loaded Stage device"
+            )
+        self._landings_off[label] = (float(offset_um), reads)
 
     def move_z_on_turn(
         self,
@@ -883,6 +943,14 @@ class FakeCore:
             else:
                 del self._held_position[label]
             return before
+        if label in self._off_owed:
+            owed = self._off_owed[label]
+            if owed is not None:
+                if owed > 1:
+                    self._off_owed[label] = owed - 1
+                else:
+                    del self._off_owed[label]
+            return self._z[label] + self._landings_off[label][0]
         return self._z[label]
 
     def setPosition(self, label: str, z_um: float) -> None:
@@ -897,6 +965,9 @@ class FakeCore:
                 self._held_position.pop(label, None)
             else:
                 self._held_position[label] = (before, reads)
+        landing = self._landings_off.get(label)
+        if landing is not None:
+            self._off_owed[label] = landing[1]
         autofocus = self._slots["autofocus"]
         if (
             self.quirk_z_move_disables_autofocus
@@ -1311,6 +1382,8 @@ class FakeCore:
         self._whole_units.discard(label)
         self._stale_positions.pop(label, None)
         self._held_position.pop(label, None)
+        self._landings_off.pop(label, None)
+        self._off_owed.pop(label, None)
         for key in [k for k in self._stale_reads if k[0] == label]:
             del self._stale_reads[key]
             self._held_back.pop(key, None)

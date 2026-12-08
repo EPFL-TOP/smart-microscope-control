@@ -33,6 +33,7 @@ import html
 import logging
 import math
 import mimetypes
+import re
 import shlex
 import sys
 import threading
@@ -102,7 +103,6 @@ from smc.ui.guide import (
     RESULT_NAMES,
     RESULT_TOOLS,
     RUN_ALL_LABEL,
-    RUN_THE_RECIPE,
     SCAN_CONTINUE,
     SCAN_MAP_RESUME_NOTE,
     SCAN_REPLACES,
@@ -1299,15 +1299,12 @@ class PlatePageView:
         self.connect_button = pn.widgets.Button(label="Connect")
         self.disconnect_button = pn.widgets.Button(label="Disconnect")
         self.connection_text = self._outcome_line()
-        # The recipe's temporary button and its line (m5 §28.2 D11): in the sticky header, so
-        # that both stay on screen whichever screen the operator acts on at an ask (the plate
-        # on the Plate screen, the wells on the map, the focus with the drive bar). The button
-        # is in the strip's row and the line is an outcome line that takes no height while it
-        # is empty: a row of its own would make the header a button taller on every screen,
-        # and ``_STEP_PANEL_MAX_HEIGHT`` rests on its measured height. The tool's
-        # page replaces them (#782). Its line is text, never markup (FM-139): a plugin's
-        # outcome quotes a path.
-        self.recipe_button = pn.widgets.Button(label=RUN_THE_RECIPE, color="primary")
+        # The recipe's line (m5 §28.2 D11): in the sticky header, where the expert sees where
+        # the operator's tool is in the recipe whichever screen the bench shows. It is an outcome
+        # line that takes no height while it is empty: a row of its own would make the header
+        # a line taller on every screen, and ``_STEP_PANEL_MAX_HEIGHT`` rests on its measured
+        # height. The recipe runs from the tool at ``/``, which took the button away (#782,
+        # m5 §30 D7). The line is text, never markup (FM-139): a plugin's outcome quotes a path.
         self.recipe_text = self._outcome_line()
 
         # Every handler goes through `_handler` (the document lock, a failure is a line).
@@ -1320,7 +1317,6 @@ class PlatePageView:
             self.recipe_text,
         ):
             pane.param.watch(self._handler(self._hide_when_empty), "object")
-        self.recipe_button.on_click(self._handler(lambda event: self.on_run_recipe()))
         self.connect_button.on_click(self._handler(lambda event: self.on_connect()))
         self.disconnect_button.on_click(
             self._handler(lambda event: self.on_disconnect())
@@ -2391,8 +2387,6 @@ class PlatePageView:
         strip = pn.Row(
             self.connect_button,
             self.disconnect_button,
-            # The recipe's temporary button, beside the strip (m5 §28.2 D11, #782 removes it).
-            self.recipe_button,
             self.status_text,
             self.resume_button,
             self.stop_button,
@@ -2454,9 +2448,8 @@ class PlatePageView:
         # (ADR-0006: STOP is always offered), nor the step bar, which scrolled away on the
         # owner's walk while the strip held (#431): they stay on screen together. An
         # outcome line takes no height while it is empty. The recipe's line is one of them,
-        # last before the step bar (m5 §28.3): its button is in the strip's own row, so that
-        # the header keeps the height ``_STEP_PANEL_MAX_HEIGHT`` rests on until the recipe
-        # has something to say.
+        # last before the step bar (m5 §28.3, §30 D7), so that the header keeps the height
+        # ``_STEP_PANEL_MAX_HEIGHT`` rests on until the recipe has something to say.
         self.header = pn.Column(
             strip,
             self.connection_text,
@@ -3283,15 +3276,6 @@ class PlatePageView:
         self._try(run_all)
         self.tick()
 
-    def on_run_recipe(self) -> None:
-        """*Run the recipe* (m5 §28.3): the controller reads everything it needs itself, at the click.
-
-        The button is disabled while an activity goes, and the controller refuses a click that
-        arrives anyway (FM-169): the refusal is the message, as any button's.
-        """
-        self._try(self.page.run_recipe)
-        self.tick()
-
     def _scan_pairs(self) -> list[str]:
         """What *Start the scan* sends: the page's pairs and the scan's typed fields, read at the click."""
         return [*self.page.page_params("scan"), *self._typed("scan")]
@@ -3942,13 +3926,11 @@ class PlatePageView:
         self._draw_chain_line(status)
 
     def _draw_recipe(self, status: PageStatus) -> None:
-        """The recipe's button and line, from this status (m5 §28.3): text only, the tick reads nothing new (FM-145).
+        """The recipe's line, from this status (m5 §28.3, §30 D7): text only, the tick reads nothing new (FM-145).
 
-        The button is disabled while an activity goes, the recipe's own included, and its
-        handler still refuses (FM-169). The line is the controller's, the same in every tab
-        (FM-151), and empty until this process's first click.
+        The line is the controller's, the same in every tab and in the operator's tool
+        (FM-151), and empty until this process's first press there.
         """
-        self.recipe_button.disabled = status.running is not None
         self.recipe_text.object = "" if status.recipe is None else status.recipe.text
 
     def _guarded(
@@ -6016,6 +5998,11 @@ def serve(page: PlatePage, *, port: int) -> None:
     in slices of 0.1 s (also what lets Ctrl-C through on Windows), where a
     ``KeyboardInterrupt`` is ours and a thread that ended alone is not.
 
+    Two routes over the one ``page`` (m5 §30 D2, D3): the operator's tool at ``/`` and the
+    bench, this module's page, at ``/bench``. They are two views of one model, so a well
+    clicked on one is chosen on the other and an expert rescues a failure of the tool on
+    the bench with nothing clicked again.
+
     The page has no login and listens on ``localhost`` only: whoever reaches the
     port can move the stage.
 
@@ -6024,6 +6011,9 @@ def serve(page: PlatePage, *, port: int) -> None:
     """
     # The command's own printing: plain text, no markup (FM-36, FM-37).
     from smc.cli import _say
+
+    # Imported here as the command imports this module: ``tool_page`` imports this one.
+    from smc.ui import tool_page
 
     # Bokeh logs through its own console handler at the root's level, and
     # pymmcore-plus leaves the root at DEBUG once a core is open: a route table at
@@ -6037,7 +6027,7 @@ def serve(page: PlatePage, *, port: int) -> None:
     interrupted = False
     try:
         thread = pn.serve(
-            {"": lambda: build(page)},
+            {"": lambda: tool_page.build(page), "bench": lambda: build(page)},
             address="localhost",
             port=port,
             show=False,
@@ -6053,7 +6043,8 @@ def serve(page: PlatePage, *, port: int) -> None:
         try:
             try:
                 _say(
-                    f"serving the plate page on http://localhost:{port}/ — Ctrl-C stops it"
+                    f"serving the plate page on http://localhost:{port}/bench and the "
+                    f"operator's tool on http://localhost:{port}/ — Ctrl-C stops it"
                 )
                 while thread.is_alive():
                     thread.join(0.1)
@@ -6090,7 +6081,8 @@ class _ServerStopFilter(logging.Filter):
     A stop of the server discards its sessions and detaches each connection from its
     session before the socket's own close reaches ``on_close``, which then reads
     ``connection.session``: an ``AssertionError`` that Tornado logs as ``Uncaught
-    exception GET /ws`` on every Ctrl-C with the page open in a browser, which is
+    exception GET /ws`` (``GET /bench/ws`` for the bench, which the server serves
+    under its own route) on every Ctrl-C with the page open in a browser, which is
     every Ctrl-C of a session. It is Bokeh's order of work, harmless at that point,
     and a traceback in front of the operator who just stopped the page on purpose.
 
@@ -6100,6 +6092,9 @@ class _ServerStopFilter(logging.Filter):
     socket: both are a vendor's private API and a version's.
     """
 
+    #: The request of a session's socket, under any route of the server (``/ws``, ``/bench/ws``).
+    CLOSING_SOCKET = re.compile(r"^Uncaught exception GET (?:/[^\s/]+)*/ws(?: |$)")
+
     def __init__(self) -> None:
         super().__init__()
         #: How many records it dropped: the sessions the stop closed.
@@ -6107,8 +6102,8 @@ class _ServerStopFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         error = None if record.exc_info is None else record.exc_info[1]
-        if isinstance(error, AssertionError) and record.getMessage().startswith(
-            "Uncaught exception GET /ws"
+        if isinstance(error, AssertionError) and self.CLOSING_SOCKET.match(
+            record.getMessage()
         ):
             self.dropped += 1
             return False

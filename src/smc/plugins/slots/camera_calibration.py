@@ -29,8 +29,10 @@ class FieldTried(SlotValue):
 
     ``x_um``, ``y_um`` are the stage's readback on arriving, not the target. ``why``
     is one word of the search's own (``dark or flat``, ``saturated``, ``left the
-    sample``, ``no usable shift``) and ``None`` on the field the calibration was
-    made on, which is the last one tried.
+    sample``, ``no usable shift``, and for a measurement that went through and was
+    read weakly ``sparse field``, ``scales differ``, ``no return check``, m3
+    §32.10) and ``None`` on the field the calibration was made on, which is the
+    last one tried.
     """
 
     x_um: float

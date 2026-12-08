@@ -576,6 +576,7 @@ CASES: dict[str, list[dict[str, Any]]] = {
             "cell_focus": "map",
             "focus_map": "C:\\runs\\a b\\run-10x.json",
             "map_check_every": 25,
+            "unanchored": "ask",
             "autofocus": "off",
         },
     ],

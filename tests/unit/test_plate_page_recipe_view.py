@@ -1,10 +1,9 @@
-"""The bench's *Run the recipe* row, without a browser (m5 §28.3, #772).
+"""The bench's recipe line, without a browser (m5 §28.3, §30 D7, #772, #782).
 
-``button.clicks += 1`` is what a click raises; a click on a *disabled* Panel button still calls
-its handler on the server (measured, m5 §6.4), so the controller's refusal is the guard and a
-test clicks a disabled button to prove it (FM-169). Whether the row fits the sticky header at
-1280 x 800 is ``/ui-check``'s (FM-161). The controller's recipe is
-``test_plate_page_recipe.py``'s; here it is the button, its handler and the line.
+The button the bench had was the tool's first form; the recipe now runs from the operator's
+tool at ``/`` (``test_tool_page.py``) and the bench keeps the line, in its sticky header.
+Whether the line fits the header at 1280 x 800 is ``/ui-check``'s (FM-161). The
+controller's recipe is ``test_plate_page_recipe.py``'s; here it is the line.
 """
 
 from __future__ import annotations
@@ -19,9 +18,9 @@ from typing import Any, ClassVar, cast
 import pytest
 
 if os.environ.get("SMC_REQUIRE_UI"):
-    import panel  # noqa: F401  # CI must fail, not skip, when the extra is missing
+    import panel as pn  # CI must fail, not skip, when the extra is missing
 else:
-    pytest.importorskip("panel")
+    pn = pytest.importorskip("panel")
 
 from smc.hardware import Microscope
 from smc.hardware.profile import Profile
@@ -109,56 +108,59 @@ def page(tmp_path: Path) -> Iterator[PlatePage]:
             microscope.close()
 
 
-def test_the_button_runs_the_recipe_and_the_line_draws_its_status(
+def test_the_bench_has_no_recipe_button_and_its_line_draws_the_recipes_status(
     page: PlatePage,
 ) -> None:
     view = PlatePageView(page)
-    assert view.recipe_button.label == RUN_THE_RECIPE
-    # In the sticky header whatever the screen (D11): the button in the strip's own row, the
-    # line last before the step bar, so that the header is no taller until it has a word.
+    # The recipe runs from the operator's tool at ``/`` (m5 §30 D7): the bench keeps the line,
+    # in the sticky header whatever the screen, last before the step bar, so that the header
+    # is no taller until the recipe has something to say.
+    assert not hasattr(view, "recipe_button")
+    assert not hasattr(view, "on_run_recipe")
+    assert all(
+        button.label != RUN_THE_RECIPE
+        for button in view.layout.select(pn.widgets.Button)
+    )
     strip = view.header[0]
-    assert view.recipe_button in list(strip)
     assert list(strip)[-1] is view.stop_button
     assert list(view.header)[-2] is view.recipe_text
-    # Nothing to say before this process's first click: the line takes no height.
+    # Nothing to say before this process's first press: the line takes no height.
     assert view.recipe_text.object == ""
     assert not view.recipe_text.visible
-    assert not view.recipe_button.disabled
 
-    view.recipe_button.clicks += 1
+    page.run_recipe()
     assert page.join(WAIT_S), "the recipe did not end"
     view.tick()
 
     # The recipe connected the stand (its first step), and the demo's profile names no
     # objectives for it: the first step says so, in the line and on the strip.
     assert page.connected
-    expected = f"Step 1 of 15, The stand: stopped: {NO_RECIPE_OBJECTIVES}"
+    expected = f"Step 1 of 16, The stand: stopped: {NO_RECIPE_OBJECTIVES}"
     assert view.recipe_text.object == expected
     assert view.recipe_text.visible
     assert page.status().outcome == (
         f"Run the recipe stopped at The stand: {NO_RECIPE_OBJECTIVES}"
     )
     assert view.message.object == ""
-    assert not view.recipe_button.disabled
 
 
-def test_the_button_is_disabled_while_busy_and_its_handler_still_refuses(
-    page: PlatePage,
-) -> None:
+def test_the_line_follows_a_recipe_another_view_started(page: PlatePage) -> None:
+    # The line is the controller's, the same in every tab (FM-151): a press on the tool
+    # shows on the bench's header at its next tick.
     view = PlatePageView(page)
+    other = PlatePageView(page)
     page.connect()
     assert page.join(WAIT_S)
     page.run("slow", [])
     assert Slow.started.wait(WAIT_S)
     view.tick()
-    assert view.recipe_button.disabled
-
-    # A click that arrives anyway (a stale tab, FM-169) is the controller's to refuse.
-    view.recipe_button.clicks += 1
-    assert view.message.object == "slow is running"
-    assert page.status().recipe is None
+    assert not view.recipe_text.visible
 
     Slow.release.set()
     assert page.join(WAIT_S)
+    page.run_recipe()
+    assert page.join(WAIT_S)
     view.tick()
-    assert not view.recipe_button.disabled
+    other.tick()
+
+    assert view.recipe_text.object == other.recipe_text.object != ""

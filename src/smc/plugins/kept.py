@@ -10,11 +10,15 @@ measurement, and an expert redoes it when it is refused.
 * **Where** is ``$SMC_STAND_DATA``, else ``~/.smc/stand-data``, read at each call.
   The bench's service and the expert's console may run under two accounts, and two
   homes are two stores: a stand's PC sets the variable for both
-  (``docs/hardware/microscope-pc-setup.md``).
+  (``docs/hardware/microscope-pc-setup.md``). A relative value is refused
+  (``StandDataError``): it would be a different folder for each process, the two
+  stores again with the variable set (FM-78).
 * **One file per kind, stand and objective**, the latest measurement only:
   ``<root>/<profile slug>/<kind>@<objective slug>.json``. The record names its real
   profile and objective, and a record that is not the one asked (two labels with
-  one slug, a file copied by hand) is refused, never used for another stand.
+  one slug, a file copied by hand) is refused, never used for another stand. A
+  slug is one name on every file system (FM-24): lower case, no trailing dot, no
+  device name (``kept_path``).
 * **A write is never half-done** (``write_atomically``, FM-38, FM-24) and **a read
   never guesses**: a file that cannot be read, decoded or validated is a
   ``KeptError`` with one line of reason, and the caller refuses the reuse with it.
@@ -34,12 +38,14 @@ from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
+from smc.plugins.scan.algorithm import RESERVED_NAMES
 from smc.run.files import retry_on_permission_error, write_atomically
 
 __all__ = [
     "STAND_DATA_ENV",
     "KeptError",
     "KeptRecord",
+    "StandDataError",
     "keep",
     "kept_label",
     "kept_path",
@@ -88,6 +94,28 @@ class KeptError(Exception):
         return (type(self), (self.label, self.reason))
 
 
+class StandDataError(RuntimeError):
+    """``SMC_STAND_DATA`` is a relative path: ``value`` is what the variable holds, as typed.
+
+    A relative path is a different folder for each process: the bench's service and
+    the expert's console do not share a working directory, so the setting would
+    leave two stores with the variable set (FM-78). It is refused, not resolved:
+    resolving would pin it to the working directory of whichever process read it
+    first. A ``RuntimeError``, so that a caller that already catches one for a home
+    the OS cannot name catches this too.
+    """
+
+    def __init__(self, value: str) -> None:
+        # The value between quotes as typed, never its ``repr``: that doubles every
+        # backslash of a Windows path (FM-288).
+        super().__init__(f'{STAND_DATA_ENV} is the relative path "{value}"')
+        self.value = value
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Rebuilt from its one argument, not from Exception's ``args`` (the text).
+        return (type(self), (self.value,))
+
+
 def stand_data_root() -> Path:
     """The store's folder: ``$SMC_STAND_DATA`` when it is set and not blank, else ``~/.smc/stand-data``.
 
@@ -96,6 +124,8 @@ def stand_data_root() -> Path:
     folder named by a space in the working directory.
 
     Raises:
+        StandDataError: The variable is not an absolute path once ``~`` is expanded
+            (FM-78): ``stand-data`` or ``./store`` would be the working directory's.
         RuntimeError: The home folder is asked for (``~``, or no variable) and the
             OS cannot name it (``Path.home()``).
     """
@@ -103,7 +133,10 @@ def stand_data_root() -> Path:
     if value:
         # NSSM's AppEnvironmentExtra and `setx` do not expand `~`: unexpanded, it
         # would be a folder named `~` in the working directory, a second store.
-        return Path(value).expanduser()
+        root = Path(value).expanduser()
+        if not root.is_absolute():
+            raise StandDataError(value)
+        return root
     return Path.home() / ".smc" / "stand-data"
 
 
@@ -121,7 +154,13 @@ def kept_path(root: Path, kind: str, profile: str, objective: str | None) -> Pat
 
     The ``<kind>@`` prefix keeps a file name off Windows' reserved names (``CON``,
     ``NUL``), and a slug keeps ``[A-Za-z0-9._-]``, so ``40x/0.95 Ph`` is one file in
-    the profile's folder, never a folder of its own.
+    the profile's folder, never a folder of its own. A slug is also one name on every
+    file system (#793, FM-24): in **lower case** (``40x`` and ``40X`` are one file on
+    NTFS and APFS and two on ext4, and the second ``keep`` would replace the first on
+    the first two only), with **no trailing dot** (Windows strips it from a folder's
+    name: ``nikon.`` is ``nikon_``) and **no device name** (a profile ``CON`` is the
+    folder ``_con``: the ``<kind>@`` prefix protects the file, and the folder has
+    none). Two labels that differ only in case are one objective to the store.
     """
     objective_slug = _NO_OBJECTIVE_SLUG if objective is None else _slug(objective)
     return root / _slug(profile) / f"{kind}@{objective_slug}.json"
@@ -187,14 +226,24 @@ def read_kept(
 
 
 def _slug(name: str) -> str:
-    """``name`` with every character outside ``[A-Za-z0-9._-]`` turned into ``_``.
+    """``name`` as one file or folder name on every system (m3 §30.2, FM-24).
 
-    A name of dots only (``..``) would leave the store's folder, so its dots become
-    ``_`` too, and an empty name is ``_``.
+    Every character outside ``[A-Za-z0-9._-]`` becomes ``_``, then the name is made
+    lower case (only ASCII is left, so ``.lower()`` is one-to-one), each trailing
+    dot is written ``_`` (Windows drops it, so ``nikon.`` and ``nikon`` would be one
+    folder; a name of dots only, ``..``, which would leave the store, is therefore
+    all ``_``), an empty name is ``_``, and a name whose part before its first dot is
+    a device name (``CON``, ``Aux.log``, ``nul.tar.gz``: Windows opens the device,
+    whatever follows the dot) gets a ``_`` in front. The list of device names is the
+    scan's, not a third copy.
     """
-    slug = _NOT_IN_A_SLUG.sub("_", name)
-    if not slug.strip("."):
-        slug = "_" * max(len(slug), 1)
+    slug = _NOT_IN_A_SLUG.sub("_", name).lower()
+    stem = slug.rstrip(".")
+    slug = stem + "_" * (len(slug) - len(stem))
+    if not slug:
+        slug = "_"
+    if slug.split(".", 1)[0].upper() in RESERVED_NAMES:
+        slug = "_" + slug
     return slug
 
 

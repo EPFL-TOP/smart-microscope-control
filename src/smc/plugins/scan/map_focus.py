@@ -23,6 +23,9 @@ offset per well, measured at the 40x by a few sweeps near the well's centre.
   (D23). The operator's focus is a measurement in one well, ``start_well``; in
   any other well the 10x -> 40x difference is not known (it moved by 48 µm
   between two wells), so the well is not scanned and the scan goes on.
+  With ``unanchored=ask`` (m3 §21.12.8) every well is anchored before the first
+  field, and such a well ends the attempt with one question; the resume reads
+  the operator's focus there, before anything moves, as that well's anchor.
 * **A field far from every locked frame is scanned, and counted** (D22). The
   map's Z is a weighted mean of frames that may lie millimetres away; the count
   and the farthest field are said, against a bound that is assumed.
@@ -92,6 +95,7 @@ from smc.plugins.slots import (
     FocusAnchor,
     FocusMapUse,
     FocusSweep,
+    OperatorFocus,
     PlannedField,
     ScanResult,
 )
@@ -155,6 +159,12 @@ class MapFocus:
     #: The start plane's line against the map's Z in the operator's well (m3
     #: §29.11), for ``assumed`` where §29.6's goes; ``None``: nothing to say.
     start_plane_line: str | None = None
+    #: The well whose anchor this attempt took from the operator's focus, on a
+    #: resume of a scan that asked for it (m3 §21.12.8 D25); ``None`` otherwise.
+    operator_well: str | None = None
+    #: §29.11's line on the operator's focus in ``operator_well``, for ``assumed``
+    #: after the start plane's; ``None``: nothing to say.
+    operator_plane_line: str | None = None
 
     def anchored(self, well: str) -> FocusAnchor | None:
         """The anchor of ``well``, this attempt's or a resumed one; ``None`` before it is measured."""
@@ -177,6 +187,30 @@ class MapFocus:
             return None
         why = _why(found, f"the centre of {well}")
         return f"MapNotAnchored: {why}{_not_scanned_tail(self.use.start_well)}"
+
+    def asked(self, wells: Sequence[str]) -> tuple[str, str] | None:
+        """D24: the first of ``wells`` anchored ``none``, in their order, and the question; ``None`` when none is.
+
+        ``wells`` are the wells left, in scan order. The question names that
+        well first, the thing to do, then why and every well left waiting
+        (m3 §21.12.8 D24, FM-205): the recipe's timeline cuts a text at its end.
+        """
+        waiting = [
+            well
+            for well in wells
+            if (found := self.anchored(well)) is not None and found.source == "none"
+        ]
+        if not waiting:
+            return None
+        well = waiting[0]
+        found = self.anchored(well)
+        assert found is not None  # it was found just above
+        return well, (
+            f"focus by eye on the cells in {well}, then run scan --resume: "
+            f"{_why(found, f'the centre of {well}')}, and the 10x -> 40x difference "
+            f"there is not known; the wells waiting for the operator's focus: "
+            f"{', '.join(waiting)}"
+        )
 
     def beyond_line(self) -> str | None:
         """D22's line, for ``assumed`` and the WARNING; ``None`` when no field lies beyond the bound."""
@@ -234,7 +268,11 @@ class MapFocus:
         # not count them (#712).
         for anchor in self.resumed:
             line = _anchor_line(anchor, self.use.start_well)
-            lines.append(f"{line} (an earlier attempt)")
+            # The operator's focus this attempt read stands in the checkpoint's
+            # place, but it is this attempt's (m3 §21.12.8 D25).
+            if anchor.well != self.operator_well:
+                line = f"{line} (an earlier attempt)"
+            lines.append(line)
         for anchor in self.anchors.values():
             lines.append(_anchor_line(anchor, self.use.start_well))
         anchor_s = sum(a.duration_s for a in self.anchors.values())
@@ -330,6 +368,13 @@ def _anchor_line(anchor: FocusAnchor, start_well: str | None) -> str:
         return (
             f"{anchor.well}: anchored {offset:.2f} µm from the map by "
             f"{peaks} peaks of {tried} sweeps near its centre"
+        )
+    if anchor.operator is not None:
+        # D25: the operator focused in it when the scan asked.
+        focus = anchor.operator
+        return (
+            f"{anchor.well}: {_why(anchor, 'its centre')}: the operator focused in it "
+            f"at ({_um(focus.x_um)}, {_um(focus.y_um)}) µm, {offset:.2f} µm from the map"
         )
     return (
         f"{anchor.well}: {_why(anchor, 'its centre')}: the operator's focus anchors "
@@ -536,6 +581,19 @@ def prepare_map(
         state.start_plane_line = _check_start_on_map(
             microscope, loaded, objective, z_start, start_anchor, start_well
         )
+    # D25 (m3 §21.12.8): a resume of a scan that asked for the operator's focus
+    # reads it, before anything moves; check 6 then bounds that well's fields
+    # by it.
+    asked = resumed.asked_well if resumed is not None else None
+    if asked is not None and asked in {well for well, _ in groups}:
+        _take_operator_focus(
+            state,
+            xy,
+            loaded,
+            asked,
+            microscope=microscope,
+            objective=objective if params.check_start_plane else None,
+        )
     # 6. D19: every field's reach, its anchor's sweeps and its target; and D22's
     # count of the fields far from every locked frame of their well.
     _check_reach(state, groups, params.focus_range_um)
@@ -592,6 +650,80 @@ def _start_anchor(
     return z_start - loaded.focus_map.z_at(point.well, x0, y0), point.well
 
 
+def _take_operator_focus(
+    state: MapFocus,
+    xy: XYStage,
+    loaded: _Loaded,
+    well: str,
+    *,
+    microscope: Microscope,
+    objective: str | None,
+) -> None:
+    """D25: the operator's focus in the asked ``well`` replaces its ``none`` anchor, in place.
+
+    Z is ``state.z_start_um``, read by §21.6's checks; the XY is read here. The
+    map's locked frame nearest the stage must lie within the map scan's larger
+    field side and **in the asked well**: the question named one well, and a
+    focus in another would anchor it out of turn. The anchor keeps the ``none``
+    anchor's tries and its place in scan order. §29.11's comparison is made on
+    it as on the start when ``objective`` is given (``check_start_plane`` and a
+    plan that names one). A checkpoint whose anchor of ``well`` is not ``none``
+    (an edited document) asks nothing: the well keeps the anchor it holds.
+
+    Raises:
+        PluginRunError: The XY read is not finite, the stage is beyond the bound
+            or in another well, or the focus lies above the map's Z there where
+            the profile puts the glass plane under the map objective's focus;
+            nothing moved, and the checkpoint is as it was.
+    """
+    index = next(
+        (
+            i
+            for i, kept in enumerate(state.resumed)
+            if kept.well == well and kept.source == "none"
+        ),
+        None,
+    )
+    if index is None:
+        return
+    first = f"focus by eye on the cells in {well}, then run scan --resume"
+    waits = f"the scan waits for the operator's focus in {well}"
+    here: XY = xy.position_um()
+    x, y = here.x_um, here.y_um
+    if not (math.isfinite(x) and math.isfinite(y)):
+        raise PluginRunError(
+            _NAME, f"{first}: {waits}, and the stage reads ({x!r}, {y!r}) µm"
+        )
+    point, distance = loaded.focus_map.nearest(x, y)
+    if not distance <= loaded.fov_side_um or point.well != well:
+        name = loaded.names.get(point, "?")
+        raise PluginRunError(
+            _NAME,
+            f"{first}: {waits}, and the stage at ({_um(x)}, {_um(y)}) µm is "
+            f"{distance:.1f} µm from the map's nearest locked frame ({name} in "
+            f"{point.well})",
+        )
+    z_um = state.z_start_um
+    map_z = loaded.focus_map.z_at(well, x, y)
+    anchor_um = z_um - map_z
+    if objective is not None:
+        state.operator_plane_line = _check_start_on_map(
+            microscope, loaded, objective, z_um, anchor_um, well, asked=True
+        )
+    none = state.resumed[index]
+    taken = FocusAnchor(
+        well=well,
+        source="operator",
+        anchor_um=anchor_um,
+        tries=none.tries,
+        duration_s=none.duration_s,
+        operator=OperatorFocus(x_um=x, y_um=y, z_um=z_um, map_z_um=map_z),
+    )
+    state.resumed = (*state.resumed[:index], taken, *state.resumed[index + 1 :])
+    state.operator_well = well
+    _LOG.info("%s", _anchor_line(taken, state.use.start_well))
+
+
 def _check_start_on_map(
     microscope: Microscope,
     loaded: _Loaded,
@@ -599,6 +731,8 @@ def _check_start_on_map(
     z_start: float,
     start_anchor: float,
     start_well: str,
+    *,
+    asked: bool = False,
 ) -> str | None:
     """The start against the map's Z in ``start_well`` (m3 §29.11 D6): the line, or the refusal.
 
@@ -606,6 +740,9 @@ def _check_start_on_map(
     read: a start anchor above 0 is a start above the registration objective's
     focus in that well, refused as §29.2 D4 refuses it (margin 0). The texts and
     the logging are §29.6's: the compared pass at INFO, a skip at WARNING.
+    ``asked``: the operator's focus in a well the scan asked for (D25), whose
+    refusal puts the one thing to do first and has no way past: a resume cannot
+    change ``check_start_plane``.
 
     Raises:
         PluginRunError: The start lies above the map's Z there, or a Z is not a
@@ -629,6 +766,12 @@ def _check_start_on_map(
         raise PluginRunError(_NAME, problem)
     if plane is None:
         return None
+    if plane.above and asked:
+        raise PluginRunError(
+            _NAME,
+            "lower Z under the glass, focus up to the first sharp plane of cells in "
+            f"{start_well}, then run scan --resume: {plane.text()}; nothing moved",
+        )
     if plane.above:
         raise PluginRunError(
             _NAME,
@@ -664,8 +807,17 @@ def _check_reach(
         PluginRunError: A field's reach leaves the soft limits or the jog bound.
     """
     low, high = state.limits.low_um, state.limits.high_um
-    start = state.use.start_anchor_um
     for well, fields in groups:
+        # A well the operator focused in when the scan asked is scanned at that
+        # anchor, which the start anchor does not bound (m3 §21.12.8 D25).
+        found = state.anchored(well)
+        start = (
+            found.anchor_um
+            if found is not None
+            and found.source == "operator"
+            and found.anchor_um is not None
+            else state.use.start_anchor_um
+        )
         for planned in fields:
             centre = state.focus_map.z_at(well, planned.x_um, planned.y_um) + start
             ends = (centre - range_um, centre + range_um)
@@ -802,7 +954,14 @@ def anchor_well(
         tries=tuple(tries),
         duration_s=time.perf_counter() - started,
     )
-    if found is None:
+    if found is None and source == "none" and params.unanchored == "ask":
+        # D24: the well is not left out, it waits for the operator's focus.
+        _LOG.warning(
+            "%s: %s: the scan asks for the operator's focus there",
+            well,
+            _why(anchor, "its centre"),
+        )
+    elif found is None:
         _LOG.warning("%s", _anchor_line(anchor, state.use.start_well))
     state.anchors[well] = anchor
     return anchor

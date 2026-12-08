@@ -3561,7 +3561,9 @@ def test_serve_returns_on_ctrl_c_and_stops_the_server(
     assert ("stop", None) in thread.calls
     assert served == [
         {
-            "apps": [""],
+            # The operator's tool at ``/`` and the bench at ``/bench``, both over this page
+            # (m5 §30 D2, D3).
+            "apps": ["", "bench"],
             "address": "localhost",
             "port": 5123,
             "show": False,
@@ -3572,7 +3574,8 @@ def test_serve_returns_on_ctrl_c_and_stops_the_server(
         }
     ]
     assert said == [
-        "serving the plate page on http://localhost:5123/ — Ctrl-C stops it"
+        "serving the plate page on http://localhost:5123/bench and the operator's tool "
+        "on http://localhost:5123/ — Ctrl-C stops it"
     ]
     # Bokeh is quiet while the page serves (its console would block the loop that
     # handles STOP), and its level is put back.
@@ -3594,7 +3597,10 @@ def test_serve_says_when_the_server_stopped_on_its_own(
     assert logging.getLogger("bokeh").level == before
 
 
-_ANNOUNCED = "say: serving the plate page on http://localhost:5006/ — Ctrl-C stops it"
+_ANNOUNCED = (
+    "say: serving the plate page on http://localhost:5006/bench and the operator's tool "
+    "on http://localhost:5006/ — Ctrl-C stops it"
+)
 
 
 def test_a_server_that_will_not_stop_is_waited_for_a_while_and_said(
@@ -3664,32 +3670,38 @@ def test_a_second_ctrl_c_while_the_run_is_stopped_still_stops_the_server(
 
 
 def test_the_served_page_answers(page: PlatePage) -> None:
+    from smc.ui import tool_page
+
     with socket.socket() as probe:
         probe.bind(("localhost", 0))
         port = probe.getsockname()[1]
     direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    # The two routes ``serve`` serves (m5 §30 D3), each a view of this one page: a request
+    # for either builds its document, so a view that fails to build fails here.
     thread = pn.serve(
-        {"": lambda: build(page)},
+        {"": lambda: tool_page.build(page), "bench": lambda: build(page)},
         address="localhost",
         port=port,
         show=False,
         threaded=True,
     )
     try:
-        deadline = time.monotonic() + 20
-        status = 0
-        body = b""
-        while time.monotonic() < deadline:
-            try:
-                # No proxy: a PC's proxy settings (the environment, and Windows' Internet
-                # Options) would send a request for localhost to the proxy.
-                with direct.open(f"http://localhost:{port}/", timeout=20) as reply:
-                    status, body = reply.status, reply.read()
-                break
-            except OSError:
-                time.sleep(0.2)
-        assert status == 200
-        assert b"bokeh" in body.lower()
+        for route in ("", "bench"):
+            deadline = time.monotonic() + 20
+            status = 0
+            body = b""
+            while time.monotonic() < deadline:
+                try:
+                    # No proxy: a PC's proxy settings (the environment, and Windows'
+                    # Internet Options) would send a request for localhost to the proxy.
+                    url = f"http://localhost:{port}/{route}"
+                    with direct.open(url, timeout=20) as reply:
+                        status, body = reply.status, reply.read()
+                    break
+                except OSError:
+                    time.sleep(0.2)
+            assert status == 200, route
+            assert b"bokeh" in body.lower(), route
     finally:
         thread.stop()
         thread.join(timeout=10)

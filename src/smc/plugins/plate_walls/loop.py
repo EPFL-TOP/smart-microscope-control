@@ -27,7 +27,7 @@ from typing import Any, TypeVar
 import numpy as np
 import numpy.typing as npt
 
-from smc.hardware.capabilities import XY, Autofocus, Camera, XYStage
+from smc.hardware.capabilities import XY, Autofocus, Camera, XYStage, ZStage
 from smc.hardware.errors import (
     HardwareError,
     MicroscopeHaltedError,
@@ -50,7 +50,9 @@ from smc.plugins.plate_walls.algorithm import (
     fit_circle,
     wall_points_um,
     why_no_wall,
+    within_limits,
 )
+from smc.plugins.plate_walls.choice import size_why
 from smc.plugins.slots import (
     CameraCalibration,
     WallFrame,
@@ -77,6 +79,7 @@ __all__ = [
     "measure_well",
     "move",
     "run_saying_autofocus_left_off",
+    "stage_bounds",
     "switch_off_autofocus",
     "warn_left",
 ]
@@ -112,6 +115,10 @@ AUTOFOCUS_LEFT_OFF = (
 #: Ti2-E, and bounds what is held (FM-74).
 KEPT_WALK_FRAMES = 7
 _T = TypeVar("_T")
+#: A frame the loop holds: its pixels, where the stage read when it was taken, the
+#: offset it was sent to (a target), and the focus drive's readback right after it
+#: (``None``: not read, m3 §17.9.4).
+_Held = tuple[npt.NDArray[np.generic], tuple[float, float], float, float | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +130,11 @@ class WallWalk:
     where the well's name goes: what to check differs by tool (a registration
     asks whether the stage was in the well when it was recorded, the offsets of
     another objective whether it images the wall as the first one did).
+
+    ``z`` is the stand's focus drive, ``None`` on a stand without one: it is read
+    right after every frame, for that frame's ``z_um`` (m3 §17.9.4), and never
+    moved. It has no default, so that a tool that builds a walk and forgets it
+    fails the type check instead of recording no Z.
 
     ``pass_over`` is set by a tool that has another well to try (``plate-walls``
     choosing its wells, m3 §33): the five refusals that are *a well's* are then raised
@@ -142,6 +154,7 @@ class WallWalk:
     folder: Path | None
     folder_text: str | None
     no_wall_hint: str
+    z: ZStage | None
     pass_over: bool = False
 
 
@@ -157,34 +170,49 @@ class WellRefused(PluginRunError):  # noqa: N818 (the name is fixed by m3 §33.4
     document keeps an error as ``<Type>: <message>`` and the plate page prints it, so
     the tool catches it inside its loop, and what ends a run is a plain
     ``PluginRunError``.
+
+    ``frames`` is how many frames the well took before it was refused: a well passed over
+    took them, and ``WallImages.frames`` counts every frame of the walk, as ``elapsed_s``
+    covers its time (m3 §33 D14).
     """
 
-    def __init__(self, plugin: str, reason: str, *, well: str, why: str) -> None:
+    def __init__(
+        self, plugin: str, reason: str, *, well: str, why: str, frames: int = 0
+    ) -> None:
         super().__init__(plugin, reason)
         self.well = well
         self.why = why
+        self.frames = frames
 
     def __reduce__(self) -> tuple[Any, ...]:
         # A keyword-only argument cannot be given to the class by pickle: a function
         # does it, as the layer's errors do (``smc.plugins.errors``).
-        return (_rebuild_well_refused, (self.plugin, self.reason, self.well, self.why))
+        return (
+            _rebuild_well_refused,
+            (self.plugin, self.reason, self.well, self.why, self.frames),
+        )
 
 
-def _rebuild_well_refused(plugin: str, reason: str, well: str, why: str) -> WellRefused:
+def _rebuild_well_refused(
+    plugin: str, reason: str, well: str, why: str, frames: int = 0
+) -> WellRefused:
     """What ``WellRefused.__reduce__`` calls to build the error again in another process."""
-    return WellRefused(plugin, reason, well=well, why=why)
+    return WellRefused(plugin, reason, well=well, why=why, frames=frames)
 
 
-def _refusal(walk: WallWalk, well: str, text: str, why: str) -> PluginRunError:
+def _refusal(
+    walk: WallWalk, well: str, text: str, why: str, *, frames: int
+) -> PluginRunError:
     """The refusal of a well's measurement: a ``WellRefused`` when the tool passes wells over, else the plain error it always was.
 
     The text is the same either way, so ``objective-offsets`` and ``plate-check``, which
     share ``measure_well``, raise what they raised, with the type the run document keeps
     (``PluginRunError: ...``). The caller raises the result, outside any handler of the
-    error it stands for (FM-98).
+    error it stands for (FM-98). ``frames`` is every frame the well took up to this
+    refusal; only a ``WellRefused`` carries it.
     """
     if walk.pass_over:
-        return WellRefused(walk.stage, text, well=well, why=why)
+        return WellRefused(walk.stage, text, well=well, why=why, frames=frames)
     return PluginRunError(walk.stage, text)
 
 
@@ -293,13 +321,18 @@ def checked_search(
     return value
 
 
-def check_walk_size(stage: str, n_wells: int, search_um: float, step_um: float) -> None:
+def check_walk_size(
+    stage: str, n_wells: int, search_um: float, step_um: float, *, fewer: str = ""
+) -> None:
     """Refuse a run that could take more than ``MAX_FRAMES`` frames, counted before any walk is built (FM-74).
 
     The worst case is every side walking its whole list and then taking its
     centred frame. The length of a walk is arithmetic (``1 + 2 * floor(search /
     step)``), in Python ints and capped, so that a pixel size far too small does
-    not make the count itself an allocation.
+    not make the count itself an allocation. ``fewer`` is what else lowers the
+    count, for a tool whose wells are a parameter (``plate-walls`` choosing its wells
+    gives ``lower wells_to_measure (3) or spare_wells (2)``, m3 §33 D14): the refusal
+    then ends ``, or <fewer>``; the others give nothing and read what they read.
     """
     ratio = search_um / step_um
     steps = min(math.floor(ratio), MAX_FRAMES) if math.isfinite(ratio) else MAX_FRAMES
@@ -307,8 +340,28 @@ def check_walk_size(stage: str, n_wells: int, search_um: float, step_um: float) 
     if worst > MAX_FRAMES:
         raise PluginRunError(
             stage,
-            f"up to {worst} frames: use a lower magnification or a smaller search_um",
+            f"up to {worst} frames: use a lower magnification or a smaller search_um"
+            + (f", or {fewer}" if fewer else ""),
         )
+
+
+def stage_bounds(
+    xy: XYStage,
+) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """The stage's soft limits as ``((x_low, x_high), (y_low, y_high))``, or ``None`` when it names none.
+
+    ``limits_um()`` is converted here once, for ``check_soft_limits`` and for the choice of
+    the wells (``algorithm.within_limits`` takes this shape), so that the two cannot read
+    the same limits two ways (m3 §33 D14). ``None`` is unknown, not unlimited.
+    """
+    limits = xy.limits_um()
+    if limits is None:
+        return None
+    x_limits, y_limits = limits
+    return (
+        (x_limits.low_um, x_limits.high_um),
+        (y_limits.low_um, y_limits.high_um),
+    )
 
 
 def check_soft_limits(
@@ -316,7 +369,7 @@ def check_soft_limits(
 ) -> list[str]:
     """Refuse a walk that leaves the stage's soft limits; say when there are none to check.
 
-    The test is the layer's own (``low <= v <= high`` on both axes), so a walk
+    The test is the layer's own (``within_limits``: ``low <= v <= high`` on both axes), so a walk
     frame that passes here is one the move will not refuse. The frame centred on
     the wall is not one of them: it lies at the wall's measured distance, which can
     be a step past the walk's last offset, and the layer refuses it if it leaves the
@@ -324,19 +377,15 @@ def check_soft_limits(
     stand does not say, and then the result says that no travel was checked: what
     is true of the layer, not what to do about it.
     """
-    limits = xy.limits_um()
-    if limits is None:
+    bounds = stage_bounds(xy)
+    if bounds is None:
         return [NO_LIMITS_LINE]
-    x_limits, y_limits = limits
     for ref in refs:
         for side in SIDES:
             ox, oy = OUTWARD[side]
             for d in offsets:
                 x, y = ref.x_um + ox * d, ref.y_um + oy * d
-                if not (
-                    x_limits.low_um <= x <= x_limits.high_um
-                    and y_limits.low_um <= y <= y_limits.high_um
-                ):
+                if not within_limits(x, y, bounds):
                     raise PluginRunError(
                         stage,
                         f"{ref.well}'s {side} wall would be looked for at "
@@ -487,8 +536,47 @@ def move(
     raise PluginRunError(stage, problem)
 
 
-def _snap(camera: Camera, ctx: RunContext, walk: WallWalk) -> npt.NDArray[np.generic]:
-    """Settle, then one frame, which must be the calibration's shape (a binning or region change is a refusal)."""
+def _read_z(walk: WallWalk, ctx: RunContext, where: str) -> float | None:
+    """The focus drive's readback right after a frame, for its ``z_um`` (m3 §17.9.4); ``None`` when it is not read.
+
+    Not read: the stand has no drive, the read failed, or it was not a finite
+    number. A frame whose Z cannot be read is never a refusal, since a wall is
+    found without it: it is a WARNING that names the frame, and the frame is
+    recorded without a Z. ``MicroscopeHaltedError`` and ``MotionStoppedError`` are
+    ``HardwareError``s too and pass first (FM-64). Nothing here moves (FM-88).
+    """
+    z_stage = walk.z
+    if z_stage is None:
+        return None
+    cause: str | None = None
+    try:
+        z_um = z_stage.position_um()
+    except (MicroscopeHaltedError, MotionStoppedError):
+        raise
+    except HardwareError as exc:
+        cause = _one_line(exc)
+    else:
+        if math.isfinite(z_um):
+            return z_um
+        cause = f"Z read {z_um} µm"
+    ctx.logger.warning(
+        "%s could not read Z for the frame at %s (%s): its z_um is not recorded",
+        walk.stage,
+        where,
+        cause,
+    )
+    return None
+
+
+def _snap(
+    camera: Camera, ctx: RunContext, walk: WallWalk, where: str
+) -> tuple[npt.NDArray[np.generic], float | None]:
+    """Settle, then one frame, which must be the calibration's shape (a binning or region change is a refusal), and the Z it was taken at.
+
+    Z is read after the shape check, so that a refused frame costs no read, and
+    never before the first frame: nothing here asks the drive anything until a
+    frame exists to say it for.
+    """
     ctx.wait_s(walk.settle_s)
     frame = np.asarray(camera.snap())
     if frame.shape != walk.shape:
@@ -497,7 +585,7 @@ def _snap(camera: Camera, ctx: RunContext, walk: WallWalk) -> npt.NDArray[np.gen
             f"the frame has shape {frame.shape}, the calibration {walk.shape}: "
             "check the camera's binning and region",
         )
-    return frame
+    return frame, _read_z(walk, ctx, where)
 
 
 def measure_well(
@@ -525,7 +613,16 @@ def measure_well(
     for side in SIDES:
         where.text = f"{well}'s {side} wall"
         wall, wall_points = _measure_side(
-            xy, camera, ctx, walk, well, recorded, side, offsets, save_errors
+            xy,
+            camera,
+            ctx,
+            walk,
+            well,
+            recorded,
+            side,
+            offsets,
+            save_errors,
+            taken=taken,
         )
         wall_frames.append(wall)
         points.append(wall_points)
@@ -539,7 +636,7 @@ def measure_well(
         problem = f"{well}'s walls do not fit a circle: {exc}"
     if problem:
         # Raised outside the handler: nothing here keeps the fit's error (FM-98).
-        raise _refusal(walk, well, problem, "walls do not make a circle")
+        raise _refusal(walk, well, problem, "walls do not make a circle", frames=taken)
 
     nominal_um = 2.0 * walk.radius_um
     size_error = fit.diameter_um / nominal_um - 1.0
@@ -551,7 +648,8 @@ def measure_well(
             f"{well} measures {fit.diameter_um:.0f} µm across and the {walk.plate} "
             f"plate's wells {nominal_um:.0f} µm: is it the right plate type? Its "
             f"walls were imaged at {seen_at} µm",
-            f"measures {fit.diameter_um:.0f} µm across",
+            size_why(fit.diameter_um),
+            frames=taken,
         )
     bound_um = MAX_RMS_FRACTION * walk.radius_um
     if fit.rms_um > bound_um:
@@ -563,6 +661,7 @@ def measure_well(
             "wall (a bubble, a scratch, a label); look at its frames, imaged at "
             f"{seen_at} µm",
             "wall points off a circle",
+            frames=taken,
         )
     return (
         WellFit(
@@ -589,6 +688,8 @@ def _measure_side(
     side: WallSide,
     offsets: tuple[float, ...],
     save_errors: list[str],
+    *,
+    taken: int,
 ) -> tuple[WallFrame, npt.NDArray[np.float64]]:
     """One wall: walk until it is found, centre a frame on it, and keep that frame's points alone.
 
@@ -609,9 +710,9 @@ def _measure_side(
     what = f"{well}'s {side} wall"
     frames = 0
     found: float | None = None
-    # (frame, where the stage read, the offset it was sent to), the nearest first.
-    held: list[tuple[npt.NDArray[np.generic], tuple[float, float], float]] = []
-    seen: tuple[npt.NDArray[np.generic], tuple[float, float], float] | None = None
+    # The nearest first.
+    held: list[_Held] = []
+    seen: _Held | None = None
     first_out: float | None = None
     for d in offsets:
         ctx.raise_if_stopped()
@@ -622,10 +723,10 @@ def _measure_side(
             recorded[1] + outward[1] * d,
             what,
         )
-        frame = _snap(camera, ctx, walk)
+        frame, z_um = _snap(camera, ctx, walk, what)
         frames += 1
         if len(held) < KEPT_WALK_FRAMES:
-            held.append((frame.copy(), at, d))
+            held.append((frame.copy(), at, d, z_um))
         edge = find_wall(frame, outward_xy=outward, matrix=walk.matrix)
         if edge is None:
             continue
@@ -640,7 +741,7 @@ def _measure_side(
             found = out
             held.clear()
             if walk.folder is not None:
-                seen = (frame.copy(), at, d)
+                seen = (frame.copy(), at, d, z_um)
             break
         if frames == 1:
             first_out = out
@@ -670,6 +771,7 @@ def _measure_side(
             f"({recorded[0] + 0.0:.1f}, {recorded[1] + 0.0:.1f}) µm{first_side}; "
             f"the frame at the nominal wall {shown}{kept}: {hint}",
             f"no wall on the {side} side",
+            frames=taken + frames,
         )
 
     ctx.raise_if_stopped()
@@ -680,7 +782,7 @@ def _measure_side(
         recorded[1] + outward[1] * found,
         what,
     )
-    frame = _snap(camera, ctx, walk)
+    frame, z_um = _snap(camera, ctx, walk, what)
     frames += 1
     edge = find_wall(frame, outward_xy=outward, matrix=walk.matrix)
     kept_points: npt.NDArray[np.float64] | None = None
@@ -700,7 +802,7 @@ def _measure_side(
             if out_centred is not None
             else _showed(frame, outward, walk)
         )
-        kept = _keep_seen_and_lost(walk, well, side, seen, (frame, at, found))
+        kept = _keep_seen_and_lost(walk, well, side, seen, (frame, at, found, z_um))
         raise _refusal(
             walk,
             well,
@@ -710,13 +812,14 @@ def _measure_side(
             f"frame {shown}{kept}; a bubble or a speck at the wall may end a frame "
             "as the plastic does: another well may have none",
             f"wall lost on the {side} side",
+            frames=taken + frames,
         )
 
     file = _save(
         walk,
         frame,
         f"{well}_{side}.tif",
-        {"well": well, "side": side, "x_um": at[0], "y_um": at[1]},
+        {"well": well, "side": side, "x_um": at[0], "y_um": at[1], "z_um": z_um},
         save_errors,
     )
     return (
@@ -727,6 +830,7 @@ def _measure_side(
             n_points=len(edge.points_px),
             frames=frames,
             file=file,
+            z_um=z_um,
         ),
         kept_points,
     )
@@ -750,7 +854,7 @@ def _keep_walk(
     walk: WallWalk,
     well: str,
     side: WallSide,
-    held: list[tuple[npt.NDArray[np.generic], tuple[float, float], float]],
+    held: list[_Held],
     frames: int,
 ) -> str:
     """Write the held frames of a walk that found no wall; the clause that says where they are (m3 §17.8.4).
@@ -764,12 +868,13 @@ def _keep_walk(
         return ""
     errors: list[str] = []
     written = 0
-    for k, (frame, at, d) in enumerate(held, start=1):
+    for k, (frame, at, d, z_um) in enumerate(held, start=1):
         meta = {
             "well": well,
             "side": side,
             "x_um": at[0],
             "y_um": at[1],
+            "z_um": z_um,
             "walk_offset_um": d,
         }
         if _save(walk, frame, f"{well}_{side}_walk{k}.tif", meta, errors) is not None:
@@ -791,8 +896,8 @@ def _keep_seen_and_lost(
     walk: WallWalk,
     well: str,
     side: WallSide,
-    seen: tuple[npt.NDArray[np.generic], tuple[float, float], float] | None,
-    lost: tuple[npt.NDArray[np.generic], tuple[float, float], float],
+    seen: _Held | None,
+    lost: _Held,
 ) -> str:
     """Write the frame that saw a wall and the one centred on it that lost it; the clause that says where they are (m3 §17.8.4).
 
@@ -803,7 +908,7 @@ def _keep_seen_and_lost(
         return ""
     errors: list[str] = []
     saved: list[str] = []
-    for name, (frame, at, d) in (
+    for name, (frame, at, d, z_um) in (
         (f"{well}_{side}_seen.tif", seen),
         (f"{well}_{side}_lost.tif", lost),
     ):
@@ -812,6 +917,7 @@ def _keep_seen_and_lost(
             "side": side,
             "x_um": at[0],
             "y_um": at[1],
+            "z_um": z_um,
             "walk_offset_um": d,
         }
         if _save(walk, frame, name, meta, errors) is not None:

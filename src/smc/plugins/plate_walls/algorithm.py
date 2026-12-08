@@ -18,9 +18,13 @@ place gives a plate registered a whole well off with no error to say so:
   lines into the plastic, where every line starts dark and none gives a point:
   a refusal, not a centre one well-width off (#327's failure).
 * **A line must start inside a well.** A neighbour's near wall is a rise going
-  outwards and a frame on the plastic starts dark, so neither is read as ours.
+  outwards and a frame on the plastic starts dark, so neither is read as ours. It
+  starts inside from ``INSIDE_LEVEL`` of the way from the plastic to the inside, not
+  from the frame's midpoint: beside a wall's bright rim a well's inside can be a dim
+  plateau that the midpoint falls on (Ti2-E session 8, #837).
 * **Two classes or none.** A frame inside a well (texture, shading) has no dark
-  class that is a quarter as bright as the inside, and finds no wall.
+  class that is half as bright as the inside, and finds no wall. The classes are
+  split at ``INSIDE_LEVEL`` too, so that a dim plateau is not the dark class.
 
 No matrix product anywhere (``@``, ``.dot``, ``.matmul``: FM-131): the 2 x 2
 products and the inverse are written out.
@@ -43,6 +47,7 @@ from smc.plugins.slots import WallSide
 __all__ = [
     "BAND_PX",
     "DEFAULT_SEARCH_FRACTION",
+    "INSIDE_LEVEL",
     "MAX_DARK_RATIO",
     "MAX_FRAMES",
     "MAX_RMS_FRACTION",
@@ -64,6 +69,7 @@ __all__ = [
     "walk_offsets_um",
     "wall_points_um",
     "why_no_wall",
+    "within_limits",
 ]
 
 #: A line is the mean of this many rows (or columns) of the frame: noise falls
@@ -73,9 +79,13 @@ BAND_PX = 8
 #: Each of the two classes holds at least this fraction of the pixels, or the
 #: frame has one class only: all inside a well, or all plastic.
 MIN_CLASS_FRACTION = 0.02
-#: The dark class's mean over the bright class's, at most this: the plastic is
-#: far darker than a well in brightfield (0.057-0.093 measured), shading inside
-#: a well is not (0.72 on a texture, 0.82 on a ramp).
+#: The dark class's mean over the bright class's, at most this. The classes are
+#: split at ``INSIDE_LEVEL`` of the way from the frame's 2nd to its 98th
+#: percentile, not at the midpoint (#837). The plastic is far darker than a well in
+#: brightfield (0.17-0.19 on session 8's frames, where a dim inside goes with the
+#: bright class; 0.057-0.093 at the 4x); shading inside a well is not (0.74-0.96
+#: on session 8's walk frames inside a well, 0.81 on a ramp of 6 000 to 9 000
+#: counts).
 MAX_DARK_RATIO = 0.5
 #: At least this fraction of the lines must give a point, or the edge is a
 #: corner of the frame, a bubble or a scratch and not a wall.
@@ -111,6 +121,21 @@ MIN_PLASTIC_UM = 1400.0
 #: for, in samples: a wall that crosses a band at up to 45 degrees spreads its
 #: fall over BAND_PX samples, so twice that reaches the level it falls from.
 SHOULDER_PX = 2 * BAND_PX
+#: A line starts inside a well when its first samples are at least this fraction
+#: of the way from the plastic's level to the inside's, and the frame's two
+#: classes for ``MAX_DARK_RATIO`` are split at this fraction of the way from its
+#: 2nd to its 98th percentile (#837, m3 §17.9.2). Not the midpoint: beside a wall's
+#: bright rim a well's inside can be a dim plateau, and the midpoint then falls on
+#: it and calls every line dark (Ti2-E session 8: an inside of 472-525 counts on a
+#: black level of 100, a rim of 900-1130, the start at 0.38 of the way once
+#: normalised; the 44 frames of four earlier days start at 0.76 or more). The
+#: plastic sits at 0.00-0.01 of the way and the meniscus's darkest shadow, joined
+#: to the wall, at 0.16 (§17.1): a line that starts on that shadow is inside the
+#: well. In the split of the classes the plateau then goes with the inside, so a
+#: frame that is mostly dim inside is not taken for shading. The class count, the
+#: runs below the midpoint and ``WALL_LEVEL`` stay as they are: #409's meniscus
+#: rule was measured there, and moving the runs moved found walls by up to 19.5 µm.
+INSIDE_LEVEL = 0.2
 #: The sides of a well, as stage directions, in the order they are measured.
 SIDES: tuple[WallSide, ...] = ("+X", "+Y", "-X", "-Y")
 #: The unit vector from a well's centre to each side's wall, in stage axes.
@@ -287,10 +312,22 @@ def _look(
             f"{levels} and is of one level: under {MIN_CLASS_FRACTION:.0%} of it "
             "lies on one side of its midpoint"
         )
-    bright_mean = float(pixels[~dark].mean())
+    # The count above says the frame has two classes, at the midpoint. Their means
+    # are taken with the classes split lower, at INSIDE_LEVEL (§17.9.2): a dim inside
+    # beside a bright rim goes with the inside, not with the plastic. The class count
+    # passed, so the 2nd percentile is under the split and the dark part is never
+    # empty, and the 98th is over it, so the bright part never is. Never, for counts a
+    # whole count apart: a float frame whose two levels are a rounding apart (or whose
+    # range overflows) puts the split on the 2nd percentile, and the mean of nothing
+    # is a nan that no gate refuses.
+    split = float(low) + INSIDE_LEVEL * (float(high) - float(low))
+    dark_part = pixels < split
+    if not (dark_part.any() and not dark_part.all()):
+        return f"{levels} and its two parts cannot be told apart"
+    bright_mean = float(pixels[~dark_part].mean())
     if not bright_mean > 0.0:
         return f"{levels} and its bright part is not above zero"
-    dark_ratio = float(pixels[dark].mean()) / bright_mean
+    dark_ratio = float(pixels[dark_part].mean()) / bright_mean
     if dark_ratio > MAX_DARK_RATIO:
         return (
             f"{levels} and its dark part is {dark_ratio:.2f} of its bright part, "
@@ -333,7 +370,11 @@ def _look(
     needed = MIN_PLASTIC_UM / step_um if step_um > 0.0 else math.inf
     min_run = math.ceil(needed) if needed <= length else length + 1
 
-    starts_inside = lines[:, :BAND_PX].mean(axis=1) >= threshold
+    # A line starts inside a well from INSIDE_LEVEL of the way from the plastic to
+    # the inside, not from the midpoint: the midpoint can fall on a dim inside (§17.9).
+    starts_inside = lines[:, :BAND_PX].mean(axis=1) >= (
+        plastic + INSIDE_LEVEL * (inside - plastic)
+    )
     below = lines < threshold
     # The runs start after the first sample, as the first fall always did.
     below[:, 0] = False
@@ -402,10 +443,13 @@ def find_wall(
     meniscus of a well (a shadow joined to the wall, a dark ridge) crosses the
     midpoint 0.76 to 1.67 mm inside the plastic at the 4x, and the walk that
     took it fitted B5 a circle of 13 055 µm for 15 600 (#409). ``threshold`` is
-    still the midpoint that splits the frame's two classes and the runs.
-    ``None`` is a frame with no wall in it: one class only, a dark class that is
-    not dark enough, or too few lines that start inside a well and fall to the
-    plastic. Never a guess.
+    still the midpoint, and it splits the frame's two classes for their count
+    and the runs; the dark and bright parts whose ratio is judged are split at
+    ``INSIDE_LEVEL`` of the way from the 2nd to the 98th percentile, and a line
+    starts inside a well at ``INSIDE_LEVEL`` of the way from the plastic to the
+    inside (#837). ``None`` is a frame with no wall in it: one class only, a dark
+    part that is not dark enough, or too few lines that start inside a well and
+    fall to the plastic. Never a guess.
 
     The frame is read as ``float64`` and never cast to an integer (FM-75).
 
@@ -465,6 +509,23 @@ def along_um(
         points[:, 1] - centre_xy_um[1]
     ) * outward_xy[1]
     return float(np.median(projection))
+
+
+def within_limits(
+    x_um: float,
+    y_um: float,
+    bounds: tuple[tuple[float, float], tuple[float, float]],
+) -> bool:
+    """Whether ``(x_um, y_um)`` lies inside the soft limits, by the layer's own test: ``low <= v <= high`` on both axes.
+
+    The one inside test of the plugin (m3 §33 D14): ``check_soft_limits`` asks it of the
+    frames of a walk, and the choice of the wells asks it of the farthest point of each
+    wall, so that a well the choice keeps is never a well whose walk the check refuses.
+    The edge counts as inside, as it does in the layer. ``bounds`` is
+    ``((x_low, x_high), (y_low, y_high))``, as ``[safety] xy_soft_limits_um`` has it.
+    """
+    (x_low, x_high), (y_low, y_high) = bounds
+    return x_low <= x_um <= x_high and y_low <= y_um <= y_high
 
 
 def walk_offsets_um(

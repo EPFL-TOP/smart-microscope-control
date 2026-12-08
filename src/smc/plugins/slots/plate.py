@@ -246,6 +246,17 @@ class WallFrame(SlotValue):
     counts every frame the side took, the walk and the centred one; ``file`` is
     its name in ``WallImages.folder``, ``None`` when frames are not saved or
     this one could not be.
+
+    ``z_um`` is the focus drive's readback right after the frame was snapped
+    (m3 §17.9.4, #837), so that what a wall looked like can be read against the
+    plane it was imaged at (session 8 rebuilt it from the logs). ``None`` is not
+    read: the stand has no ``ZStage``, the read failed or was not a finite
+    number, or the record was written before #837. It is left out of the
+    written result when ``None``, as ``PlateResult.focus_z_um`` is, so a record
+    without it is written key for key as before; one that carries it is refused
+    by an older smc, which refuses a key it does not know (FM-107). It is a
+    readback whatever held Z: unlike ``focus_z_um`` it says where the frame was
+    taken, not where the operator focused.
     """
 
     side: WallSide
@@ -254,6 +265,17 @@ class WallFrame(SlotValue):
     n_points: int = Field(ge=0)
     frames: int = Field(ge=1)
     file: str | None = None
+    z_um: float | None = None
+
+    @model_serializer(mode="wrap")
+    def _leave_out_a_z_not_read(
+        self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
+    ) -> dict[str, Any]:
+        # A frame without a Z is written exactly as before the field existed (FM-107).
+        data: dict[str, Any] = handler(self)
+        if self.z_um is None:
+            data.pop("z_um", None)
+        return data
 
 
 class WellFit(SlotValue):
@@ -297,7 +319,10 @@ class WallImages(SlotValue):
     run-relative (``plate-walls/<token>``), ``None`` when frames are not saved;
     ``elapsed_s`` runs from the first move to the result. Both ``objective``
     and ``folder`` are required fields that may hold ``None``: a producer must
-    say that it does not know.
+    say that it does not know. ``frames`` counts every frame of the walk, the wells
+    passed over included, as ``elapsed_s`` covers their time: the ratio of the two is
+    the time of a frame (m3 §33 D14). ``wells`` holds the measured wells only, so a
+    well's ``WallFrame.frames`` do not add up to ``frames`` when a well was passed over.
 
     ``chosen`` is true when smc chose the wells from the holder's estimate and
     nobody recorded where they were (m3 §33): each ``WellFit.recorded_xy_um`` is then

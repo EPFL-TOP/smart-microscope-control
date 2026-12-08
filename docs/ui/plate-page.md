@@ -35,11 +35,13 @@ serves the page **with the stand closed**: nothing is opened until you press
 stand from NIS-Elements or ZEN. It prints
 
 ```text
-serving the plate page on http://localhost:5006/ — Ctrl-C stops it
+serving the plate page on http://localhost:5006/bench and the operator's tool on http://localhost:5006/ — Ctrl-C stops it
 ```
 
-Open that address **as printed** (`localhost`, not `127.0.0.1`: the page's websocket
-accepts the origin it was served from). The page listens on `localhost` only and
+This page is the **bench**, at `/bench`; the operator's tool, one button for the recipe from
+the plate to the NIS list, is at `/` ([the operator's tool](tool.md)). Both are views of the
+same page: one plate, one selection, one run document. Open the address **as printed**
+(`localhost`, not `127.0.0.1`: the page's websocket accepts the origin it was served from). The page listens on `localhost` only and
 has no login: whoever reaches the port can move the stage, so it is not offered on
 the network. To use it from another desk, use the PC's remote desktop (RDP). An SSH
 tunnel is **untried**: it could work only with the same port number on both ends.
@@ -1094,24 +1096,44 @@ files and the run document's path are a scroll of the panel down.
 
 ### Run the recipe
 
-*Run the recipe*, in the strip beside *Connect*, runs **the recipe from the plate to the NIS
-list** (ADR-0012, m5 §28): session 7's chain at the Ti2-E, in fifteen steps (version 2, m5
-§28.8), with today's tools. It is the skeleton of the operator's tool and the **baseline** of its
-time budget; the tool's own page replaces the button
-([#782](https://github.com/EPFL-TOP/smart-microscope-control/issues/782)). The line under the
-strip, above the step bar, says where it is (`Step 4 of 15, The focus at 2-Plan Fluor 10x: ...`),
-on every screen and in every tab.
+**The recipe from the plate to the NIS list** (ADR-0012, m5 §28): session 7's chain at the Ti2-E,
+in sixteen steps (version 5, m5 §28.8, §28.9, §28.10 and §28.12), with today's tools. It runs from
+**the operator's tool** at `/` ([the operator's tool](tool.md)), whose one button is its *Run*:
+the bench no longer has a button for it (m5 §30 D7). **The bench keeps the line**: under the
+strip, above the step bar, it says where the recipe is (`Step 4 of 16, The focus at 2-Plan Fluor
+10x: ...`), on every screen and in every tab, whichever page pressed. In what follows, **the
+button** is the tool's: *Connect the stand* at first, then *The plate is on: go on* and *In focus:
+go on* at the three stops, and *Try again* after a step that did not finish.
 
-**What it runs**: Connect; the plate and the wells; the turn to the profile's registration
-objective; a drive to the first well clicked; the camera calibration there, **the stand's kept
-one** (`from_kept=true`, checked on the plate); the registration from the walls of wells **smc
+**Three objectives** (version 5, m5 §28.12): the **map objective** (`[recipe] map_objective`, the
+10× on the Ti2-E), where you focus and lock and where the focus map is scanned; the **registration
+objective**, where the walls are imaged; the **scan objective** (`[recipe] scan_objective`, the
+40×). The registration objective is **the turret's lowest magnification that has a pixel size in
+the profile's `[camera.pixel_size_um]` and a usable kept camera calibration** (young enough, of the
+camera's frame, and a field that does not hold a whole well of the chosen plate), whatever its
+name: no label names a magnification. With nothing lower, it is the map objective, and the recipe
+runs the tools, turns and stops of version 4. An expert may name it with `[recipe]
+register_objective` (the override; naming the map objective there keeps version 4's
+registration). The turn's line says why: `objective set: 1-Plan Fluor 4x already in place; the
+lowest magnification with a usable kept camera calibration (2.739 µm per pixel)`, `...; the map's
+objective: 1-Plan Fluor 4x: no camera calibration is kept there`, or `...; the profile's [recipe]
+register_objective`.
+
+**What it runs**: Connect; the plate and the wells; the turn to the map objective; a drive to the
+first well clicked and your focus and lock there; the map objective's camera calibration, **the
+stand's kept one** (`from_kept=true`, checked on the plate), into its own
+`calibrations/position-<n>.json` (`not needed` when the plate is registered at the map objective:
+the next calibration is that objective's); the turn to the registration objective; its camera
+calibration, the kept one, into the run document; the registration from the walls of wells **smc
 chooses** from the holder's estimate (far apart, within the stage's travel, `plate-walls` with no
 `refs`: [`plate-walls`](../plugins/plate-walls.md#letting-smc-choose-the-wells); the wells
-clicked are not its references); **the autofocus locked again** in the first well clicked
-(*The autofocus at <the 10x>*: `plate-walls` switched it off for the walls, and the recipe
-engages it at the offset your lock at the 10× made seen); **the focus map** (*The focus map at
-<the 10x>*: the wells clicked scanned at the 10× under the lock, which the page keeps as the map,
-as it keeps any such scan, with no cells counted); the turn to the scan objective and a drive to
+clicked are not its references), at the registration objective, its record naming that objective
+and its measured pixel size; **the focus map** (*The focus map at <the 10x>*: the turn back to the
+map objective, a drive back to the first well clicked and **the autofocus locked again** there,
+since `plate-walls` and the turn switched it off and the recipe engages it at the offset your lock
+at the 10× made seen; then the wells clicked scanned at the 10× under the lock, its fields placed
+by the 10×'s own calibration, which the page keeps as the map, as it keeps any such scan, with no
+cells counted); the turn to the scan objective and a drive to
 the first well; the scan objective's kept calibration, into its own
 `calibrations/position-<n>.json`; the fields of the wells clicked at the scan objective; **one
 scan of all of them** with the cells counted as it goes, each well at its own plane: the map's Z
@@ -1125,16 +1147,24 @@ own, the later winning.
 Live, the Z buttons and the map are yours:
 
 1. *Choose the plate, put it on the stage with A1 at the back left and click the wells to scan*:
-   the *Plate* screen's plate, the plate on the stage, the wells clicked on the map (all are
+   the tool's *Plate* screen's plate, the plate on the stage, the wells tapped on the map (all are
    scanned; in a real run they are **not** the registration's wells, which smc chooses). Pressing
-   *Run the recipe* again is also your confirmation of the two turns it names.
+   *The plate is on: go on* is also your confirmation of every turn it names: `the recipe then
+   turns to <the 10x> and later to <the 40x>`, or, with a lower registration objective, `the
+   recipe then turns to <the 10x>, to <the 4x> to register the plate, back to <the 10x> and later
+   to <the 40x>`. The choice depends on the plate (a field that holds a whole well is passed
+   over): when the plate you choose after this ask would make it an objective the ask did not
+   name, the recipe registers at the map objective instead and the turn's line says so (`… is not
+   among the turns the first ask named; a new run document asks again`). The turret never turns
+   to an objective you did not read.
 2. *Focus on the cells in B2 at the 10× with Live and the Z buttons, lock the autofocus there,
-   end Live, then press Run the recipe*: **lock it** with the drive bar's *Autofocus on* (or the
-   stand's own button) once the cells are sharp. The layer engages again only at an offset it has
-   seen locked at that objective, so this lock is what the recipe relocks at after the
-   registration, and what the focus map is taken under.
-3. *At the 40×, focus up from below to the first sharp plane of cells in B2, end Live, then press
-   Run the recipe; smc focuses the other wells*: the 40×'s cells lie under the 10×'s focus, and
+   then go on*: **lock it** with the focus screen's *Lock the autofocus* (the drive bar's
+   *Autofocus on*, or the stand's own button) once the cells are sharp. The layer engages again
+   only at an offset it has seen locked at that objective, so this lock is what the recipe relocks
+   at after the registration, and what the focus map is taken under. Live may be going when you
+   press *In focus: go on*: the tool ends it and goes on.
+3. *At the 40×, focus up from below to the first sharp plane of cells in B2, then go on; smc
+   focuses the other wells*: the 40×'s cells lie under the 10×'s focus, and
    the turn lands below them. **One focus, in the first well only**: every other well is brought
    to its own plane by the map and its anchor
    ([#760](https://github.com/EPFL-TOP/smart-microscope-control/issues/760) will remove this last
@@ -1142,52 +1172,99 @@ Live, the Z buttons and the map are yours:
    anything moves, as the plane above the glass
    ([`scan`](../plugins/scan.md#against-the-focus-map-in-a-map-scan)).
 
-After the third it runs to the list without stopping, and the strip ends `Run the recipe: done in
-<m> min, <n> operator actions: <the list's file>`. A well whose anchor found no plane near its
-centre is **not scanned** and is not in the list: the strip's last line then ends `; left out
-of the list: B3: no sweep near its centre found a peak (3 tried), and the operator focused in B2:
-the well was not scanned`, the scan's own words for each such well (a question to you instead is
-[#804](https://github.com/EPFL-TOP/smart-microscope-control/issues/804)'s); the profile's
-`[suggest.scan] focus_range_um` widens how far the anchors look.
+After the third it runs to the list: the strip ends `Run the recipe: done in <m> min, <n>
+operator actions: <the list's file>` and the tool's *Done* screen says the same minutes and
+actions, with the list as a link.
 
-**When *The autofocus at <the 10x>* fails** (`autofocus engage: lock the autofocus on the cells
-in B2 at <the 10x> by hand, then press Run the recipe; the stand said: the autofocus engages only
-at an offset seen locked ...`, or `... the stand said: autofocus did not lock`): the thing to do
-comes first and the stand's words after it, so that the run document, which cuts a long text at
-its end, keeps it. You did not lock at the second stop, the stand was connected again since, or
-the lock did not come. Focus on the cells in the first well at the 10×,
-lock the autofocus by hand, end Live, and press *Run the recipe*: it drives back to the well and
-engages again.
+**A well whose anchor found no plane near its centre is asked of you** (version 3, m5 §28.9): the
+scan measures every well's anchor before its first field, so this comes minutes after the third
+stop, not hours into the scan. The recipe drives to that well's centre and stops with *smc did
+not find the cells in B3: at <the 40x>, focus up from below to the first sharp plane of cells in
+B3, then go on.* Focus there (you may move within the well to find
+cells) and press *In focus: go on*: the scan continues, takes your focus as that well's anchor
+([`unanchored=ask`](../plugins/scan.md#a-well-no-sweep-anchored-unanchoredask)), asks the next
+such well the same way, or scans. Each answer is one more operator action. When the scan refuses
+your answer (the stage in another well, or a plane above the glass), the recipe stops with the
+scan's words, the thing to do first; do it and press again: the well is not asked a second time.
+There is no answer that leaves the well out. The profile's `[suggest.scan] focus_range_um` widens
+how far the anchors look.
+
+A run document whose scan was taken by **version 2** left such a well out instead: the strip's
+last line ends `; left out of the list: B3: no sweep near its centre found a peak (3 tried), and
+the operator focused in B2: the well was not scanned`, the scan's own words for each such well.
+
+**When *The focus map at <the 10x>* fails at its lock** (`autofocus engage: lock the autofocus on
+the cells in B2 at <the 10x> by hand, then press Try again; the stand said: the autofocus
+engages only at an offset seen locked ...`, or `... the stand said: autofocus did not lock`): the
+thing to do comes first and the stand's words after it, so that the run document, which cuts a
+long text at its end, keeps it. You did not lock at the second stop, the stand was connected again
+since, or the lock did not come. Focus on the cells in the first well at the 10× (the bench's
+*Live*, the tool's *Open the bench*), lock the autofocus by hand, end Live, and press *Try
+again*: it drives back to the well and engages again.
+
+**Every click that restarts *The focus map at <the 10x>* turns back and locks again first**
+(versions 4 and 5, m5 §28.10, §28.12): the step turns to the map objective (nothing when it is in
+place), drives to the first well clicked and engages there before its scan, so nothing
+of the lock is left to you after the second stop. After **STOP in the map's scan** (the autofocus
+is then off), a click before *Resume* stops at the drive with `Go to failed: the microscope was
+stopped; press Resume to continue`; press *Resume* (the tool shows it beside STOP), then *Try
+again*: it locks again in the first well and continues the scan where it stopped. When the turret
+no longer reads the 10× (you turned it to look), the lock is refused before anything drives Z
+(`autofocus engage: the turret reads <the 40x>, not <the 10x>: turn it back to <the 10x>, then
+press Try again`). After **a map that was not kept**, the step
+says why and what the next click does: `the scan at <the 10x> took no frame with the autofocus
+locked, so it is no focus map; press Try again to lock the autofocus in B2 and scan the wells
+again`, or `the scan at <the 10x> could not be kept as run.focus-map.json: close any program that
+holds that file open; press Try again ...`. Do that and press: the wells are scanned again (a
+new scan, not the one that was not kept). When the scan's line said that the whole copy is in a
+temporary file and you renamed it to `run.focus-map.json`, the next click takes that copy and
+scans nothing.
 
 **A failure names its next action** in the tool's own words (`Run the recipe stopped at The
 camera at <the 40x>: ... an expert runs camera-calibration there, on a field with cells`): do
-what it says, then press *Run the recipe* again. It goes on **from that step**, never asks again
-what was answered, never runs again a tool the step already ran to a usable result, and continues
-a stopped scan rather than starting it afresh. STOP stops it before its next action (`Run the
-recipe stopped before <action>: STOP was pressed`); *Resume*, then *Run the recipe*, goes on.
-Live refuses the click (`live is running`): end it first. A plate needs a new run document: on
+what it says, then press *Try again*. It goes on **from that step**, never asks again
+what was answered, never runs again a tool the step already ran to a usable result (but the map's
+scan and the registration objective's calibration, when the step's own check refused what they
+made, run again), and
+continues a stopped scan rather than starting it afresh. STOP stops it before its next action (`Run the
+recipe stopped before <action>: STOP was pressed`); *Resume*, then *Try again*, goes on.
+Another activity refuses the click (`snap is running`): end it first; Live is the exception at a
+focus question, where the tool ends it for you. A plate needs a new run document: on
 one whose recipe is done, the click says so and writes nothing; on one that holds a stopped scan
 the recipe would put out of date before it reaches it (a scan of the bench), the click says so as
 *Run all that are left* does, and runs nothing: continue it or start it again on the Scan screen,
 or start the recipe on a new run document. A run document another program holds for a moment
 ends the click with its words (`Run the recipe: run document: ...`); press again.
 
-**What it needs**: the profile's `[recipe]` with `register_objective` and `scan_objective` (the
-turret's labels; the Ti2-E's are its 10× and 40×), the profile's `[holder] plate_centre_xy_um`,
-and **a kept camera calibration at each of the two objectives**, made by an expert on the bench
-(*Calibrate the camera* on a field with cells, at each objective: a measurement that succeeds is
-kept on the stand's PC). A missing, too old or failed one stops the recipe at that step and says
-so.
+**What it needs**: the profile's `[recipe]` with `map_objective` and `scan_objective` (the
+turret's labels; the Ti2-E's are its 10× and 40×; a profile written before version 5 names
+`register_objective` and `scan_objective`, and its map objective is then its `register_objective`),
+the profile's `[holder] plate_centre_xy_um`, and **a kept camera calibration at the map and the
+scan objectives**, made by an expert on the bench (*Calibrate the camera* on a field with cells,
+at each objective: a measurement that succeeds is kept on the stand's PC). A missing, too old or
+failed one stops the recipe at that step and says so.
 
-**In a dry run** it does what a dry run can: the calibrations are the kept ones, unchecked, the
-registration is computed from the wells clicked at the holder's estimates (`plate-registration`: a
+**Before a lower objective registers a plate** (m5 §28.12 D35), a stand needs: (1) **a kept camera
+calibration there** (`smc run camera-calibration` at that objective, on a field with cells or
+texture an expert chooses): the recipe waits for this one, and without it registers at the map
+objective; (2) **its pixel size** in `[camera.pixel_size_um]` (the Ti2-E has its 4×'s, 2.739 µm);
+(3) **its condenser position** in `[condenser] for_objective`, read at the stand (the Ti2-E names
+none for the 4×, so a turn there leaves the condenser at the 10×'s); (4) **its offsets to the map
+and the scan objectives** (`objective-offsets`): without them the map's and the scan's positions
+are the registration's, said in `assumed`; (5) the autofocus is not used there: the walls are
+imaged at the plane the turn carries from your focus at the map objective, and whether they are
+found there is measured at the stand.
+
+**In a dry run** it does what a dry run can: it turns no turret, so it registers at the map
+objective (`a dry run registers at the map's objective: it turns no turret`), the calibrations are
+the kept ones, unchecked, the registration is computed from the wells clicked at the holder's estimates (`plate-registration`: a
 dry run measures no wall, so it chooses nothing), the lock is the commanded one, and the focus
 map's scan walks the fields and takes no frame, so no map is kept. It ends there: `Run the recipe:
 a dry run ends after the focus map: it takes no frame, so the map, the <the 40x> scan, the cells,
 the route and the list need the stand`.
 
-**A run document of version 1** (a recipe started before version 2) is refused: `this run
-document holds the timeline of plate-to-nis v1`. Finish it on the bench, or start the recipe on a
+**A run document of an older version** (a recipe started before version 5) is refused: `this run
+document holds the timeline of plate-to-nis v4`. Finish it on the bench, or start the recipe on a
 new run document.
 
 **Its timeline** is in the run document (`recipe`: each step's and action's start and end, each
@@ -1198,8 +1275,16 @@ the plate on the stage to the list in NIS, 15 the aim) is printed by:
 python scripts/dev/recipe_times.py <run.json>
 ```
 
-one row per step (its minutes, the operator's minutes in it, how each pass ended), then the
-whole and the count of the operator's actions. Under the rows of the focus map (`map`, the 10×
+one row per step (its minutes, its recovery, the operator's minutes in it, how each pass ended),
+then the total with the count of asks answered, then a `wall:` line. The recovery is the time
+from a pass that ended `failed`, `stopped` or `refused` to the next start of a step (the same
+step's, in every timeline the recipe writes): the wait for the click that runs it again, an
+ask and its answer included. The `wall:`
+line is the run from its first stamp to its last and adds up: the steps' minutes, the
+recoveries, and what is in neither (the seconds between two steps, a pass that never ended).
+The count is of the asks answered, the only operator action the run document holds: the page's
+own jogs, Live starts and *Autofocus on* are in its console log, which has no time on any
+line, and the line says so. Under the rows of the focus map (`map`, the 10×
 scan) and of the scan (the 40×) it also prints where that scan's time went, one line: the
 time of a field and its four parts ([`scan`](../plugins/scan.md#where-each-fields-time-goes)),
 read from the run document and from the focus map the page kept beside it. A scan that recorded
@@ -1210,7 +1295,8 @@ stderr.
 plate on the stage to the list loaded in NIS, `recipe_times.py` on its run document), and the
 button and its line in a browser over RDP; for version 2, the lock at the 10× stop and its
 `Engage` after `plate-walls`, the map's minutes per well, the anchors' spread with the default
-`focus_range_um` of 10 µm, and the second well's frames in focus.
+`focus_range_um` of 10 µm, and the second well's frames in focus; for version 3, at a sparse well
+at the 40×, the question, the drive to the well, your focus there and the well's frames in focus.
 
 ### The expert view and the map
 
@@ -1507,8 +1593,15 @@ a stale *End live* after a camera fault, with no live running, ends nothing and 
 new live (if another tab has started a live since, it ends that one: live belongs to the
 page, not to a tab). **STOP**
 ends it **and halts the stand**, as it halts a run (`live told to stop; stopped: the
-stand is halted (Resume clears the halt)`). A frame that fails, or that is not 2-D `uint8` or `uint16`, ends
-live with `live ended after <n> frames: <why>`, and the last good frame stays. Live is
+stand is halted (Resume clears the halt)`). A frame that is not 2-D `uint8` or `uint16`, or that fails
+because the stand refuses (halted, a stage still moving, the camera held by a call that hangs), ends
+live with `live ended after <n> frames: <why>`, and the last good frame stays. **A snap that fails
+because the camera's device faults** (the Ti2-E's lamp error -9, five times in two minutes in session 8)
+is tried again, up to three times in a row and half a second apart (both figures are assumed, not
+measured): the line under the strip reads `live: <n> frames; the camera failed, trying again (1 of 3)`,
+the log has one WARNING per failed snap with the fault's text, and live goes on at the next good
+frame. The fourth failure in a row ends it with `live ended after <n> frames: <why> (the snap failed 4
+times in a row)`. STOP and *End live* end the wait at once. Live is
 disabled with `this stand has no Camera` when the stand has none, and while another
 activity goes. **A closed or reloaded tab does not end live**: the page belongs to the
 server, so a live view with no tab open keeps the camera taking frames until STOP,

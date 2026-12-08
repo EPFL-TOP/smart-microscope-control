@@ -16,9 +16,11 @@ import pytest
 from smc.recipes import (
     Action,
     Ask,
+    AskFor,
     Connect,
     Engage,
     GoTo,
+    ObjectiveRole,
     Position,
     Recipe,
     RecipeFacts,
@@ -27,6 +29,8 @@ from smc.recipes import (
     StepTime,
     Turn,
     action_name,
+    ask_after,
+    asked_for,
     merge_pairs,
     next_position,
     pending_ask,
@@ -123,10 +127,20 @@ def test_engage_is_an_action_and_the_new_facts_default_to_unknown() -> None:
     assert action_name(Engage()) == "engage"
     assert Engage in get_args(Action)
     names = [f.name for f in fields(RecipeFacts)]
-    assert names[-2:] == ["autofocus_locked", "focus_map_problem"]
+    # m5 §28.12.3: version 5's two facts with defaults follow them.
+    assert names[-4:] == [
+        "autofocus_locked",
+        "focus_map_problem",
+        "register_why",
+        "map_calibration_problem",
+    ]
     defaults = {f.name: f.default for f in fields(RecipeFacts)}
     assert defaults["autofocus_locked"] is False
     assert defaults["focus_map_problem"] is None
+    assert defaults["register_why"] == ""
+    assert defaults["map_calibration_problem"] is None
+    # The map objective is a required fact, beside the two others.
+    assert names.index("map_objective") < names.index("register_objective")
 
 
 def test_merge_pairs_lets_the_later_layer_win_and_keeps_order() -> None:
@@ -316,3 +330,143 @@ def test_a_recipe_whose_last_step_ended_otherwise_has_no_total() -> None:
     assert summary.steps[1].ends == ("failed",)
     assert summary.steps[1].minutes == pytest.approx(1.0)
     assert summary.total_minutes is None
+
+
+# --- a Run that ends with a question about one well (m5 §28.9, #804) ---------------------
+
+ASKS = AskFor(
+    "focus-well",
+    lambda f: None,
+    lambda f, well: f"Focus in {well}.",
+)
+SCAN = Run("scan", asks=ASKS)
+ASKING = Recipe(
+    name="test",
+    version=1,
+    title="A test recipe that asks after a run",
+    steps=(
+        Step("stand", lambda f: "The stand", (Connect(),), _closed),
+        Step("scan", lambda f: "The scan", (SCAN,), _closed),
+    ),
+)
+
+
+def _scan_waits_for(clock: Clock, well: str) -> list[RecipeEvent]:
+    """The scan step as the worker writes it when the scan ends waiting for ``well`` (D17)."""
+    return [
+        clock.event("started", "scan"),
+        clock.event("started", "scan", "scan"),
+        clock.event("ended", "scan", "scan", how="failed", text="focus by eye"),
+        clock.event("started", "scan", "goto-well"),
+        clock.event("ended", "scan", "goto-well", how="done"),
+        clock.event(
+            "asked", "scan", f"ask focus-well {well}", text=f"Focus in {well}."
+        ),
+    ]
+
+
+def test_asked_for_names_the_question_by_its_key_and_its_well() -> None:
+    ask = asked_for(ASKS, "B3")
+    assert ask.key == "focus-well B3"
+    assert action_name(ask) == "ask focus-well B3"
+    assert ask.text(None) == "Focus in B3."  # type: ignore[arg-type]
+    # The Run's own field, before the restart flag (m5 §28.10.3), with no question by default:
+    # every Run of version 2 asks nothing.
+    assert [f.name for f in fields(Run)][-3:-1] == ["asks", "rerun_unless_closed"]
+    assert Run("scan").asks is None
+
+
+def test_run_reruns_nothing_by_default() -> None:
+    # m5 §28.10 D21: a record the step made is taken as it is unless the Run says otherwise,
+    # so that every Run of version 3 restarts as it did.
+    assert [f.name for f in fields(Run)][-2] == "rerun_unless_closed"
+    assert Run("scan").rerun_unless_closed is False
+    assert Run("scan", rerun_unless_closed=True).rerun_unless_closed is True
+
+
+def test_skip_when_is_runs_last_field_and_none_by_default() -> None:
+    # m5 §28.12 D32: every Run of version 4 runs as it did.
+    assert [f.name for f in fields(Run)][-1] == "skip_when"
+    assert Run("scan").skip_when is None
+    skipping = Run("camera-calibration", skip_when=lambda facts: "not now")
+    assert skipping.skip_when is not None
+    assert skipping.skip_when(None) == "not now"  # type: ignore[arg-type]
+
+
+def test_objective_role_has_three_values() -> None:
+    # m5 §28.12 D26: the registration's, the map's and the scan's.
+    assert get_args(ObjectiveRole) == ("register", "map", "scan")
+    assert action_name(Turn("map")) == "turn map"
+
+
+def test_ask_after_does_not_ask_a_well_answered_in_the_step() -> None:
+    clock = Clock()
+    step = ASKING.steps[1]
+    events = [*_done(clock, "stand", "connect"), *_scan_waits_for(clock, "B3")]
+    # No question to ask: a Run with no asks, or a run that waits for no well.
+    assert ask_after(step, Run("scan"), "B3", _timeline(*events)) is None
+    assert ask_after(step, SCAN, None, _timeline(*events)) is None
+    # Asked and not answered: asked again (a drive that failed is asked again after a drive).
+    found = ask_after(step, SCAN, "B3", _timeline(*events))
+    assert found is not None
+    assert found.key == "focus-well B3"
+    assert ask_after(step, SCAN, "B3", None) is not None
+    # Answered in this step: the answers stand, and the run's failure is its own.
+    events.append(clock.event("answered", "scan", "ask focus-well B3"))
+    assert ask_after(step, SCAN, "B3", _timeline(*events)) is None
+    # Another well is asked.
+    other = ask_after(step, SCAN, "C4", _timeline(*events))
+    assert other is not None
+    assert other.key == "focus-well C4"
+    # An answer in another step is not this step's.
+    stand = ASKING.steps[0]
+    assert ask_after(stand, SCAN, "B3", _timeline(*events)) is not None
+
+
+def test_pending_ask_returns_the_question_a_run_ended_with() -> None:
+    clock = Clock()
+    events = [*_done(clock, "stand", "connect"), *_scan_waits_for(clock, "B3")]
+
+    found = pending_ask(ASKING, _timeline(*events))
+
+    assert isinstance(found, Ask)
+    assert found.key == "focus-well B3"
+    assert found.text(None) == "Focus in B3."  # type: ignore[arg-type]
+    # The Run ended failed: it is the action left, and the step stays open.
+    assert next_position(ASKING, _timeline(*events)) == Position(1, 0)
+    # Answered: nothing is pending, and the recipe goes on at the Run, which resumes.
+    answered = [*events, clock.event("answered", "scan", "ask focus-well B3")]
+    assert pending_ask(ASKING, _timeline(*answered)) is None
+    assert next_position(ASKING, _timeline(*answered)) == Position(1, 0)
+    # Another event last: nothing is pending.
+    later = [*events, clock.event("ended", "scan", how="stopped")]
+    assert pending_ask(ASKING, _timeline(*later)) is None
+    # An asked of another key, or with no well, is no question of this Run.
+    for action in ("ask other B3", "ask focus-well ", "scan"):
+        odd = [*events[:-1], clock.event("asked", "scan", action)]
+        assert pending_ask(ASKING, _timeline(*odd)) is None
+
+
+def test_each_answer_to_a_runs_question_is_an_operator_action() -> None:
+    clock = Clock()
+    events = [
+        *_done(clock, "stand", "connect"),
+        *_scan_waits_for(clock, "B3"),
+        clock.event("answered", "scan", "ask focus-well B3", seconds=120),
+        clock.event("started", "scan", "scan"),
+        clock.event("ended", "scan", "scan", how="failed"),
+        clock.event("started", "scan", "goto-well"),
+        clock.event("ended", "scan", "goto-well", how="done"),
+        clock.event("asked", "scan", "ask focus-well C4"),
+        clock.event("answered", "scan", "ask focus-well C4", seconds=180),
+        clock.event("started", "scan", "scan"),
+        clock.event("ended", "scan", "scan", how="done"),
+        clock.event("ended", "scan", how="done"),
+    ]
+
+    summary = timeline_summary(_timeline(*events))
+
+    assert summary.operator_actions == 2
+    assert summary.steps[1].operator_minutes == pytest.approx(5.0)
+    # The step's own ended is written once, at its end: no "failed" while it waited.
+    assert summary.steps[1].ends == ("done",)

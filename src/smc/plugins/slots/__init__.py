@@ -18,6 +18,7 @@ from smc.plugins.slots.cell_focus import (
     FocusAnchor,
     FocusMapUse,
     FocusSweep,
+    OperatorFocus,
 )
 from smc.plugins.slots.cells import Cell, CellsFile, CellsResult, load_cells
 from smc.plugins.slots.density import DensityResult, DensityWell
@@ -91,6 +92,7 @@ __all__ = [
     "ObjectiveOffsetsResult",
     "OffsetFromFocus",
     "OffsetWell",
+    "OperatorFocus",
     "PlanSelection",
     "PlannedField",
     "PlateCheck",

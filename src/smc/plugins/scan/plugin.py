@@ -341,6 +341,17 @@ class ScanParams(PluginParams):
             "checks none."
         ),
     )
+    unanchored: Literal["skip", "ask"] = Field(
+        "skip",
+        description=(
+            "cell_focus=map: what a well no anchor sweep found a peak in gets, "
+            "outside the well the operator focused in. skip leaves it out of the "
+            "scan; ask anchors every well before the first field, and ends the scan "
+            "asking the operator to focus by eye in the first such well: run scan "
+            "--resume with the stage there, and that focus anchors it (m3 "
+            "§21.12.8)."
+        ),
+    )
 
     @model_validator(mode="after")
     def _a_sweep_with_planes(self) -> ScanParams:
@@ -358,6 +369,8 @@ class ScanParams(PluginParams):
             raise ValueError("focus_map is read only with cell_focus=map")
         if self.map_check_every > 0 and self.cell_focus != "map":
             raise ValueError("map_check_every is read only with cell_focus=map")
+        if self.unanchored == "ask" and self.cell_focus != "map":
+            raise ValueError("unanchored is read only with cell_focus=map")
         return self
 
 
@@ -730,7 +743,7 @@ class ScanPlugin:
         # The last check before anything moves (m3 §27.5): a plate lifted and
         # put back since it was registered is refused before its first frame.
         check_setup, check_skipped = _prepare_plate_check(
-            ctx, xy, plan, params, nothing_left=not groups
+            ctx, xy, z_stage, plan, params, nothing_left=not groups
         )
         plate_check: PlateCheck | None = None
         # The check walk's own lines (the soft limits' when the stage reports
@@ -776,10 +789,16 @@ class ScanPlugin:
         # Whether the next engage is the first after a wall's switch-off; a
         # field that reads locked, or any engage made, ends its claim.
         after_wall = False
-        if mapping is not None and resumed_map is None and groups:
+        if (
+            mapping is not None
+            and groups
+            and (resumed_map is None or mapping.operator_well is not None)
+        ):
             # Before the first move (FM-141): the start anchor is read from the
             # stage, and a stop during the first well's sweeps leaves Z on a sweep
             # plane; a resume without this checkpoint would read its anchor there.
+            # So is the operator's focus in the well a scan asked for (m3
+            # §21.12.8 D25), and the asked well is cleared with it.
             ctx.save_checkpoint(
                 ScanCheckpoint(
                     token=token,
@@ -789,6 +808,16 @@ class ScanPlugin:
                     focus_map=mapping.record(),
                 )
             )
+        # m3 §21.12.8 D24: with unanchored=ask, every well left is anchored at the
+        # attempt's first well, before its first field, so that a well no sweep
+        # anchored is asked minutes after the start, not hours into the scan. A
+        # dry run never anchors, so it never asks.
+        anchor_pass = (
+            mapping is not None
+            and z_stage is not None
+            and params.unanchored == "ask"
+            and not ctx.dry_run
+        )
         t0 = time.monotonic()
         for well, fields in groups:
             _check_well(camera, plan, stand, f" at well {well}")
@@ -815,6 +844,58 @@ class ScanPlugin:
                 check_setup = None
                 # ``t_s`` counts from the attempt's first field: the check's
                 # 20 s are not the first frame's time (#576, item 7).
+                t0 = time.monotonic()
+            if anchor_pass and mapping is not None and z_stage is not None:
+                anchor_pass = False
+                for other, its_fields in groups:
+                    if mapping.anchored(other) is not None:
+                        # Kept from the checkpoint (D18), or the operator's (D25).
+                        continue
+                    anchor_well(
+                        other,
+                        its_fields,
+                        centres[other],
+                        xy=xy,
+                        z=z_stage,
+                        camera=camera,
+                        state=mapping,
+                        params=params,
+                        tolerance_um=tolerance_um,
+                        ctx=ctx,
+                        done=done,
+                        total=total,
+                    )
+                    # A stop in the pass keeps the anchors measured: a resume
+                    # does not sweep them again.
+                    ctx.save_checkpoint(
+                        ScanCheckpoint(
+                            token=token,
+                            wells_done=tuple(wells_done),
+                            frames=tuple(frames),
+                            failed=tuple(failed),
+                            focus_map=mapping.record(),
+                        )
+                    )
+                asking = mapping.asked([left for left, _ in groups])
+                if asking is not None:
+                    asked_well, question = asking
+                    # The record ends ``failed`` with its checkpoint, which names
+                    # the well: the next --resume reads the operator's focus there
+                    # (D25). Raised outside any handler (FM-98).
+                    ctx.save_checkpoint(
+                        ScanCheckpoint(
+                            token=token,
+                            wells_done=tuple(wells_done),
+                            frames=tuple(frames),
+                            failed=tuple(failed),
+                            focus_map=mapping.record().model_copy(
+                                update={"asked_well": asked_well}
+                            ),
+                        )
+                    )
+                    raise PluginRunError(_NAME, question)
+                # As after the plate check: the pass's sweeps, minutes on a full
+                # plate, are not the first frame's time (#576, item 7).
                 t0 = time.monotonic()
             if (
                 mapping is not None
@@ -1196,6 +1277,10 @@ class ScanPlugin:
             # After the plate's lines, before the focus step's (m3 §29.6): what the
             # frames' Z rests on, said whether the plane was compared or not.
             assumed.append(start_plane_line)
+        if mapping is not None and mapping.operator_plane_line is not None:
+            # The same comparison on the operator's focus in the well the scan
+            # asked for (m3 §21.12.8 D25), after the start's.
+            assumed.append(mapping.operator_plane_line)
         if focus.off_by_focus and af is not None and not ctx.dry_run:
             # The last field's step left the autofocus off and no next field
             # locks it: one engage, on a normal end only (a failure or a stop
@@ -1305,6 +1390,7 @@ class ScanPlugin:
 def _prepare_plate_check(
     ctx: RunContext,
     xy: XYStage,
+    z: ZStage | None,
     plan: ScanPlanResult,
     params: ScanParams,
     *,
@@ -1334,7 +1420,7 @@ def _prepare_plate_check(
     token = new_token()
     problem: str | None = None
     try:
-        return _prepared_check(ctx, xy, plan, params, plate, shift_um, token), None
+        return _prepared_check(ctx, xy, z, plan, params, plate, shift_um, token), None
     except PluginRunError as exc:
         problem = exc.reason
     # Raised outside the handler (FM-98). A refusal of the check's walk is not
@@ -1345,13 +1431,14 @@ def _prepare_plate_check(
 def _prepared_check(
     ctx: RunContext,
     xy: XYStage,
+    z: ZStage | None,
     plan: ScanPlanResult,
     params: ScanParams,
     plate: PlateResult,
     shift_um: tuple[float, float],
     token: str,
 ) -> CheckSetup:
-    """``prepare_check`` with the scan's arguments (m3 §27.5)."""
+    """``prepare_check`` with the scan's arguments (m3 §27.5); ``z`` is the drive its frames' Z is read from (§17.9.4)."""
     return prepare_check(
         _NAME,
         xy,
@@ -1368,6 +1455,7 @@ def _prepared_check(
         folder=ctx.run_dir / "plate-check" / token,
         folder_text=f"plate-check/{token}",
         again=_PLATE_AGAIN,
+        z=z,
     )
 
 

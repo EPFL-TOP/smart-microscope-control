@@ -1026,6 +1026,109 @@ def test_make_positions_stale_refuses_a_misspelt_label_an_xy_stage_and_zero_read
     assert core.getPosition("Z") == 5.0
 
 
+# --- a stage's end read off its target (session 8, F5, F6, F21, #838) ------------
+
+
+def test_make_landings_off_reads_off_for_its_reads_then_the_target() -> None:
+    # The Ti2-E's end read lay 8 µm from the target and reached it later.
+    core = FakeCore.demo_like()
+    core.make_landings_off("Z", 8.0, reads=2)
+    core.setPosition("Z", 100.0)
+    assert core.getPosition("Z") == 108.0
+    assert core.getPosition() == 108.0  # the focus slot's device, named or not
+    assert core.getPosition("Z") == 100.0
+    assert core.getPosition() == 100.0
+    # Each set restarts the count, a set to the position already held included.
+    core.setPosition("Z", 100.0)
+    assert [core.getPosition("Z"), core.getPosition("Z"), core.getPosition("Z")] == [
+        108.0,
+        108.0,
+        100.0,
+    ]
+    # A set that comes while reads are still owed starts the count again, with the
+    # new target: one of the two owed reads was served (58), then 60 is set.
+    core.setPosition("Z", 50.0)
+    assert core.getPosition("Z") == 58.0
+    core.setPosition("Z", 60.0)
+    assert [core.getPosition("Z"), core.getPosition("Z"), core.getPosition("Z")] == [
+        68.0,
+        68.0,
+        60.0,
+    ]
+
+
+def test_make_landings_off_with_no_count_reads_off_until_the_next_set() -> None:
+    core = FakeCore.demo_like()
+    core.make_landings_off("Z", -8.0, reads=None)
+    core.setPosition("Z", 100.0)
+    assert [core.getPosition("Z") for _ in range(50)] == [92.0] * 50
+    # Only the next set restarts the offset, with the new target.
+    core.setPosition("Z", 40.0)
+    assert [core.getPosition("Z"), core.getPosition("Z")] == [32.0, 32.0]
+
+
+def test_a_stage_not_made_off_and_an_xy_stage_read_on_target() -> None:
+    core = FakeCore.demo_like([FakeDevice("Aux", DeviceType.Stage)])
+    core.make_landings_off("Aux", 8.0, reads=1)
+    core.setPosition("Z", 4.0)
+    core.setXYPosition("XY", 1.0, 2.0)
+    assert core.getPosition("Z") == 4.0
+    assert core.getXYPosition("XY") == [1.0, 2.0]
+    # Nothing is owed before the stage's first set.
+    assert core.getPosition("Aux") == 0.0
+    core.setPosition("Aux", 6.0)
+    assert core.getPosition("Aux") == 14.0
+
+
+def test_an_escape_and_a_stale_read_are_served_before_the_offset() -> None:
+    core = FakeCore.demo_like(
+        [FakeDevice("Turret", DeviceType.State, state_labels=("A", "B"), properties={})]
+    )
+    core.make_positions_stale("Z", reads=1)
+    core.make_landings_off("Z", 8.0, reads=1)
+    core.move_z_on_turn("B", 2.0, escape_um=99.0, escape_reads=1)
+    core.setPosition("Z", 10.0)
+    core.setStateLabel("Turret", "B")
+    # The escape (99), the stale read (the 0.0 held before the set), the offset
+    # read on the stored 12.0 (10 plus the turn's 2), then the stored position.
+    assert [core.getPosition("Z") for _ in range(4)] == [99.0, 0.0, 20.0, 12.0]
+
+
+def test_make_landings_off_obeys_a_whole_unit_hold_and_a_failing_read() -> None:
+    core = FakeCore.demo_like()
+    core.hold_whole_units("Z")
+    core.make_landings_off("Z", 8.0, reads=1)
+    core.setPosition("Z", 7.9)
+    boom = RuntimeError("Z: no answer")
+    core.failing["Z"] = boom
+    with pytest.raises(RuntimeError) as caught:
+        core.getPosition("Z")
+    assert caught.value is boom
+    core.failing.clear()
+    # The failed read was no read of the drive: its off read is still owed, on
+    # the stored 7.0.
+    assert [core.getPosition("Z"), core.getPosition("Z")] == [15.0, 7.0]
+
+
+def test_make_landings_off_refuses_a_label_that_is_no_stage() -> None:
+    core = FakeCore.demo_like()
+    refusals: list[tuple[str, float, int | None, str]] = [
+        ("Z", 8.0, 0, "make_landings_off: reads must be at least 1 or None, got 0"),
+        ("Z", 8.0, -1, "make_landings_off: reads must be at least 1 or None, got -1"),
+        ("Z", math.nan, 1, "make_landings_off: offset_um must be a finite number"),
+        ("Z", math.inf, 1, "make_landings_off: offset_um must be a finite number"),
+        ("ZZ", 8.0, 1, "make_landings_off: 'ZZ' names no loaded Stage device"),
+        ("XY", 8.0, 1, "make_landings_off: 'XY' names no loaded Stage device"),
+        ("Core", 8.0, 1, "make_landings_off: 'Core' names no loaded Stage device"),
+    ]
+    for label, offset, reads, message in refusals:
+        with pytest.raises(ValueError, match=re.escape(message)):
+            core.make_landings_off(label, offset, reads=reads)
+    # None of the refusals registered anything.
+    core.setPosition("Z", 5.0)
+    assert core.getPosition("Z") == 5.0
+
+
 def _ti2_at(z_um: float) -> FakeCore:
     core = ti2_core()
     core.setPosition("ZDrive", z_um)

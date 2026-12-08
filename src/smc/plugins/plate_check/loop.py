@@ -22,8 +22,9 @@ The decisions that keep the check from lying:
   where the stage says it was.
 * **Nothing moves to put something back, and nothing touches the autofocus,
   the turret or Z** (FM-88, FM-223): the caller switched the autofocus off
-  first and engages it again its own way. On any exception a WARNING says where
-  the stage was left, and the exception goes on (FM-64).
+  first and engages it again its own way. Z is read after each frame, for that
+  frame's record (m3 §17.9.4), and never moved. On any exception a WARNING says
+  where the stage was left, and the exception goes on (FM-64).
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ from pathlib import Path
 
 import useq
 
-from smc.hardware.capabilities import Camera, XYStage
+from smc.hardware.capabilities import Camera, XYStage, ZStage
 from smc.plugins.api import RunContext
 from smc.plugins.errors import PluginRunError
 from smc.plugins.geometry import Matrix2
@@ -140,10 +141,14 @@ def prepare_check(
     folder: Path | None,
     folder_text: str | None,
     again: str,
+    z: ZStage | None,
 ) -> CheckSetup:
     """Everything the check needs, or the refusal; nothing moves.
 
-    ``wells`` empty is the registration's pair farthest apart (§27.2 D1).
+    ``wells`` empty is the registration's pair farthest apart (§27.2 D1). ``z`` is
+    the stand's focus drive, ``None`` on a stand without one, read after every
+    frame for its ``z_um`` and never moved (m3 §17.9.4); it has no default, so a
+    caller that forgets it fails the type check.
 
     Raises:
         PluginRunError: Of ``stage``, in this order: a plate whose walls were
@@ -206,6 +211,7 @@ def prepare_check(
             "plate-walls registered it hides {well}'s wall from this check; "
             f"{again}"
         ),
+        z=z,
     )
     return CheckSetup(
         plate=plate.plate,

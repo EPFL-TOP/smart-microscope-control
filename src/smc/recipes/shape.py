@@ -8,8 +8,9 @@ action into a run, and the run document keeps the stamps (``RecipeTimeline``).
 
 An action is one of six: ``Connect``, ``Ask`` (the operator acts, and the recipe waits for the
 next click), ``GoTo`` (to the first well clicked, as a click on the map), ``Turn`` (to one of the
-two objectives the profile's ``[recipe]`` names), ``Engage`` (the autofocus locked again at the
-offset the operator's lock made seen, m5 §28.8) and ``Run`` (a plugin, with its pairs). A step
+three objectives of the recipe's roles: the registration's, the map's and the scan's, m5 §28.12
+D26), ``Engage`` (the autofocus locked again at the offset the operator's lock made seen, m5
+§28.8) and ``Run`` (a plugin, with its pairs, which the facts may skip). A step
 is closed by its check, read once at its end on facts read then (m5 §28.2 D6).
 
 Pure: it imports ``smc.run``, ``smc.plugins.slots`` and the standard library, never a backend
@@ -29,6 +30,7 @@ from smc.run import RecipeEvent, RecipeTimeline, RunDocument
 __all__ = [
     "Action",
     "Ask",
+    "AskFor",
     "Connect",
     "Engage",
     "GoTo",
@@ -43,6 +45,8 @@ __all__ = [
     "TimelineSummary",
     "Turn",
     "action_name",
+    "ask_after",
+    "asked_for",
     "merge_pairs",
     "next_position",
     "no_pairs",
@@ -50,7 +54,7 @@ __all__ = [
     "timeline_summary",
 ]
 
-ObjectiveRole = Literal["register", "scan"]
+ObjectiveRole = Literal["register", "map", "scan"]
 RecipeEnd = Literal["done", "failed", "stopped", "refused"]
 
 
@@ -76,6 +80,11 @@ class RecipeFacts:
     holder_centre_um: tuple[float, float] | None
     reachable_corners: tuple[str, ...]
     objective: str | None
+    #: The objective of the operator's focus and lock, the map and the map's calibration
+    #: (``[recipe] map_label``, m5 §28.12 D26).
+    map_objective: str | None
+    #: The objective the plate is registered at: the profile's override, else the rule's
+    #: choice (``choose_register_objective``, D27), else the map objective (D34).
     register_objective: str | None
     scan_objective: str | None
     scan_calibration_problem: str | None
@@ -83,9 +92,15 @@ class RecipeFacts:
     objective_labels: tuple[str, ...]
     #: The autofocus reads locked; ``False`` without one, or on a read that failed (m5 §28.8.3).
     autofocus_locked: bool = False
-    #: ``None``: the page's kept focus map is readable and was scanned at the register
-    #: objective; else why not, in the words the ``map`` step closes with.
+    #: ``None``: the page's kept focus map is readable and was scanned at the map objective;
+    #: else why not, in the words the ``map`` step closes with.
     focus_map_problem: str | None = None
+    #: Why ``register_objective`` is that one, in D30's words; ``""`` when not chosen by the
+    #: rule at the stand (a stand not connected).
+    register_why: str = ""
+    #: Why the map objective's own calibration document is not usable, ``None`` when it is,
+    #: as ``scan_calibration_problem`` for the scan objective (m5 §28.12 D32).
+    map_calibration_problem: str | None = None
 
     def unusable(self, slot: str) -> str | None:
         """Why ``slot`` of the document cannot be read on this stand now, with the fix; ``None``: usable."""
@@ -121,7 +136,11 @@ class GoTo:
 
 @dataclass(frozen=True, slots=True)
 class Turn:
-    """Turn the turret to the profile's ``[recipe]`` objective of ``to``, confirmed by the first ask (FM-14)."""
+    """Turn the turret to the facts' objective of the role ``to``, confirmed by the first ask (FM-14).
+
+    ``map`` and ``scan`` are the profile's ``[recipe]`` labels; ``register`` is the facts'
+    registration objective, the override or the rule's choice (m5 §28.12 D27).
+    """
 
     to: ObjectiveRole
 
@@ -132,8 +151,25 @@ class Engage:
 
     ``plate-walls`` switches the autofocus off for the walls and leaves it off (FM-223); the
     layer engages only at an offset it has seen locked at the objective in place, so this
-    action asks no operator: it relocks where the operator locked at the registration's focus.
+    action asks no operator: it relocks where the operator locked, at the map objective's
+    focus (m5 §28.12 D33).
     """
+
+
+@dataclass(frozen=True, slots=True)
+class AskFor:
+    """The question a ``Run`` ends with when its plugin waits for the operator in one well (m5 §28.9 D17).
+
+    Which well the plugin waits for is known only at the stand, so the question is not an
+    ``Ask`` written in the recipe: ``subject`` reads it from the facts after the run (``None``:
+    the run waits for no well), and ``text`` words the question for that well. ``key`` names the
+    question in the timeline: its ``asked`` and ``answered`` events' action is ``ask <key>
+    <well>`` (``asked_for``).
+    """
+
+    key: str
+    subject: Callable[[RecipeFacts], str | None]  # the well waited for; None: none
+    text: Callable[[RecipeFacts, str], str]  # the question, for that well
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +181,21 @@ class Run:
     ``into`` is ``objective-doc`` for a camera calibration into the document of the
     objective's turret position (m5 §18.6). ``count_cells`` makes a scan count the cells as it
     goes (m5 §27). ``in_dry_run`` is the plugin run instead in a dry run, with the same pairs.
+    ``asks`` is the question the run ends with when it fails waiting for the operator in one
+    well (m5 §28.9 D17); the next click answers it and the run goes on.
+
+    ``skip_when`` (m5 §28.12 D32): a text read from the facts before anything else, and the
+    action ends ``done`` with ``<tool title>: not needed: <text>``, nothing prepared and nothing
+    run, so no record is written (FM-236); ``None``, and it runs. A skip is an action that
+    ends ``done``, which every reader of a timeline already reads, rather than a step with no
+    events.
+
+    ``rerun_unless_closed`` (m5 §28.10 D21): a record this step already made is taken, on a
+    restart, only when the step's own check passes on the facts read before the action;
+    otherwise the plugin runs again, a new attempt. Without it a step whose check refused what
+    the step made (a map scan that kept no copy, a calibration of another objective) took the
+    same record at every click and failed on the same words (FM-236's rule, #814, #800). A
+    ``done`` record holds no checkpoint, so nothing is resumed and nothing reachable is lost.
     """
 
     plugin: str
@@ -152,6 +203,9 @@ class Run:
     into: Literal["run-doc", "objective-doc"] = "run-doc"
     count_cells: bool = False
     in_dry_run: str | None = None
+    asks: AskFor | None = None
+    rerun_unless_closed: bool = False
+    skip_when: Callable[[RecipeFacts], str | None] | None = None
 
 
 Action: TypeAlias = Connect | Ask | GoTo | Turn | Engage | Run
@@ -313,8 +367,39 @@ def next_position(recipe: Recipe, timeline: RecipeTimeline | None) -> Position |
     return None
 
 
+def asked_for(asks: AskFor, subject: str) -> Ask:
+    """The ``Ask`` of ``asks`` for ``subject``: its key ``<key> <subject>``, so ``action_name`` gives ``ask <key> <subject>`` (m5 §28.9.3)."""
+    return Ask(f"{asks.key} {subject}", lambda facts: asks.text(facts, subject))
+
+
+def ask_after(
+    step: Step, action: Run, subject: str | None, timeline: RecipeTimeline | None
+) -> Ask | None:
+    """The question ``action`` ends with for ``subject``, or ``None`` (m5 §28.9 D17).
+
+    ``None`` when the run asks nothing, waits for no well, or when the step's history already
+    holds the operator's answer for that well: the answers stand (D6), so a run that fails again
+    for a well answered fails on the plugin's own words, which say what to do first.
+    """
+    if action.asks is None or subject is None:
+        return None
+    ask = asked_for(action.asks, subject)
+    name = action_name(ask)
+    if any(
+        event.kind == "answered" and event.action == name
+        for event in _step_events(step, timeline)
+    ):
+        return None
+    return ask
+
+
 def pending_ask(recipe: Recipe, timeline: RecipeTimeline | None) -> Ask | None:
-    """The ``Ask`` the next click answers: the one at ``next_position`` when the timeline's last event is its ``asked``; else ``None``."""
+    """The ``Ask`` the next click answers: the one at ``next_position`` when the timeline's last event is its ``asked``; else ``None``.
+
+    The action at ``next_position`` is an ``Ask``, or a ``Run`` with ``asks`` that ended
+    waiting for a well (m5 §28.9.3): the ``Run`` ended ``failed``, so it is the action left, and
+    the question is the one its ``asked`` names, ``ask <key> <well>``.
+    """
     if timeline is None or not timeline.events:
         return None
     position = next_position(recipe, timeline)
@@ -324,15 +409,16 @@ def pending_ask(recipe: Recipe, timeline: RecipeTimeline | None) -> Ask | None:
     if position.action >= len(step.actions):
         return None
     action = step.actions[position.action]
-    if not isinstance(action, Ask):
-        return None
     last = timeline.events[-1]
-    if (
-        last.kind == "asked"
-        and last.step == step.key
-        and last.action == action_name(action)
-    ):
-        return action
+    if last.kind != "asked" or last.step != step.key or last.action is None:
+        return None
+    if isinstance(action, Ask):
+        return action if last.action == action_name(action) else None
+    if isinstance(action, Run) and action.asks is not None:
+        prefix = f"ask {action.asks.key} "
+        subject = last.action.removeprefix(prefix)
+        if last.action.startswith(prefix) and subject:
+            return asked_for(action.asks, subject)
     return None
 
 

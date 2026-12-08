@@ -32,6 +32,7 @@ import useq
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from smc.plugins.errors import PluginRunError
 from smc.plugins.geometry import Matrix2, pixel_matrix, stage_of_pixel
 from smc.plugins.plate_walls.algorithm import (
     BAND_PX,
@@ -48,7 +49,9 @@ from smc.plugins.plate_walls.algorithm import (
     walk_offsets_um,
     wall_points_um,
     why_no_wall,
+    within_limits,
 )
+from smc.plugins.plate_walls.loop import check_walk_size
 from smc.plugins.slots import well_geometry
 from smc.testing.synthetic import PlateSample
 
@@ -316,11 +319,13 @@ def test_the_plastics_minimum_length_is_read_along_the_line_under_a_turned_camer
 
 
 @pytest.mark.parametrize(
-    "shadow",
-    [8_210, 12_700, 15_175],
+    ("shadow", "dark_ratio"),
+    [(8_210, 0.13236), (12_700, 0.0074802), (15_175, 0.0072417)],
     ids=["0.16 of the way", "0.25", "0.30"],
 )
-def test_a_shadow_joined_to_the_wall_is_not_taken_for_it(shadow: int) -> None:
+def test_a_shadow_joined_to_the_wall_is_not_taken_for_it(
+    shadow: int, dark_ratio: float
+) -> None:
     # B5's +X and -X frames at the 4x (#409, §17.1): going outwards the inside
     # (50 000) falls to a shadow joined to the wall (12 700, 0.25 of the way from
     # the plastic; 0.16 to 0.30 measured), which lies below the midpoint, and
@@ -336,11 +341,16 @@ def test_a_shadow_joined_to_the_wall_is_not_taken_for_it(shadow: int) -> None:
     # halfway between the last shadow column and the first plastic one.
     assert edge.points_px[:, 0] == pytest.approx(539.5)
     assert edge.points_px.shape == (8, 2)
-    # The midpoint stays the one that splits the two classes.
+    # The midpoint stays the one that splits the two classes for their count and
+    # the runs (#837).
     assert edge.threshold == pytest.approx(25_125.0)
-    assert edge.dark_ratio == pytest.approx(
-        (240 * shadow + 60 * 250) / 300 / 50_000, rel=1e-3
-    )
+    # The ratio's dark part is what lies under 0.2 of the way from the plastic to the
+    # inside, 250 + 0.2 x 49 750 = 9 950, written out (#837, m3 §17.9.1): the shadow
+    # at 8 210 (0.16) is in it, with the plastic, (240 x 8 210 + 60 x 250) / 300 /
+    # 50 000; at 12 700 and 15 175 it goes with the inside and the plastic is alone,
+    # 250 / ((240 x shadow + 300 x 50 000) / 540). The values are the design's, not
+    # recomputed from the constant, so that this test pins the level too.
+    assert edge.dark_ratio == pytest.approx(dark_ratio, rel=1e-3)
 
 
 def test_a_run_that_never_reaches_the_deep_level_gives_no_point() -> None:
@@ -1060,6 +1070,58 @@ def test_a_walk_is_bounded_before_it_is_built() -> None:
     assert len(walk_offsets_um(7800.0, 299.9, 1.0)) == 599  # the floor, not 600.8
     with pytest.raises(ValueError, match=str(MAX_FRAMES)):
         walk_offsets_um(7800.0, 300.0, 1.0)  # 601
+
+
+def test_check_walk_size_names_what_lowers_the_wells_only_when_told() -> None:
+    # 9 wells, a search of 3 steps: 4 sides * (1 + 2 * 3 + 1) = 32 frames a well, 288 in all
+    # is under the bound; 6 wells and 3 spare at 72 frames each is 648 (m3 §33 D14's example).
+    check_walk_size("plate-walls", 9, 3.0, 1.0)
+    with pytest.raises(PluginRunError) as plain:
+        check_walk_size("plate-walls", 9, 8.0, 1.0)
+    # Nothing given: the text is what it always was (objective-offsets, plate-check, refs).
+    assert plain.value.reason == (
+        "up to 648 frames: use a lower magnification or a smaller search_um"
+    )
+    with pytest.raises(PluginRunError) as told:
+        check_walk_size(
+            "plate-walls",
+            9,
+            8.0,
+            1.0,
+            fewer="lower wells_to_measure (6) or spare_wells (3)",
+        )
+    assert told.value.reason == (
+        "up to 648 frames: use a lower magnification or a smaller search_um, or lower "
+        "wells_to_measure (6) or spare_wells (3)"
+    )
+    # An empty `fewer` is nothing given: no dangling ", or ".
+    with pytest.raises(PluginRunError) as empty:
+        check_walk_size("plate-walls", 9, 8.0, 1.0, fewer="")
+    assert empty.value.reason == plain.value.reason
+    assert empty.value.plugin == "plate-walls"
+
+
+@pytest.mark.parametrize(
+    ("x_um", "y_um", "inside"),
+    [
+        (-100.0, -50.0, True),  # both low edges: the edge counts as inside
+        (100.0, 50.0, True),  # both high edges
+        (0.0, 0.0, True),
+        (-100.001, 0.0, False),  # a hair beyond each of the four edges
+        (100.001, 0.0, False),
+        (0.0, -50.001, False),
+        (0.0, 50.001, False),
+        (50.0, 100.0, False),  # axes not swapped: 100 is inside x's range, not y's
+        (-100.0, 50.001, False),  # one axis on its edge does not excuse the other
+    ],
+)
+def test_within_limits_counts_the_edges_as_inside(
+    x_um: float, y_um: float, inside: bool
+) -> None:
+    # x spans ±100 and y only ±50, so a swapped axis shows (FM-73).
+    bounds = ((-100.0, 100.0), (-50.0, 50.0))
+
+    assert within_limits(x_um, y_um, bounds) is inside
 
 
 # --- fit_circle -------------------------------------------------------------------

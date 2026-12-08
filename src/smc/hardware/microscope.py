@@ -309,6 +309,7 @@ class Microscope:
             first_lock_max_rise_um=safety.first_lock_max_rise_um,
             max_segment_um=safety.max_segment_um,
             max_z_segment_um=safety.max_z_segment_um,
+            z_landing_wait_s=safety.z_landing_wait_s,
         )
         self._lock = threading.RLock()
         # FM-15: waiting for the lock is bounded like a device call.
@@ -721,6 +722,8 @@ class Microscope:
                 # number and a bound method of the section, never of this facade.
                 turn_z_um=self.profile.safety.turret_turn_z_um,
                 turn_z_for=self.profile.safety.turn_z_for,
+                # The same for the stand's steps per pair of objectives (m2 §16 D7).
+                turn_z_step=self.profile.safety.turn_z_step,
                 autofocus=lambda: cast(
                     "Autofocus | None",
                     _owned(owner, "ObjectiveTurret")._lookup(Autofocus),

@@ -30,7 +30,9 @@ line, m5 §25); the script never presses a tool's own *Run*. The two Stand state
 with a real ``camera-calibration`` beside the page, as the chain's steps are (the dry-run page
 "cannot measure the camera"): ``stand-620`` a good one, on ``demo-sample`` only, and
 ``stand-failed-620`` one that fails (a 2000 µm probe), last; each says where the first line of its
-pane sits in the 620 px page (#658).
+pane sits in the 620 px page (#658). A calibration that succeeds is kept for the stand (m3 §30),
+so the server and every step of the chain keep it in ``<work>/stand-data`` (``SMC_STAND_DATA``,
+whatever the caller's environment says): the developer's own store is never written (FM-293).
 
 Exit codes: 0 every state reached, the server logged no error and stopped by
 Ctrl-C; 1 the job could not be done (no playwright, no browser, the server never
@@ -222,7 +224,10 @@ _ERROR_LINE = re.compile(r"\bERROR\b")
 #: line says ``is not connected:``, never this.
 _CLOSED_STRIP = re.compile(r"\| not connected\b")
 _TRACEBACK = "Traceback (most recent call last)"
-_DROPPED_FROM_CHILD_ENV = ("SMC_PROFILE", "SMC_PROFILES")
+#: The setting of the stand's store (``smc.plugins.kept.STAND_DATA_ENV``; the script imports
+#: nothing of ``smc`` at import, a test pins the two names equal).
+_STAND_DATA_ENV = "SMC_STAND_DATA"
+_DROPPED_FROM_CHILD_ENV = ("SMC_PROFILE", "SMC_PROFILES", _STAND_DATA_ENV)
 
 
 class RefusedStandError(Exception):
@@ -428,16 +433,25 @@ def stand_profile(name: str, profiles_dir: Path = PROFILES_DIR) -> Path:
     return path.resolve()
 
 
-def child_env(base: Mapping[str, str]) -> dict[str, str]:
-    """The environment of a child: no operator profile, UTF-8 and unbuffered output.
+def child_env(base: Mapping[str, str], stand_data: Path) -> dict[str, str]:
+    """The environment of a child: no operator profile, its own store, UTF-8 and unbuffered output.
 
     ``SMC_PROFILE`` and ``SMC_PROFILES`` would let a lab PC's own directory
     shadow the name a command takes; the encodings keep a redirected log
     readable on Windows (FM-20), and unbuffered output lets the ready line be
     seen as it is written.
+
+    A calibration that succeeds is kept in the stand's store (m3 §30), and the seeds
+    of the Stand states are real calibrations: left to the environment, each run
+    would write a ``demo-sample`` record in the developer's ``~/.smc/stand-data``, or
+    in the stand's own store where ``SMC_STAND_DATA`` is set machine-wide (FM-293, a
+    tool that runs the real code writes in the real store). So the caller's value is
+    dropped in any case (``stand_data`` is required: a caller cannot forget it) and
+    the children share the one folder, made by the first keep.
     """
     dropped = {key.upper() for key in _DROPPED_FROM_CHILD_ENV}
     env = {key: value for key, value in base.items() if key.upper() not in dropped}
+    env[_STAND_DATA_ENV] = str(stand_data)
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
@@ -2063,7 +2077,8 @@ def drive(
     page.on("pageerror", lambda exc: errors.append(f"page: {_first_line(str(exc))}"))
     page.on("console", on_console)
     try:
-        page.goto(f"http://localhost:{port}/")
+        # The bench, the expert's page; the operator's tool is at ``/`` (m5 §30 D2, #859).
+        page.goto(f"http://localhost:{port}/bench")
         page.get_by_role("button", name="STOP").wait_for(state="visible")
         page.wait_for_load_state("networkidle")
     except pw.Error as exc:
@@ -2239,7 +2254,7 @@ def _serve_and_drive(
     work: Path,
 ) -> int:
     port = free_port()
-    env = child_env(os.environ)
+    env = child_env(os.environ, work / "stand-data")
     stand = Stand(
         sys.executable,
         profile,

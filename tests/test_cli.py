@@ -556,6 +556,19 @@ def test_doctor_with_profile_prints_the_role_table() -> None:
         assert line in result.output
 
 
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
+def test_doctor_on_the_demo_says_speed_and_tolerance_not_reported() -> None:
+    # m2 §16 D8 (#838): the demo's drives have neither property, so doctor says so
+    # for each, in the words of a device that lacks one, and still exits 0.
+    result = runner.invoke(app, ["doctor", "-p", "demo"])
+
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    assert "focus Z: Speed not reported, Tolerance not reported" in lines
+    assert "xy stage XY: Speed not reported, Tolerance not reported" in lines
+
+
 DEMO_SAMPLE_TOML = Path(__file__).resolve().parents[1] / "profiles" / "demo-sample.toml"
 
 

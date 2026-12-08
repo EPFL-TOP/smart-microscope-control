@@ -28,18 +28,21 @@ from smc.hardware import Microscope
 from smc.hardware.capabilities import Autofocus, ObjectiveTurret, XYStage
 from smc.hardware.errors import (
     CoreError,
+    HardwareError,
     MicroscopeHaltedError,
     MotionStoppedError,
     SafetyRefusedError,
 )
 from smc.hardware.profile import (
+    CameraSection,
     HolderSection,
     Profile,
     RecipeSection,
     SuggestSection,
 )
-from smc.plugins import PluginRunError
+from smc.plugins import PluginRunError, load, parse_params, run_plugin
 from smc.plugins.api import PluginParams, PluginResult, RunContext
+from smc.plugins.kept import KeptRecord, keep, kept_path
 from smc.plugins.registry import GROUP
 from smc.plugins.slots import (
     CameraCalibration,
@@ -50,6 +53,7 @@ from smc.plugins.slots import (
 )
 from smc.recipes import (
     Ask,
+    AskFor,
     Connect,
     Engage,
     GoTo,
@@ -59,6 +63,7 @@ from smc.recipes import (
     Step,
     Turn,
 )
+from smc.recipes.plate_to_nis import PLATE_TO_NIS
 from smc.run import (
     RECIPE_TEXT_CHARS,
     ReadRecord,
@@ -71,7 +76,15 @@ from smc.run import (
 )
 from smc.testing import FakeCore
 from smc.ui.controller import PlatePage, RecipeLine
-from smc.ui.guide import FOCUS_MAP_NONE, RECIPE_DRY_RUN_END, KeptMap
+from smc.ui.guide import (
+    FOCUS_MAP_NONE,
+    MAP_NO_LOCKED_FRAME,
+    MAP_NOT_COPIED,
+    RECIPE_DRY_RUN_END,
+    SCAN_HALTED,
+    KeptMap,
+    tool_title,
+)
 
 WAIT_S = 10.0
 TEN = "Nikon 10X S Fluor"
@@ -116,6 +129,11 @@ class _Stub:
         how = _Stub.behaviour.get(self.name, "done")
         if how == "fail":
             raise PluginRunError(self.name, "it broke: an expert looks at it")
+        if how == "wait_then_fail":
+            # Fails after STOP was pressed, in its own words, not inside a move.
+            _Stub.started[self.name].set()
+            _Stub.release[self.name].wait(WAIT_S)
+            raise PluginRunError(self.name, "it broke: an expert looks at it")
         if how == "hold":
             # The run document is held by another program from now on (a sync client).
             HELD["on"] = True
@@ -151,7 +169,7 @@ class Scan(_Stub):
 
     def run(self, microscope: Any, params: AnyParams, ctx: RunContext) -> NoResult:
         _Stub.resumed.append(ctx.checkpoint(ScanCheckpoint) is not None)
-        if _Stub.behaviour.get(self.name) in ("wait", "fail"):
+        if _Stub.behaviour.get(self.name) in ("wait", "fail", "wait_then_fail"):
             ctx.save_checkpoint(ScanCheckpoint(fields=1))
         return super().run(microscope, params, ctx)
 
@@ -199,6 +217,8 @@ class Calibration:
 TOOLS = ("alpha", "beta", "scan", "cells")
 #: When set, ``alpha`` gets a key it does not take: its run is refused by the page's checks.
 REFUSE_ALPHA: dict[str, bool] = {"on": False}
+#: Whether the check of ``_made``'s step passes (m5 §28.10 D21).
+CHECK: dict[str, bool] = {"passes": False}
 
 
 def _alpha_pairs(facts: RecipeFacts) -> tuple[str, ...]:
@@ -331,6 +351,7 @@ def _fresh_state() -> Iterator[None]:
     _Stub.started = {name: threading.Event() for name in TOOLS}
     _Stub.release = {name: threading.Event() for name in TOOLS}
     REFUSE_ALPHA["on"] = False
+    CHECK["passes"] = False
     HELD["on"] = False
     try:
         yield
@@ -619,6 +640,29 @@ def test_live_refuses_the_click(
         assert page.join(WAIT_S)
     assert not run_doc.exists()
     assert page.status().recipe is None
+
+
+def test_a_click_on_a_halted_stand_is_refused_before_the_answer_is_written(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # A STOP is the operator's last word until Resume (D17, D20): an answer written now would
+    # stand, and *Try again* would never ask the question again (FM-169).
+    page = make_page()
+    _to_the_ask(page)
+    page.stop()
+    assert page.status().halted
+    before = run_doc.read_bytes()
+
+    outcome = _click(page)
+
+    assert outcome == f"Run the recipe: {SCAN_HALTED}"
+    assert run_doc.read_bytes() == before
+    assert not [e for e in _events(run_doc) if e.kind == "answered"]
+    assert _Stub.ran == []
+    # The halt cleared, the same click answers and goes on.
+    page.resume()
+    assert _click(page).startswith("Run the recipe: done in ")
+    assert sum(1 for e in _events(run_doc) if e.kind == "answered") == 1
 
 
 def test_a_timeline_of_another_recipe_is_the_outcome(
@@ -1005,6 +1049,200 @@ def test_a_step_stopped_in_its_scan_continues_it_past_what_it_already_made(
     assert _actions(run_doc, "map", "camera-calibration") == ["done", "done"]
 
 
+# --- a Run that runs again when its step's check refuses it (m5 §28.10 D21) ---------------
+
+REFUSED = "the check refuses what the step made"
+
+
+def _checked(facts: RecipeFacts) -> str | None:
+    """The step's own check: it reads a toggle, as ``map``'s reads the kept copy."""
+    return None if CHECK["passes"] else REFUSED
+
+
+def _made(plugin: str, *, flag: bool = True) -> Recipe:
+    """The stand, then one step of one ``Run`` of ``plugin``, closed by ``_checked``."""
+    return Recipe(
+        name="test-made",
+        version=1,
+        title="A test step whose check reads a toggle",
+        steps=(
+            RECIPE.steps[0],
+            Step(
+                "made",
+                lambda f: "The made",
+                (Run(plugin, rerun_unless_closed=flag),),
+                _checked,
+            ),
+        ),
+    )
+
+
+def _ended_texts(run_doc: Path, step: str, action: str) -> list[str | None]:
+    return [
+        e.text
+        for e in _events(run_doc)
+        if e.step == step and e.action == action and e.kind == "ended"
+    ]
+
+
+def test_a_flagged_run_the_step_made_runs_again_when_the_steps_check_still_refuses_it(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    page = make_page()
+    recipe = _made("alpha")
+    assert _click(page, recipe) == f"Run the recipe stopped at The made: {REFUSED}"
+    first = RunDocument.load(run_doc).stages["alpha"].attempt
+
+    # The check still refuses: the tool runs again, a new attempt, not "already done".
+    assert _click(page, recipe) == f"Run the recipe stopped at The made: {REFUSED}"
+
+    assert _Stub.ran == ["alpha", "alpha"]
+    assert RunDocument.load(run_doc).stages["alpha"].attempt != first
+    assert not any(
+        (text or "").endswith("already done")
+        for text in _ended_texts(run_doc, "made", "alpha")
+    )
+
+
+def test_a_flagged_run_the_step_made_is_taken_when_the_check_passes_at_the_restart(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # The renamed-copy path (D21): what the step made is taken once its check passes.
+    page = make_page()
+    recipe = _made("alpha")
+    assert _click(page, recipe) == f"Run the recipe stopped at The made: {REFUSED}"
+    CHECK["passes"] = True
+
+    assert _click(page, recipe).startswith("Run the recipe: done in ")
+
+    assert _Stub.ran == ["alpha"]
+    assert _ended_texts(run_doc, "made", "alpha")[-1] == "alpha: already done"
+    assert _of(_events(run_doc), "made")[-1] == ("ended", None, "done")
+
+
+def test_an_unflagged_run_the_step_made_is_not_run_again_after_a_failed_check(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # FM-236 unchanged for every Run without the flag: a restart never replaces what the
+    # step made, whatever its check says.
+    page = make_page()
+    recipe = _made("alpha", flag=False)
+    assert _click(page, recipe) == f"Run the recipe stopped at The made: {REFUSED}"
+
+    assert _click(page, recipe) == f"Run the recipe stopped at The made: {REFUSED}"
+
+    assert _Stub.ran == ["alpha"]
+    assert _ended_texts(run_doc, "made", "alpha")[-1] == "alpha: already done"
+
+
+def test_a_flagged_scan_runs_again_afresh(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # A done record holds no checkpoint: the scan that runs again is a new run, never a
+    # resume (D21, FM-172).
+    page = make_page()
+    recipe = _made("scan")
+    assert _click(page, recipe) == f"Run the recipe stopped at The made: {REFUSED}"
+    first = RunDocument.load(run_doc).stages["scan"].attempt
+
+    assert _click(page, recipe) == f"Run the recipe stopped at The made: {REFUSED}"
+
+    assert _Stub.ran == ["scan", "scan"]
+    assert _Stub.resumed == [False, False]
+    assert RunDocument.load(run_doc).stages["scan"].attempt != first
+    assert _ended_texts(run_doc, "made", "scan")[-1] != "Scan: already done"
+
+
+def test_a_flagged_run_the_step_did_not_make_runs_even_when_the_check_passes(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # The check is read only over a record the step made (D21): a passing check never takes a
+    # record from before the step (FM-236), so the first click runs the tool.
+    CHECK["passes"] = True
+    page = make_page()
+
+    assert _click(page, _made("alpha")).startswith("Run the recipe: done in ")
+
+    assert _Stub.ran == ["alpha"]
+    assert not any(
+        (text or "").endswith("already done")
+        for text in _ended_texts(run_doc, "made", "alpha")
+    )
+
+
+def test_a_flagged_scan_stopped_inside_is_continued_not_run_afresh(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # The flag reruns a done record only: a flagged scan stopped with a checkpoint is
+    # continued by the click after Resume, as an unflagged one is (FM-172, FM-297).
+    page = make_page()
+    _Stub.behaviour["scan"] = "wait"
+    recipe = _made("scan")
+
+    assert _stop_inside(page, recipe, "scan") == (
+        "Run the recipe stopped at The made: Scan stopped"
+    )
+    page.resume()
+    _Stub.behaviour.clear()
+    CHECK["passes"] = True
+
+    assert _click(page, recipe).startswith("Run the recipe: done in ")
+
+    assert _Stub.ran == ["scan", "scan"]
+    assert _Stub.resumed == [False, True]
+
+
+def test_the_checkpoint_guard_counts_a_flagged_run_that_will_run_again(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # FM-297: the guard asks what the run asks. A calibration the step made, which its check
+    # refuses, will run again on the click, and a stopped scan reads it: the click is
+    # refused before anything is written. Once the check passes it is not run, and the
+    # click goes on.
+    page = make_page()
+    recipe = _made("camera-calibration")
+    assert _click(page, recipe) == f"Run the recipe stopped at The made: {REFUSED}"
+    calibration = RunDocument.load(run_doc).stages["camera-calibration"]
+    then = datetime.now(timezone.utc)
+    write_stage(
+        run_doc,
+        StageRecord(
+            plugin="scan",
+            provides="scan",
+            attempt="bench",
+            status=StageStatus.stopped,
+            started_utc=then,
+            finished_utc=then,
+            profile="demo",
+            dry_run=False,
+            smc_version="0",
+            params={},
+            checkpoint={"fields": 1},
+            reads={
+                "camera-calibration": ReadRecord(
+                    plugin="camera-calibration", attempt=calibration.attempt
+                )
+            },
+        ),
+    )
+    before = run_doc.read_bytes()
+
+    outcome = _click(page, recipe)
+
+    assert outcome.startswith(
+        "Run the recipe: Camera calibration would put the checkpoint of the "
+    ), outcome
+    assert outcome.endswith(
+        "out of date: Continue the scan or Start again, on the Scan screen, first"
+    )
+    assert run_doc.read_bytes() == before
+    assert _Stub.ran == ["camera-calibration"]
+
+    CHECK["passes"] = True
+    assert _click(page, recipe).startswith("Run the recipe: done in ")
+    assert _Stub.ran == ["camera-calibration"]
+
+
 # --- the layers of pairs, the drive and the facts -----------------------------------------
 
 
@@ -1219,32 +1457,60 @@ def test_the_focus_map_fact_says_why_the_kept_map_is_not_the_registrations(
         f"scanned at {FORTY}, not at {TEN}"
     )
 
-    # The document's last scan is at the 10X and the kept copy is not it: its copy could not
-    # be written, or it had no locked frame, and the file is an older map (#777's review).
+    # The document's last scan is at the 10X and the kept copy is not it (#777's review): the
+    # words say why this scan kept none (m5 §28.10 D22), with an older copy and with none.
     last = datetime(2026, 12, 4, 10, 0, tzinfo=timezone.utc)
-    write_stage(
-        run_doc,
-        StageRecord(
-            plugin="scan",
-            provides="scan",
-            attempt="ten",
-            status=StageStatus.done,
-            started_utc=last,
-            finished_utc=last,
-            profile="demo",
-            dry_run=False,
-            smc_version="0",
-            params={},
-            result={"objective": TEN},
-        ),
+
+    def scanned(frames: list[dict[str, Any]]) -> None:
+        write_stage(
+            run_doc,
+            StageRecord(
+                plugin="scan",
+                provides="scan",
+                attempt="ten",
+                status=StageStatus.done,
+                started_utc=last,
+                finished_utc=last,
+                profile="demo",
+                dry_run=False,
+                smc_version="0",
+                params={},
+                result={"objective": TEN, "frames": frames},
+            ),
+        )
+
+    # No frame with the autofocus locked (FM-154): no map, whatever the file holds.
+    scanned([{"focus": "off"}])
+    no_lock = (
+        f"Run the recipe stopped at The probe: the scan at {TEN} took no frame with the "
+        "autofocus locked, so it is no focus map"
+    )
+    assert no_lock == (
+        f"Run the recipe stopped at The probe: {MAP_NO_LOCKED_FRAME.format(register=TEN)}"
     )
     kept["map"] = _kept(TEN, scanned_utc=last - timedelta(hours=1))
-    assert _click(page, probe) == (
-        "Run the recipe stopped at The probe: the kept focus map run.focus-map.json is "
-        f"an older scan than this run document's last scan at {TEN}, which kept no "
-        "copy: its line says why; scan the wells again with the autofocus locked"
-    )
+    assert _click(page, probe) == no_lock
+    kept["map"] = None
+    assert _click(page, probe) == no_lock
+    # A frame locked by a cell focus sweep is no point of the map either.
+    scanned([{"focus": "locked", "cell_focus": {"plane": 1}}])
+    assert _click(page, probe) == no_lock
 
+    # Locked frames, and the copy not written (FM-296): with none, and with an older copy.
+    scanned([{"focus": "locked"}])
+    not_copied = (
+        f"Run the recipe stopped at The probe: the scan at {TEN} could not be kept as "
+        "run.focus-map.json: close any program that holds that file open"
+    )
+    assert not_copied == (
+        "Run the recipe stopped at The probe: "
+        + MAP_NOT_COPIED.format(register=TEN, file="run.focus-map.json")
+    )
+    assert _click(page, probe) == not_copied
+    kept["map"] = _kept(TEN, scanned_utc=last - timedelta(hours=1))
+    assert _click(page, probe) == not_copied
+
+    # The copy is that scan: the map stands.
     kept["map"] = _kept(TEN, scanned_utc=last)
     assert _click(page, probe).startswith("Run the recipe: done in ")
 
@@ -1431,7 +1697,7 @@ def test_an_engage_that_does_not_lock_fails_with_the_one_thing_to_do(
 
     text = (
         "autofocus engage: lock the autofocus on the "
-        f"cells in B2 at {TEN} by hand, then press Run the recipe; "
+        f"cells in B2 at {TEN} by hand, then press Try again; "
         "the stand said: autofocus did not lock; it is off"
     )
     assert outcome == f"Run the recipe stopped at The lock: {text}"
@@ -1461,7 +1727,7 @@ def test_an_engage_refusal_as_long_as_the_stands_keeps_the_one_thing_to_do_under
 ) -> None:
     # The Ti2-E's refusal of an engage at an unseen offset is about 598 characters (#813):
     # with the one thing to do after it, the whole was 711 and the timeline's 600-character
-    # cut kept the refusal and lost "by hand, then press Run the recipe" (FM-205).
+    # cut kept the refusal and lost "by hand, then press Try again" (FM-205).
     said = _words_of(length)
     assert len(said) == length
 
@@ -1477,7 +1743,7 @@ def test_an_engage_refusal_as_long_as_the_stands_keeps_the_one_thing_to_do_under
 
     outcome = _click(page, ENGAGE_RECIPE)
 
-    by_hand = "by hand, then press Run the recipe"
+    by_hand = "by hand, then press Try again"
     how, kept = _engage_end(run_doc)
     assert how == "failed"
     assert len(kept) <= RECIPE_TEXT_CHARS
@@ -1492,6 +1758,67 @@ def test_an_engage_refusal_as_long_as_the_stands_keeps_the_one_thing_to_do_under
     # The strip is not cut: the stand's words are all there, after the thing to do.
     assert outcome.endswith(f"the stand said: {said}")
     assert outcome.index(by_hand) < outcome.index(said)
+
+
+def test_an_engage_hardware_error_with_a_100_character_cause_keeps_its_advice_in_the_run_document(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The layer's own text ends with its advice, which the page cannot put first (#822, m5
+    # §28.11 D25): mm.py's engage check when a search could not be switched off, with the
+    # Ti2-E's reason for an offset not seen locked and a Micro-Manager timeout as the cause.
+    cause = _words_of(100)
+    reason = (
+        "on this stand engaging drives Z to the plane the offset names "
+        "([autofocus] engage_drives_z_to_offset, m2 §12), and offset -12.3 has not been "
+        "seen locked with objective 'Nikon 10X S Fluor' since the stand was opened "
+        "(seen: none); each smc command and each Connect of the page opens the stand "
+        "anew, so a lock read by another one does not count"
+    )
+    said = (
+        f"autofocus PFS: not engaged: {reason}; it was on and searching, and it could "
+        f"not be switched off ({cause}); it may still move Z: stop() and check the "
+        f"stand, then resume()"
+    )
+
+    def engage(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+        raise HardwareError(said)
+
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2,B3")
+    monkeypatch.setattr(session_module.drive, "engage_autofocus", engage)
+
+    outcome = _click(page, ENGAGE_RECIPE)
+
+    advice = "check the stand, then press Resume"
+    whole = outcome.removeprefix("Run the recipe stopped at The lock: ")
+    # The premise: the page's text is over the timeline's bound (636 measured), and the strip,
+    # which is not cut, holds it all.
+    assert len(whole) > RECIPE_TEXT_CHARS
+    assert whole.startswith(
+        "autofocus engage: HardwareError: autofocus PFS: not engaged"
+    )
+    assert whole.endswith(f"it may still move Z: press STOP and {advice}")
+    how, kept = _engage_end(run_doc)
+    assert how == "failed"
+    assert len(kept) <= RECIPE_TEXT_CHARS
+    assert kept.startswith(
+        "autofocus engage: HardwareError: autofocus PFS: not engaged"
+    )
+    assert kept.endswith(f"it may still move Z: press STOP and {advice}")
+    assert " … " in kept
+    # The cause the advice follows stays beside it: the tail holds the whole of a 100-character
+    # cause and the advice after it (D25's 200 characters).
+    assert f"({cause}); it may still move Z" in kept
+    # The step's own end carries the same words, cut by the same writer.
+    [step_end] = [
+        e
+        for e in _events(run_doc)
+        if e.step == "lock" and e.action is None and e.kind == "ended"
+    ]
+    assert step_end.text == kept
 
 
 @pytest.mark.parametrize("stopped", [True, False], ids=["stop-pressed", "no-stop"])
@@ -1569,3 +1896,851 @@ def test_an_engage_that_locks_is_done(
 
     assert _click(page, ENGAGE_RECIPE).startswith("Run the recipe: done in ")
     assert _engage_end(run_doc) == ("done", "autofocus engage: autofocus locked")
+
+
+def test_an_engage_with_the_turret_at_another_objective_is_refused_before_it_moves(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Version 4 engages at every restart of the map (m5 §28.10 D20): an operator who turned to
+    # the 40X after a failure must not have the autofocus drive Z there (FM-12, FM-118; the
+    # adversarial review of #814).
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2")
+    engaged: list[str] = []
+
+    def engage(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+        engaged.append("engage")
+        return DriveResult("autofocus locked")
+
+    monkeypatch.setattr(session_module.drive, "engage_autofocus", engage)
+    page.session._stand().require(ObjectiveTurret).select(FORTY, confirm=True)
+
+    outcome = _click(page, ENGAGE_RECIPE)
+
+    text = (
+        f"autofocus engage: the turret reads {FORTY}, not {TEN}: turn it back to {TEN}, "
+        "then press Try again"
+    )
+    assert outcome == f"Run the recipe stopped at The lock: {text}"
+    assert _engage_end(run_doc) == ("refused", text)
+    assert engaged == []
+
+    # Turned back, the next click engages.
+    page.session._stand().require(ObjectiveTurret).select(TEN, confirm=True)
+    assert _click(page, ENGAGE_RECIPE).startswith("Run the recipe: done in ")
+    assert engaged == ["engage"]
+
+
+# --- a Run that ends waiting for the operator in one well (m5 §28.9, #804) -----------------
+
+#: The well the stub scan waits for when its record is failed: what the Run's question reads.
+WAITING: dict[str, str | None] = {"well": None}
+ASK_WELL = "Focus in {well}, then press Run the recipe."
+
+
+def _waiting_well(facts: RecipeFacts) -> str | None:
+    record = facts.document.stages.get("scan")
+    if record is None or record.status is not StageStatus.failed:
+        return None
+    return WAITING["well"]
+
+
+ASKING_RECIPE = Recipe(
+    name="test-ask-for",
+    version=1,
+    title="A test scan that asks",
+    steps=(
+        RECIPE.steps[0],
+        Step(
+            "scan",
+            lambda f: "The scan",
+            (
+                Run(
+                    "scan",
+                    asks=AskFor(
+                        "focus-well",
+                        _waiting_well,
+                        lambda f, well: ASK_WELL.format(well=well),
+                    ),
+                ),
+            ),
+            lambda f: f.unusable("scan"),
+        ),
+    ),
+)
+
+
+@pytest.fixture
+def waiting_page(make_page: Callable[..., PlatePage]) -> Iterator[PlatePage]:
+    """A connected page with a plate and two wells clicked; the stub scan fails waiting for D5."""
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2,B3")
+    _Stub.behaviour["scan"] = "fail"
+    WAITING["well"] = "D5"
+    try:
+        yield page
+    finally:
+        WAITING["well"] = None
+
+
+def _at_centre(page: PlatePage, well: str) -> None:
+    plan = holder_estimate("96-well", (0.0, 0.0), page.orientation)
+    x_um, y_um = well_geometry(plan, well).center_um
+    at = page.session._stand().require(XYStage).position_um()
+    assert (at.x_um, at.y_um) == pytest.approx((x_um, y_um), abs=1.0)
+
+
+def test_a_run_that_ends_waiting_for_a_well_drives_there_and_asks(
+    waiting_page: PlatePage, run_doc: Path
+) -> None:
+    page = waiting_page
+
+    outcome = _click(page, ASKING_RECIPE)
+
+    question = ASK_WELL.format(well="D5")
+    assert outcome == f"Run the recipe: {question}"
+    # The run's own end is written, failed, with its words; the drive's two events are named
+    # goto-well; the step's own end is not written: it waits open, as at an Ask (D7).
+    assert _of(_events(run_doc), "scan") == [
+        ("started", None, None),
+        ("started", "scan", None),
+        ("ended", "scan", "failed"),
+        ("started", "goto-well", None),
+        ("ended", "goto-well", "done"),
+        ("asked", "ask focus-well D5", None),
+    ]
+    events = _events(run_doc)
+    assert events[-1].text == question
+    assert "it broke" in next(
+        e.text for e in events if e.action == "scan" and e.kind == "ended"
+    )
+    _at_centre(page, "D5")
+    status = page.status()
+    assert status.recipe is not None
+    assert status.recipe.asking is True
+    assert status.recipe.text == f"Step 2 of 2, The scan: {question}"
+    assert status.running is None
+
+
+def test_the_answer_resumes_the_run_and_is_stamped_at_the_click(
+    waiting_page: PlatePage, run_doc: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = waiting_page
+    _click(page, ASKING_RECIPE)
+    _Stub.behaviour.clear()
+    # The worker is held until after the click returned, on a clock that never gives the same
+    # instant twice: the answer carries the one stamp taken during the click (FM-197).
+    go = threading.Event()
+    original = session_module.StandSession._recipe_steps
+
+    def held(self: PlatePage, *args: Any) -> str:
+        go.wait(WAIT_S)
+        return original(self, *args)
+
+    monkeypatch.setattr(session_module.StandSession, "_recipe_steps", held)
+    monkeypatch.setattr(session_module, "datetime", _Ticking)
+    _Ticking.given = []
+    page.run_recipe(ASKING_RECIPE)
+    during_the_click = list(_Ticking.given)
+    go.set()
+    assert page.join(WAIT_S)
+
+    outcome = page.status().outcome
+    assert outcome is not None
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    assert outcome.endswith(" min, 1 operator actions: the list for NIS-Elements")
+    events = _events(run_doc)
+    answered = next(e for e in events if e.kind == "answered")
+    assert answered.action == "ask focus-well D5"
+    assert answered.utc == during_the_click[0]
+    # The run goes on: the scan resumed from its checkpoint (D6), never afresh (FM-172).
+    assert _Stub.resumed == [False, True]
+    assert _of(events, "scan")[-4:] == [
+        ("answered", "ask focus-well D5", None),
+        ("started", "scan", None),
+        ("ended", "scan", "done"),
+        ("ended", None, "done"),
+    ]
+
+
+def test_a_second_failure_for_a_well_answered_stops_the_step_with_the_tools_words(
+    waiting_page: PlatePage, run_doc: Path
+) -> None:
+    page = waiting_page
+    _click(page, ASKING_RECIPE)
+
+    # The operator answered, and the scan refuses the answer for the same well.
+    outcome = _click(page, ASKING_RECIPE)
+
+    assert outcome == (
+        "Run the recipe stopped at The scan: Scan failed: scan: it broke: an expert "
+        "looks at it"
+    )
+    assert _of(_events(run_doc), "scan")[-4:] == [
+        ("answered", "ask focus-well D5", None),
+        ("started", "scan", None),
+        ("ended", "scan", "failed"),
+        ("ended", None, "failed"),
+    ]
+    # One drive and one question in all: the answer stands (D6).
+    events = _events(run_doc)
+    assert sum(1 for e in events if e.kind == "asked") == 1
+    assert (
+        sum(1 for e in events if e.action == "goto-well" and e.kind == "started") == 1
+    )
+    # The next click resumes the scan again, and asks nothing.
+    outcome = _click(page, ASKING_RECIPE)
+    assert outcome.startswith("Run the recipe stopped at The scan: Scan failed: ")
+    assert _Stub.resumed == [False, True, True]
+    assert sum(1 for e in _events(run_doc) if e.kind == "asked") == 1
+    # Another well the scan then waits for is asked, after its own drive.
+    WAITING["well"] = "B3"
+    assert _click(page, ASKING_RECIPE) == (
+        f"Run the recipe: {ASK_WELL.format(well='B3')}"
+    )
+    _at_centre(page, "B3")
+
+
+def test_stop_before_the_drive_to_the_asked_well_stops_the_recipe(
+    waiting_page: PlatePage, run_doc: Path
+) -> None:
+    page = waiting_page
+    _Stub.behaviour["scan"] = "wait_then_fail"
+    page.run_recipe(ASKING_RECIPE)
+    assert _Stub.started["scan"].wait(WAIT_S)
+    page.stop()
+    _Stub.release["scan"].set()
+    assert page.join(WAIT_S)
+
+    assert page.status().outcome == (
+        "Run the recipe stopped before goto-well: STOP was pressed"
+    )
+    assert _of(_events(run_doc), "scan")[-2:] == [
+        ("ended", "scan", "failed"),
+        ("ended", None, "stopped"),
+    ]
+    assert not [e for e in _events(run_doc) if e.action == "goto-well"]
+    assert not [e for e in _events(run_doc) if e.kind == "asked"]
+
+
+def test_a_drive_that_does_not_reach_the_well_stops_the_step(
+    waiting_page: PlatePage, run_doc: Path
+) -> None:
+    # A well the plate does not hold: the drive does not reach it, and the step ends as any
+    # action that did not end done does, with the drive's own words (D8); nothing is asked.
+    WAITING["well"] = "Z99"
+
+    outcome = _click(waiting_page, ASKING_RECIPE)
+
+    events = _events(run_doc)
+    drive = next(e for e in events if e.action == "goto-well" and e.kind == "ended")
+    assert drive.how != "done"
+    assert outcome == f"Run the recipe stopped at The scan: {drive.text}"
+    assert _of(events, "scan")[-3:] == [
+        ("started", "goto-well", None),
+        ("ended", "goto-well", drive.how),
+        ("ended", None, drive.how),
+    ]
+    assert not [e for e in events if e.kind == "asked"]
+    # The next click resumes the scan, and asks again after a drive (D17).
+    WAITING["well"] = "D5"
+    assert _click(waiting_page, ASKING_RECIPE) == (
+        f"Run the recipe: {ASK_WELL.format(well='D5')}"
+    )
+    assert _Stub.resumed == [False, True]
+
+
+# --- the registration objective, the map objective and a skipped Run (m5 §28.12, #846) ------
+
+#: The demo turret's third label: no magnification in its name; given a pixel size by the tests.
+LOWER = "Objective-2"
+LOWEST_WHY = "the lowest magnification with a usable kept camera calibration"
+#: The skip's text a test Run reads from the facts.
+SKIP_TEXT = "the plate is elsewhere"
+
+SKIP_RECIPE = Recipe(
+    name="test-skip",
+    version=1,
+    title="A test skip",
+    steps=(
+        RECIPE.steps[0],
+        Step(
+            "skip",
+            lambda f: "The skip",
+            (Run("alpha", skip_when=lambda f: SKIP_TEXT),),
+            lambda f: None,
+        ),
+    ),
+)
+
+#: Two turns to the registration objective in two steps: the second finds it in place.
+REGISTER_RECIPE = Recipe(
+    name="test-register",
+    version=1,
+    title="A test register turn",
+    steps=(
+        RECIPE.steps[0],
+        Step("reg", lambda f: "The turn", (Turn("register"),), lambda f: None),
+        Step("again", lambda f: "Again", (Turn("register"),), lambda f: None),
+    ),
+)
+
+
+def _three_roles(register: str | None = None) -> Profile:
+    """The test profile with a map objective (the 10X), the lower objective sized 2.5 µm, and ``register`` as the override."""
+    base = _profile()
+    return base.model_copy(
+        update={
+            "recipe": RecipeSection(
+                register_objective=register, map_objective=TEN, scan_objective=FORTY
+            ),
+            "camera": CameraSection(
+                pixel_size_um={**base.camera.pixel_size_um, LOWER: 2.5}
+            ),
+        }
+    )
+
+
+def _keep_at(
+    label: str,
+    *,
+    profile: str,
+    shape: tuple[int, int] = (512, 512),
+    days: float = 1.0,
+    pixel_size_um: float = 2.5,
+    of: str | None = None,
+) -> None:
+    """A kept camera calibration at ``label``, measured ``days`` ago, in ``$SMC_STAND_DATA``; its result is of ``of`` when given."""
+    keep(
+        KeptRecord(
+            kind="camera-calibration",
+            profile=profile,
+            objective=label,
+            measured_utc=datetime.now(timezone.utc) - timedelta(days=days),
+            run_doc=None,
+            result=CameraCalibration(
+                objective=of or label,
+                image_shape_px=shape,
+                matrix_um_per_px=((pixel_size_um, 0.0), (0.0, pixel_size_um)),
+                pixel_size_um=pixel_size_um,
+                rotation_deg=0.0,
+                mirrored=False,
+                residual_um=0.1,
+                response=0.9,
+                return_error_um=None,
+                step_um=300.0,
+            ).model_dump(mode="json"),
+        )
+    )
+
+
+@pytest.fixture
+def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The stand's store of kept measurements, in the test's own folder (m3 §30.2)."""
+    root = tmp_path / "stand-data"
+    monkeypatch.setenv("SMC_STAND_DATA", str(root))
+    return root
+
+
+def _probed(page: PlatePage) -> RecipeFacts:
+    """The facts the recipe reads, as its check reads them after the stand's step.
+
+    The check stops the recipe, so that the next probe reads the facts again.
+    """
+    seen: list[RecipeFacts] = []
+
+    def read(facts: RecipeFacts) -> str | None:
+        seen.append(facts)
+        return "probed"
+
+    assert _click(page, _probe(read)) == "Run the recipe stopped at The probe: probed"
+    return seen[-1]
+
+
+def test_a_skipped_run_ends_done_and_runs_nothing(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # m5 §28.12 D32: a Run the facts skip ends done with its title and the text, before
+    # anything else: no tool begun, nothing prepared or run, no record written (FM-236).
+    page = make_page()
+    begun: list[str] = []
+    original = session_module.StandSession._begin_tool
+
+    def counted(self: Any, name: str, event: threading.Event) -> Any:
+        begun.append(name)
+        return original(self, name, event)
+
+    monkeypatch.setattr(session_module.StandSession, "_begin_tool", counted)
+
+    assert _click(page, SKIP_RECIPE).startswith("Run the recipe: done in ")
+
+    [ended] = [e for e in _events(run_doc) if e.action == "alpha" and e.kind == "ended"]
+    assert (ended.how, ended.text) == (
+        "done",
+        f"{tool_title('alpha')}: not needed: {SKIP_TEXT}",
+    )
+    assert _Stub.ran == []
+    assert "alpha" not in begun
+    assert "alpha" not in RunDocument.load(run_doc).stages
+
+
+def test_the_register_turn_says_why_that_objective(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    store: Path,
+) -> None:
+    # m5 §28.12 D30: the turn to the registration objective ends its line with the choice's
+    # why, turned and already in place; here the rule's, from a usable kept calibration.
+    page = make_page(profile=_three_roles())
+    _keep_at(LOWER, profile=page.session._profile.microscope.name)
+
+    assert _click(page, REGISTER_RECIPE).startswith("Run the recipe: done in ")
+
+    why = f"{LOWEST_WHY} (2.5 µm per pixel)"
+    ended = [
+        (e.step, e.text)
+        for e in _events(run_doc)
+        if e.action == "turn register" and e.kind == "ended"
+    ]
+    assert ended == [
+        ("reg", f"objective set: objective {LOWER!r}; {why}"),
+        ("again", f"objective set: {LOWER} already in place; {why}"),
+    ]
+
+
+def test_the_register_turn_names_the_profiles_override(
+    make_page: Callable[..., PlatePage], run_doc: Path, store: Path
+) -> None:
+    # The override is taken whatever is kept (D27), and the line says so.
+    page = make_page(profile=_three_roles(register=LOWER))
+
+    assert _click(page, REGISTER_RECIPE).startswith("Run the recipe: done in ")
+
+    ended = [
+        e.text
+        for e in _events(run_doc)
+        if e.action == "turn register" and e.kind == "ended"
+    ]
+    assert ended == [
+        f"objective set: objective {LOWER!r}; the profile's [recipe] register_objective",
+        f"objective set: {LOWER} already in place; the profile's [recipe] "
+        "register_objective",
+    ]
+
+
+def test_the_facts_register_at_the_map_in_a_dry_run(
+    make_page: Callable[..., PlatePage], store: Path
+) -> None:
+    # m5 §28.12 D34: a dry run turns no turret, so the plate is registered at the map
+    # objective, whatever is kept or named.
+    for register in (None, LOWER):
+        page = make_page(dry_run=True, profile=_three_roles(register=register))
+        _keep_at(LOWER, profile=page.session._profile.microscope.name)
+
+        facts = _probed(page)
+
+        assert (facts.map_objective, facts.register_objective) == (TEN, TEN)
+        assert facts.register_why == session_module.REGISTER_DRY_RUN_WHY
+        assert facts.register_why == (
+            "a dry run registers at the map's objective: it turns no turret"
+        )
+        page.close()
+
+
+def test_the_facts_choose_the_lower_objective_with_a_usable_kept_calibration(
+    make_page: Callable[..., PlatePage], store: Path
+) -> None:
+    page = make_page(profile=_three_roles())
+    name = page.session._profile.microscope.name
+
+    # Nothing kept: the map objective, and the lower one named with why.
+    facts = _probed(page)
+    assert (facts.map_objective, facts.register_objective) == (TEN, TEN)
+    assert facts.register_why == (
+        f"the map's objective: {LOWER}: no camera calibration is kept there"
+    )
+
+    _keep_at(LOWER, profile=name)
+    facts = _probed(page)
+    assert facts.register_objective == LOWER
+    assert facts.register_why == f"{LOWEST_WHY} (2.5 µm per pixel)"
+
+    # A plate whose well the lower objective's field holds is passed over: 512 px at 25 µm
+    # is a field of 12800 µm, over a 96-well's well of 6400 µm (check_frame's own test).
+    _keep_at(LOWER, profile=name, pixel_size_um=25.0)
+    page.choose_plate("96-well")
+    facts = _probed(page)
+    assert facts.register_objective == TEN
+    assert facts.register_why == (
+        f"the map's objective: {LOWER}: its field of 12800 µm holds a whole well of "
+        "6400 µm"
+    )
+
+
+def test_the_facts_pass_over_a_kept_calibration_too_old(
+    make_page: Callable[..., PlatePage], store: Path, tmp_path: Path
+) -> None:
+    page = make_page(profile=_three_roles())
+    profile = page.session._profile
+    max_age = profile.kept.camera_calibration_max_age_days
+    _keep_at(LOWER, profile=profile.microscope.name, days=max_age + 1)
+
+    facts = _probed(page)
+
+    assert facts.register_objective == TEN
+    assert facts.register_why.startswith(f"the map's objective: {LOWER}: measured ")
+    assert facts.register_why.endswith(f" days ago, over {max_age:g}")
+
+    # The same record is refused by camera-calibration from_kept=true on its age: the two
+    # readers agree (m5 §28.12 D28). Refused before anything moves.
+    stand = page.session._stand()
+    stand.require(ObjectiveTurret).select(LOWER, confirm=True)
+    entry = load("camera-calibration")
+    with pytest.raises(PluginRunError, match=r"days ago, over the \d+ days"):
+        run_plugin(
+            entry.plugin,
+            stand,
+            parse_params(entry.plugin.Params, ["from_kept=true"]),
+            tmp_path / "check.json",
+            plugin_version=entry.version,
+        )
+
+
+def test_the_facts_pass_over_a_kept_calibration_of_another_frame(
+    make_page: Callable[..., PlatePage], store: Path
+) -> None:
+    page = make_page(profile=_three_roles())
+    _keep_at(LOWER, profile=page.session._profile.microscope.name, shape=(256, 256))
+    frame = page.session.plan_reading()[2]
+    assert frame == (512, 512)
+
+    facts = _probed(page)
+
+    assert facts.register_objective == TEN
+    assert facts.register_why == (
+        f"the map's objective: {LOWER}: it is of a 256 x 256 frame, the camera gives "
+        "512 x 512"
+    )
+
+
+def test_the_facts_pass_over_a_kept_record_that_cannot_be_read(
+    make_page: Callable[..., PlatePage], store: Path
+) -> None:
+    page = make_page(profile=_three_roles())
+    name = page.session._profile.microscope.name
+    path = kept_path(store, "camera-calibration", name, LOWER)
+    path.parent.mkdir(parents=True)
+    path.write_text("{", encoding="utf-8")
+
+    facts = _probed(page)
+
+    assert facts.register_objective == TEN
+    assert facts.register_why.startswith(f"the map's objective: {LOWER}: not JSON (")
+
+
+def test_engage_refuses_at_another_objective_than_the_maps(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # m5 §28.12 D33: the operator locked at the map objective; the registration objective
+    # is never where the recipe engages (FM-12, FM-118).
+    page = make_page(profile=_three_roles(register=LOWER))
+    page.choose_plate("96-well")
+    page.select_text("B2")
+    engaged: list[str] = []
+
+    def engage(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+        engaged.append("engage")
+        return DriveResult("autofocus locked")
+
+    monkeypatch.setattr(session_module.drive, "engage_autofocus", engage)
+    page.session._stand().require(ObjectiveTurret).select(LOWER, confirm=True)
+
+    outcome = _click(page, ENGAGE_RECIPE)
+
+    text = (
+        f"autofocus engage: the turret reads {LOWER}, not {TEN}: turn it back to {TEN}, "
+        "then press Try again"
+    )
+    assert outcome == f"Run the recipe stopped at The lock: {text}"
+    assert engaged == []
+
+
+def test_the_map_problem_reads_the_map_objective(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # m5 §28.12 D26: the kept map is the map objective's, whatever the registration's is.
+    page = make_page(profile=_three_roles(register=LOWER))
+    kept: dict[str, KeptMap | None] = {"map": _kept(LOWER)}
+    monkeypatch.setattr(
+        session_module.StandSession, "kept_focus_map", lambda self: kept["map"]
+    )
+
+    facts = _probed(page)
+    assert (facts.map_objective, facts.register_objective) == (TEN, LOWER)
+    assert facts.focus_map_problem == (
+        f"the kept focus map run.focus-map.json was scanned at {LOWER}, not at {TEN}"
+    )
+    kept["map"] = _kept(TEN)
+    assert _probed(page).focus_map_problem is None
+
+    # The map objective's own calibration document: none, then the 10X's.
+    assert facts.map_calibration_problem is not None
+    labels = page.session.turret_reading()[1]
+    target = page.session.calibrate_position_target(TEN, labels)
+    assert not isinstance(target, str)
+    page.session.calibrate_into(
+        target, TEN, ["from_kept=true"], preset=page.preset, page=page._hooks
+    )
+    assert page.join(WAIT_S)
+    assert _probed(page).map_calibration_problem is None
+
+
+# --- the first ask names every turn the recipe makes (FM-14, the adversarial review of #846) --
+
+#: Version 5's first ask, with its real text, then the turn to the registration objective.
+ASKED_RECIPE = Recipe(
+    name="test-asked",
+    version=1,
+    title="A test first ask",
+    steps=(
+        RECIPE.steps[0],
+        Step(
+            "plate-on",
+            lambda f: "The plate",
+            (PLATE_TO_NIS.steps[1].actions[0],),
+            lambda f: None,
+        ),
+        Step("reg", lambda f: "The turn", (Turn("register"),), lambda f: None),
+    ),
+)
+
+
+def _turned_to(run_doc: Path) -> list[str | None]:
+    return [
+        e.text
+        for e in _events(run_doc)
+        if e.action == "turn register" and e.kind == "ended"
+    ]
+
+
+def test_a_choice_the_first_ask_did_not_name_registers_at_the_map(
+    make_page: Callable[..., PlatePage], run_doc: Path, store: Path
+) -> None:
+    # The ask is posted with a 96-well chosen: the lower objective's field (512 px at 25 µm,
+    # 12800 µm) holds a well of 6400 µm, so the ask names no turn to it. The operator then
+    # chooses a 6-well, whose wells the field does not hold: the rule now chooses the lower
+    # objective, which the answer never confirmed. The turret stays off it.
+    page = make_page(profile=_three_roles())
+    _keep_at(LOWER, profile=page.session._profile.microscope.name, pixel_size_um=25.0)
+    page.choose_plate("96-well")
+    asked = _click(page, ASKED_RECIPE)
+    assert LOWER not in asked
+    assert TEN in asked
+
+    page.choose_plate("6-well")
+    assert _click(page, ASKED_RECIPE).startswith("Run the recipe: done in ")
+
+    why = session_module.REGISTER_NOT_ASKED_WHY.format(
+        label=LOWER, why=f"{LOWEST_WHY} (25 µm per pixel)"
+    )
+    [ended] = _turned_to(run_doc)
+    assert ended is not None
+    assert ended.startswith("objective set: ")
+    assert ended.endswith(f"; {why}")
+    assert page.session.turret_reading()[0] == TEN
+
+
+def test_a_choice_the_first_ask_named_is_turned_to(
+    make_page: Callable[..., PlatePage], run_doc: Path, store: Path
+) -> None:
+    # No plate when the ask is posted: the lower objective is named, and the 6-well chosen
+    # after it keeps it the choice; the turn goes there.
+    page = make_page(profile=_three_roles())
+    _keep_at(LOWER, profile=page.session._profile.microscope.name, pixel_size_um=25.0)
+    asked = _click(page, ASKED_RECIPE)
+    assert f"to {LOWER} to register the plate" in asked
+
+    page.choose_plate("6-well")
+    assert _click(page, ASKED_RECIPE).startswith("Run the recipe: done in ")
+
+    assert _turned_to(run_doc) == [
+        f"objective set: objective {LOWER!r}; {LOWEST_WHY} (25 µm per pixel)"
+    ]
+
+
+def test_a_label_is_named_only_whole() -> None:
+    assert session_module._names("turns to Objective-2 to register", "Objective-2")
+    assert session_module._names("later to Objective-2.", "Objective-2")
+    assert not session_module._names("turns to Objective-20 and", "Objective-2")
+    assert not session_module._names("turns to XObjective-2 and", "Objective-2")
+
+
+# --- every refusal of a kept calibration, as from_kept refuses it (m5 §28.12 D28) -----------
+
+
+def _with_frame(monkeypatch: pytest.MonkeyPatch, frame: tuple[int, int] | None) -> None:
+    """The camera's frame the facts read, ``frame`` instead of the fake's 512 x 512."""
+    original = session_module.StandSession.plan_reading
+
+    def reading(self: Any) -> tuple[str | None, tuple[str, ...], Any]:
+        objective, labels, _frame = original(self)
+        return objective, labels, frame
+
+    monkeypatch.setattr(session_module.StandSession, "plan_reading", reading)
+
+
+def test_a_kept_calibration_of_a_frame_not_square_is_taken_and_one_turned_is_not(
+    make_page: Callable[..., PlatePage],
+    store: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # (height, width) is compared as it is, never turned (FM-73).
+    page = make_page(profile=_three_roles())
+    name = page.session._profile.microscope.name
+    _with_frame(monkeypatch, (384, 512))
+
+    _keep_at(LOWER, profile=name, shape=(384, 512))
+    assert _probed(page).register_objective == LOWER
+
+    _keep_at(LOWER, profile=name, shape=(512, 384))
+    facts = _probed(page)
+    assert facts.register_objective == TEN
+    assert facts.register_why == (
+        f"the map's objective: {LOWER}: it is of a 512 x 384 frame, the camera gives "
+        "384 x 512"
+    )
+
+
+def test_the_facts_pass_over_a_kept_calibration_when_the_frame_cannot_be_read(
+    make_page: Callable[..., PlatePage],
+    store: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = make_page(profile=_three_roles())
+    _keep_at(LOWER, profile=page.session._profile.microscope.name)
+    _with_frame(monkeypatch, None)
+
+    facts = _probed(page)
+
+    assert facts.register_objective == TEN
+    assert facts.register_why == (
+        f"the map's objective: {LOWER}: the camera's frame could not be read"
+    )
+
+
+def _from_kept_at(page: PlatePage, tmp_path: Path) -> None:
+    """``camera-calibration from_kept=true`` at the lower objective: it must refuse."""
+    stand = page.session._stand()
+    stand.require(ObjectiveTurret).select(LOWER, confirm=True)
+    entry = load("camera-calibration")
+    run_plugin(
+        entry.plugin,
+        stand,
+        parse_params(entry.plugin.Params, ["from_kept=true"]),
+        tmp_path / "check.json",
+        plugin_version=entry.version,
+    )
+
+
+def test_the_facts_pass_over_a_kept_calibration_dated_after_the_clock(
+    make_page: Callable[..., PlatePage], store: Path, tmp_path: Path
+) -> None:
+    page = make_page(profile=_three_roles())
+    _keep_at(LOWER, profile=page.session._profile.microscope.name, days=-1.0)
+
+    facts = _probed(page)
+
+    assert facts.register_objective == TEN
+    assert facts.register_why.startswith(f"the map's objective: {LOWER}: dated ")
+    assert facts.register_why.endswith(", after this PC's clock")
+    # The two readers agree.
+    with pytest.raises(PluginRunError, match="after this PC's clock"):
+        _from_kept_at(page, tmp_path)
+
+
+def test_the_facts_pass_over_a_kept_calibration_of_another_objective(
+    make_page: Callable[..., PlatePage], store: Path, tmp_path: Path
+) -> None:
+    # A record in the lower objective's place whose result is the 10X's: copied by hand, or
+    # two labels whose file names meet on a disk that ignores case (FM-24).
+    page = make_page(profile=_three_roles())
+    name = page.session._profile.microscope.name
+    _keep_at(LOWER, profile=name, of=TEN)
+
+    facts = _probed(page)
+
+    assert facts.register_objective == TEN
+    assert facts.register_why == f"the map's objective: {LOWER}: its result is of {TEN}"
+    with pytest.raises(PluginRunError, match=f"its result is of {TEN}"):
+        _from_kept_at(page, tmp_path)
+
+
+def test_the_facts_pass_over_a_kept_result_that_does_not_validate(
+    make_page: Callable[..., PlatePage], store: Path
+) -> None:
+    page = make_page(profile=_three_roles())
+    name = page.session._profile.microscope.name
+    keep(
+        KeptRecord(
+            kind="camera-calibration",
+            profile=name,
+            objective=LOWER,
+            measured_utc=datetime.now(timezone.utc) - timedelta(days=1),
+            run_doc=None,
+            result={"objective": LOWER},
+        )
+    )
+
+    facts = _probed(page)
+
+    assert facts.register_objective == TEN
+    assert facts.register_why.startswith(f"the map's objective: {LOWER}: its result: ")
+
+
+def test_the_facts_pass_over_every_lower_objective_when_the_store_cannot_be_read(
+    make_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A relative $SMC_STAND_DATA is refused by the store (m3 §30.2): said, never guessed.
+    monkeypatch.setenv("SMC_STAND_DATA", "relative/stand-data")
+    page = make_page(profile=_three_roles())
+
+    facts = _probed(page)
+
+    assert facts.register_objective == TEN
+    assert facts.register_why.startswith(
+        f"the map's objective: {LOWER}: the stand's store cannot be read ("
+    )
+
+
+def test_the_scan_objective_is_never_the_registrations(
+    make_page: Callable[..., PlatePage], store: Path
+) -> None:
+    # D27: the candidates are the turret's labels but the scan objective's. Here the 40X is
+    # given a pixel size larger than the 10X's and a usable kept calibration: still not chosen.
+    base = _three_roles()
+    profile = base.model_copy(
+        update={
+            "camera": CameraSection(
+                pixel_size_um={TEN: 1.0, FORTY: 3.0},
+            )
+        }
+    )
+    page = make_page(profile=profile)
+    _keep_at(FORTY, profile=page.session._profile.microscope.name, pixel_size_um=3.0)
+
+    facts = _probed(page)
+
+    assert facts.register_objective == TEN
+    assert (
+        facts.register_why == "the map's objective: no lower objective has a pixel size"
+    )

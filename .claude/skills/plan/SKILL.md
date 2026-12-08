@@ -34,7 +34,9 @@ the plan, do what it unlocks (labels, dependents), and end the session.
    at the same time** every one that edits the files this plan edits (#264's
    plan missed #252's open PR on the same modules, and the branch conflicted).
    The in-flight PRs and issues are **both tracks'**: a PR of the other track
-   can edit a file this plan edits (a shared file, `pyproject.toml`).
+   can edit a file this plan edits (a shared file, `pyproject.toml`). A step
+   that this plan and another issue's plan both need is never left to the
+   merge order: see *A step two issues need has one owner* in *Rules*.
 4. **Check the paths against the issue's track** (rule 2 of ADR-0010). Once
    *Files* is drafted, run `python scripts/dev/tracks.py <every path of
    Files>`; it prints the track of each path (`.github/CODEOWNERS` is the
@@ -68,11 +70,12 @@ the plan, do what it unlocks (labels, dependents), and end the session.
    - `tests/…` (new) — what it proves
 
    ### Tests that prove it
-   - `tests/unit/test_x.py::test_behaviour_or_failure_prevented`
+   - `tests/unit/test_x.py::test_behaviour_or_failure_prevented`   ← a step that runs a scan: its stop and its resume too; a parameter: each layer it crosses (see Rules)
 
    ### Definition of done
    - [ ] the issue's acceptance criteria, made concrete
    - [ ] `ruff check . && ruff format --check . && mypy && pytest` green; CI green
+   - [ ] the PR says `Refs #N`, closes nothing; the lead closes the issue by hand at the merge   ← only for a docs issue (see Rules)
    - [ ] the PR carries the label ci: full   ← only when the failure class is platform-specific (see Rules)
    - [ ] adversarial review run for this risk level; confirmed findings fixed or deferred with a reason
    - [ ] what only the owner can run (`pytest -m hardware`, even with
@@ -110,6 +113,32 @@ the plan, do what it unlocks (labels, dependents), and end the session.
   line `- [ ] the PR carries the label ci: full` in its *Definition of done*;
   `/develop` then opens the PR with the label. There is no new field in the
   plan format: `point.py` and `/develop` read the format as it is.
+- **A step two issues need has one owner, never "whichever merges second".**
+  When this plan and another issue's plan (in flight or planned, either track)
+  each need the same wiring (a recipe line that passes `from_kept=true`, a
+  `ceiling=turn_ceiling(...)` at a `set_objective` call, `timing_line()` printed
+  by `recipe_times.py`), the plan names **one** issue that carries the step, in
+  its *Steps* and its *Decided here*, and the other plan says it does not. The
+  owner is chosen in this order: when the other issue is already merged, this
+  plan carries the step, with its test; otherwise the issue in whose code the
+  line is written carries it, with the issue that provides what the line wires
+  on its **Depends on**; when neither can wait for the other, a third small
+  issue that depends on both and carries only the step. The step has a test
+  that fails while it is missing (a document read, a call's argument), so a
+  merge order that skips it is red, not silent.
+  A plan that finds "whichever merges second" in a posted plan or note answers
+  it with a `## Note (design session, <date>)` on that issue, naming the owner.
+  Three plans of the wave of 2026-12-04 left a step to the second to merge
+  (#773 and #772: `from_kept=true`; #776 and #772: `ceiling=turn_ceiling(...)`;
+  #778 and #772: `timing_line()`): two were wired and the third was not
+  (#815, a follow-up of its own).
+- **A plan for a docs issue says how the issue closes.** An issue built on a
+  `docs/<N>-<slug>` branch (`area: docs`, as `/develop` step 13 says, and
+  `type: docs`) closes nothing at the merge (`scripts/ci/check_closing_refs.py`):
+  the plan's *Definition of done* says the PR carries `Refs #N` and that the
+  lead closes the issue by hand at the merge, and no line of the plan writes
+  `Closes #N`, *Risks* included. #742's plan said `Closes #742`; the *closing
+  references* check failed on #811 and the plan was corrected in place.
 - Do not write the implementation here. Keep the plan consistent with the
   design doc; if reality contradicts the doc, update the doc in a PR.
 - **Measured beats assumed, in plans too.** A fact the plan states about
@@ -136,6 +165,31 @@ the plan, do what it unlocks (labels, dependents), and end the session.
   `ValueError` in 2025.5.10, #23; `argparse` differed across 3.13 and
   3.14, #177). A formula the design fixes is copied from it, not re-typed
   (#21's grid size disagreed with §7.2).
+- **What a dry run does is measured before a decision rests on it.** A
+  decision, a step's text or a test that rests on a dry run turning, moving,
+  writing or reading something is checked first in the same one-off script:
+  open the demo stand with `Microscope.open(Profile.demo(), dry_run=True)` (from
+  `smc.hardware.microscope` and `smc.hardware.profile`; what the
+  `demo_microscope_dry` fixture does), make the call, read the state back, and
+  make it again with `dry_run=False` beside it. The plan says it was measured.
+  #772's D9 assumed a dry run turns the turret; measured, a dry
+  `set_objective` leaves the turret where it was, answers `reached=True` and
+  says `[dry-run] would turn to ...`, and the develop session met the
+  assumption as a plan deviation.
+- **"Tests that prove it" names the stop and the resume of a step that runs a
+  scan, and each layer a parameter crosses.** For a step that runs a scan (the
+  `scan` plugin, `cells` counting, anything through `run_chain`): a STOP during
+  it (the action ends `stopped`, the step is not written done, nothing after it
+  runs); the scan continued from its checkpoint after a stop or a failure, not
+  started again; the scan the step already made not run again, and a scan from
+  before the step run again, not taken for the step's own. For a parameter that reaches a plugin through
+  several hands (a preset, a profile, the recipe's pairs, the controller, the
+  plugin's params): one test per layer, with a different value at every layer,
+  read where the plugin receives it, so that a swapped merge or a dropped hop
+  fails it. The adversarial review of #772 found ten test gaps by mutants
+  (`resume=False`, a swapped merge, `started_utc < first`, `sorted` over the
+  clicks' order, ...), about 40 minutes after the fact: each was a test the
+  plan could have named.
 - **A plan that adds a field to `ScanParams`** names
   `tests/unit/test_preset_from_document.py` in its *Files*: the full suite
   fails until a line for the field is added there (#731).

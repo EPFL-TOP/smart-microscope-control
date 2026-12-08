@@ -411,7 +411,9 @@ def test_the_page_builds_its_panes_from_text_pane_bokeh_and_the_one_html_pane() 
     ``image_view.py`` (m5 §24.3, #631) and
     ``plate_map.py`` (m5 §24.5, #680) are the two other modules that import Panel, and what each
     takes is its own Bokeh figure: neither builds a text pane (a box's text and the map's labels
-    are canvas text, FM-139). Any other use of
+    are canvas text, FM-139). ``tool_page.py`` (m5 §30, #782) builds three HTML panes, its
+    links (the bench's, the ended screen's and the NIS list's), each from a constant or from
+    ``files_html``, and every one of its lines is a ``TextPane``. Any other use of
     ``pn.pane`` (a variable, ``getattr``, ``pn.pane.markup``) is a different list, no module of
     the package imports a Panel name another way (``from panel.pane import Str``, ``import panel
     as p``), ``Str`` is not a name anywhere else, and none builds a ``StaticText`` widget (Panel
@@ -421,6 +423,7 @@ def test_the_page_builds_its_panes_from_text_pane_bokeh_and_the_one_html_pane() 
     assert UI_FOLDER / "plate_page.py" in modules
     assert UI_FOLDER / "image_view.py" in modules
     assert UI_FOLDER / "plate_map.py" in modules
+    assert UI_FOLDER / "tool_page.py" in modules
     allowed = {
         # `pn.pane.Str._transform_object` is the one read of Panel's `Str` that builds no pane:
         # `_panel_escapes_str` asks that method what it sends (FM-283, #740).
@@ -431,6 +434,9 @@ def test_the_page_builds_its_panes_from_text_pane_bokeh_and_the_one_html_pane() 
         ],
         "image_view.py": ["pn.pane.Bokeh"],
         "plate_map.py": ["pn.pane.Bokeh"],
+        # The operator's tool (m5 §30, #782): its lines are ``TextPane``s, and its HTML panes
+        # are its three links, built from a constant and from ``files_html`` (FM-271).
+        "tool_page.py": ["pn.pane.HTML", "pn.pane.HTML", "pn.pane.HTML"],
     }
     for module in modules:
         source = module.read_text(encoding="utf-8")

@@ -434,9 +434,42 @@ class PlatePage:
 - **Its outcome** (§6.3 adds what the last drive action and a switch-off at the
   end say after it): ended by its event (`live(False)`, STOP, `close()`): `live
   ended: <n> frames in <s:.1f> s` (the rate the owner reads at a stand); a
-  frame that fails ends it: `live ended after <n> frames: <text>`; the last
-  good frame stays `frame()`. A live while the stand is halted ends at its
-  first frame with the facade's refusal, as a snap does.
+  frame that fails ends it: `live ended after <n> frames: <text>` (after the
+  tries below for a device fault); the last good frame stays `frame()`. A live
+  while the stand is halted ends at its first frame with the facade's refusal,
+  as a snap does.
+- **A snap that fails with a device fault is tried again** (#843). At the Ti2-E
+  (session 8) the lamp's error -9 (`HardwareError: camera: snapImage() failed
+  (Error in device "DiaLamp": ... (-9))`) ended live five times in about two
+  minutes, and the next snap worked; a scan already tolerates failed fields
+  (`max_failed_in_row`). `_take_frame` returns the text of a **bare**
+  `HardwareError` (what the fault translator raises for a core's `RuntimeError`)
+  as a private `str` subclass, `_DeviceFault`, so that its answer is still `Frame
+  | str`; the loop tries that failure again up to `LIVE_SNAP_RETRIES = 3` times
+  in a row, `LIVE_RETRY_WAIT_S = 0.5` apart, **both assumed** (nothing says how
+  long a fault lasts; the log of the next live at the stand does). Each failed
+  snap is one WARNING on `smc.ui.session` (`live: the snap failed after <n>
+  frames (try <k> of 3): <text>`: a frame never logs, FM-148, and a failure is at
+  most four lines in a row) and the run line reads `live: <n> frames; the camera
+  failed, trying again (<k> of 3)` until a good frame, which also starts the
+  count again. The wait is on live's event, so STOP and End live end it at once
+  (FM-83), and the next turn of the loop takes a waiting drive action as between
+  two frames: live goes on, and an action is dropped, or a switch-off run, only
+  when live ends (FM-88, FM-180). No new series (§24.4): nothing moved. The
+  fourth failure in a row ends live with `live ended after <n> frames: <text>
+  (the snap failed 4 times in a row)`. **Every other failure ends live at the
+  first one, as before**: a halt, a lock held by a hung driver (FM-15, a second
+  snap would wait as long again), a stage still moving, a missing camera, a
+  frame of the wrong shape; and a snap that fails after live was ended (End live
+  while it was in flight) ends it with that error and no count, since a retry
+  would be logged and never made. The strip is kept before the line is logged
+  (FM-62). A camera that fails every other frame is not ended by the count (a
+  good frame resets it); its log has one line per failure. **Known limits**: the
+  class is the whole test, so a configuration error that the camera role raises
+  as a bare `HardwareError` (the core's current camera is not the profile's) is
+  tried again for its 1.5 s and says `the camera failed`; and a fault that
+  outlasts 1.5 s ends live as before. The log lines are what the next session at
+  the stand reads to set the two figures.
 
 ### 5.2 How live gives way
 
@@ -10438,7 +10471,8 @@ def append_recipe_event(
 ```
 
 - A `how` on another kind than `ended`, or none on `ended`, is a `ValidationError`; so is a naive `utc`
-  (FM-125). `text` is cut to 600 characters with `…` by the writer, never refused.
+  (FM-125). `text` is cut to 600 characters by the writer, never refused: a longer one keeps its first
+  characters and its last words with ` … ` between them (§28.11, #822; until then the cut was at its end).
 - `append_recipe_event` loads the document (`load_or_new`), refuses a timeline of another recipe or version
   with `RunDocumentError(path, "this run document holds the timeline of <recipe> v<version>")`, appends, and
   writes as `write_stage` does (atomically, FM-38). It returns what it wrote.
@@ -10641,7 +10675,8 @@ On `main` `6b3f00c`, read in the code and measured with the main `.venv` on this
   drive's commanded outcome. **The one thing to do goes first** (#813): the timeline cuts an event's text at
   its end (600 characters, §28.3) and the Ti2-E's refusal of an engage at an unseen offset is about 598
   characters, so with the thing to do after it the cut kept the refusal and lost the thing to do; first, the
-  cut drops the end of the stand's words, and the strip, which is not cut, loses nothing. Not chosen: *a
+  cut drops the middle of the stand's words (§28.11 D25: the cut keeps both ends, so the layer's own advice
+  at the end of a long text survives too), and the strip, which is not cut, loses nothing. Not chosen: *a
   higher cut for an `ended` event* (a second bound beside the page's card bound of §2.4), and *the refusal's
   first sentence only* (it drops the layer's own advice from the strip, and splits free text on a full stop).
 - **D14. A dry run ends after the map** (`dry_run_ends_after="map"`): a dry-run scan writes no frame, so no
@@ -10857,6 +10892,469 @@ FM-205 (the question's length, and the scan's refusal with the thing to do first
 
 **Not verified (for the owner)**: at the Ti2-E, a sparse well at the 40×: the question, the drive to the well,
 the operator's focus, and the well's frames in focus.
+
+### 28.10 A restart of the focus map's step (#814)
+
+Fixed by #814's plan (design session, 2026-12-07). Two ways a restart of version 3's `map` step left the operator
+with no way through the recipe's button: a 10× scan that ended `done` and kept no map, and a 10× scan stopped by
+STOP. Version 4 locks the autofocus at the head of `map` (so the `lock-register` step goes into it), and lets a
+`Run` that the step's own check refused run again on the next click. The same rule ends the first item of #800
+(`calibrate-register` refused by its check on a record the step made).
+
+#### 28.10.1 What is known (2026-12-07, planning #814)
+
+On `main` `3746026`, read in the code and measured on `demo-sample` with a throwaway test beside
+`tests/test_recipe_demo.py` (B2 and B3 clicked, the operator's lock at the 10×, the version-3 recipe):
+
+- **A `done` map scan with no kept copy blocks every click** (measured). With `write_atomically` refusing the
+  copy (`PermissionError`, FM-296), the step ends `failed` on `No focus map kept yet: …`; the cause taken away, the
+  next click answers `Field layout: already done`, `Scan: already done` and fails on the same words: `_made_by_step`
+  takes the step's own `done` records (FM-236) and the check refuses the same facts again. The way out was a scan
+  from the bench. A scan with no `locked` frame (FM-154) is the same: `_keep_focus_map` keeps nothing and says
+  nothing, and the step's text told the operator to scan from the bench.
+- **A map scan stopped by STOP leaves the autofocus off** (measured: `engaged False, locked False` after STOP;
+  `Microscope.stop()` switches it off before the stages, m2 §13). The record is `stopped` with a checkpoint. A
+  click before *Resume* is refused with `Scan: Press Resume (top right) first: the stand is halted.`; after
+  *Resume*, the resumed scan refuses: `autofocus=required, and the autofocus is off: engage PFS on the stand and
+  let it lock on the sample before the scan`. A lock by hand then lets the next click continue the scan.
+- **A STOP does not forget the offsets seen locked** (read in the code: the backend's `_seen` grows on a lock read
+  and drops only an offset that drove Z out of bounds; `stop()` and `resume()` do not touch it). So the layer's
+  engage after a STOP and a *Resume* is accepted at the offset the operator locked at `focus-register`, with no
+  operator action.
+- **A resumed scan switches the autofocus off before its first well too** (read in the code: `_switch_off_at_wall`
+  runs at the head of every well group, the first group of a resume included): a lock made in the first well clicked
+  never crosses a wall into the well the scan continues in (FM-223).
+- **Every other step's check is its slot's usability**, which `_made_by_step` already requires of a record it
+  takes, except three: `calibrate-register` (the objective), `map` (the kept copy) and `scan` (the cells, which
+  run again on their own path when they did not end; the 40× scan is not run again for them).
+- **The prototype, measured** (version 4 as below, the flag read in `_recipe_scan` only): the stopped map scan
+  continues on the click after *Resume* with no lock by hand, and the click before *Resume* stops at `map` on
+  `Go to failed: the microscope was stopped; press Resume to continue`; the scan whose copy was refused is scanned
+  again on the next click, a new attempt, and the recipe goes on to the ask at the 40×. Of the recipe's tests
+  (`test_recipe_*.py`, `test_plate_page_recipe*.py`), the eight that failed name `lock-register`, the fifteen
+  steps (`Step 1 of 15` included), `map`'s two actions or `asks` as `Run`'s last field; ruff and mypy passed.
+
+#### 28.10.2 Decisions
+
+- **D20. Version 4 of `PLATE_TO_NIS`: `map` locks before it scans.** `map`'s actions are `GoTo()`, `Engage()`,
+  `Run("scan-plan", _map_pairs)`, `Run("scan", _map_scan_pairs, rerun_unless_closed=True)`; the `lock-register`
+  step goes. Fourteen steps: `stand`, `plate-on`, `register-objective`, `focus-register`, `calibrate-register`,
+  `register`, `map`, `scan-objective`, `focus-scan`, `calibrate-scan`, `lay-out`, `scan`, `results`, `export`. A
+  restart of `map` runs again from its `GoTo` (D6): the stage goes to the first well clicked and the layer locks
+  there at the offset the operator's lock made seen, whatever left the autofocus off (a STOP, a failed check, a
+  lock lost in the wells); a scan the step had begun then resumes under that lock (FM-172), and the scan switches
+  it off before its first well (FM-223). An engage refused or not locked ends `map` with D13's words, unchanged;
+  the step's title is `map`'s. `NO_LOCK` and `_locked` go; `RecipeFacts.autofocus_locked` stays (a recipe's check
+  may read it; none does in version 4).
+  - Not chosen: *keep `lock-register` and add `GoTo`, `Engage` to `map` as well*: two locks in a row on every
+    run, and two steps that end on the same lock.
+  - Not chosen: *run `lock-register` again when `map` restarts after a STOP*: a restart that reaches back into the
+    step before is not D6's (a step restarts from its own first action), and the recipe stays data (D1).
+  - Not chosen: *an `Engage` with no `GoTo`*: after a STOP the stage stands where the scan stopped, between two
+    wells as likely as in one, and a lock over a wall follows its reference to another plane (FM-223).
+  - Not chosen: *the scan engages on a resume by itself*: `autofocus=required` is the operator's promise that the
+    lock is on, checked before the first move (m3 §5.7); the recipe holds the place where the lock was made.
+- **D21. A `Run` may run again when its step's own check refuses what it made.** `Run.rerun_unless_closed`
+  (default `False`): a record the step made (`_made_by_step`) is taken only when `step.closed` passes on the facts
+  read before the action; otherwise the plugin runs again, a new attempt (a `done` record has no checkpoint, so
+  nothing is resumed and nothing reachable is discarded, FM-172). It is set on two `Run`s: `map`'s scan, and
+  `calibrate-register`'s `camera-calibration` (#800, item 1: a calibration of another objective than
+  `<register>`, after the turret was turned during the 10×'s focus, is measured again once the turret is back).
+  The checkpoint guard (`_recipe_drops_a_checkpoint`, FM-236) applies the same rule as the run: a `Run` that will
+  run again is the tool the recipe goes on with (FM-297).
+  - A check that passes at the restart takes the record and runs nothing: a copy of the map put in place by hand
+    (the temporary beside the file, renamed as the scan's line says) closes the step on the next click.
+  - Not chosen: *every `Run` runs again after a failed check*: the 40× scan's check fails on `cells`, and a
+    restart would scan the wells again for a count. Every other step's check is its slot's usability (28.10.1),
+    which a record taken already passes, so the flag would change nothing there.
+  - Not chosen: *keep the map again from the run document* (a second copy, with no scan): it does nothing for a
+    scan with no locked frame, and the copy would be of a document the timeline has written to since.
+- **D22. The `map` step's failure says what the next click does.** The facts' `focus_map_problem`, when the run
+  document's last scan is `done` at `<register>` and the kept copy is not that scan (none, or an older one):
+  `MAP_NO_LOCKED_FRAME` when the scan holds no frame that names the plate's bottom (`_holds_a_locked_frame`,
+  FM-154), else `MAP_NOT_COPIED` (FM-296); they replace version 3's `older scan` text and, in these two cases,
+  `FOCUS_MAP_NONE` (whose words send the operator to the bench). The step's `closed` (`_mapped`, not a dry run)
+  ends every problem with `MAP_AGAIN`. Measured with the Ti2-E's `2-Plan Fluor 10x` and `B12`: at most 189
+  characters, 250 with the strip's prefix (`Run the recipe stopped at The focus map at 2-Plan Fluor 10x:` and a
+  space), under the timeline's cut of 600 (§28.3).
+- **D23. A click on a halted stand** is unchanged in kind: `map` stops at its `GoTo` with the layer's words in the
+  page's (`Go to failed: the microscope was stopped; press Resume to continue`, measured), and the click after
+  *Resume* runs the step again from its `GoTo`.
+- **D24. A timeline of version 1, 2 or 3 is another recipe's** (D15): a document whose recipe stopped in version 3
+  is finished on the bench, or the recipe starts again in a new run document.
+
+#### 28.10.3 Interface
+
+`smc/recipes/shape.py`:
+
+```python
+@dataclass(frozen=True, slots=True)
+class Run:  # gains, last
+    # m5 §28.10 D21: a record the step made is taken only when the step's check passes
+    rerun_unless_closed: bool = False
+```
+
+`smc/recipes/plate_to_nis.py`: `version=4`; the fourteen steps of D20; `calibrate-register`'s
+`Run("camera-calibration", _from_kept, rerun_unless_closed=True)`; `NO_LOCK` and `_locked` removed;
+
+```python
+MAP_AGAIN = (
+    "press Run the recipe to lock the autofocus in {well} and scan the wells again"
+)
+```
+
+and `_mapped(facts)`: in a dry run `facts.unusable("scan")` (unchanged); else `None` when
+`facts.focus_map_problem` is `None`, otherwise the problem without a final full stop, a semicolon, a space and
+`MAP_AGAIN.format(well=_well(facts))`.
+
+`smc/ui/guide.py`, beside `FOCUS_MAP_NONE`:
+
+```python
+MAP_NO_LOCKED_FRAME = "the scan at {register} took no frame with the autofocus locked, so it is no focus map"
+MAP_NOT_COPIED = (
+    "the scan at {register} could not be kept as {file}: close any program that holds "
+    "that file open"
+)
+```
+
+`smc/ui/session.py`'s `StandSession`:
+
+- `_focus_map_problem(register, doc)`, in this order: `last = doc.provider("scan")`, `ours` when `last` is
+  `done` and its result's `objective` is `register`; `ours` and not `_holds_a_locked_frame(last)` gives
+  `MAP_NO_LOCKED_FRAME`; no kept copy gives `MAP_NOT_COPIED` when `ours`, else `FOCUS_MAP_NONE`; a copy with a
+  `problem`, or of another objective, gives version 3's texts; `ours` and a copy whose `scanned_utc` is not
+  `last.finished_utc` gives `MAP_NOT_COPIED`; else `None`. `{register}` is `register` or `the registration
+  objective`, `{file}` is `self.focus_map_path.name`.
+- `_keeps_what_it_made(plugin, step, action, facts, timeline) -> bool`: `_made_by_step(plugin, step.key,
+  timeline)`, and, for an `action` with `rerun_unless_closed`, `facts` is not `None` and `step.closed(facts)` is
+  `None`. `_recipe_run` asks it in place of `_made_by_step` for the plugin; `_recipe_scan` (which now takes the
+  `facts`) for the scan, `cells` keeping `_made_by_step`; `_recipe_drops_a_checkpoint` for each `Run`'s plugin of
+  the start step, with the facts read once (`_recipe_facts()`, a `str` read as `None`: the tool will run) and only
+  when that step holds a `Run` with the flag.
+
+#### 28.10.4 Tests
+
+- `tests/unit/test_recipe_plate_to_nis.py` (edit): `version == 4`; the fourteen keys in order; `map`'s actions
+  (`GoTo`, `Engage`, the two `Run`s, only the scan flagged); the two flagged `Run`s of the whole recipe;
+  `_mapped` ends a problem with `MAP_AGAIN` for the first well clicked and reads `scan` in a dry run; the lengths of
+  D22.
+- `tests/unit/test_recipe_shape.py` (edit): `rerun_unless_closed` is `Run`'s last field and `False` by default.
+- `tests/unit/test_plate_page_recipe.py` (edit, stub plugins): a flagged `Run` the step made is run again when the
+  step's check still refuses it, and taken when the check passes at the restart; an unflagged one is taken; a
+  flagged scan runs again afresh (`resume=False`); the checkpoint guard refuses a click whose flagged `Run` will run
+  again over a stage it would put out of date, and lets it pass when the check passes; the facts' texts of D22.
+- `tests/unit/test_plate_page_recipe_view.py` (edit): `Step 1 of 14`.
+- `tests/test_recipe_demo.py` (edit): version 4 and fourteen steps in the walk; the operator who did not lock
+  stops at `map`; the dry run's steps; a map scan whose copy is refused, then allowed: the next click scans again
+  (a new attempt) and reaches the ask at the 40×, with the kept map that attempt's; a STOP in the map scan's second
+  well: the click before *Resume* says to press it, the click after it continues the scan with no lock by hand and
+  reaches the ask at the 40×, every frame of the kept map `locked`.
+
+**Failure modes**: FM-12, FM-64, FM-70, FM-118 (the engage in the first well, where the operator locked), FM-154,
+FM-172, FM-205, FM-223, FM-236, FM-296, FM-297, and a new entry for the shape both issues share: a restart that
+takes what the step made when the step's own check refused it.
+
+#### 28.10.5 What this does not do
+
+- It does not decide whether a restart that runs a `Run` again asks first: the next click is the operator's.
+- It does not word `calibrate-register`'s check (#800), make the button wait for *Resume*, or keep the cause of a
+  copy not written in the run document (the scan's line holds it, the timeline's `ended` of the scan too).
+
+**Not verified (for the owner)**: at the Ti2-E, a STOP in the map's 10× scan, *Resume* and the next click: the lock
+in the first well clicked at the operator's offset, and the scan continued under it.
+
+### 28.11 The timeline's cut keeps both ends of a long text (#822)
+
+Fixed by #822's plan (`/feature` session, 2026-12-07). #820 put the engage's own next action first, so the
+timeline's cut at the end of a text (§28.3) no longer loses it. A text that is the layer's own and ends with its
+one thing to do cannot be put first by the page, and the cut dropped exactly that.
+
+#### 28.11.1 What is known (2026-12-07, on `main` `c88d660`)
+
+- **The engage check's `HardwareError` loses its advice** (measured with the layer's own template, `mm.py`'s
+  `autofocus <label>: not engaged: <reason>; it was on and searching, and it could not be switched off
+  (<cause>); it may still move Z: stop() and check the stand, then resume()`, the Ti2-E's reason for an
+  offset not seen locked of 440 characters, `_one_line`, and `_recipe_engage`'s prefix
+  `autofocus engage: HardwareError:` in front): 536 characters with no cause, 596 with a cause of 60,
+  **636 with a cause of 100** (a Micro-Manager timeout), 696 with 160. The page says its tail
+  `; it may still move Z: press STOP and check the stand, then press Resume`; the old cut kept the first 599
+  characters and dropped it from the run document, while the strip, which is not cut, showed it. The longest
+  advice that `page_words` says is 95 characters (`_LAYER_PHRASES`).
+- **Nothing reads an event's `text` but people and the scrub** (read in `src/smc/recipes`, `src/smc/ui`,
+  `src/smc/data`, `scripts/dev`): `recipe_times.py` reads stamps, kinds, steps and `how`. A hardware session
+  reads the texts in the run document.
+- **The scrub finds a path only where it starts** (`smc.data.scrub`, FM-259): `_INSIDE` takes a POSIX path at a
+  `/` that does not follow a word character, so `ab/alice/run1/x.json` is left alone. An end cut keeps a prefix,
+  which always starts a path where the path started; a tail that opens inside a path component would not.
+
+#### 28.11.2 Decisions
+
+- **D25. The cut keeps both ends.** A text of at most `RECIPE_TEXT_CHARS` (600) is kept as it is. A longer
+  one is cut to `<head> … <tail>`:
+  - `tail` is the last `RECIPE_TEXT_TAIL_CHARS` (200) characters **from the first word that starts in them**:
+    the fragment of a word that the window opens in is left out (a path that starts in the removed middle and
+    continues in the tail would otherwise open with a piece the scrub does not find, and leave an account name in
+    a run document that goes to the lab's share and a collaborator's laptop);
+  - `head` is the first `RECIPE_TEXT_CHARS - 3 - RECIPE_TEXT_TAIL_CHARS` (397) characters, the blank at its
+    end taken off; the marker is a blank, an ellipsis and a blank, so that the head's last word and the tail's
+    first never join into one token;
+  - the whole is at most 600 characters. A text with no blank in its last 200 characters (one long path) has no
+    tail worth keeping: it is cut at its end, `text[:599] + "…"`, as before.
+  - 200 for the tail because the longest advice is 95 characters and the cause it follows about 100; 397 for
+    the head because it holds the one thing to do that D13 puts first (about 130 characters) and the start of
+    the layer's words. The marker is the cut's only visible trace in the run document, and the strip is not cut.
+  - Not chosen: *a second bound for `ended` events* (D13's reason, and every text a plugin writes would grow the
+    run document that the share and the scrub carry), *a tail of the last sentence* (it splits free text on a full
+    stop), and *the page putting the advice first* (it cannot: the text is the layer's own).
+- **No `SCHEMA_VERSION` bump**: no field changes, and a document written with the old cut loads as it did.
+
+#### 28.11.3 Interface
+
+`smc/run/document.py` (and `smc.run`, which exports the constant):
+
+```python
+RECIPE_TEXT_TAIL_CHARS = 200
+
+
+def _cut_text(text: str) -> str: ...
+```
+
+`append_recipe_event` puts the event's text on one line and passes it through `_cut_text`; nothing else of §28.3
+changes.
+
+#### 28.11.4 Tests
+
+- `tests/unit/test_run_document.py` (edit): a text over the bound keeps its first 397 characters and its last
+  words, holds ` … `, and is at most 600 (601, 700 and 5000 characters); one of exactly 600 is not cut; the tail
+  starts at a word; a text with no blank in its last 200 is cut at its end.
+- `tests/unit/test_dataset_scrub.py` (edit): a path that the tail's window starts inside leaves no account name
+  after `append_recipe_event` and `scrub_document`.
+- `tests/unit/test_plate_page_recipe.py` (edit): the engage's `HardwareError` with a cause of 100 characters
+  keeps `check the stand, then press Resume` in the event of the action and in the step's, and the strip is whole.
+- `tests/test_dev_recipe_times.py` (edit): a timeline with a cut text is read as before.
+
+**Failure modes**: FM-205 (its *Open* line is closed here), FM-38, FM-107, FM-259.
+
+#### 28.11.5 What this does not do
+
+- It does not change the card's, the strip's or any plugin's bound, or the order of the engage's words (D13).
+- It does not read a run document of a real stand: the cut was checked on the layer's template, not on a text a
+  stand wrote.
+
+### 28.12 The plate registered at the stand's lowest-magnification objective (#846)
+
+Fixed by #846's plan (design session, 2026-12-07). The owner (2026-12-07): the Ti2-E has a 4×, so the plate could
+be registered there, faster and with a longer arc of each wall in a frame; but the procedure must work on any
+stand, and not every stand has a 4×. Version 5 registers at **the lowest-magnification objective on the turret that
+has a pixel size and a usable kept camera calibration**, unless the profile names one; the map and the operator's
+focus and lock stay at the objective they are at today. Nothing in the recipe names a magnification. `plate-walls`
+needs no change for it (m3 §17.10).
+
+#### 28.12.1 What is known (2026-12-07, planning #846)
+
+On `main` `a136aea`, read in the code, and measured on `demo-sample` where it says so:
+
+- **Version 4 ties three things to `register_objective`**: the turn and the operator's focus and lock
+  (`focus-register`), the run document's camera calibration (`calibrate-register`, checked by
+  `_calibrated_at_register`) and the map (`_map_pairs`, `_focus_map_problem`'s "was scanned at X, not at Y",
+  `_recipe_engage`'s "the turret reads X, not Y"). A registration at another objective than the map's moves only
+  the first two.
+- **`plate-walls` reads the objective in place and the run document's `camera-calibration`** and refuses a
+  calibration of another objective (`check_calibration`); it touches no Z, switches the autofocus off when it is
+  on and records `PlateResult.focus_z_um` only when it did not (m3 §17.9, §29.4). Measured on `demo-sample`, the
+  demo turret's `Objective-2` given 2.5 µm in `[camera.pixel_size_um]` (the 10× reads 1.0 µm, the demo
+  configuration's own size): `camera-calibration` there measured 2.500 µm and kept it, `from_kept=true` reused it,
+  and `plate-walls` from the holder's estimate registered the plate in 24 frames, 0.89 s (m3 §17.10.1).
+- **A turn keeps the operator's plane** (m2 §15 D3): Z goes back to the Z before the turn plus the stand's own
+  step, +8.7 µm from the Ti2-E's 10× to its 4× (session 3, without a plate). A turn switches the autofocus off
+  (FM-12). The layer remembers the offsets seen locked **per objective** for the session (`_seen`, keyed by the
+  objective): measured on `demo-sample`, a lock at the 10×, a turn to `Objective-2` and back, and the layer's
+  engage locks again with no operator action.
+- **The map's `scan-plan` at another objective than the plate's looks for that objective's own calibration**:
+  `plan_calibration` (controller.py) offers `calibrations/position-<n>.json` when `objective != plate.objective`
+  (`calibration_goes_to_a_document`, guide.py), for a plate registered from walls. Without that document the tool
+  falls back to the profile's pixel size, rotation 0, and says so in `assumed` (read in the code): on the Ti2-E,
+  whose camera is turned 178°, every field of the map would be placed wrong. So a registration at another
+  objective needs the map's calibration in that document, as `calibrate-scan` makes the 40×'s.
+- **The plate's positions at another objective are its own, unshifted, when the offsets are not measured**
+  (`plate_for_objective`, m3 §18): a line in `assumed`, never a refusal. The Ti2-E has no `[objectives]` entry
+  today; version 4 already uses the 10×'s plate at the 40× so.
+- **The 40×'s turn ceiling is inert in the recipe already** (`turn_ceiling`, m2 §15 D7): version 4's plate holds
+  no `focus_z_um` (the operator's lock was on when `plate-walls` ran), and a plate of the 4× is not the 40×'s
+  `[focus_plane]` reference. The 40×'s start is checked against the map (`start_plane_on_map`, m3 §21).
+- **The Ti2-E's profile** has a measured pixel size for `1-Plan Fluor 4x` (2.739 µm, session 3), no condenser
+  position for it (a turn there leaves the condenser where it is), no offsets, no `[focus_plane]` entry, and no
+  kept calibration at the 4× (session 8 kept the 10×'s and the 40×'s).
+- **The demo turret has no 4×**: `Nikon 40X Plan Fluor ELWD`, `Nikon 10X S Fluor`, `Objective-2`,
+  `Nikon 20X Plan Fluor ELWD`, `Objective-4`, `Objective-5`; `demo-sample.toml` gives sizes to the 10× and the 40×
+  only.
+
+#### 28.12.2 Decisions
+
+- **D26. Three roles: `register`, `map`, `scan`.** The operator's focus and lock, the map and the map's calibration
+  are the **map objective**'s (today's `register_objective`); the walls are the **registration objective**'s; the
+  scan is the scan objective's. On a stand where the two first are the same objective, version 5 runs the plugins,
+  the turns and the operator's stops of version 4, in the same order.
+- **D27. The registration objective is chosen by a rule, and a profile may name it.** `[recipe]
+  register_objective`, when named, is used as it is ("the profile's [recipe] register_objective"). Otherwise
+  `choose_register_objective` (pure, 28.12.3) takes, among the turret's labels other than the scan objective's
+  whose profile pixel size is **larger** than the map objective's (a lower magnification, by the measured sizes of
+  `[camera.pixel_size_um]`, never by a name), those that are **eligible**, and of them the one whose kept
+  calibration's measured pixel size is the largest (ties: the turret's order). None eligible, or the map objective
+  with no pixel size in the profile: the map objective. Eligible:
+  - a **usable kept camera calibration** at that label (D28);
+  - a field that does not hold a whole well of the plate chosen: `max(fov_of(kept matrix, kept shape))` under the
+    well's diameter (`useq.WellPlate.from_str(plate).well_size[0] × 1000`), `check_frame`'s own test, so that the
+    rule never chooses an objective `plate-walls` would refuse. No plate chosen yet: not tested.
+  - Not chosen: *the lowest magnification by the label's name* ("4x"): the owner's "nothing names a
+    magnification"; a label is a turret's text, the pixel size a measurement.
+  - Not chosen: *any objective with a pixel size, the calibration measured by the recipe*: a measurement at the 4×
+    needs a field an expert chooses (m3 §30), and a stand whose 4× was never calibrated would stop at the first run.
+    The kept calibration is the gate: until an expert keeps one at the 4×, the Ti2-E registers at the 10×.
+- **D28. "Usable" is what `from_kept` would accept before its check on the plate** (m3 §30.5 steps 1 to 3): the
+  record reads (`read_kept`, no `KeptError`), validates as a `CameraCalibration` of that objective, is of the
+  camera's frame shape and is no older than `[kept] camera_calibration_max_age_days`. Each refusal is a short
+  reason the choice names (D30). The check on the plate is not run here: it moves the stage.
+- **D29. The profile.** `[recipe]` gains `map_objective`; `register_objective` becomes the override. A profile
+  written before version 5 (`register_objective` and `scan_objective`, no `map_objective`) runs as version 4: its
+  map objective is its `register_objective`, and naming it is an override. `nikon-ti2.toml` and `demo-sample.toml`
+  name `map_objective` and `scan_objective` and no `register_objective`. Validation: no blank label;
+  `scan_objective` named if and only if one of the two others is; the scan objective differs from both;
+  `register_objective` equal to `map_objective` is allowed (an expert's way to keep version 4's registration).
+- **D30. The choice is said where the turret turns for it.** The `Turn("register")`'s outcome line ends with the
+  choice's `why`: `the lowest magnification with a usable kept camera calibration (2.739 µm per pixel)`; `the
+  map's objective: 1-Plan Fluor 4x: no camera calibration is kept there`; `the profile's [recipe]
+  register_objective`. The register step's title names the objective: `The plate registered at <register>`.
+- **D31. Version 5 of `PLATE_TO_NIS`, sixteen steps**: `stand`, `plate-on`, `map-objective` (`Turn("map")`),
+  `focus-map` (`GoTo`, the ask), `calibrate-map` (`camera-calibration` from kept into the objective's document,
+  skipped when the registration objective is the map's), `register-objective` (`Turn("register")`),
+  `calibrate-register` (unchanged: from kept into the run document, `rerun_unless_closed`), `register`
+  (`plate-walls`), `map` (`Turn("map")`, `GoTo`, `Engage`, the `scan-plan` at the map objective, the scan),
+  `scan-objective`, `focus-scan`, `calibrate-scan`, `lay-out`, `scan`, `results`, `export`.
+  - The map's calibration is made **before** the turn to the registration objective, at the operator's focus in
+    the first well clicked, where `calibrate-register` checks today's on the plate.
+  - `map` turns back first: a restart of `map` (D20) after anything that left another objective in place turns to
+    the map objective, then goes to the first well and locks. A turn in place does nothing (§28.3).
+  - The first ask confirms every turn (FM-14) and names them: `the recipe then turns to <map> and later to <scan>`
+    when the two first are one objective (version 4's words), `the recipe then turns to <map>, to <register> to
+    register the plate, back to <map> and later to <scan>` otherwise.
+  - Not chosen: *register first, then the focus at the map objective*: the walls need a focus, so the operator
+    would focus twice, once at each objective; and the turn carries the operator's plane to the registration
+    objective (28.12.1), whose depth of field is the larger.
+- **D32. A `Run` may be skipped by the facts.** `Run.skip_when: Callable[[RecipeFacts], str | None] | None`: a
+  text, and the action ends `done` with `<tool title>: not needed: <text>`, nothing run, nothing prepared; `None`,
+  and it runs. Only `calibrate-map`'s `Run` has one: `not needed: the plate is registered at <map>, whose
+  calibration the registration measures`. `calibrate-map`'s check is `None` when the two objectives are one, else
+  the map objective's document as `calibrate-scan`'s check reads the scan objective's.
+  - Not chosen: *a step-level condition*: `next_position` and the timeline's summary would have a step with no
+    events to read; an action that ends `done` is what every reader already reads.
+  - Not chosen: *a second recipe for stands with a lower objective*: the choice is the stand's state (a kept
+    calibration), not its kind, and a profile would have to say which recipe runs.
+- **D33. The registration objective and the autofocus.** No autofocus is used there: the turn switched it off
+  (FM-12), and `plate-walls` finds it off, so the plate records its Z (`focus_z_um`) under the registration
+  objective. The operator's lock is the map objective's, taken again by `map`'s `Engage` at the offset the layer
+  saw locked there (28.12.1). Whether a stand's autofocus works at its lowest objective is not asked.
+- **D34. A dry run registers at the map objective.** A dry run turns no turret (§28.10's `_in_place`), and
+  `plate-registration` measures nothing; the facts' registration objective is the map's, and the turn's line says
+  `a dry run registers at the map's objective: it turns no turret`. The dry run ends after `map`, as before.
+- **D35. What a stand needs before its lower objective is used** (the issue's last criterion). The rule waits for
+  the first; the others are said here and checked at the stand:
+  1. **A camera calibration at that objective, kept**: `smc run camera-calibration` there, on a field with cells
+     or texture an expert chooses (m3 §30); the Ti2-E's 4× was measured at a 900 µm step in session 3 (residual
+     0.894 µm) and not kept since. Without it, D27 chooses the map objective.
+  2. **A pixel size in `[camera.pixel_size_um]`**: the Ti2-E has the 4×'s (2.739 µm).
+  3. **The condenser's position for it** in `[condenser] for_objective`: the Ti2-E names none for the 4×, so a turn
+     there leaves the condenser at the 10×'s `2-Ph1`. Not a gate of the rule (a stand may have no condenser); the
+     owner reads the 4×'s position at the stand and writes it before the first registration there.
+  4. **The offsets to the map and the scan objectives** (`objective-offsets`, m3 §20): not measured; without them
+     the map's and the scan's positions are the registration's, with the `assumed` line (as the 10×'s are at the
+     40× today). The map's fields at the 10× are 1.3 mm wide; an offset of tens of µm moves them by that.
+  5. **The autofocus**: not used at that objective (D33). The walls are imaged at the plane the turn carries from
+     the operator's focus at the map objective; whether they are found there is the stand's measure (the 4×'s
+     depth of field, about 33 µm by λ/NA² at NA 0.13, is nominal, not measured).
+- **D36. A timeline of version 4 is another recipe's** (D15, D24).
+
+#### 28.12.3 Interface
+
+`smc/hardware/profile.py`:
+
+```python
+class RecipeSection(_Section):
+    register_objective: str | None = None  # the override (D27, D29)
+    map_objective: str | None = None
+    scan_objective: str | None = None
+
+    @property
+    def map_label(self) -> str | None:
+        """``map_objective``, else ``register_objective`` (D29)."""
+```
+
+`smc/recipes/register_objective.py` (new, pure: `smc.plugins.slots`, `smc.plugins.geometry`, the standard
+library):
+
+```python
+@dataclass(frozen=True, slots=True)
+class ObjectiveCandidate:
+    label: str
+    profile_pixel_size_um: float | None  # [camera.pixel_size_um]; None: no entry
+    kept: CameraCalibration | None  # the usable kept calibration there (D28), else None
+    kept_problem: str | None  # why none is usable; None when ``kept`` is set
+
+
+@dataclass(frozen=True, slots=True)
+class RegisterChoice:
+    label: str
+    why: str  # D30's words
+
+
+def choose_register_objective(
+    candidates: Sequence[ObjectiveCandidate],  # turret order, no scan objective
+    *,
+    map_objective: str,
+    override: str | None,
+    well_diameter_um: float | None,  # None: no plate chosen
+) -> RegisterChoice: ...
+```
+
+`smc/recipes/shape.py`: `ObjectiveRole = Literal["register", "map", "scan"]`; `RecipeFacts` gains
+`map_objective: str | None`, `register_why: str = ""` and `map_calibration_problem: str | None = None`
+(`register_objective` is the chosen one); `Run` gains, last, `skip_when: Callable[[RecipeFacts], str | None] |
+None = None`.
+
+`smc/recipes/plate_to_nis.py`: `version=5`, D31's steps; `ASK_FOCUS_MAP` (version 4's `ASK_FOCUS_REGISTER`, its
+`{register}` now `{map}`) replaces `ASK_FOCUS_REGISTER`; `ASK_PLATE_ON` takes `{turns}` (D31);
+`NO_RECIPE_OBJECTIVES` names `map_objective and scan_objective`; `_map_pairs` uses the map objective.
+
+`smc/ui/session.py`: `_recipe_facts` builds the candidates (D28) when the stand is connected and not in dry run
+(otherwise the override or the map objective, D34) and calls `choose_register_objective`; `_recipe_turn` takes the
+`map` role and ends the register turn's line with the `why`; `_recipe_engage` and `_focus_map_problem` read the map
+objective; `_scan_calibration_problem` becomes `_objective_calibration_problem(label)`, for the map and the scan;
+`_recipe_run` honours `skip_when` before anything else.
+
+#### 28.12.4 Tests
+
+- `tests/unit/test_register_objective.py` (new): each branch of D27 and D30 on candidates built by hand.
+- `tests/unit/test_profile_recipe.py` (edit): D29's validation and `map_label`.
+- `tests/unit/test_recipe_plate_to_nis.py`, `tests/unit/test_recipe_shape.py`, `tests/unit/test_plate_page_recipe.py`
+  (edit): version 5, the sixteen keys, `skip_when`, the facts.
+- `tests/test_recipe_demo.py` (edit): the walk on `demo-sample` as it is (no lower objective: version 4's plugins,
+  turns and stops), and a walk with `Objective-2` at 2.5 µm and its kept calibration (registered there, mapped and
+  scanned at the 10× and the 40×).
+- `tests/test_plate_walls_magnification_demo.py` (new): m3 §17.10.3.
+
+**Failure modes**: FM-12, FM-14, FM-118, FM-124, FM-154, FM-207 (no offset is inferred from the registration's Z),
+FM-223, FM-236.
+
+#### 28.12.5 What this does not do
+
+- It does not measure, keep or check a calibration at the lower objective by itself (D27), name the 4×'s condenser
+  position, or measure the offsets (D35).
+- It does not focus at the registration objective or move Z for the walls (m3 §17.9 D2).
+- It does not change the 40×'s focus or its first plane (#760, #840).
+
+**Not verified (for the owner)**: at the Ti2-E, once a 4× calibration is kept and its condenser position written:
+the registration's time and residual at the 4× against the 10× on the same plate, whether the 4×'s walls are found
+at the plane the turn carries from the operator's focus, and the map's fields at the 10× from a plate of the 4×.
 
 ## 29. The stand session out of the page's controller (#780)
 
@@ -11201,5 +11699,270 @@ No state changes. The PNGs taken on the branch are read against `main`'s, state 
   blocks, the captures, `goto()`'s checks and the choice of a plan's calibration stay the bench's, and
   the session reaches them through hooks.
 - It changes no text, no plugin and no run document.
-- It does not decide how the tool follows a plate that another page turned (#782).
+- It does not decide how the tool follows a plate that another page turned (#782; §30 D2: the tool and the bench
+  share one page model).
 - It does not change how `run_recipe` behaves; #800's fixes come after it, in the session.
+
+## 30. The operator's tool at `/` (#782)
+
+Fixed by #782's plan (design session with the owner, 2026-12-08). ADR-0012 gives the operator one page with one
+path: the recipe's steps in order, each asking one thing, from the plate on the stage to the list for NIS, with
+the bench beside it in the same process. After Ti2-E session 8 the owner asked for **the smallest tool first**:
+"a simple page dedicated to this procedure, scan and NIS export, so that users can start without my help, and
+what they use works every time; then we make it more and more complex" (#836, translated). This section fixes
+the framework, the server of the two routes, the tool's screens and their one button, what the bench loses, the
+next plate (#858) and the tool's `/ui-check` states (#859). The stitched wells, the cells by class, the route's
+controls and *Back* come after the tool has served at a stand.
+
+### 30.1 What is known (2026-12-08, planning #782)
+
+On `main` `59e3d35`, read in the code and measured with the main `.venv` (Panel 1.10.0, Bokeh 3.10.1).
+
+- **The spike (#781, merged as #824)** built the plate and registration screens in Panel and in NiceGUI 4.1.0
+  over `PlatePage.over(StandSession)`. Live: 9.7 frames per s and 17 % process CPU in Panel, 9.8 and 22 % in
+  NiceGUI. Panel reuses `PlateMap` and `ImageView` (double-click framing, *Whole plate*, zoom, scale bar) and
+  adds nothing over `smc[ui]`; NiceGUI rewrote the map and the image in 123 lines without those, adds 38
+  distributions and needs Python 3.11 or later. Composing a screen took about as many lines in both
+  (`ToolView` 145 and 137). NiceGUI looked cleaner unstyled; Panel's look came from the spike's choices
+  (`pn.pane.Str` text, the bench's map with its toolbar and empty colour bar).
+- **Two routes in one Panel server**, measured: `pn.serve({"": a, "bench": b}, address="localhost",
+  threaded=True, ...)` answers 200 at `/` and at `/bench`, each with its own Bokeh document. Mounting the
+  Panel bench beside a NiceGUI server in one process was not measured by the spike.
+- **Two page models over one session**, measured: with `bench, tool = PlatePage.over(s), PlatePage.over(s)`,
+  `tool.choose_plate(...)` cleared the drive answer that the bench had said (`say_goto("", None)` in
+  `choose_plate`), and the two pages held two plates (`96-well` and `384-well`). The review of #810 found the
+  same, and that a turn renames the captures of the page that started it only (`_BenchHooks.follow`).
+- **The server**: `plate_page.serve(page, *, port)` calls `pn.serve({"": lambda: build(page)}, ...,
+  extra_patterns=[(r"/run-files/(.*)", RunFileHandler, {"page": page})])` and prints `serving the plate page
+  on http://localhost:{port}/ — Ctrl-C stops it`. `scripts/dev/ui_snap.py` waits for the substring
+  `serving the plate page` (`SERVING_LINE`) and opens `http://localhost:{port}/` (its line 2080);
+  `tests/unit/test_plate_page_ctrl_c.py` pulls a session from `/`.
+- **The bench's temporary button** (§28 D11): `PlatePageView.recipe_button` and `recipe_text`
+  (`plate_page.py` near 1310), `on_run_recipe`, and `_draw_recipe`, which disables the button while anything
+  runs and draws `status().recipe.text`. Only `tests/unit/test_plate_page_recipe_view.py` touches the widgets.
+- **The asks' words**: `ASK_FOCUS_REGISTER`, `ASK_FOCUS_SCAN` and `ASK_FOCUS_LEFT_OUT` end with "end Live,
+  then press Run the recipe"; once the bench's button is gone, no button of that name exists.
+- **Live is an activity** named `live`: a recipe's click is refused while it goes (§5.2), and its end is not
+  immediate (`LIVE_FINISH_TIMEOUT_S` is 120 s, the bound of a Live that will not end).
+- **One run document per process**: `smc ui --run-doc` is required, and the service note changes it with
+  `nssm set` and a restart. The recipe resumes from the document's timeline, so a finished document runs
+  nothing (`done: <file>; a new plate needs a new run document`).
+- **A dry run** ends the recipe after `map` (`PLATE_TO_NIS.dry_run_ends_after`), with a line that says why.
+- **Where the recipe stands** is pure: `next_position(recipe, timeline)` and `pending_ask(recipe, timeline)`
+  (`smc.recipes.shape`); a step's end is a `RecipeEvent` with `kind="ended"`, `action=None` and its `how`.
+
+### 30.2 Decisions
+
+- **D1. Panel** (the owner, 2026-12-08, from #781's Report). One framework, no new dependency, the bench's
+  map and image reused; the tool's look is its own (D9). ADR-0006's *Technology* is unchanged. The tool's view
+  is `smc.ui.tool_page`, and its pure part, tested without Panel, is `smc.ui.tool`. `spikes/tool/` and its
+  per-file-ignores line in `pyproject.toml` are deleted by #782.
+- **D2. One page model for both routes** (the owner, 2026-12-08). The tool at `/` and the bench at `/bench`
+  are two views of **the same `PlatePage`**: one plate, one selection, one orientation, one set of captures and
+  one preset. The bench opened after a failure on the tool shows the tool's plate and wells, over the same run
+  document, so the expert rescues without clicking anything again; an expert's clicks at the bench change
+  what the tool's next press reads, which is what the bench is for. This replaces, for the tool, §29 D3's "each
+  with its own plate and wells"; `PageHooks` stays a per-call argument for a notebook (#632). Because one model
+  is served, the review notes of #810 on two models (a turn followed by the other page, the drive line cleared
+  by the other page) do not arise. They are decided when a second model is served over one session, and so are
+  `NO_PAGE`'s orientation, the session's `the page is closed` and a raising `follow` hook (#632's).
+- **D3. The server keeps its signature.** `serve(page, *, port)` serves `{"": tool_page.build(page),
+  "bench": build(page)}` and `/run-files/` as today. It imports `smc.ui.tool_page` inside the function, as the
+  CLI imports `smc.ui.plate_page`, because `tool_page` imports `plate_page`. It prints `serving the plate page
+  on http://localhost:{port}/bench and the operator's tool on http://localhost:{port}/ — Ctrl-C stops it`:
+  the substring that `ui_snap.py` waits for is kept. `smc ui`, its options and its shutdown are unchanged.
+- **D4. Five screens, chosen from where the recipe stands**, by the pure `tool_state` (30.3), in this order:
+  1. `going`: the recipe runs (`status().running == "Run the recipe"`, the activity's name `RUN_THE_RECIPE`).
+  2. `done`: `next_position` is `None`, or in a dry run the step `dry_run_ends_after` has ended `done`.
+  3. `ended`: the next step's last step event (`action=None`) is an `ended` whose `how` is not `done`, or
+     it is a `started` and nothing runs (a process that ended in the middle of the step), and there is no
+     pending ask.
+  4. `plate`: the next step is `stand` or `plate-on`.
+  5. `focus`: a pending ask other than `plate-on` (`focus-register`, `focus-scan`, `focus-well`).
+
+  Any other position is `ended`: a step after an ask that did not start yet happens only between a click and
+  the worker's first stamp, and then `going` holds. The tool never offers a step that is not next (ADR-0012,
+  skip not); *Back* is not in this version (the owner, 2026-12-08). What each screen shows:
+
+  | Screen | Shows |
+  |---|---|
+  | `plate` | the ask (or, stand closed, one line `Connect the stand to begin`); the plate (`Select` of `useq`'s registry, the page's plate first); the map, large, a tap toggles a well; the wells line; *Clear the wells*; the button |
+  | `focus` | the ask; the live frame, large (`ImageView`, height 520 px); *Live*, *End Live*; *Z +10*, *Z +1*, *Z -1*, *Z -10*; *Lock the autofocus* at `focus-register` only (its ask names the lock); the map, small, with the stage's cross; the button |
+  | `going` | the recipe's line (`status().recipe.text`); the map, small, with the cross; no button (STOP is the header's) |
+  | `ended` | the step's title; the outcome (`status().outcome`, the action's own words, which name the next action); the button; the link *Open the bench* to `/bench`, in a new tab |
+  | `done` | the recipe's done line; the NIS file as a `/run-files/` link when it lies in the run folder (`files_html`'s rule); #858 adds *Start a new plate* |
+
+- **D5. One button, its label from the screen**: the stand closed: `Connect the stand`; `plate`: `The plate
+  is on: go on`; `focus`: `In focus: go on`; `ended`: `Try again`; `going` and `done`: no button. Every press
+  is `page.run_recipe()`: the recipe's own `Connect` connects, an answer is stamped at the press (§28 D7), and
+  `Try again` resumes the step from its first action that is not an `Ask` (§28 D6), a scan from its checkpoint.
+  Another activity running disables it with the line `<name> is running`, except Live on `focus` (D6). The
+  handler reads the state again on the server before it acts (FM-169).
+- **D6. The tool ends Live for the operator.** A press on `focus` while Live goes calls `page.live(False)`,
+  shows `Ending Live, then going on`, and the view runs the recipe at the first tick at which
+  `status().running` is `None`, once (a second press while it waits does nothing more). The asks lose "end
+  Live, then" and say "then go on" for "then press Run the recipe" (`ASK_FOCUS_REGISTER`, `ASK_FOCUS_SCAN`,
+  `ASK_FOCUS_LEFT_OUT`); the recipe's version is unchanged (the steps and actions are).
+- **D7. The bench loses its button and keeps the line.** `recipe_button`, `on_run_recipe` and the button's half
+  of `_draw_recipe` go; `recipe_text` stays in the bench's header, where the expert sees where the tool's recipe
+  stands. `RUN_THE_RECIPE` stays: it is the activity's name and the strip's prefix. `docs/ui/plate-page.md`'s
+  *Run the recipe* section says the recipe runs from the tool at `/`.
+- **D8. The tool's header**, always on screen (ADR-0006 principle 4): the strip (`plate_page.status_line`),
+  STOP, and a link `Bench (experts)` to `/bench` in a new tab. The strip and STOP are the bench's: STOP is
+  `page.stop()`.
+- **D9. The tool's look**: text in `pn.pane.Markdown` (the page's font), never `pn.pane.Str`; the one button
+  `button_type="primary"` and wide; the map without Bokeh's toolbar and colour bar, through a new
+  `PlateMap(..., tools_visible=False)` (the bench's default `True` changes nothing of the bench). The frame keeps
+  its title, scale bar and zoom: they serve the focus.
+- **D10. The next plate (#858).** `next_run_doc(current, today)` names `<runs>/plate-<YYYY-MM-DD>-<n>/run.json`,
+  where `<runs>` is the folder of `current`, or its parent when `current`'s folder is itself a `plate-...`
+  folder, and `<n>` the smallest from 1 whose folder does not exist. `StandSession.new_run(run_doc)` switches
+  the session to it with the stand still connected and the activity's per-document state cleared, and is
+  refused while an activity runs or when the path exists. `PlatePage.new_plate()` calls it, then re-reads its
+  view state from the new document as `_attach` does, keeping the plate and the declared orientation (§16 D4:
+  the next plate is likely put down the way the last one was). The done screen gets *Start a new plate*; the
+  session's done line says `start a new plate on the operator's tool` for `a new plate needs a new run
+  document`. #858's plan fixes the rest (what "per-document state" lists, `/run-files/` read at request time).
+- **D11. `/ui-check`.** #782 re-points the bench's seventeen states to `/bench` (`ui_snap.py`'s URL, the
+  skill's Chrome note). The tool's states are #859's: `tool-closed`, `tool-wells` (B5 and C5 clicked),
+  `tool-focus` (Live on at `focus-register`) and `tool-dry-end` (the dry run's end after `map`) at 1280 × 800,
+  and `tool-closed-short` at 1280 × 620.
+- **D12. The stand's failures of session 8 do not hold the build** (the owner, 2026-12-08). #838, #839, #840
+  and #829 live in the plugins, the hardware layer and the recipe; the page is built and tested on the demo
+  stand now. The tool's first walk at the Ti2-E (#733's second round) waits for those the owner decides to
+  fix; one left unfixed stays an ask that the operator does by hand, in the ask's words.
+
+### 30.3 Interface
+
+`smc/ui/tool.py` (pure: no Panel, no Bokeh; imports `smc.recipes.shape`, `smc.run.document` and
+`smc.ui.guide`'s `RUN_THE_RECIPE`, the activity's name):
+
+```python
+ToolScreen = Literal["plate", "focus", "going", "ended", "done"]
+
+LABEL_CONNECT: Final = "Connect the stand"
+LABEL_PLATE_ON: Final = "The plate is on: go on"
+LABEL_FOCUSED: Final = "In focus: go on"
+LABEL_TRY_AGAIN: Final = "Try again"
+ENDING_LIVE: Final = "Ending Live, then going on"
+CONNECT_FIRST: Final = "Connect the stand to begin"
+BENCH_LINK: Final = "Bench (experts)"
+OPEN_THE_BENCH: Final = "Open the bench"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolState:
+    screen: ToolScreen
+    step: str | None  # the next step's key; None when done
+    ask: str | None  # the pending ask's key, else None
+    label: str | None  # the one button's label; None: no button
+    blocked: str = ""  # why the button is disabled now; "" when it is not
+
+
+def tool_state(
+    recipe: Recipe,
+    timeline: RecipeTimeline | None,
+    *,
+    connected: bool,
+    dry_run: bool,
+    running: str | None,  # status().running
+) -> ToolState: ...
+```
+
+`blocked` is `f"{running} is running"` when an activity other than the recipe runs, and `""` for `live` on
+`focus` (D6). `tool_state` reads only its arguments; the view reads the timeline from `page.session.document()`.
+
+`smc/ui/tool_page.py` (Panel; imports `smc.ui.plate_page` for `status_line`, `TICK_MS` and `FRAME_TICK_MS`,
+`smc.ui.plate_map` and `smc.ui.image_view`):
+
+```python
+class ToolView:
+    """One browser session's view of the operator's tool over the server's one page (D2)."""
+
+    layout: pn.viewable.Viewable
+
+    def __init__(self, page: PlatePage) -> None: ...
+
+    # TICK_MS: the header, the screen, the button, the lines, the cross; the press held for Live (D6)
+    def tick(self) -> None: ...
+
+    # FRAME_TICK_MS: the live frame on `focus`
+    def frame_tick(self) -> None: ...
+
+    def on_button(self) -> None: ...
+
+    # the large map: toggles the well under the tap
+    def on_tap(self, event: Any) -> None: ...
+
+
+# one ToolView and two periodic callbacks, as plate_page.build
+def build(page: PlatePage) -> pn.viewable.Viewable: ...
+```
+
+`smc/ui/plate_map.py`: `PlateMap.__init__(self, *, height_px: int = 360, title_visible: bool = True,
+tools_visible: bool = True)`; `False` sets the figure's `toolbar_location` to `None` and hides the colour bar.
+
+`smc/ui/plate_page.py`: `serve(page, *, port)` as D3; `PlatePageView` without `recipe_button` and
+`on_run_recipe` (D7).
+
+#858's interface (D10):
+
+```python
+# smc/run/next_plate.py (pure)
+def next_run_doc(current: Path, today: date) -> Path: ...
+
+
+# smc/ui/session.py
+class StandSession:
+    # RuntimeError while an activity runs; ValueError when the path exists
+    def new_run(self, run_doc: Path) -> None: ...
+
+
+# smc/ui/controller.py
+class PlatePage:
+    # returns the new run document
+    def new_plate(self) -> Path: ...
+```
+
+### 30.4 Tests
+
+- `tests/unit/test_tool_state.py`: each rule of D4 and D5 on timelines built by hand (no stand), the order of
+  the rules included (`going` over an `ended` step; `done` in a dry run after `map`; a `started` step with
+  nothing running is `ended`), `blocked` for another activity and not for Live on `focus`, and the module
+  imports with `panel` and `bokeh` barred (subprocess).
+- `tests/unit/test_tool_page.py` (Panel, the `demo_microscope` stand by the session's opener, as
+  `spikes/tool/test_spike_panel.py`): a tap toggles a well; the first press connects and shows the plate's
+  ask; Live draws a frame; a press on `focus` with Live on ends Live and runs the recipe once; a refused step
+  shows `ended` with its outcome, `Try again` and the bench link; a second `ToolView` draws the first's
+  selection (FM-151); a well clicked on the tool is selected on the bench's view of the same page (D2); a
+  disabled button's handler does nothing (FM-169).
+- `tests/test_tool_demo.py` (`demo-sample`, as `tests/test_recipe_demo.py`): the recipe from the tool's
+  button to `done`; a STOP during the scan step shows `ended` with `stopped`, and `Try again` continues the scan
+  from its checkpoint (the scan's record is not started again) and reaches `done`; the tool's run reaches the
+  same records as `test_recipe_demo.py`'s.
+- Changed by #782, each as a deliberate change of behaviour: `tests/unit/test_plate_page.py`'s serve tests (the
+  two routes, the line), `tests/unit/test_plate_page_ctrl_c.py` (`/bench`),
+  `tests/unit/test_plate_page_recipe_view.py` (no button, the line kept), `tests/unit/test_recipe_plate_to_nis.py`
+  (the asks' words), `tests/test_dev_ui_snap.py` if a fixture names the URL.
+
+### 30.5 Docs
+
+- `docs/ui/tool.md` (new): the operator's page, written for a user at the stand: open the address, the five
+  screens, the button, STOP, what to do when a step ends (`Try again`, then the bench, then the expert).
+- `docs/ui/service.md`: the two addresses. `docs/ui/plate-page.md`: the bench is at `/bench`; the *Run the
+  recipe* section (D7).
+
+### 30.6 Failure modes
+
+- FM-151: one model for every tab and both routes; a second `ToolView` draws what the first changed.
+- FM-146: the session and the page are the server's; a tab closed ends nothing.
+- FM-169: every handler reads the state on the server before it acts.
+- FM-14: the turns stay the recipe's, confirmed by the first ask (§28 D5); the tool adds no turn.
+- FM-98: the view's handlers turn an exception into the line, keeping its text only.
+
+### 30.7 What this does not do
+
+- No stitched wells, cells by class, route controls or *Back*; no second recipe.
+- No second page model over one session (D2), and no `smc tool` process.
+- No change of a plugin or of the recipe's steps; the asks' words only (D6).
+- The bench's guided screens stay until the tool has served at a hardware session (ADR-0012).

@@ -49,7 +49,11 @@ harm.
   field's (``FieldRefused``); a stage that did not arrive, a fault, a stop and a soft
   limit end the run, because no other field cures them (FM-222). The stage stays on the
   field that calibrated and comes back to the start when none did, and only when the
-  search ended normally (FM-88).
+  search ended normally (FM-88). **A field the measurement accepted and labelled weak is
+  passed over too** (m3 §32.10, #841): one only the second look read, one whose X and Y
+  scales are more than 1 % apart, one whose return could not be checked, judged by
+  ``weak_field`` on what ``_measure_here`` returned. ``_measure_here`` itself is not
+  changed, so a plain run, which is the operator's own field, keeps a second-look read.
 * **Nothing is written to the layer or the profile.** The camera has no setter
   and a stage that changed the stand's configuration would be hidden state; the
   scan plan picks this slot by objective and frame shape, and a WARNING names
@@ -111,11 +115,14 @@ from smc.plugins.camera_calibration.search import (
     half_diagonal_um,
     reach_um,
     stop_sentence,
+    weak_field,
 )
 from smc.plugins.errors import PluginRunError
 from smc.plugins.kept import (
+    STAND_DATA_ENV,
     KeptError,
     KeptRecord,
+    StandDataError,
     keep,
     kept_label,
     kept_path,
@@ -138,6 +145,7 @@ __all__ = [
     "calibration_dated",
     "calibration_from",
     "measured_of_a_reuse",
+    "precision_reasons_of",
 ]
 
 #: A step this fraction of the smaller side (in pixels) or more may have wrapped
@@ -711,10 +719,14 @@ def _search(
     always finishes, so a search ends within ``max_s`` plus one attempt. **Only a
     ``FieldRefused`` goes on to the next field**: a stage that did not arrive, a fault,
     a stop and the layer's own refusal (a soft limit, FM-64) end the run, because no
-    other field cures them. A field that calibrates ends the search with the stage
-    left on it, where the cells were last seen; one that found nothing brings the
-    stage back to where it began, and only when it ended normally (FM-88): after a
-    stop or a fault a WARNING says where the stage is, and no move is sent.
+    other field cures them. A measurement that went through is passed over too, as a
+    ``FieldRefused`` the search raises itself, when ``weak_field`` says it is weak: a
+    second-look read, X and Y scales further apart than the bound, a return that could
+    not be checked (§32.10); a result that none of these touches is kept. A field that
+    calibrates ends the search with the stage left on it, where the cells were last
+    seen; one that found nothing brings the stage back to where it began, and only
+    when it ended normally (FM-88): after a stop or a fault a WARNING says where the
+    stage is, and no move is sent.
 
     ``attempt`` is the measurement on the field the stage is on, given a ``progress``
     hook; it is a function so that the reuse's check can run the same loop (§32.9).
@@ -758,7 +770,19 @@ def _search(
                 )
                 ctx.wait_s(settle_s)
             try:
-                calibrated = attempt(progress)
+                measured = attempt(progress)
+                # The measurement went through; whether a search keeps it is the
+                # search's judgement, on what the measurement returned (m3 §32.10).
+                # The seam is the one line the measurement appends only for a second
+                # look, and the return's own number: not its locals.
+                weak = weak_field(
+                    matrix_um_per_px=measured.matrix_um_per_px,
+                    read_away=_BLIND_RETURN_LINE in measured.assumed,
+                    return_checked=measured.return_error_um is not None,
+                )
+                if weak is not None:
+                    raise FieldRefused(name, weak.reason, why=weak.why)
+                calibrated = measured
             except FieldRefused as refused:
                 passed.append((here.x_um, here.y_um, refused.why))
                 # A field passed over is routine, not a warning: its text is the
@@ -887,19 +911,69 @@ def _move_between_fields(
     return landed
 
 
+def precision_reasons_of(calibration: CameraCalibration) -> tuple[str, ...]:
+    """Why ``calibration`` fits poorly, one text per reason; none for a measurement that fits (m3 §30.9).
+
+    The judgement ``_measure_here`` writes as the precision line, made again from the
+    result's own numbers by the very function it uses (``precision_reasons``), so
+    that the line and the decision to keep the calibration for the stand cannot
+    differ. The ``Fit`` is rebuilt with no notes: a calibration that exists is a
+    trustworthy fit.
+    """
+    fitted = Fit(
+        matrix_um_per_px=calibration.matrix_um_per_px,
+        pixel_size_um=calibration.pixel_size_um,
+        rotation_deg=calibration.rotation_deg,
+        mirrored=calibration.mirrored,
+        residual_um=calibration.residual_um,
+        notes=(),
+    )
+    return precision_reasons(fitted, calibration.step_um, calibration.image_shape_px)
+
+
+#: The last ``assumed`` line of a measurement that fits poorly: the store is not read
+#: and not written, so the calibration kept before, if any, is as it was (86 characters,
+#: no angle bracket, FM-205).
+_NOT_KEPT_POOR_FIT_LINE = (
+    "not kept for the stand: it fits poorly, so the calibration kept before, if any, "
+    "stands"
+)
+
+
 def _kept_for_the_stand(
     microscope: Microscope, ctx: RunContext, measured: CameraCalibration
 ) -> CameraCalibration:
     """``measured``, once kept as the stand's latest calibration at its objective (m3 §30.5).
 
+    A measurement that fits poorly is not offered to the store (#793, m3 §30.9): the
+    store keeps the latest record only, so a quick probe of a short step would
+    replace a good calibration, and the next ``from_kept`` would be refused as too
+    short to check. It is judged first, before any access to the store, from the
+    measurement's own numbers (``precision_reasons_of``): the precision line it
+    already carries stays first, and a last line says that the calibration kept
+    before, if any, stands.
+
     A failed keep never fails the measurement (FM-34, FM-108): the calibration is the
     run's result, and the stage already moved for it. A WARNING names the store's
     file and the error, and the result says, in its last ``assumed`` line, that a
     ``from_kept`` will not find it. A home the OS cannot name (``Path.home()`` raises
-    ``RuntimeError``) and a profile with an empty name (the record refuses it) are
-    such failures too.
+    ``RuntimeError``), a relative ``SMC_STAND_DATA`` (``StandDataError``) and a
+    profile with an empty name (the record refuses it) are such failures too.
     """
     name = CameraCalibrationPlugin.name
+    reasons = precision_reasons_of(measured)
+    if reasons:
+        ctx.logger.info(
+            "the camera calibration was not kept for the stand: it fits poorly (%s)",
+            "; ".join(reasons),
+        )
+        # Through validation, never `model_copy`, which skips it.
+        return CameraCalibration.model_validate(
+            {
+                **measured.model_dump(),
+                "assumed": [*measured.assumed, _NOT_KEPT_POOR_FIT_LINE],
+            }
+        )
     profile = microscope.profile.microscope.name
     where = "the stand's store"
     try:
@@ -923,6 +997,10 @@ def _kept_for_the_stand(
             with suppress(OSError):
                 exc.kept.unlink()
         why = (exc.strerror if isinstance(exc, OSError) else None) or type(exc).__name__
+        if isinstance(exc, StandDataError):
+            # The setting named, not the class: the line is read by the operator. The
+            # WARNING below keeps the error's own text, with the value as typed.
+            why = f"{STAND_DATA_ENV} is a relative path"
         # The OS's words, never the error's own text: an OSError spells its file
         # with repr(), which doubles every backslash of a Windows path (FM-288).
         detail = (
@@ -1456,9 +1534,23 @@ def _reuse_kept(
     record: KeptRecord | None = None
     root: Path | None = None
     # A service whose account has no home folder (Path.home() raises) and no
-    # SMC_STAND_DATA has no store: a refusal that names the setting, not a fault.
-    with suppress(RuntimeError):
+    # SMC_STAND_DATA has no store: a refusal that names the setting, not a fault. So
+    # has a relative one (#793), a different folder for each process.
+    relative: StandDataError | None = None
+    try:
         root = stand_data_root()
+    except StandDataError as exc:  # before RuntimeError, which it is
+        relative = exc
+    except RuntimeError:
+        pass
+    if relative is not None:
+        # The refusal cuts the value to the strip's width (FM-205); the WARNING has it whole.
+        ctx.logger.warning("the stand's store cannot be used: %s", relative)
+        raise PluginRunError(
+            name,
+            f'the stand\'s store is the relative path "{_cut(relative.value, 40)}": '
+            "set SMC_STAND_DATA to a full path and run again",
+        )
     if root is None:
         raise PluginRunError(
             name,
@@ -1495,6 +1587,10 @@ def _reuse_kept(
         # A hand-edited step would be sent as an absolute move no jog guard covers
         # (FM-121): a measurement never keeps one over the largest probe.
         problem = f"its step of {kept.step_um:g} µm is over {_MAX_STEP_UM:g} µm"
+    elif kept is not None:
+        # A hand-edited matrix that maps no move to a shift: judged here, before
+        # anything moves and in a dry run too, and not as a probe "too short" (#793).
+        problem = _matrix_problem(kept)
     if problem is not None or kept is None or record is None:
         reason = problem or "it holds no result"
         ctx.logger.warning("the kept calibration %s cannot be read: %s", label, reason)
@@ -1551,6 +1647,25 @@ def _reuse_kept(
     return _kept_result(kept, label, (reuse_line, checked))
 
 
+def _matrix_problem(kept: CameraCalibration) -> str | None:
+    """Why the kept matrix cannot be used to check the camera, or ``None`` when it can (m3 §30.5 step 1).
+
+    Judged by calling ``expected_shift_px`` on it, not by a second copy of its
+    floor: a hand-edited record whose determinant is not over ``fit``'s minimum
+    maps no move to a shift. #791 let the check turn that ``ValueError`` into a
+    shift of ``(0, 0)``, and the refusal read "probes 0 px, too short ... a longer
+    step_um", which a longer step cannot cure.
+    """
+    try:
+        expected_shift_px(kept.matrix_um_per_px, 0.0, 0.0)
+    except ValueError:
+        (m00, m01), (m10, m11) = kept.matrix_um_per_px
+        # `+ 0.0` turns a determinant of -0.0 into 0.0: "-0" would read as a sign.
+        determinant = m00 * m11 - m01 * m10 + 0.0
+        return f"its matrix cannot be inverted, determinant {determinant:.3g}"
+    return None
+
+
 def _check_on_the_plate(
     microscope: Microscope,
     params: CameraCalibrationParams,
@@ -1565,7 +1680,8 @@ def _check_on_the_plate(
     before its start is read, the reference judged before anything moves, a stop
     or a fault leaves the stage where it is with a WARNING, and the return runs
     before anything is judged. Returns ``(turn_deg, scale_pct)`` within the
-    profile's limits.
+    profile's limits. ``kept``'s matrix can be inverted: step 1 of ``_reuse_kept``
+    judged it (``_matrix_problem``), so it is not caught here.
 
     Raises:
         PluginRunError: The kept step is too short to check, a probe frame is
@@ -1585,13 +1701,12 @@ def _check_on_the_plate(
     # Where the kept calibration puts the content, known before anything moves: a
     # probe too short for a window that clears the camera's own pattern at zero
     # shift is refused here, not after a move (the algorithm would raise there).
-    expected: list[tuple[float, float]] = []
-    for _label, dx_um, dy_um in probes:
-        try:
-            shift = expected_shift_px(kept.matrix_um_per_px, dx_um, dy_um)
-        except ValueError:
-            shift = (0.0, 0.0)
-        expected.append(shift)
+    # The matrix was judged by ``_reuse_kept``'s step 1 (``_matrix_problem``), so it
+    # inverts here; a ``ValueError`` would be a bug, not a probe "too short" (#793).
+    expected = [
+        expected_shift_px(kept.matrix_um_per_px, dx_um, dy_um)
+        for _label, dx_um, dy_um in probes
+    ]
     if (
         any(
             not math.hypot(*shift) - check_window_px(shift) > FIXED_PATTERN_EXCLUDE_PX
