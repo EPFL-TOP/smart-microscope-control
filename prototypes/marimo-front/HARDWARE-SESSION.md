@@ -9,23 +9,22 @@ Written against branch **`proto/marimo-workflow` at `5701bd2`**, which carries `
 
 **Goal, in the order of what it unblocks:**
 1. **The 10× chooses the 40× fields.** On the 10× pixels only (no model at the 10×): `low-mag-survey`'s dark objects of a cell's size (8–25 µm), counted inside each 40× frame shrunk by the **edge margin** (15 µm), the frame kept off the wall by the **wall margin** (800 µm), the densest fields first, a budget over the wells, fields removed by hand. Written as a `route-prototype` record in a copy of the 10× run document, `run-fov.json`. **Pass**: ≥ 70 % of the 40× frames hold their counted cells in view, and the chain runs with no hand-edited JSON. **Abandon if** < 40 %, or the fields land in the wrong place on most frames.
-2. **The 40× frames reviewed, then a final list.** v2 on each 40× frame (raw boxes), fields judged good/bad, boxes judged, v2's class conflicts resolved largest overlap first, a final selection by goal, the list in NIS-Elements. **Pass**: about 10 s a field, and the list loads in NIS with its stops on cells. **Abandon if** > 30 s a field, or NIS refuses the XML.
+2. **The 40× frames reviewed, then a final list.** v2 on each 40× frame (raw boxes), fields judged good/bad, boxes judged, v2's class conflicts resolved largest overlap first, a final selection by goal, the list written as NIS XML (not loaded in NIS today). **Pass**: about 10 s a field, and the final list is written and reads back. **Abandon if** > 30 s a field.
 
 The thresholds are proposals: the operator changes them before step 1.
 
-**Time** (`T0` = the power-on): 0: 15 min · 1: 10 · 2: 10 · 3 (10× set-up): 20 · 4 (lock): 10 · 5 (10× scan): 10 · 6 (the choice): 20 · 7 (40× set-up): 20 · 8 (40× scan): 15 · 9 (review): 35 · 10 (NIS): 15 · 11 (end): 20. About 3 h 20.
-- **At `T0 + 2 h 30`, whatever is under way, go to step 9's export, then 10.**
-- **Never dropped**: 0, 1, 11; the export and NIS (9.6, 10).
+**Time** (`T0` = the power-on): 0: 15 min · 1: 10 · 2: 10 · 3 (10× set-up): 20 · 4 (lock): 10 · 5 (10× scan): 10 · 6 (the choice): 20 · 7 (40× set-up): 20 · 8 (40× scan): 15 · 9 (review): 35 · 10 (end): 20. About 3 h 05.
+- **At `T0 + 2 h 30`, whatever is under way, go to step 9's export (9.5–9.6), then 10.**
+- **Never dropped**: 0, 1, 10; the final selection and the export (9.5, 9.6).
 - **Dropped first**, in this order: 9.3 (box verdicts), 9.4 (conflicts), the second well (scan one well only).
 
 ## Rules for the day
 - **Stop at the first blocking finding.** Copy the raw lines into the notes. Never work around a refusal of the layer, never widen a bound, never `--force`.
-- **One program holds the stand at a time**: the page (between *Connect* and *Disconnect*), one `smc` command in C1, or NIS-Elements. The notebook (M) never holds it.
+- **One program holds the stand at a time**: the page (between *Connect* and *Disconnect*) or one `smc` command in C1. NIS-Elements stays closed all session. The notebook (M) never holds it.
 - **A Z end-read WARNING stops the step** (#874): `Z <z> µm, <d> µm from the <t> µm asked: read Z again before relying on it`. Then `smc z get` twice, both values written down, no turn and no scan on that read (session 8: 19 of 163 end reads 7.3–8.1 µm off).
 - **Every turn lowers Z to 3700 µm itself** and sets the condenser (#776, #753). **Watch the objective from the side at every turn with a plate on**, and copy the turn's whole line. `the condenser reads …, although … follows`: stop, turn it by hand.
 - **At the 40×, never move Z above the cells**: come up from below, stop at the first sharp plane. Session 8 in C3: the 40×'s cells 13–17 µm **under** the 10×'s. Rings and small round objects about 80 µm under the cells are the glass bottom's lower face, not the cells (session 8, `b1`).
 - **The stand restores its own offsets at every turn**: 9370 at the 10×, 17794 at the 40×. A floor written at the 10× is undone by a turn away and back.
-- **After NIS-Elements has held the stand**, the next smc lines are `smc autofocus get` and `smc autofocus offset`: NIS leaves PFS on. If on: `smc autofocus disengage`, write the offset down.
 - **Every log has a new name** (`>` overwrites): `page1.log`, `page2.log`, …
 - Rows B and C, columns 2–5 only (the soft limits).
 
@@ -54,7 +53,7 @@ git status
 git branch --show-current
 git log --oneline -1
 ```
-Write down the branch and the commit found: **the stand is put back on them at step 11**. Expected: `main`, and ` M profiles/zeiss-observer7.cfg` only (left as found since session 7). Anything else modified: stop.
+Write down the branch and the commit found: **the stand is put back on them at step 10**. Expected: `main`, and ` M profiles/zeiss-observer7.cfg` only (left as found since session 7). Anything else modified: stop.
 ```bat
 git fetch origin
 git switch proto/marimo-workflow
@@ -194,16 +193,10 @@ type %S%\scan40.log | more
 3. *(droppable)* **Boxes**: click a box, then *right*, *wrong class →* (with the true class) or *not an object*.
 4. *(droppable)* **Conflicts**: *browse* → `conflicts`, largest overlap first. *A is right*, *B is right*, *two objects*, *neither*. Write down: found ______, resolved ______.
 5. **Section 6b**, the final selection: goal (*most singles* by default), min objects of the goal's classes, max debris, how many in all and per well. Write down the choice and the count ______.
-6. **Section 7**: **Export the final selection to NIS**. Expected: `Wrote **…\nis-export\fov-experiment-<you>.xml**: <n> positions, mode `z``. Mode `z`: the list carries Z, not a PFS offset (the 40× scan ran with the autofocus off). ⏱ **done**.
+6. **Section 7**: **Export the final selection to NIS**. Expected: `Wrote **…\nis-export\fov-experiment-<you>.xml**: <n> positions, mode `z``. Mode `z`: the list carries Z, not a PFS offset (the 40× scan ran with the autofocus off). The notebook reads the XML back before it keeps it. ⏱ **done**. The list is not loaded in NIS today.
 
-## 10. NIS-Elements (15 min). Never dropped
-1. **C1**: `smc autofocus get` (off). **Close P** (Ctrl-C) and nothing else holds the stand. Close M's browser tab is not needed (it holds no stand).
-2. Open NIS-Elements, load `C:\Tools\smart-microscope-control\local\scans\2026-12-08\fov\nis-export\fov-experiment-<you>.xml` in the XY position list. Write down: loads yes/no ______, points ______.
-3. Visit three stops (the first, one in the middle, the last): cells in the field and sharp? ______ / ______ / ______. A stop off by a field's width: note which way.
-4. Close NIS-Elements. **C1**: `smc autofocus get`, `smc autofocus offset` (the after-NIS reads); if on: `smc autofocus disengage`.
-
-## 11. The end (20 min). Never dropped
-1. **C1**, the put-back (the stand's own values: 17794 at the 40×, 9370 at the 10×):
+## 10. The end (20 min). Never dropped
+1. **P**: Ctrl-C if it still runs. **C1**, the put-back (the stand's own values: 17794 at the 40×, 9370 at the 10×):
    ```bat
    smc autofocus get
    smc autofocus disengage
@@ -224,11 +217,12 @@ type %S%\scan40.log | more
 4. Save the consoles: `%S%\terminal-C1.log`, `-P`, `-M`.
 5. Copy to the lab share, into a **new** folder: `local\scans\2026-12-08\` (the run, `run-fov.json`, `selection\`, `review\`, `nis-export\`) and `%S%`.
 
-**What to bring back**: `version.txt`, `doctor.txt`, every turn's line, the cards of 3.2, 3.3 and 7.2, Z_eye10, Z_eye40 and the lock's offset, the notebook's counts and screenshots (6.4, 6.5), `plan40.log` and `scan40.log`'s last lines, the review file and the XML, ten fields' time, the NIS notes. Then a *Hardware session report* issue the same day, and the decision per principle: abandon, or `/idea`.
+**What to bring back**: `version.txt`, `doctor.txt`, every turn's line, the cards of 3.2, 3.3 and 7.2, Z_eye10, Z_eye40 and the lock's offset, the notebook's counts and screenshots (6.4, 6.5), `plan40.log` and `scan40.log`'s last lines, the review file and the XML, ten fields' time. Then a *Hardware session report* issue the same day, and the decision per principle: abandon, or `/idea`.
 
 ## Left for later (not in this checklist)
 - #838's protocol P1–P4 and the PFS protocol (#539, #621): session 9, as written above.
 - Round 1 of #733's baseline through *Run the recipe*.
+- Loading the list in NIS-Elements and visiting its stops.
 - Model v3 (#736): the conflicts between two models.
 
 Refs #198, #785, #632, #836.
