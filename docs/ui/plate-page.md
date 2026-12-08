@@ -35,11 +35,13 @@ serves the page **with the stand closed**: nothing is opened until you press
 stand from NIS-Elements or ZEN. It prints
 
 ```text
-serving the plate page on http://localhost:5006/ — Ctrl-C stops it
+serving the plate page on http://localhost:5006/bench and the operator's tool on http://localhost:5006/ — Ctrl-C stops it
 ```
 
-Open that address **as printed** (`localhost`, not `127.0.0.1`: the page's websocket
-accepts the origin it was served from). The page listens on `localhost` only and
+This page is the **bench**, at `/bench`; the operator's tool, one button for the recipe from
+the plate to the NIS list, is at `/` ([the operator's tool](tool.md)). Both are views of the
+same page: one plate, one selection, one run document. Open the address **as printed**
+(`localhost`, not `127.0.0.1`: the page's websocket accepts the origin it was served from). The page listens on `localhost` only and
 has no login: whoever reaches the port can move the stage, so it is not offered on
 the network. To use it from another desk, use the PC's remote desktop (RDP). An SSH
 tunnel is **untried**: it could work only with the same port number on both ends.
@@ -1094,13 +1096,14 @@ files and the run document's path are a scroll of the panel down.
 
 ### Run the recipe
 
-*Run the recipe*, in the strip beside *Connect*, runs **the recipe from the plate to the NIS
-list** (ADR-0012, m5 §28): session 7's chain at the Ti2-E, in fourteen steps (version 4, m5
-§28.8, §28.9 and §28.10), with today's tools. It is the skeleton of the operator's tool and the **baseline** of its
-time budget; the tool's own page replaces the button
-([#782](https://github.com/EPFL-TOP/smart-microscope-control/issues/782)). The line under the
-strip, above the step bar, says where it is (`Step 4 of 14, The focus at 2-Plan Fluor 10x: ...`),
-on every screen and in every tab.
+**The recipe from the plate to the NIS list** (ADR-0012, m5 §28): session 7's chain at the Ti2-E,
+in fourteen steps (version 4, m5 §28.8, §28.9 and §28.10), with today's tools. It runs from
+**the operator's tool** at `/` ([the operator's tool](tool.md)), whose one button is its *Run*:
+the bench no longer has a button for it (m5 §30 D7). **The bench keeps the line**: under the
+strip, above the step bar, it says where the recipe is (`Step 4 of 14, The focus at 2-Plan Fluor
+10x: ...`), on every screen and in every tab, whichever page pressed. In what follows, **the
+button** is the tool's: *Connect the stand* at first, then *The plate is on: go on* and *In focus:
+go on* at the three stops, and *Try again* after a step that did not finish.
 
 **What it runs**: Connect; the plate and the wells; the turn to the profile's registration
 objective; a drive to the first well clicked; the camera calibration there, **the stand's kept
@@ -1125,16 +1128,17 @@ own, the later winning.
 Live, the Z buttons and the map are yours:
 
 1. *Choose the plate, put it on the stage with A1 at the back left and click the wells to scan*:
-   the *Plate* screen's plate, the plate on the stage, the wells clicked on the map (all are
+   the tool's *Plate* screen's plate, the plate on the stage, the wells tapped on the map (all are
    scanned; in a real run they are **not** the registration's wells, which smc chooses). Pressing
-   *Run the recipe* again is also your confirmation of the two turns it names.
+   *The plate is on: go on* is also your confirmation of the two turns it names.
 2. *Focus on the cells in B2 at the 10× with Live and the Z buttons, lock the autofocus there,
-   end Live, then press Run the recipe*: **lock it** with the drive bar's *Autofocus on* (or the
-   stand's own button) once the cells are sharp. The layer engages again only at an offset it has
-   seen locked at that objective, so this lock is what the recipe relocks at after the
-   registration, and what the focus map is taken under.
-3. *At the 40×, focus up from below to the first sharp plane of cells in B2, end Live, then press
-   Run the recipe; smc focuses the other wells*: the 40×'s cells lie under the 10×'s focus, and
+   then go on*: **lock it** with the focus screen's *Lock the autofocus* (the drive bar's
+   *Autofocus on*, or the stand's own button) once the cells are sharp. The layer engages again
+   only at an offset it has seen locked at that objective, so this lock is what the recipe relocks
+   at after the registration, and what the focus map is taken under. Live may be going when you
+   press *In focus: go on*: the tool ends it and goes on.
+3. *At the 40×, focus up from below to the first sharp plane of cells in B2, then go on; smc
+   focuses the other wells*: the 40×'s cells lie under the 10×'s focus, and
    the turn lands below them. **One focus, in the first well only**: every other well is brought
    to its own plane by the map and its anchor
    ([#760](https://github.com/EPFL-TOP/smart-microscope-control/issues/760) will remove this last
@@ -1142,15 +1146,16 @@ Live, the Z buttons and the map are yours:
    anything moves, as the plane above the glass
    ([`scan`](../plugins/scan.md#against-the-focus-map-in-a-map-scan)).
 
-After the third it runs to the list, and the strip ends `Run the recipe: done in <m> min, <n>
-operator actions: <the list's file>`.
+After the third it runs to the list: the strip ends `Run the recipe: done in <m> min, <n>
+operator actions: <the list's file>` and the tool's *Done* screen says the same minutes and
+actions, with the list as a link.
 
 **A well whose anchor found no plane near its centre is asked of you** (version 3, m5 §28.9): the
 scan measures every well's anchor before its first field, so this comes minutes after the third
 stop, not hours into the scan. The recipe drives to that well's centre and stops with *smc did
 not find the cells in B3: at <the 40x>, focus up from below to the first sharp plane of cells in
-B3, end Live, then press Run the recipe.* Focus there (you may move within the well to find
-cells) and press *Run the recipe*: the scan continues, takes your focus as that well's anchor
+B3, then go on.* Focus there (you may move within the well to find
+cells) and press *In focus: go on*: the scan continues, takes your focus as that well's anchor
 ([`unanchored=ask`](../plugins/scan.md#a-well-no-sweep-anchored-unanchoredask)), asks the next
 such well the same way, or scans. Each answer is one more operator action. When the scan refuses
 your answer (the stage in another well, or a plane above the glass), the recipe stops with the
@@ -1163,39 +1168,40 @@ last line ends `; left out of the list: B3: no sweep near its centre found a pea
 the operator focused in B2: the well was not scanned`, the scan's own words for each such well.
 
 **When *The focus map at <the 10x>* fails at its lock** (`autofocus engage: lock the autofocus on
-the cells in B2 at <the 10x> by hand, then press Run the recipe; the stand said: the autofocus
+the cells in B2 at <the 10x> by hand, then press Try again; the stand said: the autofocus
 engages only at an offset seen locked ...`, or `... the stand said: autofocus did not lock`): the
 thing to do comes first and the stand's words after it, so that the run document, which cuts a
 long text at its end, keeps it. You did not lock at the second stop, the stand was connected again
-since, or the lock did not come. Focus on the cells in the first well at the 10×, lock the
-autofocus by hand, end Live, and press *Run the recipe*: it drives back to the well and engages
-again.
+since, or the lock did not come. Focus on the cells in the first well at the 10× (the bench's
+*Live*, the tool's *Open the bench*), lock the autofocus by hand, end Live, and press *Try
+again*: it drives back to the well and engages again.
 
 **Every click that restarts *The focus map at <the 10x>* locks again first** (version 4, m5
 §28.10): the step drives to the first well clicked and engages there before its scan, so nothing
 of the lock is left to you after the second stop. After **STOP in the map's scan** (the autofocus
 is then off), a click before *Resume* stops at the drive with `Go to failed: the microscope was
-stopped; press Resume to continue`; press *Resume*, then *Run the recipe*: it locks again in the
-first well and continues the scan where it stopped. When the turret no longer reads the 10× (you
-turned it to look), the lock is refused before anything drives Z (`autofocus engage: the turret
-reads <the 40x>, not <the 10x>: turn it back to <the 10x>, then press Run the recipe`). After **a
-map that was not kept**, the step
+stopped; press Resume to continue`; press *Resume* (the tool shows it beside STOP), then *Try
+again*: it locks again in the first well and continues the scan where it stopped. When the turret
+no longer reads the 10× (you turned it to look), the lock is refused before anything drives Z
+(`autofocus engage: the turret reads <the 40x>, not <the 10x>: turn it back to <the 10x>, then
+press Try again`). After **a map that was not kept**, the step
 says why and what the next click does: `the scan at <the 10x> took no frame with the autofocus
-locked, so it is no focus map; press Run the recipe to lock the autofocus in B2 and scan the wells
+locked, so it is no focus map; press Try again to lock the autofocus in B2 and scan the wells
 again`, or `the scan at <the 10x> could not be kept as run.focus-map.json: close any program that
-holds that file open; press Run the recipe ...`. Do that and press: the wells are scanned again (a
+holds that file open; press Try again ...`. Do that and press: the wells are scanned again (a
 new scan, not the one that was not kept). When the scan's line said that the whole copy is in a
 temporary file and you renamed it to `run.focus-map.json`, the next click takes that copy and
 scans nothing.
 
 **A failure names its next action** in the tool's own words (`Run the recipe stopped at The
 camera at <the 40x>: ... an expert runs camera-calibration there, on a field with cells`): do
-what it says, then press *Run the recipe* again. It goes on **from that step**, never asks again
+what it says, then press *Try again*. It goes on **from that step**, never asks again
 what was answered, never runs again a tool the step already ran to a usable result (but the map's
 scan and the 10× calibration, when the step's own check refused what they made, run again), and
 continues a stopped scan rather than starting it afresh. STOP stops it before its next action (`Run the
-recipe stopped before <action>: STOP was pressed`); *Resume*, then *Run the recipe*, goes on.
-Live refuses the click (`live is running`): end it first. A plate needs a new run document: on
+recipe stopped before <action>: STOP was pressed`); *Resume*, then *Try again*, goes on.
+Another activity refuses the click (`snap is running`): end it first; Live is the exception at a
+focus question, where the tool ends it for you. A plate needs a new run document: on
 one whose recipe is done, the click says so and writes nothing; on one that holds a stopped scan
 the recipe would put out of date before it reaches it (a scan of the bench), the click says so as
 *Run all that are left* does, and runs nothing: continue it or start it again on the Scan screen,
