@@ -22,24 +22,30 @@ CFG = Path(__file__).resolve().parents[2] / "profiles" / "zeiss-observer7.cfg"
 PROFILES = CFG.parent
 
 
-def _record_connect(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
-    """``dotnet.connect`` replaced by a recorder of the DLL it is asked to load."""
+def _record_connect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[list[Path], list[Path | None]]:
+    """``dotnet.connect`` replaced by a recorder: the DLLs and the runtime configs it is asked for."""
     from smc.hardware.backends.zeiss_mtb import dotnet
 
     asked: list[Path] = []
+    configs: list[Path | None] = []
 
-    def connect(dll: Path = dotnet.DEFAULT_MTB_API) -> FakeMTB:
+    def connect(
+        dll: Path = dotnet.DEFAULT_MTB_API, runtime_config: Path | None = None
+    ) -> FakeMTB:
         asked.append(dll)
+        configs.append(runtime_config)
         return FakeMTB()
 
     monkeypatch.setattr(dotnet, "connect", connect)
-    return asked
+    return asked, configs
 
 
 def test_the_default_factory_connects_to_the_dll_the_profile_set(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    asked = _record_connect(monkeypatch)
+    asked, _ = _record_connect(monkeypatch)
     dll = tmp_path / "MTB 2011 - 3.14.10.0" / "MTB Server Console" / "MTBApi.dll"
     session.set_api_dll(dll)
     session._default_factory()
@@ -51,7 +57,7 @@ def test_without_a_dll_set_the_default_factory_uses_the_2_12_path(
 ) -> None:
     from smc.hardware.backends.zeiss_mtb.dotnet import DEFAULT_MTB_API
 
-    asked = _record_connect(monkeypatch)
+    asked, _ = _record_connect(monkeypatch)
     session.set_api_dll(None)
     session._default_factory()
     assert asked == [DEFAULT_MTB_API]
@@ -80,7 +86,7 @@ def test_a_dll_set_after_login_warns_and_changes_nothing(
         assert warning.levelno == logging.WARNING
         assert str(first) in warning.getMessage()
         assert str(other) in warning.getMessage()
-        asked = _record_connect(monkeypatch)
+        asked, _ = _record_connect(monkeypatch)
         session._default_factory()
         assert asked == [first]
 
@@ -136,7 +142,9 @@ def test_a_dll_set_after_a_failed_login_warns_since_net_keeps_the_first(
     other = tmp_path / "2.12" / "MTBApi.dll"
     asked: list[Path] = []
 
-    def connect(dll: Path = dotnet.DEFAULT_MTB_API) -> FakeMTB:
+    def connect(
+        dll: Path = dotnet.DEFAULT_MTB_API, runtime_config: Path | None = None
+    ) -> FakeMTB:
         asked.append(dll)
         fake = FakeMTB()
         fake.fail_next_login = True
@@ -162,7 +170,9 @@ def test_a_dll_that_was_not_found_can_still_be_corrected(
     # fixes the key and the same process may try the right one.
     from smc.hardware.backends.zeiss_mtb import dotnet
 
-    def missing(dll: Path = dotnet.DEFAULT_MTB_API) -> FakeMTB:
+    def missing(
+        dll: Path = dotnet.DEFAULT_MTB_API, runtime_config: Path | None = None
+    ) -> FakeMTB:
         raise MTBSessionError(f"MTBApi.dll was not found at {dll}")
 
     monkeypatch.setattr(dotnet, "connect", missing)
@@ -207,14 +217,154 @@ def test_use_api_factory_forgets_the_dll_set_in_its_block(tmp_path: Path) -> Non
     assert session._api_dll is None
 
 
+def test_the_default_factory_passes_the_runtime_config_the_profile_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # MTB 3.14 needs coreclr: connect gets the file the profile named, with
+    # the DLL, in the same call, so that the runtime loads before clr does.
+    asked, configs = _record_connect(monkeypatch)
+    dll = tmp_path / "MTB Server Console" / "MTBApi.dll"
+    config = tmp_path / "MTB Server Console" / "MTBService.runtimeconfig.json"
+    session.set_api_dll(dll)
+    session.set_runtime_config(config)
+    session._default_factory()
+    assert (asked, configs) == ([dll], [config])
+
+
+def test_without_a_runtime_config_the_default_factory_asks_for_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # MTB 2.12 runs on .NET Framework: connect must not be told to load a
+    # runtime, or every 2.12 stand would be moved to coreclr.
+    _, configs = _record_connect(monkeypatch)
+    session.set_runtime_config(None)
+    session._default_factory()
+    assert configs == [None]
+
+
+def test_a_runtime_config_set_after_the_dll_loaded_warns_and_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # pythonnet loads one runtime per process and .NET does not unload it
+    # (FM-315, applied to the runtime): once connect returned, even when the
+    # login after it failed because the stand was off, another file is told
+    # so, not obeyed.
+    from smc.hardware.backends.zeiss_mtb import dotnet
+
+    first = tmp_path / "MTB 3.14" / "MTBService.runtimeconfig.json"
+    other = tmp_path / "MTB 3.15" / "MTBService.runtimeconfig.json"
+    configs: list[Path | None] = []
+
+    def connect(
+        dll: Path = dotnet.DEFAULT_MTB_API, runtime_config: Path | None = None
+    ) -> FakeMTB:
+        configs.append(runtime_config)
+        fake = FakeMTB()
+        fake.fail_next_login = True
+        return fake
+
+    monkeypatch.setattr(dotnet, "connect", connect)
+    session.set_runtime_config(first)
+    with pytest.raises(MTBError, match="the stand is off"):
+        session.shared()
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="smc.hardware.zeiss_mtb"):
+        session.set_runtime_config(first)
+        assert caplog.records == []
+        session.set_runtime_config(other)
+    [warning] = caplog.records
+    assert warning.levelno == logging.WARNING
+    assert str(first) in warning.getMessage()
+    assert str(other) in warning.getMessage()
+    assert session._runtime_config == first
+    session._default_factory()
+    assert configs[-1] == first
+
+
+def test_a_runtime_config_named_after_a_login_on_the_default_runtime_warns_naming_it(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The likeliest way to meet the warning: the process logged in under a
+    # profile without the key (.NET Framework), then a profile with one opens.
+    other = tmp_path / "MTBService.runtimeconfig.json"
+    with session.use_api_factory(FakeMTB):
+        session.shared()
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="smc.hardware.zeiss_mtb"):
+            session.set_runtime_config(other)
+        assert session._runtime_config is None
+    [warning] = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert "MTB already runs on the default .NET runtime" in warning.getMessage()
+    assert str(other) in warning.getMessage()
+    assert "None" not in warning.getMessage()
+
+
+def test_unsetting_the_runtime_config_after_login_warns_and_changes_nothing(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    config = tmp_path / "MTBService.runtimeconfig.json"
+    with session.use_api_factory(FakeMTB):
+        session.set_runtime_config(config)
+        session.shared()
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="smc.hardware.zeiss_mtb"):
+            session.set_runtime_config(None)
+        assert session._runtime_config == config
+    [warning] = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert str(config) in warning.getMessage()
+    assert "mtb_runtime_config (the default .NET runtime) takes effect" in (
+        warning.getMessage()
+    )
+
+
+def test_use_api_factory_forgets_the_runtime_config_set_in_its_block(
+    tmp_path: Path,
+) -> None:
+    with session.use_api_factory(FakeMTB):
+        session.set_runtime_config(tmp_path / "MTBService.runtimeconfig.json")
+    assert session._runtime_config is None
+
+
+def test_a_profile_without_the_runtime_config_sets_it_back_before_a_login(
+    tmp_path: Path,
+) -> None:
+    # A Zeiss profile's open failed before the login; a profile without the
+    # key then opens in the same process and must not load the other's runtime.
+    from smc.hardware.profile import Profile, ZeissSection
+
+    config = tmp_path / "MTBService.runtimeconfig.json"
+    keyed = Profile.demo().model_copy(
+        update={"zeiss": ZeissSection(mtb_runtime_config=str(config))}
+    )
+
+    def no_core(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("stopped before the core")
+
+    import smc.hardware.microscope as microscope_module
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(microscope_module, "open_core", no_core)
+        with pytest.raises(RuntimeError):
+            Microscope.open(keyed)
+        assert session._runtime_config == config
+        with pytest.raises(RuntimeError):
+            Microscope.open(Profile.demo())
+    assert session._runtime_config is None
+
+
 def test_microscope_open_hands_the_profiles_dll_over_before_the_cfg_logs_in(
     tmp_path: Path,
 ) -> None:
     # unicore initialises the Python devices while the .cfg loads, and the
-    # first one logs in: the DLL must be set by then (#873).
+    # first one logs in: the DLL (#873) and the .NET runtime it runs on (#878)
+    # must be set by then.
     from smc.hardware.profile import Profile, ZeissSection
 
-    dll = tmp_path / "MTB 2011 - 3.14.10.0" / "MTB Server Console" / "MTBApi.dll"
+    folder = tmp_path / "MTB 2011 - 3.14.10.0" / "MTB Server Console"
+    dll = folder / "MTBApi.dll"
+    config = folder / "MTBService.runtimeconfig.json"
     profile = Profile.load(PROFILES / "zeiss-observer7.toml")
     stand_cfg = fake_stand_config(CFG, tmp_path)
     fake_profile = profile.model_copy(
@@ -222,20 +372,20 @@ def test_microscope_open_hands_the_profiles_dll_over_before_the_cfg_logs_in(
             "micromanager": profile.micromanager.model_copy(
                 update={"config": str(stand_cfg)}
             ),
-            "zeiss": ZeissSection(mtb_api_dll=str(dll)),
+            "zeiss": ZeissSection(mtb_api_dll=str(dll), mtb_runtime_config=str(config)),
         }
     )
     fake = FakeMTB()
-    at_login: list[Path | None] = []
+    at_login: list[tuple[Path | None, Path | None]] = []
 
     def factory() -> FakeMTB:
-        at_login.append(session._api_dll)
+        at_login.append((session._api_dll, session._runtime_config))
         return fake
 
     with session.use_api_factory(factory):
         microscope = Microscope.open(fake_profile)
         microscope.close()
-    assert at_login == [dll]
+    assert at_login == [(dll, config)]
 
 
 def test_a_profile_without_zeiss_imports_nothing_of_the_zeiss_backend(
@@ -267,6 +417,46 @@ def test_a_profile_without_zeiss_imports_nothing_of_the_zeiss_backend(
     )
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "[]"
+
+
+def test_a_profile_naming_only_a_runtime_config_still_reaches_the_session(
+    tmp_path: Path,
+) -> None:
+    # In a fresh process the session module is not imported yet, and the
+    # hand-over skips it for a profile with no Zeiss key at all. A profile with
+    # the runtime config alone is a Zeiss profile: dropping it there would
+    # leave MTB 3.14 on .NET Framework, with the TypeLoadException of #878.
+    config = tmp_path / "MTBService.runtimeconfig.json"
+    profile = tmp_path / "only-runtime.toml"
+    profile.write_text(
+        f'[microscope]\nname = "t"\n[zeiss]\nmtb_runtime_config = "{config.as_posix()}"\n',
+        encoding="utf-8",
+    )
+    script = tmp_path / "open_it.py"
+    script.write_text(
+        "import sys\n"
+        "import smc.hardware.microscope as m\n"
+        "def stop(*args, **kwargs):\n"
+        "    raise RuntimeError('stopped before the core')\n"
+        "m.open_core = stop\n"
+        "try:\n"
+        f"    m.Microscope.open({str(profile)!r})\n"
+        "except RuntimeError:\n"
+        "    pass\n"
+        "from smc.hardware.backends.zeiss_mtb import session\n"
+        "print(session._runtime_config)\n",
+        encoding="utf-8",
+    )
+    done = subprocess.run(
+        [sys.executable, str(script)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == str(config)
 
 
 def test_shared_logs_in_once_per_process() -> None:
