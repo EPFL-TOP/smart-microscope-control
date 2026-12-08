@@ -24,7 +24,9 @@ a verdict, do what it unlocks (labels, dependents), and end the session.
    of the diff that implement the
    interfaces the design doc names. **What a green PR looks like** (ADR-0009):
    three checks, `lint & types`, `tests (ubuntu-latest, py3.13)` and `tests
-   (windows-latest, py3.14)`, plus `closing references`; five test jobs with
+   (windows-latest, py3.14)`, plus `closing references` and `failure-mode ids`
+   (red when the PR defines a checklist id that `main` or another open PR
+   defines: a blocking item, renumber the entry, #891); five test jobs with
    the label `ci: full`. A PR that is only behind `main` is not a finding.
 2. Decide on these points only, in order:
    1. **Scope** — the plan, plus "Beyond the plan" fixes that change no

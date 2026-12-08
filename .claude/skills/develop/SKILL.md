@@ -180,7 +180,15 @@ them if it is not the one you run on.
 
 ## PR and report
 
-13. Push (`git push -u origin <type>/<N>-<slug>`; the SSH workaround of step 5
+13. **A new checklist entry takes its id at the last moment before the PR**:
+    `.venv/bin/python scripts/dev/next_fm_id.py` (one plain command; it counts the
+    local refs, `main` and the open PRs through `gh`, and says so on stderr when
+    it could not reach GitHub), and renumber the draft and every mention you wrote
+    of it if the answer is not the id you drafted with. Two PRs that took FM-314
+    from their own branches were each green and turned `main` red (#880); the check
+    `failure-mode ids` is red on the PR that defines an id another PR or `main`
+    already defines (#891).
+    Push (`git push -u origin <type>/<N>-<slug>`; the SSH workaround of step 5
     if needed), open the PR with the template (`gh pr create --fill
     --body-file …`, `Closes #N`, conventional title), and watch CI:
     first `gh pr view --json mergeable`, then wait for the run **in the
