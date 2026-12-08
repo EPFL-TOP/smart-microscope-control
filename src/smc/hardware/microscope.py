@@ -45,6 +45,7 @@ import threading
 import time
 import weakref
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
@@ -215,6 +216,47 @@ def _hand_over_mtb_settings(profile: Profile) -> None:
     mtb_session.set_runtime_config(runtime_config)
 
 
+def _enter_stand_in(profile: Profile) -> ExitStack | None:
+    """Serve a ``[fake_mtb]`` profile's Python devices with a ``FakeMTB``, until the stack is closed (m1 §8).
+
+    ``None`` for every other stand, which imports nothing of ``smc.testing``
+    (the module is imported inside the branch, as ``[sample]``'s is). Entered
+    before the ``.cfg`` loads, since unicore initialises the Python devices,
+    and the first one logs in, while it loads. The stack is the facade's to
+    close, or ``open``'s when the open fails: nothing it holds refers to a
+    facade (FM-92).
+
+    Raises:
+        MTBSessionError: Another MTB session (a fake stand already open, or a
+            test's) holds the process; nothing was entered.
+    """
+    if profile.fake_mtb is None:
+        return None
+    from smc.testing.fake_mtb import fake_mtb_session
+
+    stack = ExitStack()
+    stack.enter_context(fake_mtb_session(profile.fake_mtb))
+    return stack
+
+
+def _leave_stand_in(stack: ExitStack, name: str) -> None:
+    """Close ``stack``, the fake MTB's block; a failure is logged, never raised over the error that ended the stand (FM-49).
+
+    Text, never the error: its traceback would hold what the frames hold, the
+    core and the facade included (FM-92, FM-98). A ``KeyboardInterrupt`` is not
+    caught: the operator's second Ctrl-C ends the close.
+    """
+    try:
+        stack.close()
+    except Exception as exc:
+        log.error(
+            "%s: leaving the fake MTB failed (%s); a later stand of this process "
+            "may be refused its MTB session",
+            name,
+            repr(exc),
+        )
+
+
 @dataclass
 class MicroscopeState:
     """A snapshot of the stand, as tolerant as a status bar must be.
@@ -357,6 +399,11 @@ class Microscope:
         self._failed_reads: frozenset[str] = frozenset()
         self._closed = False
         self._unload_error: str | None = None
+        #: The fake MTB's block of a ``[fake_mtb]`` stand, set by ``open`` once the
+        #: facade is built and closed by ``close()``; ``None`` on every other stand,
+        #: and on one ``from_core`` built (m1 §8). Nothing it holds refers to the
+        #: facade (FM-92).
+        self._stand_in: ExitStack | None = None
 
     @property
     def core(self) -> CMMCorePlus:
@@ -401,21 +448,37 @@ class Microscope:
         ``"demo"`` needs no file: :meth:`Profile.load` falls back to
         :meth:`Profile.demo`.
 
+        A profile with a ``[fake_mtb]`` table is served by a ``FakeMTB`` from
+        before the ``.cfg`` loads until :meth:`close` (m1 §8, "The Zeiss-like
+        demo stand"); an open that fails leaves it once the core is closed.
+
         Raises:
             ProfileError: The profile cannot be found or does not validate.
             CoreError: The configuration cannot be loaded.
+            MTBSessionError: The profile has a ``[fake_mtb]`` table and this
+                process already holds an MTB session (another such stand is
+                open); nothing was loaded.
         """
         loaded = profile if isinstance(profile, Profile) else Profile.load(profile)
         _hand_over_mtb_settings(loaded)
-        core = open_core(
-            loaded.config_path(), adapter_search_paths=loaded.adapter_search_dirs()
-        )
+        stand_in = _enter_stand_in(loaded)
         try:
-            microscope = cls.from_core(core, loaded, dry_run=dry_run)
+            core = open_core(
+                loaded.config_path(), adapter_search_paths=loaded.adapter_search_dirs()
+            )
+            try:
+                microscope = cls.from_core(core, loaded, dry_run=dry_run)
+            except BaseException:
+                # One connection per stand: a half-built facade must not keep it.
+                close_core(core)
+                raise
         except BaseException:
-            # One connection per stand: a half-built facade must not keep it.
-            close_core(core)
+            # After the core is closed: the Python devices logged in to the fake,
+            # which is logged out last. The open's own error is the one raised.
+            if stand_in is not None:
+                _leave_stand_in(stand_in, loaded.microscope.name)
             raise
+        microscope._stand_in = stand_in
         log.info(
             "%s: opened, %d devices%s",
             loaded.microscope.name,
@@ -1207,12 +1270,25 @@ class Microscope:
                 # the unload is not an Exception and would skip it (FM-49). Under
                 # the lock, so "closed" still means released; no smc handler
                 # takes the lock, so the wait cannot deadlock on it.
-                detach_callbacks(self.core)
+                try:
+                    detach_callbacks(self.core)
+                finally:
+                    # A `[fake_mtb]` stand's fake logs out last, once its devices
+                    # are unloaded, and in its own `finally` so that a Ctrl-C in
+                    # the detach still logs it out (FM-49, FM-179): a later stand
+                    # of the process would be refused its MTB session.
+                    self._leave_stand_in()
             self._closed = True
         finally:
             if acquired or _owns(self._lock):
                 self._lock.release()
         log.info("%s: closed", self.profile.microscope.name)
+
+    def _leave_stand_in(self) -> None:
+        """Log the fake MTB out, once: a ``[fake_mtb]`` stand's block, ``None`` on every other."""
+        stand_in, self._stand_in = self._stand_in, None
+        if stand_in is not None:
+            _leave_stand_in(stand_in, self.profile.microscope.name)
 
     def __enter__(self) -> Microscope:
         return self

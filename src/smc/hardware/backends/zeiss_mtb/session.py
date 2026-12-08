@@ -502,11 +502,13 @@ def shared() -> MTBSession:
 
 
 def use_api_factory(factory: Callable[[], MTBApi]) -> AbstractContextManager[None]:
-    """For tests only: :func:`shared` builds its session from ``factory`` inside the block.
+    """For tests, and smc.testing's ``[fake_mtb]`` stand (m1 §8): :func:`shared` builds its session from ``factory`` inside the block.
 
     On exit it runs the session's exit handler (darken, logout), unregisters it
     from ``atexit`` and forgets the session, so the next block starts clean
-    (FM-46). Production code never calls it.
+    (FM-46). The one caller outside tests is ``Microscope.open``, for a profile
+    with a ``[fake_mtb]`` table, which is refused beside a profile that names
+    an MTB: a real stand never reaches a fake.
 
     Raises:
         MTBSessionError: On entry, while a session made by another factory

@@ -900,6 +900,12 @@ def doctor(
 
                     for line in sample_lines(loaded.sample):
                         _say(line)
+                if loaded.fake_mtb is not None:
+                    # Inside the branch, as the sample's: only this stand loads it.
+                    from smc.testing.fake_mtb import fake_mtb_lines
+
+                    for line in fake_mtb_lines(loaded.fake_mtb):
+                        _say(line)
                 if loaded.replay is not None:
                     # Inside the branch, as the sample's: only a replay loads it.
                     from smc.testing.replay_stand import ReplayCamera, replay_lines

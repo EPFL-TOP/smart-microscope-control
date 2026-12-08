@@ -29,15 +29,23 @@ then returns ``False``, as MTB does for a zero-distance move or a dithering
 piezo), ``fail_next`` (raises ``MTBError``), ``deviation_um`` (the offset of
 where a move lands), ``absent`` on ``FakeMTB`` (ids it refuses), and on an LED
 ``fail_off`` and ``fail_on``. Every call is recorded in order in ``calls``.
+
+A profile with a ``[fake_mtb]`` table (``profiles/demo-zeiss.toml``, m1 §8) is
+the stand of these devices over the demo camera: ``Microscope.open`` enters
+``fake_mtb_session`` for it and ``smc doctor`` prints ``fake_mtb_lines``.
 """
 
 from __future__ import annotations
 
+import math
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from smc.hardware.backends.zeiss_mtb import session as mtb_session
 from smc.hardware.backends.zeiss_mtb.api import (
     STABILIZER_OPERATION_MODES,
     AxisInfo,
@@ -45,6 +53,7 @@ from smc.hardware.backends.zeiss_mtb.api import (
     MTBError,
     MTBSessionError,
 )
+from smc.hardware.profile import FakeMtbSection
 
 __all__ = [
     "FakeAxis",
@@ -53,6 +62,8 @@ __all__ = [
     "FakeLED",
     "FakeLEDController",
     "FakeMTB",
+    "fake_mtb_lines",
+    "fake_mtb_session",
     "fake_stand_config",
 ]
 
@@ -406,9 +417,29 @@ def _elements(*names: str, empty: tuple[int, ...] = ()) -> tuple[ChangerElement,
 
 
 class FakeMTB:
-    """The stand's MTB, in Python; implements ``api.MTBApi``."""
+    """The stand's MTB, in Python; implements ``api.MTBApi``.
 
-    def __init__(self, *, move_s: float = 0.0) -> None:
+    ``focus_um`` is where the focus axis starts, and DF2's axis with it (they
+    are one object): 1000 µm, as the stand was read (m4 §1.1), unless a
+    ``[fake_mtb]`` table of a demo profile puts it on its sample's plane (m4
+    §9.3).
+
+    Raises:
+        ValueError: ``focus_um`` is not a finite number within the focus
+            axis's travel.
+    """
+
+    def __init__(self, *, move_s: float = 0.0, focus_um: float = 1000.0) -> None:
+        focus_range = AxisInfo(-14_000.0, 14_000.0, 0.01, 0.02, 0.1)
+        if not (
+            math.isfinite(focus_um)
+            and focus_range.min_um <= focus_um <= focus_range.max_um
+        ):
+            raise ValueError(
+                f"focus_um must be a finite number of µm within the focus axis's "
+                f"travel [{focus_range.min_um:g}, {focus_range.max_um:g}], got "
+                f"{focus_um}"
+            )
         self._calls = _Calls()
         self.logins = 0
         self.logouts = 0
@@ -424,11 +455,7 @@ class FakeMTB:
                 "MTBStageAxisY", xy, 0.0, self._calls, move_s=move_s
             ),
             "MTBFocus": FakeAxis(
-                "MTBFocus",
-                AxisInfo(-14_000.0, 14_000.0, 0.01, 0.02, 0.1),
-                1000.0,
-                self._calls,
-                move_s=move_s,
+                "MTBFocus", focus_range, focus_um, self._calls, move_s=move_s
             ),
             "MTBPiezoFocusCan": FakeAxis(
                 "MTBPiezoFocusCan",
@@ -530,6 +557,43 @@ class FakeMTB:
         if mtb_id != self.stabilizer.mtb_id:
             raise MTBError(f"MTB component {mtb_id!r} is absent")
         return self.stabilizer
+
+
+@contextmanager
+def fake_mtb_session(section: FakeMtbSection) -> Iterator[FakeMTB]:
+    """A new ``FakeMTB(focus_um=section.focus_um)``, served by ``session.use_api_factory`` while the block runs.
+
+    ``Microscope.open`` enters it for a profile with a ``[fake_mtb]`` table,
+    before the ``.cfg`` loads (unicore initialises the Python devices, and the
+    first one logs in, while it loads), and leaves it when the facade is
+    closed: the exit logs the fake out and forgets the session, so that the
+    next stand of the process starts clean (FM-46). Each call builds a new fake,
+    as a Disconnect and a Connect on the page start from the fake's start. A
+    second block while one is open raises ``MTBSessionError`` on entry, before
+    anything is loaded, and the first stand is untouched (m1 §8 rule 3).
+
+    The block holds the fake and the session's factory, and nothing that refers
+    to a facade, so that closing the facade frees its core without the cyclic
+    collector (FM-92).
+    """
+    fake = FakeMTB(focus_um=section.focus_um)
+    with mtb_session.use_api_factory(lambda: fake):
+        yield fake
+
+
+def fake_mtb_lines(section: FakeMtbSection) -> tuple[str, ...]:
+    """What ``smc doctor`` says of the fake: no Zeiss stand is reached, and where the focus starts.
+
+    Printed with ``_say`` and never as markup (FM-36). ASCII apart from ``µ``,
+    which cp1252 has: a redirected doctor on Windows prints it (FM-20).
+    """
+    return (
+        "MTB: a fake in Python (smc.testing.fake_mtb), not the Zeiss stand's: no "
+        "Zeiss software is reached",
+        f"  the focus axis starts at {section.focus_um:g} µm; the autofocus is "
+        "Definite Focus 2 as a fake, one shot at a time, and the light source is a "
+        "Colibri of six LEDs chosen by wavelength",
+    )
 
 
 def fake_stand_config(profile_cfg: Path, out_dir: Path) -> Path:
