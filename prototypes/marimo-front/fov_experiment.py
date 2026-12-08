@@ -325,7 +325,6 @@ def _(F, choices, get_cur10):
     cur10 = next(
         (c for w in choices for c in w.candidates if F.candidate_key(c) == _k), None
     ) or (_path[0] if _path else None)
-
     return (cur10,)
 
 
@@ -349,7 +348,6 @@ def _(F, choices, cur10, mo, set_cur10):
         on_change=_go_well,
     )
     well_pick
-
     return (well_pick,)
 
 
@@ -374,7 +372,6 @@ def _(mo):
         label="layers",
     )
     layers
-
     return (layers,)
 
 
@@ -671,8 +668,6 @@ def _(
                     )
                 set_removed(get_removed() | {_k})
 
-    return
-
 
 @app.cell(hide_code=True)
 def _(F, Overlay, choices, criteria, matrix40, mo, np, png_url, scan10):
@@ -792,8 +787,6 @@ def _(F, Overlay, choices, criteria, matrix40, mo, np, png_url, scan10):
             ),
         ]
     )
-
-    return
 
 
 @app.cell
@@ -968,8 +961,6 @@ def _(F, cand, choices, get_removed, mo, set_cur10, set_removed):
         justify="start",
     )
 
-    return
-
 
 @app.cell(hide_code=True)
 def _(mo):
@@ -992,23 +983,27 @@ def _(
     scan10,
     write_btn,
 ):
-    mo.stop(not write_btn.value)
-    try:
-        fov_copy, fov_json = F.write_selection(
-            run10, choices, criteria, matrix40, scan10.image_shape_px, matrix_note
-        )
-        _msg = mo.callout(
-            mo.md(
-                f"Wrote **{fov_copy}** ({sum(len(w.chosen) for w in choices)} fields) and `{fov_json}`."
-            ),
-            kind="success",
-        )
-    except Exception as _e:
-        fov_copy = None
-        _msg = mo.callout(
-            mo.md(f"**Not written:** {type(_e).__name__}: {_e}"), kind="danger"
-        )
+    fov_copy = None
+    _msg = mo.md("*Not written yet.*")
+    if write_btn.value:
+        try:
+            fov_copy, fov_json = F.write_selection(
+                run10, choices, criteria, matrix40, scan10.image_shape_px, matrix_note
+            )
+            _msg = mo.callout(
+                mo.md(
+                    f"Wrote **{fov_copy}** ({sum(len(w.chosen) for w in choices)} fields) and `{fov_json}`."
+                ),
+                kind="success",
+            )
+        except Exception as _e:
+            fov_copy = None
+            _msg = mo.callout(
+                mo.md(f"**Not written:** {type(_e).__name__}: {_e}"), kind="danger"
+            )
+        _msg
     _msg
+
     return (fov_copy,)
 
 
@@ -1181,7 +1176,6 @@ def _(mo):
     get_ver, set_ver = mo.state(0)
     get_removed, set_removed = mo.state(frozenset())
     get_cur10, set_cur10 = mo.state(None)
-
     return (
         get_cidx,
         get_cur10,
@@ -1437,8 +1431,6 @@ def _(
             )
             set_ver(get_ver() + 1)
 
-    return
-
 
 @app.cell
 def _(
@@ -1614,7 +1606,6 @@ def _(F, criteria, mo):
             ),
         ]
     )
-
     return (
         final_alloc_in,
         final_per_well_in,
@@ -1718,7 +1709,6 @@ def _(
             mo.ui.table(_rows, selection=None, page_size=10),
         ]
     )
-
     return final_files, final_frames
 
 
@@ -1797,7 +1787,6 @@ def _(F, criteria, mo, run10, scan10):
                 F.survey_objects(scan10, _w, cache_dir=run10.parent / "selection")
             )
             _bar.update()
-
     return (objects10,)
 
 

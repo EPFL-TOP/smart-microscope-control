@@ -43,7 +43,10 @@ pip install -e ".[detect]" marimo anywidget
 ```
 - [ ] `smc version` printed; note commit hash above.
 - [ ] Weights `cell_classes_model-cat-v2.pth` in `local\models` of the checkout, or `set SMC_MODELS=<folder>`.
-- [ ] `marimo edit prototypes\marimo-front\fov_experiment.py` opens in the browser (try it now, on a finished run folder
+- [ ] `marimo edit prototypes\marimo-front\fov_experiment.py` opens in the browser. If its cells show nothing, the PC's
+      marimo config has `auto_instantiate = false`: press **Run all** (the play button, bottom right) once. After any
+      restart of the server, reload the tab (Ctrl-Shift-R): an old tab talks to the old server and nothing runs.
+      The notebook (try it now, on a finished run folder
       or the synthetic one: `synth_40x.py` is in the folder). Note port: ______
 - [ ] Detection speed (40x only): v2 ~2.4 s per 40x frame on a laptop CPU. 180 fields is ~7 min on the laptop:
       press **Detect on every frame** as soon as the 40x scan is done.
