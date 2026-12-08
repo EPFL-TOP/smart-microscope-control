@@ -805,23 +805,101 @@ class DotNetMTB:
         return DotNetFocusStabilizer(mtb_id, self._component(mtb_id), self._ns)
 
 
-def connect(dll: Path = DEFAULT_MTB_API) -> MTBApi:
+_NO_PYTHONNET = (
+    "pythonnet is not installed, so MTB cannot be reached: run `pip install "
+    "smc[zeiss]` on the stand's PC"
+)
+
+
+def _why(exc: BaseException) -> str:
+    """``exc`` and its cause, since pythonnet hides clr_loader's reason one level down."""
+    cause = exc.__cause__
+    return f"{exc}: {cause}" if cause is not None else str(exc)
+
+
+def _load_coreclr(runtime_config: Path) -> None:
+    """Load pythonnet on coreclr from ``runtime_config``; nothing may have imported ``clr`` yet (#878).
+
+    MTB 3.14 is a .NET 8 stack: its zrpc client logs through
+    ``Microsoft.Extensions.Logging``, which asks for ``System.IAsyncDisposable``,
+    a type that .NET Framework (pythonnet's default on Windows) does not have.
+    pythonnet loads one runtime per process and ``pythonnet.load`` returns at
+    once when one is loaded, so called after the first ``import clr`` it would
+    look like it worked and MTB would fail later with the TypeLoadException.
+    Hence the runtime that runs is read first: coreclr already (a second
+    ``Microscope.open`` in the process) goes on, anything else is an error that
+    names both, never a fall back to the runtime the key exists to avoid.
+
+    Raises:
+        MTBSessionError: pythonnet is missing, the file is not there, a runtime
+            other than coreclr already runs, or coreclr does not load.
+    """
+    if not runtime_config.is_file():
+        raise MTBSessionError(
+            f"the .NET runtime config was not found at {runtime_config}; set "
+            "[zeiss] mtb_runtime_config in the profile to the installed MTB's "
+            "MTBService.runtimeconfig.json (next to MTBApi.dll), or remove the "
+            "key for .NET Framework (MTB 2.12)"
+        )
+    try:
+        pythonnet: Any = importlib.import_module("pythonnet")
+    except ImportError as exc:
+        raise MTBSessionError(_NO_PYTHONNET) from exc
+    running = pythonnet.get_runtime_info()
+    if running is not None:
+        if "core" not in str(running.kind).lower():
+            raise MTBSessionError(
+                f"pythonnet already runs {running.kind} in this process, so "
+                f"[zeiss] mtb_runtime_config {runtime_config} cannot load "
+                "coreclr: something imported clr (or loaded pythonnet) before "
+                "smc did. Start the process again, with nothing but smc "
+                "reaching MTB first"
+            )
+        log.info(
+            "MTB .NET runtime: coreclr already loaded in this process; %s was "
+            "not loaded again",
+            runtime_config,
+        )
+        return
+    try:
+        pythonnet.load("coreclr", runtime_config=str(runtime_config))
+    except Exception as exc:
+        raise MTBSessionError(
+            f"pythonnet could not load coreclr from {runtime_config} "
+            f"([zeiss] mtb_runtime_config): {_why(exc)}"
+        ) from exc
+    log.info("MTB .NET runtime: coreclr, %s", runtime_config)
+
+
+def connect(dll: Path = DEFAULT_MTB_API, runtime_config: Path | None = None) -> MTBApi:
     r"""Load ``MTBApi.dll`` through pythonnet and return the API, not yet logged in.
 
     The DLL is logged at INFO before the load, so ``smc -v doctor`` says which
     MTB it reached: the stand's profile names it (``[zeiss] mtb_api_dll``,
     #873), and MTB 3.14 has no ``MTBApi\`` folder, so the default is 2.12's.
 
+    ``runtime_config`` (``[zeiss] mtb_runtime_config``, #878) is the
+    ``runtimeconfig.json`` of the .NET runtime MTB needs: with it pythonnet is
+    loaded on coreclr from that file, before the first ``import clr`` of the
+    process (this function is the only importer, and must stay so). Without
+    it pythonnet takes its own default, .NET Framework on Windows (MTB 2.12),
+    and the INFO line says ``netfx (default)``: what pythonnet picks is not
+    read back, so a ``PYTHONNET_RUNTIME`` set in the environment is not seen.
+
     Raises:
         MTBSessionError: pythonnet is missing (``pip install smc[zeiss]``), the
-            DLL is not at ``dll``, or it does not load; the message says which.
+            runtime config is missing or cannot be loaded, pythonnet already
+            runs another runtime, the DLL is not at ``dll``, or it does not
+            load; the message says which.
     """
+    if runtime_config is not None:
+        _load_coreclr(runtime_config)
     try:
         import clr
     except ImportError as exc:
-        raise MTBSessionError(
-            "pythonnet is not installed, so MTB cannot be reached: run `pip install smc[zeiss]` on the stand's PC"
-        ) from exc
+        raise MTBSessionError(_NO_PYTHONNET) from exc
+    if runtime_config is None:
+        log.info("MTB .NET runtime: netfx (default)")
     log.info("MTB API: %s", dll)
     if not dll.is_file():
         raise MTBSessionError(
