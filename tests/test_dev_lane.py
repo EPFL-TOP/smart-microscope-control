@@ -1010,6 +1010,59 @@ def test_a_segment_with_no_open_pr_is_still_done_by_a_later_one() -> None:
         assert rows[3][3] == "done: a later segment is done"
 
 
+def test_two_open_prs_of_two_issues_are_both_held_by_a_later_done_step() -> None:
+    # Each issue has its own open PR: the rule "a later step waits for the same PR" must not
+    # let one open PR's segment stand for another's (the review of #12 and of #13 are two).
+    lanes = lane.parse_point(
+        "**S1 — x**\n"
+        "S1.1 `/develop 5` → `/review <pr>` → merge\n"
+        "S1.2 `/develop 6` → `/review <pr>` → merge\n"
+        "S1.3 `/develop 7`\n"
+    )
+    prs = [
+        _pr(12, (), branch="feat/5-a", at=AFTER),
+        _pr(13, (), branch="feat/6-b", at=AFTER),
+        _pr(14, (), state="MERGED", branch="fix/7-c", at=AFTER),
+    ]
+    facts = _facts([_issue(5), _issue(6), _issue(7)], prs)
+    rows = lane.lane_status(lanes, "S1", facts, T0)
+    assert [(s.id, seg.kind, state, detail) for s, seg, state, detail in rows] == [
+        ("S1.1", "develop", "done", "PR #12"),
+        ("S1.1", "review", "session", "review 12"),
+        ("S1.1", "merge", "wait", "merge #12"),
+        ("S1.2", "develop", "done", "PR #13"),
+        ("S1.2", "review", "session", "review 13"),
+        ("S1.2", "merge", "wait", "merge #13"),
+        ("S1.3", "develop", "done", "PR #14"),
+    ]
+
+
+def test_an_open_design_pr_does_not_hold_its_merge_when_a_later_segment_is_done() -> (
+    None
+):
+    # Only a `review` and a `merge` are held: `/develop` refuses to start before the design PR
+    # is merged, so a develop PR that exists means the owner did it by hand, and the merge of
+    # the design PR (#12, open on the Ready line) is read as done by the later segment.
+    body = "**Depends on**: none\n\n**Ready for /develop**: blocked by #12"
+    facts = _facts(
+        [_issue(5, (_plan(AFTER, body),))],
+        [_pr(13, (), branch="feat/5-x", at=AFTER)],
+        refs={12: "open"},
+        pr_numbers=[12],
+    )
+    lanes = lane.parse_point(
+        "**S1 — x**\nS1.1 `/plan 5` → merge its design PR → `/develop 5`\n"
+    )
+    rows = lane.lane_status(lanes, "S1", facts, T0)
+    assert [(seg.kind, state, detail) for _, seg, state, detail in rows] == [
+        ("plan", "done", "plan of #5 posted since the point"),
+        ("design-merge", "done", "done: a later segment is done"),
+        ("develop", "done", "PR #13"),
+    ]
+    # the design merge on its own still waits for the PR it names
+    assert _state(_seg("design-merge"), facts) == ("wait", "merge #12")
+
+
 def test_a_review_that_names_its_pr_is_held_by_that_pr_alone() -> None:
     # `/review 12` reads PR #12, not the issue's newest PR: what holds the segment is the PR the
     # segment reads. #12 is open and unreviewed, #13 (the issue's newest) is merged, S1.2 is done.
