@@ -50,6 +50,8 @@ __all__ = [
     "demo_microscope",
     "demo_microscope_dry",
     "demo_microscope_with_sample",
+    "demo_zeiss_microscope",
+    "demo_zeiss_toml",
     "fake_core",
     "fake_microscope",
     "fake_mtb",
@@ -68,6 +70,8 @@ NO_PROFILE = (
 )
 #: The Zeiss profile the fake MTB stand opens (m4 §9.2).
 ZEISS_PROFILE = "zeiss-observer7"
+#: The Zeiss-like demo stand's profile: its Python devices over ``FakeMTB`` (m4 §9.3).
+DEMO_ZEISS = "demo-zeiss"
 #: The LED the fake Zeiss stand opens with (one of the Colibri's six).
 ZEISS_FAKE_LED = "475nm"
 #: Why a test that reaches for the stand without the marker fails.
@@ -407,6 +411,38 @@ def zeiss_fake_microscope(fake_mtb: FakeMTB, tmp_path: Path) -> Iterator[Microsc
             yield microscope
         finally:
             microscope.close()
+
+
+def demo_zeiss_toml() -> Path:
+    """``profiles/demo-zeiss.toml`` of this checkout; the Zeiss-like stand's fixtures skip without it.
+
+    Found from the package, as ``_replay_demo_sample_toml`` finds its profile: a
+    plugin's own repository, with ``smc`` installed from a wheel, has no
+    ``profiles/`` folder, and its tests then skip instead of failing on a stand
+    this repository ships.
+    """
+    import smc
+
+    path = Path(smc.__file__).resolve().parents[2] / "profiles" / f"{DEMO_ZEISS}.toml"
+    if not path.is_file():
+        pytest.skip(f"the Zeiss-like demo fixtures read {path}, which is not here")
+    return path
+
+
+@pytest.fixture
+def demo_zeiss_microscope(mm_available: bool) -> Iterator[Microscope]:
+    """``profiles/demo-zeiss.toml`` opened as a tool opens it: the Zeiss's Python devices over ``FakeMTB``, the demo camera, a 24-well sample (m1 §8).
+
+    ``Microscope.open`` serves the devices with a fake MTB and ``close()`` logs it
+    out, so the stand leaves no MTB session behind (FM-46); only one of these, or
+    of ``zeiss_fake_microscope``, can be open in a process (a second is refused
+    with ``MTBSessionError``). Its autofocus is Definite Focus 2, one shot at a
+    time (it refuses ``engage()``), and its camera renders the synthetic plate at
+    the stage's position. The fake's knobs are not reachable from here: a test
+    that needs them uses ``zeiss_fake_microscope``.
+    """
+    _need_mm(mm_available)
+    yield from _opened(Profile.load(demo_zeiss_toml()), dry_run=False)
 
 
 @pytest.fixture

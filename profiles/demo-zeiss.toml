@@ -1,0 +1,101 @@
+# The Zeiss-like demo stand (#867): the Axio Observer 7's Python devices over FakeMTB, with the
+# demo camera imaging a synthetic 24-well plate. Design: docs/design/m1-hardware-layer.md
+# section 8, "The Zeiss-like demo stand", and docs/design/m4-zeiss.md section 9.3.
+#
+# Why it exists: demo and demo-sample behave like the Ti2-E (an autofocus that engages and
+# holds, one light source), and the tools were written for the Nikon. The Zeiss holds focus one
+# shot at a time (Definite Focus 2) and lights one LED chosen by wavelength (the Colibri), and a
+# tool that assumes otherwise (#583) fails only at that stand. Here a tool meets
+# MMFocusStabilizer, MTBDefiniteFocus and MTBColibri as it will meet them there, with no Zeiss
+# software and no hardware.
+#
+# What it is not: the optics are not the Zeiss's. The 5x of the stand is missing (#862), the pixel
+# sizes below are assumed, and a snap is the synthetic plate rendered where the stage is, never a
+# transmitted-light image.
+
+[microscope]
+name = "demo-zeiss"
+vendor = "Micro-Manager"
+description = "The Zeiss's Python devices (MTB, Definite Focus 2, Colibri) over a fake MTB, with the demo camera imaging a synthetic 24-well plate (smc.testing): for trying a tool on a Zeiss-shaped stand without a microscope."
+
+[micromanager]
+config = "demo-zeiss.cfg"      # the Zeiss .cfg's ten Python devices, and the demo camera at 1200 x 1200, 16 bit
+device_timeout_ms = 60000      # a plate traverse exceeds MMCore's 5 s default
+adapter_search_paths = []
+
+[fake_mtb]
+focus_um = 0.0                 # where the fake's focus axis starts: the sample's plane, z = 0 (the fake's own start is 1000)
+
+# The roles, the light source and the safety limits are zeiss-observer7.toml's.
+[roles.assign]
+xy_stage = "XYStage"
+focus = "Focus"
+objective_turret = "Objective"
+filter_turret = "Reflector"
+light_path = "Sideport"
+shutter = "Colibri"
+light_source = "Colibri"
+# Definite Focus 2, a Generic device: the heuristics never pick one (m4 section 11.7).
+autofocus = "DefiniteFocus"
+
+[light_source]
+intensity_property = "Intensity"
+
+[safety]
+max_jog_um = 5000.0            # the layer's default, not chosen for this stand
+max_z_jog_um = 100.0           # the layer's default, not chosen for this stand
+z_soft_limits_um = [-1000.0, 1000.0]   # demo-sample's: the fake's focus travels 28 mm, and nothing needs more than this
+turret_requires_confirm = true
+# The Zeiss stand's MTB has no axis stop; the fake's moves take no time, but the declaration is
+# the stand's, so that the layer's segmenting and its notes read as they do there.
+stop_refused_by = ["xy_stage", "focus"]
+max_segment_um = 5000.0        # as zeiss-observer7.toml: equal to max_jog_um; not measured
+max_z_segment_um = 100.0       # as zeiss-observer7.toml: equal to max_z_jog_um; not measured
+
+[camera]
+# The Prime 95B's 11 um pixels through each objective of the fake's turret, at binning 1 and a
+# magnification factor of 1.0: 11 / 10 = 1.1 and 11 / 40 = 0.275 um. ASSUMED (m4 section 1), not
+# measured: the stand's own are read by #862's session.
+pixel_size_um = { "Fluar 10x/0.50" = 1.1, "Plan-Apochromat 40x/0.95" = 0.275 }
+
+[holder]
+# The stage XY of the centre of the plate's grid of wells (m5 section 15 D2). The sample's plate is
+# centred on the stage origin, so the plate page's estimated map lies where the camera's image does.
+plate_centre_xy_um = [0.0, 0.0]
+measured = "by construction: the sample's plate is centred on the stage origin (m1 section 8)"
+# The sides of the stand, as the plate page names them (m5 section 16 D1): the fake has no stand, so
+# its sides are those of its map, seen from the front.
+back = "+Y"
+right = "+X"
+directions_measured = "by construction: the demo map's +Y is up and +X right, seen from the front"
+
+[recipe]
+# The objectives the recipe from the plate to the NIS list turns to (m5 section 28): the fake's
+# turret has the stand's two measured objectives (m4 section 1.1), the 10x in place at open.
+map_objective = "Fluar 10x/0.50"
+scan_objective = "Plan-Apochromat 40x/0.95"
+
+[quirks]
+# Behaviours the facade must encode for this stand. None for the fake.
+
+[sample]
+# What the camera images: frames are rendered where the stage is, not imaged. A .cfg is accepted
+# beside [fake_mtb] only, and the camera it wraps must be the demo's. No condenser key: the Zeiss
+# .cfg has a Condenser of its own.
+plate = "24-well"              # a useq plate name ending in "-well": 4 rows by 6 columns, 19 mm apart
+rotation_deg = 0.0             # the plate's rotation about A1, in [-45, 45]
+camera_rotation_deg = 0.0      # the camera's, in [-180, 180]
+mirrored = false               # the image flipped left-right
+cells_per_well = 40            # the mean over the columns: half in the first, one and a half times in the last; at most 500
+doublet_fraction = 0.3         # the share of cells that are two spots side by side, in [0, 1]
+cell_radius_um = 5.0           # the radius of a cell's spot, in [1e-6, 50]
+seed = 0                       # the same seed gives the same cells, texture and noise
+
+# What this stand suggests for a tool's run: the pairs `smc run --param` takes, and why.
+[suggest.scan-plan]
+params = ["coverage=0.09"]
+why = "a well is 15.6 mm wide, 47 fields across at the 40x: 9 % of its width is 5 x 5 fields, so that a well takes seconds"
+
+[suggest.cells]
+params = ["detector=blobs"]
+why = "the synthetic cells are bright round spots that the trained model does not see; on a real sample blobs are not cells"
