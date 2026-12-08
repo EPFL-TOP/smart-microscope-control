@@ -1,6 +1,6 @@
 # 0013 — The time-lapse loop and the tracker protocol: smc owns the loop, LiLiTTool is a library
 
-- **Status**: proposed
+- **Status**: **accepted** 2026-12-08 by the owner (merge of #897)
 - **Date**: 2026-12-08
 - **Issue**: #895
 - **Amends**: [0002](0002-pymmcore-plus-as-the-hardware-core.md) (the
