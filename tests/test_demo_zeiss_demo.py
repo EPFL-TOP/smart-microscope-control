@@ -12,10 +12,13 @@ from __future__ import annotations
 
 import gc
 import importlib
+import json
 import logging
 import weakref
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -35,8 +38,12 @@ from smc.hardware.errors import AutofocusUnsupportedError, HardwareError
 from smc.hardware.microscope import Microscope
 from smc.hardware.profile import Profile
 from smc.hardware.roles import Role
+from smc.plugins import load, parse_params, run_plugin
+from smc.plugins.slots import ScanPlanResult
+from smc.run import StageStatus
+from smc.testing import fake_mtb as fake_mtb_module
 from smc.testing.fake_mtb import FakeMTB, fake_mtb_lines
-from smc.testing.sample_stand import StandSampleCamera
+from smc.testing.sample_stand import StandSampleCamera, sample_refs
 
 pytestmark = pytest.mark.demo
 
@@ -148,10 +155,11 @@ def test_closing_demo_zeiss_leaves_no_mtb_session(mm_available: bool) -> None:
     if not mm_available:
         pytest.skip("Micro-Manager demo adapters not installed")
     stand = Microscope.open(DEMO_ZEISS_TOML)
-    with pytest.raises(MTBSessionError):
-        _session_is_free()
-
-    stand.close()
+    try:
+        with pytest.raises(MTBSessionError):
+            _session_is_free()
+    finally:
+        stand.close()
 
     _session_is_free()
 
@@ -175,8 +183,13 @@ def test_a_failed_open_of_demo_zeiss_leaves_no_mtb_session(
     broken = _broken_copy(tmp_path)
 
     # The open must fail, or the test would prove nothing about a failed one.
-    with pytest.raises(HardwareError):
-        Microscope.open(broken)
+    stands: list[Microscope] = []
+    try:
+        with pytest.raises(HardwareError):
+            stands.append(Microscope.open(broken))
+    finally:
+        for unexpected in stands:
+            unexpected.close()
 
     _session_is_free()
     # And a stand that opens after it is served as usual.
@@ -189,12 +202,97 @@ def test_a_second_open_while_one_is_open_is_refused_and_the_first_still_works(
 ) -> None:
     first = demo_zeiss_microscope
 
-    with pytest.raises(MTBSessionError):
-        Microscope.open(DEMO_ZEISS_TOML)
+    stands: list[Microscope] = []
+    try:
+        with pytest.raises(MTBSessionError):
+            stands.append(Microscope.open(DEMO_ZEISS_TOML))
+    finally:
+        for unexpected in stands:
+            unexpected.close()
 
     # Refused before anything was loaded: the first stand is untouched.
     assert first.require(Camera).snap().shape == (1200, 1200)
     assert first.require(ZStage).position_um() == pytest.approx(0.0, abs=0.01)
+
+
+def test_an_open_whose_facade_cannot_be_built_leaves_no_mtb_session(
+    mm_available: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The other half of a failed open: the core loaded, the roles did not resolve. The core is
+    # closed and the fake logged out after it, and the open's own error is the one raised.
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+
+    def refuses(cls: type[Microscope], *args: Any, **kwargs: Any) -> Microscope:
+        raise RuntimeError("no facade for this core")
+
+    monkeypatch.setattr(Microscope, "from_core", classmethod(refuses))
+    stands: list[Microscope] = []
+    try:
+        with pytest.raises(RuntimeError, match="no facade for this core"):
+            stands.append(Microscope.open(DEMO_ZEISS_TOML))
+    finally:
+        for unexpected in stands:
+            unexpected.close()
+
+    _session_is_free()
+
+
+@pytest.fixture
+def fake_that_will_not_log_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``fake_mtb_session`` logs out as it does, then raises: a failing exit of the stand-in's block."""
+    real = fake_mtb_module.fake_mtb_session
+
+    @contextmanager
+    def failing(section: Any) -> Iterator[FakeMTB]:
+        try:
+            with real(section) as fake:
+                yield fake
+        finally:
+            raise RuntimeError("the fake would not log out")
+
+    monkeypatch.setattr(fake_mtb_module, "fake_mtb_session", failing)
+
+
+def test_a_failing_exit_of_the_fake_is_logged_and_never_replaces_the_opens_error(
+    mm_available: bool,
+    tmp_path: Path,
+    fake_that_will_not_log_out: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # FM-49: a cleanup that fails while the stand is already failing reports itself and lets the
+    # first error through, or the operator reads the logout and not the .cfg that is broken.
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    broken = _broken_copy(tmp_path)
+    caplog.set_level(logging.ERROR, logger="smc.hardware.microscope")
+    stands: list[Microscope] = []
+
+    try:
+        with pytest.raises(HardwareError):
+            stands.append(Microscope.open(broken))
+    finally:
+        for unexpected in stands:
+            unexpected.close()
+
+    assert "demo-zeiss: leaving the fake MTB failed" in caplog.text
+    _session_is_free()
+
+
+def test_a_failing_exit_of_the_fake_is_logged_when_the_stand_closes(
+    mm_available: bool,
+    fake_that_will_not_log_out: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    caplog.set_level(logging.ERROR, logger="smc.hardware.microscope")
+    stand = Microscope.open(DEMO_ZEISS_TOML)
+
+    stand.close()
+
+    assert "demo-zeiss: leaving the fake MTB failed" in caplog.text
+    _session_is_free()
 
 
 def test_an_interrupt_in_the_detach_still_logs_the_fake_out(
@@ -249,13 +347,15 @@ def test_a_dropped_demo_zeiss_facade_and_core_are_freed_by_the_cyclic_collector(
     caplog.set_level(logging.INFO, logger="pymmcore-plus")
     caplog.set_level(logging.INFO, logger="smc")
     stand = Microscope.open(DEMO_ZEISS_TOML)
-    stand.require(XYStage).move_to_um(*B4_UM)
-    stand.require(Camera).snap()
-    stand.require(Autofocus).learn_reference()
-    stand.require(ZStage).move_by_um(-2.0)
-    stand.require(Autofocus).stabilize_now()
-    stand.state()
-    stand.close()
+    try:
+        stand.require(XYStage).move_to_um(*B4_UM)
+        stand.require(Camera).snap()
+        stand.require(Autofocus).learn_reference()
+        stand.require(ZStage).move_by_um(-2.0)
+        stand.require(Autofocus).stabilize_now()
+        stand.state()
+    finally:
+        stand.close()
     alive = {"facade": weakref.ref(stand), "core": weakref.ref(stand.core)}
     del stand
     gc.collect()
@@ -264,6 +364,52 @@ def test_a_dropped_demo_zeiss_facade_and_core_are_freed_by_the_cyclic_collector(
         "facade": False,
         "core": False,
     }
+
+
+def test_the_suggested_coverage_lays_at_most_25_fields_in_a_well_at_the_forty(
+    demo_zeiss_microscope: Microscope, tmp_path: Path
+) -> None:
+    # What [suggest.scan-plan] promises (a well takes seconds at the 40x): measured with the
+    # tool, so that a pixel size, a plate or a coverage that drifts turns this red and the plate
+    # page does not suggest a 47 x 47 grid.
+    profile = demo_zeiss_microscope.profile
+    assert profile.sample is not None
+    suggestion = profile.suggest["scan-plan"]
+    run_doc = tmp_path / "run.json"
+    registration = load("plate-registration")
+    refs = json.dumps([ref.model_dump() for ref in sample_refs(profile.sample)])
+    registered = run_plugin(
+        registration.plugin,
+        demo_zeiss_microscope,
+        parse_params(
+            registration.plugin.Params,
+            [f"plate={profile.sample.plate}", f"refs={refs}"],
+        ),
+        run_doc,
+        plugin_version=registration.version,
+    )
+    assert registered.status is StageStatus.done, registered.error
+    planning = load("scan-plan")
+
+    planned = run_plugin(
+        planning.plugin,
+        demo_zeiss_microscope,
+        parse_params(
+            planning.plugin.Params,
+            [
+                *suggestion.params,
+                "wells=B2",
+                f"objective={profile.recipe.scan_objective}",
+            ],
+        ),
+        run_doc,
+        plugin_version=planning.version,
+    )
+
+    assert planned.status is StageStatus.done, planned.error
+    plan = ScanPlanResult.model_validate(planned.result)
+    assert plan.objective == profile.recipe.scan_objective
+    assert 1 < len(plan.fields) <= 25
 
 
 def _pydevice_lines(path: Path) -> list[str]:

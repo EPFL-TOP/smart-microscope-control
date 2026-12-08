@@ -450,7 +450,8 @@ class Microscope:
 
         A profile with a ``[fake_mtb]`` table is served by a ``FakeMTB`` from
         before the ``.cfg`` loads until :meth:`close` (m1 §8, "The Zeiss-like
-        demo stand"); an open that fails leaves it once the core is closed.
+        demo stand"); an open that fails leaves it, after the core is closed when
+        the facade is what failed.
 
         Raises:
             ProfileError: The profile cannot be found or does not validate.
@@ -473,8 +474,10 @@ class Microscope:
                 close_core(core)
                 raise
         except BaseException:
-            # After the core is closed: the Python devices logged in to the fake,
-            # which is logged out last. The open's own error is the one raised.
+            # After the core is closed, when ``from_core`` is what failed: the Python
+            # devices logged in to the fake, which is logged out last. (A core that
+            # ``open_core`` could not load is left to ``open_core``, as on every stand.)
+            # The open's own error is the one raised.
             if stand_in is not None:
                 _leave_stand_in(stand_in, loaded.microscope.name)
             raise

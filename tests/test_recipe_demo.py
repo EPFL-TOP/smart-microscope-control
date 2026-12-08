@@ -108,6 +108,7 @@ class Walk:
     The plate and the two objectives are read from the profile, so that a stand's walk is its
     own and not ``demo-sample``'s with other labels; ``chosen`` is what the rule of m3 §33 makes
     of that plate, written out here (never read off the code under test).
+    ``stops_at_the_map`` is a stand whose recipe is known to end at its focus map (D8).
     """
 
     profile: Path
@@ -115,9 +116,12 @@ class Walk:
     map_objective: str
     scan_objective: str
     chosen: tuple[str, ...]
+    stops_at_the_map: bool = False
 
     @classmethod
-    def of(cls, path: Path, chosen: tuple[str, ...]) -> Walk:
+    def of(
+        cls, path: Path, chosen: tuple[str, ...], *, stops_at_the_map: bool = False
+    ) -> Walk:
         loaded = Profile.load(path)
         assert loaded.sample is not None
         assert loaded.recipe.map_objective is not None
@@ -128,11 +132,28 @@ class Walk:
             loaded.recipe.map_objective,
             loaded.recipe.scan_objective,
             chosen,
+            stops_at_the_map,
         )
 
     @property
     def asks(self) -> dict[str, str]:
         return _asks(self.map_objective, self.scan_objective)
+
+    @property
+    def stop(self) -> str:
+        """What the outcome of the click that stops at the map says: the step, the action, the error."""
+        return (
+            f"stopped at The focus map at {self.map_objective}: autofocus engage: "
+            "AutofocusUnsupportedError"
+        )
+
+
+class WalkStopped(Exception):  # noqa: N818 (not an error: where a stand's walk is known to end)
+    """The recipe ended where its stand is known to end it (D8), and for no other cause.
+
+    The ``xfail`` of such a walk takes this and only this: an assertion that fails before the
+    stop, or a stop worded otherwise, fails the test instead of passing as the expected one.
+    """
 
 
 #: The corner A1, the opposite corner, then the third well the rule picks (68.5 mm from the
@@ -284,7 +305,10 @@ def _to_the_focus_at_the_forty(page: PlatePage, walk: Walk = SAMPLE_WALK) -> Non
     page.select_text("B2,B3")
     assert _click(page) == f"Run the recipe: {asks['focus-map']}"
     _lock_by_hand(page)
-    assert _click(page) == f"Run the recipe: {asks['focus-scan']}"
+    outcome = _click(page)
+    if walk.stops_at_the_map and walk.stop in outcome:
+        raise WalkStopped(outcome)
+    assert outcome == f"Run the recipe: {asks['focus-scan']}"
 
 
 def _turns(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -316,11 +340,11 @@ def _ended_text(page: PlatePage, step: str, action: str) -> list[str]:
 WALKS = [
     pytest.param(SAMPLE_WALK, id="demo-sample"),
     pytest.param(
-        Walk.of(DEMO_ZEISS, ("A1", "D6", "A5")),
+        Walk.of(DEMO_ZEISS, ("A1", "D6", "A5"), stops_at_the_map=True),
         id="demo-zeiss",
         marks=pytest.mark.xfail(
             strict=True,
-            raises=AssertionError,
+            raises=WalkStopped,
             reason="#583, #861: the walk stops at the step map (the focus map at the 10x): "
             "AutofocusUnsupportedError: autofocus DefiniteFocus: engage() is not supported: "
             "it holds focus one shot at a time. The recipe has the operator lock the autofocus "

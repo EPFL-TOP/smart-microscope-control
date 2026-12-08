@@ -270,7 +270,9 @@ class Matrix:
         case = CASES[tool]
         source = self.of(stand.name, case.beside or CHAIN[0]).run_doc.parent
         folder = self._root / f"{stand.name}-{tool}"
-        shutil.copytree(source, folder)
+        # Without the frames of the chain's scan (69 MB a copy on a 1200 x 1200 stand): no tool
+        # of the cases reads them, and a copy is made per tool.
+        shutil.copytree(source, folder, ignore=shutil.ignore_patterns("scan"))
         return _smc_run(stand, folder / "run.json", tool, case.params(stand, folder))
 
 
@@ -284,7 +286,13 @@ def matrix(mm_available: bool, tmp_path_factory: pytest.TempPathFactory) -> Matr
 
 def test_every_registered_tool_has_a_case() -> None:
     # A tool added to the registry fails here until it has a case, and is then run on both stands.
-    assert sorted(discover().plugins) == sorted(CASES)
+    # Ours only: a plugin package of another distribution in the venv is not this change's (FM-191).
+    ours = {
+        name
+        for name, entry in discover().plugins.items()
+        if entry.distribution == "smart-microscope-control"
+    }
+    assert sorted(ours) == sorted(CASES)
     assert sorted(CHAIN) == sorted(t for t, case in CASES.items() if case.in_chain)
 
 
@@ -298,8 +306,28 @@ def test_the_tool_ends_done_on_each_demo_stand(
     assert ran.status(tool) is StageStatus.done, ran.output
 
 
+#: The wells ``plate-walls`` chooses when it is given none: the corner A1, the opposite
+#: corner, then the third well of the largest distance from both (the 96-well plate's A9 is
+#: 7.6 pitches from the nearer, the 24-well plate's A5 3.2, each first of its ties in the
+#: plate's order). Written here, and the recipe's walk expects the same (``Walk.chosen``).
+CHOSEN = {"demo-sample": ["A1", "H12", "A9"], "demo-zeiss": ["A1", "D6", "A5"]}
+
+
+@pytest.mark.parametrize("stand", STANDS)
+def test_plate_walls_chooses_the_far_corners_and_a_third_well_on_each_demo_stand(
+    stand: str, matrix: Matrix
+) -> None:
+    ran = matrix.of(stand, "plate-walls")
+
+    result = RunDocument.load(ran.run_doc).stages["plate-walls"].result
+
+    assert result is not None
+    assert [ref["well"] for ref in result["refs"]] == CHOSEN[stand]
+
+
 @pytest.mark.xfail(
     strict=True,
+    raises=AssertionError,
     reason="#583: timing explains its assumed refocus by 'engaging drives Z', as if the "
     "autofocus engaged and held; Definite Focus 2 never engages, it corrects one shot at a "
     "time, and the tool has no word for that",
