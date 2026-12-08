@@ -7071,7 +7071,7 @@ FM-73, FM-74, FM-107, FM-142 (Z is a readback, as XY is), FM-222.
 ### 17.10 The walls at any magnification (#846)
 
 Fixed by #846's plan (design session, 2026-12-07). The recipe registers the plate at the stand's
-lowest-magnification objective that is calibrated (m5 §28.11): the 4× on the Ti2-E once its camera
+lowest-magnification objective that is calibrated (m5 §28.12): the 4× on the Ti2-E once its camera
 calibration is kept, the 10× elsewhere. This section says why `plate-walls` needs no change of its own
 for that, and fixes the test that keeps it so.
 
@@ -7129,7 +7129,7 @@ residual 0.003 µm, `PlateResult.objective == "Objective-2"`, `walls.pixel_size_
   the plate's geometry (`_truth`), never from a result (FM-124).
 
 **Not verified (for the owner)**: real walls at the Ti2-E's 4×, with the condenser where the 10× leaves
-it (m5 §28.11 D9), and §17.9.6's dim inside at the 4×.
+it (m5 §28.12 D35), and §17.9.6's dim inside at the 4×.
 
 ## 18. The plate in another objective's frame (#340)
 

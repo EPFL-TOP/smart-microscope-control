@@ -4781,11 +4781,13 @@ class StandSession:
         seen at the registration objective: the operator did not lock, or the stand was
         connected again since) or that does not come ends ``failed`` with the one thing to do
         and then the layer's words; the next click runs the step again from its ``GoTo`` (D6).
-        The thing to do goes first because the timeline cuts an event's text at its end
-        (``RECIPE_TEXT_CHARS``) and the Ti2-E's refusal alone is about 600 characters (#813,
-        FM-205): the cut drops the end of the stand's words, never the one thing to do, and the
-        strip, which is not cut, loses nothing. A halt or a motion stop is the stand's, as at
-        a ``Turn`` (FM-64). ``_lock`` is not held across the engage (FM-70).
+        The thing to do goes first because the timeline's cut (``RECIPE_TEXT_CHARS``) keeps the
+        head of a long text and the Ti2-E's refusal alone is about 600 characters (#813,
+        FM-205): the cut drops the middle of the stand's words, never the one thing to do, and
+        the strip, which is not cut, loses nothing. The cut keeps the stand's last words too
+        (m5 §28.11 D25), where the layer's own advice stands (#822). A halt or a motion stop
+        is the stand's, as at a ``Turn`` (FM-64). ``_lock`` is not held across the engage
+        (FM-70).
 
         The turret must read the registration objective, read with the facts before the
         action: version 4 engages at every restart of ``map`` (m5 §28.10 D20), long after the

@@ -2,6 +2,7 @@
 
 from smc.run.document import (
     RECIPE_TEXT_CHARS,
+    RECIPE_TEXT_TAIL_CHARS,
     SCHEMA_VERSION,
     ReadRecord,
     RecipeEvent,
@@ -16,6 +17,7 @@ from smc.run.document import (
 
 __all__ = [
     "RECIPE_TEXT_CHARS",
+    "RECIPE_TEXT_TAIL_CHARS",
     "SCHEMA_VERSION",
     "ReadRecord",
     "RecipeEvent",
