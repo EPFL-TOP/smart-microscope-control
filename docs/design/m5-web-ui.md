@@ -11787,8 +11787,8 @@ On `main` `59e3d35`, read in the code and measured with the main `.venv` (Panel 
   | Screen | Shows |
   |---|---|
   | `plate` | the ask (or, stand closed, one line `Connect the stand to begin`); the plate (`Select` of `useq`'s registry, the page's plate first); the map, large, a tap toggles a well; the wells line; *Clear the wells*; the button |
-  | `focus` | the ask; the live frame, large (`ImageView`, height 520 px); *Live*, *End Live*; *Z +10*, *Z +1*, *Z -1*, *Z -10*; *Lock the autofocus* at `focus-register` only (its ask names the lock); the map, small, with the stage's cross; the button |
-  | `going` | the recipe's line (`status().recipe.text`); the map, small, with the cross; no button (STOP is the header's) |
+  | `focus` | two halves (§30.8, #888). Left: the ask; the button; the line that says how to see single pixels; the whole plate with the stage's cross; the zoom on the well the stage is over. Right: the live frame, as high as the window allows (`ImageView`, its box `calc(100vh - 170px)`, at least 360 px), with *Enlarge*; under it *Live*, *End Live*; *Z +10*, *Z +1*, *Z -1*, *Z -10*; *Lock the autofocus* at `focus-map` only (its ask names the lock) |
+  | `going` | two halves (§30.8, #888). Left: the recipe's line (`status().recipe.text`); the progress line; the whole plate with the cross; the zoom on the well the stage is over, the fields marked as the scan images them. Right: the frames as the stand takes them, with *Enlarge*; no Z row, no button (STOP is the header's) |
   | `ended` | the step's title; the outcome (`status().outcome`, the action's own words, which name the next action); the button; the link *Open the bench* to `/bench`, in a new tab |
   | `done` | the recipe's done line; the NIS file as a `/run-files/` link when it lies in the run folder (`files_html`'s rule); #858 adds *Start a new plate* |
 
@@ -11813,7 +11813,7 @@ On `main` `59e3d35`, read in the code and measured with the main `.venv` (Panel 
 - **D9. The tool's look**: text in `pn.pane.Markdown` (the page's font), never `pn.pane.Str`; the one button
   `button_type="primary"` and wide; the map without Bokeh's toolbar and colour bar, through a new
   `PlateMap(..., tools_visible=False)` (the bench's default `True` changes nothing of the bench). The frame keeps
-  its title, scale bar and zoom: they serve the focus.
+  its title, scale bar and zoom: they serve the focus. #888 takes the axes off the tool's maps too (§30.8 D19).
 - **D10. The next plate (#858).** `next_run_doc(current, today)` names `<runs>/plate-<YYYY-MM-DD>-<n>/run.json`,
   where `<runs>` is the folder of `current`, or its parent when `current`'s folder is itself a `plate-...`
   folder, and `<n>` the smallest from 1 whose folder does not exist. `StandSession.new_run(run_doc)` switches
@@ -11826,7 +11826,8 @@ On `main` `59e3d35`, read in the code and measured with the main `.venv` (Panel 
 - **D11. `/ui-check`.** #782 re-points the bench's seventeen states to `/bench` (`ui_snap.py`'s URL, the
   skill's Chrome note). The tool's states are #859's: `tool-closed`, `tool-wells` (B5 and C5 clicked),
   `tool-focus` (Live on at `focus-register`) and `tool-dry-end` (the dry run's end after `map`) at 1280 × 800,
-  and `tool-closed-short` at 1280 × 620.
+  and `tool-closed-short` at 1280 × 620. #888 adds two before them, `tool-focus-enlarged` and
+  `tool-going-scan`, on a server that is not in dry run (§30.8 D22).
 - **D12. The stand's failures of session 8 do not hold the build** (the owner, 2026-12-08). #838, #839, #840
   and #829 live in the plugins, the hardware layer and the recipe; the page is built and tested on the demo
   stand now. The tool's first walk at the Ti2-E (#733's second round) waits for those the owner decides to
@@ -11966,3 +11967,219 @@ class PlatePage:
 - No second page model over one session (D2), and no `smc tool` process.
 - No change of a plugin or of the recipe's steps; the asks' words only (D6).
 - The bench's guided screens stay until the tool has served at a hardware session (ADR-0012).
+
+### 30.8 The screen in two halves, and the scan as it goes (#888, #885)
+
+Fixed by #888's plan (design session, 2026-12-08). After Ti2-E session 9 (#884) the owner asked: "During the
+scan we do not see the images; it should zoom on the well in question. The scanned tiles do not appear as
+done during the scan, only at the end. The screen should be split in two: the whole well plate and a zoom on
+the well being imaged on the left, and the live image on the right, large. And the axes of the plots go"
+(translated). #885 (taken into #888) adds that the 10× lock was set about 18 µm above the cells on a frame
+too small to judge a focus. This section amends D4's `focus` and `going` rows and says how a scan shows its
+progress in the tool, which D4 did not.
+
+#### 30.8.1 What is known (measured 2026-12-08 on `main` `93a6891`)
+
+With the worktree's `.venv` (Panel 1.11.2, Bokeh 3.10.2, Playwright's Chromium), on `demo-sample` with the
+stage's `Velocity` at 100000 as `tests/test_tool_demo.py` has it, unless said.
+
+- **While the recipe scans, the activity is the action's**: `status().running` is `scan` during the map's
+  scan and the 40× scan, and `status().progress` is `Progress("scan", done, total, message)` with the plan's
+  numbering, as on the bench. `message` is the field's name (`B3_0000` at `done` 1), and before the first
+  field the scan's own words (`checking the plate: A1 +X`, `anchoring B3 (1 of 8)`, `done` 0).
+- **The page's plan is the step's**: `page.view().plan` is the map's (72 fields at the 10×, wells `B3, B2`
+  in visiting order) during `map`, and the lay-out's (1058 fields at the 40×) during `scan`.
+- **Frames**: the scan hands each field's frame to the page (`page.frame()`, its `summary` `scan B3_0005:
+  512x512 uint16, ...`). No frame is handed during the walls, the calibrations or the anchoring sweeps: at the
+  start of the 40× scan the latest frame was still the map's last field (`B2_0035`).
+- **The stage's cross during a scan**: `stage_label` named the field's well at every sample but one (the
+  first `B2` field read `over B3`, the readback a field behind), and `A1`, `H12` while the scan checked the
+  plate before its first field.
+- **The display does not slow the scan**: the recipe's 40× scan of B2 and B3 (1058 fields) took 50.5 s with
+  no view and 50.5 s with a `ToolView` whose image drew every new frame at 20 Hz (736 frames drawn). The run's
+  thread hands a reference only (m3 §25.2 D2); the copy and the drawing are the server loop's.
+  `ImageView.show` of a 1412 × 1412 uint16 frame (the Prime 95B's) costs 4.6 ms strided to 1024 px a side
+  (706 × 706 sent) and 19.6 ms unstrided (1412 × 1412 sent).
+- **A dry run's scan takes no frame and reports nothing**: the map step of a dry run returned at once (0.0 s)
+  with no progress and no frame. A photograph of a scan in progress needs a server that is not in dry run.
+- **The map step at the demo's own stage speed** (no `Velocity` raised, as `smc ui` serves it): 64 s from the
+  press at `focus-map` to the ask at the 40×, the walls included.
+- **Two halves in Panel** (a mock of the layout, measured in Chromium): a `pn.Row` of two `stretch_width`
+  columns gives 640 + 640 px at a 1280 px width; hiding the right column gives the left the whole 1280 px, and
+  showing it again gives back the halves. The image's box follows the window with a rule in the
+  `ImageView`'s root stylesheet, under a class of the root: `:host(.smc-image-fit:not(.smc-image-enlarged))
+  .smc-image-box { flex: 0 0 auto; height: calc(100vh - 170px) !important; min-height: 360px; }` (without
+  `flex: 0 0 auto` the rule did not take). Sizes, with a one-line header, *Enlarge* above the figure and the
+  Z row under it:
+
+  | window | image canvas | frame drawn (*) | Z row's bottom | enlarged canvas | enlarged Z row's bottom |
+  |---|---|---|---|---|---|
+  | 1280 × 800 | 640 × 630 | about 545 px square | 758 px | 1280 × 718 | 795 px |
+  | 1280 × 620 | 640 × 450 | about 400 px square | 578 px | 1280 × 538 | 615 px |
+  | 1920 × 1080 | 960 × 910 | about 850 px square | 1038 px | 1920 × 998 | 1075 px |
+
+  (*) Read on the PNG at 1280 × 800; at the two others, estimated from the canvas's inner frame. Today's
+  520 px box drew the frame about 445 px square at 1280 × 800.
+- **One camera pixel to a screen pixel**: Live is strided to 1024 px a side (`LIVE_MAX_SIDE_PX`): a 1412 px
+  frame is sent 706 px wide, half its pixels, which no zoom gives back. Enlarged at 1280 × 800 the frame is
+  drawn about 690 px for its 1412 px, so a wheel zoom of about two reaches one camera pixel a screen pixel,
+  and only on an unstrided frame.
+
+#### 30.8.2 Decisions
+
+- **D13. Two halves on `focus` and `going` only.** The tool's body under the header and the warning line is a
+  `pn.Row` of a left and a right column, both `stretch_width`. The right one holds the image and is shown on
+  `focus` and `going`; on `plate`, `ended` and `done` it is hidden and the left one takes the width (the plate
+  screen's map is tapped and wants it; the other two are words). The lead, the button and the note are the
+  left column's first rows on every screen (on `focus`, the focus line of D20 between the button and the
+  note).
+- **D14. The sizes.** Left, on `focus` and `going`: the whole plate (`PLATE_MAP_PX = 240` high, no title) and,
+  under it, the zoom on one well (`WELL_MAP_PX = 300` high, no title), both `stretch_width`. Right: the image's
+  bar (*Enlarge*, and the image's STOP while enlarged), the figure, whose box is
+  `calc(100vh - FRAME_BELOW_PX)` high with `FRAME_BELOW_PX = 170` and at least `FRAME_MIN_PX = 360`, then the
+  Z row on `focus`. At 1280 × 800 the frame is drawn about 545 px square (today's about 445) and the Z row
+  ends at 758 px; on the stand's page of 1280 × 620 (§17.2 D12) the frame is about 400 px and the Z row ends
+  in the window at 578 px, and the left column's zoom is expected to end below the fold (estimated, not
+  measured: about 190 px of lead, button and note above 240 + 300 px of maps; the button, the line and the
+  whole plate are above it); at 1920 × 1080 about 850 px (30.8.1). The large map of `plate` keeps
+  `BIG_MAP_PX = 440`.
+- **D15. The frames on `going`.** The frame tick draws on `focus` and on `going`. On `going`, as on `focus`, the
+  frame that was the latest when the screen appeared is not drawn (it is the operator's last Live frame or the
+  last step's last field): the view is cleared with `The frames appear here as the stand takes them` and draws
+  the first frame handed after it, and each new one. It sends them at `LIVE_MAX_SIDE_PX`: the operator follows
+  the scan, the zoom of D20 is the focus's. The frame tick reads no status and no document (FM-145).
+- **D16. The scan is not slowed by the display.** Nothing of the scan's thread changes: the frames are the
+  ones the page already keeps (m3 §25), drawn by the server's loop. The check is a measurement, not a test (a
+  bound on a simulated stage's duration would fail on a loaded runner, #889): the develop session runs the
+  recipe's 40× scan on `demo-sample` with and without a view that draws every frame and reports the two
+  durations (30.8.1: 50.5 s and 50.5 s); at the stand, the scan's time per field in session 10 against
+  session 9's.
+- **D17. The fields as they are imaged: the bench's rule, shared.** The bench's `_draw_imaged` (§17.10.2)
+  becomes a pure function of `plate_page.py`, `progress_imaged(plan, status)`: `None` while no scan runs
+  (the drawing's own layer, the record's frames, stands), else the plan's first `done` fields with the plan's
+  camera, `()` in a dry run, before the first report and for a plan whose fields are not drawn (past
+  `MAP_FIELDS_UP_TO`, FM-140). The bench's view keeps its own `_imaged_drawn` and calls it; the tool keeps
+  its own and draws the result on the whole plate and on the zoom, at its tick, only when the count changed,
+  and a redraw of the maps during a scan keeps it (as the bench's `_draw_wells` does). After a resume the
+  page's `done` counts the checkpoint's fields (`StandSession._on_progress`), so the marks start from them.
+- **D18. The zoom follows the stage.** The zoom frames the well the stage is over: `well_under(wells, pose,
+  xy_um)`, a pure function of `guide.py` that `stage_label` uses for its name, read at each tick from
+  `status().xy_um`; the map is framed again (`frame_well`, a reset) only when that well changed. Off every well
+  (between two wells, on a wall, an unplaced map, a closed stand) the well framed stays; before the first, the
+  page's first selected well; with none, the whole plate. During a scan's fields this is the field's well
+  (30.8.1); during the scan's check of the plate and the registration's walls it is the well they image, which
+  is what the stand does. The whole plate shows the cross with its label (`over B3`): which well that is.
+- **D19. No axes on the tool's maps.** `PlateMap(..., axes_visible=False)` hides both axes and both grids;
+  the bench's default `True` keeps its own. The tool's three maps pass it. The image already shows none.
+- **D20. The focus by eye (#885).** The tool's `ImageView` offers *Enlarge* (`enlargeable=True`); the Z row
+  is the view's `below`, so it is in the enlarged view (30.8.1). While the view is enlarged, Live is sent
+  unstrided (`STILL_MAX_SIDE_PX`); reduced, at `LIVE_MAX_SIDE_PX`, as today. On `focus` the left column says
+  `FOCUS_HINT` under the button (in the image's bar it would wrap and push the Z row out of an 800 px window):
+  "Enlarge fills the window: turn the mouse wheel over the cells until single pixels show, focus with the Z
+  buttons under the frame, then Reduce and go on." While enlarged the bar shows a STOP (`page.stop()`,
+  ADR-0006 principle 4, as the bench's §24.2 D3). The frame tick draws Live whether the view is enlarged or
+  not (the figure is the same). Whether a wheel zoom is kept across new frames is not measured here:
+  `/ui-check` reads it (D22), and the stand's walk judges it.
+- **D21. A new screen is never under the overlay.** At every change of screen the view is reduced
+  (`enlarge_toggle.value = False`): an ended screen after a STOP, or a screen another tab moved to, is drawn
+  in the page, not behind the enlarged frame.
+- **D22. `/ui-check` photographs the two screens** (D11). `ui_snap.py` serves a second `smc ui` on
+  `demo-sample` **without `--dry-run`** (a dry run's scan takes no frame, 30.8.1), on the repository's profile
+  (the guard is unchanged), with its run document and its stand data in `<work>/tool/`, and a camera
+  calibration kept there by the chain's `camera-calibration` (the demo opens at the 10×, measured). It runs
+  after the bench's seventeen states, on its own server, so that `stand-failed-620`'s record touches nothing
+  of it. It walks the tool by its own controls: *Connect the stand*, `96-well` in the list, B2 and B3 tapped
+  on the large map (each well's page point from the map's `wells_source` through BokehJS), *The plate is on:
+  go on*, *Live*, a frame, *Enlarge*, a wheel zoom over the frame's middle, then the photograph
+  **`tool-focus-enlarged`** at 1280 × 800. Then *Reduce*, *Lock the autofocus*, *In focus: go on*, and, once
+  the note reads `scan: n/72` with `n` at least 10 and the image's title begins with the word `scan`, the
+  photograph **`tool-going-scan`**; then the tool's STOP. `summary.txt` says, for `tool-focus-enlarged`, the
+  canvas's box, whether *Z +1* and *Lock the autofocus* lie inside the viewport, and the screen pixels per
+  camera pixel (the canvas's inner width over the x range's width in the sent frame's pixels) before and
+  after two new frames (the zoom kept or not); for `tool-going-scan`, the note, the image's title and the
+  zoom map's ranges. A wait has its own bound, `TOOL_SCAN_TIMEOUT_S = 240` (the map step took 64 s at the
+  demo's speed). On `demo` both are "not reached" (no sample to register from). Nineteen states in all.
+
+#### 30.8.3 Interface
+
+`smc/ui/plate_map.py`:
+
+```python
+class PlateMap:
+    def __init__(
+        self,
+        *,
+        height_px: int = 360,
+        title_visible: bool = True,
+        tools_visible: bool = True,
+        axes_visible: bool = True,  # False: no axis, tick, axis label or grid (D19)
+        name: str = MAP_FIGURE_NAME,  # the figure's name, by which a browser script finds it
+    ) -> None: ...
+```
+
+`smc/ui/image_view.py`:
+
+```python
+class ImageView:
+    def __init__(
+        self,
+        *,
+        height_px: int = 360,  # the box's height; with fit_window_below_px, its least height
+        enlargeable: bool = False,
+        title: str = "",
+        # the box is calc(100vh - this) high (D14)
+        fit_window_below_px: int | None = None,
+    ) -> None: ...
+```
+
+With `fit_window_below_px` the root carries the class `smc-image-fit` and the stylesheet the rule of 30.8.1;
+*Enlarge* adds and *Reduce* takes away `smc-image-enlarged` only, keeping `smc-image-fit`.
+
+`smc/ui/guide.py`:
+
+```python
+# the well whose outline holds the point, by stage_label's rule (unplaced: None)
+def well_under(
+    wells: Sequence[WellView], pose: MapPose, xy_um: tuple[float, float] | None
+) -> str | None: ...
+```
+
+`smc/ui/plate_page.py`:
+
+```python
+# the bench's rule of §17.10.2: None while no scan runs, else the plan's first `done` fields
+def progress_imaged(
+    plan: PlanLayer | None, status: PageStatus
+) -> tuple[MapField, ...] | None: ...
+```
+
+`smc/ui/tool_page.py`: `small_map` becomes `plate_map` (`smc-tool-plate`), a new `well_map` (`smc-tool-well`),
+the large map is named `smc-tool-big-map`; `image_stop_button`; the constants `PLATE_MAP_PX`, `WELL_MAP_PX`,
+`FRAME_BELOW_PX`, `FRAME_MIN_PX`, `FOCUS_HINT`, `GOING_NO_FRAME`; `SMALL_MAP_PX`, `FRAME_PX` and
+`SIDE_WIDTH_PX` go. `ToolView`'s public methods are unchanged.
+
+#### 30.8.4 Tests
+
+- `tests/unit/test_tool_page.py`: the halves (the right column on `focus` and `going` only); a frame drawn on
+  `going`, and not the one that was the latest when it appeared; no frame read on `plate`, `ended` and `done`
+  (the rewrite of `test_no_frame_is_drawn_while_another_screen_is_shown`); the imaged marks on both maps
+  from a progress, none in a dry run, redrawn from the start for a lower `done`, kept by a redraw; the zoom on
+  the well under the stage, kept between wells, framed again only on a change; no axis or grid on the three
+  maps; Live sent whole while enlarged and strided reduced (a 1412 px frame); reduced at a change of screen;
+  the image's STOP; `FOCUS_HINT` on `focus` only.
+- `tests/test_tool_demo.py`: during the map's scan and the 40× scan, frames drawn on `going` with titles
+  beginning with the word `scan`, the imaged count on the zoom growing with the progress, and the zoom's
+  wells in the scan's order (`B3` then `B2`); after the STOP in the map's scan and *Try again*, the first
+  count drawn is at least the checkpoint's well's fields.
+- `tests/unit/test_plate_map.py`, `tests/unit/test_image_view.py`, `tests/unit/test_ui_guide.py`,
+  `tests/unit/test_plate_page_wells_scan_view.py` (the bench's marks unchanged), `tests/test_dev_ui_snap.py`
+  (the two states' plan, the server without `--dry-run`, the facts).
+
+#### 30.8.5 Docs and failure modes
+
+`docs/ui/tool.md`: the two halves, the frames during the scan, *Enlarge* and the wheel for the focus, and the
+recipe's version 5 (the focus at the map objective before the registration). `.claude/skills/ui-check/SKILL.md`:
+nineteen states. Failure modes: FM-145 (the tick: `well_under` once, the marks only on a change), FM-151 (per
+view: the frame seen, the marks drawn, the well framed), FM-171 and FM-174 (each figure one root, the image's
+classes changed under the lock, nothing re-parented), FM-140 (no marks past `MAP_FIELDS_UP_TO`), FM-146 and
+FM-169 (the image's STOP is `page.stop()`, a tab closed ends nothing).
