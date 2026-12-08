@@ -285,7 +285,7 @@ def test_a_proxy_in_the_environment_does_not_divert_the_call(
 # A space or a control character in the host: `urlsplit` accepts it and `http.client`
 # raises `InvalidURL` (a text that holds the host) when it builds the connection,
 # outside every `try` of the wire; so it is refused with the others, by the one fixed
-# message (FM-50, FM-277).
+# message (FM-50, FM-304).
 HOST_WITH_A_SPACE_OR_A_CONTROL_CHARACTER = [
     "http://10.0.0.5 :8000",
     "http://my host:8000",
