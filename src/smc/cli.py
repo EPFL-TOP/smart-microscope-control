@@ -67,6 +67,7 @@ from smc.hardware.capabilities import (
     LightSource,
     ObjectiveOffset,
     ObjectiveTurret,
+    Properties,
     Shutter,
     XYStage,
     ZStage,
@@ -685,6 +686,60 @@ def _print_roles(microscope: Microscope) -> None:
         _say(f"! {warning}")
 
 
+#: The properties of a focus drive and an XY stage that bound how a move ends: the
+#: drive's speed and the distance at which it reads a move as arrived (m2 §16 D8).
+#: Micro-Manager's own names, which the Nikon adapter and the demo share.
+_DRIVE_SETTINGS = ("Speed", "Tolerance")
+
+
+def _drive_settings_lines(microscope: Microscope) -> list[str]:
+    """``focus <device>: Speed <v>, Tolerance <v>`` and the same for the XY stage (m2 §16 D8).
+
+    Ti2-E session 8 read Z 8 µm off at the end of its moves, and the drive's
+    ``Speed`` and ``Tolerance`` were last read on 2026-10-14: a doctor that
+    prints them each time shows a change at once. The devices are the ones the
+    role map names, never a label in code. A property the device lacks is ``not
+    reported`` (a ``get`` of a missing property raises, so the list of the
+    device's own properties says first), and a read that fails is ``? (<cause>)``:
+    reading these never changes the exit code. A stand with no such role, or
+    no property access, prints nothing for it.
+    """
+    properties = microscope.get(Properties)
+    if properties is None:
+        return []
+    lines: list[str] = []
+    for role, what in ((Role.focus, "focus"), (Role.xy_stage, "xy stage")):
+        device = microscope.roles.get(role)
+        if device is None:
+            continue
+        names: set[str] | None = None
+        listing_failed = ""
+        try:
+            names = {info.name for info in properties.describe(device)}
+        except Exception as exc:
+            # Text, never the exception (FM-98); a doctor line is not a failure.
+            listing_failed = _one_line(exc)
+        values: list[str] = []
+        for name in _DRIVE_SETTINGS:
+            if names is None:
+                values.append(f"{name} ? ({listing_failed})")
+            elif name not in names:
+                values.append(f"{name} not reported")
+            else:
+                try:
+                    values.append(f"{name} {properties.get(device, name)}")
+                except Exception as exc:
+                    values.append(f"{name} ? ({_one_line(exc)})")
+        lines.append(f"{what} {device}: {', '.join(values)}")
+    return lines
+
+
+def _one_line(error: BaseException) -> str:
+    """The first line of ``error``'s message, or its type's name when it has none."""
+    text = str(error).strip()
+    return text.splitlines()[0] if text else type(error).__name__
+
+
 def _status_line(microscope: Microscope, state: MicroscopeState) -> str:
     """``Microscope.describe()``'s line, built from a snapshot already taken.
 
@@ -795,7 +850,10 @@ def doctor(
     Without --config, it opens the profile and prints its role table and the
     stand's state. Exits 1 when Micro-Manager is missing, the stand does not
     open or a device does not answer a read, so it can gate a session script.
-    A role warning is printed and still exits 0.
+    A role warning is printed and still exits 0. After the stand's state it
+    prints the focus drive's and the XY stage's Speed and Tolerance, which bound
+    how a move ends (m2 §16); a property the device lacks is "not reported",
+    and none of it changes the exit code.
 
     A configuration that loads a Nikon stand (from the profile, or --config)
     gets its adapter and driver checks printed before it is opened; they never
@@ -855,6 +913,8 @@ def doctor(
                 # flaky device read twice could show "XY ?" beside the ✓.
                 state = microscope.state()
                 _say(_status_line(microscope, state))
+                for line in _drive_settings_lines(microscope):
+                    _say(line)
                 errors = state.errors
         if errors:
             for error in errors:

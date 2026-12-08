@@ -72,9 +72,13 @@ for_objective = { "Nikon 10X S Fluor" = "2-Ph1", "Nikon 40X Plan Fluor ELWD" = "
 measured = "by construction: the demo-sample stand's condenser (m2 §14)"
 
 [recipe]
-# The objectives the recipe from the plate to the NIS list turns to (m5 section 28, #772): the
-# Ti2-E's pair, on the demo turret's labels.
-register_objective = "Nikon 10X S Fluor"
+# The objectives the recipe from the plate to the NIS list turns to (m5 section 28, #772, #846): the
+# Ti2-E's pair, on the demo turret's labels. The operator focuses and locks, and the focus map is
+# scanned, at map_objective; the scan is scan_objective's. The plate is registered at the turret's
+# lowest-magnification objective with a pixel size above and a usable kept camera calibration (m5
+# section 28.12 D27), else at the map objective; register_objective, when named, overrides the rule.
+# The demo turret has nothing lower than the 10x with a pixel size here, so it registers at the 10x.
+map_objective = "Nikon 10X S Fluor"
 scan_objective = "Nikon 40X Plan Fluor ELWD"
 
 [quirks]

@@ -8,8 +8,9 @@ action into a run, and the run document keeps the stamps (``RecipeTimeline``).
 
 An action is one of six: ``Connect``, ``Ask`` (the operator acts, and the recipe waits for the
 next click), ``GoTo`` (to the first well clicked, as a click on the map), ``Turn`` (to one of the
-two objectives the profile's ``[recipe]`` names), ``Engage`` (the autofocus locked again at the
-offset the operator's lock made seen, m5 §28.8) and ``Run`` (a plugin, with its pairs). A step
+three objectives of the recipe's roles: the registration's, the map's and the scan's, m5 §28.12
+D26), ``Engage`` (the autofocus locked again at the offset the operator's lock made seen, m5
+§28.8) and ``Run`` (a plugin, with its pairs, which the facts may skip). A step
 is closed by its check, read once at its end on facts read then (m5 §28.2 D6).
 
 Pure: it imports ``smc.run``, ``smc.plugins.slots`` and the standard library, never a backend
@@ -53,7 +54,7 @@ __all__ = [
     "timeline_summary",
 ]
 
-ObjectiveRole = Literal["register", "scan"]
+ObjectiveRole = Literal["register", "map", "scan"]
 RecipeEnd = Literal["done", "failed", "stopped", "refused"]
 
 
@@ -79,6 +80,11 @@ class RecipeFacts:
     holder_centre_um: tuple[float, float] | None
     reachable_corners: tuple[str, ...]
     objective: str | None
+    #: The objective of the operator's focus and lock, the map and the map's calibration
+    #: (``[recipe] map_label``, m5 §28.12 D26).
+    map_objective: str | None
+    #: The objective the plate is registered at: the profile's override, else the rule's
+    #: choice (``choose_register_objective``, D27), else the map objective (D34).
     register_objective: str | None
     scan_objective: str | None
     scan_calibration_problem: str | None
@@ -86,9 +92,15 @@ class RecipeFacts:
     objective_labels: tuple[str, ...]
     #: The autofocus reads locked; ``False`` without one, or on a read that failed (m5 §28.8.3).
     autofocus_locked: bool = False
-    #: ``None``: the page's kept focus map is readable and was scanned at the register
-    #: objective; else why not, in the words the ``map`` step closes with.
+    #: ``None``: the page's kept focus map is readable and was scanned at the map objective;
+    #: else why not, in the words the ``map`` step closes with.
     focus_map_problem: str | None = None
+    #: Why ``register_objective`` is that one, in D30's words; ``""`` when not chosen by the
+    #: rule at the stand (a stand not connected).
+    register_why: str = ""
+    #: Why the map objective's own calibration document is not usable, ``None`` when it is,
+    #: as ``scan_calibration_problem`` for the scan objective (m5 §28.12 D32).
+    map_calibration_problem: str | None = None
 
     def unusable(self, slot: str) -> str | None:
         """Why ``slot`` of the document cannot be read on this stand now, with the fix; ``None``: usable."""
@@ -124,7 +136,11 @@ class GoTo:
 
 @dataclass(frozen=True, slots=True)
 class Turn:
-    """Turn the turret to the profile's ``[recipe]`` objective of ``to``, confirmed by the first ask (FM-14)."""
+    """Turn the turret to the facts' objective of the role ``to``, confirmed by the first ask (FM-14).
+
+    ``map`` and ``scan`` are the profile's ``[recipe]`` labels; ``register`` is the facts'
+    registration objective, the override or the rule's choice (m5 §28.12 D27).
+    """
 
     to: ObjectiveRole
 
@@ -135,7 +151,8 @@ class Engage:
 
     ``plate-walls`` switches the autofocus off for the walls and leaves it off (FM-223); the
     layer engages only at an offset it has seen locked at the objective in place, so this
-    action asks no operator: it relocks where the operator locked at the registration's focus.
+    action asks no operator: it relocks where the operator locked, at the map objective's
+    focus (m5 §28.12 D33).
     """
 
 
@@ -167,6 +184,12 @@ class Run:
     ``asks`` is the question the run ends with when it fails waiting for the operator in one
     well (m5 §28.9 D17); the next click answers it and the run goes on.
 
+    ``skip_when`` (m5 §28.12 D32): a text read from the facts before anything else, and the
+    action ends ``done`` with ``<tool title>: not needed: <text>``, nothing prepared and nothing
+    run, so no record is written (FM-236); ``None``, and it runs. A skip is an action that
+    ends ``done``, which every reader of a timeline already reads, rather than a step with no
+    events.
+
     ``rerun_unless_closed`` (m5 §28.10 D21): a record this step already made is taken, on a
     restart, only when the step's own check passes on the facts read before the action;
     otherwise the plugin runs again, a new attempt. Without it a step whose check refused what
@@ -182,6 +205,7 @@ class Run:
     in_dry_run: str | None = None
     asks: AskFor | None = None
     rerun_unless_closed: bool = False
+    skip_when: Callable[[RecipeFacts], str | None] | None = None
 
 
 Action: TypeAlias = Connect | Ask | GoTo | Turn | Engage | Run

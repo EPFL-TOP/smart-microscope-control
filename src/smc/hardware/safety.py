@@ -70,10 +70,12 @@ __all__ = [
     "DEFAULT_MAX_Z_JOG_UM",
     "LINE_DIGITS",
     "MAX_SEGMENTS",
+    "MAX_Z_LANDING_WAIT_S",
     "MIN_SEGMENT_CAP_UM",
     "POLL_INTERVAL_S",
     "SEGMENT_END_TOLERANCE_UM",
     "Executor",
+    "Landing",
     "Motion",
     "SafeCall",
     "Safety",
@@ -84,6 +86,7 @@ __all__ = [
     "segment_cap_below_floor",
     "segment_targets_um",
     "segment_without_refusal",
+    "z_landing_wait_refusal",
 ]
 
 T = TypeVar("T")
@@ -97,6 +100,11 @@ DEFAULT_MAX_Z_JOG_UM = 100.0
 #: segment is sent (m2 §11.12 D3). Chosen: ten times the Ti2-E's largest
 #: landing error (0.1 µm XY, 0.08 µm Z, session 2, #334).
 SEGMENT_END_TOLERANCE_UM = 1.0
+
+#: The longest wait for a Z move's end read the profile may ask for (m2 §16 D2).
+#: Chosen: twice the longest late return of Ti2-E session 8 (40-60 s); the wait
+#: holds the microscope lock.
+MAX_Z_LANDING_WAIT_S = 120.0
 
 #: The most segments one move may have (m2 §11.12.8 D6). Chosen, not measured:
 #: 4.5 times the Ti2-E's largest plan (44 Z segments), and at 40 to 80 s of calls
@@ -137,6 +145,25 @@ def segment_without_refusal(key: str, role: str) -> str:
         f"does not name {role}, so a stop already ends its moves: remove {key}, or "
         f"declare the refusal the stand showed"
     )
+
+
+def z_landing_wait_refusal(value: float) -> str | None:
+    """Why ``[safety] z_landing_wait_s`` may not be ``value``, or ``None`` when it may (m2 §16 D2).
+
+    One text for the profile's validator and for ``Safety``, which code may
+    build directly. The wait holds the microscope lock, so ``inf`` would hold
+    every other action for ever and ``nan`` would never end; a value is
+    refused, never clamped.
+    """
+    if isinstance(value, bool):
+        return f"z_landing_wait_s must be a number, not a boolean (got {value})"
+    if not math.isfinite(value) or value <= 0 or value > MAX_Z_LANDING_WAIT_S:
+        return (
+            f"z_landing_wait_s must be a finite number of seconds above 0 and at "
+            f"most {MAX_Z_LANDING_WAIT_S:g}, got {value}: the wait holds the "
+            f"microscope lock; leave it out to read a move's end once"
+        )
+    return None
 
 
 def segment_targets_um(
@@ -242,6 +269,7 @@ class Safety:
         first_lock_max_rise_um: float | None = None,
         max_segment_um: float | None = None,
         max_z_segment_um: float | None = None,
+        z_landing_wait_s: float | None = None,
     ) -> None:
         #: The roles' values whose device refuses ``stop()`` (``"xy_stage"``):
         #: the backends set ``Motion.stop_refused`` from it (m2 §11.3).
@@ -265,6 +293,17 @@ class Safety:
         #: The same for a Z move.
         self.max_z_segment_um = (
             None if max_z_segment_um is None else float(max_z_segment_um)
+        )
+        # As the profile validates it, for code that builds this (m2 §16 D2).
+        if z_landing_wait_s is not None:
+            refusal = z_landing_wait_refusal(z_landing_wait_s)
+            if refusal is not None:
+                raise ValueError(refusal)
+        #: How long a Z move's end read is read again when it lies beyond
+        #: ``SEGMENT_END_TOLERANCE_UM`` of its target; ``None``: read once, as
+        #: before. Read at each move, never cached (m2 §16 D2).
+        self.z_landing_wait_s = (
+            None if z_landing_wait_s is None else float(z_landing_wait_s)
         )
         # As the profile validates it, for code that builds this: any other
         # value would read as "unknown" and silently refuse every first lock,
@@ -550,6 +589,23 @@ class Motion:
 
 
 @dataclass(frozen=True)
+class Landing(Generic[T]):
+    """Where a move's end read must lie, and how long it is read again (m2 §16).
+
+    The device reading idle does not prove that a move has ended: Ti2-E session
+    8 read Z 8 µm from its target at the end of 19 moves of 163, some of which
+    reached it 40-60 s later. A ``Step`` that carries one has its end read
+    compared with ``target`` (D1), by ``Executor._move``, inside the action's
+    lock section.
+    """
+
+    target: tuple[float, ...]
+    position: Callable[[T], tuple[float, ...]]  # a readback as coordinates
+    wait_s: float | None  # None: one read
+    say_off: bool = True  # False for an intermediate segment, whose check raises (D3)
+
+
+@dataclass(frozen=True)
 class Step(Generic[T]):
     """What an action sends and reads back, decided inside its lock section.
 
@@ -562,6 +618,7 @@ class Step(Generic[T]):
     send: Callable[[], object]
     readback: Callable[[], T]
     dry_result: T  # returned in dry-run instead of sending
+    landing: Landing[T] | None = None  # None: the readback is not compared (XY)
 
 
 @dataclass(frozen=True)
@@ -1025,7 +1082,9 @@ class Executor:
                 self._refuse_if_cancelled(key, generation, halt_mark, cancelled[0])
 
             if motion is not None:
-                return self._move(prepared, motion, generation, limit_s, last_check)
+                return self._move(
+                    prepared, motion, generation, halt_mark, limit_s, last_check
+                )
             try:
                 last_check()
             except HardwareError:
@@ -1093,6 +1152,7 @@ class Executor:
         step: Step[T],
         motion: Motion,
         generation: int,
+        halt_mark: int | None,
         limit_s: float,
         last_check: Callable[[], None],
     ) -> T:
@@ -1117,6 +1177,11 @@ class Executor:
         "waiting for" is cleared before the "not sent" line: that line can
         block on a console (FM-62), and meanwhile ``moving()`` would name,
         and contenders be refused for, a motion never commanded (#80).
+
+        The readback of a step that carries a ``Landing`` is compared with its
+        target and, where the profile says how long, read again (m2 §16). That
+        runs after the generation check and inside the same ``try`` with
+        ``idle`` up, so a Ctrl-C during it sends no stop: the move has ended.
         """
         deadline = time.monotonic() + limit_s
         sending = idle = gave_up = False
@@ -1197,7 +1262,7 @@ class Executor:
                 if motion.stop_refused:
                     raise MotionStoppedError(motion.name, _STOPPED_DECLARED)
                 raise MotionStoppedError(motion.name)
-            return step.readback()
+            return self._landed(step, motion, generation, halt_mark)
         except BaseException as exc:
             if sending and not (idle or gave_up):
                 try:
@@ -1217,6 +1282,92 @@ class Executor:
             raise
         finally:
             self._set_waiting(previous)
+
+    def _landed(
+        self, step: Step[T], motion: Motion, generation: int, halt_mark: int | None
+    ) -> T:
+        """The readback of a move that ended, compared with its target (m2 §16 D1-D4).
+
+        The call returned and the device read idle, which proves nothing about
+        where a Z drive stands: Ti2-E session 8 read 8 µm from the target at the
+        end of 19 moves of 163, and smc said nothing (FM-195). A step with no
+        ``Landing`` returns its readback unchanged. With one, a read within
+        ``SEGMENT_END_TOLERANCE_UM`` is the answer and logs nothing. A read
+        beyond it is read again every ``POLL_INTERVAL_S`` for up to the
+        landing's ``wait_s`` from the first read, never sending anything (D2);
+        between two reads a halt or a stop since the action was called ends the
+        wait (D4). A read still beyond the tolerance is returned, after a WARNING
+        for the last or only segment (D3); an intermediate segment's own check
+        raises, with the read this returns.
+
+        Raises:
+            MicroscopeHaltedError: Halted since the action was called, during
+                the wait.
+            MotionStoppedError: The device was stopped since then, during the wait.
+        """
+        read = step.readback()
+        landing = step.landing
+        if landing is None:
+            return read
+        target = landing.target
+        where = landing.position(read)
+        distance = math.dist(where, target)
+        if distance <= SEGMENT_END_TOLERANCE_UM:
+            return read
+        first = where
+        wait_s = landing.wait_s
+        if wait_s is not None:
+            started = time.monotonic()
+            while time.monotonic() - started < wait_s:
+                time.sleep(POLL_INTERVAL_S)
+                self._refuse_if_halted(halt_mark)
+                if self._generation(motion.device) != generation:
+                    # A declared refusal never says "it was stopped" (FM-117): the
+                    # drive may still be on its way to the target it is being read for.
+                    if motion.stop_refused:
+                        raise MotionStoppedError(
+                            motion.name,
+                            f"{_STOPPED_DECLARED}; its end read, read again, lay "
+                            f"{distance:.3g} µm from its target",
+                        )
+                    raise MotionStoppedError(
+                        motion.name,
+                        f"it was stopped while its end read was read again, "
+                        f"{distance:.3g} µm from its target",
+                    )
+                read = step.readback()
+                where = landing.position(read)
+                distance = math.dist(where, target)
+                if distance <= SEGMENT_END_TOLERANCE_UM:
+                    self._log(
+                        logging.INFO,
+                        "`%s`: %s read %s µm at its end and %s µm, on its target, "
+                        "%.2f s later ([safety] z_landing_wait_s)",
+                        step.log,
+                        motion.name,
+                        _coords(first),
+                        _coords(where),
+                        # A read that was repeated is a wait of at least one poll,
+                        # whatever a coarse clock measured (FM-197).
+                        max(time.monotonic() - started, POLL_INTERVAL_S),
+                    )
+                    return read
+        if landing.say_off:
+            later = "" if wait_s is None else f", and still {wait_s:g} s later"
+            self._log(
+                logging.WARNING,
+                "`%s`: %s read %s µm at its end, %s µm from its target %s µm, beyond "
+                "%g µm%s; the drive may have stopped elsewhere or read wrong (m2 "
+                "§16): read Z again before relying on it",
+                step.log,
+                motion.name,
+                _coords(where),
+                f"{distance:.3g}",
+                _coords(target),
+                SEGMENT_END_TOLERANCE_UM,
+                later,
+            )
+        return read
 
     def acquire(self, description: str, action: Callable[[], T]) -> T:
         """Perform an acquisition (``snap``) as one lock section; it runs in dry-run too.
@@ -1306,7 +1457,10 @@ class Executor:
         ``SEGMENT_END_TOLERANCE_UM`` of its target before the next is sent
         (D3): the call returning and the device reading idle do not prove that
         a move has ended on every stand (FM-195). The last segment has no such
-        check, as a move without segments has none.
+        refusal, as a move without segments has none: a step that carries a
+        ``Landing`` warns when its end read is off (m2 §16 D3), and an
+        intermediate segment's read is read again first, up to the landing's
+        wait, before the check refuses.
 
         Every exception that leaves while a segment is unsent carries the note
         ``rest_not_sent`` (D4): the Ctrl-C line then says that the rest of the
@@ -1344,7 +1498,7 @@ class Executor:
 
             try:
                 while True:
-                    landed = self._segment(
+                    landed, waited_s = self._segment(
                         description,
                         built,
                         k,
@@ -1354,7 +1508,7 @@ class Executor:
                     )
                     if k == n:
                         return landed
-                    self._check_landing(description, built, k, motion, landed)
+                    self._check_landing(description, built, k, motion, landed, waited_s)
                     k += 1
             except BaseException as exc:
                 # Only while a segment is left unsent: once the last is sent, or
@@ -1375,16 +1529,23 @@ class Executor:
         timeout_s: float | Callable[[], float],
         *,
         sending: Callable[[], None] | None = None,
-    ) -> T:
+    ) -> tuple[T, float | None]:
         """Segment ``k`` of ``plan`` as one nested ``do()``; a stop names the segment (D5).
 
         ``sending`` is called right before the segment's command is sent, so
-        that the caller knows whether it was left unsent.
+        that the caller knows whether it was left unsent. Returns the segment's
+        readback and the wait its landing had (``None``: one read), which the
+        check of an intermediate segment names (m2 §16 D3).
         """
         n = len(plan.targets)
         target = plan.targets[k - 1]
         line = f"{plan.log}, segment {k} of {n} to {line_coords_um(target)} µm"
         step = plan.step(line, target)
+        waited_s = None if step.landing is None else step.landing.wait_s
+        if k < n and step.landing is not None:
+            # The check after this segment refuses, with its own text (D3): a
+            # WARNING before it would say the same twice.
+            step = replace(step, landing=replace(step.landing, say_off=False))
         if sending is not None:
             command = step.send
 
@@ -1394,7 +1555,8 @@ class Executor:
 
             step = replace(step, send=send)
         try:
-            return self.do(description, step, motion=motion, timeout_s=timeout_s)
+            landed = self.do(description, step, motion=motion, timeout_s=timeout_s)
+            return landed, waited_s
         except MotionStoppedError as exc:
             rest = (
                 f"; the profile cuts a move into segments of at most "
@@ -1416,6 +1578,7 @@ class Executor:
         k: int,
         motion: Motion,
         landed: T,
+        waited_s: float | None,
     ) -> None:
         """Refuse to go on when segment ``k``'s readback is not at its target (D3).
 
@@ -1423,6 +1586,8 @@ class Executor:
         otherwise have its next segment sent during the previous one, and a
         stop would bound nothing (FM-195). A readback that is not a number
         fails the check too: ``nan`` compares false against every bound.
+        ``waited_s`` is the wait the segment's end read had (m2 §16 D2): the
+        text then says how long after the call it was still off.
         """
         n = len(plan.targets)
         target = plan.targets[k - 1]
@@ -1430,8 +1595,9 @@ class Executor:
         distance = math.dist(read, target)
         if distance <= SEGMENT_END_TOLERANCE_UM:
             return
+        when = "once" if waited_s is None else f"{waited_s:g} s after"
         raise HardwareError(
-            f"`{description}`: segment {k} of {n} read {_coords(read)} µm once its "
+            f"`{description}`: segment {k} of {n} read {_coords(read)} µm {when} its "
             f"call had returned and {motion.name} read idle, {distance:.3g} µm from "
             f"its target {_coords(target)} µm, beyond "
             f"{SEGMENT_END_TOLERANCE_UM:g} µm; the stand may report a move as ended "
