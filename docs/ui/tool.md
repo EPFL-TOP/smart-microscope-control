@@ -28,14 +28,26 @@ own next *Run*; the tool adds no step.
 | Screen | When | You see | The button |
 |---|---|---|---|
 | **Plate** | the stand is closed, or the recipe asks for the plate | the plate (a *Plate* select), the large map: **tap the wells to scan**, *Clear the wells* | *Connect the stand*, then *The plate is on: go on* (waits for the plate and a well) |
-| **Focus** | the recipe asks for a focus | the question, the live frame with *Live*, *End Live* and *Z +10 +1 -1 -10*, the small map; at the first focus also *Lock the autofocus* | *In focus: go on* |
-| **Going** | the recipe runs | the step it is on (`Step 8 of 14, ...`), the small map | none |
+| **Focus** | the recipe asks for a focus | two halves: on the left the question, how to see single pixels, the whole plate and a zoom on the well under the stage; on the right the live frame, as large as the window allows, with *Enlarge*, and under it *Live*, *End Live* and *Z +10 +1 -1 -10*; at the first focus also *Lock the autofocus* | *In focus: go on* |
+| **Going** | the recipe runs | the same two halves: on the left the step it is on (`Step 9 of 16, ...`), the whole plate and the zoom, the fields already imaged turning green as the scan goes; on the right each frame the stand takes | none |
 | **Ended** | a step stopped, failed or was refused | the step's title and the words it ended with, *Open the bench* | *Try again* |
 | **Done** | the recipe has no step left | how long it took and how many actions were yours, the list for NIS-Elements as a link | none |
 
 **STOP** is always in the top row. It halts the stand; *Resume* appears beside it while the
 stand is halted, and the one button is refused (`Press Resume (top right) first: the stand is
 halted.`) until it is pressed. A press that was waiting for Live to end is dropped by a STOP.
+
+The zoom on the left follows the stage: it frames the well the stage is over (`over B3` beside
+the cross) and keeps it while the stage crosses between wells. Before the stage is over a well
+it frames the first well chosen. Its *Whole plate* button shows the whole plate in the zoom.
+
+### Focusing by eye
+
+Press **Enlarge**: the frame fills the window, with *STOP* and *Reduce* above it and the Z
+buttons and the lock under it. Turn the mouse wheel over the cells until single pixels show:
+while the frame is enlarged, Live sends every camera pixel, and the zoom is kept from one frame
+to the next. Focus with the Z buttons, lock the autofocus if the screen asks for it, then press
+**Reduce** and go on. A new screen always shows the frame reduced.
 
 ## What a session looks like
 
@@ -45,14 +57,23 @@ halted.`) until it is pressed. A press that was waiting for Live to end is dropp
    96-well plate nothing named is only the page's placeholder, and a 24-well plate registered
    as a 96-well one would be wrong everywhere after it, so the button waits for the plate to be
    named (to name the plate that is shown, choose it in the list).
-2. **The plate is on: go on.** The recipe turns to the registration objective, registers
-   the plate and drives to the first well. It stops and asks you to **focus on the cells** with
-   Live and the Z buttons and to **lock the autofocus** there (*Lock the autofocus*).
-3. **In focus: go on.** If Live is going it is ended for you and the recipe goes on at once. The
-   focus map is scanned, the recipe turns to the scan objective and asks for the focus there:
-   focus **up from below** to the first sharp plane of cells in the first well.
-4. **In focus: go on.** The scan, the cells, the route and the list follow. The tool then shows
+2. **The plate is on: go on.** The recipe turns to the **map objective** and drives to the
+   first well. It stops and asks you to **focus on the cells** there with Live and the Z buttons
+   (*Focusing by eye* above) and to **lock the autofocus** (*Lock the autofocus*).
+3. **In focus: go on.** If Live is going it is ended for you and the recipe goes on at once. It
+   checks the map objective's camera calibration at your focus, turns to the stand's
+   **lowest-magnification objective** that can be used (the profile's `register_objective`, or
+   the map objective when nothing lower is calibrated) and registers the plate from its walls
+   there. It then turns back to the map objective, locks again in the first well and scans the
+   **focus map** in the wells you chose: the frames and the green fields show it going. It turns
+   to the **scan objective** and asks for the focus there: focus **up from below** to the first
+   sharp plane of cells in the first well.
+4. **In focus: go on.** The fields are laid out, the scan counts the cells as it goes, then the
+   density, the route, the report and the list for NIS-Elements follow. The tool then shows
    **Done**, with the list as a link.
+
+This is the recipe's version 5 (sixteen steps, m5 §28.12): on a stand with nothing lower than
+the map objective, the registration is at the map objective and nothing more is turned.
 
 An ask the scan raises in the middle (*smc did not find the cells in B3 ...*) is a focus screen
 like the others: focus there and go on.
@@ -75,7 +96,7 @@ A stand that was closed in the middle of the recipe (the service restarted) show
 recipe is at with the button *Connect the stand*: the press opens it and answers nothing, so no
 answer is written without your focus behind it. The **wells and the plate you chose are kept in
 the running service, not in the run document**: after a restart in the middle of the recipe they
-are gone, the tool has no map outside its first screen, and the step that needs them says so
+are gone, the tool chooses wells on its first screen only, and the step that needs them says so
 (`click the wells to scan on the map`); *Open the bench* and choose them there, then press
 *Try again*.
 
@@ -88,9 +109,10 @@ screen again.`, draws the question that waits, and writes nothing.
 
 ## What it needs
 
-The same as the recipe: the profile's `[recipe]` with `register_objective` and `scan_objective`,
-the holder's `plate_centre_xy_um`, and a kept camera calibration at each objective, made on the
-bench. [The plate page's recipe section](plate-page.md#run-the-recipe) says what each step does
+The same as the recipe: the profile's `[recipe]` with `map_objective` and `scan_objective`
+(`register_objective` is optional: without it the recipe chooses the lowest magnification with a
+usable kept camera calibration), the holder's `plate_centre_xy_um`, and a kept camera
+calibration at each objective, made on the bench. [The plate page's recipe section](plate-page.md#run-the-recipe) says what each step does
 and what to do when it stops. In a **dry run** the tool ends on **Done** after the focus map
 (`a dry run ends after the focus map ...`).
 
@@ -111,6 +133,8 @@ and what to do when it stops. In a **dry run** the tool ends on **Done** after t
   a bench tool after a failure) otherwise.
 - Every line is the bench's escaping `TextPane`: the stand's and the tools' words are shown as the
   characters they hold (FM-139, FM-271). The three links are the only HTML.
+- `/ui-check` walks two of the tool's screens, `tool-focus-enlarged` and `tool-going-scan`, on a
+  second server of the demo-sample stand without dry run (m5 §30.8 D22).
 - Not in this version: *Back*, *Start a new plate*, stitched wells and a `/ui-check` walk of the
-  tool (m5 §30; [#858](https://github.com/EPFL-TOP/smart-microscope-control/issues/858),
+  tool's other screens (m5 §30; [#858](https://github.com/EPFL-TOP/smart-microscope-control/issues/858),
   [#859](https://github.com/EPFL-TOP/smart-microscope-control/issues/859)).
