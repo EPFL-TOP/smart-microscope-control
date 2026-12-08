@@ -107,6 +107,9 @@
 - **`smc ui` serves both pages from one process**: the tool at `/`, the
   bench at `/bench`. The operator who opens the stand's address meets the
   tool; the bench is one link away on the same server.
+- **Both routes are views of one page model** (the owner, 2026-12-08, m5 §30
+  D2): one plate, one selection, one orientation, so the bench opened after
+  a failure on the tool shows what the tool was doing.
 - **The stand session comes out of the controller**: one object that holds
   the facade between Connect and Disconnect, runs one activity at a time,
   owns STOP, Live and its frames, the run document and the plugin runs and
@@ -267,6 +270,10 @@ How each is built is the plan's; that the tool does it is decided here.
   tool goes to another framework, the plate map and the image are
   rewritten for it (their models, `plate_drawing` and `frames`, are pure
   and stay).
+- **Decided: Panel** (the owner, 2026-12-08, from the Report of #781): the
+  same Live rate, the bench's map and image reused, nothing added over
+  `smc[ui]`, and the two routes in one server, which NiceGUI beside the Panel
+  bench would have had to solve first. The tool's look is its own (m5 §30 D9).
 
 ### The time budget
 

@@ -11484,5 +11484,270 @@ No state changes. The PNGs taken on the branch are read against `main`'s, state 
   blocks, the captures, `goto()`'s checks and the choice of a plan's calibration stay the bench's, and
   the session reaches them through hooks.
 - It changes no text, no plugin and no run document.
-- It does not decide how the tool follows a plate that another page turned (#782).
+- It does not decide how the tool follows a plate that another page turned (#782; §30 D2: the tool and the bench
+  share one page model).
 - It does not change how `run_recipe` behaves; #800's fixes come after it, in the session.
+
+## 30. The operator's tool at `/` (#782)
+
+Fixed by #782's plan (design session with the owner, 2026-12-08). ADR-0012 gives the operator one page with one
+path: the recipe's steps in order, each asking one thing, from the plate on the stage to the list for NIS, with
+the bench beside it in the same process. After Ti2-E session 8 the owner asked for **the smallest tool first**:
+"a simple page dedicated to this procedure, scan and NIS export, so that users can start without my help, and
+what they use works every time; then we make it more and more complex" (#836, translated). This section fixes
+the framework, the server of the two routes, the tool's screens and their one button, what the bench loses, the
+next plate (#858) and the tool's `/ui-check` states (#859). The stitched wells, the cells by class, the route's
+controls and *Back* come after the tool has served at a stand.
+
+### 30.1 What is known (2026-12-08, planning #782)
+
+On `main` `59e3d35`, read in the code and measured with the main `.venv` (Panel 1.10.0, Bokeh 3.10.1).
+
+- **The spike (#781, merged as #824)** built the plate and registration screens in Panel and in NiceGUI 4.1.0
+  over `PlatePage.over(StandSession)`. Live: 9.7 frames per s and 17 % process CPU in Panel, 9.8 and 22 % in
+  NiceGUI. Panel reuses `PlateMap` and `ImageView` (double-click framing, *Whole plate*, zoom, scale bar) and
+  adds nothing over `smc[ui]`; NiceGUI rewrote the map and the image in 123 lines without those, adds 38
+  distributions and needs Python 3.11 or later. Composing a screen took about as many lines in both
+  (`ToolView` 145 and 137). NiceGUI looked cleaner unstyled; Panel's look came from the spike's choices
+  (`pn.pane.Str` text, the bench's map with its toolbar and empty colour bar).
+- **Two routes in one Panel server**, measured: `pn.serve({"": a, "bench": b}, address="localhost",
+  threaded=True, ...)` answers 200 at `/` and at `/bench`, each with its own Bokeh document. Mounting the
+  Panel bench beside a NiceGUI server in one process was not measured by the spike.
+- **Two page models over one session**, measured: with `bench, tool = PlatePage.over(s), PlatePage.over(s)`,
+  `tool.choose_plate(...)` cleared the drive answer that the bench had said (`say_goto("", None)` in
+  `choose_plate`), and the two pages held two plates (`96-well` and `384-well`). The review of #810 found the
+  same, and that a turn renames the captures of the page that started it only (`_BenchHooks.follow`).
+- **The server**: `plate_page.serve(page, *, port)` calls `pn.serve({"": lambda: build(page)}, ...,
+  extra_patterns=[(r"/run-files/(.*)", RunFileHandler, {"page": page})])` and prints `serving the plate page
+  on http://localhost:{port}/ — Ctrl-C stops it`. `scripts/dev/ui_snap.py` waits for the substring
+  `serving the plate page` (`SERVING_LINE`) and opens `http://localhost:{port}/` (its line 2080);
+  `tests/unit/test_plate_page_ctrl_c.py` pulls a session from `/`.
+- **The bench's temporary button** (§28 D11): `PlatePageView.recipe_button` and `recipe_text`
+  (`plate_page.py` near 1310), `on_run_recipe`, and `_draw_recipe`, which disables the button while anything
+  runs and draws `status().recipe.text`. Only `tests/unit/test_plate_page_recipe_view.py` touches the widgets.
+- **The asks' words**: `ASK_FOCUS_REGISTER`, `ASK_FOCUS_SCAN` and `ASK_FOCUS_LEFT_OUT` end with "end Live,
+  then press Run the recipe"; once the bench's button is gone, no button of that name exists.
+- **Live is an activity** named `live`: a recipe's click is refused while it goes (§5.2), and its end is not
+  immediate (`LIVE_FINISH_TIMEOUT_S` is 120 s, the bound of a Live that will not end).
+- **One run document per process**: `smc ui --run-doc` is required, and the service note changes it with
+  `nssm set` and a restart. The recipe resumes from the document's timeline, so a finished document runs
+  nothing (`done: <file>; a new plate needs a new run document`).
+- **A dry run** ends the recipe after `map` (`PLATE_TO_NIS.dry_run_ends_after`), with a line that says why.
+- **Where the recipe stands** is pure: `next_position(recipe, timeline)` and `pending_ask(recipe, timeline)`
+  (`smc.recipes.shape`); a step's end is a `RecipeEvent` with `kind="ended"`, `action=None` and its `how`.
+
+### 30.2 Decisions
+
+- **D1. Panel** (the owner, 2026-12-08, from #781's Report). One framework, no new dependency, the bench's
+  map and image reused; the tool's look is its own (D9). ADR-0006's *Technology* is unchanged. The tool's view
+  is `smc.ui.tool_page`, and its pure part, tested without Panel, is `smc.ui.tool`. `spikes/tool/` and its
+  per-file-ignores line in `pyproject.toml` are deleted by #782.
+- **D2. One page model for both routes** (the owner, 2026-12-08). The tool at `/` and the bench at `/bench`
+  are two views of **the same `PlatePage`**: one plate, one selection, one orientation, one set of captures and
+  one preset. The bench opened after a failure on the tool shows the tool's plate and wells, over the same run
+  document, so the expert rescues without clicking anything again; an expert's clicks at the bench change
+  what the tool's next press reads, which is what the bench is for. This replaces, for the tool, §29 D3's "each
+  with its own plate and wells"; `PageHooks` stays a per-call argument for a notebook (#632). Because one model
+  is served, the review notes of #810 on two models (a turn followed by the other page, the drive line cleared
+  by the other page) do not arise. They are decided when a second model is served over one session, and so are
+  `NO_PAGE`'s orientation, the session's `the page is closed` and a raising `follow` hook (#632's).
+- **D3. The server keeps its signature.** `serve(page, *, port)` serves `{"": tool_page.build(page),
+  "bench": build(page)}` and `/run-files/` as today. It imports `smc.ui.tool_page` inside the function, as the
+  CLI imports `smc.ui.plate_page`, because `tool_page` imports `plate_page`. It prints `serving the plate page
+  on http://localhost:{port}/bench and the operator's tool on http://localhost:{port}/ — Ctrl-C stops it`:
+  the substring that `ui_snap.py` waits for is kept. `smc ui`, its options and its shutdown are unchanged.
+- **D4. Five screens, chosen from where the recipe stands**, by the pure `tool_state` (30.3), in this order:
+  1. `going`: the recipe runs (`status().running == "Run the recipe"`, the activity's name `RUN_THE_RECIPE`).
+  2. `done`: `next_position` is `None`, or in a dry run the step `dry_run_ends_after` has ended `done`.
+  3. `ended`: the next step's last step event (`action=None`) is an `ended` whose `how` is not `done`, or
+     it is a `started` and nothing runs (a process that ended in the middle of the step), and there is no
+     pending ask.
+  4. `plate`: the next step is `stand` or `plate-on`.
+  5. `focus`: a pending ask other than `plate-on` (`focus-register`, `focus-scan`, `focus-well`).
+
+  Any other position is `ended`: a step after an ask that did not start yet happens only between a click and
+  the worker's first stamp, and then `going` holds. The tool never offers a step that is not next (ADR-0012,
+  skip not); *Back* is not in this version (the owner, 2026-12-08). What each screen shows:
+
+  | Screen | Shows |
+  |---|---|
+  | `plate` | the ask (or, stand closed, one line `Connect the stand to begin`); the plate (`Select` of `useq`'s registry, the page's plate first); the map, large, a tap toggles a well; the wells line; *Clear the wells*; the button |
+  | `focus` | the ask; the live frame, large (`ImageView`, height 520 px); *Live*, *End Live*; *Z +10*, *Z +1*, *Z -1*, *Z -10*; *Lock the autofocus* at `focus-register` only (its ask names the lock); the map, small, with the stage's cross; the button |
+  | `going` | the recipe's line (`status().recipe.text`); the map, small, with the cross; no button (STOP is the header's) |
+  | `ended` | the step's title; the outcome (`status().outcome`, the action's own words, which name the next action); the button; the link *Open the bench* to `/bench`, in a new tab |
+  | `done` | the recipe's done line; the NIS file as a `/run-files/` link when it lies in the run folder (`files_html`'s rule); #858 adds *Start a new plate* |
+
+- **D5. One button, its label from the screen**: the stand closed: `Connect the stand`; `plate`: `The plate
+  is on: go on`; `focus`: `In focus: go on`; `ended`: `Try again`; `going` and `done`: no button. Every press
+  is `page.run_recipe()`: the recipe's own `Connect` connects, an answer is stamped at the press (§28 D7), and
+  `Try again` resumes the step from its first action that is not an `Ask` (§28 D6), a scan from its checkpoint.
+  Another activity running disables it with the line `<name> is running`, except Live on `focus` (D6). The
+  handler reads the state again on the server before it acts (FM-169).
+- **D6. The tool ends Live for the operator.** A press on `focus` while Live goes calls `page.live(False)`,
+  shows `Ending Live, then going on`, and the view runs the recipe at the first tick at which
+  `status().running` is `None`, once (a second press while it waits does nothing more). The asks lose "end
+  Live, then" and say "then go on" for "then press Run the recipe" (`ASK_FOCUS_REGISTER`, `ASK_FOCUS_SCAN`,
+  `ASK_FOCUS_LEFT_OUT`); the recipe's version is unchanged (the steps and actions are).
+- **D7. The bench loses its button and keeps the line.** `recipe_button`, `on_run_recipe` and the button's half
+  of `_draw_recipe` go; `recipe_text` stays in the bench's header, where the expert sees where the tool's recipe
+  stands. `RUN_THE_RECIPE` stays: it is the activity's name and the strip's prefix. `docs/ui/plate-page.md`'s
+  *Run the recipe* section says the recipe runs from the tool at `/`.
+- **D8. The tool's header**, always on screen (ADR-0006 principle 4): the strip (`plate_page.status_line`),
+  STOP, and a link `Bench (experts)` to `/bench` in a new tab. The strip and STOP are the bench's: STOP is
+  `page.stop()`.
+- **D9. The tool's look**: text in `pn.pane.Markdown` (the page's font), never `pn.pane.Str`; the one button
+  `button_type="primary"` and wide; the map without Bokeh's toolbar and colour bar, through a new
+  `PlateMap(..., tools_visible=False)` (the bench's default `True` changes nothing of the bench). The frame keeps
+  its title, scale bar and zoom: they serve the focus.
+- **D10. The next plate (#858).** `next_run_doc(current, today)` names `<runs>/plate-<YYYY-MM-DD>-<n>/run.json`,
+  where `<runs>` is the folder of `current`, or its parent when `current`'s folder is itself a `plate-...`
+  folder, and `<n>` the smallest from 1 whose folder does not exist. `StandSession.new_run(run_doc)` switches
+  the session to it with the stand still connected and the activity's per-document state cleared, and is
+  refused while an activity runs or when the path exists. `PlatePage.new_plate()` calls it, then re-reads its
+  view state from the new document as `_attach` does, keeping the plate and the declared orientation (§16 D4:
+  the next plate is likely put down the way the last one was). The done screen gets *Start a new plate*; the
+  session's done line says `start a new plate on the operator's tool` for `a new plate needs a new run
+  document`. #858's plan fixes the rest (what "per-document state" lists, `/run-files/` read at request time).
+- **D11. `/ui-check`.** #782 re-points the bench's seventeen states to `/bench` (`ui_snap.py`'s URL, the
+  skill's Chrome note). The tool's states are #859's: `tool-closed`, `tool-wells` (B5 and C5 clicked),
+  `tool-focus` (Live on at `focus-register`) and `tool-dry-end` (the dry run's end after `map`) at 1280 × 800,
+  and `tool-closed-short` at 1280 × 620.
+- **D12. The stand's failures of session 8 do not hold the build** (the owner, 2026-12-08). #838, #839, #840
+  and #829 live in the plugins, the hardware layer and the recipe; the page is built and tested on the demo
+  stand now. The tool's first walk at the Ti2-E (#733's second round) waits for those the owner decides to
+  fix; one left unfixed stays an ask that the operator does by hand, in the ask's words.
+
+### 30.3 Interface
+
+`smc/ui/tool.py` (pure: no Panel, no Bokeh; imports `smc.recipes.shape`, `smc.run.document` and
+`smc.ui.guide`'s `RUN_THE_RECIPE`, the activity's name):
+
+```python
+ToolScreen = Literal["plate", "focus", "going", "ended", "done"]
+
+LABEL_CONNECT: Final = "Connect the stand"
+LABEL_PLATE_ON: Final = "The plate is on: go on"
+LABEL_FOCUSED: Final = "In focus: go on"
+LABEL_TRY_AGAIN: Final = "Try again"
+ENDING_LIVE: Final = "Ending Live, then going on"
+CONNECT_FIRST: Final = "Connect the stand to begin"
+BENCH_LINK: Final = "Bench (experts)"
+OPEN_THE_BENCH: Final = "Open the bench"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolState:
+    screen: ToolScreen
+    step: str | None  # the next step's key; None when done
+    ask: str | None  # the pending ask's key, else None
+    label: str | None  # the one button's label; None: no button
+    blocked: str = ""  # why the button is disabled now; "" when it is not
+
+
+def tool_state(
+    recipe: Recipe,
+    timeline: RecipeTimeline | None,
+    *,
+    connected: bool,
+    dry_run: bool,
+    running: str | None,  # status().running
+) -> ToolState: ...
+```
+
+`blocked` is `f"{running} is running"` when an activity other than the recipe runs, and `""` for `live` on
+`focus` (D6). `tool_state` reads only its arguments; the view reads the timeline from `page.session.document()`.
+
+`smc/ui/tool_page.py` (Panel; imports `smc.ui.plate_page` for `status_line`, `TICK_MS` and `FRAME_TICK_MS`,
+`smc.ui.plate_map` and `smc.ui.image_view`):
+
+```python
+class ToolView:
+    """One browser session's view of the operator's tool over the server's one page (D2)."""
+
+    layout: pn.viewable.Viewable
+
+    def __init__(self, page: PlatePage) -> None: ...
+
+    # TICK_MS: the header, the screen, the button, the lines, the cross; the press held for Live (D6)
+    def tick(self) -> None: ...
+
+    # FRAME_TICK_MS: the live frame on `focus`
+    def frame_tick(self) -> None: ...
+
+    def on_button(self) -> None: ...
+
+    # the large map: toggles the well under the tap
+    def on_tap(self, event: Any) -> None: ...
+
+
+# one ToolView and two periodic callbacks, as plate_page.build
+def build(page: PlatePage) -> pn.viewable.Viewable: ...
+```
+
+`smc/ui/plate_map.py`: `PlateMap.__init__(self, *, height_px: int = 360, title_visible: bool = True,
+tools_visible: bool = True)`; `False` sets the figure's `toolbar_location` to `None` and hides the colour bar.
+
+`smc/ui/plate_page.py`: `serve(page, *, port)` as D3; `PlatePageView` without `recipe_button` and
+`on_run_recipe` (D7).
+
+#858's interface (D10):
+
+```python
+# smc/run/next_plate.py (pure)
+def next_run_doc(current: Path, today: date) -> Path: ...
+
+
+# smc/ui/session.py
+class StandSession:
+    # RuntimeError while an activity runs; ValueError when the path exists
+    def new_run(self, run_doc: Path) -> None: ...
+
+
+# smc/ui/controller.py
+class PlatePage:
+    # returns the new run document
+    def new_plate(self) -> Path: ...
+```
+
+### 30.4 Tests
+
+- `tests/unit/test_tool_state.py`: each rule of D4 and D5 on timelines built by hand (no stand), the order of
+  the rules included (`going` over an `ended` step; `done` in a dry run after `map`; a `started` step with
+  nothing running is `ended`), `blocked` for another activity and not for Live on `focus`, and the module
+  imports with `panel` and `bokeh` barred (subprocess).
+- `tests/unit/test_tool_page.py` (Panel, the `demo_microscope` stand by the session's opener, as
+  `spikes/tool/test_spike_panel.py`): a tap toggles a well; the first press connects and shows the plate's
+  ask; Live draws a frame; a press on `focus` with Live on ends Live and runs the recipe once; a refused step
+  shows `ended` with its outcome, `Try again` and the bench link; a second `ToolView` draws the first's
+  selection (FM-151); a well clicked on the tool is selected on the bench's view of the same page (D2); a
+  disabled button's handler does nothing (FM-169).
+- `tests/test_tool_demo.py` (`demo-sample`, as `tests/test_recipe_demo.py`): the recipe from the tool's
+  button to `done`; a STOP during the scan step shows `ended` with `stopped`, and `Try again` continues the scan
+  from its checkpoint (the scan's record is not started again) and reaches `done`; the tool's run reaches the
+  same records as `test_recipe_demo.py`'s.
+- Changed by #782, each as a deliberate change of behaviour: `tests/unit/test_plate_page.py`'s serve tests (the
+  two routes, the line), `tests/unit/test_plate_page_ctrl_c.py` (`/bench`),
+  `tests/unit/test_plate_page_recipe_view.py` (no button, the line kept), `tests/unit/test_recipe_plate_to_nis.py`
+  (the asks' words), `tests/test_dev_ui_snap.py` if a fixture names the URL.
+
+### 30.5 Docs
+
+- `docs/ui/tool.md` (new): the operator's page, written for a user at the stand: open the address, the five
+  screens, the button, STOP, what to do when a step ends (`Try again`, then the bench, then the expert).
+- `docs/ui/service.md`: the two addresses. `docs/ui/plate-page.md`: the bench is at `/bench`; the *Run the
+  recipe* section (D7).
+
+### 30.6 Failure modes
+
+- FM-151: one model for every tab and both routes; a second `ToolView` draws what the first changed.
+- FM-146: the session and the page are the server's; a tab closed ends nothing.
+- FM-169: every handler reads the state on the server before it acts.
+- FM-14: the turns stay the recipe's, confirmed by the first ask (§28 D5); the tool adds no turn.
+- FM-98: the view's handlers turn an exception into the line, keeping its text only.
+
+### 30.7 What this does not do
+
+- No stitched wells, cells by class, route controls or *Back*; no second recipe.
+- No second page model over one session (D2), and no `smc tool` process.
+- No change of a plugin or of the recipe's steps; the asks' words only (D6).
+- The bench's guided screens stay until the tool has served at a hardware session (ADR-0012).
