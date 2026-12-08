@@ -1029,6 +1029,30 @@ def _(criteria, fov_copy, mo, profile_in, run10_in):
 
 
 @app.cell(hide_code=True)
+def _(F, choices, mo, profile_in):
+    _path = F.trajectory(choices)
+    mo.stop(not _path)
+    _first = _path[0]
+    _wells = []
+    for _c in _path:
+        if _c.well not in _wells:
+            _wells.append(_c.well)
+    mo.md(f"""
+    **Where to focus at the 40× before the scan.** The scan's start anchor is your focus **in the first well of the
+    trajectory, {_first.well}**; every other well ({", ".join(_wells[1:]) or "none"}) is anchored from it by a sweep.
+    After the turn and the 40× calibration, move to the first field and focus **up from below** to the first sharp
+    plane of cells (13–17 µm under the 10×'s cells in session 8; never above them; the rings of the glass bottom's lower
+    face lie about 80 µm under the cells):
+
+    ```
+    smc stage move {_first.x_um:.1f} {_first.y_um:.1f} --profile {profile_in.value}
+    ```
+    """)
+
+    return
+
+
+@app.cell(hide_code=True)
 def _(mo):
     load40_btn = mo.ui.run_button(label="Load the 40× scan and the model")
     detect_all_btn = mo.ui.run_button(label="Detect on every frame (cached)")
