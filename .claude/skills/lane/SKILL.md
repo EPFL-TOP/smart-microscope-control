@@ -47,9 +47,15 @@ tracking issue (where the lane is). Memory keeps nothing of it.
    lists the issue among the ones it closes, or when its branch is `<type>/<N>-<slug>` and
    it was created after the Point: a PR that says `Refs #N` on purpose (an item of the
    issue stays open, #614) ends its `develop`, `feature`, `review` and `merge` steps all the
-   same. So does a `docs/<N>-<slug>` branch, the work of a docs issue (it says `Refs #N`,
-   #718), **unless the plan names that PR on its Ready line**: that one is the plan's design
-   PR, which never ends a `develop` (#658). An `adr/` branch never does.
+   same. So does a `docs/<N>-<slug>` branch **of a docs issue** (`area: docs` or `type: docs`:
+   its work is that PR, it says `Refs #N`, #718), unless the plan names that PR on its Ready
+   line: that one is the plan's design PR, which never ends a `develop` (#658). For any other
+   issue a `docs/<N>-<slug>` PR is its design PR, whether the Ready line names it or not
+   (#871 ended `/develop 838` before it ran, #890). An `adr/` branch never ends one.
+   **An open PR is never done by a later segment**: a `review` or a `merge` whose PR is
+   still open keeps its state (`session review`, `wait merge`) whatever a later segment of
+   the lane reads, so a lane is not `NEXT: done` while one of its PRs is unreviewed or
+   unmerged (#870 was, behind #871, #890).
 2. `NEXT: session <skill> <arg> <model>` followed by `BRIEF: <text>`: **one**
    `Agent` call with `subagent_type: "general-purpose"`, `model: <model>`,
    `isolation: "worktree"`, `description: "<skill> <arg> (lane <S>)"` and, as
