@@ -14,6 +14,7 @@ import math
 import os
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -34,6 +35,7 @@ from smc.hardware.roles import Role
 from smc.hardware.safety import MIN_SEGMENT_CAP_UM
 from smc.hardware.safety import segment_cap_below_floor as _segment_cap_below_floor
 from smc.hardware.safety import segment_without_refusal as _segment_without_refusal
+from smc.hardware.safety import z_landing_wait_refusal as _z_landing_wait_refusal
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -46,6 +48,7 @@ __all__ = [
     "MAX_XY_OFFSET_UM",
     "MAX_Z_OFFSET_UM",
     "ROLES_WITH_A_STOP",
+    "TURN_Z_STEP_TOLERANCE_UM",
     "AutofocusSection",
     "CameraSection",
     "ChannelsSection",
@@ -65,6 +68,7 @@ __all__ = [
     "SampleSection",
     "StageDirection",
     "SuggestSection",
+    "TurnZStep",
     "check_pairs",
     "list_profiles",
     "profile_text",
@@ -115,6 +119,11 @@ _MIN_CELL_RADIUS_UM = 1e-6
 #: guards, not measurements (m2 §13.3).
 MAX_XY_OFFSET_UM = 1000.0
 MAX_Z_OFFSET_UM = 500.0
+#: How far outside its band a turn's Z step may lie before it is checked
+#: (m2 §16 D7). Chosen: the band is the spread of steps read on turns that were
+#: not missed (0.3 µm for the 10x to the 40x), and the end read's own tolerance
+#: is ``SEGMENT_END_TOLERANCE_UM``; the misses of session 8 were 7.3-8.1 µm.
+TURN_Z_STEP_TOLERANCE_UM = 1.0
 #: How far from the stage origin a plate holder's centre may lie, in µm. A stage is
 #: not longer than this (the Ti2-E travels ±29 000 µm), so a larger value is a unit
 #: mistake (mm for µm), not a measurement (m5 §15 D2).
@@ -226,6 +235,15 @@ _SEGMENT_KEYS: tuple[tuple[str, Role], ...] = (
 )
 
 
+@dataclass(frozen=True)
+class TurnZStep:
+    """What a turn brings Z back by, and how that compares with the stand's steps (m2 §16 D7)."""
+
+    used_um: float  # the step Z is brought back by
+    band_um: tuple[float, float] | None  # None: no band for the pair
+    outside: bool  # beyond the band by more than TURN_Z_STEP_TOLERANCE_UM
+
+
 class SafetySection(_Section):
     """Limits the facade enforces; ``None`` means no soft limit on that axis.
 
@@ -266,6 +284,131 @@ class SafetySection(_Section):
     max_segment_um: float | None = None
     #: The same for a Z move; only with ``focus`` in ``stop_refused_by``.
     max_z_segment_um: float | None = None
+    #: How long a Z move's end read is read again when it lies beyond 1 µm of its
+    #: target; ``None``: read once, and say so when it is off (m2 §16 D2). Unset
+    #: on the Ti2-E until session 9 measures how late its reads arrive.
+    z_landing_wait_s: float | None = None
+    #: The steps a turn from one objective to another was read to make, in µm:
+    #: ``{from_label: {to_label: (low, high)}}`` (m2 §16 D7). A turn whose step
+    #: lies more than ``TURN_Z_STEP_TOLERANCE_UM`` outside its band brings Z back
+    #: by the step farther from the sample. Needs ``z_away_from_sample``.
+    turn_z_step_um: dict[str, dict[str, tuple[float, float]]] = {}
+
+    @field_validator("z_landing_wait_s", mode="before")
+    @classmethod
+    def _landing_wait_not_boolean(cls, value: Any) -> Any:
+        # pydantic's lax mode would read `true` as a wait of one second (#106).
+        return _no_boolean("z_landing_wait_s", value)
+
+    @field_validator("z_landing_wait_s")
+    @classmethod
+    def _landing_wait_in_range(cls, value: float | None) -> float | None:
+        # The wait holds the microscope lock: an infinite one is not "no wait".
+        if value is not None:
+            refusal = _z_landing_wait_refusal(value)
+            if refusal is not None:
+                raise ValueError(refusal)
+        return value
+
+    @field_validator("turn_z_step_um", mode="before")
+    @classmethod
+    def _turn_steps_not_boolean(cls, value: Any) -> Any:
+        # pydantic's lax mode would read `true` as a step of 1 µm (#106).
+        if isinstance(value, dict):
+            for from_label, targets in value.items():
+                if not isinstance(targets, dict):
+                    continue
+                for to_label, band in targets.items():
+                    if isinstance(band, (list, tuple)):
+                        for number in band:
+                            _no_boolean(
+                                f"each number of turn_z_step_um[{from_label!r}]"
+                                f"[{to_label!r}]",
+                                number,
+                            )
+        return value
+
+    @field_validator("turn_z_step_um")
+    @classmethod
+    def _turn_steps_are_bands(
+        cls, value: dict[str, dict[str, tuple[float, float]]]
+    ) -> dict[str, dict[str, tuple[float, float]]]:
+        for from_label, targets in value.items():
+            if not from_label.strip():
+                raise ValueError(
+                    "turn_z_step_um names an objective with an empty label"
+                )
+            for to_label, (low, high) in targets.items():
+                pair = f"turn_z_step_um[{from_label!r}][{to_label!r}]"
+                if not to_label.strip():
+                    raise ValueError(
+                        f"turn_z_step_um[{from_label!r}] names an objective with an "
+                        f"empty label"
+                    )
+                if to_label == from_label:
+                    raise ValueError(
+                        f"{pair}: a turn from an objective to itself moves nothing; "
+                        f"name another objective"
+                    )
+                if not (math.isfinite(low) and math.isfinite(high)) or low > high:
+                    raise ValueError(
+                        f"{pair} must be two finite numbers [low, high] of µm with "
+                        f"low <= high, got [{low}, {high}]"
+                    )
+                if abs(low) > MAX_Z_OFFSET_UM or abs(high) > MAX_Z_OFFSET_UM:
+                    raise ValueError(
+                        f"{pair} is [{low:g}, {high:g}] µm: an objective's step is "
+                        f"within ±{MAX_Z_OFFSET_UM:g} µm, so this is a unit or a sign "
+                        f"mistake"
+                    )
+        return value
+
+    @model_validator(mode="after")
+    def _turn_steps_need_a_direction(self) -> SafetySection:
+        # Which of a band's edges is farther from the sample is seen at the
+        # stand, never guessed (#98, m2 §16 D7).
+        if self.turn_z_step_um and self.z_away_from_sample is None:
+            raise ValueError(
+                "turn_z_step_um needs [safety] z_away_from_sample: which edge of a "
+                "band is farther from the sample is seen at the stand, never "
+                "guessed (#98)"
+            )
+        return self
+
+    def turn_z_step(self, from_label: str, to_label: str, step_um: float) -> TurnZStep:
+        """The step a turn from ``from_label`` to ``to_label`` brings Z back by (m2 §16 D7).
+
+        The one place that decides it: the turret asks and never recomputes. With
+        no band for the pair, the step read is used (``band_um`` is ``None``).
+        Within ``TURN_Z_STEP_TOLERANCE_UM`` of the band, or inside it, the step
+        read is used. Beyond that the step used is the one farther from the
+        sample of the step read and the band's edge farther from it, so that a
+        step read wrong in either direction never brings the new objective nearer
+        the sample than the stand has shown it to go (``outside`` is true).
+
+        Raises:
+            ValueError: ``step_um`` is not a finite number (FM-104): a NaN
+                compares false both ways and would read as inside the band.
+        """
+        if not math.isfinite(step_um):
+            raise ValueError(
+                f"the step {step_um} on a turn from {from_label!r} to {to_label!r} "
+                f"is not a finite number"
+            )
+        band = self.turn_z_step_um.get(from_label, {}).get(to_label)
+        if band is None:
+            return TurnZStep(step_um, None, False)
+        low, high = band
+        if low - TURN_Z_STEP_TOLERANCE_UM <= step_um <= high + TURN_Z_STEP_TOLERANCE_UM:
+            return TurnZStep(step_um, band, False)
+        if self.z_away_from_sample == "decreasing":
+            return TurnZStep(min(step_um, low), band, True)
+        if self.z_away_from_sample == "increasing":
+            return TurnZStep(max(step_um, high), band, True)
+        raise ValueError(
+            "turn_z_step_um needs [safety] z_away_from_sample: no edge of a band is "
+            "known to be farther from the sample"
+        )
 
     @field_validator("max_segment_um", "max_z_segment_um", mode="before")
     @classmethod
