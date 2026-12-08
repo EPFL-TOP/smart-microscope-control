@@ -12,12 +12,19 @@ Three rules the view keeps, each measured or decided:
 
 * **Every press is the recipe's own *Run*.** The tool adds no turn, no plugin call and no
   recipe action: ``page.run_recipe()`` answers the question that waits, stamped at the press
-  (m5 §28 D7). Two presses are not the recipe's: a closed stand reopened in the middle of the
+  (m5 §28 D7). One press is not the recipe's: a closed stand reopened in the middle of the
   recipe (a restart of the service) is the page's *Connect*, since an answer to a question
-  that the stand cannot be asked would be written without an operator's focus behind it; and
-  the plate on the stage is confirmed to the page (``choose_plate`` of the plate shown) before
-  the first question is answered, since a 96-well plate that was never chosen is the page's
-  placeholder, and the recipe refuses a plate nothing named.
+  that the stand cannot be asked would be written without an operator's focus behind it.
+  Before the first question is answered the operator names the plate in the list: a 96-well
+  plate that was never chosen is the page's placeholder, the list starts on *Choose the
+  plate* until it is named, and a press that finds it unnamed is refused with that line
+  (unknown beats guessed: a 24-well plate registered as a 96-well one is wrong everywhere
+  after it).
+* **A press that writes nothing says why.** The recipe's worker refuses some clicks before it
+  writes a stamp (a run document held open, a timeline of another recipe version, a halted
+  stand), and the screen is drawn from the stamps: the tool keeps the stamps' count and the
+  count of ended activities at each press, and when the activity has ended with the count
+  unchanged it puts the recipe's line on the warning line (FM-98: a failure is a finding).
 * **Text is words, never markup** (FM-139, FM-271). Every line, the strip included, is the
   bench's escaping ``TextPane`` (the lines in the page's font, not the ``<pre>``'s monospace);
   the three links are the only HTML, built here from constants and from ``files_html``, which
@@ -39,8 +46,8 @@ import useq
 
 from smc.recipes import PLATE_TO_NIS, timeline_summary
 from smc.run.document import RecipeEvent, RecipeTimeline
-from smc.ui.controller import PageStatus, PlatePage, PlateView
-from smc.ui.guide import files_html, stage_label
+from smc.ui.controller import PageStatus, PlatePage, PlateView, RecipeLine
+from smc.ui.guide import SCAN_HALTED, files_html, stage_label
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX, ImageView
 from smc.ui.plate_map import PlateMap
 from smc.ui.plate_page import (
@@ -89,6 +96,13 @@ JOG_STEPS_UM = (10, 1, -1, -10)
 #: What the lines say where the recipe's own words do not reach.
 CHOOSE_AND_CLICK = "Choose the plate and click the wells to scan."
 NO_WELLS_YET = "Click the wells to scan on the map, then go on."
+#: The list's first entry while nothing named the plate, and the line of a press that finds it so.
+CHOOSE_THE_PLATE = "Choose the plate"
+PLATE_NOT_NAMED = "Choose the plate in the list first: nothing has named it yet."
+#: A press or a lock drawn for a question that is no longer the one that waits (FM-169).
+QUESTION_CHANGED = (
+    "The question changed while this page was open: read the screen again."
+)
 NO_FRAME_YET = "Press Live to see the cells"
 DONE_FALLBACK = "The recipe is done."
 DONE_DRY_RUN = "A dry run ends after the focus map: it takes no frame, so the rest needs the stand."
@@ -140,6 +154,19 @@ def _say(pane: TextPane, text: str) -> None:
     pane.visible = bool(text)
 
 
+def _sentence(recipe: RecipeLine | None, fallback: str) -> str:
+    """The recipe's last line as a sentence: its ``Step n of m, title:`` prefix taken off (it means nothing at the end), the first letter capital.
+
+    ``fallback`` is said when the page holds no line, or the line has nothing but the prefix.
+    """
+    if recipe is None:
+        return fallback
+    text = recipe.text.removeprefix(
+        f"Step {recipe.step} of {recipe.steps}, {recipe.title}: "
+    )
+    return text[:1].upper() + text[1:] if text else fallback
+
+
 def _last_event(timeline: RecipeTimeline | None) -> RecipeEvent | None:
     """The timeline's latest stamp, or ``None``."""
     return None if timeline is None or not timeline.events else timeline.events[-1]
@@ -181,6 +208,16 @@ class ToolView:
         #: recipe runs at the first tick that finds nothing going (D6). Never a wait in a handler.
         self._go_on_after_live = False
         self._syncing_plate = False
+        #: The question the last tick drew, as ``(step, ask)``: a press or a lock is refused
+        #: when the question that waits now is another (a tab that fell behind, FM-169).
+        self._drawn: tuple[str | None, str | None] | None = None
+        #: The stamps' count and the ended activities' count at the last press that ran the
+        #: recipe: when the activity has ended with the stamps unchanged, the worker refused.
+        self._press: tuple[int, int] | None = None
+        #: Whether the handler that runs wrote the warning line itself (``_warn``).
+        self._warned = False
+        #: Why the run document could not be read at the last refresh, or nothing.
+        self._unreadable = ""
 
         self.strip = TextPane("", styles=_WRAP_STYLES, stylesheets=[_WRAP_SHEET])
         self.strip.sizing_mode = "stretch_width"
@@ -199,10 +236,15 @@ class ToolView:
         self.note = _prose()
         self.note.visible = False
 
+        # The page's plate is a placeholder until something names it: the list says so, and
+        # choosing the plate it already shows is a change from the placeholder entry.
         self.plate_select = pn.widgets.Select(
             label="Plate",
-            options=sorted(useq.registered_well_plate_keys()),
-            value=page.plate,
+            options={
+                CHOOSE_THE_PLATE: "",
+                **{key: key for key in sorted(useq.registered_well_plate_keys())},
+            },
+            value=page.plate if page.plate_chosen else "",
             width=200,
         )
         self.clear_button = pn.widgets.Button(
@@ -210,7 +252,11 @@ class ToolView:
         )
         self.wells_line = _prose()
         self.big_map = PlateMap(height_px=BIG_MAP_PX, tools_visible=False)
-        self.small_map = PlateMap(height_px=SMALL_MAP_PX, tools_visible=False)
+        # The small map sits in a column a third of the page wide: its title (the plate's
+        # long words) would be cut at the edge, and it is the large map's to say.
+        self.small_map = PlateMap(
+            height_px=SMALL_MAP_PX, tools_visible=False, title_visible=False
+        )
         self.image_view = ImageView(height_px=FRAME_PX)
         self.image_view.clear(NO_FRAME_YET)
         self.live_button = pn.widgets.Button(label="Live")
@@ -237,9 +283,7 @@ class ToolView:
         self.end_live_button.on_click(
             self._guarded(lambda event: self.page.live(False))
         )
-        self.lock_button.on_click(
-            self._guarded(lambda event: self.page.autofocus(True))
-        )
+        self.lock_button.on_click(self._guarded(lambda event: self.on_lock()))
         self.clear_button.on_click(self._guarded(lambda event: self.on_clear()))
         self.plate_select.param.watch(
             self._guarded(lambda event: self.on_choose_plate(event.new)), "value"
@@ -320,6 +364,7 @@ class ToolView:
 
         @functools.wraps(fn)
         def run(*args: Any, **kwargs: Any) -> None:
+            self._warned = False
             try:
                 with pn.io.unlocked():
                     fn(*args, **kwargs)
@@ -336,9 +381,17 @@ class ToolView:
                     " (see the server's log)",
                 )
             else:
-                _say(self.message, "")
+                # The next press that works takes the line away, unless the handler that
+                # just ran wrote one itself and returned (a refusal is a line, not a raise).
+                if not self._warned:
+                    _say(self.message, "")
 
         return run
+
+    def _warn(self, text: str) -> None:
+        """Say ``text`` on the warning line from a handler that then returns: ``_guarded`` keeps it."""
+        self._warned = True
+        _say(self.message, text)
 
     def _read(self) -> tuple[PageStatus, RecipeTimeline | None, ToolState]:
         """The status, the run document's timeline and the state they make, read now: what a press acts on (FM-169)."""
@@ -357,26 +410,37 @@ class ToolView:
         )
 
     def on_button(self) -> None:
-        """The one button: the recipe's own *Run*, after the three things a press may need first.
+        """The one button: the recipe's own *Run*, after the things a press may need first.
 
         The state is read again here, on the server: the button the browser draws disabled still
         calls this (FM-169), and another tab may have moved the recipe since the last tick.
         What a press is, in the order the cases are told apart:
 
-        * nothing to press (a stale tab on a screen with no button) or another activity going:
-          nothing happens, and the line says which activity;
+        * nothing to press (a stale tab on a screen with no button): nothing happens;
+        * a halted stand, or another activity going: the line says so and nothing is written (a
+          halted stand would otherwise be answered for, and the answer would stand);
+        * a question that is no longer the one this tab drew: the line says so, and the tab
+          draws the one that waits (an answer is for the question the operator read);
         * a closed stand in the middle of the recipe: the page's *Connect*. The recipe's own
           ``Connect`` is its first step, done long ago, and *Run* would answer the question that
           waits with no focus behind it before failing on the closed stand;
         * Live going at the focus question: Live is told to end and the recipe goes on at the
           first tick that finds nothing going (``tick``), never by a wait here (D6);
-        * the plate screen: the plate shown is confirmed to the page, and no wells is a line.
+        * the plate screen: the plate must have been named in the list, and wells chosen.
         """
-        _status, _timeline, state = self._read()
+        status, timeline, state = self._read()
         if state.label is None:
             return
+        if status.halted:
+            self._warn(SCAN_HALTED)
+            return
         if state.blocked:
-            _say(self.message, state.blocked)
+            self._warn(state.blocked)
+            return
+        if self._drawn is not None and self._drawn != (state.step, state.ask):
+            self._warn(QUESTION_CHANGED)
+            self.refresh()
+            self.tick()
             return
         if state.label == LABEL_CONNECT and state.step != PLATE_TO_NIS.steps[0].key:
             self.page.connect()
@@ -385,14 +449,39 @@ class ToolView:
             self._go_on_after_live = True
         else:
             if state.screen == "plate" and state.label == LABEL_PLATE_ON:
-                if not self.page.selection:
-                    _say(self.message, NO_WELLS_YET)
+                if not self.page.plate_chosen:
+                    self._warn(PLATE_NOT_NAMED)
                     return
-                # "The plate is on" is the operator saying that the plate shown is the one:
-                # the controller's own way to confirm a placeholder (``choose_plate``).
-                self.page.choose_plate(self.page.plate)
-            self.page.run_recipe()
+                if not self.page.selection:
+                    self._warn(NO_WELLS_YET)
+                    return
+            self._run_recipe(timeline)
         self.tick()
+
+    def _run_recipe(self, timeline: RecipeTimeline | None) -> None:
+        """The recipe's own *Run*, and the counts that tell a press that wrote nothing (``_report_a_refusal``).
+
+        The ended activities are counted before the click: a refusal can end the worker before
+        this method returns, and a count read after it would never see the end.
+        """
+        stamps = 0 if timeline is None else len(timeline.events)
+        ended = self.page.activities_ended
+        self.page.run_recipe()
+        self._press = (stamps, ended)
+
+    def on_lock(self) -> None:
+        """*Lock the autofocus*: engage it, at the question that offers it only (FM-169).
+
+        The button is drawn at the first focus question; a tab that fell behind still draws it
+        at the next question, where the autofocus is not the operator's to lock.
+        """
+        _status, _timeline, state = self._read()
+        if state.ask != _ASK_KEY_LOCK:
+            self._warn(QUESTION_CHANGED)
+            self.refresh()
+            self.tick()
+            return
+        self.page.autofocus(True)
 
     def on_tap(self, event: Any) -> None:
         """A tap on the large map: the well under it is chosen, or not, while the plate screen is drawn.
@@ -428,11 +517,15 @@ class ToolView:
         self.tick()
 
     def on_choose_plate(self, name: str) -> None:
-        """The plate chosen on the Select: the page's plate, which clears the wells of the old one."""
+        """The plate chosen on the Select: the page's plate, which clears the wells of the old one.
+
+        Choosing the entry that says *Choose the plate* names nothing, and the list goes back to
+        what the page holds.
+        """
         if self._syncing_plate:
             return
         _status, _timeline, state = self._read()
-        if state.screen != "plate":
+        if state.screen != "plate" or not name:
             # A stale tab, or a Select moved by hand mid-recipe: the plate is not changed
             # under a recipe that has registered it. The Select goes back to the page's.
             self._sync_plate()
@@ -442,12 +535,13 @@ class ToolView:
         self.tick()
 
     def _sync_plate(self) -> None:
-        """Show the page's plate on the Select, without choosing it again."""
-        if self.plate_select.value == self.page.plate:
+        """Show the page's plate on the Select, or the entry that asks for one while nothing named it, without choosing it again."""
+        shown = self.page.plate if self.page.plate_chosen else ""
+        if self.plate_select.value == shown:
             return
         self._syncing_plate = True
         try:
-            self.plate_select.value = self.page.plate
+            self.plate_select.value = shown
         finally:
             self._syncing_plate = False
 
@@ -475,9 +569,17 @@ class ToolView:
     def refresh(self) -> None:
         """Read the run document again: the timeline, and the view the maps are drawn from."""
         status = self.page.status()
-        self._seen = self._shared(status)
-        doc, _unreadable = self.page.session.document()
-        self._timeline = doc.recipe
+        doc, unreadable = self.page.session.document()
+        if unreadable is None:
+            self._seen = self._shared(status)
+            self._timeline = doc.recipe
+            self._unreadable = ""
+        else:
+            # A document a sync client or a virus scanner holds reads as an empty one, whose
+            # timeline is the first screen: the screen already drawn stays, the words say why,
+            # and the next tick reads again, since nothing was recorded as seen (FM-24).
+            self._seen = None
+            self._unreadable = " ".join(f"run document: {unreadable}".split())
         self._view = self.page.view()
         self._sync_plate()
         if self._shown is not None:
@@ -501,25 +603,51 @@ class ToolView:
         self._follow_live(status, state)
         self._draw(status, state)
         self._draw_cross(status)
+        self._report_a_refusal(status)
 
     def _follow_live(self, status: PageStatus, state: ToolState) -> None:
         """Carry out a press that found Live going, at the first tick that finds nothing going (D6).
 
-        The flag is dropped when the screen is no longer the focus one, and when another
-        activity than Live goes: another tab pressed first and the recipe runs already, and a
-        second *Run* at its next question would answer it for an operator who never saw it.
+        The flag is dropped when the screen is no longer the focus one, when another activity
+        than Live goes (another tab pressed first and the recipe runs already, and a second
+        *Run* at its next question would answer it for an operator who never saw it), and when
+        the stand is halted (a STOP pressed while Live ended is the operator's last word).
         """
         if not self._go_on_after_live:
             return
-        if state.screen != "focus" or status.running not in (None, LIVE_ACTIVITY):
+        if (
+            status.halted
+            or state.screen != "focus"
+            or status.running not in (None, LIVE_ACTIVITY)
+        ):
             self._go_on_after_live = False
             return
         if status.running is not None:
             return
         self._go_on_after_live = False
-        _status, _timeline, fresh = self._read()
+        _status, timeline, fresh = self._read()
         if fresh.screen == "focus" and fresh.label is not None and not fresh.blocked:
-            self._guarded(lambda: self.page.run_recipe())()
+            self._guarded(lambda: self._run_recipe(timeline))()
+
+    def _report_a_refusal(self, status: PageStatus) -> None:
+        """Say the recipe's line when the last press ended with no stamp written: the worker refused it.
+
+        The worker refuses a click before it writes a stamp for a run document it cannot read,
+        a timeline of another recipe version, a checkpoint the recipe would put out of date and
+        a halted stand. The screen is drawn from the stamps, so it would not change, and the
+        press would look dead. The line is the recipe's own words; it stays until the next
+        press that works takes it away.
+        """
+        press = self._press
+        if press is None or status.running is not None:
+            return
+        stamps, ended = press
+        if self.page.activities_ended == ended:
+            return
+        self._press = None
+        written = 0 if self._timeline is None else len(self._timeline.events)
+        if written == stamps and status.recipe is not None:
+            _say(self.message, status.recipe.text)
 
     def _draw(self, status: PageStatus, state: ToolState) -> None:
         screen = state.screen
@@ -549,9 +677,11 @@ class ToolView:
             self._draw_ended(status, state)
         elif screen == "done":
             self._draw_done(status)
-        # The note under the button: the run's progress while it goes, the stop's words after.
+        # The note under the button: the run's progress while it goes, the stop's words after,
+        # and why the run document could not be read while it cannot.
         note = run_text(status) if screen == "going" else (status.stop_note or "")
-        _say(self.note, note)
+        _say(self.note, note or self._unreadable)
+        self._drawn = (state.step, state.ask)
 
     def _asked_text(self) -> str:
         """The question that waits, in the words the recipe wrote into the timeline when it asked."""
@@ -584,18 +714,16 @@ class ToolView:
         self.button.visible = state.label is not None
         if state.label is not None:
             self.button.label = state.label
-        waiting_for_wells = (
-            state.screen == "plate"
-            and state.label == LABEL_PLATE_ON
-            and not self.page.selection
-        )
-        self.button.disabled = bool(state.blocked) or waiting_for_wells
-        if state.blocked:
-            self.button.description = state.blocked
-        elif waiting_for_wells:
-            self.button.description = NO_WELLS_YET
-        else:
-            self.button.description = None
+        waiting = ""
+        if state.screen == "plate" and state.label == LABEL_PLATE_ON:
+            if not self.page.plate_chosen:
+                waiting = PLATE_NOT_NAMED
+            elif not self.page.selection:
+                waiting = NO_WELLS_YET
+        # The words a press would be refused with, as the button's own (FM-169: it still calls).
+        why = state.blocked or (SCAN_HALTED if status.halted else "") or waiting
+        self.button.disabled = bool(why)
+        self.button.description = why or None
 
     def _draw_controls(self, status: PageStatus, state: ToolState) -> None:
         """The focus screen's buttons: each as the stand lets it be pressed now, the lock at its question only."""
@@ -636,7 +764,7 @@ class ToolView:
         recipe = status.recipe
         if status.dry_run:
             # The timeline of a dry run ends at the focus map, which is not the recipe's end.
-            text = recipe.text if recipe is not None else DONE_DRY_RUN
+            text = _sentence(recipe, DONE_DRY_RUN)
         elif total is not None and total.total_minutes is not None:
             actions = total.operator_actions
             text = (
@@ -644,7 +772,7 @@ class ToolView:
                 f"action{'' if actions == 1 else 's'}."
             )
         else:
-            text = recipe.text if recipe is not None else DONE_FALLBACK
+            text = _sentence(recipe, DONE_FALLBACK)
         _say(self.done_line, text)
         self.done_link.object = self._nis_link()
 

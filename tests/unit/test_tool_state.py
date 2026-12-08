@@ -6,6 +6,7 @@ reads at the stand; the timelines are written by hand, stamp by stamp, as the wo
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -167,11 +168,44 @@ def test_a_step_that_ended_failed_stopped_or_refused_is_ended_with_try_again(
     assert state(timeline) == ToolState("ended", "map", None, LABEL_TRY_AGAIN)
 
 
-def test_a_step_started_with_nothing_running_is_ended() -> None:
-    # The process ended in the middle of the step (a restart, a crash).
-    timeline = before("register").add("started", "register").timeline()
+@pytest.mark.parametrize("how", ["failed", "stopped", "refused"])
+@pytest.mark.parametrize("step", ["stand", "plate-on"])
+def test_a_plate_step_that_ended_not_done_is_ended_not_the_plate_screen(
+    step: str, how: str
+) -> None:
+    # The plate screen is the first question's: a step of it that stopped is *Try again*'s.
+    timeline = (
+        before(step)
+        .add("started", step)
+        .add("ended", step, how=how, text="why")  # type: ignore[arg-type]
+        .timeline()
+    )
 
-    assert state(timeline) == ToolState("ended", "register", None, LABEL_TRY_AGAIN)
+    assert state(timeline) == ToolState("ended", step, None, LABEL_TRY_AGAIN)
+
+
+@pytest.mark.parametrize("how", ["failed", "stopped", "refused"])
+def test_a_dry_run_whose_map_step_did_not_end_done_is_not_done(how: str) -> None:
+    # A dry run ends after the map *when the map is done*: a map that failed, was stopped
+    # or refused is the ended screen with its button, never a recipe with nothing to press.
+    timeline = (
+        before("map")
+        .add("started", "map")
+        .add("ended", "map", how=how, text="why")  # type: ignore[arg-type]
+        .timeline()
+    )
+
+    assert state(timeline, dry_run=True) == ToolState(
+        "ended", "map", None, LABEL_TRY_AGAIN
+    )
+
+
+@pytest.mark.parametrize("step", ["stand", "plate-on", "register", "map"])
+def test_a_step_started_with_nothing_running_is_ended(step: str) -> None:
+    # The process ended in the middle of the step (a restart, a crash).
+    timeline = before(step).add("started", step).timeline()
+
+    assert state(timeline) == ToolState("ended", step, None, LABEL_TRY_AGAIN)
 
 
 def test_no_next_position_is_done() -> None:
@@ -193,15 +227,17 @@ def test_a_real_run_whose_map_step_ended_done_is_not_done() -> None:
 
     found = state(timeline, dry_run=False)
 
-    # The next step has not started and nothing is asked: the worker has not stamped it.
-    assert found.screen != "done"
-    assert found.step == "scan-objective"
+    # The next step has not started and nothing is asked: the worker has not stamped it, and
+    # nothing runs, so *Try again* is the press that goes on (never a question's screen).
+    assert found == ToolState("ended", "scan-objective", None, LABEL_TRY_AGAIN)
 
 
 def test_a_dry_run_that_did_not_reach_the_map_is_not_done() -> None:
     timeline = Stamps().done(*KEYS[: KEYS.index("map")]).timeline()
 
-    assert state(timeline, dry_run=True).screen != "done"
+    assert state(timeline, dry_run=True) == ToolState(
+        "ended", "map", None, LABEL_TRY_AGAIN
+    )
 
 
 def test_another_activity_disables_the_button_with_its_name() -> None:
@@ -259,6 +295,30 @@ def test_the_actions_the_worker_runs_are_going_though_they_name_the_activity() -
     assert state(timeline, running="camera-calibration").screen == "going"
 
 
+def test_between_two_steps_with_an_action_named_the_screen_does_not_flicker() -> None:
+    # A step ended ``done`` and the next has not stamped its start: the activity is still
+    # named for the last action (``scan``), and the screen is not *Try again*'s.
+    timeline = before("register").timeline()
+
+    assert state(timeline, running="scan") == ToolState("going", "register", None, None)
+
+
+def test_an_action_that_ended_failed_is_going_until_the_step_is_ended() -> None:
+    # The worker writes the action's end, then the step's: in between, the activity is still
+    # named and the step is open. Nothing for the operator to press yet.
+    timeline = (
+        before("register")
+        .add("started", "register")
+        .add("started", "register", "plate-walls")
+        .add("ended", "register", "plate-walls", how="failed", text="why")
+        .timeline()
+    )
+
+    assert state(timeline, running="plate-walls") == ToolState(
+        "going", "register", None, None
+    )
+
+
 def test_an_activity_that_is_the_operators_is_not_the_recipe() -> None:
     # Live at a question and a tool of the bench after a failed step: the worker is not running.
     focus = asking("focus-register", "focus-register", ("goto-well", None))
@@ -310,11 +370,15 @@ def test_the_tool_state_imports_without_panel() -> None:
         "import smc.ui.tool\n"
     )
 
+    # No `-I`: the interpreter keeps PYTHONPATH, so it imports the code under test
+    # (`scripts/dev/mutant.py` puts a copy's `src` there). Its traceback is UTF-8 whatever the
+    # console's code page, so that a path with an accent cannot hide the message (Windows).
     done = subprocess.run(
-        [sys.executable, "-I", "-c", code],
+        [sys.executable, "-X", "utf8", "-c", code],
         capture_output=True,
         text=True,
         encoding="utf-8",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         timeout=120,
         check=False,
     )

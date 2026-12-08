@@ -10,6 +10,8 @@ the map at 1280 x 800 and the look of a line is ``/ui-check``'s (FM-161).
 from __future__ import annotations
 
 import dataclasses
+import gc
+import json
 import logging
 import os
 import threading
@@ -29,6 +31,8 @@ if os.environ.get("SMC_REQUIRE_UI"):
 else:
     pn = pytest.importorskip("panel")
 
+from bokeh.events import Tap
+
 from smc.hardware import Microscope
 from smc.hardware.profile import Profile
 from smc.plugins.api import PluginParams, PluginResult, RunContext
@@ -39,9 +43,9 @@ from smc.recipes.shape import action_name
 from smc.run.document import RecipeEvent, RunDocument, append_recipe_event
 from smc.testing import FakeCore
 from smc.ui import tool_page
-from smc.ui.controller import PlatePage
+from smc.ui.controller import PlatePage, RecipeLine
 from smc.ui.frames import Frame
-from smc.ui.guide import RUN_THE_RECIPE
+from smc.ui.guide import RUN_THE_RECIPE, SCAN_HALTED
 from smc.ui.plate_page import PlatePageView, plate_drawing
 from smc.ui.tool import (
     BENCH_LINK,
@@ -54,10 +58,13 @@ from smc.ui.tool import (
 )
 from smc.ui.tool_page import (
     BENCH_URL,
+    CHOOSE_THE_PLATE,
     DONE_DRY_RUN,
     DONE_FALLBACK,
     NO_FRAME_YET,
     NO_WELLS_YET,
+    PLATE_NOT_NAMED,
+    QUESTION_CHANGED,
     ToolView,
 )
 
@@ -284,43 +291,62 @@ def test_the_plate_ask_waits_for_wells_and_a_press_with_none_runs_nothing(
 ) -> None:
     connect(page)
     ask(page, "plate-on", "plate-on", "Put the plate on the stage.")
+    page.choose_plate("96-well")
     view = shown(page)
     before = events(page)
 
     assert view.lead.object == "Put the plate on the stage."
     assert view.button.label == LABEL_PLATE_ON
     # A button Panel draws disabled still calls its handler (FM-169): the press is refused
-    # on the server, with the line that the disabled button carries.
+    # on the server, with the line that the disabled button carries, and the line is still
+    # there once the guarded handler returned (the guard takes away the line of a press
+    # that worked, not the one a refusal just wrote).
     assert view.button.disabled
     assert view.button.description == NO_WELLS_YET
-    view.on_button()
+    view.button.clicks += 1
 
     assert view.message.object == NO_WELLS_YET
     assert view.message.visible
     assert events(page) == before
     assert page.status().running is None
-    assert not page.plate_chosen
 
 
-def test_a_press_with_wells_confirms_the_plate_and_answers_the_plate_question(
+def test_a_plate_nothing_named_is_the_lists_first_entry_and_a_press_is_refused_until_it_is_named(
     page: PlatePage,
 ) -> None:
+    # On a stand whose profile names no plate the page's 96-well is a placeholder, and the
+    # recipe refuses a plate nothing named: a list that showed it as chosen, and a press that
+    # chose it for the operator, would register a 24-well plate as a 96-well one (unknown
+    # beats guessed). The entry that asks for the plate is what the list starts on.
     connect(page)
     ask(page, "plate-on", "plate-on")
     page.select_text("B2,B3")
     view = shown(page)
     assert not page.plate_chosen
-    assert not view.button.disabled
+    assert view.plate_select.value == ""
+    assert CHOOSE_THE_PLATE in view.plate_select.options
     assert view.wells_line.object == "Wells chosen: B2, B3"
+    assert view.button.disabled
+    assert view.button.description == PLATE_NOT_NAMED
+    before = events(page)
 
-    view.on_button()
+    view.button.clicks += 1
+
+    assert view.message.object == PLATE_NOT_NAMED
+    assert events(page) == before
+    assert not page.plate_chosen
+    assert page.status().running is None
+
+    # Naming the plate the page shows is a change of the list, which keeps the wells (the
+    # controller's own confirmation), and the same press answers the question.
+    view.plate_select.value = "96-well"
+    assert page.plate_chosen
+    assert page.selection == ("B2", "B3")
+    assert not view.button.disabled
+    view.button.clicks += 1
     assert page.join(WAIT_S), "the recipe did not end"
 
-    # The placeholder plate was confirmed by the press (the recipe refuses a plate nothing
-    # named), and the recipe's own *Run* answered the question that waited.
-    assert page.plate_chosen
-    kinds = [(e.kind, e.step) for e in events(page)]
-    assert ("answered", "plate-on") in kinds
+    assert ("answered", "plate-on") in [(e.kind, e.step) for e in events(page)]
     assert view.message.object == ""
 
 
@@ -329,6 +355,7 @@ def test_a_tap_on_the_large_map_chooses_a_well_and_a_second_tap_clears_it(
 ) -> None:
     connect(page)
     ask(page, "plate-on", "plate-on")
+    page.choose_plate("96-well")
     view = shown(page)
 
     view.on_tap(tap(view, "B2"))
@@ -381,12 +408,17 @@ def test_the_plate_select_chooses_the_plate_and_goes_back_on_a_screen_that_has_n
     ask(page, "plate-on", "plate-on")
     page.select_text("B2")
     view = shown(page)
-    assert view.plate_select.value == page.plate
+    # Nothing named the plate: the list asks for it instead of showing the placeholder.
+    assert view.plate_select.value == ""
 
     view.plate_select.value = "384-well"
     assert page.plate == "384-well"
     assert page.selection == ()
     assert page.plate_chosen
+    # The entry that asks for a plate names none: the list goes back to the page's.
+    view.plate_select.value = ""
+    assert view.plate_select.value == "384-well"
+    assert page.plate == "384-well"
 
     # A recipe past the plate question has registered the plate: a Select moved by hand
     # does not change it, and goes back to the page's.
@@ -582,6 +614,32 @@ def test_a_dry_run_that_ended_after_the_map_says_what_the_recipe_says_and_offers
     assert view.done_link.object == ""
 
 
+def test_the_done_line_of_a_dry_run_is_the_recipes_sentence_without_its_step_prefix(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    for key in KEYS[: KEYS.index("map") + 1]:
+        stamp(page, "started", key)
+        stamp(page, "ended", key, how="done")
+    line = RecipeLine(
+        recipe="Plate to NIS",
+        step=7,
+        steps=14,
+        title="The focus map at Nikon 10X S Fluor",
+        text="Step 7 of 14, The focus map at Nikon 10X S Fluor: a dry run ends after it",
+        asking=False,
+    )
+    status = page.status()
+    monkeypatch.setattr(
+        page,
+        "status",
+        lambda: dataclasses.replace(status, dry_run=True, recipe=line),
+    )
+    view = shown(page)
+
+    assert view.done_line.object == "A dry run ends after it"
+
+
 def test_the_done_line_falls_back_when_no_timeline_adds_up(page: PlatePage) -> None:
     connect(page)
     view = shown(page)
@@ -601,10 +659,74 @@ def test_the_line_above_the_button_is_words_whatever_the_stand_or_a_tool_wrote(
     view = shown(page)
 
     assert browser_text(view.lead) == hostile
-    # The two panes that hold the failure's words are the same kind of pane.
-    view.message.object = hostile
-    assert browser_text(view.message) == hostile
+    # Every other line the tool draws is the same kind of pane: the failure's words, the
+    # note, the ended step's title and outcome (which carry the stand's and a tool's words,
+    # and a path), the done line and the wells.
+    for pane in (
+        view.message,
+        view.note,
+        view.ended_title,
+        view.ended_outcome,
+        view.done_line,
+        view.wells_line,
+    ):
+        pane.object = hostile
+        assert browser_text(pane) == hostile
     assert browser_text(view.strip) == view.strip.object
+
+
+def test_the_link_to_the_nis_list_is_offered_for_a_file_of_the_run_folder_only(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ``files_html`` prints a file outside the folder as text, and a card with no file as a
+    # sentence: neither is a link to offer, and the tool echoes no path (FM-139).
+    connect(page)
+    view = shown(page)
+    view._view = cast("Any", SimpleNamespace(cards={"nis-export": object()}))
+
+    monkeypatch.setattr(
+        tool_page, "files_html", lambda cards, base: "<div>NIS list: /elsewhere/x</div>"
+    )
+    assert view._nis_link() == ""
+    monkeypatch.setattr(
+        tool_page, "files_html", lambda cards, base: "<div>No file yet</div>"
+    )
+    assert view._nis_link() == ""
+    monkeypatch.setattr(
+        tool_page,
+        "files_html",
+        lambda cards, base: '<a href="/run-files/list.txt">list.txt</a>',
+    )
+    assert view._nis_link() == '<a href="/run-files/list.txt">list.txt</a>'
+    view._view = cast("Any", SimpleNamespace(cards={}))
+    assert view._nis_link() == ""
+
+
+def test_the_maps_of_the_tool_hide_their_tools_and_draw_the_stage_on_the_one_shown(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    ask(page, "plate-on", "plate-on")
+    view = shown(page)
+    crosses: list[Any] = []
+    monkeypatch.setattr(
+        view.big_map, "draw_cross", lambda xy, label: crosses.append((xy, label))
+    )
+    monkeypatch.setattr(
+        view.small_map,
+        "draw_cross",
+        lambda xy, label: pytest.fail("the small map is not shown on the plate screen"),
+    )
+
+    view.tick()
+
+    # No toolbar and no colour bar: the operator taps wells, and zooms with nothing else.
+    assert view.big_map.figure.toolbar_location is None
+    assert view.small_map.figure.toolbar_location is None
+    # The small map's column is a third of the page: a title would be cut at its edge.
+    assert view.big_map.figure.title.visible
+    assert not view.small_map.figure.title.visible
+    assert len(crosses) == 1
 
 
 def test_a_refusal_of_the_page_is_the_line_and_a_defect_is_a_line_and_a_log(
@@ -681,6 +803,7 @@ def test_two_views_of_the_server_and_the_bench_draw_the_one_page(
     # FM-151, m5 §30 D2: a well clicked on one tab is chosen on every other.
     connect(page)
     ask(page, "plate-on", "plate-on")
+    page.choose_plate("96-well")
     one, other, bench = shown(page), shown(page), PlatePageView(page)
     bench.tick()
 
@@ -745,6 +868,335 @@ def test_no_frame_is_drawn_while_another_screen_is_shown(
     )
 
     view.frame_tick()
+
+
+# --- the presses that must not act, and the lines that say why ---------------------------
+
+
+def settle(page: PlatePage) -> None:
+    """Wait until no activity goes: Live, told to end, ends at its next frame."""
+    deadline = time.monotonic() + WAIT_S
+    while page.status().running is not None:
+        assert time.monotonic() < deadline, "the activity did not end"
+        time.sleep(0.02)
+
+
+def spy_run_recipe(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, *, refuse: str | None = None
+) -> list[int]:
+    """Count the page's ``run_recipe`` calls; with ``refuse`` each one raises the page's refusal."""
+    calls: list[int] = []
+    real = page.run_recipe
+
+    def spy(*args: Any, **kwargs: Any) -> None:
+        calls.append(1)
+        if refuse is not None:
+            raise RuntimeError(refuse)
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(page, "run_recipe", spy)
+    return calls
+
+
+def test_a_press_on_a_halted_stand_is_refused_and_writes_no_answer(
+    page: PlatePage,
+) -> None:
+    connect(page)
+    ask(page, "focus-register", "focus-register")
+    view = shown(page)
+    page.stop()
+    view.tick()
+    assert view.resume_button.visible
+    assert view.button.disabled
+    assert view.button.description == SCAN_HALTED
+    before = events(page)
+
+    # A STOP is the operator's last word until Resume: an answer written now would stand.
+    view.button.clicks += 1
+
+    assert view.message.object == SCAN_HALTED
+    assert events(page) == before
+    assert page.status().running is None
+    # Resume clears the halt, and the same press then answers.
+    view.resume_button.clicks += 1
+    assert not page.status().halted
+    view.button.clicks += 1
+    assert page.join(WAIT_S), "the recipe did not end"
+    assert ("answered", "focus-register") in [(e.kind, e.step) for e in events(page)]
+
+
+def test_a_stop_pressed_while_live_ends_cancels_the_press_that_waited_for_it(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    ask(page, "focus-register", "focus-register")
+    view = shown(page)
+    page.live(True)
+    view.tick()
+    calls = spy_run_recipe(page, monkeypatch)
+    before = events(page)
+    view.on_button()
+    assert view.lead.object == ENDING_LIVE
+
+    page.stop()
+    settle(page)
+    for _ in range(5):
+        view.tick()
+
+    assert calls == []
+    assert events(page) == before
+    assert view.lead.object != ENDING_LIVE
+
+
+def test_a_press_that_waited_for_live_runs_the_recipe_once_even_when_the_page_refuses(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    ask(page, "focus-register", "focus-register")
+    view = shown(page)
+    page.live(True)
+    view.tick()
+    calls = spy_run_recipe(page, monkeypatch, refuse="the page said no")
+
+    view.on_button()
+    settle(page)
+    for _ in range(10):
+        view.tick()
+
+    # The screen stays the focus one after a refusal, so only the flag's own drop stops a
+    # retry at every tick (a second *Run* is a second answer, FM-169).
+    assert calls == [1]
+    assert view.message.object == "the page said no"
+
+
+def test_a_press_that_waited_for_live_is_dropped_when_another_activity_goes(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Another tab pressed first and the recipe runs: a second *Run* at its next question
+    # would answer it for an operator who never saw it.
+    connect(page)
+    ask(page, "focus-register", "focus-register")
+    view = shown(page)
+    page.live(True)
+    view.tick()
+    calls = spy_run_recipe(page, monkeypatch)
+    view.on_button()
+    settle(page)
+    real_status = page.status
+    monkeypatch.setattr(
+        page, "status", lambda: dataclasses.replace(real_status(), running="slow")
+    )
+
+    view.tick()
+    monkeypatch.setattr(page, "status", real_status)
+    for _ in range(5):
+        view.tick()
+
+    assert calls == []
+    assert view.lead.object != ENDING_LIVE
+
+
+def test_a_press_the_worker_refuses_before_it_writes_says_why(
+    page: PlatePage,
+) -> None:
+    # A run folder kept from before a version of the recipe: the worker refuses the click and
+    # writes nothing, the screen is drawn from the stamps and would not change at all.
+    connect(page)
+    ask(page, "focus-register", "focus-register", "Focus on the cells in B2.")
+    document = json.loads(page.run_doc.read_text(encoding="utf-8"))
+    document["recipe"]["version"] = PLATE_TO_NIS.version - 1
+    page.run_doc.write_text(json.dumps(document), encoding="utf-8")
+    view = shown(page)
+    before = page.run_doc.read_bytes()
+
+    view.button.clicks += 1
+    assert page.join(WAIT_S), "the recipe did not end"
+    view.tick()
+
+    assert "this run document holds the timeline of plate-to-nis v" in (
+        view.message.object
+    )
+    assert view.message.visible
+    assert page.run_doc.read_bytes() == before
+    # It is said once: the next tick does not say it again over a word of the operator's.
+    view.message.object = "something else"
+    view.tick()
+    assert view.message.object == "something else"
+
+
+def test_a_run_document_held_for_a_moment_keeps_the_screen_drawn_and_is_read_again(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A sync client or a scanner holds run.json for longer than the retries (FM-24): the
+    # document reads as an empty one, whose timeline is the first screen, and nothing changes
+    # while the recipe waits at a question, so a view that took it for the truth would stay
+    # on the plate screen after the lock is gone.
+    connect(page)
+    ask(page, "focus-register", "focus-register", "Focus on the cells in B2.")
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "focus"
+    real = page.session.document
+    held = {"on": True}
+
+    def document() -> Any:
+        if held["on"]:
+            return RunDocument.new(), f"{page.run_doc}: could not be read (held)"
+        return real()
+
+    monkeypatch.setattr(page.session, "document", document)
+
+    page.select_text("B2")  # a shared state changed: the tick reads the document again
+    view.tick()
+    assert view.state.screen == "focus"
+    assert view.lead.object == "Focus on the cells in B2."
+    assert "run document:" in view.note.object
+    assert "could not be read (held)" in view.note.object
+
+    held["on"] = False
+    view.tick()
+    assert view.state.screen == "focus"
+    assert view.note.object == ""
+
+
+def test_a_tab_that_fell_behind_answers_no_question_it_did_not_draw(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    ask(page, "focus-register", "focus-register", "Focus at the 10x.")
+    behind, ahead = shown(page), shown(page)
+    assert behind.state is not None
+    assert behind.state.ask == "focus-register"
+    # The other tab answered; the recipe went on and asks the 40x's focus.
+    advance(page, "focus-register", "focus-scan", "focus-scan", "Focus at the 40x.")
+    before = events(page)
+    locks: list[bool] = []
+    monkeypatch.setattr(page, "autofocus", locks.append)
+
+    behind.button.clicks += 1
+    assert behind.message.object == QUESTION_CHANGED
+    behind.lock_button.clicks += 1
+
+    assert events(page) == before
+    assert page.status().running is None
+    assert locks == []
+    # The tab draws the question that waits now: its next press is the 40x's answer.
+    assert behind.state.ask == "focus-scan"
+    assert behind.lead.object == "Focus at the 40x."
+    # A tab that did not press draws it at its own next read, as a real tab does.
+    assert ahead.state is not None
+    assert ahead.state.ask == "focus-register"
+    update(ahead)
+    assert ahead.state.ask == "focus-scan"
+
+
+def test_the_controls_of_the_focus_screen_act_on_the_page_with_their_own_arguments(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    ask(page, "focus-register", "focus-register")
+    view = shown(page)
+    jogs: list[float] = []
+    lives: list[bool] = []
+    locks: list[bool] = []
+    monkeypatch.setattr(page, "jog_z", jogs.append)
+    monkeypatch.setattr(page, "live", lives.append)
+    monkeypatch.setattr(page, "autofocus", locks.append)
+
+    for button in view.z_buttons.values():
+        button.clicks += 1
+    view.live_button.clicks += 1
+    view.end_live_button.clicks += 1
+    view.lock_button.clicks += 1
+
+    # The sign of each step is the stage's direction: "Z +10" is up, "Z -10" down.
+    assert jogs == [10.0, 1.0, -1.0, -10.0]
+    assert lives == [True, False]
+    assert locks == [True]
+    assert view.message.object == ""
+
+
+def test_stop_halts_the_stand_and_resume_clears_it_from_the_tools_own_buttons(
+    page: PlatePage,
+) -> None:
+    connect(page)
+    ask(page, "focus-register", "focus-register")
+    view = shown(page)
+
+    view.stop_button.clicks += 1
+    view.tick()
+    assert page.status().halted
+    assert view.resume_button.visible
+
+    view.resume_button.clicks += 1
+    assert not page.status().halted
+    assert not view.resume_button.visible
+
+
+def test_the_plate_screens_controls_act_on_the_page(page: PlatePage) -> None:
+    connect(page)
+    ask(page, "plate-on", "plate-on")
+    page.choose_plate("96-well")
+    view = shown(page)
+    x_um, y_um = next(
+        w
+        for w in plate_drawing(page.view(), label=None, frame_wells=()).wells
+        if w.name == "B2"
+    ).center_um
+
+    # A tap on the map, as the browser raises it on the figure.
+    figure = view.big_map.figure
+    figure._trigger_event(Tap(figure, x=x_um, y=y_um, sx=0, sy=0))
+    assert page.selection == ("B2",)
+
+    view.clear_button.clicks += 1
+    assert page.selection == ()
+
+
+def test_every_handler_the_tool_registers_is_guarded(page: PlatePage) -> None:
+    # FM-171: a handler runs on the server's loop, and a Bokeh model written there without
+    # the document's lock fails in a place no test sees. The bench has this walk too.
+    view = ToolView(page)
+    registered: list[Any] = [
+        watcher.fn
+        for widget in view.layout.select(pn.widgets.Widget)
+        for by_name in widget.param.watchers.values()
+        for watchers in by_name.values()
+        for watcher in watchers
+    ]
+    registered += view.big_map._tap_callbacks
+    # Panel registers watchers of its own on the same widgets: ours are this module's,
+    # which ``functools.wraps`` leaves a ``__wrapped__`` on.
+    ours = [
+        fn for fn in registered if getattr(fn, "__module__", "") == tool_page.__name__
+    ]
+
+    # STOP, Resume, the one button, Live, End Live, the four Z steps, Lock, Clear, the plate
+    # list and the tap: a handler lost from the walk (a container, a screen) goes under it.
+    assert len(ours) == 13
+    assert [
+        getattr(fn, "__qualname__", repr(fn))
+        for fn in ours
+        if not hasattr(fn, "__wrapped__")
+    ] == []
+
+
+def test_a_closed_tab_of_the_tool_ends_no_activity(page: PlatePage) -> None:
+    # FM-146: the page is the server's and an activity is its, not the tab's: a view that is
+    # dropped, with others built and dropped beside it, ends nothing.
+    connect(page)
+    ask(page, "focus-register", "focus-register")
+    first = shown(page)
+    page.run("slow", [])
+    assert Slow.started.wait(WAIT_S)
+    ToolView(page)  # a second tab, built and dropped
+    del first  # and the first one closed
+    gc.collect()
+
+    assert page.status().running == "slow"
+    assert not page.status().halted
+    Slow.release.set()
+    assert page.join(WAIT_S)
 
 
 # --- the server's routes ----------------------------------------------------------------

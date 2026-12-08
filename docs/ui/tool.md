@@ -27,21 +27,25 @@ own next *Run*; the tool adds no step.
 
 | Screen | When | You see | The button |
 |---|---|---|---|
-| **Plate** | the stand is closed, or the recipe asks for the plate | the plate (a *Plate* select), the large map: **tap the wells to scan**, *Clear the wells* | *Connect the stand*, then *The plate is on: go on* (waits for a well) |
+| **Plate** | the stand is closed, or the recipe asks for the plate | the plate (a *Plate* select), the large map: **tap the wells to scan**, *Clear the wells* | *Connect the stand*, then *The plate is on: go on* (waits for the plate and a well) |
 | **Focus** | the recipe asks for a focus | the question, the live frame with *Live*, *End Live* and *Z +10 +1 -1 -10*, the small map; at the first focus also *Lock the autofocus* | *In focus: go on* |
 | **Going** | the recipe runs | the step it is on (`Step 8 of 14, ...`), the small map | none |
 | **Ended** | a step stopped, failed or was refused | the step's title and the words it ended with, *Open the bench* | *Try again* |
 | **Done** | the recipe has no step left | how long it took and how many actions were yours, the list for NIS-Elements as a link | none |
 
 **STOP** is always in the top row. It halts the stand; *Resume* appears beside it while the
-stand is halted, and *Try again* is refused until it is pressed.
+stand is halted, and the one button is refused (`Press Resume (top right) first: the stand is
+halted.`) until it is pressed. A press that was waiting for Live to end is dropped by a STOP.
 
 ## What a session looks like
 
 1. **Connect the stand.** The recipe's first step opens it. The page then asks you to put the
-   plate on the stage with A1 at the back left and to tap the wells to scan.
-2. **The plate is on: go on.** The plate shown is confirmed (a 96-well plate nothing named is
-   only the page's placeholder) and the recipe turns to the registration objective, registers
+   plate on the stage with A1 at the back left, to **name the plate in the list** and to tap the
+   wells to scan. The list starts on *Choose the plate* unless the profile names the plate: a
+   96-well plate nothing named is only the page's placeholder, and a 24-well plate registered
+   as a 96-well one would be wrong everywhere after it, so the button waits for the plate to be
+   named (to name the plate that is shown, choose it in the list).
+2. **The plate is on: go on.** The recipe turns to the registration objective, registers
    the plate and drives to the first well. It stops and asks you to **focus on the cells** with
    Live and the Z buttons and to **lock the autofocus** there (*Lock the autofocus*).
 3. **In focus: go on.** If Live is going it is ended for you and the recipe goes on at once. The
@@ -61,12 +65,26 @@ recipe goes on from that step, never asks again what you answered, and never run
 whose result it already holds. If the words name a bench tool (a calibration, a lock by hand),
 *Open the bench* is the way: the plate and the wells are the ones you chose.
 
+A press that the recipe **refuses before it writes anything** (a run document that another
+program holds open, a run folder kept from another version of the recipe, a halted stand) draws
+no new screen, so the reason is said in red above the button, in the recipe's own words, until
+the next press that works. A run document that cannot be read for a moment is said under the
+button, and the screen already drawn stays until it can be read again.
+
 A stand that was closed in the middle of the recipe (the service restarted) shows the screen the
 recipe is at with the button *Connect the stand*: the press opens it and answers nothing, so no
-answer is written without your focus behind it.
+answer is written without your focus behind it. The **wells and the plate you chose are kept in
+the running service, not in the run document**: after a restart in the middle of the recipe they
+are gone, the tool has no map outside its first screen, and the step that needs them says so
+(`click the wells to scan on the map`); *Open the bench* and choose them there, then press
+*Try again*.
 
 While another activity of the bench goes (a snap, a scan of the bench, a calibration), the button
 is disabled and its hint names it (`snap is running`).
+
+A tab that fell behind (a second tab went on, or the browser slept) is not allowed to answer a
+question it never drew: its press says `The question changed while this page was open: read the
+screen again.`, draws the question that waits, and writes nothing.
 
 ## What it needs
 

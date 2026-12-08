@@ -78,6 +78,7 @@ from smc.ui.guide import (
     MAP_NO_LOCKED_FRAME,
     MAP_NOT_COPIED,
     RECIPE_DRY_RUN_END,
+    SCAN_HALTED,
     KeptMap,
 )
 
@@ -635,6 +636,29 @@ def test_live_refuses_the_click(
         assert page.join(WAIT_S)
     assert not run_doc.exists()
     assert page.status().recipe is None
+
+
+def test_a_click_on_a_halted_stand_is_refused_before_the_answer_is_written(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # A STOP is the operator's last word until Resume (D17, D20): an answer written now would
+    # stand, and *Try again* would never ask the question again (FM-169).
+    page = make_page()
+    _to_the_ask(page)
+    page.stop()
+    assert page.status().halted
+    before = run_doc.read_bytes()
+
+    outcome = _click(page)
+
+    assert outcome == f"Run the recipe: {SCAN_HALTED}"
+    assert run_doc.read_bytes() == before
+    assert not [e for e in _events(run_doc) if e.kind == "answered"]
+    assert _Stub.ran == []
+    # The halt cleared, the same click answers and goes on.
+    page.resume()
+    assert _click(page).startswith("Run the recipe: done in ")
+    assert sum(1 for e in _events(run_doc) if e.kind == "answered") == 1
 
 
 def test_a_timeline_of_another_recipe_is_the_outcome(

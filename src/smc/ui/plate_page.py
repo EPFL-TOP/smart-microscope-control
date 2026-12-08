@@ -33,6 +33,7 @@ import html
 import logging
 import math
 import mimetypes
+import re
 import shlex
 import sys
 import threading
@@ -6080,7 +6081,8 @@ class _ServerStopFilter(logging.Filter):
     A stop of the server discards its sessions and detaches each connection from its
     session before the socket's own close reaches ``on_close``, which then reads
     ``connection.session``: an ``AssertionError`` that Tornado logs as ``Uncaught
-    exception GET /ws`` on every Ctrl-C with the page open in a browser, which is
+    exception GET /ws`` (``GET /bench/ws`` for the bench, which the server serves
+    under its own route) on every Ctrl-C with the page open in a browser, which is
     every Ctrl-C of a session. It is Bokeh's order of work, harmless at that point,
     and a traceback in front of the operator who just stopped the page on purpose.
 
@@ -6090,6 +6092,9 @@ class _ServerStopFilter(logging.Filter):
     socket: both are a vendor's private API and a version's.
     """
 
+    #: The request of a session's socket, under any route of the server (``/ws``, ``/bench/ws``).
+    CLOSING_SOCKET = re.compile(r"^Uncaught exception GET (?:/[^\s/]+)*/ws(?: |$)")
+
     def __init__(self) -> None:
         super().__init__()
         #: How many records it dropped: the sessions the stop closed.
@@ -6097,8 +6102,8 @@ class _ServerStopFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         error = None if record.exc_info is None else record.exc_info[1]
-        if isinstance(error, AssertionError) and record.getMessage().startswith(
-            "Uncaught exception GET /ws"
+        if isinstance(error, AssertionError) and self.CLOSING_SOCKET.match(
+            record.getMessage()
         ):
             self.dropped += 1
             return False

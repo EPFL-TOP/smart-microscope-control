@@ -31,11 +31,13 @@ from smc.hardware.capabilities import ObjectiveTurret
 from smc.hardware.profile import Profile
 from smc.plugins import load, parse_params, run_plugin
 from smc.plugins.kept import kept_path, stand_data_root
+from smc.plugins.scan import plugin as scan_plugin
 from smc.recipes.plate_to_nis import ASK_FOCUS_REGISTER, ASK_FOCUS_SCAN, ASK_PLATE_ON
-from smc.run import RunDocument, StageStatus
+from smc.run import RecipeEvent, RunDocument, StageStatus
 from smc.ui.controller import PlatePage
+from smc.ui.guide import RECIPE_DRY_RUN_END, SCAN_HALTED
 from smc.ui.plate_page import plate_drawing
-from smc.ui.tool import LABEL_CONNECT, LABEL_FOCUSED, LABEL_PLATE_ON
+from smc.ui.tool import LABEL_CONNECT, LABEL_FOCUSED, LABEL_PLATE_ON, LABEL_TRY_AGAIN
 from smc.ui.tool_page import NO_WELLS_YET, ToolView
 
 pytestmark = pytest.mark.demo
@@ -170,13 +172,14 @@ def test_the_tool_walks_the_recipe_with_four_presses_and_a_link_to_the_nis_list(
     assert view.message.object == NO_WELLS_YET
     assert not page.status().running
 
-    # 2. The wells are tapped on the map; the placeholder plate is confirmed by the press.
+    # 2. The wells are tapped on the map. The profile's [sample] names the plate, so it is
+    # not the page's placeholder (a stand with no [sample] makes the operator name it).
+    assert page.plate_chosen
     _tap(view, "B2")
     _tap(view, "B3")
     assert page.selection == ("B2", "B3")
     assert not view.button.disabled
     assert _press(view) == ["going", "focus"]
-    assert page.plate_chosen
     assert view.state is not None
     assert view.state.ask == "focus-register"
     assert view.lead.object == ASK_FOCUS_REGISTER.format(well="B2", register=TEN)
@@ -205,3 +208,106 @@ def test_the_tool_walks_the_recipe_with_four_presses_and_a_link_to_the_nis_list(
     assert 'href="/run-files/' in view.done_link.object
     assert str(exported["file"]) in view.done_link.object
     assert view.message.object == ""
+
+
+def _events(page: PlatePage) -> list[RecipeEvent]:
+    timeline = RunDocument.load(page.run_doc).recipe
+    assert timeline is not None
+    return list(timeline.events)
+
+
+def _to_the_lock_at_the_ten(view: ToolView) -> None:
+    """The tool's first two presses and the operator's lock: the next press registers the plate and maps it."""
+    assert _press(view) == ["going", "plate"]
+    _tap(view, "B2")
+    _tap(view, "B3")
+    assert _press(view) == ["going", "focus"]
+    view.lock_button.clicks += 1
+    assert view.page.join(WAIT_S), "the engage did not end"
+
+
+def test_a_stop_in_the_maps_scan_is_the_ended_screen_and_try_again_continues_the_scan_after_resume(
+    make_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §28.10 D20 and §30: STOP in the map's 10x scan, at the start of the second well it
+    # visits. The tool shows the step that stopped with *Try again*; a press before *Resume*
+    # says to press it and writes nothing; after it the same button continues the scan from
+    # its checkpoint (FM-172), and the first well visited is not scanned again.
+    real = scan_plugin._check_well
+    pressed: dict[str, PlatePage] = {}
+    calls: list[str] = []
+
+    def stop_at_the_second_well(camera: Any, plan: Any, stand: Any, at: str) -> None:
+        calls.append(at)
+        starts = [call for call in calls if call.startswith(" at well ")]
+        page = pressed.get("page")
+        if (
+            page is not None
+            and starts
+            and at.startswith(" at well ")
+            and at != starts[0]
+        ):
+            del pressed["page"]
+            page.stop()
+        real(camera, plan, stand, at)
+
+    monkeypatch.setattr(scan_plugin, "_check_well", stop_at_the_second_well)
+    page = make_page()
+    view = ToolView(page)
+    view.tick()
+    _to_the_lock_at_the_ten(view)
+    pressed["page"] = page
+
+    screens = _press(view)
+
+    assert "page" not in pressed  # the STOP was pressed, once
+    assert screens[0] == "going"
+    assert screens[-1] == "ended"
+    assert view.state is not None
+    assert (view.state.screen, view.state.step) == ("ended", "map")
+    assert view.button.label == LABEL_TRY_AGAIN
+    assert "Scan stopped" in view.ended_outcome.object
+    assert view.resume_button.visible
+    stopped = RunDocument.load(page.run_doc).stages["scan"]
+    assert stopped.status is StageStatus.stopped
+    first = calls[0].removeprefix(" at well ")
+    assert stopped.checkpoint is not None
+    assert stopped.checkpoint["wells_done"] == [first]
+
+    # Before Resume: the press says so, and writes nothing.
+    stamps = len(_events(page))
+    view.button.clicks += 1
+    assert view.message.object == SCAN_HALTED
+    assert len(_events(page)) == stamps
+
+    # After Resume: the same button continues the scan and the recipe asks the 40x's focus.
+    view.resume_button.clicks += 1
+    assert not page.status().halted
+    assert _press(view)[-1] == "focus"
+    assert view.state.ask == "focus-scan"
+    assert calls.count(f" at the end of well {first}") == 1, calls
+    scans = [
+        e.how
+        for e in _events(page)
+        if e.step == "map" and e.action == "scan" and e.kind == "ended"
+    ]
+    assert scans == ["stopped", "done"]
+
+
+def test_a_dry_run_from_the_tool_ends_at_the_done_screen_after_the_map_and_says_why(
+    make_page: Callable[..., PlatePage],
+) -> None:
+    page = make_page(dry_run=True)
+    view = ToolView(page)
+    view.tick()
+    _to_the_lock_at_the_ten(view)
+
+    # A dry run takes no frame, so it keeps no map and the 40x scan's map would refuse: the
+    # recipe ends after the map, and the tool says so with nothing left to press.
+    assert _press(view) == ["going", "done"]
+
+    assert not view.button.visible
+    expected = RECIPE_DRY_RUN_END.format(scan=FORTY)
+    assert view.done_line.object == expected[:1].upper() + expected[1:]
+    assert view.done_link.object == ""
+    assert not view.resume_button.visible

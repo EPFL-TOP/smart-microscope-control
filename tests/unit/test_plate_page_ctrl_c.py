@@ -112,13 +112,22 @@ def test_the_filter_drops_only_the_sessions_closing_assertion() -> None:
     assert stopping.dropped == 1
     # The same words with another exception hide a different failure: they pass.
     assert stopping.filter(_record(CLOSING, ValueError("a real handler failure")))
-    # Another request's assertion passes: the message alone bounds nothing.
-    assert stopping.filter(
-        _record("Uncaught exception GET /static (::1)", AssertionError())
+    # The bench is served under its own route: its socket is the same finding.
+    assert not stopping.filter(
+        _record("Uncaught exception GET /bench/ws (::1)", AssertionError())
     )
+    assert stopping.dropped == 2
+    # Another request's assertion passes: the message alone bounds nothing.
+    for other in (
+        "Uncaught exception GET /static (::1)",
+        "Uncaught exception GET /bench (::1)",
+        "Uncaught exception GET /wsx (::1)",
+        "Uncaught exception POST /ws (::1)",
+    ):
+        assert stopping.filter(_record(other, AssertionError())), other
     # No exception at all passes too.
     assert stopping.filter(_record(CLOSING, None))
-    assert stopping.dropped == 1
+    assert stopping.dropped == 2
 
 
 def test_the_filter_counts_each_record_it_drops() -> None:
@@ -350,8 +359,10 @@ def test_a_ctrl_c_with_a_session_open_prints_no_traceback(
     # What a person would have read: no record of the closing socket's assertion. (The
     # console is not asserted: pytest takes the log records before any stream sees
     # them, so only this handler on the logger can tell.)
+    # Any route's socket: the bench's is ``GET /bench/ws``, which a filter bounded by ``/ws``
+    # alone let through (the first version of the two routes).
     assert [
-        m for m, _ in collected.seen if m.startswith("Uncaught exception GET /ws")
+        m for m, _ in collected.seen if m.startswith("Uncaught exception GET")
     ] == []
     # The page's own log says what the stop did, once, in one line: that it closed the
     # one open session, of the tool or of the bench. Bokeh 3.9 (Panel 1.9, the floor) closes
