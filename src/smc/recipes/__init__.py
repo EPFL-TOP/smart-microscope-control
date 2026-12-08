@@ -7,6 +7,11 @@ or Panel.
 """
 
 from smc.recipes.plate_to_nis import PLATE_TO_NIS, registration_refs
+from smc.recipes.register_objective import (
+    ObjectiveCandidate,
+    RegisterChoice,
+    choose_register_objective,
+)
 from smc.recipes.shape import (
     Action,
     Ask,
@@ -42,11 +47,13 @@ __all__ = [
     "Connect",
     "Engage",
     "GoTo",
+    "ObjectiveCandidate",
     "ObjectiveRole",
     "Position",
     "Recipe",
     "RecipeEnd",
     "RecipeFacts",
+    "RegisterChoice",
     "Run",
     "Step",
     "StepTime",
@@ -55,6 +62,7 @@ __all__ = [
     "action_name",
     "ask_after",
     "asked_for",
+    "choose_register_objective",
     "merge_pairs",
     "next_position",
     "no_pairs",
