@@ -191,7 +191,9 @@ def _scan_marks(samples: list[Sample]) -> list[int]:
 
 #: The zoom follows the stage's readback, which the status serves from a thread of its own
 #: and can be a field or two behind the scan's count (m5 §30.8.1): at its first field the
-#: stage was read once over the plate's check (H12). From the third field on it is the field's.
+#: stage was read once over the plate's check (H12), and the 40x scan's first fields (in B3)
+#: were seen with the zoom still on the map step's last well (B2). From the third field on it
+#: is the field's. The plan's assertion counted from the first field; the lag is the Report's.
 _SETTLED_DONE = 3
 
 

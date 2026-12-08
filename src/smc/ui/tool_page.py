@@ -780,11 +780,14 @@ class ToolView:
             and screen == "focus"
             and previous == "going"
             and not self._going_drew
-            and self._focus_frame is not None
         ):
             # The same question back after a tick of the going screen that drew nothing (a
-            # press the worker refused): the picture is still the question's.
-            self._show_frame(self._focus_frame)
+            # press the worker refused): the picture is still the question's, or its words
+            # when it had none, never the going screen's.
+            if self._focus_frame is not None:
+                self._show_frame(self._focus_frame)
+            else:
+                self.image_view.clear(NO_FRAME_YET)
         if changed:
             self._draw_map(screen, reset_frame=True)
         selected = self.page.selection

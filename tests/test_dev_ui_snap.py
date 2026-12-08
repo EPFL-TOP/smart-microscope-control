@@ -2616,6 +2616,150 @@ def test_the_check_serves_and_runs_its_chain_with_a_store_in_its_work_folder(
     ).exists()  # made by the first keep, not by the script
 
 
+def _serve_both(
+    snap: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    seed_exit: int = 0,
+    tool_failure: str | None = None,
+    tool_clean: bool = True,
+    tool_log: str = "",
+) -> tuple[int, str, list[list[str]]]:
+    """``_serve_and_drive`` with the bench's states reached and the tool's walk faked: the exit code, ``summary.txt`` and the commands started."""
+    out = tmp_path / "out"
+    out.mkdir()
+    work = tmp_path / "work"
+    work.mkdir()
+    commands: list[list[str]] = []
+
+    def popen(*args: Any, **kwargs: Any) -> MagicMock:
+        child = MagicMock()
+        # The second process is the tool's calibration seed (the first is the bench's server).
+        child.wait.return_value = seed_exit if len(commands) == 1 else 0
+        commands.append(list(args[0]))
+        return child
+
+    def drive(pw, context, **kw: Any) -> tuple[list, list, int]:
+        return [snap.StateRecord("empty", True, None)], [], 1
+
+    def drive_tool(pw, context, **kw: Any) -> tuple[list, list, int]:
+        (out / snap.TOOL_SERVER_LOG).write_text(tool_log, encoding="utf-8")
+        records = [snap.StateRecord(p.name, True, None) for p in kw["plans"]]
+        return records, ["page: boom"] if tool_log else [], 2
+
+    servings = iter([None, tool_failure])
+    bench = snap.StopOutcome("sigint", 0, 0.1, "stopped by SIGINT, exit 0", True)
+    tool = snap.StopOutcome(
+        "sigint" if tool_clean else "kill",
+        0 if tool_clean else -9,
+        0.1,
+        "stopped by SIGINT, exit 0" if tool_clean else "killed after 10 s",
+        tool_clean,
+    )
+    outcomes = iter([bench, tool])
+    monkeypatch.setattr(snap, "drive", drive)
+    monkeypatch.setattr(snap, "drive_tool", drive_tool)
+    monkeypatch.setattr(snap, "free_port", lambda: 1)
+    monkeypatch.setattr(snap, "wait_for_serving", lambda server, log: next(servings))
+    monkeypatch.setattr(snap.subprocess, "Popen", popen)
+    monkeypatch.setattr(snap, "stop_server", lambda server: next(outcomes))
+    monkeypatch.setattr(snap, "_say", lambda text="": None)
+    args = snap.build_parser().parse_args(["--stand", "demo-sample", "--out", str(out)])
+    code = snap._serve_and_drive(
+        args, SimpleNamespace(), MagicMock(), Path("/p"), out, work
+    )
+    return code, (out / "summary.txt").read_text(encoding="utf-8"), commands
+
+
+def test_the_tools_states_and_its_servers_stop_are_in_the_summary_of_a_clean_run(
+    snap, monkeypatch, tmp_path
+) -> None:
+    code, summary, _ = _serve_both(snap, monkeypatch, tmp_path)
+    assert "== tool-focus-enlarged ==\nreached" in summary
+    assert "== tool-going-scan ==\nreached" in summary
+    assert (
+        "server: stopped by SIGINT, exit 0; the tool's server: stopped by SIGINT, exit 0"
+        in summary
+    )
+    assert "browser warnings: 3" in summary
+    assert code == 0
+
+
+def test_a_traceback_a_browser_error_or_an_unclean_stop_of_the_tools_server_is_to_read(
+    snap, monkeypatch, tmp_path
+) -> None:
+    # FM-161: the tool's two states are the session-driven ones; a handler that fails there
+    # shows in its server's log only.
+    code, summary, _ = _serve_both(
+        snap,
+        monkeypatch,
+        tmp_path,
+        tool_log="Traceback (most recent call last):\n",
+    )
+    assert "tool: Traceback (most recent call last):" in summary
+    assert "tool: page: boom" in summary
+    assert code == 3
+
+    clean = tmp_path / "unclean"
+    clean.mkdir()
+    code, summary, _ = _serve_both(snap, monkeypatch, clean, tool_clean=False)
+    assert "the tool's server: killed after 10 s" in summary
+    assert code == 3
+
+
+def test_a_tool_seed_or_server_that_fails_names_both_tool_states_not_reached(
+    snap, monkeypatch, tmp_path
+) -> None:
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    code, summary, commands = _serve_both(snap, monkeypatch, seed, seed_exit=1)
+    assert len(commands) == 2  # the bench's server and the seed; no tool server
+    for name in snap.TOOL_STATES:
+        assert (
+            f"== {name} ==\nnot reached: the tool's calibration seed failed" in summary
+        )
+    assert code == 3
+
+    serving = tmp_path / "serving"
+    serving.mkdir()
+    code, summary, _ = _serve_both(
+        snap, monkeypatch, serving, tool_failure="the server exited 1\nTraceback"
+    )
+    for name in snap.TOOL_STATES:
+        assert f"== {name} ==\nnot reached: the server exited 1\n" in summary
+    assert code == 3
+
+
+def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
+    snap, monkeypatch, tmp_path
+) -> None:
+    page = _fake_page()
+    context = MagicMock()
+    context.new_page.return_value = page
+
+    def fails(page: Any, stand: Any) -> list:
+        raise snap.ChainFailedError("the plate list was not found")
+
+    monkeypatch.setattr(
+        snap,
+        "TOOL_ACTIONS",
+        {"tool-focus-enlarged": fails, "tool-going-scan": fails},
+    )
+    records, _, _ = snap.drive_tool(
+        SimpleNamespace(Error=_FakeError),
+        context,
+        port=1,
+        plans=[snap.StatePlan(name, True) for name in snap.TOOL_STATES],
+        stand=_fake_stand(),
+        out=tmp_path,
+    )
+    assert [(r.name, r.reached, r.reason) for r in records] == [
+        ("tool-focus-enlarged", False, "the plate list was not found"),
+        ("tool-going-scan", False, "needs tool-focus-enlarged"),
+    ]
+
+
 def test_every_step_of_the_chain_is_started_with_the_stands_own_environment(
     snap, monkeypatch, tmp_path
 ) -> None:

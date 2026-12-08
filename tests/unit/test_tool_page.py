@@ -43,7 +43,7 @@ from smc.recipes.shape import action_name
 from smc.run.document import RecipeEvent, RunDocument, append_recipe_event
 from smc.testing import FakeCore
 from smc.ui import tool_page
-from smc.ui.controller import MapPose, PlanLayer, PlatePage, RecipeLine
+from smc.ui.controller import ImagedFrame, MapPose, PlanLayer, PlatePage, RecipeLine
 from smc.ui.frames import Frame
 from smc.ui.guide import RUN_THE_RECIPE, SCAN_HALTED
 from smc.ui.plate_page import PlatePageView, plate_drawing
@@ -1007,6 +1007,33 @@ def test_the_same_question_coming_back_after_a_refused_press_keeps_its_picture(
     assert view.image_view.figure.title.text.startswith("frame 8")
 
 
+def test_the_same_question_back_with_no_picture_says_the_questions_words_not_the_going_ones(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The same refused press, at a question where no frame was drawn yet: the going screen's
+    # "The frames appear here ..." would be wrong under a question that waits for Live.
+    connect(page)
+    hold_frames(page, monkeypatch)
+    ask(page, "focus-map", "focus-map")
+    view = shown(page)
+    assert view.image_view.figure.title.text == NO_FRAME_YET
+
+    real_status = page.status
+    running: list[str | None] = [RUN_THE_RECIPE]
+    monkeypatch.setattr(
+        page, "status", lambda: dataclasses.replace(real_status(), running=running[0])
+    )
+    view.tick()
+    assert view.state is not None
+    assert view.state.screen == "going"
+    assert view.image_view.figure.title.text == GOING_NO_FRAME
+    running[0] = None
+    view.tick()
+
+    assert (view.state.screen, view.state.ask) == ("focus", "focus-map")
+    assert view.image_view.figure.title.text == NO_FRAME_YET
+
+
 def test_no_frame_is_read_on_the_plate_ended_and_done_screens(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1187,10 +1214,22 @@ def test_a_redraw_during_a_scan_keeps_the_marks_of_the_progress(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Another tab's click, a new stamp: the maps are drawn again from the view, whose own
-    # layer is the record's (an older scan's), and the marks of the scan that runs stay.
+    # layer is the record's (an older scan's: three frames here), and the marks of the scan
+    # that runs stay.
     connect(page)
     page.choose_plate("96-well")
-    _with_plan(page, monkeypatch)
+    plan = _with_plan(page, monkeypatch)
+    recorded = dataclasses.replace(
+        plan,
+        frames=tuple(
+            ImagedFrame(i, "B2", f"B2_{i:04d}", x_um, y_um)
+            for i, (x_um, y_um) in enumerate(plan.fields[:3])
+        ),
+    )
+    planned_view = page.view
+    monkeypatch.setattr(
+        page, "view", lambda: dataclasses.replace(planned_view(), plan=recorded)
+    )
     say = _scan_status(page, monkeypatch)
     say(done=4)
     view = shown(page)
@@ -1211,7 +1250,12 @@ def test_a_redraw_during_a_scan_keeps_the_marks_of_the_progress(
     say(running=RUN_THE_RECIPE)
     view.tick()
     view.refresh()
-    assert (_marks(view.plate_map), _marks(view.well_map)) == (0, 0)
+    assert (_marks(view.plate_map), _marks(view.well_map)) == (3, 3)
+
+    # The next scan (the 40x one, or a resume) reports the same count first: it is drawn.
+    say(running="scan", done=4)
+    view.tick()
+    assert (_marks(view.plate_map), _marks(view.well_map)) == (4, 4)
 
 
 def _centre(page: PlatePage, well: str) -> tuple[float, float]:
@@ -1410,6 +1454,28 @@ def test_live_is_sent_whole_while_enlarged_and_strided_when_reduced(
     number[0] = 10
     view.frame_tick()
     assert _sent_shape(view) == (1412, 1412)
+
+
+def test_the_going_screen_sends_each_frame_strided_enlarged_or_not(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # D15, D16: the scan's frames come at Live's rate, and a whole one costs four times the
+    # strided one to send; the operator follows the scan, and focuses nothing there.
+    connect(page)
+    number = _live_frames(page, monkeypatch)
+    monkeypatch.setattr(type(page), "is_live", property(lambda self: False))
+    going(page, monkeypatch)
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "going"
+
+    number[0] = 8
+    view.frame_tick()
+    assert _sent_shape(view) == (706, 706)
+    view.image_view.enlarge_toggle.value = True
+    number[0] = 9
+    view.frame_tick()
+    assert _sent_shape(view) == (706, 706)
 
 
 def test_the_frame_tick_keeps_drawing_live_while_enlarged(
