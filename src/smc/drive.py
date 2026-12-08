@@ -40,6 +40,7 @@ from smc.hardware.errors import (
     TurnZNotRestoredError,
 )
 from smc.hardware.microscope import autofocus_known, describe_autofocus
+from smc.hardware.safety import SEGMENT_END_TOLERANCE_UM
 
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
@@ -161,6 +162,10 @@ def move_xy(microscope: Microscope, x_um: float, y_um: float) -> DriveResult:
 def jog_z(microscope: Microscope, dz_um: float, *, force: bool = False) -> DriveResult:
     """Move the focus drive by ``dz_um``; the interlock suspends and relocks an engaged autofocus (FM-12).
 
+    The text says so when the drive's end read lies more than 1 µm from where
+    the jog should have put it (m2 §16 D5): the drive's own read before the
+    jog plus ``dz_um``, none when that read failed.
+
     Raises:
         CapabilityMissingError: The stand has no focus drive.
         SafetyRefusedError: The jog exceeds ``max_z_jog_um`` (unless ``force``) or
@@ -168,9 +173,17 @@ def jog_z(microscope: Microscope, dz_um: float, *, force: bool = False) -> Drive
         MicroscopeHaltedError: The stand is halted.
     """
     drive = microscope.require(ZStage)
+    # The layer's target is not exposed (m2 §16 D5): it is the drive's own read
+    # before the jog plus the jog, read outside the move's lock section. A dry run
+    # moves nothing and has no end read to compare.
+    before = None if microscope.dry_run else _read_z(drive)
     landed = drive.move_by_um(dz_um, force=force)
+    target = None if before is None else before + dz_um
     return _moved(
-        microscope, z_text(landed), lambda: z_text(drive.position_um()), "drive"
+        microscope,
+        _landed_text(landed, target, dry_run=microscope.dry_run),
+        lambda: z_text(drive.position_um()),
+        "drive",
     )
 
 
@@ -188,7 +201,31 @@ def move_z(microscope: Microscope, z_um: float) -> DriveResult:
     drive = microscope.require(ZStage)
     landed = drive.move_to_um(z_um)
     return _moved(
-        microscope, z_text(landed), lambda: z_text(drive.position_um()), "drive"
+        microscope,
+        _landed_text(landed, float(z_um), dry_run=microscope.dry_run),
+        lambda: z_text(drive.position_um()),
+        "drive",
+    )
+
+
+def _landed_text(landed: float, target: float | None, *, dry_run: bool) -> str:
+    """``Z z µm``, with where it lies when it is more than 1 µm from the target (m2 §16 D5).
+
+    The layer's WARNING reaches the console only; the page shows this text, so
+    an end read that lay 8 µm off at Ti2-E session 8 is said here too, with the
+    advice to read Z again, since whether the drive or the read is off is not
+    known. Not in dry run (the result is the target), and not when the target
+    is unknown (a jog whose first read failed). A read that is no number counts
+    as off: it compares false against every bound (FM-104).
+    """
+    if dry_run or target is None:
+        return z_text(landed)
+    distance = abs(landed - target)
+    if distance <= SEGMENT_END_TOLERANCE_UM:
+        return z_text(landed)
+    return (
+        f"{z_text(landed)}, {um_text(distance)} µm from the {um_text(target)} µm "
+        f"asked: read Z again before relying on it (m2 §16)"
     )
 
 

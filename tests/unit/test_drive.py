@@ -1224,6 +1224,9 @@ def test_drive_reaches_the_stand_only_through_the_facade() -> None:
         "smc.hardware.capabilities",
         "smc.hardware.errors",
         "smc.hardware.microscope",
+        # The landing tolerance a Z move's text compares with (m2 §16 D5): a
+        # constant of the pure layer, which imports no Micro-Manager code.
+        "smc.hardware.safety",
         # Under TYPE_CHECKING only: the type of the ceiling a turn is given
         # (m2 §15.7); the drive reaches nothing of a plugin at run time.
         "smc.plugins.objectives",
@@ -2288,3 +2291,118 @@ def test_z_not_brought_back_still_names_the_autofocus_offset_the_stand_set(
         assert result.reached is False
         assert result.text.startswith(f"turned to {TI2_FORTY!r}; Z was lowered")
         assert "; the autofocus offset went from " in result.text
+
+
+# --- a Z move's end read off its target says so in the text (m2 §16 D5, #838) ------
+
+OFF_TAIL = ": read Z again before relying on it (m2 §16)"
+
+
+def test_move_z_says_when_its_end_read_is_off_the_target() -> None:
+    # Session 8: `z move 4100` printed `Z 4107.28 µm` and nothing else, three times.
+    core = ti2_core()
+    core.make_landings_off("ZDrive", 7.28, reads=None)
+    with ti2(core=core) as (_, microscope):
+        assert drive.move_z(microscope, 4100.0) == DriveResult(
+            "Z 4107.28 µm, 7.28 µm from the 4100.00 µm asked" + OFF_TAIL
+        )
+
+
+def test_jog_z_says_when_its_end_read_is_off_the_target() -> None:
+    # The target is the drive's read before the jog plus the jog: 4090 + 10.
+    core = ti2_core()
+    core.setPosition("ZDrive", 4090.0)
+    core.make_landings_off("ZDrive", -8.06, reads=None)
+    with ti2(core=core) as (_, microscope):
+        # The set above owed no off read: the registration came after it.
+        assert microscope.require(ZStage).position_um() == 4090.0
+        assert drive.jog_z(microscope, 10.0) == DriveResult(
+            "Z 4091.94 µm, 8.06 µm from the 4100.00 µm asked" + OFF_TAIL
+        )
+
+
+def test_jog_z_with_a_first_read_that_failed_has_no_landing_clause() -> None:
+    # No target to compare with: unknown beats guessed, and the jog goes on.
+    core = ti2_core()
+    core.setPosition("ZDrive", 4090.0)
+    core.make_landings_off("ZDrive", -8.06, reads=None)
+    with ti2(core=core) as (_, microscope):
+        real = core.getPosition
+        failed: list[bool] = []
+
+        def fails_once(label: str | None = None) -> float:
+            if not failed:
+                failed.append(True)
+                raise RuntimeError("ZDrive: no answer")
+            return real(label)
+
+        core.getPosition = fails_once  # type: ignore[method-assign]
+        try:
+            result = drive.jog_z(microscope, 10.0)
+        finally:
+            del core.getPosition
+        assert result == DriveResult("Z 4091.94 µm")
+
+
+@pytest.mark.parametrize("offset_um", [0.0, 0.5, 1.0, -1.0])
+def test_move_z_on_target_has_no_landing_clause(offset_um: float) -> None:
+    # Within the 1 µm tolerance, the edge included, the text is what it always was.
+    core = ti2_core()
+    core.make_landings_off("ZDrive", offset_um, reads=None)
+    with ti2(core=core) as (_, microscope):
+        text = drive.move_z(microscope, 100.0).text
+        assert "asked" not in text
+        assert text == f"Z {100.0 + offset_um:.2f} µm"
+
+
+class LandsHigh:
+    """A focus drive whose every move returns 108 µm, and which reads 0 µm at rest."""
+
+    def move_to_um(self, z_um: float, *, keep_autofocus: bool = True) -> float:
+        return 108.0
+
+    def move_by_um(
+        self, dz_um: float, *, force: bool = False, keep_autofocus: bool = True
+    ) -> float:
+        return 108.0
+
+    def position_um(self) -> float:
+        return 0.0
+
+    def wait(self, timeout_s: float | None = None) -> None:
+        return None
+
+    def is_busy(self) -> bool:
+        return False
+
+    def stop(self) -> None:
+        return None
+
+    def limits_um(self) -> None:
+        return None
+
+
+def test_a_dry_run_move_z_has_no_landing_clause() -> None:
+    core = ti2_core()
+    core.make_landings_off("ZDrive", 8.0, reads=None)
+    with ti2(core=core, dry_run=True) as (_, microscope):
+        moved = drive.move_z(microscope, 100.0)
+        jogged = drive.jog_z(microscope, 5.0)
+        assert moved == DriveResult(
+            "[dry-run] would move to Z 100.00 µm; the drive is at Z 0.00 µm"
+        )
+        assert jogged == DriveResult(
+            "[dry-run] would move to Z 5.00 µm; the drive is at Z 0.00 µm"
+        )
+        # Even a drive that answers with a read off the target in a dry run (an
+        # override): nothing moved, so nothing is compared.
+        microscope.override(ZStage, LandsHigh())
+        assert drive.move_z(microscope, 100.0) == DriveResult(
+            "[dry-run] would move to Z 108.00 µm; the drive is at Z 0.00 µm"
+        )
+
+
+def test_a_z_end_read_that_is_no_number_counts_as_off() -> None:
+    # nan compares false against every bound (FM-104): never "on target".
+    text = drive._landed_text(float("nan"), 100.0, dry_run=False)
+    assert text == "Z nan µm, nan µm from the 100.00 µm asked" + OFF_TAIL
