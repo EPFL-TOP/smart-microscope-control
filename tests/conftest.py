@@ -91,6 +91,12 @@ def no_mtb_api_dll_outlives_its_test() -> Iterator[None]:
         module._api_dll = None
         module._runtime_config = None
         module._dll_loaded = False
+    # What a test's fake pythonnet "loaded": the file coreclr was set up from
+    # (dotnet.connect remembers it for the process, #878).
+    dotnet = sys.modules.get("smc.hardware.backends.zeiss_mtb.dotnet")
+    if dotnet is not None:
+        dotnet._coreclr_config = None
+        dotnet._coreclr_loaded = False
 
 
 @pytest.fixture(scope="session", autouse=True)

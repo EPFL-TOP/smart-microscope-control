@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import sys
 import threading
@@ -447,11 +448,15 @@ def test_a_profile_naming_only_a_runtime_config_still_reaches_the_session(
         "print(session._runtime_config)\n",
         encoding="utf-8",
     )
+    # The child prints a path built from tmp_path: a Windows child writes the
+    # ANSI code page to a pipe, which this parent's strict UTF-8 read cannot
+    # decode when the user name has an accent (FM-20).
     done = subprocess.run(
         [sys.executable, str(script)],
         capture_output=True,
         text=True,
         encoding="utf-8",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         timeout=120,
         check=False,
     )

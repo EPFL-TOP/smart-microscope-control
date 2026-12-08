@@ -2366,3 +2366,25 @@ def test_a_blank_zeiss_mtb_runtime_config_is_refused(tmp_path: Path) -> None:
     msg = _load_error(tmp_path, "[zeiss]\nmtb_runtime_config = '  '\n")
     assert "zeiss.mtb_runtime_config" in msg
     assert 'leave it out, or set "" for .NET Framework' in msg
+
+
+@pytest.mark.parametrize("key", ["mtb_api_dll", "mtb_runtime_config"])
+def test_a_zeiss_path_whose_home_cannot_be_expanded_names_its_own_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    # The two Zeiss keys resolve through one rule; the message must name the
+    # key the operator wrote, not its neighbour (#878). Resolved when asked,
+    # not at load, so the profile still loads on a laptop.
+    path = write_profile(tmp_path / "p.toml", f"[zeiss]\n{key} = '~nosuchuser/x'\n")
+    profile = Profile.load(path)
+
+    def no_home(self: Path) -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    # "~nosuchuser" does this on POSIX; Windows has no such failure to provoke.
+    monkeypatch.setattr(Path, "expanduser", no_home)
+    with pytest.raises(ProfileError) as info:
+        getattr(profile, key)()
+    assert f"{path}: zeiss.{key}: cannot expand '~' in ~nosuchuser/x " in str(
+        info.value
+    )

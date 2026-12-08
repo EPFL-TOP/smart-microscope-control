@@ -370,15 +370,22 @@ def connect(
   `connect(dll, runtime_config=...)` loads `pythonnet.load("coreclr",
   runtime_config=...)` **before** the first `import clr` of the process, which
   `connect` alone does. It reads the runtime first, since `pythonnet.load`
-  returns at once when one is loaded: coreclr already running (the page's
-  reconnect) goes on, another runtime, a missing file or a load that fails is
-  an `MTBSessionError` naming the file and the key, never a fall back to .NET
-  Framework. The key travels as `mtb_api_dll` does: `Microscope.open` hands it
-  to `session.set_runtime_config`, the default factory passes it to `connect`,
-  another file once a DLL is loaded is a WARNING naming both (FM-315, applied
-  to the runtime), and a profile without the key changes nothing (.NET
-  Framework, MTB 2.12). `connect` logs `MTB .NET runtime: coreclr, <path>` at
-  INFO (`netfx (default)` without the key).
+  returns at once when one is loaded, and remembers the file it set coreclr up
+  from (`get_runtime_info()` cannot say, and answers coreclr after a load that
+  failed halfway, since pythonnet sets its runtime before it initialises
+  `Python.Runtime.dll`): coreclr it loaded goes on (the page's reconnect), or
+  is loaded again when it had not finished; another file is a WARNING naming
+  both, since the process keeps the first (FM-315, applied to the runtime);
+  coreclr that something else set up (`PYTHONNET_RUNTIME`) is left alone. Any
+  other runtime, a missing file or a load that fails is an `MTBSessionError`
+  naming the file and the key, never a fall back to .NET Framework. The key
+  travels as `mtb_api_dll` does: `Microscope.open` hands it to
+  `session.set_runtime_config`, the default factory passes it to `connect`,
+  another file once a DLL is loaded is a WARNING there too, and a profile
+  without the key changes nothing (.NET Framework, MTB 2.12). `connect` logs
+  `MTB .NET runtime: coreclr, <path>` at INFO; without the key it logs the
+  runtime read back from pythonnet after `import clr` (`.NET Framework (not set
+  by the profile)`), `netfx (default)` only when it cannot be read.
 
 ## 6. The session owner — `zeiss_mtb/session.py`
 

@@ -761,24 +761,41 @@ def test_a_missing_dll_names_the_file_and_the_profile_key(
 
 
 def _fake_dotnet(
-    monkeypatch: pytest.MonkeyPatch, *, running: str | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    running: str | None = None,
+    init_fails: int = 0,
 ) -> list[str]:
     """``pythonnet``, ``clr``, ``System`` and ``ZEISS.MTB.Api`` in ``sys.modules``, with one shared call log.
 
     ``running`` is the runtime pythonnet already runs (``get_runtime_info().kind``),
-    ``None`` for a process that has loaded none; ``pythonnet.load`` sets it to
-    coreclr, as the real one does, and, as the real one does after a first
-    load, does nothing when a runtime already runs. ``import clr`` is logged
-    by a wrapper of ``__import__``, since the order of the two is the point.
-    Every fake goes through ``monkeypatch``, so none outlives its test.
+    ``None`` for a process that has loaded none. ``pythonnet.load`` follows the
+    real one (pythonnet 3.2.1): it returns at once once a runtime is *loaded*;
+    otherwise it sets the runtime (coreclr) first, which ``get_runtime_info``
+    then reports, and marks it loaded last. ``init_fails`` is how many such
+    calls fail between the two (``Python.Runtime.dll`` does not initialise), so
+    that the runtime is set and not loaded, as after a failure halfway.
+    ``import clr`` is logged by a wrapper of ``__import__``, since the order of
+    the two is the point. Every fake goes through ``monkeypatch``, so none
+    outlives its test.
     """
     calls: list[str] = []
-    state = {"kind": running}
+    state: dict[str, Any] = {
+        "kind": running,
+        "loaded": running is not None,
+        "fails": init_fails,
+    }
 
     def load(runtime: str | None = None, **params: str) -> None:
         calls.append(f"pythonnet.load({runtime!r}, {params!r})")
+        if state["loaded"]:
+            return
         if state["kind"] is None:
             state["kind"] = "CoreCLR"
+        if state["fails"] > 0:
+            state["fails"] -= 1
+            raise RuntimeError("Failed to initialize Python.Runtime.dll")
+        state["loaded"] = True
 
     def get_runtime_info() -> SimpleNamespace | None:
         return None if state["kind"] is None else SimpleNamespace(kind=state["kind"])
@@ -889,14 +906,122 @@ def test_pythonnet_already_on_netfx_is_a_session_error_naming_both(
     assert calls == []
 
 
-def test_pythonnet_already_on_coreclr_is_not_loaded_a_second_time(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_coreclr_that_connect_loaded_is_not_loaded_a_second_time(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     # The page's reconnect opens a second Microscope in the same process.
     dll, config = _stand_files(tmp_path)
-    calls = _fake_dotnet(monkeypatch, running="CoreCLR")
+    calls = _fake_dotnet(monkeypatch)
     dotnet.connect(dll, runtime_config=config)
+    calls.clear()
+    with caplog.at_level(logging.INFO, logger="smc.hardware.zeiss_mtb"):
+        dotnet.connect(dll, runtime_config=config)
     assert calls == ["import clr", f"AddReference({dll.with_suffix('')!s})"]
+    assert (
+        f"MTB .NET runtime: coreclr, {config} (already loaded in this process)"
+        in caplog.messages
+    )
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+def test_coreclr_that_something_else_set_up_is_left_alone_and_said_so(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # PYTHONNET_RUNTIME=coreclr in the environment: which file that runtime
+    # came from is not known, so smc neither loads nor claims it.
+    dll, config = _stand_files(tmp_path)
+    calls = _fake_dotnet(monkeypatch, running="CoreCLR")
+    with caplog.at_level(logging.INFO, logger="smc.hardware.zeiss_mtb"):
+        dotnet.connect(dll, runtime_config=config)
+    assert calls == ["import clr", f"AddReference({dll.with_suffix('')!s})"]
+    [line] = [m for m in caplog.messages if m.startswith("MTB .NET runtime:")]
+    assert "other than smc" in line
+    assert str(config) in line
+
+
+def test_another_runtime_config_after_coreclr_was_loaded_warns_naming_both(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # FM-315, applied to the runtime. The first connect loads coreclr and then
+    # fails (a mistyped mtb_api_dll), which leaves no trace in the session, so
+    # the session's guard does not know a runtime is loaded. The operator then
+    # edits the profile's key and reconnects in the same process: the process
+    # keeps the runtime of the first file, and the log says so.
+    dll, first = _stand_files(tmp_path)
+    other = first.with_name("MTBProviderConsole.runtimeconfig.json")
+    other.write_text("{}", encoding="utf-8")
+    calls = _fake_dotnet(monkeypatch)
+    with pytest.raises(MTBSessionError, match="was not found"):
+        dotnet.connect(dll.with_name("typo.dll"), runtime_config=first)
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="smc.hardware.zeiss_mtb"):
+        dotnet.connect(dll, runtime_config=other)
+    [warning] = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert str(first) in warning.getMessage()
+    assert str(other) in warning.getMessage()
+    assert [c for c in calls if c.startswith("pythonnet.load")] == [
+        f"pythonnet.load('coreclr', {{'runtime_config': {str(first)!r}}})"
+    ]
+
+
+def test_a_load_that_failed_halfway_is_tried_again_and_still_names_the_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # pythonnet sets its runtime before it initialises Python.Runtime.dll, so
+    # get_runtime_info() answers coreclr after a failure there. Taking that for
+    # "loaded" skipped the load, and the failure came back out of `import clr`
+    # as a bare RuntimeError that named neither the file nor the key.
+    dll, config = _stand_files(tmp_path)
+    calls = _fake_dotnet(monkeypatch, init_fails=2)
+    for _ in range(2):
+        with pytest.raises(MTBSessionError) as caught:
+            dotnet.connect(dll, runtime_config=config)
+        assert str(config) in str(caught.value)
+        assert "Failed to initialize Python.Runtime.dll" in str(caught.value)
+    assert "import clr" not in calls
+    assert len(calls) == 2  # tried again, not skipped
+
+
+def test_a_load_that_failed_halfway_can_succeed_on_the_next_try(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    dll, config = _stand_files(tmp_path)
+    calls = _fake_dotnet(monkeypatch, init_fails=1)
+    with pytest.raises(MTBSessionError):
+        dotnet.connect(dll, runtime_config=config)
+    calls.clear()
+    with caplog.at_level(logging.INFO, logger="smc.hardware.zeiss_mtb"):
+        dotnet.connect(dll, runtime_config=config)
+    assert calls == [
+        f"pythonnet.load('coreclr', {{'runtime_config': {str(config)!r}}})",
+        "import clr",
+        f"AddReference({dll.with_suffix('')!s})",
+    ]
+    assert f"MTB .NET runtime: coreclr, {config}" in caplog.messages
+    assert not any("already loaded" in m for m in caplog.messages)
+
+
+def test_without_a_runtime_config_the_log_names_the_runtime_pythonnet_runs(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # "The runtime actually loaded" (#878): a PYTHONNET_RUNTIME set on the PC,
+    # or a runtime an earlier connect left, must not read as .NET Framework.
+    dll, _ = _stand_files(tmp_path)
+    _fake_dotnet(monkeypatch, running="CoreCLR")
+    with caplog.at_level(logging.INFO, logger="smc.hardware.zeiss_mtb"):
+        dotnet.connect(dll)
+    assert "MTB .NET runtime: CoreCLR (not set by the profile)" in caplog.messages
+    assert not any("netfx" in m for m in caplog.messages)
 
 
 def test_a_runtime_pythonnet_cannot_load_is_a_session_error_naming_the_file(
