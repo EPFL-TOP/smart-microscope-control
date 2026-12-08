@@ -1,0 +1,317 @@
+"""Every registered tool, run on each demo stand: the Nikon-shaped one and the Zeiss-shaped one (#867).
+
+``demo-sample`` behaves like the Ti2-E (an autofocus that engages and holds, one light
+source); ``demo-zeiss`` is the Zeiss's own Python devices over ``FakeMTB`` (a one-shot
+autofocus, a Colibri that lights one LED chosen by wavelength, m1 §8). The tools were written
+for the first kind, and #583 shows what that costs at the second: a tool that ends ``done``
+here on both stands will end ``done`` there too, and one that does not is a finding before a
+session at the stand.
+
+The chain of the plate tools runs once per stand through ``smc run``, as an operator types it,
+and each stage is read from the run document it wrote; every other tool runs on a copy of the
+chain's folder (or of another tool's, when it needs what that one registered) with the smallest
+parameters its own tests use. Every case ends ``done`` on both stands today. One that did not on
+``demo-zeiss`` would be a ``strict`` ``xfail`` naming its issue (D7 of #867), so that the day the
+cause is fixed it turns red until the mark goes; never a ``skip``. What a tool says that is not
+true of the stand is a test of its own: #583's, last. The cases are not ``wallclock``: none
+asserts a duration.
+
+The demo's stage moves at 10 mm/s, which a plate's walls would take minutes at: the stand a case
+opens is hurried (``_hurry``), as the recipe's and the plate check's tests do.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+import useq
+from typer.testing import CliRunner
+
+from smc.cli import app
+from smc.hardware import Microscope
+from smc.hardware.capabilities import ObjectiveTurret
+from smc.hardware.profile import Profile
+from smc.plugins import discover, run_plugin
+from smc.plugins.camera_calibration.plugin import (
+    CameraCalibrationParams,
+    CameraCalibrationPlugin,
+)
+from smc.run import RunDocument, StageStatus
+from smc.testing.sample_stand import sample_refs
+
+pytestmark = pytest.mark.demo
+
+PROFILES = Path(__file__).resolve().parents[1] / "profiles"
+#: The stands of the matrix: the Nikon-shaped demo and the Zeiss-shaped one.
+STANDS = ("demo-sample", "demo-zeiss")
+
+
+@dataclass(frozen=True)
+class Stand:
+    """What the cases need of a demo stand, read from its profile and never written here."""
+
+    name: str
+    profile: Path
+    #: The ``[sample]``'s plate, a useq name, and the pitch of its wells in µm.
+    plate: str
+    pitch_um: float
+    #: A1 and the two far corners of that plate, as ``plate-registration`` takes them.
+    refs: str
+    #: The recipe's two objectives (``[recipe]``): the map's, in place at open, and the scan's.
+    map_objective: str
+    scan_objective: str
+
+    @classmethod
+    def named(cls, name: str) -> Stand:
+        path = PROFILES / f"{name}.toml"
+        loaded = Profile.load(path)
+        assert loaded.sample is not None, f"{name} images no sample"
+        assert loaded.recipe.map_objective is not None
+        assert loaded.recipe.scan_objective is not None
+        spacing_mm, _ = useq.WellPlate.from_str(loaded.sample.plate).well_spacing
+        refs = [ref.model_dump() for ref in sample_refs(loaded.sample)]
+        return cls(
+            name=name,
+            profile=path,
+            plate=loaded.sample.plate,
+            pitch_um=spacing_mm * 1000.0,
+            refs=json.dumps(refs),
+            map_objective=loaded.recipe.map_objective,
+            scan_objective=loaded.recipe.scan_objective,
+        )
+
+
+#: The ``--param`` pairs of a run, from the stand and from the folder the run document is in.
+ParamsOf = Callable[[Stand, Path], list[str]]
+
+
+def _fixed(*pairs: str) -> ParamsOf:
+    return lambda _stand, _folder: list(pairs)
+
+
+def _for_the_plate(*pairs: str) -> ParamsOf:
+    """``pairs`` with the stand's own plate: the tools default to the 96-well one."""
+    return lambda stand, _folder: [f"plate={stand.plate}", *pairs]
+
+
+def _registration(stand: Stand, _folder: Path) -> list[str]:
+    return [f"plate={stand.plate}", f"refs={stand.refs}"]
+
+
+def _survey(stand: Stand, _folder: Path) -> list[str]:
+    # Half a pitch between points, where the default is a third: 103 s on demo-zeiss's 24 wells.
+    return [
+        f"plate={stand.plate}",
+        f"plates={json.dumps([stand.plate])}",
+        f"step_um={stand.pitch_um / 2}",
+    ]
+
+
+def _offsets(stand: Stand, folder: Path) -> list[str]:
+    """The scan's objective measured against the registration's, with a calibration made with it in place."""
+    # The plate was registered at the map's objective, the one in place at open: its offset from
+    # itself is zero, and the tool refuses it as a target.
+    doc = folder / "calibration-scan.json"
+    _calibrate_at(stand, stand.scan_objective, doc)
+    return [
+        f"targets={json.dumps([stand.scan_objective])}",
+        f"calibrations={json.dumps([str(doc)])}",
+        "confirm_turns=true",
+    ]
+
+
+def _hurry(stand: Microscope) -> Microscope:
+    """The demo's stage made fast: it moves at 10 mm/s, and a plate's walls would take minutes.
+
+    The fake MTB of ``demo-zeiss`` moves at once and has no such stage, so it is left as it is.
+    """
+    if "XY" in stand.core.getLoadedDevices():
+        stand.core.setProperty("XY", "Velocity", "100000")
+    return stand
+
+
+def _calibrate_at(stand: Stand, objective: str, run_doc: Path) -> None:
+    """A ``camera-calibration`` into ``run_doc`` with ``objective`` in place."""
+    with _hurry(Microscope.open(Profile.load(stand.profile))) as microscope:
+        microscope.require(ObjectiveTurret).select(objective, confirm=True)
+        record = run_plugin(
+            CameraCalibrationPlugin(), microscope, CameraCalibrationParams(), run_doc
+        )
+    assert record.status is StageStatus.done, record.error
+
+
+@dataclass(frozen=True)
+class ToolCase:
+    """How one tool is run.
+
+    ``in_chain`` marks a tool of the chain, whose stage is read from the chain's run document
+    instead of run again. ``beside`` names the tool whose folder the case runs in a copy of, for
+    a tool that reads what that one registered; the default is the chain's, ended.
+    """
+
+    params: ParamsOf
+    in_chain: bool = False
+    beside: str | None = None
+
+
+#: The chain, in the order an operator runs it: each stage reads the ones before it.
+CHAIN = (
+    "camera-calibration",
+    "plate-registration",
+    "scan-plan",
+    "scan",
+    "cells",
+    "density",
+    "route",
+    "report",
+    "nis-export",
+)
+
+#: One case per registered tool (``test_every_registered_tool_has_a_case``).
+CASES: dict[str, ToolCase] = {
+    "camera-calibration": ToolCase(_fixed(), in_chain=True),
+    "plate-registration": ToolCase(_registration, in_chain=True),
+    "scan-plan": ToolCase(_fixed("wells=B2", "rows=5", "columns=5"), in_chain=True),
+    "scan": ToolCase(_fixed("check_plate=false"), in_chain=True),
+    "cells": ToolCase(_fixed("detector=blobs"), in_chain=True),
+    "density": ToolCase(_fixed(), in_chain=True),
+    "route": ToolCase(_fixed(), in_chain=True),
+    "report": ToolCase(_fixed(), in_chain=True),
+    "nis-export": ToolCase(_fixed(), in_chain=True),
+    "goto-well": ToolCase(_fixed("well=B3")),
+    "timing": ToolCase(_fixed("repeats=1", "with_autofocus=true")),
+    "stage-report": ToolCase(_fixed()),
+    "focus-on-cells": ToolCase(_fixed("range_um=4", "step_um=1")),
+    "plate-orientation": ToolCase(_fixed("orientation=turned-180")),
+    "plate-walls": ToolCase(_for_the_plate()),
+    # What the check and the offsets compare is what plate-walls measured.
+    "plate-check": ToolCase(_fixed(), beside="plate-walls"),
+    "objective-offsets": ToolCase(_offsets, beside="plate-walls"),
+    "plate-finding": ToolCase(_survey),
+}
+
+
+@dataclass(frozen=True)
+class Ran:
+    """One ``smc run`` of a tool: how it exited, what it printed, and the run document it wrote."""
+
+    exit_code: int
+    output: str
+    run_doc: Path
+
+    def status(self, tool: str) -> StageStatus | None:
+        stages = RunDocument.load(self.run_doc).stages if self.run_doc.exists() else {}
+        record = stages.get(tool)
+        return None if record is None else record.status
+
+
+def _smc_run(stand: Stand, run_doc: Path, tool: str, params: list[str]) -> Ran:
+    """``smc run <tool> -p <profile> --run-doc <run_doc> --param ...``, through the CLI as typed."""
+    args = ["run", tool, "-p", str(stand.profile), "--run-doc", str(run_doc)]
+    for pair in params:
+        args += ["--param", pair]
+    # The CLI's root callback replaces the smc logger's handlers and level (FM-46).
+    logger = logging.getLogger("smc")
+    level, handlers, propagate = logger.level, list(logger.handlers), logger.propagate
+    open_stand = Microscope.open
+
+    def hurried_open(cls: type[Microscope], *a: Any, **k: Any) -> Microscope:
+        return _hurry(open_stand(*a, **k))
+
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Microscope, "open", classmethod(hurried_open))
+            result = CliRunner(env={"COLUMNS": "200", "SMC_PROFILE": None}).invoke(
+                app, args
+            )
+    finally:
+        logger.setLevel(level)
+        logger.handlers[:] = handlers
+        logger.propagate = propagate
+    return Ran(result.exit_code, result.output, run_doc)
+
+
+class Matrix:
+    """Runs each tool of each stand once, whoever asks: the chain first, then the others in a copy of a folder."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        self._ran: dict[tuple[str, str], Ran] = {}
+
+    def of(self, stand_name: str, tool: str) -> Ran:
+        """The run of ``tool`` on the stand, made now if no test has asked for it before."""
+        key = (stand_name, tool)
+        if key not in self._ran:
+            stand = Stand.named(stand_name)
+            if CASES[tool].in_chain:
+                self._run_the_chain(stand)
+            else:
+                self._ran[key] = self._run_in_a_copy(stand, tool)
+        return self._ran[key]
+
+    def _run_the_chain(self, stand: Stand) -> None:
+        folder = self._root / f"{stand.name}-chain"
+        folder.mkdir()
+        for tool in CHAIN:
+            self._ran[(stand.name, tool)] = _smc_run(
+                stand, folder / "run.json", tool, CASES[tool].params(stand, folder)
+            )
+
+    def _run_in_a_copy(self, stand: Stand, tool: str) -> Ran:
+        # A tool that reads a plate, a scan or a calibration finds it in a copy of a finished
+        # folder, and none writes into a folder the others share.
+        case = CASES[tool]
+        source = self.of(stand.name, case.beside or CHAIN[0]).run_doc.parent
+        folder = self._root / f"{stand.name}-{tool}"
+        shutil.copytree(source, folder)
+        return _smc_run(stand, folder / "run.json", tool, case.params(stand, folder))
+
+
+@pytest.fixture(scope="session")
+def matrix(mm_available: bool, tmp_path_factory: pytest.TempPathFactory) -> Matrix:
+    """The matrix's runs, made on demand and shared by every test of the worker (none may write into them)."""
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    return Matrix(tmp_path_factory.mktemp("tool-contracts"))
+
+
+def test_every_registered_tool_has_a_case() -> None:
+    # A tool added to the registry fails here until it has a case, and is then run on both stands.
+    assert sorted(discover().plugins) == sorted(CASES)
+    assert sorted(CHAIN) == sorted(t for t, case in CASES.items() if case.in_chain)
+
+
+@pytest.mark.parametrize("tool", CASES)
+@pytest.mark.parametrize("stand", STANDS)
+def test_the_tool_ends_done_on_each_demo_stand(
+    stand: str, tool: str, matrix: Matrix
+) -> None:
+    ran = matrix.of(stand, tool)
+    assert ran.exit_code == 0, ran.output
+    assert ran.status(tool) is StageStatus.done, ran.output
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="#583: timing explains its assumed refocus by 'engaging drives Z', as if the "
+    "autofocus engaged and held; Definite Focus 2 never engages, it corrects one shot at a "
+    "time, and the tool has no word for that",
+)
+def test_timing_gives_no_reason_of_an_engaging_autofocus_on_a_one_shot_one(
+    matrix: Matrix,
+) -> None:
+    # The case that would have caught #583 before the Zeiss stand did: timing runs to the end on
+    # demo-zeiss (its case above passes) and says something that is not true of that stand.
+    ran = matrix.of("demo-zeiss", "timing")
+    assert ran.status("timing") is StageStatus.done, ran.output
+    result = RunDocument.load(ran.run_doc).stages["timing"].result
+    assert result is not None
+    engaging = [line for line in result["assumed"] if "engag" in line]
+    assert engaging == []
