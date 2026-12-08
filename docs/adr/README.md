@@ -20,6 +20,7 @@ and why.
 | [0010](0010-two-tracks.md) | Two tracks in one repository: the stand track and the analysis track (amends 0008, 0009) | accepted |
 | [0011](0011-where-the-models-run.md) | Where the models run: one detector interface, local or served by imaging-server-kit | accepted |
 | [0012](0012-the-operators-tool.md) | The operator's tool: a simple page beside the bench (amends 0006) | accepted |
+| [0013](0013-time-lapse-loop-and-tracker-protocol.md) | The time-lapse loop and the tracker protocol: smc owns the loop, LiLiTTool is a library (amends 0002, 0004) | proposed |
 
 ## Statuses
 
