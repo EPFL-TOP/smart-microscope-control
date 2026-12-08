@@ -1,10 +1,11 @@
 """Contract fixtures: one stand per backend, its envelope, and the put-back (design §8).
 
-Every contract runs on four backends: ``fake`` (``FakeCore``), ``demo``
+Every contract runs on five backends: ``fake`` (``FakeCore``), ``demo``
 (Micro-Manager's demo devices), ``zeiss-fake`` (the Zeiss profile's unicore
-devices over ``FakeMTB``, m4 §9.2) and ``hardware`` (the stand ``--profile``
-names; deselected unless ``-m hardware``). The tests never import a
-backend class: they only go through ``Microscope``.
+devices over ``FakeMTB``, m4 §9.2), ``demo-zeiss`` (the same devices over the
+demo camera, opened from ``profiles/demo-zeiss.toml``, m4 §9.3) and ``hardware``
+(the stand ``--profile`` names; deselected unless ``-m hardware``). The tests never
+import a backend class: they only go through ``Microscope``.
 
 **What a contract may move.** ``envelope`` records where the stand started
 and replaces the profile's ``[safety]`` with limits around that start: XY
@@ -26,7 +27,7 @@ writes the stand's ``.cfg``. A select of the current objective (which sends
 nothing) and of the current channel are the only selections made there.
 
 **An autofocus holds focus one of two ways** (m4 §11.7): continuously (PFS)
-or one shot at a time (DF2, on ``zeiss-fake``). The way it lacks raises
+or one shot at a time (DF2, on ``zeiss-fake`` and ``demo-zeiss``). The way it lacks raises
 ``AutofocusUnsupportedError``, and ``Unsupported`` decides what a case does
 then.
 """
@@ -66,6 +67,7 @@ _STANDS = {
     "fake": "whole_unit_fake_microscope",
     "demo": "demo_microscope",
     "zeiss-fake": "zeiss_fake_microscope",
+    "demo-zeiss": "demo_zeiss_microscope",
     "replay": "replay_microscope",
     "hardware": "hardware_microscope",
 }
@@ -181,6 +183,7 @@ def _require_inside(
         pytest.param("fake", id="fake"),
         pytest.param("demo", id="demo", marks=pytest.mark.demo),
         pytest.param("zeiss-fake", id="zeiss-fake"),
+        pytest.param("demo-zeiss", id="demo-zeiss", marks=pytest.mark.demo),
         pytest.param("replay", id="replay", marks=pytest.mark.demo),
         pytest.param("hardware", id="hardware", marks=pytest.mark.hardware),
     ]
@@ -285,9 +288,10 @@ def dry_microscope(stand: Microscope, envelope: Envelope) -> Microscope:
 
 
 #: The backends whose stand may lack a capability, or a way of holding focus: a
-#: real one, and the Zeiss fake stand, which has no camera and whose autofocus
-#: (DF2) holds focus one shot at a time (m4 §9.2, §11.7).
-_SKIPS_WHAT_IT_LACKS = frozenset({"hardware", "zeiss-fake"})
+#: real one, the Zeiss fake stand, which has no camera, and the Zeiss-like demo
+#: stand, which has one; both have an autofocus (DF2) that holds focus one shot
+#: at a time (m4 §9.2, §9.3, §11.7).
+_SKIPS_WHAT_IT_LACKS = frozenset({"hardware", "zeiss-fake", "demo-zeiss"})
 
 
 @dataclass(frozen=True)
@@ -339,7 +343,7 @@ def unsupported(backend: str) -> Unsupported:
 
 
 def _capability(facade: Microscope, backend: str, capability: type[T]) -> T:
-    """``require(capability)``; on ``hardware`` and ``zeiss-fake``, a stand without it skips.
+    """``require(capability)``; on ``hardware``, ``zeiss-fake`` and ``demo-zeiss``, a stand without it skips.
 
     On ``fake`` and ``demo`` a missing capability is a broken role
     resolution, which must fail the test rather than skip it.

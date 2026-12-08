@@ -4,8 +4,9 @@ Neither the demo configuration nor ``FakeCore.demo_like()`` has a condenser,
 and neither changes (m2 §14.2 D10): here ``fake`` is ``demo_like`` with a State
 device ``Condenser`` added, and ``demo`` a demo core with ``load_demo_condenser``,
 each under a profile that maps the demo's two objectives. ``zeiss-fake`` is the
-Zeiss profile's stand, whose ``Condenser`` fills the role with no map, and
-``hardware`` the stand ``--profile`` names; both skip without a condenser.
+Zeiss profile's stand and ``demo-zeiss`` the same devices over the demo camera,
+whose ``Condenser`` fills the role with no map, and ``hardware`` the stand
+``--profile`` names; all three skip without a condenser.
 
 **On ``hardware`` the condenser is selected at its current position only**, as
 the objective is (m2 §8.8): a turn there is a session step, not a contract.
@@ -33,9 +34,9 @@ if TYPE_CHECKING:
     from pymmcore_plus import CMMCorePlus
 
 #: The backends whose stand may have no condenser, and then skip: the replay stand has the
-#: demo's devices without the one ``[sample] condenser`` loads (m1 §8), and the Zeiss stand and
-#: a real one have what they have.
-_MAY_LACK_ONE = ("hardware", "zeiss-fake", "replay")
+#: demo's devices without the one ``[sample] condenser`` loads (m1 §8), and the Zeiss stands
+#: and a real one have what they have.
+_MAY_LACK_ONE = ("hardware", "zeiss-fake", "demo-zeiss", "replay")
 #: The demo's two objectives that have a pixel size, mapped as on demo-sample.
 _MAP = {"Nikon 10X S Fluor": "2-Ph1", "Nikon 40X Plan Fluor ELWD": "7-N2"}
 
@@ -80,6 +81,7 @@ def stand(backend: str, request: pytest.FixtureRequest) -> Iterator[Microscope]:
     else:
         fixture = {
             "zeiss-fake": "zeiss_fake_microscope",
+            "demo-zeiss": "demo_zeiss_microscope",
             "replay": "replay_microscope",
         }.get(backend, "hardware_microscope")
         yield request.getfixturevalue(fixture)
