@@ -3527,11 +3527,12 @@ class MMObjectiveTurret:
         read refuses the turn (D6): whether it lies above the height is not
         known, and a move "down" to it could be a rise. A Z that reads as no
         number is refused the same way: ``turn_z_for`` could not say on which
-        side it lies. So is a Z lowered that cannot be read once still, a halt
-        excepted. Every refusal comes before the turn, so nothing turned; a
-        halt or a stop during the lowering passes unchanged (FM-64), and any
-        other failure of the move is said with its cause, raised outside the
-        handler (FM-98).
+        side it lies. So is a Z lowered that cannot be read once still or that
+        reads as no number (a halt excepted), with a WARNING that Z was left
+        low, as for a halt or a Ctrl-C in the settle (FM-88). Every refusal comes
+        before the turn, so nothing turned; a halt or a stop during the lowering
+        passes unchanged (FM-64), and any other failure of the move is said with
+        its cause, raised outside the handler (FM-98).
         """
         if self._turn_z_um is None:
             return None
@@ -3562,11 +3563,27 @@ class MMObjectiveTurret:
             _um(z_before),
             _um(height),
         )
-        z_lowered = self._settle_z(zstage, after="the lowering")
+        try:
+            z_lowered = self._settle_z(zstage, after="the lowering")
+        except BaseException as exc:
+            # Z is already low and the autofocus is off: a Ctrl-C or a halt in the
+            # settle must say where Z was left (FM-88).
+            _say_left_low(height, _named(exc))
+            raise
         if z_lowered is None and self._executor.halted:
             # The settle gave up on a halt (FM-64): the halt is the caller's.
+            _say_left_low(height, "the stand was halted")
             raise MicroscopeHaltedError
+        if z_lowered is not None and not math.isfinite(z_lowered):
+            # No number is no read, and a NaN counts as still in the settle (FM-104):
+            # a step measured from it could not be checked against its band.
+            logger.warning(
+                "objective_turret: Z read no number (%s µm) after the lowering",
+                _um(z_lowered),
+            )
+            z_lowered = None
         if z_lowered is None:
+            _say_left_low(height, "Z could not be read once still")
             raise HardwareError(
                 f"objective_turret: not turned to {label!r}: Z, lowered to "
                 f"{_um(height)} µm, could not be read once still; nothing turned"

@@ -2355,6 +2355,21 @@ def test_move_z_on_target_has_no_landing_clause(offset_um: float) -> None:
         assert text == f"Z {100.0 + offset_um:.2f} µm"
 
 
+@pytest.mark.parametrize("offset_um", [1.5, -1.5, 3.0, -4.9])
+def test_move_z_off_by_more_than_1_um_says_so_whatever_the_distance(
+    offset_um: float,
+) -> None:
+    # The 1 µm bound is the layer's tolerance (§11.12 D3), not "about the 8 µm of
+    # session 8": a read 1.5 to 5 µm off is as much off as one 8 µm off.
+    core = ti2_core()
+    core.make_landings_off("ZDrive", offset_um, reads=None)
+    with ti2(core=core) as (_, microscope):
+        assert drive.move_z(microscope, 100.0) == DriveResult(
+            f"Z {100.0 + offset_um:.2f} µm, {abs(offset_um):.2f} µm from the 100.00 "
+            "µm asked" + OFF_TAIL
+        )
+
+
 class LandsHigh:
     """A focus drive whose every move returns 108 µm, and which reads 0 µm at rest."""
 

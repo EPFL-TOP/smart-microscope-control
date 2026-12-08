@@ -122,6 +122,40 @@ WARNING_TAIL = (
     "; the drive may have stopped elsewhere or read wrong (m2 §16): read Z again "
     "before relying on it"
 )
+#: The detail of a stop requested on a drive the profile declares to refuse it.
+STOP_DECLARED = (
+    "a stop was requested during the move, but the profile declares that it refuses "
+    "its stop ([safety] stop_refused_by), so it may have run to its target"
+)
+
+
+@contextmanager
+def _end_reads(core: FakeCore, offsets_um: list[float]) -> Iterator[None]:
+    """After a set of ``ZDrive``, its next reads lie ``offsets_um`` off the target, one each.
+
+    ``make_landings_off`` has one offset for every read; a drive that comes
+    closer by degrees, or answers no number, needs one per read. After the list
+    the reads are the stored position's own (on target); a drive that never
+    lands ends its list with the offset it stays at.
+    """
+    real_set, real_get = core.setPosition, core.getPosition
+    owed: list[float] = []
+
+    def set_position(label: str, z_um: float) -> None:
+        real_set(label, z_um)
+        owed[:] = offsets_um
+
+    def get_position(label: str | None = None) -> float:
+        value = real_get(label)
+        return value + owed.pop(0) if owed else value
+
+    core.setPosition = set_position  # type: ignore[method-assign]
+    core.getPosition = get_position  # type: ignore[method-assign]
+    try:
+        yield
+    finally:
+        del core.setPosition, core.getPosition
+
 
 # --- an end read on target costs nothing ---------------------------------------------
 
@@ -243,6 +277,113 @@ def test_a_move_by_warns_with_the_target_it_computed(
             "`z: move_by 20.0 µm to 60.0 µm`: z ZDrive read 68.0 µm at its end, 8 µm "
             "from its target 60.0 µm, beyond 1 µm" + WARNING_TAIL
         ]
+
+
+@pytest.mark.parametrize(
+    ("offset_um", "read", "distance"),
+    [(1.5, "101.5", "1.5"), (-3.0, "97.0", "3"), (4.9, "104.9", "4.9")],
+)
+def test_an_end_read_between_1_and_8_um_off_is_off_too(
+    offset_um: float,
+    read: str,
+    distance: str,
+    clock: FakeClock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The bound is the layer's 1 µm tolerance, not "about the 8 µm of session 8".
+    core = ti2_core()
+    core.make_landings_off("ZDrive", offset_um, reads=None)
+    with ti2(core=core) as (_, microscope):
+        with caplog.at_level(logging.WARNING):
+            microscope.require(ZStage).move_to_um(100.0)
+        assert _warnings(caplog) == [
+            f"`z: move_to 100.0 µm`: z ZDrive read {read} µm at its end, {distance} µm "
+            "from its target 100.0 µm, beyond 1 µm" + WARNING_TAIL
+        ]
+
+
+def test_a_read_that_comes_closer_but_is_still_off_does_not_end_the_wait(
+    clock: FakeClock, caplog: pytest.LogCaptureFixture
+) -> None:
+    # 8 µm off, then 3 µm off, then on target: the 3 µm read is not on target.
+    core = ti2_core()
+    with ti2(ti2_profile(safety=_wait(0.5)), core=core) as (_, microscope):
+        with _end_reads(core, [8.0, 3.0, 0.0]), caplog.at_level(logging.INFO):
+            landed = microscope.require(ZStage).move_to_um(100.0)
+        assert landed == 100.0
+        assert clock.sleeps == [POLL_INTERVAL_S] * 2
+        assert _infos(caplog)[-1] == (
+            "`z: move_to 100.0 µm`: z ZDrive read 108.0 µm at its end and 100.0 µm, "
+            "on its target, 0.02 s later ([safety] z_landing_wait_s)"
+        )
+        assert _warnings(caplog) == []
+
+
+def test_a_wait_that_runs_out_returns_the_last_read_and_warns_with_it(
+    clock: FakeClock, caplog: pytest.LogCaptureFixture
+) -> None:
+    # 8, 5, then 3 µm off to the end of the wait: the read returned, and the one the
+    # WARNING names, is the last, which is the nearest to the target.
+    core = ti2_core()
+    with ti2(ti2_profile(safety=_wait(0.5)), core=core) as (_, microscope):
+        offsets = [8.0, 5.0] + [3.0] * 500
+        with _end_reads(core, offsets), caplog.at_level(logging.WARNING):
+            landed = microscope.require(ZStage).move_to_um(100.0)
+        assert landed == 103.0
+        assert _warnings(caplog) == [
+            "`z: move_to 100.0 µm`: z ZDrive read 103.0 µm at its end, 3 µm from its "
+            "target 100.0 µm, beyond 1 µm, and still 0.5 s later" + WARNING_TAIL
+        ]
+
+
+def test_an_end_read_that_is_no_number_is_off_and_warned(
+    clock: FakeClock, caplog: pytest.LogCaptureFixture
+) -> None:
+    # nan compares false against every bound (FM-104): never "on target".
+    core = ti2_core()
+    with ti2(core=core) as (_, microscope):
+        with _end_reads(core, [math.nan]), caplog.at_level(logging.WARNING):
+            landed = microscope.require(ZStage).move_to_um(100.0)
+        assert math.isnan(landed)
+        assert clock.sleeps == []
+        assert _warnings(caplog) == [
+            "`z: move_to 100.0 µm`: z ZDrive read nan µm at its end, nan µm from its "
+            "target 100.0 µm, beyond 1 µm" + WARNING_TAIL
+        ]
+
+
+def test_a_drive_that_reads_no_number_all_through_the_wait_is_waited_for_and_warned(
+    clock: FakeClock, caplog: pytest.LogCaptureFixture
+) -> None:
+    core = ti2_core()
+    with ti2(ti2_profile(safety=_wait(0.5)), core=core) as (_, microscope):
+        with _end_reads(core, [math.nan] * 500), caplog.at_level(logging.WARNING):
+            landed = microscope.require(ZStage).move_to_um(100.0)
+        assert math.isnan(landed)
+        assert 0.5 <= sum(clock.sleeps) < 0.5 + 2 * POLL_INTERVAL_S
+        assert _warnings(caplog) == [
+            "`z: move_to 100.0 µm`: z ZDrive read nan µm at its end, nan µm from its "
+            "target 100.0 µm, beyond 1 µm, and still 0.5 s later" + WARNING_TAIL
+        ]
+
+
+def test_a_late_landing_is_never_logged_as_no_time_on_a_coarse_clock(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Windows' monotonic ticks every 15.625 ms below Python 3.13: the one poll of
+    # 10 ms that the read again took can measure as 0.00 s (FM-197).
+    coarse = FakeClock(tick_s=0.015625)
+    monkeypatch.setattr(safety, "time", coarse)
+    core = ti2_core()
+    core.make_landings_off("ZDrive", OFF_UM, reads=1)
+    with ti2(ti2_profile(safety=_wait(2.0)), core=core) as (_, microscope):
+        with caplog.at_level(logging.INFO):
+            assert microscope.require(ZStage).move_to_um(100.0) == 100.0
+        assert coarse.sleeps == [POLL_INTERVAL_S]
+        assert _infos(caplog)[-1] == (
+            "`z: move_to 100.0 µm`: z ZDrive read 108.0 µm at its end and 100.0 µm, "
+            "on its target, 0.01 s later ([safety] z_landing_wait_s)"
+        )
 
 
 # --- an intermediate segment ---------------------------------------------------------
@@ -431,8 +572,10 @@ def test_a_stop_during_the_wait_ends_it_and_the_next_segment_is_not_sent(
                 del core.getPosition
         assert _z_sets(core) == ["setPosition('ZDrive', 75.0)"]
         assert len(reads) == 2
+    # The profile declares that the drive refuses its stop, so the text never says
+    # it was stopped (FM-117).
     assert stopped.value.detail == (
-        "segment 1 of 2: it was stopped while its end read was read again, 8 µm from "
+        f"segment 1 of 2: {STOP_DECLARED}; its end read, read again, lay 8 µm from "
         "its target; the profile cuts a move into segments of at most 100 µm "
         "([safety] max_z_segment_um), and the segments after it were not sent"
     )
@@ -471,9 +614,39 @@ def test_a_stop_during_the_wait_of_a_move_sent_whole_is_a_stop_too(
             del core.getPosition
         assert len(reads) == 3
     assert stopped.value.detail == (
-        "it was stopped while its end read was read again, 8 µm from its target"
+        f"{STOP_DECLARED}; its end read, read again, lay 8 µm from its target"
     )
     assert stop_notes(stopped.value) == ()
+
+
+def test_a_stop_the_drive_accepts_during_the_wait_says_it_was_stopped(
+    clock: FakeClock,
+) -> None:
+    # No refusal declared: the stop reached the drive, and the text says so.
+    core = ti2_core()
+    core.make_landings_off("ZDrive", OFF_UM, reads=None)
+    with ti2(ti2_profile(safety=_wait(0.5)), core=core) as (_, microscope):
+        z = microscope.require(ZStage)
+        reads: list[float] = []
+        real = core.getPosition
+
+        def stopping(label: str | None = None) -> float:
+            value = real(label)
+            reads.append(value)
+            if len(reads) == 3:
+                z.stop()
+            return value
+
+        core.getPosition = stopping  # type: ignore[method-assign]
+        try:
+            with pytest.raises(MotionStoppedError) as stopped:
+                z.move_to_um(100.0)
+        finally:
+            del core.getPosition
+        assert len(reads) == 3
+    assert stopped.value.detail == (
+        "it was stopped while its end read was read again, 8 µm from its target"
+    )
 
 
 # --- what is not compared ------------------------------------------------------------
@@ -496,13 +669,28 @@ def test_a_dry_run_reads_nothing_after_the_move(
         assert _z_sets(core) == []
 
 
-def test_an_xy_move_carries_no_landing(clock: FakeClock) -> None:
-    # XY landed within 0.1 µm at every read of sessions 1 to 8 (m2 §16 D1).
+def test_an_xy_move_carries_no_landing(
+    clock: FakeClock, caplog: pytest.LogCaptureFixture
+) -> None:
+    # XY landed within 0.1 µm at every read of sessions 1 to 8 (m2 §16 D1): the
+    # landing is Z's. An XY read 8 µm off is read once, not waited for, not warned.
     with ti2(ti2_profile(safety=_wait(0.5))) as (core, microscope):
         core.setXYPosition("XYStage", 5.0, 5.0)
         core.log.clear()
-        assert microscope.require(XYStage).move_to_um(100.0, 100.0).x_um == 100.0
+        real = core.getXPosition
+
+        def off_in_x(label: str) -> float:
+            return real(label) + OFF_UM
+
+        core.getXPosition = off_in_x  # type: ignore[method-assign]
+        try:
+            with caplog.at_level(logging.WARNING):
+                moved = microscope.require(XYStage).move_to_um(100.0, 100.0)
+        finally:
+            del core.getXPosition
+        assert moved.x_um == 108.0
         assert clock.sleeps == []
+        assert _warnings(caplog) == []
 
 
 def test_a_step_with_no_landing_returns_its_readback_unchanged() -> None:

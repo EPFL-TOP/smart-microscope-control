@@ -1045,6 +1045,16 @@ def test_make_landings_off_reads_off_for_its_reads_then_the_target() -> None:
         108.0,
         100.0,
     ]
+    # A set that comes while reads are still owed starts the count again, with the
+    # new target: one of the two owed reads was served (58), then 60 is set.
+    core.setPosition("Z", 50.0)
+    assert core.getPosition("Z") == 58.0
+    core.setPosition("Z", 60.0)
+    assert [core.getPosition("Z"), core.getPosition("Z"), core.getPosition("Z")] == [
+        68.0,
+        68.0,
+        60.0,
+    ]
 
 
 def test_make_landings_off_with_no_count_reads_off_until_the_next_set() -> None:

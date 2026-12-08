@@ -9,6 +9,7 @@ switches it off first and leaves it off (FM-88); a turn needs
 from __future__ import annotations
 
 import logging
+import math
 import pickle
 import re
 import weakref
@@ -1776,6 +1777,13 @@ def test_the_turns_lowered_z_is_read_once_still(
         assert offs[0].startswith("`z: move_to 3700.0 µm`: z ZDrive read 3708.0 µm at")
 
 
+#: The line a turn that lowered Z and ended early says (m2 §15.2 D4, FM-88).
+LEFT_LOW = (
+    "objective_turret: Z was lowered to 3700.00 µm for the turn and is left low, away "
+    "from the sample ({}); focus up from there"
+)
+
+
 def test_a_lowered_z_that_cannot_be_read_once_still_refuses_the_turn_with_nothing_turned(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1811,12 +1819,14 @@ def test_a_lowered_z_that_cannot_be_read_once_still_refuses_the_turn_with_nothin
             f"could not be read once still; nothing turned"
         )
         assert core.log == [LOWER]  # the nosepiece was never sent
-        # The settle's WARNING has the cause, and names what it followed.
-        (warning,) = _mm_lines(caplog, logging.WARNING)
+        # The settle's WARNING has the cause, and names what it followed; then the
+        # line that says Z was left low, which a refusal before the turn leaves (FM-88).
+        warning, left_low = _mm_lines(caplog, logging.WARNING)
         assert warning.startswith(
             "objective_turret: Z could not be read after the lowering ("
         )
         assert "ZDrive: no answer" in warning
+        assert left_low == LEFT_LOW.format("Z could not be read once still")
 
 
 def test_a_lowered_z_that_never_stills_refuses_the_turn_with_nothing_turned(
@@ -1855,7 +1865,7 @@ def test_a_lowered_z_that_never_stills_refuses_the_turn_with_nothing_turned(
 
 
 def test_a_halt_while_the_lowered_z_settles_passes_as_a_halt_and_nothing_turned(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     fake_clock(monkeypatch)
     with ti2(_lowering(), core=_from(4195.0)) as (core, microscope):
@@ -1877,13 +1887,90 @@ def test_a_halt_while_the_lowered_z_settles_passes_as_a_halt_and_nothing_turned(
         core.setPosition = set_position  # type: ignore[method-assign]
         core.getPosition = halting  # type: ignore[method-assign]
         try:
-            with pytest.raises(MicroscopeHaltedError):
+            with caplog.at_level(logging.WARNING), pytest.raises(MicroscopeHaltedError):
                 microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
         finally:
             del core.setPosition, core.getPosition
             microscope.resume()
         assert core.log[:1] == [LOWER]
         assert TURN_40 not in core.log
+        # Z is low and the autofocus is off: the halt says where Z was left (FM-88).
+        assert LEFT_LOW.format("the stand was halted") in _mm_lines(
+            caplog, logging.WARNING
+        )
+
+
+def test_a_lowered_z_that_reads_no_number_refuses_the_turn_with_nothing_turned(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A NaN counts as still in the settle (|nan - anchor| > 0.5 is False), so the
+    # settle returns it as a read; a step measured from it could not be checked
+    # against its band, and the turret would have been sent (FM-104).
+    fake_clock(monkeypatch)
+    with ti2(_lowering(), core=_from(4195.0)) as (core, microscope):
+        real = core.getPosition
+        real_set = core.setPosition
+        lowered = [False]
+
+        def set_position(label: str, z_um: float) -> None:
+            real_set(label, z_um)
+            lowered[0] = True
+
+        def no_number_after_the_lowering(label: str | None = None) -> float:
+            return math.nan if lowered[0] else real(label)
+
+        core.setPosition = set_position  # type: ignore[method-assign]
+        core.getPosition = no_number_after_the_lowering  # type: ignore[method-assign]
+        try:
+            with caplog.at_level(logging.WARNING), pytest.raises(HardwareError) as no:
+                microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        finally:
+            del core.setPosition, core.getPosition
+        assert str(no.value) == (
+            f"objective_turret: not turned to {FORTY!r}: Z, lowered to 3700.00 µm, "
+            f"could not be read once still; nothing turned"
+        )
+        assert core.log == [LOWER]  # the nosepiece was never sent
+        assert _mm_lines(caplog, logging.WARNING)[-2:] == [
+            "objective_turret: Z read no number (nan µm) after the lowering",
+            LEFT_LOW.format("Z could not be read once still"),
+        ]
+
+
+def test_a_ctrl_c_while_the_lowered_z_settles_says_z_is_left_low(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The settle after the lowering is new with m2 §16 D6: Z is already low, the
+    # autofocus is off, and nothing before said where Z was left (FM-88).
+    fake_clock(monkeypatch)
+    with ti2(_lowering(), core=_from(4195.0)) as (core, microscope):
+        real = core.getPosition
+        real_set = core.setPosition
+        lowered = [False]
+        reads_after = [0]
+
+        def set_position(label: str, z_um: float) -> None:
+            real_set(label, z_um)
+            lowered[0] = True
+
+        def interrupted_in_the_settle(label: str | None = None) -> float:
+            if lowered[0]:
+                reads_after[0] += 1
+                if reads_after[0] > 1:  # the move's own end read answers
+                    raise KeyboardInterrupt
+            return real(label)
+
+        core.setPosition = set_position  # type: ignore[method-assign]
+        core.getPosition = interrupted_in_the_settle  # type: ignore[method-assign]
+        try:
+            with caplog.at_level(logging.WARNING), pytest.raises(KeyboardInterrupt):
+                microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        finally:
+            del core.setPosition, core.getPosition
+        assert core.log == [LOWER]  # the nosepiece was never sent
+        assert _mm_lines(caplog, logging.WARNING) == [
+            LEFT_LOW.format("KeyboardInterrupt")
+        ]
 
 
 def test_a_step_read_short_brings_z_back_by_the_bands_far_edge_and_warns(

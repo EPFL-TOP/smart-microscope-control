@@ -174,6 +174,14 @@ def test_turn_z_step_um_refuses_a_bad_band(bands: dict[str, Any], message: str) 
     assert message in _refusal(**DECREASING, turn_z_step_um=bands)
 
 
+def test_turn_z_step_um_refuses_an_objective_that_names_no_table() -> None:
+    # A number where the table of targets goes: pydantic's own refusal, naming the
+    # key, never a bare AttributeError out of the before-validator.
+    message = _refusal(**DECREASING, turn_z_step_um={TEN: 5})
+    assert f"turn_z_step_um.{TEN}" in message
+    assert "Input should be a valid dictionary" in message
+
+
 def test_turn_z_step_um_refuses_a_band_of_three_numbers() -> None:
     assert "Tuple should have at most 2 items" in _refusal(
         **DECREASING, turn_z_step_um={TEN: {FORTY: [-47.6, -47.5, -47.3]}}

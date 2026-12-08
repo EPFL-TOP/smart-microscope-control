@@ -1322,6 +1322,14 @@ class Executor:
                 time.sleep(POLL_INTERVAL_S)
                 self._refuse_if_halted(halt_mark)
                 if self._generation(motion.device) != generation:
+                    # A declared refusal never says "it was stopped" (FM-117): the
+                    # drive may still be on its way to the target it is being read for.
+                    if motion.stop_refused:
+                        raise MotionStoppedError(
+                            motion.name,
+                            f"{_STOPPED_DECLARED}; its end read, read again, lay "
+                            f"{distance:.3g} µm from its target",
+                        )
                     raise MotionStoppedError(
                         motion.name,
                         f"it was stopped while its end read was read again, "
@@ -1339,7 +1347,9 @@ class Executor:
                         motion.name,
                         _coords(first),
                         _coords(where),
-                        time.monotonic() - started,
+                        # A read that was repeated is a wait of at least one poll,
+                        # whatever a coarse clock measured (FM-197).
+                        max(time.monotonic() - started, POLL_INTERVAL_S),
                     )
                     return read
         if landing.say_off:
