@@ -69,6 +69,7 @@ from smc.ui.controller import (
     PageServerError,
     PageStatus,
     PlanCalibration,
+    PlanLayer,
     PlatePage,
     PlateView,
     ResultCard,
@@ -240,6 +241,7 @@ __all__ = [
     "card_text",
     "next_step_text",
     "plate_drawing",
+    "progress_imaged",
     "serve",
 ]
 
@@ -800,6 +802,36 @@ def _layer_shape(shape: FieldShape | None, fov_um: tuple[float, float]) -> Field
     if shape is not None:
         return shape
     return FieldShape(width_um=fov_um[0], height_um=fov_um[1], angle_deg=0.0)
+
+
+def progress_imaged(
+    plan: PlanLayer | None, status: PageStatus
+) -> tuple[MapField, ...] | None:
+    """The fields a running scan has imaged, from its progress: the bench's rule of m5 §17.10.2, shared with the tool (§30.8 D17).
+
+    ``None`` while no scan runs: the drawing's own layer (the record's frames) stands. Else
+    the plan's first ``done`` fields with the plan's camera and no frame. The scan visits the
+    plan's fields in the plan's order (measured: the reports' names are the plan's), so the
+    first ``done`` are the ones with a frame, a failed field counted as visited. A continued
+    scan's ``done`` counts the checkpoint's fields (the controller adds them back), so the
+    marks start from them. A **dry run** takes no frame, whatever the progress says, so it
+    marks none; nor does a report of another plugin, or a plan whose fields are not drawn
+    (past ``MAP_FIELDS_UP_TO``, FM-140). It reads its two arguments only (FM-145).
+    """
+    if status.running != "scan":
+        return None
+    if plan is None:
+        return ()
+    progress = status.progress
+    done = (
+        min(max(progress.done, 0), len(plan.fields))
+        if progress is not None and progress.plugin == "scan" and not status.dry_run
+        else 0
+    )
+    # A field drawn from the progress has no frame to show yet (D13): a click on it selects
+    # as on its well.
+    shape = _layer_shape(plan.field_shape, plan.fov_um)
+    return tuple(MapField(x_um, y_um, shape) for x_um, y_um in plan.fields[:done])
 
 
 def plate_drawing(
@@ -5425,28 +5457,15 @@ class PlatePageView:
         earlier scan, drawn by the last redraw, is cleared here. A ``done`` below what was drawn
         is a new run and is drawn from its start. It reads the status and the last view only
         (FM-145); with no scan running ``refresh()`` draws the record, and the end of the run
-        calls it.
+        calls it. The rule is ``progress_imaged``, which the operator's tool shares (§30.8 D17).
         """
-        if status.running != "scan":
-            return
         view = self._view
         plan = None if view is None else view.plan
-        fields = () if plan is None else plan.fields
-        progress = status.progress
-        done = (
-            min(max(progress.done, 0), len(fields))
-            if progress is not None and progress.plugin == "scan" and not status.dry_run
-            else 0
-        )
-        if done == self._imaged_drawn or plan is None:
+        fields = progress_imaged(plan, status)
+        if fields is None or plan is None or len(fields) == self._imaged_drawn:
             return
-        self._imaged_drawn = done
-        # The plan's fields with the plan's camera and no frame (D13): a field drawn from the
-        # progress has no frame to show yet, and a click on it selects as on its well.
-        shape = _layer_shape(plan.field_shape, plan.fov_um)
-        self._imaged_fields = tuple(
-            MapField(x_um, y_um, shape) for x_um, y_um in fields[:done]
-        )
+        self._imaged_drawn = len(fields)
+        self._imaged_fields = fields
         self.plate_map.draw_imaged(self._imaged_fields)
 
     def _draw_wells_scan_buttons(self) -> None:

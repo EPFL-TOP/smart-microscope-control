@@ -317,6 +317,7 @@ __all__ = [
     "walls_card_lines",
     "walls_centres_problem",
     "walls_square_wells",
+    "well_under",
     "wells_from_line",
     "wells_known_lines",
     "wells_text",
@@ -1706,8 +1707,25 @@ def stage_label(
     0.19 ms over the 1536 wells of the largest plate. The first well in the view's order
     that contains the point wins; wells do not overlap.
     """
-    if xy_um is None or pose.kind == "unplaced":
+    well = well_under(wells, pose, xy_um)
+    if well is None:
         return ""
+    note = {"estimated": " (estimated)", "seed": " (rotation assumed)"}
+    return f"over {well}{note.get(pose.kind, '')}"
+
+
+def well_under(
+    wells: Sequence[WellView], pose: MapPose, xy_um: tuple[float, float] | None
+) -> str | None:
+    """The name of the well whose outline holds the point, by ``stage_label``'s rule (m5 §30.8 D18).
+
+    ``None`` when there is no position (a closed stand), when the map is *unplaced* (a name
+    would be a coincidence of the drawing), or when the point is on no well. The operator's
+    tool frames its zoom on this well, so the zoom and the cross's label name the same well:
+    one rule, read once per tick (FM-145).
+    """
+    if xy_um is None or pose.kind == "unplaced":
+        return None
     x_um, y_um = xy_um
     for well in wells:
         geometry = WellGeometry(
@@ -1718,9 +1736,8 @@ def stage_label(
             rotation_deg=well.rotation_deg,
         )
         if geometry.contains(x_um, y_um):
-            note = {"estimated": " (estimated)", "seed": " (rotation assumed)"}
-            return f"over {well.well}{note.get(pose.kind, '')}"
-    return ""
+            return well.well
+    return None
 
 
 def plan_title(plan: PlanLayer | None, *, drawn_up_to: int = MAP_FIELDS_UP_TO) -> str:

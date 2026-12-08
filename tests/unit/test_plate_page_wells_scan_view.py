@@ -58,7 +58,7 @@ from smc.plugins.slots import (
 )
 from smc.run import ReadRecord, RunDocument, StageRecord, StageStatus, write_stage
 from smc.testing import FakeCore
-from smc.ui.controller import NOT_CONNECTED, ChainStatus, PlatePage
+from smc.ui.controller import NOT_CONNECTED, ChainStatus, PlanLayer, PlatePage
 from smc.ui.guide import (
     DRY_RUN_NO_FRAME,
     LAY_OUT_FIRST,
@@ -78,7 +78,13 @@ from smc.ui.guide import (
     checkpoint_note,
     plain_default,
 )
-from smc.ui.plate_page import PlatePageView, TextPane, posix_quoting_note
+from smc.ui.plate_drawing import FieldShape
+from smc.ui.plate_page import (
+    PlatePageView,
+    TextPane,
+    posix_quoting_note,
+    progress_imaged,
+)
 
 pytestmark = [
     pytest.mark.filterwarnings(
@@ -1806,6 +1812,71 @@ def test_a_dry_run_scan_marks_no_field_while_it_runs(
     assert view.imaged_source.data["x"] == []
     StubScan.release.set()
     assert dry.join(BOUND_S)
+
+
+_PLAN = PlanLayer(
+    count=4,
+    wells=1,
+    fov_um=(100.0, 80.0),
+    fields=((0.0, 0.0), (100.0, 0.0), (200.0, 0.0), (300.0, 0.0)),
+    field_shape=FieldShape(width_um=110.0, height_um=90.0, angle_deg=2.0),
+)
+
+
+def _scan_status(
+    page: PlatePage,
+    *,
+    running: str | None = "scan",
+    done: int | None = None,
+    plugin: str = "scan",
+    dry_run: bool = False,
+) -> Any:
+    progress = None if done is None else Progress(plugin, done, 4, "B2_0000")
+    return dataclasses.replace(
+        page.status(), running=running, progress=progress, dry_run=dry_run
+    )
+
+
+def test_progress_imaged_is_none_while_no_scan_runs(page: PlatePage) -> None:
+    # The drawing's own layer (the record's frames) stands while no scan runs (§30.8 D17).
+    assert progress_imaged(_PLAN, _scan_status(page, running=None, done=2)) is None
+    assert progress_imaged(_PLAN, _scan_status(page, running="live", done=2)) is None
+    assert progress_imaged(None, _scan_status(page, running=None)) is None
+
+
+def test_progress_imaged_is_the_plans_first_done_fields_and_none_in_a_dry_run(
+    page: PlatePage,
+) -> None:
+    fields = progress_imaged(_PLAN, _scan_status(page, done=3))
+    assert fields is not None
+    assert [(f.x_um, f.y_um) for f in fields] == [
+        (0.0, 0.0),
+        (100.0, 0.0),
+        (200.0, 0.0),
+    ]
+    # The plan's camera, and no frame: a field drawn from the progress has none yet.
+    assert {f.shape for f in fields} == {_PLAN.field_shape}
+    assert {f.frame for f in fields} == {None}
+    # Bounded by the plan, and a negative done is none.
+    assert len(progress_imaged(_PLAN, _scan_status(page, done=9)) or ()) == 4
+    assert progress_imaged(_PLAN, _scan_status(page, done=-1)) == ()
+    # A dry run takes no frame, before the first report nothing, another plugin's nothing.
+    assert progress_imaged(_PLAN, _scan_status(page, done=3, dry_run=True)) == ()
+    assert progress_imaged(_PLAN, _scan_status(page, done=None)) == ()
+    assert progress_imaged(_PLAN, _scan_status(page, done=3, plugin="timing")) == ()
+    # A plan without a camera's rectangle draws the plan's box, unturned.
+    bare = dataclasses.replace(_PLAN, field_shape=None)
+    shapes = {f.shape for f in progress_imaged(bare, _scan_status(page, done=1)) or ()}
+    assert shapes == {FieldShape(width_um=100.0, height_um=80.0, angle_deg=0.0)}
+
+
+def test_progress_imaged_marks_nothing_for_a_plan_whose_fields_are_not_drawn(
+    page: PlatePage,
+) -> None:
+    # Past MAP_FIELDS_UP_TO the plan holds no fields (FM-140): nothing is marked.
+    undrawn = dataclasses.replace(_PLAN, count=6000, fields=())
+    assert progress_imaged(undrawn, _scan_status(page, done=3000)) == ()
+    assert progress_imaged(None, _scan_status(page, done=3)) == ()
 
 
 def test_the_bar_never_holds_a_value_above_its_maximum_nor_a_maximum_below_one(

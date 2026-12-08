@@ -88,6 +88,8 @@ SCALE_BAR_BACKGROUND_ALPHA = 0.6
 #: the stylesheet names both, and a test reads both from here.
 _ENLARGED_CLASS = "smc-image-enlarged"
 _BOX_CLASS = "smc-image-box"
+#: The class the root carries when its box follows the window's height (m5 §30.8 D14).
+_FIT_CLASS = "smc-image-fit"
 
 #: The enlarged view (D3): the root over the whole window, the figure's box taking what the
 #: bar above it and the controls below it leave. Measured on Panel 1.11.1 (m5 §24.1): a height
@@ -114,6 +116,23 @@ _ENLARGED_CSS = f"""
   min-height: 200px;
 }}
 """
+
+
+def _fit_css(below_px: int, min_px: int) -> str:
+    """The box as high as the window leaves under the page's rows above it, never below ``min_px`` (m5 §30.8.1, D14).
+
+    Measured in Chromium on Panel 1.11.2: without ``flex: 0 0 auto`` the column's flex rule
+    kept the box at its fixed height and the rule did not take. Not while enlarged: the
+    overlay's own rule above sizes the box then.
+    """
+    return (
+        f":host(.{_FIT_CLASS}:not(.{_ENLARGED_CLASS})) .{_BOX_CLASS} {{\n"
+        "  flex: 0 0 auto;\n"
+        f"  height: calc(100vh - {below_px}px) !important;\n"
+        f"  min-height: {min_px}px;\n"
+        "}\n"
+    )
+
 
 _EMPTY_FRAME: dict[str, list[Any]] = {"image": [], "dw": [], "dh": []}
 _EMPTY_BOXES: dict[str, list[Any]] = {
@@ -142,17 +161,31 @@ class ImageView:
     enlarge_toggle: pn.widgets.Toggle
 
     def __init__(
-        self, *, height_px: int = 360, enlargeable: bool = False, title: str = ""
+        self,
+        *,
+        height_px: int = 360,
+        enlargeable: bool = False,
+        title: str = "",
+        fit_window_below_px: int | None = None,
     ) -> None:
         """Build the models, with no frame in them and nothing on a server.
 
         Args:
-            height_px: The height of the figure's box while the view is not enlarged.
+            height_px: The height of the figure's box while the view is not enlarged; with
+                ``fit_window_below_px``, its least height.
             enlargeable: Whether the *Enlarge* toggle is offered. A notebook's cell is
                 the whole of its output: only a page has a window to cover.
             title: The figure's title before the first frame.
+            fit_window_below_px: When given, the box is ``calc(100vh - this)`` high, so
+                that the frame is as large as the window allows and the rows under it stay
+                in the window (the operator's tool, m5 §30.8 D14). ``None``: the fixed
+                ``height_px`` (the bench, a notebook).
         """
         self._height_px = height_px
+        self._fit = fit_window_below_px is not None
+        self._stylesheets = [_ENLARGED_CSS]
+        if fit_window_below_px is not None:
+            self._stylesheets.append(_fit_css(fit_window_below_px, height_px))
         self._root: pn.viewable.Viewable | None = None
         self._callbacks: list[Callable[[bool], None]] = []
         self.source = ColumnDataSource(dict(_EMPTY_FRAME))
@@ -313,9 +346,21 @@ class ImageView:
                 figure_box,
                 *below,
                 sizing_mode="stretch_width",
-                stylesheets=[_ENLARGED_CSS],
+                stylesheets=list(self._stylesheets),
+                css_classes=self._classes(bool(self.enlarge_toggle.value)),
             )
         return self._root
+
+    def _classes(self, enlarged: bool) -> list[str]:
+        """The root's classes: the fit class whenever the view fits the window, the enlarged one while enlarged.
+
+        Kept together: *Reduce* that dropped the fit class would let the box fall back to its
+        least height (m5 §30.8.3).
+        """
+        return [
+            *([_FIT_CLASS] if self._fit else []),
+            *([_ENLARGED_CLASS] if enlarged else []),
+        ]
 
     def _enlarge_changed(self, event: Any) -> None:
         """Set the class and the label, then tell the callbacks (the order D3 and the page rely on)."""
@@ -323,7 +368,7 @@ class ImageView:
         with pn.io.unlocked():
             self.enlarge_toggle.label = REDUCE_LABEL if enlarged else ENLARGE_LABEL
             if self._root is not None:
-                self._root.css_classes = [_ENLARGED_CLASS] if enlarged else []
+                self._root.css_classes = self._classes(enlarged)
         for callback in self._callbacks:
             callback(enlarged)
 
