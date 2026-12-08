@@ -1713,6 +1713,143 @@ well, on the same frames; `smc doctor` prints the replay lines, and a
 profile whose recording is missing is refused at open naming the run as
 typed.
 
+### The Zeiss-like demo stand (`profiles/demo-zeiss.toml`, #867)
+
+`demo` and `demo-sample` behave like the Ti2-E: an autofocus that engages
+and holds (the demo's `DAutoFocus`), one light source. The Zeiss differs
+where the tools were written for the Nikon: Definite Focus 2 holds focus one
+shot at a time (m4 §11), the Colibri lights one LED chosen by wavelength
+(m4 §7.6), and #583 shows tools and the page treating DF2 as PFS. A second
+demo stand, shaped like the Zeiss, lets CI prove that a tool runs on both
+kinds of stand, not only on the Nikon's.
+
+**The stand is the Zeiss's own Python devices over `FakeMTB`, with the demo
+camera** (decided by `/plan 867`, 2026-12-08). Not a new fake autofocus or a
+new fake light source in `smc.testing`: the tools then meet
+`MMFocusStabilizer`, `MTBDefiniteFocus` and `MTBColibri` as they will meet
+them at the Zeiss, and a fake that re-implemented DF2's rules would drift
+from them. The camera is the demo's `DCam`, so that `[sample]` renders the
+synthetic plate over it as on `demo-sample`.
+
+**Measured 2026-12-08** (pymmcore-plus 0.18.1, Python 3.13.0, macOS), on a
+throwaway profile and `.cfg` that are not committed, the fake entered by
+hand with `session.use_api_factory`, `[sample]` installed by hand:
+- A `.cfg` with `Device,DHub,DemoCamera,DHub`, `Device,Camera,DemoCamera,DCam`,
+  `Parent,Camera,DHub` and the ten `#py pyDevice` lines of
+  `zeiss-observer7.cfg` opens as a `UniMMCore` in 0.02 s, 12 devices; the
+  roles are the Zeiss profile's, the condenser by heuristic.
+- `#py Property,Colibri,LED,475nm` after `Property,Core,Initialize,1` leaves
+  the Colibri on `475nm` (its default is `None`, which refuses to light,
+  m4 §7.6). `Property,Camera,OnCameraCCDXSize,1200` and `...YSize,1200` give
+  1200 × 1200 frames; `PixelType` set to `16bit` gives a depth of 16.
+- `engage()` raises `AutofocusUnsupportedError`; `learn_reference()`, a Z
+  move of −2 µm, then `stabilize_now()` bring Z back from 998 to 1000 µm. In
+  dry run, `learn_reference()` returns a reference with `data=""`.
+- The fake's focus starts at 1000 µm (m4 §9.1), and the sample's plane is
+  z = 0: with the focus axis put at 0, a frame over B4 of a centred 24-well
+  plate has a mean of 3000, one at the origin 800. A 1200 × 1200 snap
+  through `StandSampleCamera` takes 0.22 s (a 512 × 512 one on
+  `demo-sample`, 18 ms).
+- `camera-calibration`, `plate-registration` (A1 and D6 given),
+  `scan-plan wells=B2 rows=2 columns=2`, `scan`, `cells detector=blobs`,
+  `density`, `report`, `goto-well well=B3` and `timing` end `done` in under
+  0.4 s each. `plate-finding` at its defaults took 103 s. `timing
+  with_autofocus=true` says `refocus 400 ms is assumed: the autofocus was
+  off, and the plugin does not switch it on: engaging drives Z`: #583's
+  defect, seen on this stand.
+
+```python
+# smc/hardware/profile.py (the profile cannot import smc.testing)
+#: The fake's focus travel (FakeMTB's MTBFocus axis); smc.testing.fake_mtb imports it.
+FAKE_MTB_FOCUS_RANGE_UM = (-14_000.0, 14_000.0)
+
+
+class FakeMtbSection(_Section):
+    #: Where the fake's focus axis starts, in µm; within FAKE_MTB_FOCUS_RANGE_UM.
+    focus_um: float = 1000.0
+```
+
+```python
+# smc/hardware/profile.py, in Profile: declared before ``sample``, which
+# ``_sample_only_on_the_demo`` validates against it.
+fake_mtb: FakeMtbSection | None = None
+```
+
+```python
+# smc/testing/fake_mtb.py
+class FakeMTB:
+    def __init__(self, *, move_s: float = 0.0, focus_um: float = 1000.0) -> None: ...
+
+
+def fake_mtb_session(section: FakeMtbSection) -> AbstractContextManager[FakeMTB]:
+    """A new FakeMTB(focus_um=section.focus_um), served by session.use_api_factory while the block runs."""
+
+
+def fake_mtb_lines(section: FakeMtbSection) -> tuple[str, ...]:
+    """What smc doctor says of the fake: no Zeiss stand is reached, and where the focus starts."""
+```
+
+Rules:
+
+1. **The profile.** `[fake_mtb]` is refused with `[micromanager] config = ""`
+   (the demo configuration has no Python device to serve), and with
+   `[zeiss] mtb_api_dll` or `mtb_runtime_config` set (a profile that names a
+   stand's MTB would then show the fake as that stand). `[sample]` with a
+   `.cfg` is accepted when `[fake_mtb]` is present, and refused otherwise as
+   before; the camera check at install (`require_demo_camera`) is unchanged,
+   so a `.cfg` whose camera is not the demo's is still refused at open.
+   `[replay]` keeps `config = ""` (a Zeiss replay is #865's).
+2. **The open.** `Microscope.open` enters `fake_mtb_session(profile.fake_mtb)`
+   after `_hand_over_mtb_settings` and before `open_core`, since unicore
+   initialises the Python devices, and the first one logs in, while the
+   `.cfg` loads. The facade keeps the block and `close()` exits it after the
+   unload and `detach_callbacks`, in the same `finally`, so that a failed
+   unload or a second Ctrl-C still logs the fake out (FM-49, FM-179). An
+   open that fails exits it once the core is closed. `from_core` never enters
+   one: a test that builds a facade on a core it loaded enters
+   `use_api_factory` itself, as `zeiss_fake_microscope` does. Each open gets
+   a new `FakeMTB`: a Disconnect and a Connect on the page start from the
+   fake's start, as the demo's devices do after a reload.
+3. **One per process.** The MTB session is the process's (m4 §6), so a second
+   open of a `[fake_mtb]` stand, or `zeiss_fake_microscope`, while one is
+   open, is refused by `use_api_factory` with an `MTBSessionError`, before
+   anything is loaded, and the first stand is untouched.
+4. **`smc doctor -p demo-zeiss`** prints `fake_mtb_lines` after the roles, as
+   it prints `sample_lines`, and passes.
+
+**`profiles/demo-zeiss.cfg`** (ASCII, m4 §10): the Zeiss `.cfg`'s ten
+`#py pyDevice` lines and its three `#py Property,Core,...` lines, the PVCAM
+camera replaced by the demo's three lines above, then `Property,Camera,
+OnCameraCCDXSize,1200`, `...YSize,1200`, `Property,Camera,PixelType,16bit` and
+`#py Property,Colibri,LED,475nm` (one of `FakeMTB`'s six, the LED
+`zeiss_fake_microscope` chooses). A test keeps its `#py pyDevice` lines equal
+to `zeiss-observer7.cfg`'s, so the demo follows the stand.
+
+**`profiles/demo-zeiss.toml`**: `[roles.assign]`, `[light_source]` and
+`[safety]` copied from `zeiss-observer7.toml`, plus demo-sample's
+`z_soft_limits_um = [-1000.0, 1000.0]`; `[fake_mtb] focus_um = 0.0` (the
+sample's plane); `[camera] pixel_size_um` for `"Fluar 10x/0.50"` = 1.1 and
+`"Plan-Apochromat 40x/0.95"` = 0.275, the Prime 95B's 11 µm pixels through
+each, labelled assumed until #862 measures them; `[holder]` as
+`demo-sample`'s (the plate centred on the origin, by construction); `[recipe]`
+`map_objective = "Fluar 10x/0.50"`, `scan_objective =
+"Plan-Apochromat 40x/0.95"`; `[sample] plate = "24-well"`, the other keys
+`demo-sample`'s; `[suggest.cells] detector=blobs` and a `[suggest.scan-plan]`
+whose coverage keeps a well's scan at the 40× to at most 25 fields. The
+objective labels are `FakeMTB`'s; the stand's 5× (#882) waits for #862.
+
+**Tests.** The section's refusals and the `[sample]` rule (unit); the open
+and close of `demo-zeiss` leave no MTB session (`use_api_factory` enters
+again after), a failed open too, and a second open while one is open is
+refused with the first untouched; the `demo-zeiss` stand in the contract
+suite (`tests/contracts/conftest.py`), beside `zeiss-fake`; every
+registered tool run on `demo-sample` and on `demo-zeiss`
+(`tests/test_tool_contracts_demo.py`); the recipe's walk on both;
+`smc doctor -p demo-zeiss` passes. A tool that fails on `demo-zeiss` because
+it assumes an autofocus that engages is marked
+`xfail(strict=True, reason="#583: ...")`, so that #583's fix turns it red
+until the mark goes.
+
 ## 9. CLI — `smc/cli.py` (#11)
 
 *Revised 2026-09-30* (plan of #11), after measuring typer 0.27 and
