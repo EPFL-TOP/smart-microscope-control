@@ -54,6 +54,68 @@ MTB no longer holds.
   `smc -v doctor -p zeiss-observer7` logs the DLL and the runtime it loaded
   (`MTB API: <path>`, `MTB .NET runtime: coreclr, <path>`).
 
+### Session 1 (2026-12-08): the reinstalled PC and the stand as MTB describes it
+
+From the report #881 (the stand's folder and the guide's notes stay in
+`local/surveys/zeiss-observer7/session1*/`). smc never initialised the stand
+that day: nothing below was read through smc's devices.
+
+| | |
+|---|---|
+| PC | HP Z6 G4 (was an HP Z840) |
+| OS | Windows-11-10.0.26300 (was Windows 10 LTSB 2015) |
+| .NET | Framework 4.8.1 (Release `0x82718`); `Microsoft.NETCore.App` 8.0.24, 8.0.34, 9.0.3, 10.0.14 |
+| VC++ x64 | 14.51 |
+| Python | 3.14.10, from the Python install manager (its default is 3.15.2) |
+| smc checkout | `C:\Tools\smart-microscope-control`, `pip install -e ".[dev,ui,zeiss]"` |
+| pythonnet / pymmcore-plus / pymmcore | 3.2.1 / 0.19.0 / 12.5.1.75.0 |
+| Micro-Manager | `Micro-Manager_2.0.3_20261207` under `C:\Users\<user>\AppData\Local\pymmcore-plus\...`, device API 75; no other install |
+| Vendor software | ZEN, MTB 2011 3.14.10.0 (`MTBService.exe` runs at logon); `pvcam64.dll` 2024-02-22 |
+| PCI | `PVCam PCIe Camera` (1B6B:0001), `MicoIf (CZMI)` (10EE:0303) |
+
+- **The Prime 95B initialises** through `PVCAM` (`Camera-1`) with that
+  Micro-Manager. This was read from `smc -v doctor`: a C++ device that fails
+  its initialise fails the load, and the doctor's list of devices that did not
+  initialise named only the ten MTB devices. No frame was taken.
+- `smc discover`: PVCAM lists `Camera-1` to `Camera-4`; `ZeissCAN29` lists the
+  `ZeissScope` hub, which stays unusable (CAN29 over USB, below).
+- MTB 3.14's configuration lives in
+  `C:\ProgramData\Carl Zeiss\MTB2011\3.14.10.0\` (140 xml files);
+  `Objectives.xml` is under `GeometryData\`.
+- **Remote Desktop.** The owner may drive the PC's console over Remote
+  Desktop from the same room. A file pasted that way arrives with CRLF line
+  endings, so its sha256 differs from the laptop's copy.
+- **OpenSSH Server** has been installed since 2026-12-08 (`sshd` stopped, its
+  firewall rule disabled outside a session). That day's temporary key is
+  still in `administrators_authorized_keys`, until the next visit removes it.
+
+The stand per MTB 3.14's `Active Configuration.xml`. These are **MTB's
+configured names, not what smc reads**. MTB's configuration names an objective
+by catalogue number (`Objective.420140-9901-000`) and shows a `DisplayName`.
+Under MTB 2.12, smc's `Name` read gave `Fluar 10x/0.50` with no `M27`. Every
+label in a checklist or a profile is taken from `smc objective list` and the
+like, at the stand.
+
+| Component | Configured |
+|---|---|
+| Objectives (0-based) | 0 `Fluar 5x/0.25 M27` (**new**), 2 `Fluar 10x/0.50 M27`, 4 `Plan-Apochromat 40x/0.95 Korr M27`; others empty; a motorized correction per objective |
+| Reflector | `38 HE eGFP`, `64 HE mPlum`, `46 HE YFP`, `96 HE BFP`, `91 HE CFP / YFP / mCherry`, none |
+| Sideport | 100% BP, 100% L (the camera, through `CameraAdapter.1xCSU`), 100% R |
+| TL lamp | `Aquila.TL_LEDLamp`, an LED under the `MTBTLHalogenLamp` id |
+| TL shutter | elements `Shutter.Closed` (0) and `Shutter.Open` (1), each with an `<Open>` flag |
+| Condenser | BrightField, PH1, PH2, PH3, none, none |
+| Colibri | LED 385/30, 423/44, 469/38, 508/20, G/Y behind a 2× filter changer (555/30, 590/27), 631/33 |
+| Also | Definite Focus 2, piezo WSB 500 µm, PeCon incubation, RL/TL switch |
+
+Two questions are left for the next visit:
+
+- **The TL shutter's names.** The TL shutter finds *open* by an element whose
+  name is `open` (m4 §7.5). If smc reads `Shutter.Open` there, the device does
+  not initialise and the profile does not open. The guide then has a profile
+  without the TL shutter.
+- **The LED keys.** smc keys the LEDs by the wavelength that MTB reports.
+  Whether that is 469 or 475 for the blue LED is read at the stand.
+
 ## System
 
 | | |

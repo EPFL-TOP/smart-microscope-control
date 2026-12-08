@@ -205,8 +205,12 @@ New findings arrive as *Hardware session report* issues and land here.
 - Stand devices are **not reachable by `ZeissCAN29`**: CAN29 runs over USB
   into `CZCanSrv` (MTB config: `PortType="USB" PortNo="4100"`); COM probing
   returns error 10015 at every baud.
-- Working route: **MTB 2011** (`C:\Program Files\Carl Zeiss\MTB 2011 -
-  2.12.0.7\MTBApi\MTBApi.dll`) via `pythonnet`. Component IDs:
+- Working route: **MTB 2011** via `pythonnet`. Since the PC's reinstall
+  (2026-12-01) it is **MTB 3.14.10.0 on .NET 8**: the profile names
+  `MTB Server Console\MTBApi.dll` and its `MTBService.runtimeconfig.json`,
+  from which pythonnet loads coreclr (#876, #879; .NET Framework fails at
+  `MTBConnection()`). It was MTB 2.12.0.7 (`MTBApi\MTBApi.dll`, .NET
+  Framework) before. Component IDs:
   `MTBStageAxisX/Y`, `MTBFocus`, `MTBPiezoFocusCan`, `MTBFocusStabilizer2`
   (DF2), `MTBFLLEDController` (Colibri), `MTBObjectiveChanger`,
   `MTBReflectorChanger`, `MTBTLShutter`, `MTBTLHalogenLamp`,
@@ -227,16 +231,24 @@ New findings arrive as *Hardware session report* issues and land here.
   light reaches the sensor.
 - Objectives: pos 2 `Fluar 10x/0.50`, pos 4 `Plan-Apochromat 40x/0.95`;
   pixel pitch 1.1 µm at 10×, 0.275 µm at 40×. LEDs 385/430/475/511/567/630.
+  These come from the tracking tool. MTB 3.14's configuration (2026-12-08)
+  adds a `Fluar 5x/0.25` at pos 0 and configures the LEDs as
+  385/423/469/508/G-Y (555, 590)/631. Neither was read through smc yet
+  ([zeiss-observer7.md](zeiss-observer7.md)).
 - Phototoxicity: light must be gated on **every** exit path (end of live,
   start/stop of run, atexit, browser session end); TL field diaphragm is
   manual and lights a whole well.
-- PC: HP Z840, Windows 10 LTSB 2015 (unsupported), Zeiss `MicoIf` FPGA
-  card with proprietary `MicoIfDrv` — replacement risk documented in the
-  tracking tool's `docs/pc_replacement.md`.
+- PC: since 2026-12-01 an HP Z6 G4 with Windows 11 (build 26300), ZEN
+  and MTB 3.14. It was an HP Z840 with Windows 10 LTSB 2015, the setup that
+  the tracking tool's `docs/pc_replacement.md` describes. The Zeiss
+  `MicoIf` FPGA card (proprietary `MicoIfDrv`) is still there.
 - smc profile: [`profiles/zeiss-observer7.toml`](../../profiles/zeiss-observer7.toml)
   and its `.cfg`, the MTB components as unicore Python devices
-  (`smc.hardware.backends.zeiss_mtb`, design [m4](../design/m4-zeiss.md));
-  built and tested on `FakeMTB` only, never loaded at the stand (#27).
+  (`smc.hardware.backends.zeiss_mtb`, design [m4](../design/m4-zeiss.md)).
+  It was loaded at the stand once, at session 1 (2026-12-08, #881). Every
+  MTB device failed at `MTBConnection()` on .NET Framework, which #879 fixes;
+  the PVCAM camera initialised. No MTB device has yet initialised through
+  smc.
 
 ## Viventis LS1 (×2)
 
