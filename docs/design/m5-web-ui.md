@@ -11141,6 +11141,221 @@ changes.
 - It does not read a run document of a real stand: the cut was checked on the layer's template, not on a text a
   stand wrote.
 
+### 28.12 The plate registered at the stand's lowest-magnification objective (#846)
+
+Fixed by #846's plan (design session, 2026-12-07). The owner (2026-12-07): the Ti2-E has a 4×, so the plate could
+be registered there, faster and with a longer arc of each wall in a frame; but the procedure must work on any
+stand, and not every stand has a 4×. Version 5 registers at **the lowest-magnification objective on the turret that
+has a pixel size and a usable kept camera calibration**, unless the profile names one; the map and the operator's
+focus and lock stay at the objective they are at today. Nothing in the recipe names a magnification. `plate-walls`
+needs no change for it (m3 §17.10).
+
+#### 28.12.1 What is known (2026-12-07, planning #846)
+
+On `main` `a136aea`, read in the code, and measured on `demo-sample` where it says so:
+
+- **Version 4 ties three things to `register_objective`**: the turn and the operator's focus and lock
+  (`focus-register`), the run document's camera calibration (`calibrate-register`, checked by
+  `_calibrated_at_register`) and the map (`_map_pairs`, `_focus_map_problem`'s "was scanned at X, not at Y",
+  `_recipe_engage`'s "the turret reads X, not Y"). A registration at another objective than the map's moves only
+  the first two.
+- **`plate-walls` reads the objective in place and the run document's `camera-calibration`** and refuses a
+  calibration of another objective (`check_calibration`); it touches no Z, switches the autofocus off when it is
+  on and records `PlateResult.focus_z_um` only when it did not (m3 §17.9, §29.4). Measured on `demo-sample`, the
+  demo turret's `Objective-2` given 2.5 µm in `[camera.pixel_size_um]` (the 10× reads 1.0 µm, the demo
+  configuration's own size): `camera-calibration` there measured 2.500 µm and kept it, `from_kept=true` reused it,
+  and `plate-walls` from the holder's estimate registered the plate in 24 frames, 0.89 s (m3 §17.10.1).
+- **A turn keeps the operator's plane** (m2 §15 D3): Z goes back to the Z before the turn plus the stand's own
+  step, +8.7 µm from the Ti2-E's 10× to its 4× (session 3, without a plate). A turn switches the autofocus off
+  (FM-12). The layer remembers the offsets seen locked **per objective** for the session (`_seen`, keyed by the
+  objective): measured on `demo-sample`, a lock at the 10×, a turn to `Objective-2` and back, and the layer's
+  engage locks again with no operator action.
+- **The map's `scan-plan` at another objective than the plate's looks for that objective's own calibration**:
+  `plan_calibration` (controller.py) offers `calibrations/position-<n>.json` when `objective != plate.objective`
+  (`calibration_goes_to_a_document`, guide.py), for a plate registered from walls. Without that document the tool
+  falls back to the profile's pixel size, rotation 0, and says so in `assumed` (read in the code): on the Ti2-E,
+  whose camera is turned 178°, every field of the map would be placed wrong. So a registration at another
+  objective needs the map's calibration in that document, as `calibrate-scan` makes the 40×'s.
+- **The plate's positions at another objective are its own, unshifted, when the offsets are not measured**
+  (`plate_for_objective`, m3 §18): a line in `assumed`, never a refusal. The Ti2-E has no `[objectives]` entry
+  today; version 4 already uses the 10×'s plate at the 40× so.
+- **The 40×'s turn ceiling is inert in the recipe already** (`turn_ceiling`, m2 §15 D7): version 4's plate holds
+  no `focus_z_um` (the operator's lock was on when `plate-walls` ran), and a plate of the 4× is not the 40×'s
+  `[focus_plane]` reference. The 40×'s start is checked against the map (`start_plane_on_map`, m3 §21).
+- **The Ti2-E's profile** has a measured pixel size for `1-Plan Fluor 4x` (2.739 µm, session 3), no condenser
+  position for it (a turn there leaves the condenser where it is), no offsets, no `[focus_plane]` entry, and no
+  kept calibration at the 4× (session 8 kept the 10×'s and the 40×'s).
+- **The demo turret has no 4×**: `Nikon 40X Plan Fluor ELWD`, `Nikon 10X S Fluor`, `Objective-2`,
+  `Nikon 20X Plan Fluor ELWD`, `Objective-4`, `Objective-5`; `demo-sample.toml` gives sizes to the 10× and the 40×
+  only.
+
+#### 28.12.2 Decisions
+
+- **D26. Three roles: `register`, `map`, `scan`.** The operator's focus and lock, the map and the map's calibration
+  are the **map objective**'s (today's `register_objective`); the walls are the **registration objective**'s; the
+  scan is the scan objective's. On a stand where the two first are the same objective, version 5 runs the plugins,
+  the turns and the operator's stops of version 4, in the same order.
+- **D27. The registration objective is chosen by a rule, and a profile may name it.** `[recipe]
+  register_objective`, when named, is used as it is ("the profile's [recipe] register_objective"). Otherwise
+  `choose_register_objective` (pure, 28.12.3) takes, among the turret's labels other than the scan objective's
+  whose profile pixel size is **larger** than the map objective's (a lower magnification, by the measured sizes of
+  `[camera.pixel_size_um]`, never by a name), those that are **eligible**, and of them the one whose kept
+  calibration's measured pixel size is the largest (ties: the turret's order). None eligible, or the map objective
+  with no pixel size in the profile: the map objective. Eligible:
+  - a **usable kept camera calibration** at that label (D28);
+  - a field that does not hold a whole well of the plate chosen: `max(fov_of(kept matrix, kept shape))` under the
+    well's diameter (`useq.WellPlate.from_str(plate).well_size[0] × 1000`), `check_frame`'s own test, so that the
+    rule never chooses an objective `plate-walls` would refuse. No plate chosen yet: not tested.
+  - Not chosen: *the lowest magnification by the label's name* ("4x"): the owner's "nothing names a
+    magnification"; a label is a turret's text, the pixel size a measurement.
+  - Not chosen: *any objective with a pixel size, the calibration measured by the recipe*: a measurement at the 4×
+    needs a field an expert chooses (m3 §30), and a stand whose 4× was never calibrated would stop at the first run.
+    The kept calibration is the gate: until an expert keeps one at the 4×, the Ti2-E registers at the 10×.
+- **D28. "Usable" is what `from_kept` would accept before its check on the plate** (m3 §30.5 steps 1 to 3): the
+  record reads (`read_kept`, no `KeptError`), validates as a `CameraCalibration` of that objective, is of the
+  camera's frame shape and is no older than `[kept] camera_calibration_max_age_days`. Each refusal is a short
+  reason the choice names (D30). The check on the plate is not run here: it moves the stage.
+- **D29. The profile.** `[recipe]` gains `map_objective`; `register_objective` becomes the override. A profile
+  written before version 5 (`register_objective` and `scan_objective`, no `map_objective`) runs as version 4: its
+  map objective is its `register_objective`, and naming it is an override. `nikon-ti2.toml` and `demo-sample.toml`
+  name `map_objective` and `scan_objective` and no `register_objective`. Validation: no blank label;
+  `scan_objective` named if and only if one of the two others is; the scan objective differs from both;
+  `register_objective` equal to `map_objective` is allowed (an expert's way to keep version 4's registration).
+- **D30. The choice is said where the turret turns for it.** The `Turn("register")`'s outcome line ends with the
+  choice's `why`: `the lowest magnification with a usable kept camera calibration (2.739 µm per pixel)`; `the
+  map's objective: 1-Plan Fluor 4x: no camera calibration is kept there`; `the profile's [recipe]
+  register_objective`. The register step's title names the objective: `The plate registered at <register>`.
+- **D31. Version 5 of `PLATE_TO_NIS`, sixteen steps**: `stand`, `plate-on`, `map-objective` (`Turn("map")`),
+  `focus-map` (`GoTo`, the ask), `calibrate-map` (`camera-calibration` from kept into the objective's document,
+  skipped when the registration objective is the map's), `register-objective` (`Turn("register")`),
+  `calibrate-register` (unchanged: from kept into the run document, `rerun_unless_closed`), `register`
+  (`plate-walls`), `map` (`Turn("map")`, `GoTo`, `Engage`, the `scan-plan` at the map objective, the scan),
+  `scan-objective`, `focus-scan`, `calibrate-scan`, `lay-out`, `scan`, `results`, `export`.
+  - The map's calibration is made **before** the turn to the registration objective, at the operator's focus in
+    the first well clicked, where `calibrate-register` checks today's on the plate.
+  - `map` turns back first: a restart of `map` (D20) after anything that left another objective in place turns to
+    the map objective, then goes to the first well and locks. A turn in place does nothing (§28.3).
+  - The first ask confirms every turn (FM-14) and names them: `the recipe then turns to <map> and later to <scan>`
+    when the two first are one objective (version 4's words), `the recipe then turns to <map>, to <register> to
+    register the plate, back to <map> and later to <scan>` otherwise.
+  - Not chosen: *register first, then the focus at the map objective*: the walls need a focus, so the operator
+    would focus twice, once at each objective; and the turn carries the operator's plane to the registration
+    objective (28.12.1), whose depth of field is the larger.
+- **D32. A `Run` may be skipped by the facts.** `Run.skip_when: Callable[[RecipeFacts], str | None] | None`: a
+  text, and the action ends `done` with `<tool title>: not needed: <text>`, nothing run, nothing prepared; `None`,
+  and it runs. Only `calibrate-map`'s `Run` has one: `not needed: the plate is registered at <map>, whose
+  calibration the registration measures`. `calibrate-map`'s check is `None` when the two objectives are one, else
+  the map objective's document as `calibrate-scan`'s check reads the scan objective's.
+  - Not chosen: *a step-level condition*: `next_position` and the timeline's summary would have a step with no
+    events to read; an action that ends `done` is what every reader already reads.
+  - Not chosen: *a second recipe for stands with a lower objective*: the choice is the stand's state (a kept
+    calibration), not its kind, and a profile would have to say which recipe runs.
+- **D33. The registration objective and the autofocus.** No autofocus is used there: the turn switched it off
+  (FM-12), and `plate-walls` finds it off, so the plate records its Z (`focus_z_um`) under the registration
+  objective. The operator's lock is the map objective's, taken again by `map`'s `Engage` at the offset the layer
+  saw locked there (28.12.1). Whether a stand's autofocus works at its lowest objective is not asked.
+- **D34. A dry run registers at the map objective.** A dry run turns no turret (§28.10's `_in_place`), and
+  `plate-registration` measures nothing; the facts' registration objective is the map's, and the turn's line says
+  `a dry run registers at the map's objective: it turns no turret`. The dry run ends after `map`, as before.
+- **D35. What a stand needs before its lower objective is used** (the issue's last criterion). The rule waits for
+  the first; the others are said here and checked at the stand:
+  1. **A camera calibration at that objective, kept**: `smc run camera-calibration` there, on a field with cells
+     or texture an expert chooses (m3 §30); the Ti2-E's 4× was measured at a 900 µm step in session 3 (residual
+     0.894 µm) and not kept since. Without it, D27 chooses the map objective.
+  2. **A pixel size in `[camera.pixel_size_um]`**: the Ti2-E has the 4×'s (2.739 µm).
+  3. **The condenser's position for it** in `[condenser] for_objective`: the Ti2-E names none for the 4×, so a turn
+     there leaves the condenser at the 10×'s `2-Ph1`. Not a gate of the rule (a stand may have no condenser); the
+     owner reads the 4×'s position at the stand and writes it before the first registration there.
+  4. **The offsets to the map and the scan objectives** (`objective-offsets`, m3 §20): not measured; without them
+     the map's and the scan's positions are the registration's, with the `assumed` line (as the 10×'s are at the
+     40× today). The map's fields at the 10× are 1.3 mm wide; an offset of tens of µm moves them by that.
+  5. **The autofocus**: not used at that objective (D33). The walls are imaged at the plane the turn carries from
+     the operator's focus at the map objective; whether they are found there is the stand's measure (the 4×'s
+     depth of field, about 33 µm by λ/NA² at NA 0.13, is nominal, not measured).
+- **D36. A timeline of version 4 is another recipe's** (D15, D24).
+
+#### 28.12.3 Interface
+
+`smc/hardware/profile.py`:
+
+```python
+class RecipeSection(_Section):
+    register_objective: str | None = None  # the override (D27, D29)
+    map_objective: str | None = None
+    scan_objective: str | None = None
+
+    @property
+    def map_label(self) -> str | None:
+        """``map_objective``, else ``register_objective`` (D29)."""
+```
+
+`smc/recipes/register_objective.py` (new, pure: `smc.plugins.slots`, `smc.plugins.geometry`, the standard
+library):
+
+```python
+@dataclass(frozen=True, slots=True)
+class ObjectiveCandidate:
+    label: str
+    profile_pixel_size_um: float | None  # [camera.pixel_size_um]; None: no entry
+    kept: CameraCalibration | None  # the usable kept calibration there (D28), else None
+    kept_problem: str | None  # why none is usable; None when ``kept`` is set
+
+
+@dataclass(frozen=True, slots=True)
+class RegisterChoice:
+    label: str
+    why: str  # D30's words
+
+
+def choose_register_objective(
+    candidates: Sequence[ObjectiveCandidate],  # turret order, no scan objective
+    *,
+    map_objective: str,
+    override: str | None,
+    well_diameter_um: float | None,  # None: no plate chosen
+) -> RegisterChoice: ...
+```
+
+`smc/recipes/shape.py`: `ObjectiveRole = Literal["register", "map", "scan"]`; `RecipeFacts` gains
+`map_objective: str | None`, `register_why: str = ""` and `map_calibration_problem: str | None = None`
+(`register_objective` is the chosen one); `Run` gains, last, `skip_when: Callable[[RecipeFacts], str | None] |
+None = None`.
+
+`smc/recipes/plate_to_nis.py`: `version=5`, D31's steps; `ASK_FOCUS_MAP` (version 4's `ASK_FOCUS_REGISTER`, its
+`{register}` now `{map}`) replaces `ASK_FOCUS_REGISTER`; `ASK_PLATE_ON` takes `{turns}` (D31);
+`NO_RECIPE_OBJECTIVES` names `map_objective and scan_objective`; `_map_pairs` uses the map objective.
+
+`smc/ui/session.py`: `_recipe_facts` builds the candidates (D28) when the stand is connected and not in dry run
+(otherwise the override or the map objective, D34) and calls `choose_register_objective`; `_recipe_turn` takes the
+`map` role and ends the register turn's line with the `why`; `_recipe_engage` and `_focus_map_problem` read the map
+objective; `_scan_calibration_problem` becomes `_objective_calibration_problem(label)`, for the map and the scan;
+`_recipe_run` honours `skip_when` before anything else.
+
+#### 28.12.4 Tests
+
+- `tests/unit/test_register_objective.py` (new): each branch of D27 and D30 on candidates built by hand.
+- `tests/unit/test_profile_recipe.py` (edit): D29's validation and `map_label`.
+- `tests/unit/test_recipe_plate_to_nis.py`, `tests/unit/test_recipe_shape.py`, `tests/unit/test_plate_page_recipe.py`
+  (edit): version 5, the sixteen keys, `skip_when`, the facts.
+- `tests/test_recipe_demo.py` (edit): the walk on `demo-sample` as it is (no lower objective: version 4's plugins,
+  turns and stops), and a walk with `Objective-2` at 2.5 µm and its kept calibration (registered there, mapped and
+  scanned at the 10× and the 40×).
+- `tests/test_plate_walls_magnification_demo.py` (new): m3 §17.10.3.
+
+**Failure modes**: FM-12, FM-14, FM-118, FM-124, FM-154, FM-207 (no offset is inferred from the registration's Z),
+FM-223, FM-236.
+
+#### 28.12.5 What this does not do
+
+- It does not measure, keep or check a calibration at the lower objective by itself (D27), name the 4×'s condenser
+  position, or measure the offsets (D35).
+- It does not focus at the registration objective or move Z for the walls (m3 §17.9 D2).
+- It does not change the 40×'s focus or its first plane (#760, #840).
+
+**Not verified (for the owner)**: at the Ti2-E, once a 4× calibration is kept and its condenser position written:
+the registration's time and residual at the 4× against the 10× on the same plate, whether the 4×'s walls are found
+at the plane the turn carries from the operator's focus, and the map's fields at the 10× from a plate of the 4×.
+
 ## 29. The stand session out of the page's controller (#780)
 
 Fixed by #780's plan (design session, 2026-12-04). ADR-0012 (*One process, one stand session*) takes the
