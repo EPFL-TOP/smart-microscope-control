@@ -1,9 +1,12 @@
 """scripts/dev/next_fm_id.py: the next checklist id, across branches."""
 
 import importlib.util
+import json
 import re
+import shutil
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -104,8 +107,9 @@ def test_no_failure_mode_id_is_defined_twice_in_the_checklist(fm) -> None:
     reason="needs the repository's history: mutant.py's scratch copies have no .git (#14)",
 )
 def test_the_script_prints_an_id_beyond_the_checklist_on_disk() -> None:
+    # `--local`: a test of the default suite never reaches GitHub.
     out = subprocess.run(
-        [sys.executable, str(SCRIPT)],
+        [sys.executable, str(SCRIPT), "--local"],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -117,3 +121,485 @@ def test_the_script_prints_an_id_beyond_the_checklist_on_disk() -> None:
     highest = max(int(n) for n in re.findall(r"\bFM-(\d+)\b", on_disk))
     assert out.startswith("FM-")
     assert int(out[3:]) > highest
+
+
+# --- The open pull requests (#891): the next id counts them, and a collision is red
+# before the merge. `FakeGh` stands for `gh`: it answers the calls the script makes and
+# raises for any other, so a call that cannot work (a wrong endpoint, FM-258) fails the
+# test instead of being answered.
+
+CHECKLIST = "docs/design/failure-modes.md"
+RAW_MAIN = ["api", "-H", "Accept: application/vnd.github.raw"]
+
+
+def entry(n: int, tail: str = "") -> str:
+    return f"- **FM-{n} Title of {n}.** What happens.{tail}"
+
+
+def patch_of(adds: Sequence[str] = (), edits: Sequence[int] = ()) -> str:
+    """A GitHub-shaped patch of the checklist: new entries, and old ones edited."""
+    lines = ["@@ -10,3 +10,4 @@", " an unchanged line"]
+    for n in edits:
+        lines += ["-" + entry(n), "+" + entry(n, " More, after a later finding.")]
+    lines += ["+" + a for a in adds]
+    return "\n".join(lines) + "\n"
+
+
+class FakeGh:
+    """``gh`` for the script: ``prs`` maps a number to its head, its files and its runs."""
+
+    def __init__(
+        self, main: str | None, prs: dict | None = None, runs: dict | None = None
+    ):
+        self.main = main
+        self.prs = prs or {}
+        self.runs = runs or {}
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args):
+        args = list(args)
+        self.calls.append(args)
+        if (
+            args[:3] == RAW_MAIN
+            and args[3] == f"repos/{{owner}}/{{repo}}/contents/{CHECKLIST}"
+        ):
+            if self.main is None:
+                raise self.error("HTTP 502")
+            return self.main
+        if args[:2] == ["api", "--paginate"]:
+            path = args[2]
+            if path == "repos/{owner}/{repo}/pulls?state=open&base=main&per_page=100":
+                return json.dumps(
+                    [
+                        {"number": n, "head": {"sha": p["sha"], "ref": p["ref"]}}
+                        for n, p in self.prs.items()
+                    ]
+                )
+            for n, p in self.prs.items():
+                if path == f"repos/{{owner}}/{{repo}}/pulls/{n}/files?per_page=100":
+                    if p.get("error"):
+                        raise self.error(p["error"])
+                    return json.dumps(p["files"])
+        if args[:3] == ["run", "list", "--workflow"]:
+            ref = args[args.index("--branch") + 1]
+            assert args[3] == "fm-ids.yml"
+            return json.dumps(self.runs.get(ref, []))
+        if args[:2] == ["run", "rerun"]:
+            return ""
+        raise AssertionError(f"a call that the script should never make: {args}")
+
+    @staticmethod
+    def error(text: str) -> Exception:
+        # The script's own `GhError`, from the module the `fm` fixture loaded.
+        return sys.modules["next_fm_id_script"].GhError(text)
+
+    def reruns(self) -> list[str]:
+        return [c[2] for c in self.calls if c[:2] == ["run", "rerun"]]
+
+
+def touching(patch: str | None) -> list[dict]:
+    """The `files` of a pull request: an unrelated file, and the checklist if ``patch``."""
+    files = [{"filename": "src/smc/other.py", "patch": "@@ -1 +1 @@\n-a\n+b\n"}]
+    if patch is not None:
+        files.append({"filename": CHECKLIST, "patch": patch})
+    return files
+
+
+def pr(number: int, patch: str | None, **extra) -> dict:
+    return {
+        "sha": f"sha{number}",
+        "ref": f"feat/{number}-x",
+        "files": touching(patch),
+        **extra,
+    }
+
+
+@pytest.fixture(autouse=True)
+def _plain_output(monkeypatch) -> None:
+    # `::error::` is for a run under GitHub Actions; these tests read the plain form
+    # unless they set it.
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+
+
+def test_an_entry_edited_in_a_patch_is_not_a_new_definition(fm) -> None:
+    # The shape of #874's patch: FM-188 edited (removed and added), FM-314 new.
+    patch = patch_of(adds=[entry(314)], edits=[188])
+    assert [int(n) for n in fm._ID.findall(patch)] == [188, 314]
+    assert fm.new_definitions(patch) == [314]
+    assert fm.new_definitions(patch_of(edits=[188, 27])) == []
+
+
+def test_an_id_a_patch_adds_twice_is_listed_twice(fm) -> None:
+    # One removal cancels one addition, no more: an entry copied under the same id is
+    # a collision with itself.
+    assert fm.new_definitions(patch_of(adds=[entry(9), entry(9)])) == [9, 9]
+    # An old entry edited (one removal, one addition) and copied (a second addition):
+    # the copy is the new definition.
+    edited_and_copied = patch_of(adds=[entry(7)], edits=[7])
+    assert fm.new_definitions(edited_and_copied) == [7]
+
+
+def test_collisions_name_who_else_has_the_id(fm) -> None:
+    found = fm.collisions([314, 315, 316], {314, 200}, {872: [315], 900: [999]})
+    assert found == {314: ["main"], 315: ["open PR #872"]}
+    assert fm.collisions([5, 5], set(), {}) == {5: ["this PR, twice"]}
+    assert fm.collisions([], {1}, {2: [1]}) == {}
+
+
+def test_paged_json_is_read_whether_gh_joins_the_pages_or_not(fm) -> None:
+    assert fm._pages('[{"a": 1}, {"a": 2}]') == [{"a": 1}, {"a": 2}]
+    assert fm._pages('[{"a": 1}]\n[{"a": 2}][{"a": 3}]') == [
+        {"a": 1},
+        {"a": 2},
+        {"a": 3},
+    ]
+    assert fm._pages('{"a": 1}') == [{"a": 1}]
+    assert fm._pages("") == []
+    with pytest.raises(fm.GhError):
+        fm._pages("hint: gh event listen")
+
+
+def test_a_branch_that_took_an_id_main_defines_since_is_red(fm, capsys) -> None:
+    # #874 and #872: each took FM-314 from its own branch; the first merged, and the
+    # second's checks were green from before.
+    main = entry(313) + "\n" + entry(314, " Merged from the other PR.") + "\n"
+    gh = FakeGh(main, {872: pr(872, patch_of(adds=[entry(314)]))})
+    assert fm.main(["--check", "872"], gh=gh) == 1
+    out = capsys.readouterr().out
+    assert "FM-314" in out
+    assert "also by main" in out
+    assert "next_fm_id.py" in out
+
+
+def test_an_error_line_is_an_annotation_under_github_actions(
+    fm, capsys, monkeypatch
+) -> None:
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    gh = FakeGh(entry(314), {872: pr(872, patch_of(adds=[entry(314)]))})
+    assert fm.main(["--check", "872"], gh=gh) == 1
+    assert capsys.readouterr().out.startswith("::error::FM-314 is defined by this PR")
+
+
+def test_a_free_id_is_green(fm, capsys) -> None:
+    gh = FakeGh(entry(314), {872: pr(872, patch_of(adds=[entry(315)]))})
+    assert fm.main(["--check", "872"], gh=gh) == 0
+    assert "ok (#872 defines FM-315" in capsys.readouterr().out
+
+
+def test_a_pr_that_edits_an_entry_is_green_without_asking_main(fm) -> None:
+    gh = FakeGh(None, {5: pr(5, patch_of(edits=[188]))})  # main unreadable: never asked
+    assert fm.main(["--check", "5"], gh=gh) == 0
+
+
+def test_a_pr_that_does_not_touch_the_checklist_is_green_without_asking_main(
+    fm,
+) -> None:
+    gh = FakeGh(None, {5: pr(5, None)})
+    assert fm.main(["--check", "5"], gh=gh) == 0
+    assert not any(c[:3] == RAW_MAIN for c in gh.calls)
+
+
+def test_a_check_that_could_not_read_main_is_exit_2_not_a_collision(fm, capsys) -> None:
+    gh = FakeGh(None, {5: pr(5, patch_of(adds=[entry(315)]))})
+    assert fm.main(["--check", "5"], gh=gh) == 2
+    out = capsys.readouterr().out
+    assert "decided nothing" in out
+    assert "re-run" in out
+
+
+def test_a_patch_github_did_not_send_is_exit_2_not_green(fm) -> None:
+    # A very large diff has no `patch`: "no new entry" would be a pass the check never earned.
+    gh = FakeGh(entry(1), {5: pr(5, None)})
+    gh.prs[5]["files"].append({"filename": CHECKLIST})
+    assert fm.main(["--check", "5"], gh=gh) == 2
+
+
+def test_the_pr_itself_not_being_listed_is_exit_2(fm) -> None:
+    class NoSuchPr(FakeGh):
+        def __call__(self, args):
+            if "pulls/9/files" in args[-1]:
+                raise self.error("HTTP 404")
+            return super().__call__(args)
+
+    assert fm.main(["--check", "9"], gh=NoSuchPr(entry(1))) == 2
+
+
+def test_an_unreadable_other_pr_is_a_warning_and_the_check_goes_on(fm, capsys) -> None:
+    gh = FakeGh(
+        entry(314),
+        {
+            5: pr(5, patch_of(adds=[entry(320)])),
+            6: pr(6, None, error="HTTP 500"),
+            7: pr(7, patch_of(adds=[entry(320)])),
+        },
+    )
+    assert fm.main(["--check", "5"], gh=gh) == 1  # PR 7 was read after PR 6 failed
+    out = capsys.readouterr().out
+    assert "open PR #7" in out
+    assert "warning: " in out
+    assert "#6: HTTP 500" in out
+
+
+def test_a_pr_that_has_to_be_skipped_is_never_compared_with_itself(fm) -> None:
+    gh = FakeGh(entry(1), {5: pr(5, patch_of(adds=[entry(315)]))})
+    assert fm.main(["--check", "5"], gh=gh) == 0
+
+
+def test_the_next_id_counts_main_and_the_open_prs(fm, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(fm, "local_texts", lambda: ["- **FM-313 A**\n", entry(314)])
+    main = entry(314) + "\n"
+    with_pr = FakeGh(main, {7: pr(7, patch_of(adds=[entry(316)]))})
+    assert fm.main([], gh=with_pr) == 0
+    assert capsys.readouterr().out.strip() == "FM-317"
+    without_pr = FakeGh(main, {})
+    assert fm.main([], gh=without_pr) == 0
+    assert capsys.readouterr().out.strip() == "FM-315"
+    main_ahead = FakeGh(entry(330) + "\n", {})
+    assert fm.main([], gh=main_ahead) == 0
+    assert capsys.readouterr().out.strip() == "FM-331"
+
+
+def test_no_network_gives_the_local_answer_and_says_so(fm, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(fm, "local_texts", lambda: [entry(314)])
+    assert fm.main([], gh=FakeGh(None, {})) == 0
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "FM-315"
+    assert "GitHub could not be read" in captured.err
+    assert "local answer only" in captured.err
+
+
+def test_gh_that_is_not_installed_is_the_same_note(fm, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(fm, "local_texts", lambda: [entry(314)])
+    monkeypatch.setattr(fm.subprocess, "run", _no_gh)
+    assert fm.main([]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "FM-315"
+    assert "GitHub could not be read" in captured.err
+
+
+def _no_gh(*args, **kwargs):
+    raise FileNotFoundError(2, "No such file or directory: 'gh'")
+
+
+def test_an_open_pr_that_cannot_be_read_is_named_and_the_rest_counted(
+    fm, monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(fm, "local_texts", lambda: [entry(314)])
+    gh = FakeGh(
+        entry(314),
+        {6: pr(6, None, error="HTTP 500"), 7: pr(7, patch_of(adds=[entry(320)]))},
+    )
+    assert fm.main([], gh=gh) == 0
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "FM-321"
+    assert "without #6" in captured.err
+
+
+def test_local_asks_gh_nothing(fm, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(fm, "local_texts", lambda: [entry(314)])
+
+    def boom(args):
+        raise AssertionError(f"--local asked gh: {args}")
+
+    assert fm.main(["--local"], gh=boom) == 0
+    assert capsys.readouterr().out.strip() == "FM-315"
+
+
+def test_recheck_reruns_only_completed_runs_on_the_head_sha_of_prs_that_touch_the_checklist(
+    fm, capsys
+) -> None:
+    runs = {
+        "feat/1-x": [{"databaseId": 11, "headSha": "sha1", "status": "completed"}],
+        "feat/2-x": [{"databaseId": 22, "headSha": "sha2", "status": "in_progress"}],
+        # PR 5: the latest run is on an older head (the branch was pushed again and that
+        # run has not started): it is not the check of this head.
+        "feat/5-x": [{"databaseId": 55, "headSha": "oldsha", "status": "completed"}],
+    }
+    gh = FakeGh(
+        entry(1),
+        {
+            1: pr(1, patch_of(adds=[entry(315)])),
+            2: pr(2, patch_of(adds=[entry(316)])),
+            3: pr(
+                3, patch_of(adds=[entry(317)])
+            ),  # touches the checklist, never had a run
+            4: pr(4, None),  # does not touch it: no `gh run` call at all
+            5: pr(5, patch_of(adds=[entry(318)])),
+        },
+        runs,
+    )
+    assert fm.main(["--recheck"], gh=gh) == 0
+    assert gh.reruns() == ["11"]
+    out = capsys.readouterr().out
+    assert "#2: its check is running" in out
+    assert "#3: no run" in out
+    assert "#5: no run" in out
+    assert not any(c[:2] == ["run", "list"] and "feat/4-x" in c for c in gh.calls)
+
+
+def test_recheck_goes_on_when_one_rerun_fails_and_says_so(fm, capsys) -> None:
+    class RerunRefused(FakeGh):
+        def __call__(self, args):
+            if list(args)[:2] == ["run", "rerun"] and args[2] == "11":
+                self.calls.append(list(args))  # the call was made, and refused
+                raise self.error("HTTP 403: Resource not accessible by integration")
+            return super().__call__(args)
+
+    runs = {
+        "feat/1-x": [{"databaseId": 11, "headSha": "sha1", "status": "completed"}],
+        "feat/2-x": [{"databaseId": 22, "headSha": "sha2", "status": "completed"}],
+    }
+    gh = RerunRefused(
+        entry(1),
+        {1: pr(1, patch_of(adds=[entry(315)])), 2: pr(2, patch_of(adds=[entry(316)]))},
+        runs,
+    )
+    assert fm.main(["--recheck"], gh=gh) == 0
+    assert gh.reruns() == ["11", "22"]
+    out = capsys.readouterr().out
+    assert "#1: its check was not re-run: HTTP 403" in out
+    assert "#2: its check re-run" in out
+
+
+def test_recheck_that_cannot_list_the_prs_is_exit_2(fm) -> None:
+    class Down(FakeGh):
+        def __call__(self, args):
+            raise self.error("HTTP 502")
+
+    assert fm.main(["--recheck"], gh=Down(None)) == 2
+
+
+# --- Two branches that take the same id, with the patches git itself writes.
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.org",
+            "-c",
+            "core.autocrlf=false",
+            *args,
+        ],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    ).stdout
+
+
+def _patch_of_branch(repo: Path, branch: str) -> str:
+    """What GitHub puts in a file's `patch`: the diff against the merge base, from the first `@@`."""
+    diff = _git(repo, "diff", f"main...{branch}", "--", CHECKLIST)
+    return diff[diff.index("@@") :]
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_two_branches_that_take_the_same_id_are_red_through_their_real_patches(
+    fm, tmp_path, capsys
+) -> None:
+    repo = tmp_path / "repo"
+    path = repo / CHECKLIST
+    path.parent.mkdir(parents=True)
+    base = (
+        "## One\n\n" + entry(1) + "\n" + entry(2) + "\n\n"
+        "## Two\n\n" + entry(3) + "\n" + entry(4) + "\n"
+    )
+    _git(repo, "init", "-q", "-b", "main")
+    path.write_text(base, encoding="utf-8", newline="\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "base")
+    # Each session asks for its id from what its branch holds, and puts its entry where
+    # its topic is: two different places, so that git merges them with no conflict.
+    taken = fm.next_id([base])
+    assert taken == "FM-05"
+    for branch, after in (("a", entry(2)), ("b", entry(4))):
+        _git(repo, "switch", "-q", "-c", branch, "main")
+        text = base.replace(
+            after + "\n", after + "\n" + entry(5, f" By {branch}.") + "\n"
+        )
+        path.write_text(text, encoding="utf-8", newline="\n")
+        _git(repo, "commit", "-q", "-a", "-m", f"entry of {branch}")
+        _git(repo, "switch", "-q", "main")
+    gh = FakeGh(
+        base,
+        {
+            1: pr(1, _patch_of_branch(repo, "a")),
+            2: pr(2, _patch_of_branch(repo, "b")),
+        },
+    )
+    # Both are open: each is red for the other's entry.
+    assert fm.main(["--check", "2"], gh=gh) == 1
+    out = capsys.readouterr().out
+    assert "FM-5 is defined by this PR and also by open PR #1" in out
+    assert fm.main(["--check", "1"], gh=gh) == 1
+    assert "also by open PR #2" in capsys.readouterr().out
+    # With the other PR not open (closed, or never pushed): free.
+    del gh.prs[1]
+    assert fm.main(["--check", "2"], gh=gh) == 0
+    # The next id for a third session now counts both (the default run).
+    gh.prs[1] = pr(1, _patch_of_branch(repo, "a"))
+    _git(repo, "merge", "-q", "--no-edit", "a")
+    _git(repo, "merge", "-q", "--no-edit", "b")
+    merged = path.read_text(encoding="utf-8")
+    assert fm.duplicate_ids(merged) == [5]
+    # `main` after the first merge: the second is red from the push-time re-run on.
+    gh.main = base.replace(entry(2) + "\n", entry(2) + "\n" + entry(5, " By a.") + "\n")
+    assert fm.main(["--check", "2"], gh=gh) == 1
+    assert "also by main" in capsys.readouterr().out
+
+
+# --- What the workflows and the skills must say, read as documents.
+
+WORKFLOWS = ROOT / ".github" / "workflows"
+SKILLS = ROOT / ".claude" / "skills"
+
+
+def test_the_check_workflow_runs_the_script_on_the_pr_event() -> None:
+    text = (WORKFLOWS / "fm-ids.yml").read_text(encoding="utf-8")
+    assert "name: failure-mode ids\n" in text
+    assert "    name: failure-mode ids\n" in text
+    for event in ("opened", "synchronize", "reopened"):
+        assert event in text
+    assert "pull_request:" in text
+    assert 'python3 scripts/dev/next_fm_id.py --check "$PR"' in text
+    assert "github.event.pull_request.number" in text
+    assert "GH_REPO: ${{ github.repository }}" in text
+    # It reads through the API, so no `contents: write`, and no run of a PR's own code with a write token.
+    assert "write" not in text
+
+
+def test_the_recheck_workflow_runs_on_pushes_to_main_with_actions_write() -> None:
+    text = (WORKFLOWS / "fm-ids-recheck.yml").read_text(encoding="utf-8")
+    assert "push:" in text
+    assert "branches: [main]" in text
+    assert "actions: write" in text
+    assert "python3 scripts/dev/next_fm_id.py --recheck" in text
+    assert "GH_REPO: ${{ github.repository }}" in text
+    # The re-run targets the workflow the check lives in.
+    import importlib.util as _u
+
+    assert (WORKFLOWS / "fm-ids.yml").is_file()
+    spec = _u.spec_from_file_location("n", SCRIPT)
+    assert spec is not None
+    assert spec.loader is not None
+    module = _u.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.WORKFLOW == "fm-ids.yml"
+
+
+def test_the_skills_take_a_new_id_from_the_script_before_the_pr() -> None:
+    develop = (SKILLS / "develop" / "SKILL.md").read_text(encoding="utf-8")
+    adversarial = (SKILLS / "adversarial-review" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    review = (SKILLS / "review" / "SKILL.md").read_text(encoding="utf-8")
+    assert "scripts/dev/next_fm_id.py" in develop
+    assert "scripts/dev/next_fm_id.py" in adversarial
+    assert "last moment" in develop
+    assert "last moment" in adversarial
+    assert "failure-mode ids" in review
