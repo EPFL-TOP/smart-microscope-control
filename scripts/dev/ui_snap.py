@@ -111,12 +111,18 @@ CHAIN_STATES = ("after-density", "with-route", "results-all", "well-framed", "tu
 SHORT_STATES = ("stand-620", "plate-620")
 GUIDED_STATES = ("wells-laid-out", "wells-timed", "scanned", "scan-focus-map")
 FAILED_STATES = ("stand-failed-620",)
+#: The operator's tool at ``/`` (m5 §30.8 D22, #888), after the bench's seventeen, on a server
+#: of its own that is **not** in dry run (a dry run's scan takes no frame and reports nothing):
+#: the focus screen with the frame enlarged and zoomed by the wheel, then the going screen in
+#: the middle of the map's scan. ``demo-sample`` only (the plain demo has nothing to register).
+TOOL_STATES = ("tool-focus-enlarged", "tool-going-scan")
 STATE_NAMES = (
     *ALONE_STATES,
     *CHAIN_STATES,
     *SHORT_STATES,
     *GUIDED_STATES,
     *FAILED_STATES,
+    *TOOL_STATES,
 )
 REACHABLE_ALONE = len(ALONE_STATES)
 #: The states photographed at ``SHORT_VIEWPORT_HEIGHT_PX``: the viewport goes back after each.
@@ -212,6 +218,31 @@ WHOLE_PLATE_LABEL = "Whole plate"
 #: How far apart two readings of the map's ranges may be and still be called the same, in µm:
 #: a frame of 100 mm is drawn at about a hundred micrometres a pixel. A word in ``summary.txt``.
 SAME_RANGES_UM = 1.0
+#: The operator's tool's words and names (``smc.ui.tool``'s labels, ``smc.ui.tool_page``'s names
+#: and lines, which a test pins these to: this script imports nothing of smc at import). The
+#: tool's states press its own controls by these names (m5 §30.8 D22).
+TOOL_CONNECT = "Connect the stand"
+TOOL_PLATE_ON = "The plate is on: go on"
+TOOL_FOCUSED = "In focus: go on"
+TOOL_LOCK = "Lock the autofocus"
+TOOL_Z_UP_1 = "Z +1"
+TOOL_NO_FRAME_YET = "Press Live to see the cells"
+TOOL_PLATE = "96-well"
+TOOL_WELLS = ("B2", "B3")
+TOOL_BIG_MAP_NAME = "smc-tool-big-map"
+TOOL_WELL_MAP_NAME = "smc-tool-well"
+#: The bound of every wait of the tool's walk that waits for the stand (D22): the map's step took
+#: 64 s at the demo's own stage speed, which a server that is not the tests' keeps.
+TOOL_SCAN_TIMEOUT_S = 240
+#: ``tool-going-scan`` is photographed once the note reads ``scan: n/72`` with ``n`` at least this.
+TOOL_MIN_FIELDS = 10
+#: The tool's server's log, beside the bench's ``server.log``.
+TOOL_SERVER_LOG = "tool-server.log"
+#: What the note says while the map's scan runs (``plate_page.run_text``: ``scan: 12/72 B3_0011``).
+TOOL_SCAN_NOTE = re.compile(r"\bscan: (\d+)/(\d+)")
+#: How far the wheel turns over the enlarged frame: about a zoom of two in Bokeh's wheel zoom,
+#: what one camera pixel to a screen pixel needs at 1280 x 800 (m5 §30.8.1).
+TOOL_WHEEL_DELTA = -500
 #: The last control of the drive bar (m5 §17.12 D15): the *Drive* toggle, the lowest of the bar's
 #: controls (the notes under it may be below the fold). Its name starts ``Drive``; nothing else
 #: button-shaped does.
@@ -458,8 +489,16 @@ def child_env(base: Mapping[str, str], stand_data: Path) -> dict[str, str]:
     return env
 
 
-def server_command(python: str, profile: Path, run_doc: Path, port: int) -> list[str]:
-    """``smc ui plate`` on the guarded profile, always in dry run."""
+def server_command(
+    python: str, profile: Path, run_doc: Path, port: int, *, dry_run: bool = True
+) -> list[str]:
+    """``smc ui plate`` on the guarded profile, in dry run unless told otherwise.
+
+    The bench's states are served in dry run. The operator's tool's are not (m5 §30.8 D22):
+    a dry run's scan takes no frame and reports nothing, so nothing of a scan in progress
+    could be photographed. The profile is the guarded one in both cases (``stand_profile``),
+    so the stage that moves is the simulator's.
+    """
     return [
         python,
         "-m",
@@ -470,7 +509,7 @@ def server_command(python: str, profile: Path, run_doc: Path, port: int) -> list
         str(profile),
         "--run-doc",
         str(run_doc),
-        "--dry-run",
+        *(["--dry-run"] if dry_run else []),
         "--port",
         str(port),
     ]
@@ -507,6 +546,19 @@ def plan_states(
             None if stand == "demo-sample" else NO_SAMPLE_TO_REGISTER,
         )
         for name in GUIDED_STATES
+    ]
+    # The tool's two states run on their own server after the bench's, and register the plate
+    # through the recipe from the sample: ``demo-sample`` only, and nothing of the chain.
+    failed = [
+        *failed,
+        *(
+            StatePlan(
+                name,
+                stand == "demo-sample",
+                None if stand == "demo-sample" else NO_SAMPLE_TO_REGISTER,
+            )
+            for name in TOOL_STATES
+        ),
     ]
     if stand != "demo-sample":
         reason: str | None = (
@@ -839,6 +891,9 @@ class Stand:
     #: which its after-action compares with the ranges *Whole plate* gives back.
     scanned_frame: ScannedFrame | None = None
     map_ranges: tuple[float, float, float, float] | None = None
+    #: The tool's image as ``tool-focus-enlarged`` read it after the wheel (``_TOOL_IMAGE_JS``),
+    #: which its after-action compares with the image two frames later (m5 §30.8 D22).
+    tool_image: dict[str, Any] | None = None
 
     def first_frame(self) -> ScannedFrame:
         """The chain's scan's first frame (``first_frame`` on this stand's run document)."""
@@ -1855,6 +1910,8 @@ def _on_screen(page: Any, state: str | None = None) -> list[str]:
         parts = _results_parts(page)
     elif state == "enlarged":
         parts = _enlarged_parts(page)
+    elif state in TOOL_STATES:
+        parts = _tool_parts(page, state)
     else:
         parts = _frame_parts(page)
     for name, locator in parts:
@@ -1905,6 +1962,8 @@ def _read_page(
     shown = page.locator(".smc-step-shown button")
     if shown.count():
         step: str | None = shown.first.inner_text().strip()
+    elif state in TOOL_STATES:
+        step = "(the tool's page has no step bar)"
     elif page.locator("button.bk-active").filter(has_text="Expert view").count():
         step = "(the expert view)"
     else:
@@ -2024,6 +2083,8 @@ def state_facts(
         return enlarged_facts(readings)
     if name == "well-framed":
         return well_framed_facts(readings)
+    if name in TOOL_STATES:
+        return tool_facts(readings)
     return []
 
 
@@ -2046,7 +2107,7 @@ def clear_outputs(out: Path) -> None:
     for name in STATE_NAMES:
         for path in _outputs(out, name):
             _remove(path)
-    for name in ("summary.txt", "server.log", "chain.log"):
+    for name in ("summary.txt", "server.log", TOOL_SERVER_LOG, "chain.log"):
         _remove(out / name)
 
 
@@ -2085,7 +2146,8 @@ def drive(
         raise PageNotReadyError(_first_line(str(exc))) from exc
 
     records: list[StateRecord] = []
-    remaining = list(plans)
+    # The tool's states are walked on their own server (``drive_tool``), never on the bench's.
+    remaining = [p for p in plans if p.name not in TOOL_STATES]
     while remaining:
         plan = remaining.pop(0)
         if not plan.reachable:
@@ -2132,7 +2194,397 @@ def drive(
             records.append(StateRecord(plan.name, False, reason))
             if isinstance(exc, ChainFailedError) and plan.name == "after-density":
                 later = plan_states(stand_name, results=results, chain_failure=reason)
-                remaining = list(later[len(records) :])
+                # The tool's states are walked on their own server (``drive_tool``).
+                remaining = [
+                    p for p in later[len(records) :] if p.name not in TOOL_STATES
+                ]
+            continue
+        records.append(
+            StateRecord(
+                plan.name,
+                True,
+                None,
+                step,
+                wells,
+                texts,
+                on_screen,
+                state_facts(plan.name, texts, readings),
+            )
+        )
+    return records, errors, warnings[0]
+
+
+# --- the operator's tool (m5 §30.8 D22) --------------------------------------
+
+#: The page points of the named wells on a named map, through BokehJS: the wells' source is the
+#: one with an ``outline`` column, and the frame's scales turn a stage point into canvas pixels.
+#: A well it cannot find is left out of the answer, never guessed.
+_TOOL_WELLS_JS = """([mapName, wells]) => {
+  const out = {};
+  for (const doc of Bokeh.documents) {
+    const map = doc.get_model_by_name(mapName);
+    if (!map) continue;
+    let view = null;
+    try { view = Bokeh.index.get_one(map); } catch (error) { return out; }
+    const rect = view.canvas_view.el.getBoundingClientRect();
+    for (const renderer of map.renderers) {
+      const source = renderer.data_source;
+      if (!source || !source.get_column) continue;
+      const names = source.get_column("name");
+      const outline = source.get_column("outline");
+      if (!names || !outline) continue;
+      const xs = source.get_column("x");
+      const ys = source.get_column("y");
+      for (let i = 0; i < names.length; i++) {
+        if (wells.includes(names[i])) {
+          out[names[i]] = [
+            rect.left + view.frame.x_scale.compute(xs[i]),
+            rect.top + view.frame.y_scale.compute(ys[i]),
+          ];
+        }
+      }
+      return out;
+    }
+  }
+  return out;
+}"""
+
+#: The image figure as the browser draws it: its title, its ranges, the canvas's box, the frame's
+#: inner width in screen pixels, and the frame sent (its width in pixels and ``dw``, its width in
+#: the figure's units). A part it cannot read is left out, never guessed.
+_TOOL_IMAGE_JS = """([imageName]) => {
+  const out = {};
+  for (const doc of Bokeh.documents) {
+    const image = doc.get_model_by_name(imageName);
+    if (!image) continue;
+    out.title = image.title.text;
+    out.x0 = image.x_range.start; out.x1 = image.x_range.end;
+    out.y0 = image.y_range.start; out.y1 = image.y_range.end;
+    try {
+      const view = Bokeh.index.get_one(image);
+      const rect = view.canvas_view.el.getBoundingClientRect();
+      out.left = rect.left; out.top = rect.top;
+      out.width = rect.width; out.height = rect.height;
+      out.inner_width = view.frame.bbox.width;
+    } catch (error) {}
+    for (const renderer of image.renderers) {
+      const source = renderer.data_source;
+      if (!source || !source.get_column) continue;
+      const frames = source.get_column("image");
+      const dws = source.get_column("dw");
+      if (!frames || !dws || !frames.length) continue;
+      const frame = frames[0];
+      if (frame && frame.shape) out.sent_width = frame.shape[frame.shape.length - 1];
+      out.dw = dws[0];
+      break;
+    }
+    return out;
+  }
+  return out;
+}"""
+
+#: Waits until the image figure's title is not ``title`` (a new frame, whose summary is its title).
+_IMAGE_TITLE_NOT_JS = """([imageName, title]) => {
+  for (const doc of Bokeh.documents) {
+    const image = doc.get_model_by_name(imageName);
+    if (image) return image.title.text !== "" && image.title.text !== title;
+  }
+  return false;
+}"""
+
+
+def screen_px_per_camera_px(found: Mapping[str, Any]) -> float | None:
+    """Screen pixels per pixel of the frame sent, from ``_TOOL_IMAGE_JS``'s answer (m5 §30.8 D22).
+
+    The canvas's inner width over the x range's width in the sent frame's pixels: the range
+    is in the figure's units (µm, or pixels when the size is unknown), and the frame sent is
+    ``sent_width`` pixels over ``dw`` of them. Unstrided (the tool sends Live whole while
+    enlarged, D20), a sent pixel is a camera pixel. ``None`` when a part is missing or makes
+    no sense, never a guess.
+    """
+    inner = _number(found.get("inner_width"))
+    x0, x1 = _number(found.get("x0")), _number(found.get("x1"))
+    sent = _number(found.get("sent_width"))
+    dw = _number(found.get("dw"))
+    if inner is None or x0 is None or x1 is None or sent is None or dw is None:
+        return None
+    span = abs(x1 - x0)
+    if span <= 0.0 or sent <= 0.0 or dw <= 0.0 or inner <= 0.0:
+        return None
+    return inner / (span * sent / dw)
+
+
+def _ppc_text(found: Mapping[str, Any]) -> str:
+    """``2.03 (x 120 to 380 of a frame 512 px wide)``, or ``?`` when it cannot be said."""
+    ppc = screen_px_per_camera_px(found)
+    if ppc is None:
+        return "?"
+    x0, x1 = _number(found.get("x0")), _number(found.get("x1"))
+    sent = _number(found.get("sent_width"))
+    return f"{ppc:.2f} (x {x0:.1f} to {x1:.1f} of a frame sent {sent:.0f} px wide)"
+
+
+def tool_facts(readings: Sequence[tuple[str, str]]) -> list[str]:
+    """What a tool state is about, as ``<label>: <what>`` (m5 §30.8 D22): for ``tool-focus-enlarged`` the canvas's box, the Z row and the lock in view, the screen pixels per camera pixel before and after two new frames; for ``tool-going-scan`` the note, the image's title and the zoom's ranges."""
+    return [f"{label}: {text}" for label, text in readings]
+
+
+def _tool_image(page: Any) -> dict[str, Any]:
+    found = page.evaluate(_TOOL_IMAGE_JS, [IMAGE_FIGURE_NAME])
+    return found if isinstance(found, dict) else {}
+
+
+def _tool_timeout_ms() -> float:
+    return TOOL_SCAN_TIMEOUT_S * 1000.0
+
+
+def _tool_button(page: Any, name: str) -> Any:
+    return page.get_by_role("button", name=name, exact=True)
+
+
+def _tool_tap_wells(page: Any) -> None:
+    """Tap ``TOOL_WELLS`` on the large map, each at its page point read through BokehJS, and wait for the wells line to name it.
+
+    The taps are a settle apart and each point is read again before its tap: two taps in
+    quick succession are a double-tap to Bokeh, which frames the well (``PlateMap``), and the
+    next point would then be read on a map that zoomed (measured, the first run of D22).
+    """
+    for well in TOOL_WELLS:
+        page.wait_for_timeout(SETTLE_MS)
+        points = page.evaluate(_TOOL_WELLS_JS, [TOOL_BIG_MAP_NAME, [well]])
+        point = points.get(well) if isinstance(points, dict) else None
+        if not isinstance(point, list) or len(point) != 2:
+            raise ChainFailedError(
+                f"well {well} was not found on the tool's map through BokehJS"
+            )
+        px, py = _number(point[0]), _number(point[1])
+        if px is None or py is None:
+            raise ChainFailedError(f"well {well} has no page point on the tool's map")
+        page.mouse.click(px, py)
+        page.locator("pre").filter(
+            has_text=re.compile(rf"Wells chosen:.*\b{well}\b")
+        ).first.wait_for()
+
+
+def _wait_new_frame(page: Any, title: str) -> str:
+    """Wait for a frame whose title is not ``title``; return the new title."""
+    page.wait_for_function(
+        _IMAGE_TITLE_NOT_JS, arg=[IMAGE_FIGURE_NAME, title], timeout=_tool_timeout_ms()
+    )
+    found = _tool_image(page).get("title")
+    return found if isinstance(found, str) else "?"
+
+
+def _in_view(page: Any, locator: Any) -> str:
+    """``yes`` when the control is wholly inside the viewport, ``NO`` when not, ``not on the page`` or ``?``."""
+    viewport = page.viewport_size
+    try:
+        if locator.count() == 0:
+            return "not on the page"
+        box = _as_box(locator.first.bounding_box())
+    except Exception:
+        return "?"
+    if box is None or not isinstance(viewport, dict):
+        return "?"
+    inside = (
+        box["x"] >= 0
+        and box["y"] >= 0
+        and box["x"] + box["width"] <= viewport["width"]
+        and box["y"] + box["height"] <= viewport["height"]
+    )
+    return f"{'yes' if inside else 'NO'} ({_box_text(box)})"
+
+
+def _act_tool_focus_enlarged(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The tool walked by its own controls to the focus at the map objective, Live, *Enlarge* and a wheel zoom (m5 §30.8 D22).
+
+    *Connect the stand*, ``96-well`` in the list, B2 and B3 tapped on the large map, *The plate
+    is on: go on*, *Live*, a frame, *Enlarge*, the wheel over the frame's middle. Each wait is
+    for what the server draws (FM-162), bounded by ``TOOL_SCAN_TIMEOUT_S`` where the stand
+    moves. Returns the facts read before the photograph: the canvas's box and the screen
+    pixels per camera pixel; ``_after_tool_focus_enlarged`` reads the rest.
+    """
+    _tool_button(page, TOOL_CONNECT).click()
+    _tool_button(page, TOOL_PLATE_ON).wait_for(timeout=_tool_timeout_ms())
+    page.get_by_label("Plate", exact=True).select_option(label=TOOL_PLATE)
+    page.wait_for_timeout(SETTLE_MS)
+    _tool_tap_wells(page)
+    _tool_button(page, TOOL_PLATE_ON).click()
+    _tool_button(page, TOOL_FOCUSED).wait_for(timeout=_tool_timeout_ms())
+    _tool_button(page, "Live").click()
+    _wait_new_frame(page, TOOL_NO_FRAME_YET)
+    _tool_button(page, ENLARGE_LABEL).click()
+    page.locator("button.bk-active").filter(has_text=REDUCE_LABEL).wait_for()
+    page.wait_for_timeout(SETTLE_MS)
+    found = _tool_image(page)
+    left, top = _number(found.get("left")), _number(found.get("top"))
+    width, height = _number(found.get("width")), _number(found.get("height"))
+    if left is None or top is None or width is None or height is None:
+        raise ChainFailedError("the tool's image was not found through BokehJS")
+    page.mouse.move(left + width / 2.0, top + height / 2.0)
+    page.mouse.wheel(0, TOOL_WHEEL_DELTA)
+    page.wait_for_timeout(SETTLE_MS)
+    zoomed = _tool_image(page)
+    canvas = {"x": left, "y": top, "width": width, "height": height}
+    stand.tool_image = zoomed
+    return [
+        ("canvas enlarged", _box_text(canvas)),
+        ("screen px per camera px after the wheel", _ppc_text(zoomed)),
+    ]
+
+
+def _after_tool_focus_enlarged(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """After the photograph: the Z row and the lock in view, two new frames and whether the wheel's zoom was kept; then *Reduce*, the lock and *In focus: go on* (D22)."""
+    z_row = _in_view(page, _tool_button(page, TOOL_Z_UP_1))
+    lock = _in_view(page, _tool_button(page, TOOL_LOCK))
+    before = stand.tool_image or {}
+    title = before.get("title")
+    title = _wait_new_frame(page, title if isinstance(title, str) else "")
+    _wait_new_frame(page, title)
+    after = _tool_image(page)
+    kept = _same_ranges(
+        _ranges(before) if before else None, _ranges(after) if after else None
+    )
+    _tool_button(page, REDUCE_LABEL).click()
+    page.locator("button.bk-active").filter(has_text=REDUCE_LABEL).wait_for(
+        state="detached"
+    )
+    _tool_button(page, TOOL_LOCK).click()
+    # The lock is an activity: the button waits, disabled, until it ended (Playwright waits for
+    # an enabled control); the press then ends Live and goes on at the next tick (m5 §30 D6).
+    _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
+    return [
+        ("Z +1 in the window", z_row),
+        ("Lock the autofocus in the window", lock),
+        ("screen px per camera px after two new frames", _ppc_text(after)),
+        ("wheel zoom kept across two new frames", kept),
+    ]
+
+
+def _act_tool_going_scan(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """Wait, on the going screen, until the note reads ``scan: n/72`` with ``n`` at least ``TOOL_MIN_FIELDS`` and the image's title begins with ``scan`` (D22).
+
+    A poll of the page's own texts, bounded by ``TOOL_SCAN_TIMEOUT_S`` (the map step took 64 s
+    at the demo's speed, the walls included), never a fixed delay (FM-162).
+    """
+    deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
+    note = ""
+    title = ""
+    while True:
+        texts = [t.strip() for t in page.locator("pre").all_inner_texts()]
+        note = next((t for t in texts if TOOL_SCAN_NOTE.search(t)), "")
+        found = TOOL_SCAN_NOTE.search(note)
+        title_found = _tool_image(page).get("title")
+        title = title_found if isinstance(title_found, str) else ""
+        if (
+            found is not None
+            and int(found.group(1)) >= TOOL_MIN_FIELDS
+            and title.startswith("scan")
+        ):
+            break
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                f"the map's scan did not reach {TOOL_MIN_FIELDS} fields with a frame "
+                f"drawn within {TOOL_SCAN_TIMEOUT_S} s (note {note!r}, image {title!r})"
+            )
+        page.wait_for_timeout(500)
+    zoom = page.evaluate(_MAP_PROBE_JS, [TOOL_WELL_MAP_NAME, IMAGE_FIGURE_NAME, 0, 0])
+    ranges = _ranges(zoom) if isinstance(zoom, dict) else None
+    return [
+        ("note", " | ".join(note.splitlines())),
+        ("image title", title),
+        ("zoom map ranges", _ranges_text(ranges)),
+    ]
+
+
+def _after_tool_going_scan(page: Any, stand: Stand) -> None:
+    """The tool's STOP (the header's, the first of that name), so that the server is stopped on a halted stand."""
+    page.get_by_role("button", name="STOP").first.click()
+    page.wait_for_timeout(SETTLE_MS)
+
+
+TOOL_ACTIONS = {
+    "tool-focus-enlarged": _act_tool_focus_enlarged,
+    "tool-going-scan": _act_tool_going_scan,
+}
+TOOL_AFTER_ACTIONS = {
+    "tool-focus-enlarged": _after_tool_focus_enlarged,
+    "tool-going-scan": _after_tool_going_scan,
+}
+
+
+def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
+    """The tool's parts that must be in the window, by name: the header's STOP, the image, and on the focus screen the Z row and the lock."""
+    parts = [
+        ("STOP", page.get_by_role("button", name="STOP")),
+        ("image", page.locator(".bk-Figure").last),
+    ]
+    if state == "tool-focus-enlarged":
+        parts += [
+            ("Z +1", _tool_button(page, TOOL_Z_UP_1)),
+            ("Lock the autofocus", _tool_button(page, TOOL_LOCK)),
+        ]
+    return parts
+
+
+def drive_tool(
+    pw: Any,
+    context: Any,
+    *,
+    port: int,
+    plans: Sequence[StatePlan],
+    stand: Stand,
+    out: Path,
+) -> tuple[list[StateRecord], list[str], int]:
+    """Walk the operator's tool at ``/`` through its two states (D22); the second needs the first's walk."""
+    page = context.new_page()
+    page.set_default_timeout(DEFAULT_TIMEOUT_MS)
+    errors: list[str] = []
+    warnings = [0]
+
+    def on_console(message: Any) -> None:
+        if message.type == "error":
+            errors.append(f"console: {_first_line(message.text)}")
+        elif message.type == "warning":
+            warnings[0] += 1
+
+    page.on("pageerror", lambda exc: errors.append(f"page: {_first_line(str(exc))}"))
+    page.on("console", on_console)
+    try:
+        page.goto(f"http://localhost:{port}/")
+        _tool_button(page, TOOL_CONNECT).wait_for(state="visible")
+        page.wait_for_load_state("networkidle")
+    except pw.Error as exc:
+        raise PageNotReadyError(_first_line(str(exc))) from exc
+
+    records: list[StateRecord] = []
+    failed: str | None = None
+    for plan in plans:
+        if not plan.reachable:
+            records.append(StateRecord(plan.name, False, plan.reason))
+            continue
+        if failed is not None:
+            records.append(StateRecord(plan.name, False, f"needs {failed}"))
+            continue
+        try:
+            readings = list(TOOL_ACTIONS[plan.name](page, stand) or [])
+            page.wait_for_timeout(SETTLE_MS)
+            page.screenshot(path=str(out / f"{plan.name}.png"))
+            page.screenshot(path=str(out / f"{plan.name}-full.png"), full_page=True)
+            step, wells, texts, on_screen = _read_page(page, plan.name)
+            readings += list(TOOL_AFTER_ACTIONS[plan.name](page, stand) or [])
+        except (pw.Error, ChainFailedError) as exc:
+            reason = (
+                exc.args[0]
+                if isinstance(exc, ChainFailedError)
+                else _first_line(str(exc))
+            )
+            for stale in _outputs(out, plan.name)[:2]:
+                _remove(stale)
+            with contextlib.suppress(pw.Error):
+                page.screenshot(path=str(out / f"{plan.name}-FAILED.png"))
+            records.append(StateRecord(plan.name, False, reason))
+            failed = plan.name
             continue
         records.append(
             StateRecord(
@@ -2264,7 +2716,10 @@ def _serve_and_drive(
         (args.width, args.height),
         images_sample=args.stand == "demo-sample",
     )
-    plans = plan_states(args.stand, results=not args.no_results)
+    all_plans = plan_states(args.stand, results=not args.no_results)
+    # The bench's states on the dry-run server; the tool's on a server of their own after it.
+    plans = [p for p in all_plans if p.name not in TOOL_STATES]
+    tool_plans = [p for p in all_plans if p.name in TOOL_STATES]
     log = out / "server.log"
     records: list[StateRecord] = []
     browser_errors: list[str] = []
@@ -2310,6 +2765,23 @@ def _serve_and_drive(
         print(f"server: {outcome.text}", file=sys.stderr)
         return 1
     errors = server_errors(server_log)
+    tool_records, tool_browser, tool_warnings, tool_outcome = _serve_tool(
+        args, pw, browser, profile, out, work, tool_plans
+    )
+    records = [*records, *tool_records]
+    browser_errors = [*browser_errors, *(f"tool: {e}" for e in tool_browser)]
+    warnings += tool_warnings
+    errors += [
+        f"tool: {line}" for line in server_errors(_read_log(out / TOOL_SERVER_LOG))
+    ]
+    if tool_outcome is not None:
+        outcome = StopOutcome(
+            outcome.how,
+            outcome.returncode,
+            outcome.seconds,
+            f"{outcome.text}; the tool's server: {tool_outcome.text}",
+            outcome.clean and tool_outcome.clean,
+        )
     summary = out / "summary.txt"
     summary.write_text(
         format_summary(
@@ -2331,7 +2803,7 @@ def _serve_and_drive(
         for path in _outputs(out, name):
             if path.is_file():
                 _say(str(path))
-    for path in (summary, log, out / "chain.log"):
+    for path in (summary, log, out / TOOL_SERVER_LOG, out / "chain.log"):
         if path.is_file():
             _say(str(path))
     reached = sum(1 for record in records if record.reached)
@@ -2341,6 +2813,87 @@ def _serve_and_drive(
         + ("nothing to read" if code == 0 else "read summary.txt and the PNGs")
     )
     return code
+
+
+def _not_reached(plans: Sequence[StatePlan], reason: str) -> list[StateRecord]:
+    """Each plan as a record not reached: its own reason when it was not reachable, else ``reason``."""
+    return [
+        StateRecord(p.name, False, p.reason if not p.reachable else reason)
+        for p in plans
+    ]
+
+
+def _serve_tool(
+    args: argparse.Namespace,
+    pw: Any,
+    browser: Any,
+    profile: Path,
+    out: Path,
+    work: Path,
+    plans: Sequence[StatePlan],
+) -> tuple[list[StateRecord], list[str], int, StopOutcome | None]:
+    """The operator's tool's states on a server of their own, **not** in dry run (m5 §30.8 D22).
+
+    After the bench's server has stopped, so that ``stand-failed-620``'s record touches nothing
+    of it: its own run document and stand data under ``<work>/tool/`` (``child_env``: never the
+    developer's store), a camera calibration seeded there first (the demo opens at the 10x,
+    the map objective, and the recipe needs it kept), the guarded profile (``stand_profile``),
+    so the stage that moves is the simulator's. A seed or a server that fails makes the two
+    states *not reached*, named; it never ends the run.
+    """
+    if not any(p.reachable for p in plans):
+        return _not_reached(plans, ""), [], 0, None
+    tool_work = work / "tool"
+    tool_work.mkdir(parents=True, exist_ok=True)
+    env = child_env(os.environ, tool_work / "stand-data")
+    stand = Stand(
+        sys.executable,
+        profile,
+        tool_work / "run.json",
+        out / "chain.log",
+        env,
+        (args.width, args.height),
+    )
+    try:
+        stand.run_chain([CALIBRATION_STEP])
+    except ChainFailedError as exc:
+        reason = f"the tool's calibration seed failed: {exc.args[0]}"
+        return _not_reached(plans, reason), [], 0, None
+    port = free_port()
+    log = out / TOOL_SERVER_LOG
+    records: list[StateRecord] = []
+    errors: list[str] = []
+    warnings = 0
+    failure: str | None = None
+    with log.open("wb") as logfile:
+        server = subprocess.Popen(
+            server_command(sys.executable, profile, stand.run_doc, port, dry_run=False),
+            cwd=ROOT,
+            stdin=subprocess.DEVNULL,
+            stdout=logfile,
+            stderr=subprocess.STDOUT,
+            env=env,
+            creationflags=_NO_WINDOW,
+        )
+        try:
+            failure = wait_for_serving(server, log)
+            if failure is None:
+                context = browser.new_context(
+                    viewport={"width": args.width, "height": args.height}
+                )
+                try:
+                    records, errors, warnings = drive_tool(
+                        pw, context, port=port, plans=plans, stand=stand, out=out
+                    )
+                except PageNotReadyError as exc:
+                    failure = f"the tool's page did not come up: {exc}"
+                finally:
+                    context.close()
+        finally:
+            outcome = stop_server(server)
+    if failure is not None:
+        return _not_reached(plans, _first_line(failure)), errors, warnings, outcome
+    return records, errors, warnings, outcome
 
 
 def main(argv: Sequence[str] | None = None) -> int:
