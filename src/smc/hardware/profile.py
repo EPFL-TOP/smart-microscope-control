@@ -69,6 +69,7 @@ __all__ = [
     "StageDirection",
     "SuggestSection",
     "TurnZStep",
+    "ZeissSection",
     "check_pairs",
     "list_profiles",
     "profile_text",
@@ -198,6 +199,32 @@ class MicroManagerSection(_Section):
                 f"device_timeout_ms must be at most {_MAX_DEVICE_TIMEOUT_MS} ms "
                 f"(about 24.8 days, the largest timeout MMCore accepts on "
                 f"Windows), got {value}"
+            )
+        return value
+
+
+class ZeissSection(_Section):
+    r"""What a Zeiss stand's PC runs, that the code cannot know (m4 §5, #873).
+
+    ``mtb_api_dll`` is the ``MTBApi.dll`` of the MTB installed there; empty
+    means the code's default, MTB 2.12's ``MTBApi\MTBApi.dll``. MTB 3.14 has
+    no ``MTBApi\`` folder, and a PC keeps its MTB for years, so the stand's
+    profile names the file and a later MTB changes one line, not the code. It
+    resolves like every other path key and is not looked for here: the
+    profile is read on machines with no MTB, and ``connect`` says at open
+    which key to fix.
+    """
+
+    mtb_api_dll: str = ""
+
+    @field_validator("mtb_api_dll")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        # "  " would resolve to a file named by spaces next to the profile.
+        if value and not value.strip():
+            raise ValueError(
+                'mtb_api_dll must name MTBApi.dll; leave it out, or set "" for '
+                "the default"
             )
         return value
 
@@ -1669,6 +1696,8 @@ class Profile(_Section):
 
     microscope: MicroscopeSection
     micromanager: MicroManagerSection = Field(default_factory=MicroManagerSection)
+    #: The MTB a Zeiss stand's PC runs (m4 §5); empty on every other stand.
+    zeiss: ZeissSection = Field(default_factory=ZeissSection)
     roles: RolesSection = Field(default_factory=RolesSection)
     safety: SafetySection = Field(default_factory=SafetySection)
     camera: CameraSection = Field(default_factory=CameraSection)
@@ -1823,6 +1852,17 @@ class Profile(_Section):
             self._resolve_entry("micromanager.adapter_search_paths", e)
             for e in self.micromanager.adapter_search_paths
         ]
+
+    def mtb_api_dll(self) -> Path | None:
+        """The ``MTBApi.dll`` the profile names, resolved like :meth:`config_path`; ``None`` for the default.
+
+        Resolved, never checked: the profile is read on the laptop and in CI,
+        and ``dotnet.connect`` says at open that the file is missing and which
+        key to fix (#873).
+        """
+        if not self.zeiss.mtb_api_dll:
+            return None
+        return self._resolve_entry("zeiss.mtb_api_dll", self.zeiss.mtb_api_dll)
 
     def replay_runs(self) -> tuple[Path, ...]:
         """The run documents a ``[replay]`` names, resolved like :meth:`config_path`; ``()`` with none.
@@ -2036,6 +2076,7 @@ _SECTIONS: dict[tuple[str, ...], type[BaseModel]] = {
     (): Profile,
     ("microscope",): MicroscopeSection,
     ("micromanager",): MicroManagerSection,
+    ("zeiss",): ZeissSection,
     ("roles",): RolesSection,
     ("safety",): SafetySection,
     ("camera",): CameraSection,

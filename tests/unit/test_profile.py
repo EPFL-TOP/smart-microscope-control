@@ -2277,3 +2277,47 @@ def test_nikon_ti2_names_its_kept_limits() -> None:
     kept_table = text.split("[kept]", 1)[1].split("\n[", 1)[0]
     assert "ASSUMED" in kept_table
     assert "camera_calibration_max_age_days = 14.0" in kept_table
+
+
+# -- zeiss.mtb_api_dll (#873) -------------------------------------------------
+
+
+def test_zeiss_mtb_api_dll_is_empty_by_default_and_resolves_when_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Empty means the code's default (MTB 2.12's path): nothing changes for a
+    # PC that runs MTB 2.12. A set path resolves like every other path key,
+    # and the file is not looked for: the profile is read on the laptop and in
+    # CI, where no MTB is installed.
+    assert Profile.demo().zeiss.mtb_api_dll == ""
+    assert Profile.demo().mtb_api_dll() is None
+    bare = Profile.load(write_profile(tmp_path / "bare.toml", ""))
+    assert bare.mtb_api_dll() is None
+    absolute = tmp_path / "MTB 2011 - 3.14.10.0" / "MTB Server Console" / "MTBApi.dll"
+    stand = tmp_path / "stand"
+    path = write_profile(
+        stand / "p.toml", f"[zeiss]\nmtb_api_dll = '{absolute.as_posix()}'\n"
+    )
+    assert not absolute.exists()
+    assert Profile.load(path).mtb_api_dll() == absolute
+    relative = write_profile(
+        stand / "r.toml", "[zeiss]\nmtb_api_dll = 'mtb/MTBApi.dll'\n"
+    )
+    monkeypatch.chdir(tmp_path)  # a different directory than the profile's
+    assert (
+        Profile.load(relative).mtb_api_dll() == (stand / "mtb" / "MTBApi.dll").resolve()
+    )
+
+
+def test_an_unknown_key_in_the_zeiss_section_is_refused(tmp_path: Path) -> None:
+    msg = _load_error(tmp_path, "[zeiss]\nmtb_api = 'C:/MTBApi.dll'\n")
+    assert "unknown key in [zeiss]" in msg
+    assert "allowed keys: mtb_api_dll" in msg
+
+
+def test_a_blank_zeiss_mtb_api_dll_is_refused(tmp_path: Path) -> None:
+    # "  " would resolve to a file named by spaces next to the profile, and the
+    # stand would say "not found" for a path nobody wrote.
+    msg = _load_error(tmp_path, "[zeiss]\nmtb_api_dll = '  '\n")
+    assert "zeiss.mtb_api_dll" in msg
+    assert 'leave it out, or set "" for the default' in msg

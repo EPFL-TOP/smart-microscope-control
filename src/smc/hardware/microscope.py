@@ -40,6 +40,7 @@ Hardware behaviour encoded here:
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 import weakref
@@ -187,6 +188,28 @@ def _note_still_moving(exc: BaseException | None, tracked: tuple[str, ...]) -> N
         if name not in noted:
             noted.add(name)
             note_stop(exc, StopNote(name, StopOutcome.still_moving))
+
+
+#: The MTB session's module, named once: ``_hand_over_mtb_api_dll`` reads it
+#: from ``sys.modules`` without importing it.
+_MTB_SESSION = "smc.hardware.backends.zeiss_mtb.session"
+
+
+def _hand_over_mtb_api_dll(profile: Profile) -> None:
+    """Give the MTB session the profile's ``[zeiss] mtb_api_dll`` before the ``.cfg`` loads (#873).
+
+    unicore initialises the Python devices while the ``.cfg`` loads, and the
+    first one logs in to MTB, so the DLL must be set by then. A profile
+    without the key sets the default back, but only in a process that has
+    imported the Zeiss session already (an earlier Zeiss profile, whose open
+    failed before the login): a Nikon profile imports nothing of zeiss_mtb.
+    """
+    dll = profile.mtb_api_dll()
+    if dll is None and _MTB_SESSION not in sys.modules:
+        return
+    from smc.hardware.backends.zeiss_mtb import session as mtb_session
+
+    mtb_session.set_api_dll(dll)
 
 
 @dataclass
@@ -380,6 +403,7 @@ class Microscope:
             CoreError: The configuration cannot be loaded.
         """
         loaded = profile if isinstance(profile, Profile) else Profile.load(profile)
+        _hand_over_mtb_api_dll(loaded)
         core = open_core(
             loaded.config_path(), adapter_search_paths=loaded.adapter_search_dirs()
         )

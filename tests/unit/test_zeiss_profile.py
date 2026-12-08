@@ -80,6 +80,17 @@ def test_zeiss_profile_loads_with_the_stop_refused_and_the_segments() -> None:
     assert profile.light_source.intensity_property == "Intensity"
 
 
+def test_the_observer7_profile_names_the_mtb_3_14_dll() -> None:
+    # The PC was reinstalled on 2026-12-01 with MTB 3.14, which has no MTBApi\
+    # folder; the copy under "MTB Server Console" loaded at session 1 (#873).
+    # The parsed string, space and backslashes, is what Windows opens.
+    profile = Profile.load(PROFILES / "zeiss-observer7.toml")
+    assert profile.zeiss.mtb_api_dll == (
+        "C:\\Program Files\\Carl Zeiss\\MTB 2011 - 3.14.10.0\\"
+        "MTB Server Console\\MTBApi.dll"
+    )
+
+
 def test_zeiss_profile_resolves_every_role_on_the_fake_stand(
     zeiss_fake_microscope: Microscope,
 ) -> None:

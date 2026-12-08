@@ -19,6 +19,256 @@ from smc.testing.fake_mtb import FakeMTB, fake_stand_config
 CFG = Path(__file__).resolve().parents[2] / "profiles" / "zeiss-observer7.cfg"
 
 
+PROFILES = CFG.parent
+
+
+def _record_connect(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """``dotnet.connect`` replaced by a recorder of the DLL it is asked to load."""
+    from smc.hardware.backends.zeiss_mtb import dotnet
+
+    asked: list[Path] = []
+
+    def connect(dll: Path = dotnet.DEFAULT_MTB_API) -> FakeMTB:
+        asked.append(dll)
+        return FakeMTB()
+
+    monkeypatch.setattr(dotnet, "connect", connect)
+    return asked
+
+
+def test_the_default_factory_connects_to_the_dll_the_profile_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    asked = _record_connect(monkeypatch)
+    dll = tmp_path / "MTB 2011 - 3.14.10.0" / "MTB Server Console" / "MTBApi.dll"
+    session.set_api_dll(dll)
+    session._default_factory()
+    assert asked == [dll]
+
+
+def test_without_a_dll_set_the_default_factory_uses_the_2_12_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from smc.hardware.backends.zeiss_mtb.dotnet import DEFAULT_MTB_API
+
+    asked = _record_connect(monkeypatch)
+    session.set_api_dll(None)
+    session._default_factory()
+    assert asked == [DEFAULT_MTB_API]
+    assert "MTB 2011 - 2.12.0.7" in str(DEFAULT_MTB_API)
+
+
+def test_a_dll_set_after_login_warns_and_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # One login per process (m4 §1.1): the DLL a process loaded is the one it
+    # keeps, and a profile that names another one is told so, not obeyed.
+    first = tmp_path / "3.14" / "MTBApi.dll"
+    other = tmp_path / "2.12" / "MTBApi.dll"
+    fake = FakeMTB()
+    with session.use_api_factory(lambda: fake):
+        session.set_api_dll(first)
+        session.shared()
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="smc.hardware.zeiss_mtb"):
+            session.set_api_dll(first)
+            assert caplog.records == []
+            session.set_api_dll(other)
+        [warning] = caplog.records
+        assert warning.levelno == logging.WARNING
+        assert str(first) in warning.getMessage()
+        assert str(other) in warning.getMessage()
+        asked = _record_connect(monkeypatch)
+        session._default_factory()
+        assert asked == [first]
+
+
+def test_unsetting_the_dll_after_login_warns_and_changes_nothing(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Unset (None) after login: still "another path than the one in use", and
+    # the warning names both, the default by its words, never as "None".
+    fake = FakeMTB()
+    dll = tmp_path / "MTBApi.dll"
+    with session.use_api_factory(lambda: fake):
+        session.set_api_dll(dll)
+        session.shared()
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="smc.hardware.zeiss_mtb"):
+            session.set_api_dll(None)
+        assert session._api_dll == dll
+    [warning] = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert str(dll) in warning.getMessage()
+    assert "mtb_api_dll (the default MTBApi.dll) takes effect" in warning.getMessage()
+
+
+def test_a_dll_named_after_a_login_on_the_default_warns_naming_the_default(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The likeliest way to meet the warning: the process logged in under a
+    # profile without the key, then a profile with one opens.
+    other = tmp_path / "MTBApi.dll"
+    with session.use_api_factory(FakeMTB):
+        session.shared()
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="smc.hardware.zeiss_mtb"):
+            session.set_api_dll(other)
+        assert session._api_dll is None
+    [warning] = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert "MTB already runs on the default MTBApi.dll" in warning.getMessage()
+    assert str(other) in warning.getMessage()
+    assert "None" not in warning.getMessage()
+
+
+def test_a_dll_set_after_a_failed_login_warns_since_net_keeps_the_first(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The stand was off: connect loaded the DLL into .NET, then the login
+    # failed and left no session. .NET does not unload an assembly, so the
+    # next login runs on the first DLL whatever the profile now says.
+    from smc.hardware.backends.zeiss_mtb import dotnet
+
+    first = tmp_path / "3.14" / "MTBApi.dll"
+    other = tmp_path / "2.12" / "MTBApi.dll"
+    asked: list[Path] = []
+
+    def connect(dll: Path = dotnet.DEFAULT_MTB_API) -> FakeMTB:
+        asked.append(dll)
+        fake = FakeMTB()
+        fake.fail_next_login = True
+        return fake
+
+    monkeypatch.setattr(dotnet, "connect", connect)
+    session.set_api_dll(first)
+    with pytest.raises(MTBError, match="the stand is off"):
+        session.shared()
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="smc.hardware.zeiss_mtb"):
+        session.set_api_dll(other)
+    [warning] = caplog.records
+    assert str(first) in warning.getMessage()
+    assert str(other) in warning.getMessage()
+    assert session._api_dll == first
+
+
+def test_a_dll_that_was_not_found_can_still_be_corrected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # connect refused a missing file before loading anything: the operator
+    # fixes the key and the same process may try the right one.
+    from smc.hardware.backends.zeiss_mtb import dotnet
+
+    def missing(dll: Path = dotnet.DEFAULT_MTB_API) -> FakeMTB:
+        raise MTBSessionError(f"MTBApi.dll was not found at {dll}")
+
+    monkeypatch.setattr(dotnet, "connect", missing)
+    session.set_api_dll(tmp_path / "typo" / "MTBApi.dll")
+    with pytest.raises(MTBSessionError, match="was not found"):
+        session.shared()
+    right = tmp_path / "MTBApi.dll"
+    session.set_api_dll(right)
+    assert session._api_dll == right
+
+
+def test_a_profile_without_the_key_sets_the_default_back_before_a_login(
+    tmp_path: Path,
+) -> None:
+    # A Zeiss profile's open failed before the login; a profile without the
+    # key then opens in the same process and must not run on the other's DLL.
+    from smc.hardware.profile import Profile, ZeissSection
+
+    keyed = Profile.demo().model_copy(
+        update={"zeiss": ZeissSection(mtb_api_dll=str(tmp_path / "MTBApi.dll"))}
+    )
+    stop = RuntimeError("stopped before the core")
+
+    def no_core(*args: object, **kwargs: object) -> None:
+        raise stop
+
+    import smc.hardware.microscope as microscope_module
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(microscope_module, "open_core", no_core)
+        with pytest.raises(RuntimeError):
+            Microscope.open(keyed)
+        assert session._api_dll == tmp_path / "MTBApi.dll"
+        with pytest.raises(RuntimeError):
+            Microscope.open(Profile.demo())
+    assert session._api_dll is None
+
+
+def test_use_api_factory_forgets_the_dll_set_in_its_block(tmp_path: Path) -> None:
+    with session.use_api_factory(FakeMTB):
+        session.set_api_dll(tmp_path / "MTBApi.dll")
+    assert session._api_dll is None
+
+
+def test_microscope_open_hands_the_profiles_dll_over_before_the_cfg_logs_in(
+    tmp_path: Path,
+) -> None:
+    # unicore initialises the Python devices while the .cfg loads, and the
+    # first one logs in: the DLL must be set by then (#873).
+    from smc.hardware.profile import Profile, ZeissSection
+
+    dll = tmp_path / "MTB 2011 - 3.14.10.0" / "MTB Server Console" / "MTBApi.dll"
+    profile = Profile.load(PROFILES / "zeiss-observer7.toml")
+    stand_cfg = fake_stand_config(CFG, tmp_path)
+    fake_profile = profile.model_copy(
+        update={
+            "micromanager": profile.micromanager.model_copy(
+                update={"config": str(stand_cfg)}
+            ),
+            "zeiss": ZeissSection(mtb_api_dll=str(dll)),
+        }
+    )
+    fake = FakeMTB()
+    at_login: list[Path | None] = []
+
+    def factory() -> FakeMTB:
+        at_login.append(session._api_dll)
+        return fake
+
+    with session.use_api_factory(factory):
+        microscope = Microscope.open(fake_profile)
+        microscope.close()
+    assert at_login == [dll]
+
+
+def test_a_profile_without_zeiss_imports_nothing_of_the_zeiss_backend(
+    tmp_path: Path,
+) -> None:
+    # A Nikon PC has no pythonnet and no MTB: its profile must not reach them.
+    script = tmp_path / "open_nikon.py"
+    script.write_text(
+        "import sys\n"
+        "import smc.hardware.microscope as m\n"
+        "def stop(*args, **kwargs):\n"
+        "    raise RuntimeError('stopped before the core')\n"
+        "m.open_core = stop\n"
+        "try:\n"
+        f"    m.Microscope.open({str(PROFILES / 'nikon-ti2.toml')!r})\n"
+        "except RuntimeError:\n"
+        "    pass\n"
+        "loaded = [n for n in sys.modules if n.startswith('smc.hardware.backends.zeiss_mtb')]\n"
+        "print(loaded)\n",
+        encoding="utf-8",
+    )
+    done = subprocess.run(
+        [sys.executable, str(script)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
+
+
 def test_shared_logs_in_once_per_process() -> None:
     fake = FakeMTB()
     with session.use_api_factory(lambda: fake):

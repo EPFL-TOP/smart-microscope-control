@@ -46,6 +46,9 @@ config = ""                    # "" = demo configuration; relative paths resolve
 device_timeout_ms = 60000
 adapter_search_paths = []      # extra adapter directories, searched before pymmcore-plus's; must exist
 
+# [zeiss]                      # a Zeiss stand only (m4 §5)
+# mtb_api_dll = "C:\\Program Files\\Carl Zeiss\\MTB 2011 - 3.14.10.0\\MTB Server Console\\MTBApi.dll"   # the installed MTB's MTBApi.dll; omitted: MTB 2.12's MTBApi\MTBApi.dll; checked when the stand opens (#873)
+
 [roles.assign]                 # overrides only; keys are Role values
 # xy_stage = "XY"
 
