@@ -1,0 +1,35 @@
+name: failure-mode ids
+
+# #891: two pull requests that each take the next free id of
+# docs/design/failure-modes.md from their own branch, each green, put two entries
+# under one id when they merge in a row (FM-276/277, then FM-314: `main` red for two
+# hours, #880). This check is red on a pull request that defines an id which `main`
+# or another open pull request already defines, before its merge.
+#
+# A workflow of its own, like `closing references`: it must run when a pull request
+# opens or is pushed to, and the main CI should not re-run its test matrix for it.
+# It reads `main` and the other pull requests through the API, never through the
+# checkout, so that fm-ids-recheck.yml can re-run it when `main` moves and see the
+# `main` of then (a re-run replays the checkout of the first run). It is not a
+# required check of `main`; the lead reads it with `gh pr checks`.
+# What it cannot see is at the head of scripts/dev/next_fm_id.py.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  failure-mode-ids:
+    name: failure-mode ids
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The ids this PR defines, against main and the other open pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: python3 scripts/dev/next_fm_id.py --check "$PR"

@@ -62,9 +62,13 @@ yourself.
    `docs/design/failure-modes.md` gets a new entry in this PR: an id, what
    happens, how to check. Parallel branches add entries too, so take the
    next id after the highest one on any branch, not only on `main`:
-   `git fetch origin`, then `.venv/bin/python scripts/dev/next_fm_id.py`
-   (ids collided between #84 and #10, and in #131; one plain command,
-   since the worktree's sandbox refuses a pipe). If an open PR is rewriting the
+   `.venv/bin/python scripts/dev/next_fm_id.py` (ids collided between #84 and
+   #10, in #131, and for FM-314 in #874 and #872; one plain command, since the
+   worktree's sandbox refuses a pipe). It also reads `main` and the open PRs
+   through `gh`, so a `git fetch` is no longer what it needs, and it says on
+   stderr when GitHub could not be read. Draft the entry with the id it gives,
+   and ask again at the last moment before the PR is opened (`/develop` step 13):
+   a PR opened in between may have taken it. If an open PR is rewriting the
    same lines, put the entry's text under the Report's **Follow-ups**
    instead; `/point` adds it once that PR merges (#76).
 7. **Record** for the Report, in this shape:
