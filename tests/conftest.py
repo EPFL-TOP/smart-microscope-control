@@ -89,6 +89,7 @@ def no_mtb_api_dll_outlives_its_test() -> Iterator[None]:
     module = sys.modules.get("smc.hardware.backends.zeiss_mtb.session")
     if module is not None:
         module._api_dll = None
+        module._dll_loaded = False
 
 
 @pytest.fixture(scope="session", autouse=True)

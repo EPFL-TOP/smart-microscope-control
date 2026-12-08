@@ -351,8 +351,11 @@ def connect(dll: Path = DEFAULT_MTB_API) -> MTBApi: ...
   and not looked for at profile load. `Microscope.open` hands it to
   `session.set_api_dll` before `open_core`, since the first Python device
   logs in while the `.cfg` loads; the session's default factory passes it to
-  `connect`. A path set after the process has logged in is a WARNING naming
-  both and changes nothing (one login per process, §1.1). `connect` logs
+  `connect`. A path set once the DLL is loaded (a login, or a login that
+  failed after `connect` returned: .NET does not unload an assembly) is a
+  WARNING naming both and changes nothing (one login per process, §1.1). A
+  profile without the key sets the default back, in a process that imported
+  the Zeiss session already; a Nikon profile imports nothing of it. `connect` logs
   `MTB API: <path>` at INFO before the load, and a missing file names the
   key to fix, never falls back to the default. `DEFAULT_MTB_API` stays 2.12's:
   a profile without the key changes nothing for a PC that runs 2.12.
