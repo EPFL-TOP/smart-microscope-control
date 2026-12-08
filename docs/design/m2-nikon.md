@@ -8,7 +8,7 @@
   §13 for #340 (2026-11-05); §8.11 D8 and §12.10's amendments for #407
   (2026-11-10); §11.12 for #221 (2026-11-14), §11.12.8 for #508 (2026-11-16);
   §12.13 for #539 (2026-11-18); §14 for #628 (2026-12-02); §15 for #776
-  (2026-12-04).
+  (2026-12-04); §16 for #838 (2026-12-08).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1, this document is the contract between issues that are
   built in parallel. Names, module paths and signatures below are fixed; an
@@ -6007,3 +6007,222 @@ its exception: a turn may add one move of Z down to the ceiling (D7).
   (`max_z_segment_um`), on top of the stand's 1-4 s.
 - That the stand's step read on a turn from 3700 µm equals the one from a focus (session 3 read it
   from 561 to 4195 µm, without a plate; session 7's turns from 3695 and 3697 µm agree).
+
+## 16. A Z move's end read off its target (#838)
+
+At Ti2-E session 8 (#836, F5, F6, F21) smc's own read at the end of a Z move lay about 8 µm from
+its target and smc said nothing; a turn's measured step inherited the error and could bring the new
+objective up to 8 µm nearer the sample. This section makes every Z move compare its end read with
+its target, waits for it where the profile says how long, and checks a turn's step against the
+steps the stand has shown per pair of objectives. It extends §11.12 D3 (the landing check) and
+§15 D3 (the step), and changes neither the cut of §11.12 nor the height of §15.
+
+### 16.1 What is known
+
+- **Session 8** (`nikon-ti2.md`, *Session 8*, *Z: end reads about 8 µm off the target*), PFS off at
+  every miss: of 145 page jogs, 18 other moves and about 87 intermediate segments, 19 end reads lie
+  ≥ 1 µm from their target, 17 of them at 7.28–8.06 µm, two at 1.1–1.2, none between. Page jogs: 3
+  of 145; `smc z move` and the turns' drops: 8 of 18; intermediate segments: 1 of about 87. Z also
+  reads 8 µm off **at rest**, with no command, for 40–60 s or longer (4092.06 µm read by 12
+  processes over 10 min). Whether the drive stands 8 µm off or the read is 8 µm off is not known:
+  session 9's focus score at the 40× is the witness (#838's protocol).
+- **Session 7** read the same 7.9 µm twice in 218 reads of a scan at rest (C5_0087, C5_0107).
+- **Sessions 2 to 7** otherwise read Z moves on target to 0.01–0.08 µm (§11.12.1).
+- **The turn's step** read +39.30 µm for the stand's +47.2 (F5), and +0.74 µm for 10× → 4× where
+  session 3 read +8.7. The steps read on turns that were not missed: 10× → 40× −47.32 to −47.58 µm
+  (sessions 5 to 8; once −50.02 at session 7, from the 10×'s focus minus 500 µm), 40× → 10× +47.02
+  to +47.32 µm (sessions 5 to 8), 10× → 4× +8.7 µm and back −8.8 µm (sessions 2 and 3); #838's
+  write-up gives 10× ↔ 4× as ±8.0 to 9.2 µm. 4× ↔ 40× was never read.
+- **How a Z move ends on `main`** (b896bb8): `MMZStage.move_to_um` → `_interlocked` →
+  `Executor.segmented` (or `do`) → `_move`. `_poll_until_idle` returns at its first read on the
+  Ti2-E (busy read True 0 of 928 times); the readback is one `getPosition`; only an intermediate
+  segment's readback is compared with its target (`_check_landing`, `SEGMENT_END_TOLERANCE_UM`
+  1.0 µm). Measured on 2026-12-08 on `test_mm_channels.ti2_core()` with `max_z_segment_um = 100.0`
+  and a `getPosition` that reads 8.0 µm high for three reads after each set: `move_to_um(150.0)`
+  from 0.0 refused at segment 1 of 2 with §11.12 D5's text (`read 83.0 µm ... 8 µm from its target
+  75.0 µm`), and a `FakeClock` put in the place of `safety.time` ran the move without a sleep. In
+  dry run `move_to_um(250.0)` logged its three segments, returned 250.0, and Z still read 0.0.
+- **The turn** (§15.5): `z_lowered` is the lowering move's readback, one read; `z_landed` is
+  `_settle_z`'s (still within `TURN_Z_STILL_UM` 0.5 µm for `TURN_Z_SETTLE_S` 0.1 s).
+- **The demo**: `Z` (`DStage`) lands exactly and has no `Speed` or `Tolerance` property; `XY` has
+  `Velocity`, not `Speed` (read 2026-12-08). The Ti2-E's `ZDrive` has `Speed` (2.50 mm/s set) and
+  `Tolerance` (0.000 µm set), `XYStage` the same pair (25 mm/s, 0 µm), last read 2026-10-14.
+
+### 16.2 Decisions
+
+**D1. Every Z move's end read is compared with its target**: the last or only segment of a
+segmented move, and a move sent whole, as well as every intermediate segment (§11.12 D3). The
+tolerance is `SEGMENT_END_TOLERANCE_UM` (1.0 µm), one constant for both. The comparison is the
+Executor's, carried by the move's `Step`, so that it runs inside the action's lock section, after
+the device read idle and before the relock of an autofocus (§3.4), which then gets the read the
+comparison ended on.
+- Z only. XY landed within 0.1 µm at every read of sessions 1 to 8; an XY step carries no landing.
+- Not in dry run: nothing moved, and the dry result is the target.
+- Not chosen: *sending the target again* when the read is off. Whether the drive or the read is
+  off is what session 9 measures; a resend on a read that is wrong would move a drive that stands
+  where it should.
+- Not chosen: *refusing a move whose last read is off*: the move was made, and a refusal would
+  call it failed when the drive may stand on target. A WARNING says it (D3).
+
+**D2. The wait is a profile key, and the Ti2-E sets none until session 9 measures it.**
+`[safety] z_landing_wait_s`: when the end read lies beyond the tolerance, it is read again every
+`POLL_INTERVAL_S` until it lies within it or `z_landing_wait_s` has passed since the first read.
+Omitted (the default, and the Ti2-E's, the owner's decision of 2026-12-08): one read, as today.
+Accepted on any stand: a finite number, not a boolean, `> 0` and at most `MAX_Z_LANDING_WAIT_S`
+(120.0 s, chosen: twice the longest late return of session 8; the wait holds the microscope lock).
+- Read at each move (`Safety.z_landing_wait_s`), never cached by a backend.
+- The return is the last read, never the first.
+- Not chosen: *a default wait*. Session 8's late returns took 40–60 s, and a wait of 1–2 s would
+  have caught none of them; a number not measured would read as a guard.
+
+**D3. What follows the comparison.**
+- On target at the first read: nothing more is read, and nothing is logged.
+- On target after reads again: INFO `` `<log>`: <motion> read <first> µm at its end and <last> µm,
+  on its target, <t:.2f> s later ([safety] z_landing_wait_s) ``.
+- An intermediate segment still off: §11.12 D5's `HardwareError`, unchanged, except that `once its
+  call had returned` reads `<w:g> s after its call had returned` when a wait ran. No WARNING before
+  it: the error says it.
+- The last or only segment still off: WARNING `` `<log>`: <motion> read <read> µm at its end,
+  <d:.3g> µm from its target <target> µm, beyond 1 µm[, and still <w:g> s later]; the drive may have
+  stopped elsewhere or read wrong (m2 §16): read Z again before relying on it ``, the points written
+  by `_coords` without rounding, as `_check_landing` writes them. The move returns that read.
+
+**D4. A halt or a stop ends the wait.** Between two reads: a halt since the action was called
+raises `MicroscopeHaltedError`; a stop of the drive since then raises `MotionStoppedError(<motion>,
+"it was stopped while its end read was read again, <d:.3g> µm from its target")`. In a segmented
+move both pass through `_segment`, so the segments after it are not sent and the note
+`rest_not_sent` is written (§11.12 D4). The wait sends nothing, so there is nothing to give up on.
+
+**D5. The page and the console say it in the move's own text.** The layer's WARNING reaches the
+console; the page shows the drive's text, so `drive.move_z` and `drive.jog_z` add a clause when the
+returned Z lies beyond 1 µm from the target: `Z <z> µm, <d:.2f> µm from the <t> µm asked: read Z
+again before relying on it (m2 §16)`. `move_z`'s target is its argument; `jog_z` reads Z before
+the jog (`_read_z`, a read) and its target is that read plus `dz_um`, with no clause when that read
+failed. Not in dry run.
+
+**D6. The turn's step is taken from settled reads at both ends.** After the lowering of §15.5
+step 2, `z_lowered` is `_settle_z`'s read, not the move's readback. When `_settle_z` returns
+`None`: a halt raises `MicroscopeHaltedError`; otherwise `HardwareError` `objective_turret: not
+turned to '<label>': Z, lowered to <h> µm, could not be read once still; nothing turned`, raised
+before the turn (the settle's WARNING has the cause). `_settle_z`'s WARNING texts name what they
+follow (`after the turn`, `after the lowering`).
+
+**D7. The step is checked against the stand's steps per pair of objectives, and a step outside
+them brings Z back by the step farther from the sample** (the owner's decision of 2026-12-08).
+`[safety.turn_z_step_um]` holds, per objective turned from, per objective turned to, the band
+`[low, high]` µm of the steps read on such turns. After §15.5 step 5's bound (`MAX_Z_OFFSET_UM`):
+- no band for the pair: the step read is used, and INFO `objective_turret: no band in
+  [safety.turn_z_step_um] for '<from>' -> '<to>': the step read, <+step> µm, is used as read`;
+- the step lies inside `[low − 1, high + 1]` µm (`TURN_Z_STEP_TOLERANCE_UM` = 1.0): used as read,
+  and §15.5's INFO line, unchanged;
+- outside: the step used is the one farther from the sample of the step read and the band's edge
+  farther from the sample (`min(step, low)` with `z_away_from_sample = "decreasing"`,
+  `max(step, high)` with `"increasing"`), and WARNING `objective_turret: the stand's step on the
+  turn from '<from>' to '<to>' read <+step> µm (Z <z_lowered> µm lowered, <z_landed> µm once still),
+  more than 1 µm outside its band [<low>, <high>] µm ([safety.turn_z_step_um]): Z is brought back by
+  <+used> µm, the farther from the sample (m2 §16); focus from there`. The INFO line after the move
+  back then reads `objective_turret: Z brought back to <z> µm: <z_before> µm before the turn plus
+  <+used> µm, not the <+step> µm read (m2 §16)`.
+
+So a step read wrong in either direction never brings the new objective nearer the sample than
+the band's far edge or the read, whichever is farther, and the turn still reaches its objective:
+F5's +39.30 for a band of [47.0, 47.35] gives +39.30 (8 µm lower than the stand alone, away from
+the sample); a 10× → 40× step read −39.5 for [−47.6, −47.3] gives −47.6.
+- Not chosen: *leaving Z low* (`TurnZNotRestoredError`): at session 8's rate the recipe would stop
+  at a turn in about one in two. *A WARNING alone*: the step read 8 µm short brings the objective
+  8 µm nearer the sample. *A band derived for a pair never read* (4× ↔ 40× from the two through the
+  10×): measured beats assumed; the pair has no band until a session reads it.
+- The table needs `[safety] z_away_from_sample`, as `turret_turn_z_um` does (#98).
+
+**D8. `smc doctor` prints the drives' `Speed` and `Tolerance`.** After its status line, for the
+focus drive and the XY stage (the devices the role map names, never a label in code), one line
+each: `focus <device>: Speed <v>, Tolerance <v>`, `xy stage <device>: ...`, `not reported` for a
+property the device lacks, `? (<cause>)` for a read that fails. These reads never change the exit
+code. Not with `--config` (no role map).
+
+**D9. `FakeCore.make_landings_off(label, offset_um, *, reads: int | None)`.** After each
+`setPosition(label, ...)`, the next `reads` reads of that `Stage`'s position return the stored
+position plus `offset_um` (`None`: every read until the next set); the stored position is the
+target. Served after a turn's escape and a stale read (`make_positions_stale`), each of which
+counts as a read. A `reads` below 1, an `offset_um` that is not finite, or a label that is no
+loaded `Stage` raises `ValueError` (FM-119).
+
+### 16.3 Profile — `profile.py`, `profiles/`
+
+```toml
+[safety]
+# z_landing_wait_s = 2.0   # read a Z move's end again for up to this long when it lies beyond 1 µm of its target (m2 §16)
+
+# [safety.turn_z_step_um."2-Plan Fluor 10x"]   # the steps a turn from this objective was read to make (m2 §16)
+# "3-Plan Apo LmbdD0.25 40x" = [-47.6, -47.3]
+```
+
+`SafetySection` gains `z_landing_wait_s: float | None = None` and `turn_z_step_um: dict[str,
+dict[str, tuple[float, float]]] = {}`, each validated with a `ValueError` naming the key:
+`z_landing_wait_s` as D2; in `turn_z_step_um`, non-empty labels, a from-label never its own
+to-label, two finite numbers with `low <= high` and both within `MAX_Z_OFFSET_UM`, and the table
+refused without `z_away_from_sample`. A pure method:
+
+```python
+@dataclass(frozen=True)
+class TurnZStep:
+    used_um: float  # the step Z is brought back by
+    band_um: tuple[float, float] | None  # None: no band for the pair
+    outside: bool  # beyond the band by more than TURN_Z_STEP_TOLERANCE_UM
+
+
+def turn_z_step(self, from_label: str, to_label: str, step_um: float) -> TurnZStep: ...
+```
+
+A `step_um` that is not finite is a `ValueError` (FM-104). `profiles/nikon-ti2.toml` sets the
+four bands read (10× → 40× `[-47.6, -47.3]`, 40× → 10× `[47.0, 47.35]`, 10× → 4× `[8.0, 9.2]`,
+4× → 10× `[-9.2, -8.0]`), each with its provenance in a comment, and no `z_landing_wait_s`.
+`Profile.demo()` and `profiles/demo.toml` stay equal (neither sets either key; `demo.toml` carries
+the commented lines); `profiles/README.md`'s table gains both keys.
+
+### 16.4 Safety and the Executor — `safety.py`
+
+```python
+#: The longest wait for a Z move's end read the profile may ask for (m2 §16 D2). Chosen: twice
+#: the longest late return of Ti2-E session 8 (40-60 s); the wait holds the microscope lock.
+MAX_Z_LANDING_WAIT_S = 120.0
+
+
+@dataclass(frozen=True)
+class Landing(Generic[T]):
+    """Where a move's end read must lie, and how long it is read again (m2 §16)."""
+
+    target: tuple[float, ...]
+    position: Callable[[T], tuple[float, ...]]
+    wait_s: float | None  # None: one read
+    say_off: bool = True  # False for an intermediate segment, whose check raises (D3)
+```
+
+`Step` gains `landing: Landing[T] | None = None`. `_move`, where it returns `step.readback()`,
+returns the landing's read instead (D1-D4) when `landing` is set; `_move` gains the
+action's halt mark for D4's check. `Safety(...,
+z_landing_wait_s: float | None = None)` validates as the profile does; `microscope.py` passes the
+profile's value. `Executor.segmented` builds segment `k < n`'s step with `say_off=False`, and
+`_check_landing`'s text names the wait (D3).
+
+### 16.5 Backends — `backends/mm.py`
+
+- `MMZStage._step(log, z_um)` sets `landing=Landing((z_um,), lambda z: (z,),
+  self._safety.z_landing_wait_s)`; nothing else of the Z stage changes.
+- `MMObjectiveTurret.__init__` gains `turn_z_step: Callable[[str, str, float], TurnZStep]` (default:
+  the step used as read, no band), passed by `_build` as `self.profile.safety.turn_z_step` (FM-92).
+  `_Lowered` gains `from_label` (the label read before the turn). `_lower` takes `z_lowered` from
+  `_settle_z` (D6); `_bring_back` calls `turn_z_step` after the `MAX_Z_OFFSET_UM` bound (D7).
+
+### 16.6 Not verified
+
+- Whether the drive stands 8 µm off or the read is off (session 9's witness), and so whether the
+  WARNING's advice to read Z again is the right one.
+- The wait the Ti2-E needs, if any: session 9 reads Z for 60 s after 40 moves; `z_landing_wait_s`
+  is then set from that measurement, or stays unset.
+- The 4× ↔ 40× bands: no turn between them was read.
+- That ±1 µm around the bands holds with a plate and at other starts than 3700 µm.
+- `z_before`, the Z a turn returns to plus the step, is one read before the lowering. A read
+  that is 8 µm off at rest, as session 8 saw for minutes, is not caught by a settle or by the
+  band; whether such a read also moves the drive's absolute target is what session 9's witness
+  tells.
