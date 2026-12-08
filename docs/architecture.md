@@ -116,7 +116,10 @@ src/smc/
                           stand between Connect and Disconnect, one activity at a time,
                           STOP, Live, the runs: what the bench and the tool are built
                           on, m5 §29, ADR-0012), controller.py (no Panel; the bench's
-                          view over a session), plate_page.py (Panel; the `ui` extra),
+                          view over a session), plate_page.py (Panel; the `ui` extra: the
+                          bench, at /bench), tool.py (no Panel; which screen the operator's
+                          tool draws) and tool_page.py (Panel; the tool, at /: one button,
+                          five screens; both views of one PlatePage, m5 §30, ADR-0012),
                           guide.py (what to do next), frames.py       (M3, ADR-0006)
 profiles/                 one TOML per instrument
 tests/                    unit/ · simulator (demo) · contracts/ · hardware/

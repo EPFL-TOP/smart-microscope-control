@@ -128,7 +128,13 @@ class PlateMap:
     hover: Any
     whole_plate_button: pn.widgets.Button
 
-    def __init__(self, *, height_px: int = 360, title_visible: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        height_px: int = 360,
+        title_visible: bool = True,
+        tools_visible: bool = True,
+    ) -> None:
         """Build the models, with nothing drawn and nothing on a server.
 
         Args:
@@ -136,6 +142,11 @@ class PlateMap:
             title_visible: Whether the figure shows its own title. The page hides it and
                 wraps the same words in a pane above the map, where a long title is not cut
                 at the figure's width (``/ui-check``, #443).
+            tools_visible: Whether the figure shows Bokeh's toolbar and the colour bar. The
+                operator's tool hides both (m5 §30 D9): a newcomer is shown a plate to tap,
+                and the bar, empty until a density exists, took a strip of the figure. The
+                tools still work (the wheel zooms, a hover names a well); only their
+                chrome is hidden.
         """
         self._drawing: PlateDrawing | None = None
         # The last drawing's flips: a scan's progress redraws the green layer alone, and a
@@ -271,8 +282,10 @@ class PlateMap:
             )
         )
         # Kept: its title names the class the drawing's values count (m5 §17.4.5).
-        self.colour_bar = ColorBar(color_mapper=self.mapper)
+        self.colour_bar = ColorBar(color_mapper=self.mapper, visible=tools_visible)
         self.figure.add_layout(self.colour_bar, "right")
+        if not tools_visible:
+            self.figure.toolbar_location = None
         # Before the route's line, so that the route is drawn over the fields; the wells
         # are `underlay`, below both, and the only renderer the hover reads with the route's
         # points. The orange differs from Viridis (the wells' fill) and from the route's red.

@@ -2077,7 +2077,8 @@ def drive(
     page.on("pageerror", lambda exc: errors.append(f"page: {_first_line(str(exc))}"))
     page.on("console", on_console)
     try:
-        page.goto(f"http://localhost:{port}/")
+        # The bench, the expert's page; the operator's tool is at ``/`` (m5 §30 D2, #859).
+        page.goto(f"http://localhost:{port}/bench")
         page.get_by_role("button", name="STOP").wait_for(state="visible")
         page.wait_for_load_state("networkidle")
     except pw.Error as exc:

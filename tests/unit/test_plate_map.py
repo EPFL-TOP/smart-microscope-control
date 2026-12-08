@@ -149,6 +149,27 @@ def test_draw_fills_every_source_from_the_drawing() -> None:
     assert plate_map.colour_bar.title is None
 
 
+def test_a_map_without_tools_has_no_toolbar_and_no_colour_bar() -> None:
+    # The operator's tool (m5 §30 D9): a plate to tap, with no Bokeh chrome around it.
+    plate_map = PlateMap(tools_visible=False)
+    plate_map.draw(_drawing())
+
+    assert plate_map.figure.toolbar_location is None
+    assert plate_map.colour_bar.visible is False
+    # What the tools do is still there: a hover names a well, the wheel zooms.
+    assert plate_map.hover in plate_map.figure.tools
+    assert plate_map.figure.toolbar.active_scroll is not None
+    assert plate_map.wells_source.data["name"] == ["A1", "A2", "B1"]
+
+
+def test_a_map_keeps_its_tools_by_default() -> None:
+    # The bench draws the map as it always did.
+    plate_map = PlateMap()
+
+    assert plate_map.figure.toolbar_location == "right"
+    assert plate_map.colour_bar.visible is True
+
+
 def test_the_wells_glyph_follows_the_plates_shape() -> None:
     plate_map = PlateMap()
     plate_map.draw(_drawing())

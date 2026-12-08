@@ -1,7 +1,8 @@
 # The plate page as a service
 
 On a microscope PC the [plate page](plate-page.md) can run as a Windows service, so
-that it is there after a reboot and a logoff, at `http://localhost:5006/`, without a
+that it is there after a reboot and a logoff, at `http://localhost:5006/` (the
+[operator's tool](tool.md); the bench is at `http://localhost:5006/bench`), without a
 console left open. The service is the plain `smc ui` command, run by
 [NSSM](https://nssm.cc/) as the lab already runs `nikon-control`'s dashboard. The
 design is [`m5-web-ui.md`](../design/m5-web-ui.md) §7.
@@ -122,7 +123,8 @@ nssm restart smc-ui
 ## What it changes for whoever uses the PC
 
 - **The port is always held.** A `smc ui` started by hand on 5006 is refused with
-  `port 5006 is in use`: use `http://localhost:5006/`, or give another `--port`.
+  `port 5006 is in use`: use `http://localhost:5006/` (the tool) or `http://localhost:5006/bench`,
+  or give another `--port`.
 - **The stand is held only between Connect and Disconnect.** While it is held,
   NIS-Elements, ZEN and the `smc` commands cannot open it: press Disconnect first.
   Disconnect switches nothing off.

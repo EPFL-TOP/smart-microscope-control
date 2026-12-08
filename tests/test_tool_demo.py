@@ -1,0 +1,315 @@
+"""The operator's tool walked from the closed stand to the NIS list on the demo-sample stand (m5 §30, #782).
+
+``tests/test_recipe_demo.py`` is the recipe's walk with the controller's own calls; this is the
+same recipe with the tool's page in front of it: the operator's four presses of the one button,
+the wells tapped on the map, the lock pressed on the focus screen, and what each screen draws
+between them. What it asserts that no unit test can is that the screen does not flicker while the
+worker runs (the worker's activity is named for each action, not for the recipe: ``going`` is
+inferred from the timeline, ``smc.ui.tool``), and that the list for NIS is offered as a link at the
+end. The stand is ``demo-sample`` with the demo stage's ``Velocity`` raised, as the recipe's walk
+has it; the kept calibrations are measured first (a measurement that succeeds is kept, m3 §30.5).
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+if os.environ.get("SMC_REQUIRE_UI"):
+    import panel  # noqa: F401  # CI must fail, not skip, when the extra is missing
+else:
+    pytest.importorskip("panel")
+
+from smc.hardware import Microscope
+from smc.hardware.capabilities import ObjectiveTurret
+from smc.hardware.profile import Profile
+from smc.plugins import load, parse_params, run_plugin
+from smc.plugins.kept import kept_path, stand_data_root
+from smc.plugins.scan import plugin as scan_plugin
+from smc.recipes.plate_to_nis import ASK_FOCUS_MAP, ASK_FOCUS_SCAN, ASK_PLATE_ON
+from smc.run import RecipeEvent, RunDocument, StageStatus
+from smc.ui.controller import PlatePage
+from smc.ui.guide import RECIPE_DRY_RUN_END, SCAN_HALTED
+from smc.ui.plate_page import plate_drawing
+from smc.ui.tool import LABEL_CONNECT, LABEL_FOCUSED, LABEL_PLATE_ON, LABEL_TRY_AGAIN
+from smc.ui.tool_page import NO_WELLS_YET, ToolView
+
+pytestmark = pytest.mark.demo
+
+DEMO_SAMPLE = Path(__file__).resolve().parents[1] / "profiles" / "demo-sample.toml"
+TEN = "Nikon 10X S Fluor"
+FORTY = "Nikon 40X Plan Fluor ELWD"
+#: Bounded waits (FM-44): a 40x scan of two wells at the profile's coverage is about a minute.
+WAIT_S = 600.0
+
+
+def _open(*, dry_run: bool = False) -> Microscope:
+    stand = Microscope.open(Profile.load(DEMO_SAMPLE), dry_run=dry_run)
+    # The demo moves at 10 mm/s, and a registration from the walls would take minutes.
+    stand.core.setProperty("XY", "Velocity", "100000")
+    return stand
+
+
+def _keep_calibrations(scratch: Path) -> None:
+    """A camera calibration measured at each objective, which the stand keeps (m3 §30.5)."""
+    entry = load("camera-calibration")
+    stand = _open()
+    try:
+        turret = stand.require(ObjectiveTurret)
+        for label in (FORTY, TEN):
+            turret.select(label, confirm=True)
+            record = run_plugin(
+                entry.plugin,
+                stand,
+                parse_params(entry.plugin.Params, []),
+                scratch,
+                plugin_version=entry.version,
+            )
+            assert record.status is StageStatus.done, record.error
+            assert kept_path(
+                stand_data_root(), "camera-calibration", "demo-sample", label
+            ).is_file()
+    finally:
+        stand.close()
+
+
+@pytest.fixture
+def opened(mm_available: bool, tmp_path: Path) -> Iterator[list[Microscope]]:
+    """The stands the page's Connect opened; each closed after the test. The calibrations are kept first."""
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    _keep_calibrations(tmp_path / "scratch.json")
+    found: list[Microscope] = []
+    try:
+        yield found
+    finally:
+        for stand in found:
+            stand.close()
+
+
+@pytest.fixture
+def make_page(
+    opened: list[Microscope], tmp_path: Path
+) -> Iterator[Callable[..., PlatePage]]:
+    pages: list[PlatePage] = []
+
+    def make(*, dry_run: bool = False) -> PlatePage:
+        run_doc = tmp_path / "run" / "run.json"
+        run_doc.parent.mkdir()
+
+        def opener() -> Microscope:
+            stand = _open(dry_run=dry_run)
+            opened.append(stand)
+            return stand
+
+        page = PlatePage.closed(
+            Profile.load(DEMO_SAMPLE), run_doc, dry_run=dry_run, opener=opener
+        )
+        pages.append(page)
+        return page
+
+    try:
+        yield make
+    finally:
+        for page in pages:
+            page.close()
+
+
+def _press(view: ToolView) -> list[str]:
+    """Press the one button and tick while the worker runs; the screens drawn, in order, with no repeat.
+
+    A screen other than the going one that shows between two actions of the recipe is a
+    flicker the operator would see: a button to press while the recipe still runs.
+    """
+    view.on_button()
+    assert view.state is not None
+    seen = [view.state.screen]
+    deadline = time.monotonic() + WAIT_S
+    while not view.page.join(0.05):
+        view.tick()
+        assert view.state is not None
+        if view.state.screen != seen[-1]:
+            seen.append(view.state.screen)
+        assert time.monotonic() < deadline, "the recipe did not end"
+    view.tick()
+    assert view.state is not None
+    if view.state.screen != seen[-1]:
+        seen.append(view.state.screen)
+    return seen
+
+
+def _tap(view: ToolView, well: str) -> None:
+    drawing = plate_drawing(view.page.view(), label=None, frame_wells=())
+    x_um, y_um = next(w for w in drawing.wells if w.name == well).center_um
+    view.on_tap(SimpleNamespace(x=x_um, y=y_um))
+
+
+def test_the_tool_walks_the_recipe_with_four_presses_and_a_link_to_the_nis_list(
+    make_page: Callable[..., PlatePage],
+) -> None:
+    page = make_page()
+    view = ToolView(page)
+    view.tick()
+    assert view.button.label == LABEL_CONNECT
+    assert view.state is not None
+    assert view.state.screen == "plate"
+
+    # 1. The stand is closed: the first press runs the recipe's own first step, which opens
+    # it, and the recipe asks for the plate.
+    assert _press(view) == ["going", "plate"]
+    assert page.connected
+    assert view.button.label == LABEL_PLATE_ON
+    assert view.lead.object == ASK_PLATE_ON.format(
+        turns=f"turns to {TEN} and later to {FORTY}"
+    )
+    # No well is chosen: the press says so and runs nothing.
+    assert view.button.disabled
+    view.on_button()
+    assert view.message.object == NO_WELLS_YET
+    assert not page.status().running
+
+    # 2. The wells are tapped on the map. The profile's [sample] names the plate, so it is
+    # not the page's placeholder (a stand with no [sample] makes the operator name it).
+    assert page.plate_chosen
+    _tap(view, "B2")
+    _tap(view, "B3")
+    assert page.selection == ("B2", "B3")
+    assert not view.button.disabled
+    assert _press(view) == ["going", "focus"]
+    assert view.state is not None
+    assert view.state.ask == "focus-map"
+    assert view.lead.object == ASK_FOCUS_MAP.format(well="B2", map=TEN)
+    assert view.button.label == LABEL_FOCUSED
+    assert view.lock_button.visible
+    assert view.side.visible
+    assert view.layout.visible
+
+    # 3. The operator locks the autofocus by hand (the screen's button) and goes on.
+    view.lock_button.clicks += 1
+    assert page.join(WAIT_S), "the engage did not end"
+    assert _press(view) == ["going", "focus"]
+    assert view.state is not None
+    assert view.state.ask == "focus-scan"
+    assert view.lead.object == ASK_FOCUS_SCAN.format(well="B2", scan=FORTY)
+    assert not view.lock_button.visible
+
+    # 4. The last answer: the scan, the cells, the route and the list, and the screen is done.
+    assert _press(view) == ["going", "done"]
+    doc = RunDocument.load(page.run_doc)
+    exported: Any = doc.stages["nis-export"].result
+    assert exported is not None
+    assert not view.button.visible
+    assert view.done_line.object.startswith("Done in ")
+    assert view.done_line.object.endswith(" min, 3 operator actions.")
+    assert 'href="/run-files/' in view.done_link.object
+    assert str(exported["file"]) in view.done_link.object
+    assert view.message.object == ""
+
+
+def _events(page: PlatePage) -> list[RecipeEvent]:
+    timeline = RunDocument.load(page.run_doc).recipe
+    assert timeline is not None
+    return list(timeline.events)
+
+
+def _to_the_lock_at_the_ten(view: ToolView) -> None:
+    """The tool's first two presses and the operator's lock: the next press registers the plate and maps it."""
+    assert _press(view) == ["going", "plate"]
+    _tap(view, "B2")
+    _tap(view, "B3")
+    assert _press(view) == ["going", "focus"]
+    view.lock_button.clicks += 1
+    assert view.page.join(WAIT_S), "the engage did not end"
+
+
+def test_a_stop_in_the_maps_scan_is_the_ended_screen_and_try_again_continues_the_scan_after_resume(
+    make_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §28.10 D20 and §30: STOP in the map's 10x scan, at the start of the second well it
+    # visits. The tool shows the step that stopped with *Try again*; a press before *Resume*
+    # says to press it and writes nothing; after it the same button continues the scan from
+    # its checkpoint (FM-172), and the first well visited is not scanned again.
+    real = scan_plugin._check_well
+    pressed: dict[str, PlatePage] = {}
+    calls: list[str] = []
+
+    def stop_at_the_second_well(camera: Any, plan: Any, stand: Any, at: str) -> None:
+        calls.append(at)
+        starts = [call for call in calls if call.startswith(" at well ")]
+        page = pressed.get("page")
+        if (
+            page is not None
+            and starts
+            and at.startswith(" at well ")
+            and at != starts[0]
+        ):
+            del pressed["page"]
+            page.stop()
+        real(camera, plan, stand, at)
+
+    monkeypatch.setattr(scan_plugin, "_check_well", stop_at_the_second_well)
+    page = make_page()
+    view = ToolView(page)
+    view.tick()
+    _to_the_lock_at_the_ten(view)
+    pressed["page"] = page
+
+    screens = _press(view)
+
+    assert "page" not in pressed  # the STOP was pressed, once
+    assert screens[0] == "going"
+    assert screens[-1] == "ended"
+    assert view.state is not None
+    assert (view.state.screen, view.state.step) == ("ended", "map")
+    assert view.button.label == LABEL_TRY_AGAIN
+    assert "Scan stopped" in view.ended_outcome.object
+    assert view.resume_button.visible
+    stopped = RunDocument.load(page.run_doc).stages["scan"]
+    assert stopped.status is StageStatus.stopped
+    first = calls[0].removeprefix(" at well ")
+    assert stopped.checkpoint is not None
+    assert stopped.checkpoint["wells_done"] == [first]
+
+    # Before Resume: the press says so, and writes nothing.
+    stamps = len(_events(page))
+    view.button.clicks += 1
+    assert view.message.object == SCAN_HALTED
+    assert len(_events(page)) == stamps
+
+    # After Resume: the same button continues the scan and the recipe asks the 40x's focus.
+    view.resume_button.clicks += 1
+    assert not page.status().halted
+    assert _press(view)[-1] == "focus"
+    assert view.state.ask == "focus-scan"
+    assert calls.count(f" at the end of well {first}") == 1, calls
+    scans = [
+        e.how
+        for e in _events(page)
+        if e.step == "map" and e.action == "scan" and e.kind == "ended"
+    ]
+    assert scans == ["stopped", "done"]
+
+
+def test_a_dry_run_from_the_tool_ends_at_the_done_screen_after_the_map_and_says_why(
+    make_page: Callable[..., PlatePage],
+) -> None:
+    page = make_page(dry_run=True)
+    view = ToolView(page)
+    view.tick()
+    _to_the_lock_at_the_ten(view)
+
+    # A dry run takes no frame, so it keeps no map and the 40x scan's map would refuse: the
+    # recipe ends after the map, and the tool says so with nothing left to press.
+    assert _press(view) == ["going", "done"]
+
+    assert not view.button.visible
+    expected = RECIPE_DRY_RUN_END.format(scan=FORTY)
+    assert view.done_line.object == expected[:1].upper() + expected[1:]
+    assert view.done_link.object == ""
+    assert not view.resume_button.visible
