@@ -1095,23 +1095,42 @@ files and the run document's path are a scroll of the panel down.
 ### Run the recipe
 
 *Run the recipe*, in the strip beside *Connect*, runs **the recipe from the plate to the NIS
-list** (ADR-0012, m5 §28): session 7's chain at the Ti2-E, in fourteen steps (version 4, m5
-§28.8, §28.9 and §28.10), with today's tools. It is the skeleton of the operator's tool and the **baseline** of its
+list** (ADR-0012, m5 §28): session 7's chain at the Ti2-E, in sixteen steps (version 5, m5
+§28.8, §28.9, §28.10 and §28.12), with today's tools. It is the skeleton of the operator's tool and the **baseline** of its
 time budget; the tool's own page replaces the button
 ([#782](https://github.com/EPFL-TOP/smart-microscope-control/issues/782)). The line under the
-strip, above the step bar, says where it is (`Step 4 of 14, The focus at 2-Plan Fluor 10x: ...`),
+strip, above the step bar, says where it is (`Step 4 of 16, The focus at 2-Plan Fluor 10x: ...`),
 on every screen and in every tab.
 
-**What it runs**: Connect; the plate and the wells; the turn to the profile's registration
-objective; a drive to the first well clicked; the camera calibration there, **the stand's kept
-one** (`from_kept=true`, checked on the plate); the registration from the walls of wells **smc
+**Three objectives** (version 5, m5 §28.12): the **map objective** (`[recipe] map_objective`, the
+10× on the Ti2-E), where you focus and lock and where the focus map is scanned; the **registration
+objective**, where the walls are imaged; the **scan objective** (`[recipe] scan_objective`, the
+40×). The registration objective is **the turret's lowest magnification that has a pixel size in
+the profile's `[camera.pixel_size_um]` and a usable kept camera calibration** (young enough, of the
+camera's frame, and a field that does not hold a whole well of the chosen plate), whatever its
+name: no label names a magnification. With nothing lower, it is the map objective, and the recipe
+runs the tools, turns and stops of version 4. An expert may name it with `[recipe]
+register_objective` (the override; naming the map objective there keeps version 4's
+registration). The turn's line says why: `objective set: 1-Plan Fluor 4x already in place; the
+lowest magnification with a usable kept camera calibration (2.739 µm per pixel)`, `...; the map's
+objective: 1-Plan Fluor 4x: no camera calibration is kept there`, or `...; the profile's [recipe]
+register_objective`.
+
+**What it runs**: Connect; the plate and the wells; the turn to the map objective; a drive to the
+first well clicked and your focus and lock there; the map objective's camera calibration, **the
+stand's kept one** (`from_kept=true`, checked on the plate), into its own
+`calibrations/position-<n>.json` (`not needed` when the plate is registered at the map objective:
+the next calibration is that objective's); the turn to the registration objective; its camera
+calibration, the kept one, into the run document; the registration from the walls of wells **smc
 chooses** from the holder's estimate (far apart, within the stage's travel, `plate-walls` with no
 `refs`: [`plate-walls`](../plugins/plate-walls.md#letting-smc-choose-the-wells); the wells
-clicked are not its references); **the focus map** (*The focus map at <the 10x>*: a drive back to
-the first well clicked and **the autofocus locked again** there, since `plate-walls` switched it
-off for the walls and the recipe engages it at the offset your lock at the 10× made seen; then the
-wells clicked scanned at the 10× under the lock, which the page keeps as the map, as it keeps any
-such scan, with no cells counted); the turn to the scan objective and a drive to
+clicked are not its references), at the registration objective, its record naming that objective
+and its measured pixel size; **the focus map** (*The focus map at <the 10x>*: the turn back to the
+map objective, a drive back to the first well clicked and **the autofocus locked again** there,
+since `plate-walls` and the turn switched it off and the recipe engages it at the offset your lock
+at the 10× made seen; then the wells clicked scanned at the 10× under the lock, its fields placed
+by the 10×'s own calibration, which the page keeps as the map, as it keeps any such scan, with no
+cells counted); the turn to the scan objective and a drive to
 the first well; the scan objective's kept calibration, into its own
 `calibrations/position-<n>.json`; the fields of the wells clicked at the scan objective; **one
 scan of all of them** with the cells counted as it goes, each well at its own plane: the map's Z
@@ -1127,7 +1146,10 @@ Live, the Z buttons and the map are yours:
 1. *Choose the plate, put it on the stage with A1 at the back left and click the wells to scan*:
    the *Plate* screen's plate, the plate on the stage, the wells clicked on the map (all are
    scanned; in a real run they are **not** the registration's wells, which smc chooses). Pressing
-   *Run the recipe* again is also your confirmation of the two turns it names.
+   *Run the recipe* again is also your confirmation of every turn it names: `the recipe then
+   turns to <the 10x> and later to <the 40x>`, or, with a lower registration objective, `the
+   recipe then turns to <the 10x>, to <the 4x> to register the plate, back to <the 10x> and later
+   to <the 40x>`.
 2. *Focus on the cells in B2 at the 10× with Live and the Z buttons, lock the autofocus there,
    end Live, then press Run the recipe*: **lock it** with the drive bar's *Autofocus on* (or the
    stand's own button) once the cells are sharp. The layer engages again only at an offset it has
@@ -1171,8 +1193,9 @@ since, or the lock did not come. Focus on the cells in the first well at the 10�
 autofocus by hand, end Live, and press *Run the recipe*: it drives back to the well and engages
 again.
 
-**Every click that restarts *The focus map at <the 10x>* locks again first** (version 4, m5
-§28.10): the step drives to the first well clicked and engages there before its scan, so nothing
+**Every click that restarts *The focus map at <the 10x>* turns back and locks again first**
+(versions 4 and 5, m5 §28.10, §28.12): the step turns to the map objective (nothing when it is in
+place), drives to the first well clicked and engages there before its scan, so nothing
 of the lock is left to you after the second stop. After **STOP in the map's scan** (the autofocus
 is then off), a click before *Resume* stops at the drive with `Go to failed: the microscope was
 stopped; press Resume to continue`; press *Resume*, then *Run the recipe*: it locks again in the
@@ -1192,7 +1215,8 @@ scans nothing.
 camera at <the 40x>: ... an expert runs camera-calibration there, on a field with cells`): do
 what it says, then press *Run the recipe* again. It goes on **from that step**, never asks again
 what was answered, never runs again a tool the step already ran to a usable result (but the map's
-scan and the 10× calibration, when the step's own check refused what they made, run again), and
+scan and the registration objective's calibration, when the step's own check refused what they
+made, run again), and
 continues a stopped scan rather than starting it afresh. STOP stops it before its next action (`Run the
 recipe stopped before <action>: STOP was pressed`); *Resume*, then *Run the recipe*, goes on.
 Live refuses the click (`live is running`): end it first. A plate needs a new run document: on
@@ -1202,22 +1226,35 @@ the recipe would put out of date before it reaches it (a scan of the bench), the
 or start the recipe on a new run document. A run document another program holds for a moment
 ends the click with its words (`Run the recipe: run document: ...`); press again.
 
-**What it needs**: the profile's `[recipe]` with `register_objective` and `scan_objective` (the
-turret's labels; the Ti2-E's are its 10× and 40×), the profile's `[holder] plate_centre_xy_um`,
-and **a kept camera calibration at each of the two objectives**, made by an expert on the bench
-(*Calibrate the camera* on a field with cells, at each objective: a measurement that succeeds is
-kept on the stand's PC). A missing, too old or failed one stops the recipe at that step and says
-so.
+**What it needs**: the profile's `[recipe]` with `map_objective` and `scan_objective` (the
+turret's labels; the Ti2-E's are its 10× and 40×; a profile written before version 5 names
+`register_objective` and `scan_objective`, and its map objective is then its `register_objective`),
+the profile's `[holder] plate_centre_xy_um`, and **a kept camera calibration at the map and the
+scan objectives**, made by an expert on the bench (*Calibrate the camera* on a field with cells,
+at each objective: a measurement that succeeds is kept on the stand's PC). A missing, too old or
+failed one stops the recipe at that step and says so.
 
-**In a dry run** it does what a dry run can: the calibrations are the kept ones, unchecked, the
-registration is computed from the wells clicked at the holder's estimates (`plate-registration`: a
+**Before a lower objective registers a plate** (m5 §28.12 D35), a stand needs: (1) **a kept camera
+calibration there** (`smc run camera-calibration` at that objective, on a field with cells or
+texture an expert chooses): the recipe waits for this one, and without it registers at the map
+objective; (2) **its pixel size** in `[camera.pixel_size_um]` (the Ti2-E has its 4×'s, 2.739 µm);
+(3) **its condenser position** in `[condenser] for_objective`, read at the stand (the Ti2-E names
+none for the 4×, so a turn there leaves the condenser at the 10×'s); (4) **its offsets to the map
+and the scan objectives** (`objective-offsets`): without them the map's and the scan's positions
+are the registration's, said in `assumed`; (5) the autofocus is not used there: the walls are
+imaged at the plane the turn carries from your focus at the map objective, and whether they are
+found there is measured at the stand.
+
+**In a dry run** it does what a dry run can: it turns no turret, so it registers at the map
+objective (`a dry run registers at the map's objective: it turns no turret`), the calibrations are
+the kept ones, unchecked, the registration is computed from the wells clicked at the holder's estimates (`plate-registration`: a
 dry run measures no wall, so it chooses nothing), the lock is the commanded one, and the focus
 map's scan walks the fields and takes no frame, so no map is kept. It ends there: `Run the recipe:
 a dry run ends after the focus map: it takes no frame, so the map, the <the 40x> scan, the cells,
 the route and the list need the stand`.
 
-**A run document of an older version** (a recipe started before version 4) is refused: `this run
-document holds the timeline of plate-to-nis v3`. Finish it on the bench, or start the recipe on a
+**A run document of an older version** (a recipe started before version 5) is refused: `this run
+document holds the timeline of plate-to-nis v4`. Finish it on the bench, or start the recipe on a
 new run document.
 
 **Its timeline** is in the run document (`recipe`: each step's and action's start and end, each
