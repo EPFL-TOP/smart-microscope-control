@@ -806,7 +806,11 @@ class DotNetMTB:
 
 
 def connect(dll: Path = DEFAULT_MTB_API) -> MTBApi:
-    """Load ``MTBApi.dll`` through pythonnet and return the API, not yet logged in.
+    r"""Load ``MTBApi.dll`` through pythonnet and return the API, not yet logged in.
+
+    The DLL is logged at INFO before the load, so ``smc -v doctor`` says which
+    MTB it reached: the stand's profile names it (``[zeiss] mtb_api_dll``,
+    #873), and MTB 3.14 has no ``MTBApi\`` folder, so the default is 2.12's.
 
     Raises:
         MTBSessionError: pythonnet is missing (``pip install smc[zeiss]``), the
@@ -818,9 +822,12 @@ def connect(dll: Path = DEFAULT_MTB_API) -> MTBApi:
         raise MTBSessionError(
             "pythonnet is not installed, so MTB cannot be reached: run `pip install smc[zeiss]` on the stand's PC"
         ) from exc
+    log.info("MTB API: %s", dll)
     if not dll.is_file():
         raise MTBSessionError(
-            f"MTBApi.dll was not found at {dll}; is MTB 2011 installed?"
+            f"MTBApi.dll was not found at {dll}; is MTB 2011 installed? If it is, "
+            "set [zeiss] mtb_api_dll in the profile to the installed MTB's "
+            "MTBApi.dll"
         )
     try:
         clr.AddReference(str(dll.with_suffix("")))

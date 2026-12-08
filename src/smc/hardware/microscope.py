@@ -379,6 +379,14 @@ class Microscope:
             CoreError: The configuration cannot be loaded.
         """
         loaded = profile if isinstance(profile, Profile) else Profile.load(profile)
+        mtb_api_dll = loaded.mtb_api_dll()
+        if mtb_api_dll is not None:
+            # Before the .cfg loads: unicore initialises the Python devices
+            # during the load, and the first one logs in to MTB (#873). Imported
+            # only here, so that a Nikon profile imports nothing of zeiss_mtb.
+            from smc.hardware.backends.zeiss_mtb import session as mtb_session
+
+            mtb_session.set_api_dll(mtb_api_dll)
         core = open_core(
             loaded.config_path(), adapter_search_paths=loaded.adapter_search_dirs()
         )

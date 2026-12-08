@@ -735,3 +735,23 @@ def test_connect_with_a_missing_dll_names_the_path(
     with pytest.raises(MTBSessionError, match="was not found at") as caught:
         dotnet.connect(missing)
     assert str(missing) in str(caught.value)
+
+
+def test_a_missing_dll_names_the_file_and_the_profile_key(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # MTB 3.14 has no MTBApi\ folder (#873): the operator reads which key to
+    # fix, and the log says which DLL was tried, before the load is attempted.
+    monkeypatch.setitem(sys.modules, "clr", SimpleNamespace())
+    missing = tmp_path / "MTB 2011 - 3.14.10.0" / "MTBApi" / "MTBApi.dll"
+    with (
+        caplog.at_level(logging.INFO, logger="smc.hardware.zeiss_mtb"),
+        pytest.raises(MTBSessionError) as caught,
+    ):
+        dotnet.connect(missing)
+    message = str(caught.value)
+    assert str(missing) in message
+    assert "set [zeiss] mtb_api_dll in the profile" in message
+    assert f"MTB API: {missing}" in caplog.messages
