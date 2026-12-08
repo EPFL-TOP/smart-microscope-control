@@ -20,6 +20,7 @@ from smc.recipes import (
     Connect,
     Engage,
     GoTo,
+    ObjectiveRole,
     Position,
     Recipe,
     RecipeFacts,
@@ -126,10 +127,20 @@ def test_engage_is_an_action_and_the_new_facts_default_to_unknown() -> None:
     assert action_name(Engage()) == "engage"
     assert Engage in get_args(Action)
     names = [f.name for f in fields(RecipeFacts)]
-    assert names[-2:] == ["autofocus_locked", "focus_map_problem"]
+    # m5 §28.12.3: version 5's two facts with defaults follow them.
+    assert names[-4:] == [
+        "autofocus_locked",
+        "focus_map_problem",
+        "register_why",
+        "map_calibration_problem",
+    ]
     defaults = {f.name: f.default for f in fields(RecipeFacts)}
     assert defaults["autofocus_locked"] is False
     assert defaults["focus_map_problem"] is None
+    assert defaults["register_why"] == ""
+    assert defaults["map_calibration_problem"] is None
+    # The map objective is a required fact, beside the two others.
+    assert names.index("map_objective") < names.index("register_objective")
 
 
 def test_merge_pairs_lets_the_later_layer_win_and_keeps_order() -> None:
@@ -361,16 +372,31 @@ def test_asked_for_names_the_question_by_its_key_and_its_well() -> None:
     assert ask.text(None) == "Focus in B3."  # type: ignore[arg-type]
     # The Run's own field, before the restart flag (m5 §28.10.3), with no question by default:
     # every Run of version 2 asks nothing.
-    assert [f.name for f in fields(Run)][-2:] == ["asks", "rerun_unless_closed"]
+    assert [f.name for f in fields(Run)][-3:-1] == ["asks", "rerun_unless_closed"]
     assert Run("scan").asks is None
 
 
 def test_run_reruns_nothing_by_default() -> None:
     # m5 §28.10 D21: a record the step made is taken as it is unless the Run says otherwise,
     # so that every Run of version 3 restarts as it did.
-    assert [f.name for f in fields(Run)][-1] == "rerun_unless_closed"
+    assert [f.name for f in fields(Run)][-2] == "rerun_unless_closed"
     assert Run("scan").rerun_unless_closed is False
     assert Run("scan", rerun_unless_closed=True).rerun_unless_closed is True
+
+
+def test_skip_when_is_runs_last_field_and_none_by_default() -> None:
+    # m5 §28.12 D32: every Run of version 4 runs as it did.
+    assert [f.name for f in fields(Run)][-1] == "skip_when"
+    assert Run("scan").skip_when is None
+    skipping = Run("camera-calibration", skip_when=lambda facts: "not now")
+    assert skipping.skip_when is not None
+    assert skipping.skip_when(None) == "not now"  # type: ignore[arg-type]
+
+
+def test_objective_role_has_three_values() -> None:
+    # m5 §28.12 D26: the registration's, the map's and the scan's.
+    assert get_args(ObjectiveRole) == ("register", "map", "scan")
+    assert action_name(Turn("map")) == "turn map"
 
 
 def test_ask_after_does_not_ask_a_well_answered_in_the_step() -> None:
