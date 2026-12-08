@@ -373,6 +373,7 @@ directions_measured = "2026-11-17, session 5 (#198, #540), at the stand: the joy
 | --- | --- | --- | --- |
 | `demo` | Micro-Manager's demo devices | the one shipped with the adapters | the regression bed of every test |
 | `demo-sample` | The demo devices, with a camera that images a synthetic 96-well plate | the one shipped with the adapters | for trying the plate tools without a microscope; the pixels are drawn, see [`[sample]`](#sample-the-synthetic-plate-of-demo-sample) |
+| `demo-zeiss` | The Zeiss's Python devices (MTB, Definite Focus 2, Colibri) over a fake MTB, with the demo camera imaging a synthetic 24-well plate | `demo-zeiss.cfg`, the ten `#py` devices of `zeiss-observer7.cfg` | for trying a tool on a Zeiss-shaped stand, a one-shot autofocus and a one-LED light source, with no Zeiss software; the optics are not the Zeiss's and its pixel sizes are assumed, see [`[fake_mtb]`](#fake_mtb-the-fake-mtb-under-the-zeiss-devices) |
 | `replay-2026-12-01` | The demo devices, with a camera that serves session 7's plate 1 as it was recorded | the one shipped with the adapters | for walking the page with no microscope; the frames are recorded, not imaged, and only a checkout that holds `local/scans/2026-12-01/` opens it, see [`[replay]`](#replay-a-recorded-runs-frames-on-the-demo-stand) |
 | `nikon-ti2` | Nikon Ti2-E, Prime 95B on PVCAM | `nikon-ti2.cfg` | measured in session 0 (#126), with the owner's limits |
 | `nikon-tie` | Nikon Ti-E | `nikon-tie.cfg` | **assumed**: written from the adapter's fixed device list, never loaded on the stand |
@@ -407,10 +408,25 @@ origin; `profiles/demo-sample.toml` writes each one out.
 | `condenser` | `[]` | The labels of a demo condenser, in position order: `DemoCamera`'s `DStateDevice`, loaded as `Condenser` before the roles are resolved, so it fills the `condenser` role (m2 §14.7). `demo-sample` gives it the Ti2-E's seven labels and maps its two objectives under [`[condenser]`](#condenser-the-position-that-follows-the-objective). No label is blank and none is given twice. Empty: none. |
 
 A `[sample]` is refused with a `micromanager.config` other than `""` (synthetic frames
-over a real stage would look like a working stand), with a plate that is not a `useq`
-well plate, with a number that is out of its bounds or is a TOML boolean, and when
-`cells_per_well` times the plate's wells is above 50 000. `smc doctor -p demo-sample`
+over a real stage would look like a working stand) unless the profile has a
+[`[fake_mtb]`](#fake_mtb-the-fake-mtb-under-the-zeiss-devices), with a plate that is not
+a `useq` well plate, with a number that is out of its bounds or is a TOML boolean, and
+when `cells_per_well` times the plate's wells is above 50 000. `smc doctor -p demo-sample`
 says what the sample is and what it is not; `Profile.demo()` and `demo.toml` have none.
+
+## `[fake_mtb]`: the fake MTB under the Zeiss devices
+
+An optional table, on a stand whose `micromanager.config` is a `.cfg` with Python devices:
+`Microscope.open` then enters `smc.testing`'s `FakeMTB` as the process's MTB session before
+the `.cfg` loads, and `close()` leaves it, so the Zeiss's own devices (`MTBFocus`,
+`MTBDefiniteFocus`, `MTBColibri`, ...) run over a fake with no Zeiss software
+(`profiles/demo-zeiss.toml`; design in `docs/design/m1-hardware-layer.md` §8). Its one key,
+`focus_um` (default `1000.0`, the fake's own start), is where the fake's focus axis starts, a
+finite number inside its travel of ±14 000 µm; `demo-zeiss` sets `0.0`, the sample's plane.
+The table is refused with the demo configuration, which has no Python device, and with a
+`[zeiss]` `mtb_api_dll` or `mtb_runtime_config`, which would show the fake as that stand.
+`smc doctor` says the MTB is the fake. One MTB session exists per process: a second open of
+a `[fake_mtb]` stand while one is open is refused.
 
 ## `[replay]`: a recorded run's frames on the demo stand
 

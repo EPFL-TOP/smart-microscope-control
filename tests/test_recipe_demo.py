@@ -22,6 +22,7 @@ import importlib.util
 import re
 import sys
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -75,18 +76,68 @@ from smc.ui.guide import (
 
 pytestmark = pytest.mark.demo
 
-DEMO_SAMPLE = Path(__file__).resolve().parents[1] / "profiles" / "demo-sample.toml"
+PROFILES = Path(__file__).resolve().parents[1] / "profiles"
+DEMO_SAMPLE = PROFILES / "demo-sample.toml"
+DEMO_ZEISS = PROFILES / "demo-zeiss.toml"
 TEN = "Nikon 10X S Fluor"
 FORTY = "Nikon 40X Plan Fluor ELWD"
 #: The demo turret's third label, given 2.5 µm in the copy of the profile (#846's plan).
 LOWER = "Objective-2"
 #: Bounded waits (FM-44): a 40x scan of two wells at the profile's coverage is about a minute.
 WAIT_S = 600.0
-ASKS = {
-    "plate-on": ASK_PLATE_ON.format(turns=f"turns to {TEN} and later to {FORTY}"),
-    "focus-map": ASK_FOCUS_MAP.format(well="B2", map=TEN),
-    "focus-scan": ASK_FOCUS_SCAN.format(well="B2", scan=FORTY),
-}
+
+
+def _asks(map_objective: str, scan_objective: str) -> dict[str, str]:
+    """What the recipe's three asks say, for a stand whose recipe turns to these two objectives."""
+    return {
+        "plate-on": ASK_PLATE_ON.format(
+            turns=f"turns to {map_objective} and later to {scan_objective}"
+        ),
+        "focus-map": ASK_FOCUS_MAP.format(well="B2", map=map_objective),
+        "focus-scan": ASK_FOCUS_SCAN.format(well="B2", scan=scan_objective),
+    }
+
+
+ASKS = _asks(TEN, FORTY)
+
+
+@dataclass(frozen=True)
+class Walk:
+    """A demo stand the recipe is walked on, and what its profile says that the walk expects (#867).
+
+    The plate and the two objectives are read from the profile, so that a stand's walk is its
+    own and not ``demo-sample``'s with other labels; ``chosen`` is what the rule of m3 §33 makes
+    of that plate, written out here (never read off the code under test).
+    """
+
+    profile: Path
+    plate: str
+    map_objective: str
+    scan_objective: str
+    chosen: tuple[str, ...]
+
+    @classmethod
+    def of(cls, path: Path, chosen: tuple[str, ...]) -> Walk:
+        loaded = Profile.load(path)
+        assert loaded.sample is not None
+        assert loaded.recipe.map_objective is not None
+        assert loaded.recipe.scan_objective is not None
+        return cls(
+            path,
+            loaded.sample.plate,
+            loaded.recipe.map_objective,
+            loaded.recipe.scan_objective,
+            chosen,
+        )
+
+    @property
+    def asks(self) -> dict[str, str]:
+        return _asks(self.map_objective, self.scan_objective)
+
+
+#: The corner A1, the opposite corner, then the third well the rule picks (68.5 mm from the
+#: nearer of the two on a 96-well plate, as H4 is, and A9 first in the plate's order).
+SAMPLE_WALK = Walk.of(DEMO_SAMPLE, ("A1", "H12", "A9"))
 #: The first ask when the plate is registered at the lower objective: every turn named (D31).
 PLATE_ON_LOWER = ASK_PLATE_ON.format(
     turns=f"turns to {TEN}, to {LOWER} to register the plate, back to {TEN} and later "
@@ -111,8 +162,10 @@ def _lower_profile(folder: Path) -> Path:
 
 def _open(*, dry_run: bool = False, profile: Path = DEMO_SAMPLE) -> Microscope:
     stand = Microscope.open(Profile.load(profile), dry_run=dry_run)
-    # The demo moves at 10 mm/s, and a registration from the walls would take minutes.
-    stand.core.setProperty("XY", "Velocity", "100000")
+    # The demo moves at 10 mm/s, and a registration from the walls would take minutes. The fake
+    # MTB of demo-zeiss moves at once and has no such stage: only the demo's XY is hurried.
+    if "XY" in stand.core.getLoadedDevices():
+        stand.core.setProperty("XY", "Velocity", "100000")
     return stand
 
 
@@ -124,6 +177,7 @@ def _keep_calibrations(
 ) -> None:
     """A camera calibration measured at each objective, which the stand keeps (m3 §30.5)."""
     entry = load("camera-calibration")
+    name = Profile.load(profile).microscope.name
     stand = _open(profile=profile)
     try:
         turret = stand.require(ObjectiveTurret)
@@ -138,18 +192,33 @@ def _keep_calibrations(
             )
             assert record.status is StageStatus.done, record.error
             assert kept_path(
-                stand_data_root(), "camera-calibration", "demo-sample", label
+                stand_data_root(), "camera-calibration", name, label
             ).is_file()
     finally:
         stand.close()
 
 
 @pytest.fixture
-def opened(mm_available: bool, tmp_path: Path) -> Iterator[list[Microscope]]:
-    """The stands the page's Connect opened; each closed after the test. The calibrations are kept first."""
+def opened(
+    request: pytest.FixtureRequest, mm_available: bool, tmp_path: Path
+) -> Iterator[list[Microscope]]:
+    """The stands the page's Connect opened; each closed after the test. The calibrations are kept first.
+
+    They are the walk's stand's when the test has a ``walk`` (the two stands of #867), else
+    ``demo-sample``'s.
+    """
     if not mm_available:
         pytest.skip("Micro-Manager demo adapters not installed")
-    _keep_calibrations(tmp_path / "scratch.json")
+    walk: Walk = (
+        request.getfixturevalue("walk")
+        if "walk" in request.fixturenames
+        else SAMPLE_WALK
+    )
+    _keep_calibrations(
+        tmp_path / "scratch.json",
+        profile=walk.profile,
+        labels=(walk.scan_objective, walk.map_objective),
+    )
     found: list[Microscope] = []
     try:
         yield found
@@ -206,15 +275,16 @@ def _lock_by_hand(page: PlatePage) -> None:
     assert page.join(WAIT_S), "the engage did not end"
 
 
-def _to_the_focus_at_the_forty(page: PlatePage) -> None:
+def _to_the_focus_at_the_forty(page: PlatePage, walk: Walk = SAMPLE_WALK) -> None:
     """The first three clicks: the stand, the plate and B2, B3 clicked, the focus and the lock at the 10x."""
-    assert _click(page) == f"Run the recipe: {ASKS['plate-on']}"
+    asks = walk.asks
+    assert _click(page) == f"Run the recipe: {asks['plate-on']}"
     assert page.connected
-    page.choose_plate("96-well")
+    page.choose_plate(walk.plate)
     page.select_text("B2,B3")
-    assert _click(page) == f"Run the recipe: {ASKS['focus-map']}"
+    assert _click(page) == f"Run the recipe: {asks['focus-map']}"
     _lock_by_hand(page)
-    assert _click(page) == f"Run the recipe: {ASKS['focus-scan']}"
+    assert _click(page) == f"Run the recipe: {asks['focus-scan']}"
 
 
 def _turns(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -238,16 +308,48 @@ def _ended_text(page: PlatePage, step: str, action: str) -> list[str]:
     ]
 
 
+#: The stands the walk runs on (#867): the Nikon-shaped demo and the Zeiss-shaped one. The
+#: second stops at its map (D8): the recipe has the operator lock the autofocus and engages it
+#: for the map's scan, which Definite Focus 2 cannot do. Its wells are the 96-well rule's on a
+#: 24-well plate: A1, the opposite corner D6, then A5 (the same 3.2 pitches from the nearer of
+#: the two as D2, and A5 first in the plate's order).
+WALKS = [
+    pytest.param(SAMPLE_WALK, id="demo-sample"),
+    pytest.param(
+        Walk.of(DEMO_ZEISS, ("A1", "D6", "A5")),
+        id="demo-zeiss",
+        marks=pytest.mark.xfail(
+            strict=True,
+            raises=AssertionError,
+            reason="#583, #861: the walk stops at the step map (the focus map at the 10x): "
+            "AutofocusUnsupportedError: autofocus DefiniteFocus: engage() is not supported: "
+            "it holds focus one shot at a time. The recipe has the operator lock the autofocus "
+            "by hand and engages it for the map's scan, and Definite Focus 2 never engages "
+            "(m4 section 11.7); the Zeiss's own recipe is #861's",
+        ),
+    ),
+]
+
+
+@pytest.fixture(params=WALKS)
+def walk(request: pytest.FixtureRequest) -> Walk:
+    walk: Walk = request.param
+    return walk
+
+
 def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
+    walk: Walk,
     make_page: Callable[..., PlatePage],
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # demo-sample as it is: Objective-2 has no pixel size, so there is no lower objective and
-    # version 5 runs version 4's plugins, turns and stops (m5 §28.12 D26, #846's AC2).
+    # version 5 runs version 4's plugins, turns and stops (m5 §28.12 D26, #846's AC2). The
+    # stand's plate and objectives are its profile's (#867).
+    ten, forty = walk.map_objective, walk.scan_objective
     turned = _turns(monkeypatch)
-    page = make_page()
-    _to_the_focus_at_the_forty(page)
+    page = make_page(profile=walk.profile)
+    _to_the_focus_at_the_forty(page, walk)
 
     outcome = _click(page)
 
@@ -258,19 +360,19 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
     assert outcome.endswith(f" min, 3 operator actions: {file}"), outcome
     # The turret turned only to the 40x, after the 10x: the 10x was in place for the map,
     # the registration and the map's return.
-    assert turned in ([FORTY], [TEN, FORTY]), turned
+    assert turned in ([forty], [ten, forty]), turned
     assert _ended_text(page, "register-objective", "turn register") == [
-        f"objective set: {TEN} already in place; the map's objective: no lower "
+        f"objective set: {ten} already in place; the map's objective: no lower "
         "objective has a pixel size"
     ]
     assert _ended_text(page, "calibrate-map", "camera-calibration") == [
-        f"Camera calibration: not needed: the plate is registered at {TEN}, whose "
+        f"Camera calibration: not needed: the plate is registered at {ten}, whose "
         "calibration the registration measures"
     ]
     # No calibration document of the 10x's position: the map's calibration is the run
     # document's, the registration's (D32).
     labels = page.session.turret_reading()[1]
-    ten_position = turret_position(labels, TEN)
+    ten_position = turret_position(labels, ten)
     assert ten_position is not None
     assert not (page.calibrations_folder / calibration_file(ten_position)).exists()
     # The sixteen steps, each ended done once; the three answers are the operator's actions.
@@ -285,27 +387,27 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
     assert summary.total_minutes is not None
     assert all(step.minutes >= step.operator_minutes >= 0 for step in summary.steps)
     # The registration's wells are smc's (m5 §28.2 D3, m3 §33): no reference was given, and
-    # the wells measured are the rule's for the demo-sample's 96-well plate, not turned, with
-    # the holder at the origin and no soft limits: the corner A1, the opposite corner H12,
-    # then A9 (68.5 mm from the nearer of the two, as H4 is, and A9 first in the plate's
-    # order). The wells clicked, B2 and B3, are the wells scanned only.
+    # the wells measured are the rule's for the stand's plate, not turned, with the holder at
+    # the origin and no soft limits: ``walk.chosen`` (the 96-well plate's are its corner A1,
+    # the opposite corner H12, then A9). The wells clicked, B2 and B3, are the wells scanned
+    # only.
     walls = doc.stages["plate-walls"]
     assert walls.status is StageStatus.done
     plate = PlateResult.model_validate(walls.result)
     assert plate.method == "wall-images"
-    assert plate.objective == TEN
+    assert plate.objective == ten
     assert walls.params["refs"] == []
     assert plate.walls is not None
     assert plate.walls.chosen is True
     assert plate.walls.passed_over == ()
-    assert [ref.well for ref in plate.refs] == ["A1", "H12", "A9"]
+    assert [ref.well for ref in plate.refs] == list(walk.chosen)
     # The scan is the 40x's, of the wells clicked, its plan from the 40x's own calibration.
     plan = doc.stages["scan-plan"]
-    assert plan.params["objective"] == FORTY
+    assert plan.params["objective"] == forty
     assert plan.params["wells"] == "B2,B3"
     assert plan.params["calibration"] is not None
     assert doc.stages["camera-calibration"].result is not None
-    assert doc.stages["camera-calibration"].result["objective"] == TEN
+    assert doc.stages["camera-calibration"].result["objective"] == ten
     assert doc.stages["cells"].status is StageStatus.done
     # The focus map: the 10x scan of the wells clicked under the lock, kept by the page
     # (m5 §25 D1), every frame locked (FM-154).
@@ -313,10 +415,10 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
     assert kept.is_file()
     mapped = RunDocument.load(kept)
     map_plan = ScanPlanResult.model_validate(mapped.stages["scan-plan"].result)
-    assert map_plan.objective == TEN
+    assert map_plan.objective == ten
     assert sorted(map_plan.wells) == ["B2", "B3"]
     map_scan = ScanResult.model_validate(mapped.stages["scan"].result)
-    assert map_scan.objective == TEN
+    assert map_scan.objective == ten
     assert {frame.well for frame in map_scan.frames} == {"B2", "B3"}
     assert all(frame.focus == "locked" for frame in map_scan.frames)
     # The 40x scan takes each well's Z from that map plus the well's own anchor: one scan
@@ -326,7 +428,7 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
     assert scan.params["autofocus"] == "off"
     assert scan.params["focus_map"] == str(kept)
     scanned = ScanResult.model_validate(scan.result)
-    assert scanned.objective == FORTY
+    assert scanned.objective == forty
     assert scanned.focus_map is not None
     assert scanned.focus_map.start_well == "B2"
     anchors = {anchor.well: anchor for anchor in scanned.focus_map.anchors}
@@ -340,7 +442,7 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
     # The list decodes, one point per stop of the route, in the route's order, and holds
     # stops in both wells (criterion 2).
     routed = RouteResult.model_validate(doc.stages["route"].result)
-    assert routed.objective == FORTY
+    assert routed.objective == forty
     points: Any = decode(file.read_bytes())
     stops = sorted(routed.positions, key=lambda stop: stop.order)
     assert [point.name for point in points] == [stop.name for stop in stops]
