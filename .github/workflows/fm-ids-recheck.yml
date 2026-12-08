@@ -1,0 +1,37 @@
+name: failure-mode ids, again
+
+# #891: a pull request that was green when it opened can define an id that the merge
+# just taken defines, and nothing re-runs its check when `main` moves. On every push
+# to `main` this re-runs the latest `failure-mode ids` run of each open pull request
+# that touches the checklist (scripts/dev/next_fm_id.py --recheck): the re-run reads
+# `main` through the API, so it sees the `main` of now and turns red. A workflow of its
+# own so that a pull request does not list a skipped job on every event.
+#
+# `actions: write` is what `gh run rerun` needs. It is the only write permission, and
+# no code of a pull request runs here: the checkout is `main`.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+  actions: write
+
+# One re-run at a time, none dropped: two merges in a row each get their pass.
+concurrency:
+  group: fm-ids-recheck
+  cancel-in-progress: false
+
+jobs:
+  recheck:
+    name: re-run the failure-mode ids check of the open pull requests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Re-run the check of each open pull request that touches the checklist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/dev/next_fm_id.py --recheck
