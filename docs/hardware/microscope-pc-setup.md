@@ -33,6 +33,9 @@ The design session publishes a curated, redacted version.
 Prerequisites: Python 3.14 for all users (what the Ti2-E and Observer 7 PCs
 run; any Python from 3.10 works, and CI tests 3.11 and 3.14 on Windows) (Miniconda "for all users" is
 fine), Git for Windows, the Microsoft Visual C++ x64 redistributable.
+Where `py` comes from the Python install manager, its default can be a newer
+Python (3.15.2 on the reinstalled Observer 7 PC). There, `py -3.14` fails
+until `py install 3.14` has run (Zeiss session 1, #881).
 
 ```bat
 cd C:\Tools
@@ -102,6 +105,15 @@ folder that has it, so the GUI's folder supplies **every** adapter it holds,
 not only the one you were missing: with a DIV mismatch the whole stand fails
 to load, not just that adapter. The error then lists the folders in the order
 they were searched.
+
+### Zeiss Axio Observer 7 only
+
+Install the `zeiss` extra, which brings pythonnet, and the `ui` extra for the
+page: `pip install -e ".[dev,ui,zeiss]"`. The stand is reached through MTB
+2011, so ZEN stays closed. With MTB 3.x the profile's `[zeiss]` table names
+`mtb_api_dll` and `mtb_runtime_config`: MTB 3.14 is a .NET 8 stack, and
+without the runtime config pythonnet loads .NET Framework and every MTB
+device fails at `MTBConnection()` ([zeiss-observer7.md](zeiss-observer7.md)).
 
 ### Nikon Ti2 only
 
