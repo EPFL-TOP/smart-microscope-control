@@ -106,7 +106,7 @@ def test_the_plate_ask_is_the_plate_screen_with_the_plate_is_on() -> None:
 @pytest.mark.parametrize(
     ("step", "ask", "key"),
     [
-        ("focus-register", "focus-register", "focus-register"),
+        ("focus-map", "focus-map", "focus-map"),
         ("focus-scan", "focus-scan", "focus-scan"),
         # The scan's question names the well it waits for (m5 §28.9): the key says which.
         ("scan", "focus-well B3", "focus-well B3"),
@@ -242,7 +242,7 @@ def test_a_dry_run_that_did_not_reach_the_map_is_not_done() -> None:
 
 def test_another_activity_disables_the_button_with_its_name() -> None:
     plate = asking("plate-on", "plate-on")
-    focus = asking("focus-register", "focus-register", ("goto-well", None))
+    focus = asking("focus-map", "focus-map", ("goto-well", None))
 
     assert state(plate, running="snap").blocked == "snap is running"
     assert state(plate, running="snap").label == LABEL_PLATE_ON
@@ -255,11 +255,11 @@ def test_another_activity_disables_the_button_with_its_name() -> None:
 
 
 def test_live_does_not_disable_the_focus_button() -> None:
-    focus = asking("focus-register", "focus-register", ("goto-well", None))
+    focus = asking("focus-map", "focus-map", ("goto-well", None))
     plate = asking("plate-on", "plate-on")
 
     assert state(focus, running="live") == ToolState(
-        "focus", "focus-register", "focus-register", LABEL_FOCUSED, ""
+        "focus", "focus-map", "focus-map", LABEL_FOCUSED, ""
     )
     # Elsewhere Live holds the stand, and the button says so.
     assert state(plate, running="live").blocked == "live is running"
@@ -321,7 +321,7 @@ def test_an_action_that_ended_failed_is_going_until_the_step_is_ended() -> None:
 
 def test_an_activity_that_is_the_operators_is_not_the_recipe() -> None:
     # Live at a question and a tool of the bench after a failed step: the worker is not running.
-    focus = asking("focus-register", "focus-register", ("goto-well", None))
+    focus = asking("focus-map", "focus-map", ("goto-well", None))
     failed = (
         before("map")
         .add("started", "map")
@@ -337,14 +337,14 @@ def test_an_activity_that_is_the_operators_is_not_the_recipe() -> None:
 
 def test_a_closed_stand_after_a_restart_asks_to_connect_before_any_answer() -> None:
     # The service restarted at the focus question: the press must connect, not answer it.
-    focus = asking("focus-register", "focus-register", ("goto-well", None))
+    focus = asking("focus-map", "focus-map", ("goto-well", None))
 
     found = state(focus, connected=False)
 
     assert (found.screen, found.step, found.ask) == (
         "focus",
-        "focus-register",
-        "focus-register",
+        "focus-map",
+        "focus-map",
     )
     assert found.label == LABEL_CONNECT
     failed = (

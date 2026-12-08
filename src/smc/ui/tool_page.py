@@ -120,7 +120,7 @@ _WARNING = "#b71c1c"
 #: A failure of a handler that is not an operator's mistake, cut so that it stays a line.
 _FAILURE_TEXT_CHARS = 300
 
-_ASK_KEY_LOCK = "focus-register"
+_ASK_KEY_LOCK = "focus-map"
 
 
 def _link(text: str) -> str:

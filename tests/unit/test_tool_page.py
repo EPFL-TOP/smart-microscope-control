@@ -378,7 +378,7 @@ def test_a_tap_or_a_clear_on_a_stale_plate_screen_changes_no_well(
     ask(page, "plate-on", "plate-on")
     page.select_text("B2")
     view = shown(page)
-    advance(page, "plate-on", "focus-register", "focus-register")
+    advance(page, "plate-on", "focus-map", "focus-map")
 
     view.on_tap(tap(view, "B3"))
     view.on_clear()
@@ -422,7 +422,7 @@ def test_the_plate_select_chooses_the_plate_and_goes_back_on_a_screen_that_has_n
 
     # A recipe past the plate question has registered the plate: a Select moved by hand
     # does not change it, and goes back to the page's.
-    advance(page, "plate-on", "focus-register", "focus-register")
+    advance(page, "plate-on", "focus-map", "focus-map")
     update(view)
     assert view.state is not None
     assert view.state.screen == "focus"
@@ -435,11 +435,11 @@ def test_the_focus_screen_asks_the_question_and_offers_the_lock_at_its_first_que
     page: PlatePage,
 ) -> None:
     connect(page)
-    ask(page, "focus-register", "focus-register", "Focus on the cells in B2.")
+    ask(page, "focus-map", "focus-map", "Focus on the cells in B2.")
     view = shown(page)
 
     assert view.state is not None
-    assert (view.state.screen, view.state.ask) == ("focus", "focus-register")
+    assert (view.state.screen, view.state.ask) == ("focus", "focus-map")
     assert visible_screens(view) == ["focus"]
     assert view.side.visible
     assert view.lead.object == "Focus on the cells in B2."
@@ -455,7 +455,7 @@ def test_the_focus_screen_asks_the_question_and_offers_the_lock_at_its_first_que
     assert view.image_view.figure.title.text == NO_FRAME_YET
 
     # The scan's own question is the 40x's focus in one well: the autofocus is not locked there.
-    advance(page, "focus-register", "focus-scan", "focus-scan", "Focus at the 40x.")
+    advance(page, "focus-map", "focus-scan", "focus-scan", "Focus at the 40x.")
     update(view)
 
     assert view.state.ask == "focus-scan"
@@ -467,7 +467,7 @@ def test_a_press_at_the_focus_question_with_live_going_ends_live_and_goes_on_at_
     page: PlatePage,
 ) -> None:
     connect(page)
-    ask(page, "focus-register", "focus-register")
+    ask(page, "focus-map", "focus-map")
     view = shown(page)
     page.live(True)
     view.tick()
@@ -491,7 +491,7 @@ def test_a_press_at_the_focus_question_with_live_going_ends_live_and_goes_on_at_
         view.tick()
         time.sleep(0.05)
     assert page.join(WAIT_S), "the recipe did not end"
-    assert ("answered", "focus-register") in [(e.kind, e.step) for e in events(page)]
+    assert ("answered", "focus-map") in [(e.kind, e.step) for e in events(page)]
     assert not page.is_live
 
 
@@ -499,7 +499,7 @@ def test_a_press_while_another_activity_goes_names_it_and_runs_nothing(
     page: PlatePage,
 ) -> None:
     connect(page)
-    ask(page, "focus-register", "focus-register")
+    ask(page, "focus-map", "focus-map")
     view = shown(page)
     before = events(page)
     page.run("slow", [])
@@ -521,7 +521,7 @@ def test_a_closed_stand_in_the_middle_of_the_recipe_is_reconnected_by_the_press_
 ) -> None:
     # The service restarted at the focus question: the stand is closed and the timeline is
     # at the question. An answer written now would have no operator's focus behind it.
-    ask(page, "focus-register", "focus-register")
+    ask(page, "focus-map", "focus-map")
     view = shown(page)
     assert view.button.label == LABEL_CONNECT
     before = events(page)
@@ -561,7 +561,7 @@ def test_the_recipe_running_is_the_going_screen_with_the_line_and_no_button(
 
 def test_a_stop_shows_resume_in_the_tool_and_resume_clears_it(page: PlatePage) -> None:
     connect(page)
-    ask(page, "focus-register", "focus-register")
+    ask(page, "focus-map", "focus-map")
     view = shown(page)
     assert not view.resume_button.visible
 
@@ -655,7 +655,7 @@ def test_the_line_above_the_button_is_words_whatever_the_stand_or_a_tool_wrote(
 ) -> None:
     hostile = "<img src=x onerror=alert(1)> & $$x$$ \\(y\\) **not bold** 1. not a list"
     connect(page)
-    ask(page, "focus-register", "focus-register", hostile)
+    ask(page, "focus-map", "focus-map", hostile)
     view = shown(page)
 
     assert browser_text(view.lead) == hostile
@@ -735,7 +735,7 @@ def test_a_refusal_of_the_page_is_the_line_and_a_defect_is_a_line_and_a_log(
     handler_failures: list[logging.LogRecord],
 ) -> None:
     connect(page)
-    ask(page, "focus-register", "focus-register")
+    ask(page, "focus-map", "focus-map")
     view = shown(page)
 
     def refused(dz_um: float) -> None:
@@ -844,7 +844,7 @@ def test_a_frame_taken_before_the_focus_screen_appeared_is_not_drawn(
     # The frame the page holds when the screen appears is the last field's, not the cells.
     connect(page)
     number = hold_frames(page, monkeypatch)
-    ask(page, "focus-register", "focus-register")
+    ask(page, "focus-map", "focus-map")
     view = shown(page)
 
     view.frame_tick()
@@ -872,7 +872,7 @@ def test_a_second_focus_question_does_not_show_the_first_ones_picture(
     # the operator would be asked to focus up in front of a sharp picture of another objective.
     connect(page)
     number = hold_frames(page, monkeypatch)
-    ask(page, "focus-register", "focus-register")
+    ask(page, "focus-map", "focus-map")
     view = shown(page)
     number[0] = 8
     view.frame_tick()
@@ -888,7 +888,7 @@ def test_a_second_focus_question_does_not_show_the_first_ones_picture(
     view.tick()
     assert view.state is not None
     assert view.state.screen == "going"
-    advance(page, "focus-register", "focus-scan", "focus-scan")
+    advance(page, "focus-map", "focus-scan", "focus-scan")
     running[0] = None
     update(view)
 
@@ -911,13 +911,13 @@ def test_a_question_that_follows_the_last_one_between_two_ticks_clears_the_pictu
     # waited) sees the focus screen with another ask: that is a new question as well.
     connect(page)
     number = hold_frames(page, monkeypatch)
-    ask(page, "focus-register", "focus-register")
+    ask(page, "focus-map", "focus-map")
     view = shown(page)
     number[0] = 8
     view.frame_tick()
     assert view.image_view.figure.title.text.startswith("frame 8")
 
-    advance(page, "focus-register", "focus-scan", "focus-scan")
+    advance(page, "focus-map", "focus-scan", "focus-scan")
     update(view)
 
     assert view.state is not None
@@ -938,7 +938,7 @@ def test_the_same_question_coming_back_after_a_refused_press_keeps_its_picture(
     # the operator focused on is still the question's, under the refusal's line.
     connect(page)
     number = hold_frames(page, monkeypatch)
-    ask(page, "focus-register", "focus-register")
+    ask(page, "focus-map", "focus-map")
     view = shown(page)
     number[0] = 8
     view.frame_tick()
@@ -956,7 +956,7 @@ def test_the_same_question_coming_back_after_a_refused_press_keeps_its_picture(
     view.tick()
 
     assert view.state is not None
-    assert (view.state.screen, view.state.ask) == ("focus", "focus-register")
+    assert (view.state.screen, view.state.ask) == ("focus", "focus-map")
     assert view.image_view.figure.title.text.startswith("frame 8")
 
 
@@ -1007,7 +1007,7 @@ def test_a_press_on_a_halted_stand_is_refused_and_writes_no_answer(
     page: PlatePage,
 ) -> None:
     connect(page)
-    ask(page, "focus-register", "focus-register")
+    ask(page, "focus-map", "focus-map")
     view = shown(page)
     page.stop()
     view.tick()
@@ -1027,14 +1027,14 @@ def test_a_press_on_a_halted_stand_is_refused_and_writes_no_answer(
     assert not page.status().halted
     view.button.clicks += 1
     assert page.join(WAIT_S), "the recipe did not end"
-    assert ("answered", "focus-register") in [(e.kind, e.step) for e in events(page)]
+    assert ("answered", "focus-map") in [(e.kind, e.step) for e in events(page)]
 
 
 def test_a_stop_pressed_while_live_ends_cancels_the_press_that_waited_for_it(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     connect(page)
-    ask(page, "focus-register", "focus-register")
+    ask(page, "focus-map", "focus-map")
     view = shown(page)
     page.live(True)
     view.tick()
@@ -1057,7 +1057,7 @@ def test_a_press_that_waited_for_live_runs_the_recipe_once_even_when_the_page_re
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     connect(page)
-    ask(page, "focus-register", "focus-register")
+    ask(page, "focus-map", "focus-map")
     view = shown(page)
     page.live(True)
     view.tick()
@@ -1080,7 +1080,7 @@ def test_a_press_that_waited_for_live_is_dropped_when_another_activity_goes(
     # Another tab pressed first and the recipe runs: a second *Run* at its next question
     # would answer it for an operator who never saw it.
     connect(page)
-    ask(page, "focus-register", "focus-register")
+    ask(page, "focus-map", "focus-map")
     view = shown(page)
     page.live(True)
     view.tick()
@@ -1107,7 +1107,7 @@ def test_a_press_the_worker_refuses_before_it_writes_says_why(
     # A run folder kept from before a version of the recipe: the worker refuses the click and
     # writes nothing, the screen is drawn from the stamps and would not change at all.
     connect(page)
-    ask(page, "focus-register", "focus-register", "Focus on the cells in B2.")
+    ask(page, "focus-map", "focus-map", "Focus on the cells in B2.")
     document = json.loads(page.run_doc.read_text(encoding="utf-8"))
     document["recipe"]["version"] = PLATE_TO_NIS.version - 1
     page.run_doc.write_text(json.dumps(document), encoding="utf-8")
@@ -1137,7 +1137,7 @@ def test_a_run_document_held_for_a_moment_keeps_the_screen_drawn_and_is_read_aga
     # while the recipe waits at a question, so a view that took it for the truth would stay
     # on the plate screen after the lock is gone.
     connect(page)
-    ask(page, "focus-register", "focus-register", "Focus on the cells in B2.")
+    ask(page, "focus-map", "focus-map", "Focus on the cells in B2.")
     view = shown(page)
     assert view.state is not None
     assert view.state.screen == "focus"
@@ -1168,12 +1168,12 @@ def test_a_tab_that_fell_behind_answers_no_question_it_did_not_draw(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     connect(page)
-    ask(page, "focus-register", "focus-register", "Focus at the 10x.")
+    ask(page, "focus-map", "focus-map", "Focus at the 10x.")
     behind, ahead = shown(page), shown(page)
     assert behind.state is not None
-    assert behind.state.ask == "focus-register"
+    assert behind.state.ask == "focus-map"
     # The other tab answered; the recipe went on and asks the 40x's focus.
-    advance(page, "focus-register", "focus-scan", "focus-scan", "Focus at the 40x.")
+    advance(page, "focus-map", "focus-scan", "focus-scan", "Focus at the 40x.")
     before = events(page)
     locks: list[bool] = []
     monkeypatch.setattr(page, "autofocus", locks.append)
@@ -1190,7 +1190,7 @@ def test_a_tab_that_fell_behind_answers_no_question_it_did_not_draw(
     assert behind.lead.object == "Focus at the 40x."
     # A tab that did not press draws it at its own next read, as a real tab does.
     assert ahead.state is not None
-    assert ahead.state.ask == "focus-register"
+    assert ahead.state.ask == "focus-map"
     update(ahead)
     assert ahead.state.ask == "focus-scan"
 
@@ -1199,7 +1199,7 @@ def test_the_controls_of_the_focus_screen_act_on_the_page_with_their_own_argumen
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     connect(page)
-    ask(page, "focus-register", "focus-register")
+    ask(page, "focus-map", "focus-map")
     view = shown(page)
     jogs: list[float] = []
     lives: list[bool] = []
@@ -1225,7 +1225,7 @@ def test_stop_halts_the_stand_and_resume_clears_it_from_the_tools_own_buttons(
     page: PlatePage,
 ) -> None:
     connect(page)
-    ask(page, "focus-register", "focus-register")
+    ask(page, "focus-map", "focus-map")
     view = shown(page)
 
     view.stop_button.clicks += 1
@@ -1290,7 +1290,7 @@ def test_a_closed_tab_of_the_tool_ends_no_activity(page: PlatePage) -> None:
     # FM-146: the page is the server's and an activity is its, not the tab's: a view that is
     # dropped, with others built and dropped beside it, ends nothing.
     connect(page)
-    ask(page, "focus-register", "focus-register")
+    ask(page, "focus-map", "focus-map")
     first = shown(page)
     page.run("slow", [])
     assert Slow.started.wait(WAIT_S)

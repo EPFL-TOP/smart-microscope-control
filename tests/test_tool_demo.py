@@ -32,7 +32,7 @@ from smc.hardware.profile import Profile
 from smc.plugins import load, parse_params, run_plugin
 from smc.plugins.kept import kept_path, stand_data_root
 from smc.plugins.scan import plugin as scan_plugin
-from smc.recipes.plate_to_nis import ASK_FOCUS_REGISTER, ASK_FOCUS_SCAN, ASK_PLATE_ON
+from smc.recipes.plate_to_nis import ASK_FOCUS_MAP, ASK_FOCUS_SCAN, ASK_PLATE_ON
 from smc.run import RecipeEvent, RunDocument, StageStatus
 from smc.ui.controller import PlatePage
 from smc.ui.guide import RECIPE_DRY_RUN_END, SCAN_HALTED
@@ -165,7 +165,9 @@ def test_the_tool_walks_the_recipe_with_four_presses_and_a_link_to_the_nis_list(
     assert _press(view) == ["going", "plate"]
     assert page.connected
     assert view.button.label == LABEL_PLATE_ON
-    assert view.lead.object == ASK_PLATE_ON.format(register=TEN, scan=FORTY)
+    assert view.lead.object == ASK_PLATE_ON.format(
+        turns=f"turns to {TEN} and later to {FORTY}"
+    )
     # No well is chosen: the press says so and runs nothing.
     assert view.button.disabled
     view.on_button()
@@ -181,8 +183,8 @@ def test_the_tool_walks_the_recipe_with_four_presses_and_a_link_to_the_nis_list(
     assert not view.button.disabled
     assert _press(view) == ["going", "focus"]
     assert view.state is not None
-    assert view.state.ask == "focus-register"
-    assert view.lead.object == ASK_FOCUS_REGISTER.format(well="B2", register=TEN)
+    assert view.state.ask == "focus-map"
+    assert view.lead.object == ASK_FOCUS_MAP.format(well="B2", map=TEN)
     assert view.button.label == LABEL_FOCUSED
     assert view.lock_button.visible
     assert view.side.visible

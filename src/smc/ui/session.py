@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import re
 import threading
 import time
 import weakref
@@ -52,6 +53,7 @@ from typing import (
 
 import numpy as np
 import numpy.typing as npt
+import useq
 from pydantic import ValidationError
 
 from smc import drive
@@ -98,6 +100,7 @@ from smc.plugins.camera_calibration.plugin import (
 )
 from smc.plugins.cells.live import LiveCells, LiveSnapshot
 from smc.plugins.cells.plugin import CellsParams
+from smc.plugins.kept import KeptError, read_kept, stand_data_root
 from smc.plugins.objectives import turn_ceiling
 from smc.plugins.presets import (
     PresetCheck,
@@ -123,6 +126,7 @@ from smc.recipes import (
     Connect,
     Engage,
     GoTo,
+    ObjectiveCandidate,
     Position,
     Recipe,
     RecipeEnd,
@@ -132,11 +136,13 @@ from smc.recipes import (
     Turn,
     action_name,
     ask_after,
+    choose_register_objective,
     merge_pairs,
     next_position,
     pending_ask,
     timeline_summary,
 )
+from smc.recipes.register_objective import NOTHING_KEPT as REGISTER_NOTHING_KEPT
 from smc.run import (
     RecipeEvent,
     RecipeTimeline,
@@ -302,6 +308,24 @@ _RELEASE_WAIT_S = 8.0
 #: A wait on the worker is made of slices this long (FM-83: Windows does not deliver
 #: Ctrl-C during one long wait on a thread).
 _WAIT_SLICE_S = 0.1
+
+#: The register turn's why in a dry run (m5 §28.12 D34): it turns no turret and measures
+#: nothing, so the plate is registered at the map objective.
+REGISTER_DRY_RUN_WHY = "a dry run registers at the map's objective: it turns no turret"
+
+#: The register turn's why when the rule's choice is a label the first ask did not name: the
+#: operator's answer to that ask confirms every turn (m5 §28.12 D31, FM-14), and the choice
+#: depends on the plate, which may be chosen or changed after the ask was posted (the
+#: adversarial review of #846). The map objective is always named there.
+REGISTER_NOT_ASKED_WHY = (
+    "the map's objective: {label} ({why}) is not among the turns the first ask named; a "
+    "new run document asks again"
+)
+
+#: How far after this PC's clock a kept calibration may be dated before the recipe's choice
+#: refuses it: ``camera-calibration``'s own tolerance (``_FUTURE_TOLERANCE_S``, 60 s), so that
+#: the choice and ``from_kept`` agree (m5 §28.12 D28).
+_KEPT_FUTURE_TOLERANCE_DAYS = 60.0 / 86400.0
 
 #: A live view takes a frame at most once in this many seconds: the cap is a period,
 #: so a camera slower than 10 frames a second runs at its own rate (m5 §5.1).
@@ -951,6 +975,34 @@ def _last_end(timeline: RecipeTimeline, step: str, action: str) -> RecipeEvent |
         ),
         None,
     )
+
+
+def _well_diameter_um(plate: str | None) -> float | None:
+    """The chosen plate's well diameter in µm, as ``plate-walls`` reads it; ``None`` with no plate or a name useq does not know.
+
+    ``None`` is "not tested" for the registration objective's rule (m5 §28.12 D27): the
+    plate is chosen at the first ask, after the facts of the first steps were read.
+    """
+    if plate is None:
+        return None
+    try:
+        return float(useq.WellPlate.from_str(plate).well_size[0]) * 1000.0
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def _first_ask(timeline: RecipeTimeline | None) -> str | None:
+    """The text of the timeline's first ``asked``, the one whose answer confirms every turn (m5 §28.12 D31, FM-14); ``None`` before it."""
+    if timeline is None:
+        return None
+    return next(
+        (event.text for event in timeline.events if event.kind == "asked"), None
+    )
+
+
+def _names(text: str, label: str) -> bool:
+    """Whether ``text`` names ``label`` whole: ``Objective-2`` is not named by ``Objective-20``."""
+    return re.search(rf"(?<![\w-]){re.escape(label)}(?![\w-])", text) is not None
 
 
 def _ended_how(ended: _Ended) -> RecipeEnd:
@@ -4788,7 +4840,7 @@ class StandSession:
         ``plate-walls`` switched the autofocus off for the walls and left it off (FM-223); the
         step's ``GoTo`` brought the stage back to the first well, where the operator locked, so
         PFS drives Z to that offset's plane there (FM-118). A lock that is refused (no offset
-        seen at the registration objective: the operator did not lock, or the stand was
+        seen at the map objective: the operator did not lock, or the stand was
         connected again since) or that does not come ends ``failed`` with the one thing to do
         and then the layer's words; the next click runs the step again from its ``GoTo`` (D6).
         The thing to do goes first because the timeline's cut (``RECIPE_TEXT_CHARS``) keeps the
@@ -4799,28 +4851,29 @@ class StandSession:
         is the stand's, as at a ``Turn`` (FM-64). ``_lock`` is not held across the engage
         (FM-70).
 
-        The turret must read the registration objective, read with the facts before the
-        action: version 4 engages at every restart of ``map`` (m5 §28.10 D20), long after the
-        turn of step 3 was checked, and an operator who turned to the 40x to look at the cells
-        after a failure would otherwise have PFS drive Z there, at a working distance of a
-        quarter of a millimetre, before the scan's own objective check refuses (the adversarial
-        review of #814, measured on ``demo-sample``; FM-12, FM-118). Refused, nothing moved.
+        The turret must read the map objective (m5 §28.12 D26, D33: where the operator locked),
+        read with the facts before the action: the recipe engages at every restart of ``map``
+        (m5 §28.10 D20), long after the turn to the map objective was checked, and an operator
+        who turned to the 40x to look at the cells after a failure would otherwise have PFS
+        drive Z there, at a working distance of a quarter of a millimetre, before the scan's
+        own objective check refuses (the adversarial review of #814, measured on
+        ``demo-sample``; FM-12, FM-118). Never at the registration objective either: the
+        operator never locked there. Refused, nothing moved.
         """
         name = "autofocus engage"
         if self._microscope is None:
             return "refused", f"{name}: {NOT_CONNECTED}"
-        register = facts.register_objective
-        if register is not None and facts.objective != register:
+        mapped = facts.map_objective
+        if mapped is not None and facts.objective != mapped:
             now = facts.objective or "no objective"
             return "refused", (
-                f"{name}: the turret reads {now}, not {register}: turn it back to "
-                f"{register}, then press {TRY_AGAIN}"
+                f"{name}: the turret reads {now}, not {mapped}: turn it back to "
+                f"{mapped}, then press {TRY_AGAIN}"
             )
         well = facts.wells[0] if facts.wells else "the first well clicked"
         by_hand = (
             f"lock the autofocus on the cells in {well} at "
-            f"{facts.register_objective or 'the registration objective'} by hand, then "
-            f"press {TRY_AGAIN}"
+            f"{mapped or 'the map objective'} by hand, then press {TRY_AGAIN}"
         )
         # The activity's name is the action's, as at a ``Turn``: the strip and STOP name what
         # the timeline names (#777's review).
@@ -4882,22 +4935,32 @@ class StandSession:
     ) -> tuple[RecipeEnd, str]:
         """``Turn``: nothing when the turret reads the label already, else ``objective()``'s turn, confirmed (D5, FM-14).
 
-        The operator's answer to the first ask is the confirmation of both turns: it names
-        them, and this is the call site that reads as deliberate. A turn that did not reach
-        what it was asked (Z not brought back, a ceiling not reached, a condenser that did
-        not follow) ends the step with the layer's words, so that the operator reads them
-        before focusing. The next click finds the label in place and turns nothing (the
-        layer lowers and caps Z only within a turn), so it says the earlier words again with
-        the label: they are what the focus that follows must take into account.
+        The operator's answer to the first ask is the confirmation of every turn: it names
+        them (m5 §28.12 D31), and this is the call site that reads as deliberate. A turn that
+        did not reach what it was asked (Z not brought back, a ceiling not reached, a
+        condenser that did not follow) ends the step with the layer's words, so that the
+        operator reads them before focusing. The next click finds the label in place and turns
+        nothing (the layer lowers and caps Z only within a turn), so it says the earlier words
+        again with the label: they are what the focus that follows must take into account.
+
+        The turn to the registration objective ends its line with why that objective (m5
+        §28.12 D30), turned or already in place: the choice is the rule's, read from the kept
+        calibrations, and the operator reads it where the turret turns for it.
         """
         name = "objective set"
-        label = (
-            facts.register_objective
-            if action.to == "register"
-            else facts.scan_objective
-        )
+        roles = {
+            "register": facts.register_objective,
+            "map": facts.map_objective,
+            "scan": facts.scan_objective,
+        }
+        label = roles[action.to]
         if label is None:
             return "refused", f"{name}: the profile names no [recipe] objectives"
+        why = (
+            f"; {facts.register_why}"
+            if action.to == "register" and facts.register_why
+            else ""
+        )
         if facts.objective == label:
             earlier = _last_end(timeline, step.key, action_name(action))
             if earlier is not None and earlier.how != "done":
@@ -4906,7 +4969,7 @@ class StandSession:
                     f"{name}: {label} already in place, after a turn that did not reach "
                     f"what it was asked: {said}"
                 )
-            return "done", f"{name}: {label} already in place"
+            return "done", f"{name}: {label} already in place{why}"
         if self._microscope is None:
             return "refused", f"{name}: {NOT_CONNECTED}"
         self._begin_tool(action_name(action), event)
@@ -4918,7 +4981,10 @@ class StandSession:
             ):
                 return "stopped", f"{name} stopped by STOP"
             return "failed", f"{name}: {type(exc).__name__}: {_one_line(exc)}"
-        return ("done" if turned.reached else "failed"), f"{name}: {turned.text}"
+        return (
+            ("done" if turned.reached else "failed"),
+            f"{name}: {turned.text}{why}",
+        )
 
     def _recipe_run(
         self,
@@ -4938,7 +5004,15 @@ class StandSession:
         ``rerun_unless_closed`` and the step's own check refuses it (``_keeps_what_it_made``,
         m5 §28.10 D21); the scan and a calibration into the objective's document have their
         own paths.
+
+        A ``Run`` the facts skip (``skip_when``, m5 §28.12 D32) ends ``done`` first, with
+        ``<tool title>: not needed: <text>``: no tool is begun, nothing prepared or run, and
+        so no record is written (FM-236).
         """
+        if action.skip_when is not None:
+            skipped = action.skip_when(facts)
+            if skipped is not None:
+                return "done", f"{tool_title(action.plugin)}: not needed: {skipped}"
         plugin = (
             action.in_dry_run
             if self._dry_run and action.in_dry_run is not None
@@ -5197,7 +5271,9 @@ class StandSession:
         doc, unreadable = self.document()
         if unreadable is not None:
             return unreadable
-        objective, labels, _light = self.turret_reading()
+        # The frame with the turret, from one read: the kept calibrations are judged on it
+        # (m5 §28.12 D28).
+        objective, labels, frame = self.plan_reading()
         view = hooks.recipe_view(doc)
         if view is None:
             holder = self._profile.holder
@@ -5208,6 +5284,10 @@ class StandSession:
                 reachable_corners=(),
             )
         section = self._profile.recipe
+        map_label = section.map_label
+        register, why = self._register_choice(
+            labels, frame, view.plate, _first_ask(doc.recipe)
+        )
         return RecipeFacts(
             connected=self._microscope is not None,
             dry_run=self._dry_run,
@@ -5218,16 +5298,157 @@ class StandSession:
             holder_centre_um=self._profile.holder.plate_centre_xy_um,
             reachable_corners=view.reachable_corners,
             objective=objective,
-            register_objective=section.register_objective,
+            map_objective=map_label,
+            register_objective=register,
             scan_objective=section.scan_objective,
-            scan_calibration_problem=self._scan_calibration_problem(
+            scan_calibration_problem=self._objective_calibration_problem(
                 section.scan_objective, labels
             ),
             profile=self._profile.microscope.name,
             objective_labels=labels,
             autofocus_locked=self._autofocus_locked(),
-            focus_map_problem=self._focus_map_problem(section.register_objective, doc),
+            focus_map_problem=self._focus_map_problem(map_label, doc),
+            register_why=why,
+            map_calibration_problem=self._objective_calibration_problem(
+                map_label, labels
+            ),
         )
+
+    def _register_choice(
+        self,
+        labels: Sequence[str],
+        frame: tuple[int, int] | None,
+        plate: str | None,
+        asked: str | None,
+    ) -> tuple[str | None, str]:
+        """The registration objective and why, for the recipe's facts (m5 §28.12 D27, D34).
+
+        The profile's ``[recipe] register_objective`` when named, else the rule's choice
+        (``choose_register_objective``) over the turret's labels, when the stand is connected
+        and not a dry run. A dry run turns no turret and measures nothing, so it registers at
+        the map objective (D34). A stand not connected has no turret to choose from: the
+        override or the map objective, with no why (the turn refuses before any line). The
+        choice is made again at every read (the kept store changes only when an expert
+        measures on the bench), never frozen in the timeline.
+
+        ``asked`` is the text of the first ask once it was posted: its answer confirms every
+        turn (D31, FM-14). The rule's choice depends on the plate, which the operator chooses
+        after that ask or changes later, so a choice the ask did not name falls back to the
+        map objective, which it always names: the turret never turns to an objective the
+        operator did not read (the adversarial review of #846).
+        """
+        section = self._profile.recipe
+        map_label = section.map_label
+        override = section.register_objective
+        if map_label is None:
+            return override, ""
+        if self._microscope is None:
+            return (override or map_label), ""
+        if self._dry_run:
+            return map_label, REGISTER_DRY_RUN_WHY
+        if override is not None:
+            choice = choose_register_objective(
+                (), map_objective=map_label, override=override, well_diameter_um=None
+            )
+            return choice.label, choice.why
+        choice = choose_register_objective(
+            self._register_candidates(labels, frame, map_label),
+            map_objective=map_label,
+            override=None,
+            well_diameter_um=_well_diameter_um(plate),
+        )
+        if (
+            asked is not None
+            and choice.label != map_label
+            and not _names(asked, choice.label)
+        ):
+            return map_label, REGISTER_NOT_ASKED_WHY.format(
+                label=choice.label, why=choice.why
+            )
+        return choice.label, choice.why
+
+    def _register_candidates(
+        self, labels: Sequence[str], frame: tuple[int, int] | None, map_label: str
+    ) -> list[ObjectiveCandidate]:
+        """The turret's labels the rule chooses among, in the turret's order (m5 §28.12 D27, D28).
+
+        Every label but the scan objective's that has a pixel size in the profile, and the map
+        objective's (whose size is what "lower" is measured against; its own kept calibration
+        is not asked, ``calibrate-map`` and ``calibrate-register`` refuse in their own words).
+        Each other label's kept calibration is judged as ``from_kept`` judges it before its
+        check on the plate (``_kept_for_registration``).
+        """
+        sizes = self._profile.camera.pixel_size_um
+        scan = self._profile.recipe.scan_objective
+        root: Path | None = None
+        store_problem: str | None = None
+        try:
+            root = stand_data_root()
+        except RuntimeError as exc:  # StandDataError too, which is one
+            store_problem = f"the stand's store cannot be read ({_one_line(exc)})"
+        ordered = list(dict.fromkeys(labels))
+        if map_label not in ordered:
+            ordered.append(map_label)
+        candidates: list[ObjectiveCandidate] = []
+        for label in ordered:
+            size = sizes.get(label)
+            if label == map_label:
+                candidates.append(ObjectiveCandidate(label, size, None, None))
+                continue
+            if label == scan or size is None:
+                continue
+            if root is None:
+                kept, problem = None, store_problem
+            else:
+                kept, problem = self._kept_for_registration(label, frame, root)
+            candidates.append(ObjectiveCandidate(label, size, kept, problem))
+        return candidates
+
+    def _kept_for_registration(
+        self, label: str, frame: tuple[int, int] | None, root: Path
+    ) -> tuple[CameraCalibration | None, str | None]:
+        """The kept camera calibration at ``label`` when ``from_kept`` would take it, else why not (m5 §28.12 D28).
+
+        ``from_kept``'s own refusals before its check on the plate (m3 §30.5 steps 1 to 3),
+        in a few words each: the record read (``KeptError``) and present, its result a
+        ``CameraCalibration`` of that objective, of the camera's frame, and no older than
+        ``[kept] camera_calibration_max_age_days`` nor dated after this PC's clock. The check
+        on the plate is not run: it moves the stage. A frame that could not be read is a
+        refusal: unknown beats guessed, and a calibration of another binning is silently wrong.
+        """
+        name = "camera-calibration"
+        profile = self._profile.microscope.name
+        try:
+            record = read_kept(name, profile=profile, objective=label, root=root)
+        except KeptError as exc:
+            return None, exc.reason
+        if record is None:
+            return None, REGISTER_NOTHING_KEPT
+        try:
+            kept = CameraCalibration.model_validate(record.result)
+        except ValidationError as exc:
+            first = exc.errors()[0]
+            where = ".".join(str(part) for part in first["loc"]) or "result"
+            return None, f"its result: {where}: {first['msg']}"
+        if kept.objective != label:
+            return None, f"its result is of {kept.objective or 'no objective'}"
+        if frame is None:
+            return None, "the camera's frame could not be read"
+        if kept.image_shape_px != frame:
+            (kept_h, kept_w), (h, w) = kept.image_shape_px, frame
+            return None, (
+                f"it is of a {kept_h} x {kept_w} frame, the camera gives {h} x {w}"
+            )
+        date = record.measured_utc.date().isoformat()
+        age_days = (
+            datetime.now(timezone.utc) - record.measured_utc
+        ).total_seconds() / 86400.0
+        if age_days < -_KEPT_FUTURE_TOLERANCE_DAYS:
+            return None, f"dated {date}, after this PC's clock"
+        max_age = self._profile.kept.camera_calibration_max_age_days
+        if age_days > max_age:
+            return None, f"measured {date}, {age_days:.1f} days ago, over {max_age:g}"
+        return kept, None
 
     def _autofocus_locked(self) -> bool:
         """One read of the autofocus's lock for the recipe's facts (m5 §28.8.3); ``False`` without one, or on a read that failed.
@@ -5258,7 +5479,9 @@ class StandSession:
     def _focus_map_problem(self, register: str | None, doc: RunDocument) -> str | None:
         """Why the page's kept focus map cannot be the 40x scan's, in the words the ``map`` step closes with; ``None`` when it can (m5 §28.8.3, §28.10.3).
 
-        When the run document's last scan is ``done`` at the registration objective (``ours``)
+        ``register`` is the map objective (m5 §28.12 D26: version 4's registration objective,
+        where the map is scanned); the name stays the texts' placeholder's.
+        When the run document's last scan is ``done`` at the map objective (``ours``)
         and the kept copy is not that scan, the file beside the document is none or an older
         map, and a step that closed on it would hand the 40x scan Z values from another scan
         (#777's review). Then the words say why this scan kept no copy (m5 §28.10 D22): no frame
@@ -5267,7 +5490,7 @@ class StandSession:
         recipe's ``map`` adds what the next click does. A copy is that scan when it holds its
         end byte for byte (``scanned_utc``). The order is the design's and fixed.
         """
-        at = register or "the registration objective"
+        at = register or "the map objective"
         last = doc.provider("scan")
         ours = (
             last is not None
@@ -5369,10 +5592,13 @@ class StandSession:
             tuple(dict.fromkeys(tools)), doc, running=going_on
         )
 
-    def _scan_calibration_problem(
+    def _objective_calibration_problem(
         self, objective: str | None, labels: Sequence[str]
     ) -> str | None:
-        """Why the scan objective's own calibration document cannot be used, ``None`` when it can (m5 §18.6 D21, §28.3).
+        """Why ``objective``'s own calibration document cannot be used, ``None`` when it can (m5 §18.6 D21, §28.3, §28.12 D32).
+
+        For the scan objective (``calibrate-scan``) and the map objective (``calibrate-map``):
+        both are given to ``scan-plan`` at an objective other than the plate's.
 
         The document of the objective's turret position (``calibrations/position-<n>.json``),
         read as the tool reads it, of this stand and this dry run, holding the objective's own

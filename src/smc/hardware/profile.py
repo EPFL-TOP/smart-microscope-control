@@ -1455,44 +1455,64 @@ class KeptSection(_Section):
 
 
 class RecipeSection(_Section):
-    """The two objectives the recipe from the plate to the NIS list turns to on this stand (m5 §28.2 D5).
+    """The objectives the recipe from the plate to the NIS list turns to on this stand (m5 §28.2 D5, §28.12).
 
-    The plate is registered at ``register_objective`` and scanned at ``scan_objective``,
-    as session 7 did at the Ti2-E (the 10x, then the 40x, #737). They are the stand's,
-    so they are its profile's, by the turret's labels as ``[condenser]`` keys them; the
-    labels are not checked against the stand here, since a profile cannot know it: the
-    recipe's first step checks them against the turret. Both or neither: a recipe that
-    registers at one and has nothing to scan at is no recipe, and neither is one that
-    turns to the objective it is already at.
+    Three roles (m5 §28.12 D26): the operator's focus and lock, the map and the map's
+    calibration are ``map_objective``'s; the scan is ``scan_objective``'s; the walls are
+    the **registration objective**'s, which the recipe chooses at the stand (the lowest
+    magnification with a usable kept camera calibration, D27) unless
+    ``register_objective`` names it: that key is the override. A profile written before
+    version 5 names ``register_objective`` and ``scan_objective`` and no
+    ``map_objective``: its map objective is its ``register_objective`` (``map_label``),
+    and the recipe runs as version 4 did (D29).
+
+    They are the stand's, so they are its profile's, by the turret's labels as
+    ``[condenser]`` keys them; the labels are not checked against the stand here, since
+    a profile cannot know it: the recipe's first step checks them against the turret.
+    The scan objective goes with a map objective (or the override that stands for one):
+    a recipe with nothing to scan at, or nothing to map at, is no recipe; and the scan
+    objective is neither of the two others, or the recipe would turn to the objective it
+    is already at. ``register_objective`` equal to ``map_objective`` is allowed: an
+    expert's way to keep version 4's registration.
     """
 
     register_objective: str | None = None
+    map_objective: str | None = None
     scan_objective: str | None = None
 
+    @property
+    def map_label(self) -> str | None:
+        """``map_objective``, else ``register_objective`` (m5 §28.12 D29): a profile before version 5 maps where it registers."""
+        return (
+            self.map_objective
+            if self.map_objective is not None
+            else (self.register_objective)
+        )
+
     @model_validator(mode="after")
-    def _both_or_neither_named_and_distinct(self) -> RecipeSection:
-        for key in ("register_objective", "scan_objective"):
+    def _named_together_and_distinct(self) -> RecipeSection:
+        for key in ("register_objective", "map_objective", "scan_objective"):
             value = getattr(self, key)
             if value is not None and not value.strip():
                 raise ValueError(
                     f"{key} must name an objective by its turret label, not a blank one"
                 )
-        if (self.register_objective is None) != (self.scan_objective is None):
+        mapped = self.map_label is not None
+        if mapped != (self.scan_objective is not None):
             raise ValueError(
-                "register_objective and scan_objective go together: name both "
-                "objectives, or neither "
+                "scan_objective goes with map_objective (or register_objective): name "
+                "the objective the recipe maps at and the one it scans at, or neither "
                 f"(got register_objective = {self.register_objective!r}, "
+                f"map_objective = {self.map_objective!r}, "
                 f"scan_objective = {self.scan_objective!r})"
             )
-        if (
-            self.register_objective is not None
-            and self.register_objective == self.scan_objective
-        ):
-            raise ValueError(
-                f"register_objective and scan_objective are both "
-                f"{self.register_objective!r}: the recipe registers at one objective "
-                "and scans at another"
-            )
+        for key in ("map_objective", "register_objective"):
+            value = getattr(self, key)
+            if value is not None and value == self.scan_objective:
+                raise ValueError(
+                    f"{key} and scan_objective are both {value!r}: the recipe maps "
+                    "and registers at one objective and scans at another"
+                )
         return self
 
 

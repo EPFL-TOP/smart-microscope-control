@@ -187,10 +187,20 @@ camera_calibration_max_turn_deg = 0.5
 camera_calibration_max_scale_pct = 1.5
 
 [recipe]
-# The objectives the recipe from the plate to the NIS list turns to (m5 section 28, #772): the plate
-# is registered at the first and scanned at the second, as in session 7 (2026-12-01, #737), which
-# registered at the 10x and scanned, routed and exported at the 40x. By their turret labels.
-register_objective = "2-Plan Fluor 10x"
+# The objectives the recipe from the plate to the NIS list turns to (m5 section 28, #772, #846), by
+# their turret labels. The operator focuses and locks, and the focus map is scanned, at
+# map_objective; the scan, the route and the list are scan_objective's, as in session 7 (2026-12-01,
+# #737). The plate is registered at the stand's lowest-magnification objective with a pixel size
+# here and a usable kept camera calibration (m5 section 28.12 D27), whatever its name: the rule
+# names no magnification. An expert may name it with register_objective (the override); naming the
+# map objective there keeps version 4's registration.
+# This stand registers at the 10x until a camera calibration at the 4x is kept. Before the 4x
+# registers a plate (m5 section 28.12 D35): a kept camera calibration there (smc run
+# camera-calibration at the 4x, on a field with cells an expert chooses); its pixel size (2.739 um
+# above); its condenser position in [condenser] for_objective (none is written: a turn to the 4x
+# leaves the condenser at the 10x's); its offsets to the 10x and the 40x (not measured: the map's and
+# the scan's positions are then the 4x's, said in `assumed`); and the autofocus is not used there.
+map_objective = "2-Plan Fluor 10x"
 scan_objective = "3-Plan Apo LmbdD0.25 40x"
 
 [quirks]

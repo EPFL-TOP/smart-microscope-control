@@ -34,13 +34,15 @@ from smc.hardware.errors import (
     SafetyRefusedError,
 )
 from smc.hardware.profile import (
+    CameraSection,
     HolderSection,
     Profile,
     RecipeSection,
     SuggestSection,
 )
-from smc.plugins import PluginRunError
+from smc.plugins import PluginRunError, load, parse_params, run_plugin
 from smc.plugins.api import PluginParams, PluginResult, RunContext
+from smc.plugins.kept import KeptRecord, keep, kept_path
 from smc.plugins.registry import GROUP
 from smc.plugins.slots import (
     CameraCalibration,
@@ -61,6 +63,7 @@ from smc.recipes import (
     Step,
     Turn,
 )
+from smc.recipes.plate_to_nis import PLATE_TO_NIS
 from smc.run import (
     RECIPE_TEXT_CHARS,
     ReadRecord,
@@ -80,6 +83,7 @@ from smc.ui.guide import (
     RECIPE_DRY_RUN_END,
     SCAN_HALTED,
     KeptMap,
+    tool_title,
 )
 
 WAIT_S = 10.0
@@ -2148,3 +2152,595 @@ def test_a_drive_that_does_not_reach_the_well_stops_the_step(
         f"Run the recipe: {ASK_WELL.format(well='D5')}"
     )
     assert _Stub.resumed == [False, True]
+
+
+# --- the registration objective, the map objective and a skipped Run (m5 §28.12, #846) ------
+
+#: The demo turret's third label: no magnification in its name; given a pixel size by the tests.
+LOWER = "Objective-2"
+LOWEST_WHY = "the lowest magnification with a usable kept camera calibration"
+#: The skip's text a test Run reads from the facts.
+SKIP_TEXT = "the plate is elsewhere"
+
+SKIP_RECIPE = Recipe(
+    name="test-skip",
+    version=1,
+    title="A test skip",
+    steps=(
+        RECIPE.steps[0],
+        Step(
+            "skip",
+            lambda f: "The skip",
+            (Run("alpha", skip_when=lambda f: SKIP_TEXT),),
+            lambda f: None,
+        ),
+    ),
+)
+
+#: Two turns to the registration objective in two steps: the second finds it in place.
+REGISTER_RECIPE = Recipe(
+    name="test-register",
+    version=1,
+    title="A test register turn",
+    steps=(
+        RECIPE.steps[0],
+        Step("reg", lambda f: "The turn", (Turn("register"),), lambda f: None),
+        Step("again", lambda f: "Again", (Turn("register"),), lambda f: None),
+    ),
+)
+
+
+def _three_roles(register: str | None = None) -> Profile:
+    """The test profile with a map objective (the 10X), the lower objective sized 2.5 µm, and ``register`` as the override."""
+    base = _profile()
+    return base.model_copy(
+        update={
+            "recipe": RecipeSection(
+                register_objective=register, map_objective=TEN, scan_objective=FORTY
+            ),
+            "camera": CameraSection(
+                pixel_size_um={**base.camera.pixel_size_um, LOWER: 2.5}
+            ),
+        }
+    )
+
+
+def _keep_at(
+    label: str,
+    *,
+    profile: str,
+    shape: tuple[int, int] = (512, 512),
+    days: float = 1.0,
+    pixel_size_um: float = 2.5,
+    of: str | None = None,
+) -> None:
+    """A kept camera calibration at ``label``, measured ``days`` ago, in ``$SMC_STAND_DATA``; its result is of ``of`` when given."""
+    keep(
+        KeptRecord(
+            kind="camera-calibration",
+            profile=profile,
+            objective=label,
+            measured_utc=datetime.now(timezone.utc) - timedelta(days=days),
+            run_doc=None,
+            result=CameraCalibration(
+                objective=of or label,
+                image_shape_px=shape,
+                matrix_um_per_px=((pixel_size_um, 0.0), (0.0, pixel_size_um)),
+                pixel_size_um=pixel_size_um,
+                rotation_deg=0.0,
+                mirrored=False,
+                residual_um=0.1,
+                response=0.9,
+                return_error_um=None,
+                step_um=300.0,
+            ).model_dump(mode="json"),
+        )
+    )
+
+
+@pytest.fixture
+def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The stand's store of kept measurements, in the test's own folder (m3 §30.2)."""
+    root = tmp_path / "stand-data"
+    monkeypatch.setenv("SMC_STAND_DATA", str(root))
+    return root
+
+
+def _probed(page: PlatePage) -> RecipeFacts:
+    """The facts the recipe reads, as its check reads them after the stand's step.
+
+    The check stops the recipe, so that the next probe reads the facts again.
+    """
+    seen: list[RecipeFacts] = []
+
+    def read(facts: RecipeFacts) -> str | None:
+        seen.append(facts)
+        return "probed"
+
+    assert _click(page, _probe(read)) == "Run the recipe stopped at The probe: probed"
+    return seen[-1]
+
+
+def test_a_skipped_run_ends_done_and_runs_nothing(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # m5 §28.12 D32: a Run the facts skip ends done with its title and the text, before
+    # anything else: no tool begun, nothing prepared or run, no record written (FM-236).
+    page = make_page()
+    begun: list[str] = []
+    original = session_module.StandSession._begin_tool
+
+    def counted(self: Any, name: str, event: threading.Event) -> Any:
+        begun.append(name)
+        return original(self, name, event)
+
+    monkeypatch.setattr(session_module.StandSession, "_begin_tool", counted)
+
+    assert _click(page, SKIP_RECIPE).startswith("Run the recipe: done in ")
+
+    [ended] = [e for e in _events(run_doc) if e.action == "alpha" and e.kind == "ended"]
+    assert (ended.how, ended.text) == (
+        "done",
+        f"{tool_title('alpha')}: not needed: {SKIP_TEXT}",
+    )
+    assert _Stub.ran == []
+    assert "alpha" not in begun
+    assert "alpha" not in RunDocument.load(run_doc).stages
+
+
+def test_the_register_turn_says_why_that_objective(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    store: Path,
+) -> None:
+    # m5 §28.12 D30: the turn to the registration objective ends its line with the choice's
+    # why, turned and already in place; here the rule's, from a usable kept calibration.
+    page = make_page(profile=_three_roles())
+    _keep_at(LOWER, profile=page.session._profile.microscope.name)
+
+    assert _click(page, REGISTER_RECIPE).startswith("Run the recipe: done in ")
+
+    why = f"{LOWEST_WHY} (2.5 µm per pixel)"
+    ended = [
+        (e.step, e.text)
+        for e in _events(run_doc)
+        if e.action == "turn register" and e.kind == "ended"
+    ]
+    assert ended == [
+        ("reg", f"objective set: objective {LOWER!r}; {why}"),
+        ("again", f"objective set: {LOWER} already in place; {why}"),
+    ]
+
+
+def test_the_register_turn_names_the_profiles_override(
+    make_page: Callable[..., PlatePage], run_doc: Path, store: Path
+) -> None:
+    # The override is taken whatever is kept (D27), and the line says so.
+    page = make_page(profile=_three_roles(register=LOWER))
+
+    assert _click(page, REGISTER_RECIPE).startswith("Run the recipe: done in ")
+
+    ended = [
+        e.text
+        for e in _events(run_doc)
+        if e.action == "turn register" and e.kind == "ended"
+    ]
+    assert ended == [
+        f"objective set: objective {LOWER!r}; the profile's [recipe] register_objective",
+        f"objective set: {LOWER} already in place; the profile's [recipe] "
+        "register_objective",
+    ]
+
+
+def test_the_facts_register_at_the_map_in_a_dry_run(
+    make_page: Callable[..., PlatePage], store: Path
+) -> None:
+    # m5 §28.12 D34: a dry run turns no turret, so the plate is registered at the map
+    # objective, whatever is kept or named.
+    for register in (None, LOWER):
+        page = make_page(dry_run=True, profile=_three_roles(register=register))
+        _keep_at(LOWER, profile=page.session._profile.microscope.name)
+
+        facts = _probed(page)
+
+        assert (facts.map_objective, facts.register_objective) == (TEN, TEN)
+        assert facts.register_why == session_module.REGISTER_DRY_RUN_WHY
+        assert facts.register_why == (
+            "a dry run registers at the map's objective: it turns no turret"
+        )
+        page.close()
+
+
+def test_the_facts_choose_the_lower_objective_with_a_usable_kept_calibration(
+    make_page: Callable[..., PlatePage], store: Path
+) -> None:
+    page = make_page(profile=_three_roles())
+    name = page.session._profile.microscope.name
+
+    # Nothing kept: the map objective, and the lower one named with why.
+    facts = _probed(page)
+    assert (facts.map_objective, facts.register_objective) == (TEN, TEN)
+    assert facts.register_why == (
+        f"the map's objective: {LOWER}: no camera calibration is kept there"
+    )
+
+    _keep_at(LOWER, profile=name)
+    facts = _probed(page)
+    assert facts.register_objective == LOWER
+    assert facts.register_why == f"{LOWEST_WHY} (2.5 µm per pixel)"
+
+    # A plate whose well the lower objective's field holds is passed over: 512 px at 25 µm
+    # is a field of 12800 µm, over a 96-well's well of 6400 µm (check_frame's own test).
+    _keep_at(LOWER, profile=name, pixel_size_um=25.0)
+    page.choose_plate("96-well")
+    facts = _probed(page)
+    assert facts.register_objective == TEN
+    assert facts.register_why == (
+        f"the map's objective: {LOWER}: its field of 12800 µm holds a whole well of "
+        "6400 µm"
+    )
+
+
+def test_the_facts_pass_over_a_kept_calibration_too_old(
+    make_page: Callable[..., PlatePage], store: Path, tmp_path: Path
+) -> None:
+    page = make_page(profile=_three_roles())
+    profile = page.session._profile
+    max_age = profile.kept.camera_calibration_max_age_days
+    _keep_at(LOWER, profile=profile.microscope.name, days=max_age + 1)
+
+    facts = _probed(page)
+
+    assert facts.register_objective == TEN
+    assert facts.register_why.startswith(f"the map's objective: {LOWER}: measured ")
+    assert facts.register_why.endswith(f" days ago, over {max_age:g}")
+
+    # The same record is refused by camera-calibration from_kept=true on its age: the two
+    # readers agree (m5 §28.12 D28). Refused before anything moves.
+    stand = page.session._stand()
+    stand.require(ObjectiveTurret).select(LOWER, confirm=True)
+    entry = load("camera-calibration")
+    with pytest.raises(PluginRunError, match=r"days ago, over the \d+ days"):
+        run_plugin(
+            entry.plugin,
+            stand,
+            parse_params(entry.plugin.Params, ["from_kept=true"]),
+            tmp_path / "check.json",
+            plugin_version=entry.version,
+        )
+
+
+def test_the_facts_pass_over_a_kept_calibration_of_another_frame(
+    make_page: Callable[..., PlatePage], store: Path
+) -> None:
+    page = make_page(profile=_three_roles())
+    _keep_at(LOWER, profile=page.session._profile.microscope.name, shape=(256, 256))
+    frame = page.session.plan_reading()[2]
+    assert frame == (512, 512)
+
+    facts = _probed(page)
+
+    assert facts.register_objective == TEN
+    assert facts.register_why == (
+        f"the map's objective: {LOWER}: it is of a 256 x 256 frame, the camera gives "
+        "512 x 512"
+    )
+
+
+def test_the_facts_pass_over_a_kept_record_that_cannot_be_read(
+    make_page: Callable[..., PlatePage], store: Path
+) -> None:
+    page = make_page(profile=_three_roles())
+    name = page.session._profile.microscope.name
+    path = kept_path(store, "camera-calibration", name, LOWER)
+    path.parent.mkdir(parents=True)
+    path.write_text("{", encoding="utf-8")
+
+    facts = _probed(page)
+
+    assert facts.register_objective == TEN
+    assert facts.register_why.startswith(f"the map's objective: {LOWER}: not JSON (")
+
+
+def test_engage_refuses_at_another_objective_than_the_maps(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # m5 §28.12 D33: the operator locked at the map objective; the registration objective
+    # is never where the recipe engages (FM-12, FM-118).
+    page = make_page(profile=_three_roles(register=LOWER))
+    page.choose_plate("96-well")
+    page.select_text("B2")
+    engaged: list[str] = []
+
+    def engage(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+        engaged.append("engage")
+        return DriveResult("autofocus locked")
+
+    monkeypatch.setattr(session_module.drive, "engage_autofocus", engage)
+    page.session._stand().require(ObjectiveTurret).select(LOWER, confirm=True)
+
+    outcome = _click(page, ENGAGE_RECIPE)
+
+    text = (
+        f"autofocus engage: the turret reads {LOWER}, not {TEN}: turn it back to {TEN}, "
+        "then press Try again"
+    )
+    assert outcome == f"Run the recipe stopped at The lock: {text}"
+    assert engaged == []
+
+
+def test_the_map_problem_reads_the_map_objective(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # m5 §28.12 D26: the kept map is the map objective's, whatever the registration's is.
+    page = make_page(profile=_three_roles(register=LOWER))
+    kept: dict[str, KeptMap | None] = {"map": _kept(LOWER)}
+    monkeypatch.setattr(
+        session_module.StandSession, "kept_focus_map", lambda self: kept["map"]
+    )
+
+    facts = _probed(page)
+    assert (facts.map_objective, facts.register_objective) == (TEN, LOWER)
+    assert facts.focus_map_problem == (
+        f"the kept focus map run.focus-map.json was scanned at {LOWER}, not at {TEN}"
+    )
+    kept["map"] = _kept(TEN)
+    assert _probed(page).focus_map_problem is None
+
+    # The map objective's own calibration document: none, then the 10X's.
+    assert facts.map_calibration_problem is not None
+    labels = page.session.turret_reading()[1]
+    target = page.session.calibrate_position_target(TEN, labels)
+    assert not isinstance(target, str)
+    page.session.calibrate_into(
+        target, TEN, ["from_kept=true"], preset=page.preset, page=page._hooks
+    )
+    assert page.join(WAIT_S)
+    assert _probed(page).map_calibration_problem is None
+
+
+# --- the first ask names every turn the recipe makes (FM-14, the adversarial review of #846) --
+
+#: Version 5's first ask, with its real text, then the turn to the registration objective.
+ASKED_RECIPE = Recipe(
+    name="test-asked",
+    version=1,
+    title="A test first ask",
+    steps=(
+        RECIPE.steps[0],
+        Step(
+            "plate-on",
+            lambda f: "The plate",
+            (PLATE_TO_NIS.steps[1].actions[0],),
+            lambda f: None,
+        ),
+        Step("reg", lambda f: "The turn", (Turn("register"),), lambda f: None),
+    ),
+)
+
+
+def _turned_to(run_doc: Path) -> list[str | None]:
+    return [
+        e.text
+        for e in _events(run_doc)
+        if e.action == "turn register" and e.kind == "ended"
+    ]
+
+
+def test_a_choice_the_first_ask_did_not_name_registers_at_the_map(
+    make_page: Callable[..., PlatePage], run_doc: Path, store: Path
+) -> None:
+    # The ask is posted with a 96-well chosen: the lower objective's field (512 px at 25 µm,
+    # 12800 µm) holds a well of 6400 µm, so the ask names no turn to it. The operator then
+    # chooses a 6-well, whose wells the field does not hold: the rule now chooses the lower
+    # objective, which the answer never confirmed. The turret stays off it.
+    page = make_page(profile=_three_roles())
+    _keep_at(LOWER, profile=page.session._profile.microscope.name, pixel_size_um=25.0)
+    page.choose_plate("96-well")
+    asked = _click(page, ASKED_RECIPE)
+    assert LOWER not in asked
+    assert TEN in asked
+
+    page.choose_plate("6-well")
+    assert _click(page, ASKED_RECIPE).startswith("Run the recipe: done in ")
+
+    why = session_module.REGISTER_NOT_ASKED_WHY.format(
+        label=LOWER, why=f"{LOWEST_WHY} (25 µm per pixel)"
+    )
+    [ended] = _turned_to(run_doc)
+    assert ended is not None
+    assert ended.startswith("objective set: ")
+    assert ended.endswith(f"; {why}")
+    assert page.session.turret_reading()[0] == TEN
+
+
+def test_a_choice_the_first_ask_named_is_turned_to(
+    make_page: Callable[..., PlatePage], run_doc: Path, store: Path
+) -> None:
+    # No plate when the ask is posted: the lower objective is named, and the 6-well chosen
+    # after it keeps it the choice; the turn goes there.
+    page = make_page(profile=_three_roles())
+    _keep_at(LOWER, profile=page.session._profile.microscope.name, pixel_size_um=25.0)
+    asked = _click(page, ASKED_RECIPE)
+    assert f"to {LOWER} to register the plate" in asked
+
+    page.choose_plate("6-well")
+    assert _click(page, ASKED_RECIPE).startswith("Run the recipe: done in ")
+
+    assert _turned_to(run_doc) == [
+        f"objective set: objective {LOWER!r}; {LOWEST_WHY} (25 µm per pixel)"
+    ]
+
+
+def test_a_label_is_named_only_whole() -> None:
+    assert session_module._names("turns to Objective-2 to register", "Objective-2")
+    assert session_module._names("later to Objective-2.", "Objective-2")
+    assert not session_module._names("turns to Objective-20 and", "Objective-2")
+    assert not session_module._names("turns to XObjective-2 and", "Objective-2")
+
+
+# --- every refusal of a kept calibration, as from_kept refuses it (m5 §28.12 D28) -----------
+
+
+def _with_frame(monkeypatch: pytest.MonkeyPatch, frame: tuple[int, int] | None) -> None:
+    """The camera's frame the facts read, ``frame`` instead of the fake's 512 x 512."""
+    original = session_module.StandSession.plan_reading
+
+    def reading(self: Any) -> tuple[str | None, tuple[str, ...], Any]:
+        objective, labels, _frame = original(self)
+        return objective, labels, frame
+
+    monkeypatch.setattr(session_module.StandSession, "plan_reading", reading)
+
+
+def test_a_kept_calibration_of_a_frame_not_square_is_taken_and_one_turned_is_not(
+    make_page: Callable[..., PlatePage],
+    store: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # (height, width) is compared as it is, never turned (FM-73).
+    page = make_page(profile=_three_roles())
+    name = page.session._profile.microscope.name
+    _with_frame(monkeypatch, (384, 512))
+
+    _keep_at(LOWER, profile=name, shape=(384, 512))
+    assert _probed(page).register_objective == LOWER
+
+    _keep_at(LOWER, profile=name, shape=(512, 384))
+    facts = _probed(page)
+    assert facts.register_objective == TEN
+    assert facts.register_why == (
+        f"the map's objective: {LOWER}: it is of a 512 x 384 frame, the camera gives "
+        "384 x 512"
+    )
+
+
+def test_the_facts_pass_over_a_kept_calibration_when_the_frame_cannot_be_read(
+    make_page: Callable[..., PlatePage],
+    store: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page = make_page(profile=_three_roles())
+    _keep_at(LOWER, profile=page.session._profile.microscope.name)
+    _with_frame(monkeypatch, None)
+
+    facts = _probed(page)
+
+    assert facts.register_objective == TEN
+    assert facts.register_why == (
+        f"the map's objective: {LOWER}: the camera's frame could not be read"
+    )
+
+
+def _from_kept_at(page: PlatePage, tmp_path: Path) -> None:
+    """``camera-calibration from_kept=true`` at the lower objective: it must refuse."""
+    stand = page.session._stand()
+    stand.require(ObjectiveTurret).select(LOWER, confirm=True)
+    entry = load("camera-calibration")
+    run_plugin(
+        entry.plugin,
+        stand,
+        parse_params(entry.plugin.Params, ["from_kept=true"]),
+        tmp_path / "check.json",
+        plugin_version=entry.version,
+    )
+
+
+def test_the_facts_pass_over_a_kept_calibration_dated_after_the_clock(
+    make_page: Callable[..., PlatePage], store: Path, tmp_path: Path
+) -> None:
+    page = make_page(profile=_three_roles())
+    _keep_at(LOWER, profile=page.session._profile.microscope.name, days=-1.0)
+
+    facts = _probed(page)
+
+    assert facts.register_objective == TEN
+    assert facts.register_why.startswith(f"the map's objective: {LOWER}: dated ")
+    assert facts.register_why.endswith(", after this PC's clock")
+    # The two readers agree.
+    with pytest.raises(PluginRunError, match="after this PC's clock"):
+        _from_kept_at(page, tmp_path)
+
+
+def test_the_facts_pass_over_a_kept_calibration_of_another_objective(
+    make_page: Callable[..., PlatePage], store: Path, tmp_path: Path
+) -> None:
+    # A record in the lower objective's place whose result is the 10X's: copied by hand, or
+    # two labels whose file names meet on a disk that ignores case (FM-24).
+    page = make_page(profile=_three_roles())
+    name = page.session._profile.microscope.name
+    _keep_at(LOWER, profile=name, of=TEN)
+
+    facts = _probed(page)
+
+    assert facts.register_objective == TEN
+    assert facts.register_why == f"the map's objective: {LOWER}: its result is of {TEN}"
+    with pytest.raises(PluginRunError, match=f"its result is of {TEN}"):
+        _from_kept_at(page, tmp_path)
+
+
+def test_the_facts_pass_over_a_kept_result_that_does_not_validate(
+    make_page: Callable[..., PlatePage], store: Path
+) -> None:
+    page = make_page(profile=_three_roles())
+    name = page.session._profile.microscope.name
+    keep(
+        KeptRecord(
+            kind="camera-calibration",
+            profile=name,
+            objective=LOWER,
+            measured_utc=datetime.now(timezone.utc) - timedelta(days=1),
+            run_doc=None,
+            result={"objective": LOWER},
+        )
+    )
+
+    facts = _probed(page)
+
+    assert facts.register_objective == TEN
+    assert facts.register_why.startswith(f"the map's objective: {LOWER}: its result: ")
+
+
+def test_the_facts_pass_over_every_lower_objective_when_the_store_cannot_be_read(
+    make_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A relative $SMC_STAND_DATA is refused by the store (m3 §30.2): said, never guessed.
+    monkeypatch.setenv("SMC_STAND_DATA", "relative/stand-data")
+    page = make_page(profile=_three_roles())
+
+    facts = _probed(page)
+
+    assert facts.register_objective == TEN
+    assert facts.register_why.startswith(
+        f"the map's objective: {LOWER}: the stand's store cannot be read ("
+    )
+
+
+def test_the_scan_objective_is_never_the_registrations(
+    make_page: Callable[..., PlatePage], store: Path
+) -> None:
+    # D27: the candidates are the turret's labels but the scan objective's. Here the 40X is
+    # given a pixel size larger than the 10X's and a usable kept calibration: still not chosen.
+    base = _three_roles()
+    profile = base.model_copy(
+        update={
+            "camera": CameraSection(
+                pixel_size_um={TEN: 1.0, FORTY: 3.0},
+            )
+        }
+    )
+    page = make_page(profile=profile)
+    _keep_at(FORTY, profile=page.session._profile.microscope.name, pixel_size_um=3.0)
+
+    facts = _probed(page)
+
+    assert facts.register_objective == TEN
+    assert (
+        facts.register_why == "the map's objective: no lower objective has a pixel size"
+    )
