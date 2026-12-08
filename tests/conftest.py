@@ -152,20 +152,24 @@ def no_stand_read_outlives_its_test() -> Iterator[None]:
 
 @pytest.fixture
 def handler_failures() -> Iterator[list[logging.LogRecord]]:
-    """The failures of the plate page's handlers during the test; one the test did not expect fails it.
+    """The failures of the plate page's and the operator's tool's handlers during the test; one the test did not expect fails it.
 
-    ``PlatePageView._handler`` swallows what a handler raises (it becomes a line of
-    the page), and a test that triggers a handler through a widget asserts effects
-    that may all have happened before the failure: a warning escalated to an error
+    ``PlatePageView._handler`` and ``ToolView._guarded`` swallow what a handler raises (it
+    becomes a line of the page), and a test that triggers a handler through a widget asserts
+    effects that may all have happened before the failure: a warning escalated to an error
     (FM-147) on a handler's last line would pass every one of them (#277). The page's
     test modules ask for it with ``pytestmark``; a test that expects a failure
     asserts it and clears the list.
     """
     seen: list[logging.LogRecord] = []
+    messages = (
+        "a handler of the plate page failed",
+        "a handler of the operator's tool failed",
+    )
 
     class Collect(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
-            if record.getMessage() == "a handler of the plate page failed":
+            if record.getMessage() in messages:
                 seen.append(record)
 
     collector = Collect()

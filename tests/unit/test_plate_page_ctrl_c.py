@@ -57,6 +57,9 @@ main_thread_only = pytest.mark.skipif(
 #: watchdog interrupts the main thread after the same bound, so a test that hangs ends.
 WAIT_S = 30.0
 
+#: The two routes the server serves, the operator's tool and the bench (m5 §30 D3).
+ROUTES = ("", "bench")
+
 
 class _Collect(logging.Handler):
     """What ``tornado.application`` lets through its filters, as (message, exception class)."""
@@ -109,13 +112,22 @@ def test_the_filter_drops_only_the_sessions_closing_assertion() -> None:
     assert stopping.dropped == 1
     # The same words with another exception hide a different failure: they pass.
     assert stopping.filter(_record(CLOSING, ValueError("a real handler failure")))
-    # Another request's assertion passes: the message alone bounds nothing.
-    assert stopping.filter(
-        _record("Uncaught exception GET /static (::1)", AssertionError())
+    # The bench is served under its own route: its socket is the same finding.
+    assert not stopping.filter(
+        _record("Uncaught exception GET /bench/ws (::1)", AssertionError())
     )
+    assert stopping.dropped == 2
+    # Another request's assertion passes: the message alone bounds nothing.
+    for other in (
+        "Uncaught exception GET /static (::1)",
+        "Uncaught exception GET /bench (::1)",
+        "Uncaught exception GET /wsx (::1)",
+        "Uncaught exception POST /ws (::1)",
+    ):
+        assert stopping.filter(_record(other, AssertionError())), other
     # No exception at all passes too.
     assert stopping.filter(_record(CLOSING, None))
-    assert stopping.dropped == 1
+    assert stopping.dropped == 2
 
 
 def test_the_filter_counts_each_record_it_drops() -> None:
@@ -251,7 +263,9 @@ def test_serve_drops_what_the_stop_logs_and_counts_it(
 
 
 @main_thread_only
+@pytest.mark.parametrize("route", ROUTES, ids=["the-tool", "the-bench"])
 def test_a_ctrl_c_with_a_session_open_prints_no_traceback(
+    route: str,
     page: PlatePage,
     collected: _Collect,
     monkeypatch: pytest.MonkeyPatch,
@@ -291,7 +305,7 @@ def test_a_ctrl_c_with_a_session_open_prints_no_traceback(
             deadline = time.monotonic() + WAIT_S
             while session is None and not ended.is_set():
                 try:
-                    session = pull_session(url=f"http://localhost:{port}/")
+                    session = pull_session(url=f"http://localhost:{port}/{route}")
                 except OSError:  # the server is not accepting connections yet
                     if time.monotonic() > deadline:
                         raise
@@ -345,14 +359,16 @@ def test_a_ctrl_c_with_a_session_open_prints_no_traceback(
     # What a person would have read: no record of the closing socket's assertion. (The
     # console is not asserted: pytest takes the log records before any stream sees
     # them, so only this handler on the logger can tell.)
+    # Any route's socket: the bench's is ``GET /bench/ws``, which a filter bounded by ``/ws``
+    # alone let through (the first version of the two routes).
     assert [
-        m for m, _ in collected.seen if m.startswith("Uncaught exception GET /ws")
+        m for m, _ in collected.seen if m.startswith("Uncaught exception GET")
     ] == []
     # The page's own log says what the stop did, once, in one line: that it closed the
-    # one open session. Bokeh 3.9 (Panel 1.9, the floor) closes quietly, so there is no
-    # record to drop and no line (measured, with a probe that stops the server with one
-    # session open); Bokeh 3.10 raises the assertion, and the line is the count of it,
-    # which `test_serve_drops_what_the_stop_logs_and_counts_it` asserts exactly.
+    # one open session, of the tool or of the bench. Bokeh 3.9 (Panel 1.9, the floor) closes
+    # quietly, so there is no record to drop and no line (measured, with a probe that stops
+    # the server with one session open); Bokeh 3.10 raises the assertion, and the line is the
+    # count of it, which `test_serve_drops_what_the_stop_logs_and_counts_it` asserts exactly.
     lines = [
         r.getMessage()
         for r in caplog.records

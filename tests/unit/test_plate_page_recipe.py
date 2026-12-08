@@ -81,6 +81,7 @@ from smc.ui.guide import (
     MAP_NO_LOCKED_FRAME,
     MAP_NOT_COPIED,
     RECIPE_DRY_RUN_END,
+    SCAN_HALTED,
     KeptMap,
     tool_title,
 )
@@ -639,6 +640,29 @@ def test_live_refuses_the_click(
         assert page.join(WAIT_S)
     assert not run_doc.exists()
     assert page.status().recipe is None
+
+
+def test_a_click_on_a_halted_stand_is_refused_before_the_answer_is_written(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # A STOP is the operator's last word until Resume (D17, D20): an answer written now would
+    # stand, and *Try again* would never ask the question again (FM-169).
+    page = make_page()
+    _to_the_ask(page)
+    page.stop()
+    assert page.status().halted
+    before = run_doc.read_bytes()
+
+    outcome = _click(page)
+
+    assert outcome == f"Run the recipe: {SCAN_HALTED}"
+    assert run_doc.read_bytes() == before
+    assert not [e for e in _events(run_doc) if e.kind == "answered"]
+    assert _Stub.ran == []
+    # The halt cleared, the same click answers and goes on.
+    page.resume()
+    assert _click(page).startswith("Run the recipe: done in ")
+    assert sum(1 for e in _events(run_doc) if e.kind == "answered") == 1
 
 
 def test_a_timeline_of_another_recipe_is_the_outcome(
@@ -1673,7 +1697,7 @@ def test_an_engage_that_does_not_lock_fails_with_the_one_thing_to_do(
 
     text = (
         "autofocus engage: lock the autofocus on the "
-        f"cells in B2 at {TEN} by hand, then press Run the recipe; "
+        f"cells in B2 at {TEN} by hand, then press Try again; "
         "the stand said: autofocus did not lock; it is off"
     )
     assert outcome == f"Run the recipe stopped at The lock: {text}"
@@ -1703,7 +1727,7 @@ def test_an_engage_refusal_as_long_as_the_stands_keeps_the_one_thing_to_do_under
 ) -> None:
     # The Ti2-E's refusal of an engage at an unseen offset is about 598 characters (#813):
     # with the one thing to do after it, the whole was 711 and the timeline's 600-character
-    # cut kept the refusal and lost "by hand, then press Run the recipe" (FM-205).
+    # cut kept the refusal and lost "by hand, then press Try again" (FM-205).
     said = _words_of(length)
     assert len(said) == length
 
@@ -1719,7 +1743,7 @@ def test_an_engage_refusal_as_long_as_the_stands_keeps_the_one_thing_to_do_under
 
     outcome = _click(page, ENGAGE_RECIPE)
 
-    by_hand = "by hand, then press Run the recipe"
+    by_hand = "by hand, then press Try again"
     how, kept = _engage_end(run_doc)
     assert how == "failed"
     assert len(kept) <= RECIPE_TEXT_CHARS
@@ -1898,7 +1922,7 @@ def test_an_engage_with_the_turret_at_another_objective_is_refused_before_it_mov
 
     text = (
         f"autofocus engage: the turret reads {FORTY}, not {TEN}: turn it back to {TEN}, "
-        "then press Run the recipe"
+        "then press Try again"
     )
     assert outcome == f"Run the recipe stopped at The lock: {text}"
     assert _engage_end(run_doc) == ("refused", text)
@@ -2443,7 +2467,7 @@ def test_engage_refuses_at_another_objective_than_the_maps(
 
     text = (
         f"autofocus engage: the turret reads {LOWER}, not {TEN}: turn it back to {TEN}, "
-        "then press Run the recipe"
+        "then press Try again"
     )
     assert outcome == f"Run the recipe stopped at The lock: {text}"
     assert engaged == []

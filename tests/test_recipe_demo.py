@@ -651,7 +651,7 @@ def test_a_recipe_whose_operator_did_not_lock_stops_at_the_map_and_goes_on_once_
 
     assert outcome == (
         f"Run the recipe stopped at The focus map at {TEN}: autofocus engage: lock the "
-        f"autofocus on the cells in B2 at {TEN} by hand, then press Run the recipe; the "
+        f"autofocus on the cells in B2 at {TEN} by hand, then press Try again; the "
         "stand said: the autofocus engages only at an offset seen locked with this "
         "objective, and none was"
     )

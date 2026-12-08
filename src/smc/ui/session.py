@@ -176,6 +176,7 @@ from smc.ui.guide import (
     SCAN_HALTED,
     SELECT_WELLS,
     STAND_HALTED,
+    TRY_AGAIN,
     CalibrationNumbers,
     GotoAnswer,
     KeptMap,
@@ -4671,6 +4672,15 @@ class StandSession:
             return self._recipe_end(recipe, at, dropped)
         asked = pending_ask(recipe, timeline)
         if asked is not None:
+            if self.halted():
+                # A STOP is the operator's last word until *Resume* (m5 §17.12 D17, D20): a
+                # click that arrives anyway (a button drawn disabled still calls, FM-169, or a
+                # press that waited for Live to end while STOP was pressed) would write the
+                # answer to the question that waits, and the answer stands: *Try again* never
+                # asks it again. Refused before anything is written. A click elsewhere in the
+                # recipe is not refused here: its first action fails on the halt with the
+                # words that say to press Resume (D20, #814), and the step runs again.
+                return self._recipe_end(recipe, at, SCAN_HALTED)
             timeline = self._recipe_event(
                 recipe,
                 "answered",
@@ -4858,12 +4868,12 @@ class StandSession:
             now = facts.objective or "no objective"
             return "refused", (
                 f"{name}: the turret reads {now}, not {mapped}: turn it back to "
-                f"{mapped}, then press {RUN_THE_RECIPE}"
+                f"{mapped}, then press {TRY_AGAIN}"
             )
         well = facts.wells[0] if facts.wells else "the first well clicked"
         by_hand = (
             f"lock the autofocus on the cells in {well} at "
-            f"{mapped or 'the map objective'} by hand, then press {RUN_THE_RECIPE}"
+            f"{mapped or 'the map objective'} by hand, then press {TRY_AGAIN}"
         )
         # The activity's name is the action's, as at a ``Turn``: the strip and STOP name what
         # the timeline names (#777's review).

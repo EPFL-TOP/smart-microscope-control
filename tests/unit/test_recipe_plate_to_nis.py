@@ -379,21 +379,22 @@ def test_only_the_map_scan_and_the_register_calibration_rerun_unless_closed() ->
 def test_a_map_problem_ends_with_what_the_next_click_does() -> None:
     # m5 §28.10 D22: the problem without its final full stop, then MAP_AGAIN for the first
     # well clicked.
+    # The click is the operator's tool's button on the ended screen, *Try again* (m5 §30 D7).
     assert MAP_AGAIN == (
-        "press Run the recipe to lock the autofocus in {well} and scan the wells again"
+        "press Try again to lock the autofocus in {well} and scan the wells again"
     )
     step = _step("map")
     assert step.closed(_facts(focus_map_problem=FOCUS_MAP_NONE)) == (
         "No focus map kept yet: scan the wells with the autofocus locked first; the "
-        "page keeps that scan as the map; press Run the recipe to lock the autofocus in "
+        "page keeps that scan as the map; press Try again to lock the autofocus in "
         "B2 and scan the wells again"
     )
     assert step.closed(_facts(focus_map_problem="no map")) == (
-        "no map; press Run the recipe to lock the autofocus in B2 and scan the wells again"
+        "no map; press Try again to lock the autofocus in B2 and scan the wells again"
     )
     # With no well clicked, the words the other texts use for it.
     assert step.closed(_facts(wells=(), focus_map_problem="no map")) == (
-        "no map; press Run the recipe to lock the autofocus in the first well clicked "
+        "no map; press Try again to lock the autofocus in the first well clicked "
         "and scan the wells again"
     )
 
@@ -435,8 +436,9 @@ def test_the_map_failure_fits_the_timelines_cut_with_the_ti2_labels() -> None:
         assert "\n" not in text
         assert text.endswith("in B12 and scan the wells again")
     assert max(lengths) <= RECIPE_TEXT_CHARS
-    # m5 §28.10.2 D22 measured 189 at most.
-    assert max(lengths) == 189, lengths
+    # m5 §28.10.2 D22 measured 189 at most, with the words of *Run the recipe*; *Try again*
+    # (m5 §30 D7) is five characters shorter.
+    assert max(lengths) == 184, lengths
 
 
 def test_the_forty_scan_asks_for_the_map_with_the_autofocus_off() -> None:
@@ -529,7 +531,7 @@ def test_the_left_out_question_is_under_200_characters_with_the_ti2_labels() -> 
     # m5 §28.9 D18, word for word, and FM-205's bound: one line under the button.
     assert ASK_FOCUS_LEFT_OUT == (
         "smc did not find the cells in {well}: at {scan}, focus up from below to the "
-        "first sharp plane of cells in {well}, end Live, then press Run the recipe."
+        "first sharp plane of cells in {well}, then go on."
     )
     scan = _step("scan").actions[0]
     assert isinstance(scan, Run)
@@ -538,9 +540,10 @@ def test_the_left_out_question_is_under_200_characters_with_the_ti2_labels() -> 
         text = scan.asks.text(_facts(), well)
         assert "\n" not in text
         assert len(STRIP + text) < 200, (len(STRIP + text), text)
-    # m5 §28.9.1 measured 176 and 178 characters.
-    assert len(STRIP + scan.asks.text(_facts(), "C5")) == 176
-    assert len(STRIP + scan.asks.text(_facts(), "C12")) == 178
+    # m5 §28.9.1 measured 176 and 178 characters with "end Live, then press Run the
+    # recipe."; "then go on." (m5 §30 D7) is 25 shorter.
+    assert len(STRIP + scan.asks.text(_facts(), "C5")) == 151
+    assert len(STRIP + scan.asks.text(_facts(), "C12")) == 153
 
 
 def test_registration_refs_are_the_clicked_wells_at_the_holders_estimate() -> None:
@@ -828,18 +831,22 @@ def test_the_asks_fit_under_200_characters_with_the_ti2_labels() -> None:
         "Choose the plate, put it on the stage with A1 at the back left and click the "
         f"wells to scan; the recipe then turns to {TEN_X} and later to {FORTY_X}."
     )
-    # m5 §28.8.2 D12, word for word: the lock at the 10x, the 40x's focus in one well.
+    # m5 §28.8.2 D12 with m5 §30 D7's words: the lock at the 10x, the 40x's focus in one
+    # well, and the tool's one button ends Live itself, so no ask tells the operator to.
     assert asks["focus-map"] == (
         f"Focus on the cells in B12 at {TEN_X} with Live and the Z buttons, lock the "
-        "autofocus there, end Live, then press Run the recipe."
+        "autofocus there, then go on."
     )
     assert asks["focus-scan"] == (
         f"At {FORTY_X}, focus up from below to the first sharp plane of cells in B12, "
-        "end Live, then press Run the recipe; smc focuses the other wells."
+        "then go on; smc focuses the other wells."
     )
     for text in asks.values():
         assert "\n" not in text
         assert len(STRIP + text) < 200, (len(STRIP + text), text)
+        # The bench has no button of that name any more (m5 §30 D7).
+        assert "Run the recipe" not in text
+        assert "end Live" not in text
 
 
 def test_the_first_ask_names_every_turn() -> None:
