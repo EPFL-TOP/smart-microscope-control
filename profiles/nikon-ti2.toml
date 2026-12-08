@@ -52,6 +52,31 @@ first_lock_max_rise_um = 5.0  # chosen (m2 §12.11 D8, #402): a first lock asks 
 # at C3 drove Z +56.8 µm toward the sample, one read past the 50 µm bound, before the guard
 # switched PFS off (F11, #402): first_lock_max_rise_um above now bounds that rise to 5 µm.
 z_away_from_sample = "decreasing"
+# z_landing_wait_s: unset on purpose (m2 §16 D2, the owner, 2026-12-08). At session 8 (2026-12-07,
+# #838) the end read of a Z move lay 7.28-8.06 µm from its target 19 times in 163, and the late ones
+# took 40-60 s to arrive; a wait of 1-2 s would have caught none, and a number not measured would
+# read as a guard. Every end read beyond 1 µm of its target is warned all the same. Session 9's
+# protocol (P1) reads Z for 60 s after 40 moves: the key is set from that, or stays unset.
+
+# The steps a turn between two objectives was read to make, in µm of Z (m2 §16 D7, #838). The turn
+# brings Z back by the step it read once still at both ends; one more than 1 µm outside its band
+# is replaced by the edge farther from the sample (here the lower one, Z falling away from it),
+# with a WARNING, so a read that lay 8 µm off never brings the new objective nearer the sample.
+# Each band is the spread of the steps read on turns that were not missed; a pair never read has no
+# band and keeps the step read (4x <-> 40x: no turn between them was read).
+[safety.turn_z_step_um."2-Plan Fluor 10x"]
+# 10x -> 40x: -47.32 to -47.58 over sessions 5 to 8 (30 turns, 10x's focus minus about 500 µm).
+"3-Plan Apo LmbdD0.25 40x" = [-47.6, -47.3]
+# 10x -> 4x: +8.7 µm (sessions 2 and 3), and #838's write-up gives 8.0 to 9.2.
+"1-Plan Fluor 4x" = [8.0, 9.2]
+
+[safety.turn_z_step_um."3-Plan Apo LmbdD0.25 40x"]
+# 40x -> 10x: +47.02 to +47.32 over sessions 5 to 8.
+"2-Plan Fluor 10x" = [47.0, 47.35]
+
+[safety.turn_z_step_um."1-Plan Fluor 4x"]
+# 4x -> 10x: -8.8 µm (sessions 2 and 3), -9.2 to -8.0 as written up in #838.
+"2-Plan Fluor 10x" = [-9.2, -8.0]
 
 [autofocus]
 # Measured in session 1 (#208) at the 10x, and in session 3 (#401) at the 10x and the 40x:

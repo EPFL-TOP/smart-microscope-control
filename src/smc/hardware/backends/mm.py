@@ -96,10 +96,11 @@ from smc.hardware.errors import (
     SafetyRefusedError,
     TurnZNotRestoredError,
 )
-from smc.hardware.profile import MAX_Z_OFFSET_UM
+from smc.hardware.profile import MAX_Z_OFFSET_UM, TURN_Z_STEP_TOLERANCE_UM, TurnZStep
 from smc.hardware.roles import Role, device_type_name
 from smc.hardware.safety import (
     POLL_INTERVAL_S,
+    Landing,
     Motion,
     SafeCall,
     SegmentPlan,
@@ -605,11 +606,15 @@ class MMZStage:
         return self._executor.read(self._read_position)
 
     def _step(self, log: str, z_um: float) -> Step[float]:
+        # The end read is compared with the target, and read again for the
+        # profile's wait where it says one (m2 §16): the wait is read here, at
+        # each move, never cached.
         return Step(
             log=log,
             send=lambda: self._core.setPosition(self._label, z_um),
             readback=self._read_position,
             dry_result=z_um,
+            landing=Landing((z_um,), lambda z: (z,), self._safety.z_landing_wait_s),
         )
 
     def _move(
@@ -3266,6 +3271,11 @@ def _um(value: float) -> str:
     return "0.00" if text == "-0.00" else text
 
 
+def _step_as_read(from_label: str, to_label: str, step_um: float) -> TurnZStep:
+    """A turn's step with no band to check it against: the step read, as before (m2 §16 D7)."""
+    return TurnZStep(step_um, None, False)
+
+
 class MMObjectiveTurret:
     """``ObjectiveTurret`` over the ``objective_turret`` role's State device (m2 §8.3).
 
@@ -3321,6 +3331,7 @@ class MMObjectiveTurret:
         offset_of: Callable[[str], ObjectiveOffset],
         turn_z_um: float | None = None,
         turn_z_for: Callable[[float], float | None] = lambda z_um: None,
+        turn_z_step: Callable[[str, str, float], TurnZStep] = _step_as_read,
         autofocus: Callable[[], Autofocus | None] = lambda: None,
         z_stage: Callable[[], ZStage | None] = lambda: None,
         condenser: Callable[[], Condenser | None] = lambda: None,
@@ -3338,6 +3349,9 @@ class MMObjectiveTurret:
         # the refusal and the dry-run line, the section's method for the rule.
         self._turn_z_um = turn_z_um
         self._turn_z_for = turn_z_for
+        # And for the stand's steps per pair of objectives (m2 §16 D7): the
+        # profile decides the step Z comes back by, the turret never does.
+        self._turn_z_step = turn_z_step
         self._autofocus = autofocus
         self._z_stage = z_stage
         self._condenser = condenser
@@ -3505,15 +3519,18 @@ class MMObjectiveTurret:
         """Lower Z to the profile's height before the turret swings (m2 §15.5 step 2).
 
         Returns ``(z_before, height, z_lowered)`` when Z was lowered,
-        ``z_lowered`` being the drive's readback once idle; ``None`` when the profile sets no
-        height or Z lies at or past it (a turn never moves Z toward the sample
-        before the turret swings, D2). A Z that cannot be read refuses the
-        turn (D6): whether it lies above the height is not known, and a move
-        "down" to it could be a rise. A Z that reads as no number is refused
-        the same way: ``turn_z_for`` could not say on which side it lies.
-        Every refusal comes before the turn, so nothing turned; a halt or a
-        stop during the lowering passes unchanged (FM-64), and any other
-        failure of the move is said with its cause, raised outside the
+        ``z_lowered`` being Z read once still after the move (m2 §16 D6), never
+        the move's own end read: a drive that read 8 µm off at the end of a move
+        would put the turn's measured step off by as much (#838). ``None`` when
+        the profile sets no height or Z lies at or past it (a turn never moves
+        Z toward the sample before the turret swings, D2). A Z that cannot be
+        read refuses the turn (D6): whether it lies above the height is not
+        known, and a move "down" to it could be a rise. A Z that reads as no
+        number is refused the same way: ``turn_z_for`` could not say on which
+        side it lies. So is a Z lowered that cannot be read once still, a halt
+        excepted. Every refusal comes before the turn, so nothing turned; a
+        halt or a stop during the lowering passes unchanged (FM-64), and any
+        other failure of the move is said with its cause, raised outside the
         handler (FM-98).
         """
         if self._turn_z_um is None:
@@ -3529,7 +3546,7 @@ class MMObjectiveTurret:
             return None
         cause: str | None = None
         try:
-            z_lowered = float(zstage.move_to_um(height, keep_autofocus=False))
+            zstage.move_to_um(height, keep_autofocus=False)
         except (MicroscopeHaltedError, MotionStoppedError):
             raise
         except HardwareError as exc:
@@ -3545,6 +3562,15 @@ class MMObjectiveTurret:
             _um(z_before),
             _um(height),
         )
+        z_lowered = self._settle_z(zstage, after="the lowering")
+        if z_lowered is None and self._executor.halted:
+            # The settle gave up on a halt (FM-64): the halt is the caller's.
+            raise MicroscopeHaltedError
+        if z_lowered is None:
+            raise HardwareError(
+                f"objective_turret: not turned to {label!r}: Z, lowered to "
+                f"{_um(height)} µm, could not be read once still; nothing turned"
+            )
         return z_before, height, z_lowered
 
     def _bring_back(self, lowered: _Lowered, label: str, landed: str) -> None:
@@ -3553,7 +3579,12 @@ class MMObjectiveTurret:
         The target is the Z before the turn plus what the stand did to Z on
         this turn, read from the lowered Z to the Z once still: where the
         stand alone would have put the new objective (D3), never nearer the
-        sample. A turret that reads another label leaves Z where the turn
+        sample. Both ends of that step are Z read once still (m2 §16 D6), and
+        the profile checks it against the steps this pair of objectives was
+        read to make (D7): a step more than 1 µm outside its band is replaced by
+        the one farther from the sample, with a WARNING, so a read that lay 8 µm
+        off never brings the new objective nearer the sample. A turret that
+        reads another label leaves Z where the turn
         left it and says so (the caller already says ``although``); every
         other failure leaves Z low and raises ``TurnZNotRestoredError`` (D5).
         A halt or a stop during the move back passes unchanged (FM-64), with
@@ -3580,14 +3611,48 @@ class MMObjectiveTurret:
             raise self._not_restored(
                 lowered, landed, "Z could not be read once still after the turn", None
             )
-        step = lowered.z_landed - lowered.z_lowered
-        if abs(step) > MAX_Z_OFFSET_UM:
+        step_read = lowered.z_landed - lowered.z_lowered
+        if not math.isfinite(step_read):
+            # FM-104: a NaN compares false against the bound below.
             raise self._not_restored(
                 lowered,
                 landed,
-                f"the stand moved Z by {step:+.2f} µm on the turn, more than an "
+                f"Z read no number around the turn, so the stand's step is {step_read}",
+                lowered.z_landed,
+            )
+        if abs(step_read) > MAX_Z_OFFSET_UM:
+            raise self._not_restored(
+                lowered,
+                landed,
+                f"the stand moved Z by {step_read:+.2f} µm on the turn, more than an "
                 f"objective's step ({MAX_Z_OFFSET_UM:g} µm)",
                 lowered.z_landed,
+            )
+        chosen = self._turn_z_step(lowered.from_label, label, step_read)
+        step = chosen.used_um
+        if chosen.band_um is None:
+            logger.info(
+                "objective_turret: no band in [safety.turn_z_step_um] for %r -> %r: "
+                "the step read, %+.2f µm, is used as read",
+                lowered.from_label,
+                label,
+                step_read,
+            )
+        elif chosen.outside:
+            logger.warning(
+                "objective_turret: the stand's step on the turn from %r to %r read "
+                "%+.2f µm (Z %s µm lowered, %s µm once still), more than %g µm outside "
+                "its band [%g, %g] µm ([safety.turn_z_step_um]): Z is brought back by "
+                "%+.2f µm, the farther from the sample (m2 §16); focus from there",
+                lowered.from_label,
+                label,
+                step_read,
+                _um(lowered.z_lowered),
+                _um(lowered.z_landed),
+                TURN_Z_STEP_TOLERANCE_UM,
+                chosen.band_um[0],
+                chosen.band_um[1],
+                step,
             )
         target = lowered.z_before + step
         cause: str | None = None
@@ -3604,6 +3669,16 @@ class MMObjectiveTurret:
                 f"the move to {_um(target)} µm failed: {cause}",
                 self._z_read(lowered.zstage, say=False),
             )
+        if step != step_read:
+            logger.info(
+                "objective_turret: Z brought back to %s µm: %s µm before the turn "
+                "plus %+.2f µm, not the %+.2f µm read (m2 §16)",
+                _um(z_back),
+                _um(lowered.z_before),
+                step,
+                step_read,
+            )
+            return
         logger.info(
             "objective_turret: Z brought back to %s µm: %s µm before the turn plus "
             "the stand's own step of %+.2f µm",
@@ -3647,7 +3722,8 @@ class MMObjectiveTurret:
         lowered. The line about what the stand did then starts from the
         lowered Z.
         """
-        if self._read_current() == label:
+        from_label = self._read_current()
+        if from_label == label:
             logger.info("objective_turret: already at %s", label)
             return label, None
         autofocus = self._autofocus()
@@ -3731,22 +3807,28 @@ class MMObjectiveTurret:
             return landed, None
         z_from, height, z_lowered = lowering
         z_landed = self._report_z(watched, label, z_lowered, turned=landed == label)
-        return landed, _Lowered(watched, z_from, height, z_lowered, z_landed)
+        return landed, _Lowered(
+            watched, from_label, z_from, height, z_lowered, z_landed
+        )
 
-    def _z_read(self, zstage: ZStage, *, say: bool = True) -> float | None:
+    def _z_read(
+        self, zstage: ZStage, *, say: bool = True, when: str = "around the turn"
+    ) -> float | None:
         """Z now, or ``None`` (after a WARNING unless ``say`` is false): a read that informs a report fails no turn.
 
         The turn was sent, so a Z that cannot be read turns a done turn into
         an error for nobody's benefit. The cause goes into the line inside the
-        ``except``, and nothing keeps the exception (FM-98).
+        ``except``, and nothing keeps the exception (FM-98). ``when`` says
+        what the read belongs to in the WARNING.
         """
         try:
             return float(zstage.position_um())
         except Exception as exc:
             if say:
                 logger.warning(
-                    "objective_turret: Z could not be read around the turn (%s); the "
-                    "stand moves Z during a turn (m2 §8.9)",
+                    "objective_turret: Z could not be read %s (%s); the stand moves Z "
+                    "during a turn (m2 §8.9)",
+                    when,
                     _named(exc),
                 )
             return None
@@ -3786,7 +3868,13 @@ class MMObjectiveTurret:
             )
         return z_after
 
-    def _settle_z(self, zstage: ZStage, *, say_unreadable: bool = True) -> float | None:
+    def _settle_z(
+        self,
+        zstage: ZStage,
+        *,
+        say_unreadable: bool = True,
+        after: str = "the turn",
+    ) -> float | None:
         """Read Z every ``POLL_INTERVAL_S`` until it has been still for ``TURN_Z_SETTLE_S``.
 
         The call of a turn returned while Z read 500.0 µm and came back to its
@@ -3802,12 +3890,15 @@ class MMObjectiveTurret:
         stand was halted, or a read failed (said once: not when
         ``say_unreadable`` is false, because the read before the turn said it).
         The wait holds the microscope lock, so another action waits behind it;
-        reads, STOP and the safe calls go through (FM-16).
+        reads, STOP and the safe calls go through (FM-16). ``after`` names what
+        the settle follows in the WARNINGs: ``the turn``, or ``the lowering``
+        (m2 §16 D6).
         """
         settle_s, still_um = TURN_Z_SETTLE_S, TURN_Z_STILL_UM
         bound_s = _core_timeout(self._core)()
         deadline = time.monotonic() + bound_s
-        z = self._z_read(zstage, say=say_unreadable)
+        read_when = "around the turn" if after == "the turn" else f"after {after}"
+        z = self._z_read(zstage, say=say_unreadable, when=read_when)
         if z is None:
             return None
         anchor_z = z
@@ -3820,14 +3911,15 @@ class MMObjectiveTurret:
                 return None
             if now >= deadline:
                 logger.warning(
-                    "objective_turret: Z was still changing %g s after the turn (%s µm "
+                    "objective_turret: Z was still changing %g s after %s (%s µm "
                     "at the last read); the stand may still be moving it",
                     bound_s,
+                    after,
                     _um(z),
                 )
                 return None
             time.sleep(POLL_INTERVAL_S)
-            z = self._z_read(zstage, say=say_unreadable)
+            z = self._z_read(zstage, say=say_unreadable, when=read_when)
             if z is None:
                 return None
             now = time.monotonic()
@@ -3924,13 +4016,16 @@ class _Lowered:
     """A turn that lowered Z, and what its move back needs (m2 §15.5).
 
     ``z_before`` is Z before the lowering, ``height`` the profile's,
-    ``z_lowered`` the drive's readback after the lowering, ``z_landed`` Z once
-    still after the turn (``None``: not read, still changing at the bound, or
-    halted). Held for the length of one compound, and holding the focus drive
-    only, never the facade (FM-92).
+    ``z_lowered`` Z read once still after the lowering (never the move's own
+    end read, m2 §16 D6), ``z_landed`` Z once still after the turn (``None``:
+    not read, still changing at the bound, or halted). ``from_label`` is the
+    objective the turret read before the turn: the key of the profile's band
+    for the step (D7). Held for the length of one compound, and holding the
+    focus drive only, never the facade (FM-92).
     """
 
     zstage: ZStage
+    from_label: str
     z_before: float
     height: float
     z_lowered: float
