@@ -87,7 +87,11 @@ New findings arrive as *Hardware session report* issues and land here.
 - **At the 10×, PFS's lock plane follows the offset linearly**: Z ≈ 3020.3 +
   0.1575 × offset µm, good to about 4 µm, from three independent points on
   session 8's plate (#836, #839). Under a lock, the page's Z buttons relock
-  to that plane, so only the knob moves it.
+  to that plane, so only the knob moves it. **The law's constant depends on
+  where on the plate it is read**: in session 9 one offset, 7669, held Z at
+  4226–4240 µm across C5 (a 0.5 µm/mm tilt, ±6 µm around it), where the law
+  gives 4228. The offset, not Z, carries the cells' plane from well to well
+  (inferred; #884).
 - **XY and Z moves return only once they have ended**, and neither reads
   busy: 10 mm of XY in about 0.6 s, 50 µm of Z in 0.2–0.35 s (#221). A read
   takes under 0.05 ms (a cache in the adapter, inferred). **But in session 8
@@ -95,7 +99,9 @@ New findings arrive as *Hardware session report* issues and land here.
   of 18 `smc z move` and turn drops and 3 of 145 page jogs. Z also read 8 µm
   off at rest, with no command, for up to 10 min, then came back. Nothing in
   smc compared the last segment's read with its target (#836, #838). Session
-  7's 10× scan read the same 7.9 µm at two fields.
+  7's 10× scan read the same 7.9 µm at two fields. Session 9, with the
+  comparison in place (#874), read none ≥ 1 µm off in 13 jogs, one move and
+  two turns; ZDrive and XYStage both read `Tolerance 0.000um` (#884).
 - **A nosepiece turn** returns after 1.0–4.4 s, more from higher up, and
   never reads busy; the stand switches PFS off by itself and moves Z by
   itself: down to a 500 µm escape height and back **inside the call**
@@ -205,8 +211,12 @@ New findings arrive as *Hardware session report* issues and land here.
 - Stand devices are **not reachable by `ZeissCAN29`**: CAN29 runs over USB
   into `CZCanSrv` (MTB config: `PortType="USB" PortNo="4100"`); COM probing
   returns error 10015 at every baud.
-- Working route: **MTB 2011** (`C:\Program Files\Carl Zeiss\MTB 2011 -
-  2.12.0.7\MTBApi\MTBApi.dll`) via `pythonnet`. Component IDs:
+- Working route: **MTB 2011** via `pythonnet`. Since the PC's reinstall
+  (2026-12-01) it is **MTB 3.14.10.0 on .NET 8**: the profile names
+  `MTB Server Console\MTBApi.dll` and its `MTBService.runtimeconfig.json`,
+  from which pythonnet loads coreclr (#876, #879; .NET Framework fails at
+  `MTBConnection()`). It was MTB 2.12.0.7 (`MTBApi\MTBApi.dll`, .NET
+  Framework) before. Component IDs:
   `MTBStageAxisX/Y`, `MTBFocus`, `MTBPiezoFocusCan`, `MTBFocusStabilizer2`
   (DF2), `MTBFLLEDController` (Colibri), `MTBObjectiveChanger`,
   `MTBReflectorChanger`, `MTBTLShutter`, `MTBTLHalogenLamp`,
@@ -227,16 +237,24 @@ New findings arrive as *Hardware session report* issues and land here.
   light reaches the sensor.
 - Objectives: pos 2 `Fluar 10x/0.50`, pos 4 `Plan-Apochromat 40x/0.95`;
   pixel pitch 1.1 µm at 10×, 0.275 µm at 40×. LEDs 385/430/475/511/567/630.
+  These come from the tracking tool. MTB 3.14's configuration (2026-12-08)
+  adds a `Fluar 5x/0.25` at pos 0 and configures the LEDs as
+  385/423/469/508/G-Y (555, 590)/631. Neither was read through smc yet
+  ([zeiss-observer7.md](zeiss-observer7.md)).
 - Phototoxicity: light must be gated on **every** exit path (end of live,
   start/stop of run, atexit, browser session end); TL field diaphragm is
   manual and lights a whole well.
-- PC: HP Z840, Windows 10 LTSB 2015 (unsupported), Zeiss `MicoIf` FPGA
-  card with proprietary `MicoIfDrv` — replacement risk documented in the
-  tracking tool's `docs/pc_replacement.md`.
+- PC: since 2026-12-01 an HP Z6 G4 with Windows 11 (build 26300), ZEN
+  and MTB 3.14. It was an HP Z840 with Windows 10 LTSB 2015, the setup that
+  the tracking tool's `docs/pc_replacement.md` describes. The Zeiss
+  `MicoIf` FPGA card (proprietary `MicoIfDrv`) is still there.
 - smc profile: [`profiles/zeiss-observer7.toml`](../../profiles/zeiss-observer7.toml)
   and its `.cfg`, the MTB components as unicore Python devices
-  (`smc.hardware.backends.zeiss_mtb`, design [m4](../design/m4-zeiss.md));
-  built and tested on `FakeMTB` only, never loaded at the stand (#27).
+  (`smc.hardware.backends.zeiss_mtb`, design [m4](../design/m4-zeiss.md)).
+  It was loaded at the stand once, at session 1 (2026-12-08, #881). Every
+  MTB device failed at `MTBConnection()` on .NET Framework, which #879 fixes;
+  the PVCAM camera initialised. No MTB device has yet initialised through
+  smc.
 
 ## Viventis LS1 (×2)
 

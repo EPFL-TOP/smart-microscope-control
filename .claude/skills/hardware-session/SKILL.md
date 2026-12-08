@@ -17,6 +17,16 @@ Produce a one-page checklist for the operator:
 1. Goal and the issues it unblocks. Order the steps by what they unblock
    and say which can be dropped: a visit cut short then still gives the
    most (Ti2-E session 2, #334, ended before steps 6–8).
+   - **Step 0 reads the PC before any step assumes it**: the OS build, the
+     vendor stack's version and the folder of each file the profile names
+     (`[zeiss] mtb_api_dll`, the Ti2 SDK), the checkout and its commit,
+     Python, Micro-Manager. They are compared with `docs/hardware/<stand>.md`.
+     Where they differ, step 0 says stop, and the checklist carries an
+     install-from-zero block for that case (`docs/hardware/microscope-pc-setup.md`
+     §1, with the stand's extras). Zeiss session 1 found the PC reinstalled a
+     week before: Windows 11, no git, no Python, MTB 3.14 on .NET 8. A
+     checklist written for September's PC lost the day to the install and to
+     two fixes (#881, F1–F3, #873, #878).
 2. Power-on order and vendor-software state (NIS-Elements / ZEN / Ti2
    Control closed; Ti2: stand before controller; Observer 7: restart PC,
    camera, then stand).
@@ -73,7 +83,8 @@ Produce a one-page checklist for the operator:
      `objective-offsets` overwrote its first log (#737).
    - Every console's set-up runs `chcp 65001`: `type` of a log that smc wrote
      in UTF-8 otherwise shows `µ` as `┬Á` and `✗` as `Ô£ù` (#737). It works
-     in `conhost` (Ti2-E sessions 8 and 9).
+     in `conhost` (Ti2-E sessions 8 and 9), and at Zeiss session 1 `type` of
+     smc's logs showed `✓` and `µ` as written (#881, F11).
    - Every path under `%USERPROFILE%` is quoted: the Ti2-E account's home
      holds a space, and `dir %USERPROFILE%\.smc\…` split in two and read
      "cannot find the path", a false stop of 4 min (session 9, #884, F2). An
@@ -160,8 +171,8 @@ Produce a one-page checklist for the operator:
       read from the run document or from the file's last lines, not from the
       scrolled console, where the owner could not find it (session 6, #620,
       F10).
-12. **SSH, read-only, where the stand has it** (the Ti2-E since session 5;
-    owner decision 2026-11-15):
+12. **SSH, read-only, where the stand has it** (the Ti2-E since session 5,
+    the Observer 7 since its session 1; owner decision 2026-11-15):
     - **At the start**, the guide gives the operator the whole line with
       its laptop's current address written in (`ipconfig getifaddr en0`),
       in the chat and never on GitHub. The operator runs `Start-Service
@@ -191,6 +202,14 @@ Produce a one-page checklist for the operator:
       `Set-NetFirewallRule` are PowerShell commands: typed in `cmd`
       they fail (`'Stop-Service' is not recognized`), so the line names the
       shell, and the guide reads the result.
+    - A key added for one session is removed in the checklist's last step,
+      on the line that stops `sshd`. Zeiss session 1 left a temporary key in
+      `administrators_authorized_keys` (#881, F12).
+    - Where the operator's console is a **Remote Desktop** session (the
+      Observer 7, #881, F4), a file pasted through it arrives with CRLF line
+      endings. Its sha256 then differs from the guide's copy (F8). The
+      checklist gives each file's hash for CRLF too, or the file comes by
+      `git pull` from a pushed branch, never by the clipboard.
 13. **A lock set with the knob** (the Ti2-E's PFS: under a lock the page's
     Z buttons relock to the offset's plane, and the layer refuses an offset
     move; #836, F14):
