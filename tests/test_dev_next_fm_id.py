@@ -155,6 +155,14 @@ class FakeGh:
         self.prs = prs or {}
         self.runs = runs or {}
         self.calls: list[list[str]] = []
+        # Older gh prints the pages of an array one after the other (`][`), a page of
+        # one item here; gh 2.105 joins them.
+        self.joined = True
+
+    def _paged(self, items: list) -> str:
+        if self.joined:
+            return json.dumps(items)
+        return "".join(json.dumps([item]) for item in items)
 
     def __call__(self, args):
         args = list(args)
@@ -169,7 +177,7 @@ class FakeGh:
         if args[:2] == ["api", "--paginate"]:
             path = args[2]
             if path == "repos/{owner}/{repo}/pulls?state=open&base=main&per_page=100":
-                return json.dumps(
+                return self._paged(
                     [
                         {"number": n, "head": {"sha": p["sha"], "ref": p["ref"]}}
                         for n, p in self.prs.items()
@@ -179,11 +187,18 @@ class FakeGh:
                 if path == f"repos/{{owner}}/{{repo}}/pulls/{n}/files?per_page=100":
                     if p.get("error"):
                         raise self.error(p["error"])
-                    return json.dumps(p["files"])
+                    return self._paged(p["files"])
         if args[:3] == ["run", "list", "--workflow"]:
             ref = args[args.index("--branch") + 1]
             assert args[3] == "fm-ids.yml"
-            return json.dumps(self.runs.get(ref, []))
+            # `gh` returns the fields it was asked for, and nothing else: a script that
+            # forgets `headSha` gets runs it cannot match (FM-258).
+            fields = args[args.index("--json") + 1].split(",")
+            # The latest run on a branch of the event the workflow listens to.
+            assert args[args.index("--event") + 1] == "pull_request"
+            return json.dumps(
+                [{k: r[k] for k in fields} for r in self.runs.get(ref, [])]
+            )
         if args[:2] == ["run", "rerun"]:
             return ""
         raise AssertionError(f"a call that the script should never make: {args}")
@@ -500,7 +515,7 @@ def _patch_of_branch(repo: Path, branch: str) -> str:
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 def test_two_branches_that_take_the_same_id_are_red_through_their_real_patches(
-    fm, tmp_path, capsys
+    fm, tmp_path, capsys, monkeypatch
 ) -> None:
     repo = tmp_path / "repo"
     path = repo / CHECKLIST
@@ -541,7 +556,12 @@ def test_two_branches_that_take_the_same_id_are_red_through_their_real_patches(
     # With the other PR not open (closed, or never pushed): free.
     del gh.prs[1]
     assert fm.main(["--check", "2"], gh=gh) == 0
-    # The next id for a third session now counts both (the default run).
+    # A third session asks for its id: it counts the entry of the open PR #1 that its own
+    # refs (here, `base`) do not hold.
+    monkeypatch.setattr(fm, "local_texts", lambda: [base])
+    capsys.readouterr()
+    assert fm.main([], gh=gh) == 0
+    assert capsys.readouterr().out.strip() == "FM-06"
     gh.prs[1] = pr(1, _patch_of_branch(repo, "a"))
     _git(repo, "merge", "-q", "--no-edit", "a")
     _git(repo, "merge", "-q", "--no-edit", "b")
@@ -553,43 +573,153 @@ def test_two_branches_that_take_the_same_id_are_red_through_their_real_patches(
     assert "also by main" in capsys.readouterr().out
 
 
+def test_the_check_reads_pages_that_gh_prints_one_after_the_other(fm, capsys) -> None:
+    # An older gh prints the pages of the open PRs and of a PR's files as `[..][..]`,
+    # with the checklist on a later page than an unrelated file.
+    gh = FakeGh(
+        entry(314),
+        {
+            1: pr(1, patch_of(adds=[entry(320)])),
+            2: pr(2, patch_of(adds=[entry(320)])),
+        },
+    )
+    gh.joined = False
+    assert fm.main(["--check", "1"], gh=gh) == 1
+    assert "also by open PR #2" in capsys.readouterr().out
+
+
+def test_a_check_that_could_not_list_the_open_prs_is_exit_2_not_green(
+    fm, capsys
+) -> None:
+    class ListingDown(FakeGh):
+        def __call__(self, args):
+            if "pulls?state=open" in args[-1]:
+                self.calls.append(list(args))
+                raise self.error("HTTP 502")
+            return super().__call__(args)
+
+    gh = ListingDown(entry(314), {5: pr(5, patch_of(adds=[entry(315)]))})
+    assert fm.main(["--check", "5"], gh=gh) == 2
+    assert "decided nothing" in capsys.readouterr().out
+
+
+def _completed(returncode: int, stdout: str = "", stderr: str = ""):
+    return subprocess.CompletedProcess(["gh"], returncode, stdout=stdout, stderr=stderr)
+
+
+def test_gh_that_exits_non_zero_is_a_gh_error_with_what_it_said(
+    fm, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        fm.subprocess, "run", lambda *a, **k: _completed(1, "", "HTTP 403: rate limit")
+    )
+    with pytest.raises(fm.GhError, match="HTTP 403: rate limit"):
+        fm.run_gh(["api", "x"])
+    # No stderr: what it printed on stdout, then the exit code itself.
+    monkeypatch.setattr(
+        fm.subprocess, "run", lambda *a, **k: _completed(1, '{"message": "boom"}', "")
+    )
+    with pytest.raises(fm.GhError, match="boom"):
+        fm.run_gh(["api", "x"])
+    monkeypatch.setattr(fm.subprocess, "run", lambda *a, **k: _completed(4))
+    with pytest.raises(fm.GhError, match="exited 4"):
+        fm.run_gh(["api", "x"])
+
+
+def test_gh_that_hangs_is_a_gh_error(fm, monkeypatch) -> None:
+    def hang(*args, **kwargs):
+        raise subprocess.TimeoutExpired(["gh"], 120)
+
+    monkeypatch.setattr(fm.subprocess, "run", hang)
+    with pytest.raises(fm.GhError, match="did not run"):
+        fm.run_gh(["api", "x"])
+
+
+def test_a_rate_limited_gh_is_exit_2_through_the_real_runner_not_a_green(
+    fm, monkeypatch, capsys
+) -> None:
+    # The error body of a rate-limited `gh api` has no `filename`: read as an answer, it
+    # is "the PR does not touch the checklist", and the check passes unread.
+    body = '{"message": "API rate limit exceeded"}'
+    monkeypatch.setattr(
+        fm.subprocess, "run", lambda *a, **k: _completed(1, body, "gh: HTTP 403")
+    )
+    assert fm.main(["--check", "5"]) == 2
+    assert "decided nothing" in capsys.readouterr().out
+    assert fm.main(["--recheck"]) == 2
+
+
+def test_the_latest_run_on_the_head_decides_the_rerun(fm, capsys) -> None:
+    # `gh run list` is newest first; a `reopened` makes a second run on one sha.
+    runs = {
+        "feat/1-x": [
+            {"databaseId": 13, "headSha": "sha1", "status": "in_progress"},
+            {"databaseId": 12, "headSha": "sha1", "status": "completed"},
+        ],
+        "feat/2-x": [
+            {"databaseId": 24, "headSha": "sha2", "status": "completed"},
+            {"databaseId": 23, "headSha": "sha2", "status": "in_progress"},
+        ],
+    }
+    gh = FakeGh(
+        entry(1),
+        {
+            1: pr(1, patch_of(adds=[entry(315)])),
+            2: pr(2, patch_of(adds=[entry(316)])),
+        },
+        runs,
+    )
+    assert fm.main(["--recheck"], gh=gh) == 0
+    assert gh.reruns() == ["24"]
+    assert "#1: its check is running" in capsys.readouterr().out
+
+
 # --- What the workflows and the skills must say, read as documents.
 
 WORKFLOWS = ROOT / ".github" / "workflows"
 SKILLS = ROOT / ".claude" / "skills"
 
 
+def _code(path: Path) -> str:
+    """A workflow's text without its comment lines: a word in a comment proves nothing."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return "\n".join(line for line in lines if not line.lstrip().startswith("#")) + "\n"
+
+
 def test_the_check_workflow_runs_the_script_on_the_pr_event() -> None:
-    text = (WORKFLOWS / "fm-ids.yml").read_text(encoding="utf-8")
-    assert "name: failure-mode ids\n" in text
+    text = _code(WORKFLOWS / "fm-ids.yml")
+    assert text.startswith("name: failure-mode ids\n")
     assert "    name: failure-mode ids\n" in text
-    for event in ("opened", "synchronize", "reopened"):
-        assert event in text
-    assert "pull_request:" in text
-    assert 'python3 scripts/dev/next_fm_id.py --check "$PR"' in text
-    assert "github.event.pull_request.number" in text
-    assert "GH_REPO: ${{ github.repository }}" in text
-    # It reads through the API, so no `contents: write`, and no run of a PR's own code with a write token.
+    # The list, whole: `reopened` contains `opened`, so a word search cannot see one go.
+    assert "    types: [opened, synchronize, reopened]\n" in text
+    assert "\n  pull_request:\n" in text
+    assert 'run: python3 scripts/dev/next_fm_id.py --check "$PR"\n' in text
+    assert "PR: ${{ github.event.pull_request.number }}\n" in text
+    assert "GH_REPO: ${{ github.repository }}\n" in text
+    # It reads through the API: read permissions only, and no run of a PR's own code with a
+    # write token.
+    assert "\npermissions:\n  contents: read\n  pull-requests: read\n\njobs:" in text
     assert "write" not in text
 
 
-def test_the_recheck_workflow_runs_on_pushes_to_main_with_actions_write() -> None:
-    text = (WORKFLOWS / "fm-ids-recheck.yml").read_text(encoding="utf-8")
-    assert "push:" in text
-    assert "branches: [main]" in text
-    assert "actions: write" in text
-    assert "python3 scripts/dev/next_fm_id.py --recheck" in text
-    assert "GH_REPO: ${{ github.repository }}" in text
+def test_the_recheck_workflow_runs_on_pushes_to_main_with_actions_write(fm) -> None:
+    text = _code(WORKFLOWS / "fm-ids-recheck.yml")
+    assert "\n  push:\n    branches: [main]\n" in text
+    # The one write permission, in the permissions block and not in a comment.
+    assert (
+        "\npermissions:\n  contents: read\n  pull-requests: read\n  actions: write\n"
+        in text
+    )
+    assert text.count("write") == 1
+    # One re-run at a time, none dropped: two merges in a row each get their pass.
+    assert (
+        "\nconcurrency:\n  group: fm-ids-recheck\n  cancel-in-progress: false\n" in text
+    )
+    assert "run: python3 scripts/dev/next_fm_id.py --recheck\n" in text
+    assert "GH_REPO: ${{ github.repository }}\n" in text
     # The re-run targets the workflow the check lives in.
-    import importlib.util as _u
-
-    assert (WORKFLOWS / "fm-ids.yml").is_file()
-    spec = _u.spec_from_file_location("n", SCRIPT)
-    assert spec is not None
-    assert spec.loader is not None
-    module = _u.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    assert module.WORKFLOW == "fm-ids.yml"
+    assert (WORKFLOWS / fm.WORKFLOW).is_file()
+    assert fm.WORKFLOW == "fm-ids.yml"
 
 
 def test_the_skills_take_a_new_id_from_the_script_before_the_pr() -> None:
