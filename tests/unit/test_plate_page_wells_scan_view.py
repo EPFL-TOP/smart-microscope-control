@@ -2395,6 +2395,41 @@ def test_the_first_tick_of_an_activity_does_not_redraw_for_the_end_of_the_scan_b
     assert redraws == ["refresh"]
 
 
+def test_a_redraw_while_the_counting_scan_runs_does_not_hide_the_end_of_its_stage(
+    page: PlatePage, run_doc: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The note is made from a status with **no** activity going: a redraw during the scan (another tab's choice, a click) has drawn no end, and the stage's end that follows is still drawn (#889, FM-244)."""
+    view = _stopped_view(page, run_doc)
+    StubScan.pause_at = 8
+    _click(view.scan_continue_button)
+    assert StubScan.paused.wait(BOUND_S)
+    view.tick()
+    going = page.status()
+    assert going.running == "scan"
+    assert going.live is not None
+    assert going.live.scanning is True
+    view.refresh()
+    redraws: list[str] = []
+    redraw = view.refresh
+
+    def spy() -> None:
+        redraws.append("refresh")
+        redraw()
+
+    monkeypatch.setattr(view, "refresh", spy)
+    # The scan's stage ends and ``cells`` runs: the status says so, the tick draws it once.
+    after_the_stage = dataclasses.replace(
+        going,
+        running="cells",
+        live=dataclasses.replace(going.live, scanning=False),
+    )
+    monkeypatch.setattr(page, "status", lambda: after_the_stage)
+    view.tick()
+    assert redraws == ["refresh"]
+    StubScan.release.set()
+    assert page.join(BOUND_S)
+
+
 def test_the_start_again_arm_is_dropped_when_the_screen_changes(
     page: PlatePage, run_doc: Path
 ) -> None:

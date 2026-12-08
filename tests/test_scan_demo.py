@@ -5822,10 +5822,13 @@ def test_the_parts_add_up_to_the_time_between_frames(
     # in the stage, 30 ms in the camera, 40 ms in the TIFF's encoding. What the parts
     # leave over in an interval is the time the loop spends between its timed calls:
     # measured on the demo, 15 to 43 µs inside a well and 0.7 to 1.6 ms on a well's
-    # first field (the checkpoint a well ends with is a write of the run document).
-    # A part left out of the sum leaves its 30 ms or more in *every* interval, and a
-    # runner that stalls leaves a stall in *some*, only ever added: so the claim is made
-    # on the median of the leftovers, which a few stalled intervals do not move. The
+    # first field (the checkpoint a well ends with is a write of the run document,
+    # which Windows retries four times 50 ms apart when antivirus holds the file, FM-24:
+    # 218 ms is about what one such write costs, not observed). A part left out of the
+    # sum leaves its 30 ms or more in *every* interval, and a runner that stalls, or a
+    # write that is retried, leaves a stall in *some*, only ever added, and only in the
+    # intervals that change well: so the claim is made on the median of the leftovers,
+    # which two stalled intervals of eleven do not move. The
     # 5 % bound on the whole (194 ms) missed on the push to ``main`` of 2026-12-07,
     # Windows py3.14: 3.662 s of parts in a span of 3.880 s (#889). ``stall_s`` makes
     # that run's case by hand, a stall in the two checks of each well's start and end:
@@ -5868,6 +5871,11 @@ def test_the_parts_add_up_to_the_time_between_frames(
     left_over = [(b.t_s - a.t_s) - between(a, b) for a, b in itertools.pairwise(frames)]
     shown = [round(seconds * 1000, 1) for seconds in left_over]
     assert len(left_over) == 11, shown
+    # The median is robust to the intervals that change well only while they are a few.
+    assert sum(a.well != b.well for a, b in itertools.pairwise(frames)) == 2, shown
+    if stall_s:
+        # The stall landed between the timed calls, or the case is the quiet one again.
+        assert max(left_over) > stall_s, shown
     smallest_part_s = 0.03
     assert min(left_over) > -smallest_part_s / 2, shown
     assert statistics.median(left_over) < smallest_part_s / 2, shown
