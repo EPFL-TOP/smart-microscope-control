@@ -8,6 +8,13 @@ config = "zeiss-observer7.cfg"
 device_timeout_ms = 60000
 adapter_search_paths = []
 
+[zeiss]
+# The PC was reinstalled on 2026-12-01 (Windows 11, ZEN) with MTB 3.14.10.0,
+# which has no MTBApi\ folder: MTBApi.dll (FileVersion 3.14.26294.7) lies in
+# three identical copies, under MTB Server Console\, MTB Test\ and MTBMonitor\.
+# This one loaded and exposed every name the backend uses at session 1 (#873).
+mtb_api_dll = "C:\\Program Files\\Carl Zeiss\\MTB 2011 - 3.14.10.0\\MTB Server Console\\MTBApi.dll"
+
 [roles.assign]
 xy_stage = "XYStage"
 focus = "Focus"

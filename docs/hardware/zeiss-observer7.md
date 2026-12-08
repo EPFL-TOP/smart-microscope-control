@@ -9,6 +9,28 @@ see the private survey notes for what was removed (repo is public, FM-50).
 
 Facts below come from the four survey files unless marked **inferred**.
 
+## Since 2026-12-01: the PC reinstalled, MTB 3.14
+
+Found at Zeiss session 1 (2026-12-08, #27, #873): the PC was reinstalled on
+2026-12-01 with Windows 11, ZEN and **MTB 2011 - 3.14.10.0**, and keeps that
+installation for years (owner). The survey below describes the PC before the
+reinstall (Windows 10 LTSB 2015, MTB 2.12.0.7); what it says of the OS and of
+MTB no longer holds.
+
+- MTB 3.14 has **no `MTBApi\` folder**. `MTBApi.dll` (FileVersion
+  3.14.26294.7, ProductVersion 3.14.10.0) lies in three identical copies under
+  `C:\Program Files\Carl Zeiss\MTB 2011 - 3.14.10.0\`: `MTB Server Console\`,
+  `MTB Test\` and `MTBMonitor\`.
+- The profile names the one under `MTB Server Console\`:
+  `[zeiss] mtb_api_dll` in `profiles/zeiss-observer7.toml`. Without the key
+  smc looks for MTB 2.12's `MTBApi\MTBApi.dll` (m4 §5), which is not there.
+- Measured without logging in (`dotnet.connect()` on that DLL, read-only): it
+  loads, `ZEISS.MTB.Api` imports, all 14 names the backend uses exist, and
+  `Login` and `GetRoot` have the signatures `DotNetMTB.login` calls.
+- **Not measured yet**: how MTB 3.14 behaves at `Login` and `GetRoot` (which
+  initialises the stand). `smc -v doctor -p zeiss-observer7` logs the DLL it
+  loaded (`MTB API: <path>`).
+
 ## System
 
 | | |

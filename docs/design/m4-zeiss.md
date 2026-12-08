@@ -345,6 +345,17 @@ def connect(dll: Path = DEFAULT_MTB_API) -> MTBApi: ...
   the predecessor's `tests/test_mtb.py` does; only `connect` needs Windows.
 - No clamping and no tolerance logic here: `move_um` returns MTB's bool and
   the device judges it (§7.3).
+- **The profile names the DLL** (#873). The Observer 7's PC runs MTB 3.14
+  since 2026-12-01, which has no `MTBApi\` folder, so a stand's profile may
+  name its `MTBApi.dll`: `[zeiss] mtb_api_dll`, resolved like every path key
+  and not looked for at profile load. `Microscope.open` hands it to
+  `session.set_api_dll` before `open_core`, since the first Python device
+  logs in while the `.cfg` loads; the session's default factory passes it to
+  `connect`. A path set after the process has logged in is a WARNING naming
+  both and changes nothing (one login per process, §1.1). `connect` logs
+  `MTB API: <path>` at INFO before the load, and a missing file names the
+  key to fix, never falls back to the default. `DEFAULT_MTB_API` stays 2.12's:
+  a profile without the key changes nothing for a PC that runs 2.12.
 
 ## 6. The session owner — `zeiss_mtb/session.py`
 
