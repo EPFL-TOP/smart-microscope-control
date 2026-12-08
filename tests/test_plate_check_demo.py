@@ -633,6 +633,28 @@ def test_a_narrower_search_is_the_one_used_and_named_in_the_refusal(
     assert isinstance(verdict, PlateMovedError)
 
 
+def test_a_check_that_finds_no_wall_keeps_its_frames_in_the_check_folder(
+    stands: list[Microscope], run_doc: Path
+) -> None:
+    # The same record slid 50 µm and the same search of 20 µm: the one frame of
+    # A1's +X walk (the nominal wall) holds no wall. The loop is plate-walls', so
+    # the frame is kept where the check puts the walls it finds (m3 §17.8.3).
+    move_registration(run_doc, slide_um=(50.0, 0.0))
+    narrow = _rig(stands)
+
+    refused = _refused(narrow, run_doc, search_um=20.0)
+
+    (folder,) = (run_doc.parent / NAME).iterdir()
+    assert [p.name for p in folder.iterdir()] == ["A1_+X_walk1.tif"]
+    assert (
+        "; +X is the first side walked, so no wall of A1 was seen; the frame at the "
+        "nominal wall "
+    ) in refused.reason
+    assert (
+        f"; 1 of its 1 frames are kept in {NAME}/{folder.name}/ as A1_+X_walk*.tif: "
+    ) in refused.reason
+
+
 def test_an_unmeasured_offset_is_refused_before_anything_moves(
     stands: list[Microscope], run_doc: Path, documents: Documents
 ) -> None:

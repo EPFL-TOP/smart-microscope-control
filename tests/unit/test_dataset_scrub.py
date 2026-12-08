@@ -18,7 +18,13 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from smc.data.scrub import _INSIDE, _STARTS_ABSOLUTE, scrub_document, scrub_text
-from smc.run import RunDocument, StageRecord, StageStatus
+from smc.run import (
+    RecipeEvent,
+    RecipeTimeline,
+    RunDocument,
+    StageRecord,
+    StageStatus,
+)
 
 #: The three forms of the acceptance criteria and the paths the design lists, whole strings.
 WHOLE = {
@@ -348,6 +354,63 @@ def test_scrubbing_a_document_twice_rewrites_nothing_the_second_time() -> None:
     assert first != ()
     assert second == ()
     assert twice == once
+
+
+def test_the_recipe_timeline_texts_are_scrubbed() -> None:
+    # An ended event's text is a plugin's outcome, which quotes the run folder (m5 §28.3):
+    # it is walked after the stages, in the order of the events, and nothing else of the
+    # timeline changes.
+    then = datetime(2026, 12, 4, 9, 0, tzinfo=timezone.utc)
+    timeline = RecipeTimeline(
+        recipe="plate-to-nis",
+        version=1,
+        events=(
+            RecipeEvent(utc=then, kind="started", step="results"),
+            RecipeEvent(
+                utc=then,
+                kind="ended",
+                step="results",
+                action="report",
+                how="failed",
+                text="Report failed: cannot write /home/alice/run1/report/t.html",
+            ),
+            RecipeEvent(utc=then, kind="asked", step="plate-on", text="Choose a plate"),
+            RecipeEvent(
+                utc=then,
+                kind="ended",
+                step="results",
+                how="failed",
+                text=r"C:\Users\alice\run1\run.json",
+            ),
+        ),
+    )
+    source = _document(
+        _record("scan", "scan", error="cannot open /home/alice/x.tif: not found")
+    ).model_copy(update={"recipe": timeline})
+
+    scrubbed, pointers = scrub_document(source)
+
+    assert pointers == (
+        "/stages/scan/error",
+        "/recipe/events/1/text",
+        "/recipe/events/3/text",
+    )
+    assert scrubbed.recipe is not None
+    texts = [event.text for event in scrubbed.recipe.events]
+    assert texts == [
+        "",
+        "Report failed: cannot write t.html",
+        "Choose a plate",
+        "run.json",
+    ]
+    assert [event.model_dump(exclude={"text"}) for event in scrubbed.recipe.events] == [
+        event.model_dump(exclude={"text"}) for event in timeline.events
+    ]
+    assert "alice" not in json.dumps(scrubbed.model_dump(mode="json"))
+    # A document with no timeline still has none, and its dump no key for it.
+    clean, _ = scrub_document(_document(_record("scan", "scan")))
+    assert clean.recipe is None
+    assert "recipe" not in clean.model_dump(mode="json")
 
 
 def test_a_key_is_never_rewritten() -> None:

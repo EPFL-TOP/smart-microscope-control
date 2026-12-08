@@ -30,24 +30,32 @@ track*.
    to an issue of the other track), issues by status (this track's),
    blocked issues whose dependencies are now merged, what develop sessions
    reported since the last point (follow-ups, not verified, deviations),
-   the leads' own notes, survey folders not yet curated (the stand's only), ADR
+   what the `/idea` sessions left (a brief's **Open decision** and **Next**
+   lines, a check's **Verdict** and **Left**), the leads' own notes, survey folders not yet curated (the stand's only), ADR
    statuses, milestone progress, and last **Asks to the other track**.
 2. **Field feedback** (the stand's only: the analysis track reads data, not a
    microscope) turns into work, never into chat:
    - a new folder in `local/surveys/` → the task "curate survey `<folder>`" for this session (the brief is `docs/hardware/microscope-pc-setup.md` §3). Delegate the reading to one Sonnet subagent with that brief; review its output; never publish raw survey content.
    - a hardware-session report → issues, profile entries, tests or entries in `docs/design/failure-modes.md`.
    - an owner note that asks for something → an issue with acceptance criteria.
+   - an owner note that is **an idea whose form is open** (several ways to build it, no measure of success yet, more than one issue) → an issue with the owner's words, and `/idea <n>` in the owner's lane. Never write acceptance criteria here for a form nobody chose: the Point of 2026-12-02 argued the simple tool's form (#733) in its own session.
 3. **Housekeeping — do it, do not list it**, on this track's issues only. For a blocked issue whose
    dependencies are merged: re-read its plan against the merged code, fix the
-   plan if the code moved, then set `status: ready`. Remove status labels
-   from closed issues. Open the follow-up issues the reports and reviews
+   plan if the code moved, then set `status: ready`. A closed issue's
+   `status:` labels are removed by the workflow `clear-status-labels.yml` (#690): one
+   that is still there means the workflow failed, so read its last run (`gh run
+   list --workflow clear-status-labels.yml`), remove the label by hand and open
+   an issue for the failure. Open the follow-up issues the reports and reviews
    name, if they do not exist yet. Run `python scripts/dev/worktree.py
    clean` from the main checkout; one line in the output on what it
    removed.
 4. **Plans.** Any issue of this track that belongs in the next wave and has no plan goes on
    the list as `/plan <issue>`, for a fresh session: Opus for risk
    `moves-hardware` or design-heavy work, Sonnet otherwise. Write a plan here
-   only when it is short and needs no design decision.
+   only when it is short and needs no design decision. The **Next** lines of an
+   `## Idea` brief are placed as they are written (its `/adr` in the owner's
+   lane, its `/plan <n>` in the lanes, the skeleton first); when every issue of
+   a brief's **Build** is merged, `/idea <n> check` goes in the owner's lane.
 5. **Next wave.** Up to three `status: ready` issues that touch disjoint
    files, in milestone and priority order, each with its command and
    suggested model. Each PR awaiting a review goes on the list as
@@ -98,7 +106,7 @@ track*.
      other go in the same lane. An `after S<k>.<n>:` is the exception, at
      most one in a Point, and never in both directions between two lanes.
    - **A session with the owner is never in the middle of a lane.** `with
-     you`, `/adr` and `/hardware-session` steps go in a lane of the owner's
+     you`, `/adr`, `/idea` and `/hardware-session` steps go in a lane of the owner's
      own (the last lane, which `/lane` does not run: the owner opens those
      sessions), in the order the owner does them; a lane that `/lane` runs
      holds only steps that need the owner for a merge or a decision it
@@ -154,7 +162,7 @@ track*.
    parenthesis right after it (`(Opus)`, `(the plan's model)`); a design PR's
    merge says `merge its design PR`, and a last `merge` is the PR's; a session
    that needs the owner (a walk, a decision, the stand) says `with you` or is a
-   `/hardware-session`, `/adr` or `/point`; a step that waits for others starts
+   `/hardware-session`, `/adr`, `/idea` or `/point`; a step that waits for others starts
    `after S<k>.<n>:`. A `/plan` whose design PR is the whole result (a
    decision) has no develop after it: write it `with you`. An issue built as
    several PRs is written as owner steps: a lane drives one PR per issue. **Before posting, run `python

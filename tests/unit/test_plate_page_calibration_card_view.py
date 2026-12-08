@@ -35,6 +35,7 @@ from smc.run import StageRecord, StageStatus, write_stage
 from smc.ui.controller import PlatePage
 from smc.ui.guide import local_time
 from smc.ui.plate_page import PlatePageView, TextPane
+from smc.ui.session import StandSession
 
 pytestmark = [
     pytest.mark.filterwarnings(
@@ -467,8 +468,13 @@ def test_drawing_the_pane_reads_no_device(
     view.tick()
     baseline = list(turret.reads)
     page_reads: list[str] = []
-    for name in ("view", "_held_calibrations", "objective_labels", "_turret_label"):
-        real = getattr(PlatePage, name)
+    for owner, name in (
+        (PlatePage, "view"),
+        (PlatePage, "_held_calibrations"),
+        (PlatePage, "objective_labels"),
+        (StandSession, "turret_label"),
+    ):
+        real = getattr(owner, name)
 
         def spy(
             self: PlatePage, *args: Any, _real: Any = real, _name: str = name, **kw: Any
@@ -476,7 +482,7 @@ def test_drawing_the_pane_reads_no_device(
             page_reads.append(_name)
             return _real(self, *args, **kw)
 
-        monkeypatch.setattr(PlatePage, name, spy)
+        monkeypatch.setattr(owner, name, spy)
 
     for label in (TEN, FORTY, TEN):
         turret.now = label

@@ -20,10 +20,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar, cast
 
+import numpy as np
 import pytest
+import tifffile
 from pymmcore_plus import CMMCorePlus
 
 import smc.ui.controller as controller_module
+import smc.ui.session as session_module
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Camera
 from smc.hardware.errors import MotionStoppedError
@@ -32,6 +35,9 @@ from smc.plugins.api import PluginParams, PluginResult, Progress, RunContext
 from smc.plugins.registry import GROUP
 from smc.plugins.scan_plan.algorithm import plan_fields
 from smc.plugins.slots import (
+    Cell,
+    CellsFile,
+    CellsResult,
     FailedField,
     PlateResult,
     ScanFrame,
@@ -170,7 +176,7 @@ def page(fake_microscope: Microscope, run_doc: Path) -> Iterator[PlatePage]:
 
 
 def _worker(page: PlatePage) -> threading.Thread:
-    worker = page._worker
+    worker = page.session._worker
     assert worker is not None
     return worker
 
@@ -184,7 +190,7 @@ def test_a_run_stamps_its_progress_reports_at_the_worker_not_at_the_drain(
     clock = Clock(100.0)
     # The name, not `time.monotonic`: the worker reads the real clock after the block.
     with monkeypatch.context() as patch:
-        patch.setattr(controller_module, "time", clock.namespace())
+        patch.setattr(session_module, "time", clock.namespace())
         page.run("reporting", [])
         # 4 s after the click the first field is reported, 10 s after it the second:
         # nobody asks for the status in between, as a tick one second coarse would not.
@@ -219,7 +225,7 @@ def test_the_clock_is_cleared_when_another_activity_starts_and_fixed_when_one_en
 ) -> None:
     clock = Clock(10.0)
     with monkeypatch.context() as patch:
-        patch.setattr(controller_module, "time", clock.namespace())
+        patch.setattr(session_module, "time", clock.namespace())
         # Before any activity there is no clock.
         assert page.status().clock is None
         page.run("reporting", [])
@@ -254,7 +260,7 @@ def test_a_tick_that_drains_the_queue_leaves_the_clock_as_the_worker_made_it(
     # what the first one held.
     clock = Clock(0.0)
     with monkeypatch.context() as patch:
-        patch.setattr(controller_module, "time", clock.namespace())
+        patch.setattr(session_module, "time", clock.namespace())
         page.run("reporting", [])
         clock.now = 3.0
         Reporting.gates[0].set()
@@ -292,7 +298,7 @@ def test_two_reports_in_one_clock_tick_leave_the_time_unknown_and_never_divide_b
     # says it is not known rather than dividing by a pace of zero.
     clock = CoarseClock(100.0)
     with monkeypatch.context() as patch:
-        patch.setattr(controller_module, "time", clock.namespace())
+        patch.setattr(session_module, "time", clock.namespace())
         page.run("reporting", [])
         clock.now = 100.001
         Reporting.gates[0].set()
@@ -319,7 +325,7 @@ def test_two_reports_in_two_clock_ticks_give_a_finite_time_that_is_never_negativ
 ) -> None:
     clock = CoarseClock(100.0)
     with monkeypatch.context() as patch:
-        patch.setattr(controller_module, "time", clock.namespace())
+        patch.setattr(session_module, "time", clock.namespace())
         page.run("reporting", [])
         clock.now = 100.001
         Reporting.gates[0].set()
@@ -349,7 +355,7 @@ def test_live_has_no_clock(
     fake_microscope.override(Camera, LiveCamera())
     clock = Clock(10.0)
     with monkeypatch.context() as patch:
-        patch.setattr(controller_module, "time", clock.namespace())
+        patch.setattr(session_module, "time", clock.namespace())
         # A run before it has a clock, which Live's start clears with its progress.
         page.run("quick", [])
         _worker(page).join(BOUND_S)
@@ -738,12 +744,322 @@ def test_the_view_of_a_page_with_no_scan_has_none_and_reads_nothing_else_for_it(
     assert view.problems == ()
 
 
+# --- the map's fields as frames, and a field's frame (m5 §24.5, #680) ------------------------
+
+TURNED = (
+    (math.cos(math.radians(30.0)), math.sin(math.radians(30.0))),
+    (math.sin(math.radians(30.0)), -math.cos(math.radians(30.0))),
+)
+
+
+def test_the_plan_layer_carries_both_shapes_and_the_scans_frames(
+    fake_microscope: Microscope, run_doc: Path
+) -> None:
+    plan = _scan_plan_result()
+    # The scan was taken with a camera turned 30°, the plan laid with an upright one: the
+    # frames are drawn with the scan's (FM-124).
+    scan = _scan_result(plan).model_copy(update={"matrix_um_per_px": TURNED})
+    moved = tuple(
+        frame.model_copy(update={"x_um": frame.x_um + 0.3, "y_um": frame.y_um - 0.2})
+        for frame in scan.frames
+    )
+    scan = scan.model_copy(update={"frames": moved})
+    _seed_plan_and_scan(run_doc, plan, scan)
+    layer = _plan_page(fake_microscope, run_doc).view().plan
+    assert layer is not None
+    assert layer.field_shape is not None
+    assert (layer.field_shape.width_um, layer.field_shape.height_um) == (512.0, 512.0)
+    assert layer.field_shape.angle_deg == 0.0
+    assert layer.frame_shape is not None
+    assert layer.frame_shape.angle_deg == pytest.approx(30.0)
+    assert layer.frame_shape.width_um == pytest.approx(512.0)
+    # The scan's frames in the record's order (the reverse of the plan's), each with its index
+    # in the record and the stage's readback, not the plan's target.
+    assert [f.index for f in layer.frames] == list(range(12))
+    assert [(f.well, f.name) for f in layer.frames] == [
+        (f.well, f.name) for f in scan.frames
+    ]
+    assert [(f.x_um, f.y_um) for f in layer.frames] == [(f.x_um, f.y_um) for f in moved]
+    assert layer.frames[0].name == plan.fields[-1].name
+
+
+def test_a_plan_with_no_scan_carries_no_frame_and_no_frame_shape(
+    fake_microscope: Microscope, run_doc: Path
+) -> None:
+    plan = _scan_plan_result()
+    _seed(run_doc, "scan-plan", plan.model_dump(mode="json"), minute=1)
+    layer = _plan_page(fake_microscope, run_doc).view().plan
+    assert layer is not None
+    assert layer.frames == ()
+    assert layer.frame_shape is None
+    assert layer.field_shape is not None
+
+
+def test_frames_past_the_bound_are_not_carried(
+    fake_microscope: Microscope,
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # FM-140: the frames are bounded as the fields are. A scan whose record holds twice the
+    # plan's frames (a hand-edited one, or a scan run twice into one record) is not carried
+    # past the bound, though the plan's twelve fields are.
+    plan = _scan_plan_result()
+    scan = _scan_result(plan)
+    doubled = scan.model_copy(update={"frames": scan.frames + scan.frames})
+    _seed_plan_and_scan(run_doc, plan, doubled)
+    page = _plan_page(fake_microscope, run_doc)
+    for bound, carried in ((24, 24), (12, 0), (11, 0)):
+        with monkeypatch.context() as patch:
+            patch.setattr(controller_module, "MAP_FIELDS_UP_TO", bound)
+            layer = page.view().plan
+        assert layer is not None
+        assert len(layer.frames) == carried
+        assert (len(layer.fields) == 12) is (bound >= 12)
+
+
+def _seed_frames(run_doc: Path, scan: ScanResult, *, value: int = 1000) -> None:
+    """Each frame's TIFF where the record says it is, ``value`` everywhere but a distinct first pixel."""
+    for k, frame in enumerate(scan.frames):
+        path = run_doc.parent / frame.file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pixels = np.full((16, 16), value, dtype=np.uint16)
+        pixels[0, 0] = k
+        tifffile.imwrite(path, pixels)
+
+
+def _seed_cells(
+    run_doc: Path,
+    cells: Sequence[Cell],
+    classes: tuple[str, ...] = ("single", "doublet"),
+) -> None:
+    name = "cells/t.json"
+    (run_doc.parent / "cells").mkdir(exist_ok=True)
+    (run_doc.parent / name).write_text(
+        CellsFile(cells=tuple(cells)).model_dump_json(), encoding="utf-8"
+    )
+    counts: dict[str, dict[str, int]] = {}
+    for cell in cells:
+        counts.setdefault(cell.well, dict.fromkeys(classes, 0))
+        counts[cell.well][cell.label] += 1
+    result = CellsResult(
+        file=name,
+        model="m.pth",
+        model_sha256="0" * 64,
+        classes=classes,
+        device="cpu",
+        score_threshold=0.5,
+        merge_radius_um=5.0,
+        frames=12,
+        counts=counts,
+        merged=0,
+        seconds_per_frame=None,
+    )
+    _seed(
+        run_doc,
+        "cells",
+        result.model_dump(mode="json"),
+        minute=3,
+        reads={"scan": ReadRecord(plugin="scan", attempt="a2")},
+    )
+
+
+def _cell(frame: int, label: str, box: tuple[float, float, float, float]) -> Cell:
+    return Cell(
+        well="A1", x_um=0.0, y_um=0.0, label=label, score=0.75, frame=frame, box_px=box
+    )
+
+
+def test_field_frame_reads_the_frame_and_its_cells_boxes_from_the_run_folder(
+    page: PlatePage, run_doc: Path
+) -> None:
+    plan = _scan_plan_result()
+    scan = _scan_result(plan)
+    _seed_plan_and_scan(run_doc, plan, scan)
+    _seed_frames(run_doc, scan)
+    frame = scan.frames[3]
+    # Before any cells record: the frame alone, and the title says so.
+    answer = page.field_frame(frame.well, frame.name, 3)
+    assert answer.problem is None
+    assert answer.image is not None
+    assert answer.image.shape == (16, 16)
+    assert answer.image[0, 0] == 3  # the file of frame 3, not of another
+    assert answer.pixel_size_um == 1.0
+    assert answer.title == f"{frame.well} {frame.name}; no cells record"
+    assert answer.boxes == ()
+    # Two cells on frame 3 and one on frame 4: the boxes are frame 3's, in the record's colours.
+    _seed_cells(
+        run_doc,
+        [
+            _cell(3, "doublet", (1, 2, 3, 4)),
+            _cell(4, "single", (5, 6, 7, 8)),
+            _cell(3, "single", (9, 10, 11, 12)),
+        ],
+    )
+    answer = page.field_frame(frame.well, frame.name, 3)
+    assert answer.title == f"{frame.well} {frame.name}; 2 cells"
+    assert [(b.row0, b.col0, b.row1, b.col1) for b in answer.boxes] == [
+        (1, 2, 3, 4),
+        (9, 10, 11, 12),
+    ]
+    assert [b.colour for b in answer.boxes] == ["#00c8ff", "#ffd700"]
+    assert [b.text for b in answer.boxes] == ["doublet 0.75", "single 0.75"]
+    # One cell: the title says so in the singular.
+    other = scan.frames[4]
+    assert page.field_frame(other.well, other.name, 4).title.endswith("; 1 cell")
+
+
+def test_field_frame_of_a_scan_that_changed_since_the_map_says_so(
+    page: PlatePage, run_doc: Path
+) -> None:
+    plan = _scan_plan_result()
+    scan = _scan_result(plan)
+    _seed_plan_and_scan(run_doc, plan, scan)
+    _seed_frames(run_doc, scan)
+    frame = scan.frames[3]
+    # FM-177: the index the map drew is another field's now, or out of the record.
+    for well, name, index in (
+        (frame.well, frame.name, 4),
+        (frame.well, "B2_9999", 3),
+        (frame.well, frame.name, 12),
+        (frame.well, frame.name, -1),
+    ):
+        answer = page.field_frame(well, name, index)
+        assert answer.image is None
+        assert answer.problem == controller_module.FIELD_SCAN_CHANGED
+        assert answer.title == f"{well} {name}"
+    # The plan laid out again: the scan is stale, and is not the one the map drew.
+    _seed(run_doc, "scan-plan", plan.model_dump(mode="json"), minute=4)
+    answer = page.field_frame(frame.well, frame.name, 3)
+    assert answer.problem == controller_module.FIELD_SCAN_CHANGED
+
+
+def test_field_frame_of_a_missing_or_corrupt_file_is_a_problem(
+    page: PlatePage, run_doc: Path
+) -> None:
+    plan = _scan_plan_result()
+    scan = _scan_result(plan)
+    _seed_plan_and_scan(run_doc, plan, scan)
+    frame = scan.frames[0]
+    # No file at all.
+    answer = page.field_frame(frame.well, frame.name, 0)
+    assert answer.image is None
+    assert answer.problem is not None
+    assert answer.problem.startswith("its frame file could not be read: ")
+    assert frame.file in answer.problem
+    # A file that is not a TIFF (FM-125: a frame file is data).
+    path = run_doc.parent / frame.file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"not a tiff at all")
+    answer = page.field_frame(frame.well, frame.name, 0)
+    assert answer.image is None
+    assert answer.problem is not None
+    assert answer.problem.startswith("its frame file could not be read: ")
+    # A file cut inside its header.
+    tifffile.imwrite(path, np.zeros((16, 16), dtype=np.uint16))
+    path.write_bytes(path.read_bytes()[:6])
+    answer = page.field_frame(frame.well, frame.name, 0)
+    assert answer.image is None
+    assert answer.problem is not None
+    # A frame that is not 2-D 8- or 16-bit.
+    tifffile.imwrite(path, np.zeros((16, 16), dtype=np.float32))
+    answer = page.field_frame(frame.well, frame.name, 0)
+    assert answer.image is None
+    assert answer.problem is not None
+    assert "not a 2-D 8- or 16-bit frame" in answer.problem
+    tifffile.imwrite(path, np.zeros((2, 16, 16), dtype=np.uint16))
+    answer = page.field_frame(frame.well, frame.name, 0)
+    assert answer.problem is not None
+    assert "not a 2-D 8- or 16-bit frame" in answer.problem
+    # A run document that cannot be read.
+    tifffile.imwrite(path, np.zeros((16, 16), dtype=np.uint16))
+    assert page.field_frame(frame.well, frame.name, 0).problem is None
+    run_doc.write_text("{ not json", encoding="utf-8")
+    answer = page.field_frame(frame.well, frame.name, 0)
+    assert answer.problem is not None
+    assert answer.problem.startswith("run document: ")
+
+
+def test_field_frame_with_a_cells_file_that_cannot_be_read_shows_the_frame(
+    page: PlatePage, run_doc: Path
+) -> None:
+    plan = _scan_plan_result()
+    scan = _scan_result(plan)
+    _seed_plan_and_scan(run_doc, plan, scan)
+    _seed_frames(run_doc, scan)
+    _seed_cells(run_doc, [_cell(0, "single", (1, 2, 3, 4))])
+    (run_doc.parent / "cells" / "t.json").write_text("{", encoding="utf-8")
+    frame = scan.frames[0]
+    answer = page.field_frame(frame.well, frame.name, 0)
+    # The frame is shown all the same: one bad file must not hide a field (D11).
+    assert answer.problem is None
+    assert answer.image is not None
+    assert answer.boxes == ()
+    assert answer.title.startswith(f"{frame.well} {frame.name}; cells not read: ")
+
+
+def test_field_frame_draws_no_box_from_a_cells_record_of_an_earlier_scan(
+    page: PlatePage, run_doc: Path
+) -> None:
+    # FM-177, FM-125: a cells record read from another scan holds indices into that scan's
+    # frames; drawn on this one, its boxes would sit on other cells.
+    plan = _scan_plan_result()
+    scan = _scan_result(plan)
+    _seed_plan_and_scan(run_doc, plan, scan)
+    _seed_frames(run_doc, scan)
+    _seed_cells(run_doc, [_cell(0, "single", (1, 2, 3, 4))])
+    frame = scan.frames[0]
+    assert page.field_frame(frame.well, frame.name, 0).boxes != ()
+    # The scan run again since (a4): the cells record read a2 and is stale.
+    _seed(
+        run_doc,
+        "scan",
+        scan.model_dump(mode="json"),
+        minute=4,
+        reads=READS_THE_PLAN,
+    )
+    answer = page.field_frame(frame.well, frame.name, 0)
+    assert answer.problem is None
+    assert answer.image is not None
+    assert answer.boxes == ()
+    assert answer.title.startswith(f"{frame.well} {frame.name}; cells not read: ")
+
+
+def test_restore_selection_gives_back_the_selection_and_current(
+    page: PlatePage,
+) -> None:
+    page.select_text("A1, B2")
+    page.current = "B2"
+    page.toggle("C3")
+    page.current = "C3"
+    page.restore_selection(("A1", "B2"), "B2")
+    assert page.selection == ("A1", "B2")
+    assert page.current == "B2"
+    # Names as a person types them; a `current` not in the selection is not kept.
+    page.restore_selection(("a01", "b2"), "C3")
+    assert page.selection == ("A1", "B2")
+    assert page.current is None
+    page.restore_selection((), None)
+    assert page.selection == ()
+    assert page.current is None
+
+
+def test_restore_selection_refuses_a_well_not_on_the_plate_and_changes_nothing(
+    page: PlatePage,
+) -> None:
+    page.select_text("A1")
+    page.current = "A1"
+    with pytest.raises(ValueError, match="Z99 is not a well of the 96-well plate"):
+        page.restore_selection(("B2", "Z99"), "B2")
+    assert page.selection == ("A1",)
+    assert page.current == "A1"
+
+
 def test_a_report_with_no_activity_is_queued_and_stamps_nothing_it_could_not_time(
     page: PlatePage,
 ) -> None:
     # `_on_progress` is what the runner calls; a report that arrives with no activity (a
     # test, a late plugin) is queued as before and stamps nothing it could not time.
-    page._on_progress(Progress("scan", 1, 2, "B2_0000"))
+    page.session._on_progress(Progress("scan", 1, 2, "B2_0000"))
     status = page.status()
     assert status.progress == Progress("scan", 1, 2, "B2_0000")
     assert status.clock is None
@@ -895,7 +1211,7 @@ def test_resume_and_afresh_together_are_refused_before_anything_starts(
 ) -> None:
     with pytest.raises(ValueError, match="not both"):
         scan_page.run("scan", [], resume=True, afresh=True)
-    assert scan_page._worker is None
+    assert scan_page.session._worker is None
     assert not run_doc.exists()
     assert scan_page.status().outcome is None
 
@@ -1119,15 +1435,15 @@ def test_a_document_that_cannot_be_read_at_the_end_of_a_run_keeps_no_attempt_and
 ) -> None:
     """The attempt of an earlier run is dropped when a new run starts; an unreadable end keeps none (FM-98)."""
     _stop_the_scan(scan_page)
-    assert "scan" in scan_page._attempts
+    assert "scan" in scan_page.session._attempts
 
     CheckpointScan.paused = threading.Event()
     CheckpointScan.release = threading.Event()
     # `_document()` answers an unreadable file with a new document and the reason, as it does
     # for a lock another program holds for a moment (FM-24).
     monkeypatch.setattr(
-        scan_page,
-        "_document",
+        scan_page.session,
+        "document",
         lambda: (RunDocument.new(), "the file is locked by another program"),
     )
     scan_page.run("scan", [], afresh=True)
@@ -1140,7 +1456,7 @@ def test_a_document_that_cannot_be_read_at_the_end_of_a_run_keeps_no_attempt_and
 
     # The new run's end is a stop all the same, and the page raised nothing for the read.
     assert scan_page.status().outcome == "Scan stopped"
-    assert "scan" not in scan_page._attempts
+    assert "scan" not in scan_page.session._attempts
     end = scan_page.view().scan_end
     assert end is not None
     # No attempt kept: the record's own words, with no count.
@@ -1155,7 +1471,7 @@ def test_a_read_that_raises_at_the_end_of_a_run_costs_the_run_nothing(
     def refused(self: Any) -> Any:
         raise OSError("the disk went away")
 
-    monkeypatch.setattr(PlatePage, "_document", refused)
+    monkeypatch.setattr(session_module.StandSession, "document", refused)
     scan_page.run("scan", [])
     assert CheckpointScan.paused.wait(BOUND_S)
     scan_page.stop()
@@ -1165,7 +1481,7 @@ def test_a_read_that_raises_at_the_end_of_a_run_costs_the_run_nothing(
     scan_page.resume()
 
     assert scan_page.status().outcome == "Scan stopped"
-    assert "scan" not in scan_page._attempts
+    assert "scan" not in scan_page.session._attempts
 
 
 def test_a_stop_in_another_tool_does_not_make_a_scan_failure_a_stop(

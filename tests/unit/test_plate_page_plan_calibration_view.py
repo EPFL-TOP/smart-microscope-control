@@ -44,6 +44,7 @@ from smc.run import StageRecord, StageStatus, write_stage
 from smc.testing import FakeCore
 from smc.ui.controller import PlatePage
 from smc.ui.plate_page import PlatePageView
+from smc.ui.session import StandSession
 
 pytestmark = [
     pytest.mark.filterwarnings(
@@ -549,15 +550,15 @@ def test_the_note_reads_no_stand_and_no_file_across_ticks(
     calls: list[str] = []
     # The turret's labels are the page's cached copy (`_objective_labels`), never read again
     # through `objective_labels` or `_labels_of`, each of which is a stand read.
-    for name in (
-        "_held_calibrations",
-        "_plan_reading",
-        "objective_labels",
-        "_labels_of",
-        "view",
-        "page_params",
+    for owner, name in (
+        (PlatePage, "_held_calibrations"),
+        (StandSession, "plan_reading"),
+        (PlatePage, "objective_labels"),
+        (StandSession, "_labels_of"),
+        (PlatePage, "view"),
+        (PlatePage, "page_params"),
     ):
-        real = getattr(PlatePage, name)
+        real = getattr(owner, name)
 
         def spy(
             self: PlatePage, *args: Any, _real: Any = real, _name: str = name, **kw: Any
@@ -568,7 +569,7 @@ def test_the_note_reads_no_stand_and_no_file_across_ticks(
                 calls.append(_name)
             return _real(self, *args, **kw)
 
-        monkeypatch.setattr(PlatePage, name, spy)
+        monkeypatch.setattr(owner, name, spy)
 
     drawn: list[str] = []
     for label in (FORTY, FORTY, TWENTY, TWENTY, TEN, TEN, FORTY, TWENTY, FORTY, FORTY):

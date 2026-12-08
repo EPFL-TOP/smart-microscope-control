@@ -114,13 +114,19 @@ class ScanPlanResult(PluginResult):
     when the plan was given one (``scan-plan``'s ``calibration``, m3 §23), as
     typed with forward slashes and never resolved, and ``calibration_measured``
     when that calibration was measured (its record's ``finished_utc`` to the
-    second, or ``at an unknown time``). A plate registered with one objective
+    second, or ``at an unknown time``; for a document that is a reuse of
+    another, the measurement's time through any chain of reuses, never the
+    copy's: #735). A plate registered with one objective
     and scanned with another cannot keep the second's calibration in the
     registration's document, which holds one record per plugin, so the plan
     says which document it rests on and how old that is. Both are ``None``
     when the matrix is not from another document (the document's own
     calibration, the profile's size or a parameter), and in every document
-    written before they existed.
+    written before they existed. ``calibration_reused`` is when the document
+    was made by a reuse (``camera-calibration``'s ``from_run_doc``): the time of
+    that copy, to the second, or ``at an unknown time``; ``None`` for a
+    measured calibration, and then it is left out of the written plan, so that
+    an older smc still reads it.
 
     ``selection`` says where the fields came from when they are the stops a
     ``route`` of another run document chose (``scan-plan``'s ``fields_from``, m3
@@ -148,6 +154,7 @@ class ScanPlanResult(PluginResult):
     objective_shift_um: tuple[float, float] | None = None
     calibration_from: str | None = None
     calibration_measured: str | None = None
+    calibration_reused: str | None = None
     selection: PlanSelection | None = None
 
     @model_serializer(mode="wrap")
@@ -156,10 +163,13 @@ class ScanPlanResult(PluginResult):
     ) -> dict[str, Any]:
         # A grid plan is written byte for byte as before ``selection`` existed,
         # so an older smc still reads it (FM-107), as ``ScanResult`` leaves out
-        # a check it did not make.
+        # a check it did not make. The same for ``calibration_reused``, which a
+        # measured calibration never has (#735).
         data: dict[str, Any] = handler(self)
         if self.selection is None:
             data.pop("selection", None)
+        if self.calibration_reused is None:
+            data.pop("calibration_reused", None)
         return data
 
     @model_validator(mode="after")

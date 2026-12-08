@@ -15,15 +15,17 @@ from types import SimpleNamespace
 from typing import cast
 
 import pytest
-from pymmcore_plus import CMMCorePlus
-from test_mm_channels import fake_clock
+from pymmcore_plus import CMMCorePlus, DeviceType
+from test_mm_channels import fake_clock, ti2, ti2_core, ti2_profile
 
+import smc.hardware.backends.mm as mm
 from smc import drive
 from smc.drive import DriveResult
 from smc.hardware import Microscope
 from smc.hardware.capabilities import (
     XY,
     Autofocus,
+    Condenser,
     FocusReference,
     FocusStabilized,
     FocusStep,
@@ -41,12 +43,14 @@ from smc.hardware.errors import (
     CoreError,
     DeviceTimeoutError,
     HardwareError,
+    MicroscopeHaltedError,
     SafetyRefusedError,
 )
 from smc.hardware.microscope import MicroscopeState, autofocus_known, describe_autofocus
-from smc.hardware.profile import Profile
+from smc.hardware.profile import CondenserSection, Profile
 from smc.hardware.roles import Role
-from smc.testing import FakeCore
+from smc.plugins.objectives import TurnCeiling
+from smc.testing import FakeCore, FakeDevice, FakeProperty
 
 TWENTY_X = "Nikon 20X Plan Fluor ELWD"
 TEN_X = "Nikon 10X S Fluor"
@@ -1220,7 +1224,20 @@ def test_drive_reaches_the_stand_only_through_the_facade() -> None:
         "smc.hardware.capabilities",
         "smc.hardware.errors",
         "smc.hardware.microscope",
+        # Under TYPE_CHECKING only: the type of the ceiling a turn is given
+        # (m2 §15.7); the drive reaches nothing of a plugin at run time.
+        "smc.plugins.objectives",
     }
+    type_checking_only = {
+        node.module
+        for block in ast.parse(source).body
+        if isinstance(block, ast.If)
+        and isinstance(block.test, ast.Name)
+        and block.test.id == "TYPE_CHECKING"
+        for node in block.body
+        if isinstance(node, ast.ImportFrom)
+    }
+    assert "smc.plugins.objectives" in type_checking_only
 
 
 class StaysEngaged(NeverLocks):
@@ -1723,3 +1740,551 @@ def test_set_autofocus_offset_in_dry_run_says_where_it_is() -> None:
     )
     assert [line for line in sent if line.startswith("setAutoFocusOffset")] == []
     assert here == 8141.0
+
+
+# --- the condenser that follows the objective (m2 §14.8, #628) --------------------
+
+FORTY_X = "Nikon 40X Plan Fluor ELWD"
+CONDENSER_LABELS = ("1-OPEN", "2-Ph1", "3-", "4-", "5-", "6-Shutter", "7-N2")
+CONDENSER_MAP = {TEN_X: "2-Ph1", FORTY_X: "7-N2"}
+
+
+def _condensed(*, dry_run: bool = False, mapped: bool = True) -> Microscope:
+    """The demo-like stand with a State device ``Condenser`` at ``1-OPEN``."""
+    device = FakeDevice(
+        "Condenser",
+        DeviceType.State,
+        properties={
+            "State": FakeProperty("0"),
+            "Label": FakeProperty("1-OPEN", allowed=CONDENSER_LABELS),
+        },
+        state_labels=CONDENSER_LABELS,
+    )
+    profile = Profile.demo()
+    if mapped:
+        profile = profile.model_copy(
+            update={
+                "condenser": CondenserSection(
+                    for_objective=dict(CONDENSER_MAP), measured="test"
+                )
+            }
+        )
+    return Microscope.from_core(
+        cast("CMMCorePlus", FakeCore.demo_like(extra_devices=(device,))),
+        profile,
+        dry_run=dry_run,
+    )
+
+
+class StuckCondenser:
+    """A condenser that reads ``at`` whatever it is asked: one that did not turn."""
+
+    def __init__(self, at: str = "1-OPEN") -> None:
+        self.at = at
+        self.selected: list[str] = []
+
+    def labels(self) -> list[str]:
+        return list(CONDENSER_LABELS)
+
+    def current(self) -> str:
+        return self.at
+
+    def select(self, label: str) -> str:
+        self.selected.append(label)
+        return self.at
+
+    def for_objective(self, objective: str) -> str | None:
+        return CONDENSER_MAP.get(objective)
+
+
+def test_set_condenser_says_where_it_is() -> None:
+    microscope = _condensed()
+    try:
+        result = drive.set_condenser(microscope, "2-Ph1")
+        here = microscope.require(Condenser).current()
+    finally:
+        microscope.close()
+
+    # The profile's position for the 10x is the one set: no clause.
+    assert result == DriveResult("condenser '2-Ph1'")
+    assert here == "2-Ph1"
+
+
+def test_set_condenser_says_although_when_it_reads_another_position() -> None:
+    microscope = _condensed()
+    stuck = StuckCondenser()
+    microscope.override(Condenser, stuck)
+    try:
+        result = drive.set_condenser(microscope, "7-N2")
+    finally:
+        microscope.close()
+
+    assert stuck.selected == ["7-N2"]
+    assert result == DriveResult(
+        "condenser '1-OPEN', although '7-N2' was asked; the profile's position for "
+        f"objective '{TEN_X}' is '2-Ph1'",
+        reached=False,
+    )
+
+
+def test_set_condenser_in_dry_run_says_what_it_would_set() -> None:
+    microscope = _condensed(dry_run=True)
+    try:
+        _fake(microscope).log.clear()
+        result = drive.set_condenser(microscope, "2-Ph1")
+        sent = list(_fake(microscope).log)
+        here = microscope.require(Condenser).current()
+    finally:
+        microscope.close()
+
+    assert result == DriveResult(
+        "[dry-run] would set the condenser to '2-Ph1'; it is at '1-OPEN'"
+    )
+    assert sent == []
+    assert here == "1-OPEN"
+
+
+def test_set_condenser_names_the_objectives_position_when_it_differs() -> None:
+    microscope = _condensed()
+    try:
+        differs = drive.set_condenser(microscope, "7-N2")
+        # An objective that cannot be read drops the clause: the set was made.
+        _fake(microscope).failing["Objective"] = RuntimeError("no answer")
+        unread = drive.set_condenser(microscope, "6-Shutter")
+        _fake(microscope).failing.clear()
+    finally:
+        microscope.close()
+
+    assert differs == DriveResult(
+        f"condenser '7-N2'; the profile's position for objective '{TEN_X}' is '2-Ph1'"
+    )
+    assert unread == DriveResult("condenser '6-Shutter'")
+
+
+def test_set_condenser_on_a_stand_without_one_names_the_role(
+    fake_microscope: Microscope,
+) -> None:
+    with pytest.raises(CapabilityMissingError, match="condenser"):
+        drive.set_condenser(fake_microscope, "2-Ph1")
+
+
+def test_set_objective_says_where_the_condenser_is() -> None:
+    microscope = _condensed()
+    try:
+        forty = drive.set_objective(microscope, FORTY_X, confirm=True)
+        twenty = drive.set_objective(microscope, TWENTY_X, confirm=True)
+    finally:
+        microscope.close()
+
+    assert forty == DriveResult(f"objective '{FORTY_X}'; the condenser is at '7-N2'")
+    assert twenty == DriveResult(
+        f"objective '{TWENTY_X}'; the condenser is at '7-N2' (the profile names no "
+        "position for this objective)"
+    )
+
+
+def test_set_objective_says_when_the_condenser_could_not_be_read() -> None:
+    microscope = _condensed()
+    try:
+        drive.set_objective(microscope, FORTY_X, confirm=True)
+        # The 20x has no position in the map: the turn reads nothing of the
+        # condenser, and the text's own read is the one that fails.
+        _fake(microscope).failing["Condenser"] = RuntimeError("no answer")
+        result = drive.set_objective(microscope, TWENTY_X, confirm=True)
+        _fake(microscope).failing.clear()
+    finally:
+        microscope.close()
+
+    assert result == DriveResult(
+        f"objective '{TWENTY_X}'; the condenser could not be read (condenser: "
+        "getStateLabel('Condenser') failed (no answer); check the device: power, "
+        "cable, another program holding it)"
+    )
+
+
+def test_set_objective_is_not_reached_when_the_condenser_did_not_follow() -> None:
+    microscope = _condensed()
+    stuck = StuckCondenser()
+    microscope.override(Condenser, stuck)
+    try:
+        result = drive.set_objective(microscope, FORTY_X, confirm=True)
+        here = microscope.require(ObjectiveTurret).current()
+    finally:
+        microscope.close()
+
+    assert stuck.selected == ["7-N2"]
+    assert here == FORTY_X
+    assert result == DriveResult(
+        f"objective '{FORTY_X}'; the condenser reads '1-OPEN', although '7-N2' "
+        "follows this objective",
+        reached=False,
+    )
+
+
+def test_set_objective_in_dry_run_says_the_condenser_it_would_set() -> None:
+    microscope = _condensed(dry_run=True)
+    try:
+        _fake(microscope).log.clear()
+        forty = drive.set_objective(microscope, FORTY_X, confirm=True)
+        twenty = drive.set_objective(microscope, TWENTY_X, confirm=True)
+        sent = list(_fake(microscope).log)
+    finally:
+        microscope.close()
+
+    assert forty == DriveResult(
+        f"[dry-run] would turn to '{FORTY_X}' and set the condenser to '7-N2'; the "
+        f"turret is at '{TEN_X}', the condenser at '1-OPEN'"
+    )
+    # The condenser's words only when a position is named.
+    assert twenty == DriveResult(
+        f"[dry-run] would turn to '{TWENTY_X}'; the turret is at '{TEN_X}'"
+    )
+    assert [line for line in sent if line.startswith("setStateLabel")] == []
+
+
+def test_set_objective_without_a_condenser_map_says_nothing_of_it() -> None:
+    for dry_run in (False, True):
+        microscope = _condensed(dry_run=dry_run, mapped=False)
+        try:
+            result = drive.set_objective(microscope, FORTY_X, confirm=True)
+        finally:
+            microscope.close()
+        expected = (
+            f"[dry-run] would turn to '{FORTY_X}'; the turret is at '{TEN_X}'"
+            if dry_run
+            else f"objective '{FORTY_X}'"
+        )
+        assert result == DriveResult(expected)
+
+
+# --- Z lowered for a turn, and the registration's focus as a ceiling (m2 §15.7) ----
+
+TI2_TEN, TI2_FORTY = "2-Plan Fluor 10x", "3-Plan Apo LmbdD0.25 40x"
+#: The registration's focus under the 10x at C5, session 7 (m3 §29).
+CEILING = TurnCeiling(4195.02, TI2_TEN)
+UNDER_THE_10X = f"the registration's focus under {TI2_TEN!r}"
+
+
+def _ti2_turning(**safety: object) -> Profile:
+    """The Ti2-E layout's profile with its height, ``safety`` over it."""
+    keys: dict[str, object] = {
+        "z_away_from_sample": "decreasing",
+        "turret_turn_z_um": 3700.0,
+        "z_soft_limits_um": [10.0, 4350.0],
+    }
+    keys.update(safety)
+    return ti2_profile(
+        safety={k: v for k, v in keys.items() if v is not None},
+        device_timeout_ms=2000,
+    )
+
+
+def _set_z(z_um: float) -> str:
+    return f"setPosition('ZDrive', {z_um!r})"
+
+
+def _ti2_at(z_um: float, delta_um: float = -47.5) -> FakeCore:
+    core = ti2_core()
+    core.setPosition("ZDrive", z_um)
+    core.move_z_on_turn(TI2_FORTY, delta_um)
+    return core
+
+
+def _lowered_text(z_before: str, z_after: str, step: str) -> str:
+    return (
+        f"objective {TI2_FORTY!r}; Z went down to 3700.00 µm for the turn and came "
+        f"back by the stand's own step: from {z_before} to {z_after} µm ({step} µm)"
+    )
+
+
+def test_set_objective_says_z_went_down_for_the_turn_and_came_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_clock(monkeypatch)
+    with ti2(_ti2_turning(), core=_ti2_at(4195.0)) as (core, microscope):
+        result = drive.set_objective(microscope, TI2_FORTY, confirm=True)
+        assert result == DriveResult(_lowered_text("4195.00", "4147.50", "-47.50"))
+        assert core.getPosition("ZDrive") == pytest.approx(4147.5)
+
+
+def test_set_objective_caps_the_40x_at_the_registrations_focus(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Z at 4297.5, the stand's step -47.5 µm: 4250.0 after the turn, above the
+    # 10x's focus, where scan would refuse the plane (m3 §29.6): one move down.
+    fake_clock(monkeypatch)
+    with ti2(_ti2_turning(), core=_ti2_at(4297.5)) as (core, microscope):
+        result = drive.set_objective(
+            microscope, TI2_FORTY, confirm=True, ceiling=CEILING
+        )
+        assert result == DriveResult(
+            _lowered_text("4297.50", "4250.00", "-47.50")
+            + f"; then down to 4195.02 µm, {UNDER_THE_10X}: the profile's "
+            f"[focus_plane] puts the glass plane under {TI2_FORTY!r} under it"
+        )
+        assert core.log[-1] == f"setPosition('ZDrive', {4195.02!r})"
+        assert core.getPosition("ZDrive") == pytest.approx(4195.02)
+
+
+def test_set_objective_at_or_under_the_ceiling_moves_nothing_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_clock(monkeypatch)
+    with ti2(_ti2_turning(), core=_ti2_at(4195.0)) as (core, microscope):
+        result = drive.set_objective(
+            microscope, TI2_FORTY, confirm=True, ceiling=CEILING
+        )
+        assert result == DriveResult(
+            _lowered_text("4195.00", "4147.50", "-47.50")
+            + f"; at or under {UNDER_THE_10X} (4195.02 µm)"
+        )
+        assert core.log[-1] == f"setPosition('ZDrive', {4147.5!r})"
+
+
+def test_set_objective_does_not_cap_where_z_does_not_fall_away_from_the_sample(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    profile = _ti2_turning(z_away_from_sample="increasing", turret_turn_z_um=None)
+    fake_clock(monkeypatch)
+    with ti2(profile, core=_ti2_at(4297.5)) as (core, microscope):
+        result = drive.set_objective(
+            microscope, TI2_FORTY, confirm=True, ceiling=CEILING
+        )
+        assert result == DriveResult(
+            f"objective {TI2_FORTY!r}; the stand moved Z from 4297.50 to 4250.00 µm "
+            "(-47.50 µm); not checked against the registration's focus: [safety] "
+            'z_away_from_sample is not "decreasing"'
+        )
+        assert core.log == [f"setStateLabel('Nosepiece', {TI2_FORTY!r})"]
+
+
+def test_set_objective_does_not_cap_a_z_it_cannot_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_clock(monkeypatch)
+    with ti2(_ti2_turning(turret_turn_z_um=None), core=_ti2_at(4297.5)) as (
+        core,
+        microscope,
+    ):
+        real = core.getPosition
+
+        def blind_after_the_turn(label: str | None = None) -> float:
+            if label == "ZDrive" and core.getStateLabel("Nosepiece") == TI2_FORTY:
+                raise RuntimeError("ZDrive: no answer")
+            return real(label)
+
+        core.getPosition = blind_after_the_turn  # type: ignore[method-assign]
+        result = drive.set_objective(
+            microscope, TI2_FORTY, confirm=True, ceiling=CEILING
+        )
+        del core.getPosition
+        assert result == DriveResult(
+            f"objective {TI2_FORTY!r}; Z could not be read around the turn; not "
+            f"checked against {UNDER_THE_10X}: Z could not be read"
+        )
+        assert core.log == [f"setStateLabel('Nosepiece', {TI2_FORTY!r})"]
+
+
+def test_a_ceiling_move_that_fails_is_not_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A ceiling under the soft limits: the facade refuses the move, as any other.
+    fake_clock(monkeypatch)
+    low = TurnCeiling(5.0, TI2_TEN)
+    with ti2(_ti2_turning(turret_turn_z_um=None), core=_ti2_at(4195.0)) as (
+        core,
+        microscope,
+    ):
+        with pytest.raises(SafetyRefusedError) as refused:
+            microscope.require(ZStage).move_to_um(5.0)
+        result = drive.set_objective(microscope, TI2_FORTY, confirm=True, ceiling=low)
+        assert result == DriveResult(
+            f"objective {TI2_FORTY!r}; the stand moved Z from 4195.00 to 4147.50 µm "
+            f"(-47.50 µm); not lowered to {UNDER_THE_10X} (5.00 µm): {refused.value}",
+            reached=False,
+        )
+        assert core.getPosition("ZDrive") == pytest.approx(4147.5)
+
+
+def test_set_objective_makes_z_not_brought_back_a_result_not_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_clock(monkeypatch)
+    with ti2(_ti2_turning(), core=_ti2_at(4195.0, -600.0)) as (_, microscope):
+        result = drive.set_objective(
+            microscope, TI2_FORTY, confirm=True, ceiling=CEILING
+        )
+        assert result == DriveResult(
+            f"turned to {TI2_FORTY!r}; Z was lowered to 3700.00 µm for the turn and "
+            "not brought back (the stand moved Z by -600.00 µm on the turn, more than "
+            "an objective's step (500 µm)): Z reads 3100.00 µm, away from the sample; "
+            "focus up from there",
+            reached=False,
+        )
+
+
+def test_set_objective_to_the_objective_in_place_neither_lowers_nor_caps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_clock(monkeypatch)
+    with ti2(_ti2_turning(), core=_ti2_at(4297.5)) as (core, microscope):
+        result = drive.set_objective(microscope, TI2_TEN, confirm=True, ceiling=CEILING)
+        assert result == DriveResult(f"objective {TI2_TEN!r}")
+        assert core.log == []
+
+
+def test_set_objective_in_dry_run_says_the_lowering_and_the_ceiling() -> None:
+    # m2 §15.7's example, on the Ti2-E layout with its condenser map.
+    core = _ti2_at(4195.0)
+    core.setStateLabel("CondenserTurret", "2-Ph1")
+    profile = _ti2_turning().model_copy(
+        update={
+            "condenser": CondenserSection(
+                for_objective={TI2_TEN: "2-Ph1", TI2_FORTY: "7-N2"},
+                measured="2026-11-24, session 6 (#620, F13)",
+            )
+        }
+    )
+    with ti2(profile, core=core, dry_run=True) as (_, microscope):
+        result = drive.set_objective(
+            microscope, TI2_FORTY, confirm=True, ceiling=CEILING
+        )
+        assert result == DriveResult(
+            "[dry-run] would lower Z from 4195.00 to 3700.00 µm, turn to "
+            "'3-Plan Apo LmbdD0.25 40x' and bring Z back by the stand's own step, no "
+            "higher than 4195.02 µm (the registration's focus under '2-Plan Fluor "
+            "10x') and set the condenser to '7-N2'; the turret is at '2-Plan Fluor "
+            "10x', the condenser at '2-Ph1'"
+        )
+        assert core.log == []
+        assert core.getPosition("ZDrive") == 4195.0
+
+
+def test_set_objective_in_dry_run_from_under_the_height_says_the_turn_alone() -> None:
+    with ti2(_ti2_turning(), core=_ti2_at(3000.0), dry_run=True) as (_, microscope):
+        result = drive.set_objective(microscope, TI2_FORTY, confirm=True)
+        assert result == DriveResult(
+            f"[dry-run] would turn to {TI2_FORTY!r}; the turret is at {TI2_TEN!r}"
+        )
+
+
+def test_a_z_that_reads_no_number_after_the_turn_is_not_capped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # FM-104: NaN <= ceiling is false, and the move to the ceiling could be a rise
+    # from a Z nobody knows (adversarial review of #776).
+    fake_clock(monkeypatch)
+    with ti2(_ti2_turning(turret_turn_z_um=None), core=_ti2_at(4000.0)) as (
+        core,
+        microscope,
+    ):
+        real = core.getPosition
+
+        def blind_after_the_turn(label: str | None = None) -> float:
+            if label == "ZDrive" and core.getStateLabel("Nosepiece") == TI2_FORTY:
+                return float("nan")
+            return real(label)
+
+        core.getPosition = blind_after_the_turn  # type: ignore[method-assign]
+        result = drive.set_objective(
+            microscope, TI2_FORTY, confirm=True, ceiling=CEILING
+        )
+        del core.getPosition
+        assert result == DriveResult(
+            f"objective {TI2_FORTY!r}; Z could not be read around the turn; not "
+            f"checked against {UNDER_THE_10X}: Z could not be read"
+        )
+        assert core.log == [f"setStateLabel('Nosepiece', {TI2_FORTY!r})"]
+
+
+def test_set_objective_says_z_was_not_brought_back_when_the_turret_reads_another_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # FM-155: "came back" would contradict the layer, which left Z low; and the
+    # ceiling is for the label asked, so it is not applied.
+    monkeypatch.setattr(mm, "FRESH_READ_WINDOW_S", 0.05)
+    with ti2(_ti2_turning(), core=_ti2_at(4195.0)) as (core, microscope):
+        real = core.setStateLabel
+
+        def nosepiece_ignored(label: str, text: str) -> None:
+            if label == "Nosepiece":
+                core.log.append(f"setStateLabel({label!r}, {text!r})")
+                return
+            real(label, text)
+
+        core.setStateLabel = nosepiece_ignored  # type: ignore[method-assign]
+        result = drive.set_objective(
+            microscope, TI2_FORTY, confirm=True, ceiling=CEILING
+        )
+        del core.setStateLabel
+        assert result == DriveResult(
+            f"objective {TI2_TEN!r}, although {TI2_FORTY!r} was asked; Z went down "
+            "to 3700.00 µm for the turn and was not brought back: it reads 3700.00 µm",
+            reached=False,
+        )
+
+
+def test_set_objective_says_when_z_could_not_be_read_after_a_lowered_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_clock(monkeypatch)
+    with ti2(_ti2_turning(), core=_ti2_at(4195.0)) as (core, microscope):
+        real = core.getPosition
+        reads: list[str] = []
+
+        def blind_at_the_drives_read(label: str | None = None) -> float:
+            # The layer's own reads pass (the move back's readback included); the
+            # drive's read after the turn, the next one, fails.
+            if label == "ZDrive" and core.log[-1:] == [_set_z(4147.5)]:
+                reads.append(str(label))
+                if len(reads) > 1:
+                    raise RuntimeError("ZDrive: no answer")
+            return real(label)
+
+        core.getPosition = blind_at_the_drives_read  # type: ignore[method-assign]
+        result = drive.set_objective(microscope, TI2_FORTY, confirm=True)
+        del core.getPosition
+        assert result == DriveResult(
+            f"objective {TI2_FORTY!r}; Z could not be read around the turn"
+        )
+
+
+def test_a_halt_during_the_ceiling_move_passes_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # FM-64: a halt is the caller's to see as a halt, never a "not lowered" text.
+    fake_clock(monkeypatch)
+    profile = _ti2_turning(
+        turret_turn_z_um=None, stop_refused_by=["focus"], max_z_segment_um=100.0
+    )
+    with ti2(profile, core=_ti2_at(4297.5)) as (core, microscope):
+        real = core.setPosition
+
+        def halting(label: str, z_um: float) -> None:
+            real(label, z_um)
+            microscope._executor.halt()
+
+        core.setPosition = halting  # type: ignore[method-assign]
+        with pytest.raises(MicroscopeHaltedError):
+            drive.set_objective(
+                microscope,
+                TI2_FORTY,
+                confirm=True,
+                ceiling=TurnCeiling(3995.0, TI2_TEN),
+            )
+        del core.setPosition
+        microscope.resume()
+
+
+def test_z_not_brought_back_still_names_the_autofocus_offset_the_stand_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The operator is told to focus up; the offset PFS now holds is the 40x's.
+    fake_clock(monkeypatch)
+    core = _ti2_at(4195.0, -600.0)
+    core.set_offset_on_turn(TI2_FORTY, 17794.0, device="PFSOffset")
+    with ti2(_ti2_turning(), core=core) as (_, microscope):
+        result = drive.set_objective(microscope, TI2_FORTY, confirm=True)
+        assert result.reached is False
+        assert result.text.startswith(f"turned to {TI2_FORTY!r}; Z was lowered")
+        assert "; the autofocus offset went from " in result.text

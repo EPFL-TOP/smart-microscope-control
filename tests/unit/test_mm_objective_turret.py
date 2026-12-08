@@ -9,6 +9,7 @@ switches it off first and leaves it off (FM-88); a turn needs
 from __future__ import annotations
 
 import logging
+import pickle
 import re
 import weakref
 from typing import TYPE_CHECKING, cast
@@ -16,6 +17,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 from test_mm_channels import (
     JOIN_S,
+    REPO,
     Thread,
     fake_clock,
     lock_held_by_a_snap,
@@ -33,9 +35,16 @@ from smc.hardware.errors import (
     HardwareError,
     MicroscopeHaltedError,
     MotionInProgressError,
+    MotionStoppedError,
     SafetyRefusedError,
+    TurnZNotRestoredError,
 )
-from smc.hardware.profile import CameraSection, ObjectivesSection, Profile
+from smc.hardware.profile import (
+    CameraSection,
+    CondenserSection,
+    ObjectivesSection,
+    Profile,
+)
 from smc.hardware.safety import POLL_INTERVAL_S
 from smc.testing import FakeCore
 
@@ -873,3 +882,846 @@ def test_a_zstage_lookup_that_raises_comes_before_the_switch_off() -> None:
         assert core.log == []
         assert core.isContinuousFocusEnabled() is True
         assert core.getStateLabel("Nosepiece") == TEN
+
+
+# --- the condenser follows the objective (m2 §14.5, #628) -------------------------
+
+TURN_N2 = "setStateLabel('CondenserTurret', '7-N2')"
+TURN_PH1 = "setStateLabel('CondenserTurret', '2-Ph1')"
+
+
+def _mapped(for_objective: dict[str, str] | None = None) -> Profile:
+    """The layout's profile with a condenser map; default: the Ti2-E's (session 6)."""
+    return ti2_profile().model_copy(
+        update={
+            "condenser": CondenserSection(
+                for_objective=(
+                    {TEN: "2-Ph1", FORTY: "7-N2"}
+                    if for_objective is None
+                    else for_objective
+                ),
+                measured="2026-11-24, session 6 (#620, F13)",
+            )
+        }
+    )
+
+
+def _count_condenser_reads(core: FakeCore) -> list[str]:
+    """Count the condenser's label reads from now on; the caller ``del``s the hook."""
+    reads: list[str] = []
+    real = core.getStateLabel
+
+    def counted(label: str) -> str:
+        if label == "CondenserTurret":
+            reads.append(label)
+        return real(label)
+
+    core.getStateLabel = counted  # type: ignore[method-assign]
+    return reads
+
+
+def test_a_turn_sets_the_condenser_the_profile_names_after_z_is_still(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with ti2(_mapped()) as (core, microscope):
+        core.enableContinuousFocus(True)
+        core.log.clear()
+        with caplog.at_level(logging.INFO):
+            assert microscope.require(ObjectiveTurret).select(FORTY, confirm=True) == (
+                FORTY
+            )
+        # The autofocus off, the turn, then the condenser: never before the turn.
+        assert core.log == [OFF, TURN_40, TURN_N2]
+        assert core.getStateLabel("CondenserTurret") == "7-N2"
+        z_line = caplog.messages.index(
+            f"objective_turret: turned to {FORTY!r}; Z is 0.00 µm, as before"
+        )
+        assert caplog.messages.index("condenser: select 7-N2") > z_line
+        # One compound: nothing else could come between the turn and the condenser.
+        assert microscope.state().condenser == "7-N2"
+        assert microscope.require(ObjectiveTurret).select(TEN, confirm=True) == TEN
+        assert core.log[-2:] == [
+            "setStateLabel('Nosepiece', '2-Plan Fluor 10x')",
+            TURN_PH1,
+        ]
+
+
+def test_a_turn_to_the_objective_in_place_still_sets_its_condenser(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # D7: the call asks for "the 10x", and its condenser is part of it.
+    with ti2(_mapped()) as (core, microscope):
+        with caplog.at_level(logging.INFO):
+            assert microscope.require(ObjectiveTurret).select(TEN, confirm=True) == TEN
+        assert core.log == [TURN_PH1]
+        already = caplog.messages.index(f"objective_turret: already at {TEN}")
+        assert caplog.messages.index("condenser: select 2-Ph1") > already
+        core.log.clear()
+        # And a second time, the condenser's own select sends nothing either.
+        microscope.require(ObjectiveTurret).select(TEN, confirm=True)
+        assert core.log == []
+
+
+def test_a_position_the_condenser_lacks_refuses_the_turn_before_anything_is_sent() -> (
+    None
+):
+    # D5: a typo in the profile must not leave the 40x under the wrong module.
+    with ti2(_mapped({TEN: "2-Ph1", FORTY: "8-DIC"})) as (core, microscope):
+        core.enableContinuousFocus(True)
+        core.log.clear()
+        message = (
+            f"the profile's [condenser] for_objective gives {FORTY!r} the position "
+            "'8-DIC', which condenser 'CondenserTurret' does not have; its labels "
+            "are: '1-OPEN', '2-Ph1', '3-', '4-', '5-', '6-Shutter', '7-N2'"
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        assert core.log == []
+        assert core.isContinuousFocusEnabled() is True
+        assert core.getStateLabel("Nosepiece") == TEN
+        # The 10x's own position is there: a turn to it goes on.
+        assert microscope.require(ObjectiveTurret).select(TEN, confirm=True) == TEN
+
+
+def test_an_objective_the_map_does_not_name_leaves_the_condenser_and_says_so(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with ti2(_mapped()) as (core, microscope):
+        with caplog.at_level(logging.INFO):
+            assert (
+                microscope.require(ObjectiveTurret).select(FOUR, confirm=True) == FOUR
+            )
+        assert core.log == [f"setStateLabel('Nosepiece', {FOUR!r})"]
+        assert core.getStateLabel("CondenserTurret") == "1-OPEN"
+        assert caplog.messages[-1] == (
+            "condenser: the profile's [condenser] for_objective names no position for "
+            f"{FOUR!r}; it stays where it is"
+        )
+
+
+def test_without_a_condenser_map_a_turn_sends_and_logs_what_it_did_before(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # D8: the layout has a condenser; a profile with no map reads nothing more
+    # from it, sends nothing more and logs nothing more.
+    with ti2() as (core, microscope):
+        turret = microscope.require(ObjectiveTurret)
+        reads = _count_condenser_reads(core)
+        with caplog.at_level(logging.DEBUG):
+            assert turret.select(FORTY, confirm=True) == FORTY
+            assert turret.select(FORTY, confirm=True) == FORTY
+        del core.getStateLabel
+        assert core.log == [TURN_40]
+        assert reads == []
+        assert [m for m in caplog.messages if "condenser" in m] == []
+
+
+def test_a_turret_that_does_not_reach_its_label_leaves_the_condenser(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # D6: the condenser follows the objective read back, never the label asked.
+    monkeypatch.setattr(mm, "FRESH_READ_WINDOW_S", 0.05)
+    with ti2(_mapped()) as (core, microscope):
+        real = core.setStateLabel
+
+        def nosepiece_ignored(label: str, text: str) -> None:
+            if label == "Nosepiece":
+                core.log.append(f"setStateLabel({label!r}, {text!r})")
+                return
+            real(label, text)
+
+        core.setStateLabel = nosepiece_ignored  # type: ignore[method-assign]
+        with caplog.at_level(logging.WARNING):
+            landed = microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        del core.setStateLabel
+        assert landed == TEN
+        assert core.log == [TURN_40]
+        assert core.getStateLabel("CondenserTurret") == "1-OPEN"
+        assert caplog.messages[-1] == (
+            f"condenser: not set: the objective reads {TEN!r}, not {FORTY!r}"
+        )
+
+
+def test_a_condenser_fault_after_the_turn_says_the_objective_turned_and_raises(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with ti2(_mapped()) as (core, microscope):
+        real = core.setStateLabel
+
+        def condenser_jammed(label: str, text: str) -> None:
+            if label == "CondenserTurret":
+                raise RuntimeError("CondenserTurret: jammed")
+            real(label, text)
+
+        core.setStateLabel = condenser_jammed  # type: ignore[method-assign]
+        with caplog.at_level(logging.WARNING), pytest.raises(HardwareError) as failed:
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        del core.setStateLabel
+        cause = (
+            "condenser: setStateLabel('CondenserTurret', '7-N2') failed "
+            "(CondenserTurret: jammed); check the device: power, cable, another "
+            "program holding it"
+        )
+        # The exception reaches the caller unchanged, after the line.
+        assert str(failed.value) == cause
+        assert core.getStateLabel("Nosepiece") == FORTY
+        assert caplog.messages == [
+            # The executor's own line for a motion that raised.
+            "condenser CondenserTurret: gave up after HardwareError; it cannot be "
+            "stopped from smc",
+            f"objective_turret: turned to {FORTY!r}; the condenser did not follow to "
+            f"'7-N2' ({cause})",
+        ]
+        # FM-98: the line keeps the text; a record holding the exception would
+        # hold its traceback, and the core with it.
+        assert not [
+            arg
+            for record in caplog.records
+            for arg in (record.args if isinstance(record.args, tuple) else ())
+            if isinstance(arg, BaseException)
+        ]
+
+
+def test_dry_run_turns_neither_the_objective_nor_the_condenser(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with ti2(_mapped(), dry_run=True) as (core, microscope):
+        with caplog.at_level(logging.INFO):
+            assert microscope.require(ObjectiveTurret).select(FORTY, confirm=True) == (
+                FORTY
+            )
+        assert core.log == []
+        assert core.getStateLabel("Nosepiece") == TEN
+        assert core.getStateLabel("CondenserTurret") == "1-OPEN"
+        dry = [m for m in caplog.messages if m.startswith("[dry-run]")]
+        assert dry == [
+            f"[dry-run] objective_turret: select {FORTY}",
+            "[dry-run] condenser: select 7-N2",
+        ]
+
+
+def test_a_condenser_map_with_no_condenser_warns_once_when_the_facade_is_built(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # D8: the demo has no condenser; the turn goes on without it.
+    profile = Profile.demo().model_copy(
+        update={
+            "condenser": CondenserSection(
+                for_objective={"Nikon 40X Plan Fluor ELWD": "7-N2"}, measured="test"
+            )
+        }
+    )
+    core = FakeCore.demo_like()
+    with caplog.at_level(logging.WARNING):
+        microscope = Microscope.from_core(cast("CMMCorePlus", core), profile)
+    try:
+        assert caplog.messages == [
+            "profile 'demo' maps objectives to condenser positions ([condenser] "
+            "for_objective), but no device fills the condenser role: the condenser "
+            "will not follow the objective; name it in [roles.assign] condenser"
+        ]
+        caplog.clear()
+        core.log.clear()
+        with caplog.at_level(logging.WARNING):
+            microscope.require(ObjectiveTurret).select(
+                "Nikon 40X Plan Fluor ELWD", confirm=True
+            )
+        assert caplog.messages == []
+        assert core.log == ["setStateLabel('Objective', 'Nikon 40X Plan Fluor ELWD')"]
+        assert microscope.state().condenser is None
+    finally:
+        microscope.close()
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        Microscope.from_core(
+            cast("CMMCorePlus", FakeCore.demo_like()), Profile.demo()
+        ).close()
+    assert caplog.messages == []
+
+
+def test_state_reads_the_condenser_and_lists_a_failed_read() -> None:
+    with ti2() as (core, microscope):
+        assert microscope.state().condenser == "1-OPEN"
+        core.failing["CondenserTurret"] = RuntimeError("no answer")
+        state = microscope.state()
+        core.failing.clear()
+        assert state.condenser is None
+        assert [e for e in state.errors if e.startswith("condenser: ")] == [
+            "condenser: HardwareError: condenser: getStateLabel('CondenserTurret') "
+            "failed (no answer); check the device: power, cable, another program "
+            "holding it"
+        ]
+        assert state.objective == TEN
+
+
+def test_a_turn_that_fails_never_sets_the_condenser() -> None:
+    # FM-88: the condenser follows a turn that returned; under the old
+    # objective after a fault, a halt or a timeout, it must not turn.
+    with ti2(_mapped()) as (core, microscope):
+        turret = microscope.require(ObjectiveTurret)
+        core.failing["Nosepiece"] = RuntimeError("Nosepiece: jammed")
+        with pytest.raises(HardwareError):
+            turret.select(FORTY, confirm=True)
+        core.failing.clear()
+        assert not [line for line in core.log if "CondenserTurret" in line]
+        assert core.getStateLabel("CondenserTurret") == "1-OPEN"
+    with ti2(_mapped()) as (core, microscope):
+        turret = microscope.require(ObjectiveTurret)
+        microscope.stop()
+        with pytest.raises(MicroscopeHaltedError):
+            turret.select(FORTY, confirm=True)
+        assert not [line for line in core.log if "CondenserTurret" in line]
+        microscope.resume()
+    profile = _mapped().model_copy(
+        update={"micromanager": ti2_profile(device_timeout_ms=100).micromanager}
+    )
+    with ti2(profile) as (core, microscope):
+        core.busy_devices.add("Nosepiece")
+        with pytest.raises(DeviceTimeoutError):
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        assert core.log == [TURN_40]
+        assert core.getStateLabel("CondenserTurret") == "1-OPEN"
+        microscope.resume()
+        core.busy_devices.clear()
+
+
+def test_a_condenser_that_times_out_after_the_turn_reaches_the_caller(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    profile = _mapped().model_copy(
+        update={"micromanager": ti2_profile(device_timeout_ms=100).micromanager}
+    )
+    with ti2(profile) as (core, microscope):
+        core.busy_devices.add("CondenserTurret")
+        with caplog.at_level(logging.WARNING), pytest.raises(DeviceTimeoutError):
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        assert core.log == [TURN_40, TURN_N2]
+        assert core.getStateLabel("Nosepiece") == FORTY
+        assert caplog.messages[-1].startswith(
+            f"objective_turret: turned to {FORTY!r}; the condenser did not follow to "
+            "'7-N2' (condenser CondenserTurret is still busy after 0.1 s; "
+        )
+        assert microscope.state().moving == ("condenser CondenserTurret",)
+        microscope.resume()
+        core.busy_devices.clear()
+
+
+def test_a_condenser_that_cannot_be_read_refuses_the_turn_and_says_so() -> None:
+    with ti2(_mapped()) as (core, microscope):
+        core.failing["CondenserTurret"] = RuntimeError("no answer")
+        with pytest.raises(HardwareError) as failed:
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        core.failing.clear()
+        assert str(failed.value) == (
+            f"objective_turret: not turned to {FORTY!r}: the condenser's positions "
+            "could not be read (condenser: getStateLabels('CondenserTurret') failed "
+            "(no answer); check the device: power, cable, another program holding "
+            "it); nothing was sent"
+        )
+        assert core.log == []
+        assert core.getStateLabel("Nosepiece") == TEN
+
+
+def test_the_shipped_ti2_map_follows_the_10x_and_the_40x() -> None:
+    # The profile's own map over the Ti2-E's layout, so a typo in a label of
+    # nikon-ti2.toml refuses the turn here (D5), not at the stand.
+    shipped = Profile.load(REPO / "profiles" / "nikon-ti2.toml")
+    profile = ti2_profile().model_copy(update={"condenser": shipped.condenser})
+    with ti2(profile) as (core, microscope):
+        turret = microscope.require(ObjectiveTurret)
+        assert turret.select(FORTY, confirm=True) == FORTY
+        assert core.getStateLabel("CondenserTurret") == "7-N2"
+        assert turret.select(TEN, confirm=True) == TEN
+        assert core.getStateLabel("CondenserTurret") == "2-Ph1"
+        assert turret.select(FOUR, confirm=True) == FOUR  # not named: left
+        assert core.getStateLabel("CondenserTurret") == "2-Ph1"
+
+
+def test_a_facade_dropped_after_a_condenser_follow_frees_its_core(
+    no_cyclic_gc: None,
+) -> None:
+    # FM-92: the follow, its nested compound and its failure line hold no
+    # reference that keeps the facade or the core alive, done or failed.
+    profile = _mapped().model_copy(
+        update={"micromanager": ti2_profile(device_timeout_ms=100).micromanager}
+    )
+    for condenser_stuck in (False, True):
+        core = ti2_core()
+        if condenser_stuck:
+            core.busy_devices.add("CondenserTurret")
+        microscope = Microscope.from_core(cast("CMMCorePlus", core), profile)
+        try:
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        except DeviceTimeoutError:
+            assert condenser_stuck
+        alive = (weakref.ref(microscope), weakref.ref(core))
+        del microscope, core
+        assert [ref() is None for ref in alive] == [True, True]
+
+
+# --- Z lowered for a turn, and brought back by the stand's step (m2 §15, #776) ----
+
+LOWER = f"setPosition('ZDrive', {3700.0!r})"
+#: The Ti2-E's own keys (nikon-ti2.toml): Z falls away from the sample, 3700 µm
+#: is the height, inside the soft limits.
+TURN_Z = {
+    "z_away_from_sample": "decreasing",
+    "turret_turn_z_um": 3700.0,
+    "z_soft_limits_um": [10.0, 4350.0],
+}
+
+
+def _lowering(**safety: object) -> Profile:
+    """The layout's profile with the Ti2-E's height, bounded settle, ``safety`` over it."""
+    return ti2_profile(safety={**TURN_Z, **safety}, device_timeout_ms=2000)
+
+
+def _from(z_um: float, label: str = FORTY, delta_um: float = -47.5) -> FakeCore:
+    """The layout at ``z_um`` whose turn to ``label`` moves Z by ``delta_um`` (session 7)."""
+    core = ti2_core()
+    core.setPosition("ZDrive", z_um)
+    core.move_z_on_turn(label, delta_um)
+    return core
+
+
+def _set_z(z_um: float) -> str:
+    return f"setPosition('ZDrive', {z_um!r})"
+
+
+def test_a_turn_lowers_z_then_turns_then_brings_z_back_by_the_stands_step(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The issue's FakeCore test: Z down, then the turret, then Z to the Z before
+    # plus the stand's own step (-47.5 µm from the 10x to the 40x, session 7).
+    fake_clock(monkeypatch)
+    with ti2(_lowering(), core=_from(4195.0)) as (core, microscope):
+        with caplog.at_level(logging.INFO):
+            landed = microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        assert landed == FORTY
+        assert core.log == [LOWER, TURN_40, _set_z(4147.5)]
+        assert core.getPosition("ZDrive") == pytest.approx(4147.5)
+        assert [r.getMessage() for r in caplog.records if r.name == mm.__name__] == [
+            "objective_turret: Z lowered from 4195.00 to 3700.00 µm before the turn "
+            "([safety] turret_turn_z_um)",
+            f"objective_turret: turned to {FORTY!r}; the stand moved Z from 3700.00 µm "
+            "to 3652.50 µm (-47.50 µm)",
+            "objective_turret: Z brought back to 4147.50 µm: 4195.00 µm before the turn "
+            "plus the stand's own step of -47.50 µm",
+        ]
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+def test_a_turn_in_segments_turns_between_the_last_segment_down_and_the_first_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The Ti2-E refuses its Z stop, so both moves are cut into segments of 100 µm
+    # (m2 §15.1, measured on this layout): the turn comes after the last one down.
+    fake_clock(monkeypatch)
+    profile = _lowering(stop_refused_by=["focus"], max_z_segment_um=100.0)
+    with ti2(profile, core=_from(4195.0)) as (core, microscope):
+        assert microscope.require(ObjectiveTurret).select(FORTY, confirm=True) == FORTY
+        assert core.log == [
+            *(_set_z(z) for z in (4096.0, 3997.0, 3898.0, 3799.0, 3700.0)),
+            TURN_40,
+            *(_set_z(z) for z in (3751.5, 3850.5, 3949.5, 4048.5, 4147.5)),
+        ]
+
+
+@pytest.mark.parametrize("z_um", [3000.0, 3700.0], ids=["under", "at"])
+def test_a_turn_from_at_or_under_the_height_does_not_move_z(
+    z_um: float, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # D2: a turn never moves Z toward the sample before the turret swings, and the
+    # move back runs only after a lowering: this is the turn of before.
+    fake_clock(monkeypatch)
+    with ti2(_lowering(), core=_from(z_um)) as (core, microscope):
+        with caplog.at_level(logging.INFO):
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        assert core.log == [TURN_40]
+        assert core.getPosition("ZDrive") == pytest.approx(z_um - 47.5)
+        assert [m for m in caplog.messages if "lowered" in m or "brought" in m] == []
+
+
+def test_an_increasing_stand_lowers_z_by_raising_its_reading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # On a stand whose Z grows away from the sample, "nearer the sample" is under
+    # the height: the profile's direction decides, not the sign of a number.
+    fake_clock(monkeypatch)
+    profile = _lowering(z_away_from_sample="increasing")
+    with ti2(profile, core=_from(3000.0, delta_um=5.0)) as (core, microscope):
+        microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        assert core.log == [LOWER, TURN_40, _set_z(3005.0)]
+
+
+def test_z_is_not_brought_back_when_the_turret_reads_another_label(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(mm, "FRESH_READ_WINDOW_S", 0.05)
+    with ti2(_lowering(), core=_from(4195.0)) as (core, microscope):
+        real = core.setStateLabel
+
+        def nosepiece_ignored(label: str, text: str) -> None:
+            if label == "Nosepiece":
+                core.log.append(f"setStateLabel({label!r}, {text!r})")
+                return
+            real(label, text)
+
+        core.setStateLabel = nosepiece_ignored  # type: ignore[method-assign]
+        with caplog.at_level(logging.WARNING):
+            landed = microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        del core.setStateLabel
+        assert landed == TEN
+        assert core.log == [LOWER, TURN_40]
+        assert caplog.messages[-1] == (
+            f"objective_turret: Z is left at 3700.00 µm, where the turn left it: the "
+            f"objective reads {TEN!r}, not {FORTY!r}"
+        )
+
+
+def _not_restored(reason: str, where: str) -> str:
+    return (
+        f"objective_turret: turned to {FORTY!r}; Z was lowered to 3700.00 µm for the "
+        f"turn and not brought back ({reason}): {where}, away from the sample; focus "
+        f"up from there"
+    )
+
+
+def test_z_unread_after_the_turn_leaves_z_low_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_clock(monkeypatch)
+    with ti2(_lowering(), core=_from(4195.0)) as (core, microscope):
+        real = core.getPosition
+
+        def blind_after_the_turn(label: str | None = None) -> float:
+            if core.getStateLabel("Nosepiece") == FORTY:
+                raise RuntimeError("ZDrive: no answer")
+            return real(label)
+
+        core.getPosition = blind_after_the_turn  # type: ignore[method-assign]
+        with pytest.raises(TurnZNotRestoredError) as kept_low:
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        del core.getPosition
+        assert str(kept_low.value) == _not_restored(
+            "Z could not be read once still after the turn", "Z could not be read"
+        )
+        assert (kept_low.value.objective, kept_low.value.z_um) == (FORTY, None)
+        assert core.log == [LOWER, TURN_40]
+        assert core.getPosition("ZDrive") == pytest.approx(3652.5)
+
+
+def test_a_step_over_500_um_is_not_restored(monkeypatch: pytest.MonkeyPatch) -> None:
+    # D3's bound: a step larger than an objective's is a read of the stand's escape
+    # or another fault (FM-195), not a step to apply toward the sample.
+    fake_clock(monkeypatch)
+    with ti2(_lowering(), core=_from(4195.0, delta_um=-600.0)) as (core, microscope):
+        with pytest.raises(TurnZNotRestoredError) as kept_low:
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        assert str(kept_low.value) == _not_restored(
+            "the stand moved Z by -600.00 µm on the turn, more than an objective's "
+            "step (500 µm)",
+            "Z reads 3100.00 µm",
+        )
+        assert (kept_low.value.objective, kept_low.value.z_um) == (FORTY, 3100.0)
+        assert core.log == [LOWER, TURN_40]
+
+
+def test_a_step_of_exactly_500_um_is_restored(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The bound is the profile's own for an objective's offset (MAX_Z_OFFSET_UM),
+    # inclusive as it is there.
+    fake_clock(monkeypatch)
+    with ti2(_lowering(), core=_from(4195.0, delta_um=-500.0)) as (core, microscope):
+        microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        assert core.log == [LOWER, TURN_40, _set_z(3695.0)]
+
+
+def test_a_refused_move_back_leaves_z_low(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The target 4180 + 47.5 lies over the top of the soft limits: the facade
+    # refuses it, as it would any move, and Z is left where the turn left it.
+    fake_clock(monkeypatch)
+    profile = _lowering(z_soft_limits_um=[10.0, 4200.0])
+    core = _from(4180.0, label=FOUR, delta_um=47.5)
+    with ti2(profile, core=core) as (_, microscope):
+        with pytest.raises(SafetyRefusedError) as refused:
+            microscope.require(ZStage).move_to_um(4227.5)
+        with pytest.raises(TurnZNotRestoredError) as kept_low:
+            microscope.require(ObjectiveTurret).select(FOUR, confirm=True)
+        assert str(kept_low.value) == (
+            f"objective_turret: turned to {FOUR!r}; Z was lowered to 3700.00 µm for the "
+            f"turn and not brought back (the move to 4227.50 µm failed: "
+            f"{refused.value}): Z reads 3747.50 µm, away from the sample; focus up "
+            f"from there"
+        )
+        assert (kept_low.value.objective, kept_low.value.z_um) == (FOUR, 3747.5)
+        assert core.log == [LOWER, f"setStateLabel('Nosepiece', {FOUR!r})"]
+        assert kept_low.value.__context__ is None  # raised outside the handler
+        assert kept_low.value.__cause__ is None
+
+
+def test_an_unread_z_with_a_height_set_refuses_the_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # D6: whether Z lies above the height is not known, and a move "down" to it
+    # could be a rise.
+    fake_clock(monkeypatch)
+    with ti2(_lowering(), core=_from(4195.0)) as (core, microscope):
+        core.failing["ZDrive"] = RuntimeError("ZDrive: no answer")
+        with pytest.raises(HardwareError) as refused:
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        core.failing.clear()
+        assert str(refused.value) == (
+            f"objective_turret: not turned to {FORTY!r}: Z could not be read before "
+            "the turn, and the profile's [safety] turret_turn_z_um lowers it to "
+            "3700.00 µm first; nothing turned"
+        )
+        assert core.log == []
+        assert core.getStateLabel("Nosepiece") == TEN
+
+
+def test_a_z_that_reads_no_number_refuses_the_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A NaN compares false both ways: read as "at the height", it would turn at
+    # whatever Z the stand stands at.
+    fake_clock(monkeypatch)
+    with ti2(_lowering(), core=_from(4195.0)) as (core, microscope):
+        core.getPosition = lambda label=None: float("nan")  # type: ignore[method-assign]
+        with pytest.raises(HardwareError, match=r"Z could not be read before the turn"):
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        del core.getPosition
+        assert core.log == []
+
+
+def test_a_failed_lowering_turns_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_clock(monkeypatch)
+    with ti2(_lowering(), core=_from(4195.0)) as (core, microscope):
+        real = core.setPosition
+
+        def jammed(*args: object) -> None:
+            raise RuntimeError("ZDrive: jammed")
+
+        core.setPosition = jammed  # type: ignore[method-assign]
+        with pytest.raises(HardwareError) as failed:
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        del core.setPosition
+        assert core.setPosition == real
+        message = str(failed.value)
+        assert message.startswith(
+            f"objective_turret: not turned to {FORTY!r}: Z could not be lowered to "
+            "3700.00 µm first (focus: setPosition('ZDrive', 3700.0) failed (ZDrive: "
+            "jammed)"
+        )
+        assert message.endswith("; nothing turned")
+        assert type(failed.value) is HardwareError
+        assert failed.value.__context__ is None  # raised outside the handler (FM-98)
+        assert core.getStateLabel("Nosepiece") == TEN
+        assert TURN_40 not in core.log
+
+
+def test_a_halt_during_the_lowering_passes_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # FM-64: the halt is the caller's to see as a halt, not as "could not be
+    # lowered"; the turret does not turn.
+    fake_clock(monkeypatch)
+    profile = _lowering(stop_refused_by=["focus"], max_z_segment_um=100.0)
+    with ti2(profile, core=_from(4195.0)) as (core, microscope):
+        real = core.setPosition
+
+        def halting(label: str, z_um: float) -> None:
+            real(label, z_um)
+            microscope._executor.halt()
+
+        core.setPosition = halting  # type: ignore[method-assign]
+        with pytest.raises(MicroscopeHaltedError):
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        del core.setPosition
+        assert core.getStateLabel("Nosepiece") == TEN
+        assert TURN_40 not in core.log
+        microscope.resume()
+
+
+def test_dry_run_logs_the_lowering_and_sends_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with ti2(_lowering(), core=_from(4195.0), dry_run=True) as (core, microscope):
+        calls = _count_positions(core)
+        with caplog.at_level(logging.INFO):
+            assert microscope.require(ObjectiveTurret).select(FORTY, confirm=True) == (
+                FORTY
+            )
+        del core.getPosition
+        assert core.log == []
+        assert calls == []  # nothing turns, so Z is not read around it
+        assert [m for m in caplog.messages if m.startswith("[dry-run]")] == [
+            "[dry-run] objective_turret: would lower Z to 3700.00 µm before the turn "
+            "where it lies nearer the sample, and bring it back by the stand's own "
+            "step after it",
+            f"[dry-run] objective_turret: select {FORTY}",
+        ]
+
+
+def _lowering_mapped() -> Profile:
+    return _lowering().model_copy(update={"condenser": _mapped().condenser})
+
+
+def test_z_goes_back_after_the_condenser_follows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_clock(monkeypatch)
+    with ti2(_lowering_mapped(), core=_from(4195.0)) as (core, microscope):
+        microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        assert core.log == [LOWER, TURN_40, TURN_N2, _set_z(4147.5)]
+
+
+def test_a_condenser_that_raises_leaves_z_low(monkeypatch: pytest.MonkeyPatch) -> None:
+    # D4: a restore never runs after a failure (FM-88).
+    fake_clock(monkeypatch)
+    with ti2(_lowering_mapped(), core=_from(4195.0)) as (core, microscope):
+        real = core.setStateLabel
+
+        def condenser_jammed(label: str, text: str) -> None:
+            if label == "CondenserTurret":
+                raise RuntimeError("CondenserTurret: jammed")
+            real(label, text)
+
+        core.setStateLabel = condenser_jammed  # type: ignore[method-assign]
+        with pytest.raises(HardwareError, match=r"^condenser: setStateLabel"):
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        del core.setStateLabel
+        assert core.log == [LOWER, TURN_40]
+        assert core.getPosition("ZDrive") == pytest.approx(3652.5)
+
+
+def test_turn_z_not_restored_error_pickles_with_its_attributes() -> None:
+    # A worker process hands the error back by pickle; its keywords must survive.
+    error = TurnZNotRestoredError("text", objective=FORTY, z_um=3652.5)
+    copy = pickle.loads(pickle.dumps(error))
+    assert (str(copy), copy.objective, copy.z_um) == ("text", FORTY, 3652.5)
+
+
+def _left_low(cause: str) -> str:
+    return (
+        "objective_turret: Z was lowered to 3700.00 µm for the turn and is left low, "
+        f"away from the sample ({cause}); focus up from there"
+    )
+
+
+def test_a_turn_that_fails_after_the_lowering_leaves_z_low_and_says_so(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # FM-88: no restore after a failure; the WARNING is where the operator learns
+    # that Z is 500 µm under the sample (adversarial review of #776).
+    fake_clock(monkeypatch)
+    with ti2(_lowering(), core=_from(4195.0)) as (core, microscope):
+
+        def jammed(label: str, text: str) -> None:
+            raise RuntimeError("Nosepiece: jammed")
+
+        core.setStateLabel = jammed  # type: ignore[method-assign]
+        with caplog.at_level(logging.WARNING), pytest.raises(HardwareError) as failed:
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        del core.setStateLabel
+        assert [m for m in core.log if m.startswith("setPosition")] == [LOWER]
+        assert core.getPosition("ZDrive") == pytest.approx(3700.0)
+        assert caplog.messages[-1] == _left_low(str(failed.value))
+
+
+def test_a_step_over_500_um_toward_the_sample_is_not_restored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The side of D3's bound that matters: from 3750 µm the target 4350 µm lies
+    # inside the soft limits, so only the bound refuses a step of +600 µm.
+    fake_clock(monkeypatch)
+    with ti2(_lowering(), core=_from(3750.0, delta_um=600.0)) as (core, microscope):
+        with pytest.raises(TurnZNotRestoredError) as kept_low:
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        assert str(kept_low.value) == _not_restored(
+            "the stand moved Z by +600.00 µm on the turn, more than an objective's "
+            "step (500 µm)",
+            "Z reads 4300.00 µm",
+        )
+        assert core.log == [LOWER, TURN_40]
+
+
+def _stopping_z(
+    core: FakeCore, microscope: Microscope, *, after_the_turn: bool
+) -> None:
+    """Make the first Z segment sent (before or after the turn) press the Z stop."""
+    real = core.setPosition
+    pressed: list[bool] = []
+
+    def stopping(label: str, z_um: float) -> None:
+        real(label, z_um)
+        if not pressed and (TURN_40 in core.log) == after_the_turn:
+            pressed.append(True)
+            microscope.require(ZStage).stop()
+
+    core.setPosition = stopping  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize("after_the_turn", [False, True], ids=["lowering", "back"])
+def test_a_z_stop_during_the_lowering_or_the_move_back_passes_unchanged(
+    after_the_turn: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-64: a plugin that ends its loop on MotionStoppedError must see one, not
+    # "could not be lowered" nor TurnZNotRestoredError.
+    fake_clock(monkeypatch)
+    profile = _lowering(stop_refused_by=["focus"], max_z_segment_um=100.0)
+    with ti2(profile, core=_from(4195.0)) as (core, microscope):
+        _stopping_z(core, microscope, after_the_turn=after_the_turn)
+        with pytest.raises(MotionStoppedError):
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        del core.setPosition
+        assert (TURN_40 in core.log) is after_the_turn
+
+
+def test_a_halt_during_the_settle_after_a_lowering_passes_as_a_halt(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The settle gives up on a halt and reads nothing more: that is a halt
+    # (FM-64), not "Z could not be read" (adversarial review of #776).
+    fake_clock(monkeypatch)
+    with ti2(_lowering(), core=_from(4195.0)) as (core, microscope):
+        real = core.getPosition
+        pressed: list[bool] = []
+
+        def halting(label: str | None = None) -> float:
+            if not pressed and core.getStateLabel("Nosepiece") == FORTY:
+                pressed.append(True)
+                microscope.stop()
+            return real(label)
+
+        core.getPosition = halting  # type: ignore[method-assign]
+        with caplog.at_level(logging.WARNING), pytest.raises(MicroscopeHaltedError):
+            microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        del core.getPosition
+        assert [m for m in core.log if m.startswith("setPosition")] == [LOWER]
+        assert caplog.messages[-1].startswith(
+            "objective_turret: Z was lowered to 3700.00 µm for the turn and is left low"
+        )
+        microscope.resume()
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry-run"])
+def test_a_height_on_a_stand_with_no_focus_drive_turns_and_says_the_guard_cannot_run(
+    dry_run: bool, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    with ti2(_lowering(), core=_from(4195.0), dry_run=dry_run) as (core, microscope):
+        real = microscope._lookup
+
+        def lookup(capability: type) -> object | None:
+            return None if capability is ZStage else real(capability)
+
+        monkeypatch.setattr(microscope, "_lookup", lookup)
+        with caplog.at_level(logging.INFO):
+            assert (
+                microscope.require(ObjectiveTurret).select(FORTY, confirm=True) == FORTY
+            )
+        assert core.log == ([] if dry_run else [TURN_40])
+        assert (
+            "objective_turret: the profile's [safety] turret_turn_z_um is set, but the "
+            "stand has no focus drive: Z is not lowered for the turn"
+        ) in caplog.messages
+        assert [m for m in caplog.messages if "would lower" in m] == []

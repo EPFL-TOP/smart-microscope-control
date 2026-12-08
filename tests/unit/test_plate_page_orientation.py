@@ -32,6 +32,7 @@ from smc.run import ReadRecord, RunDocument, StageRecord, StageStatus, write_sta
 from smc.testing import FakeCore
 from smc.ui.controller import NOT_CONNECTED, PAGE_PARAMS, PlatePage, PlateView
 from smc.ui.guide import SELECTION_KEPT_ITS_NAMES
+from smc.ui.plate_drawing import MapFlips
 
 T0 = datetime(2026, 11, 11, 9, 0, tzinfo=timezone.utc)
 HOLDER_CENTRE = (400.0, -325.0)
@@ -722,6 +723,304 @@ def test_a_second_tab_draws_the_new_orientation(
         assert refreshed == 1
         assert second.orientation_select.value == "turned-180"
         assert second.figure.title.text != before
-        assert "declared turned 180" in second.figure.title.text
+        # The map faces the operator (the demo's `+Y`/`+X`): the title says the corner.
+        assert second.figure.title.text.endswith("declared A1 at the front right")
     finally:
         page.close()
+
+
+@pytest.mark.usefixtures("handler_failures")
+def test_a_second_tab_draws_the_same_flips(stand_on: Any, run_doc: Path) -> None:
+    # FM-151: the flips come from the controller's view, never from a tab's own state, so
+    # a tab opened later draws the map as the first one does (the Ti2-E's pair here).
+    from smc.ui.plate_page import PlatePageView
+
+    page = _page(stand_on(back="-Y", right="-X"), run_doc)
+    try:
+        page.choose_plate("96-well")
+        first = PlatePageView(page)
+        first.refresh()
+        second = PlatePageView(page)
+        second.refresh()
+        for tab in (first, second):
+            assert tab.figure.x_range.flipped is True
+            assert tab.figure.y_range.flipped is True
+            assert tab.orientation_select.value == "turned-180"
+            assert list(tab.orientation_select.options) == [
+                "A1 at the back left",
+                "A1 at the front right",
+            ]
+    finally:
+        page.close()
+
+
+# --- the page starts on the usual pose, and the map says whether it faces the operator (§26) --
+
+#: The four signed pairs and the rest of §26.2 D2's table: (back, right) -> the flips.
+FLIPS_OF = {
+    ("+Y", "+X"): MapFlips(x=False, y=False),
+    ("-Y", "-X"): MapFlips(x=True, y=True),
+    ("+Y", "-X"): MapFlips(x=True, y=False),
+    ("-Y", "+X"): MapFlips(x=False, y=True),
+}
+
+
+@pytest.fixture
+def stand_on(fake_core: FakeCore) -> Iterator[Any]:
+    """A stand with the demo's devices and a ``[holder]`` of the sides a test names."""
+    made: list[Microscope] = []
+
+    def make(*, sides: bool = True, back: str = "+Y", right: str = "+X") -> Microscope:
+        microscope = Microscope.from_core(
+            cast("CMMCorePlus", fake_core),
+            _profile(sides=sides, back=back, right=right),
+        )
+        made.append(microscope)
+        return microscope
+
+    try:
+        yield make
+    finally:
+        for microscope in made:
+            microscope.close()
+
+
+@pytest.mark.parametrize(
+    ("sides", "expected"),
+    [
+        # The Ti2-E (#540): A1 at the back left is `turned-180` in the stage's terms.
+        (("-Y", "-X"), "turned-180"),
+        # The demo's: useq's layout already has A1 at the back left.
+        (("+Y", "+X"), "not-turned"),
+        # A mirrored stand has no turn that does it; no sides name no corner.
+        (("+Y", "-X"), "not-turned"),
+        (("-Y", "+X"), "not-turned"),
+        (None, "not-turned"),
+    ],
+)
+def test_the_page_starts_on_the_pose_with_a1_at_the_back_left(
+    stand_on: Any,
+    run_doc: Path,
+    sides: tuple[str, str] | None,
+    expected: str,
+) -> None:
+    stand = (
+        stand_on(sides=False)
+        if sides is None
+        else stand_on(back=sides[0], right=sides[1])
+    )
+    page = _page(stand, run_doc)
+    try:
+        assert page.orientation == expected
+        view = page.view()
+        assert view.orientation == view.pose.orientation == expected
+    finally:
+        page.close()
+
+
+def test_the_estimate_starts_turned_on_a_stand_whose_usual_pose_is_turned(
+    stand_on: Any, run_doc: Path
+) -> None:
+    # #613: the page opened on the other pose and a click on C5 drove to B2. The operator
+    # chose nothing here: the estimate is the plate with A1 at the back left, which on the
+    # Ti2-E is the plate turned about the holder's centre (m5 §16 D7: A1 = centre + offset).
+    page = _page(stand_on(back="-Y", right="-X"), run_doc)
+    try:
+        page.choose_plate("96-well")
+        view = page.view()
+        cx, cy = HOLDER_CENTRE
+        dx, dy = OFFSET_96
+        assert view.pose.kind == "estimated"
+        assert _close(_centres(view)["A1"], (cx + dx, cy + dy))
+        assert all(w.rotation_deg == 180.0 for w in view.wells)
+        assert view.pose.a1_corner == "the back left"
+    finally:
+        page.close()
+
+
+def test_a_registered_plate_keeps_its_orientation_over_the_usual_one(
+    stand_on: Any, run_doc: Path
+) -> None:
+    # The usual pose is for a plate nobody measured: a registration says how its plate lies.
+    _registered(run_doc, _fit())
+    page = _page(stand_on(back="-Y", right="-X"), run_doc)
+    try:
+        assert page.orientation == "not-turned"
+        view = page.view()
+        assert view.pose.kind == "registered"
+        assert view.orientation == "not-turned"
+        # It is drawn as the operator faces the plate all the same, and A1 is where the
+        # registration put it: at the front right of the stand.
+        assert view.facing == MapFlips(x=True, y=True)
+        assert view.pose.a1_corner == "the front right"
+    finally:
+        page.close()
+
+
+def test_choosing_another_plate_keeps_the_operators_choice_not_the_usual_one(
+    stand_on: Any, run_doc: Path
+) -> None:
+    page = _page(stand_on(back="-Y", right="-X"), run_doc)
+    try:
+        page.choose_plate("96-well")
+        assert page.orientation == "turned-180"
+        page.choose_orientation("not-turned")
+        page.choose_plate("greiner-24-well")
+        # The next plate is likely put down the way the last one was (m5 §16 D4): what the
+        # operator chose, not a return to the stand's usual pose.
+        assert page.orientation == "not-turned"
+        assert page.view().pose.orientation == "not-turned"
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize(("back", "right"), list(FLIPS_OF))
+def test_the_side_labels_turn_with_the_screen_side(
+    stand_on: Any, run_doc: Path, back: str, right: str
+) -> None:
+    # A label's turn is the screen's (§26.1): 90 where it is drawn on the map's left, -90 on
+    # its right, 0 above and below, whichever stage direction that is. The labels' places
+    # are the stage's µm and unchanged.
+    page = _page(stand_on(back=back, right=right), run_doc)
+    try:
+        page.choose_plate("96-well")
+        view = page.view()
+        turn = {side.text: side.angle_deg for side in view.sides}
+        assert turn == {
+            "back of the stand": 0.0,
+            "front of the stand": 0.0,
+            "operator's left": 90.0,
+            "operator's right": -90.0,
+        }
+        # Where the operator's right is, in the stage: its label is at that end of X.
+        xs = [w.center_um[0] for w in view.wells]
+        place = {side.text: side.x_um for side in view.sides}
+        right_end = max(xs) if right == "+X" else min(xs)
+        assert (place["operator's right"] > right_end) == (right == "+X")
+        assert (place["operator's right"] < right_end) == (right == "-X")
+    finally:
+        page.close()
+
+
+def test_the_side_labels_keep_their_turn_when_the_sides_are_on_the_other_axes(
+    stand_on: Any, run_doc: Path
+) -> None:
+    # `back = -X`, `right = +Y`: the map keeps the stage's axes (X right), so the label at
+    # stage +X is on the right and turned -90, the one at -X on the left and turned 90.
+    page = _page(stand_on(back="-X", right="+Y"), run_doc)
+    try:
+        page.choose_plate("96-well")
+        turn = {side.text: side.angle_deg for side in page.view().sides}
+        assert turn == {
+            "back of the stand": 90.0,  # -X: the left of the map
+            "front of the stand": -90.0,  # +X: its right
+            "operator's right": 0.0,  # +Y: above
+            "operator's left": 0.0,
+        }
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize(
+    ("back", "right", "expected"),
+    [
+        *[(b, r, flips) for (b, r), flips in FLIPS_OF.items()],
+        # The sides are named on the other axes: the stage's axes, no flips.
+        ("-X", "+Y", None),
+    ],
+)
+def test_the_view_says_whether_the_map_faces_the_operator(
+    stand_on: Any, run_doc: Path, back: str, right: str, expected: MapFlips | None
+) -> None:
+    page = _page(stand_on(back=back, right=right), run_doc)
+    try:
+        view = page.view()
+        assert view.facing == expected
+        # An estimate, here; the same flag is on every pose that is built (D5).
+        assert view.pose.kind == "estimated"
+        assert view.pose.facing is (expected is not None)
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize(
+    ("sides", "facing"),
+    [
+        # The Ti2-E's pair: every pose is drawn as the operator faces the plate.
+        (("-Y", "-X"), True),
+        # The sides on the other axes, and no sides: the stage's axes, on every pose. A pose
+        # that says `facing=True` by a literal would claim a corner of a map it does not draw
+        # (FM-73: a symmetric case, all True, cannot tell it from the flag it reads).
+        (("-X", "+Y"), False),
+        (None, False),
+    ],
+)
+def test_every_pose_says_whether_the_map_faces_the_operator(
+    stand_on: Any,
+    fake_core: FakeCore,
+    run_doc: Path,
+    sides: tuple[str, str] | None,
+    facing: bool,
+) -> None:
+    # Registered, seed, estimated and unplaced: a pose that forgot `facing` would word the
+    # estimate's title by the stage's corner while the map is flipped.
+    seed = PlateResult(
+        plate="96-well",
+        a1_center_xy_um=(1000.0, -500.0),
+        rotation_deg=180.0,
+        method="seed",
+        residual_um=None,
+        scale_error=None,
+        n_refs=1,
+        refs=(WellRef(well="G10", x_um=1000.0, y_um=-500.0),),
+        orientation="turned-180",
+    )
+
+    def stand() -> Microscope:
+        return (
+            stand_on(sides=False)
+            if sides is None
+            else stand_on(back=sides[0], right=sides[1])
+        )
+
+    kinds: dict[str, bool] = {}
+    for kind, record in (("registered", _fit()), ("seed", seed)):
+        run_doc.unlink(missing_ok=True)
+        _registered(run_doc, record)
+        page = _page(stand(), run_doc)
+        try:
+            pose = page.view().pose
+            assert pose.kind == kind
+            kinds[kind] = pose.facing
+        finally:
+            page.close()
+    run_doc.unlink(missing_ok=True)
+    page = _page(stand(), run_doc)
+    try:
+        pose = page.view().pose
+        kinds[pose.kind] = pose.facing
+    finally:
+        page.close()
+    # No holder centre: unplaced, with the sides still named (or still not).
+    named = (
+        {}
+        if sides is None
+        else {"back": sides[0], "right": sides[1], "directions_measured": "a test"}
+    )
+    unplaced = Microscope.from_core(
+        cast("CMMCorePlus", fake_core),
+        Profile.demo().model_copy(update={"holder": HolderSection(**named)}),
+    )
+    page = PlatePage(unplaced, run_doc, entry_points=[])
+    try:
+        pose = page.view().pose
+        kinds[pose.kind] = pose.facing
+    finally:
+        page.close()
+        unplaced.close()
+    assert kinds == {
+        "registered": facing,
+        "seed": facing,
+        "estimated": facing,
+        "unplaced": facing,
+    }

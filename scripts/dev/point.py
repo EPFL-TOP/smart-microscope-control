@@ -890,6 +890,18 @@ def main(argv: list[str] | None = None) -> int:
             elif head.startswith("## Plan deviation"):
                 seen = True
                 out.append(f"- {ref} PLAN DEVIATION: {clip(body[len(head) :])}")
+            elif head.startswith("## Idea check"):
+                # Before "## Idea": the check's header starts like the brief's.
+                for name in ("Verdict", "Left"):
+                    for item in field(body, name):
+                        seen = True
+                        out.append(f"- {ref} idea check, {name}: {clip(item)}")
+            elif head.startswith("## Idea"):
+                # What /idea asks of the next point: its commands, to place in lanes.
+                for name in ("Open decision", "Next"):
+                    for item in field(body, name):
+                        seen = True
+                        out.append(f"- {ref} idea, {name}: {clip(item)}")
             elif head.startswith(
                 (
                     "## Plan",

@@ -60,6 +60,7 @@ from smc.plugins.camera_calibration.plugin import (
     _stood_still,
     _unusable_reason,
     _wants_a_second_look,
+    calibration_dated,
     precision_line,
     sparse_field_line,
     suggested_step_um,
@@ -639,6 +640,43 @@ def test_reuse_copies_a_done_calibration_and_says_so(
         "measured 2026-10-27T09:30:00+00:00"
     )
     assert _here(microscope) == start  # nothing moved
+
+
+def test_a_reuse_of_a_reuse_is_dated_by_the_original_measurement_on_both_of_its_lines(
+    demo_microscope: Microscope, tmp_path: Path
+) -> None:
+    # F15, #735: the second step of a chain used to say the first step's time (the day of
+    # the copy), and the third the second's; each says the day of the measurement.
+    objective = demo_microscope.require(ObjectiveTurret).current()
+    original = tmp_path / "earlier.json"
+    _write_calibration(original, objective=objective, shape=(512, 512))
+    first = tmp_path / "first.json"
+    second = tmp_path / "second.json"
+    params = CameraCalibrationParams
+    first_record = run_plugin(
+        CameraCalibrationPlugin(),
+        demo_microscope,
+        params(from_run_doc=original),
+        first,
+    )
+    second_record = run_plugin(
+        CameraCalibrationPlugin(),
+        demo_microscope,
+        params(from_run_doc=first),
+        second,
+    )
+
+    measured = "2026-10-27T09:30:00+00:00"
+    assert _result(second_record).assumed[-2:] == (
+        f"camera calibration reused from {original.as_posix()}, measured {measured}",
+        f"camera calibration reused from {first.as_posix()}, measured {measured}",
+    )
+    for document, record in ((first, first_record), (second, second_record)):
+        dated = calibration_dated("scan-plan", document, profile="demo", dry_run=False)
+        assert record.finished_utc is not None
+        assert dated.measured == measured
+        assert dated.reused == record.finished_utc.isoformat(timespec="seconds")
+        assert dated.reused != measured
 
 
 @pytest.mark.parametrize(

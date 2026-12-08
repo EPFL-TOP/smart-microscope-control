@@ -37,6 +37,7 @@ smc run scan -p <profile> --run-doc run.json --dry-run
 | `autofocus` | `if-engaged` | `if-engaged`: use it when it is on and locked at the start. `required`: refuse to start unless it is. `off`: never used, and **refused when it is on** (a lock would cross every well's wall): the one read `off` makes is whether it is on. |
 | `check_plate` | true | Before the first field, re-measure two wells `plate-walls` measured and refuse a plate that moved more than `max_plate_shift_um` since ([below](#the-plate-check)); about 20 s at the 10×. |
 | `max_plate_shift_um` | 25 | How far a checked well may lie from its registered centre, in µm (above 0, at most 500). |
+| `check_start_plane` | true | Before anything moves, at an objective whose glass plane the profile's `[focus_plane]` puts under the registration objective's focus, refuse a start Z above the Z `plate-walls` ran at ([below](#the-start-plane)). Only a stand whose profile names such a relation (the Ti2-E's 40×) is asked at all. |
 | `max_failed_in_row` | 3 | This many fields failing in a row end the scan (1 to 100). |
 | `max_unlocked_in_row` | 5 | This many fields in a row on which the autofocus would not lock end the scan (1 to 1000). |
 | `landing_tolerance` | 0.05 | How far a field may land from its target, as a fraction of the smaller side of the plan's field of view (above 0, at most 0.5). A field that landed farther is failed, not photographed. 0.05 is 4.8 µm for the demo's 10× (a field of 128 × 96 µm). Read the stand's real agreement at the first hardware session before trusting a fraction. |
@@ -107,7 +108,9 @@ written, and the message says what to do:
    resume the rest of the plate without PFS and say nothing.
 8. **The disk**: the free space of the run folder's disk must exceed 1.1 × the
    frames left (about 4.4 MB per field at 1412 × 1412 pixels of 16 bits, 1.3 GB for
-   the 305 fields of a 96-well well at 40×).
+   the 305 fields of a 96-well well at 40×). **The start plane** follows it
+   ([below](#the-start-plane)), still before anything moves, a dry run included: one
+   read of Z, which refuses a start above the registration's focus.
 9. **The focus on the cells**, when `cell_focus` is not `off` (a dry run too): the
    stand has a focus drive (`cell_focus needs a focus drive, and this stand has none`),
    the profile sets `[safety] z_soft_limits_um` (`cell_focus moves Z: the profile must
@@ -198,6 +201,124 @@ them with the registered centres moved into the plan's objective's frame. It is
 **The cost** is about 20 s at the 10× per attempt (two wells of 8 frames and the travel
 between them, estimated from session 5's registration; not measured at the stand). **The
 bound**, 25 µm, is chosen and revisited at the stand ([`plate-check`](plate-check.md)).
+
+## The start plane
+
+At the Ti2-E (session 7, #737 F16) the operator focused the 40× by eye on a plane **47 µm
+above the cells on the glass**, and the 40× scan, its route and its NIS-Elements list were
+all taken there: nothing in smc could tell. Every 40× plane of cells or beads seen at that
+stand lay *under* the 10×'s focus (by 23 to 130 µm); the one wrong plane lay above it, and
+held objects in suspension. The scan therefore compares its start Z with the Z
+[`plate-walls`](plate-walls.md#the-z-it-records) ran at, where the profile says to
+([`[focus_plane]`](../../profiles/README.md#focus_plane-which-focus-the-glass-plane-lies-under),
+m3 §29):
+
+- **When it is asked.** The plan is for another objective than the registration's, the
+  profile's `[focus_plane] glass_under_focus_of` is not empty, and `check_start_plane` is
+  true (the default). A stand whose profile names no relation (the demo's, the Zeiss's) and a
+  scan at the registration's own objective are not asked: no line, no read of Z, a result
+  that reads as before.
+- **What it does.** It reads Z once, before anything moves, a dry run included (it only
+  reads), after the disk check and before the focus on the cells. With the autofocus used
+  (on and locked at the start) Z is the lock's plane, checked like any other. With
+  `cell_focus=per-field` or `per-well` it holds all the same: the sweeps are centred on
+  that Z. **A `map` scan is compared with the map instead** ([below](#against-the-focus-map-in-a-map-scan)).
+- **Above is refused.** A start Z above the registration's, by any margin (the margin is 0,
+  and the floats are compared as read), ends the scan `failed` before anything moves, and
+  nothing is written but the run document:
+
+  ```text
+  scan: the start Z 4222.00 µm lies 27.0 µm above the Z plate-walls ran at under 2-Plan
+  Fluor 10x (4195.02 µm), and the profile's [focus_plane] puts the glass plane under
+  3-Plan Apo LmbdD0.25 40x under that focus: this is probably a plane above the glass
+  (#731); nothing moved: lower Z under the glass, focus up to the first sharp plane and
+  run scan again, or run it with check_start_plane=false if this plane is the one meant
+  ```
+
+  The way past is the operator's: **come up from below**. Lower Z until the field is out of
+  focus under the glass, then focus up and stop at the *first* sharp plane (the demo of
+  2026-12-02 found it 20 to 25 µm under the 10×'s focus); a second sharp plane about 47 µm
+  higher is the wrong one. Or, when the plane really is the one meant,
+  `--param check_start_plane=false`.
+- **At or under it runs, and says what it did not prove.** `assumed` gains `the start Z
+  8.00 µm lies 2.0 µm under the Z plate-walls ran at under <objective> (10.00 µm), as the
+  profile's [focus_plane] has the glass plane under <objective>; whether it is the glass's
+  first sharp plane was not measured`. The check is of the sign only: a plane under the
+  registration's focus can still be a plane in the liquid, and the margin between the good
+  plane and the wrong one is not a constant of the stand (−23 to −130 µm between visits).
+  An equal Z reads `0.0 µm under`.
+- **The bottom is not flat from well to well.** The registration's Z was read in the wells
+  `plate-walls` recorded, and a plate's bottom differs by up to 31 µm between wells
+  (session 6): a start in another well may be refused near a good plane, or pass a wrong
+  one. The refusal names the way past; the next visit counts how often it was needed.
+
+**When it was not made**, the scan goes on, logs one WARNING and says why in `assumed`, after
+the plate check's lines and before the focus step's, in this order:
+
+| when | the line |
+|---|---|
+| `check_start_plane=false` | `the start plane was not checked against the registration's focus (check_start_plane=false)` |
+| a `map` scan resumed from its checkpoint (it keeps the anchor its first attempt read, and Z may lie on a sweep plane, m3 §21.12 D18); no Z is read | `the start plane was not checked: a resumed map scan keeps the anchor its first attempt read (m3 §21.12 D18)` |
+| the stand has no focus drive | `the start plane was not checked: this stand has no focus drive` |
+| the plate record cannot be read (the plate check refuses it on its own terms) | `the start plane was not checked: the plate record cannot be read (<reason>)` |
+| the plate was not read | `the start plane was not checked: plate not read: <why>` |
+| the plan was made from another registration than the plate record | `the start plane was not checked: the plan was made from a registration under <a>, the plate record is under <b>` |
+| the profile does not say under which objective's focus the plan's objective's glass plane lies | `the start plane was not checked against the registration's focus: the profile's [focus_plane] does not say under which objective's focus the glass plane under <objective> lies` |
+| the plate was registered under another objective than the profile names (or none) | `…: the plate was registered under <objective, or no named objective>, and the profile's [focus_plane] puts the glass plane under <objective> under <reference>'s focus` |
+| the registration records no Z | `…: plate-walls recorded no Z for it (an smc before #731, a Z it could not read, or an autofocus it switched off)`, or `a registration by <method> records no Z` for the others |
+
+A focus drive that cannot be read ends the scan with the layer's own error, as every read of
+§8 does, and a read that is not a number is refused: `the focus drive read Z <z> µm before
+the scan: not a number; nothing moved`.
+
+**A `--resume` of a scan that is not a `map` scan checks the Z read now**, where the stop
+left the stage, and a plane above the registration's focus is refused there too. The way
+past that the refusal names, `check_start_plane=false`, is **not open on a `--resume`**: the
+runner refuses a changed parameter (`the parameters differ from the run being resumed:
+check_start_plane`). Lower Z under the glass and focus up again before `--resume`, or run
+the scan again without `--resume` (it scans the wells already done again).
+
+**A `--resume` of a scan stopped by an older smc** is refused as `the parameters differ`
+(its parameters lack `check_start_plane`): run it again without `--resume`, as with every
+parameter added since.
+
+### Against the focus map, in a `map` scan
+
+The recipe from the plate to the NIS list locks the autofocus at the 10× before its focus map,
+so `plate-walls` switches it off and records no Z, and a `map` scan would have nothing to
+compare its start with. The map is the better reference anyway: its locked frames are the
+10×'s focus **in each well**, where the plate's Z is one Z read in the registration's last
+well (the bottom differs by up to 31 µm between wells). So a `map` scan compares the
+operator's start with **the map's Z in the well where the operator focused** (`start_well`,
+check 5 of [the map's checks](#before-anything-moves)), by the same sign and the same
+profile relation, between the scan's objective and the objective the map was scanned under
+(m3 §29.11). **The plate's Z is not read** for a `map` scan.
+
+- It is made after check 5 and before check 6, a dry run included: it reads nothing more
+  than check 5 read. The operator's start anchor (`z_start` minus the map there) above 0 is
+  a start above the 10×'s focus in that well, refused as above (margin 0), with the same way
+  past:
+
+  ```text
+  scan: the start Z 4222.00 µm lies 27.0 µm above the focus map's Z here in C5 under
+  2-Plan Fluor 10x (4195.02 µm), and the profile's [focus_plane] puts the glass plane
+  under 3-Plan Apo LmbdD0.25 40x under that focus: this is probably a plane above the
+  glass (#731); nothing moved: lower Z under the glass, focus up to the first sharp
+  plane and run scan again, or run it with check_start_plane=false if this plane is the
+  one meant
+  ```
+
+- At or under it, `assumed` gains the line `the start Z <z> µm lies <d> µm under the focus
+  map's Z here in <well> under <objective> (<r> µm), as the profile's [focus_plane] has the
+  glass plane under <objective>; whether it is the glass's first sharp plane was not
+  measured`, where the plate's line would go.
+- Not compared, it says why in the same place: `…: the focus map was scanned under
+  <objective, or no named objective>, and the profile's [focus_plane] puts the glass plane
+  under <objective> under <reference>'s focus`, or the profile's own `does not say` line. A
+  map scanned under the scan's own objective, and a stand whose profile names no relation,
+  give no line.
+- `check_start_plane=false` skips it with the line of the table above, and a `--resume` of a
+  `map` scan keeps its resumed line: the anchor it compares is its first attempt's.
 
 ## During the scan
 
@@ -592,10 +713,16 @@ The slot `scan` holds a `ScanResult` (`smc.plugins.slots`):
   reading of the same two numbers is `WellGeometry.to_plate_frame`). They come from the
   readback, not the target, so a frame that landed 3 µm right of its field reads 3 µm
   more. A frame of a scan written before they existed has neither key, which is *not
-  recorded* and never zero.
-- A scan that records them has two keys that **an older smc refuses** (it refuses a key it
-  does not know rather than drop it): upgrade the smc that reads it. A scan written
-  before them still reads, and is written back without them.
+  recorded* and never zero. Every frame also records **where its own time went**:
+  `timing`, the four parts `move_s`, `focus_s`, `snap_s` and `write_s` in seconds
+  ([below](#where-each-fields-time-goes)); a frame with no `timing` key is *not
+  recorded*, never zero.
+- A scan that records the offsets has two keys that **an older smc refuses** (it refuses a
+  key it does not know rather than drop it): upgrade the smc that reads it. A scan written
+  before them still reads, and is written back without them. The same holds for `timing`
+  and `well_timing`: a stand's run document that has them is refused by an smc older than
+  [#778](https://github.com/EPFL-TOP/smart-microscope-control/issues/778), so the
+  checkout that reads it (the analysis track's too) is updated first.
 - `failed`: `well`, `index`, `name`, the target `x_um`, `y_um`, and `error` (a field
   that landed off target says `StageOffTarget: …`).
 - `objective`, `pixel_size_um`, `matrix_um_per_px`, `image_shape_px`: the plan's,
@@ -605,7 +732,14 @@ The slot `scan` holds a `ScanResult` (`smc.plugins.slots`):
   the turn and the slide. A scan that made no check has no `plate_check` key at all, so
   it is written exactly as before and still reads in an older smc; one that made it has a
   key **an older smc refuses**.
-- `assumed`. A scan of a plan whose fields a selection chose (`scan-plan`'s
+- `well_timing`: the frames' `timing` added per well, one row per well in the order of its
+  first timed frame: `well`, `fields` (the frames added) and the four sums in seconds. It
+  is summed at the end from the frames the result returns, so a resumed scan adds every
+  attempt's. A scan with no timed frame (a dry run, a document written before it existed)
+  has no `well_timing` key at all, and is written as before. The result's
+  `timing_line()` says the sums as one sentence ([below](#where-each-fields-time-goes)).
+- `assumed`. After the stand's lines and the plate check's, the start plane's line, when
+  the stand was asked ([above](#the-start-plane)). A scan of a plan whose fields a selection chose (`scan-plan`'s
   `fields_from`, [`scan-plan`](scan-plan.md#the-fields-a-selection-chose-at-another-objective))
   ends with `the plan's <n> fields in <k> wells were chosen by selector '<s>' in
   <run_doc>: the rest of each well was not scanned`: the frames are not the wells, and
@@ -614,8 +748,11 @@ The slot `scan` holds a `ScanResult` (`smc.plugins.slots`):
 
 Each TIFF is the frame in the camera's own dtype, with the frame's record as its JSON
 metadata, so the file alone says where the stage was and where that is in its well
-(`tifffile`'s `shaped_metadata`). `load_frame(run_dir, frame)` reads one back and
-refuses a path that leaves the run folder.
+(`tifffile`'s `shaped_metadata`). **The file does not carry `timing`**: a frame's write
+time cannot be in the file it measures, and a file with three of the four parts would
+mislead a reader of the file alone; the run document's record of the same frame has it.
+`load_frame(run_dir, frame)` reads one back and refuses a path that leaves the run
+folder.
 
 ### What the offsets rest on
 
@@ -646,7 +783,76 @@ that disagreed with its file would be worse than a gap): `<n> of the <m> frames 
 from the checkpoint were written before a frame's offset from its well's centre was
 recorded: they carry no well_dx_um or well_dy_um`.
 
+### Where each field's time goes
+
+A scan is one field after another, and a frame's `t_s` is one number: the baseline of a
+whole well would say that the scan took 9 minutes and not where. Each field the scan
+takes therefore records four parts of its **own** time, in `timing`, read from six
+`time.perf_counter()` marks in the loop. They are always on (no parameter, no profile key,
+and no line in `assumed`: this is measured, not assumed), and they partition a field from
+its start to the end of its write, with no gap and no overlap:
+
+| Part | What it holds |
+|---|---|
+| `move_s` | the stage's move (the layer returns once it has arrived) and the comparison of its readback with the target |
+| `focus_s` | the autofocus's lock read and its engage, the focus on the cells' step (a sweep's Z moves and snaps, the map's Z), **and the frame's focus score**, which is read after the snap and counted here |
+| `snap_s` | the Z read, the autofocus's offset read and `camera.snap()` |
+| `write_s` | the frame's record, the shape check, the TIFF's encoding and its atomic write |
+
+A part that did not happen is `0.0`: a field with no focus step on a stand whose autofocus
+the scan does not use has a `focus_s` of `0.0`, and its `snap_s` is the camera's whole snap.
+It is measured, the field simply had none. `FieldFocus.duration_s` of the focus step is
+not `focus_s`: it runs to after the snap and stays as it was.
+
+**What the four leave out**, which is why the sums are shorter than the scan step's time:
+the field's tail (the frame handed to the page, the progress, the stop check of the next
+field), a well's own work (the checks at both ends, the autofocus's switch-off at its wall,
+the map's anchoring of the well, the checkpoint), the plate check before the first field,
+the engage after the last field, and the time of a field that failed (it has no frame, so
+no `timing`). The engage that follows a focus step is in the **next** field's `focus_s`:
+it is that field's lock handling.
+
+The parts are read from `time.perf_counter()` and a frame's `t_s` from `time.monotonic()`,
+which ticks every 15.6 ms on Windows below Python 3.13: there, a difference of two `t_s` is
+off by up to one tick, and the parts are the finer of the two. To compare a field's cost with
+the time between two frames, compare the parts, not `t_s` differences.
+
+`timing` is attached to the frame **after** the file is written, so the TIFF's metadata is
+the frame's record as it was before it existed (see above). Each part is clamped at `0.0`
+before it is recorded: a clock that ran backwards must not end a night's scan. A frame
+with no `timing` (taken by an smc before it existed, then resumed) is not summed and is not
+counted in `fields`: the mean a field costs is over the fields that were timed.
+
+**What a resume leaves out of the sums** is exactly those frames. A scan stopped and resumed
+sums every attempt's frames that carry a `timing` (the first attempt's included, with the
+times they were taken with); the ones it leaves out are the first attempt's frames taken by an
+smc older than [#778](https://github.com/EPFL-TOP/smart-microscope-control/issues/778), then
+resumed under a newer one. They are not zeros, so a well with some has fewer `fields` than
+frames, and a well with only such frames has no row. The report says so: its *Fields* cell
+reads `3 of 4` for a well that has an untimed frame, and the note under the table says how
+many of the scan's frames carry none.
+
+`ScanResult.timing_line()` is the sums as one sentence, `None` without `well_timing`: the
+scan logs it once at INFO when it ends, the report shows the table
+([`report`](report.md#what-is-on-the-page)), and a recipe's timeline reads the same text
+(`scripts/dev/recipe_times.py` prints it under the step of the 10× map scan and under the
+step of the 40× scan, [`plate page`](../ui/plate-page.md)):
+
+```text
+the fields' own time: 2.4 s over 3 fields in 2 wells, 810 ms a field: move 233 ms (29 %), focus 17 ms (2 %), snap 500 ms (62 %), write 60 ms (7 %)
+```
+
+The total is in seconds under 120 s and in minutes from there (`2.5 min`); each share is
+that part's share of the four parts' total, to the nearest per cent (the four need not add
+to 100).
+
 ## Not verified here
+
+**The four parts of a 40× field** (m3 §31.8, at the Ti2-E, with the real stage, camera and
+disk): session 6's 133 ms and 66.9 ms/mm for the stage, 167 ms for the snap and 0.13 s a
+field to write are the figures to meet; the share the tail takes when the scan runs under the
+page (the frame is handed to the page and to `LiveCells`), and whether the difference between
+the scan step's time and the sums is small, are for the baseline visit to read.
 
 **The focus from the map** (m3 §21.12.7, for the next visit at the Ti2-E, on a plate with
 cells):

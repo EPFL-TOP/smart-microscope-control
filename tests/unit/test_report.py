@@ -31,12 +31,14 @@ from smc.plugins.slots import (
     DensityResult,
     DensityWell,
     FailedField,
+    FieldTiming,
     PlateResult,
     RoutePosition,
     RouteResult,
     ScanFrame,
     ScanPlanResult,
     ScanResult,
+    WellTiming,
 )
 
 pytestmark = pytest.mark.filterwarnings("error::RuntimeWarning")
@@ -1436,6 +1438,211 @@ def test_the_header_names_the_objective_the_route_was_imaged_with_when_it_differ
     assert "Route imaged with" not in same
     unrecorded, _ = _page(records, route=_route(records, objective=None))
     assert "<tr><th>Route imaged with</th><td>not recorded</td></tr>" in unrecorded
+
+
+# ------------------------------------------------------- the scan's time (m3 §31.4)
+
+_TIME_HEADING = "<h2>Where the scan's time went</h2>"
+_TIME_NOTE = (
+    "<p class=\"note\">The fields' own time. The plate check, each well's checks and "
+    "checkpoint, the frames handed to the page and the fields that failed are not in "
+    "it: the scan step's time is longer by that much.</p>"
+)
+
+
+def _timed(records: Records, *rows: WellTiming) -> ScanResult:
+    """The scan with ``rows`` as its sums, and every frame carrying a timing, as a scan that has sums has (m3 §31.2 D4).
+
+    The numbers of the rows are the test's own; the frames' timing is a stand-in that no
+    assertion reads, so that no frame counts as one that was taken without it.
+    """
+    stand_in = FieldTiming(move_s=0.1, focus_s=0.0, snap_s=0.1, write_s=0.1)
+    frames = tuple(
+        f.model_copy(update={"timing": stand_in}) for f in records.scan.frames
+    )
+    return records.scan.model_copy(update={"well_timing": rows, "frames": frames})
+
+
+def _untimed(scan: ScanResult, *indices: int) -> ScanResult:
+    """``scan`` with the frames at ``indices`` as an smc that did not record their time wrote them."""
+    frames = tuple(
+        f.model_copy(update={"timing": None}) if k in indices else f
+        for k, f in enumerate(scan.frames)
+    )
+    return scan.model_copy(update={"frames": frames})
+
+
+def _time_rows(text: str) -> list[list[str]]:
+    """The cells of each row of the time table: the section between its heading and the next."""
+    section = text.split(_TIME_HEADING, 1)[1].split("<h2>", 1)[0]
+    return [
+        re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row)
+        for row in re.findall(r"<tr[^>]*>(.*?)</tr>", section)
+    ]
+
+
+def test_the_report_says_where_the_scans_time_went() -> None:
+    # A1: two fields, 1.25 s; A2: one field, 1.18 s; the numbers are written out
+    # from the parts (FM-124), never read from the model's own sums.
+    records = _records()
+    scan = _timed(
+        records,
+        WellTiming(
+            well="A1", fields=2, move_s=0.30, focus_s=0.05, snap_s=0.80, write_s=0.10
+        ),
+        WellTiming(
+            well="A2", fields=1, move_s=0.40, focus_s=0.00, snap_s=0.70, write_s=0.08
+        ),
+    )
+
+    text, page = _page(records, scan=scan)
+
+    assert _time_rows(text) == [
+        [
+            "Well",
+            "Fields",
+            "Move (s)",
+            "Focus (s)",
+            "Snap (s)",
+            "Write (s)",
+            "Per field (ms)",
+        ],
+        ["A1", "2", "0.30", "0.05", "0.80", "0.10", "625"],
+        ["A2", "1", "0.40", "0.00", "0.70", "0.08", "1180"],
+        ["All wells", "3", "0.70", "0.05", "1.50", "0.18", "810"],
+    ]
+    assert text.count(_TIME_HEADING) == 1
+    assert _TIME_NOTE in text
+    # After the header's facts and what was assumed, before the plate maps.
+    assert (
+        text.index("What was assumed")
+        < text.index(_TIME_HEADING)
+        < text.index("<h2>Plate maps</h2>")
+    )
+    assert page.unbalanced == []
+    # The time table has the density table's class (and its head), whatever the
+    # density section's own table says: it is the one that follows the heading.
+    assert text.split(_TIME_HEADING, 1)[1].startswith(
+        '<table class="density"><thead><tr><th>Well</th>'
+    )
+
+
+def test_a_scan_without_well_timing_has_no_time_section() -> None:
+    # A dry run, or a scan written before §31: the page is written as before.
+    records = _records()
+
+    text = _render(records)
+
+    assert records.scan.well_timing == ()
+    assert "time went" not in text
+    assert "own time" not in text
+
+
+def _frames_of(scan: ScanResult, well: str) -> list[int]:
+    return [k for k, f in enumerate(scan.frames) if f.well == well]
+
+
+def test_frames_with_no_timing_are_marked_in_the_time_table_and_its_note() -> None:
+    # A scan stopped under an smc that did not record the time of a field and resumed under
+    # one that does (m3 §31.4): one frame of A1 and the four of B1 carry no timing, so A1's
+    # row sums three of its four frames, A2's four, and B1 has no row (D4).
+    records = _records()
+    timed = _timed(
+        records,
+        WellTiming(
+            well="A1", fields=3, move_s=0.30, focus_s=0.05, snap_s=0.60, write_s=0.09
+        ),
+        WellTiming(
+            well="A2", fields=4, move_s=0.40, focus_s=0.00, snap_s=0.70, write_s=0.08
+        ),
+    )
+    a1, b1 = _frames_of(timed, "A1"), _frames_of(timed, "B1")
+    assert (len(a1), len(_frames_of(timed, "A2")), len(b1)) == (4, 4, 4)
+    scan = _untimed(timed, a1[0], *b1)
+
+    text, page = _page(records, scan=scan)
+
+    assert _time_rows(text)[1:] == [
+        ["A1", "3 of 4", "0.30", "0.05", "0.60", "0.09", "347"],
+        ["A2", "4", "0.40", "0.00", "0.70", "0.08", "295"],
+        ["All wells", "7 of 12", "0.70", "0.05", "1.30", "0.17", "317"],
+    ]
+    assert text.count("carry no timing") == 1
+    assert (
+        "<p class=\"note\">The fields' own time. The plate check, each well's checks and "
+        "checkpoint, the frames handed to the page and the fields that failed are not in "
+        "it: the scan step's time is longer by that much. 5 of the scan's 12 frames "
+        "carry no timing (taken by an smc that did not record it, then resumed): they "
+        "are in no row, and the per-field milliseconds are over the fields that were "
+        "timed.</p>"
+    ) in text
+    assert page.unbalanced == []
+
+
+def test_one_frame_with_no_timing_is_marked_in_the_singular() -> None:
+    records = _records()
+    timed = _timed(
+        records,
+        WellTiming(
+            well="A1", fields=3, move_s=0.30, focus_s=0.05, snap_s=0.60, write_s=0.09
+        ),
+        WellTiming(
+            well="A2", fields=4, move_s=0.40, focus_s=0.00, snap_s=0.70, write_s=0.08
+        ),
+        WellTiming(
+            well="B1", fields=4, move_s=0.10, focus_s=0.00, snap_s=0.20, write_s=0.04
+        ),
+    )
+    scan = _untimed(timed, _frames_of(timed, "A1")[0])
+
+    text, _ = _page(records, scan=scan)
+
+    assert [row[:2] for row in _time_rows(text)[1:]] == [
+        ["A1", "3 of 4"],
+        ["A2", "4"],
+        ["B1", "4"],
+        ["All wells", "11 of 12"],
+    ]
+    assert (
+        "1 of the scan's 12 frames carries no timing (taken by an smc that did not "
+        "record it, then resumed): it is in no row, and the per-field milliseconds "
+        "are over the fields that were timed.</p>"
+    ) in text
+
+
+def test_a_scan_whose_frames_are_all_timed_has_the_table_as_before() -> None:
+    records = _records()
+    scan = _timed(
+        records,
+        WellTiming(
+            well="A1", fields=4, move_s=0.30, focus_s=0.05, snap_s=0.60, write_s=0.09
+        ),
+    )
+
+    text, _ = _page(records, scan=scan)
+
+    # The note is the §31.4 paragraph and nothing after it, and the cells are the numbers alone.
+    assert _TIME_NOTE in text
+    assert "carry no timing" not in text
+    assert "carries no timing" not in text
+    assert [row[1] for row in _time_rows(text)[1:]] == ["4", "4"]
+
+
+def test_the_time_tables_well_names_are_escaped() -> None:
+    records = _records()
+    scan = _timed(
+        records,
+        WellTiming(
+            well=_HOSTILE, fields=1, move_s=0.1, focus_s=0.0, snap_s=0.2, write_s=0.3
+        ),
+    )
+
+    text, page = _page(records, scan=scan)
+
+    assert "&lt;img src=x onerror=alert(1)&gt;&quot;&#x27;" in _time_rows(text)[1][0]
+    assert "<img" not in text
+    assert [t for t, _ in page.tags if t == "img"] == []
+    assert page.unbalanced == []
 
 
 # --------------------------------------------------------------------- escaping

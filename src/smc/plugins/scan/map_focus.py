@@ -11,7 +11,9 @@ offset per well, measured at the 40x by a few sweeps near the well's centre.
   ``unusable``, the record validated, never trusted), the plate registration it
   was scanned on (a map of another registration puts every field's Z at another
   place), enough locked frames in every well left, the map of a resumed scan,
-  the operator's focus inside a mapped well, and every field's reach inside the
+  the operator's focus inside a mapped well, that focus not above the map's Z
+  there where the profile puts the scan's glass plane under the map objective's
+  focus (m3 §29.11), and every field's reach inside the
   soft limits and the Z jog limit (D19: the moves are absolute, so the layer's
   jog guard does not reach them).
 * **Nothing drifts from well to well** (D2's point, D18). Every anchor's sweeps
@@ -82,6 +84,7 @@ from smc.plugins.cell_focus.loop import (
 )
 from smc.plugins.errors import PluginRunError
 from smc.plugins.geometry import fov_of
+from smc.plugins.objectives import StartPlane, start_plane_on_map
 from smc.plugins.scan.algorithm import landed_off_target, landing_error_um
 from smc.plugins.slots import (
     AnchorTry,
@@ -104,6 +107,7 @@ __all__ = [
     "anchor_well",
     "focus_field",
     "prepare_map",
+    "wells_not_scanned",
 ]
 
 _NAME = "scan"
@@ -148,6 +152,9 @@ class MapFocus:
     distances_um: list[float] = field(default_factory=list)
     #: Fields whose check sweep would have left the soft limits or the jog limit.
     checks_skipped: int = 0
+    #: The start plane's line against the map's Z in the operator's well (m3
+    #: §29.11), for ``assumed`` where §29.6's goes; ``None``: nothing to say.
+    start_plane_line: str | None = None
 
     def anchored(self, well: str) -> FocusAnchor | None:
         """The anchor of ``well``, this attempt's or a resumed one; ``None`` before it is measured."""
@@ -293,6 +300,21 @@ def _why(anchor: FocusAnchor, place: str) -> str:
     )
 
 
+def wells_not_scanned(use: FocusMapUse) -> tuple[str, ...]:
+    """The line of each well ``use`` anchored ``none``, in scan order: the scan's own words (D23).
+
+    The recipe's last line names them (#777's review): a scan that leaves a well out still
+    ends ``done``, and the NIS list then holds fewer wells than were clicked. These are the
+    words of the well's WARNING and its line in ``assumed``, so the operator reads at the end
+    what the scan said as it went.
+    """
+    return tuple(
+        _anchor_line(anchor, use.start_well)
+        for anchor in use.anchors
+        if anchor.source == "none"
+    )
+
+
 def _anchor_line(anchor: FocusAnchor, start_well: str | None) -> str:
     """A well's line in ``assumed``, the same text as its WARNING when no peak came."""
     tried = len(anchor.tries)
@@ -323,6 +345,10 @@ class _Loaded:
     use: FocusMapUse
     fov_side_um: float
     names: dict[MapPoint, str]
+    #: The objective the map was scanned under (its ``ScanResult.objective``): the
+    #: start plane is compared with the map only where the profile puts the scan's
+    #: glass plane under that objective's focus (m3 §29.11).
+    objective: str | None = None
 
 
 def _read_map(
@@ -405,7 +431,7 @@ def _read_map(
         anchors=(),
     )
     fov = fov_of(found.matrix_um_per_px, found.image_shape_px)
-    return _Loaded(FocusMap(points), use, max(fov), names)
+    return _Loaded(FocusMap(points), use, max(fov), names, found.objective)
 
 
 def prepare_map(
@@ -418,12 +444,20 @@ def prepare_map(
     *,
     autofocus_used: bool,
     resumed: FocusMapUse | None,
+    objective: str | None,
 ) -> MapFocus:
     """§21.12.5's checks 1-6, in their order, before anything moves; dry run included.
 
     ``groups`` are the wells left to scan with their fields, in scan order;
     ``bounds`` what §21.6's checks read (the soft limits, ``z_start``);
-    ``resumed`` the checkpoint's ``focus_map`` on a resume.
+    ``resumed`` the checkpoint's ``focus_map`` on a resume; ``objective`` the
+    plan's, against which the map's objective is read for the start plane.
+
+    Between checks 5 and 6, a scan that is not resumed compares its start with
+    the map's Z in the operator's well (m3 §29.11 D6): the start anchor is that
+    very difference, and the map was measured in the well where the operator
+    focused, where the plate's Z was read in another. It reads nothing more than
+    check 5 read.
 
     Raises:
         PluginRunError: A check refused the scan; nothing moved.
@@ -492,6 +526,16 @@ def prepare_map(
         fov_side_um=loaded.fov_side_um,
         resumed=kept,
     )
+    # m3 §29.11: the start against the map's Z where the operator focused.
+    if (
+        resumed is None
+        and start_well is not None
+        and objective is not None
+        and params.check_start_plane
+    ):
+        state.start_plane_line = _check_start_on_map(
+            microscope, loaded, objective, z_start, start_anchor, start_well
+        )
     # 6. D19: every field's reach, its anchor's sweeps and its target; and D22's
     # count of the fields far from every locked frame of their well.
     _check_reach(state, groups, params.focus_range_um)
@@ -546,6 +590,58 @@ def _start_anchor(
             f"locked frames there, fewer than {MAP_NEIGHBOURS}: {_FOCUS_INSIDE}",
         )
     return z_start - loaded.focus_map.z_at(point.well, x0, y0), point.well
+
+
+def _check_start_on_map(
+    microscope: Microscope,
+    loaded: _Loaded,
+    objective: str,
+    z_start: float,
+    start_anchor: float,
+    start_well: str,
+) -> str | None:
+    """The start against the map's Z in ``start_well`` (m3 §29.11 D6): the line, or the refusal.
+
+    The map's Z there is ``z_start - start_anchor``, the very difference check 5
+    read: a start anchor above 0 is a start above the registration objective's
+    focus in that well, refused as §29.2 D4 refuses it (margin 0). The texts and
+    the logging are §29.6's: the compared pass at INFO, a skip at WARNING.
+
+    Raises:
+        PluginRunError: The start lies above the map's Z there, or a Z is not a
+            number (nothing moved).
+    """
+    problem: str | None = None
+    plane: StartPlane | None = None
+    try:
+        plane = start_plane_on_map(
+            microscope.profile.focus_plane.glass_under_focus_of,
+            loaded.objective,
+            objective,
+            z_start,
+            z_start - start_anchor,
+            start_well,
+        )
+    except ValueError as exc:
+        problem = f"{exc} before the scan; nothing moved"
+    if problem is not None:
+        # Raised outside the handler: nothing here keeps the comparison's error (FM-98).
+        raise PluginRunError(_NAME, problem)
+    if plane is None:
+        return None
+    if plane.above:
+        raise PluginRunError(
+            _NAME,
+            f"{plane.text()}; nothing moved: lower Z under the glass, focus up to "
+            "the first sharp plane and run scan again, or run it with "
+            "check_start_plane=false if this plane is the one meant",
+        )
+    line = plane.text()
+    if plane.why_not is None:
+        _LOG.info("%s", line)
+    else:
+        _LOG.warning("%s", line)
+    return line
 
 
 def _check_reach(

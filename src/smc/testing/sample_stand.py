@@ -49,6 +49,7 @@ __all__ = [
     "StandSampleCamera",
     "centred_a1_um",
     "install_sample",
+    "require_demo_camera",
     "sample_lines",
     "sample_of",
     "sample_refs",
@@ -384,6 +385,37 @@ def _objective_name(microscope: Microscope) -> str:
         return ""
 
 
+def require_demo_camera(microscope: Microscope, table: str) -> str:
+    """The label of the camera ``table`` replaces the pixels of, or a ``ProfileError`` naming the table.
+
+    Shared by the two stands that put another source of pixels over the demo
+    camera (``[sample]`` here, ``[replay]`` in ``smc.testing.replay_stand``): a
+    camera from another library would show synthetic or recorded frames as a
+    working stand. ``table`` is the profile table as it is written, with its
+    brackets.
+
+    Raises:
+        ProfileError: No device fills the camera role, or the camera is not from
+            the ``DemoCamera`` library.
+    """
+    where = f"{microscope.profile.source}: " if microscope.profile.source else ""
+    label = microscope.roles.get(Role.camera)
+    if label is None:
+        raise ProfileError(
+            f"{where}{table} needs a camera to replace the pixels of, and no "
+            "device fills the camera role on this stand"
+        )
+    library = next((d.library for d in microscope.devices if d.label == label), "")
+    if library != _DEMO_CAMERA_LIBRARY:
+        raise ProfileError(
+            f"{where}{table} replaces the pixels of the demo camera, and camera "
+            f"{label!r} comes from the library {library!r}, not "
+            f"{_DEMO_CAMERA_LIBRARY!r}: use the demo configuration "
+            f'(micromanager.config = ""), or remove {table}'
+        )
+    return label
+
+
 def install_sample(microscope: Microscope, section: SampleSection) -> StandSampleCamera:
     """Put the sample's camera on a demo stand, in place of the demo camera's pixels.
 
@@ -395,21 +427,7 @@ def install_sample(microscope: Microscope, section: SampleSection) -> StandSampl
         ProfileError: No device fills the camera role, or the camera is not from
             the ``DemoCamera`` library.
     """
-    where = f"{microscope.profile.source}: " if microscope.profile.source else ""
-    label = microscope.roles.get(Role.camera)
-    if label is None:
-        raise ProfileError(
-            f"{where}[sample] needs a camera to replace the pixels of, and no "
-            "device fills the camera role on this stand"
-        )
-    library = next((d.library for d in microscope.devices if d.label == label), "")
-    if library != _DEMO_CAMERA_LIBRARY:
-        raise ProfileError(
-            f"{where}[sample] replaces the pixels of the demo camera, and camera "
-            f"{label!r} comes from the library {library!r}, not "
-            f"{_DEMO_CAMERA_LIBRARY!r}: use the demo configuration "
-            '(micromanager.config = ""), or remove [sample]'
-        )
+    require_demo_camera(microscope, "[sample]")
     camera = StandSampleCamera(
         microscope,
         sample_of(section),

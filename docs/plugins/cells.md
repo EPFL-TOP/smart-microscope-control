@@ -513,8 +513,11 @@ finally:
   in stage µm, suppressed within their frame and **not merged across fields**: a cell two
   fields saw is there twice until `cells` merges it).
 
-**Not here:** the page's toggle, STOP during `finish()`, and the cells on the plate view
-(#716), and the model server's set-up (#686). No command of `smc` scans with the listener:
+**On the plate page** the Scan screen counts as the scan goes, with this worker, the finish
+and `cells` after it as one activity; the counts and the cells on the map are its own
+([Cells as the scan goes](../ui/plate-page.md#cells-as-the-scan-goes), #716).
+
+**Not here:** the model server's set-up (#686). No command of `smc` scans with the listener:
 `smc run scan` detects nothing while it goes. Not measured on a stand: whether the worker
 keeps up with a Prime 95B frame every 2 to 3 s, and a store appended on Windows while
 `cells` reads it. On the demo stand a scan of 50 fields took 1.64, 1.63 and 1.62 s alone and

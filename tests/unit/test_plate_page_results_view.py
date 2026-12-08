@@ -1062,7 +1062,7 @@ def test_a_bug_in_the_chain_is_said_as_the_tools_failure_and_never_as_a_stop(
     page: PlatePage, run_doc: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _seed_scan(run_doc)
-    real = page._prepare
+    real = page.session._prepare
     calls: list[str] = []
 
     def breaks_on_the_second(plugin: str, params: Any) -> Any:
@@ -1071,7 +1071,7 @@ def test_a_bug_in_the_chain_is_said_as_the_tools_failure_and_never_as_a_stop(
             raise ValueError("boom")
         return real(plugin, params)
 
-    monkeypatch.setattr(page, "_prepare", breaks_on_the_second)
+    monkeypatch.setattr(page.session, "_prepare", breaks_on_the_second)
     view = PlatePageView(page)
     view.show_step("results")
     _click(view.run_all_button)
@@ -1287,6 +1287,9 @@ def test_a_scan_runs_through_to_the_export_from_one_click(
         assert page.join(60.0), "scan-plan did not end"
         view.tick()
         view.show_step("scan")
+        # The five tools from one click: the scan does not count the cells as it goes here
+        # (m5 §27.2 D1 is on by default; ``test_plate_page_live_cells_demo.py`` walks it).
+        view.count_cells_check.value = False
         _click(view.scan_button)
         assert page.join(120.0), "scan did not end"
         view.tick()

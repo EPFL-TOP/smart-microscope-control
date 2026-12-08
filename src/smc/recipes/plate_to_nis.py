@@ -1,0 +1,459 @@
+"""The first recipe: from the plate on the stage to the position list loaded in NIS-Elements (m5 §28.3, ADR-0012).
+
+Session 7's chain at the Ti2-E (#737), in the order it proved: the stand, the plate and the
+wells clicked, the registration at the 10x, the turn to the 40x and its own calibration, the
+fields, the scan with the cells counted as it goes, the density, the route, the report and the
+list for NIS. Its three stops are the operator's (the owner, 2026-12-04): the plate on the
+stage and the wells clicked, the focus by eye at the 10x (where the operator also locks the
+autofocus), the focus by eye at the 40x. Each is counted in the timeline. It is the
+**baseline** (#733): the plugins as they are, so that each later issue of the build is measured
+against its minutes (#775 chooses the registration's wells but does not focus, m3 §33.8).
+
+**Version 2** (#777, m5 §28.8) scans every well clicked at the 40x in its own focus. Version 1
+took every well at the Z of the operator's focus in the first one, and the bottom differs by up
+to 31 µm between the wells of one plate against a depth of field of about 1 µm. After the
+registration, ``lock-register`` locks the autofocus again at the offset the operator's lock made
+seen (``plate-walls`` switches it off for the walls), and ``map`` scans the wells clicked at the
+10x under the lock: the page keeps that scan as the focus map (m5 §25 D1). The 40x scan then
+runs with ``cell_focus=map``: each well's Z is the map's plus that well's anchor, which smc
+measures by sweeps near the well's centre (m3 §21.12). The operator still focuses the 40x once,
+in the first well clicked (the start anchor); #760 removes that last focus stop once the
+stand's stacks say how to find the first sharp plane from below. A timeline of version 1 is
+another recipe's (D15): it is finished on the bench, or the recipe starts in a new run document.
+
+The objectives are the profile's ``[recipe]`` (D5); the calibrations are the stand's kept ones
+(``from_kept``, m3 §30.6, D4). **The registration's wells are smc's** in a real run (m5 §28.2
+D3, m3 §33): ``plate-walls`` gets the plate and its orientation and chooses the wells from the
+holder's estimate, and the wells clicked are the wells scanned only. A dry run measures
+nothing, so it keeps ``plate-registration`` with the wells clicked at the holder's estimates
+(``registration_refs``). Pure: nothing here runs, moves or reads a file.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+
+from pydantic import ValidationError
+
+from smc.plugins.slots import (
+    CameraCalibration,
+    WellRef,
+    holder_estimate,
+    normalise_well,
+    well_geometry,
+)
+from smc.recipes.shape import (
+    Ask,
+    Connect,
+    Engage,
+    GoTo,
+    Recipe,
+    RecipeFacts,
+    Run,
+    Step,
+    Turn,
+)
+
+__all__ = [
+    "ASK_FOCUS_REGISTER",
+    "ASK_FOCUS_SCAN",
+    "ASK_PLATE_ON",
+    "MAX_REFS",
+    "NO_HOLDER",
+    "NO_LOCK",
+    "NO_PLATE",
+    "NO_RECIPE_OBJECTIVES",
+    "NO_WELLS",
+    "PLATE_TO_NIS",
+    "registration_refs",
+]
+
+#: The first stop (D2): the plate, the wells and the two turns it confirms (D5, FM-14).
+ASK_PLATE_ON = (
+    "Choose the plate, put it on the stage with A1 at the back left and click the wells to "
+    "scan; the recipe then turns to {register} and later to {scan}."
+)
+#: The second stop: the focus by eye at the registration's objective, and the lock there: the
+#: layer engages only at an offset it has seen locked (m2 §12.2 D1), so ``lock-register``
+#: relocks at the operator's (m5 §28.8 D12).
+ASK_FOCUS_REGISTER = (
+    "Focus on the cells in {well} at {register} with Live and the Z buttons, lock the "
+    "autofocus there, end Live, then press Run the recipe."
+)
+#: The third stop: the 40x's plane of cells lies 23 to 130 µm under the 10x's focus and the
+#: turn lands about 47 µm under it (m3 §29.1, m2 §15), so the operator focuses **up**, in the
+#: first well only: the map and each well's anchor focus the others (#760 removes this stop).
+ASK_FOCUS_SCAN = (
+    "At {scan}, focus up from below to the first sharp plane of cells in {well}, end "
+    "Live, then press Run the recipe; smc focuses the other wells."
+)
+#: Why ``lock-register`` is not closed: the autofocus does not read locked (m5 §28.8.3).
+NO_LOCK = "the autofocus is not locked at {register}"
+
+NO_RECIPE_OBJECTIVES = (
+    "the profile names no [recipe] objectives: an expert adds register_objective and "
+    "scan_objective"
+)
+NO_PLATE = "choose the plate on the Plate screen"
+NO_WELLS = "click the wells to scan on the map"
+NO_HOLDER = (
+    "the profile has no [holder] plate_centre_xy_um: an expert registers the plate on "
+    "the bench"
+)
+
+#: ``plate-walls`` takes 2 to 6 references (m3 §17.4): the first six wells clicked.
+MAX_REFS = 6
+
+
+def _register(facts: RecipeFacts) -> str:
+    return facts.register_objective or "the registration objective"
+
+
+def _scan(facts: RecipeFacts) -> str:
+    return facts.scan_objective or "the scan objective"
+
+
+def _well(facts: RecipeFacts) -> str:
+    return facts.wells[0] if facts.wells else "the first well clicked"
+
+
+def _stand_closed(facts: RecipeFacts) -> str | None:
+    """The stand is open and both ``[recipe]`` objectives are named and on the turret (step 1)."""
+    if not facts.connected:
+        return "the stand is not connected: press Connect"
+    named = (facts.register_objective, facts.scan_objective)
+    if named[0] is None or named[1] is None:
+        return NO_RECIPE_OBJECTIVES
+    if not facts.objective_labels:
+        return "the turret's labels could not be read: an expert checks the stand"
+    missing = [label for label in named if label not in facts.objective_labels]
+    if missing:
+        return (
+            f"the turret has no {' and no '.join(repr(label) for label in missing)}: an "
+            f"expert corrects [recipe] in the profile"
+        )
+    return None
+
+
+def _plate_on_closed(facts: RecipeFacts) -> str | None:
+    """A plate chosen and a well clicked (step 2)."""
+    if facts.plate is None:
+        return NO_PLATE
+    if not facts.wells:
+        return NO_WELLS
+    return None
+
+
+def _in_place(label: str | None, facts: RecipeFacts) -> str | None:
+    """The turret reads ``label`` (steps 3 and 9).
+
+    A dry run turns no turret (the layer logs the turn and sends nothing): the line says so,
+    so that a dry run that stops here is not read as a turret that did not answer.
+    """
+    if label is None:
+        return NO_RECIPE_OBJECTIVES
+    if facts.objective == label:
+        return None
+    now = facts.objective or "no objective"
+    if facts.dry_run:
+        return (
+            f"a dry run turns no turret: {now} is in place, not {label}, so the steps "
+            f"from here need the stand"
+        )
+    return f"the turret reads {now}, not {label}: turn it again"
+
+
+def _calibrated_at_register(facts: RecipeFacts) -> str | None:
+    """The run document's camera calibration is usable and of the registration objective (step 5)."""
+    problem = facts.unusable("camera-calibration")
+    if problem is not None:
+        return problem
+    provider = facts.document.provider("camera-calibration")
+    if provider is None:  # unreachable once the slot is usable
+        return "the run document has no camera-calibration"
+    try:
+        found = CameraCalibration.model_validate(provider.result)
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        where = ".".join(str(part) for part in first["loc"]) or "result"
+        return f"camera-calibration: result does not validate: {where}: {first['msg']}"
+    if found.objective != facts.register_objective:
+        return (
+            f"the camera calibration is of {found.objective or 'no objective'}, not "
+            f"{_register(facts)}"
+        )
+    return None
+
+
+def _scanned(facts: RecipeFacts) -> str | None:
+    """The scan is usable, and the cells counted as it went unless a dry run (step 13)."""
+    problem = facts.unusable("scan")
+    if problem is not None or facts.dry_run:
+        return problem
+    return facts.unusable("cells")
+
+
+def registration_refs(facts: RecipeFacts) -> tuple[WellRef, ...] | str:
+    """The references a **dry run's** ``plate-registration`` gets: the wells clicked, at the holder's estimates (m5 §28.2 D3).
+
+    A real run no longer takes them: ``plate-walls`` chooses its wells (m3 §33). A dry run
+    measures nothing, so it keeps this and the page shows the registration it would make.
+    The first ``MAX_REFS`` wells of the page's selection, in click order, each at its centre in
+    ``holder_estimate`` of the page's plate and orientation: session 7 recorded its references
+    there without centring, 110 to 190 µm from the registered centres. One well clicked gets a
+    second reference, the well of ``reachable_corners`` whose estimated centre is farthest from
+    it (ties: the first listed), when it is another well: two wells far apart pin the rotation.
+    A ``str`` is the refusal, with what to do.
+    """
+    if facts.holder_centre_um is None:
+        return NO_HOLDER
+    if facts.plate is None:
+        return NO_PLATE
+    if not facts.wells:
+        return NO_WELLS
+    try:
+        plan = holder_estimate(facts.plate, facts.holder_centre_um, facts.orientation)
+        chosen = [well_geometry(plan, well) for well in facts.wells[:MAX_REFS]]
+        if len(chosen) == 1:
+            only = chosen[0]
+            farthest = None
+            best = -1.0
+            for corner in facts.reachable_corners:
+                if normalise_well(corner) == only.well:
+                    continue
+                other = well_geometry(plan, corner)
+                distance = math.hypot(
+                    other.center_um[0] - only.center_um[0],
+                    other.center_um[1] - only.center_um[1],
+                )
+                if distance > best:
+                    best, farthest = distance, other
+            if farthest is not None:
+                chosen.append(farthest)
+    except ValueError as exc:
+        # A plate useq does not know or a well not on it: the text, raised by no one (FM-98).
+        return str(exc)
+    return tuple(
+        WellRef(
+            well=geometry.well, x_um=geometry.center_um[0], y_um=geometry.center_um[1]
+        )
+        for geometry in chosen
+    )
+
+
+def _walls_pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
+    """What the registration step runs with (m3 §33.7).
+
+    A real run: ``plate`` and ``orientation`` and **no ``refs``**, so that ``plate-walls``
+    chooses the wells from the holder's estimate; it needs the holder and the plate, which
+    are refused here with what to do, before anything runs. A dry run measures nothing:
+    ``plate``, ``refs`` at the holder's estimates of the wells clicked, and ``orientation``,
+    dumped as the page's ``_walls_pairs`` dumps them, for ``plate-registration``.
+    """
+    if not facts.dry_run:
+        if facts.holder_centre_um is None:
+            return NO_HOLDER
+        if facts.plate is None:
+            return NO_PLATE
+        return (f"plate={facts.plate}", f"orientation={facts.orientation}")
+    refs = registration_refs(facts)
+    if isinstance(refs, str):
+        return refs
+    dumped = json.dumps([ref.model_dump(mode="json") for ref in refs])
+    return (
+        f"plate={facts.plate}",
+        f"refs={dumped}",
+        f"orientation={facts.orientation}",
+    )
+
+
+def _layout_pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
+    """The wells clicked and the scan objective, as the Wells screen's *Lay out the fields* names them."""
+    if facts.scan_objective is None:
+        return NO_RECIPE_OBJECTIVES
+    if not facts.wells:
+        return NO_WELLS
+    return (f"wells={','.join(facts.wells)}", f"objective={facts.scan_objective}")
+
+
+def _map_pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
+    """The map's fields: the wells clicked at the registration objective (m5 §28.8 D12).
+
+    Only ``wells`` and ``objective``: the coverage is the profile's ``[suggest.scan-plan]``
+    or the tool's default, and the calibration is the run document's own, the registration
+    objective's (step 5).
+    """
+    if facts.register_objective is None:
+        return NO_RECIPE_OBJECTIVES
+    if not facts.wells:
+        return NO_WELLS
+    return (f"wells={','.join(facts.wells)}", f"objective={facts.register_objective}")
+
+
+def _locked(facts: RecipeFacts) -> str | None:
+    """The autofocus reads locked (step 7); a dry run locks nothing, so it is closed there."""
+    if facts.autofocus_locked or facts.dry_run:
+        return None
+    return NO_LOCK.format(register=_register(facts))
+
+
+def _mapped(facts: RecipeFacts) -> str | None:
+    """The page's kept map is readable and of the registration objective (step 8).
+
+    A dry run's scan writes no frame, so no map is kept: there the step is closed when the
+    scan is usable (D14), and the recipe ends after it.
+    """
+    if facts.dry_run:
+        return facts.unusable("scan")
+    return facts.focus_map_problem
+
+
+def _map_scan_pairs(facts: RecipeFacts) -> tuple[str, ...]:
+    """Only locked frames make the map (FM-154): the 10x scan requires the lock.
+
+    A dry run locks nothing: ``lock-register``'s engage is the commanded outcome and the
+    stand still reads the autofocus off, so ``required`` would refuse the dry run's own map
+    scan before D14's end. It takes no frame and keeps no map either way, so a dry run asks
+    for the lock ``if-engaged`` and walks the fields.
+    """
+    if facts.dry_run:
+        return ("autofocus=if-engaged",)
+    return ("autofocus=required",)
+
+
+def _scan_pairs(facts: RecipeFacts) -> tuple[str, ...]:
+    """The 40x scan's focus from the kept map; the page gives it ``focus_map`` (m5 §25 D3).
+
+    ``autofocus=off``: a turn switches the autofocus off (FM-12), and one left on is refused
+    in the scan's own words rather than by ``map``'s D21 after its checks.
+    """
+    return ("cell_focus=map", "autofocus=off")
+
+
+def _from_kept(facts: RecipeFacts) -> tuple[str, ...]:
+    return ("from_kept=true",)
+
+
+PLATE_TO_NIS = Recipe(
+    name="plate-to-nis",
+    version=2,
+    title="From the plate to the NIS list",
+    steps=(
+        Step("stand", lambda f: "The stand", (Connect(),), _stand_closed),
+        Step(
+            "plate-on",
+            lambda f: "The plate and the wells",
+            (
+                Ask(
+                    "plate-on",
+                    lambda f: ASK_PLATE_ON.format(register=_register(f), scan=_scan(f)),
+                ),
+            ),
+            _plate_on_closed,
+        ),
+        Step(
+            "register-objective",
+            lambda f: f"{_register(f)} in place",
+            (Turn("register"),),
+            lambda f: _in_place(f.register_objective, f),
+        ),
+        Step(
+            "focus-register",
+            lambda f: f"The focus at {_register(f)}",
+            (
+                GoTo(),
+                Ask(
+                    "focus-register",
+                    lambda f: ASK_FOCUS_REGISTER.format(
+                        well=_well(f), register=_register(f)
+                    ),
+                ),
+            ),
+            lambda f: None,
+        ),
+        Step(
+            "calibrate-register",
+            lambda f: f"The camera at {_register(f)}",
+            (Run("camera-calibration", _from_kept),),
+            _calibrated_at_register,
+            reuses="the stand's kept camera calibration, checked on the plate",
+        ),
+        # The wells of the registration are smc's in a real run (m3 §33): the wells clicked are
+        # the wells scanned. A dry run keeps the clicked wells as references (D9).
+        Step(
+            "register",
+            lambda f: "The plate registered",
+            (Run("plate-walls", _walls_pairs, in_dry_run="plate-registration"),),
+            lambda f: f.unusable("plate"),
+        ),
+        # plate-walls switched the autofocus off for the walls (FM-223): it is locked again in
+        # the first well, at the offset the operator locked at focus-register (D12, D13).
+        Step(
+            "lock-register",
+            lambda f: f"The autofocus at {_register(f)}",
+            (GoTo(), Engage()),
+            _locked,
+        ),
+        # The wells clicked at the registration objective under the lock: the page keeps the
+        # scan as the focus map (m5 §25 D1). It counts no cells.
+        Step(
+            "map",
+            lambda f: f"The focus map at {_register(f)}",
+            (Run("scan-plan", _map_pairs), Run("scan", _map_scan_pairs)),
+            _mapped,
+        ),
+        Step(
+            "scan-objective",
+            lambda f: f"{_scan(f)} in place",
+            (Turn("scan"),),
+            lambda f: _in_place(f.scan_objective, f),
+        ),
+        Step(
+            "focus-scan",
+            lambda f: f"The focus at {_scan(f)}",
+            (
+                GoTo(),
+                Ask(
+                    "focus-scan",
+                    lambda f: ASK_FOCUS_SCAN.format(well=_well(f), scan=_scan(f)),
+                ),
+            ),
+            lambda f: None,
+        ),
+        Step(
+            "calibrate-scan",
+            lambda f: f"The camera at {_scan(f)}",
+            (Run("camera-calibration", _from_kept, into="objective-doc"),),
+            lambda f: f.scan_calibration_problem,
+            reuses="the stand's kept camera calibration, checked on the plate",
+        ),
+        Step(
+            "lay-out",
+            lambda f: "The fields",
+            (Run("scan-plan", _layout_pairs),),
+            lambda f: f.unusable("scan-plan"),
+        ),
+        Step(
+            "scan",
+            lambda f: "The scan, the cells counted as it goes",
+            (Run("scan", _scan_pairs, count_cells=True),),
+            _scanned,
+        ),
+        Step(
+            "results",
+            lambda f: "The density, the route and the report",
+            (Run("density"), Run("route"), Run("report")),
+            lambda f: f.unusable("report"),
+        ),
+        Step(
+            "export",
+            lambda f: "The list for NIS-Elements",
+            (Run("nis-export"),),
+            lambda f: f.unusable("nis-export"),
+        ),
+    ),
+    # A dry-run scan writes no frame, so no map is kept and the 40x scan's map would refuse
+    # (D14).
+    dry_run_ends_after="map",
+)

@@ -35,10 +35,14 @@ from smc.plugins.plate_registration.algorithm import (
 )
 from smc.plugins.slots import WellGeometry, holder_estimate
 
+# Moved to the map's pure model (m5 §24.5), and given back here so that every caller keeps it.
+from smc.ui.plate_drawing import MAP_CELLS_UP_TO, map_frame, operator_flips
+
 if TYPE_CHECKING:
     from datetime import datetime
 
     from smc.plugins.api import Progress
+    from smc.plugins.cells.live import LiveSnapshot
     from smc.plugins.geometry import Matrix2
     from smc.plugins.slots import (
         ObjectiveOffsetsResult,
@@ -85,6 +89,9 @@ __all__ = [
     "CHAIN_ASSUMED",
     "CHECKPOINT_NOTE",
     "CHECKPOINT_NOTE_SCAN",
+    "COUNT_CELLS_DRY",
+    "COUNT_CELLS_LABEL",
+    "COUNT_CELLS_UNPARSED",
     "COVERAGE_WORDS",
     "DISCONNECT_RELEASES",
     "DRY_RUN_NO_FRAME",
@@ -103,6 +110,7 @@ __all__ = [
     "GOTO_WALL_NEEDS_REGISTRATION",
     "LAY_OUT_FIRST",
     "LEFT_NOT_KNOWN_NO_TIMING",
+    "LIVE_MISS_WORDS",
     "MAP_FIELDS_UP_TO",
     "MAX_POSITIONS",
     "MEASURE_AFTER_THE_SCAN",
@@ -128,6 +136,7 @@ __all__ = [
     "OTHER_WAYS_TO_REGISTER",
     "PLAN_CALIBRATION_NONE_MADE",
     "PLATE_NOT_CHOSEN",
+    "RECIPE_DRY_RUN_END",
     "REGISTER_ACROSS_A_TURN",
     "REGISTER_FIRST",
     "REGISTER_OBJECTIVES_DIFFER",
@@ -139,6 +148,7 @@ __all__ = [
     "RESULT_SHORT",
     "RESULT_TOOLS",
     "RUN_ALL_LABEL",
+    "RUN_THE_RECIPE",
     "SAMPLE_REGISTERS",
     "SCAN_CHECKPOINT_KEPT",
     "SCAN_CONTINUE",
@@ -159,6 +169,7 @@ __all__ = [
     "SCREEN_TITLES",
     "SELECTION_KEPT_ITS_NAMES",
     "SELECT_WELLS",
+    "SIDES_ON_OTHER_AXES",
     "STAND_HALTED",
     "STEPS",
     "STEP_OF_SLOT",
@@ -216,6 +227,7 @@ __all__ = [
     "colour_bar_title",
     "command_line",
     "continue_label",
+    "count_cells_note",
     "drive_image_note",
     "duration_text",
     "error_words",
@@ -230,6 +242,7 @@ __all__ = [
     "image_sides_note",
     "known_text",
     "lay_out_wait",
+    "live_cells_lines",
     "local_time",
     "map_frame",
     "map_title",
@@ -253,6 +266,8 @@ __all__ = [
     "offsets_written_line",
     "opening_step",
     "orientation_label",
+    "orientation_note",
+    "orientation_order",
     "page_words",
     "plain_default",
     "plan_calibration_frame",
@@ -294,6 +309,7 @@ __all__ = [
     "time_line",
     "tool_title",
     "turret_position",
+    "usual_orientation",
     "wall_touches_note",
     "walls_card_lines",
     "walls_centres_problem",
@@ -1430,7 +1446,9 @@ def walls_card_lines(result: PlateResult) -> tuple[str, ...]:
     the diameter and the frames its four sides took; then one for the plate, with
     the residual and the rotation. The generic card shows a result's first keys and
     cuts the walls, the part an operator reads. ``residual unknown`` when nothing
-    measured it: an unknown is not a zero.
+    measured it: an unknown is not a zero. When smc chose the wells and passed some
+    over (they lost their wall, m3 §33.7), one line names them between the wells and
+    the plate: ``passed over: B2, B5``; a registration with none has the card it had.
     """
     lines: list[str] = []
     if result.walls is not None:
@@ -1440,6 +1458,10 @@ def walls_card_lines(result: PlateResult) -> tuple[str, ...]:
             lines.append(
                 f"{fit.well}: centre ({x_um:.1f}, {y_um:.1f}) µm, "
                 f"{fit.diameter_um:.0f} µm across, {frames} frames"
+            )
+        if result.walls.passed_over:
+            lines.append(
+                "passed over: " + ", ".join(p.well for p in result.walls.passed_over)
             )
     residual = (
         "residual unknown"
@@ -1454,22 +1476,36 @@ def walls_card_lines(result: PlateResult) -> tuple[str, ...]:
 
 #: A1's corner in the stage's terms for each orientation (m3 §24 D1): ``useq``'s layout
 #: puts A1 at -X +Y, and a plate turned 180° has it at +X -Y.
-_A1_STAGE_CORNER: Mapping[str, tuple[str, str]] = {
+_A1_STAGE_CORNER: Mapping[PlateOrientation, tuple[str, str]] = {
     "not-turned": ("-X", "+Y"),
     "turned-180": ("+X", "-Y"),
 }
 
-#: Where A1 is on the map, which is drawn X right and Y up whatever the stand's sides.
+#: Where A1 is on the map **in the stage's axes** (X right, Y up), which is how the map is
+#: drawn when the profile names no sides, or names them on the other axes (m5 §26 D2).
+#: With the sides on the usual axes the map faces the operator and A1's corner is the
+#: stand's words (``a1_corner``).
 _A1_MAP_CORNER: Mapping[str, str] = {
     "not-turned": "top left",
     "turned-180": "bottom right",
 }
 
 #: What the note under *Plate lies* says while the profile names no side of the stand
-#: (m5 §16 D3): the choices are then in the stage's terms, and this says why.
+#: (m5 §16 D3, §26): the choices are then in the stage's terms and the map is drawn in the
+#: stage's axes, and this says why and what would change it.
 ORIENTATION_IN_STAGE_TERMS = (
     "this stand does not say which side of it is the back, so the corners are named "
-    "in stage terms: its profile's [holder] back and right would name them"
+    "in stage terms and the map is drawn in the stage's axes (X to the right, Y up): "
+    "its profile's [holder] back and right would name them and draw the map as you "
+    "face the stand"
+)
+
+#: What the note says when the profile names the back on the stage's X axis and the
+#: right on Y (m5 §26 D2): the sides are known, and the map is not turned a quarter.
+SIDES_ON_OTHER_AXES = (
+    "this stand's back is on the stage's X axis and its right on Y, which the map "
+    "does not draw: it stays in the stage's axes (X to the right, Y up), and its "
+    "side labels say which side is which"
 )
 
 
@@ -1523,20 +1559,62 @@ def a1_corner(
     return f"the {front_or_back} {left_or_right}"
 
 
+def usual_orientation(back: str | None, right: str | None) -> PlateOrientation:
+    """The orientation that lays A1 at the back left of the stand: the pose a plate is read in (m5 §26 D4).
+
+    On the Ti2-E (``back = "-Y"``, ``right = "-X"``) that is ``turned-180``, which is why the
+    page opened on the other choice in every session until #613: the stage's default is not
+    the operator's upright. The first of the orientations (in ``ORIENTATION_DEG``'s order)
+    whose corner is ``the back left``; ``not-turned``, the stage's default, when the stand
+    names no side or when neither turn does it (a mirrored stand: m3 §24).
+    """
+    if back is None or right is None:
+        return "not-turned"
+    for orientation in _A1_STAGE_CORNER:
+        if a1_corner(orientation, back, right) == "the back left":
+            return orientation
+    return "not-turned"
+
+
+def orientation_order(
+    back: str | None, right: str | None
+) -> tuple[PlateOrientation, ...]:
+    """Both orientations, the usual one first: the order of *Plate lies*, whose first option is the page's start (m5 §26 D3, D4)."""
+    usual = usual_orientation(back, right)
+    return (usual, *(o for o in _A1_STAGE_CORNER if o != usual))
+
+
+def orientation_note(back: str | None, right: str | None) -> str:
+    """What stands under *Plate lies*, ``""`` for nothing (m5 §26 D2).
+
+    Nothing when the map faces the operator (the sides are on the usual axes). Otherwise
+    one of the two reasons the map stays in the stage's axes: the sides are named on the
+    other axes (a quarter turn the map does not draw), or they are not named at all.
+    """
+    if operator_flips(back, right) is not None:
+        return ""
+    if side_words(back, right):
+        return SIDES_ON_OTHER_AXES
+    return ORIENTATION_IN_STAGE_TERMS
+
+
 def orientation_label(
     orientation: PlateOrientation, back: str | None, right: str | None
 ) -> str:
-    """The *Plate lies* choice's label: ``A1 at the back left``, ``Turned 180°: A1 at the front right`` (m5 §16 D3).
+    """The *Plate lies* choice's label: ``A1 at the back left``, or in the stage's terms ``Turned 180°: A1 at stage +X -Y`` (m5 §26 D3).
 
-    In stage terms when the stand does not say its sides, both labelled then, since
-    "A1 at stage -X +Y" alone does not say it is the plate as ``useq`` lays it.
+    With the stand's sides known the label is A1's corner alone, for both choices: *Turned*
+    is a word of the stage's frame, and on the Ti2-E the plate the operator calls upright is
+    ``turned-180``, so the word would repeat the confusion of the drawing (#547). Without the
+    sides the stage's terms are the only ones there are, both labelled, since "A1 at stage
+    -X +Y" alone does not say it is the plate as ``useq`` lays it.
     """
     corner = f"A1 at {a1_corner(orientation, back, right)}"
+    if back is not None and right is not None:
+        return corner
     if orientation == "turned-180":
         return f"Turned 180\N{DEGREE SIGN}: {corner}"
-    if back is None or right is None:
-        return f"Not turned: {corner}"
-    return corner
+    return f"Not turned: {corner}"
 
 
 def map_title(plate: str, pose: MapPose) -> str:
@@ -1576,6 +1654,13 @@ def map_title(plate: str, pose: MapPose) -> str:
             )
         )
         # "declared": the estimate measured no orientation, the operator said it (FM-217).
+        if pose.facing:
+            # The map faces the operator: A1's corner is the stand's words, and the
+            # map's own corner is no extra information (§26 D5).
+            return (
+                f"{plate}: estimated from the stand's holder, not registered: "
+                f"{where}declared A1 at {pose.a1_corner}"
+            )
         turned = (
             "turned 180\N{DEGREE SIGN}"
             if pose.orientation == "turned-180"
@@ -2318,6 +2403,140 @@ def scan_again_confirm(done: int | None) -> str:
     return SCAN_START_AGAIN_CONFIRM.format(done=done)
 
 
+#: The Scan screen's check that counts the cells as the scan goes (m5 §27.2 D1).
+COUNT_CELLS_LABEL = "Count the cells as the scan goes"
+#: The line under the check in a dry run, where the check is disabled (D1).
+COUNT_CELLS_DRY = "In a dry run the scan takes no frame: no cells are counted."
+#: Why a scan counted nothing when the cells pairs did not parse (D2): the scan runs all the same.
+COUNT_CELLS_UNPARSED = (
+    "Cells are not counted as the scan goes: the cells settings do not parse ({error})."
+)
+#: What each kind of a frame the worker missed is said as (m5 §27.3), in ``LiveMissKind``'s order,
+#: which is the order of a tie in the line of the misses. A test checks every kind has words.
+LIVE_MISS_WORDS: Mapping[str, str] = MappingProxyType(
+    {
+        "unreachable": "the model server did not answer",
+        "timeout": "a call timed out",
+        "error": "the model failed",
+        "identity": "the served model changed",
+        "malformed": "the answer could not be read",
+        "failed": "the detector failed",
+        "label": "a class the model does not declare",
+        "no-model": "no model",
+        "stopped": "after the detection stopped",
+        "full": "the detector was behind the scan",
+        "store": "the store could not be written",
+        "unfinished": "not reached when the scan ended",
+    }
+)
+#: The kinds of a miss that say the worker itself stopped or failed: a ``finished`` worker
+#: with one of them says the message it stopped with (D5). A served model's check message,
+#: which a worker that ran to the end also keeps, is not said then.
+_LIVE_STOP_KINDS = frozenset({"stopped", "no-model", "store"})
+
+
+def count_cells_note(pairs: Sequence[str]) -> str:
+    """D1's line under the check: the pairs joined by spaces, or the tool's defaults (m5 §27.2 D1).
+
+    The pairs are those the click will pass, so that the operator sees which settings the
+    worker and the ``cells`` stage after it will run with.
+    """
+    given = " ".join(pairs) if pairs else "the tool's defaults"
+    return f"With the cells settings of the Results screen: {given}."
+
+
+def _flat_line(text: str) -> str:
+    """``text`` on one line, without a closing full stop: a model's message is data (FM-139)."""
+    return " ".join(text.split()).rstrip(".")
+
+
+def live_cells_lines(
+    live: LiveSnapshot, *, scanning: bool, finish_timeout_s: float
+) -> tuple[str, ...]:
+    """D5's lines, in the order D5 gives them (m5 §27.2 D5).
+
+    The state's line first (and, for a worker that stopped or failed, the message it
+    stopped with), then the frames waiting, then the misses by kind, then the map's bound.
+    Plain text: a model's message is data and is never markup (FM-139). At the 40x on the
+    stand's CPU about half the frames are missed ``full``: the line says they are left to
+    the cells tool, which is what happens, and does not read as a fault.
+    """
+    head = "Cells as the scan goes:"
+    lines: list[str] = []
+    counted = (
+        f"{head} {live.detected} of {live.handed} frames detected, {live.cells} cells"
+    )
+    if live.state == "starting":
+        lines.append(
+            f"{head} getting the model ready; {_count(live.handed, 'frame')} "
+            f"wait in memory."
+        )
+    elif live.state == "finished":
+        left = max(live.handed - live.detected, 0)
+        tail = (
+            "none is left for the cells tool"
+            if left == 0
+            else f"the cells tool detects the other {left}"
+        )
+        lines.append(f"{counted}; {tail}.")
+        message = _flat_line(live.message)
+        stopped = live.model is None or any(
+            miss.kind in _LIVE_STOP_KINDS for miss in live.missed
+        )
+        if message and stopped:
+            lines.append(f"{message}.")
+    else:
+        where = ""
+        if live.model is not None:
+            pace = (
+                ""
+                if live.seconds_per_frame is None
+                else f", {live.seconds_per_frame:.2f} s a frame"
+            )
+            where = f" ({live.model} on {live.runs_on or 'unknown'}{pace})"
+        lines.append(f"{counted} so far{where}.")
+        message = _flat_line(live.message)
+        if live.state in ("stopped", "failed") and message:
+            lines.append(f"{message}.")
+    if live.waiting > 0 and live.state != "finished":
+        if scanning and live.state != "starting":
+            lines.append(
+                f"{_count(live.waiting, 'frame')} waiting: the detector is behind "
+                f"the scan."
+            )
+        elif not scanning:
+            lines.append(
+                f"The scan has ended: the {_count(live.waiting, 'frame')} waiting are "
+                f"detected now (at most {finish_timeout_s:g} s); the cells tool "
+                f"detects any left after that."
+            )
+    if live.missed:
+        kinds: dict[str, int] = {}
+        for miss in live.missed:
+            kinds[miss.kind] = kinds.get(miss.kind, 0) + 1
+        order = list(LIVE_MISS_WORDS)
+        ranked = sorted(
+            kinds.items(),
+            key=lambda item: (
+                -item[1],
+                order.index(item[0]) if item[0] in order else len(order),
+            ),
+        )
+        said = ", ".join(
+            f"{count} {LIVE_MISS_WORDS.get(kind, kind)}" for kind, count in ranked
+        )
+        first = live.missed[0]
+        why = _flat_line(first.message)
+        lines.append(
+            f"Missed {_count(len(live.missed), 'frame')}: {said}; the cells tool "
+            f"detects them after the scan. The first: {first.frame}"
+            f"{f', {why}' if why else ''}."
+        )
+    if live.cells > MAP_CELLS_UP_TO:
+        lines.append(f"The map shows the first {MAP_CELLS_UP_TO} cells found.")
+    return tuple(lines)
+
+
 def scan_actions_wait(
     *, connected: bool, halted: bool, running: str | None
 ) -> str | None:
@@ -2575,6 +2794,17 @@ SCAN_FIRST = "scan first: step 4, Scan"
 #: The label of the chain's button and what it says when there is none to run.
 RUN_ALL_LABEL = "Run all that are left"
 NOTHING_LEFT = "Nothing is left: every step is done."
+
+#: The bench's temporary button that runs the recipe from the plate to the NIS list (m5 §28,
+#: #782 replaces it with the tool's page). Its outcomes begin with it.
+RUN_THE_RECIPE = "Run the recipe"
+#: Where a dry run of that recipe ends, and why (m5 §28.8 D14): its 10x scan takes no frame,
+#: so no focus map is kept and the scan objective's scan would refuse. ``{scan}`` is the
+#: profile's ``[recipe] scan_objective``.
+RECIPE_DRY_RUN_END = (
+    "a dry run ends after the focus map: it takes no frame, so the map, the {scan} scan, "
+    "the cells, the route and the list need the stand"
+)
 #: What a chain that ended ``done`` adds to its line: the first assumption any of its tools
 #: made (m5 §17.12.11 D32, FM-165). The strip says the same line, cut at the same length, with
 #: a count that points to the card; the guided screens have no card, so no count here.
@@ -3083,28 +3313,6 @@ def goto_row_text(answer: GotoAnswer | None, well: str) -> str:
     return answer.text
 
 
-def map_frame(
-    outlines: Sequence[tuple[float, float, float, float]], pitch_um: float
-) -> tuple[tuple[float, float], tuple[float, float]]:
-    """The frame the map is drawn in: the bounding box of ``outlines`` grown by one pitch, as ``((x0, x1), (y0, y1))`` (m5 §17.12 D16).
-
-    Each outline is ``(x0, y0, x1, y1)`` in stage µm, a well's (or the plate's). The margin is
-    one pitch on each side, so that the side labels and the stage's cross have room inside
-    the frame.
-
-    Raises:
-        ValueError: ``outlines`` is empty: a frame of nothing is no frame, and the caller keeps
-            the one it has.
-    """
-    if not outlines:
-        raise ValueError("a frame needs at least one outline")
-    x0 = min(min(o[0], o[2]) for o in outlines) - pitch_um
-    x1 = max(max(o[0], o[2]) for o in outlines) + pitch_um
-    y0 = min(min(o[1], o[3]) for o in outlines) - pitch_um
-    y1 = max(max(o[1], o[3]) for o in outlines) + pitch_um
-    return ((x0, x1), (y0, y1))
-
-
 def plate_rows_note(*, running: str | None, live: bool, from_sample: bool) -> str:
     """The one note above the Plate screen's centre rows: what holds for every row, once (m5 §17.12 D19, D23).
 
@@ -3243,6 +3451,13 @@ OFFSETS_TURRET_UNREAD = (
 #: ``PluginRunError: objective-offsets: <words>``: the type, then the tool's own name.
 _ERROR_TYPE = re.compile(r"^[A-Za-z_][\w.]*Error: ")
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}T")
+
+
+def _on_date(when: str) -> str:
+    """``on <date>`` for an ISO time and ``at an unknown time`` for any other text: a calibration's time as a line says it (#735)."""
+    return f"on {when[:10]}" if _ISO_DATE.match(when) else "at an unknown time"
+
+
 #: The two tools whose error the block words: one prefix at most is dropped (``error_words``).
 _TOOL_PREFIXES = ("objective-offsets: ", "camera-calibration: ")
 
@@ -3462,15 +3677,22 @@ def offsets_no_objective(path: str) -> str:
     )
 
 
-def calibration_read_line(path: str, objective: str | None, measured: str) -> str:
+def calibration_read_line(
+    path: str, objective: str | None, measured: str, reused: str | None = None
+) -> str:
     """The line under the field for a document the tool accepts: its path as typed, its objective and its date (D3).
 
-    ``measured`` is what ``calibration_from`` returns: the record's time to the second,
-    or ``at an unknown time``; only the date is shown.
+    ``measured`` is what ``calibration_from`` returns: the time of the measurement to the
+    second, or ``at an unknown time``; only the date is shown. ``reused`` is the time of the
+    copy for a document that a reuse made (``calibration_dated``, #735), ``None`` for a
+    measurement; the line then ends ``, reused on <date>``, so that the date of the copy is
+    never read as the age of the calibration.
     """
     when = (
         f" on {measured[:10]}" if _ISO_DATE.match(measured) else ", at an unknown time"
     )
+    if reused is not None:
+        when += f", reused {_on_date(reused)}"
     at = "an unknown objective" if objective is None else objective
     return _flat(f"{path}: calibrated at {at}{when}")
 
@@ -3826,6 +4048,7 @@ def calibration_held_line(
     *,
     plate_objective: str,
     at_position: bool | None,
+    reused: str | None = None,
 ) -> str:
     """One document of the list: its objective and date, or its position and why it is not usable, and why it is left out of the default (D15, D16, D21).
 
@@ -3835,8 +4058,9 @@ def calibration_held_line(
     the page knows it. ``at_position`` is whether the document's objective is the label of its own
     position (``calibration_at_its_position``; ``None`` is not known, and says nothing): a
     document that is not has a line of its own (D21), naming no objective of the turret, so that
-    the objective the file should hold is listed as having none. Plain text on one line (FM-139):
-    a label, a path and a tool's words come from outside.
+    the objective the file should hold is listed as having none. A document that a reuse made
+    says so after its date (``, reused on <date>``: ``reused`` is the time of the copy, #735).
+    Plain text on one line (FM-139): a label, a path and a tool's words come from outside.
     """
     where = (
         f"position {position}"
@@ -3860,6 +4084,8 @@ def calibration_held_line(
     when = (
         f" on {measured[:10]}" if _ISO_DATE.match(measured) else ", at an unknown time"
     )
+    if reused is not None:
+        when += f", reused {_on_date(reused)}"
     line = f"{named}: calibrated{when}"
     if objective is not None and objective == plate_objective:
         line += "; the plate's objective, not measured from itself"
@@ -3898,15 +4124,22 @@ def stand_calibration_failed(text: str) -> str:
     return line[:1].upper() + line[1:]
 
 
-def plan_calibration_used(objective: str, file: str, measured: str) -> str:
+def plan_calibration_used(
+    objective: str, file: str, measured: str, reused: str | None = None
+) -> str:
     """The Wells screen's note when *Lay out the fields* will use the objective's own calibration document (m5 §18.6 D26, FM-216).
 
     ``file`` is ``calibration_file(position)`` and ``measured`` what ``calibration_from`` returns
     for the document: its date is the first ten characters when it is an ISO time and
-    ``at an unknown time`` otherwise, as ``calibration_held_line`` says one. Plain text on one
-    line (FM-139): an objective's label comes from outside.
+    ``at an unknown time`` otherwise, as ``calibration_held_line`` says one. ``reused`` is the
+    time of the copy when a reuse made the document (``calibration_dated``): the note says
+    ``made on <measured> and reused on <reused>`` (F15, #735: it said ``made on`` the day of the
+    copy, and the camera's turn drifts between days). Plain text on one line (FM-139): an
+    objective's label comes from outside.
     """
-    when = f"on {measured[:10]}" if _ISO_DATE.match(measured) else "at an unknown time"
+    when = _on_date(measured)
+    if reused is not None:
+        when += f" and reused {_on_date(reused)}"
     return _flat(
         f"Lay out the fields uses the camera calibration of {objective} made {when} "
         f"({CALIBRATIONS_FOLDER}/{file}): the camera's turn and mirror are measured, "

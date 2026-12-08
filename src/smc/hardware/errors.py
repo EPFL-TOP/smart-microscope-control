@@ -313,6 +313,33 @@ class AutofocusUnsupportedError(HardwareError):
     """
 
 
+class TurnZNotRestoredError(HardwareError):
+    """The turret turned; Z, lowered for the turn, was not brought back (m2 §15).
+
+    A turn lowers Z to the profile's ``[safety] turret_turn_z_um`` before the
+    turret swings, and brings it back by the stand's own step after. When the
+    move back does not run (Z unread once still, a step larger than an
+    objective's, a move that failed), Z is left low, away from the sample: a
+    restore never runs after a failure (FM-88). ``objective`` is the label read
+    back; ``z_um`` the last Z read (``None`` when none could be). A caller that
+    turns and goes on stops here at a safe Z; the drive makes it a result that
+    is not reached. Not a ``SafetyRefusedError`` (FM-64): the turret moved.
+    """
+
+    def __init__(self, message: str, *, objective: str, z_um: float | None) -> None:
+        self.objective = objective
+        self.z_um = z_um
+        super().__init__(message)
+
+    def __reduce__(self) -> tuple[Any, tuple[object, ...]]:
+        # The keywords go through a partial, so the error survives a worker
+        # process (pickle) with its attributes.
+        return (
+            functools.partial(type(self), objective=self.objective, z_um=self.z_um),
+            (str(self),),
+        )
+
+
 class MicroscopeBusyError(HardwareError):
     """The microscope lock could not be taken in time (§13, FM-15).
 

@@ -105,13 +105,19 @@ src/smc/
                           goto_well.py, plate_orientation.py, stage_report.py
                           geometry.py   the camera matrix: pixels <-> stage um
                           slots/        the models of the plate-scan results
+  recipes/                a recipe as data (ADR-0012): shape.py (steps, actions, the
+                          timeline's reading), plate_to_nis.py (the first recipe);
+                          pure, run by the page's run_recipe        (m5 §28)
   run/
     document.py           the run document: stages, slots, staleness  (M3)
     files.py              atomic writes, tokens and run-folder paths  (M3)
-  testing/                FakeCore, the fake MTB, the demo-sample stand, fixtures
-  ui/                     the plate page, a view over plugins: controller.py (no Panel),
-                          plate_page.py (Panel; the `ui` extra), guide.py (what to
-                          do next), frames.py                         (M3, ADR-0006)
+  testing/                FakeCore, the fake MTB, the demo-sample and replay stands, fixtures
+  ui/                     the plate page, a view over plugins: session.py (no Panel; the
+                          stand between Connect and Disconnect, one activity at a time,
+                          STOP, Live, the runs: what the bench and the tool are built
+                          on, m5 §29, ADR-0012), controller.py (no Panel; the bench's
+                          view over a session), plate_page.py (Panel; the `ui` extra),
+                          guide.py (what to do next), frames.py       (M3, ADR-0006)
 profiles/                 one TOML per instrument
 tests/                    unit/ · simulator (demo) · contracts/ · hardware/
 docs/adr/                 decisions

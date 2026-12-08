@@ -22,6 +22,11 @@ z_soft_limits_um = [10.0, 4350.0]    # owner, 2026-10-15: never above 4350 µm; 
 # A glass-bottom dish at 10x focuses at 4261-4269 µm (#208); a 24-well plate at 4191-4195 µm (#334).
 xy_soft_limits_um = [[-49000.0, 49000.0], [-29000.0, 29000.0]]    # owner
 turret_requires_confirm = true
+# Chosen (m2 §15.2 D9, #776) from session 7's console lines, 3695 and 3697 µm (#737): the 10x's
+# focus on the Greiner 24-well minus about 500 µm. Z above it is lowered to it before the turret
+# turns, and brought back by the stand's own step after. For the owner to confirm at the next
+# visit, with the clearance under the 40x checked with a plate on (m2 §15.9).
+turret_turn_z_um = 3700.0
 # Chosen from session 1 (#208), for the owner to confirm: 50 units moved Z by 4.6-8.5 µm
 # at 10x under lock (the range of the measured factors), and nothing with PFS off. At the 40x
 # (112.6 units/µm, below) it is 0.44 µm: a larger focus_by_um is refused unless forced, and the
@@ -132,6 +137,22 @@ settle_tolerance_um = 0.5
 # z_offset_um = 0.0
 # measured = "YYYY-MM-DD, session 3 (#issue)"
 
+[condenser]
+# Which CondenserTurret position follows each objective: a turn of the objective sets it, after the
+# turn, inside the same action (m2 §14). The 4x is not named: its position is not known, and a turn
+# to it leaves the condenser where it is. Labels as read in session 0 (#126): 1-OPEN, 2-Ph1, 3-, 4-,
+# 5-, 6-Shutter, 7-N2. `smc condenser list` names an entry the stand does not have.
+for_objective = { "2-Plan Fluor 10x" = "2-Ph1", "3-Plan Apo LmbdD0.25 40x" = "7-N2" }
+measured = "2026-11-24, session 6 (#620, F13): the owner at the stand; the labels as read in session 0 (#126)"
+
+[focus_plane]
+# Under which objective's focus each objective's glass plane lies (m3 §29): a scan at the key's
+# objective refuses a start above the Z plate-walls ran at under the value's. The sign only: the
+# 40x's cells or beads lay 23 to 130 µm under the 10x's focus at every visit, and the one plane
+# seen above it held objects in suspension (#731). The 4x is not named: nothing is known.
+glass_under_focus_of = { "3-Plan Apo LmbdD0.25 40x" = "2-Plan Fluor 10x" }
+measured = "2026-12-01, session 7 (#737, F16), and the demo of 2026-12-02; sessions 5 (#550) and 6 (#620) agree"
+
 [holder]
 # Where the holder puts a plate: the stage XY of the centre of the plate's grid of wells, seated in
 # its holder (m5 §15 D2, #410). The plate page draws its map from it before any registration, labelled
@@ -144,13 +165,33 @@ plate_centre_xy_um = [400.0, -325.0]
 measured = "2026-11-10, sessions 2 and 3 (#334, #405): the Greiner 24-well's centre was (543, -313) and (258, -336) um; their mean to 5 um"
 # Which stage direction is the back of the stand and which the operator's right, seen from the
 # front (m5 §16 D1, #422). The plate page names A1's corner and the map's sides from them ("A1 at
-# the back left"). Measured at the stand in session 5 (#198, #540): the joystick moves the field
+# the back left") and, since #547 (m5 §26), draws its map as the operator faces the plate: the top
+# of the map is the back and its right is the operator's right, so both of its axes run backwards
+# here. Measured at the stand in session 5 (#198, #540): the joystick moves the field
 # towards row A (the back) at -Y and towards column 6 (the operator's right) at -X. A plate with A1
-# at the back left is therefore the "Turned 180 deg" choice of the page: the stage frame is turned
-# 180 deg from useq's for it. The keys only word the page; the estimate follows useq.
+# at the back left is therefore turned 180 deg in the stage's terms (useq's layout has A1 at -X +Y,
+# this one at +X -Y): the page starts on that pose and words it by A1's corner, never as "turned".
+# The keys word and draw the page; the estimate follows useq.
 back = "-Y"
 right = "-X"
 directions_measured = "2026-11-17, session 5 (#198, #540), at the stand: a plate with A1 at the back left; the joystick moved the field towards row A at -Y and towards column 6 at -X; a drive to B2 landed on B2 with the page's Turned 180 deg, and plate-walls registered the plate at -179.96 deg; session 3's raw centres (#405) agree"
+
+[kept]
+# How long, and how far, a camera calibration kept on this PC holds (m3 §30, ADR-0012): a
+# from_kept reuse refuses it past the age, and its check on the plate refuses a camera turned or
+# rescaled more than this since. ASSUMED, not measured here, until a session measures the check at
+# this stand (#773): 14 days because the 10x drifted 0.13 deg in a week (#737); 0.5 deg and 1.5 %
+# from the check's prototype on the demo (m3 §30.1). `measured` stays empty until then.
+camera_calibration_max_age_days = 14.0
+camera_calibration_max_turn_deg = 0.5
+camera_calibration_max_scale_pct = 1.5
+
+[recipe]
+# The objectives the recipe from the plate to the NIS list turns to (m5 section 28, #772): the plate
+# is registered at the first and scanned at the second, as in session 7 (2026-12-01, #737), which
+# registered at the 10x and scanned, routed and exported at the 40x. By their turret labels.
+register_objective = "2-Plan Fluor 10x"
+scan_objective = "3-Plan Apo LmbdD0.25 40x"
 
 [quirks]
 # The direction of Z is known (#98, session 3): a falling Z lowers the nosepiece, away from the

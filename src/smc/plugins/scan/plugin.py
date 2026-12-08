@@ -49,6 +49,11 @@ keep a night's scan from producing frames nobody can trust:
   carry over every well's wall with no guard (m2 §12.2 D2, FM-223), and the
   scan does not switch it off for an operator who may have meant
   ``if-engaged``. That one read is all ``off`` makes of it.
+* **A start plane above the glass is refused before anything moves** (m3 §29).
+  At an objective whose glass plane the profile's ``[focus_plane]`` puts under the
+  registration objective's focus, a start Z above the Z ``plate-walls`` ran at is
+  refused, by its sign only, with the way past it; at or under it the scan runs and
+  says that the plane is not proven the glass's. One Z is read, none is moved to.
 * **Nothing moves to put something back** (FM-88): no Z move, no turret turn,
   no return to a start position, no ``finally`` that moves.
 """
@@ -115,6 +120,7 @@ from smc.plugins.cell_focus.loop import (
     switch_off_for_sweep,
 )
 from smc.plugins.errors import PluginRunError, UpstreamError
+from smc.plugins.objectives import start_plane
 from smc.plugins.plate_check.algorithm import DEFAULT_MAX_SHIFT_UM
 from smc.plugins.plate_check.loop import (
     CheckSetup,
@@ -141,6 +147,7 @@ from smc.plugins.scan.algorithm import (
     offset_in_well_um,
     offset_lines,
     size_differs,
+    sum_timing,
     well_centres_um,
     wells_to_scan,
 )
@@ -153,6 +160,7 @@ from smc.plugins.scan.map_focus import (
 from smc.plugins.slots import (
     FailedField,
     FieldFocus,
+    FieldTiming,
     FocusMapUse,
     FocusSweep,
     PlannedField,
@@ -243,6 +251,15 @@ class ScanParams(PluginParams):
         gt=0.0,
         le=500.0,
         description="How far a checked well may lie from its registered centre, in µm.",
+    )
+    check_start_plane: bool = Field(
+        True,
+        description=(
+            "Before anything moves, at an objective whose glass plane the profile's "
+            "[focus_plane] puts under the registration objective's focus, refuse a "
+            "start Z above the Z plate-walls ran at (m3 §29): at the Ti2-E the plane "
+            "above it held floating objects (#731)."
+        ),
     )
     max_failed_in_row: int = Field(
         3,
@@ -668,6 +685,11 @@ class ScanPlugin:
         groups = wells_to_scan(plan.wells, plan.fields, set(wells_done))
         total = sum(len(fields) for _, fields in groups)
         _check_disk(ctx, camera, plan, total)
+        # Before anything moves, a dry run included: it only reads one Z (m3 §29
+        # D5). After §8's checks and the resume refusal, before §21.6's.
+        start_plane_line = _check_start_plane(
+            ctx, microscope, plan, params, resumed_map=resumed_map is not None
+        )
 
         z_stage = microscope.get(ZStage)
         af = stand.autofocus
@@ -699,7 +721,12 @@ class ScanPlugin:
                 groups,
                 autofocus_used=stand.used,
                 resumed=resumed_map,
+                objective=plan.objective,
             )
+            if mapping.start_plane_line is not None:
+                # A map scan's start is checked against the map, not the plate
+                # (m3 §29.11 D6): its line goes where §29.6's goes.
+                start_plane_line = mapping.start_plane_line
         # The last check before anything moves (m3 §27.5): a plate lifted and
         # put back since it was registered is refused before its first frame.
         check_setup, check_skipped = _prepare_plate_check(
@@ -841,6 +868,15 @@ class ScanPlugin:
                 offset_read = False
                 in_step = False
                 focus.switched = False
+                # Six marks of one clock, ``perf_counter`` and no other (``monotonic``
+                # ticks every 15.6 ms on Windows below Python 3.13, FM-197, and
+                # ``t_s`` reads it, so ``t_s`` differences are as coarse): where the
+                # field's own time goes is their differences (m3 §31.2 D1). Every
+                # later mark starts at this one, so that a field that fails before
+                # reading it adds nothing to a part it never reached; such a field
+                # has no frame and no timing.
+                started = time.perf_counter()
+                moved = focused = snapped = scored = started
                 try:
                     readback = xy.move_to_um(planned.x_um, planned.y_um)
                     if not ctx.dry_run:
@@ -859,6 +895,7 @@ class ScanPlugin:
                                 f"(target ({planned.x_um:.1f}, {planned.y_um:.1f}), "
                                 f"readback ({readback.x_um:.1f}, {readback.y_um:.1f}))"
                             )
+                    moved = time.perf_counter()
                     if not ctx.dry_run and error is None:
                         locked = False
                         if stand.used and af is not None:
@@ -952,6 +989,7 @@ class ScanPlugin:
                                 else:
                                     prepared = outcome
                     if not ctx.dry_run and error is None:
+                        focused = time.perf_counter()
                         z_um = z_stage.position_um() if z_stage is not None else None
                         if not offset_read:
                             pfs_offset = (
@@ -960,6 +998,7 @@ class ScanPlugin:
                                 else None
                             )
                         pixels = camera.snap()
+                        snapped = time.perf_counter()
                         if prepared is not None:
                             cell_focus = FieldFocus(
                                 source=prepared.source,
@@ -972,6 +1011,10 @@ class ScanPlugin:
                                 map_z_um=prepared.map_z_um,
                                 anchor_um=prepared.anchor_um,
                             )
+                        # The frame's focus score is part of the focus step's cost,
+                        # not of the snap's: it is read after the snap and counted
+                        # in ``focus_s`` (m3 §31.2 D1).
+                        scored = time.perf_counter()
                 except (MicroscopeHaltedError, MotionStoppedError):
                     raise
                 except AutofocusExcursionError as exc:
@@ -1043,27 +1086,46 @@ class ScanPlugin:
                     dx_um, dy_um = offset_in_well_um(
                         centres[planned.well], readback.x_um, readback.y_um
                     )
+                    # The record handed to the writer has no ``timing``: it is the
+                    # TIFF's metadata, and the write's own time cannot be in the file
+                    # it measures. The timing is attached to the stored copy after
+                    # the write (m3 §31.2 D3).
+                    written = _write_frame(
+                        plan,
+                        planned,
+                        target,
+                        np.asarray(pixels),
+                        ScanFrame(
+                            well=planned.well,
+                            index=planned.index,
+                            name=planned.name,
+                            file=target.relative,
+                            x_um=readback.x_um,
+                            y_um=readback.y_um,
+                            z_um=z_um,
+                            focus=focus_state(af is not None, stand.used, locked),
+                            pfs_offset=pfs_offset,
+                            t_s=time.monotonic() - t0,
+                            cell_focus=cell_focus,
+                            well_dx_um=dx_um,
+                            well_dy_um=dy_um,
+                        ),
+                    )
+                    finished = time.perf_counter()
+                    # Each part is clamped at zero: a clock that runs backwards
+                    # must not end a night's scan on a ``ValidationError``.
                     frames.append(
-                        _write_frame(
-                            plan,
-                            planned,
-                            target,
-                            np.asarray(pixels),
-                            ScanFrame(
-                                well=planned.well,
-                                index=planned.index,
-                                name=planned.name,
-                                file=target.relative,
-                                x_um=readback.x_um,
-                                y_um=readback.y_um,
-                                z_um=z_um,
-                                focus=focus_state(af is not None, stand.used, locked),
-                                pfs_offset=pfs_offset,
-                                t_s=time.monotonic() - t0,
-                                cell_focus=cell_focus,
-                                well_dx_um=dx_um,
-                                well_dy_um=dy_um,
-                            ),
+                        written.model_copy(
+                            update={
+                                "timing": FieldTiming(
+                                    move_s=max(0.0, moved - started),
+                                    focus_s=max(
+                                        0.0, (focused - moved) + (scored - snapped)
+                                    ),
+                                    snap_s=max(0.0, snapped - focused),
+                                    write_s=max(0.0, finished - scored),
+                                )
+                            }
                         )
                     )
                     # The frame just written, at its readback: the snap's own
@@ -1130,6 +1192,10 @@ class ScanPlugin:
                 assumed.append(unsaved)
         elif check_skipped is not None:
             assumed.append(check_skipped)
+        if start_plane_line is not None:
+            # After the plate's lines, before the focus step's (m3 §29.6): what the
+            # frames' Z rests on, said whether the plane was compared or not.
+            assumed.append(start_plane_line)
         if focus.off_by_focus and af is not None and not ctx.dry_run:
             # The last field's step left the autofocus off and no next field
             # locks it: one engage, on a normal end only (a failure or a stop
@@ -1212,20 +1278,28 @@ class ScanPlugin:
                 f"chosen by selector '{plan.selection.selector}' in "
                 f"{plan.selection.run_doc}: the rest of each well was not scanned"
             )
-        return ScanResult(
+        # A dry run took no frame, whatever a resumed checkpoint holds.
+        shown = () if ctx.dry_run else tuple(frames)
+        result = ScanResult(
             folder=f"scan/{token}",
             objective=plan.objective,
             pixel_size_um=plan.pixel_size_um,
             matrix_um_per_px=plan.matrix_um_per_px,
             image_shape_px=plan.image_shape_px,
             exposure_ms=stand.exposure_ms,
-            # A dry run took no frame, whatever a resumed checkpoint holds.
-            frames=() if ctx.dry_run else tuple(frames),
+            frames=shown,
             failed=tuple(failed),
             plate_check=plate_check,
             focus_map=mapping.record() if mapping is not None else None,
+            # Measured, so not in ``assumed`` (m3 §31.2 D6): summed from the frames
+            # the result returns, so a resumed scan adds every attempt's.
+            well_timing=sum_timing(shown),
             assumed=tuple(assumed),
         )
+        said = result.timing_line()
+        if said is not None:
+            _LOG.info("%s", said)
+        return result
 
 
 def _prepare_plate_check(
@@ -1412,6 +1486,124 @@ def _check_the_plate(
         raise
     left_off = AUTOFOCUS_LEFT_OFF if switched_off else ""
     raise PluginRunError(_NAME, reason + way_past + left_off)
+
+
+def _check_start_plane(
+    ctx: RunContext,
+    microscope: Microscope,
+    plan: ScanPlanResult,
+    params: ScanParams,
+    *,
+    resumed_map: bool,
+) -> str | None:
+    """Refuse a start Z above the Z the registration ran at, where the profile says its glass plane lies under it (m3 §29.6).
+
+    At the Ti2-E the operator focused the 40x on a plane 47 µm above the cells on
+    the glass, and the scan, its route and its NIS list were taken there (#731).
+    Returns the line for ``assumed`` (``None``: nothing to say) and raises the
+    refusal; it reads one Z and moves nothing, so it runs in a dry run too. In this
+    order, each skip a line logged once at WARNING:
+
+    1. The plan has no objective, or is at the registration's, or the profile's
+       ``glass_under_focus_of`` is empty: nothing, no line (the demo's and the
+       Zeiss's results read as before).
+    2. ``check_start_plane`` is false.
+    3. A ``map`` scan resumed from its checkpoint: its fields' Z come from the map
+       and the anchor its first attempt read, and Z may now lie on a sweep plane
+       (§21.12 D18). No Z is read. A ``map`` scan that is not resumed: nothing
+       here, no line; ``prepare_map`` compares its start with the map's Z in the
+       operator's well (§29.11 D6), and the plate's Z is not read.
+    4. The stand has no focus drive.
+    5. The plate is not usable: its record cannot be read (the plate check refuses
+       it on its own terms, §27.5: this is a line, not a refusal), it was not read,
+       or it is not the registration the plan was made from.
+    6. The Z read now. Its errors pass as §8's reads do; one that is not a number
+       is refused (FM-104).
+    7. ``start_plane``: above is refused, otherwise its text is the line.
+
+    Raises:
+        PluginRunError: The start lies above the registration's focus, or Z reads
+            as no number (nothing moved).
+        HardwareError: The focus drive could not be read; it passes unchanged, and
+            a halt or a stop with it (FM-64).
+    """
+    under_focus_of = microscope.profile.focus_plane.glass_under_focus_of
+    if (
+        plan.objective is None
+        or plan.objective == plan.plate_objective
+        or not under_focus_of
+    ):
+        return None
+    if not params.check_start_plane:
+        return _start_plane_skipped(
+            "the start plane was not checked against the registration's focus "
+            "(check_start_plane=false)"
+        )
+    if resumed_map:
+        return _start_plane_skipped(
+            "the start plane was not checked: a resumed map scan keeps the anchor "
+            "its first attempt read (m3 §21.12 D18)"
+        )
+    if params.cell_focus == "map":
+        # Its start is compared with the map's Z in the operator's well, by
+        # ``prepare_map`` (m3 §29.11 D6): the plate's Z is not read.
+        return None
+    z_stage = microscope.get(ZStage)
+    if z_stage is None:
+        return _start_plane_skipped(
+            "the start plane was not checked: this stand has no focus drive"
+        )
+    unreadable: str | None = None
+    plate: PlateResult | None = None
+    try:
+        plate = ctx.upstream_or_none("plate", PlateResult)
+    except UpstreamError as exc:
+        unreadable = exc.reason
+    if unreadable is not None:
+        return _start_plane_skipped(
+            "the start plane was not checked: the plate record cannot be read "
+            f"({unreadable})"
+        )
+    if plate is None:
+        return _start_plane_skipped(
+            f"the start plane was not checked: plate not read: "
+            f"{ctx.why_not_read('plate')}"
+        )
+    if plate.objective != plan.plate_objective:
+        return _start_plane_skipped(
+            "the start plane was not checked: the plan was made from a registration "
+            f"under {objective_text(plan.plate_objective)}, the plate record is "
+            f"under {objective_text(plate.objective)}"
+        )
+    z_um = z_stage.position_um()
+    if not math.isfinite(z_um):
+        raise PluginRunError(
+            _NAME,
+            f"the focus drive read Z {z_um} µm before the scan: not a number; "
+            "nothing moved",
+        )
+    plane = start_plane(under_focus_of, plate, plan.objective, z_um)
+    if plane is None:
+        return None
+    if plane.above:
+        raise PluginRunError(
+            _NAME,
+            f"{plane.text()}; nothing moved: lower Z under the glass, focus up to "
+            "the first sharp plane and run scan again, or run it with "
+            "check_start_plane=false if this plane is the one meant",
+        )
+    line = plane.text()
+    if plane.why_not is None:
+        _LOG.info("%s", line)
+    else:
+        _LOG.warning("%s", line)
+    return line
+
+
+def _start_plane_skipped(line: str) -> str:
+    """``line`` logged once at WARNING, and handed back for ``assumed``."""
+    _LOG.warning("%s", line)
+    return line
 
 
 def _resume(

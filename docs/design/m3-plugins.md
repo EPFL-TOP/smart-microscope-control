@@ -1,5 +1,6 @@
 # M3 design — plate tools as plugins
 
+
 - **Status**: design for issue #18 (§1, 2026-10-26); the plate-scan
   workflow, §2 to §16, for issue #192 (2026-10-27); the plate from images of
   the walls, §17, for issue #328 (2026-11-05); objectives' offsets, §18,
@@ -12,7 +13,15 @@
   #447 (2026-11-11); the cells' plane in the route and the export, §26, for
   issue #392 (2026-11-13); a registered plate that was taken out and put
   back, §27, for issue #542 (2026-11-18); the fields a selection chose,
-  scanned at another objective, §28, for issue #637 (2026-11-26).
+  scanned at another objective, §28, for issue #637 (2026-11-26); a wall's
+  side that is not found keeps its frames and says what they showed, §17.8,
+  for issue #732 (2026-12-02); the 40×'s start plane against the
+  registration's focus, §29, for issue #731 (2026-12-03); the stand's
+  measurements kept per stand and objective, §30, for issue #773 (2026-12-04);
+  where each field's time goes in the scan, §31, for issue #778 (2026-12-04);
+  the camera calibration that finds a field it can calibrate on, §32, for issue
+  #774 (2026-12-04); the plate registered from the holder's estimate, the wells
+  chosen by smc, §33, for issue #775 (2026-12-04).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 and M2, this document is the contract between issues
   that are built in parallel. Names, module paths and signatures below are
@@ -6216,6 +6225,9 @@ class CircleFit:
 def find_wall(
     frame: npt.NDArray[Any], *, outward_xy: tuple[float, float], matrix: Matrix2
 ) -> WallEdge | None: ...
+def why_no_wall(
+    frame: npt.NDArray[Any], *, outward_xy: tuple[float, float], matrix: Matrix2
+) -> str | None: ...
 def wall_points_um(
     points_px: npt.NDArray[np.float64],
     x_um: float,
@@ -6299,6 +6311,9 @@ def encode_wall_frame(frame: npt.NDArray[Any], meta: dict[str, Any]) -> bytes: .
      `threshold`, the one that splits the two classes and the runs.
   5. `None` when fewer than `MIN_LINE_FRACTION × n_lines` lines give a point;
      otherwise the `WallEdge`, `points_px` of shape `(n, 2)`.
+- **`why_no_wall`** (#732) is what a frame showed `find_wall` when it gave
+  `None`, and `None` when it gives a wall: §17.8 D1 fixes its texts and the
+  one code path the two share.
 - **`wall_points_um`** maps the points to the stage, the frame taken at
   `(x_um, y_um)`: §3.1's `stage_of_pixel` over arrays (the centre `((W −
   1) / 2, (H − 1) / 2)`, the products written out), agreeing with it.
@@ -6405,21 +6420,26 @@ below), and the clock starts.
    in <k> frames, from <r − search> to <r + search> µm out of the recorded
    centre (<x>, <y>) µm: check that the light is on (the inside of a well is
    brighter than the plastic in brightfield) and that the stage was in
-   <well> when it was recorded, then record it again`.
+   <well> when it was recorded, then record it again`. Since #732 the
+   refusal also says what the frame at the nominal wall showed and where the
+   walk's frames are kept, and the hint names liquid at the wall: §17.8 D3
+   fixes the whole text.
 3. **The centred frame.** One more move, to `recorded + OUTWARD[side] × e`,
    puts the wall at the frame's centre; settle, snap, shape check,
    `find_wall`. No edge there, or one whose `|e − r| > search_um`: `the wall
    of <well>'s <side> side was lost in the frame centred on it at (<x>, <y>)
-   µm`. Only this frame's points are kept: every side is then framed the
-   same way, so that the threshold's bias (the meniscus, §17.1) is the same
-   on opposite walls and cancels in the centre.
+   µm`, followed since #732 by what the walk and the centred frame showed and
+   where the two are kept (§17.8 D3). Only this frame's points are kept: every
+   side is then framed the same way, so that the threshold's bias (the
+   meniscus, §17.1) is the same on opposite walls and cancels in the centre.
 4. With `save_frames`, the centred frame is written to
    `<run_dir>/plate-walls/<token>/<well>_<side>.tif` (`new_token()` once per
    run) by `encode_wall_frame` and `write_atomically`, its metadata the
    well, the side and the readback. An `OSError` there is not the
    registration's failure: that frame's `file` is `None`, and `assumed`
    gains, once, `<n> frames could not be saved: <the first error, on one
-   line>`. Any other exception passes.
+   line>`. Any other exception passes. A side that is not found writes its
+   own frames to the same folder before its refusal (§17.8 D2).
 5. `ctx.progress(i, 4 × len(refs), "<well> <side>")`, `i` counting the sides
    done.
 
@@ -6589,6 +6609,266 @@ bound), FM-124, FM-125, FM-131, FM-142.
   rendered 24-well at 2.739 µm per pixel with 1 200 rows, which puts the
   frame's inward end 1 643 µm inside the wall, and a ring 1.6 mm inside it.
   That is a refusal, not a wrong centre.
+
+### 17.8 A side that is not found keeps its frames and says what they showed (#732)
+
+At Ti2-E session 7 (#737) `plate-walls` found no wall on the +X side of C3
+(an old experiment's water, seen moving at the wall) and of B2 (dry), at the
+10× in Ph1 (F9, F21). At the demo of 2026-12-02 it found none on the +X side
+of B5 and of C5, the pair that had passed twice the day before.
+`objective-offsets` lost B5's −Y wall at the 40× in the frame centred on it,
+in three runs at the same position (F14). +X is `SIDES[0]`, the first side
+walked: in each +X case no wall of the well was seen at all. No frame of a
+lost side was kept, because `_save` writes only the centred frame of a wall
+that was found, so none of these runs can be diagnosed from what it saved.
+The loop is the one `plate-walls`, `objective-offsets` and the plate check
+share (§20.2, §27), so the change below holds for all three.
+
+#### 17.8.1 What was measured (2026-12-02, planning #732)
+
+Measured with numpy 2.5.3 and tifffile 2026.9.20 on the 33 frames that
+session 7 kept (`local/scans/2026-12-01/`, private: 16 of `plate-walls` at
+the 10×, 9 of `objective-offsets` at the 40×, 8 of the plate check, all
+found walls), with the session's calibrations.
+
+- **The found walls pass `find_wall` with room to spare.** The dark part is
+  0.125 to 0.145 of the bright part in `plate-walls`' frames, 0.05 to 0.09 in
+  the plate check's, and 0.065 to 0.089 at the 40×, against
+  `MAX_DARK_RATIO` 0.5. Between 164 and 176 of the 176 lines give a point,
+  and 88 are needed.
+- **`plate-walls`' 10× frames were dim.** They read 100 to 1 084–1 383 counts
+  from their 2nd to their 98th percentile. The Prime 95B's black level is
+  about 100 counts (§4.1), so the inside of the well lay 1 000 to 1 300
+  counts above it. The plate check's frames read up to 9 800–13 700 counts.
+- **A dim frame loses its wall without losing contrast.** The dark part's
+  ratio is taken on raw counts, and the black level is counted in it. Three
+  frames were scaled towards the black level, `100 + k × (frame − 100)`:
+  B5 +X, C5 +X and B5 −Y. Each keeps its wall down to k = 0.15 (the inside
+  at about 250 counts, the dark part 0.43 to 0.46 of the bright). Each loses
+  it at k = 0.1 (the inside at about 205 counts, the dark part 0.52 to 0.55).
+  Nothing says whether B2's, C3's or the demo's frames were that dim, because
+  none was kept.
+- **Bubbles along B5's −Y wall** (`plate-walls/51860d35a8a0/B5_-Y.tif`, 10×):
+  a row of them about 200 µm across lies between the inside and the plastic.
+  A 40× frame is 392 µm across, and there `MIN_PLASTIC_UM` is longer than
+  the frame, so only a run that reaches the line's end is the plastic. A
+  bubble that reaches the far end of a walk's frame would pass for the
+  plastic, and the frame centred on it would show the bubble, with the wall
+  beyond its reach. This is a hypothesis drawn from one 10× frame. It agrees
+  with three runs lost at the same position, and the frames that D2 keeps
+  will confirm or refute it.
+- **`why_no_wall` (D1) was prototyped** as `find_wall`'s body with a reason
+  at each `None`. It gave the same edges as `find_wall` on 286 frames: the
+  33 real ones at four levels of light, the same read along every side, and
+  22 windows of B5 −Y's frame. It also gave the same results on the 2 371
+  calls of `find_wall` in the tests of `plate-walls`, `objective-offsets`
+  and the plate check, including the private frames of sessions 2 and 3. On B5 +X dimmed to k = 0.1 it reads
+  `reads 100 to 207 counts (2nd to 98th percentile) and its dark part is
+  0.54 of its bright part, where the plastic is at most 0.5`. On a synthetic
+  frame of the Prime 95B's dark noise (mean 100.5, sd 2.3, §4.1) it reads 96
+  to 105 counts, with a dark part 0.96 of the bright one.
+
+#### 17.8.2 D1 — `why_no_wall`, in `plate_walls/algorithm.py`
+
+```python
+def why_no_wall(
+    frame: npt.NDArray[Any], *, outward_xy: tuple[float, float], matrix: Matrix2
+) -> str | None: ...
+```
+
+`None` when `find_wall` finds a wall in the frame; otherwise what the frame
+showed, as a predicate whose subject is the frame, so that the loop writes
+`the frame at the nominal wall <predicate>`. One code path: `find_wall`'s
+body moves into a private `_look(frame, *, outward_xy, matrix) -> WallEdge |
+str`, each of its `return None` becomes the predicate of that gate, and
+`find_wall` returns `None` for a `str`. The `ValueError`s are unchanged and
+raised by both. `<levels>` is `reads <low> to <high> counts (2nd to 98th
+percentile)`, the frame's own percentiles that `find_wall` already computes,
+`:.0f` with `+ 0.0` (no `-0`). The predicates, in `find_wall`'s order:
+
+| gate of `find_wall` | predicate |
+|---|---|
+| the threshold is not finite | `holds a value that is not a number` |
+| the dark class is under `MIN_CLASS_FRACTION`, or over `1 − MIN_CLASS_FRACTION` | `<levels> and is of one level: under 2% of it lies on one side of its midpoint` |
+| the bright class's mean is not positive | `<levels> and its bright part is not above zero` |
+| `dark_ratio > MAX_DARK_RATIO` | `<levels> and its dark part is <dark_ratio:.2f> of its bright part, where the plastic is at most 0.5` |
+| no line (`n_lines` 0, or a length of at most `BAND_PX`) | `<levels> and is too small for a line of 8 px` |
+| the lines' `inside <= plastic`, or either not finite | `<levels> and its lines are of one level` |
+| fewer than `MIN_LINE_FRACTION × n_lines` points | `<levels> and <k> of its <n> lines fall from a well's inside to the plastic, under the <need> needed: <d> start dark and <m> reach no plastic` |
+
+The numbers 2%, 0.5 and 8 are written from the constants
+(`MIN_CLASS_FRACTION:.0%`, `MAX_DARK_RATIO:g`, `BAND_PX`). `need` is
+`ceil(MIN_LINE_FRACTION × n_lines)`, `d` the lines that do not start
+inside a well (`n_lines` minus those that do), and `m` the lines that start
+inside and give no point. There is no judgment of the light (`carries_signal`):
+it needs the camera's bit depth, which neither the frame nor `WallWalk`
+carries. The levels give a dark frame as a number to report (FM-222), and
+the tool's hint already asks for the light.
+
+#### 17.8.3 D2 — the frames of a side that is not found, in `plate_walls/loop.py`
+
+- `KEPT_WALK_FRAMES = 7` (in `__all__`). `_measure_side` holds the first
+  `KEPT_WALK_FRAMES` frames of a side's walk, each with its readback and its
+  offset `d`. The walk alternates out from the nominal wall, so the first
+  frames taken are the nearest to it. Seven is the whole walk of a 24-well
+  plate at the 10× on the Ti2-E (7 frames, from 4 254 to 11 406 µm out,
+  session 7), and a longer walk keeps its first seven. The bound is 7
+  frames, 28 MB for the Prime 95B (FM-74). The list is held with or without
+  a folder, and dropped when the side is found.
+- **No wall**: each held frame is written as `<well>_<side>_walk<k>.tif`,
+  with k = 1 for the nominal wall, in the order the frames were taken.
+- **Lost**: the walk's frame that saw the wall is written as
+  `<well>_<side>_seen.tif`, and the centred frame that lost it as
+  `<well>_<side>_lost.tif`.
+- The frames go to `walk.folder`, beside the found walls' frames, through
+  `_save`, which takes the file's name and its metadata from its caller
+  (`_save(walk, frame, name, meta, save_errors) -> str | None`, private; the
+  found wall's call keeps its name and its metadata). The metadata are a
+  found wall's (`well`, `side`, `x_um`, `y_um`, the readback) plus
+  `walk_offset_um`, the distance from the recorded centre that the frame was
+  sent to: the walk's `d`, or for the centred frame the distance the walk
+  found. That one is a target, not a readback.
+- The frames are written before the refusal is raised, outside any handler
+  (FM-98: `_save` keeps strings only), and the held list is cleared before
+  the raise. A write that fails goes to a list of the refusal's own and is
+  said in the refusal: the run has no result to carry the caller's
+  `save_errors`. Without a folder (`save_frames=false`) nothing is written,
+  and the refusal still says what the nominal or the centred frame showed.
+- Nothing else changes: no move, snap or device read is added, and the
+  found path, its files, the progress, the WARNING that says where the stage
+  was left, `WallWalk` and `measure_well`'s signature stay as they are. Only
+  D3's two refusals keep frames: a stop, a halt, a move the layer refuses
+  and a frame of another shape write nothing.
+
+#### 17.8.4 D3 — the refusals
+
+**No wall** (the part up to `(<x>, <y>) µm` is today's, so the tests that
+read its start and the scan's suffix (`_CHECK_FAILED`) hold):
+
+```text
+no wall found on <well>'s <side> side in <k> frames, from <lo> to <hi> µm out of the recorded centre (<x>, <y>) µm[; <side> is the first side walked, so no wall of <well> was seen]; the frame at the nominal wall <predicate><kept>: <hint>
+```
+
+- The bracketed clause is written when `side == SIDES[0]`.
+- `<predicate>` is `why_no_wall` of the walk's first frame. When that frame
+  shows a wall whose distance is outside the search, it is instead `shows a
+  wall <out:.0f> µm out of the recorded centre, outside the search`.
+- `<kept>` is one of the following:
+  - `; <n> of its <k> frames are kept in <folder_text>/ as
+    <well>_<side>_walk*.tif` when every held frame was written;
+  - the same followed by `, <f> could not be saved: <the first error>` when
+    some were not;
+  - `; its frames could not be saved: <the first error>` when none was;
+  - nothing without a folder.
+- `plate-walls`' hint (`_NO_WALL_HINT`) gains its end: `check that the light
+  is on (the inside of a well is brighter than the plastic in brightfield)
+  and that the stage was in {well} when it was recorded, then record it
+  again, or record another well if liquid lies at its wall` (C3, F9). The
+  hints of `objective-offsets` and of the plate check stay as they are.
+
+For example, session 7's B5 +X frame dimmed to k = 0.1 would read:
+`no wall found on B5's +X side in 7 frames, from 3915 to 11745 µm out of the
+recorded centre (-28849.8, -10075.2) µm; +X is the first side walked, so no
+wall of B5 was seen; the frame at the nominal wall reads 100 to 207 counts
+(2nd to 98th percentile) and its dark part is 0.54 of its bright part, where
+the plastic is at most 0.5; 7 of its 7 frames are kept in
+plate-walls/<token>/ as B5_+X_walk*.tif: check that the light is on (...)`.
+
+**Lost** (the part up to `(<x>, <y>) µm` is today's):
+
+```text
+the wall of <well>'s <side> side was lost in the frame centred on it at (<x>, <y>) µm: the walk saw it <found:.0f> µm out of the recorded centre, and the centred frame <predicate><kept>; a bubble or a speck at the wall may end a frame as the plastic does: another well may have none
+```
+
+- `<predicate>` is `why_no_wall` of the centred frame. When that frame shows
+  a wall outside the search, it is instead `shows it <out:.0f> µm out,
+  outside the search of <lo> to <hi> µm`.
+- `<kept>` is one of the following:
+  - `; both are kept in <folder_text>/ as <well>_<side>_seen.tif and
+    <well>_<side>_lost.tif`;
+  - `; <name> is kept in <folder_text>/, the other could not be saved: <the
+    error>`;
+  - `; neither could be saved: <the first error>`;
+  - nothing without a folder.
+
+`<lo>`, `<hi>`, `<x>` and `<y>` are written as today (`:.0f`, and `:.1f` with
+`+ 0.0`). The error is `_save`'s line (`<Type>: <strerror>`, with no path:
+FM-50).
+
+#### 17.8.5 Tests
+
+- `tests/unit/test_plate_walls.py` (edit). `test_why_no_wall_is_none_where_find_wall_finds_a_wall`
+  covers the step frames and a rendered walk. On the module's hand-built
+  frames (`_step_frame`, 64 × 192, `_matrix(2.0, 0.0, False)`), each
+  predicate is asserted whole:
+  - `test_why_no_wall_names_a_dark_part_too_bright_for_the_plastic` (`dark=6000`:
+    `reads 6000 to 10000 counts (2nd to 98th percentile) and its dark part
+    is 0.60 of its bright part, where the plastic is at most 0.5`);
+  - `test_why_no_wall_names_a_frame_of_one_level` (7 counts, and a dark
+    frame with a 3-column bright sliver that reads `1000 to 1000`);
+  - `test_why_no_wall_counts_the_lines_that_start_dark_and_those_that_reach_no_plastic`
+    (`_step_frame()` with rows 25 on bright: `3 of its 8 lines …, under the
+    4 needed: 0 start dark and 5 reach no plastic`; the plain `_step_frame()`
+    walked the other way, `(-1, 0)`: `0 of its 8 …: 8 start dark and 0 reach
+    no plastic`);
+  - `test_find_wall_and_why_no_wall_agree_on_every_frame` (every frame of
+    the module's walk cases, under each of the four outward directions).
+- `tests/test_plate_walls_demo.py` (edit), on the module's fakes:
+  - `test_a_side_with_no_wall_keeps_the_nearest_frames_of_its_walk` (H12
+    recorded 4.5 mm out: 17 frames walked, `H12_+X_walk1.tif` to
+    `walk7.tif` written and no `H12_+X.tif`, each one's `walk_offset_um`
+    the walk's k-th offset and its `x_um`, `y_um` the camera's k-th
+    position; the refusal names the folder and the pattern, and its
+    predicate is `why_no_wall` of `walk1`'s pixels read back);
+  - `test_a_dim_light_is_named_by_the_dark_part_of_the_frame_at_the_nominal_wall`
+    (every frame scaled towards a black level of 100 counts, with the premise
+    that the unscaled frame has a wall asserted; the predicate names the dark
+    part);
+  - `test_the_first_side_without_a_wall_says_no_wall_of_the_well_was_seen`
+    and `test_a_later_side_without_a_wall_does_not_say_it_is_the_first`
+    (the −Y walk's frames blanked);
+  - `test_a_lost_wall_keeps_the_frame_that_saw_it_and_the_frame_that_lost_it`
+    (the blank-at-snap-2 case: `A1_+X_seen.tif` holds snap 1's pixels,
+    `A1_+X_lost.tif` the blank frame, and the predicate is `reads 2000 to
+    2000 counts (2nd to 98th percentile) and is of one level: under 2% of
+    it lies on one side of its midpoint`);
+  - `test_kept_frames_that_cannot_be_written_are_said_in_the_refusal`
+    (a file where the folder should be, as
+    `test_a_frame_that_cannot_be_saved_does_not_fail_the_registration`
+    has it: none is written, whatever the OS; and `loop.write_atomically`
+    raising `OSError(ENOSPC)` for `walk2` only: the partial text. The
+    refusal has no `__context__` and no path, FM-50);
+  - `test_without_save_frames_a_refusal_keeps_nothing_and_still_says_what_the_frame_showed`.
+
+  The texts asserted whole today take their new form:
+  `test_a_recorded_centre_outside_its_well_is_refused_and_named`,
+  `test_a_wall_lost_in_the_frame_centred_on_it_is_refused`,
+  `test_a_search_narrower_than_the_error_finds_no_wall_and_says_so` and
+  `test_a_wall_seen_beyond_the_search_in_the_centred_frame_is_lost` (`shows
+  it … µm out, outside the search of 3140 to 3260 µm`).
+- `tests/test_objective_offsets_demo.py` (edit):
+  `test_a_side_with_no_wall_keeps_its_frames_in_the_targets_folder`, in
+  `objective-offsets/<token>/1/`, with the reason ending in the tool's hint
+  as today.
+- `tests/test_plate_check_demo.py` (edit):
+  `test_a_check_that_finds_no_wall_keeps_its_frames_in_the_check_folder`.
+
+**Failure modes**: FM-38, FM-50, FM-64 (a stop or a halt in the walk writes
+nothing and passes unchanged), FM-74, FM-98, FM-142 (the files carry the
+readback), FM-222. A new checklist entry, for a refusal that is decided on an
+image and keeps no image of it.
+
+#### 17.8.6 Not verified (for the owner)
+
+- At the Ti2-E, the next refusal of a side on a column 2–3 well: its
+  predicate (the dark part's ratio, the lines, the levels in counts) and its
+  kept frames say whether the cause is the light, the exposure, the liquid,
+  the plate or the calibration. #732's second question waits on those
+  frames. So does whether `MAX_DARK_RATIO` should be taken above the
+  camera's black level, which would be a change of §17.3, not of this
+  section.
+- `objective-offsets` at the 40× on B5's −Y wall: whether `_seen.tif` shows
+  a bubble at its far end.
 
 ## 18. The plate in another objective's frame (#340)
 
@@ -7173,7 +7453,9 @@ def warn_left(
   `on_side("<well> <side>")`. `plate-walls` passes a function that counts the
   sides done and calls `ctx.progress(i, 4 × len(refs), text)`, which is
   today's call. `_snap`, `_measure_side` and `_save` move as private helpers
-  of `loop.py`; `_save` writes `<folder>/<well>_<side>.tif` as today.
+  of `loop.py`; `_save` writes `<folder>/<well>_<side>.tif` as today. Since
+  #732 it takes the name and the metadata from its caller, and a side that is
+  not found writes its own frames through it (§17.8 D2).
 - `warn_left`'s two texts start with the stage's name where they say
   `plate-walls` today.
 - Left in `plugin.py`: `PlateWallsParams`, `PlateWallsPlugin.run`,
@@ -8791,7 +9073,9 @@ the meniscus (#636) and the map is least sure (21.12.1).
   check's sweep leaves Z on a sweep plane, up to `focus_range_um` from the
   operator's focus, and an anchor read there would centre every later well's
   sweeps off the cells (FM-141). Refocusing by eye before a resume therefore
-  changes nothing; to anchor again, run the scan again without `--resume`.
+  changes nothing, but in the well a scan with `unanchored=ask` stopped to
+  ask for (21.12.8 D25); to anchor again, run the scan again without
+  `--resume`.
 - Not chosen: *the operator's focus alone, in every well*: on 2026-11-24 the
   difference moved by 48 µm between B4 and C4 (21.12.1), and an anchor of
   three peaks costs under a minute a well.
@@ -8865,7 +9149,9 @@ is not bounded by anything the scan measured.
   decision about one well, not a stage that fails field after field.
 - What the operator does: in a copy of the run document, plan that well
   alone (`scan-plan` with `wells=<well>`), focus by eye on its cells, and
-  scan it there (`docs/plugins/scan.md`). When no well of the scan was
+  scan it there (`docs/plugins/scan.md`). With `unanchored=ask` the scan asks
+  instead, before its first field, and scans the well at the operator's
+  focus (21.12.8, #804). When no well of the scan was
   scanned for this reason, the scan ends `failed` (§8: a scan of nothing is
   not `done`), and its text says the same, not "check the stage" (#712).
 - **A try that did not sweep is not a flat try (#712).** A try ends without
@@ -9251,6 +9537,164 @@ At the Ti2-E, on a plate with cells (#623's acceptance):
    40× sets what "sharp" means here;
 5. focus by eye in the second well and compare with its anchor: whether the
    10× → 40× difference holds from one well to the next (21.12.1).
+
+#### 21.12.8 A well no sweep anchored, focused by the operator (#804)
+
+D23 leaves a well out of the scan when no sweep near its centre finds a
+peak and the operator did not focus in it. The owner asked (2026-12-04) that
+smc ask one question instead: the operator focuses in that well, and the well
+is scanned at that focus. **Fixed by #804's plan** (design session,
+2026-12-07). Additive: a value of a new parameter whose default is D23, a
+value of `FocusAnchor.source`, two optional fields left out of the dump when
+unset, and one branch each of `prepare_map`, `_check_reach` and the scan's
+loop. A scan without `unanchored=ask` runs, and is written, byte for byte as
+before.
+
+**What is known** (on `main` `969be81`, read in the code):
+- A well anchored `none` is appended to `wells_done` with its failed fields
+  and saved in the checkpoint, so a `--resume` never anchors it again; a
+  resume keeps the start anchor and `start_well` and skips check 5 (D18).
+- `check_ready` refuses to resume a record that is `done`, and a resume
+  whose parameters differ from the record's. A record that ends `failed`
+  keeps its last checkpoint (`_ended`), and `reachable_checkpoint` accepts
+  it: the page's *Continue the scan* and the recipe resume it (m5 §28.2 D6).
+- A well's anchor is measured before its own first field (D18): at 0.4–0.75
+  s a field (D16), a 1544-field well takes 10–19 min, so a well left out is
+  known that long after the one before it, and the last one hours after the
+  start.
+
+**D24. With `unanchored=ask`, every well is anchored before the first field,
+and a well with no anchor ends the scan with one question.** `ScanParams`
+gains, after `map_check_every`, `unanchored: Literal["skip", "ask"] =
+"skip"`; `skip` is D23. With `ask`, not in a dry run, at the attempt's first
+well, after its well check and the plate check and before its first field,
+the scan anchors every well left that holds no anchor yet (`anchor_well`, in
+scan order, called from `plugin.py`), saving the checkpoint after each. When
+a well left is then anchored `none`, the first such well in scan order is the
+**asked well**: the checkpoint is saved with `focus_map.asked_well` set to it,
+and the scan ends with a `PluginRunError` (the record `failed`, no field
+scanned by this attempt):
+`focus by eye on the cells in <well>, then run scan --resume: <why>, and the
+10x -> 40x difference there is not known; the wells waiting for the
+operator's focus: <wells>`, `<why>` §21.12.5's for `the centre of <well>`,
+`<wells>` every well left anchored `none`, in scan order. Every other well
+keeps its anchor. The questions therefore come minutes after the start,
+while the operator is at the stand, and the long part runs unattended after
+the last answer.
+- Not chosen: *ask when the scan reaches the well* (the issue's form (a) as
+  it was written): the operator is called back at the time of each such
+  well, hours apart, and the wells after it wait for the answer.
+- Not chosen: *the anchors measured by a tool of their own before the scan
+  and recorded in a slot* (the issue's form (b)): a plugin, a slot and a
+  reader in the scan for what the scan's checkpoint already carries, with
+  check 5, D19 and §29.11 made twice.
+- Not chosen: *`ask` as the default*: `smc run scan` would end `failed`
+  where it ends `done` today. The recipe asks for it (m5 §28.9); an expert
+  passes it.
+- Not chosen: *the anchors first with `skip` too*: a change of the order of
+  every map scan's moves, with no question to ask.
+
+**D25. A resume takes the operator's focus as the asked well's anchor, read
+before anything moves.** On a resume whose checkpoint names an `asked_well`
+that is a well left, `prepare_map` reads, after check 4 and before check 6,
+the stage's XY (Z is `z_start`, read by §21.6's checks, as check 5 reads
+it). The map's locked frame nearest that XY must lie within the map scan's
+larger field side (check 5's bound) **and in the asked well**. The asked
+well's anchor becomes `source="operator"`, `anchor_um = z_start -
+map.z_at(well, x, y)`, its tries those of its `none` anchor, with
+`operator=OperatorFocus(...)`; it replaces the `none` anchor in place, so
+the record stays in scan order. §29.11's comparison (D6) is made on it as on
+the start, `<well>` the asked well, when `params.check_start_plane` and the
+plan names an objective. Then the checkpoint is saved at once, `asked_well`
+cleared, **before the first move**: after a move Z is no longer the
+operator's focus, and a stop would leave nothing to read it from (FM-141).
+The start anchor and `start_well` stay the first attempt's (D18). The anchor
+pass of D24 then goes on: the next well anchored `none` is asked in turn, and
+when none is left the fields are scanned.
+- Each refusal is a `PluginRunError` with nothing moved and the checkpoint as
+  it was, so the next `--resume` reads again; the one thing to do comes
+  first (FM-205: the recipe's timeline cuts a text at its end):
+  - the XY read is not finite, the nearest locked frame lies beyond the
+    bound, or in another well: `focus by eye on the cells in <well>, then run
+    scan --resume: the scan waits for the operator's focus in <well>, and the
+    stage at (<x>, <y>) µm is <d> µm from the map's nearest locked frame
+    (<name> in <other well>)` (`the stage reads (<x>, <y>) µm` for a read that
+    is not finite);
+  - §29.11's `above`: `lower Z under the glass, focus up to the first sharp
+    plane of cells in <well>, then run scan --resume: <plane.text()>; nothing
+    moved` (`check_start_plane` is the first attempt's parameter: a resume
+    cannot change it).
+- The operator's anchor is not bounded by the start anchor: where no sweep
+  found a peak, the difference is exactly what is not known (D23). D19
+  bounds its fields: check 6 reads, for a well anchored `operator`, that
+  anchor in place of the start anchor, and each field's target is checked
+  again at the field, from this attempt's `z_start`, as on any resume.
+- A dry-run attempt never anchors, so it never asks; on a dry-run resume of
+  a checkpoint that names an asked well, the same reads are made (check 5
+  reads in a dry run) and nothing moves.
+- Not chosen: *refuse a Z that did not move since the scan asked*: the
+  start's focus has no such check, a Z the operator left where it was is
+  their answer, and §29.11 still refuses a plane above the glass. A stand
+  that refocuses nothing on a click is the recipe's question to word well
+  (m5 §28.9 D18).
+- Not chosen: *the well the stage stands in, whichever it is*: the question
+  named one well, and a focus in another would anchor it out of turn under a
+  text that names the first.
+
+**Slots** (§21.12.4):
+
+```python
+class OperatorFocus(SlotValue):
+    x_um: float  # the XY read on the resume that took it
+    y_um: float
+    z_um: float  # the Z read then: the operator's focus
+    map_z_um: float  # the map's Z there, in the asked well; anchor_um = z_um - map_z_um
+```
+
+```python
+class FocusAnchor(SlotValue):  # source gains "operator"; operator is new, last
+    # "operator": none, and the operator focused in it when the scan asked (D25)
+    source: Literal["swept", "start", "none", "operator"]
+    operator: OperatorFocus | None = None  # set exactly when source == "operator"
+```
+
+```python
+class FocusMapUse(SlotValue):  # gains, last
+    # D24: the well the attempt ended asking the operator to focus in; None otherwise
+    asked_well: str | None = None
+```
+
+The validators: an anchor of source `operator`, like `start`, holds no try
+with a peak and an `anchor_um`; `operator` is set exactly when `source ==
+"operator"`. Wrap serializers leave `operator` and `asked_well` out of the
+dump when they are `None`, so an anchor and a map use without them are
+written as before (FM-107). `OperatorFocus` is exported from
+`slots/__init__.py`.
+
+**In the scan** (§21.12.5):
+- `ScanParams`' validator adds `unanchored=ask` without `map`: `unanchored
+  is read only with cell_focus=map`.
+- `MapFocus` gains `operator_well: str | None = None`, the well whose anchor
+  this attempt took from the operator's focus. `not_scanned` and
+  `wells_not_scanned` are unchanged: an `operator` anchor is scanned.
+- `assumed`, per well anchored `operator`: `<well>: <why>: the operator
+  focused in it at (<x>, <y>) µm, <a> µm from the map` (one decimal for the
+  XY, two for the anchor), with ` (an earlier attempt)` when a checkpoint
+  holds it and this attempt did not take it. The anchors' time line counts
+  the anchors this attempt measured, as before.
+
+**Tests**: `tests/test_scan_map_ask_demo.py` (new), on the rig of
+`tests/test_scan_map_start_plane_demo.py` with a camera whose frames are flat
+in one well while a flag is set; `tests/test_scan_map_start_plane_demo.py`
+(§29.11 on the operator's focus); `tests/unit/test_slots.py`;
+`tests/unit/test_preset_from_document.py` (the new field, #731's rule).
+
+**Failure modes**: FM-30, FM-64, FM-98, FM-107, FM-111, FM-141, FM-142,
+FM-205, FM-207, FM-215.
+
+**Not verified (for the owner)**: at the Ti2-E, on a sparse well at the 40×:
+the question, the operator's focus there, the well's frames in focus, and
+its anchor against the start anchor.
 
 ## 22. The lab's own plate definitions (#400)
 
@@ -11481,3 +11925,1817 @@ two wells with PFS locked, `cells`, `route` with `low-mag-survey` (#636) at the
 40×: the objects the 10× chose are inside the 40× frames (at 2026-11-24's
 difference of about 180 µm they would sit near a frame's edge without it), and
 the time a field against §21.12.2's 0.4–0.75 s.
+
+## 29. The 40×'s start plane against the registration's focus (#731)
+
+At the Ti2-E (session 7, #737 F10, F16) the operator focused the 40× by eye on
+a plane 47 µm above the cells on the glass, and the 40× scan, its route and its
+NIS-Elements list were all taken there: nothing in smc could tell. Every 40×
+plane of cells or beads seen at that stand lay *under* the 10×'s focus; the
+wrong one lay *above* it. This section has `plate-walls` record the Z it ran
+at, the profile say under which objective's focus another objective's glass
+plane lies, and `scan` refuse a start above that focus before anything moves.
+It is additive: a profile section, an optional field of `PlateResult`, a
+parameter of `scan`, a pure function of `objectives.py` and lines of `scan`'s
+`assumed`. It moves nothing new and reads one Z in each of the two tools. The
+layer still applies no Z offset (m2 §13.2): the registration's Z is compared
+with, never moved to. **Merging this section answers #731's open questions**
+(29.1, 29.2). Finding the plane rather than checking it is #760; the page's
+part is #759.
+
+### 29.1 What is known (2026-12-03, planning #731)
+
+On `main` `494ae74`, from the session reports (#550, #620, #737), the demo's
+sheet of 2026-12-02 and the run documents in `local/scans/` (private), with
+throwaway scripts (not committed). Z is `ZStage.position_um()`'s reading,
+after the stand's own correction of a turn (−47.3 to −50.0 µm to the 40×, m2
+§13.1); smc and NIS-Elements read one Z scale (F16).
+
+- **Every 40× plane of cells or beads lay under the 10×'s focus; the one wrong
+  plane lay above it.**
+
+  | Session, well | 10× reference (µm) | 40× plane (µm) | 40× − 10× (µm) | How the 40× plane was found |
+  |---|---|---|---|---|
+  | 5, C3, beads in water | 4220.98, sharp under the 10×'s lock | 4161.14 | −59.8 | by eye |
+  | 6, practice plate, C3, beads in water | 4227.08, by eye | 4149.96 | −77.1 | by eye |
+  | 6, cells, B4 | the 10×'s lock map | 17 sweep peaks | −81.3 (median) | sweeps about the operator's focus (§21.12.1) |
+  | 6, cells, C3 and C4 | the 10×'s lock map | the fixed-Z scans | −129.7, −129.2 | by eye |
+  | 7, plate 1, C5 | 4195.02, by eye | 4172.02 | −23.0 | the first sharp plane met from 4150 µm |
+  | 7, plate 1, C5 | 4195.02, by eye | **4222** | **+27.0** | by eye from 4015 µm: **the wrong plane**, NIS sharp at 4174 |
+  | 7, plate 2, B5 | 4196.54, by eye | 4160.5–4160.9 | −35.8 | by eye from below; 903 singles in 1201 frames |
+  | demo of 2026-12-02, B2 and C2 | by eye | the first sharp plane | about −20 to −25 | the owner's sheet |
+
+- **The difference is not a constant of the stand** (#731's second question):
+  −23 to −36 µm on session 7's plates and the demo, −60 to −130 µm in sessions
+  5 and 6, on the same plate model. §21.12.1 found the same and decided that it
+  is measured where it is used (FM-207). Only its sign held, at every visit,
+  and the wrong plane is the one reading of the other sign.
+- **The 10×'s own focus moves by several µm.** At C5's centre the 10× read
+  4195.02 µm by eye before the turn, and 4204.2 µm (the 10× scan's reads,
+  4204.18–4204.34) after the operator later focused up to the glass at the 10×.
+  Against either reading, the good 40× plane lay 23 to 32 µm under it and the
+  wrong one 18 to 27 µm above it.
+- **The bottom differs from well to well.** Under the 10×'s lock (session 6,
+  `run-10x.json`), the median Z of a well's 109 locked frames is 4261.1 (C3),
+  4266.7 (B3), 4266.8 (C4) and 4272.5 µm (B4) on the cells plate, and 4236.3
+  (C3) and 4267.6 µm (C2) on the practice plate: 11 µm and 31 µm across the
+  wells of one plate. A reference read in one well and a start in another carry
+  that difference.
+- **Plate 1's frames at 4221.3 µm** (#731's third question; `scan/09d0d40b992f/C5`,
+  `C5_0060` and `C5_0084` read by eye): sparse, small, round, sharp-edged
+  objects of about 5 to 10 µm, and no spread cell. That fits cells or debris
+  in suspension. `cells` called 55 of them single in 169 frames.
+- **What smc records today.** `plate-walls` reads no Z and `PlateResult` holds
+  none: no slot records a focus under the registration's objective. `scan`
+  reads Z per field, and as the sweep's centre with `cell_focus` (§21.6).
+- **The profile.** `[objectives.offsets] z_offset_um` exists (m2 §13.3), but
+  only `smc objective offset --write` writes `[objectives]`, from
+  `objective-offsets`, which measures no Z; a hand-written table is refused.
+  `[condenser] for_objective` (m2 §14.6) is the shape of a map keyed by the
+  turret's labels with its provenance.
+- **The demo** (`Profile.demo()`, measured): Z reads 0.0 µm when the stand
+  opens, soft limits [−1000, 1000] µm, jog limit 100 µm; the 10X is in place and
+  the autofocus is off; `move_to_um(50.0)` reads back 50.0.
+  `Profile.demo().model_copy(update=...)` with `Microscope.from_core` gives a
+  stand with another section (`tests/test_condenser_demo.py`). `override(ZStage,
+  ...)` takes a wrapper that defines the seven methods of `ZStage`, and refuses
+  one that delegates through `__getattr__` (`TypeError`: the protocol check).
+- **The texts' length.** The refusal of 29.6 with the Ti2-E's labels is 424
+  characters as `str()` of the `PluginRunError` (`scan:` and the reason), under
+  the 600 the page's result card shows (#754).
+
+### 29.2 Decisions
+
+**D1. smc checks the start against the registration's focus, by its sign
+only.** It answers #731's first question with the one fact that held at every
+visit: under the 40×, the cells on the glass lie under the 10×'s focus. A start
+above that focus is refused before anything moves.
+- Chosen: *a check of the sign* (#731's option 3), made a stop as the
+  `/hardware-session` checklist has made it since #739.
+- Not chosen: *the expected difference within a bound* (option 1): the
+  difference ran from −23 to −130 µm (29.1), and it is a difference of two
+  measurements (FM-207); any bound would be guessed.
+- Not chosen now: *a sweep up from below that keeps the first plane with
+  structure* (option 2), which would find the plane, not check it. No stack at
+  the stand spans both planes, so its reach, its step and its rule for "the
+  first plane" would all be chosen. The glass's underside lies roughly 110 µm
+  under its top for a dry objective (an estimate: about 170 µm of glass over an
+  index of 1.52), and a sparse field can be flat (§21.11). It is #760, after a
+  visit records the stacks (29.10).
+
+**D2. The reference is the Z `plate-walls` ran at.** The operator focuses at
+the registration's objective before recording the wells (*Z_eye10* on the
+demo's sheet), and the walls are imaged in that plane. `plate-walls` reads Z
+once, after its autofocus switch-off and before its first move, and records it
+in the plate. When that switch-off switched an autofocus off, Z is where PFS
+held it: a search's (FM-154) or a stored offset's plane (FM-118), not a focus
+by eye. Then no Z is recorded. `plate-registration` and `plate-finding` record
+none.
+- Not chosen: *a step of its own that records the focus* (a button, a
+  command): one step more in a set-up the owner finds far too long (#733), for a
+  Z the registration already stands at.
+- Not chosen: *the 10× scan's frames*: the 40× scan often has none before it
+  (session 7, plate 1).
+
+**D3. The profile says under which objective's focus an objective's glass
+plane lies.** The sign is the Ti2-E's, for its 10× and 40×. There is no data
+for its 4× and none for the Zeiss. That is stand knowledge, so it is a profile
+section, `[focus_plane] glass_under_focus_of`, with its provenance. A stand
+whose profile names none is not asked: no check and no line. It is not in
+`[objectives]`, which `smc objective offset --write` alone writes (m2 §13.3).
+- Not chosen: *the direction from the magnification* (the pixel sizes). It
+  comes from the stand's parfocal setting, not from the optics, and another
+  stand may have the other sign or none.
+- Not chosen: *a default of `scan`*: stand knowledge in a plugin.
+
+**D4. Above is refused. At or under it passes, with a line that says what was
+not measured.** `z_start > reference` refuses; equal or under passes. The
+margin is 0: the nearest good plane lay about 20 µm under the reference (the
+demo) and the wrong one 18 to 27 µm above it (29.1), and 0 lies between them.
+The refusal names both Zs, both objectives and the way past: lower Z under the
+glass and focus up to the first sharp plane, or `check_start_plane=false` when
+the plane is meant. A pass is no proof that the plane is the glass's, and its
+line says so.
+- The bottom differs by up to 31 µm between wells (29.1), so a reference read
+  in another well may refuse a good plane near it, or pass a wrong one. The
+  refusal names the way past, and the next visit says how often (29.10).
+
+**D5. `scan` checks once, before anything moves.** Dry run included: it only
+reads. It comes after §8's checks, the resume refusal and the disk check, and
+before §21.6's. It holds whatever `cell_focus` is: at a fixed Z every frame is
+taken at the start's Z; `per-field` and `per-well` centre their sweeps on it
+(§21.2 D2); `map` anchors every well on it (§21.12 D18).
+- A `--resume` of a `map` scan does not check: its fields' Z come from the map
+  and the anchor its first attempt read, and Z may now lie on a sweep plane
+  (§21.12 D18). Any other `--resume` checks the Z read now, where its frames
+  are taken.
+- With the autofocus used (on and locked at the start), Z is the lock's plane,
+  checked like any other: a lock at an offset set on the wrong plane holds the
+  wrong plane. On and not locked is refused by §8 before this check.
+
+### 29.3 The profile — `profile.py`, `[focus_plane]`
+
+```python
+class FocusPlaneSection(_Section):
+    #: Objective label -> the label of the objective under whose focus its
+    #: glass plane lies: a lower Z, as ZStage.position_um() reads it. Empty:
+    #: no objective is checked (m3 §29).
+    glass_under_focus_of: dict[str, str] = Field(default_factory=dict)
+    #: When and in which sessions: "2026-12-01, session 7 (#737, F16) ...".
+    measured: str = ""
+```
+
+`Profile` gains `focus_plane: FocusPlaneSection =
+Field(default_factory=FocusPlaneSection)`. The validators, each a `ValueError`
+that names the entry:
+- a blank key: `glass_under_focus_of must name an objective by its turret
+  label: give { "<objective>" = "<its reference objective>" }, not an empty
+  one`;
+- a blank value: `glass_under_focus_of[<key>] must name the objective under
+  whose focus its glass plane lies, not an empty one; remove the entry to
+  leave <key> unchecked`;
+- a key equal to its value: `glass_under_focus_of[<key>] names <key> itself:
+  an objective's glass plane is checked against another objective's focus`;
+- a map with a blank `measured`: `glass_under_focus_of needs measured =
+  "<date>, session N (#issue)": a relation nobody saw at the stand is a guess`.
+
+The labels are not checked against the stand, as `[condenser]`'s are not: a
+profile cannot know it. A label that names no objective is never matched, and
+`scan`'s line says so (29.6).
+
+`profiles/nikon-ti2.toml` gains, after `[condenser]`:
+
+```toml
+[focus_plane]
+# Under which objective's focus each objective's glass plane lies (m3 §29): a scan at the key's
+# objective refuses a start above the Z plate-walls ran at under the value's. The sign only: the
+# 40x's cells or beads lay 23 to 130 µm under the 10x's focus at every visit, and the one plane
+# seen above it held objects in suspension (#731). The 4x is not named: nothing is known.
+glass_under_focus_of = { "3-Plan Apo LmbdD0.25 40x" = "2-Plan Fluor 10x" }
+measured = "2026-12-01, session 7 (#737, F16), and the demo of 2026-12-02; sessions 5 (#550) and 6 (#620) agree"
+```
+
+The demo profiles name none. `profiles/README.md` lists the section after
+`[condenser]`.
+
+### 29.4 The plate — `slots/plate.py`, `plate_walls/plugin.py`, `objectives.py`
+
+`PlateResult` (§3.2) gains, last:
+
+```python
+#: The Z plate-walls ran at, under `objective`: the operator's focus at the
+#: registration (m3 §29). None: not recorded.
+focus_z_um: float | None = None
+```
+
+A wrap serializer leaves the key out when it is `None`, as `ScanResult` leaves
+out a check it did not make: a plate without it is written as before, and an
+older smc still reads it (FM-107). `turned()` keeps it, since nothing moved
+and its comprehension carries every field. `_translated` (`objectives.py`)
+sets it to `None`: a plate moved into another objective's frame is labelled
+with that objective, and the Z was read under the registration's (FM-216).
+
+**`plate-walls`**: after `switch_off_autofocus` and `xy.position_um()`, before
+the walk, when the stand has a `ZStage` (`microscope.get`) and the switch-off
+switched nothing, it reads `position_um()` once. A finite read is recorded.
+A `HardwareError`, or a read that is not finite, leaves it `None`, with a
+WARNING: `plate-walls could not read Z for the registration's focus (<why>): a
+scan at another objective will not check its start plane against it`. The
+registration does not need Z, so neither ends the run. `MicroscopeHaltedError`
+and `MotionStoppedError` pass (FM-64). No `assumed` line is added: `scan`
+says why it did not check.
+
+### 29.5 The comparison — `objectives.py`
+
+Pure: a `PlateResult` and numbers in, no capability.
+
+```python
+@dataclass(frozen=True)
+class StartPlane:
+    objective: str  # the objective in place
+    z_um: float  # Z read before anything moved
+    # The objective under whose focus the profile puts objective's glass plane.
+    reference: str | None
+    # The Z plate-walls ran at under reference; None: not compared.
+    reference_z_um: float | None
+    why_not: str | None  # why it was not compared; None exactly when it was
+
+    @property
+    def above(self) -> bool: ...  # compared, and z_um > reference_z_um
+    def text(self) -> str: ...
+
+
+def start_plane(
+    under_focus_of: Mapping[str, str],
+    plate: PlateResult,
+    objective: str,
+    z_um: float,
+) -> StartPlane | None: ...
+```
+
+**`start_plane`**:
+- `None` when `under_focus_of` is empty (the stand is not asked, D3) or
+  `plate.objective == objective` (one objective: nothing to compare);
+- `z_um` not finite: `ValueError` (`Z <z> µm is not a number`);
+- in this order, a `StartPlane` whose `why_not` is set:
+  1. `objective` is not a key: `the profile's [focus_plane] does not say under
+     which objective's focus the glass plane under <objective> lies`;
+  2. `plate.objective` is not the key's value: `the plate was registered under
+     <plate.objective, or "no named objective">, and the profile's
+     [focus_plane] puts the glass plane under <objective> under <reference>'s
+     focus`;
+  3. `plate.focus_z_um` is `None`: with `method == "wall-images"`,
+     `plate-walls recorded no Z for it (an smc before #731, a Z it could not
+     read, or an autofocus it switched off)`; otherwise `a registration by
+     <method> records no Z`;
+- otherwise the compared `StartPlane`.
+
+**`text()`**, the numbers to two decimals for a Z and one for a difference:
+- above: `the start Z <z> µm lies <d> µm above the Z plate-walls ran at under
+  <reference> (<r> µm), and the profile's [focus_plane] puts the glass plane
+  under <objective> under that focus: this is probably a plane above the glass
+  (#731)`;
+- at or under: `the start Z <z> µm lies <d> µm under the Z plate-walls ran at
+  under <reference> (<r> µm), as the profile's [focus_plane] has the glass
+  plane under <objective>; whether it is the glass's first sharp plane was not
+  measured` (`<d>` written with `+ 0.0`, so an equal Z reads `0.0`, not
+  `-0.0`);
+- not compared: `the start plane was not checked against the registration's
+  focus: <why_not>`.
+
+### 29.6 In the scan — `scan/plugin.py`
+
+`ScanParams` gains, after `max_plate_shift_um`:
+
+```python
+check_start_plane: bool = Field(
+    True,
+    description=(
+        "Before anything moves, at an objective whose glass plane the profile's "
+        "[focus_plane] puts under the registration objective's focus, refuse a "
+        "start Z above the Z plate-walls ran at (m3 §29): at the Ti2-E the plane "
+        "above it held floating objects (#731)."
+    ),
+)
+```
+
+**Before anything moves**, dry run included, after `_check_disk` and before
+§21.6's checks, one call of a module function,
+
+```python
+def _check_start_plane(
+    ctx: RunContext,
+    microscope: Microscope,
+    plan: ScanPlanResult,
+    params: ScanParams,
+    *,
+    resumed_map: bool,
+) -> str | None: ...
+```
+
+which returns the line for `assumed` (or `None`) and raises the refusal. In
+this order:
+1. `plan.objective` is `None` or equals `plan.plate_objective`, or the
+   profile's `glass_under_focus_of` is empty: nothing, no line.
+2. `check_start_plane` false: the line `the start plane was not checked
+   against the registration's focus (check_start_plane=false)`.
+3. `resumed_map` (a `map` scan resumed from its checkpoint, `_resume`'s
+   `resumed_map` not `None`): the line `the start plane was not checked: a
+   resumed map scan keeps the anchor its first attempt read (m3 §21.12 D18)`,
+   and no Z is read.
+4. No `ZStage`: the line `the start plane was not checked: this stand has no
+   focus drive`.
+5. The plate, `ctx.upstream_or_none("plate", PlateResult)`. An `UpstreamError`
+   gives the line `the start plane was not checked: the plate record cannot be
+   read (<reason>)`, with no refusal: the plate check refuses it on its own
+   terms (§27.5). `None` gives `the start plane was not checked: plate not
+   read: <ctx.why_not_read("plate")>`. A plate whose `objective` is not
+   `plan.plate_objective` gives `the start plane was not checked: the plan was
+   made from a registration under <a>, the plate record is under <b>`
+   (`objective_text`).
+6. `z = z_stage.position_um()`. Its errors pass as §8's reads do. A read that
+   is not finite is a `PluginRunError`: `the focus drive read Z <z> µm before
+   the scan: not a number; nothing moved`.
+7. `start_plane(profile.focus_plane.glass_under_focus_of, plate,
+   plan.objective, z)`. When it is `above`, a `PluginRunError` whose reason is
+   `plane.text()` followed by `; nothing moved: lower Z under the glass, focus
+   up to the first sharp plane and run scan again, or run it with
+   check_start_plane=false if this plane is the one meant`, raised outside any
+   handler (FM-98). Otherwise its `text()` is the line.
+
+Each line goes into `assumed` after the plate check's lines (its result's or
+its skip's), before the focus step's. The lines of steps 2 to 5 and the
+not-compared lines of step 7 are logged once at WARNING, as the plate check's
+skips are; the compared pass at INFO. A refusal is not followed by a later
+step's line: nothing ran.
+
+### 29.7 For the page (interface for #759)
+
+The page says the same while the operator focuses, before *Lay out the
+fields*: it calls `start_plane(microscope.profile.focus_plane
+.glass_under_focus_of, plate, objective, z_um)` with the plate record it holds,
+the objective in place and the Z its tick already reads (no read of its own),
+and shows `text()`, in the warning colour on the screen the operator looks at
+when `above` (FM-270); nothing when it returns `None`. Where and in which words
+is #759's plan. `check_start_plane` is in the expert view's `scan` form, as
+every parameter is.
+
+### 29.8 Docs
+
+- `docs/plugins/scan.md`: the check, `check_start_plane`, the refusal and its
+  way past, the lines;
+- `docs/plugins/plate-walls.md`: the Z it records, and when it records none;
+- `profiles/README.md`: `[focus_plane]`;
+- `docs/design/failure-modes.md`: a new entry, *a plane chosen by eye at a
+  higher objective that every later stage inherits*, its check being a
+  comparison with a focus recorded under another objective, by the sign the
+  profile states (the develop session takes the next free id).
+
+### 29.9 Tests
+
+- `tests/unit/test_profile_focus_plane.py` (new): empty by default; each of
+  29.3's refusals; `profiles/nikon-ti2.toml` loads with the 40× under the 10×.
+- `tests/unit/test_start_plane.py` (new), on `PlateResult`s built by hand with
+  the Ti2-E's labels and Zs: 4222.0 against 4195.02 is above (`27.0 µm above`);
+  4172.02 passes (`23.0 µm under`, `was not measured`); 4195.02 passes
+  (`0.0 µm under`); `None` for an empty map and for one objective; each of the
+  three `why_not`s, `seed` and `wall-images` both; `nan` and `inf` refused;
+  the key absent from a plate's JSON without a Z, present and read back with
+  one; `turned()` keeps it; `plate_for_objective` with a measured offset drops
+  it, with the same objective keeps it.
+- `tests/test_plate_walls_demo.py` (edit): Z moved to 3.0 µm before the run is
+  recorded as `focus_z_um == 3.0`, stored in the record; an engaged
+  `RecordingAutofocus` gives `None` and the key absent, with the autofocus's
+  calls as today; a `ZStage` wrapper whose `position_um` raises `HardwareError`
+  gives `None`, the WARNING and a run `done`; a halt from it passes.
+- `tests/test_scan_start_plane_demo.py` (new), on the demo with a profile
+  `model_copy` that sets `[focus_plane]` and a plate seeded under another
+  objective than the plan's: Z 2.0 µm above the seeded Z is refused with
+  nothing moved (the stage's moves and the camera's snaps counted, no frame
+  written), dry run too, the text whole; 2.0 µm under passes with the line;
+  `check_start_plane=false` passes with its line; no relation in the profile,
+  and the plan at the plate's objective, give no line; a plate seeded without a
+  Z gives the `why_not` line; a NaN Z read is refused; `_check_start_plane`
+  called with `resumed_map=True` returns its line and reads no Z (a `ZStage`
+  wrapper counts the reads).
+
+**Failure modes**: FM-64, FM-98, FM-104, FM-107, FM-118, FM-154, FM-207,
+FM-216, FM-263, FM-270 (for #759).
+
+### 29.10 Not verified (for the owner)
+
+At the Ti2-E: the refusal on a start focused above the glass, and a pass on the
+first sharp plane met from below, in the same well as the registration's
+focus and in another; how often the well-to-well difference of the bottom
+(up to 31 µm, 29.1) refuses a good plane; and, for #760, `focus-on-cells`
+stacks of 101 planes at 1 µm through both planes (cells, a sparse field, an
+empty field) and once lower for the glass's underside.
+
+### 29.11 Against the focus map, in a `map` scan (#777)
+
+The recipe of m5 §28.8 locks the autofocus at the 10× before its map, so `plate-walls` switches it off
+and records no Z (29.2 D2), and a `map` scan has nothing to check its start against. The map itself is a
+better reference: its locked frames are the 10×'s focus **in each well**, where the plate's Z is one Z
+read in the registration's last well (the bottom differs by up to 31 µm between wells, 29.1). So a `map`
+scan checks the operator's start against the map's Z where the operator focused, by the same sign and the
+same profile relation. **Fixed by #777's plan** (the owner, 2026-12-04); additive: a field of
+`StartPlane`, a pure function, a check of `prepare_map` and one branch of `_check_start_plane`.
+
+**D6. A `map` scan's start is compared with the map's Z under the operator, not with the plate's.** The
+operator's start anchor `z_start - map.z_at(start_well, x0, y0)` (§21.12 D18, check 5) is exactly the
+difference to compare: a start anchor above 0 is a start above the 10×'s focus there, refused as D4
+refuses it (margin 0). The relation is the profile's `[focus_plane]`, between the scan's objective and the
+map scan's objective (the copy's `ScanResult.objective`). The plate's `focus_z_um` is not read for a `map`
+scan: the map's Z is measured in the very well where the operator focused.
+- Not chosen: *both, the plate's and the map's*: two references that differ by the bottom's slope between
+  two wells, one of which is taken in another well.
+- Not chosen: *the start anchor's sign without the profile*: stand knowledge (D3).
+
+**`objectives.py`**: `StartPlane` gains, last, `against: str = "the Z plate-walls ran at"`, the words its
+`text()` uses for the reference in each of its two compared texts (`... lies <d> µm above <against> under
+<reference> (<r> µm) ...`), so that §29.5's texts are unchanged byte for byte. And:
+
+```python
+def start_plane_on_map(
+    under_focus_of: Mapping[str, str],
+    map_objective: str | None,
+    objective: str,
+    z_um: float,
+    map_z_um: float,
+    well: str,
+) -> StartPlane | None: ...
+```
+
+`None` when `under_focus_of` is empty or `map_objective == objective`; `ValueError` for a `z_um` or
+`map_z_um` that is not finite (FM-104); a `why_not` when `objective` is not a key (29.5's first text) or
+when `map_objective` is not the key's value: `the focus map was scanned under <map_objective, or "no named
+objective">, and the profile's [focus_plane] puts the glass plane under <objective> under <reference>'s
+focus`; otherwise the compared `StartPlane` with `against = f"the focus map's Z here in {well}"`.
+
+**`scan/map_focus.py`**: `_Loaded` gains `objective: str | None` (the map scan's `ScanResult.objective`).
+`prepare_map` gains the keyword `objective: str | None` (the plan's) and, **after check 5 and before check
+6**, when not resumed and `groups` is not empty and `params.check_start_plane`: `start_plane_on_map(
+microscope.profile.focus_plane.glass_under_focus_of, loaded.objective, objective, z_start, z_start -
+start_anchor, start_well)`; `above` raises §29.6's refusal (`plane.text()` and the same tail, outside any
+handler, FM-98); otherwise its `text()` (when not `None`) is kept on `MapFocus` as `start_plane_line` and
+goes into `assumed` where §29.6's line goes. Dry run included: it reads nothing more than check 5 read.
+
+**`scan/plugin.py`**: `_check_start_plane`'s step 3 becomes: a `map` scan, **resumed or not**, returns
+the resumed line as today when resumed, and `None` when not (its check is `prepare_map`'s, D6). Steps 1
+and 2 come first as today, so a profile with no relation, a plan at the plate's objective and
+`check_start_plane=false` read as before.
+
+**Tests** — `tests/unit/test_start_plane.py` (edit): `start_plane_on_map` with the Ti2-E's labels: a start
+27.0 µm above the map is `above` and its text names `the focus map's Z here in C5`; 23.0 µm under passes;
+equal passes (`0.0 µm under`); `None` for an empty relation and for a map at the scan's objective; the two
+`why_not`s; `nan` refused for each Z; §29.5's texts unchanged (the `against` default).
+`tests/test_scan_map_start_plane_demo.py` (new): on the demo with `[focus_plane]` set by `model_copy` and a
+map document made by a locked scan of the rig (as `tests/test_scan_demo.py`'s map tests make one), a `map`
+scan at the 40× started 2.0 µm above the map's Z is refused with nothing moved (moves and snaps counted),
+dry run too; 2.0 µm under passes with the map's line in `assumed`; the plate's `focus_z_um` set far above
+does not refuse a `map` scan (it is not read); `check_start_plane=false` passes with its line.
+
+**Failure modes**: FM-98, FM-104, FM-207 (the difference is never carried: only its sign is checked),
+FM-215 (the reference is read in the operator's own well).
+
+## 30. The stand's measurements kept per stand and objective (#773)
+
+ADR-0012 (*What is reused by default*) decides that a measurement of the stand is
+kept on the stand's PC, outside any run folder and outside the repository, reused
+by default with the date of its measurement, refused past an age limit per kind
+that the profile gives, and checked on the plate before it is used. This section
+fixes how, for the camera calibration, the one kind kept now: a store
+(`smc/plugins/kept.py`, new), a profile section (`[kept]`), a check (pure
+functions of `camera_calibration/algorithm.py` and the plugin's `from_kept`), and
+what the recipe (#772) passes. It is additive: a module, a profile section with
+defaults, a parameter whose default keeps today's behaviour, and one side effect of
+a measurement that succeeds (it is kept). The objective offsets stay in the
+profile (ADR-0012).
+
+### 30.1 What was measured (2026-12-04, planning #773)
+
+On `main` `d874683`, the demo stand with `SampleCamera` (384 × 512, 1 µm a pixel)
+and a throwaway script (not committed). A calibration was measured with the camera
+upright (step 96 µm); the camera was then replaced by one turned by the angle
+named, and two probes of the kept step were taken, the content's shift searched
+within a window around where the kept matrix puts it (the correlation of
+`measure_shift_away_from_zero`, refined at 1/10 of a pixel the same way); the
+matrix those two shifts give (`fit`) was compared with the kept one.
+
+| Field, camera | Turn read (°) | Pixel size read (%) | Peak ratio in the window (X, Y) |
+|---|---|---|---|
+| textured plate, 0° | +0.000 | +0.000 | 20.2, 17.8 |
+| textured plate, 0.13° (a week's drift, #737) | +0.060 | +0.000 | 17.5, 20.1 |
+| textured plate, 0.4° | +0.477 | −0.003 | 17.5, 17.7 |
+| textured plate, **0.9°** (sessions 5 to 6) | **+0.955** | −0.014 | 16.9, 15.0 |
+| textured plate, −0.9° | −0.895 | −0.013 | 15.3, 13.9 |
+| two cells over a still background (#625's camera), 0°, 6 fields | −0.17 to −0.18 | −0.52 to +0.53 | 3.5 to 4.7 |
+| the same fields, **0.9°** | +1.02 to +1.08 | +0.04 to +0.09 | 3.7 to 4.7 |
+| a cell left the frame on the Y probe (3 fields) | — | — | X 3.5 to 4.6, **Y 0.79 to 1.17** |
+| no cell over a still background | — | — | 0.77, 0.68 |
+
+- **A turn of 0.9° reads 0.9 to 1.1°, on a textured field and on a sparse one**;
+  the kept calibration reads under 0.2° on both. A turn limit of 0.5° separates
+  them on the demo with a margin of 2.5 or more either side. The demo's 96-px probe
+  is the worst case: at the Ti2-E the step is a quarter of a 1200-px side, so the
+  same sub-pixel error is three times smaller in degrees.
+- **The pixel size of a sparse field reads ±0.5 %** (the still background pulls
+  the peak by 0.3 to 0.7 px on a 96-px probe). A week's drift is 0.11 % (#737); a
+  change of objective or of the magnifier lever is 50 % or more. The scale limit is
+  1.5 %.
+- **A window around the prediction needs no dense field.** The plain
+  `measure_shift` reads every probe over the still background as zero (the camera's
+  own pattern, FM-269); within the window, with zero shift excluded, two cells give
+  a peak 3.5 to 4.7 times the best one outside it. A probe that lost its cells, or
+  a field with none, gives a ratio near 1: unreadable, not a turned camera.
+- The per-probe error `|measured − expected| / |expected|` was tried and is not
+  used: on the sparse field it read 0.76 to 1.27 % with the camera upright, as much
+  as a 0.4° turn on texture. The comparison of the two matrices is the measure.
+
+### 30.2 The store — `smc/plugins/kept.py` (new)
+
+```python
+STAND_DATA_ENV = "SMC_STAND_DATA"
+
+
+class KeptRecord(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    version: Literal[1] = 1
+    kind: Literal["camera-calibration"]
+    profile: str = Field(min_length=1)
+    objective: str | None
+    measured_utc: AwareDatetime
+    run_doc: str | None
+    result: dict[str, Any]
+
+
+class KeptError(Exception):
+    def __init__(self, label: str, reason: str) -> None: ...
+
+
+def stand_data_root() -> Path: ...
+def kept_label(kind: str, profile: str, objective: str | None) -> str: ...
+def kept_path(root: Path, kind: str, profile: str, objective: str | None) -> Path: ...
+def keep(record: KeptRecord, *, root: Path | None = None) -> Path: ...
+def read_kept(
+    kind: str, *, profile: str, objective: str | None, root: Path | None = None
+) -> KeptRecord | None: ...
+```
+
+- **Where.** `stand_data_root()` is `$SMC_STAND_DATA` when it is set and not
+  blank (stripped; a blank one is no setting, FM-78), else
+  `Path.home() / ".smc" / "stand-data"`, computed at the call, never at import.
+  Outside any run folder and outside the checkout, as ADR-0012 asks. `root=None`
+  in `keep` and `read_kept` means `stand_data_root()`. **The service and the
+  expert's console must name the same folder**: the service runs as the lab
+  account (`docs/ui/service.md`), the expert may run `smc run` as another, and two
+  homes are two stores. So the service's `AppEnvironmentExtra` gains
+  `SMC_STAND_DATA=C:\smc\stand-data`, and `docs/hardware/microscope-pc-setup.md`
+  says to set it as a machine environment variable on a stand's PC.
+- **Layout.** `<root>/<profile slug>/<kind>@<objective slug>.json`. A slug keeps
+  `[A-Za-z0-9._-]` and turns every other character into `_` (`3-Plan Apo LmbdD0.25
+  40x` gives `3-Plan_Apo_LmbdD0.25_40x`); no objective (no turret) is
+  `no-objective`. The `<kind>@` prefix keeps a file name off Windows' reserved
+  names (`CON`, `NUL`). The record holds the real profile and objective: a record
+  whose `profile`, `kind` or `objective` is not the one asked (two labels with one
+  slug, a file copied by hand) is a `KeptError` (`it is of <profile>,
+  <objective>`), never another stand's calibration.
+- **`kept_label`** is `kept:<profile>/<objective or "no objective">`: what a reuse
+  names in `reused_from` and in its `assumed` line, a key and not a path (FM-50: an
+  absolute path names a user's folder, and the run document leaves the PC).
+- **`keep`** writes `record.model_dump_json(indent=2)` encoded UTF-8 through
+  `smc.run.files.write_atomically(path, data)` (FM-38, FM-24: a temporary in the
+  same folder, then `os.replace`, retried on `PermissionError`; parents made) and
+  returns the path. It replaces the record of the same kind, profile and objective:
+  **the store keeps the latest measurement only** (§30.9). Raises
+  `AtomicWriteError` (an `OSError`).
+- **`read_kept`** returns `None` when the file does not exist. A file that cannot
+  be read (`OSError`), is not UTF-8, is not JSON, does not validate as a
+  `KeptRecord` (a naive `measured_utc` included, FM-125), or names another
+  profile, kind or objective, is a `KeptError` with the label and a one-line
+  reason (a `ValidationError`'s first problem only). The result inside is the
+  caller's to validate (`CameraCalibration.model_validate`).
+
+### 30.3 The profile's limits — `[kept]` (`smc/hardware/profile.py`)
+
+```python
+class KeptSection(_Section):
+    camera_calibration_max_age_days: float = Field(14.0, gt=0.0, le=365.0)
+    camera_calibration_max_turn_deg: float = Field(0.5, gt=0.0, le=10.0)
+    camera_calibration_max_scale_pct: float = Field(1.5, gt=0.0, le=50.0)
+    measured: str = ""
+
+
+class Profile(_Section):
+    kept: KeptSection = Field(default_factory=KeptSection)
+```
+
+The names carry their kind, so a later kind adds its own fields. The three defaults
+are **assumed**: 14 days because the 10× drifted 0.13° in a week (#737) and a
+weekly visit is the stand's rhythm; 0.5° and 1.5 % from §30.1, on the demo. The
+threshold at the Ti2-E is the issue's hardware item. `profiles/nikon-ti2.toml`
+gains a `[kept]` table with the three values written out and a comment that they
+are assumed until a session measures the check there (#773); `measured` stays
+empty until then.
+
+### 30.4 The check — `camera_calibration/algorithm.py`
+
+```python
+CHECK_WINDOW_SHARE = 0.05
+
+
+def expected_shift_px(
+    matrix_um_per_px: Matrix2, dx_um: float, dy_um: float
+) -> tuple[float, float]: ...
+
+
+def check_window_px(expected_px: tuple[float, float]) -> int: ...
+
+
+def measure_shift_near(
+    reference: npt.NDArray[Any],
+    moved: npt.NDArray[Any],
+    expected_px: tuple[float, float],
+    *,
+    radius_px: int,
+    exclude_px: int = FIXED_PATTERN_EXCLUDE_PX,
+) -> AwayShift: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Drift:
+    turn_deg: float
+    scale_pct: float
+    mirrored_changed: bool
+
+
+def drift(
+    kept_rotation_deg: float,
+    kept_pixel_size_um: float,
+    kept_mirrored: bool,
+    measured: Fit,
+) -> Drift: ...
+```
+
+- **`expected_shift_px`** is the content's `(d_col, d_row)` for a stage move of
+  `(dx_um, dy_um)`: `J @ (dx, dy)` with `J = -inv(M)` (`fit`'s convention, §4.1:
+  the content moves against the stage). A matrix whose determinant is not over
+  `_MIN_DETERMINANT` in absolute value is a `ValueError`.
+- **`check_window_px`** is `max(2 * PEAK_SEPARATION_PX, ceil(CHECK_WINDOW_SHARE *
+  hypot(*expected_px)))`: 20 px on the demo's 96-px probe (5 % is 5 px there), 15
+  px on a 300-px probe; a turn of about 3° or more lands outside it.
+- **`measure_shift_near`** is `measure_shift_away_from_zero`'s correlation (the same
+  checks of the frames, normalisation, zeroed cells within `exclude_px` of zero
+  shift, refinement at `UPSAMPLE` and `response`), with the integer peak taken
+  **within `radius_px` of the expected shift** (the window wraps like the surface,
+  `_cells_near`). `peak_ratio` is that peak over the highest one **outside the
+  window** (`inf` when that is 0 and the peak is not, 1.0 when both are). A flat
+  frame gives `AwayShift(Shift(0.0, 0.0, 0.0), 1.0)`, as the away function does.
+  The refinement moves into a private helper that both functions call, with no
+  change to `measure_shift_away_from_zero`'s results (its tests stand). A window
+  that reaches the zeroed cells (`hypot(*expected_px) - radius_px <= exclude_px`) is
+  a `ValueError`.
+- **`drift`**: `turn_deg` is `measured.rotation_deg - kept_rotation_deg` wrapped
+  into `(-180, 180]` (the Ti2-E reads 178.3°: a turn across 180° is a small one);
+  `scale_pct` is `100 * (measured.pixel_size_um / kept_pixel_size_um - 1)`;
+  `mirrored_changed` is `measured.mirrored != kept_mirrored`.
+
+### 30.5 The plugin — `camera_calibration/plugin.py`
+
+```python
+class CameraCalibrationParams(PluginParams):
+    step_um: float | None = ...
+    settle_ms: float = ...
+    from_run_doc: Path | None = ...
+    from_kept: bool = Field(
+        False,
+        description=(
+            "Reuse the stand's kept calibration of the objective in place, checked "
+            "on the plate first (two probes and a return); refused when it is too "
+            "old or fails the check, and an expert then measures it again."
+        ),
+    )
+```
+
+A `model_validator(mode="after")` refuses `from_run_doc` with `from_kept`:
+`ValueError("give from_run_doc or from_kept, not both")` (FM-128), a `ParamsError`
+before anything is written. `reuses_from` does not change: `from_kept` names no
+document.
+
+**A measurement that succeeds is kept.** Once the result is built (never in a dry
+run, which cannot measure, and never for a reuse of either kind), `run` calls
+`keep` with `KeptRecord(kind="camera-calibration", profile=<profile name>,
+objective=<result.objective>, measured_utc=<now, UTC, microseconds dropped>,
+run_doc=ctx.run_doc.as_posix(), result=result.model_dump(mode="json"))`. An
+`OSError` from it does not fail the run (FM-34, FM-108: the measurement is the
+result): a WARNING names the store's file and the error, and the result is rebuilt
+(`model_validate`) with one more `assumed` line, last: `not kept for the stand
+(<strerror, else the error's class name>): a from_kept will not find it`.
+
+**`from_kept=true`**, in this order. Each refusal is a `PluginRunError` of
+`camera-calibration` whose text ends with **one next action**; `<obj>` is the
+objective in place (`no objective` without a turret), `<label>` is `kept_label`,
+`<date>` is the kept `measured_utc.date().isoformat()`.
+
+1. `read_kept("camera-calibration", profile=<profile name>, objective=<obj>)`.
+   `None`: `no camera calibration is kept for <profile> at <obj>: an expert runs
+   camera-calibration there, on a field with cells`. A `KeptError`, or a result that
+   does not validate as `CameraCalibration`: `the kept calibration at <obj> cannot
+   be read (<reason>): an expert redoes it`.
+2. The frame shape: `the kept calibration at <obj> is of a <kept h> x <kept w>
+   frame, the camera gives <h> x <w>: an expert redoes it at this binning`.
+3. The age, against `datetime.now(timezone.utc)`. Dated more than 60 s after it:
+   `the kept calibration at <obj> is dated <date>, after this PC's clock: an expert
+   redoes it`. Older than `profile.kept.camera_calibration_max_age_days`: `the kept
+   calibration at <obj> was measured <date>, <age:.1f> days ago, over the <limit:g>
+   days the profile allows: an expert redoes it`.
+4. **A dry run** stops here: nothing moves. The result (step 7) carries the line
+   `not checked on the plate: a dry run moves nothing` in place of the check's.
+5. **The check** is the measurement's loop with the kept step (`kept.step_um`) and
+   `settle_ms`: `xy.wait()`, the start, the reference frame judged by
+   `_checked_frame` before anything moves; for `+X check` then `+Y check`:
+   `ctx.raise_if_stopped()`, the move, `ctx.wait_s`, a snap, `measure_shift_near(
+   reference, frame, expected, radius_px=check_window_px(expected))` with
+   `expected = expected_shift_px(kept.matrix_um_per_px, dx, dy)`, and
+   `ctx.progress(i, 3, "+X check" | "+Y check")`. On any exception the stage is
+   left where it is with `_warn_left`'s WARNING and the exception propagates
+   (FM-88, FM-64). Then the return: `ctx.raise_if_stopped()`, `move_to_um(start)`,
+   `ctx.wait_s`, `ctx.progress(3, 3, "return")`. A probe frame with no signal is
+   then refused with the measurement's text (§4.2 step 5), the probe named
+   `+X check` or `+Y check`.
+6. **The judgement**, after the return, in this order:
+   - a probe whose `peak_ratio` is under `MIN_PEAK_RATIO` (1.5): when
+     `measure_shift_away_from_zero` on the same two frames stands out (a ratio of
+     1.5 or more) and its shift lies outside the window, the camera moved: `the
+     image moved <d:.0f> px from where the kept calibration of <date> puts it: the
+     camera was turned or changed; an expert redoes it` (`d` the distance between
+     that shift and the expected one); otherwise the field cannot tell: `the check
+     could not read this field (its peaks stand <rx:.1f> and <ry:.1f> times the
+     next, 1.5 asked): move to a field with cells and run again`;
+   - `fit(shift_x, shift_y, step_um=kept.step_um, image_shape_px=shape)` on the two
+     near shifts: a "parallel shifts" or "rigid camera" note is a refusal, `the
+     check's shifts do not fit a rigid camera (did each axis move its full
+     command?): an expert checks the stage`; the "barely correlate" note is not,
+     since the window and its ratio have judged each peak;
+   - `drift(kept.rotation_deg, kept.pixel_size_um, kept.mirrored, fitted)`: a
+     `mirrored_changed` is `the camera's image is mirrored against the kept
+     calibration of <date>: an expert redoes it`; `|turn_deg|` over the profile's
+     limit, or `|scale_pct|` over its own, is `the camera turned <turn:+.2f>° and
+     its pixel size changed <scale:+.2f> % since the kept calibration of <date>
+     (<max turn:g>° and <max scale:g> % allowed): an expert redoes it`.
+7. **The result** is the kept calibration, through `CameraCalibration.model_validate`
+   (never `model_copy`), with `reused_from = <label>`, `return_error_um = None`, and
+   `assumed` the kept result's lines, then `_REUSE_LINE` with `where` the label and
+   `when` `measured_utc.isoformat(timespec="seconds")` (so that
+   `measured_of_a_reuse` reads it, and a later `from_run_doc` of this run keeps the
+   measurement's date, #735), then `checked on the plate: turned <turn:+.2f>°,
+   pixel size <scale:+.2f> % since measured (<max turn:g>° and <max scale:g> %
+   allowed)`. The kept calibration, not the check's matrix, is the result: it was
+   measured on a field an expert chose; the check says only that it still holds.
+
+Every text above stays under 160 characters with the Ti2-E's longest objective
+label (FM-205), except a `<reason>` of step 1, which is cut to 60 characters with
+`…`: the full reason goes to the WARNING the refusal logs.
+
+### 30.6 The recipe (#772)
+
+The recipe's camera-calibration step passes `from_kept=true`. Whichever of the two
+issues, #772 or #773, merges second writes that line.
+
+### 30.7 Tests
+
+- `tests/conftest.py` (edit): an autouse fixture sets `SMC_STAND_DATA` to a folder
+  of the test's own, so that no test writes in the developer's home.
+- `tests/unit/test_kept_measurements.py` (new): the store, with no stand.
+- `tests/unit/test_camera_calibration_check.py` (new): §30.4 on synthetic frames.
+- `tests/unit/test_profile.py` (edit): `[kept]`'s defaults and bounds, the Ti2-E's.
+- `tests/test_camera_calibration_kept_demo.py` (new): §30.5 on
+  `demo_microscope_with_sample`; the sparse field is #625's still background, in a
+  small camera class of the module's own.
+
+**Failure modes**: FM-21, FM-24, FM-34, FM-38, FM-50, FM-64, FM-78, FM-85, FM-88,
+FM-108, FM-120, FM-125, FM-128, FM-205, FM-222, FM-269, FM-288.
+
+### 30.8 Not verified (for the owner)
+
+At the Ti2-E: the check on the kept 10× and 40× calibrations, on a field of cells
+and on a sparse one (2 cells a field at the 40×), the turn and the scale it reads
+for a kept calibration that still holds, and whether 0.5° and 1.5 % are right
+there; its time (two probes and a return, as a calibration: 4.4 s at the 10× in
+session 7); and `SMC_STAND_DATA` set for both the service's account and the
+expert's.
+
+### 30.9 Not here
+
+A history of kept measurements (the drift over months), a command that lists what
+is kept, the bench's Stand screen offering the kept calibration, and the tool's
+display of its age (#782) are later issues. A calibration that finds its own field
+is #774 (§32).
+
+## 31. Where each field's time goes in the scan (#778)
+
+ADR-0012 (*The time budget*) and #733 take a **baseline** at the Ti2-E: one whole
+well at the 40×, with the minutes per step read from the run document. The scan's
+loop is sequential (move, focus, snap, encode and write, show the frame, next
+field) and records one number of its own time, `t_s`, so the baseline would say
+that the scan took 9 min and not where. This section fixes what the scan records
+of its own time, so that each later optimisation (the write overlapped with the
+next move, #784; the move, the focus) is chosen on a measured share and checked
+against it. It is additive: two optional keys of the run document, a table in the
+report, and six clock reads in the loop that change nothing it does. A scan that
+has none of it (a dry run, a document written before) is written as before.
+
+### 31.1 What was measured (2026-12-04, planning #778)
+
+On `main` `bf55308`, the rig of `tests/test_scan_demo.py` (the demo stand, a
+`SampleCamera` of 96 × 128 px, 12 fields in A1, A2 and B2), Python 3.13 on macOS,
+with a prototype of §31.3 that was not committed.
+
+- **The parts add up to the time between frames.** For two consecutive frames,
+  `t_s[k] − t_s[k−1]` minus `write_s[k−1] + move_s[k] + focus_s[k] + snap_s[k]`
+  read **8 to 43 µs** within a well and **0.65 to 1.6 ms** on the first field of a
+  well (the end-of-well check and the checkpoint fall in the tail, §31.2 D2; the
+  second figure is a run with a sleep of 20 ms in the stage and 10 ms in the camera). A field
+  of the demo costs 13 ms (12.6 ms the move, 0.3 ms the snap, 0.3 to 0.8 ms the
+  write, 0.0003 ms the focus), a change of well 0.9 s.
+- **The frame's focus score costs time.** `score_frame` (`brenner`) takes 2.4 ms
+  on a 1200 × 1200 frame and 5.6 ms on a 2048 × 2048 one (random 12-bit
+  content, the laptop's CPU); the TIFF's encoding and atomic write 1.3 ms and
+  3.0 ms on its SSD. Session 6's 0.13 s a field to write (`docs/hardware/nikon-ti2.md`)
+  is another disk, and is what `write_s` will say at the stand.
+- **The scan's tests fix which clock the loop may read.**
+  `test_the_first_frames_t_s_does_not_count_the_check` and
+  `test_without_a_check_t_s_counts_from_the_start_of_the_loop` (in
+  `tests/test_scan_plate_check_demo.py`) replace the scan module's `time` with a namespace of two names, `monotonic` (one second
+  a reading) and `perf_counter`, and expect the frames to read `1.0` and `2.0`:
+  one more `time.monotonic()` reading shifts them, and any other name of `time`
+  raises. The new reads are `time.perf_counter()` only. `time.monotonic` ticks every
+  15.6 ms on Windows (§12), so a demo field's 13 ms would read 0 or 15.6.
+- **`model_copy(update=…)` on the frozen `ScanFrame`** gives a record whose dump
+  holds the new key; a frame validated from a document without it reads `None`.
+- Two existing tests of `tests/test_scan_demo.py` say what a stored frame holds and
+  change with §31.2 D3 and D5:
+  `test_a_scan_writes_one_tiff_per_field_and_records_the_readback` (a frame's TIFF
+  metadata equals `frame.model_dump(mode="json")`) and
+  `test_a_frame_without_cell_focus_is_written_as_before` (the key set of a stored
+  frame).
+
+### 31.2 Decisions
+
+- **D1. Four parts, one clock, consecutive marks.** The loop reads
+  `time.perf_counter()` at six marks of a field and the parts are the differences:
+
+  | Part | From | To | What it holds |
+  |---|---|---|---|
+  | `move_s` | the field's start (after `ctx.raise_if_stopped()`) | after the landing check | `xy.move_to_um` (the facade returns once the stage has arrived) and the comparison of its readback |
+  | `focus_s` | there | just before the Z and PFS offset reads that precede the snap | the autofocus's lock read and its engage (§8, §21.6), the focus on the cells' step (a sweep's Z moves and snaps, the map's Z, §21.12), **and the frame's focus score**, which is read after the snap and counted here |
+  | `snap_s` | the end of the focus part | after `camera.snap()` | the Z read, the PFS offset read, `camera.snap()` |
+  | `write_s` | after the focus score (after the snap when there is none) | after `_write_frame` returns | the frame's record, the shape check, the TIFF's encoding, the atomic write |
+
+  The marks are *started, moved, focused, snapped, scored, written*; `move_s =
+  moved − started`, `focus_s = (focused − moved) + (scored − snapped)`, `snap_s =
+  snapped − focused`, `write_s = written − scored`. The four partition the field
+  from its start to the end of its write: no gap, no overlap. A field that fails
+  has no frame and no timing. The focus step's own `FieldFocus.duration_s` is not
+  `focus_s`: it runs to after the snap (§21.6), and stays as it is.
+- **D2. What is not in the four.** The field's *tail* (handing the frame to the
+  page with `ctx.show_frame`, `ctx.progress`, the stop check of the next field), a
+  well's own work (the checks at both ends, the switch-off of the autofocus at its
+  wall, the map's anchoring of the well, the checkpoint), the plate check before
+  the first field, the engage after the last field, and the time of a field that
+  failed. They are the difference between the scan step's time (the recipe's stamps,
+  #772) and the sums; the report says so. The engage that follows a focus step is in
+  the *next* field's `focus_s` (it is the next field's lock handling, §21.6).
+- **D3. In the run document, not in the TIFF.** A frame's `write_s` cannot be in
+  the file it measures, and a TIFF with three of the four would mislead a reader
+  of the file alone. The TIFF's metadata stays the frame's record as it was before
+  this section, so a file alone still says where the stage was and where that is
+  in its well; the run document's record of the same frame has `timing` as well.
+  The scan builds the record without it, writes the file, and **then** attaches the
+  timing with `model_copy(update={"timing": …})`: the dump of the stored frame is
+  the TIFF's metadata plus `timing`.
+- **D4. Sums per well in the result.** `ScanResult.well_timing` holds one
+  `WellTiming` per well, in the order of the well's first timed frame, with the
+  sums in seconds of the four parts and `fields`, the number of frames summed,
+  computed at the end from the result's own `frames`: a resumed scan sums every
+  attempt's frames. A frame with no `timing` (written by an smc before this section,
+  then resumed) is not summed and is not in `fields`; a well whose frames have none
+  has no row. A dry run takes no frame and has no row. A total is the sum of the
+  rows and is not stored.
+- **D5. Written as before when absent.** `ScanFrame.timing` is left out of the dump
+  when `None`, and `ScanResult.well_timing` when empty, as `cell_focus` and
+  `focus_map` are (FM-107). A scan that has them has keys **that an older smc
+  refuses**; `SCHEMA_VERSION` stays 1, as for `well_dx_um` (#430). The analysis
+  track reads run documents with the same repository's models: a checkout older than
+  this section refuses a stand's new run document until it is updated.
+- **D6. Measured, so not in `assumed`.** `assumed` holds what the result rests on
+  and did not measure, and 26 assertions of `tests/test_scan_demo.py` read it
+  whole. The sums are read from `well_timing`; the scan also logs one INFO line,
+  `ScanResult.timing_line()`.
+- **D7. One text, three readers.** `ScanResult.timing_line()` (pure, on the model)
+  is the sums as one sentence: the report's, the log's and the recipe's timeline's.
+  Its wording is fixed in §31.3.
+
+### 31.3 The models and the loop — `slots/scan.py`, `scan/algorithm.py`, `scan/plugin.py`
+
+```python
+class FieldTiming(SlotValue):
+    """One field's time, in seconds: see §31.2 D1 for where each part starts and ends."""
+
+    move_s: float = Field(ge=0.0)
+    focus_s: float = Field(ge=0.0)
+    snap_s: float = Field(ge=0.0)
+    write_s: float = Field(ge=0.0)
+
+    @property
+    def total_s(self) -> float: ...  # the sum of the four
+
+
+class WellTiming(SlotValue):
+    """The four parts summed over a well's timed frames."""
+
+    well: str
+    fields: int = Field(ge=1)
+    move_s: float = Field(ge=0.0)
+    focus_s: float = Field(ge=0.0)
+    snap_s: float = Field(ge=0.0)
+    write_s: float = Field(ge=0.0)
+
+    @property
+    def total_s(self) -> float: ...
+
+
+class ScanFrame(SlotValue):  # gains, last
+    timing: FieldTiming | None = None
+
+
+class ScanResult(PluginResult):  # gains, last
+    well_timing: tuple[WellTiming, ...] = ()
+
+    def timing_line(self) -> str | None: ...
+```
+
+`FieldTiming`, `WellTiming` and `sum_timing` are exported (`smc.plugins.slots`;
+`smc.plugins.scan.algorithm`). The pure function, in `scan/algorithm.py`:
+
+```python
+def sum_timing(frames: Sequence[ScanFrame]) -> tuple[WellTiming, ...]: ...
+```
+
+adds each part with `math.fsum` per well, in the order of the first timed frame of
+each well, and returns `()` for no timed frame.
+
+**`ScanResult.timing_line()`** is `None` with no `well_timing`, else (one line, no
+trailing stop):
+
+`the fields' own time: <T> over <n> fields in <k> wells, <m> ms a field: move <a>
+ms (<pa> %), focus <b> ms (<pb> %), snap <c> ms (<pc> %), write <d> ms (<pd> %)`
+
+where `<T>` is `<s> s` (one decimal) under 120 s and `<s/60> min` (one decimal) from
+120 s, `<n>` and `<k>` are the sums over the rows (`1 field`, `1 well` in the
+singular), `<m>`, `<a>` to `<d>` are the per-field means in ms, rounded to the
+nearest integer, and each percentage is that part's share of the total, rounded to
+the nearest integer (the four may not add to 100).
+
+**In the loop**, a field reads the six marks (D1) as `time.perf_counter()` into
+locals set to the field's start before the `try`, so that a field that fails reads
+none of them; at the append of its record:
+`frames.append(written.model_copy(update={"timing": FieldTiming(...)}))`, where
+`written` is what `_write_frame` returns for a record built **without** `timing`
+(D3). `_run`'s result passes `well_timing=sum_timing(<the frames it returns>)`, and
+the scan logs `result.timing_line()` at INFO. The loop's behaviour, its order and its
+errors are unchanged.
+
+### 31.4 The report — `report/render.py`
+
+When `scan.well_timing` is not empty, the page gets a section **between the header
+and the plate maps**: `<h2>Where the scan's time went</h2>`, a table of class
+`density` with the columns *Well*, *Fields*, *Move (s)*, *Focus (s)*, *Snap (s)*,
+*Write (s)* and *Per field (ms)* (the row's total over its fields, nearest integer),
+one row per `well_timing` row in its order and a last row *All wells* with the sums,
+the seconds to two decimals; then the paragraph (`class="note"`): *The fields' own
+time. The plate check, each well's checks and checkpoint, the frames handed to the
+page and the fields that failed are not in it: the scan step's time is longer by
+that much.* A scan without `well_timing` gets no section and its report is written
+as before. The page's list of what is on it (`docs/plugins/report.md`) gains the
+item.
+
+**The frames a resume leaves out (#815).** A scan stopped and resumed sums every
+attempt's frames (D4), **except those that carry no `timing`**: the frames a scan
+took under an smc older than this section, which the checkpoint holds and a newer smc
+resumes. They are not a zero, so they are in no sum and in no `fields`, and the table
+marks them: when some frames carry no `timing`, the *Fields* cell of a well reads
+`<timed> of <frames>` (so does *All wells*'s), and the note gains one sentence after the
+text above: `<n> of the scan's <m> frames carry no timing (taken by an smc that did
+not record it, then resumed): they are in no row, and the per-field milliseconds are
+over the fields that were timed.` (`carries` and `it is` for one.) A well all
+of whose frames carry none has no row (D4), and that sentence is what says so. With
+every frame timed, the section is as it is above: the cell is the number alone and the
+note is the one paragraph. A scan with no timed frame at all has no section.
+
+### 31.5 For the recipe's timeline (#772, #815)
+
+The recipe's timeline is read with `scripts/dev/recipe_times.py <run.json>` (m5
+§28.3), which prints the minutes of each step and, under the row of each step that
+took a scan, `ScanResult.timing_line()` of that scan, indented by two spaces. Two
+steps take one: `map` (the 10× scan), whose record is read from the copy the page
+keeps beside the run document (`<stem>.focus-map.json`, m5 §25 D1; the 40× scan
+replaces the 10×'s record in the document itself), and `scan` (the 40×), read from the
+document's own `scan` stage. A record is read **only when it ended inside its step's
+minutes** (the step's first `started` to its last `ended`, so a step that never ended
+has none): a copy left by an earlier scan, or the 10×'s record still in the document
+when the 40× step failed before it wrote its own, is not put under the wrong step.
+Nothing is printed for a scan with no `well_timing` (a dry run, a document written
+before §31), and the step's row is as it is for any step; what does not read (a copy
+that is not a run document, a result that does not validate, a record outside the
+step's minutes) is one line on stderr and the table still prints. #772 and #778 merged
+without it, and #815 wired it: `tests/test_dev_recipe_times.py` (documents built by
+hand, the sentences written out from the numbers) and the demo recipe's test read it.
+
+### 31.6 Docs
+
+`docs/plugins/scan.md` (*The result*: the two keys, that an older smc refuses them,
+that the TIFF does not carry `timing`, what each part holds and what the four leave
+out) and `docs/plugins/report.md` (the item above).
+
+### 31.7 Tests
+
+- `tests/unit/test_scan_field_time.py` (new): `sum_timing` and `timing_line` on
+  frames built by hand, every part a different number in every field (FM-157).
+- `tests/unit/test_slots.py` (edit): the models' bounds, `timing` and `well_timing`
+  left out of the dump when absent, a document without them still validates.
+- `tests/unit/test_report.py` (edit): the section, its numbers and its absence.
+- `tests/test_scan_demo.py` (edit): a scripted clock for the attribution (each part
+  has its own cost, the focus step too, FM-203), the resume, the dry run, the TIFF,
+  and, `@pytest.mark.wallclock`, the real clock's sum against `t_s` (sleeps of 50, 30
+  and 40 ms in the stage, the camera and the encoding; the residual of an interval
+  inside a well at most 20 ms and of the whole scan at most 5 %, against the 40 µs
+  observed: a part dropped from the sum shows, a stalled runner does not, FM-44); the
+  two existing tests of §31.1's last point are changed.
+- A clock that runs backwards must not end a night's scan: each difference is
+  clamped at 0.0 before the model sees it, and a test says so.
+
+**Failure modes**: FM-32, FM-43, FM-44, FM-106, FM-107, FM-124, FM-157, FM-203.
+
+### 31.8 Not verified (for the owner)
+
+At the Ti2-E, at the baseline visit: the four parts of a 40× field with the real
+stage, camera and disk (session 6's 133 ms and 66.9 ms/mm, 167 ms, 0.13 s are the
+figures to meet), the share that the tail takes when the scan runs under the page
+(`ctx.show_frame` hands the frame to the page and to `LiveCells`), and whether the
+difference between the scan step's time and the sums is small.
+
+### 31.9 Not here
+
+A record of the failed fields' time, of a well's own work (`well_s`), a graph of
+the parts along the scan, the page's Scan screen showing the sums, and the
+optimisations the numbers will choose (#784).
+
+## 32. The camera calibration finds a field it can calibrate on (#774)
+
+ADR-0012 (*What the recipe must do*, item 2) asks that the operator never choose a
+field for the camera calibration: smc looks in a well for a field on which the
+calibration passes its own test, and calibrates there. Ti2-E session 7 (#737): at
+the 10× on cells the calibration was done in 4.4 s; at the 40× on a field of two
+cells it failed (peaks 1.6 and 1.2 times the next, 1.5 asked), and session 6's was
+reused. This section fixes the search around the measurement of §4.2. It is
+additive: a pure module (`search.py`), four parameters whose defaults keep today's
+behaviour, two optional result fields that are left out of the dump when unset, and
+one more outcome of a failed run. A calibration with no `search_well` is the
+measurement of §4.2 as it was, and the reuse's check (§30.5) does not search
+(§32.9).
+
+### 32.1 What was measured (2026-12-04, planning #774)
+
+On `main` `16dfa78`, the demo stand with `SampleCamera` (384 × 512, 1 µm a pixel),
+`PlateSample(texture_std=0)` and a throwaway script (not committed). The plugin
+was run once per field, by hand, on a plate whose cells were placed.
+
+- **A field with no cell, and one whose only cell leaves the frame on the +Y probe,
+  are refused by the fit** (`the frames barely correlate: find a field with texture;
+  the shifts do not fit a rigid camera: ...`), each with the stage back at the
+  field's own start (0.0, 940.0 and -940.0 µm in X on the first three fields). A
+  field of 40 cells within
+  300 × 200 µm calibrates (response 0.99, pixel size 0.9984 µm, no `assumed` line).
+  **One cell inside the frame on all three frames calibrates too** (response 0.79):
+  what a search passes over is a field with no cell or whose cells leave the frame,
+  not "a few cells" as such, which is §4.4's second look.
+- **An attempt took 0.1 to 0.27 s on the demo** (no latency in its stage or camera).
+  The Ti2-E's 4.4 s at the 10× (session 7) is the figure the time bound is chosen
+  from. A probe of 20 µm on the dense field calibrates and adds `step of 20 µm fits
+  poorly (...)`: the line to look for twice when attempts share a result.
+- `useq`: `96-well` is 6.4 mm round, `greiner-24-well` 15.6 mm round and `384-well`
+  3.4 mm square; `WellPlate.well_size` is in mm. The demo stage has no soft limits
+  (`limits_um()` is `None`).
+- **The reach** (§32.2) with the Ti2-E's 1412 × 1412 frame (`docs/hardware/
+  nikon-ti2.md`), the profile's pixel sizes (4×: 2.739, 10×: 1.124, 40×: 0.276 µm)
+  and the demo's 384 × 512 at 1 µm:
+
+| Frame at | Half diagonal (µm) | 96-well | 24-well | 384-well |
+|---|---|---|---|---|
+| demo, 384 × 512 at 1 µm | 320 | 1880 | 6480 | 380 |
+| Ti2-E 4× | 2735 | none (−535) | 4065 | none (−2035) |
+| Ti2-E 10× | 1123 | 1077 | 5677 | none (−423) |
+| Ti2-E 40× | 276 | 1924 | 6524 | 424 |
+
+  At the 4× in a 96-well, and at the 10× in a 384-well, no frame keeps clear of
+  the wall: the search tries the start alone and says so.
+
+### 32.2 The pure part — `smc/plugins/camera_calibration/search.py` (new)
+
+```python
+RING_FRACTIONS = (0.5, 1.0)
+RING_TURN_DEG = (0.0, 30.0)
+POINT_ORDER_DEG = (0.0, 180.0, 60.0, 240.0, 120.0, 300.0)
+WALL_MARGIN_UM = 1000.0
+MAX_FIELDS = 13  # 1 + len(RING_FRACTIONS) * len(POINT_ORDER_DEG)
+
+WHY_DARK = "dark or flat"
+WHY_SATURATED = "saturated"
+WHY_LEFT = "left the sample"
+WHY_NO_SHIFT = "no usable shift"
+
+SearchStop = Literal["exhausted", "time", "fields", "no-room"]
+
+
+def half_diagonal_um(
+    pixel_size_um: float, image_shape_px: tuple[int, int]
+) -> float: ...
+def reach_um(well_size_um: tuple[float, float], half_diagonal_um: float) -> float: ...
+def candidate_fields(
+    centre_um: tuple[float, float], reach_um: float
+) -> tuple[tuple[float, float], ...]: ...
+def stop_sentence(stop: SearchStop, *, max_fields: int, max_s: float) -> str: ...
+def failure_reason(
+    well: str,
+    tried: Sequence[tuple[float, float, str]],
+    *,
+    seconds: float,
+    sentence: str,
+) -> str: ...
+```
+
+- **`half_diagonal_um`** is `0.5 * pixel_size_um * hypot(height, width)`: a camera
+  turned by the stage puts a frame's corner anywhere on that circle. A pixel size
+  that is not finite and positive, or a shape that is not two positive integers, is a
+  `ValueError` (FM-104).
+- **`reach_um`** is `min(width, height) / 2 - half_diagonal_um - WALL_MARGIN_UM`: how
+  far from the well's centre a frame's centre may be and keep the whole frame clear of
+  the wall. The inscribed circle of a square well (its corners are never tried), the
+  frame's half diagonal, and a margin for the glued edge (ADR-0012, item 4) and for
+  the holder's estimate (it lay 111 to 189 µm from the registered centres in session
+  7). The **1000 µm is assumed**: the glue's width is not measured, and the profile's
+  ring distances (#779) will replace it. The result may be zero or negative: no frame
+  keeps clear. A size that is not finite and positive is a `ValueError`.
+- **`candidate_fields(centre_um, reach_um)`** is the start itself first. Then, when
+  `reach_um > 0` (`not reach_um > 0` covers `nan`: only the start), for each ring `k`
+  of `RING_FRACTIONS`, inner first, the six points at radius
+  `RING_FRACTIONS[k] * reach_um` and angle `POINT_ORDER_DEG[j] + RING_TURN_DEG[k]`
+  (stage axes, 0° is +X, counter-clockwise), in the order of `POINT_ORDER_DEG`:
+  thirteen fields at most, `MAX_FIELDS`. A `centre_um` that is not finite is a
+  `ValueError`. Nothing is random: two calls give the same fields.
+  - *Nearest first*: the start costs no move and is where the recipe's `goto-well`
+    (or the operator) put the stage; a near field is less travel and, with the
+    autofocus off, nearer the start's focal plane (§32.6).
+  - *Opposite sides alternate* (0°, 180°, 60°, ...): two attempts in a row never sit
+    side by side, so a patch of the well with no cell does not cost two tries.
+  - *The outer ring is turned by 30°* so that no point lies on another's ray.
+  - Every move of the search is a chord of the disc of radius `reach_um` around the
+    start, which lies inside the well when the start is within the margin of its
+    centre: no move crosses a wall (FM-223).
+  - **The order and the radii are assumed** (FM-267): no real well was read. The first
+    rounds at the Ti2-E record which field passed (§32.4), and the numbers come from
+    them.
+- **`stop_sentence`** is the sentence that opens line 2 of a failure (§32.5), for the
+  stop (`"exhausted"`, `"time"`, `"fields"`, `"no-room"`): `Every field the search
+  keeps in the well was tried`, `The time bound of <max_s:g> s was reached`, `The
+  bound of <max_fields> fields was reached`, `No other field keeps clear of the wall
+  at this objective`. (Angle brackets here stand for the value: the texts have none,
+  #625.)
+- **`failure_reason(well, tried, seconds=..., sentence=...)`**, `tried` being each
+  field's offset from the start in µm and its `why`, is two lines joined by `\n`:
+  `no field of <well> calibrates (<n> tried in <seconds:.0f> s): an expert redoes the
+  calibration on the bench.`, then `<sentence>; from the start, in µm: <dx>,<dy>
+  <why>; ...` with each offset as `f"{round(dx):+d}"` (never `-0`) and the fields in
+  the order tried. The page puts a failure on one line (its line breaks become
+  spaces), so line 1 ends with a full stop and line 2 opens with a capital. Line 1 is
+  under 160 characters (the strip, FM-205) and the whole text under 600 (the card's
+  clip) in the worst case: thirteen fields at ±6524 µm with the longest `why` and the
+  longest stop sentence.
+
+### 32.3 What is passed over: the field's refusals (`plugin.py`)
+
+```python
+class FieldRefused(PluginRunError):
+    def __init__(self, plugin: str, reason: str, *, why: str) -> None: ...
+```
+
+A `FieldRefused` is a `PluginRunError` (every existing test and caller that catches
+the base class is unchanged, and so is every text) that says the refusal is **the
+field's**: another field may do. It carries `why`, one of `WHY_*`, and has a
+`__reduce__` as the layer's errors do. Four refusals of the measurement become one,
+at their own raise site and with their own text:
+
+| Raised where | `why` |
+|---|---|
+| `_checked_frame`: no signal (`dark or flat`) | `WHY_DARK` |
+| `_checked_frame`: at full scale (`saturated`) | `WHY_SATURATED` |
+| the probe frame with no light (`_dark_probe_reason`) | `WHY_LEFT` |
+| `fitted` not trustworthy, **no probe stood still** | `WHY_NO_SHIFT` |
+
+Every other refusal stays a plain `PluginRunError` and **ends the search**: a frame of
+another shape or with a value that is not finite (a camera's fault), and a fit that is
+not trustworthy **after a probe whose readback stood still** (#614, FM-222: the stage
+did not arrive, so the frames are not the cause and another field will not help).
+A saturated or dark reference may be the light and not the field; the search cannot
+tell, and a reference refused before any probe costs one move and one snap, so it
+goes on, and the failure's line 2 shows `dark or flat` thirteen times.
+
+### 32.4 The result — `slots/camera_calibration.py`
+
+```python
+class FieldTried(SlotValue):
+    x_um: float
+    y_um: float
+    why: str | None = None
+
+
+class CameraCalibration(PluginResult):
+    well: str | None = None
+    fields_tried: tuple[FieldTried, ...] = ()
+```
+
+`fields_tried` is each field the search tried, in order, with the stage position the
+readback gave on arriving (the start's own for the first) and `why` it was passed
+over; **the last one is where it calibrated, `why=None`**, and no other has none. A
+validator refuses `well` without `fields_tried` or the reverse, a last entry with a
+`why`, and an earlier entry without one (`ValueError`). A wrap serializer drops both
+keys when unset, as `ScanFrame.cell_focus` does (§21.5), so a calibration without a
+search is written exactly as before, still reads in an older smc, and
+`SCHEMA_VERSION` stays 1; one with a search is refused by an older smc (FM-107), as
+intended. `well` is the canonical name `well_geometry` gives (`c5` is `C5`).
+
+A reuse (`from_run_doc`, `from_kept`) rebuilds its result from the reused one
+through `model_validate` and so **keeps the field its measurement was made on**, as
+it keeps the measurement's date (#735): the record describes the measurement, not
+the reuse. The kept record (§30.2) holds the result, so a search's fields are in the
+store too.
+
+### 32.5 The plugin — `plugin.py`
+
+```python
+class CameraCalibrationParams(PluginParams):
+    search_well: str | None = Field(None, description=...)
+    search_plate: str | None = Field(None, description=...)
+    search_max_fields: int = Field(MAX_FIELDS, ge=1, le=MAX_FIELDS, description=...)
+    search_max_s: float = Field(60.0, gt=0.0, le=600.0, description=...)
+```
+
+`search_well` turns the search on: the calibration is measured around where the stage
+is, which is taken as the centre of that well, on the fields of §32.2. `search_plate`
+is the `useq` plate name (`96-well`, `greiner-24-well`), which gives the well's size;
+no plate is read from the run document (§32.6). A `model_validator(mode="after")`
+raises `ValueError`, a `ParamsError` before anything is written: `give search_well
+and search_plate together` when one is missing; and `give search_well to measure, or
+from_run_doc or from_kept to reuse, not both` when it stands beside either (a reuse
+that silently ignored the search would be a trap). `search_max_fields` and
+`search_max_s` are ignored without `search_well` and the description says so (a
+recorded document's params come back whole through a preset, so a validator on
+"explicitly set" would refuse a plain run's own record).
+
+**`run`** in this order: the two reuses, as today; the dry run's refusal, as today
+(`a dry run cannot measure the camera`, search or not); then, with `search_well`, the
+search's refusals **before any move**, each with one next action:
+
+1. the camera reports no usable pixel size: `the search sizes its fields from the
+   camera's pixel size, which this camera does not report: measure on one field first
+   (leave search_well out)`;
+2. `holder_estimate(search_plate, (0.0, 0.0), "not-turned")` raises `ValueError`:
+   `<useq's text>; give a useq plate name (96-well, greiner-24-well)`;
+3. `well_geometry(plan, search_well)` raises: `<text>; give a well of the <plate>
+   plate`. Both are taken as text in the handler and raised outside it (FM-98), the
+   words of `goto-well` (§5.5 D3).
+
+The step, its `assumed` lines and `used_fallback` are worked out once, as today, from
+the camera. The single-field measurement (from `xy.wait()` to the built
+`CameraCalibration`) moves **verbatim** into `_measure_here`, which starts each call
+from a copy of those step lines (a list shared by two attempts would repeat the
+precision line) and takes a `progress(done, label)` hook: a plain run's is
+`ctx.progress(done, 3, label)`, the same calls with the same arguments as now. **The
+existing suite is the proof and is not edited.** The search is `_search`, which takes
+the attempt as a function so that a later check can use it (§32.9). `run` ends with
+`_kept_for_the_stand(microscope, ctx, measured)` for both paths.
+
+**`_search`**, with `_SEARCH_CLOCK = time.monotonic` a module attribute (a test
+replaces it):
+
+1. `xy.wait()`, then `origin = xy.position_um()`. The reach is `reach_um` of the
+   well's `size_um` and `half_diagonal_um` of the camera's reported pixel size and
+   shape; `fields` is `candidate_fields(origin, reach)` cut to `search_max_fields`;
+   `started` is `_SEARCH_CLOCK()`.
+2. For field `i` (1-based) of `n = len(fields)`: when `i > 1`, first, an elapsed time
+   of `search_max_s` or more (`>=`) ends the search (stop `"time"`). **The first field
+   is always tried**, and a field in progress runs to its end (about 4 s at the 10×),
+   so the search ends within `search_max_s` plus one attempt. Then
+   `ctx.raise_if_stopped()`; and when `i > 1`, a progress event, `landed =
+   xy.move_to_um(...)` and `ctx.wait_s(settle)`.
+3. **A move that did not arrive is the stage's, not the field's** (FM-167, FM-222): a
+   readback further than `max(10 µm, 2 % of the move)` from the target ends the run
+   with a plain `PluginRunError`: `the stage read (<x:.0f>, <y:.0f>) µm after a move
+   to field <i> of <n> at (<tx:.0f>, <ty:.0f>) µm: it did not arrive, so the field is
+   not the cause; check the stage (its controller on, nothing else holding it)`, the
+   stage left where it is.
+4. `_measure_here` with the progress hook `field <i> of <n>: <label>`, the count
+   being the probe's number `k` (1 to 3) after `3 * (i - 1)`, out of `3 * n`. A
+   `FieldRefused` is caught **and nothing else**: the entry
+   `FieldTried(x, y, why)` is kept, an INFO line says the field was passed over with
+   the refusal's own full text, and the next field is tried. A `StopRequested`, a
+   halt, a fault or a layer refusal (a soft limit, FM-64) propagates.
+5. A field that calibrates ends the search: the result is `_measure_here`'s,
+   rebuilt through `model_validate` with `well`, `fields_tried` (the last entry
+   `why=None`) and `assumed` gaining **first** `field search in <well> took the
+   stage's start as the well's centre, not read from a plate: field <i> calibrated,
+   <i - 1> passed over` (the strip shows the first line; under 160 characters). **The
+   stage stays on the field that calibrated**: it is where the cells were last seen.
+6. **No field calibrates**: after the loop (all `n` tried, or a bound), `ctx.raise_if_stopped()`,
+   then, when the stage is not at the origin, `xy.move_to_um(origin)` and `ctx.wait_s(settle)`
+   (the return runs only because the search ended normally, FM-88), then
+   `PluginRunError(name, failure_reason(...))` with `seconds = _SEARCH_CLOCK() -
+   started`. Nothing fills the slot and nothing is kept. The stop is `"fields"` when
+   `search_max_fields` cut the list short, `"no-room"` when `reach_um` left only the
+   start, `"time"` when the bound ended it, else `"exhausted"`.
+7. **The clock is read exactly**: once at the start, once at the top of each field
+   after the first, and once at the end of a failed search. A fake clock scripted for
+   those reads (FM-157) is the test's mechanism.
+8. On an exception that leaves the stage away from the origin (a stop, a halt, a
+   fault), a WARNING from `_warn_left(ctx, xy, origin)` says where the stage is and
+   where the search began, after the attempt's own; no return move is sent (FM-88).
+
+Every new text is under 160 characters in its first line, has no angle bracket (the
+plate page puts it in a pane a browser parses as HTML, #625) and names no path
+(FM-288).
+
+### 32.6 What the search does not do
+
+- **It never touches Z, the autofocus or the light.** With PFS engaged it follows the
+  glass across the well (no move leaves the reach disc, so no lock crosses a wall,
+  FM-223); with it off, a field some millimetres away may be out of focus and is then
+  passed over as `no usable shift`. Whether that happens at the 40× is for the
+  Ti2-E.
+- **It reads no plate**: the start is taken as the well's centre, and the result says
+  so. Reading the registered plate would make `camera-calibration` read the slot that
+  `plate-walls` needs it for. The recipe's `goto-well` (§5.5) puts the stage there; a
+  field on the plastic reads dark and is passed over.
+- **A field outside the soft limits** ends the run with the layer's refusal, which
+  cannot be forced.
+- **The recipe's wiring is #772's.** Its step is `from_kept=true` (§30.6); the search
+  is what an expert's measurement on the bench, or a first calibration of a stand,
+  asks for.
+
+### 32.7 Tests (#774)
+
+- `tests/unit/test_camera_calibration_search.py` (new): §32.2 and §32.4 with no
+  stand: the reach and the order against numbers worked out by hand (not by the
+  code), a non-square frame (FM-73, FM-124), the failure text's bounds, and the slot's
+  invariants, its dump without a search and an older record that loads.
+- `tests/test_camera_calibration_search_demo.py` (new): §32.3 and §32.5 on
+  `demo_microscope_with_sample` and a `PlateSample(texture_std=0)` whose cells are
+  placed: the sparse start and the dense field of the issue, the bounds, a stop, a
+  fault, a stage that does not arrive, the refusals before any move, and what is kept.
+- `tests/unit/test_preset_from_document.py` (edit): a case with the four parameters.
+
+**Failure modes**: FM-64, FM-85, FM-88, FM-98, FM-104, FM-107, FM-124, FM-157,
+FM-167, FM-205, FM-222, FM-223, FM-232 (a series of attempts: bounded by a count and a
+time that do not move with them), FM-267 (the margin, the radii and the order are not
+read from a real well), FM-269, FM-288, FM-293.
+
+### 32.8 Not verified (for the owner)
+
+At the Ti2-E: the search at the 10× in a well with cells and at the 40× in a well
+with sparse cells (the field that passed, how many were passed over, the time, with the
+autofocus on and off between fields); whether 1000 µm keeps the fields off the glued
+edge, and whether the rings (0.5 and 1.0 of the reach) and their order are right for
+a plate of the lab's cells; and the failure's text read at the stand.
+
+### 32.9 Not here
+
+The check of `from_kept` (§30.5) does not search: on a field it cannot read it says
+`move to a field with cells and run again`. A recipe whose reuse starts on a sparse
+field meets that, and the same loop over fields (`_search` takes the attempt as a
+function) is the follow-up. A survey that ranks the fields by a cheap texture score
+before the first attempt, ring distances from the profile (#779's), and skipping the
+fields outside the soft limits are later issues.
+
+## 33. The plate registered from the holder's estimate: smc chooses the wells (#775)
+
+ADR-0012 (*What the recipe must do*, item 3) asks that the operator neither choose the
+wells of the registration nor centre them: the plate lies close to where the holder
+says, so smc starts there, picks the wells it measures, registers and shows the
+residual and the wells used. §17 left this as the owner's later steps ("the tool driving
+to the others from the nominal pitch", "it drives blind on a plate whose rotation is
+unknown"); Ti2-E session 7 (#737) gave the numbers that make the second one safe: the
+holder's estimates lay 111 to 189 µm from the registered centres, against a wall search
+of 1 600 µm on a 96-well and 3 900 µm on a 24-well. This section fixes the choice and the
+loop around the measurement of §17. It is additive: with `refs` given, `plate-walls` is
+what it was; with `refs` empty (its default) it chooses, and a refusal that §17.4 made
+of an empty `refs` becomes the choice. One pure module (`choice.py`), two parameters,
+two optional fields on the result that are left out of the dump when unset, and five of
+the loop's refusals told apart as *a well's*.
+
+### 33.1 What was measured (2026-12-04, planning #775)
+
+On `main` `6b3f00c`, the demo stand with `SampleCamera` (384 × 512 at 0.65 µm, the
+camera turned 30° and mirrored, as `tests/test_plate_walls_demo.py` has it), `camera-
+calibration` run first, and throwaway scripts that are not committed.
+
+- **`plate-walls` registers from the holder's estimates alone.** A 96-well sample whose
+  grid centre is moved by (200, −150) µm and turned 0.3° about it, the holder at the
+  origin, three references A1, H12 and A12 at their estimated centres: A1 within 0.01 µm
+  of the truth, rotation 0.2999°, residual 0.013 µm, 42 frames, 0.77 s. The estimates
+  lay 411, 380 and 114 µm from the measured centres, which the default search (1 600 µm)
+  covers four times over.
+- **A well that loses its wall is cheap.** With every frame within 5 800 µm of A1's
+  estimated centre of one level, `plate-walls` refused `no wall found on A1's +X side in 17
+  frames, ... the frame at the nominal wall reads 2000 to 2000 counts ... and is of one
+  level` after 17 frames and 0.29 s: a lost well costs the walk of one side, because
+  `+X` is the first side walked (§17.8). At the Ti2-E's 10× on the 24-well the walk is
+  7 frames.
+- **The Ti2-E at the 10×, with the holder at (400, −325) µm and `[safety]
+  xy_soft_limits_um = [[-49000, 49000], [-29000, 29000]]`.** A frame of a well's walk
+  lies at most `radius + search` from the position the well is started at (the nominal
+  wall first, then up to `search` nearer or further, §17.1; the centred frame cannot be
+  beyond it). With the default search that is 11 700 µm on the Greiner 24-well (radius
+  7 800) and 4 800 µm on a 96-well (radius 3 200). The wells whose walk stays inside the
+  travel are then **B2 to B5 and C2 to C5** on the 24-well (8 of 24; A, D and the
+  columns 1 and 6 reach past the limits), and **B2 to B11, C2 to C11 and so on to G2
+  to G11** on the 96-well (60 of 96). On the 12-well two (B2, B3), on the 6-well none.
+  The 1 000 µm `REACH_MARGIN_UM` of m5 §19 is the operator's room after *Go to* and is
+  not this reach: it would keep wells (a centre 1 000 µm inside the limits) whose wall
+  walk leaves the travel by 10 700 µm on the 24-well.
+- **The stand has registered from the estimates already** (`docs/hardware/nikon-ti2.md`).
+  Session 6: `plate-walls` on B2, B5, C5 with every start at the holder's estimate, a
+  residual of 25.5 µm; session 7: B5 and C5, 21.0 and 12.5 µm, in 17.2 s (about 8.6 s a
+  well), the estimates 111 to 189 µm from the registered centres. The walls that were
+  lost were liquid or bubbles at the wall (C3's: an old experiment's water, F9, #732),
+  and nothing says a start was too far. The holder's own spread between two seatings of
+  one plate was 285 µm (sessions 2 and 3, `[holder] measured`); the registered rotations
+  of sessions 5 to 7 lie within 0.04° of the declared orientation. What was never tried
+  is wells **chosen by smc**, far apart, with no one having picked them.
+- **The demo's profile has no holder**: `Profile.demo().holder.plate_centre_xy_um` is
+  `None` (`profiles/demo-sample.toml` puts it at the origin) and the demo stage reports
+  no soft limits. A plugin reads the holder as `goto-well` does,
+  `microscope.profile.holder.plate_centre_xy_um`, and the limits as
+  `check_soft_limits` does, `xy.limits_um()`.
+- **The worst-case frame count** (`check_walk_size`, FM-74) is `wells × 4 × (1 + 2 ×
+  floor(search / step) + 1)`: at the demo's geometry 72 a well (8 steps), so 5 wells are
+  360 of the 600 allowed, 8 are 576 and 9 are refused; at the Ti2-E's 10× on the 24-well
+  32 a well (step 1 190 µm, 3 steps).
+
+### 33.2 Decisions
+
+- **D1. One plugin, two ways to name the wells.** `plate-walls` with `refs` given is
+  §17 as it was: the same refusals, texts, record and `assumed`, and a `walls` with no
+  new key. With `refs` empty it **chooses the wells** (D3 to D7) and records that it
+  did (33.5). No new plugin, slot or `method`: the result is `PlateResult(method=
+  "wall-images")`, so `scan-plan`, `plate-check`, `objective-offsets` and everything
+  after read it as before. `refs` with one well, or more than six, is still the refusal
+  of §17.4.
+- **D2. Every well starts at its estimated centre, and nothing corrects it during the
+  run.** The start of a well is its centre in `holder_estimate(plate, [holder]
+  plate_centre_xy_um, orientation)`, the estimate `goto-well` drives to and the map
+  draws (m3 §5.5, m5 §15). It is an estimate and the record says so (D8); the wall
+  search around it (`search_um`, default half the radius) is what absorbs its error.
+  The starts are **not** shifted by what the first wells measured: with the holder's
+  translation error at 111 to 285 µm and its rotation within 0.04° (33.1) the search
+  absorbs the error, and a corrected start would be a second place for one (33.8).
+- **D3. The candidates are the wells whose whole walk the stage can make.** A well is a
+  candidate when its estimated centre, plus and minus `reach = radius + search_um` on
+  each axis, lies inside the stage's soft limits (`low <= v <= high` on both axes, the
+  layer's own test and `check_soft_limits`'s); with `xy.limits_um()` `None` every well
+  is one, and the result says that no travel was checked (the line §17.4 already has).
+  `REACH_MARGIN_UM` is not used (33.1). The candidates are kept **in the plate's own
+  order**, row by row (`plan.all_well_names`), which is what breaks every tie below.
+  Fewer than two candidates is a refusal before anything moves (33.6).
+- **D4. The order is the farthest first, chosen one well at a time.** `next_well`
+  gives the next well to measure from the candidates, the wells already measured and
+  the wells passed over: with none measured yet, the candidate **farthest from the
+  centroid of the candidates**; otherwise the candidate whose **nearest measured well is
+  farthest** (a farthest-point order). Distances are the estimated centres', in µm,
+  rounded to 0.001 µm before they are compared, and the first of equal ones in the
+  plate's order wins. A long baseline is what pins the rotation down (the reasoning of
+  `suggested_refs`), and the third well is then the one that checks the fit. Nothing is
+  random: two runs choose the same wells. The order is recomputed after every well, so a
+  well passed over is replaced by the one the rule would have chosen without it. **The
+  rule is assumed** (FM-267): no plate of the lab's was registered with it; the first
+  rounds at the Ti2-E record which wells were measured (33.5) and the rule changes by
+  an issue, not by a parameter.
+  - Computed with a prototype of this section, then checked by hand for the first three:
+    Ti2-E 96-well (holder (400, −325), either orientation): **B2, G11, B8, G5, C5**;
+    Ti2-E Greiner 24-well, either orientation: **B2, C5, B4, C3, B3**; the demo (holder at
+    the origin, no limits, 96-well, not turned): **A1, H12, A9, H4, C5**. With A1 passed
+    over on the demo: **A12, H1, A4**; with B2 passed over on the 24-well: **B5, C2, B3**.
+- **D5. How many.** `wells_to_measure` (default 3, 2 to 6) wells are measured and
+  `spare_wells` (default 2, 0 to 3) may be passed over: at most `wells_to_measure +
+  spare_wells` wells are tried, and never more than there are candidates. Three is the
+  two far wells and the one that checks the fit (`docs/plugins/plate-walls.md`: two
+  wells fix the rotation, a third checks it); two spares cover the C3 and B5 of
+  session 7. Both are **assumed**, and the result says so when fewer wells were
+  measured than asked. The series is bounded by a count fixed before the first move and
+  by the frame budget (`check_walk_size` is given `wells_to_measure + spare_wells`
+  wells, FM-232, FM-74); no clock is read.
+- **D6. What is a well's refusal.** Five refusals of the measurement of a well are
+  **the well's**: another well may do. They are `no wall found` and `the wall was lost`
+  (`_measure_side`) and `the walls do not fit a circle`, `measures <D> µm across` and
+  `the wall points lie ... from a circle` (`measure_well`); each keeps its text. In the
+  automatic mode, and only there (a flag of the walk, 33.4), they are raised as
+  `WellRefused`, a `PluginRunError` with the well and a short `why`; the run passes the
+  well over and goes on. **Everything else ends the run as it does today**: a move the
+  layer refused (the soft limits, which cannot be forced), a frame of another shape, a
+  readback that is not a position, a halt, a stop, and every refusal of the plate's fit
+  (§17.4: the spacing, the rotation, the residual). A well that a halt or a stop
+  interrupts is never a well passed over (FM-64).
+- **D7. The end.** After the loop: **two or more wells measured** register the plate
+  (a registration of two wells is what session 7's B5 and C5 were), with a line that
+  says how many were asked when fewer were measured (FM-106); **fewer than two** is a
+  `PluginRunError` of one next action, with the wells and why each was passed over
+  (33.3). The stage stays where it is and a WARNING says where (FM-88): nothing moves to
+  put it back.
+- **D8. The result says what was chosen and what was passed over.** `WallImages` gains
+  `chosen: bool` and `passed_over: tuple[WellPassedOver, ...]` (33.5), and `assumed`
+  gains the lines of 33.3 and 33.6, so that a start that is the holder's estimate is never read
+  as a measurement (FM-217). `WellFit.recorded_xy_um` is, for a chosen well, its
+  estimated centre: `center_xy_um − recorded_xy_um` is how far the holder's estimate
+  lay from it, which is what the next hardware round reads to tell whether the estimates
+  suffice.
+- **D9. The recipe asks for the choice in a real run.** `PLATE_TO_NIS`'s registration
+  runs `plate-walls` with `plate` and `orientation` and no `refs` (33.7). The wells
+  clicked are the wells scanned, no longer the registration's references (m5 §28.2 D3).
+  A dry run keeps D3's references: `plate-registration` measures nothing.
+
+### 33.3 The pure part — `smc/plugins/plate_walls/choice.py` (new)
+
+```python
+LISTED = 4
+
+
+def wall_reach_um(radius_um: float, search_um: float) -> float: ...
+def candidate_wells(
+    plan: useq.WellPlatePlan,
+    limits: tuple[tuple[float, float], tuple[float, float]] | None,
+    reach_um: float,
+) -> dict[str, tuple[float, float]]: ...
+def next_well(
+    candidates: Mapping[str, tuple[float, float]],
+    measured: Sequence[str],
+    passed_over: Collection[str],
+) -> str | None: ...
+def chosen_line(measured: Sequence[str]) -> str: ...
+def passed_text(passed: Sequence[tuple[str, str]]) -> str: ...
+def asked_line(
+    measured: int, asked: int, *, reason: Literal["bound", "no-room"], tried: int
+) -> str: ...
+def failure_reason(
+    measured: int, passed: Sequence[tuple[str, str]], *, search_um: float
+) -> str: ...
+```
+
+- **`wall_reach_um`** is `radius_um + search_um`: the farthest from a well's start that a
+  frame of its walk, or the frame centred on its wall, can lie (D3). A value that is not
+  finite and positive is a `ValueError` (FM-104).
+- **`candidate_wells`** returns, for every well of the plan whose centre ± `reach_um`
+  keeps inside `limits` on both axes (`low <= v <= high`; every comparison made on the
+  four extreme points, not on the centre), its name and its estimated centre in the
+  plate's order. `limits=None` keeps every well. The positions come from one
+  `all_well_positions` call, as `nominal_offsets` takes them (FM-145). A `reach_um` that
+  is not finite and positive, or a centre that is not finite, is a `ValueError`. **The
+  seam is tested**: every well it returns passes `check_soft_limits` of the plugin with
+  the walk of the same radius and search (FM-124, FM-240).
+- **`next_well`** is D4 and returns `None` when no candidate is left. It reads no plan
+  and no stage: a function of numbers and names, so that the order is tested without a
+  stand.
+- **The texts** (each under 160 characters at its first line, no angle bracket, no
+  path, FM-205, FM-288):
+  - `chosen_line(["B2", "C5", "B4"])` is `wells chosen by smc from the holder's
+    estimate, not centred by eye: B2, C5, B4`;
+  - `passed_text([("B3", "no wall on the +X side"), ("C2", "wall lost on the -Y
+    side")])` is `passed over: B3 (no wall on the +X side); C2 (wall lost on the -Y
+    side)`; past `LISTED` wells it ends `; and <k> more` after the fourth;
+  - `asked_line(2, 3, reason="bound", tried=5)` is `2 of the 3 wells asked were
+    measured: the bound of 5 wells tried was reached`; with `reason="no-room"` the
+    clause after the colon is `no other well keeps its walls inside the stage's soft
+    limits`;
+  - `failure_reason(0, passed, search_um=3915.0)` is two lines joined by `\n`: `no
+    registration: 0 of 2 wells measured, <n> passed over: check that the light is on
+    and the plate lies in its holder, then run again.` (131 characters with nine wells
+    passed over) and `Started where the holder puts each well and searched within 3915
+    µm of that; <passed_text>. If it fails again, an expert registers the plate on the
+    bench.` The page shows a failure on one line, so line 1 ends with a full stop and line
+    2 opens with a capital. The whole is under 600 characters in the worst case (nine
+    wells passed over, the longest `why`) **with `AUTOFOCUS_LEFT_OFF` appended** (the
+    sentence `run_saying_autofocus_left_off` adds to a refusal after the switch-off).
+
+### 33.4 The refusals that are a well's — `plate_walls/loop.py`
+
+```python
+class WellRefused(PluginRunError):
+    def __init__(self, plugin: str, reason: str, *, well: str, why: str) -> None: ...
+```
+
+with a `__reduce__` through a module-level rebuilding function (the keyword-only
+arguments cannot be given by pickle; `FieldRefused` of §32.3 is the model).
+`WallWalk` gains `pass_over: bool = False`, last. A helper `_refusal(walk, well, text,
+why)` returns a `WellRefused` when `walk.pass_over` and the plain `PluginRunError(
+walk.stage, text)` it always was otherwise, so **`objective-offsets` and `plate-check`,
+which share `measure_well`, raise what they raised**, with the type their record keeps
+(`PluginRunError: ...`). The five raise sites use it, each with its own text unchanged and
+its `why`:
+
+| Raised where | `why` |
+|---|---|
+| `_measure_side`: no frame of the walk showed a wall | `no wall on the <side> side` |
+| `_measure_side`: the wall was lost in the frame centred on it | `wall lost on the <side> side` |
+| `measure_well`: the points do not fit a circle | `walls do not make a circle` |
+| `measure_well`: the diameter is more than 10 % off the plate's | `measures <D:.0f> µm across` |
+| `measure_well`: the rms is above 2 % of the radius | `wall points off a circle` |
+
+`<side>` is the stage direction (`+X`, ...). A `WellRefused` **never leaves `run`**: the
+run document keeps an error as `<Type>: <message>` and the page prints it, so the
+automatic mode catches it inside the loop and a failure that ends the run is a plain
+`PluginRunError` (33.6). The kept frames of a side that is not found are written before
+the refusal is raised, as today, so a well passed over keeps them in
+`plate-walls/<token>/` for an expert to read (§17.8).
+
+### 33.5 The result — `slots/plate.py`
+
+```python
+class WellPassedOver(SlotValue):
+    well: str
+    recorded_xy_um: tuple[float, float]
+    why: str
+
+
+class WallImages(SlotValue):
+    ...  # the fields of §17.2, then:
+    chosen: bool = False
+    passed_over: tuple[WellPassedOver, ...] = ()
+```
+
+`chosen` is true when smc chose the wells from the holder's estimate; `passed_over` lists,
+in the order tried, the wells that lost their wall, each with where the stage was sent
+(its estimate, never a measurement) and its `why` of 33.4. A validator refuses
+`passed_over` with `chosen` false (`ValueError`). A wrap serializer drops both keys when
+they hold their defaults, as `PlateResult` drops `focus_z_um` (§29), so a registration
+with `refs` is written byte for byte as before, still reads in an older smc and needs no
+schema bump; one that was chosen is refused by an older smc (FM-107), as intended.
+`WellPassedOver` joins that module's `__all__` and is **not** exported from
+`smc.plugins.slots` (`tests/unit/test_slots.py` pins `set(slots.__all__) ==
+SLOTS_MAP`). `PlateResult.turned()` renames the wells of `passed_over` with those of
+`walls.wells`: a well named in a record is renamed with the rest (§24 D6).
+
+### 33.6 The plugin — `plate_walls/plugin.py`
+
+```python
+class PlateWallsParams(PluginParams):
+    ...  # §17.4, then:
+    wells_to_measure: int = Field(3, ge=2, le=6, description=...)
+    spare_wells: int = Field(2, ge=0, le=3, description=...)
+```
+
+`refs`' description gains: leave it out and smc chooses the wells from the holder's
+estimate; both new parameters are ignored when `refs` are given, and their descriptions
+say so (a recorded document's params come back whole through a preset, so a validator on
+"explicitly set" would refuse a plain run's own record). `_MAX_WELLS` (6) stays the
+refs' bound and `wells_to_measure`'s.
+
+**Before anything moves**, the order of §17.4 is kept; two of its steps gain a branch:
+
+3. **The references.** `refs` given: as before. `refs` empty: the holder must be named,
+   else `no wells given, and the profile has no [holder] plate_centre_xy_um to start
+   from: give refs, or an expert adds the holder to the profile` (136 characters). The
+   plan is `holder_estimate(params.plate, centre, params.orientation)`; a `ValueError` of
+   `useq` is taken as text in the handler and raised outside it (FM-98).
+6. **The walk**: `check_walk_size` is given `wells_to_measure + spare_wells` wells.
+7. **The soft limits.** `refs` given: as before. `refs` empty: `limits = xy.limits_um()`
+   (as `((low, high), (low, high))` or `None`), `reach = wall_reach_um(radius, search)`,
+   `candidates = candidate_wells(plan, limits, reach)`; fewer than two is `only <k> of
+   the <plate> plate's wells keep their walls inside the stage's soft limits, and two
+   are needed: give refs, or a smaller search_um` (at most 153 characters, with the
+   longest plate name of the registry). `assumed` starts as the "no soft limits" line
+   when `limits` is `None`, else empty.
+
+`want = min(wells_to_measure, len(candidates))` and `bound = min(wells_to_measure +
+spare_wells, len(candidates))`. The autofocus is switched off, `xy.wait()`, the start and
+`focus_z_um` are read, as today; `_NO_WALL_HINT` is replaced for this mode by `check that
+the light is on and that the plate lies where the holder puts it, or that no bubble,
+scratch or liquid lies at {well}'s wall` (the plate is not "recorded" by anyone), and the
+walk is built with `pass_over=True`.
+
+**The loop** (`_measure_chosen`, in the `try` of `_run` that already ends in `warn_left`):
+
+1. While fewer than `want` wells are measured and fewer than `bound` are tried:
+   `name = next_well(candidates, measured, passed)`; `None` ends the loop. The well's
+   start is its entry of `candidates`.
+2. `measure_well(...)` on a `WellRef` of that name and start. A `WellRefused` is caught,
+   **and nothing else**: a `PluginRunError` of the layer, a halt, a stop and every other
+   exception propagate (FM-64). The handler keeps two strings and no exception (FM-98):
+   the well passed over with its start and `why` is recorded, and an INFO line says
+   `plate-walls: <well> passed over (<why>): <the refusal's full text>`. The next well's
+   start is an absolute move from wherever the failed well left the stage; nothing is
+   put back (FM-88, FM-291).
+3. Progress is `(done, total, "<well> <side>")` after each side, `done` counting every
+   side finished (a passed-over well's too) and `total` being `4 × want` plus the sides
+   the wells passed over had finished before they were passed over: it never passes
+   `total`, and a run in which no well is passed over ends at `(4 × want, 4 × want)`.
+4. After the loop, **fewer than two measured** is `PluginRunError(name, failure_reason(
+   ...))`, raised inside the `try` so that the WARNING says where the stage was left; two or
+   more go to `_fit_plate`, whose residual refusal says `run it again, or check the plate
+   type` in this mode where it says `record it again` (nobody recorded anything).
+5. The result: `WallImages(chosen=True, passed_over=...)`, `refs` the fitted centres **in
+   the order measured** (not the plate's: the farthest-first order is what the page and
+   a reader see), and `assumed` in this order: the autofocus line when it was switched
+   off, `chosen_line(measured)`, `passed_text(passed)` when any, the "no soft limits"
+   line when there are none, `asked_line(...)` when fewer than `wells_to_measure` were
+   measured (reason `"no-room"` when `len(candidates)` cut `bound`, else `"bound"`), the
+   two-wells line when two were measured, then the frames that could not be saved. The
+   first line the strip shows is therefore the autofocus's when there is one, else the
+   chosen wells'.
+
+A refusal after the autofocus was switched off still ends with `AUTOFOCUS_LEFT_OFF`
+(`run_saying_autofocus_left_off`), which a failure's text includes in its bound.
+
+### 33.7 The recipe and the card
+
+- **`smc/recipes/plate_to_nis.py`**: `_walls_pairs(facts)` returns, in a real run,
+  `plate=<plate>` and `orientation=<orientation>` and no `refs`, after the checks
+  `registration_refs` makes of the holder and the plate (`NO_HOLDER`, `NO_PLATE`); in a
+  dry run (`facts.dry_run`) it returns what it returns today, `plate`, `refs` at the
+  holder's estimates of the wells clicked, `orientation`, for `plate-registration`. The
+  step's closing check, its `Run` and its dry-run swap do not change; `registration_refs`
+  stays for the dry run and its docstring says so. The ask (`ASK_PLATE_ON`) still says
+  to click the wells **to scan**. m5 §28.2 D3's last sentence points here.
+- **`smc/ui/guide.py`**: `walls_card_lines` gains one line, between the wells' and the
+  plate's, when `result.walls.passed_over` is not empty: `passed over: B2, B5` (the wells,
+  joined by `, `; the card cuts a line at 80 characters). A manual registration's card is
+  character for character what it was (m5 §12.6).
+- **No other page change.** The bench's *Register* still takes the wells captured on the
+  page; the tool (#782) is where the operator meets the choice.
+
+### 33.8 What the registration does not do
+
+- **It does not focus.** Z stays where the operator left it, as the walls of every
+  registration have been imaged, and `focus_z_um` is recorded under the rule of §29 D2.
+  ADR-0012's item 3 and m5 §28.2 D2 expect smc to focus at the 10× in the end; no focus
+  method has been measured at the 10× on a plate just put down (the PFS's first lock is
+  #539 and #742, `focus-on-cells` sweeps ±10 µm around a Z the operator sets), and a
+  registration that engaged the PFS would lose `focus_z_um` (§29) and carry a lock across
+  walls (FM-223). The recipe's *focus at the 10×* stop stays; removing it is a decision
+  and a measurement of its own (#777's, with the owner).
+- **It does not correct a start from what the first wells measured** (D2). If the Ti2-E
+  loses far wells to a plate that lies turned in its holder (a start error grows as
+  0.0175 µm per µm per degree: 870 µm at 50 mm for 1°), the follow-up is to start each
+  well from the pose fitted on the wells already measured; `center_xy_um −
+  recorded_xy_um` of the first rounds says whether it is needed.
+- **It does not retry a plate that fails its fit.** A well that the others do not put
+  where it is, a rotation beyond the bound and a spacing off the plate's definition end
+  the run as they do with `refs`; replacing the worst well would be a second loop around
+  the first.
+- **It does not choose wells for `plate-registration` or `plate-finding`**, nor on a
+  plate with square wells (`384-well`, `1536-well`, refused as in §17.4), nor on a plate
+  none of whose wells keeps its walk inside the travel (the 6-well at the Ti2-E): those
+  take `refs`.
+- **It never moves Z, the turret or the light** (§17), and never engages the autofocus.
+
+### 33.9 Tests (#775)
+
+- `tests/unit/test_plate_walls_choice.py` (new): §33.3 with no stand, against numbers
+  worked out by hand: the candidates of the Ti2-E's 24-well and 96-well, a plate with no
+  limits, a holder off the origin so that no axis can be swapped (FM-73); the order and
+  the order after a well is passed over; ties; the texts and their bounds; every
+  candidate passing `check_soft_limits`.
+- `tests/unit/test_plate_walls_result.py` (new): §33.5: the dump of a registration with
+  `refs`, the validator, an older record that loads, `turned()`.
+- `tests/test_plate_walls_auto_demo.py` (new): §33.6 on the demo devices: the plate 200
+  µm off the estimate and turned 0.3° (the issue's test), a well that loses its wall and
+  is replaced, the bounds, the failure, a stop, a halt and a fault, the refusals before
+  any move.
+- `tests/test_plate_walls_demo.py`, `tests/test_objective_offsets_demo.py`,
+  `tests/test_plate_check_demo.py` **unedited** are the proof that `refs` and the two
+  tools that share `measure_well` are as they were.
+- `tests/unit/test_recipe_plate_to_nis.py`, `tests/test_recipe_demo.py`,
+  `tests/unit/test_ui_guide.py`: §33.7.
+
+**Failure modes**: FM-19, FM-30, FM-32, FM-64, FM-73, FM-74, FM-85, FM-88, FM-98,
+FM-104, FM-106, FM-107, FM-121, FM-124, FM-142, FM-145, FM-169, FM-205, FM-209,
+FM-217, FM-223, FM-232, FM-240, FM-242, FM-248, FM-263, FM-267, FM-288, FM-291.
+
+### 33.10 Not verified (for the owner)
+
+At the Ti2-E, from the plate on the stage with no centring: that the holder's estimate
+starts every chosen well within its search (the first and last wells' `center_xy_um −
+recorded_xy_um`); that the walls of the far wells (B2 and C5 on the 24-well) are found
+with Z left where the operator focused at the first well clicked (a plate's flatness);
+that the farthest-first order and three wells are the right ones for the lab's plates;
+the time of three wells with the travel between them (session 7: about 8.6 s a well);
+the card and the strip's lines read at the stand; and `plate_centre_xy_um` kept right
+after a plate is taken out and put back.

@@ -30,14 +30,15 @@ from typing import Any, ClassVar, cast
 import pytest
 from pymmcore_plus import CMMCorePlus
 
-import smc.ui.controller as controller_module
+import smc.ui.session as session_module
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Camera, XYStage
 from smc.hardware.profile import Profile
 from smc.plugins.api import PluginParams, PluginResult, RunContext
 from smc.plugins.registry import GROUP
 from smc.testing import FakeCore
-from smc.ui.controller import PlatePage, _StandRead
+from smc.ui.controller import PlatePage
+from smc.ui.session import _StandRead
 
 READ_THREAD = "smc-stand-read"
 LATE_TEXT = re.compile(
@@ -374,7 +375,7 @@ def test_status_during_an_activity_before_any_read_says_the_stand_is_unknown(
 def test_a_stand_read_late_by_the_bound_is_said_in_problems(
     page: PlatePage, fake_microscope: Microscope, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(controller_module, "_STAND_READ_LATE_S", 0.2)
+    monkeypatch.setattr(session_module, "_STAND_READ_LATE_S", 0.2)
     held = _Held(fake_microscope.state)
 
     def told_late() -> bool:
@@ -598,8 +599,8 @@ def test_two_reads_that_began_at_the_same_clock_value_keep_the_one_stored_last(
     )
     same_tick = replace(first, xy_um=(400.0, 300.0))
     earlier = replace(first, began_s=99.0, xy_um=(-5.0, -5.0))
-    page._keep_stand_read(first)
-    page._keep_stand_read(same_tick)
-    assert page._stand_read is same_tick
-    page._keep_stand_read(earlier)
-    assert page._stand_read is same_tick
+    page.session._keep_stand_read(first)
+    page.session._keep_stand_read(same_tick)
+    assert page.session._stand_read is same_tick
+    page.session._keep_stand_read(earlier)
+    assert page.session._stand_read is same_tick

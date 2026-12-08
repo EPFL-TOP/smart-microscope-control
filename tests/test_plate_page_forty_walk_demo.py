@@ -212,8 +212,13 @@ def rig(
     stand = Microscope.open(Profile.load(DEMO_SAMPLE))
     stand.core.setProperty("XY", "Velocity", "100000")
     page = PlatePage(stand, run_doc)
+    view = PlatePageView(page)
+    # The scans alone: the walk compares the kept copy with the run document as the 10x scan
+    # left it, and a counting scan's `cells` (m5 §27.2 D3) writes after the copy is taken. The
+    # Results screen's chain counts the cells here, as it did before #716.
+    view.count_cells_check.value = False
     try:
-        yield Rig(page, PlatePageView(page), stand, run_doc)
+        yield Rig(page, view, stand, run_doc)
     finally:
         page.close()
         stand.close()

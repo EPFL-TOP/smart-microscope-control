@@ -45,6 +45,7 @@ from pydantic import Field, field_validator
 from pymmcore_plus import CMMCorePlus
 
 import smc.ui.controller as controller_module
+import smc.ui.session as session_module
 from smc.hardware import Microscope
 from smc.hardware.capabilities import (
     Autofocus,
@@ -97,7 +98,6 @@ from smc.run import (
 from smc.testing import FakeCore
 from smc.ui.controller import (
     KEY_PARAMS,
-    LIVE_PERIOD_S,
     NOT_CONNECTED,
     PAGE_PARAMS,
     CheckItem,
@@ -121,6 +121,7 @@ from smc.ui.guide import (
     walls_centres_problem,
     walls_square_wells,
 )
+from smc.ui.session import LIVE_PERIOD_S
 
 T0 = datetime(2026, 10, 29, 9, 0, tzinfo=timezone.utc)
 PITCH_96_UM = 9000.0
@@ -1088,7 +1089,7 @@ def test_clear_outcome_does_nothing_while_an_activity_runs(page: PlatePage) -> N
     try:
         assert Slow.started.wait(5)
         # A text the running activity's page holds: it is not for a button to drop.
-        page._set_outcome("kept")
+        page.session.say("kept")
         page.clear_outcome()
         assert page.status().outcome == "kept"
         assert page.status().running == "slow"
@@ -1375,7 +1376,7 @@ def test_close_says_when_a_run_does_not_end(
     page.run("slow", [])
     assert Slow.started.wait(5)
     # A worker that ignores the stop: the page stops waiting for it.
-    with _replaced(page, "join", lambda timeout_s=None: False):
+    with _replaced(page.session, "join", lambda timeout_s=None: False):
         page.close()
     assert page.status().outcome == "slow did not end within 10 s"
     Slow.release.set()
@@ -1398,7 +1399,7 @@ def test_join_waits_in_short_slices(
     # 0.1 s used up 0.35 s of wall clock and left two slices, not three (#255, FM-44).
     page.run("slow", [])
     assert Slow.started.wait(5)
-    worker = page._worker
+    worker = page.session._worker
     assert worker is not None
     now = [0.0]
     reads = [0]
@@ -1422,7 +1423,7 @@ def test_join_waits_in_short_slices(
 
     # The name, not `time.monotonic`: the worker reads the real clock when it ends.
     with monkeypatch.context() as patch:
-        patch.setattr(controller_module, "time", SimpleNamespace(monotonic=clock))
+        patch.setattr(session_module, "time", SimpleNamespace(monotonic=clock))
         with _replaced(worker, "join", spy):
             assert not page.join(0.35)
     assert waits == pytest.approx([0.1, 0.1, 0.1, 0.05])
@@ -1490,18 +1491,18 @@ def test_close_does_not_say_stopped_for_a_run_that_ended_done(
 def test_close_says_a_run_that_does_not_end_and_a_second_close_does_not_wait_again(
     fake_microscope: Microscope, run_doc: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(controller_module, "_CLOSE_WAIT_S", 1.0)
+    monkeypatch.setattr(session_module, "_CLOSE_WAIT_S", 1.0)
     page = _page(fake_microscope, run_doc, [_ep(Stubborn)])
     page.run("stubborn", [])
     assert Stubborn.started.wait(5)
     stops: list[str] = []
-    real_stop = page.stop
+    real_stop = page.session.stop
 
     def counting_stop() -> None:
         stops.append("stop")
         real_stop()
 
-    with _replaced(page, "stop", counting_stop):
+    with _replaced(page.session, "stop", counting_stop):
         page.close()
         page.close()  # the command's `finally` after `serve` already closed it
     Stubborn.release.set()
@@ -2167,8 +2168,8 @@ def test_a_drive_action_that_starts_while_the_side_is_mapped_refuses_the_capture
 
     def maps_while_a_jog_starts(side: Any) -> Any:
         mapped = real_map(side)
-        with page._lock:
-            page._drive_running = "stage jog"
+        with page.session._lock:
+            page.session._drive_running = "stage jog"
         return mapped
 
     try:
@@ -2179,8 +2180,8 @@ def test_a_drive_action_that_starts_while_the_side_is_mapped_refuses_the_capture
         ):
             page.capture_wall("B3", "left")
     finally:
-        with page._lock:
-            page._drive_running = None
+        with page.session._lock:
+            page.session._drive_running = None
     assert page.walls == ()
     assert reads == []
 
@@ -2490,12 +2491,17 @@ def test_the_form_of_plate_walls_offers_neither_plate_nor_refs(
         # *Advanced*, closed: a newcomer sees buttons (§12.2), and KEY_PARAMS has no line.
         assert "plate-walls" not in KEY_PARAMS
         assert walls.key == ()
+        # `wells_to_measure` and `spare_wells` (m3 §33) are for the wells smc chooses, which
+        # the bench's button never asks for (it sends the captured centres): they are listed
+        # with the others, closed, and say that they are ignored when refs are given.
         assert {row[0] for row in walls.advanced} == {
             "search_um",
             "max_residual_um",
             "max_rotation_deg",
             "settle_ms",
             "save_frames",
+            "wells_to_measure",
+            "spare_wells",
         }
         assert PAGE_PARAMS["plate-walls"] == ("plate", "refs", "orientation")
     finally:
@@ -2823,10 +2829,10 @@ def test_a_reuse_is_compared_with_the_document_the_run_is_into_not_the_pages_own
     target = run_doc.parent / "position-1.json"
     page = _stood_page(fake_microscope, run_doc, "camera-calibration")
     try:
-        allowed = page._prepare(
+        allowed = page.session._prepare(
             "camera-calibration", [f"from_run_doc={run_doc}"], doc_path=target
         )
-        refused = page._prepare(
+        refused = page.session._prepare(
             "camera-calibration", [f"from_run_doc={target}"], doc_path=target
         )
     finally:
@@ -4033,6 +4039,54 @@ def test_each_snap_is_a_new_number_and_a_read_only_frame(
     assert second.image[0, 0] == 7
 
 
+def test_a_snap_has_no_series(page: PlatePage, fake_microscope: Microscope) -> None:
+    # A view averages only frames of one series (m5 §24.4): a snap is shown alone,
+    # before a Live and after one.
+    fake_microscope.override(Camera, FrameCamera(_ramp_frame()))
+    page.snap()
+    assert page.join(10.0)
+    first = page.frame()
+    assert first is not None
+    assert first.series is None
+    page.live(True)
+    _wait_for_frames(page, first.number + 2)
+    page.live(False)
+    assert page.join(10.0)
+    live = page.frame()
+    assert live is not None
+    assert live.series is not None
+    page.snap()
+    assert page.join(10.0)
+    after = page.frame()
+    assert after is not None
+    assert after.number > live.number
+    assert after.series is None
+
+
+def test_live_frames_share_a_series_and_the_next_live_has_a_later_one(
+    page: PlatePage, fake_microscope: Microscope
+) -> None:
+    fake_microscope.override(Camera, FrameCamera(_ramp_frame()))
+    page.live(True)
+    first = _wait_for_frames(page, 2)
+    later = _wait_for_frames(page, first.number + 2)
+    assert first.series is not None
+    # One Live: one series, however many frames (a series per frame would show no mean).
+    assert later.series == first.series
+    page.live(False)
+    assert page.join(10.0)
+    ended = page.frame()
+    assert ended is not None
+    # Two Lives with nothing between them never share a series: the controller's
+    # numbers do not repeat, so a view never averages the end of one with the next.
+    page.live(True)
+    again = _wait_for_frames(page, ended.number + 1)
+    page.live(False)
+    assert page.join(10.0)
+    assert again.series is not None
+    assert again.series > first.series
+
+
 def test_snap_on_a_stand_without_a_camera_is_an_outcome_and_starts_no_thread(
     page: PlatePage, fake_microscope: Microscope
 ) -> None:
@@ -4319,8 +4373,8 @@ def test_live_logs_its_start_and_its_end_and_not_a_line_per_frame(
         assert page.join(10.0)
     assert after == before
     lines = [(r.name, r.getMessage()) for r in caplog.records]
-    assert lines[0] == ("smc.ui", "live: started from the plate page")
-    assert lines[-1][0] == "smc.ui"
+    assert lines[0] == ("smc.ui.session", "live: started from the plate page")
+    assert lines[-1][0] == "smc.ui.session"
     assert re.fullmatch(r"live ended: \d+ frames in \d+\.\d s", lines[-1][1]), lines
 
 
@@ -4359,7 +4413,7 @@ def test_live_leaves_no_backlog_of_progress_when_no_session_reads_the_status(
     page.live(True)
     try:
         _wait_for_frames(page, 5)
-        assert page._queue.empty()
+        assert page.session._queue.empty()
     finally:
         page.live(False)
     assert page.join(10.0)
@@ -4450,7 +4504,7 @@ def test_the_live_wait_is_what_is_left_of_the_period_since_the_frame_began(
     # put 0.4 s between two snaps in the first case. A clock the test owns, moved
     # only by the snap and the wait: a mean of wall-clock gaps failed on a stalled runner
     # (#311).
-    monkeypatch.setattr(controller_module, "LIVE_PERIOD_S", 0.2)
+    monkeypatch.setattr(session_module, "LIVE_PERIOD_S", 0.2)
     now = [100.0]
     camera = ClockedCamera(_ramp_frame(), now=now, snap_s=snap_s)
     fake_microscope.override(Camera, camera)
@@ -4468,11 +4522,9 @@ def test_the_live_wait_is_what_is_left_of_the_period_since_the_frame_began(
 
     # The name, not `time.monotonic`: the worker reads the real clock afterwards.
     with monkeypatch.context() as patch:
-        patch.setattr(
-            controller_module, "time", SimpleNamespace(monotonic=lambda: now[0])
-        )
+        patch.setattr(session_module, "time", SimpleNamespace(monotonic=lambda: now[0]))
         page.live(True)
-        current = page._current_run
+        current = page.session._current_run
         assert current is not None
         event = current[1]
         try:
@@ -4482,7 +4534,7 @@ def test_the_live_wait_is_what_is_left_of_the_period_since_the_frame_began(
                 # only a snap and the spy move, so a worker blocked where the spy
                 # does not see (a wait on another event) would hang the test and
                 # not fail it (FM-44, #311).
-                worker = page._worker
+                worker = page.session._worker
                 assert worker is not None
                 worker.join(10.0)
                 assert not worker.is_alive(), f"the live loop never ended: {waits}"
@@ -4521,7 +4573,7 @@ def test_end_live_and_is_live_return_at_once_and_take_no_lock(
             answers.append(page.is_live)
 
         asker = threading.Thread(target=end_and_ask, daemon=True)
-        with page._lock:
+        with page.session._lock:
             asker.start()
             asker.join(2.0)
             answered = not asker.is_alive()
@@ -4673,7 +4725,7 @@ def test_a_goto_on_a_closed_page_whose_live_has_not_ended_says_the_page_is_close
     _seed(run_doc, "plate-registration", "plate", _plate())
     camera = FrameCamera(_ramp_frame(), block=True)
     fake_microscope.override(Camera, camera)
-    monkeypatch.setattr(controller_module, "_CLOSE_WAIT_S", 0.05)
+    monkeypatch.setattr(session_module, "_CLOSE_WAIT_S", 0.05)
     page = _page(fake_microscope, run_doc)
     page.live(True)
     try:
@@ -5428,7 +5480,7 @@ def test_every_key_and_page_param_is_a_field_of_its_plugin(
         "route",
     )
     page = PlatePage(fake_microscope, run_doc, entry_points=_real(*names))
-    plugins = page._registry().plugins
+    plugins = page.session.registry().plugins
     assert set(names) <= set(
         plugins
     )  # a plugin that failed to load must not hide a row
@@ -5698,8 +5750,8 @@ def test_a_reason_a_plugin_failed_to_load_is_one_line(
     fake_microscope: Microscope, run_doc: Path
 ) -> None:
     page = _page(fake_microscope, run_doc)
-    page._registry_found = Registry(
-        plugins=page._registry().plugins,
+    page.session._registry_found = Registry(
+        plugins=page.session.registry().plugins,
         failures=(
             LoadFailure(
                 "ghost", "ghost:Plugin", None, "could not be imported:\n  boom"
@@ -6178,7 +6230,9 @@ def test_a_capture_with_an_unreadable_turret_stands_with_no_objective(
     assert ref == WellRef(well="A1", x_um=10.0, y_um=20.0)
     assert page.refs == (ref,)
     assert page.capture_objectives == {"A1": None}
-    lines = [r.getMessage() for r in caplog.records if r.name == "smc.ui"]
+    lines = [
+        r.getMessage() for r in caplog.records if r.name in ("smc.ui", "smc.ui.session")
+    ]
     assert lines == [
         "capture: the objective in place could not be read: RuntimeError: "
         "the turret is between two positions"

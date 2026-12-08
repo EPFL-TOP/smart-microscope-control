@@ -1,8 +1,15 @@
-"""``plate-walls`` registers the plate from images of the walls of 2-3 wells the operator centred by eye (m3 §17).
+"""``plate-walls`` registers the plate from images of the walls of 2-3 wells the operator centred by eye, or of wells smc chooses (m3 §17, §33).
 
-The pure part (the wall finder, the circle fit) is ``algorithm.py``. This is the
-hardware loop around it, which moves the XY stage around positions the operator
-recorded, and the decisions in it that keep a registration from lying:
+The pure part (the wall finder, the circle fit) is ``algorithm.py``; the choice of the
+wells is ``choice.py``. This is the hardware loop around them, which moves the XY stage
+around positions the operator recorded or, with ``refs`` empty, around the holder's
+estimate of each well smc chose (m3 §33): the candidates are the wells whose whole wall
+walk the soft limits allow, taken farthest first, and a well that loses its wall is
+passed over for another within ``spare_wells``. The two ways share every decision below;
+only a refusal that is *a well's* is ever passed over (a move the layer refused, a frame
+of another shape, a halt and a stop end the run), and the record says which wells were
+chosen, which were passed over, and that their starting points are the holder's estimate
+and not a measurement (FM-217). The decisions that keep a registration from lying:
 
 * **Everything that can be checked is checked before anything moves** (FM-30):
   a dry run, the wells and the plate, the calibration (it must be of this
@@ -29,9 +36,18 @@ recorded, and the decisions in it that keep a registration from lying:
   the operator engages it again on the sample. Nothing engages it. A switch-off
   that fails or does not hold fails the run before anything moves (FM-19); one
   that is off is left alone.
+* **The Z it ran at is recorded, when it is the operator's focus** (m3 §29 D2).
+  The operator focuses at the registration's objective before recording the wells,
+  and the walls are imaged in that plane: ``PlateResult.focus_z_um`` holds it, read
+  once after the switch-off and before the first move, so that a scan at another
+  objective can refuse a start above it. When the switch-off switched an autofocus
+  off, Z is where PFS held it (a search's or a stored offset's plane, FM-118,
+  FM-154), not a focus by eye: no Z is recorded. A Z that cannot be read, or is not
+  a number, is a WARNING and no Z: the registration does not need it (FM-104).
 * **Nothing moves to put something back** (FM-88): no return and no ``finally``
   that moves. On any exception a WARNING says where the stage was left. No Z,
-  turret or light is touched, and the autofocus only as above, never engaged.
+  turret or light is touched (Z is read, once), and the autofocus only as above,
+  never engaged.
 * **A halt is not a refusal** (FM-64): ``SafetyRefusedError`` from a move is a
   refusal that names the well and the side; ``MicroscopeHaltedError`` and
   ``MotionStoppedError`` are not ``SafetyRefusedError``s and pass unchanged.
@@ -41,12 +57,24 @@ from __future__ import annotations
 
 import math
 import time
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import useq
 from pydantic import Field, field_validator
 
-from smc.hardware.capabilities import Autofocus, Camera, ObjectiveTurret, XYStage
+from smc.hardware.capabilities import (
+    Autofocus,
+    Camera,
+    ObjectiveTurret,
+    XYStage,
+    ZStage,
+)
+from smc.hardware.errors import (
+    HardwareError,
+    MicroscopeHaltedError,
+    MotionStoppedError,
+)
 from smc.plugins.api import PluginParams, RunContext
 from smc.plugins.errors import PluginRunError
 from smc.plugins.plate_registration.algorithm import (
@@ -60,10 +88,21 @@ from smc.plugins.plate_walls.algorithm import (
     STEP_FRACTION,
     walk_offsets_um,
 )
+from smc.plugins.plate_walls.choice import (
+    asked_line,
+    candidate_wells,
+    chosen_line,
+    failure_reason,
+    next_well,
+    passed_text,
+    wall_reach_um,
+)
 from smc.plugins.plate_walls.loop import (
     AUTOFOCUS_OFF_LINE,
+    NO_LIMITS_LINE,
     SwitchOff,
     WallWalk,
+    WellRefused,
     Where,
     check_calibration,
     check_frame,
@@ -82,9 +121,10 @@ from smc.plugins.slots import (
     WallImages,
     WellFit,
     WellRef,
+    holder_estimate,
     normalise_well,
 )
-from smc.plugins.slots.plate import PlateOrientation
+from smc.plugins.slots.plate import PlateOrientation, WellPassedOver
 from smc.run.files import new_token
 
 if TYPE_CHECKING:
@@ -97,12 +137,24 @@ _MIN_WELLS = 2
 _MAX_WELLS = 6
 #: No stage travels a metre: a recorded centre this far out is a unit slip (FM-32).
 _MAX_CENTRE_UM = 1_000_000.0
-#: The end of the "no wall found" refusal (m3 §20.2): what to check when a
-#: registration cannot find a wall. ``{well}`` is the well's name.
+#: The end of the "no wall found" refusal (m3 §20.2, §17.8.4): what to check when
+#: a registration cannot find a wall. ``{well}`` is the well's name. The last
+#: clause is C3's (F9, #732): an old experiment's water moved at the wall.
 _NO_WALL_HINT = (
     "check that the light is on (the inside of a well is brighter than the "
     "plastic in brightfield) and that the stage was in {well} when it was "
-    "recorded, then record it again"
+    "recorded, then record it again, or record another well if liquid lies at "
+    "its wall"
+)
+#: The same, for the wells smc chose (m3 §33.6): nobody recorded them, so the plate is not
+#: "recorded"; the wall may also be liquid, a bubble or a scratch at it. ``{well}`` as above.
+_NO_WALL_HINT_CHOSEN = (
+    "check that the light is on and that the plate lies where the holder puts it, or "
+    "that no bubble, scratch or liquid lies at {well}'s wall"
+)
+_NO_HOLDER = (
+    "no wells given, and the profile has no [holder] plate_centre_xy_um to start from: "
+    "give refs, or an expert adds the holder to the profile"
 )
 _TWO_WELLS_LINE = (
     "two wells: the residual checks their distance only; a third well checks the fit"
@@ -125,7 +177,9 @@ class PlateWallsParams(PluginParams):
             "Two to six wells, each with the stage position where it was centred "
             'by eye with the joystick, JSON: refs=[{"well": "B3", "x_um": '
             '10200, "y_um": -9700}], the position from smc stage get. Far apart '
-            "wells pin the rotation down."
+            "wells pin the rotation down. Leave it out and smc chooses the wells "
+            "from the holder's estimate (the profile's [holder] plate_centre_xy_um) "
+            "and the stage's soft limits, with nothing centred by eye."
         ),
     )
     search_um: float | None = Field(
@@ -177,6 +231,26 @@ class PlateWallsParams(PluginParams):
             "<well>_<side>.tif beside the run document."
         ),
     )
+    wells_to_measure: int = Field(
+        3,
+        ge=2,
+        le=_MAX_WELLS,
+        description=(
+            "How many wells smc measures when it chooses them: far apart ones, the "
+            "farthest first. Two fix the rotation, a third checks the fit. Ignored "
+            "when refs are given."
+        ),
+    )
+    spare_wells: int = Field(
+        2,
+        ge=0,
+        le=3,
+        description=(
+            "How many more wells smc may try when it chooses them, each in place of "
+            "a well that lost its wall (a bubble, liquid at the wall). Ignored when "
+            "refs are given."
+        ),
+    )
 
     @field_validator("plate")
     @classmethod
@@ -187,12 +261,13 @@ class PlateWallsParams(PluginParams):
 
 
 class PlateWallsPlugin:
-    """Registers a plate from the walls of 2-3 wells centred by eye: A1's centre and the plate's rotation."""
+    """Registers a plate from the walls of 2-3 wells, centred by eye or chosen by smc: A1's centre and the plate's rotation."""
 
     name = _NAME
     summary = (
-        "Register the plate from images of the walls of 2-3 wells you centred by "
-        "eye: fits each well's centre and size, then the plate."
+        "Register the plate from images of the walls of wells you centred by eye "
+        "(refs), or of wells smc chooses from the holder's estimate when you give "
+        "none: fits each well's centre and size, then the plate."
     )
     Params = PlateWallsParams
     Result = PlateResult
@@ -209,10 +284,16 @@ class PlateWallsPlugin:
     ) -> PlateResult:
         """Check, look at each well's four walls, fit the wells and the plate; refuse what cannot be trusted.
 
+        With ``refs`` empty, smc chooses the wells (m3 §33): from the holder's
+        estimate, farthest first, within the soft limits; a well that loses its wall
+        is passed over for another within ``spare_wells``, and the result says which.
+
         Raises:
             PluginRunError: A dry run, square wells, references that are fewer
                 than two, more than six, off the plate, twice or beyond the
-                stage's travel, a calibration that is not of this objective and
+                stage's travel (with no references: no holder in the profile, or
+                fewer than two wells whose walk the soft limits allow), a
+                calibration that is not of this objective and
                 frame, a frame that is too small or holds a whole well, a walk
                 that is too long or leaves the soft limits, an engaged
                 autofocus that could not be switched off or still reads on
@@ -255,7 +336,11 @@ class PlateWallsPlugin:
                 f"plate-walls fits round wells, and the {params.plate} plate's are "
                 "square: register it with plate-registration",
             )
-        refs = _checked_refs(params)
+        # `refs` given: the wells the operator centred (m3 §17). `refs` empty: smc chooses
+        # the wells from the holder's estimate (m3 §33), which needs the holder.
+        choosing = not params.refs
+        estimate = _holder_estimate(microscope, params) if choosing else None
+        refs = () if choosing else _checked_refs(params)
 
         objective = turret.current() if turret is not None else None
         calibration = ctx.upstream("camera-calibration", CameraCalibration)
@@ -274,9 +359,21 @@ class PlateWallsPlugin:
             default_um=DEFAULT_SEARCH_FRACTION * radius_um,
         )
         step_um = STEP_FRACTION * min(shape) * calibration.pixel_size_um
-        check_walk_size(_NAME, len(refs), search_um, step_um)
+        # The worst case counts every well that may be tried, the spares included (FM-74).
+        n_wells = (
+            params.wells_to_measure + params.spare_wells if choosing else len(refs)
+        )
+        check_walk_size(_NAME, n_wells, search_um, step_um)
         offsets = walk_offsets_um(radius_um, search_um, step_um)
-        assumed = check_soft_limits(_NAME, xy, refs, offsets)
+        candidates: dict[str, tuple[float, float]] = {}
+        if estimate is not None:
+            candidates, limit_lines = _candidates(
+                params, xy, estimate, radius_um, search_um
+            )
+        else:
+            limit_lines = check_soft_limits(_NAME, xy, refs, offsets)
+        want = min(params.wells_to_measure, len(candidates))
+        bound = min(n_wells, len(candidates))
 
         token = new_token()
         walk = WallWalk(
@@ -291,7 +388,8 @@ class PlateWallsPlugin:
             settle_s=params.settle_ms / 1000.0,
             folder=ctx.run_dir / "plate-walls" / token if params.save_frames else None,
             folder_text=f"plate-walls/{token}" if params.save_frames else None,
-            no_wall_hint=_NO_WALL_HINT,
+            no_wall_hint=_NO_WALL_HINT_CHOSEN if choosing else _NO_WALL_HINT,
+            pass_over=choosing,
         )
 
         # After every refusal that can come before the first move, and outside the
@@ -300,36 +398,35 @@ class PlateWallsPlugin:
         ctx.raise_if_stopped()
         if switch_off_autofocus(_NAME, microscope.get(Autofocus), ctx):
             off.switched = True
-            assumed.insert(0, AUTOFOCUS_OFF_LINE)
 
         # A stage still travelling from an earlier move reads a fraction of it.
         xy.wait()
         start = xy.position_um()
+        # Outside the `try`: nothing has moved, so no warning says where the stage
+        # was left, and a halt here is the halt's (FM-64). An autofocus this run
+        # switched off held Z where it was, so no focus by eye is recorded.
+        focus_z_um = None if off.switched else _read_registration_z(microscope, ctx)
         started = time.monotonic()
         where = Where()
         save_errors: list[str] = []
-        fits: list[WellFit] = []
-        frames = 0
-        sides_done = 0
-        total_sides = len(refs) * len(SIDES)
-
-        def on_side(text: str) -> None:
-            nonlocal sides_done
-            sides_done += 1
-            ctx.progress(sides_done, total_sides, text)
+        series = _Series()
+        sides = _Sides(ctx, (want if choosing else len(refs)) * len(SIDES))
+        look = _Look(xy, camera, ctx, walk, offsets, where, save_errors, sides)
 
         try:
-            for ref in refs:
-                fit, taken = measure_well(
-                    xy, camera, ctx, walk, ref, offsets, where, save_errors, on_side
-                )
-                fits.append(fit)
-                frames += taken
+            if choosing:
+                _measure_chosen(look, series, candidates, want, bound, search_um)
+            else:
+                for ref in refs:
+                    fit, taken = look.well(ref)
+                    series.fits.append(fit)
+                    series.frames += taken
+            fits = series.fits
             measured = tuple(
                 WellRef(well=f.well, x_um=f.center_xy_um[0], y_um=f.center_xy_um[1])
                 for f in fits
             )
-            fitted, residual_um = _fit_plate(params, measured)
+            fitted, residual_um = _fit_plate(params, measured, chosen=choosing)
             ctx.raise_if_stopped()
             where.text = f"{fits[-1].well}'s fitted centre"
             move(_NAME, xy, *fits[-1].center_xy_um, where.text)
@@ -339,7 +436,27 @@ class PlateWallsPlugin:
             warn_left(_NAME, ctx, xy, start, where)
             raise
 
-        if len(refs) == _MIN_WELLS:
+        # The strip shows the first line: the autofocus's when there is one, else the
+        # wells chosen (m3 §33.6, FM-217).
+        assumed: list[str] = [AUTOFOCUS_OFF_LINE] if off.switched else []
+        if choosing:
+            assumed.append(chosen_line([f.well for f in fits]))
+            if series.passed:
+                assumed.append(
+                    passed_text([(passed.well, passed.why) for passed in series.passed])
+                )
+        assumed.extend(limit_lines)
+        if choosing and len(fits) < params.wells_to_measure:
+            assumed.append(
+                asked_line(
+                    len(fits),
+                    params.wells_to_measure,
+                    # `no-room`: the candidates, not the bound of tries, ended the series.
+                    reason=("no-room" if len(candidates) < n_wells else "bound"),
+                    tried=series.tried,
+                )
+            )
+        if len(fits) == _MIN_WELLS:
             assumed.append(_TWO_WELLS_LINE)
         if save_errors:
             assumed.append(
@@ -359,18 +476,249 @@ class PlateWallsPlugin:
             # The plate's own objective (m3 §18.1): the one the frames were taken
             # with, which `check_calibration` has already refused to be an empty position.
             objective=objective,
+            focus_z_um=focus_z_um,
             walls=WallImages(
                 objective=objective,
                 pixel_size_um=calibration.pixel_size_um,
                 image_shape_px=shape,
                 search_um=search_um,
                 wells=tuple(fits),
-                frames=frames,
+                frames=series.frames,
                 folder=walk.folder_text,
                 elapsed_s=time.monotonic() - started,
+                chosen=choosing,
+                passed_over=tuple(series.passed),
             ),
             assumed=tuple(assumed),
         )
+
+
+@dataclass(slots=True)
+class _Series:
+    """What a run has measured so far: the wells' fits, the frames they took, the wells passed over and how many were tried."""
+
+    fits: list[WellFit] = field(default_factory=list)
+    frames: int = 0
+    passed: list[WellPassedOver] = field(default_factory=list)
+    tried: int = 0
+
+
+class _Sides:
+    """The sides finished across the run's wells, for the progress (FM-209).
+
+    ``total`` is the sides the wells to measure take, 4 each, and grows by the sides a
+    well had finished when it was passed over: those were walked, so ``done`` counts them,
+    and it never falls and never passes ``total``.
+    """
+
+    __slots__ = ("_ctx", "done", "total")
+
+    def __init__(self, ctx: RunContext, total: int) -> None:
+        self._ctx = ctx
+        self.done = 0
+        self.total = total
+
+    def finished(self, text: str) -> None:
+        self.done += 1
+        self._ctx.progress(self.done, self.total, text)
+
+    def passed_over(self, sides_before: int) -> None:
+        """A well was passed over after it finished the sides since ``sides_before``."""
+        self.total += self.done - sides_before
+
+
+@dataclass(frozen=True, slots=True)
+class _Look:
+    """The run's fixed means of measuring a well: the stage, the camera, the walk and where to say what it does."""
+
+    xy: XYStage
+    camera: Camera
+    ctx: RunContext
+    walk: WallWalk
+    offsets: tuple[float, ...]
+    where: Where
+    save_errors: list[str]
+    sides: _Sides
+
+    def well(self, ref: WellRef) -> tuple[WellFit, int]:
+        """One well's fit and the frames it took (``measure_well``); the sides are counted as they finish."""
+        return measure_well(
+            self.xy,
+            self.camera,
+            self.ctx,
+            self.walk,
+            ref,
+            self.offsets,
+            self.where,
+            self.save_errors,
+            self.sides.finished,
+        )
+
+
+def _holder_estimate(
+    microscope: Microscope, params: PlateWallsParams
+) -> useq.WellPlatePlan:
+    """The plate as the stand's holder puts it, the starting points of the wells smc chooses (m3 §33.6 step 3).
+
+    Raises:
+        PluginRunError: The profile has no ``[holder] plate_centre_xy_um``, or ``useq``
+            cannot place the plate. Nothing has moved; ``useq``'s error is taken as text
+            and raised outside its handler (FM-98).
+    """
+    centre = microscope.profile.holder.plate_centre_xy_um
+    if centre is None:
+        raise PluginRunError(_NAME, _NO_HOLDER)
+    problem = ""
+    try:
+        return holder_estimate(params.plate, centre, params.orientation)
+    except ValueError as exc:
+        problem = str(exc) or "the plate could not be placed from the holder"
+    raise PluginRunError(_NAME, problem)
+
+
+def _candidates(
+    params: PlateWallsParams,
+    xy: XYStage,
+    estimate: useq.WellPlatePlan,
+    radius_um: float,
+    search_um: float,
+) -> tuple[dict[str, tuple[float, float]], list[str]]:
+    """The wells smc may choose from, and the ``assumed`` lines about the travel (m3 §33.6 step 7).
+
+    A candidate is a well whose whole walk, to ``radius_um + search_um`` from its
+    estimated centre on each side, lies inside the stage's soft limits, so that no
+    frame of its walk is a move the layer will refuse (m3 §33 D3). A stage that names no
+    limits keeps every well and the result says that no travel was checked.
+
+    Raises:
+        PluginRunError: Fewer than two wells are candidates. Nothing has moved.
+    """
+    limits = xy.limits_um()
+    bounds = (
+        None
+        if limits is None
+        else (
+            (limits[0].low_um, limits[0].high_um),
+            (limits[1].low_um, limits[1].high_um),
+        )
+    )
+    problem = ""
+    found: dict[str, tuple[float, float]] = {}
+    try:
+        found = candidate_wells(estimate, bounds, wall_reach_um(radius_um, search_um))
+    except ValueError as exc:
+        problem = str(exc)
+    if not problem and len(found) < _MIN_WELLS:
+        problem = (
+            f"only {len(found)} of the {params.plate} plate's wells keep their walls "
+            "inside the stage's soft limits, and two are needed: give refs, or a "
+            "smaller search_um"
+            if bounds is not None
+            else f"the {params.plate} plate has only {len(found)} well to choose from, "
+            "and two are needed: give refs"
+        )
+    if problem:
+        # Raised outside the handler: nothing here keeps the value error (FM-98).
+        raise PluginRunError(_NAME, problem)
+    return found, ([NO_LIMITS_LINE] if bounds is None else [])
+
+
+def _measure_chosen(
+    look: _Look,
+    series: _Series,
+    candidates: dict[str, tuple[float, float]],
+    want: int,
+    bound: int,
+    search_um: float,
+) -> None:
+    """Measure the wells smc chose, farthest first, passing over the ones that lose their wall (m3 §33.6).
+
+    While fewer than ``want`` wells are measured and fewer than ``bound`` are tried, the
+    next well is the one ``next_well`` gives from the wells measured and passed over;
+    each starts at its estimated centre, an absolute move from wherever the last one left
+    the stage (nothing is put back, FM-88). **Only a ``WellRefused`` is passed over**: a
+    move the layer refused, a frame of another shape, a halt and a stop propagate and end
+    the run (FM-64). The handler keeps two strings and no exception (FM-98), and a well
+    passed over is an INFO line, not a WARNING: it is the rule working.
+
+    Raises:
+        PluginRunError: Fewer than two wells were measured: the failure's two lines, with
+            the wells passed over and why. Raised here, inside the caller's ``try``, so
+            that the WARNING says where the stage was left.
+    """
+    while len(series.fits) < want and series.tried < bound:
+        name = next_well(
+            candidates,
+            [fit.well for fit in series.fits],
+            [passed.well for passed in series.passed],
+        )
+        if name is None:
+            break
+        start = candidates[name]
+        series.tried += 1
+        sides_before = look.sides.done
+        try:
+            fit, taken = look.well(WellRef(well=name, x_um=start[0], y_um=start[1]))
+        except WellRefused as refused:
+            why, text = refused.why, refused.reason
+        else:
+            series.fits.append(fit)
+            series.frames += taken
+            continue
+        series.passed.append(WellPassedOver(well=name, recorded_xy_um=start, why=why))
+        look.sides.passed_over(sides_before)
+        look.ctx.logger.info("%s: %s passed over (%s): %s", _NAME, name, why, text)
+    if len(series.fits) < _MIN_WELLS:
+        # A stop asked during the last frame of the last well is a stop, not a registration
+        # that failed: the walk checks the flag before each move only (FM-64).
+        look.ctx.raise_if_stopped()
+        raise PluginRunError(
+            _NAME,
+            failure_reason(
+                len(series.fits),
+                [(passed.well, passed.why) for passed in series.passed],
+                search_um=search_um,
+            ),
+        )
+
+
+def _read_registration_z(microscope: Microscope, ctx: RunContext) -> float | None:
+    """The Z the registration runs at, read once; ``None`` when the stand has none or it cannot be read.
+
+    The operator focuses at this objective before recording the wells, so Z is the
+    plane the walls are imaged in (m3 §29 D2). The registration does not need it,
+    so a ``HardwareError`` or a read that is not a number leaves it unrecorded with
+    a WARNING instead of ending the run; ``MicroscopeHaltedError`` and
+    ``MotionStoppedError`` are ``HardwareError``s too and pass first (FM-64). Nothing
+    here moves (FM-88).
+    """
+    z_stage = microscope.get(ZStage)
+    if z_stage is None:
+        return None
+    cause: str | None = None
+    try:
+        z_um = z_stage.position_um()
+    except (MicroscopeHaltedError, MotionStoppedError):
+        raise
+    except HardwareError as exc:
+        cause = _one_line(exc)
+    else:
+        if math.isfinite(z_um):
+            return z_um
+        cause = f"Z read {z_um} µm"
+    ctx.logger.warning(
+        "%s could not read Z for the registration's focus (%s): a scan at another "
+        "objective will not check its start plane against it",
+        _NAME,
+        cause,
+    )
+    return None
+
+
+def _one_line(exc: BaseException) -> str:
+    """``<Type>: <first line of the message>``: a device's error, for a one-line text."""
+    lines = str(exc).splitlines()
+    return f"{type(exc).__name__}: {lines[0] if lines else ''}".rstrip()
 
 
 def _checked_refs(params: PlateWallsParams) -> tuple[WellRef, ...]:
@@ -415,7 +763,7 @@ def _checked_refs(params: PlateWallsParams) -> tuple[WellRef, ...]:
 
 
 def _fit_plate(
-    params: PlateWallsParams, measured: tuple[WellRef, ...]
+    params: PlateWallsParams, measured: tuple[WellRef, ...], *, chosen: bool
 ) -> tuple[PlateResult, float]:
     """The plate from the fitted centres, and its worst well's distance from where the others put it.
 
@@ -423,7 +771,9 @@ def _fit_plate(
     beyond the bound (FM-121: two wells the same distance apart fit 90° with no
     residual); the residual bound is this plugin's, 100 µm, because a wall's
     centre is measured to a micrometre or two and a well further out than that
-    is a wrong well or a wrong plate.
+    is a wrong well or a wrong plate. ``chosen`` is whether smc chose the wells:
+    nobody recorded them then, so the residual's refusal says to run it again and
+    not to record it again.
     """
     problem = ""
     try:
@@ -449,7 +799,8 @@ def _fit_plate(
         raise PluginRunError(
             _NAME,
             f"{worst} is {distance:.0f} µm from where the other wells put it "
-            f"(bound {params.max_residual_um:g} µm): record it again, or check "
+            f"(bound {params.max_residual_um:g} µm): "
+            f"{'run it again' if chosen else 'record it again'}, or check "
             "the plate type",
         )
     return fitted, distance

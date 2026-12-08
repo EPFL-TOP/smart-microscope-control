@@ -63,6 +63,7 @@ __all__ = [
     "fit_circle",
     "walk_offsets_um",
     "wall_points_um",
+    "why_no_wall",
 ]
 
 #: A line is the mean of this many rows (or columns) of the frame: noise falls
@@ -247,6 +248,147 @@ def _wall_in_line(
     return (k - 1) + min(max(where, 0.0), 1.0)
 
 
+def _look(
+    frame: npt.NDArray[Any], *, outward_xy: tuple[float, float], matrix: Matrix2
+) -> WallEdge | str:
+    """``find_wall``'s body: the wall, or the predicate of the gate that refused the frame (m3 §17.8.2).
+
+    One path for ``find_wall`` and ``why_no_wall``, so that the reason given for
+    a frame is the reason ``find_wall`` had, and never a second reading that could
+    drift from it. A refusal is what the sentence ``the frame <predicate>`` ends
+    with: the frame's own levels first, in counts (FM-222), then the gate it
+    failed. ``+ 0.0`` turns a ``-0.0`` level into ``0.0``.
+
+    Raises:
+        ValueError: The frame is not 2-D or has no pixel; ``outward_xy`` is not
+            a direction; the matrix cannot be inverted.
+    """
+    image = np.asarray(frame)
+    if image.ndim != 2 or image.size == 0:
+        raise ValueError(f"a frame must be 2-D with pixels, got shape {image.shape}")
+    height, width = image.shape
+    v_col, v_row = _outward_pixels(outward_xy, matrix)
+    (m00, m01), (m10, m11) = matrix
+
+    pixels = image.astype(np.float64)
+    low, high = np.percentile(pixels, (2.0, 98.0))
+    threshold = float((low + high) / 2.0)
+    if not math.isfinite(threshold):
+        return "holds a value that is not a number"
+    levels = (
+        f"reads {float(low) + 0.0:.0f} to {float(high) + 0.0:.0f} counts "
+        "(2nd to 98th percentile)"
+    )
+    dark = pixels < threshold
+    n_dark = int(dark.sum())
+    fraction = n_dark / int(pixels.size)
+    if fraction < MIN_CLASS_FRACTION or fraction > 1.0 - MIN_CLASS_FRACTION:
+        return (
+            f"{levels} and is of one level: under {MIN_CLASS_FRACTION:.0%} of it "
+            "lies on one side of its midpoint"
+        )
+    bright_mean = float(pixels[~dark].mean())
+    if not bright_mean > 0.0:
+        return f"{levels} and its bright part is not above zero"
+    dark_ratio = float(pixels[dark].mean()) / bright_mean
+    if dark_ratio > MAX_DARK_RATIO:
+        return (
+            f"{levels} and its dark part is {dark_ratio:.2f} of its bright part, "
+            f"where the plastic is at most {MAX_DARK_RATIO:g}"
+        )
+
+    along_columns = abs(v_col) >= abs(v_row)
+    n_lines = (height if along_columns else width) // BAND_PX
+    length = width if along_columns else height
+    if n_lines == 0 or length <= BAND_PX:
+        return f"{levels} and is too small for a line of {BAND_PX} px"
+    if along_columns:
+        forward = v_col > 0.0
+        lines = (
+            pixels[: n_lines * BAND_PX].reshape(n_lines, BAND_PX, width).mean(axis=1)
+        )
+    else:
+        forward = v_row > 0.0
+        lines = (
+            pixels[:, : n_lines * BAND_PX]
+            .reshape(height, n_lines, BAND_PX)
+            .mean(axis=2)
+            .T
+        )
+    if not forward:
+        lines = lines[:, ::-1]
+
+    # The plastic's and the inside's levels are read from the band means, whose
+    # noise is lower than the pixels': the pixels' 2nd percentile fell below the
+    # plastic under noise of 600 counts.
+    plastic, inside = (float(v) for v in np.percentile(lines, (2.0, 98.0)))
+    if not (math.isfinite(plastic) and math.isfinite(inside) and inside > plastic):
+        return f"{levels} and its lines are of one level"
+    deep = plastic + WALL_LEVEL * (inside - plastic)
+    # The plastic's run is at least this many samples, from µm: a pixel count
+    # would be right on one frame shape and one pixel size only (FM-126). A step
+    # too small to count (an overflow, not a finite number) asks for a run that
+    # only one reaching the line's end can be.
+    step_um = math.hypot(m00, m10) if along_columns else math.hypot(m01, m11)
+    needed = MIN_PLASTIC_UM / step_um if step_um > 0.0 else math.inf
+    min_run = math.ceil(needed) if needed <= length else length + 1
+
+    starts_inside = lines[:, :BAND_PX].mean(axis=1) >= threshold
+    below = lines < threshold
+    # The runs start after the first sample, as the first fall always did.
+    below[:, 0] = False
+    kept: list[int] = []
+    positions: list[float] = []
+    for index in np.nonzero(starts_inside)[0].tolist():
+        position = _wall_in_line(lines[index], below[index], deep, plastic, min_run)
+        if position is not None:
+            kept.append(index)
+            positions.append(position)
+    if len(kept) < MIN_LINE_FRACTION * n_lines:
+        n_inside = int(starts_inside.sum())
+        return (
+            f"{levels} and {len(kept)} of its {n_lines} lines fall from a well's "
+            "inside to the plastic, under the "
+            f"{math.ceil(MIN_LINE_FRACTION * n_lines)} needed: "
+            f"{n_lines - n_inside} start dark and {n_inside - len(kept)} reach no plastic"
+        )
+
+    along = np.asarray(positions, dtype=np.float64)
+    if not forward:
+        along = (length - 1) - along
+    middle = np.asarray(kept, dtype=np.float64) * BAND_PX + (BAND_PX - 1) / 2.0
+    points = (
+        np.column_stack((along, middle))
+        if along_columns
+        else np.column_stack((middle, along))
+    )
+    return WallEdge(
+        points_px=points.astype(np.float64),
+        n_lines=int(n_lines),
+        threshold=threshold,
+        dark_ratio=dark_ratio,
+    )
+
+
+def why_no_wall(
+    frame: npt.NDArray[Any], *, outward_xy: tuple[float, float], matrix: Matrix2
+) -> str | None:
+    """What a frame with no wall showed, as a predicate of the frame; ``None`` when ``find_wall`` finds a wall in it (m3 §17.8.2).
+
+    A refusal that says only "no wall found" cannot be told apart afterwards: a
+    frame that is too dim, one of a single level, shading and a wrong camera turn
+    all end there (#732). This is the gate of ``find_wall`` that refused the
+    frame, with the numbers it read, in counts. It shares ``find_wall``'s code
+    (``_look``) instead of repeating its tests, so that the two cannot disagree
+    on a frame. Arguments as ``find_wall``'s.
+
+    Raises:
+        ValueError: As ``find_wall``.
+    """
+    looked = _look(frame, outward_xy=outward_xy, matrix=matrix)
+    return looked if isinstance(looked, str) else None
+
+
 def find_wall(
     frame: npt.NDArray[Any], *, outward_xy: tuple[float, float], matrix: Matrix2
 ) -> WallEdge | None:
@@ -271,95 +413,8 @@ def find_wall(
         ValueError: The frame is not 2-D or has no pixel; ``outward_xy`` is not
             a direction; the matrix cannot be inverted.
     """
-    image = np.asarray(frame)
-    if image.ndim != 2 or image.size == 0:
-        raise ValueError(f"a frame must be 2-D with pixels, got shape {image.shape}")
-    height, width = image.shape
-    v_col, v_row = _outward_pixels(outward_xy, matrix)
-    (m00, m01), (m10, m11) = matrix
-
-    pixels = image.astype(np.float64)
-    low, high = np.percentile(pixels, (2.0, 98.0))
-    threshold = float((low + high) / 2.0)
-    if not math.isfinite(threshold):
-        return None
-    dark = pixels < threshold
-    n_dark = int(dark.sum())
-    fraction = n_dark / int(pixels.size)
-    if fraction < MIN_CLASS_FRACTION or fraction > 1.0 - MIN_CLASS_FRACTION:
-        return None
-    bright_mean = float(pixels[~dark].mean())
-    if not bright_mean > 0.0:
-        return None
-    dark_ratio = float(pixels[dark].mean()) / bright_mean
-    if dark_ratio > MAX_DARK_RATIO:
-        return None
-
-    along_columns = abs(v_col) >= abs(v_row)
-    n_lines = (height if along_columns else width) // BAND_PX
-    length = width if along_columns else height
-    if n_lines == 0 or length <= BAND_PX:
-        return None
-    if along_columns:
-        forward = v_col > 0.0
-        lines = (
-            pixels[: n_lines * BAND_PX].reshape(n_lines, BAND_PX, width).mean(axis=1)
-        )
-    else:
-        forward = v_row > 0.0
-        lines = (
-            pixels[:, : n_lines * BAND_PX]
-            .reshape(height, n_lines, BAND_PX)
-            .mean(axis=2)
-            .T
-        )
-    if not forward:
-        lines = lines[:, ::-1]
-
-    # The plastic's and the inside's levels are read from the band means, whose
-    # noise is lower than the pixels': the pixels' 2nd percentile fell below the
-    # plastic under noise of 600 counts.
-    plastic, inside = (float(v) for v in np.percentile(lines, (2.0, 98.0)))
-    if not (math.isfinite(plastic) and math.isfinite(inside) and inside > plastic):
-        return None
-    deep = plastic + WALL_LEVEL * (inside - plastic)
-    # The plastic's run is at least this many samples, from µm: a pixel count
-    # would be right on one frame shape and one pixel size only (FM-126). A step
-    # too small to count (an overflow, not a finite number) asks for a run that
-    # only one reaching the line's end can be.
-    step_um = math.hypot(m00, m10) if along_columns else math.hypot(m01, m11)
-    needed = MIN_PLASTIC_UM / step_um if step_um > 0.0 else math.inf
-    min_run = math.ceil(needed) if needed <= length else length + 1
-
-    starts_inside = lines[:, :BAND_PX].mean(axis=1) >= threshold
-    below = lines < threshold
-    # The runs start after the first sample, as the first fall always did.
-    below[:, 0] = False
-    kept: list[int] = []
-    positions: list[float] = []
-    for index in np.nonzero(starts_inside)[0].tolist():
-        position = _wall_in_line(lines[index], below[index], deep, plastic, min_run)
-        if position is not None:
-            kept.append(index)
-            positions.append(position)
-    if len(kept) < MIN_LINE_FRACTION * n_lines:
-        return None
-
-    along = np.asarray(positions, dtype=np.float64)
-    if not forward:
-        along = (length - 1) - along
-    middle = np.asarray(kept, dtype=np.float64) * BAND_PX + (BAND_PX - 1) / 2.0
-    points = (
-        np.column_stack((along, middle))
-        if along_columns
-        else np.column_stack((middle, along))
-    )
-    return WallEdge(
-        points_px=points.astype(np.float64),
-        n_lines=int(n_lines),
-        threshold=threshold,
-        dark_ratio=dark_ratio,
-    )
+    looked = _look(frame, outward_xy=outward_xy, matrix=matrix)
+    return None if isinstance(looked, str) else looked
 
 
 def wall_points_um(

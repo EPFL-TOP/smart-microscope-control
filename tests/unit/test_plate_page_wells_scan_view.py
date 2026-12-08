@@ -39,6 +39,7 @@ from bokeh.models import Line, Rect
 
 import smc.ui.controller as controller_module
 import smc.ui.plate_page as plate_page
+import smc.ui.session as session_module
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Autofocus
 from smc.hardware.errors import MotionStoppedError
@@ -529,7 +530,7 @@ def _words(command: str) -> list[str]:
 
 
 def _worker(page: PlatePage) -> threading.Thread:
-    worker = page._worker
+    worker = page.session._worker
     assert worker is not None
     return worker
 
@@ -587,6 +588,10 @@ def test_the_wells_screen_lists_the_wells_box_the_two_fields_and_the_action_befo
         view.scan_wait_text,
         # A lock the scan's autofocus field wants and the stand has not (m5 §20 D3).
         view.scan_lock_text,
+        # The check that counts the cells as the scan goes and its line, under the action,
+        # its wait and its lock note (m5 §27.2 D1).
+        view.count_cells_check,
+        view.count_cells_note,
         # What a scan replaces; after a STOP or a failure, what ended it and the two actions
         # that take *Start the scan*'s place (m5 §17.12 D17).
         view.scan_replaces_text,
@@ -599,6 +604,8 @@ def test_the_wells_screen_lists_the_wells_box_the_two_fields_and_the_action_befo
         view.scan_dry_note,
         view.scan_progress,
         view.scan_progress_text,
+        # The cells found as the scan goes, under the progress lines (D5).
+        view.live_cells_text,
         view.scanned_block,
         view.scan_card,
         view.continue_button,
@@ -1241,7 +1248,7 @@ def test_the_progress_block_goes_once_the_scan_is_done(
     assert view.scan_progress_text.visible is False
     clock = Clock(100.0)
     with monkeypatch.context() as patch:
-        patch.setattr(controller_module, "time", clock.namespace())
+        patch.setattr(session_module, "time", clock.namespace())
         _run_a_scan_to(page, view, clock, pause_at=5)
         view.tick()
         # Five of twelve; reports at 4, 6, 8, 10 and 12 s after the click: 2 s a field from the
@@ -1291,7 +1298,7 @@ def test_the_scan_screen_says_left_is_not_known_while_the_plan_has_no_timing(
     view.refresh()
     clock = Clock(100.0)
     with monkeypatch.context() as patch:
-        patch.setattr(controller_module, "time", clock.namespace())
+        patch.setattr(session_module, "time", clock.namespace())
         _run_a_scan_to(page, view, clock, pause_at=5)
         view.tick()
         assert view._view is not None
@@ -1367,7 +1374,7 @@ def test_the_map_marks_the_first_done_fields_while_the_scan_runs_and_the_record_
     assert view.imaged_source.data["x"] == []
     clock = Clock(100.0)
     with monkeypatch.context() as patch:
-        patch.setattr(controller_module, "time", clock.namespace())
+        patch.setattr(session_module, "time", clock.namespace())
         _run_a_scan_to(page, view, clock, pause_at=5)
         view.tick()
         # The plan's first five fields, in the plan's order, each fov_um wide and high: the
@@ -2216,11 +2223,11 @@ def test_a_single_click_on_start_again_drops_nothing(
 ) -> None:
     view = _stopped_view(page, run_doc)
     before = run_doc.read_bytes()
-    worker = page._worker
+    worker = page.session._worker
     _click(view.scan_again_button)
     view.tick()
     # Nothing ran, nothing was written, and the screen says what the second click drops.
-    assert page._worker is worker
+    assert page.session._worker is worker
     assert page.status().running is None
     assert run_doc.read_bytes() == before
     assert StubScan.resumed == [None]
@@ -2465,23 +2472,27 @@ def test_the_chain_line_is_drawn_on_the_screen_of_the_button_that_started_it(
     assert view.wells_chain_text.object.startswith("Done: Timing, Field layout.")
     assert view.chain_text.visible is False
     # A chain whose label is the Results button's is drawn on Results only.
-    page._chain = ChainStatus(("cells", "density"), (), "cells")
+    page.session._chain = ChainStatus(("cells", "density"), (), "cells")
     view._draw_chain_line(page.status())
     assert view.chain_text.object == "Running Count the cells (1 of 2)."
     assert view.wells_chain_text.visible is False
     # The button names the screen, not the chain's first tool: *Measure the time* with `timing`
     # already `ok` runs the layout alone, and its `Running ... (1 of 1)` line was drawn nowhere.
-    page._chain = ChainStatus(("scan-plan",), (), "scan-plan", label=MEASURE_THE_TIME)
+    page.session._chain = ChainStatus(
+        ("scan-plan",), (), "scan-plan", label=MEASURE_THE_TIME
+    )
     view._draw_chain_line(page.status())
     assert view.wells_chain_text.object == "Running Field layout (1 of 1)."
     assert view.chain_text.visible is False
     # A Results chain that starts with a tool outside RESULT_TOOLS is the Results button's.
-    page._chain = ChainStatus(("timing", "cells"), (), "timing")
+    page.session._chain = ChainStatus(("timing", "cells"), (), "timing")
     view._draw_chain_line(page.status())
     assert view.chain_text.object == "Running Timing (1 of 2)."
     assert view.wells_chain_text.visible is False
     # A label no screen knows is drawn on neither: whoever adds a chain button names its screen.
-    page._chain = ChainStatus(("cells",), (), "cells", label="A button nobody drew")
+    page.session._chain = ChainStatus(
+        ("cells",), (), "cells", label="A button nobody drew"
+    )
     view._draw_chain_line(page.status())
     assert view.chain_text.visible is False
     assert view.wells_chain_text.visible is False
@@ -2880,14 +2891,14 @@ def test_a_stage_in_a_loop_of_declared_reads_is_not_its_own_feeder(
     profile = Profile.demo().microscope.name
     assert reachable_checkpoint("cycle-a", doc, profile=profile, dry_run=False)
     # The loop ends: a visited set, and both slots are in the closure.
-    assert page._slot_closure("cycle-a") == {"cycle-a", "cycle-b"}
+    assert page.session._slot_closure("cycle-a") == {"cycle-a", "cycle-b"}
 
     # `cycle-b` feeds the stopped stage; the stage is not its own feeder.
     assert page.view().checkpoint_notes == {
         "cycle-b": checkpoint_note("cycle-a", "stopped")
     }
-    assert page._chain_drops_a_checkpoint(("cycle-a",), doc) is None
-    assert page._chain_drops_a_checkpoint(("cycle-b",), doc) == (
+    assert page.session._chain_drops_a_checkpoint(("cycle-a",), doc) is None
+    assert page.session._chain_drops_a_checkpoint(("cycle-b",), doc) == (
         "cycle-b would put the checkpoint of the stopped cycle-a out of date: "
         "continue it first (smc run cycle-a --resume)"
     )
@@ -3001,14 +3012,14 @@ def test_the_first_stage_in_the_registrys_order_names_the_note_and_the_refusal(
     profile = Profile.demo().microscope.name
     assert reachable_checkpoint("scan", doc, profile=profile, dry_run=False)
     assert reachable_checkpoint("aaa-stage", doc, profile=profile, dry_run=False)
-    assert list(page._registry().plugins).index("aaa-stage") < list(
-        page._registry().plugins
+    assert list(page.session.registry().plugins).index("aaa-stage") < list(
+        page.session.registry().plugins
     ).index("scan")
 
     assert page.view().checkpoint_notes["timing"] == checkpoint_note(
         "aaa-stage", "stopped"
     )
-    assert page._chain_drops_a_checkpoint(("timing",), doc) == (
+    assert page.session._chain_drops_a_checkpoint(("timing",), doc) == (
         "Timing would put the checkpoint of the stopped aaa-stage out of date: "
         "continue it first (smc run aaa-stage --resume)"
     )
@@ -3226,15 +3237,15 @@ def test_the_wells_screen_names_autofocus_on_after_measure_the_time(
     assert view.wells_relock_text.object == RELOCK_NOTE
 
     # A chain whose button is not this one's, or one that goes on, has no note on this screen.
-    page._chain = ChainStatus(("timing",), (), None, label=RUN_ALL_LABEL)
+    page.session._chain = ChainStatus(("timing",), (), None, label=RUN_ALL_LABEL)
     view.tick()
     assert view.wells_relock_text.visible is False
-    page._chain = ChainStatus(("timing",), (), "timing", label=MEASURE_THE_TIME)
+    page.session._chain = ChainStatus(("timing",), (), "timing", label=MEASURE_THE_TIME)
     view.tick()
     assert view.wells_relock_text.visible is False
 
     # No status, nothing known: nothing said (the ended chain is back, the read is not).
-    page._chain = ChainStatus(("timing",), (), None, label=MEASURE_THE_TIME)
+    page.session._chain = ChainStatus(("timing",), (), None, label=MEASURE_THE_TIME)
     view.tick()
     assert view.wells_relock_text.object == RELOCK_NOTE
     view._draw_chain_line(None)
@@ -3326,7 +3337,7 @@ def test_the_notes_say_nothing_while_the_autofocus_is_on_and_still_searching(
     assert view.wells_relock_text.object == RELOCK_NOTE  # off: both notes are said
     assert view.scan_lock_text.object == SCAN_NEEDS_A_LOCK
 
-    microscope = page._microscope
+    microscope = page.session._microscope
     assert microscope is not None
     autofocus = microscope.require(Autofocus)
     monkeypatch.setattr(autofocus, "is_engaged", lambda: True)
@@ -3880,7 +3891,7 @@ def _frames(*foci: str | tuple[str, Any]) -> dict[str, Any]:
 def test_a_scan_is_kept_as_the_map_only_for_a_frame_the_autofocus_held_and_no_sweep_moved(
     result: dict[str, Any] | None, expected: bool
 ) -> None:
-    holds = controller_module._holds_a_locked_frame
+    holds = session_module._holds_a_locked_frame
     assert holds(_scan_record(result)) is expected
 
 

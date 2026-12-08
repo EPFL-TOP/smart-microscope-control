@@ -43,20 +43,33 @@ In this order:
 2. **What was assumed.** Every `assumed` line of every stage, each starting with its
    stage (`density: the imaged area is the union of the scan's fields…`). This is
    where the area grid and its half-step error are stated.
-3. **A plate map per class.** Every well of the plate in stage µm with A1 at the top
+3. **Where the scan's time went**, when the scan recorded it (`well_timing`,
+   [`scan`](scan.md#where-each-fields-time-goes)). A table, one row per well with its
+   fields, the four parts of the fields' own time in seconds (move, focus, snap, write)
+   and the milliseconds a field took, then a last row *All wells* with the sums. A note
+   under it says what the table is: *the fields' own time. The plate check, each well's
+   checks and checkpoint, the frames handed to the page and the fields that failed are not
+   in it: the scan step's time is longer by that much.* A scan that did not record it (a
+   dry run, a scan written before it existed) has no such section, and its page is
+   written as before. A scan stopped under an smc that did not record the time of a field
+   and resumed under one that does has frames with no timing: they are in no row, the
+   *Fields* cell of their well reads `3 of 4` (and *All wells*'s `7 of 12`), and the note
+   adds how many of the scan's frames carry none. The well names are escaped like every
+   text of a record.
+4. **A plate map per class.** Every well of the plate in stage µm with A1 at the top
    left, whatever the plate's rotation. A scanned well is filled on **one scale per
    class**, white to the class's colour, linear from 0 to the largest density of
    that class on the plate, with the value written in it (not on a plate of more than
    384 wells: the tooltip and the table hold it). A well that was not scanned is
    outlined only. Click a well to go to its panel. The legend is five swatches.
-4. **The density table.** One row per scanned well: fields, failed fields, imaged area,
+5. **The density table.** One row per scanned well: fields, failed fields, imaged area,
    and per class the count and the density per mm², the detections outside the well's
    shape and, with a route, the cells of the wanted classes that no chosen field holds.
-5. **The route**, with one. The wells outlined, the stops joined in order from the
+6. **The route**, with one. The wells outlined, the stops joined in order from the
    green start to the red end, the rank of each well (not on a plate of more than 384
    wells), then the number of stops and wells, the length in mm and the travel time. Without
    one the page says exactly *no route: run route to add the fields to image*.
-6. **A panel per scanned well.** The well's outline; the footprints of the scan's frames
+7. **A panel per scanned well.** The well's outline; the footprints of the scan's frames
    (blue); the fields that failed (red, dashed); the cells as round dots, one colour per
    class (the colours of the maps); and with a route its chosen fields as numbered
    rectangles (the number is the stop's place in the route, from 1) joined by a dashed

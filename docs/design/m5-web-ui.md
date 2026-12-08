@@ -30,7 +30,13 @@
   component, enlarged over the page, smoothing in Live, the plate map as a component that
   zooms to a well) fixed by #631's plan with the owner (§24, 2026-11-25); a 40× scan from the
   page, end to end (the focus map the page keeps, the Scan screen's focus on the cells) fixed by
-  #634's plan (§25, 2026-11-26).
+  #634's plan (§25, 2026-11-26); the map drawn as the operator faces the plate (the ranges flipped
+  from the profile's sides, the choice named by A1's corner, the page starting on the usual pose)
+  fixed by #547's plan (§26, 2026-12-02); the cells counted as the scan goes (a check on the Scan
+  screen, the worker beside the scan, its counts, `cells` after it, the cells on the map) fixed by
+  #716's plan (§27, 2026-12-02); the stand session out of the page's controller (the session in
+  `smc/ui/session.py`, what it holds and what the page keeps, the hooks a page lends a run, what a test
+  may change) fixed by #780's plan (§29, 2026-12-04).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 to M3, this document is the contract between issues.
   Names, module paths and signatures below are fixed; an executor who needs to
@@ -3567,7 +3573,9 @@ press because a capture is refused while a run goes).
 ### 13.4 Not here
 
 - It does not change the pad's axes, the Z direction or the plate map: the map is the
-  stage's, with A1 at the top left of what `useq` draws.
+  stage's, with A1 at the top left of what `useq` draws. *The map is no longer always the
+  stage's: §26 draws it as the operator faces the plate when the profile names its sides; the
+  pad is unchanged (§26 D7).*
 - It does not let the page capture a wall without a calibration (M3 §19.6).
 - It does not draw anything on Live (M3 §19.6).
 
@@ -4140,6 +4148,8 @@ way round, "A1 at the front right" and "Turned 180°: A1 at the back left" (#540
 Without them, in stage terms: "Not turned: A1 at stage -X +Y" and "Turned 180°: A1
 at stage +X -Y", and the note under the menu says the stand does not say which
 side is the back (`[holder] back`, `right`). The words are never stored.
+*Amended by §26 D3: with the sides known the choices read `A1 at the back left` and `A1 at the front
+right`, the usual pose first; the stage's terms stay without them.*
 
 **D4. What the choice does.** `PlatePage.choose_orientation(orientation)`:
 
@@ -4193,7 +4203,8 @@ the switch renames the estimated wells in place too.
   back left"; a seed's rotation is "taken from the declared orientation", no longer
   "assumed 0°"; the estimate's "not turned, A1 at the top left of this map" names
   the declared orientation and the map corner A1 is at (top left not turned, bottom
-  right turned).
+  right turned). *Amended by §26 D5: when the map is drawn as the operator faces the plate, the
+  estimate's title says `declared A1 at the back left`; the sentence above is the stage's axes'.*
 
 **D9. Not here.** A warning that the cross and the plate disagree (only the
 operator sees the plate); a choice of 90°; a picture of the plate in the holder.
@@ -9044,12 +9055,283 @@ any code. The constraints:
 - Every map-drawing behaviour of §14 to §21 is kept (the density, the cross, the sides, the names, the
   hover); FM-145 (no O(wells) rebuild at a tick) and FM-174 hold.
 
+**Fixed by #680's plan (2026-11-30)**, each measured with a throwaway prototype on Panel 1.11.1 /
+Bokeh 3.10.2 / numpy 2.5.5 (Python 3.13) and headless Chromium 1255 (Playwright 1.65.2):
+
+- **A double-click is a click first.** A `dblclick` on a figure that listens to `Tap` and `DoubleTap`
+  delivers **one `Tap`, then one `DoubleTap`**, 1 to 2 ms apart, both at the same data point (a single
+  click delivers one `Tap`). So a double-click on a well in select mode toggles that well before the
+  map is framed, and with *Drive* armed the first click drives. D10 below undoes the toggle and keeps
+  the drive.
+- **A changed frame does not reframe after the operator's wheel zoom** (D16's "accepted" case,
+  measured again): after five wheel steps the ranges stayed where the wheel left them through two
+  changes of the frame's data. Setting `start` and `end` reframes and drops `match_aspect` (D16). A
+  `CustomJS` on the frame source's `data` that calls `plot.reset.emit()` reframes on the new frame
+  and keeps the aspect (`40000, 52000, 29526, 40474` for a frame of `40000..52000, 30000..40000`),
+  after a wheel zoom in or out. Made conditional on a third column of the frame source (`ask`,
+  `if (cb_obj.data.ask[0] > 0)`), a frame written with `ask = 0` (a change of screen) leaves an
+  operator's zoom as it is, as D16 does, and a frame written with an increasing `ask` reframes
+  even when its two points are the ones already drawn (*Whole plate* twice).
+- **Where a data point is on the screen.** With the figure named (`name="smc-plate-map"`),
+  `Bokeh.documents[0].get_model_by_name(name)`, `Bokeh.index.get_one(model)`, the canvas element's
+  `getBoundingClientRect()` and `view.frame.x_scale.compute(x)` (and `y_scale`) give the page
+  coordinates of a stage point; a Playwright `dblclick` there arrived as `Tap` and `DoubleTap` at
+  exactly `(70000, 20000)`. `/ui-check` (§24.6) clicks the map this way.
+- **A field is a turned rectangle, not a polygon.** 5000 fields (`MAP_FIELDS_UP_TO`) as `rect` with
+  `x, y, w, h` serialise to 274 kB, as `patches` with four corners each to 1022 kB (`json_item`):
+  a layer is redrawn at every refresh, and the plan and the scan are two layers. Every field of a
+  layer has one camera, so its shape is one `(width, height, angle)`: `width = W·|M·(1, 0)|`,
+  `height = H·|M·(0, 1)|`, `angle = atan2(m10, m00)` (the image's x axis in stage axes), drawn with
+  `rect(..., angle=...)`. It is exact for a rotation, a mirror and a scale (what the frame of
+  `geometry.footprint` is when the matrix's two columns are orthogonal); a calibration's shear, a
+  fraction of a percent, moves a corner by about a micrometre at the 40x and is not drawn. Today's
+  layers draw the footprint's bounding box (`fov_um`), which is larger than the frame for a turned
+  camera; with a rotation of 0 the two are the same rectangle.
+
+```python
+# smc/ui/plate_drawing.py (new; pure: of the standard library only, no numpy, nothing of smc)
+@dataclass(frozen=True, slots=True)
+class FieldShape:
+    """One camera's frame on the stage: a rectangle turned by angle_deg (the image's x axis)."""
+
+    width_um: float
+    height_um: float
+    angle_deg: float
+
+
+def field_shape(
+    matrix_um_per_px: tuple[tuple[float, float], tuple[float, float]],
+    image_shape_px: tuple[int, int],
+) -> FieldShape | None: ...  # None when a side is not finite and positive
+
+
+@dataclass(frozen=True, slots=True)
+class MapWell:
+    name: str
+    center_um: tuple[float, float]
+    size_um: tuple[float, float]
+    circular: bool
+    rotation_deg: float
+    selected: bool = False
+    value: float = math.nan  # the density of the class drawn, per mm²; nan is unknown
+    tip: str = ""
+
+    # (x0, y0, x1, y1), as the page's _outline
+    def outline(self) -> tuple[float, float, float, float]: ...
+    # WellGeometry.contains with a margin of 0: the edge is in
+    def contains(self, x_um: float, y_um: float) -> bool: ...
+
+
+@dataclass(frozen=True, slots=True)
+class MapField:
+    x_um: float
+    y_um: float
+    shape: FieldShape
+    well: str = ""
+    name: str = ""
+    frame: int | None = None  # index in ScanResult.frames; None for a planned field
+
+    # the turned rectangle, the edge in
+    def contains(self, x_um: float, y_um: float) -> bool: ...
+
+
+@dataclass(frozen=True, slots=True)
+class MapStop:
+    order: int
+    well: str
+    x_um: float
+    y_um: float
+    tip: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class MapSide:
+    x_um: float
+    y_um: float
+    text: str
+    angle_deg: float
+
+
+@dataclass(frozen=True, slots=True)
+class PlateDrawing:
+    """Everything the map draws but the cross, which moves ten times a second."""
+
+    wells: tuple[MapWell, ...]
+    pitch_um: float  # the plate's larger well spacing; <= 0 for a plate with none
+    fields: tuple[MapField, ...] = ()  # the plan's, orange
+    imaged: tuple[MapField, ...] = ()  # the scan's, green
+    route: tuple[MapStop, ...] = ()
+    sides: tuple[MapSide, ...] = ()
+    # the wells D16 frames; () or none of them on the plate: all
+    frame_wells: tuple[str, ...] = ()
+    title: str = ""
+    colour_title: str = ""
+    names_visible: bool = True
+
+
+# moved here from smc.ui.guide, which re-exports it
+def map_frame(outlines, pitch_um): ...
+def well_frame(well: MapWell) -> tuple[tuple[float, float], tuple[float, float]]: ...
+
+
+WELL_FRAME_MARGIN = 0.1  # of the well's larger side, on each side
+```
+
+```python
+# smc/ui/plate_map.py (new; Panel and Bokeh; of smc, imports smc.ui.plate_drawing only)
+MAP_FIGURE_NAME = "smc-plate-map"
+WHOLE_PLATE_LABEL = "Whole plate"
+
+
+class PlateMap:
+    figure: Any  # name=MAP_FIGURE_NAME; axes, toolbar and active wheel zoom as today
+    frame_source: Any  # {"x", "y", "ask"}; the reset CustomJS on its data (D16, above)
+    frame_renderer: Any
+    wells_source: Any  # the page's columns, unchanged
+    wells_renderer: Any  # a circle or a rect, swapped with the plate's wells
+    fields_source: Any  # {"x", "y", "w", "h", "angle"}
+    # {"x", "y", "w", "h", "angle", "frame", "well", "name"}; a frame of -1 is none
+    imaged_source: Any
+    route_source: Any  # {"x", "y", "order", "well", "tip"}
+    route_points: Any
+    stage_source: Any  # {"x", "y", "text"}
+    side_source: Any
+    a1_source: Any
+    names: Any  # LabelSet
+    cross_label: Any  # LabelSet
+    mapper: Any
+    colour_bar: Any
+    hover: Any  # renderers: the wells' and the route's points, as today
+    whole_plate_button: pn.widgets.Button
+
+    def __init__(self, *, height_px: int = 360, title_visible: bool = True) -> None: ...
+    def draw(self, drawing: PlateDrawing) -> None: ...
+    # the green layer alone (a scan's progress)
+    def draw_imaged(self, fields: Sequence[MapField]) -> None: ...
+    def draw_cross(
+        self, xy_um: tuple[float, float] | None, label: str = ""
+    ) -> None: ...
+    def set_frame_wells(self, wells: Sequence[str]) -> None: ...  # D16's, ask 0
+    # the operator's; None is D16's frame
+    def frame_well(self, well: str | None) -> None: ...
+    @property
+    def framed_well(self) -> str | None: ...
+    def well_at(self, x_um: float, y_um: float) -> MapWell | None: ...
+    def field_at(self, x_um: float, y_um: float) -> MapField | None: ...
+    def on_tap(self, callback: Callable[[Any], None]) -> None: ...  # the Bokeh event
+    # called after the map framed the well
+    def on_double_tap(self, callback: Callable[[Any], None]) -> None: ...
+    def panel(
+        self, *, toolbar: Sequence[Viewable] = (), above: Sequence[Viewable] = ()
+    ) -> pn.viewable.Viewable: ...
+```
+
+```python
+# smc/ui/scan_drawing.py (new; smc.data and smc.ui.plate_drawing: what a notebook and the page share)
+def scan_drawing(scan: Scan) -> PlateDrawing: ...
+def cell_boxes(cells: Sequence[Cell], classes: Sequence[str]) -> tuple[Box, ...]: ...
+```
+
+```python
+# smc/ui/controller.py
+@dataclass(frozen=True, slots=True)
+class ImagedFrame:
+    index: int  # in ScanResult.frames, as Cell.frame
+    well: str
+    name: str
+    x_um: float  # the readback, where the frame was taken
+    y_um: float
+
+
+# PlanLayer gains, each defaulted:
+#     field_shape: FieldShape | None = None   # the plan's camera
+#     frames: tuple[ImagedFrame, ...] = ()    # the usable scan's; () past MAP_FIELDS_UP_TO
+#     frame_shape: FieldShape | None = None   # the scan's camera (FM-124: not the plan's copy)
+
+
+@dataclass(frozen=True, slots=True)
+class FieldFrame:
+    image: npt.NDArray[Any] | None  # None with a problem
+    pixel_size_um: float
+    title: str
+    boxes: tuple[Box, ...] = ()
+    problem: str | None = None
+
+
+class PlatePage:
+    def field_frame(self, well: str, name: str, index: int) -> FieldFrame: ...
+    def restore_selection(
+        self, selection: Sequence[str], current: str | None
+    ) -> None: ...
+```
+
+- **D10 The double-click.** `PlateMap` handles `DoubleTap` itself: it frames the well under the
+  point (`frame_well(well_at(x, y).name)`; on no well it frames nothing and calls nothing), then
+  calls the `on_double_tap` callbacks. The page's `on_tap` keeps, for a select-mode tap that changed
+  the selection, the selection and `current` from before it (`_tap_undo`), and `None` for every
+  other tap (a drive, a tap on a field, a tap on no well, a refusal); its `on_double_tap` gives them
+  back with `restore_selection` when `_tap_undo` is set, then empties it. No clock: every
+  `DoubleTap` comes after its own `Tap` (measured), so `_tap_undo` is always that tap's. With *Drive*
+  armed the first click drives as one click does, disarms, and the map frames the well: a drive is
+  never undone, and the double-click never drives a second time.
+- **D11 A click on a field.** With *Drive* off, a tap on a field of the green layer that has a frame
+  (`field_at`: among the imaged fields with `frame` set whose rectangle holds the point, the one whose
+  centre is nearest; a tie is the later one, drawn on top; a planned field and a field drawn from
+  the progress are never one) shows that frame in the image view and **selects nothing**; a tap
+  elsewhere selects as before. The page calls `field_frame(field.well, field.name, field.frame)`:
+  it reads the run document again, takes the usable `scan`, and answers a `problem` (never an
+  exception) when the index is out of range or its frame is not that well and name (`the scan has
+  changed since the map was drawn: press Refresh`, FM-177), when the file cannot be read
+  (`load_frame`'s `OSError` and `ValueError`, `tifffile`'s `TiffFileError`, which is not a
+  `ValueError` in every release: FM-125), or when the frame is not 2-D `uint8` or `uint16`. Its
+  cells are the usable `cells` record's with `cell.frame == index`, as boxes by `cell_boxes`
+  (`smc.data.draw.CLASS_COLOURS` by the record's `classes` order, `f"{label} {score:.2f}"`); its
+  title is `<well> <name>; <n> cells`, or `; no cells record`, or `; cells not read: <why>`. The
+  page shows it with `bit_depth=0` (the record does not say it), `STILL_MAX_SIDE_PX` and the scan's
+  pixel size; a problem is `image_view.clear("<well> <name>: <problem>")`. The camera's next frame
+  (Live, a snap) replaces it, as it replaces a snap; smoothing's mean is not touched.
+- **D12 The framed well stays** across refreshes, ticks and changes of screen, until *Whole plate*,
+  another double-click, or a drawing in which that well is not (another plate): then the frame is
+  D16's again. *Whole plate* (`whole_plate_button`, always shown, left of the map's row) is
+  `frame_well(None)`: D16's frame with a reset, so that it also undoes an operator's wheel zoom.
+  The framed well belongs to the browser tab (§17.2 D6). The frame of a well is its outline grown by
+  `WELL_FRAME_MARGIN` of its larger side on each side; the cross's label is aligned on the frame
+  drawn, the well's or D16's.
+- **D13 The layers' places.** The orange layer is the plan's fields at their positions with the
+  plan's `field_shape`; the green layer is, from the record, the scan's frames at their readbacks
+  with the scan's `frame_shape` and their index, and, while a scan runs, the plan's first `done`
+  fields with the plan's shape and no index (§17.10.2, unchanged otherwise). A layer whose shape is
+  `None` falls back to today's `fov_um` rectangle with an angle of 0.
+- **D14 The page keeps its names.** `PlatePageView.plate_map = PlateMap(height_px=FIGURE_HEIGHT_PX,
+  title_visible=False)`, and `figure`, `frame_source`, `frame_renderer`, `wells_source`,
+  `fields_source`, `imaged_source`, `route_source`, `route_points`, `stage_source`, `side_source`,
+  `a1_source`, `names`, `cross_label`, `mapper`, `colour_bar` and `hover` stay as the map's own
+  (the tests and `/ui-check` read them); `wells_renderer` is read through the map. The map column is
+  `plate_map.panel(toolbar=[label_select, refresh_button], above=[map_title_text])`. The page builds
+  the drawing with one function, `plate_drawing(view, *, label, frame_wells) -> PlateDrawing`
+  (`plate_page.py`), from the view and the select, with `_tip`, `stop_tip`, `map_title`, `plan_title`
+  and `colour_bar_title` as today; D16's wells per screen are the page's (`_frame_outlines`'s rule),
+  given to `set_frame_wells` on a change of screen. The cross's label is `stage_label`'s, computed by
+  the page as today.
+- **D15 The notebook's map.** `scan_drawing(scan)` draws the scan's wells (the plan's, each
+  outlined as selected, no density), the plan's fields, the scan's frames, the route's stops when
+  `smc.data.draw.route_of(scan)` finds a usable one (nothing otherwise), the plan's wells as the
+  frame, and no side and no cross. The second section of `docs/ui/views-in-a-notebook.md` draws it
+  beside an `ImageView` and shows a clicked field's frame with `cell_boxes`; its test runs the code
+  on the seeded scan and calls the tap callback at a frame's centre.
+
 ### 24.6 `/ui-check`
 
 #631 adds the state **`enlarged`** after `snap` (both stands): the *Enlarge* toggle, a wait for its
 `bk-active` class, the photograph at 1280 x 800, then *Reduce*. `summary.txt` says the canvas's box,
 whether it spans the page's width, whether the second STOP is inside the page, and the canvas's box
-after *Reduce* against the one before. #680 adds a state for a well framed after the chain.
+after *Reduce* against the one before. #680 adds the state **`well-framed`** after `results-all`
+(`demo-sample`): the scan record's first frame read from the chain's run document, a double-click at
+its readback (placed through BokehJS, §24.5), a wait for the map's x range to narrow, the photograph
+at 1280 x 800, then a click at the same point, a wait for the image's title to name that frame
+(the image figure is named `smc-image-view`), and *Whole plate*. `summary.txt` says the map's
+ranges before, framed (and whether they hold the well's outline) and after *Whole plate* (`same
+ranges as before`: `yes`, `NO` or `?`), and the image's title after the click.
 
 ### 24.7 Tests and failure modes
 
@@ -9066,7 +9348,14 @@ component's guard is its own, in `test_image_view.py`: an AST walk finds no impo
 frame's own size), FM-139 (canvas text), FM-125 (a cells file is data), FM-145 and FM-151 (the frame
 tick draws what the controller holds, nothing else), FM-174 (the figure never moved), FM-177 (the
 second STOP reads nothing from the label), and a new one named by its text: *a display transform that
-reaches what a tool reads* (#679).
+reaches what a tool reads* (#679). #680: `tests/unit/test_plate_drawing.py` (the shapes, the
+containment against `WellGeometry.contains`, the frames), `tests/unit/test_plate_map.py` (the
+component with no server, its import guard as `test_image_view.py`'s), `tests/unit/test_scan_drawing.py`,
+`tests/unit/test_plate_page_map_view.py` (the page's taps, double-click and *Whole plate*), the
+controller's in `tests/unit/test_plate_page_scan_status.py`, and the notebook's
+`test_image_view_notebook_example.py`. Failure modes: FM-145, FM-174, FM-177 (a field read against
+what the map drew), FM-125 (a frame file is data), FM-245's kin and a new one named by its text: *a
+double-click whose first click acts* (#680).
 
 ### 24.8 What this does not do
 
@@ -9079,6 +9368,10 @@ reaches what a tool reads* (#679).
   hand at the stand (D7); and it does not decide the enlarged layout of a short window (#719).
 - It promises no key to close the enlarged view, and no browser full screen (the strip's STOP would be
   hidden).
+- The map (#680) keeps its axes as they are (#547 decided: §26 draws it as the operator faces the
+  plate, by flipping the component's ranges); it gives a field no hover; it draws no
+  boxes from cells detected on the fly (#635's store), only the `cells` record's; and it does not
+  draw a calibration's shear (§24.5).
 
 **Not verified (for the owner)**: the enlarged view and the smoothing on the stand PC's screen and over
 RDP, Live at full frame on the Ti2-E with smoothing at 8 frames, and the notebook example opened in
@@ -9270,3 +9563,1643 @@ whatever the objective: the tool's checks decide).
 **Not verified (for the owner)**: the walk at the Ti2-E (a `/hardware-session` step: PFS locked at the
 10×, the page's kept map, the 40× with PFS off, focus by eye, a whole well, then the Results screen and
 the list loaded in NIS-Elements); the Scan screen at the 40× in a browser (#667).
+
+## 26. The map is drawn as the operator faces the plate (#547)
+
+Fixed by #547's plan (design session, 2026-12-02, run in a lane: the decisions below are proposed, and the
+owner's merge of this section accepts them, **#613's included: D4**). The owner, after the Ti2-E session 6,
+where the map's title read `A1 at the bottom right of this map` over a plate that lay with A1 at the back
+left and C2 was captured for C3 (#620): "We have to decide that the panel's view and reality are the same,
+otherwise it is confusing" (2026-11-24); and after session 7: "The page draws the plate the other way round
+from how it lies on the stand, and this is very disturbing. Fix it" (2026-12-02). The map of §24.5 kept its
+axes until this section (§24.8: "#547 decides"); this one decides. It amends §16 D3 and D8 (the choice's
+words, the estimate's title) and §13.4 and §24.8 (the map is no longer always the stage's drawing); the rest
+of §16 stands. **Merging this section decides it.**
+
+### 26.1 What was measured (2026-12-02, planning #547)
+
+Throwaway scripts, not committed; the code at `710d3f4`; Panel 1.11.1 / Bokeh 3.10.2 and headless Chromium
+1255 (Playwright 1.65.2); the pure functions of §26.3 checked with `ruff` and `mypy --strict` in the main
+`.venv` (Panel 1.10.0 / Bokeh 3.10.1).
+
+- **The Ti2-E's map is the operator's view turned by 180°, not a mirror.** With `back = "-Y"` and
+  `right = "-X"`, the map's right and top are the stage's `-X` and `-Y`: a determinant of +1, a turn. The demo
+  sample's `+Y`, `+X` is the identity; a pair with one minus sign (`back = "+Y"`, `right = "-X"`) is a
+  mirror. `a1_corner` already words every pair (§16 D3); the drawing was the one part still in the stage's
+  axes (`_A1_MAP_CORNER`, `guide.py`).
+- **The Ti2-E's 10× image is already the operator's view.** §13.2's table has, for the Ti2-E at the 10×,
+  image top = stage `-Y` and image left = stage `+X`: with the back at `-Y` and the operator's right at
+  `-X`, the back is at the image's top and the operator's left at its left. Live is drawn as the operator
+  faces the plate; the map, in stage terms, was turned from both Live and the plate.
+- **Flipping the two ranges draws the map as asked, and nothing else moves.** On a figure built like the
+  map's (an invisible frame glyph that both `DataRange1d.renderers` follow, `match_aspect`, a 3 x 2 grid of
+  circles with A1 at stage `(+15000, -6000)`, `rect`s and `LabelSet`s), `x_range.flipped = True` and
+  `y_range.flipped = True` draw A1 at the canvas's top left (page point `(116, 114)` of a 600 x 400 canvas,
+  against `(505, 269)`, the bottom right, unflipped), the ranges read `20000, -20000, 14374, -14374` and the
+  aspect holds; a wheel zoom and the toolbar's reset (the call the frame's `CustomJS` makes, §24.5) work and
+  go back to the flipped frame; no console error.
+- **A click carries the stage's µm, flipped or not.** A mouse click at the page point of B2 (from
+  `view.frame.x_scale.compute`, as `/ui-check` places its clicks, §24.5) arrived as `Tap` at `(0, 6000)`
+  within 0.001 µm on the unflipped figure, on both flipped, and on either one: `event.x` and `event.y` are
+  data coordinates. A flipped map needs **no mapping back**, and every reader of the map (`on_tap`,
+  `well_at`, `field_at`, the double-click, the hover, the cross, the frame) keeps working in stage µm.
+- **`flipped` set after the page rendered works.** Set from the browser on a rendered map (what a Python
+  write sends as a patch), A1 went from `(505, 269)` to `(116, 114)`; the frame source's data was then set
+  to `x 11000..19000, y -10000..-2000` and the ranges followed it, flipped, with the aspect kept
+  (`20566..9434`, `-2000..-10000`).
+- **Angles are the screen's.** A `rect`'s `angle` and a `LabelSet`'s `angle` turn on the screen, not in the
+  data: a rectangle of +30° is drawn the same way ("/") with no flip, with both and with X alone. After both
+  flips the picture is right (a rectangle turned by 180° is itself); after one flip it needs `-angle`
+  (checked: -30° on the X-flipped figure draws "\", the mirror image of the "/" that stage +30° is when X
+  runs to the left). Text stays upright. A side label's `angle` of 90 at stage `+X` therefore lands on the
+  screen's right when X is flipped, and reads the wrong way.
+- **Not measured**: the page in a browser with the Ti2-E's pair (the `/ui-check` stand is `+Y`/`+X`; the
+  build probes it, §26.4); Firefox; Panel 1.9 / Bokeh 3.7 (`flipped` is old API of `DataRange1d`).
+
+### 26.2 Decisions
+
+- **D1 The map is the plate as the operator faces it** (owner). When the profile names its sides (`[holder]
+  back` and `right`, §16 D1), the map's top is the back of the stand and its right is the operator's right:
+  the plate seen from above by someone standing at the front. A plate that lies with A1 at the back left
+  has A1 at the top left of the map, on every stand. **How, and the click-to-stage mapping: the ranges are
+  flipped, the data are not.** `PlateDrawing` gains `flips: MapFlips`, and `PlateMap.draw` sets
+  `figure.x_range.flipped` and `figure.y_range.flipped` from it. Every source stays in stage µm, so there is
+  **no mapping back**: a tap's `x` and `y` are the stage's (§26.1), a drive by click goes to the stage's well
+  under the point (`B2` of the drawing is the stage's `B2`), and the cross, the captures, the plan's fields,
+  the scan's frames, the route, the frame (§17.12 D16) and the hover are the code they were. The axes keep
+  their stage numbers and their titles (`stage X (µm)`); on the Ti2-E they run right to left and top to
+  bottom, which is what "stage" says. The Plate screen's far corners are named by wells (§19), so they
+  follow the map by their names.
+- **D2 Which pairs flip.** `operator_flips(back, right)`: `x = (right == "-X")` and `y = (back == "-Y")`,
+  for a pair with `back` on Y and `right` on X; the rest keep the stage's axes.
+
+  | the profile's pair | `MapFlips` | the map |
+  | --- | --- | --- |
+  | `back = "+Y"`, `right = "+X"` (the demo sample) | none | the stage's drawing, as today |
+  | `back = "-Y"`, `right = "-X"` (the Ti2-E, #540) | `x` and `y` | the stage's drawing turned by 180° |
+  | `back = "+Y"`, `right = "-X"`, or `back = "-Y"`, `right = "+X"` (a mirrored stage) | one | a mirror of it: the angle of a turned well and of a field is **negated** (§26.1) |
+  | `back` on X and `right` on Y | none | the stage's axes; the sides are labelled where they are, and the note under the menu says the map stays in the stage's axes (`SIDES_ON_OTHER_AXES`): a quarter turn is not drawn |
+  | no sides | none | the stage's axes, as today; the note says it (`ORIENTATION_IN_STAGE_TERMS`, extended) |
+
+- **D3 What *Turned 180°* becomes: the corner alone.** With the sides known, the *Plate lies* choices are
+  `A1 at the back left` and `A1 at the front right` on every stand (the word *Turned* and *Not turned* are
+  gone from them), the usual one first. *Turned* is a word of the stage's frame: on the Ti2-E the plate the
+  operator calls upright, A1 at the back left, is `turned-180`, and a label that said *Turned 180°* for it,
+  or *Not turned* for the other, would repeat the confusion of the drawing. The stored `PlateOrientation`,
+  `ORIENTATION_DEG`, the tools' `orientation=` (`not-turned`, `turned-180`) and what a record or a card
+  quotes are unchanged (m3 §24 D1); the select names where A1 is. Without the sides the labels are as today
+  (`Not turned: A1 at stage -X +Y`, `Turned 180°: A1 at stage +X -Y`), where the stage's terms are the
+  only ones there are.
+- **D4 The page starts on the usual pose: #613's answer.** The pose of a plate that is read has A1 at the back
+  left, and every session of the Ti2-E that laid a plate down laid it so (3, 5, 6 and 7); the page started
+  on the other choice every time (#613: a click on C5 drove to B2). With the sides known, the page starts on
+  `usual_orientation(back, right)`: the first of `ORIENTATION_DEG` whose `a1_corner` is `the back left`,
+  else `not-turned` (a mirrored pair has none: neither turn lays A1 at the back left). It is the select's
+  first option and its value at the start (`PlatePage._orientation`, from `_read_orientation`); a registered
+  plate keeps its own, and `choose_plate` keeps what the operator chose (§16 D4); a stand with no sides
+  starts `not-turned`, as before. **No `[holder] plate_lies` key** (#613's (b)): the sides are measured, and
+  the usual pose follows from them; a holder that takes a plate only with A1 elsewhere is the day to add it.
+  The tools' own default stays `not-turned`, the stage's term: a terminal says its orientation
+  (`smc run plate-registration --param orientation=...`), and the page always does. The merge of this
+  section answers #613 with this option; `/point` closes the issue.
+- **D5 The title.** The estimate's title in the operator's view says the declared corner and no more:
+  `24-well: estimated from the stand's holder, not registered: centred at stage (400, -325) µm, declared A1 at
+  the back left` (the words `declared` stay: the estimate measured nothing, FM-217). In the stage's axes it is
+  today's, `declared not turned, A1 at the top left of this map`, since there the map's corner is the
+  information. A registered plate's and a seed's titles are unchanged (`…, A1 at the back left`).
+  `MapPose` gains `facing`, true when the map is drawn in the operator's view (`operator_flips` found flips,
+  including none: the demo's).
+- **D6 Labels follow the screen.** A side label stays at the side of the wells its stage direction faces
+  (`PlateView.sides`, unchanged), and its **turn** is found from where it is drawn: 90° on the map's left,
+  -90° on its right, 0 above and below (`+X` is on the right unless X is flipped). The cross's label sits
+  away from the frame's nearer edge **on the screen**: `near_right` and `near_top` are the stage comparisons
+  negated for a flipped axis. Names, A1's label and the hover are text and stay upright.
+- **D7 The pad stays in the stage's axes** (§13.4; the owner's note of 2026-11-03: keep the arrows, they say
+  what a move does to the image, §13.2). On the Ti2-E `↑` is `+Y`, towards the front, and the cross goes
+  **down** the map while the 10× image moves up, as the note under the pad says: the cross goes against the
+  arrow because the stage moves and the field goes the other way, the microscope standard, and the map now
+  agrees with the image and the plate, which it did not. Whether the pad should follow the map is a
+  decision for the owner after the next walk, not here (§26.7).
+- **D8 What stays in stage terms.** Every record, command and tool; `smc stage`; the image view; the
+  notebook's map (`scan_drawing` leaves `flips` at its default: a scan carries no sides); `smc.data.draw`
+  and the report's picture (`src/smc/data/draw.py`, X right and Y up, A1 at the top left when row A has the
+  larger Y: the analysis track's if it wants the sides, never an edit from the stand track).
+
+### 26.3 The interface
+
+```python
+# smc/ui/plate_drawing.py (pure: standard library only)
+@dataclass(frozen=True, slots=True)
+class MapFlips:
+    """Which of the stage's axes the map draws backwards (§26 D1)."""
+
+    x: bool = False  # stage X grows towards the left of the map
+    y: bool = False  # stage Y grows downwards on the map
+
+    @property
+    def mirrored(self) -> bool: ...  # exactly one of the two: a mirror, not a turn
+
+
+def operator_flips(back: str | None, right: str | None) -> MapFlips | None: ...
+
+
+# ("+Y", "+X") -> MapFlips(False, False); ("-Y", "-X") -> MapFlips(True, True);
+# ("+Y", "-X") -> MapFlips(True, False); ("-Y", "+X") -> MapFlips(False, True);
+# ("+X", "+Y"), (None, None) and a pair with one None -> None
+
+
+# PlateDrawing gains, last:
+#     flips: MapFlips = MapFlips()
+```
+
+```python
+# smc/ui/guide.py (pure)
+SIDES_ON_OTHER_AXES = (
+    "this stand's back is on the stage's X axis and its right on Y, which the map does not draw: it "
+    "stays in the stage's axes (X to the right, Y up), and its side labels say which side is which"
+)
+ORIENTATION_IN_STAGE_TERMS = (  # now
+    "this stand does not say which side of it is the back, so the corners are named in stage terms "
+    "and the map is drawn in the stage's axes (X to the right, Y up): its profile's [holder] back and "
+    "right would name them and draw the map as you face the stand"
+)
+
+
+def usual_orientation(back: str | None, right: str | None) -> PlateOrientation: ...
+def orientation_order(
+    back: str | None, right: str | None
+) -> tuple[PlateOrientation, ...]: ...  # the usual first
+def orientation_note(back: str | None, right: str | None) -> str: ...
+def orientation_label(  # D3's words
+    orientation: PlateOrientation, back: str | None, right: str | None
+) -> str: ...
+```
+
+`usual_orientation("-Y", "-X") == "turned-180"`, `("+Y", "+X") == "not-turned"`, a mirrored pair
+(`("+Y", "-X")`) and `(None, None)` give `"not-turned"`, `("+X", "+Y") == "turned-180"` (a quarter-turn pair
+that has one); `orientation_order("-Y", "-X") == ("turned-180", "not-turned")`; `orientation_label("turned-180",
+"-Y", "-X") == "A1 at the back left"`, `("not-turned", "-Y", "-X") == "A1 at the front right"`,
+`("turned-180", None, None) == "Turned 180°: A1 at stage +X -Y"` (unchanged); `orientation_note` is `""`
+when `operator_flips` finds flips, `SIDES_ON_OTHER_AXES` when the sides are named and it finds none, and
+`ORIENTATION_IN_STAGE_TERMS` when they are not. `map_title` has D5's two forms for `kind == "estimated"`;
+`_A1_MAP_CORNER` stays for the stage's axes.
+
+```python
+# smc/ui/controller.py
+@dataclass(frozen=True, slots=True)
+class MapPose:  # gains, last
+    facing: bool = False  # D5
+
+
+# PlateView gains, last:
+#     facing: MapFlips | None = None  # None: the map is in the stage's axes
+```
+
+`PlateView.facing` is `operator_flips(holder.back, holder.right)`, filled by `view()` beside `sides`;
+`MapPose.facing` is `facing is not None`, set where the pose is built (`_registered_geometries`);
+`_sides` finds each label's `angle_deg` from the screen side of D6 with `facing or MapFlips()`;
+`_read_orientation` returns `usual_orientation(holder.back, holder.right)` when no registered plate names the
+page's plate. In `plate_page.py`, `plate_drawing(view, ...)` passes `flips=view.facing or MapFlips()`;
+`PlatePageView.orientation_select`'s options are built in `orientation_order` with `orientation_label`, and
+`orientation_note`'s text and visibility come from `guide.orientation_note`.
+
+```python
+# smc/ui/plate_map.py: no new public name
+#   draw(drawing)         sets x_range.flipped, y_range.flipped from drawing.flips, keeps it in self._flips
+#   _field_columns(...)   and the wells' "angle" column: radians of -angle when self._flips.mirrored
+#   draw_imaged(fields)   uses the flips of the last draw (a progress redraw has no drawing of its own)
+#   _align_cross_label()  near_right / near_top negated per axis flipped (D6)
+```
+
+### 26.4 `/ui-check`
+
+No new state. The `turned` state selects the *second* option of *Plate lies*, whatever its words (D3
+removed the word it looked for), and `_declare_upright` the *first* (the usual pose is first on every stand,
+D4; on the demo sample, `+Y`/`+X`, the first is `not-turned` as before); the skill's `turned` row says so.
+The demo sample is `+Y`/`+X`, whose map is not flipped, so the Ti2-E's pair is probed once by the build:
+a copy of `demo-sample.toml` in the scratchpad with `back = "-Y"` and `right = "-X"` (its `config` is `""`),
+served with `smc ui plate -p <copy> --run-doc <tmp> --dry-run`, the estimated map photographed at 1280 x 800
+and the page points of A1, A2 and B1 read through BokehJS the way `_MAP_PROBE_JS` does: with the page
+started on the usual pose (D4), A1 is at the map's top left, A2 to its right and B1 below it, and the side
+labels read `back of the stand` above the wells and `operator's left` on their left. The probe is reported in
+the PR and not committed: `ui_snap.py` serves the repository's two demo stands only (its guard, #268).
+
+### 26.5 Docs
+
+`docs/ui/plate-page.md`: the map paragraph (the plate as you face it, the stage's axes only without sides),
+the sides paragraph (the back is at the top on every stand; the "bottom of the map" sentence for the Ti2-E
+goes), *Which way the plate lies* (the two choices by their corners, the starting pose), the estimate's
+title, the pad paragraph ("as the map" goes: D7's sentence goes in); `profiles/README.md` (the last bullet
+of `[holder] back, right`); `profiles/nikon-ti2.toml` (the comment above `back`, **comment only**: the
+values are the owner's measured ones); `.claude/skills/ui-check/SKILL.md` (the `turned` row);
+`docs/design/failure-modes.md` (D1's new entry, §26.6). `docs/hardware/*` are the sessions' records and stay
+as they were written.
+
+### 26.6 Tests and failure modes
+
+- `tests/unit/test_plate_drawing.py`: `operator_flips` for the four signed pairs and the rest of the table of
+  D2 (each axis tested on its own: a swap of X and Y or a lost sign fails: FM-73), `MapFlips.mirrored`.
+- `tests/unit/test_ui_guide.py`: `usual_orientation`, `orientation_order`, `orientation_label` (both stands
+  and the stage's terms), `orientation_note` (its three cases), `map_title`'s two estimate forms; the tests
+  that pinned `Turned 180°: A1 at the front right` and `declared turned 180°, A1 at the bottom right of this
+  map` follow D3 and D5.
+- `tests/unit/test_plate_map.py`: the ranges' `flipped` for each `MapFlips`, a redraw with other flips, the
+  angle column negated for a mirror only (a 384-well plate turned by 5°, a field of 30°), `draw_imaged` after
+  a mirrored `draw`, the cross label's side on a flipped frame, `well_at` and `field_at` in stage µm on a
+  flipped map.
+- `tests/unit/test_plate_page_orientation_view.py` and `tests/unit/test_plate_page_orientation.py`: on the
+  shipped Ti2-E's pair (read from `profiles/nikon-ti2.toml`, as the existing test does) the map's ranges are
+  flipped on both axes, A1 is at the screen's top left, the first option is `A1 at the back left` and the
+  select starts on it, the title says `declared A1 at the back left`, the side labels' turns are 90 on the
+  left and -90 on the right; on a mirrored pair one axis is flipped; without sides the stage's axes and the
+  note; on sides on the other axes the stage's axes and `SIDES_ON_OTHER_AXES`; `choose_plate` keeps the
+  operator's choice, and a registered plate's orientation wins over the usual one.
+- `tests/test_plate_page_facing_demo.py` (new; `demo_microscope` with the Ti2-E's pair in its `[holder]`, a
+  24-well, 4 x 6: FM-73): a drive click at the stage's `B2` of the estimated plate, started on the usual pose,
+  lands on `useq`'s `B2` of the turned plan within 1 µm; the same after a registration.
+- `tests/test_dev_ui_snap.py`: `turned` and `_declare_upright` on the new options.
+
+**Failure modes**: FM-73 (every flip tested alone; a non-square plate), FM-145 (the flips are written at a
+draw, never at the frame tick), FM-151 (a second tab draws the same flips: they come from the view),
+FM-174 (the figure is never moved: `flipped` is a property of its ranges), FM-217 (the title says declared
+or registered), FM-139 (plain text), FM-171 (the draw is the page's, under its `_handler`), and a new entry,
+named by its text: *a display transform that reaches only part of the drawing* (the flip reached the ranges,
+and a glyph's angle, a label's turn and a label's alignment are the screen's: #547).
+
+### 26.7 What this does not do
+
+- It does not change the pad, Z or the image (D7), nor the stage's numbers on the axes.
+- It does not draw a quarter turn (D2) or a plate mirrored in its holder: with a mirrored pair, neither of the
+  two turns lays A1 at the back left (m3 §24), and the labels say where A1 is.
+- It does not add `[holder] plate_lies` (D4), a 90° choice, or a warning that the cross and the plate disagree
+  (§16 D9).
+- It does not change the notebook's map, `smc.data.draw` or the report (D8).
+
+**Not verified (for the owner)**: the Ti2-E's map in a browser on the stand PC, read against the plate on the
+stage: A1 at the top left of the map when the plate lies with A1 at the back left, the cross over a well you
+can see; that a first drive on an estimate, with the page started on the usual pose, reaches the well that
+was clicked; and the pad against the map (D7: `↑` takes the cross down the Ti2-E's map).
+
+## 27. The cells counted as the scan goes (#716)
+
+Fixed by #716's plan (design session, 2026-12-02, run in a lane: the decisions below are proposed, and the
+owner's merge of this section accepts them). #635 built the worker beside the scan (`LiveCells`,
+inference.md §10) and left the page to this issue (§10.2 D8, §10.7). The owner, 2026-12-02: detection is
+asynchronous and served by imaging-server-kit, on the stand's own PC first and on the rack later; while the
+scan goes he wants to see the frames in a large window, where the stage is in the well, and the cells found.
+The first two are already on the page (the scan's frames in the image view and its *Enlarge*, m3 §25 and
+§24.3; the stage's cross on the map, §15); this section adds the third, and the counts beside it.
+
+### 27.1 What was measured (2026-12-02, planning #716)
+
+Throwaway scripts in the worktree's ignored `local/`, not committed; the code at `8cec422`, run with the main
+`.venv` (Python 3.13.0, Panel 1.10.0 / Bokeh 3.10.1, macOS arm64).
+
+- **The page's scan feeds a worker with nothing of the scan changed.** `demo-sample` through `PlatePage`
+  (not in dry run): the next steps to the scan (registration, `scan-plan` of B2 and B3, **72 fields** of
+  512 x 512), then `LiveCells(run_doc.parent, plan, parse_params(CellsParams, ["detector=blobs"])).start()`,
+  the page's `_shown` replaced by a holder whose `put` calls `_LatestShown.put` then `LiveCells.put`, each in
+  its own `try`, and `page.run("scan", ())`. The scan: `done` in 10.5 s; a poll of `snapshot()` every 50 ms
+  read `running` from the first poll and `71 of 71` detected with nothing waiting at the last poll before the
+  end (the blob detector keeps up on the demo). `finish(timeout_s=120.0, stop=Event())` returned in 4 ms:
+  `finished`, 72 handed, 72 detected, 25 cells, nothing missed, `blobs` on `local:cpu`.
+- **`cells` after it is the stage of a scan followed by `cells`.** `page.run("cells", ["detector=blobs"])`:
+  done in 0.0 s, the line `72 of 72 frames were detected during the scan, as they were written (local:cpu:
+  0.01 s a frame on average, the first 0.09 s); this stage detected none`. The store removed and `cells` run
+  again: done in 0.3 s, and every field of the two results is equal (`model`, `model_identity`, `classes`,
+  `score_threshold`, `frames`, `counts`, `merged`) except `file` (a new token) and the lines and times.
+- **`cells_since(0)`** gave the 25 cells in stage µm (`B3`, `x_um = -32362.7`, `y_um = 23764.5`, ...), in the
+  order they were detected.
+- **The imports.** `import smc.ui.controller` takes 0.64 s; `smc.plugins.cells.live` adds 0.08 s, and
+  **torch is not imported** (the model is loaded on the worker's thread, inference §10.5).
+- **A layer of cells on the map** (Bokeh `scatter` of `x`, `y` given as lists, `json_item`): 5000 points
+  197 kB, **20000 points 774 kB** (28 ms), 50000 points 1929 kB. `ColumnDataSource.stream` of 50 points, 100
+  times: 1.3 ms in all.
+- **The pace at the stand** (session 7, #737, on the Ti2-E's CPU with `cell-classes-v2`): 0.84 s a frame at
+  the 40x against 0.35 s a field, 0.74 s for a whole well's 1201 frames. A Prime 95B frame is 1412 x 1412
+  `uint16`, 3.99 MB, so `LIVE_MAX_BACKLOG_BYTES` (256 MiB) holds **64 frames**. Worked from these numbers,
+  not measured together: the backlog grows by 0.58 frame a field and is full after about 110 fields (40 s);
+  from then on about 4 frames in 10 are detected as they come and the others are missed `full`; at the end
+  at most 64 frames wait, **54 s** of work. A whole 40x well on that CPU: about 580 of 1201 frames detected
+  during the scan and the finish, the other 620 by `cells` after it.
+- **Not measured**: the page in a browser during a counting scan (a `/ui-check` page is a dry run, which
+  takes no frame: §27.6); 20000 points in a browser; `load_cells` of a file of 100000 cells; a served model
+  over the network (#686); anything at the Ti2-E.
+
+### 27.2 Decisions
+
+- **D1 A check on the Scan screen, on by default.** `Count the cells as the scan goes` (`COUNT_CELLS_LABEL`),
+  a `Checkbox` under *Start the scan* and its wait line (the first action stays where §25 left it, which
+  `/ui-check` reads), checked when the view is built; under it one line, `count_cells_note`, redrawn with the
+  screen (never on a tick): `With the cells settings of the Results screen: <pairs>.` (`the tool's
+  defaults` with none). In a dry run the check is disabled and unchecked, and the line is
+  `COUNT_CELLS_DRY`: a dry run takes no frame. *Why on*: the owner asks for the cells while the scan goes;
+  a worker that cannot keep up costs the scan nothing (inference §10.1: 2 %), and every frame it does not
+  reach is detected by `cells` afterwards. *Why not "when a model resolves"*: resolving the trained model
+  loads torch and its weights, seconds the click must not wait for, and a served model's check is a network
+  call; the worker resolves it on its own thread and says what it found (D5).
+- **D2 One set of parameters, read at the click.** Each run of `scan` that the view starts (*Start the
+  scan*, *Continue the scan*, the second click of *Start again*, a `scan` run from the expert view) passes,
+  while the check is on, the pairs *Run all that are left* would give `cells` now:
+  `[*page.page_params("cells"), *view._typed("cells")]`. The page parses them once, at the click, with
+  `parse_params(CellsParams, pairs)`, and the **same pairs** go to the `cells` stage after the scan (D3), so
+  the worker's lines carry the identity and threshold the stage compares (inference §10.2 D3). Pairs that do
+  not parse are not a refusal of the scan: it runs without counting, and `live_off` says why (D5). A later
+  change of the cells fields costs time only: the stage finds no line of its threshold and detects again.
+- **D3 One activity: the scan, the finish, then `cells`.** With counting on (not a dry run, the pairs
+  parsed), `PlatePage.run` reads the plan at the click (`_scan_plan_of(doc.provider("scan-plan"))`) and
+  starts one activity whose body, on the worker thread:
+  1. builds `LiveCells(self.run_doc.parent, plan, params).start()` and keeps it as the page's latest worker
+     (D5), with a generation one above the last;
+  2. runs the scan as today through `_run_plugin`, with `on_frame` a **`_FrameListeners`** of
+     `self._shown.put` and `live.put` (D6) instead of `self._shown.put`; the focus map is kept after it as
+     §25 D1 says;
+  3. in a `finally` around step 2, whatever the scan did: `self._begin_tool("cells", event)` (the strip and
+     a STOP now name the counting, not the scan: a STOP during the finish is not a scan stopped, `_work`'s
+     `_stopped_activity`), then `live.finish(timeout_s=LIVE_FINISH_TIMEOUT_S, stop=event)`;
+  4. only when the scan ended `done` and `event` is not set: `self._prepare("cells", pairs)` and
+     `self._run_plugin("cells", ...)` with the scan's preset. A refusal there (a `cells` checkpoint the page
+     will not start afresh over, a document that changed) is said, never raised.
+
+  `LIVE_FINISH_TIMEOUT_S = 120.0` (`controller.py`), **chosen**: the backlog holds at most 64 Prime 95B
+  frames, 54 s on the Ti2-E's CPU (§27.1); the bound covers a call held longer than `DETECT_TIMEOUT_S` until
+  #711 gives the served call a deadline. A frame it cuts off is detected by `cells`, so the bound costs no
+  cell. *No close() on `LiveCells`* (#635's deferred follow-up): the page owns the worker's whole life in
+  this one body, and step 3's `finally` is where its store is closed.
+- **D4 The outcome.** The activity's outcome is the scan's, then, when step 4 ran, a semicolon and the
+  `cells` outcome (a refusal included); when the scan was `done` and STOP ended the finish: `; the cells were not
+  counted to the end (STOP): run Count the cells on the Results screen`. A scan stopped or failed has its
+  outcome of today, and its record is what STOP leaves today (#716's second criterion): the worker's misses
+  are said by the counts (D5), and `cells` runs from the Results screen as it does today, reading the store.
+  Nothing else of the chain is run (`density`, `route` stay *Run all that are left*'s).
+- **D5 The counts, on the Scan screen.** `PageStatus` gains `live: LiveCount | None`, the latest worker's
+  snapshot read on the tick, and `live_off: str`, why the latest run of `scan` counted nothing (`""` when it
+  counted, or before any). `status()` takes the worker's reference under `_lock` and calls `snapshot()`
+  **outside it** (never one lock inside the other). The worker is kept after its activity, so its counts stay
+  under the scan; a later run of `scan` replaces it (counting) or drops it (not counting), and *Refresh*
+  (`clear_outcome()`, while no activity goes; never the view's `refresh()`, which the end of every run
+  calls) drops it (FM-244: the account goes with the record it counted). The Scan screen's `live_cells_text`
+  (a `TextPane` under the progress lines) says `live_cells_lines(live.snapshot, scanning=live.scanning,
+  finish_timeout_s=LIVE_FINISH_TIMEOUT_S)`, or `live_off`, or nothing (hidden). The lines (plain text,
+  FM-139; a model's message is data):
+  - by state: `starting`: `Cells as the scan goes: getting the model ready; <handed> frames wait in
+    memory.`; `running`: `Cells as the scan goes: <detected> of <handed> frames detected, <cells> cells so far
+    (<model> on <runs_on>, <s:.2f> s a frame).`, the parenthesis without its time before the first frame,
+    and absent while `model` is `None`; `stopped` and `failed`: the `running` line, then the snapshot's
+    `message` as its own line (#716's third criterion: the page says the detection stopped and why);
+    `finished`: `Cells as the scan goes: <detected> of <handed> frames detected, <cells> cells; the cells tool
+    detects the other <n>.` (`none is left for the cells tool` when `n` is 0), then the message of a worker
+    that had stopped or failed;
+  - while frames wait: during the scan `<waiting> frames waiting: the detector is behind the scan.`; after it
+    (`scanning` false, the state not `finished`) `The scan has ended: the <waiting> frames waiting are detected
+    now (at most <t:g> s); the cells tool detects any left after that.`;
+  - with misses: `Missed <m> frames: <count> <words>, ...; the cells tool detects them after the scan. The
+    first: <frame>, <message>.`, the kinds by count, most first, ties in `LiveMissKind`'s order, each in
+    `LIVE_MISS_WORDS` (§27.3);
+  - over `MAP_CELLS_UP_TO` cells: `The map shows the first <MAP_CELLS_UP_TO> cells found.`
+- **D6 One failing listener does not drop the other.** `_FrameListeners` (private, `controller.py`,
+  `__slots__`) holds the two bound methods; its `put` calls each in its own `try`; a listener that raises an
+  `Exception` is dropped for the rest of the run and logged once at WARNING by its text (FM-98), `a frame
+  listener failed (<Type>: <message>); it gets no more frames in this run`, and the other goes on. It is not
+  a method of the page, and neither listener holds the stand (FM-92). `take`, `clear` and `first_drop` stay
+  `_LatestShown`'s: only `on_frame` changes.
+- **D7 The cells on the map.** A layer of dots on `PlateMap`, above the fields and below the route and the
+  cross, one colour (`CELLS_COLOR`), no hover. **During and after a counting scan** the view streams
+  `PlatePage.live_cells_since(generation, index)` on the tick, the new cells only (FM-145: O(new), never a
+  rebuild), up to `MAP_CELLS_UP_TO = 20000` (**chosen**: 774 kB once, §27.1); a new generation clears the
+  layer first. These are the worker's cells, **not merged across fields** (inference §10.5). **When `cells`
+  is usable** and ended after the latest worker started (or there is none), the view's redraw replaces the
+  layer once with `PlatePage.map_cells()`: the cells file's merged cells, thinned to every `k`-th when there
+  are more than `MAP_CELLS_UP_TO` (`k = ceil(n / MAP_CELLS_UP_TO)`), read once per record by the page and
+  shared by every session (FM-151), never on a tick; the map's title gains `cells_title(n, k)` when
+  `k > 1`. A redraw that finds neither clears the layer. Each session keeps its own generation and index.
+- **D8 Nothing else changes.** The scan, its record, its checkpoint, `LiveCells`, the store and `cells` are
+  inference §10's. No command of `smc` counts while it scans (§10.7). The simple page of #733 takes the pure
+  parts (`live_cells_lines`, `MapCell`, `PlateMap.draw_cells`) and calls `PlatePage.run(..., count_cells=)`.
+
+### 27.3 Interface
+
+`smc/ui/guide.py` (pure; `LiveSnapshot` imported under `TYPE_CHECKING` only):
+
+```python
+COUNT_CELLS_LABEL = "Count the cells as the scan goes"
+COUNT_CELLS_DRY = "In a dry run the scan takes no frame: no cells are counted."
+COUNT_CELLS_UNPARSED = (
+    "Cells are not counted as the scan goes: the cells settings do not parse ({error})."
+)
+LIVE_MISS_WORDS: Mapping[str, str]  # one entry per LiveMissKind, below
+
+
+def count_cells_note(pairs: Sequence[str]) -> str:
+    """D1's line under the check: the pairs joined by spaces, or the tool's defaults."""
+
+
+def live_cells_lines(
+    live: LiveSnapshot, *, scanning: bool, finish_timeout_s: float
+) -> tuple[str, ...]:
+    """D5's lines, in the order D5 gives them."""
+```
+
+`LIVE_MISS_WORDS`: `unreachable` "the model server did not answer", `timeout` "a call timed out", `error` "the
+model failed", `identity` "the served model changed", `malformed` "the answer could not be read", `failed`
+"the detector failed", `label` "a class the model does not declare", `no-model` "no model", `stopped`
+"after the detection stopped", `full` "the detector was behind the scan", `store` "the store could not be
+written", `unfinished` "not reached when the scan ended". A test checks it has every `LiveMissKind`.
+
+`smc/ui/plate_drawing.py` (pure, standard library only):
+
+```python
+MAP_CELLS_UP_TO = 20000
+
+
+@dataclass(frozen=True, slots=True)
+class MapCell:
+    x_um: float
+    y_um: float
+
+
+def thin_cells(cells: Sequence[MapCell], up_to: int) -> tuple[tuple[MapCell, ...], int]:
+    """Every k-th cell, k = ceil(n / up_to) (1 when n <= up_to), and k."""
+
+
+def cells_title(total: int, every: int) -> str:
+    """'' when every is 1, else ', 1 in <every> of the <total> cells drawn'."""
+```
+
+`smc/ui/plate_map.py`:
+
+```python
+class PlateMap:
+    def draw_cells(self, cells: Sequence[MapCell], *, replace: bool = False) -> None:
+        """Replace the layer's data (replace) or stream the new cells onto it."""
+```
+
+`smc/ui/controller.py`:
+
+```python
+LIVE_FINISH_TIMEOUT_S = 120.0  # chosen, D3
+
+
+@dataclass(frozen=True, slots=True)
+class LiveCount:
+    """The latest counting worker of the page, as a tick reads it (D5)."""
+
+    generation: int  # 1 for the page's first counting scan, then one more for each
+    started_utc: datetime
+    scanning: bool  # the scan's stage has not ended yet
+    snapshot: LiveSnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class MapCells:
+    """The cells file's cells for the map, thinned (D7)."""
+
+    cells: tuple[MapCell, ...]
+    every: int
+    total: int
+    ended_utc: datetime  # the cells record's end
+```
+
+```python
+class PlatePage:
+    def run(
+        self,
+        plugin: str,
+        params: Sequence[str],
+        *,
+        resume: bool = False,
+        afresh: bool = False,
+        count_cells: Sequence[str] | None = None,
+    ) -> None:
+        """As today; with ``count_cells`` (the pairs of D2) a run of ``scan`` counts as it goes (D3).
+
+        Raises:
+            ValueError: ``count_cells`` for a plugin that is not ``scan``, as for
+                ``resume`` with ``afresh``: before anything is read or started.
+        """
+
+    def live_cells_since(
+        self, generation: int, index: int
+    ) -> tuple[tuple[Cell, ...], int]:
+        """``LiveCells.cells_since(index)`` of the worker of ``generation``; ``((), index)`` for another."""
+
+    def map_cells(self) -> MapCells | None:
+        """D7: ``None`` when ``cells`` is not usable; read once per record, for a redraw."""
+```
+
+`PageStatus` gains `live: LiveCount | None` and `live_off: str` (D5), with defaults that keep every test that
+builds one. `_run_plugin` and `_run_plugin_once` gain a keyword `on_frame: Callable[[ShownFrame], None] |
+None = None` (`self._shown.put` when `None`, as today). The view gains `count_cells_check`,
+`count_cells_note` and `live_cells_text`. The public names above are fixed; a private helper's name is the
+executor's.
+
+### 27.4 Docs
+
+`docs/ui/plate-page.md` gains *Cells as the scan goes*: the check, what the lines say, what happens at the
+end, that at the 40x on the stand's CPU about half the frames are left for `cells` (§27.1), and that STOP
+during the finish leaves `cells` to the Results screen. `docs/plugins/cells.md` says in one line that the
+page counts as the scan goes.
+
+### 27.5 Tests and failure modes
+
+- `tests/unit/test_ui_guide.py`: `live_cells_lines` in each state, while waiting during and after the scan,
+  with misses of several kinds (the order, the first named), over `MAP_CELLS_UP_TO`; `count_cells_note`
+  with and without pairs; `LIVE_MISS_WORDS` has every `LiveMissKind`.
+- `tests/unit/test_plate_drawing.py`: `thin_cells` at, under and over the bound; `cells_title`.
+- `tests/unit/test_plate_map.py`: `draw_cells` replaces and streams; the layer's place among the renderers;
+  the module still imports nothing of `smc` but `plate_drawing`.
+- `tests/unit/test_plate_page_run_frames.py`: `_FrameListeners` drops a failing listener only, logs once,
+  and the other gets every frame; neither member is a method of the page.
+- `tests/test_plate_page_live_cells_demo.py` (new, `demo-sample` not in dry run, the scan started by the
+  view's handler, `button.clicks += 1`, ticks between joins; the model replaced through
+  `plugin_mod.load_model` where a test needs one that fails or waits, as `tests/test_cells_live_demo.py`
+  does): the cells record of a counting scan equals that of `cells` run again with the store removed (all
+  but `file`, the lines and the times) and the stage called no detector; `live_cells_text` said detected
+  frames while the scan was running; STOP during the scan leaves the record of today, the misses named, no
+  `cells` record, and `cells` run afterwards is `done`; STOP during the finish (a detector held on an event)
+  leaves the scan `done`, the misses `unfinished` with `: stopped`, no `cells` record, the D4 outcome, and
+  `cells` afterwards `done`; a detector that raises `ServedError("unreachable", ...)` on its first three
+  calls leaves the scan `done`, the lines say the stop and its message, and `cells` after it is `done`; a
+  dry-run page counts nothing (`live_off` is `COUNT_CELLS_DRY`, no `cells/live`); pairs that do not parse
+  scan without counting and say `COUNT_CELLS_UNPARSED`; the map's layer gets the worker's cells, then the
+  file's after `cells`.
+
+**Failure modes**: FM-44 (threads meet on events, every wait bounded), FM-70 (no lock held across the
+worker's), FM-92 (the listeners hold no page), FM-98 (a listener's failure kept by its text), FM-139 (the
+model's messages are plain text), FM-145 (the tick streams new cells only; the file is read on a redraw),
+FM-151 (one worker, one file read, every session draws them), FM-161 (the demo test drives the handlers),
+FM-182 (the dry-run page and the stand's page walked both), FM-226 (STOP between the scan and `cells` is
+looked at), FM-244 (the counts go with *Refresh* and the next scan).
+
+### 27.6 `/ui-check`
+
+The `scanned` state is a dry run: it reads the check disabled and the line `COUNT_CELLS_DRY` under *Start the
+scan*, and `summary.txt` says `count cells:` with both, and whether *Start the scan* is still wholly inside
+the 800 px page. A counting scan in motion is the skill's one-off session served without `--dry-run`, which
+the develop session runs once and photographs mid-scan and after `cells` (the Report gives the PNGs' lines).
+
+### 27.7 What this does not do
+
+- It does not make the worker keep up (#686, a GPU), nor change what it drops when it falls behind (`full`,
+  inference §10.2 D2).
+- It does not run `density`, `route` or the export after `cells`, nor count during any tool but `scan`.
+- It does not colour the dots by class, give them a hover, or show a field's live cells in the image view.
+- It does not add a command that counts as it scans, nor remove old stores.
+
+**Not verified (for the owner)**: a counting scan at the Ti2-E from the page, with the trained model on the
+stand's CPU and then served: the counts and the misses `full` at the 40x, the backlog's finish and its time,
+the dots on the map in a browser over RDP, and the scan's duration with and without the check.
+
+## 28. The recipe from the plate to the NIS list, run from the bench (#772)
+
+Fixed by #772's plan (design session with the owner, 2026-12-04). ADR-0012 (#769) decides a guided
+recipe, "data in a pure module, tested without a browser and run end to end on the demo stand", and the
+brief of #733 (form B) builds it first as a **skeleton**: today's plugins, chained in the order session 7
+proved (#737), run from one temporary *Run the recipe* button on the bench, and recording its own timeline
+so that the Ti2-E's next visit takes the **baseline** that #773 to #779 are measured against. The tool's
+page (#782) replaces the button; the stand session (#780) takes `run_recipe` out of `PlatePage` with the
+rest. This section fixes the recipe's shape, the first recipe, its timeline in the run document, the
+profile's `[recipe]` section and the controller's entry point. It changes no plugin.
+
+### 28.1 What is known (2026-12-04, planning #772)
+
+On `main` `16dfa78` (#773 and #776 merged), read in the code and measured with the main `.venv` on the
+worktree's `src`:
+
+- **The demo-sample stand's turret** reads `Nikon 40X Plan Fluor ELWD`, `Nikon 10X S Fluor`, `Objective-2`,
+  `Nikon 20X Plan Fluor ELWD`, `Objective-4`, `Objective-5`, with the 10X in place; `Profile.demo()` the same.
+  Its plate is `96-well`, centred on the stage origin, which is `[holder] plate_centre_xy_um`.
+- **What each step of session 7 needs from the operator today** (the plugins' own `Params`):
+  `camera-calibration` measures where the stage stands, or reuses: `from_kept=true` (m3 §30) reads the
+  stand's kept calibration of the objective in place, checks it on the plate with two probes and a return,
+  and refuses with one next action (`an expert runs camera-calibration there, on a field with cells`) when
+  none is kept, it is too old or the check fails; a measurement that succeeds is kept. `plate-walls` takes
+  2 to 6 `refs` (a well and a stage XY each); session 7 recorded them at the holder's estimates without
+  centring (registered centres 110 to 190 µm away), and `holder_estimate(plate, centre, orientation)`
+  (`slots/plate.py`) gives those XY. `scan-plan` needs `wells`. Nothing else asks for a choice.
+- **What smc cannot do for the operator yet**: focus at the 10× on a plate just put down, and find the 40×'s
+  plane of cells (23 to 130 µm under the 10×'s focus, m3 §29.1; the turn lands about 47 µm under it, m2 §15).
+  `focus-on-cells` sweeps ±10 µm. These are #777's (and the registration's, #775).
+- **The page's pieces the recipe reuses**: `run_chain` holds one activity across tools and looks at STOP
+  between them (§17.11.2), but passes no `count_cells`, `resume` or `doc_path`; `_count_as_it_scans` is the
+  counting scan's body (§27); `_calibrate_into` runs `camera-calibration` into
+  `calibrations/position-<n>.json`, but sends `CALIBRATE_FIELDS` only (`step_um`, `settle_ms`: a
+  `from_kept` would be dropped) and `calibrate_wait` refuses it in a dry run; `objective()` builds
+  `turn_ceiling` and calls `drive.set_objective(..., confirm=, ceiling=)` (m2 §15.7); `_goto_params(well,
+  side)` is what a click on the map sends `goto-well`. Live is an activity: a run is refused while it goes
+  and it is never ended for one (§5.2).
+- **A dry run**: `plate-walls` refuses it; `plate-registration` from `refs` is the same computation in a dry
+  run; a dry-run scan writes no frame, so `cells` refuses it (the page's next steps end at the scan, #310).
+  `from_kept=true` in a dry run reads the kept calibration and skips the check (m3 §30.5 step 4).
+- **The run document** is `extra="forbid"` with no free section; `StageRecord.preset` was added without a
+  schema bump by leaving it out of the dump when unset. `write_stage` re-reads the file and copies it with
+  its stages replaced, so a declared top-level field survives it. `parse_params` refuses a key given twice.
+- **The texts' length.** With the Ti2-E's labels the longest ask (the first) is 188 characters with its
+  `Run the recipe: ` prefix.
+
+### 28.2 Decisions
+
+- **D1. The recipe is a module of `smc.recipes`, of one shape.** `smc.recipes.shape` holds the shape (28.3);
+  `smc.recipes.plate_to_nis` the first recipe, `PLATE_TO_NIS`. Both are pure: they import `smc.run`,
+  `smc.plugins.slots` and `useq`, never `smc.hardware`'s backends, `smc.ui` or Panel. A step is its key,
+  its title, its actions, the check that closes it and what it reuses. An action is one of five: `Connect`,
+  `Ask` (the operator acts), `GoTo` (to the first well clicked, as a click on the map), `Turn` (to the
+  recipe's registration or scan objective) and `Run` (a plugin, with its pairs). A second recipe is a second
+  module of the same shape (ADR-0012); nothing here reads a recipe from a file.
+- **D2. The first recipe is session 7's chain, with three stops** (the owner, 2026-12-04): the plate on the
+  stage and the wells clicked; the focus by eye at the 10×; the focus by eye at the 40×. After the third, it
+  runs to the NIS file without stopping. Each stop is counted in the timeline; #775 and #777 remove the
+  focus stops by making their steps good.
+- **D3. The wells clicked are the wells scanned and the registration's references** (the owner, 2026-12-04).
+  `plate-walls` gets the first six wells of the page's selection, in click order, at the holder's
+  estimates; one well clicked gets the reachable far corner farthest from it as a second reference. #775
+  replaces this with smc's own choice in a real run (m3 §33: `plate-walls` with no `refs` chooses
+  the wells, and the wells clicked are the wells scanned only); a dry run keeps this rule.
+- **D4. The calibrations are the stand's kept ones** (`from_kept=true`, m3 §30.6), at both objectives: the
+  10×'s into the run document, the 40×'s into the objective's own document (`calibrations/position-<n>.json`,
+  §18.6), where `scan-plan` finds it. One missing, too old or failing its check stops the recipe with the
+  plugin's own words, which name the expert.
+- **D5. The two objectives are the stand's, in its profile**: `[recipe] register_objective` and
+  `scan_objective` (the owner, 2026-12-04). A profile that names neither cannot run the recipe; the first
+  step says so. The first ask names both turns, and the operator's answer to it is the confirmation of both
+  (`confirm=True` at the `Turn`, FM-14): the call site that reads as deliberate is the recipe's.
+- **D6. Progress is the timeline's, and a run resumes where it stopped.** `Run the recipe` starts at the
+  first step that has not ended `done`. A step that ended otherwise is run again from its first action that
+  is not an `Ask`: the answers it was given stand (the plate is on, the focus was made). A `scan` left
+  `stopped` or `failed` with a reachable checkpoint is resumed (`resume=True`), as *Continue the scan* does.
+  A step's check is read once, at its end, on facts read then; a step that ended `done` is not checked again
+  (a change made on the bench since is the expert's; the plugins' own checks still refuse what is stale).
+- **D7. An ask ends the activity.** The recipe writes the ask, sets the outcome to it and lets the stand go,
+  so that the operator can use Live, the Z buttons and the map. The next *Run the recipe* writes the answer
+  with the **click's** time, then goes on. Live is not ended for it (§5.2): the ask says to end it.
+- **D8. One activity from the click to the next ask or the end**, as a chain: the worker names the action
+  going (the strip, STOP), STOP is looked at before every action, and a STOP inside one ends that action
+  `stopped`. A failed or refused action ends its step and the recipe, with the action's own outcome.
+- **D9. A dry run runs what a dry run can**: the registration is `plate-registration` from the same `refs`
+  (the holder's estimate, measured by nothing, as its own line says), the scan counts no cells, and the
+  recipe ends after the scan with a line that says why. Its calibrations are the kept ones, unchecked.
+- **D10. The timeline is a section of the run document**, `RunDocument.recipe`, left out of the file when
+  there is none, so that a run document without a recipe is byte-identical and `SCHEMA_VERSION` stays 1
+  (`StageRecord.preset`'s rule). An older smc refuses a document that holds one (`extra="forbid"`), which is
+  the version's purpose. Only the recipe's worker writes it, between plugin runs, through
+  `append_recipe_event`, which re-reads the document as `write_stage` does.
+- **D11. The button is temporary and in the sticky header**, beside the strip, so that it and its line stay
+  on screen whichever guided screen or the expert view the operator is on (the plate is chosen on the Plate
+  screen, the wells on the map, the focus with the drive bar). #782 removes it.
+
+### 28.3 Interface
+
+`smc/recipes/shape.py` (pure):
+
+```python
+ObjectiveRole = Literal["register", "scan"]
+RecipeEnd = Literal["done", "failed", "stopped", "refused"]
+
+
+@dataclass(frozen=True, slots=True)
+class RecipeFacts:
+    connected: bool
+    dry_run: bool
+    document: RunDocument
+    plate: str | None  # the page's plate once chosen, else None
+    orientation: PlateOrientation
+    wells: tuple[str, ...]  # the page's selection, in click order
+    holder_centre_um: tuple[float, float] | None
+    # guide.suggested_centres(...) of the page's plate
+    reachable_corners: tuple[str, ...]
+    objective: str | None  # the turret, read once for these facts
+    register_objective: str | None
+    scan_objective: str | None
+    # None: the scan objective's document is usable
+    scan_calibration_problem: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class Connect: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Ask:
+    key: str
+    text: Callable[[RecipeFacts], str]
+
+
+@dataclass(frozen=True, slots=True)
+class GoTo: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Turn:
+    to: ObjectiveRole
+
+
+@dataclass(frozen=True, slots=True)
+class Run:
+    plugin: str
+    pairs: Callable[[RecipeFacts], tuple[str, ...] | str] = no_pairs  # a str refuses
+    into: Literal["run-doc", "objective-doc"] = "run-doc"
+    count_cells: bool = False
+    in_dry_run: str | None = None  # the plugin run instead in a dry run
+
+
+Action = Connect | Ask | GoTo | Turn | Run
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    key: str
+    title: Callable[[RecipeFacts], str]
+    actions: tuple[Action, ...]
+    closed: Callable[[RecipeFacts], str | None]  # None: closed; a text: why not
+    reuses: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Recipe:
+    name: str
+    version: int
+    title: str
+    steps: tuple[Step, ...]
+    dry_run_ends_after: str | None = None  # a step key
+
+
+@dataclass(frozen=True, slots=True)
+class Position:
+    step: int
+    action: int
+
+
+@dataclass(frozen=True, slots=True)
+class StepTime:
+    step: str
+    minutes: float  # its started-to-ended intervals, summed
+    operator_minutes: float  # its asked-to-answered intervals, summed
+    ends: tuple[RecipeEnd, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class TimelineSummary:
+    steps: tuple[StepTime, ...]
+    # the first event to the last step's "ended done"; None before
+    total_minutes: float | None
+    operator_actions: int  # the "answered" events
+
+
+def action_name(action: Action) -> str: ...
+def merge_pairs(*layers: Sequence[str]) -> list[str]: ...
+def next_position(
+    recipe: Recipe, timeline: RecipeTimeline | None
+) -> Position | None: ...
+def pending_ask(recipe: Recipe, timeline: RecipeTimeline | None) -> Ask | None: ...
+def timeline_summary(timeline: RecipeTimeline) -> TimelineSummary: ...
+```
+
+- **`action_name`**: `connect`, `ask <key>`, `goto-well`, `turn <role>`, the plugin's name. It is what the
+  timeline's `action` holds and what the strip names.
+- **`merge_pairs`**: the layers in order; an item whose key (its text before the first `=`) a later layer
+  gives is dropped; the order of what is kept is kept. A malformed item passes as it is (`parse_params` names
+  it).
+- **`next_position`**: `None` when every step has an `ended` event with `how="done"` and no action. Else the
+  first such step, and in it the first action that is not done, where an `Ask` is done once the step's
+  history holds an `answered` for its key, and any other action is done when an `ended`, `done` for it
+  follows the step's latest `started`. A recipe or version other than the timeline's is the caller's
+  refusal, not this function's.
+- **`pending_ask`**: the `Ask` at `next_position` when the timeline's last event is its `asked`; else `None`.
+- **`timeline_summary`**: minutes from the stamps; an interval with no end is not counted.
+
+`smc/recipes/plate_to_nis.py` (pure): `PLATE_TO_NIS = Recipe("plate-to-nis", 1, "From the plate to the NIS
+list", steps, dry_run_ends_after="scan")`, the asks' texts as constants, and
+`registration_refs(facts) -> tuple[WellRef, ...] | str`. `<register>`, `<scan>` are the profile's labels,
+`<well>` the first well clicked.
+
+| # | key | title | actions | closed when |
+|---|---|---|---|---|
+| 1 | `stand` | The stand | `Connect` | connected; both `[recipe]` objectives named and among the turret's labels (`the profile names no [recipe] objectives: an expert adds register_objective and scan_objective`) |
+| 2 | `plate-on` | The plate and the wells | `Ask("plate-on")` | a plate chosen (`choose the plate on the Plate screen`); a well clicked (`click the wells to scan on the map`) |
+| 3 | `register-objective` | `<register>` in place | `Turn("register")` | the turret reads `<register>` |
+| 4 | `focus-register` | The focus at `<register>` | `GoTo`, `Ask("focus-register")` | always |
+| 5 | `calibrate-register` | The camera at `<register>` | `Run("camera-calibration", from_kept=true)` | the run document's `camera-calibration` is usable and of `<register>` |
+| 6 | `register` | The plate registered | `Run("plate-walls", plate, orientation, refs; in_dry_run="plate-registration")` | the `plate` slot is usable |
+| 7 | `scan-objective` | `<scan>` in place | `Turn("scan")` | the turret reads `<scan>` |
+| 8 | `focus-scan` | The focus at `<scan>` | `GoTo`, `Ask("focus-scan")` | always |
+| 9 | `calibrate-scan` | The camera at `<scan>` | `Run("camera-calibration", from_kept=true, into="objective-doc")` | `scan_calibration_problem` is `None` |
+| 10 | `lay-out` | The fields | `Run("scan-plan", wells, objective=<scan>)` | `scan-plan` usable |
+| 11 | `scan` | The scan, the cells counted as it goes | `Run("scan", count_cells=True)` | `scan` usable, and `cells` usable unless a dry run |
+| 12 | `results` | The density, the route and the report | `Run("density")`, `Run("route")`, `Run("report")` | `report` usable |
+| 13 | `export` | The list for NIS-Elements | `Run("nis-export")` | `nis-export` usable |
+
+"Usable" is `RunDocument.unusable(slot, profile=, dry_run=) is None`. The asks (each under 200 characters
+with `Run the recipe: ` and the Ti2-E's labels):
+
+- `plate-on`: `Choose the plate, put it on the stage with A1 at the back left and click the wells to scan; the
+  recipe then turns to <register> and later to <scan>.`
+- `focus-register`: `Focus on the cells in <well> at <register> with Live and the Z buttons, end Live, then
+  press Run the recipe.`
+- `focus-scan`: `At <scan>, focus up from below to the first sharp plane of cells in <well>, end Live, then
+  press Run the recipe.`
+
+`registration_refs`: the plate's wells at `holder_estimate(plate, holder_centre_um, orientation)`; the first
+six of `wells`; with one well, the well of `reachable_corners` whose estimated centre is farthest from it,
+when it is another well. Its refusals: `the profile has no [holder] plate_centre_xy_um: an expert registers
+the plate on the bench`; `choose the plate on the Plate screen`. The pairs are `plate=`, `orientation=` and
+`refs=` as the page's `_walls_pairs` dumps them.
+
+`smc/run/document.py`:
+
+```python
+class RecipeEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    utc: AwareDatetime
+    kind: Literal["started", "ended", "asked", "answered"]
+    step: str = Field(min_length=1)
+    action: str | None = None  # None: the step itself
+    # set on "ended" only
+    how: Literal["done", "failed", "stopped", "refused"] | None = None
+    text: str = ""  # the ask, or the end's outcome; one line, at most 600 characters
+
+
+class RecipeTimeline(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    recipe: str = Field(min_length=1)
+    version: int = Field(ge=1)
+    events: tuple[RecipeEvent, ...] = ()
+
+
+class RunDocument(BaseModel):
+    ...
+    recipe: RecipeTimeline | None = None  # left out of the dump when None
+
+
+def append_recipe_event(
+    path: Path, *, recipe: str, version: int, event: RecipeEvent
+) -> RunDocument: ...
+```
+
+- A `how` on another kind than `ended`, or none on `ended`, is a `ValidationError`; so is a naive `utc`
+  (FM-125). `text` is cut to 600 characters with `…` by the writer, never refused.
+- `append_recipe_event` loads the document (`load_or_new`), refuses a timeline of another recipe or version
+  with `RunDocumentError(path, "this run document holds the timeline of <recipe> v<version>")`, appends, and
+  writes as `write_stage` does (atomically, FM-38). It returns what it wrote.
+- `smc.data.scrub.scrub_document` walks `recipe.events[*].text` too, with the pointers
+  `/recipe/events/<i>/text` after the stages'.
+
+`smc/hardware/profile.py`: `RecipeSection(_Section)` with `register_objective: str | None = None` and
+`scan_objective: str | None = None`, both or neither, not blank, not the same; `Profile.recipe`.
+`profiles/nikon-ti2.toml`: `2-Plan Fluor 10x` and `3-Plan Apo LmbdD0.25 40x`, the labels of session 7.
+`profiles/demo-sample.toml`: `Nikon 10X S Fluor` and `Nikon 40X Plan Fluor ELWD`.
+
+`smc/ui/controller.py` (`PlatePage`):
+
+```python
+RUN_THE_RECIPE = "Run the recipe"  # in guide.py, beside RUN_ALL_LABEL
+
+
+@dataclass(frozen=True, slots=True)
+class RecipeLine:
+    recipe: str
+    step: int  # 1-based
+    steps: int
+    title: str
+    text: str  # what the line under the button says
+    asking: bool
+
+
+class PlatePage:
+    def run_recipe(self, recipe: Recipe = PLATE_TO_NIS) -> None: ...
+```
+
+- **`PageStatus.recipe: RecipeLine | None = None`** (last field), published by the worker under `_lock` at
+  each event and kept after the activity ends, so that every tab draws it (FM-151).
+- **`run_recipe`** stamps the click (`datetime.now(timezone.utc)`), calls `_refuse_if_busy` (Live included:
+  `live is running`), reads the preset once, and starts one activity whose worker:
+  1. reads the document; a timeline of another recipe or version is the outcome, and nothing is written.
+     `next_position` `None`: `Run the recipe: done: <the nis-export file>; a new plate needs a new run
+     document`. In a dry run, a position after `dry_run_ends_after`: D9's line.
+  2. With a `pending_ask`, writes its `answered` stamped at the click.
+  3. For each step from the position: `started`, unless the step's last event of its own (no `action`) is
+     a `started` with no `ended` after it (the recipe waited at its ask, or the process ended inside it):
+     then it resumes inside the step. Then each action left:
+     STOP looked at first; `started`; the action on this worker; `ended` with its `how` and outcome.
+     - `Connect` is the body `connect()` starts, when the stand is closed; done when it is open.
+     - `Ask`: `asked` with its text, the outcome `Run the recipe: <text>`, and the activity ends.
+     - `GoTo`: `_goto_params(facts.wells[0], "centre")`, then `_prepare` and `_run_plugin` of `goto-well`.
+     - `Turn`: done with `already in place` when the turret reads the label; else the body `objective()`
+       runs, with `turn_ceiling` and `confirm=True` (D5).
+     - `Run`: `merge_pairs(<[suggest.<plugin>] pairs>, <the preset's pairs for it>, <the action's pairs>)`,
+       `_prepare` (a `str` is `refused`), then `_run_plugin`, or for `scan` with `count_cells` and not a dry
+       run the body of `_count_as_it_scans` with the merged `cells` pairs, or for `into="objective-doc"`
+       the body of `_calibrate_into` with every pair (not `CALIBRATE_FIELDS`) and in a dry run too (a reuse
+       moves nothing). A `scan` resumes as D6 says.
+  4. At the step's end, its `closed` on facts read now: `None` writes `ended`, `done`; a text writes `ended`,
+     `failed` with it.
+- **Outcomes** (the strip's): `Run the recipe: <ask>`; `Run the recipe stopped at <title>: <outcome>`;
+  `Run the recipe stopped before <action>: STOP was pressed`; `Run the recipe: done in <m:.1f> min, <n>
+  operator actions: <file>`; D9's `Run the recipe: a dry run ends after the scan: it takes no frame, so the
+  cells, the route and the list need the stand`; anything the recipe's own code raises is `Run the recipe:
+  <Type>: <message>`, its text and never the exception (FM-98). `_lock` is never held across a run, a write
+  or a device call (FM-70).
+
+`smc/ui/plate_page.py`: `recipe_button` (`RUN_THE_RECIPE`) and `recipe_text` in a row of `self.header`
+after `strip`; the click is `self._try(self.page.run_recipe)` then `tick()`; the button is disabled while an
+activity goes and its handler still refuses (FM-169); `tick` draws `status.recipe.text`.
+
+`scripts/dev/recipe_times.py <run.json>`: `timeline_summary` as a table (step, minutes, operator minutes,
+ends), the total and the count of operator actions: what the hardware session reports (ADR-0012 *The time
+budget*). Under the `map` and `scan` rows it prints the scan's `timing_line()` (m3 §31.5, #815).
+
+### 28.4 Docs
+
+`docs/ui/plate-page.md` gains *Run the recipe*: what it runs, its three stops and what to do at each, that a
+failure names its next action and a second click resumes from that step, the dry run's end, the kept
+calibrations it needs (an expert keeps them on the bench), `[recipe]` in the profile, and `recipe_times.py`.
+`docs/architecture.md` names `smc.recipes` in one line.
+
+### 28.5 Tests and failure modes
+
+- `tests/unit/test_recipe_shape.py`: `merge_pairs`; `next_position` on no timeline, an ask pending, an
+  answered ask, a failed step (restarts at its first action that is not an ask), all done; `pending_ask`;
+  `timeline_summary` on stamps written by hand.
+- `tests/unit/test_recipe_plate_to_nis.py`: the thirteen keys in order; `registration_refs` with two wells,
+  one well (the farthest reachable corner), seven (six), no holder, no plate; each `closed`; the asks under
+  200 characters with the Ti2-E's labels; the module imports nothing of `smc.ui`, `smc.hardware`'s backends
+  or Panel.
+- `tests/unit/test_run_document.py`: a document without a timeline dumps byte-identical; a timeline round
+  trip; `write_stage` keeps it; another recipe refused; `how` rules; a naive stamp refused.
+- `tests/unit/test_profile_recipe.py`: `[recipe]` loads; one without the other, blank or equal refused; the
+  Ti2-E's and demo-sample's load.
+- The scrub's test module: the timeline's texts are walked.
+- `tests/unit/test_plate_page_recipe.py` (FakeCore, stub plugins, as `test_plate_page_run_chain.py`): an
+  ask ends the activity and its answer carries the click's stamp; STOP between actions; a refusal and a
+  failure stop the recipe with the action's outcome and the next click resumes at that step without
+  re-asking; Live refuses the click; a timeline of another recipe refused; `PageStatus.recipe` published.
+- `tests/unit/test_plate_page_recipe_view.py`: the button calls `run_recipe`, is disabled while busy, and the
+  line draws `status.recipe` (`handler_failures`).
+- `tests/test_recipe_demo.py` (`demo-sample`, not in dry run, both calibrations kept first by measuring
+  them): from Connect to the NIS file with three answers, the XML decoded; thirteen steps `done`; the
+  summary counts three operator actions. The 40×'s kept file taken away: the recipe stops at
+  `calibrate-scan` with the plugin's words; put back, the next click resumes there and `plate-walls` has
+  one record. The dry-run twin ends after the scan with D9's line.
+
+**Failure modes**: FM-14 (the turns confirmed by the first ask), FM-38 (the timeline written atomically),
+FM-64 (a halt during a step is not a refusal: the plugin's), FM-70, FM-98, FM-125, FM-151, FM-169, FM-172
+(a click never discards a scan: a stopped scan resumes), FM-205 (the asks' length), FM-236 (the recipe runs
+no `ok` tool again).
+
+### 28.6 `/ui-check`
+
+The header has one row more on every state; the skill's states are unchanged. The tool's states are #782's.
+
+### 28.7 What this does not do
+
+- It does not choose the wells for the registration (#775), find a field for the calibration (#774), focus
+  at either objective (#777), lay the fields in a ring (#779) or scan several wells in focus (#777).
+- It does not start a new run document for the next plate, nor go back to redo a step (#782).
+- It does not offer the recipe as a command: the plate on the stage needs the operator (ADR-0012).
+
+**Not verified (for the owner)**: the recipe at the Ti2-E, the baseline: one whole well at the 40×, from the
+plate on the stage to the list loaded in NIS, `recipe_times.py` on its run document.
+
+### 28.8 Several wells at the scan objective in one scan, each in its own focus (#777)
+
+Fixed by #777's plan (design session with the owner, 2026-12-04). Version 1 of the recipe scans every well
+clicked at the 40× at the Z of the operator's focus in the first one: the bottom differs by up to 31 µm
+between the wells of one plate (m3 §29.1), and the 40×'s depth of field is about 1 µm, so only the first well
+is in focus. Version 2 takes a **focus map** at the registration's objective with the autofocus locked, and
+scans the 40× with `cell_focus=map` (m3 §21.12): each well's Z is the map's plus that well's anchor, which
+smc measures by sweeps near the well's centre. The operator still focuses the 40× once, in the first well
+clicked (the start anchor, m3 §21.12 D18); #760 removes that stop once the stand's stacks say how to find
+the first sharp plane from below. One scan covers the wells, so one `cells`, one `route` and one `nis-export`
+give one list over all of them, as they already do for one scan of several wells (read in the code: `route`
+takes each stop's Z from the nearest frame of its own well, `nis-export` writes each stop's own Z).
+
+#### 28.8.1 What is known (2026-12-04, planning #777)
+
+On `main` `6b3f00c`, read in the code and measured with the main `.venv` on this branch's `src`:
+
+- **The 40× at the Ti2-E has no lock** (#539, #621): a 40× scan runs with the autofocus off. Without a lock
+  and without `cell_focus`, `scan` takes every frame at the Z read when it started; with `per-well` or
+  `per-field`, every sweep of every well is centred on that one Z (m3 §21.2 D2), at most 50 µm wide.
+- **The 10× locks**, and a 10× scan under the lock relocks at each well (m3 §8, #416): session 6's
+  `run-10x.json` holds 436 frames of four wells, all `locked`, taken in 268 s (0.61 s a field, about 67 s a
+  24-well well at the 10×). Its map met B4's 40× sweeps within 0.87 µm (m3 §21.12.1).
+- **The 40× − 10× difference** was −23 to −130 µm across visits and moved by 48 µm between two wells of one
+  plate (m3 §21.12.1, §29.1): it is measured in each well (the anchor), never carried (FM-207).
+- **The page keeps the map by itself** (§25 D1): a `done` scan of the page's own document with locked frames
+  is copied to `run.focus-map.json` beside it (`focus_map_file`), and a `map` scan with no `focus_map` is
+  given that file before its pairs are parsed (§25 D3, `_with_kept_focus_map` in `_prepare`). The recipe's
+  `Run` goes through `_prepare` and `_run_plugin`, so both happen for the recipe's runs as they are.
+  `kept_focus_map()` reads the copy and returns its plan's wells and objective, or a `problem`.
+- **The layer engages only at an offset it has seen locked** with the objective in place since the
+  `Microscope` was opened (m2 §12.2 D1): the first lock of a session is the operator's (the floor's procedure
+  of m2 §12.10, or the stand's own). After it, `drive.engage_autofocus` locks again at that offset.
+- **The demo-sample stand, measured**: the autofocus is off at Connect; `drive.engage_autofocus` reads back
+  `reached=True`, `autofocus locked`, Z unchanged; a turn to the 40× switches it off (the layer's turret
+  says so in the log) and it reads `engaged False`; back at the 10×, an engage locks again. Its sample is
+  sharp at Z = 0 at every objective, and `Profile.demo()`/`demo-sample.toml` name no `[focus_plane]`.
+- **`_made_by_step`** takes a record for a step's own only when it started after the step's first
+  `started`: the map step's `scan-plan` and `scan` are never taken for the 40× steps' (read in the code).
+- **`goto-well` switches the autofocus off** before every move (m3 §5.6): a `GoTo` after a lock unlocks.
+
+#### 28.8.2 Decisions
+
+- **D12. Version 2 of `PLATE_TO_NIS`**: two steps after `register`, and the scan's pairs.
+  - `lock-register`, *The autofocus at `<register>`*: `GoTo`, then **`Engage`**, a sixth action: the layer's
+    engage at the offset the operator locked at `focus-register` (`drive.engage_autofocus`). `plate-walls`
+    switches the autofocus off for the walls (m3 §5.7, FM-223) and leaves it off; this step locks it again
+    in the first well, with no operator action. Closed when the autofocus reads locked (a dry run: always).
+  - `map`, *The focus map at `<register>`*: `Run("scan-plan", wells=<clicked>, objective=<register>)`,
+    `Run("scan", autofocus=required)`. It does not count cells. The page keeps the scan as the map (§25 D1).
+    Closed when the kept map is readable and its plan's objective is `<register>` (a dry run: when `scan`
+    is usable).
+  - `scan`: `Run("scan", ("cell_focus=map", "autofocus=off"), count_cells=True)`. The page gives it
+    `focus_map=<the kept file>` (§25 D3). `autofocus=off` makes the scan refuse an autofocus left on, in the
+    scan's own words, rather than `map`'s D21 refusal after its checks.
+  - `ASK_FOCUS_REGISTER` asks for the lock: `Focus on the cells in <well> at <register> with Live and the Z
+    buttons, lock the autofocus there, end Live, then press Run the recipe.` `ASK_FOCUS_SCAN` says the
+    others are smc's: `At <scan>, focus up from below to the first sharp plane of cells in <well>, end Live,
+    then press Run the recipe; smc focuses the other wells.` Both under 200 characters with the `Run the
+    recipe: ` prefix and the Ti2-E's labels (FM-205), which a test checks.
+  - The operator's actions stay three; what changes is that the third is made in one well, not one a well.
+  - Not chosen: *the operator locks after the registration* (an `Ask` in `lock-register`): a fourth action
+    for a lock the layer can make again (the owner, 2026-12-04: the operator locks at the 10×'s stop).
+  - Not chosen: *the lock's check closing `focus-register`*: a step restarts from its first action that is
+    not an `Ask` (D6), which is its `GoTo`, and `goto-well` switches the autofocus off: the check would fail
+    again at every click.
+  - Not chosen: *a wide sweep in each well with no map*: the difference spans more than 100 µm (28.8.1), a
+    sweep at most 100 µm, and the plane above the glass lies within reach (m3 §29.1).
+  - Not chosen now: *the 40× fields chosen by the cells found in the map's 10× frames* (m3 §28, the
+    `low-mag-survey` selector): the map's document is that survey, so it is the next round's (#785), once the
+    baseline of a whole well at the 40× is measured.
+- **D13. `Engage` fails with one next action and the layer's words.** A lock that is refused (no offset seen
+  at `<register>`: the operator did not lock, or the stand was connected again since) or that does not lock
+  (`reached=False`) ends the step `failed`: `autofocus engage: lock the autofocus on the cells in <well>
+  at <register> by hand, then press Run the recipe; the stand said: <the drive's text>`. The next click runs
+  the step again from its `GoTo` (D6), then engages at the offset the operator's lock made seen. A halt
+  passes as at a `Turn` (FM-64); a `HardwareError` is `failed` with its text. In a dry run the engage is the
+  drive's commanded outcome. **The one thing to do goes first** (#813): the timeline cuts an event's text at
+  its end (600 characters, §28.3) and the Ti2-E's refusal of an engage at an unseen offset is about 598
+  characters, so with the thing to do after it the cut kept the refusal and lost the thing to do; first, the
+  cut drops the end of the stand's words, and the strip, which is not cut, loses nothing. Not chosen: *a
+  higher cut for an `ended` event* (a second bound beside the page's card bound of §2.4), and *the refusal's
+  first sentence only* (it drops the layer's own advice from the strip, and splits free text on a full stop).
+- **D14. A dry run ends after the map** (`dry_run_ends_after="map"`): a dry-run scan writes no frame, so no
+  map is kept and the 40× scan's `map` would refuse. D9's line becomes `Run the recipe: a dry run ends after
+  the focus map: it takes no frame, so the map, the 40x scan, the cells, the route and the list need the
+  stand`, with `<scan>`'s label in place of `the 40x`.
+- **D15. A timeline of version 1 is another recipe's** (§28.3 step 1's rule): a run document whose recipe
+  stopped in version 1 is finished on the bench, or the recipe starts again in a new run document.
+
+#### 28.8.3 Interface
+
+`smc/recipes/shape.py`:
+
+```python
+@dataclass(frozen=True, slots=True)
+class Engage:
+    """Lock the autofocus again at the offset the operator's lock made seen (m5 §28.8 D12)."""
+
+
+Action: TypeAlias = Connect | Ask | GoTo | Turn | Engage | Run
+
+
+@dataclass(frozen=True, slots=True)
+class RecipeFacts:  # gains, last
+    # The autofocus reads locked; False without one, or on a read that failed.
+    autofocus_locked: bool = False
+    # None: the page's kept map is readable and was scanned at <register>.
+    focus_map_problem: str | None = None
+```
+
+`smc/recipes/plate_to_nis.py`: `version=2`, the fifteen steps in this order: `stand`, `plate-on`,
+`register-objective`, `focus-register`, `calibrate-register`, `register`, **`lock-register`**, **`map`**,
+`scan-objective`, `focus-scan`, `calibrate-scan`, `lay-out`, `scan`, `results`, `export`;
+`dry_run_ends_after="map"`; `NO_LOCK = "the autofocus is not locked at <register>"` (the `closed` text of
+`lock-register`); `_map_pairs(facts)` (`wells=`, `objective=<register>`; the refusals of `_layout_pairs`).
+
+The recipe's worker, in `smc/ui/session.py`'s `StandSession` (§29 moves it there from `PlatePage`):
+
+- `_recipe_facts`: `autofocus_locked` from one read of the autofocus's lock under `_reading()` (a read that
+  raises, or no autofocus, is `False`, logged at WARNING once per streak as `_labels_of` does);
+  `focus_map_problem` from the session's `kept_focus_map()`: `None` gives `FOCUS_MAP_NONE`, a `problem` gives
+  `the kept focus map <file> cannot be read (<problem>)`, an objective other than `register_objective`
+  gives `the kept focus map <file> was scanned at <objective>, not at <register>`, else `None`.
+- `_recipe_action`: `Engage` runs `_recipe_engage(facts, event)`: `_begin_tool("autofocus", event)`, then
+  `drive.engage_autofocus(self._stand())` with D13's endings. `_lock` is never held across it (FM-70).
+
+#### 28.8.4 Tests
+
+- `tests/unit/test_recipe_plate_to_nis.py` (edit): the fifteen keys in order; `version == 2`;
+  `dry_run_ends_after == "map"`; `lock-register`'s actions are `GoTo`, `Engage` and its `closed` reads
+  `autofocus_locked` (`NO_LOCK`; `None` in a dry run); `map`'s pairs and `closed` (the problem's text, `None`;
+  a dry run reads `scan`); the scan's pairs hold `cell_focus=map` and `autofocus=off`; the asks under 200
+  characters.
+- `tests/unit/test_recipe_shape.py` (edit): `Engage` is an `Action`; the new facts' defaults.
+- `tests/test_recipe_demo.py` (edit): from Connect to the NIS file with three answers on B2 and B3 (the
+  operator's lock is the test's `drive.engage_autofocus` before the second answer, as the drive bar's
+  *Autofocus on*); fifteen steps `done`; `run.focus-map.json` kept, its plan at the 10X over B2 and B3, every
+  frame `locked`; the 40× `scan` record's `params` hold `cell_focus=map` and `focus_map` the kept file; its
+  `focus_map` result has an anchor for B2 and for B3; the route has stops in both wells and the NIS list
+  holds them. The dry-run twin ends after `map` with D14's line. The demo's autofocus engages at any offset
+  (measured: it locked at Connect with no lock before), so D13's refusal is shown with an autofocus put in
+  by `Microscope.override(Autofocus, …)` whose `engage` raises `SafetyRefusedError` until the test locks by
+  hand: the recipe stops at `lock-register` with D13's text, and the next click goes on past it.
+
+**Failure modes**: FM-12 (a turn switches the autofocus off: the 40× scan's `autofocus=off`), FM-64, FM-70,
+FM-118 (the engage drives Z to the operator's offset's plane, in the first well, where it was locked),
+FM-154 (only locked frames make the map: the 10× scan is `autofocus=required`), FM-172, FM-205, FM-207 (the
+40× − 10× difference is anchored in each well), FM-223 (no lock is carried across a wall: `plate-walls` and
+`goto-well` switch it off, the scan relocks per well), FM-236.
+
+**Not verified (for the owner)**: at the Ti2-E, the map step's minutes per well, the anchors' spread from
+well to well with the scan's default `focus_range_um` (10 µm: a well whose anchor lies farther from the start
+anchor finds no peak and is not scanned, m3 §21.12 D23, and the profile's `[suggest.scan]` can widen it), and
+the frames of the second well in focus.
+
+### 28.9 A well the scan objective's scan could not anchor, asked of the operator (#804)
+
+Fixed by #804's plan (design session, 2026-12-07), at the owner's request of 2026-12-04: smc should not leave a
+well out of the scan when it could ask one question instead. Version 2 leaves a well whose anchor sweeps found
+no peak out of the 40× scan (m3 §21.12 D23) and names it on its last line. Version 3 runs that scan with
+`unanchored=ask` (m3 §21.12.8): the scan anchors every well before its first field and, when one has no
+anchor, ends asking for it; the recipe drives to that well's centre and asks the operator to focus there; the
+next click continues the scan, which reads the operator's focus as that well's anchor (m3 §21.12.8 D25) and
+asks for the next such well, or scans.
+
+#### 28.9.1 What is known (2026-12-07, planning #804)
+
+On `main` `969be81`, read in the code and measured with `python3` on the texts:
+
+- **An ask is fixed when the recipe is written**: an `Ask(key, text)` among a step's actions; `next_position`
+  holds it done once its key is answered in the step's history, and a step that waits at an ask stays open
+  (its own last event `started`). Which wells the scan cannot anchor is known only at the stand.
+- **The `scan` step's `Run` resumes a scan left `failed` with a reachable checkpoint** (D6), with the same
+  pairs: `check_ready`'s comparison passes because the operator's answer is read from the stage, not passed
+  as a parameter. A `failed` record keeps its checkpoint, whose `focus_map.asked_well` names the well the scan
+  waits for (m3 §21.12.8 D24).
+- **The question's length**: `Run the recipe: ` and the ask below with the Ti2-E's `3-Plan Apo LmbdD0.25 40x`
+  is 176 characters for `C5`, 178 for `C12` (measured), under the 200 of §28.3.
+- **The counting scan runs `cells` only after a scan that ended `done`** (`_count_as_it_scans`): a scan that
+  ends asking, before any field, has counted nothing.
+
+#### 28.9.2 Decisions
+
+- **D16. Version 3 of `PLATE_TO_NIS`**: the `scan` step's `Run` gains the pair `unanchored=ask` and the
+  question of D17 (`asks=AskFor("focus-well", asked_well, ASK_FOCUS_LEFT_OUT)`). Every other step is
+  version 2's. A timeline of version 1 or 2 is another recipe's (D15): a document whose recipe stopped in
+  version 2 is finished on the bench, or the recipe starts again in a new run document.
+- **D17. A `Run` may end with a question about one well.** `AskFor(key, subject, text)`: when the `Run` ends
+  `failed` and `subject(facts)`, on facts read after the run, names a well that this step's history has no
+  answer for, the worker writes the action's `ended`, `failed`, with its outcome, looks at STOP, drives to
+  that well's centre (`goto-well` with the parameters a click on the map sends, its `started` and `ended`
+  events named `goto-well`), writes `asked` with the action `ask <key> <well>` and the question, and ends the
+  activity with the step left open, as at an `Ask` (D7). The next click writes `answered` for it, stamped at
+  the click, and the step goes on at its `Run`, which resumes (D6). Each answer is one operator action in
+  `timeline_summary`.
+  - **A well answered already in this step is not asked again** (D6: the answers stand). The run's failure is
+    then the scan's refusal of the answer (the stage in another well, a plane above the glass), and the recipe
+    stops at the step with the scan's own words, the thing to do first (m3 §21.12.8 D25); the next click
+    resumes the scan again.
+  - A drive that does not reach the well ends the step as any failed action does (D8); the next click resumes
+    the scan, which refuses the stage's place with nothing moved, and the question is asked again after a
+    drive.
+  - Not chosen: *a step per well*: a recipe is data written before the plate is on the stage (D1).
+  - Not chosen: *no question: the scan's failure stops the step and the next click resumes*: the same moves,
+    but the operator's action is not counted, the step carries `failed` ends, and the line reads as a fault.
+  - Not chosen: *the question before the scan starts, from a tool of its own*: m3 §21.12.8 D24's second
+    alternative.
+- **D18. The question names the well, the objective and the plane**, as the 40×'s first focus does (§28.8
+  D12): `ASK_FOCUS_LEFT_OUT = "smc did not find the cells in {well}: at {scan}, focus up from below to the
+  first sharp plane of cells in {well}, end Live, then press Run the recipe."` The drive to the well's centre
+  comes first, so Live shows the well; the operator may move within it to find cells (the scan takes the
+  well of the map's nearest locked frame, m3 §21.12.8 D25).
+- **D19. The last line still names a well left out** (§28.8's `left out of the list`): with `ask` the scan
+  ends `done` only when every well had an anchor, so the line is empty on this recipe's runs, and stays for a
+  document a version-2 scan wrote.
+
+#### 28.9.3 Interface
+
+`smc/recipes/shape.py`:
+
+```python
+@dataclass(frozen=True, slots=True)
+class AskFor:
+    """The question a ``Run`` ends with when its plugin waits for the operator in one well (m5 §28.9 D17)."""
+
+    key: str
+    subject: Callable[[RecipeFacts], str | None]  # the well waited for; None: none
+    text: Callable[[RecipeFacts, str], str]  # the question, for that well
+```
+
+```python
+@dataclass(frozen=True, slots=True)
+class Run:  # gains, last
+    asks: AskFor | None = None
+```
+
+```python
+def asked_for(asks: AskFor, subject: str) -> Ask: ...
+def ask_after(
+    step: Step, action: Run, subject: str | None, timeline: RecipeTimeline | None
+) -> Ask | None: ...
+```
+
+- **`asked_for`**: `Ask(f"{asks.key} {subject}", <the text of asks for subject>)`, so that `action_name` gives
+  `ask <key> <subject>`, the action of its `asked` and `answered` events.
+- **`ask_after`**: `None` when `action.asks` is `None` or `subject` is `None`, or when the step's events hold
+  an `answered` whose action is `action_name(asked_for(action.asks, subject))`; else that `Ask`.
+- **`pending_ask`** also returns, when the action at `next_position` is a `Run` with `asks` and the
+  timeline's last event is an `asked` of that step whose action is `ask <asks.key> <subject>`,
+  `asked_for(asks, subject)`. `next_position` and `_first_action_left` are unchanged: the `Run` ended
+  `failed`, so it is the action left.
+- `AskFor`, `asked_for` and `ask_after` are exported.
+
+`smc/recipes/plate_to_nis.py`: `version=3`; `ASK_FOCUS_LEFT_OUT`; `_scan_pairs` adds `unanchored=ask`;
+`asked_well(document: RunDocument) -> str | None`, pure: the `scan` record's `focus_map.asked_well` when the
+record is `failed` and holds a checkpoint whose `focus_map` validates as a `FocusMapUse`, else `None` (a
+checkpoint this smc does not read is no question).
+
+The recipe's worker, `smc/ui/session.py`'s `StandSession`:
+
+- `_recipe_steps`: after an action that ended `failed`, when it is a `Run` with `asks`, the facts are read
+  again and `ask_after(step, action, action.asks.subject(facts), timeline)`; an `Ask` runs D17's drive and
+  question, else the step stops as before (`_recipe_stopped`).
+- `_recipe_goto(facts, event, well=None)`: `well` in place of `facts.wells[0]` when given.
+
+#### 28.9.4 Tests
+
+- `tests/unit/test_recipe_shape.py` (edit): `asked_for`'s key and text; `ask_after` with no `asks`, no subject,
+  a subject answered (`None`) and one not; `pending_ask` returns the `Run`'s question after its `asked`, and
+  `None` once answered or when the last event is another; `next_position` stays at the `Run`;
+  `timeline_summary` counts each answer.
+- `tests/unit/test_recipe_plate_to_nis.py` (edit): `version == 3`; the scan's pairs hold `unanchored=ask`; its
+  `asks`; `asked_well` on a `failed` record that names one, on a `done` record, on no checkpoint and on a
+  checkpoint that does not validate; the question under 200 characters with the Ti2-E's labels.
+- `tests/unit/test_plate_page_recipe.py` (edit, stub plugins): a `Run` with `asks` whose plugin fails with a
+  subject drives to that well and asks, the step open; the next click writes `answered` with the click's
+  stamp and runs the plugin again; a second failure with the same subject stops the step with the plugin's
+  words; STOP before the drive stops; a drive refused stops the step.
+- `tests/test_recipe_demo.py` (edit): on B2 and B3 with B3's anchor `none` on the first attempt, the recipe
+  stops with the question naming B3, the stage driven to B3; after the operator's focus and a click, the
+  recipe runs to the list with four operator actions, B3's anchor `operator`, its frames at the map plus that
+  anchor, and the route and the list hold stops in B2 and B3.
+
+**Failure modes**: FM-14, FM-64, FM-70, FM-98, FM-141, FM-172 (a click never discards the scan: it resumes),
+FM-205 (the question's length, and the scan's refusal with the thing to do first), FM-236.
+
+#### 28.9.5 What this does not do
+
+- It has no answer that leaves the well out: the recipe has one button (D11). A well with no cells at all is
+  focused on its bottom's plane by eye (debris, a scratch) and scanned, and the list has no stop there; the
+  tool's page (#782) may add the answer.
+- It does not ask in a dry run: a dry run ends after the map (D14), and a dry-run scan never anchors.
+
+**Not verified (for the owner)**: at the Ti2-E, a sparse well at the 40×: the question, the drive to the well,
+the operator's focus, and the well's frames in focus.
+
+## 29. The stand session out of the page's controller (#780)
+
+Fixed by #780's plan (design session, 2026-12-04). ADR-0012 (*One process, one stand session*) takes the
+stand out of `PlatePage`: one framework-free object holds the facade between Connect and Disconnect, runs
+one activity at a time, and owns STOP, Live and its frames, the run document, and the plugin runs, chains
+and recipe. The bench's controller is built on it, and so are the operator's tool (#781, #782) and a
+notebook that drives a stand (#632). The extraction **changes no behaviour of the bench**: its tests pass
+with their assertions as they are, and `/ui-check`'s PNGs read as `main`'s. This section fixes where the
+session lives, what it holds and what the page keeps, the hooks through which a page lends a run what only
+the page knows, the session's interface, and what a test may change.
+
+### 29.1 What is known (2026-12-04, planning #780)
+
+On `main` `4f2defb` (#772 merged). The counts come from AST scans of `src/`, `scripts/` and `tests/`. The
+demo stand was measured with the main `.venv` on the worktree's `src`.
+
+- **The controller**: `smc/ui/controller.py` is 9 269 lines. `PlatePage` has 206 methods, 17 properties
+  and 68 attributes. `_setup` makes all of them, and both constructors call it.
+- **Who holds a page**: in production, `smc/cli.py` builds one page per `smc ui` process
+  (`PlatePage.closed(profile, path, dry_run=)`). It then calls `close()` and `release(exc)`, and reads
+  `close_lines` and `close_ended`. `plate_page.serve` builds one `PlatePageView` per browser session over
+  that page, and reads 75 of its public members. No module outside `controller.py` reads a private member
+  of a page.
+- **`PageStatus`** holds the stand and the activity only (26 fields). The view's state (plate,
+  selection, captures, orientation, preset) is read from the page's attributes.
+- **The seam is narrow.** The code that holds the stand reads view state only here:
+  - `_prepare`: the plate gate; the refusals of `plate-walls`, `timing`, `objective-offsets` and
+    `plate-registration`; the choice of a `scan-plan`'s calibration.
+  - `_run_plugin_once`: the orientation before a `plate-orientation`, and the plate's follow-up after a
+    `plate` provider (`_follow_plate`, which renames the captures).
+  - `_turn_body`: the page's registered plate, for the turn's ceiling.
+  - `jog_xy`: the wells' geometry, and whether the map places the plate, read at the click.
+  - `_recipe_facts` (plate, orientation, selection, the corners) and `_recipe_goto` (`_goto_params`).
+  - `_layered_pairs`: the profile's suggestions.
+  - Every click reads the preset.
+
+  The drive's answer (`_goto`, `_goto_answer`) is written by both sides; `_work` writes it at the end of a
+  `goto-well`.
+- **One lock** (`_lock`) guards the activity's state and part of the view's (`_preset`, `_map_cells`,
+  `_offsets_written`, the drive's answer).
+- **The tests**:
+  - A page is built at 160 places in 62 files, with no shared factory.
+  - 58 private members of a page are reached in 27 files: 184 uses (63 reads, 44 calls, 43 patches,
+    18 writes, 16 references kept to wrap).
+  - About twenty names of the module `smc.ui.controller` are patched: `time` 11 times (a fake clock),
+    the four waits (`_CLOSE_WAIT_S`, `_READS_WAIT_S`, `_RELEASE_WAIT_S`, `_STAND_READ_LATE_S`) 18 times,
+    then `run_plugin`, `datetime`, `LiveCells`, `_read_calibration` and others.
+  - `tests/test_cli_ui.py` subclasses the page: `_SpyPage` overrides `_setup`, `stop` and `close`;
+    `Interrupted` overrides `stop` and `join`; `LateCtrlC` overrides `close`. It also replaces
+    `PlatePage.release` at class level, and that replacement assigns `close_lines` and `close_ended`.
+  - `tests/conftest.py` joins every thread named `smc-stand-read`.
+  - `caplog` listens on the logger `smc.ui`, never on `smc.ui.controller`.
+- **The demo stand** is a test bed for the session without a plate:
+  - A page made with `closed(Profile.demo(), ...)` connects in 0.04 s (`connect: demo connected, 13
+    devices`).
+  - A snap is 512 × 512 `uint16`.
+  - `stage-report` runs in under 0.1 s (`Stage report done in 0.0 s`).
+- **No Panel**: `smc.ui.guide` and `smc.ui.frames` import none. `test_the_controller_imports_without_panel`
+  imports the controller, which imports both, with `panel` and `bokeh` barred.
+
+### 29.2 Decisions
+
+- **D1. The session is `smc.ui.session.StandSession`**, framework-free.
+  - **What it imports**: no Panel and no Bokeh. Of `smc.ui`, only `smc.ui.guide`, `smc.ui.frames` and the
+    pure drawing models (`plate_drawing`, `scan_drawing`); never `smc.ui.controller`,
+    `smc.ui.plate_page`, `smc.ui.image_view` or `smc.ui.plate_map`.
+  - **Why in `smc.ui`**: its words are `smc.ui.guide`'s and its frame is `smc.ui.frames`'. A package
+    beside `smc.ui` would import upwards. A notebook imports it as it imports `smc.ui.image_view`.
+  - `PlatePage` keeps its name and module (§0).
+- **D2. What the session holds and what the page keeps.**
+  - **The session holds**:
+    - the stand: the facade between Connect and Disconnect, its opener, the profile and the dry run;
+    - the run document's path, the registry and the profile's checked suggestions;
+    - the activity: the one activity and its worker, STOP, the outcome, the progress and the clock;
+    - what each tool's latest activity left (`_reported`, `_stopped_activity`, `_attempts`), and the
+      chain's and the recipe's lines;
+    - the stand's reads for the status, Live and its frames, the drive actions and the drive's answer;
+    - the counting scan's worker, and the focus map the session keeps;
+    - `close_lines` and `close_ended`.
+  - **The page keeps**:
+    - the plate and whether it was chosen, the orientation, the selection and `current`;
+    - the captures (`refs`, `walls` and their objectives), and the preset loaded;
+    - its caches (geometry, names, the map's cells, the tools' and the algorithms' forms) and the offsets
+      block's state;
+    - every method that reads them.
+  - **The rule for any other member**: what reads only the stand, the run document, the registry, the
+    profile or the activity's state goes to the session; what reads view state stays with the page.
+  - **A pure helper that both use** (the card's assumed lines, `_read_calibration`, `_one_line`, ...) lives
+    in the session module, and `controller.py` imports it.
+- **D3. A page gives each activity what only the page knows, through `PageHooks`.**
+  - It is passed with the call (`page=`). The session never keeps it after the activity ends.
+  - It goes with each call, not once per session, because two pages (the bench and the tool, ADR-0012)
+    start activities on one session, each with its own plate and wells.
+  - There are six hooks, one per seam of 29.1 (29.3).
+  - `NO_PAGE` is a page with no plate: it refuses nothing and follows nothing, and its registered plate is
+    the run document's.
+  - The bench's hooks are `_BenchHooks`, a small class in `controller.py`. It calls the page's private
+    methods at call time, so that a test that patches one of them on the page still reaches the run.
+- **D4. One lock each.**
+  - The session's `_lock` guards the session's state, under today's rules: it is never held across a
+    device call, a run or a write, and `stop()` takes none (FM-70).
+  - The page gets a `_lock` of its own for its view state.
+  - The session never calls a hook while it holds its lock. The page never holds its lock across a call
+    into the session. So the two locks are never taken in opposite orders, and cannot deadlock.
+  - `choose_plate` and `_note_plate_attempt` write view state and the drive's answer under one lock today.
+    Each becomes the page's own section, then a call to `say_goto` (29.3). A tab may draw once between the
+    two sections, as it may between two ticks.
+- **D5. The page delegates to the session and keeps its interface.**
+  - Every public member of `PlatePage` keeps its name, its signature and its behaviour. Those whose state
+    moved delegate to `self.session`.
+  - The page's own code calls the page's public members where they exist (`self.objective_labels()`,
+    `self.run(...)`, `self.preset`), as today. A test that replaces one of them on the page then still
+    reaches its callers on the page.
+  - For the rest, the page calls the session's public members only: no `session._x` in `controller.py`
+    or `plate_page.py`.
+  - A private member that moved leaves **no alias** on the page. A test that patches the old name then
+    fails with `AttributeError` (`monkeypatch.setattr` raises on a missing attribute), instead of
+    patching nothing.
+  - `close_lines` and `close_ended` are properties with setters that read and write the session's values:
+    the replaced `release` of `test_cli_ui.py` assigns them on the page.
+  - `_setup` keeps its signature (`_SpyPage` overrides it). It builds the session, then the view
+    (`_attach`).
+  - `PlatePage.session` is the session. `PlatePage.over(session)` builds a page over a session made
+    elsewhere: the server of #782, and the test of two pages.
+- **D6. Names and the module's namespace.**
+  - The moved types keep their names (`RunClock`, `ChainEnd`, `ChainStatus`, `LiveCount`, `RecipeLine`,
+    `LoadedPreset`, `PlanCalibration`, `ScanEnd`, `CheckItem`). The one exception is `PageStatus`, named
+    `StandStatus` in the session; `smc.ui.controller` keeps `PageStatus = StandStatus`.
+  - `smc.ui.controller` re-exports every moved **type and public function** that its `__all__` names or
+    that `plate_page.py` and `guide.py` import. Those two modules and the tests' imports then do not change.
+  - It re-exports **no moved constant and no moved private name**. `controller_module.LIVE_PERIOD_S` then
+    raises, and a test that patched it is re-pointed instead of patching nothing.
+  - `__all__` loses the constants that moved (`LIVE_FINISH_TIMEOUT_S`, `LIVE_PERIOD_S`,
+    `JOG_WALL_MARGIN_UM`). `plate_page.py`'s one change is to read `LIVE_FINISH_TIMEOUT_S` from
+    `smc.ui.session`.
+  - A module name that a test patches (`time`, the waits, `run_plugin`, ...) is patched where the code
+    that reads it now lives.
+- **D7. Nothing the operator or the log reads changes.**
+  - Every text stays as it is, the session's refusals included (`the page is closed`, `<name> is
+    running`, `NOT_CONNECTED`). The tool's words are #782's.
+  - The worker threads keep their names (`smc-ui-<activity>`, `smc-stand-read`).
+  - The session logs to `smc.ui.session`. That is under the logger `smc.ui`, which `smc ui` raises to
+    INFO (`_log_ui_at_info`) and the tests' `caplog` listens on.
+  - `smc ui` still builds `PlatePage.closed(...)` and calls `close()` and `release()` on it. The server of
+    the two pages is #782's.
+- **D8. What "unchanged" means for the bench's tests.**
+  - No assertion, expected value, scenario or stand of a test changes.
+  - A test may change in two ways only:
+    - **(a) a moved name**: the path or the name of a member, or of a module name, that moved
+      (`page._lock` → `page.session._lock`; `page._document()` → `page.session.document()`;
+      `monkeypatch.setattr(controller_module, "time", ...)` → `monkeypatch.setattr(session_module,
+      "time", ...)`);
+    - **(b) a moved spy**: a spy on a page method whose caller moved into the session (`Interrupted.join`
+      and `_SpyPage.stop`, which `close()` called on the page) moves to the session's method of the same
+      name, with its assertion as it is.
+  - The PR lists every test file it edits, with the kind of edit, (a) or (b). Any other edit of an
+    existing test is a `## Plan deviation`.
+  - `/ui-check`'s seventeen states are read against `main`'s.
+
+### 29.3 Interface
+
+`smc/ui/session.py`:
+
+```python
+@dataclass(frozen=True, slots=True)
+class RecipeView:
+    """What the recipe's facts take from the page that runs it (m5 §28.3)."""
+
+    plate: str | None  # the page's plate once chosen, else None
+    orientation: PlateOrientation
+    wells: tuple[str, ...]  # the page's selection, in click order
+    reachable_corners: tuple[str, ...]
+
+
+class PageHooks(Protocol):
+    def refusal(self, plugin: str, params: Sequence[str]) -> str | None: ...
+
+    def plan_calibration(
+        self, doc: RunDocument, parsed: ScanPlanParams
+    ) -> PlanCalibration: ...
+
+    def follow(self, plugin: str) -> Callable[[StageRecord], str]: ...
+
+    def registered_plate(self, doc: RunDocument) -> PlateResult | None: ...
+
+    def recipe_view(self, doc: RunDocument) -> RecipeView | None: ...
+
+    def goto_params(self, well: str, side: str) -> tuple[str, list[str], str, bool]: ...
+
+
+NO_PAGE: Final[PageHooks]
+```
+
+| Hook | Called | The bench (`_BenchHooks`) | `NO_PAGE` |
+|---|---|---|---|
+| `refusal` | by `_prepare`, after the stand's and the halt's checks, before the kept focus map and the parameters | the page's refusals as today and in today's order: the plate not chosen (`_needs_plate`), `_walls_refusal`, `_timing_refusal`, `_offsets_refusal`, `_registration_objective_refusal`; the whole outcome line, as `_prepare` writes it today | `None` |
+| `plan_calibration` | by `_prepare`, for `scan-plan` into the session's own document, once the parameters parse | `_plan_calibration_for(doc, parsed)` | `PlanCalibration()`: the plan runs with the parameters it was given |
+| `follow` | on the worker, before a run into the session's own document (`doc_path` `None`); what it returns is called after a `done` record | it reads the orientation before a `plate-orientation`; after a record that provides `plate`, it calls `_follow_plate`; its text is the outcome's tail, as today | a follow-up that returns `""` |
+| `registered_plate` | by a turn (`objective()`, the recipe's `Turn`), for `turn_ceiling` | `_registered_plate(doc)` | the usable `plate` slot as `PlateResult`, whatever plate it names |
+| `recipe_view` | by the recipe's facts, on the worker, with the document they read | `_registered_plate(doc)`, then the plate if chosen, `orientation`, `selection`, `suggested_centres()` (`()` on `ValueError`) | `None`: no plate, no wells, no corners, the profile's usual orientation |
+| `goto_params` | by the recipe's `GoTo` | `_goto_params(well, side)` | raises `ValueError("no page places the plate")` |
+
+```python
+class StandSession:
+    def __init__(
+        self,
+        microscope: Microscope,
+        run_doc: Path,
+        *,
+        opener: Callable[[], Microscope] | None = None,
+        entry_points: Iterable[EntryPoint] | None = None,
+    ) -> None: ...
+
+    @classmethod
+    def closed(
+        cls,
+        profile: Profile,
+        run_doc: Path,
+        *,
+        dry_run: bool = False,
+        opener: Callable[[], Microscope] | None = None,
+        entry_points: Iterable[EntryPoint] | None = None,
+    ) -> StandSession: ...
+```
+
+The two constructors are the page's, with its parameters and its defaults (`opener` is
+`Microscope.open(profile, dry_run=)`, looked up at Connect). The public members below keep today's
+`PlatePage` behaviour and docstring, unless the entry says otherwise:
+
+- **The stand and the run**:
+  - read: `profile`, `dry_run`, `run_doc` (absolute), `connected`, `closed` (whether `close()` ran),
+    `running` (the activity's name or `None`, read without the lock, as `_refuse_if_busy` reads it),
+    `activities_ended`, `close_lines`, `close_ended`;
+  - calls: `connect()`, `disconnect()`, `close()`, `release(unwinding=None)`,
+    `join(timeout_s=None) -> bool`.
+- **STOP and the strip**: `stop()`, `resume()`, `status() -> StandStatus`, `clear_outcome()`,
+  `say(outcome: str)` (today's `_set_outcome`), `refuse_if_busy()`, `refuse_if_moving()`.
+- **Live, the drive and the stand's reads**:
+  - `live(on)`, `is_live`, `snap()`, `frame() -> Frame | None`;
+  - `jog_xy(dx_um, dy_um, *, wells: Sequence[WellGeometry] = (), placed: bool = False)`: the page passes
+    the values its `jog_xy` reads at the click today;
+  - `jog_z(dz_um)`, `objective(label, *, confirm, page=NO_PAGE)`, `autofocus(on)`, `light(on)`;
+  - `lacks(capability)`, `light_lacks()`, `objective_labels()`, `jog_limits_um()`;
+  - `reading()`: the context manager of a read that a Disconnect waits for, yielding the facade or `None`;
+  - `turret_reading()`, `turret_label()`, `halted()`.
+- **The runs**:
+  - `run(plugin, params, *, resume=False, afresh=False, count_cells=None, preset: LoadedPreset | None =
+    None, page=NO_PAGE)`;
+  - `run_chain(plugins, params, *, label=RUN_ALL_LABEL, preset=None, page=NO_PAGE)`;
+  - `run_recipe(recipe=PLATE_TO_NIS, *, preset=None, page=NO_PAGE)`;
+  - `calibrate_into(path, expected, pairs, *, preset=None, page=NO_PAGE)`: today's `_calibrate_into`.
+  - `preset` is what the page read at the click (`PlatePage.preset`), as today. The refusals are today's,
+    `RuntimeError` included.
+- **The run document and the registry**: `document() -> tuple[RunDocument, str | None]`,
+  `registry() -> Registry`, `unusable(doc, slot, reader=None)`, `slot(doc, slot, model, problems)`,
+  `checklist(doc)`, `scan_end(doc) -> ScanEnd | None`, `checkpoint_feeders(doc, *, running=())`,
+  `end_word(stage, status, doc)`, `suggested`, `suggest_problems`, `calibrations_folder`,
+  `focus_map_path`, `kept_focus_map()`, `live_cells_since(...)`, `drop_another_scans_worker(doc)`.
+- **The drive's answer**:
+  - `goto_answer -> GotoAnswer | None`.
+  - `say_goto(text: str, answer: GotoAnswer | None) -> int` replaces the drive's line and the row's answer
+    together, under the lock. It returns `activities_ended` read in the same section: what `goto()`
+    compares after its `run`.
+  - `settle_goto(ended: int, well: str, estimated: bool, going: str) -> None` is `goto()`'s section after
+    its `run`. When no activity runs and none has ended since `ended`, the run was refused before a
+    thread started, and its outcome is the answer.
+
+The bench may need a member that this list does not name. It is then added to the session, public, and
+named in the PR's Report; it is the bench's, not part of the interface the tool and a notebook are
+promised. `controller.py` and `plate_page.py` never read a private member of the session.
+
+`smc/ui/controller.py`:
+
+- `PlatePage.__init__` and `closed` are unchanged.
+- `_setup(microscope, profile, dry_run, run_doc, *, opener, entry_points)` builds the `StandSession` (from
+  `microscope` when one is given, else with `closed`), then calls `_attach(session)`. `_attach` makes the
+  page's `_lock`, `_hooks = _BenchHooks(self)`, and today's view state from the document.
+- `over(cls, session: StandSession) -> PlatePage` and the `session` property are new.
+- Each delegated member passes `page=self._hooks` and `preset=self.preset` where the session takes them.
+- `PageStatus = StandStatus`.
+
+### 29.4 Tests
+
+- `tests/unit/test_stand_session.py` uses FakeCore through `fake_microscope`, and stub plugins by
+  `entry_points` (as `test_plate_page_run_chain.py` does). It imports nothing of `smc.ui.controller`. It
+  proves:
+  - the session imports with `panel` and `bokeh` barred, and loads neither `smc.ui.controller` nor
+    `smc.ui.plate_page` (in a subprocess, as `test_the_controller_imports_without_panel` does);
+  - a second activity is refused while one goes;
+  - STOP during a run ends it, and the status says so;
+  - STOP between two tools of a chain starts no second tool;
+  - Live hands frames, and a jog runs between two of them;
+  - a run writes its record into the run document;
+  - with `NO_PAGE`, the session does not refuse a tool that the bench gates on the plate;
+  - a hook's refusal is the outcome, and nothing is written;
+  - a hook's follow-up is the outcome's tail of a `done` run, and is not called for a `failed` one;
+  - the recipe runs on the session, with the test's own page (a plate and wells), to its first ask, and
+    `status().recipe` says it is asking.
+- `tests/unit/test_plate_page_over_session.py` builds two pages over one session (`PlatePage.over`):
+  - a run on one makes the other refuse (`<name> is running`);
+  - STOP on the second ends the run the first started;
+  - both read one `activities_ended`, and each keeps its own selection;
+  - a page holds no attribute that the session holds (`vars(page)` against the names of the session's
+    state).
+- `tests/test_stand_session_demo.py` runs on `demo_microscope`'s stand, opened by the session's opener:
+  Connect, a snap of the camera's size, Live with a Z jog between two frames, `stage-report` run into the
+  run document, and Disconnect. Then a chain of `stage-report` and a slow stub, ended by STOP in the stub.
+- Every existing test passes, changed only as D8 allows.
+
+### 29.5 Docs
+
+- `docs/architecture.md`: the `ui/` line names `session.py`, which holds the stand between Connect and
+  Disconnect, imports no Panel, and is what the bench and the tool are built on.
+- The docstring of `smc/ui/__init__.py` names the module.
+- `docs/design/failure-modes.md` gains the entry of a patch of a name in the module the code moved out of
+  (29.6).
+
+### 29.6 Failure modes
+
+- FM-70: the stop path takes no lock, and no hook is called under one.
+- FM-71 and FM-83: `close()` and `join()` work as today.
+- FM-92: no hook, closure or frame listener keeps the facade.
+- FM-98: no exception is kept.
+- FM-146: the session belongs to the server, never to a tab.
+- FM-151: there is one session, and every tab and both pages see one state.
+- FM-169 and FM-172: the refusals stay where they are.
+- FM-43: every test that the extraction re-points can still fail.
+- **New**: a test patches a name in the module that the code moved out of. The old module still binds the
+  name, but the moved code reads its own binding, so the test passes, or fails for another reason. Every
+  `monkeypatch.setattr(controller_module, …)` is therefore either re-pointed or shown to reach the code
+  under test.
+
+### 29.7 `/ui-check`
+
+No state changes. The PNGs taken on the branch are read against `main`'s, state by state.
+
+### 29.8 What this does not do
+
+- It serves no second route and no tool: `/` and `/bench` are #782's. `smc ui` builds the bench as today.
+- It moves none of the page's tool-specific logic into the session. The calibrations' and the offsets'
+  blocks, the captures, `goto()`'s checks and the choice of a plan's calibration stay the bench's, and
+  the session reaches them through hooks.
+- It changes no text, no plugin and no run document.
+- It does not decide how the tool follows a plate that another page turned (#782).
+- It does not change how `run_recipe` behaves; #800's fixes come after it, in the session.

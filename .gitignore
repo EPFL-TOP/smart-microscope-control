@@ -28,6 +28,8 @@ htmlcov/
 .claude/worktrees/
 # What scripts/dev/ui_snap.py (/ui-check) writes by default: PNGs of the plate page
 /.claude/ui-check/
+# What /develop's step 10 reads the full suite's result from, in a worktree
+/pytest-run.txt
 
 # Experimental data and model weights are never committed
 /data/

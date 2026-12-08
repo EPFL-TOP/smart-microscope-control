@@ -18,6 +18,7 @@ from smc.hardware.profile import (
     search_paths,
 )
 from smc.hardware.roles import Role
+from smc.testing.demo_condenser import DEMO_CONDENSER_LABELS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEMO_TOML = REPO_ROOT / "profiles" / "demo.toml"
@@ -1607,13 +1608,20 @@ def test_demo_sample_toml_loads_and_names_its_sample() -> None:
 
     assert loaded.microscope.name == "demo-sample"
     assert loaded.source == DEMO_SAMPLE_TOML.resolve()
-    # Every key of [sample] is written out at its default.
-    assert loaded.sample == SampleSection()
+    # Every key of [sample] is written out at its default, but the demo condenser,
+    # which has the Ti2-E's labels (m2 §14.6).
+    assert loaded.sample == SampleSection(condenser=DEMO_CONDENSER_LABELS)
     # The rest is the demo's, so a tool behaves as it does on `demo`; the holder is the
-    # sample's own: its plate is centred on the stage origin (m5 §15 D2).
-    rest = {"microscope", "sample", "suggest", "holder"}
+    # sample's own: its plate is centred on the stage origin (m5 §15 D2), and so is
+    # the condenser's map, for the demo's two objectives (m2 §14.2 D10), and so are the
+    # recipe's two objectives (m5 §28.2 D5), which ``test_profile_recipe.py`` names.
+    rest = {"microscope", "sample", "suggest", "holder", "condenser", "recipe"}
     assert loaded.model_dump(exclude=rest) == Profile.demo().model_dump(exclude=rest)
     assert loaded.holder.plate_centre_xy_um == (0.0, 0.0)
+    assert loaded.condenser.for_objective == {
+        "Nikon 10X S Fluor": "2-Ph1",
+        "Nikon 40X Plan Fluor ELWD": "7-N2",
+    }
 
 
 def test_demo_sample_toml_writes_every_sample_key() -> None:
@@ -1733,7 +1741,7 @@ _BOOLEAN_FOR = {"a1_center_xy_um": "[true, 0]"}
 _NUMERIC_SAMPLE_KEYS = [
     key
     for key in SampleSection.model_fields
-    if key not in ("plate", "mirrored", "objective_shift_um")
+    if key not in ("plate", "mirrored", "objective_shift_um", "condenser")
 ]
 
 
@@ -2106,3 +2114,166 @@ def test_nikon_tie_profile_sets_no_limit_beyond_the_layers_defaults() -> None:
     assert loaded.safety.xy_soft_limits_um is None
     assert loaded.safety.stop_refused_by == ()
     assert loaded.camera.pixel_size_um == {}
+    # Nobody has said which condenser module follows which objective there.
+    assert loaded.condenser.for_objective == {}
+
+
+# -- [condenser]: the position that follows each objective (m2 §14.6) -----------
+
+_CONDENSER_TOML = """
+[condenser]
+for_objective = { "2-Plan Fluor 10x" = "2-Ph1", "3-Plan Apo LmbdD0.25 40x" = "7-N2" }
+measured = "2026-11-24, session 6 (#620, F13): the owner at the stand"
+"""
+
+
+def test_condenser_map_loads_with_quoted_labels(tmp_path: Path) -> None:
+    profile = Profile.load(write_profile(tmp_path / "p.toml", _CONDENSER_TOML))
+    # Labels with spaces, a dot and a leading digit survive as keys and values.
+    assert profile.condenser.for_objective == {
+        "2-Plan Fluor 10x": "2-Ph1",
+        "3-Plan Apo LmbdD0.25 40x": "7-N2",
+    }
+    assert profile.condenser.measured.startswith("2026-11-24, session 6")
+    # The demo sets none, and neither does a profile without the table.
+    assert Profile.demo().condenser.for_objective == {}
+    assert Profile.load(write_profile(tmp_path / "q.toml", "")).condenser.measured == ""
+
+
+def test_the_ti2_profile_maps_the_10x_and_the_40x_but_not_the_4x() -> None:
+    loaded = Profile.load(PROFILES_DIR / "nikon-ti2.toml")
+    assert loaded.condenser.for_objective == {
+        "2-Plan Fluor 10x": "2-Ph1",
+        "3-Plan Apo LmbdD0.25 40x": "7-N2",
+    }
+    assert "session 6 (#620, F13)" in loaded.condenser.measured
+    # Its keys are the objectives the profile measured a pixel size for.
+    assert set(loaded.condenser.for_objective) < set(loaded.camera.pixel_size_um)
+
+
+@pytest.mark.parametrize(
+    "measured", [None, '""', '"   "'], ids=["none", "empty", "blank"]
+)
+def test_a_condenser_map_without_measured_is_refused(
+    tmp_path: Path, measured: str | None
+) -> None:
+    body = '[condenser]\nfor_objective = { "2-Plan Fluor 10x" = "2-Ph1" }\n'
+    if measured is not None:
+        body += f"measured = {measured}\n"
+    with pytest.raises(ProfileError) as info:
+        Profile.load(write_profile(tmp_path / "p.toml", body))
+    message = str(info.value)
+    assert "condenser" in message
+    assert 'for_objective needs measured = "<date>, session N (#issue): who' in message
+    assert "a guess" in message
+
+
+def test_a_measured_without_a_map_is_accepted(tmp_path: Path) -> None:
+    body = '[condenser]\nmeasured = "2026-11-24"\n'
+    assert Profile.load(write_profile(tmp_path / "p.toml", body)).condenser.measured
+
+
+@pytest.mark.parametrize(
+    ("entry", "words"),
+    [
+        ('"" = "2-Ph1"', "must name an objective by its turret label"),
+        ('"  " = "2-Ph1"', "must name an objective by its turret label"),
+        ('"2-Plan Fluor 10x" = ""', "for_objective['2-Plan Fluor 10x'] must name"),
+        ('"2-Plan Fluor 10x" = " "', "for_objective['2-Plan Fluor 10x'] must name"),
+    ],
+    ids=["empty-objective", "blank-objective", "empty-position", "blank-position"],
+)
+def test_a_blank_objective_or_position_in_the_condenser_map_is_refused(
+    tmp_path: Path, entry: str, words: str
+) -> None:
+    body = f'[condenser]\nfor_objective = {{ {entry} }}\nmeasured = "x"\n'
+    with pytest.raises(ProfileError) as info:
+        Profile.load(write_profile(tmp_path / "p.toml", body))
+    assert "condenser.for_objective" in str(info.value)
+    assert words in str(info.value)
+
+
+def test_an_unknown_key_in_condenser_lists_the_allowed_keys(tmp_path: Path) -> None:
+    path = write_profile(tmp_path / "p.toml", "[condenser]\nfor_objectiv = {}\n")
+    with pytest.raises(ProfileError) as info:
+        Profile.load(path)
+    assert "allowed keys: for_objective, measured" in str(info.value)
+
+
+@pytest.mark.parametrize(
+    ("labels", "words"),
+    [
+        ('["1-OPEN", ""]', "none of them empty"),
+        ('["1-OPEN", "   "]', "none of them empty"),
+        ('["1-OPEN", "2-Ph1", "1-OPEN"]', "lists '1-OPEN' twice"),
+    ],
+    ids=["empty", "blank", "repeated"],
+)
+def test_a_blank_or_repeated_sample_condenser_label_is_refused(
+    tmp_path: Path, labels: str, words: str
+) -> None:
+    body = f"[sample]\ncondenser = {labels}\n"
+    with pytest.raises(ProfileError) as info:
+        Profile.load(write_profile(tmp_path / "p.toml", body))
+    assert "sample.condenser" in str(info.value)
+    assert words in str(info.value)
+
+
+def test_a_sample_condenser_loads_its_labels_in_order(tmp_path: Path) -> None:
+    body = '[sample]\ncondenser = ["b", "a"]\n'
+    sample = Profile.load(write_profile(tmp_path / "p.toml", body)).sample
+    assert sample is not None
+    assert sample.condenser == ("b", "a")
+    assert SampleSection().condenser == ()
+
+
+# -- [kept]: how long and how far a kept measurement holds (m3 §30.3) -----------
+
+
+def test_the_kept_section_defaults_to_the_assumed_limits(tmp_path: Path) -> None:
+    loaded = Profile.load(write_profile(tmp_path / "p.toml", ""))
+    assert loaded.kept.camera_calibration_max_age_days == 14.0
+    assert loaded.kept.camera_calibration_max_turn_deg == 0.5
+    assert loaded.kept.camera_calibration_max_scale_pct == 1.5
+    assert loaded.kept.measured == ""
+    assert Profile.demo().kept == loaded.kept
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "camera_calibration_max_age_days = 0",
+        "camera_calibration_max_age_days = -1.0",
+        "camera_calibration_max_age_days = 400",
+        "camera_calibration_max_turn_deg = 0",
+        "camera_calibration_max_turn_deg = -0.5",
+        "camera_calibration_max_turn_deg = 11",
+        "camera_calibration_max_scale_pct = 0",
+        "camera_calibration_max_scale_pct = 51",
+    ],
+)
+def test_a_kept_limit_out_of_its_bounds_is_refused(tmp_path: Path, line: str) -> None:
+    with pytest.raises(ProfileError) as info:
+        Profile.load(write_profile(tmp_path / "p.toml", f"[kept]\n{line}\n"))
+    assert f"kept.{line.split(' ')[0]}" in str(info.value)
+
+
+def test_an_unknown_kept_key_is_refused(tmp_path: Path) -> None:
+    path = write_profile(tmp_path / "p.toml", "[kept]\nmax_age_days = 3\n")
+    with pytest.raises(ProfileError) as info:
+        Profile.load(path)
+    assert "kept" in str(info.value)
+    assert "camera_calibration_max_age_days" in str(info.value)
+
+
+def test_nikon_ti2_names_its_kept_limits() -> None:
+    loaded = Profile.load(PROFILES_DIR / "nikon-ti2.toml")
+    assert loaded.kept.camera_calibration_max_age_days == 14.0
+    assert loaded.kept.camera_calibration_max_turn_deg == 0.5
+    assert loaded.kept.camera_calibration_max_scale_pct == 1.5
+    # Assumed until a session measures the check at the stand (#773).
+    assert loaded.kept.measured == ""
+    text = (PROFILES_DIR / "nikon-ti2.toml").read_text(encoding="utf-8")
+    kept_table = text.split("[kept]", 1)[1].split("\n[", 1)[0]
+    assert "ASSUMED" in kept_table
+    assert "camera_calibration_max_age_days = 14.0" in kept_table

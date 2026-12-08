@@ -63,7 +63,6 @@ from smc.plugins.slots import (
 from smc.run import ReadRecord, RunDocument, StageRecord, StageStatus, write_stage
 from smc.testing import FakeCore
 from smc.ui.controller import (
-    LIVE_PERIOD_S,
     PageServerError,
     PageStatus,
     PlatePage,
@@ -89,6 +88,7 @@ from smc.ui.plate_page import (
     card_text,
     serve,
 )
+from smc.ui.session import LIVE_PERIOD_S
 
 pytestmark = [
     pytest.mark.filterwarnings(
@@ -464,6 +464,7 @@ def test_the_image_is_in_the_model_tree_with_its_bar_and_its_drive_bar(
         view.image_stop_button,
         view.snap_button,
         view.live_button,
+        view.smoothing_select,
         view.snap_note,
         view.image_view.enlarge_toggle,
         view.jog_buttons["up"],
@@ -478,22 +479,30 @@ def test_the_image_is_in_the_model_tree_with_its_bar_and_its_drive_bar(
     assert view.image_view.enlarge_toggle.visible
 
 
-def test_the_frame_note_wraps_so_that_enlarge_stays_in_the_window(
+def test_the_frame_note_is_under_the_figure_and_the_bar_keeps_its_buttons_in_one_row(
     page: PlatePage,
 ) -> None:
-    # An unwrapped note of 70 characters ran 560 px from *Live* in a 440 px column and put
-    # *Enlarge*, which sits after it on the bar, at x 1452 of a 1280 px window (measured with
-    # Chromium, #631): the pane wraps and stretches, as the strip's status line does.
+    # Beside *Snap* and *Live* the note shared the bar with *Smoothing* and *Enlarge* and was
+    # left a column 60 px wide and twelve lines high (measured with Chromium, #679; before that,
+    # unwrapped, it put *Enlarge* at x 1452 of a 1280 px window, #631). It is the first line
+    # under the figure now, wrapped at the column's width, and the bar is one row of buttons.
     view = PlatePageView(page)
-    assert view.snap_note.sizing_mode == "stretch_width"
-    assert view.snap_note.styles["white-space"] == "pre-wrap"
-    assert view.snap_note.width is None
-    row = next(
-        o
-        for o in view.layout.select(pn.Row)
-        if view.snap_note in o.objects and view.image_view.enlarge_toggle in o.objects
-    )
-    assert list(row.objects)[-1] is view.image_view.enlarge_toggle
+    root = view.image_view.panel()
+    bar, figure_box, note, drive_bar = list(root.objects)
+    assert isinstance(bar, pn.Row)
+    assert list(bar.objects) == [
+        view.image_stop_button,
+        view.snap_button,
+        view.live_button,
+        view.smoothing_select,
+        view.image_view.enlarge_toggle,
+    ]
+    assert "smc-image-box" in figure_box.css_classes
+    assert note is view.snap_note
+    assert id(view.jog_buttons["up"]) in {id(o) for o in drive_bar.select()}
+    assert note.sizing_mode == "stretch_width"
+    assert note.styles["white-space"] == "pre-wrap"
+    assert note.width is None
 
 
 def test_the_enlarged_stop_is_the_strips_stop_and_shows_only_when_enlarged(
@@ -1533,7 +1542,10 @@ def test_every_handler_the_page_registers_is_guarded(page: PlatePage) -> None:
         for watchers in by_name.values()
         for watcher in watchers
     ]
-    registered += view.figure._event_callbacks["tap"]
+    # The map's own Tap and DoubleTap handlers are the component's (``PlateMap.tap``): the
+    # page's are the callbacks it gave the map (m5 §24.5 D14).
+    registered += view.plate_map._tap_callbacks
+    registered += view.plate_map._double_tap_callbacks
     # Panel registers watchers of its own on the same widgets: ours are the functions
     # of this module, which `functools.wraps` leaves a `__wrapped__` on.
     ours = [
@@ -1946,6 +1958,8 @@ def _scan_plan_result(
         overlap=0.1,
         clip_to_well=True,
     )
+    # The camera is the field of view's own: a frame of 1 µm pixels, ``fov_um`` wide and high,
+    # so that the map's rectangle (the camera's frame, m5 §24.5) is ``fov_um``.
     return ScanPlanResult(
         plate_plan=plate_plan,
         wells=wells,
@@ -1953,7 +1967,7 @@ def _scan_plan_result(
         pixel_size_um=1.0,
         matrix_um_per_px=((1.0, 0.0), (0.0, -1.0)),
         matrix_source="parameter",
-        image_shape_px=(512, 512),
+        image_shape_px=(int(fov_um[1]), int(fov_um[0])),
         fov_um=fov_um,
         overlap=0.1,
         rows=2,
@@ -1971,11 +1985,12 @@ def test_the_map_draws_a_rectangle_for_each_planned_field_and_the_title_says_so(
     _seed(run_doc, "scan-plan", "scan-plan", result)
     view = PlatePageView(page)
     data = view.fields_source.data
-    # Width and height are the field of view's own two sides, in the plan's order.
+    # Width and height are the camera's frame's two sides, in the plan's order, unturned.
     assert data["x"] == [f.x_um for f in result.fields]
     assert data["y"] == [f.y_um for f in result.fields]
     assert data["w"] == [600.0] * 12
     assert data["h"] == [400.0] * 12
+    assert data["angle"] == [0.0] * 12
     assert view.figure.title.text == (
         _unplaced_title("96-well") + "; scan plan: 12 fields in 3 wells"
     )
@@ -2005,7 +2020,7 @@ def test_a_plan_over_the_bound_draws_no_field_and_the_title_says_why(
     )
     _seed(run_doc, "scan-plan", "scan-plan", big)
     view = PlatePageView(page)
-    assert view.fields_source.data == {"x": [], "y": [], "w": [], "h": []}
+    assert view.fields_source.data == {"x": [], "y": [], "w": [], "h": [], "angle": []}
     assert view.figure.title.text.endswith(
         "; scan plan: 5001 fields in 3 wells, too many to draw (over 5000)"
     )
@@ -2032,7 +2047,7 @@ def test_a_stale_or_missing_plan_clears_the_fields_on_the_next_refresh(
     else:
         run_doc.unlink()
     view.refresh()
-    assert view.fields_source.data == {"x": [], "y": [], "w": [], "h": []}
+    assert view.fields_source.data == {"x": [], "y": [], "w": [], "h": [], "angle": []}
     assert "scan plan" not in view.figure.title.text
 
 
@@ -3415,10 +3430,16 @@ def test_a_closed_or_reloaded_tab_does_not_stop_a_run(page: PlatePage) -> None:
     status = page.status()
     assert status.running == "scan"
     assert not status.halted
-    assert RunDocument.load(page._run_doc).stages["scan"].status is StageStatus.running
+    assert (
+        RunDocument.load(page.session._run_doc).stages["scan"].status
+        is StageStatus.running
+    )
     SlowScan.release.set()
     assert page.join(10.0)
-    assert RunDocument.load(page._run_doc).stages["scan"].status is StageStatus.done
+    assert (
+        RunDocument.load(page.session._run_doc).stages["scan"].status
+        is StageStatus.done
+    )
 
 
 def test_the_plate_choice_redraws_the_map(page: PlatePage) -> None:
@@ -3737,7 +3758,8 @@ def test_each_run_button_starts_its_own_tool(run_doc: Path, page: PlatePage) -> 
     page.select_text("A1")
     sent: list[tuple[str, list[str]]] = []
 
-    def record(plugin: str, params: list[str]) -> None:
+    def record(plugin: str, params: list[str], **kwargs: Any) -> None:
+        # ``count_cells``: a run of the scan counts the cells while the check is on (m5 §27).
         sent.append((plugin, list(params)))
 
     with _replaced(page, "run", record):

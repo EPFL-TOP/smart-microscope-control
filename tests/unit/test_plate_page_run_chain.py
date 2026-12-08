@@ -21,6 +21,7 @@ from typing import Any, ClassVar, cast
 import pytest
 
 import smc.ui.controller as controller_module
+import smc.ui.session as session_module
 from smc.hardware import Microscope
 from smc.hardware.errors import MotionStoppedError
 from smc.hardware.profile import Profile
@@ -341,7 +342,7 @@ def test_a_tool_the_chain_would_make_out_of_date_is_left_too(
     assert (states["cells"], states["density"], states["report"]) == ("ok",) * 3
     assert states["route"] == "not run"
 
-    assert page._chain_left(TOOLS, RunDocument.load(run_doc)) == (
+    assert page.session._chain_left(TOOLS, RunDocument.load(run_doc)) == (
         "route",
         "report",
         "nis-export",
@@ -375,18 +376,18 @@ def test_what_a_tool_left_feeds_is_left_transitively_and_in_the_chains_order(
     doc = RunDocument.load(run_doc)
     # The export reads only the route: it is left because the route is, which is left because
     # of `cells` (transitively), and the chain's order says each is looked at after its feeder.
-    assert page._chain_left(("cells", "route", "nis-export"), doc) == (
+    assert page.session._chain_left(("cells", "route", "nis-export"), doc) == (
         "cells",
         "route",
         "nis-export",
     )
     # A tool the chain was not asked to run is not run for it: `nis-export` is a feeder's
     # reader only through the route, which is not in this chain.
-    assert page._chain_left(("cells", "nis-export"), doc) == ("cells",)
+    assert page.session._chain_left(("cells", "nis-export"), doc) == ("cells",)
     # In the chain's order: a tool before its feeder was looked at before the feeder was left.
-    assert page._chain_left(("route", "cells"), doc) == ("cells",)
+    assert page.session._chain_left(("route", "cells"), doc) == ("cells",)
     # A name no plugin has provides itself and reads nothing; it is left only when not ok.
-    assert page._chain_left(("their-tool",), doc) == ("their-tool",)
+    assert page.session._chain_left(("their-tool",), doc) == ("their-tool",)
 
 
 def test_a_failed_tool_ends_the_chain_and_the_outcome_names_it_with_what_was_done_and_not_run(
@@ -567,7 +568,7 @@ def test_the_chain_is_one_activity_a_second_run_is_refused_between_two_tools(
 ) -> None:
     refused: list[str] = []
     current_in_the_gap: list[str | None] = []
-    real = page._begin_tool
+    real = page.session._begin_tool
 
     def spy(tool: str, event: threading.Event) -> None:
         # The gap between two tools, on the worker: the activity still holds the tool before.
@@ -582,7 +583,7 @@ def test_the_chain_is_one_activity_a_second_run_is_refused_between_two_tools(
             current_in_the_gap.append(chain.current)
         real(tool, event)
 
-    monkeypatch.setattr(page, "_begin_tool", spy)
+    monkeypatch.setattr(page.session, "_begin_tool", spy)
     _Stub.behaviour["cells"] = "wait"
 
     page.run_chain(TOOLS, {})
@@ -713,7 +714,7 @@ def test_close_during_a_chain_stops_it_and_says_so(
 
     page.run_chain(TOOLS, {})
     assert _Stub.started["density"].wait(WAIT_S)
-    current = page._current_run
+    current = page.session._current_run
     assert current is not None
     closer = threading.Thread(target=page.close, name="test-close")
     closer.start()
@@ -739,7 +740,7 @@ def test_a_bug_in_the_chain_is_an_outcome_and_not_an_exception(
     def broken(plugin: str, params: Any) -> Any:
         raise ValueError("a bug\nin the chain")
 
-    monkeypatch.setattr(page, "_prepare", broken)
+    monkeypatch.setattr(page.session, "_prepare", broken)
 
     page.run_chain(TOOLS, {})
     _ended(page)
@@ -762,7 +763,7 @@ def test_a_bug_in_the_chain_is_an_outcome_and_not_an_exception(
 def test_a_bug_after_one_tool_ends_that_tool_failed_and_is_never_read_as_a_stop(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = page._prepare
+    real = page.session._prepare
     calls: list[str] = []
 
     def breaks_on_the_second(plugin: str, params: Any) -> Any:
@@ -771,7 +772,7 @@ def test_a_bug_after_one_tool_ends_that_tool_failed_and_is_never_read_as_a_stop(
             raise ValueError("boom")
         return real(plugin, params)
 
-    monkeypatch.setattr(page, "_prepare", breaks_on_the_second)
+    monkeypatch.setattr(page.session, "_prepare", breaks_on_the_second)
 
     page.run_chain(TOOLS, {})
     _ended(page)
@@ -914,7 +915,7 @@ def test_a_record_that_could_not_be_written_ends_the_tool_failed_and_stops_the_c
             )
         raise RunDocumentError(run_doc, "the disk is full", record=record)
 
-    monkeypatch.setattr(controller_module, "run_plugin", refuse)
+    monkeypatch.setattr(session_module, "run_plugin", refuse)
 
     page.run_chain(TOOLS, {})
     _ended(page)
@@ -1098,7 +1099,7 @@ def test_every_refusal_of_a_chain_says_the_chains_own_name(
     def broken(plugin: str, params: Any) -> Any:
         raise ValueError("a bug\nin the chain")
 
-    monkeypatch.setattr(connected, "_prepare", broken)
+    monkeypatch.setattr(connected.session, "_prepare", broken)
     connected.run_chain(("report",), {}, label=label)
     _ended(connected)
     assert _outcome(connected) == f"{label}: ValueError: a bug in the chain"

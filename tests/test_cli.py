@@ -14,6 +14,7 @@ import logging
 import os
 import platform
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -572,8 +573,11 @@ def test_doctor_names_the_sample_and_its_limits(
     assert "Sample: a synthetic 96-well plate" in result.output
     assert "z = 0" in result.output
     assert "detector=blobs" in result.output
-    # After the role table, which is the stand's and does not change.
-    roles = _demo_role_lines()
+    # After the role table, which is the stand's: the demo's, and the demo
+    # condenser that [sample] condenser loads (m2 §14.7).
+    with Microscope.open("demo-sample") as microscope:
+        roles = microscope.roles.describe()
+    assert roles[-1].split() == ["condenser", "Condenser", "[heuristic]"]
     assert result.output.index(roles[-1]) < result.output.index("Sample:")
     # The default demo says nothing of a sample.
     plain = runner.invoke(app, ["doctor", "-p", "demo"])
@@ -606,6 +610,88 @@ def test_doctor_prints_the_sample_under_cp1252(tmp_path: Path) -> None:
     text = out.read_bytes().decode("cp1252")
     assert "Sample: a synthetic 96-well plate, A1 at (-49500.0, 31500.0) µm" in text
     assert "turned 0°" in text
+
+
+@pytest.mark.demo
+def test_doctor_names_the_replay_and_its_limits(
+    replay_profile: Path, replay_set: Path
+) -> None:
+    result = runner.invoke(app, ["doctor", "-p", str(replay_profile)])
+
+    assert result.exit_code == 0, result.output
+    assert "Profile replay-demo" in result.output
+    # The runs as the profile types them (never resolved, FM-50), the objective's
+    # frames, wells and pixel size, and what the frames are not.
+    assert f"Replay: 9 recorded frames from {replay_set.as_posix()}" in result.output
+    assert (
+        "'Nikon 10X S Fluor': 9 frames of E7, 1.0000 µm per pixel, 512 x 512"
+        in result.output
+    )
+    assert "frames are recorded, not imaged" in result.output
+    assert (
+        "within 1 µm of a recorded position the frame is as recorded" in result.output
+    )
+    assert "Z is the recording's minus 0.00 µm" in result.output
+    assert "blurred (assumed)" in result.output
+    # After the role table, and nothing of a sample.
+    with Microscope.open(replay_profile) as microscope:
+        roles = microscope.roles.describe()
+    assert result.output.index(roles[-1]) < result.output.index("Replay:")
+    assert "Sample:" not in result.output
+    # The default demo says nothing of a replay.
+    plain = runner.invoke(app, ["doctor", "-p", "demo"])
+    assert plain.exit_code == 0, plain.output
+    assert "Replay:" not in plain.output
+
+
+@pytest.mark.demo
+def test_doctor_prints_a_run_with_brackets_as_typed_and_not_as_markup(
+    replay_profile: Path, replay_set: Path, tmp_path: Path
+) -> None:
+    # FM-36: a folder named `[draft]` is not a style tag; the line is printed whole.
+    folder = tmp_path / "[draft]"
+    shutil.copytree(replay_set.parent, folder)
+    typed = (folder / "run.json").as_posix()
+    text = replay_profile.read_text(encoding="utf-8")
+    bracketed = re.sub(
+        r"^runs = .*$", lambda _: f'runs = ["{typed}"]', text, flags=re.M
+    )
+    assert bracketed != text
+    profile = tmp_path / "bracketed.toml"
+    profile.write_text(bracketed, encoding="utf-8")
+
+    result = runner.invoke(app, ["doctor", "-p", str(profile)])
+
+    assert result.exit_code == 0, result.output
+    assert f"Replay: 9 recorded frames from {typed}" in result.output
+
+
+@pytest.mark.demo
+def test_doctor_prints_the_replay_under_cp1252(
+    replay_profile: Path, tmp_path: Path
+) -> None:
+    # A redirected Windows stream is cp1252 with strict errors: `µ` has a byte
+    # there, and the lines must reach the file whole (FM-20, FM-42).
+    out = tmp_path / "doctor.txt"
+    with out.open("wb") as handle:
+        done = subprocess.run(
+            [sys.executable, "-m", "smc.cli", "doctor", "-p", str(replay_profile)],
+            stdout=handle,
+            stderr=subprocess.PIPE,
+            env={
+                **os.environ,
+                "PYTHONIOENCODING": "cp1252",
+                "PYTHONUTF8": "0",
+                "COLUMNS": "200",
+            },
+            check=False,
+            timeout=120,
+        )
+
+    assert done.returncode == 0, done.stderr.decode("utf-8", errors="replace")
+    text = out.read_bytes().decode("cp1252")
+    assert "1.0000 µm per pixel, 512 x 512" in text
+    assert "Z is the recording's minus 0.00 µm" in text
 
 
 @pytest.mark.demo

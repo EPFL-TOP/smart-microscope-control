@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import gc
+import itertools
 import logging
 import math
 import re
@@ -101,6 +102,8 @@ _SEED = (
 )
 #: The same, in a dry run: the check takes frames, so a dry run makes none.
 _DRY = "dry run: the plate was not checked against its registration"
+#: The four parts of a field's own time (m3 §31.2 D1), as a stored frame names them.
+_TIMING_KEYS = {"move_s", "focus_s", "snap_s", "write_s"}
 MUTATING = {
     "engage",
     "disengage",
@@ -570,7 +573,18 @@ def test_a_scan_writes_one_tiff_per_field_and_records_the_readback(rig: _Rig) ->
         assert stored is not None
         written = dict(stored[0])
         written.pop("shape")
-        assert written == frame.model_dump(mode="json")
+        # The file holds the record without its timing: the write's own time
+        # cannot be in the file it measures (m3 §31.2 D3). The stored frame has it.
+        assert "timing" not in written
+        assert frame.timing is not None
+        assert written == frame.model_dump(mode="json", exclude={"timing"})
+    # The run document's record of the same frames has it (m3 §31.2 D3).
+    on_file = _stored(rig).result
+    assert on_file is not None
+    assert [sorted(set(f) - {"timing"}) for f in on_file["frames"]] == [
+        sorted(set(f.model_dump(mode="json")) - {"timing"}) for f in result.frames
+    ]
+    assert all(set(f["timing"]) == _TIMING_KEYS for f in on_file["frames"])
     assert [f.t_s for f in result.frames] == sorted(f.t_s for f in result.frames)
     assert result.frames[-1].t_s > result.frames[0].t_s
     assert len(_tiffs(rig)) == 12
@@ -3292,10 +3306,12 @@ def test_a_frame_without_cell_focus_is_written_as_before(rig: _Rig) -> None:
         "focus",
         "pfs_offset",
         "t_s",
-        # A scan since #430 records the frame's place in its well; the key that
-        # stays out of the record is the focus step's.
+        # A scan since #430 records the frame's place in its well, and one since
+        # #778 where its time went; the key that stays out of the record is the
+        # focus step's.
         "well_dx_um",
         "well_dy_um",
+        "timing",
     }
     with tifffile.TiffFile(rig.run_dir / result.frames[0].file) as tiff:
         written = tiff.shaped_metadata
@@ -5101,6 +5117,31 @@ def test_a_resume_keeps_the_anchors_of_the_wells_done_and_refuses_another_map(
     assert (rig.stage.moves, rig.camera.snaps) == (moves, snaps)
 
 
+def test_a_resumed_map_scan_tells_the_start_plane_check_it_is_resumed(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m3 §29.6 step 3: the check skips a map scan resumed from its checkpoint, and
+    # `_run` is what tells it so (the check's own branch is tested on its own, in
+    # test_scan_start_plane_demo.py).
+    calls: list[bool] = []
+    real = scan_plugin._check_start_plane
+
+    def spy(*args: Any, **kwargs: Any) -> str | None:
+        calls.append(kwargs["resumed_map"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(scan_plugin, "_check_start_plane", spy)
+    _focused_at_a1(rig)
+    path = _seed_map(rig)
+    stop = threading.Event()
+    record = _map_scan(rig, path, stop=stop, on_progress=_at(5, stop.set))
+    assert record.status is StageStatus.stopped
+
+    _result(_map_scan(rig, path, resume=True))
+
+    assert calls == [False, True]
+
+
 def test_a_dry_run_plans_the_maps_z_and_moves_no_z(
     demo_microscope_dry: Microscope, tmp_path: Path
 ) -> None:
@@ -5548,3 +5589,405 @@ def test_a_resume_after_a_stop_in_a_sweep_keeps_the_operators_anchor(
     for frame in result.frames:
         assert frame.z_um is not None
         assert abs(frame.z_um) <= 1.5
+
+
+# ------------------------------------------ where each field's time goes (m3 §31, #778)
+
+
+def _scripted_clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], None]:
+    """The scan's clock replaced by the test's own, and the function that moves it.
+
+    ``perf_counter`` reads the test's clock, which only ``advance`` moves;
+    ``monotonic`` ticks one second a reading, so that a frame's ``t_s`` says how
+    many times the loop read it. The module's ``time`` attribute is the two
+    names the scan reads and no other, never ``time.perf_counter`` itself:
+    pymmcore-plus and the runner read the real clock.
+    """
+    now = [1000.0]
+    reads = [0]
+
+    def monotonic() -> float:
+        reads[0] += 1
+        return float(reads[0])
+
+    monkeypatch.setattr(
+        scan_plugin,
+        "time",
+        SimpleNamespace(monotonic=monotonic, perf_counter=lambda: now[0]),
+    )
+
+    def advance(seconds: float) -> None:
+        now[0] += seconds
+
+    return advance
+
+
+def _timing_of(frame: ScanFrame) -> tuple[float, float, float, float]:
+    assert frame.timing is not None, frame.name
+    t = frame.timing
+    return (t.move_s, t.focus_s, t.snap_s, t.write_s)
+
+
+def test_each_part_of_a_fields_time_is_the_call_that_took_it(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-43, FM-157, FM-203: the test owns the clock and every call moves it by a
+    # cost of its own, different in every field, so that a part that reads the
+    # wrong marks, or a call counted in the wrong part, is another number. A field
+    # with the focus on the cells takes 12 snaps: 11 of the sweep, then the
+    # frame's. Every figure is written out from the costs below.
+    af = _locked_on_the_plate(rig)
+    advance = _scripted_clock(monkeypatch)
+    rig.stage.after_move = lambda n: advance(0.1 + 0.01 * n)  # field k's move: n = k
+    lock_read = af.is_locked
+
+    def lock_read_with_a_cost() -> bool:
+        advance(0.02)
+        return lock_read()
+
+    af.is_locked = lock_read_with_a_cost  # type: ignore[method-assign]
+    on_snap = rig.camera.watch
+    assert on_snap is not None
+
+    def snapping() -> object:
+        # The 12th snap of a field is the frame's: its own cost, per field.
+        count = rig.camera.snaps
+        advance(0.003 if count % 12 else 0.05 + 0.001 * (count // 12))
+        return on_snap()
+
+    rig.camera.watch = snapping
+    score = scan_plugin.score_frame
+
+    def scoring(*args: Any, **kwargs: Any) -> Any:
+        advance(0.004)
+        return score(*args, **kwargs)
+
+    monkeypatch.setattr(scan_plugin, "score_frame", scoring)
+    encode = scan_plugin.encode_frame
+    encodes = [0]
+
+    def encoding(pixels: Any, meta: ScanFrame) -> bytes:
+        encodes[0] += 1
+        advance(0.2 + 0.001 * encodes[0])
+        return encode(pixels, meta)
+
+    monkeypatch.setattr(scan_plugin, "encode_frame", encoding)
+
+    result = _result(_scan(rig, cell_focus="per-field", **FOCUS))
+
+    assert len(result.frames) == 12
+    for k, frame in enumerate(result.frames, start=1):
+        # move: the stage's move. focus: the lock read (0.02), the sweep's 11 snaps
+        # (0.003 each) and the frame's focus score (0.004), after the snap and
+        # counted here. snap: the frame's snap. write: the encoding.
+        assert _timing_of(frame) == pytest.approx(
+            (
+                0.1 + 0.01 * k,
+                0.02 + 11 * 0.003 + 0.004,
+                0.05 + 0.001 * k,
+                0.2 + 0.001 * k,
+            ),
+            abs=1e-9,
+        ), frame.name
+    # The scripts were all consumed: 12 moves, 12 encodes, 12 snaps of 12 planes.
+    assert (rig.stage.moves, encodes[0], rig.camera.snaps) == (12, 12, 144)
+    # The loop read ``monotonic`` once for ``t0`` and once for each frame: no
+    # other reading was added (the plate check's tests count them the same way).
+    assert [f.t_s for f in result.frames] == [float(k) for k in range(1, 13)]
+    # The sums are the frames': four fields in each of the three wells.
+    assert [(row.well, row.fields) for row in result.well_timing] == [
+        ("A1", 4),
+        ("A2", 4),
+        ("B2", 4),
+    ]
+    first, second, third = result.well_timing
+    assert first.move_s == pytest.approx(
+        sum(0.1 + 0.01 * k for k in range(1, 5)), abs=1e-9
+    )
+    assert second.snap_s == pytest.approx(
+        sum(0.05 + 0.001 * k for k in range(5, 9)), abs=1e-9
+    )
+    assert third.write_s == pytest.approx(
+        sum(0.2 + 0.001 * k for k in range(9, 13)), abs=1e-9
+    )
+    assert third.focus_s == pytest.approx(4 * 0.057, abs=1e-9)
+
+
+def test_the_focus_part_is_zero_without_a_focus_step_and_the_snap_is_the_whole_snap(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-203's neutral value, stated and not left to the test above: a field with
+    # no focus step and no autofocus has a focus part of exactly 0.0, and what the
+    # camera took is all of its snap.
+    advance = _scripted_clock(monkeypatch)
+    rig.stage.after_move = lambda n: advance(0.1 + 0.01 * n)
+    rig.camera.watch = lambda: advance(0.05 + 0.001 * rig.camera.snaps)
+
+    result = _result(_scan(rig, cell_focus="off"))
+
+    assert len(result.frames) == 12
+    for k, frame in enumerate(result.frames, start=1):
+        assert _timing_of(frame) == pytest.approx(
+            (0.1 + 0.01 * k, 0.0, 0.05 + 0.001 * k, 0.0), abs=1e-9
+        ), frame.name
+        assert frame.timing is not None
+        assert frame.timing.focus_s == 0.0
+
+
+class _CostlyZRead(_LimitedZ):
+    """The focus drive of ``_LimitedZ`` whose position read takes ``cost_s()`` of the test's clock."""
+
+    def __init__(
+        self,
+        inner: ZStage,
+        limits: Limits | None,
+        advance: Callable[[float], None],
+        cost_s: Callable[[], float],
+    ) -> None:
+        super().__init__(inner, limits)
+        self.advance = advance
+        self.cost_s = cost_s
+
+    def position_um(self) -> float:
+        self.advance(self.cost_s())
+        return super().position_um()
+
+
+def test_the_snap_part_holds_the_z_and_offset_reads_and_the_tail_is_in_no_part(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-157, FM-43: the Z read and the autofocus's offset read come before the
+    # snap and are its (the focus part ends where they begin), and the frame handed
+    # to the page after the write is in no part at all (the write ends where it
+    # begins). Each has a cost of its own, different in every field (the stage's
+    # move number is the field's), so that a mark moved past a read, or past the
+    # hand-over, is another number.
+    advance = _scripted_clock(monkeypatch)
+    af = _Autofocus(engaged=True, locked=True)
+    rig.microscope.override(Autofocus, af)
+    z = _CostlyZRead(
+        rig.microscope.require(ZStage),
+        Limits(-1000.0, 1000.0),
+        advance,
+        lambda: 0.011 + 0.0002 * rig.stage.moves,
+    )
+    rig.microscope.override(ZStage, z)
+    rig.stage.after_move = lambda n: advance(0.1 + 0.01 * n)
+    lock_read = af.is_locked
+
+    def lock_read_with_a_cost() -> bool:
+        advance(0.02)
+        return lock_read()
+
+    af.is_locked = lock_read_with_a_cost  # type: ignore[method-assign]
+    offset_read = af.offset_native
+
+    def offset_read_with_a_cost() -> float:
+        advance(0.007 + 0.0001 * rig.stage.moves)
+        return offset_read()
+
+    af.offset_native = offset_read_with_a_cost  # type: ignore[method-assign]
+    rig.camera.watch = lambda: advance(0.05 + 0.001 * rig.camera.snaps)
+    encode = scan_plugin.encode_frame
+    encodes = [0]
+
+    def encoding(pixels: Any, meta: ScanFrame) -> bytes:
+        encodes[0] += 1
+        advance(0.2 + 0.001 * encodes[0])
+        return encode(pixels, meta)
+
+    monkeypatch.setattr(scan_plugin, "encode_frame", encoding)
+
+    result = _result(_scan(rig, cell_focus="off", on_frame=lambda _shown: advance(0.5)))
+
+    assert len(result.frames) == 12
+    for k, frame in enumerate(result.frames, start=1):
+        # focus: the lock read only. snap: the loop's Z read and the sample
+        # camera's own (it reads Z to blur what it images: measured, two reads a
+        # field), the offset read and the camera's snap. write: the encoding, and
+        # not the 0.5 s of the hand-over.
+        z_read = 0.011 + 0.0002 * k
+        snap_s = 2 * z_read + (0.007 + 0.0001 * k) + (0.05 + 0.001 * k)
+        assert _timing_of(frame) == pytest.approx(
+            (0.1 + 0.01 * k, 0.02, snap_s, 0.2 + 0.001 * k), abs=1e-9
+        ), frame.name
+
+
+@pytest.mark.wallclock
+def test_the_parts_add_up_to_the_time_between_frames(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The real clock, with a sleep in each of the three calls a field makes: 50 ms
+    # in the stage, 30 ms in the camera, 40 ms in the TIFF's encoding. Measured on
+    # the demo, an interval's residual is 15 to 43 µs inside a well and 0.7 to
+    # 1.6 ms on a well's first field; no tolerance here is under 20 ms or 5 %, and
+    # the smallest part is 30 ms, so a part left out of the sum shows and a runner
+    # that stalls a little does not (FM-44). ``t_s`` and the parts read one clock
+    # here: ``time.monotonic`` ticks every 15.625 ms on Windows below Python 3.13
+    # (FM-197), which would eat most of the 20 ms between a frame's ``t_s`` and the
+    # parts of a clock a thousand times finer.
+    monkeypatch.setattr(
+        scan_plugin,
+        "time",
+        SimpleNamespace(monotonic=time.perf_counter, perf_counter=time.perf_counter),
+    )
+    rig.stage.after_move = lambda _n: time.sleep(0.05)
+    rig.camera.watch = lambda: time.sleep(0.03)
+    encode = scan_plugin.encode_frame
+
+    def slow_encode(pixels: Any, meta: ScanFrame) -> bytes:
+        time.sleep(0.04)
+        return encode(pixels, meta)
+
+    monkeypatch.setattr(scan_plugin, "encode_frame", slow_encode)
+
+    frames = _result(_scan(rig)).frames
+
+    def between(a: ScanFrame, b: ScanFrame) -> float:
+        # The write of the first, then the move, focus and snap of the next.
+        (_, _, _, write_s), (move_s, focus_s, snap_s, _) = _timing_of(a), _timing_of(b)
+        return write_s + move_s + focus_s + snap_s
+
+    for a, b in itertools.pairwise(frames):
+        if a.well == b.well:
+            assert abs((b.t_s - a.t_s) - between(a, b)) < 0.02, (a.name, b.name)
+    summed = sum(between(a, b) for a, b in itertools.pairwise(frames))
+    assert summed == pytest.approx(frames[-1].t_s - frames[0].t_s, rel=0.05)
+    for frame in frames:
+        move_s, _, snap_s, write_s = _timing_of(frame)
+        # A tenth under the sleep: the call took at least what it slept.
+        assert move_s >= 0.045, frame.name
+        assert snap_s >= 0.027, frame.name
+        assert write_s >= 0.036, frame.name
+
+
+def test_a_resumed_scan_sums_the_frames_of_every_attempt(rig: _Rig) -> None:
+    stop = threading.Event()
+    assert _scan(rig, stop=stop, on_progress=_at(5, stop.set)).status is (
+        StageStatus.stopped
+    )
+    kept = _checkpoint(rig).frames
+    assert len(kept) == 4
+    assert all(frame.timing is not None for frame in kept)
+
+    result = _result(_scan(rig, resume=True))
+
+    assert len(result.frames) == 12
+    assert all(frame.timing is not None for frame in result.frames)
+    # The first attempt's four frames keep the times they were taken with.
+    assert [f.timing for f in result.frames[:4]] == [f.timing for f in kept]
+    assert sum(row.fields for row in result.well_timing) == 12
+    a1 = result.well_timing[0]
+    assert (a1.well, a1.fields) == ("A1", 4)
+    assert a1.move_s == pytest.approx(sum(_timing_of(f)[0] for f in kept), abs=1e-12)
+
+
+def test_a_failed_field_has_no_timing_and_is_not_summed(rig: _Rig) -> None:
+    rig.stage.landing_error_um = {2: (6.0, 0.0)}
+
+    result = _result(_scan(rig))
+
+    assert len(result.failed) == 1
+    assert len(result.frames) == 11
+    assert all(frame.timing is not None for frame in result.frames)
+    assert [(row.well, row.fields) for row in result.well_timing] == [
+        ("A1", 3),
+        ("A2", 4),
+        ("B2", 4),
+    ]
+
+
+def _says_nothing_of_its_time(caplog: pytest.LogCaptureFixture) -> None:
+    """No frame, no line: the scan logs nothing of its time, and not the word ``None`` for it."""
+    messages = [r.getMessage() for r in caplog.records if r.name == LOGGER]
+    assert not [m for m in messages if "own time" in m]
+    assert "None" not in messages
+
+
+def test_a_dry_run_records_no_timing(
+    demo_microscope_dry: Microscope, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    rig = _build(demo_microscope_dry, tmp_path)
+    _plan(rig)
+
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        record = _scan(rig)
+
+    result = _result(record)
+    assert result.frames == ()
+    assert result.well_timing == ()
+    assert result.timing_line() is None
+    stored = _stored(rig).result
+    assert stored is not None
+    assert "well_timing" not in stored
+    _says_nothing_of_its_time(caplog)
+
+
+def test_a_dry_run_that_resumes_a_real_scan_sums_no_frame_it_does_not_return(
+    rig: _Rig, demo_microscope_dry: Microscope, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A dry run takes no frame and returns none, whatever the checkpoint it
+    # resumes holds: the sums are of the frames the result returns, so a record
+    # that lists no frame has no row, and the scan logs no line for it.
+    stop = threading.Event()
+    assert _scan(rig, stop=stop, on_progress=_at(5, stop.set)).status is (
+        StageStatus.stopped
+    )
+    assert len(_checkpoint(rig).frames) == 4
+    camera = _Camera(demo_microscope_dry)
+    demo_microscope_dry.override(Camera, camera)
+    stage = _Stage(demo_microscope_dry.require(XYStage))
+    demo_microscope_dry.override(XYStage, stage)
+
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        record = _scan(
+            _Rig(demo_microscope_dry, stage, camera, rig.run_doc), resume=True
+        )
+
+    result = _result(record)
+    assert record.dry_run is True
+    assert result.frames == ()
+    assert result.well_timing == ()
+    _says_nothing_of_its_time(caplog)
+
+
+def test_a_clock_that_runs_backwards_does_not_end_the_scan(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each part is clamped at zero before the model sees it: a negative part would
+    # be a ValidationError in the middle of a night's scan.
+    reads = [0]
+
+    def backwards() -> float:
+        reads[0] += 1
+        return 1000.0 - reads[0]
+
+    monkeypatch.setattr(
+        scan_plugin,
+        "time",
+        SimpleNamespace(monotonic=time.monotonic, perf_counter=backwards),
+    )
+
+    result = _result(_scan(rig, cell_focus="off"))
+
+    assert len(result.frames) == 12
+    for frame in result.frames:
+        assert _timing_of(frame) == (0.0, 0.0, 0.0, 0.0), frame.name
+    assert reads[0] >= 6 * 12  # the six marks of each field, and the end of each write
+
+
+def test_the_scan_logs_its_timing_line_once(
+    rig: _Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        result = _result(_scan(rig))
+
+    line = result.timing_line()
+    assert line is not None
+    assert line.startswith("the fields' own time: ")
+    said = [
+        record
+        for record in caplog.records
+        if record.name == LOGGER and "own time" in record.getMessage()
+    ]
+    assert [(r.levelno, r.getMessage()) for r in said] == [(logging.INFO, line)]

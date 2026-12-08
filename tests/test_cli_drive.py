@@ -269,6 +269,104 @@ def test_objective_set_dry_run_leaves_the_turret() -> None:
     )
 
 
+DEMO_SAMPLE = [
+    "-p",
+    str(Path(__file__).resolve().parents[1] / "profiles" / "demo-sample.toml"),
+]
+FORTY_X = "Nikon 40X Plan Fluor ELWD"
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
+def test_condenser_get_list_and_set_on_the_demo_sample_stand() -> None:
+    # Each command opens the stand afresh: the demo condenser starts at 1-OPEN.
+    got = runner.invoke(app, ["condenser", "get", *DEMO_SAMPLE])
+    listed = runner.invoke(app, ["condenser", "list", *DEMO_SAMPLE])
+    set_ = runner.invoke(app, ["condenser", "set", "2-Ph1", *DEMO_SAMPLE])
+    other = runner.invoke(app, ["condenser", "set", "7-N2", *DEMO_SAMPLE])
+    dry = runner.invoke(app, ["condenser", "set", "7-N2", "--dry-run", *DEMO_SAMPLE])
+    turned = runner.invoke(
+        app, ["objective", "set", FORTY_X, "--confirm", *DEMO_SAMPLE]
+    )
+
+    for result in (got, listed, set_, other, dry, turned):
+        assert result.exit_code == 0, result.output
+    assert got.output.splitlines()[-1] == "condenser '1-OPEN'"
+    assert listed.output.splitlines()[-7:] == [
+        "'1-OPEN'  (current)",
+        f"'2-Ph1'  for '{TEN_X}'",
+        "'3-'",
+        "'4-'",
+        "'5-'",
+        "'6-Shutter'",
+        f"'7-N2'  for '{FORTY_X}'",
+    ]
+    assert set_.output.splitlines()[-1] == "condenser '2-Ph1'"
+    assert other.output.splitlines()[-1] == (
+        f"condenser '7-N2'; the profile's position for objective '{TEN_X}' is '2-Ph1'"
+    )
+    assert dry.output.splitlines()[-1] == (
+        "[dry-run] would set the condenser to '7-N2'; it is at '1-OPEN'; the "
+        f"profile's position for objective '{TEN_X}' is '2-Ph1'"
+    )
+    assert turned.output.splitlines()[-1] == (
+        f"objective '{FORTY_X}'; the condenser is at '7-N2'"
+    )
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
+def test_condenser_list_names_the_stray_map_entries(tmp_path: Path) -> None:
+    path = tmp_path / "strays.toml"
+    path.write_text(
+        '[microscope]\nname = "strays"\n\n'
+        '[sample]\ncondenser = ["1-OPEN", "2-Ph1", "7-N2"]\n\n'
+        "[condenser]\n"
+        f'for_objective = {{ "{TEN_X}" = "2-Ph1", "Nikon 60X" = "7-N2", '
+        f'"{FORTY_X}" = "9-DIC" }}\n'
+        'measured = "test"\n',
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(app, ["condenser", "list", "-p", str(path)])
+
+    # A read-out: the strays are said, and the exit code is 0.
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines()[-5:] == [
+        "'1-OPEN'  (current)",
+        f"'2-Ph1'  for '{TEN_X}'",
+        "'7-N2'  for 'Nikon 60X'",
+        "'Nikon 60X' is in the profile's [condenser] for_objective but not on the "
+        "objective turret: check the label",
+        f"'{FORTY_X}' takes '9-DIC' in the profile's [condenser] for_objective, but "
+        "the condenser has no such position: check the label",
+    ]
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
+def test_condenser_set_of_an_unknown_position_is_a_refusal() -> None:
+    result = runner.invoke(app, ["condenser", "set", "8-DIC", *DEMO_SAMPLE])
+
+    assert result.exit_code == 2, result.output
+    assert result.output.splitlines()[-1] == (
+        "✗ condenser 'Condenser' has no position '8-DIC'; its labels are: '1-OPEN', "
+        "'2-Ph1', '3-', '4-', '5-', '6-Shutter', '7-N2'"
+    )
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
+def test_condenser_on_a_stand_without_one_exits_1_naming_the_role() -> None:
+    result = runner.invoke(app, ["condenser", "get"])
+
+    assert result.exit_code == 1, result.output
+    assert any(
+        line.startswith("✗ Condenser needs the 'condenser' role")
+        for line in result.output.splitlines()
+    ), result.output
+
+
 @pytest.mark.demo
 @pytest.mark.usefixtures("demo")
 def test_autofocus_engage_then_disengage_print_the_state() -> None:

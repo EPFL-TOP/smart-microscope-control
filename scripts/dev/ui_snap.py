@@ -48,6 +48,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import re
 import shutil
@@ -89,8 +90,10 @@ KILL_GRACE_S = 5.0
 
 #: The first five need no chain and are reached on both stands (``enlarged`` presses the image's
 #: *Enlarge* after the snap, m5 §24.6, and ``expert`` stays before the chain's states for the
-#: same reason, m5 §17.8); the next four need the results of a real run of the workflow
-#: (``results-all`` presses *Run all that are left* over them, m5 §17.11.4); the next
+#: same reason, m5 §17.8); the next five need the results of a real run of the workflow
+#: (``results-all`` presses *Run all that are left* over them, m5 §17.11.4, and
+#: ``well-framed`` double-clicks the well of the chain's first frame, clicks that frame and
+#: presses *Whole plate*, m5 §24.6, before ``turned`` renames the wells); the next
 #: two are the short-page shots of D12 (m5 §17.2, §17.8), reached alone again, after them; the
 #: last four walk the Wells and Scan screens by their own buttons (m5 §17.10.4, #445), the
 #: second reading the Wells screen's ``Time`` line under the scan's three autofocus modes
@@ -102,7 +105,7 @@ KILL_GRACE_S = 5.0
 #: its failed record replaces the calibration ``stand-620`` seeded, so nothing may come after it
 #: (#658).
 ALONE_STATES = ("empty", "wells-selected", "snap", "enlarged", "expert")
-CHAIN_STATES = ("after-density", "with-route", "results-all", "turned")
+CHAIN_STATES = ("after-density", "with-route", "results-all", "well-framed", "turned")
 SHORT_STATES = ("stand-620", "plate-620")
 GUIDED_STATES = ("wells-laid-out", "wells-timed", "scanned", "scan-focus-map")
 FAILED_STATES = ("stand-failed-620",)
@@ -197,6 +200,16 @@ REDUCE_LABEL = "Reduce"
 ENLARGED_WIDTH_SLACK_PX = 10.0
 ENLARGED_MIN_HEIGHT_PX = 400.0
 SAME_BOX_TOLERANCE_PX = 1.0
+#: The two figures' names and the map's *Whole plate* (``smc.ui.plate_map.MAP_FIGURE_NAME`` and
+#: ``WHOLE_PLATE_LABEL``, ``smc.ui.image_view.IMAGE_FIGURE_NAME``, which a test pins these to:
+#: this script imports nothing of smc at import). ``well-framed`` finds the figures through
+#: BokehJS by these names (m5 §24.5, §24.6).
+MAP_FIGURE_NAME = "smc-plate-map"
+IMAGE_FIGURE_NAME = "smc-image-view"
+WHOLE_PLATE_LABEL = "Whole plate"
+#: How far apart two readings of the map's ranges may be and still be called the same, in µm:
+#: a frame of 100 mm is drawn at about a hundred micrometres a pixel. A word in ``summary.txt``.
+SAME_RANGES_UM = 1.0
 #: The last control of the drive bar (m5 §17.12 D15): the *Drive* toggle, the lowest of the bar's
 #: controls (the notes under it may be below the fold). Its name starts ``Drive``; nothing else
 #: button-shaped does.
@@ -286,6 +299,30 @@ TIME_READS = (("default", ""), ("off", "off"), ("required", "required"))
 CELL_FOCUS_FIELD = "cell_focus"
 FOCUS_MAP_STARTS = ("No focus map kept yet", "Focus map:", "The kept focus map")
 FOCUS_MAP_LINE = re.compile(r"No focus map kept yet|Focus map:|The kept focus map")
+
+#: The Scan screen's check that counts the cells as the scan goes (``guide.COUNT_CELLS_LABEL``),
+#: and what the line under it starts with: the pairs, or the dry run's words
+#: (``guide.count_cells_note``, ``guide.COUNT_CELLS_DRY``; a test pins these to ``guide``). The
+#: ``scanned`` state reads them with *Start the scan*'s box (m5 §27.6).
+COUNT_CELLS_LABEL = "Count the cells as the scan goes"
+COUNT_CELLS_NOTE_STARTS = (
+    "With the cells settings of the Results screen:",
+    "In a dry run the scan takes no frame",
+)
+#: The labels of the two readings ``scanned`` hands to its facts.
+COUNT_CELLS_CHECK = "count cells check"
+START_THE_SCAN_BOX = "start the scan box"
+
+
+@dataclass(frozen=True)
+class ScannedFrame:
+    """The frame ``well-framed`` clicks: its field, its readback and its well's outline ``(x0, y0, x1, y1)``."""
+
+    well: str
+    name: str
+    x_um: float
+    y_um: float
+    outline: tuple[float, float, float, float]
 
 
 @dataclass(frozen=True)
@@ -784,6 +821,14 @@ class Stand:
     #: The image figure's box before *Enlarge*, which ``enlarged`` gives back after *Reduce*
     #: (m5 §24.6); ``None`` when the browser gave none.
     image_box: dict[str, float] | None = None
+    #: The frame ``well-framed`` clicks and the map's ranges before its double-click (m5 §24.6),
+    #: which its after-action compares with the ranges *Whole plate* gives back.
+    scanned_frame: ScannedFrame | None = None
+    map_ranges: tuple[float, float, float, float] | None = None
+
+    def first_frame(self) -> ScannedFrame:
+        """The chain's scan's first frame (``first_frame`` on this stand's run document)."""
+        return first_frame(self.run_doc)
 
     def _run(self, step: Step) -> StepOutcome:
         return run_step(
@@ -1030,9 +1075,11 @@ def _act_turned(page: Any, stand: Stand) -> None:
 
     The chain registered the plate, so the switch is a run of ``plate-orientation``:
     the state waits for its outcome line on the strip, never for a delay (FM-162).
-    Compared by eye with ``with-route``: the same cross, other names. The label is
-    read from the select's own options, since it is worded from the stand's sides; a
-    select with no turned option fails the state on ``select_option``, named.
+    Compared by eye with ``with-route``: the same cross, other names. The option is the
+    select's **second**, whatever its words: the usual pose is first on every stand and the
+    choices are A1's corner alone (``A1 at the back left``, ``A1 at the front right``, m5 §26
+    D3, D4), so the word *Turned* this state used to look for is gone. A select that offers
+    fewer than two options fails the state, naming the select.
     """
     _step_button(page, 2, "Plate").click()
     select = page.get_by_label("Plate lies", exact=True)
@@ -1041,8 +1088,13 @@ def _act_turned(page: Any, stand: Stand) -> None:
     # label, and a timeout on `select_option`).
     select.wait_for()
     labels = [text.strip() for text in select.locator("option").all_inner_texts()]
-    turned = next((t for t in labels if t.startswith("Turned 180")), "Turned 180")
-    select.select_option(label=turned)
+    options = [text for text in labels if text]
+    if len(options) < 2:
+        raise ChainFailedError(
+            f'the "Plate lies" select offers {len(options)} option(s), not two: '
+            "there is no second pose to turn the plate to"
+        )
+    select.select_option(label=options[1])
     page.locator("pre").filter(has_text="Plate orientation done").first.wait_for()
 
 
@@ -1124,19 +1176,22 @@ def _act_plate_620(page: Any, stand: Stand) -> None:
 
 
 def _declare_upright(page: Any) -> None:
-    """The *Plate lies* select back to the option that is not turned, when ``turned`` left it turned.
+    """The *Plate lies* select back to its first option, when ``turned`` left it on the second.
 
     The sample's centres are A1 at the corner it prints: registering them with the plate
     declared turned 180° is refused (``the fit turns the plate by 0.0°: it lies turned 180°
     from the declared orientation``), and the ``turned`` state, which runs earlier on the same
-    page, leaves it so. On a registered plate the switch is a run of ``plate-orientation``, and
-    the state waits for its outcome line (FM-162); a select already upright is left alone, so
-    that ``--no-results`` runs, which never turn it, wait for nothing.
+    page, leaves it so. The first option is the usual pose on every stand (m5 §26 D4: on the
+    demo sample, ``+Y``/``+X``, it is ``A1 at the back left``, the plate as it is not turned),
+    and the word *Turned*, which this once told the options apart by, is no longer in them
+    (D3). On a registered plate the switch is a run of ``plate-orientation``, and the state
+    waits for its outcome line (FM-162); a select already on it is left alone, so that
+    ``--no-results`` runs, which never turn it, wait for nothing.
     """
     select = page.get_by_label("Plate lies", exact=True)
     select.wait_for()
     labels = [text.strip() for text in select.locator("option").all_inner_texts()]
-    upright = next((t for t in labels if t and not t.startswith("Turned")), None)
+    upright = next((t for t in labels if t), None)
     current = str(select.evaluate("el => el.options[el.selectedIndex].text")).strip()
     if upright is None or current == upright:
         return
@@ -1227,17 +1282,79 @@ def _act_wells_timed(page: Any, stand: Stand) -> list[tuple[str, str]]:
     return readings
 
 
-def _act_scanned(page: Any, stand: Stand) -> None:
-    """*4. Scan*, then *Start the scan*, and the wait for the run's own outcome line (m5 §17.10.4).
+def _act_scanned(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """*4. Scan*, then *Start the scan*, and the wait for the run's own outcome line (m5 §17.10.4); what it read of the check.
 
     A dry-run page walks the fields and takes no frame, so the scan ends at once with
     ``Scan done in 0.0 s``: the bar, its lines and the result line are what the PNG shows, and
     a scan in motion is the one-off session on a stand that moves (the skill says so). The
     outcome text starts ``scan done``: ``scan-plan done`` does not contain it.
+
+    It hands back two readings for ``summary.txt`` (m5 §27.6): the check *Count the cells as the
+    scan goes* (checked or not, enabled or not: a dry run disables it) and whether *Start the
+    scan* is still wholly inside the page, with the check under it.
     """
     _step_button(page, 4, "Scan").click()
-    page.get_by_role("button", name="Start the scan").click()
+    button = page.get_by_role("button", name="Start the scan")
+    button.click()
     page.locator("pre").filter(has_text="Scan done").first.wait_for()
+    found = page.evaluate(_FIND_CHECKBOX, COUNT_CELLS_LABEL)
+    if (
+        isinstance(found, list)
+        and len(found) == 2
+        and all(isinstance(flag, bool) for flag in found)
+    ):
+        checked, disabled = found
+        state = (
+            f"{'checked' if checked else 'unchecked'}, "
+            f"{'disabled' if disabled else 'enabled'}"
+        )
+    else:
+        state = "not on the page"
+    return [
+        (COUNT_CELLS_CHECK, state),
+        (START_THE_SCAN_BOX, _inside_the_page(page, button)),
+    ]
+
+
+#: ``[checked, disabled]`` of the checkbox whose label is the argument, or ``null``. Bokeh draws a
+#: checkbox's input and its label's text as siblings in the widget's shadow root, with no name a
+#: role query reads (measured on Panel 1.10: ``get_by_role("checkbox", name=...)`` found none,
+#: and the input has no parent element), so the roots are walked and the text compared.
+_FIND_CHECKBOX = """
+(label) => {
+  const walk = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) {
+        const found = walk(el.shadowRoot);
+        if (found) return found;
+      }
+      if (el.tagName === 'INPUT' && el.type === 'checkbox'
+          && (el.getRootNode().textContent || '').includes(label)) {
+        return [el.checked, el.disabled];
+      }
+    }
+    return null;
+  };
+  return walk(document);
+}
+"""
+
+
+def _inside_the_page(page: Any, locator: Any) -> str:
+    """Whether ``locator``'s box is wholly inside the viewport's height, said with its rows; ``not drawn`` without a box."""
+    box = locator.bounding_box()
+    size = page.viewport_size
+    height = size.get("height", 0) if isinstance(size, dict) else 0
+    if not isinstance(box, dict):
+        # Playwright's ``None`` for an element with no box (hidden, detached).
+        return "not drawn"
+    top, bottom = float(box["y"]), float(box["y"]) + float(box["height"])
+    inside = top >= 0 and bottom <= height
+    return (
+        f"{'wholly inside' if inside else 'NOT wholly inside'} the page "
+        f"(y {top:.0f} to {bottom:.0f} of {height})"
+    )
 
 
 def _act_scan_focus_map(page: Any, stand: Stand) -> None:
@@ -1257,6 +1374,223 @@ def _act_scan_focus_map(page: Any, stand: Stand) -> None:
     page.locator("pre").filter(has_text=FOCUS_MAP_LINE).first.wait_for()
 
 
+def first_frame(run_doc: Path) -> ScannedFrame:
+    """The chain's scan's first frame and its well's outline, read with ``smc.data`` (m5 §24.6).
+
+    Imported here, not at the script's import (it imports nothing of smc there). A document
+    with no usable scan is the state's failure, named: ``ChainFailedError`` with the
+    loader's own sentence.
+    """
+    from smc.data import DatasetError, load_scan
+    from smc.ui.plate_drawing import MapWell
+
+    try:
+        scan = load_scan(run_doc)
+    except DatasetError as exc:
+        raise ChainFailedError(f"no scan to frame a well of: {exc}") from exc
+    if not scan.result.frames:
+        raise ChainFailedError("no scan to frame a well of: the scan has no frame")
+    frame = scan.result.frames[0]
+    geometry = scan.geometry[frame.well]
+    well = MapWell(
+        frame.well,
+        geometry.center_um,
+        geometry.size_um,
+        geometry.circular,
+        geometry.rotation_deg,
+    )
+    return ScannedFrame(frame.well, frame.name, frame.x_um, frame.y_um, well.outline())
+
+
+#: Reads the map's ranges, the page point of a stage point and the image's title through BokehJS
+#: (m5 §24.5: the figures are named, the plot's view is ``Bokeh.index``'s, and the frame's scales
+#: turn a stage point into canvas pixels). One probe for the three, so that each read is one
+#: evaluation; a part it cannot find is left out of the answer, never guessed.
+_MAP_PROBE_JS = """([mapName, imageName, x, y]) => {
+  const find = (name) => {
+    for (const doc of Bokeh.documents) {
+      const model = doc.get_model_by_name(name);
+      if (model) return model;
+    }
+    return null;
+  };
+  const out = {};
+  const map = find(mapName);
+  if (map) {
+    out.x0 = map.x_range.start; out.x1 = map.x_range.end;
+    out.y0 = map.y_range.start; out.y1 = map.y_range.end;
+    try {
+      const view = Bokeh.index.get_one(map);
+      const rect = view.canvas_view.el.getBoundingClientRect();
+      out.px = rect.left + view.frame.x_scale.compute(x);
+      out.py = rect.top + view.frame.y_scale.compute(y);
+    } catch (error) {}
+  }
+  const image = find(imageName);
+  if (image) out.title = image.title.text;
+  return out;
+}"""
+
+#: Waits until the map's x range is narrower (or, with ``wider``, wider) than ``width`` µm.
+_MAP_WIDTH_JS = """([mapName, width, wider]) => {
+  for (const doc of Bokeh.documents) {
+    const map = doc.get_model_by_name(mapName);
+    if (map) {
+      const now = map.x_range.end - map.x_range.start;
+      return wider ? now > width : now < width;
+    }
+  }
+  return false;
+}"""
+
+#: Waits until the image figure's title names ``name``.
+_IMAGE_TITLE_JS = """([imageName, name]) => {
+  for (const doc of Bokeh.documents) {
+    const image = doc.get_model_by_name(imageName);
+    if (image) return image.title.text.includes(name);
+  }
+  return false;
+}"""
+
+
+def _probe(page: Any, x_um: float, y_um: float) -> dict[str, Any]:
+    """The map's ranges, the page point of ``(x_um, y_um)`` and the image's title; ``{}`` when the page gave nothing it could read."""
+    found = page.evaluate(
+        _MAP_PROBE_JS, [MAP_FIGURE_NAME, IMAGE_FIGURE_NAME, x_um, y_um]
+    )
+    return found if isinstance(found, dict) else {}
+
+
+def _number(value: Any) -> float | None:
+    """A finite number the browser gave, as a float; ``None`` for anything else (a fake page, a part not found)."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _ranges(found: Mapping[str, Any]) -> tuple[float, float, float, float] | None:
+    """The four ends of the map's ranges as floats, or ``None`` when one is missing."""
+    x0, x1, y0, y1 = (_number(found.get(key)) for key in ("x0", "x1", "y0", "y1"))
+    if x0 is None or x1 is None or y0 is None or y1 is None:
+        return None
+    return (x0, x1, y0, y1)
+
+
+def _ranges_text(ranges: tuple[float, float, float, float] | None) -> str:
+    if ranges is None:
+        return "?"
+    x0, x1, y0, y1 = ranges
+    return f"x {x0:.0f} to {x1:.0f}, y {y0:.0f} to {y1:.0f}"
+
+
+def _point(page: Any, x_um: float, y_um: float) -> tuple[float, float]:
+    """Where a stage point is on the page, or the state's failure: a click must land on the point."""
+    found = _probe(page, x_um, y_um)
+    px, py = _number(found.get("px")), _number(found.get("py"))
+    if px is None or py is None:
+        raise ChainFailedError(
+            "the map's figure was not found through BokehJS: no point to click"
+        )
+    return px, py
+
+
+def _act_well_framed(page: Any, stand: Stand) -> None:
+    """A double-click on the well of the chain's first frame, at its readback, and the wait for the map to narrow (m5 §24.6).
+
+    The point is placed through BokehJS (``_MAP_PROBE_JS``), so that the click lands on the
+    stage point and not on a pixel guessed from the layout. The ranges before are kept on
+    ``stand`` for ``_after_well_framed``; the wait is for the map's x range to be narrower than
+    half of them, never a delay (FM-162).
+    """
+    frame = stand.first_frame()
+    stand.scanned_frame = frame
+    stand.map_ranges = _ranges(_probe(page, frame.x_um, frame.y_um))
+    px, py = _point(page, frame.x_um, frame.y_um)
+    page.mouse.dblclick(px, py)
+    before = stand.map_ranges
+    width = math.inf if before is None else (before[1] - before[0]) / 2
+    page.wait_for_function(_MAP_WIDTH_JS, arg=[MAP_FIGURE_NAME, width, False])
+
+
+def _holds(
+    ranges: tuple[float, float, float, float] | None,
+    outline: tuple[float, float, float, float],
+) -> str:
+    """``yes`` when the ranges hold the well's outline ``(x0, y0, x1, y1)``, ``NO`` when not, ``?`` unread."""
+    if ranges is None:
+        return "?"
+    x0, x1, y0, y1 = ranges
+    inside = (
+        x0 <= outline[0] and outline[2] <= x1 and y0 <= outline[1] and outline[3] <= y1
+    )
+    return "yes" if inside else "NO"
+
+
+def _same_ranges(
+    first: tuple[float, float, float, float] | None,
+    second: tuple[float, float, float, float] | None,
+) -> str:
+    """``yes`` when two readings of the ranges agree to ``SAME_RANGES_UM``, ``NO`` when not, ``?`` unread."""
+    if first is None or second is None:
+        return "?"
+    same = all(abs(a - b) <= SAME_RANGES_UM for a, b in zip(first, second, strict=True))
+    return "yes" if same else "NO"
+
+
+def _after_well_framed(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The ranges framed, a click on the field (its frame in the image), then *Whole plate* (m5 §24.6).
+
+    Read after the photograph: the ranges and whether they hold the well's outline; then a click
+    at the same stage point, placed again through BokehJS since the map has zoomed, and the wait
+    for the image's title to name the frame; then *Whole plate* and the wait for the map to widen
+    back, and the ranges against the ones before (``same ranges as before``). Words only.
+    """
+    frame = stand.scanned_frame
+    if frame is None:
+        return []
+    framed = _ranges(_probe(page, frame.x_um, frame.y_um))
+    px, py = _point(page, frame.x_um, frame.y_um)
+    page.mouse.click(px, py)
+    page.wait_for_function(_IMAGE_TITLE_JS, arg=[IMAGE_FIGURE_NAME, frame.name])
+    title = _probe(page, frame.x_um, frame.y_um).get("title")
+    page.get_by_role("button", name=WHOLE_PLATE_LABEL, exact=True).click()
+    width = math.inf if framed is None else (framed[1] - framed[0]) * 1.5
+    if framed is not None:
+        page.wait_for_function(_MAP_WIDTH_JS, arg=[MAP_FIGURE_NAME, width, True])
+    page.wait_for_timeout(SETTLE_MS)
+    after = _ranges(_probe(page, frame.x_um, frame.y_um))
+    return [
+        (
+            "frame clicked",
+            f"{frame.well} {frame.name} at ({frame.x_um:.1f}, {frame.y_um:.1f})",
+        ),
+        ("map before", _ranges_text(stand.map_ranges)),
+        (
+            "map framed",
+            f"{_ranges_text(framed)}; holds the well: {_holds(framed, frame.outline)}",
+        ),
+        ("image title after the click", title if isinstance(title, str) else "?"),
+        (
+            "map after Whole plate",
+            f"{_ranges_text(after)}; same ranges as before: "
+            f"{_same_ranges(stand.map_ranges, after)}",
+        ),
+    ]
+
+
+def _whole_plate_if_framed(page: Any) -> None:
+    """Press *Whole plate*, so that a ``well-framed`` that failed leaves ``turned`` the plate it expects."""
+    button = page.get_by_role("button", name=WHOLE_PLATE_LABEL, exact=True)
+    if button.count():
+        button.click()
+
+
+def well_framed_facts(readings: Sequence[tuple[str, str]]) -> list[str]:
+    """What ``well-framed`` is about, as ``<label>: <what>``: the frame clicked, the map's ranges before, framed and after *Whole plate*, and the image's title (m5 §24.6)."""
+    return [f"{label}: {text}" for label, text in readings]
+
+
 ACTIONS = {
     "empty": _act_empty,
     "wells-selected": _act_wells_selected,
@@ -1266,6 +1600,7 @@ ACTIONS = {
     "after-density": _act_after_density,
     "with-route": _act_with_route,
     "results-all": _act_results_all,
+    "well-framed": _act_well_framed,
     "turned": _act_turned,
     "stand-620": _act_stand_620,
     "plate-620": _act_plate_620,
@@ -1277,11 +1612,13 @@ ACTIONS = {
 }
 
 #: What a state does after its photograph: ``enlarged`` reads the enlarged canvas and presses
-#: *Reduce* (it hands back what it read), ``expert`` puts its switch off, and the short-page
-#: states put the viewport back.
+#: *Reduce* (it hands back what it read), ``expert`` puts its switch off, ``well-framed`` clicks
+#: the frame and presses *Whole plate* (it hands back what it read), and the short-page states
+#: put the viewport back.
 AFTER_ACTIONS = {
     "enlarged": _after_enlarged,
     "expert": _after_expert,
+    "well-framed": _after_well_framed,
     "stand-620": _after_short,
     "plate-620": _after_short,
     "stand-failed-620": _after_short,
@@ -1564,19 +1901,31 @@ def _read_page(
     return step, wells, texts, _on_screen(page, state)
 
 
-def scan_facts(texts: Sequence[str]) -> list[str]:
-    """What the ``scanned`` state is about, read from the page's texts: the progress lines and the result line (m5 §17.10.4).
+def scan_facts(
+    texts: Sequence[str], readings: Sequence[tuple[str, str]] = ()
+) -> list[str]:
+    """What the ``scanned`` state is about, read from the page's texts: the progress lines, the result line and the check that counts the cells (m5 §17.10.4, §27.6).
 
     The progress block's text starts ``Field <n> of <m>`` and the result line ``Scanned``; the
-    first pane of each, its lines joined by `` | ``. A pane the page did not draw is said as
-    ``not on the page`` and never guessed: a state that reached no scan says so here.
+    first pane of each, its lines joined by `` | ``. ``count cells:`` says the check as
+    ``_act_scanned`` read it, the line under it (``COUNT_CELLS_NOTE_STARTS``) and whether *Start
+    the scan* is wholly inside the page; readings of other labels are not this state's. A pane
+    the page did not draw is said as ``not on the page``, a reading not made as ``not read``,
+    and neither is guessed: a state that reached no scan says so here.
     """
 
-    def first(prefix: str) -> str:
+    def first(prefix: str | tuple[str, ...]) -> str:
         found = next((t for t in texts if t.startswith(prefix)), None)
         return "not on the page" if found is None else " | ".join(found.splitlines())
 
-    return [f"progress: {first('Field ')}", f"result: {first('Scanned')}"]
+    read = dict(readings)
+    check = read.get(COUNT_CELLS_CHECK, "not read")
+    box = read.get(START_THE_SCAN_BOX, "not read")
+    return [
+        f"progress: {first('Field ')}",
+        f"result: {first('Scanned')}",
+        f"count cells: {check}; {first(COUNT_CELLS_NOTE_STARTS)}; Start the scan {box}",
+    ]
 
 
 def results_facts(texts: Sequence[str]) -> list[str]:
@@ -1646,11 +1995,11 @@ def state_facts(
     texts: Sequence[str],
     readings: Sequence[tuple[str, str]] = (),
 ) -> list[str]:
-    """The facts a state is about, by name: ``scanned`` the scan's, ``scan-focus-map`` the focus map pane's, ``results-all`` the chain's, ``wells-timed`` the three ``Time`` lines its action read (``readings``), the two Stand states their seed (``readings``), ``enlarged`` its canvas's three boxes (``readings``); none for the others."""
+    """The facts a state is about, by name: ``scanned`` the scan's, ``scan-focus-map`` the focus map pane's, ``results-all`` the chain's, ``wells-timed`` the three ``Time`` lines its action read (``readings``), the two Stand states their seed (``readings``), ``enlarged`` its canvas's three boxes (``readings``), ``well-framed`` the map's ranges and the image's title (``readings``); none for the others."""
     if name in ("stand-620", "stand-failed-620"):
         return seed_facts(readings)
     if name == "scanned":
-        return scan_facts(texts)
+        return scan_facts(texts, readings)
     if name == "scan-focus-map":
         return focus_map_facts(texts)
     if name == "results-all":
@@ -1659,6 +2008,8 @@ def state_facts(
         return time_facts(readings)
     if name == "enlarged":
         return enlarged_facts(readings)
+    if name == "well-framed":
+        return well_framed_facts(readings)
     return []
 
 
@@ -1759,6 +2110,10 @@ def drive(
             if plan.name == "enlarged":
                 with contextlib.suppress(pw.Error):
                     _reduce_if_enlarged(page)
+            # A well left framed: ``turned`` is read against the whole plate.
+            if plan.name == "well-framed":
+                with contextlib.suppress(pw.Error):
+                    _whole_plate_if_framed(page)
             records.append(StateRecord(plan.name, False, reason))
             if isinstance(exc, ChainFailedError) and plan.name == "after-density":
                 later = plan_states(stand_name, results=results, chain_failure=reason)

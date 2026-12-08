@@ -103,9 +103,11 @@ _PLAN = re.compile(r"`/plan\s+(\d+)`")
 _DEVELOP = re.compile(r"`/develop\s+(\d+)`")
 _FEATURE = re.compile(r"`/feature\s+(\d+)`")
 _REVIEW = re.compile(r"`/review(?:\s+([^`]*))?`")
-# A session "with you" is the owner's: a subagent cannot talk to them.
+# A session "with you" is the owner's: a subagent cannot talk to them. `/idea` is one
+# by its nature (it converges with the lead), also on a line that names the plans it
+# leads to.
 _WITH_YOU = re.compile(r"\bwith you\b", re.IGNORECASE)
-_OWNER_COMMAND = re.compile(r"`/(?:hardware-session|adr|point)\b")
+_OWNER_COMMAND = re.compile(r"`/(?:hardware-session|adr|idea|point)\b")
 _COMMAND = re.compile(r"`/[\w-]+(?:\s[^`]*)?`")
 _MODEL = re.compile(r"\b(opus|sonnet|haiku)\b", re.IGNORECASE)
 
@@ -359,6 +361,12 @@ def plan_refs(plan: str) -> list[int]:
     return list(dict.fromkeys([*point.depends_on(plan), *ready_refs(plan)]))
 
 
+def design_prs(facts: Facts, number: int) -> set[int]:
+    """The design PRs that the issue's latest plan names on its ``Ready for /develop`` line."""
+    plan = latest_plan(facts.issues.get(number, {}))
+    return set(ready_refs(str(plan["body"]))) if plan else set()
+
+
 def _pr_state(pr: dict[str, Any]) -> str:
     return str(pr.get("state", "")).upper()
 
@@ -370,8 +378,15 @@ def issue_pr(facts: Facts, number: int, since: str = "") -> dict[str, Any] | Non
     branch is ``<type>/<number>-<slug>`` (CLAUDE.md, workflow step 3). The second link is for
     a PR that says ``Refs #N`` on purpose, because an item of the issue stays open (#614's
     PR of 2026-11-25): GitHub then lists nothing, the lane saw no PR and started the step
-    again. ``docs/`` and ``adr/`` branches close nothing and are never a develop's PR: a
-    plan's design PR is ``docs/<N>-<slug>``.
+    again. An ``adr/`` branch is a decision, never a develop's PR.
+
+    A ``docs/<number>-<slug>`` branch closes nothing (the closing references check refuses
+    ``Closes`` there) and is two things: the work of a docs issue, built with ``Refs #N``
+    (#718: the lane started the ``/feature`` of #673 again after its merge), and a plan's
+    design PR. The plan tells them apart: it names its design PR on its ``Ready for
+    /develop`` line, so a ``docs/`` PR that line names is not the develop's. The
+    PR's body is not read (the listing has none, and a design PR says ``Refs #N`` as well).
+    A ``/plan`` step never comes here: it reads the plan comment.
 
     ``since`` is the Point's time: a PR linked **by its branch only** counts when it was created
     at or after it, so that an issue an earlier cycle left open does not read as done when this
@@ -379,14 +394,21 @@ def issue_pr(facts: Facts, number: int, since: str = "") -> dict[str, Any] | Non
     is closed with it. ISO strings compare as strings.
     """
     hits = []
+    designs = design_prs(facts, number)
     for p in facts.prs:
         if _pr_state(p) == "CLOSED":
             continue
         closes = number in {
             int(r["number"]) for r in p.get("closingIssuesReferences") or []
         }
-        by_branch = number in closing_refs.allowed(
-            str(p.get("headRefName") or "")
+        branch = str(p.get("headRefName") or "")
+        by_branch = (
+            number in closing_refs.allowed(branch)
+            or (
+                branch.startswith("docs/")
+                and closing_refs.branch_issue(branch) == number
+                and int(p["number"]) not in designs
+            )
         ) and str(p.get("createdAt", "")) >= str(since)
         if closes or by_branch:
             hits.append(p)

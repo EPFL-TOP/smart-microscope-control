@@ -26,7 +26,7 @@ in `C:\smc\logs`.
 mkdir C:\smc\logs
 nssm install smc-ui "C:\smc\smart-microscope-control\.venv\Scripts\python.exe" -m smc.cli ui -p nikon-ti2 --run-doc C:\smc\runs\run.json --port 5006
 nssm set smc-ui AppDirectory C:\smc\smart-microscope-control
-nssm set smc-ui AppEnvironmentExtra SMC_PROFILES=C:\smc\profiles PYTHONUTF8=1
+nssm set smc-ui AppEnvironmentExtra SMC_PROFILES=C:\smc\profiles SMC_STAND_DATA=C:\smc\stand-data PYTHONUTF8=1
 nssm set smc-ui ObjectName ".\lab-user" "the account password"
 nssm set smc-ui AppStdout C:\smc\logs\smc-ui.log
 nssm set smc-ui AppStderr C:\smc\logs\smc-ui.log
@@ -79,7 +79,19 @@ nssm restart smc-ui
 - **The working directory and the environment**: `AppDirectory` is the checkout,
   whose `profiles\` is on the profile search path, and `SMC_PROFILES` names the
   site's profiles. `PYTHONUTF8=1`, because the log is a file, which Windows would
-  otherwise write in cp1252 (`µm` would be lost).
+  otherwise write in cp1252 (`µm` would be lost). `SMC_STAND_DATA` names the store of
+  the stand's kept measurements (a camera calibration per objective, [m3
+  §30](../design/m3-plugins.md), [`camera-calibration`](../plugins/camera-calibration.md#the-stands-kept-calibration)).
+  Unset, it is the account's own `~\.smc\stand-data`, and the service's account and
+  the expert's console, which may run `smc run camera-calibration` as another account,
+  would keep and read two stores: the calibration the expert measured would not be
+  found by the page. So both name the same folder: the service here, the console by
+  the machine environment variable of [the PC's setup](../hardware/microscope-pc-setup.md#the-stands-kept-measurements).
+  On a service already installed, `nssm set smc-ui AppEnvironmentExtra` **replaces**
+  the whole list: give the full line above again, or append with
+  `nssm set smc-ui AppEnvironmentExtra +SMC_STAND_DATA=C:\smc\stand-data` (NSSM's
+  documentation; not tried here). The value is a plain absolute path: `~` is
+  expanded, a relative path would be read from the working directory.
 - **The log**: stdout and stderr both go to `C:\smc\logs\smc-ui.log`, rotated at
   10 MB while the service runs. It holds what the command prints (the `!` line of a
   stand that refuses its stop, the serving line, and the closing lines: what the
@@ -154,4 +166,8 @@ None of this has run on a microscope PC yet. To check, at a stand:
   whether its `set AppParameters` takes the quoted string as written;
 - an account set through `nssm edit`, and the *Log on as a service* right it needs;
 - a stand opened on the page's worker thread, where the command used to open it on
-  its main thread.
+  its main thread;
+- one store of kept measurements for both accounts: after `nssm restart smc-ui`, a
+  calibration measured from the expert's console (`setx ... /M`, a new terminal) is
+  found by the page's `from_kept`, and the other way round; and both accounts can
+  write `C:\smc\stand-data` (the folder's inherited permissions are relied on).

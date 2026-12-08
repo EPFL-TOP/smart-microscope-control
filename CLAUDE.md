@@ -20,7 +20,10 @@ sessions**, and the GitHub issue is the contract between them:
   suggested model, exactly as it names `/develop` sessions:
   - `/review <pr>` for each PR (light and proportionate);
   - `/plan <issue>` for each issue of the next wave;
-  - `/adr` and `/hardware-session`.
+  - `/adr` and `/hardware-session`;
+  - `/idea <issue>` for an idea whose form is still open, **with the lead**: it
+    converges on a brief before anything is planned, and `/idea <issue> check`
+    reads what was built against the brief's own measure.
 
   Each such session does one thing, posts its comment, and ends. Supervising
   sessions own architecture (ADRs, `docs/design/*.md`) and never implement.
@@ -77,10 +80,18 @@ supervising session stays in the main checkout.
 
 Every comment an agent writes on GitHub starts with a header naming its
 kind and session — `## Plan (design session, <date>)`, `## Report (develop
-session, <date>)`, `## Lane (S1, <date>)` or `(A1, <date>)` — so that the leads'
-own notes stand out (`point.py` relies on it).
+session, <date>)`, `## Lane (S1, <date>)` or `(A1, <date>)`, `## Idea (design
+session, <date>)` — so that the leads' own notes stand out (`point.py` relies
+on it).
 
 ## Workflow: issue → plan → branch → implement → verify → PR
+
+An idea whose form is open (several ways to build it, no measure of success
+yet, more than one issue) takes one step before this workflow and one after
+it: **idea → prepare → develop → check**. `/idea <issue>` converges with the
+lead and leaves a brief and the build's issues; each issue then goes through
+the workflow below (`/adr` first when the brief names an open decision); and
+`/idea <issue> check` takes the brief's measure once they are merged.
 
 1. **Start from an issue.** If none exists, create one with the matching
    template (`gh issue create`). Acceptance criteria before code.
@@ -198,7 +209,8 @@ take stock and list what to do next (it starts every cycle) · `/plan <issue>`
 write the executable plan · `/review <pr>` light review against the plan, the
 rules, the track of its paths and the adversarial review · `/lane <S|A><k>` run
 one lane of the Point, each step a fresh subagent · `/adr` propose a decision · `/hardware-session`
-prepare and write up a session at a stand.
+prepare and write up a session at a stand · `/idea <issue> [check]` converge with
+the lead on an idea before it is planned, then check it once it is built.
 Execution session: `/develop <issue>` implement one planned issue to a PR;
 it runs `/adversarial-review <issue>` before the PR, and `/ui-check` (the plate
 page served on a demo stand and photographed with Playwright) first when the

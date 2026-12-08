@@ -442,6 +442,26 @@ class FakeCore:
         core._channel_group = "Channel"
         return core
 
+    def load_state_device(self, device: FakeDevice) -> None:
+        """Load one more ``State`` device after construction, as a device loaded after a configuration is.
+
+        The demo condenser (``smc.testing.demo_condenser``, m2 §14.7) is loaded
+        into the core before the facade resolves its roles; on a ``FakeCore``
+        this is how it gets there, so a demo-sample profile over a fake has the
+        same roles as over the demo. Nothing is logged: loading a device is not
+        a command a test asserts on.
+
+        Raises:
+            ValueError: ``device`` is not a ``State`` device, or its label is
+                ``"Core"`` or already loaded.
+        """
+        if device.type != DeviceType.State:
+            raise ValueError(f"{device.label!r} is not a State device")
+        if device.label == _CORE_LABEL or device.label in self._devices:
+            raise ValueError(f"device label {device.label!r} is reserved or used twice")
+        self._devices[device.label] = device
+        _complete(device)
+
     def hold_whole_units(self, label: str) -> None:
         """Make ``label`` hold whole units, as the Ti2-E's ``PFSOffset`` does.
 

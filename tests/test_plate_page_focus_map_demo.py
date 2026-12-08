@@ -32,7 +32,7 @@ if os.environ.get("SMC_REQUIRE_UI"):
 else:
     pytest.importorskip("panel")
 
-import smc.ui.controller as controller_module
+import smc.ui.session as session_module
 from smc.hardware import Microscope
 from smc.hardware.profile import Profile
 from smc.run import RunDocument, StageStatus
@@ -170,6 +170,9 @@ def make_rig(run_json: Path, tmp_path: Path) -> Iterator[Callable[..., Rig]]:
         page = PlatePage(stand, run_doc)
         opened.append((page, stand))
         view = PlatePageView(page)
+        # The scan alone: these tests compare the kept copy with the run document as the scan
+        # left it, and a counting scan's `cells` (m5 §27.2 D3) writes after the copy is taken.
+        view.count_cells_check.value = False
         view.show_step("scan")
         view.refresh()
         view.tick()
@@ -259,7 +262,7 @@ def test_a_dry_run_scan_keeps_nothing(
     # A dry run walks the moves and takes no frame, which already leaves nothing to keep; the page's
     # own guard is shown with a record that does hold locked frames (a third party's scan, or a
     # change in what a dry run records), so that it is the guard that is tested and not the tool.
-    monkeypatch.setattr(controller_module, "_holds_a_locked_frame", lambda record: True)
+    monkeypatch.setattr(session_module, "_holds_a_locked_frame", lambda record: True)
 
     outcome = rig.scan()
 
@@ -279,7 +282,7 @@ def test_a_copy_that_cannot_be_written_leaves_the_scan_done_and_says_so(
 
     # Windows refuses the rename onto a file another program holds open (FM-24): the name the page
     # imported, so that this is the one place the copy is written through.
-    monkeypatch.setattr(controller_module, "write_atomically", refused)
+    monkeypatch.setattr(session_module, "write_atomically", refused)
 
     outcome = rig.scan()
 
@@ -335,13 +338,13 @@ def test_the_copy_reads_the_run_document_with_the_retry_a_busy_file_needs(
     rig = make_rig()
     rig.autofocus(True)
     seen: list[str] = []
-    real = controller_module.retry_on_permission_error
+    real = session_module.retry_on_permission_error
 
     def spying(action: Callable[[], Any]) -> Any:
         seen.append(getattr(action, "__name__", "?"))
         return real(action)
 
-    monkeypatch.setattr(controller_module, "retry_on_permission_error", spying)
+    monkeypatch.setattr(session_module, "retry_on_permission_error", spying)
 
     rig.scan()
 

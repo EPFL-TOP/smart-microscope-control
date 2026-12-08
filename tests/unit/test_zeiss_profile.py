@@ -28,7 +28,7 @@ DEVICES = (
     ("Objective", "MTBObjectiveChanger", Role.objective_turret),
     ("Reflector", "MTBReflectorChanger", Role.filter_turret),
     ("Sideport", "MTBSideportChanger", Role.light_path),
-    ("Condenser", "MTBCondenserChanger", None),
+    ("Condenser", "MTBCondenserChanger", Role.condenser),
     ("TLShutter", "MTBTLShutter", None),
     ("Colibri", "MTBColibri", Role.shutter),
     ("DefiniteFocus", "MTBDefiniteFocus", Role.autofocus),

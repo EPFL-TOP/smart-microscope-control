@@ -86,10 +86,15 @@ them if it is not the one you run on.
    - **Append to a test file**: Read it, then Edit with the last lines as the
      anchor, or Write the whole file; never `cat >>` or a heredoc.
    - **A command that names the scratchpad** (its path holds `github`) next
-     to a `;`, a pipe or `$PWD` is refused as a git command the sandbox
-     cannot verify (#444, #470, #488): one plain command per call, absolute
-     paths, output to a file; or a `mktemp -d` directory, created by a
-     command on its own.
+     to a `;`, a `&&`, a pipe, a redirection or `$PWD` is refused as a git
+     command the sandbox cannot verify (#444, #470, #488, #652, #657, #658):
+     one plain command per call, absolute paths, and the tool's own output
+     option (`ui_snap.py --out <dir>`), never a redirection; or a `mktemp -d`
+     directory, created by a command on its own.
+   - **BSD `sed` (macOS) has no `\b`**: a rename with `sed 's/\bold\b/new/'`
+     matched nothing and said nothing (#658). Rename with Edit, or with a
+     Python script written with the Write tool and run with `.venv/bin/python`,
+     and `grep` the old name afterwards.
    - **A scratch file for a comment's body** is not named `report.md`: the
      Write tool refuses that name, even as an input to `gh` (#358, #454).
      Name it for its content (`issue-<N>-report.txt`).
@@ -136,6 +141,16 @@ them if it is not the one you run on.
     change touches the CLI or its tests, run them once more as CI does,
     `GITHUB_ACTIONS=1 .venv/bin/pytest tests/test_cli.py` (FM-72: typer then
     forces colour; #84's first push failed every CI job on this).
+    **The full suite takes 3 to 4 minutes**, and the sandbox moves a
+    foreground command to the background after 180 s, which a subagent is not
+    woken by (#712, #628, #547, #732, #740): run `.venv/bin/pytest -n auto -q
+    > pytest-run.txt` with `run_in_background`, its output in a file of the
+    worktree (the name is in `.gitignore`; not the scratchpad, whose path the
+    sandbox refuses next to a redirection), then read `tail -n 5
+    pytest-run.txt` with one plain call at a time until the summary line is
+    there. No Monitor (an event is delivered only between calls, #547), no
+    `pgrep -f` (it matches its own command line and never ends: write
+    `[p]ytest`, #732) and no `timeout` (the macOS sandbox has none, #716).
     **Can each new test fail?** For a test that guards a claim, run one mutant
     of the line it guards: `.venv/bin/python scripts/dev/mutant.py <file>
     <old> <new> <test-id>`, from the worktree root. It copies the working tree
@@ -191,6 +206,17 @@ them if it is not the one you run on.
     is only *behind* `main` needs no merge: `main` no longer requires an up
     to date branch (ADR-0009), so do not merge `main` for that alone. Fix
     failures; never disable a check.
+    **A 5xx on `gh pr create`** does not say that no PR was made: list the
+    branch's PRs before asking again, `gh pr list --head <branch> --state all
+    --json number,url` (#666's create answered 502 seven times over 14 minutes
+    and the PR had existed since the first). `gh pr create` and `gh pr view`
+    print a hint block about `gh event listen`: noise, a lane never uses that
+    command (it waits with `lane.py --wait`).
+    **A `docs/<N>-<slug>` branch** (an `area: docs` issue) closes nothing, and
+    the closing-references check refuses `Closes` on it: write `Refs #N`, and
+    say in the Report that the lead closes the issue at the merge. `lane.py`
+    finds that PR as the step's, unless the plan names it on its Ready line as
+    its design PR (#718).
 14. Comment on the issue, exactly in this format, and set `status: in-review`:
 
     ```markdown
@@ -207,6 +233,8 @@ them if it is not the one you run on.
     **Follow-ups**: issues to open (not opened by you unless trivial)
     ```
 
+    The issue's `status:` labels are removed when it closes (the workflow
+    `clear-status-labels.yml`, #690): nothing to do at the merge.
 15. Call **`ExitWorktree`** with `action: "keep"`. This leaves the worktree
     and branch on disk for the fix rounds a review may send you back to,
     but releases this session's own lock on it, so a dead session does not

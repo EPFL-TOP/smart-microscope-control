@@ -58,6 +58,7 @@ max_jog_um = 5000.0
 # z_soft_limits_um = [-1000.0, 1000.0]
 # xy_soft_limits_um = [[-60000.0, 60000.0], [-40000.0, 40000.0]]
 turret_requires_confirm = true
+# turret_turn_z_um = 3700.0  # Z is lowered to this before the objective turret turns, when it lies nearer the sample; needs z_away_from_sample (m2 §15)
 # max_autofocus_offset_jog = 50.0                # in [autofocus] offset_unit
 # autofocus_offset_soft_limits = [0.0, 15000.0]  # in [autofocus] offset_unit
 # stop_refused_by = []         # roles whose device refuses stop(), measured at the stand
@@ -94,12 +95,26 @@ reference = ""                 # "" = no offsets: the objective every offset is 
 # z_offset_um = -8.7           # focused Z under this objective minus under the reference
 # measured = "2026-11-12, session 3 (#NNN)"   # required with a value
 
+# [condenser]                  # which condenser position follows each objective (m2 §14)
+# for_objective = { "2-Plan Fluor 10x" = "2-Ph1", "3-Plan Apo LmbdD0.25 40x" = "7-N2" }   # objective label -> condenser label
+# measured = "2026-11-24, session 6 (#620, F13): the owner at the stand"   # required with a map
+
+# [focus_plane]                # under which objective's focus an objective's glass plane lies (m3 §29)
+# glass_under_focus_of = { "3-Plan Apo LmbdD0.25 40x" = "2-Plan Fluor 10x" }   # objective label -> the label of the objective whose focus it lies under
+# measured = "2026-12-01, session 7 (#737, F16), and the demo of 2026-12-02"   # required with a map
+
 # [holder]                     # where the plate holder puts a plate: an estimate the plate page draws, never a registration (m5 §15)
 # plate_centre_xy_um = [400.0, -325.0]   # stage XY of the centre of the plate's grid of wells, seated in its holder
 # measured = "2026-11-10, sessions 2 and 3 (#334, #405): ..."   # required with a value
 # back = "+Y"                  # stage direction towards the back of the stand, seen from the front (m5 §16)
 # right = "+X"                 # stage direction towards the operator's right; both or neither, on different axes
 # directions_measured = "..."  # required with back and right
+
+# [replay]                     # the demo stand whose camera serves a recorded run's frames at the positions they were taken at (m1 §8); never with a config or a [sample]
+# runs = ["../local/scans/2026-12-01/run-10x.json"]   # run documents whose `scan` frames are replayed; relative ones follow this file; checked when the stand opens
+# match_um = 1.0               # in (0, 100]: this close to a recorded frame's position, the frame is served as recorded
+# z_origin_um = 4204.28        # the recording's Z that the demo's Z calls 0 (it reaches ±300 µm only); omitted: the median recorded Z
+# z_tolerance_um = 10.0        # in [0, 1000]: this close to a frame's recorded Z it is sharp; beyond, blurred (assumed)
 
 [quirks]                       # free-form, consumed by backends; documented per key in M2
 
@@ -112,7 +127,7 @@ reference = ""                 # "" = no offsets: the objective every offset is 
 | --- | --- |
 | `micromanager.config` | Must exist when the profile is loaded. Relative paths resolve against the profile file's directory. |
 | `micromanager.device_timeout_ms` | Applied to MMCore; a plate traverse exceeds its 5 s default. |
-| `roles.assign` / `roles.exclude` | Keys are role names: `camera`, `xy_stage`, `focus`, `autofocus`, `autofocus_offset`, `objective_turret`, `shutter`, `light_source`, `light_path`, `filter_turret`. |
+| `roles.assign` / `roles.exclude` | Keys are role names: `camera`, `xy_stage`, `focus`, `autofocus`, `autofocus_offset`, `objective_turret`, `shutter`, `light_source`, `light_path`, `filter_turret`, `condenser`. |
 | `safety.max_jog_um` | A relative XY move larger than this is refused unless forced. |
 | `safety.max_z_jog_um` | A relative Z move larger than this is refused unless forced; omitted means 100 µm, assumed and logged. Set it per stand and objective, and set `z_soft_limits_um` too, since they bound a forced jog. |
 | `safety.*_soft_limits_um` | `[low, high]` with `low < high`; omit for no soft limit on that axis. |
@@ -132,11 +147,14 @@ reference = ""                 # "" = no offsets: the objective every offset is 
 | `safety.max_segment_um` | On a stand that refuses the stop of its XY stage, cut an XY move longer than this into equal segments along the straight line, sent one after the other, so that a stop, a halt or a Ctrl-C leaves the segments after the current one unsent: the move then runs at most one segment further. Each segment but the last must read back within 1 µm of its target before the next is sent, or the move stops with a diagnosis. Accepted only with `xy_stage` in `stop_refused_by`; finite and at least 2 µm (twice the landing tolerance: below it the check could not fire). Omitted (the default): a move is sent whole. It costs one call per segment, and a move that would need more than 200 segments is refused before anything is sent (m2 §11.12, §11.12.8). |
 | `safety.max_z_segment_um` | The same for a Z move, with `focus` in `stop_refused_by`. Under an engaged autofocus, it is switched off once, before the first segment, and engaged once, after the last. The same floor and bound (m2 §11.12, §11.12.8). |
 | `safety.turret_requires_confirm` | `true` (the default): `ObjectiveTurret.select()` refuses unless the call passes `confirm=True`, because turning the nosepiece can drive an objective into a loaded plate. `false`: it turns without `confirm`, and an INFO line says so whenever a select passes none. Either way, a turn switches the autofocus off first and never engages it again. |
+| `safety.turret_turn_z_um` | An absolute Z the focus drive is lowered to before the objective turret turns, when Z lies nearer the sample than it (by `z_away_from_sample`, which it needs). After the turn, once Z is still and the condenser has followed, Z goes back to where it was plus the stand's own step read on this turn, never nearer the sample than the stand alone would have put it. A step above 500 µm, a Z that cannot be read, or a move back that fails leaves Z low and raises `TurnZNotRestoredError`. A Z that cannot be read before the turn refuses it. Finite and inside `z_soft_limits_um`. Omitted: Z is not moved for a turn (m2 §15). |
 | `light_source.intensity_property` | The `light_source` device's property that sets how bright, in the device's own units. Used when the device has it and it is writable; otherwise a WARNING, and the hints decide. `""`: the first writable numeric property whose name holds `intensity`, `brightness`, `power`, `level` or `voltage`, one with limits first. With none, the light source has no knob, and `set_intensity_native()` refuses. |
 | `channels.group` | The config group whose presets are channels; printable ASCII, no comma, no leading or trailing space. `""`: the core's channel group if its name holds `channel` and none of `camera`, `objective` or `system`, else the one group so named; with several, none (set this key). It may name a group that does not exist yet: the first `capture()` creates it. |
 | `channels.exclude` | Device labels that `capture()` never records (a `State` device that is not part of a channel). The objective turret is never recorded, listed or not. |
 | `objectives.reference` | The objective every offset is measured from, by its turret label. `""` (the default): no offsets, and every one is unknown. It has no entry of its own: its offset is `(0, 0)` and `0` by definition. Needed as soon as `offsets` has an entry. |
 | `objectives.offsets."<label>"` | One objective's `xy_offset_um` (exactly two numbers), `z_offset_um` and `measured`. Each number is finite, not a boolean and within ±1000 µm (XY) or ±500 µm (Z): chosen guards against a unit or a sign slip, not measurements. A value needs a `measured` that is not blank. A key left out is unknown, never `0`. See [`[objectives]`](#objectives-offsets-between-objectives). |
+| `condenser.for_objective` / `condenser.measured` | Objective label (as the objective turret names it) -> the condenser position (as the condenser names it) that follows it. A turn of the objective sets that position, after the objective reads back and Z is still, in the same action; an objective left out leaves the condenser where it is, and says so. A mapped position the condenser does not have refuses the turn before anything is sent. No key and no value is blank, and a map needs a `measured` that is not blank. Empty (the default): the condenser never follows, and a turn is what it was before. A map on a stand with no `condenser` role is a WARNING when the stand opens. See [`[condenser]`](#condenser-the-position-that-follows-the-objective). |
+| `focus_plane.glass_under_focus_of` / `focus_plane.measured` | Objective label (as the objective turret names it) -> the label of the objective under whose focus its glass plane lies: a lower Z, as the focus drive reads it. `scan` at a key's objective refuses a start Z above the Z `plate-walls` ran at under the value's, before anything moves; at or under it, it runs and says that the plane is not proven to be the glass's. No key and no value is blank, a key is not its own value, and a map needs a `measured` that is not blank. The labels are not checked against the stand: a label that names no objective is never matched, and `scan` says so. Empty (the default): no objective is checked, and `scan` says nothing about it. See [`[focus_plane]`](#focus_plane-which-focus-the-glass-plane-lies-under). |
 | `holder.plate_centre_xy_um` / `holder.measured` | The stage XY, in µm, of the centre of a plate's grid of wells when the plate sits in its holder: exactly two numbers, finite, not booleans, each within ±150 000 µm (a stage is not longer: a larger value is a unit mistake). It needs a `measured` that is not blank. Omitted: the stand does not say where its plate lies. An **estimate**, never a registration: see [`[holder]`](#holder-where-the-holder-puts-a-plate). |
 | `holder.back` / `holder.right` / `holder.directions_measured` | The stage directions (`"+X"`, `"-X"`, `"+Y"`, `"-Y"`) towards the back of the stand and towards the operator's right, seen from the front. Both or neither, on different axes, with a `directions_measured` that is not blank. Omitted: the plate page speaks in stage terms. See [`back`, `right`](#back-right-the-sides-of-the-stand). |
 | `suggest.<plugin>` | What this stand suggests for that plugin's run, shown by the plate page's next step: see [`[suggest]`](#suggest-what-the-stand-suggests-for-a-run). Allowed on every stand. |
@@ -208,6 +226,63 @@ the profile that no turret position carries. With `--from-run-doc` it opens no
 stand and prints what the run measured would put into the profile; `--write`
 writes it.
 
+## `[condenser]`: the position that follows the objective
+
+The Ti2-E's condenser module is turned by hand at every objective change: Ph1 for the
+10x, N2 (dry DIC) for the 40x (session 6, #620 F13). A turn from smc that left it would
+put the 40x under a Ph1 annulus, and every frame would change. This optional table names
+the position for each objective (m2 §14):
+
+```toml
+[condenser]
+for_objective = { "2-Plan Fluor 10x" = "2-Ph1", "3-Plan Apo LmbdD0.25 40x" = "7-N2" }
+measured = "2026-11-24, session 6 (#620, F13): the owner at the stand; the labels as read in session 0 (#126)"
+```
+
+- **Every turn sets it**: `smc objective set`, the page, `scan`, `objective-offsets`, a
+  notebook. After the objective reads back and Z is still, in the same action, so nothing
+  comes between. The condenser follows the objective that is read back: a turret that did
+  not reach its label leaves the condenser where it is, and a WARNING says so. A turn to
+  the objective already in place still sets its condenser.
+- **A typo refuses the turn.** A mapped position the condenser does not have is refused
+  before anything is sent, the objective included. An objective label the turret does not
+  have is never reached, so it does nothing; `smc condenser list` names both kinds.
+- **Its own turn needs no `--confirm`**: the condenser's turret turns inside its housing,
+  above the plate, and moves no Z. `smc condenser set` turns it, and says when the profile
+  names another position for the objective in place; the next turn of the objective sets
+  that one again.
+- **A channel never sets it**: the condenser is the objective's. The lab's `BF` preset in
+  `nikon-ti2.cfg` still sets `CondenserTurret` to `7-N2` until #633 rebuilds it.
+- `nikon-ti2` maps the 10x and the 40x; the 4x's position is not known and is left out.
+  `demo-sample` maps the demo's 10x and 40x to its demo condenser ([`[sample]`](#sample-the-synthetic-plate-of-demo-sample)
+  `condenser`); `demo` and `nikon-tie` have none.
+
+## `[focus_plane]`: which focus the glass plane lies under
+
+At the Ti2-E (session 7, #737 F16) the operator focused the 40x by eye on a plane 47 µm
+above the cells on the glass, and the 40x scan, its route and its NIS-Elements list were
+all taken there. Every 40x plane of cells or beads seen at that stand lay *under* the
+10x's focus (by 23 to 130 µm); the one wrong plane lay above it. This optional table
+says, for an objective, under which objective's focus its glass plane lies (m3 §29):
+
+```toml
+[focus_plane]
+glass_under_focus_of = { "3-Plan Apo LmbdD0.25 40x" = "2-Plan Fluor 10x" }
+measured = "2026-12-01, session 7 (#737, F16), and the demo of 2026-12-02; sessions 5 (#550) and 6 (#620) agree"
+```
+
+- **The sign only.** The difference ran from 23 to 130 µm between visits and from well to
+  well, so no distance is written here (FM-207); only the sign held at every visit.
+- **What reads it.** `plate-walls` records the Z it ran at under its objective, and `scan`,
+  at an objective the table names, refuses a start Z above that Z before anything moves
+  (`check_start_plane`; `docs/plugins/scan.md`). The layer applies no Z offset: the Z is
+  compared with, never moved to.
+- **A typo is never matched.** The labels are not checked against the stand, as
+  `[condenser]`'s are not; `scan` says when the plate it reads was registered under another
+  objective than the table names.
+- `nikon-ti2` names the 40x under the 10x; the 4x is left out, since nothing is known
+  about it. `demo`, `demo-sample`, `nikon-tie` and `zeiss-axio-observer` name none.
+
 ## `[holder]`: where the holder puts a plate
 
 A plate seated in its holder hardly moves, so the stage's XY already says roughly where
@@ -250,8 +325,9 @@ measured = "2026-11-10, sessions 2 and 3 (#334, #405): the Greiner 24-well's cen
 
 Which way the stage moves towards the back of the stand, and towards the operator's
 right, seen by the operator standing at the front (m5 §16 D1). The plate page names the
-corner A1 is at in these words ("A1 at the back left", "Turned 180°: A1 at the front
-right") and labels the map's sides "back of the stand", "front of the stand",
+corner A1 is at in these words ("A1 at the back left", "A1 at the front right"), draws
+the map as the operator faces the plate (the top of the map is the back, its right is the
+operator's right) and labels its sides "back of the stand", "front of the stand",
 "operator's left" and "operator's right":
 
 ```toml
@@ -269,12 +345,18 @@ directions_measured = "2026-11-17, session 5 (#198, #540), at the stand: the joy
 - **`directions_measured` is required** with them: when and how they were seen at the
   stand, or that they are inferred and from what.
 - **Unset**, the page speaks in stage terms ("Not turned: A1 at stage -X +Y"), draws no
-  side labels, and says under its *Plate lies* choice that the stand does not say which
-  side is the back. `nikon-ti2` sets `-Y` and `-X`, **measured** at the stand in session 5
-  (#540; session 3 had inferred `+Y` and `+X` from a plate it took for one with A1 at the
-  front right, and was wrong), so a plate with A1 at the back left is its `Turned 180°`
-  choice; `demo-sample` sets `+Y` and `+X`, by construction (its map's +Y is up and +X
-  right); `demo` and `nikon-tie` neither.
+  side labels, keeps the stage's axes for its map (X right, Y up), and says under its
+  *Plate lies* choice that the stand does not say which side is the back. **Set on the
+  usual axes** (the back on Y and the right on X), the map is drawn as you face the stand,
+  its axes run backwards where the stand needs it, and the page starts on the pose with A1
+  at the back left (m5 §26): on a back on `-Y` and a right on `-X` that is the plate turned
+  180° in the stage's terms, which the choice no longer says. With the back on X and the
+  right on Y the map keeps the stage's axes and says so. `nikon-ti2` sets `-Y` and `-X`,
+  **measured** at the stand in session 5 (#540; session 3 had inferred `+Y` and `+X` from a
+  plate it took for one with A1 at the front right, and was wrong), so its map is the
+  stage's drawing turned by 180° and a plate with A1 at the back left is its first choice;
+  `demo-sample` sets `+Y` and `+X`, by construction (its map's +Y is up and +X right, the
+  stage's own drawing); `demo` and `nikon-tie` neither.
 
 ## Shipped profiles
 
@@ -282,6 +364,7 @@ directions_measured = "2026-11-17, session 5 (#198, #540), at the stand: the joy
 | --- | --- | --- | --- |
 | `demo` | Micro-Manager's demo devices | the one shipped with the adapters | the regression bed of every test |
 | `demo-sample` | The demo devices, with a camera that images a synthetic 96-well plate | the one shipped with the adapters | for trying the plate tools without a microscope; the pixels are drawn, see [`[sample]`](#sample-the-synthetic-plate-of-demo-sample) |
+| `replay-2026-12-01` | The demo devices, with a camera that serves session 7's plate 1 as it was recorded | the one shipped with the adapters | for walking the page with no microscope; the frames are recorded, not imaged, and only a checkout that holds `local/scans/2026-12-01/` opens it, see [`[replay]`](#replay-a-recorded-runs-frames-on-the-demo-stand) |
 | `nikon-ti2` | Nikon Ti2-E, Prime 95B on PVCAM | `nikon-ti2.cfg` | measured in session 0 (#126), with the owner's limits |
 | `nikon-tie` | Nikon Ti-E | `nikon-tie.cfg` | **assumed**: written from the adapter's fixed device list, never loaded on the stand |
 
@@ -312,12 +395,38 @@ origin; `profiles/demo-sample.toml` writes each one out.
 | `cell_radius_um` | `5.0` | The radius of a cell's spot, in [1e-6, 50] µm. |
 | `seed` | `0` | The same seed gives the same cells, texture and noise. |
 | `objective_shift_um` | `{}` | Turret label → `[x, y]` µm, each within ±1000: under that objective a feature is centred at its stage position plus this, the offsets of `[objectives]` (m2 §13.2) from an objective whose shift is zero. A label with no entry has none. Empty: the camera reads no turret. It lets `objective-offsets` recover a declared shift on the demo (m3 §20.8). |
+| `condenser` | `[]` | The labels of a demo condenser, in position order: `DemoCamera`'s `DStateDevice`, loaded as `Condenser` before the roles are resolved, so it fills the `condenser` role (m2 §14.7). `demo-sample` gives it the Ti2-E's seven labels and maps its two objectives under [`[condenser]`](#condenser-the-position-that-follows-the-objective). No label is blank and none is given twice. Empty: none. |
 
 A `[sample]` is refused with a `micromanager.config` other than `""` (synthetic frames
 over a real stage would look like a working stand), with a plate that is not a `useq`
 well plate, with a number that is out of its bounds or is a TOML boolean, and when
 `cells_per_well` times the plate's wells is above 50 000. `smc doctor -p demo-sample`
 says what the sample is and what it is not; `Profile.demo()` and `demo.toml` have none.
+
+## `[replay]`: a recorded run's frames on the demo stand
+
+An optional table, on the demo stand only, and never with a `[sample]`: `Microscope.open`
+(so `smc run`, `smc ui plate` and a notebook) then replaces the demo camera's pixels with
+the frames of the scans that recorded run documents hold, at the stage positions they were
+taken at, so that the page, `scan`, `cells` or a selection algorithm runs on real frames
+with no microscope (`smc.testing.replay_stand`; design in
+`docs/design/m1-hardware-layer.md` §8). The demo turret takes the recorded objectives'
+labels, the first one in place; nothing else of a scan is replayed (the frames of
+`plate-walls`, `camera-calibration` and the cell-focus sweeps are not).
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `runs` | required | The run documents whose `scan` frames are replayed, as typed: a relative path follows this file, `~` expands. At least one, none empty. They are read where they lie and never copied; the paths are checked when the stand opens, not when the profile loads, so the profile loads (and is listed) on a machine that does not hold the recording. |
+| `match_um` | `1.0` | In (0, 100]. A position this close to a recorded frame's gets that frame as recorded. Farther, the frame is cut from the recorded ones in whole pixels, and refused where any pixel was not recorded. |
+| `z_origin_um` | omitted | The recording's stage Z that the demo's Z calls 0 (the demo's Z stops at ±300 µm), finite within ±1e6. Omitted: the median recorded Z, so the stand opens in focus. |
+| `z_tolerance_um` | `10.0` | In [0, 1000]. This close to a frame's recorded Z the frame is served sharp; beyond it, blurred by the synthetic sample's rule (labelled *assumed*). |
+
+A `[replay]` is refused with a `micromanager.config` other than `""` (recorded frames over a
+real stage would look like a working stand), with a `[sample]` (both replace the camera's
+pixels), and with a number out of its bounds or a TOML boolean. The `[camera] pixel_size_um`
+of a recorded objective must be the recording's to 0.1 %; an absent entry is unknown. Two
+scans of one objective must share a frame shape and a camera matrix. `smc doctor -p
+replay-2026-12-01` says what the frames are and what they are not.
 
 ## `[suggest]`: what the stand suggests for a run
 
@@ -342,6 +451,12 @@ and is ignored. A value is not checked there either; a value its plugin refuses 
 run's own `ParamsError`. Only `demo-sample` has entries today (`coverage=0.4` for
 `scan-plan`, `detector=blobs` for `cells`); what a real stand suggests is the owner's
 call after a session there.
+
+The recipe from the plate to the NIS list runs its tools with these values first, then
+the preset's, then its own (m5 §28.3). It sets no `focus_range_um` for its 40× `map` scan,
+so the scan's default (10 µm) holds: `[suggest.scan] params = ["focus_range_um=..."]`
+widens how far each well's anchor looks from the operator's, for a stand whose wells'
+anchors are found farther apart (m5 §28.8, m3 §21.12 D23).
 
 ## Presets: the assay's choices
 

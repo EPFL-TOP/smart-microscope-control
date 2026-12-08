@@ -94,7 +94,9 @@ from smc.hardware.errors import (
     MicroscopeHaltedError,
     MotionStoppedError,
     SafetyRefusedError,
+    TurnZNotRestoredError,
 )
+from smc.hardware.profile import MAX_Z_OFFSET_UM
 from smc.hardware.roles import Role, device_type_name
 from smc.hardware.safety import (
     POLL_INTERVAL_S,
@@ -115,6 +117,7 @@ if TYPE_CHECKING:
 
     from smc.hardware.capabilities import (
         Autofocus,
+        Condenser,
         LightSource,
         ObjectiveOffset,
         ZStage,
@@ -132,6 +135,7 @@ __all__ = [
     "MMAutofocus",
     "MMCamera",
     "MMChannels",
+    "MMCondenser",
     "MMLightSource",
     "MMObjectiveTurret",
     "MMProperties",
@@ -3288,6 +3292,22 @@ class MMObjectiveTurret:
     * **A turret cannot be stopped** (a ``State`` device): one still busy at
       the deadline stays registered as moving until it reads idle or
       ``resume()`` is called.
+    * **The condenser follows the objective** (m2 §14.5; session 6, #620
+      F13). The Ti2-E's condenser module was turned by hand at every objective
+      change; a turn that left it would put the 40x under a Ph1 annulus. The
+      turn sets the profile's position for the objective read back, inside the
+      same compound, after Z is still. Its position is checked before anything
+      is sent, and a stand with no map turns, reads and logs as before.
+    * **Z goes down before the turret swings, and back by the stand's own step
+      after** (m2 §15; session 7, #737). Every turn of session 7 went through a
+      console ``z move`` first, because nothing smc reads says how close an
+      objective may come to a loaded plate while the turret swings. Where the
+      profile sets ``[safety] turret_turn_z_um`` and Z lies nearer the sample,
+      Z is lowered to it inside the compound; after the turn, once Z is still
+      and the condenser has followed, it goes back to the Z before the turn
+      plus the step the stand applied on this turn, so the guard never brings
+      the new objective nearer the sample than the stand alone would have. Any
+      failure on the way leaves Z low (FM-88) and says so.
     """
 
     def __init__(
@@ -3299,8 +3319,11 @@ class MMObjectiveTurret:
         requires_confirm: bool,
         pixel_sizes_um: Mapping[str, float],
         offset_of: Callable[[str], ObjectiveOffset],
+        turn_z_um: float | None = None,
+        turn_z_for: Callable[[float], float | None] = lambda z_um: None,
         autofocus: Callable[[], Autofocus | None] = lambda: None,
         z_stage: Callable[[], ZStage | None] = lambda: None,
+        condenser: Callable[[], Condenser | None] = lambda: None,
     ) -> None:
         self._core = as_hardware_errors(core, Role.objective_turret.value)
         self._label = label
@@ -3311,8 +3334,13 @@ class MMObjectiveTurret:
         # the facade (FM-92): it holds neither, so it cannot make a cycle
         # through the core.
         self._offset_of = offset_of
+        # The same for the height a turn lowers Z to (m2 §15.5): the number for
+        # the refusal and the dry-run line, the section's method for the rule.
+        self._turn_z_um = turn_z_um
+        self._turn_z_for = turn_z_for
         self._autofocus = autofocus
         self._z_stage = z_stage
+        self._condenser = condenser
         self._motion = _motion(
             self._core, label, f"objective_turret {label}", stoppable=False
         )
@@ -3370,13 +3398,236 @@ class MMObjectiveTurret:
                 f"objective_turret {self._label!r} has no position {label!r}; its "
                 f"labels are: {', '.join(repr(text) for text in labels)}"
             )
+        follow = self._condenser_to_follow(label, labels)
         description = f"objective_turret: select {label}"
         return self._executor.compound(
-            description, lambda: self._turn(description, label)
+            description, lambda: self._turn_and_follow(description, label, follow)
         )
 
-    def _turn(self, description: str, label: str) -> str:
-        """The compound: nothing if already there, else the switch-off, then the turn.
+    def _condenser_to_follow(self, label: str, labels: Sequence[str]) -> _Follow | None:
+        """The condenser and its position for ``label``, checked before anything is sent.
+
+        ``None`` when the stand has no condenser or the profile maps none of
+        this turret's objectives to a position (m2 §14.2 D8): the turn then
+        reads, sends and logs what it did before. The map is read through
+        ``for_objective`` over the turret's labels, which reads the profile
+        only, so a stand with no map reads nothing more from the condenser. A
+        mapped position the condenser does not have is refused here (D5): a
+        typo in the profile must not leave the 40x in place under the wrong
+        module. The lookup goes through the facade at each turn (FM-92), so a
+        facade that is gone raises with nothing sent.
+        """
+        condenser = self._condenser()
+        if condenser is None or all(
+            condenser.for_objective(text) is None for text in labels
+        ):
+            return None
+        wanted = condenser.for_objective(label)
+        if wanted is not None:
+            try:
+                positions = condenser.labels()
+            except HardwareError as exc:
+                # The condenser's own text alone, under an objective command,
+                # leaves the operator asking whether the nosepiece moved.
+                raise HardwareError(
+                    f"objective_turret: not turned to {label!r}: the condenser's "
+                    f"positions could not be read ({_named(exc)}); nothing was sent"
+                ) from exc
+            if wanted not in positions:
+                raise ValueError(
+                    f"the profile's [condenser] for_objective gives {label!r} the "
+                    f"position {wanted!r}, which condenser {_condenser_name(condenser)!r} "
+                    f"does not have; its labels are: "
+                    f"{', '.join(repr(text) for text in positions)}"
+                )
+        return _Follow(condenser, wanted)
+
+    def _turn_and_follow(
+        self, description: str, label: str, follow: _Follow | None
+    ) -> str:
+        """The compound: the turn, then the condenser it takes (m2 §14.5).
+
+        The condenser follows the objective the turret reads back, never the
+        label asked: a turret that did not reach it leaves the condenser where
+        it is, and says so. Its turn is a compound nested in this one, so no
+        other action comes between the two. A condenser that raises reaches
+        the caller unchanged, after a WARNING that the objective did turn
+        (D6); the line keeps the text, never the exception (FM-98).
+
+        Then, only when the turn lowered Z, the move back (m2 §15.5 step 5),
+        after the condenser: a condenser that raises leaves Z low, away from
+        the sample, since a restore never runs after a failure (FM-88); a
+        WARNING then says where Z was left, whatever ended the call.
+        """
+        landed, lowered = self._turn(description, label)
+        try:
+            if follow is not None:
+                self._follow(follow, label, landed)
+            if lowered is not None:
+                self._bring_back(lowered, label, landed)
+        except TurnZNotRestoredError:
+            raise  # its own text says where Z is
+        except BaseException as exc:
+            if lowered is not None:
+                _say_left_low(lowered.height, _named(exc))
+            raise
+        return landed
+
+    def _follow(self, follow: _Follow, label: str, landed: str) -> None:
+        """Set the condenser for the objective read back (m2 §14.5)."""
+        if follow.wanted is None:
+            logger.info(
+                "condenser: the profile's [condenser] for_objective names no "
+                "position for %r; it stays where it is",
+                label,
+            )
+            return
+        if landed != label:
+            logger.warning(
+                "condenser: not set: the objective reads %r, not %r", landed, label
+            )
+            return
+        try:
+            follow.condenser.select(follow.wanted)
+        except BaseException as exc:
+            logger.warning(
+                "objective_turret: turned to %r; the condenser did not follow to %r "
+                "(%s)",
+                label,
+                follow.wanted,
+                _named(exc),
+            )
+            raise
+
+    def _lower(
+        self, zstage: ZStage, label: str, z_before: float | None
+    ) -> tuple[float, float, float] | None:
+        """Lower Z to the profile's height before the turret swings (m2 §15.5 step 2).
+
+        Returns ``(z_before, height, z_lowered)`` when Z was lowered,
+        ``z_lowered`` being the drive's readback once idle; ``None`` when the profile sets no
+        height or Z lies at or past it (a turn never moves Z toward the sample
+        before the turret swings, D2). A Z that cannot be read refuses the
+        turn (D6): whether it lies above the height is not known, and a move
+        "down" to it could be a rise. A Z that reads as no number is refused
+        the same way: ``turn_z_for`` could not say on which side it lies.
+        Every refusal comes before the turn, so nothing turned; a halt or a
+        stop during the lowering passes unchanged (FM-64), and any other
+        failure of the move is said with its cause, raised outside the
+        handler (FM-98).
+        """
+        if self._turn_z_um is None:
+            return None
+        if z_before is None or not math.isfinite(z_before):
+            raise HardwareError(
+                f"objective_turret: not turned to {label!r}: Z could not be read "
+                f"before the turn, and the profile's [safety] turret_turn_z_um "
+                f"lowers it to {_um(self._turn_z_um)} µm first; nothing turned"
+            )
+        height = self._turn_z_for(z_before)
+        if height is None:
+            return None
+        cause: str | None = None
+        try:
+            z_lowered = float(zstage.move_to_um(height, keep_autofocus=False))
+        except (MicroscopeHaltedError, MotionStoppedError):
+            raise
+        except HardwareError as exc:
+            cause = _named(exc)
+        if cause is not None:
+            raise HardwareError(
+                f"objective_turret: not turned to {label!r}: Z could not be lowered "
+                f"to {_um(height)} µm first ({cause}); nothing turned"
+            )
+        logger.info(
+            "objective_turret: Z lowered from %s to %s µm before the turn ([safety] "
+            "turret_turn_z_um)",
+            _um(z_before),
+            _um(height),
+        )
+        return z_before, height, z_lowered
+
+    def _bring_back(self, lowered: _Lowered, label: str, landed: str) -> None:
+        """Bring Z back by the stand's own step after a turn that lowered it (m2 §15.5 step 5).
+
+        The target is the Z before the turn plus what the stand did to Z on
+        this turn, read from the lowered Z to the Z once still: where the
+        stand alone would have put the new objective (D3), never nearer the
+        sample. A turret that reads another label leaves Z where the turn
+        left it and says so (the caller already says ``although``); every
+        other failure leaves Z low and raises ``TurnZNotRestoredError`` (D5).
+        A halt or a stop during the move back passes unchanged (FM-64), with
+        Z where the stop left it, under the target.
+        """
+        if landed != label:
+            where = (
+                "where the turn left it"
+                if lowered.z_landed is None
+                else f"at {_um(lowered.z_landed)} µm, where the turn left it"
+            )
+            logger.warning(
+                "objective_turret: Z is left %s: the objective reads %r, not %r",
+                where,
+                landed,
+                label,
+            )
+            return
+        if lowered.z_landed is None and self._executor.halted:
+            # The settle gave up on a halt (FM-64): the halt is the caller's to
+            # see, not "Z could not be read".
+            raise MicroscopeHaltedError
+        if lowered.z_landed is None:
+            raise self._not_restored(
+                lowered, landed, "Z could not be read once still after the turn", None
+            )
+        step = lowered.z_landed - lowered.z_lowered
+        if abs(step) > MAX_Z_OFFSET_UM:
+            raise self._not_restored(
+                lowered,
+                landed,
+                f"the stand moved Z by {step:+.2f} µm on the turn, more than an "
+                f"objective's step ({MAX_Z_OFFSET_UM:g} µm)",
+                lowered.z_landed,
+            )
+        target = lowered.z_before + step
+        cause: str | None = None
+        try:
+            z_back = float(lowered.zstage.move_to_um(target, keep_autofocus=False))
+        except (MicroscopeHaltedError, MotionStoppedError):
+            raise
+        except HardwareError as exc:
+            cause = _named(exc)
+        if cause is not None:
+            raise self._not_restored(
+                lowered,
+                landed,
+                f"the move to {_um(target)} µm failed: {cause}",
+                self._z_read(lowered.zstage, say=False),
+            )
+        logger.info(
+            "objective_turret: Z brought back to %s µm: %s µm before the turn plus "
+            "the stand's own step of %+.2f µm",
+            _um(z_back),
+            _um(lowered.z_before),
+            step,
+        )
+
+    @staticmethod
+    def _not_restored(
+        lowered: _Lowered, landed: str, reason: str, z_um: float | None
+    ) -> TurnZNotRestoredError:
+        """The error of a move back that did not run, with where Z is (m2 §15.5)."""
+        where = "Z could not be read" if z_um is None else f"Z reads {_um(z_um)} µm"
+        return TurnZNotRestoredError(
+            f"objective_turret: turned to {landed!r}; Z was lowered to "
+            f"{_um(lowered.height)} µm for the turn and not brought back ({reason}): "
+            f"{where}, away from the sample; focus up from there",
+            objective=landed,
+            z_um=z_um,
+        )
+
+    def _turn(self, description: str, label: str) -> tuple[str, _Lowered | None]:
+        """The turn: nothing if already there, else the switch-off, then the turn.
 
         The autofocus and the focus drive are both looked up first, so that a
         facade that is gone raises before anything is switched off or sent
@@ -3390,10 +3641,15 @@ class MMObjectiveTurret:
         result is the label it reads, so a caller says ``although`` as before
         (FM-155). A turn that raises logs nothing about Z and does not wait
         for it.
+
+        Between the read of Z and the turn, the lowering (m2 §15.5 step 2);
+        the result carries what the move back needs, ``None`` when Z was not
+        lowered. The line about what the stand did then starts from the
+        lowered Z.
         """
         if self._read_current() == label:
             logger.info("objective_turret: already at %s", label)
-            return label
+            return label, None
         autofocus = self._autofocus()
         zstage = self._z_stage()
         if autofocus is not None and not self._executor.dry_run:
@@ -3401,6 +3657,25 @@ class MMObjectiveTurret:
         # Nothing turns in dry-run, so Z is not read around it.
         watched = None if self._executor.dry_run else zstage
         z_before = None if watched is None else self._z_read(watched)
+        lowering = None if watched is None else self._lower(watched, label, z_before)
+        if zstage is None and self._turn_z_um is not None:
+            # The profile promises a guard the stand cannot give: say so rather
+            # than turn as if it ran.
+            logger.warning(
+                "objective_turret: the profile's [safety] turret_turn_z_um is set, "
+                "but the stand has no focus drive: Z is not lowered for the turn"
+            )
+        if (
+            self._executor.dry_run
+            and zstage is not None
+            and self._turn_z_um is not None
+        ):
+            logger.info(
+                "[dry-run] objective_turret: would lower Z to %s µm before the turn "
+                "where it lies nearer the sample, and bring it back by the stand's "
+                "own step after it",
+                _um(self._turn_z_um),
+            )
         core, turret = self._core, self._label
         # Filled by the readback, under the lock: how the re-read of the label
         # ended and every read it made. Empty in dry-run, which reads nothing.
@@ -3415,17 +3690,23 @@ class MMObjectiveTurret:
             outcome.append(_reread(read, lambda seen: seen == label))
             return outcome[0].value
 
-        landed = self._executor.do(
-            description,
-            Step(
-                log=description,
-                send=lambda: core.setStateLabel(turret, label),
-                readback=readback,
-                dry_result=label,
-            ),
-            motion=self._motion,
-            timeout_s=_core_timeout(core),
-        )
+        try:
+            landed = self._executor.do(
+                description,
+                Step(
+                    log=description,
+                    send=lambda: core.setStateLabel(turret, label),
+                    readback=readback,
+                    dry_result=label,
+                ),
+                motion=self._motion,
+                timeout_s=_core_timeout(core),
+            )
+        except BaseException as exc:
+            # No restore after a failure (FM-88); the operator must know Z is low.
+            if lowering is not None:
+                _say_left_low(lowering[1], _named(exc))
+            raise
         if outcome and not outcome[0].fresh:
             logger.warning(
                 "objective_turret %r: reads %r after %g s, although %r was set; the "
@@ -3443,9 +3724,14 @@ class MMObjectiveTurret:
                 reads[0],
                 landed,
             )
-        if watched is not None:
+        if watched is None:
+            return landed, None
+        if lowering is None:
             self._report_z(watched, label, z_before, turned=landed == label)
-        return landed
+            return landed, None
+        z_from, height, z_lowered = lowering
+        z_landed = self._report_z(watched, label, z_lowered, turned=landed == label)
+        return landed, _Lowered(watched, z_from, height, z_lowered, z_landed)
 
     def _z_read(self, zstage: ZStage, *, say: bool = True) -> float | None:
         """Z now, or ``None`` (after a WARNING unless ``say`` is false): a read that informs a report fails no turn.
@@ -3467,8 +3753,8 @@ class MMObjectiveTurret:
 
     def _report_z(
         self, zstage: ZStage, label: str, z_before: float | None, *, turned: bool
-    ) -> None:
-        """Wait until Z is still after the turn, then say what the stand did to it.
+    ) -> float | None:
+        """Wait until Z is still after the turn, say what the stand did to it, return Z.
 
         The wait comes whether or not Z could be read before the turn: it is
         for the next action, which must not start while the stand moves Z. A
@@ -3476,11 +3762,13 @@ class MMObjectiveTurret:
         ``None``), so a failure after it is not said again, and there is then
         no line about what the stand did. Nor is there one when the label read
         back is not the label asked for: the WARNING of the re-read has said
-        that, and "turned to" would contradict it (FM-155).
+        that, and "turned to" would contradict it (FM-155). The settled Z is
+        returned (``None`` when ``_settle_z`` gave none) for the move back of
+        a turn that lowered Z (m2 §15.5 step 5).
         """
         z_after = self._settle_z(zstage, say_unreadable=z_before is not None)
         if z_before is None or z_after is None or not turned:
-            return
+            return z_after
         if abs(z_after - z_before) > TURN_Z_STILL_UM:
             logger.info(
                 "objective_turret: turned to %r; the stand moved Z from %s µm to %s µm "
@@ -3496,6 +3784,7 @@ class MMObjectiveTurret:
                 label,
                 _um(z_before),
             )
+        return z_after
 
     def _settle_z(self, zstage: ZStage, *, say_unreadable: bool = True) -> float | None:
         """Read Z every ``POLL_INTERVAL_S`` until it has been still for ``TURN_Z_SETTLE_S``.
@@ -3616,6 +3905,177 @@ class MMObjectiveTurret:
         profile's offsets are for a magnifier lever at 1.0x (FM-103).
         """
         return self._offset_of(label)
+
+
+@dataclass(frozen=True)
+class _Follow:
+    """The condenser a turn sets, and its position for the objective asked (m2 §14.5).
+
+    ``wanted`` is ``None`` when the profile names no position for that
+    objective: the condenser then stays where it is, and the turn says so.
+    """
+
+    condenser: Condenser
+    wanted: str | None
+
+
+@dataclass(frozen=True)
+class _Lowered:
+    """A turn that lowered Z, and what its move back needs (m2 §15.5).
+
+    ``z_before`` is Z before the lowering, ``height`` the profile's,
+    ``z_lowered`` the drive's readback after the lowering, ``z_landed`` Z once
+    still after the turn (``None``: not read, still changing at the bound, or
+    halted). Held for the length of one compound, and holding the focus drive
+    only, never the facade (FM-92).
+    """
+
+    zstage: ZStage
+    z_before: float
+    height: float
+    z_lowered: float
+    z_landed: float | None
+
+
+def _say_left_low(height: float, cause: str) -> None:
+    """WARNING that a turn which lowered Z ended early and left it low (m2 §15.2 D4).
+
+    A restore never runs after a failure (FM-88), so Z stays at the height, or
+    where a stop or the stand left it, away from the sample. The exception
+    passes unchanged; this line is where the operator learns Z is low. Its
+    cause is text, never the exception (FM-98).
+    """
+    logger.warning(
+        "objective_turret: Z was lowered to %s µm for the turn and is left low, away "
+        "from the sample (%s); focus up from there",
+        _um(height),
+        cause,
+    )
+
+
+def _condenser_name(condenser: Condenser) -> str:
+    """The condenser's device label for a message, or ``condenser`` for an override."""
+    return condenser._label if isinstance(condenser, MMCondenser) else "condenser"
+
+
+class MMCondenser:
+    """``Condenser`` over the ``condenser`` role's State device (m2 §14.4).
+
+    Hardware behaviour encoded here:
+
+    * **No confirmation** (m2 §14.2 D4). The Ti2-E's condenser sits above the
+      plate at a 30 mm working distance and its turret turns inside the
+      housing: it drives nothing towards the sample and moves no Z. Its turn
+      is still an action: it takes the lock, is refused while something
+      moves, and logs instead of sending in dry run.
+    * **Re-read until fresh** (FM-188): how long a turn takes and whether
+      ``getStateLabel`` reads the new label at the return are not measured on
+      the Ti2-E (m2 §14.10), so the label read back is read again until it is
+      the one asked for, within ``FRESH_READ_WINDOW_S``; a condenser that did
+      not turn is said (FM-155).
+    * **It cannot be stopped** (a ``State`` device): the emergency stop and
+      ``close()`` send it nothing, and one still busy at the deadline stays
+      registered as moving until it reads idle or ``resume()``.
+    """
+
+    def __init__(
+        self,
+        core: CMMCorePlus,
+        label: str,
+        executor: Executor,
+        *,
+        for_objective: Mapping[str, str],
+    ) -> None:
+        self._core = as_hardware_errors(core, Role.condenser.value)
+        self._label = label
+        self._executor = executor
+        # The profile's own mapping: it holds no reference back to the facade
+        # (FM-92), and the layer never writes it.
+        self._for_objective = for_objective
+        self._motion = _motion(self._core, label, f"condenser {label}", stoppable=False)
+
+    def _read_labels(self) -> list[str]:
+        return [str(text) for text in self._core.getStateLabels(self._label)]
+
+    def _read_current(self) -> str:
+        return str(self._core.getStateLabel(self._label))
+
+    def labels(self) -> list[str]:
+        """Every position's label, in position order, as the configuration names them."""
+        return self._executor.read(self._read_labels)
+
+    def current(self) -> str:
+        """The label of the position in the light path (``getStateLabel``)."""
+        return self._executor.read(self._read_current)
+
+    def select(self, label: str) -> str:
+        """Turn the condenser to ``label``; return the label it reads afterwards.
+
+        The label is checked against ``labels()`` before anything is sent.
+        Then one compound, which sends nothing when the condenser is already
+        at ``label``, else turns it and waits for it like a move. A label read
+        back that is still not ``label`` after ``FRESH_READ_WINDOW_S`` is a
+        WARNING, and the read is returned, so a caller says ``although``.
+
+        Raises:
+            ValueError: ``label`` is not one of the condenser's labels; nothing
+                was sent.
+            HardwareError: The condenser faulted.
+            DeviceTimeoutError: Still busy at the core timeout; it stays
+                registered as moving until it reads idle or ``resume()``.
+        """
+        labels = self.labels()
+        if label not in labels:
+            raise ValueError(
+                f"condenser {self._label!r} has no position {label!r}; its labels "
+                f"are: {', '.join(repr(text) for text in labels)}"
+            )
+        description = f"condenser: select {label}"
+        return self._executor.compound(
+            description, lambda: self._turn(description, label)
+        )
+
+    def _turn(self, description: str, label: str) -> str:
+        if self._read_current() == label:
+            logger.info("condenser: already at %s", label)
+            return label
+        core, device = self._core, self._label
+        # Filled by the readback, under the lock; empty in dry run.
+        outcome: list[_Reread[str]] = []
+
+        def readback() -> str:
+            outcome.append(_reread(self._read_current, lambda seen: seen == label))
+            return outcome[0].value
+
+        landed = self._executor.do(
+            description,
+            Step(
+                log=description,
+                send=lambda: core.setStateLabel(device, label),
+                readback=readback,
+                dry_result=label,
+            ),
+            motion=self._motion,
+            timeout_s=_core_timeout(core),
+        )
+        if outcome and not outcome[0].fresh:
+            logger.warning(
+                "condenser %r: reads %r after %g s, although %r was set; the read "
+                "may predate the turn, or the condenser did not turn",
+                device,
+                landed,
+                FRESH_READ_WINDOW_S,
+                label,
+            )
+        return landed
+
+    def for_objective(self, objective: str) -> str | None:
+        """The profile's ``[condenser] for_objective`` position for ``objective``, or ``None``.
+
+        It reads the profile and nothing else: no lock, no executor, no core
+        call, so it works while halted, in a dry run and while the stand moves.
+        """
+        return self._for_objective.get(objective)
 
 
 #: What a property that sets how bright is called, best first (m2 §8.4).

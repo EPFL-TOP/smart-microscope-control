@@ -43,6 +43,8 @@ outside them.
 smc run camera-calibration -p <profile> --run-doc run.json
 smc run camera-calibration -p <profile> --run-doc run.json --param step_um=80
 smc run camera-calibration -p <profile> --run-doc run.json --param from_run_doc=earlier.json
+smc run camera-calibration -p <profile> --run-doc run.json --param from_kept=true
+smc run camera-calibration -p <profile> --run-doc run.json --param search_well=B2 --param search_plate=96-well
 ```
 
 | Parameter | Default | Meaning |
@@ -50,6 +52,11 @@ smc run camera-calibration -p <profile> --run-doc run.json --param from_run_doc=
 | `step_um` | a quarter of the smaller side of the frame, from the camera's pixel size; 50 µm when the camera reports none | The probe distance, at most 2000 µm (a larger default is capped to it). Far enough for a precise shift, and well inside half the frame (below). On a **periodic** target, a grid slide or a stage micrometer, give a step under half the period (below). |
 | `settle_ms` | 0 | A wait after each move, before the frame: for a stage that rings. |
 | `from_run_doc` | none | Reuse the calibration in another run document, never the one `--run-doc` names. Nothing moves. |
+| `from_kept` | `false` | Reuse the stand's kept calibration of the objective in place, once a check on the plate (two probes of its step and a return) says it still holds ([below](#the-stands-kept-calibration)). Not with `from_run_doc`. |
+| `search_well` | none | Look for a field to calibrate on in this well (`B2`) instead of calibrating where the stage stands: the stage's position is taken as the well's centre, and fields are tried around it, nearest first, until one calibrates ([below](#letting-smc-find-the-field)). Needs `search_plate`; not with `from_run_doc` or `from_kept`. |
+| `search_plate` | none | The `useq` plate name (`96-well`, `greiner-24-well`) that gives the well's size to the search. Needs `search_well`. |
+| `search_max_fields` | 13 | The most fields the search tries, the start included, 1 to 13. Ignored without `search_well`. |
+| `search_max_s` | 60 | Seconds after which the search tries no new field, above 0 and at most 600; the field in progress finishes, and the first is always tried. Ignored without `search_well`. |
 
 The sequence is a reference frame, a move in +X, a frame, a move in +Y, a frame,
 the return to the start, and a last frame that checks the return. Progress is
@@ -265,9 +272,12 @@ The slot `camera-calibration` holds a `CameraCalibration`
 | `return_error_um` | How far the stage came back from where it started, measured on the last frame; `null` (unknown, not zero) when that frame did not correlate, when the second look read the probes (the check is blind there, below) or when the calibration was reused. |
 | `step_um` | The probe distance used. |
 | `reused_from` | The run document this was copied from, as typed but written with forward slashes (`as_posix()`), and never resolved; `null` for a measurement. |
+| `well`, `fields_tried` | Only when a search chose the field ([below](#letting-smc-find-the-field)): the well it looked in, and each field it tried in order with the stage's readback there (`x_um`, `y_um`) and `why` it was passed over (`dark or flat`, `saturated`, `left the sample`, `no usable shift`); the last is where it calibrated and has no `why`. **Left out of the dump when there was no search**, so a calibration without one is written exactly as before; a reuse keeps those of the measurement it copies. |
 | `assumed` | What it rests on that was not measured: see below. |
 
-`assumed` can hold: `step of 50 µm: no pixel size was known` and `step capped at
+`assumed` can hold: `field search in B2 took the stage's start as the well's centre, not
+read from a plate: field 4 calibrated, 3 passed over` (first, when a search chose the
+field); `step of 50 µm: no pixel size was known` and `step capped at
 2000 µm: ...` (probe distances, not results); `sparse field: the camera's own
 pattern won at zero shift, so both shifts are the strongest peaks away from it (4.7
 and 4.9 times the next, 1.5 asked)` (the second look read the probes, after the step
@@ -280,7 +290,8 @@ this field the camera's own pattern wins the correlation at zero shift` (after a
 look: the check cannot see a drift there); `the stage came back <n> µm off: its
 repeatability limits the scan's stitching` (reported, not refused: above the
 larger of 2 µm and four pixels); `camera calibration reused from <path>, measured
-<time>`.
+<time>` (the time of the **measurement**, whatever the chain of reuses between: see
+[A reuse keeps the date of its measurement](#a-reuse-keeps-the-date-of-its-measurement)).
 
 **A probe that fits poorly is named, not refused** (F6, Ti2-E session 3). At the
 4x, with no pixel size in the profile, the 50 µm fallback is 18 px of a 1412 px
@@ -383,6 +394,24 @@ the parameter in its own spelling). A path with a space is the first
 [quoting note](README.md#running-a-plugin-smc-run) says for JSON values. Not tried
 on a Windows shell: check it at the stand.
 
+**A reuse keeps the date of its measurement** (F15, #735). The runner stamps a reuse's
+record with the time of the copy, and the camera drifts between days (+0.9° between two of the
+Ti2-E's sessions, +0.13° between the next two): what tells you whether to trust a calibration
+is when it was *measured*. Everything that reads another run document's calibration
+(`calibration_dated`, and `calibration_from` for the two values the design fixed) dates a
+reuse by the first `camera calibration reused from <path>, measured <time>` line of its
+`assumed`, and says when it was reused apart: the record's own time. Each reuse writes the
+measurement's time on its line, so a reuse of a reuse of a measurement made on 2026-11-24 says
+`measured 2026-11-24T11:07:13+00:00` on both lines. A reuse made before #735 (plate 1 of Ti2-E
+session 7) names the source record's own time on its line, which is right at the first step:
+its first line is the one read, and it is read as it is. A reuse whose lines name no time
+(a hand-edited record) is measured `at an unknown time`; the copy's time is never put in its
+place. The Wells screen says `made on 2026-11-24 and reused on 2026-12-01`, the Plate screen's
+lines `calibrated on 2026-11-24, reused on 2026-12-01`, the Stand screen's `Camera:` line
+and pane say the measurement's time for a reuse in the run document itself, `scan-plan` and
+`objective-offsets` write `calibration_measured` (the measurement's) and `calibration_reused` (the copy's, left out
+of a measurement's record).
+
 **The other document is not the one the run writes.** `--run-doc run.json --param
 from_run_doc=run.json` is refused before anything is written, whichever way the one
 file is spelt (relative or absolute, `./run.json`, a link):
@@ -407,6 +436,175 @@ places its tiles with the copied matrix. Reuse a calibration only for the same
 objective with the lever and the camera setting as they were, and measure again
 after changing either (the profile's pixel sizes are for a fixed value of both:
 FM-103).
+
+## Letting smc find the field
+
+The calibration needs a field with cells, and ADR-0012 asks that the operator never
+choose one: with `search_well` smc looks in the well for a field on which the
+calibration passes its own test, and calibrates there ([m3 §32](../design/m3-plugins.md)).
+At the Ti2-E (session 7, #737) the 10x on cells calibrated in 4.4 s, and the 40x on a
+field of two cells was refused (peaks 1.6 and 1.2 times the next, 1.5 asked).
+
+```text
+smc run goto-well -p <profile> --run-doc run.json --param plate=96-well --param well=B2
+smc run camera-calibration -p <profile> --run-doc run.json --param search_well=B2 --param search_plate=96-well
+```
+
+**Where it looks.** Around **where the stage is, which it takes as the well's centre**: it
+reads no plate (the registered plate is what `plate-walls` needs this result for), so put the
+stage at the well's centre first, with `goto-well` or the Drive pad, and the result says it took
+the start for the centre (the first line of `assumed`). A field on the plastic reads dark and is
+passed over. **A search that succeeded leaves the stage on the field it calibrated on**, which may be
+as far as the reach from the centre: a second search from there takes *that* field for the centre and
+walks its rings out of the well, so go to the well's centre again before a second search. The fields
+are fixed and the same every time:
+
+1. the start itself, which costs no move;
+2. an inner ring of six points at half the **reach**, then an outer ring of six at the reach, the
+   outer ring turned by 30 degrees; thirteen fields at most. Each ring goes 0°, 180°, 60°, 240°,
+   120°, 300° (stage axes, 0° is +X, counter-clockwise): two attempts in a row never sit side by
+   side, so a patch with no cell does not cost two tries.
+
+The **reach** is how far from the well's centre a frame's centre may lie and keep the whole frame
+clear of the wall: half the smaller side of the well, minus half the frame's diagonal (a turned
+camera puts a corner anywhere on that circle), minus a margin of **1000 µm** for the glued edge and
+for the holder's estimate. With the Ti2-E's 1412 x 1412 frame and the profile's pixel sizes:
+
+| Frame at | Reach in a 96-well (6.4 mm) | in a 24-well (15.6 mm) | in a 384-well (3.4 mm) |
+|---|---|---|---|
+| 4x | none (-535 µm) | 4065 µm | none (-2035 µm) |
+| 10x | 1077 µm | 5677 µm | none (-423 µm) |
+| 40x | 1924 µm | 6524 µm | 424 µm |
+
+The reach keeps the **frame** clear of the wall, not the probes: a probe goes `step_um` from the
+field, a quarter of the frame by default, so a `step_um` over the 1000 µm margin lets a probe of an
+outer field cross the wall, and that field is passed over as `left the sample`. Where no frame keeps
+clear the search tries the start alone and says so (`No other field keeps
+clear of the wall at this objective`). **The margin, the rings and their order are assumed**: no
+real well was read, and the first rounds at the Ti2-E record which field passed.
+
+**The bounds.** `search_max_fields` cuts the list (the start counts), and `search_max_s` ends the
+search when the elapsed time is at least that at the top of a field after the first. **The first
+field is always tried and a field in progress finishes** (about 4 s at the 10x), so a search ends
+within `search_max_s` plus one attempt. The measurement on each field is the one above, as it is.
+
+**What is passed over.** Only the field's own refusals go on to the next field: a reference frame
+that is dark or flat or saturated, a probe frame with no light, and a fit that does not hold when
+the stage did move. Each is an INFO line in the log with the refusal's own words, never a warning.
+Everything else ends the run: a camera's fault, a stage that did not arrive (after a move between
+fields the readback must be within the larger of 10 µm and 2 % of the move from its target:
+`it did not arrive, so the field is not the cause`), a stop, and the layer's own refusal (a soft limit, which cannot be
+forced). A saturated or dark reference may be the light and not the field; the search cannot tell,
+and goes on.
+
+**What it leaves.** On success the stage **stays on the field that calibrated**, where the cells
+were last seen; `well` and `fields_tried` are in the result, the last field with no `why`, and the
+calibration is kept for the stand like any other, fields included. It never touches Z, the
+autofocus or the light: with the autofocus off a field some millimetres away may be out of focus and
+is then passed over as `no usable shift`.
+
+**When no field calibrates**, the stage goes back to where the search began (only when the search
+ended normally: after a stop or a fault it is left where it is, and a WARNING says where it is and
+where the search began), nothing is kept, the record is `failed`, and the text is two lines:
+
+```text
+no field of B2 calibrates (13 tried in 52 s): an expert redoes the calibration on the bench.
+Every field the search keeps in the well was tried; from the start, in µm: +0,+0 no usable shift; +940,+0 no usable shift; ...
+```
+
+Line 1 is the one next action; line 2 says which bound ended it (`The time bound of 60 s was
+reached`, `The bound of 5 fields was reached`) and lists the fields in the order tried, offsets from
+the start.
+
+**Refused before anything moves**, each with its next action: a camera that reports no pixel size
+(`measure on one field first (leave search_well out)`), a plate `useq` does not know, a well that is
+not on it, a dry run, `search_well` without `search_plate` (or the reverse), and `search_well` beside
+`from_run_doc` or `from_kept`: a reuse that silently ignored the search would be a trap. The check of
+`from_kept` ([below](#the-stands-kept-calibration)) does not search: on a field it cannot read it says
+`move to a field with cells and run again`.
+
+## The stand's kept calibration
+
+A run folder is per plate, and the operator's tool cannot ask which document holds
+yesterday's calibration. So **every calibration that succeeds is also kept on the
+stand's PC** (ADR-0012, [m3 §30](../design/m3-plugins.md)), and `from_kept=true`
+reuses it with the date of its measurement, once it is young enough and a short check
+on the plate says the camera has not moved since. A dry run, a refusal and a reuse of
+either kind keep nothing.
+
+**Where.** One JSON file per profile and objective, the latest measurement only:
+`<store>/<profile>/camera-calibration@<objective>.json`, every character of the names
+outside `A-Z a-z 0-9 . _ -` written `_` (`nikon-ti2/camera-calibration@3-Plan_Apo_LmbdD0.25_40x.json`;
+`no-objective` without a turret). The store is the folder the environment variable
+**`SMC_STAND_DATA`** names, or `~/.smc/stand-data` when it is unset or blank: outside any
+run folder and outside the checkout. The bench's service and an expert's console may run
+under two Windows accounts, and two homes are two stores, so a stand's PC sets it for both
+([the service](../ui/service.md), [the PC's setup](../hardware/microscope-pc-setup.md)). The
+record names its profile, objective, the time of the measurement (UTC, to the second) and
+the run document that measured it; the run document of a reuse names only the label
+`kept:<profile>/<objective>`, never a path. A record is written whole or not at all; one
+that cannot be read, is not UTF-8 or JSON, is of another profile or objective, or is
+dated without a time zone is refused, never used.
+
+**A keep that fails does not fail the measurement.** The calibration is still the run's
+result, a WARNING names the store's file and the error, and its last `assumed` line says
+`not kept for the stand (<the OS's words>): a from_kept will not find it`. Set
+`SMC_STAND_DATA` to a folder the account can write, and measure again.
+
+**The reuse**, in this order; each refusal ends with the one next action:
+
+1. **Something is kept** for this profile at the objective in place, and it reads.
+   `no camera calibration is kept for nikon-ti2 at 2-Plan Fluor 10x: an expert runs
+   camera-calibration there, on a field with cells`, or `the kept calibration at ...
+   cannot be read (<reason, at most 60 characters>): an expert redoes it` (the WARNING
+   has the whole reason).
+2. **The frame shape** is the camera's: `... is of a 1412 x 1412 frame, the camera
+   gives 706 x 706: an expert redoes it at this binning`.
+3. **Its age** is within the profile's `[kept] camera_calibration_max_age_days` (14 by
+   default): `... was measured 2026-11-20, 15.0 days ago, over the 14 days the profile
+   allows: an expert redoes it`. A record dated more than a minute after the PC's clock
+   is refused too.
+4. **A dry run stops here**: nothing moves, and the result says `not checked on the
+   plate: a dry run moves nothing`.
+5. **The check**: the stage is waited for, a reference frame, a move of the kept
+   `step_um` in +X, a frame, one in +Y, a frame, and the return (progress `1/3 +X check`,
+   `2/3 +Y check`, `3/3 return`), with `settle_ms` after each move. It is the
+   measurement's loop: a stop or a fault leaves the stage where it is with a WARNING, and
+   the return runs before anything is judged. In each probe frame the peak of the
+   correlation is looked for **in a window around where the kept calibration puts the
+   content** (20 px, or 5 % of the probe when longer), so two cells over the camera's own
+   pattern are enough: the plain correlation reads such a field as a stage that did not
+   move. The two shifts give a matrix, which is compared with the kept one.
+6. **The judgement**: a probe whose peak does not stand 1.5 times over the best one
+   outside the window is either `the image moved 50 px from where the kept calibration of
+   2026-12-04 puts it: the camera was turned or changed; an expert redoes it` (a clear
+   peak lies outside the window) or `the check could not read this field (its peaks stand
+   0.8 and 0.7 times the next, 1.5 asked): move to a field with cells and run again`.
+   Then a turn over `camera_calibration_max_turn_deg` (0.5°) or a change of pixel size
+   over `camera_calibration_max_scale_pct` (1.5 %) is `the camera turned +0.95° and its
+   pixel size changed -0.01 % since the kept calibration of 2026-12-04 (0.5° and 1.5 %
+   allowed): an expert redoes it`; a mirrored image and shifts that are no rigid
+   camera's are refused as well. A kept step too short for the window to clear zero
+   shift (under about 32 px), or over the 2000 µm of the largest probe (a hand-edited
+   record), is refused before anything moves. When a probe's readback is the start
+   (a stage that accepted the move and went nowhere), a refusal of the field says so
+   first, with the measurement's words (`the stage read its start after the +X check
+   ...: check the stage`). An account with no home folder and no `SMC_STAND_DATA` is
+   told to set it.
+7. **The result is the kept calibration**, not the check's matrix: it was measured on a
+   field an expert chose, and the check says only that it holds. `reused_from` is the
+   label, `return_error_um` is null, and `assumed` ends with `camera calibration reused
+   from kept:<profile>/<objective>, measured <time>` (so that a later `from_run_doc` of
+   this run keeps the measurement's date, as above) and `checked on the plate: turned
+   +0.00°, pixel size +0.00 % since measured (0.5° and 1.5 % allowed)`.
+
+What the check read on the demo stand (m3 §30.1, measured again on this code): a camera
+left as it was reads +0.00° on a textured field and -0.18° with ±0.47 % on two cells over
+the camera's own pattern; a camera turned by +0.9° reads +0.95° (textured) and +1.02 to
++1.08° (two cells); turned by -0.9° it reads -0.90° on texture but only **-0.54°** on two
+cells, where the sparse field's own bias of -0.18° eats into the margin over 0.5°. The
+three limits are **assumed** until a session measures the check at the Ti2-E
+(`profiles/nikon-ti2.toml`'s `[kept]`, #773).
 
 ## The page's own documents, one per turret position
 
@@ -478,6 +676,15 @@ sparse field, which should read the morning's 1.12432 µm per pixel and 178.33°
 one on a field the tool must still refuse (an empty well). The two thresholds, 1.5
 times the next peak and 12 px around zero shift, are the emulation's. A ratio or a
 shift that surprises is a number to bring back.
+
+The field search (#774) was built on the demo stand and a synthetic plate whose cells are
+placed by the test: a field with no cell and one whose only cell leaves the frame are passed
+over, forty cells calibrate. **Not run at a stand**: the search at the 10x in a well with cells
+and at the 40x in a well with sparse cells (which field passed, how many were passed over, the
+time, the autofocus on and off between fields); whether the 1000 µm margin keeps the fields off
+the glued edge and whether the rings (0.5 and 1.0 of the reach) and their order are right for the
+lab's plates (the first rounds read them in `fields_tried`); and the failure's text, read at the
+stand. The 10 µm and 2 % of a move that did not arrive are assumed as well.
 
 The stage's own line (#614) was built on a stage double that goes nowhere and on the demo
 stage. **Not run at a stand**: a calibration with the stage disabled or held by the vendor

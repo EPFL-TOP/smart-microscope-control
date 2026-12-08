@@ -1,6 +1,6 @@
 # The plate page
 
-A web page on the microscope PC: the plate drawn in stage µm, wells you select with
+A web page on the microscope PC: the plate drawn as you face the stand, wells you select with
 a click or a typed range, a **Snap** and a **Live** view of the camera's frame, every registered
 tool with a Run button and the result of its last run, and, once the workflow has
 run, the density of each well and the route. It is **a view only**: every button is a
@@ -221,12 +221,13 @@ the outcome line (always its height); the connection, message and problems lines
 [1. Stand ✓][2. Plate ✓][3. Wells][4. Scan][5. Results]                       [Expert view]   the step bar
  demo-sample   96-well, registered   next                                                    its summaries
 ┌ step panel (400 px) ┬ map ──────────────────────┬ image ─────────────────────────────┐
-│ title: a question   │ [Refresh] (Density of ▾)  │ [Snap] [Live] [Enlarge] a note     │
+│ title: a question   │ [Refresh] (Density of ▾)  │ [Snap][Live][Smoothing ▾][Enlarge] │
 │ a sentence          │ the map's title, wrapped  │ the frame                          │
-│ the step's regions  │ the plate map             │ the drive bar: two columns (the    │
-│ [Continue to …]     │                           │ pad and its step | Z, autofocus,   │
+│ the step's regions  │ the plate map             │ a note on the frame, if any        │
+│ [Continue to …]     │                           │ the drive bar: two columns (the    │
+│                     │                           │ pad and its step | Z, autofocus,   │
 │                     │                           │ light), then objective, Drive to   │
-│                     │                           │ and the Drive toggle on one row each│
+│                     │                           │ and the Drive toggle, a row each   │
 └─────────────────────┴───────────────────────────┴────────────────────────────────────┘
 ```
 
@@ -255,6 +256,15 @@ the outcome line (always its height); the connection, message and problems lines
 - **The wheel over a figure zooms that figure** (Bokeh's `wheel_zoom`), as it always did; the
   page scrolls with the wheel anywhere else. To scroll the page with the pointer over the map or
   the image, move it off the figure. **Reset** in a figure's toolbar frames it again.
+- **Double-click a well to zoom the map to it**: the scanned fields are drawn at the camera's real
+  size and turn, the planned ones under them, the route in its order. The selection is left as it
+  was (the double-click's first click is undone); with *Drive* armed, the first click drives once,
+  as one click does, and the map frames the well. The well stays framed through a refresh and a
+  change of screen; **Whole plate**, beside *Refresh*, frames the plate (or the plan's wells)
+  again, and undoes a wheel zoom too.
+- **A click on a scanned (green) field shows its frame** in the image view, read from the run
+  folder with its cells' boxes, and selects nothing; *Live* or a *Snap* replaces it. A click
+  elsewhere on a well selects it as before, and with *Drive* armed a click on a field drives.
 - **The step panel (400 px) scrolls on its own** when a screen is taller than the window;
   the header and the figures do not scroll with it. **A screen opens at its top**: a click
   on a step (or *Continue*, or the expert switch) shows the new screen scrolled to its
@@ -844,6 +854,70 @@ in view under the header, and what is known may be a scroll of the panel down (`
 button and the bar are in view (`ui-check`'s `scan-focus-map` says it: the button sits at about
 470 px with `map` typed).
 
+#### Cells as the scan goes
+
+Under *Start the scan* (and its wait and lock lines) is a check, **Count the cells as the scan
+goes**, on when the page opens, with one line under it: `With the cells settings of the Results
+screen: detector=blobs.` (the pairs the *Count the cells* row would run with now, or `the tool's
+defaults`). While it is on, every way the page starts the scan (*Start the scan*, *Continue the
+scan*, *Start again*, the expert view's *Run scan*) runs one activity of three parts:
+
+1. **The scan, as without the check**, and beside it a worker that detects each frame once it is
+   written (`LiveCells`, [docs/plugins/cells.md](../plugins/cells.md#detection-while-the-scan-goes)).
+   The scan never waits for it: a frame the worker cannot hold (its memory holds 64 Prime 95B
+   frames) is left to the cells tool.
+2. **The finish**: once the scan's stage has ended, the frames still waiting are detected, for at
+   most 120 s (`LIVE_FINISH_TIMEOUT_S`, chosen). The strip then names *Count the cells*, and a STOP
+   here stops the counting, never the scan.
+3. **`cells`**, with the same settings, only when the scan ended done and STOP was not pressed: it
+   uses what the worker found and detects the rest. Its line is added to the scan's in the strip
+   (`Scan done in 58.7 s; Count the cells done in 12.0 s`).
+
+Under the progress lines the Scan screen says what the worker has done, plain text, each tick:
+
+- `Cells as the scan goes: getting the model ready; 12 frames wait in memory.` while the model
+  loads (a trained model loads torch and its weights: seconds; the scan does not wait);
+- `Cells as the scan goes: 40 of 52 frames detected, 211 cells so far (cell-classes-v2 on
+  local:cpu, 0.84 s a frame).`, and `12 frames waiting: the detector is behind the scan.` when it
+  is;
+- after the scan: `The scan has ended: the 12 frames waiting are detected now (at most 120 s); the
+  cells tool detects any left after that.`, then `Cells as the scan goes: 52 of 52 frames
+  detected, 263 cells; none is left for the cells tool.` (or `the cells tool detects the other 9`);
+- the frames it missed, by kind, most first, and the first one: `Missed 9 frames: 9 the detector
+  was behind the scan; the cells tool detects them after the scan. The first: B2_0041, the backlog
+  held 64 frames (255.4 MiB) waiting for the detector.`;
+- a detection that stopped says so and why: after three failed calls in a row (a model server that
+  does not answer) the worker stops calling, the scan goes on, and the line under the counts is
+  the reason (`the detection stopped after 3 failures in a row, the last on B2_0002: ...`).
+
+**At the 40× on the stand's CPU** the model takes 0.84 s a frame against 0.35 s a field (session
+7), so the worker falls behind: worked from those numbers (not measured together), its memory is
+full after about 110 fields and from then on about half the frames are missed `the detector was
+behind the scan`. That is expected, not a fault: those frames are what `cells` detects after the
+scan, and the counts arrive for the first wells while the scan goes on. A worker that keeps up
+needs a GPU ([#686](https://github.com/EPFL-TOP/smart-microscope-control/issues/686)).
+
+**On the map**, the cells found are pink dots over the green fields: during the scan the worker's
+cells, as found (a cell two fields saw is two dots until `cells` merges it), up to the first
+20000 (`The map shows the first 20000 cells found.`); once `cells` is done, its merged cells,
+read once from its file. Over 20000 the map draws one in every few, and its title says so
+(`, 1 in 3 of the 45000 cells drawn`).
+
+**STOP.** During the scan: the scan's record is what STOP leaves without the check (*Continue the
+scan* and *Start again* are offered as usual), the frames waiting are named missed, and no `cells`
+runs. During the finish: the scan is done, the strip ends `; the cells were not counted to the end
+(STOP): run Count the cells on the Results screen`, and that row's *Run* (or *Run all that are
+left*) detects what the worker did not.
+
+The counts stay under the scan after it; the next scan replaces them, and *Refresh* clears them,
+as does anything that leaves the scan they counted out of date (the fields laid out again, a scan
+from a terminal).
+In a **dry run** the check is off and disabled, and the line says `In a dry run the scan takes no
+frame: no cells are counted.` Cells settings that do not parse never stop the scan: it runs
+without counting and the screen says `Cells are not counted as the scan goes: the cells settings
+do not parse (...)`. No command of `smc` counts while it scans: `smc run scan` then `smc run cells`
+is the terminal's way. Design: `docs/design/m5-web-ui.md` §27.
+
 #### A 40× scan, end to end
 
 What the owner did from the console at the Ti2-E in session 6, a button at a time and with no
@@ -904,9 +978,10 @@ folder, which the map does not read (it reads each record's Z and XY).
 
 **Not verified yet**: the walk at the Ti2-E (PFS locked at the 10×, the page's kept map, the 40×
 with PFS off, a whole well, the list loaded in NIS-Elements), and the Scan screen at the 40× in a
-browser ([#667](https://github.com/EPFL-TOP/smart-microscope-control/issues/667)). Detection while
-the scan goes is [#635](https://github.com/EPFL-TOP/smart-microscope-control/issues/635), and
-laying the 40× out from a selection on the Wells screen
+browser ([#667](https://github.com/EPFL-TOP/smart-microscope-control/issues/667)), a counting scan
+at the Ti2-E (the trained model on the stand's CPU, then served; the misses at the 40×; the dots
+over RDP: [#716](https://github.com/EPFL-TOP/smart-microscope-control/issues/716)), and laying the
+40× out from a selection on the Wells screen
 [#699](https://github.com/EPFL-TOP/smart-microscope-control/issues/699).
 
 ### The Results screen
@@ -1017,6 +1092,126 @@ shows only once a density exists.
 header (`ui-check`'s `results-all`); the five rows are taller than the page, so the others, the
 files and the run document's path are a scroll of the panel down.
 
+### Run the recipe
+
+*Run the recipe*, in the strip beside *Connect*, runs **the recipe from the plate to the NIS
+list** (ADR-0012, m5 §28): session 7's chain at the Ti2-E, in fifteen steps (version 2, m5
+§28.8), with today's tools. It is the skeleton of the operator's tool and the **baseline** of its
+time budget; the tool's own page replaces the button
+([#782](https://github.com/EPFL-TOP/smart-microscope-control/issues/782)). The line under the
+strip, above the step bar, says where it is (`Step 4 of 15, The focus at 2-Plan Fluor 10x: ...`),
+on every screen and in every tab.
+
+**What it runs**: Connect; the plate and the wells; the turn to the profile's registration
+objective; a drive to the first well clicked; the camera calibration there, **the stand's kept
+one** (`from_kept=true`, checked on the plate); the registration from the walls of wells **smc
+chooses** from the holder's estimate (far apart, within the stage's travel, `plate-walls` with no
+`refs`: [`plate-walls`](../plugins/plate-walls.md#letting-smc-choose-the-wells); the wells
+clicked are not its references); **the autofocus locked again** in the first well clicked
+(*The autofocus at <the 10x>*: `plate-walls` switched it off for the walls, and the recipe
+engages it at the offset your lock at the 10× made seen); **the focus map** (*The focus map at
+<the 10x>*: the wells clicked scanned at the 10× under the lock, which the page keeps as the map,
+as it keeps any such scan, with no cells counted); the turn to the scan objective and a drive to
+the first well; the scan objective's kept calibration, into its own
+`calibrations/position-<n>.json`; the fields of the wells clicked at the scan objective; **one
+scan of all of them** with the cells counted as it goes, each well at its own plane: the map's Z
+plus that well's anchor, which smc measures by sweeps near the well's centre
+([`cell_focus=map`](../plugins/scan.md#the-focus-from-the-10-lock-map-cell_focusmap), with the
+autofocus off); the density, the route and the report; **one list** for NIS-Elements over every
+well. Each tool gets the profile's suggested values, then the loaded preset's, then the recipe's
+own, the later winning.
+
+**Its three stops**, each one line on the strip and under it; the activity ends at each, so that
+Live, the Z buttons and the map are yours:
+
+1. *Choose the plate, put it on the stage with A1 at the back left and click the wells to scan*:
+   the *Plate* screen's plate, the plate on the stage, the wells clicked on the map (all are
+   scanned; in a real run they are **not** the registration's wells, which smc chooses). Pressing
+   *Run the recipe* again is also your confirmation of the two turns it names.
+2. *Focus on the cells in B2 at the 10× with Live and the Z buttons, lock the autofocus there,
+   end Live, then press Run the recipe*: **lock it** with the drive bar's *Autofocus on* (or the
+   stand's own button) once the cells are sharp. The layer engages again only at an offset it has
+   seen locked at that objective, so this lock is what the recipe relocks at after the
+   registration, and what the focus map is taken under.
+3. *At the 40×, focus up from below to the first sharp plane of cells in B2, end Live, then press
+   Run the recipe; smc focuses the other wells*: the 40×'s cells lie under the 10×'s focus, and
+   the turn lands below them. **One focus, in the first well only**: every other well is brought
+   to its own plane by the map and its anchor
+   ([#760](https://github.com/EPFL-TOP/smart-microscope-control/issues/760) will remove this last
+   stop). Your start is checked against the map's Z in B2: a start above it is refused before
+   anything moves, as the plane above the glass
+   ([`scan`](../plugins/scan.md#against-the-focus-map-in-a-map-scan)).
+
+After the third it runs to the list without stopping, and the strip ends `Run the recipe: done in
+<m> min, <n> operator actions: <the list's file>`. A well whose anchor found no plane near its
+centre is **not scanned** and is not in the list: the strip's last line then ends `; left out
+of the list: B3: no sweep near its centre found a peak (3 tried), and the operator focused in B2:
+the well was not scanned`, the scan's own words for each such well (a question to you instead is
+[#804](https://github.com/EPFL-TOP/smart-microscope-control/issues/804)'s); the profile's
+`[suggest.scan] focus_range_um` widens how far the anchors look.
+
+**When *The autofocus at <the 10x>* fails** (`autofocus engage: lock the autofocus on the cells
+in B2 at <the 10x> by hand, then press Run the recipe; the stand said: the autofocus engages only
+at an offset seen locked ...`, or `... the stand said: autofocus did not lock`): the thing to do
+comes first and the stand's words after it, so that the run document, which cuts a long text at
+its end, keeps it. You did not lock at the second stop, the stand was connected again since, or
+the lock did not come. Focus on the cells in the first well at the 10×,
+lock the autofocus by hand, end Live, and press *Run the recipe*: it drives back to the well and
+engages again.
+
+**A failure names its next action** in the tool's own words (`Run the recipe stopped at The
+camera at <the 40x>: ... an expert runs camera-calibration there, on a field with cells`): do
+what it says, then press *Run the recipe* again. It goes on **from that step**, never asks again
+what was answered, never runs again a tool the step already ran to a usable result, and continues
+a stopped scan rather than starting it afresh. STOP stops it before its next action (`Run the
+recipe stopped before <action>: STOP was pressed`); *Resume*, then *Run the recipe*, goes on.
+Live refuses the click (`live is running`): end it first. A plate needs a new run document: on
+one whose recipe is done, the click says so and writes nothing; on one that holds a stopped scan
+the recipe would put out of date before it reaches it (a scan of the bench), the click says so as
+*Run all that are left* does, and runs nothing: continue it or start it again on the Scan screen,
+or start the recipe on a new run document. A run document another program holds for a moment
+ends the click with its words (`Run the recipe: run document: ...`); press again.
+
+**What it needs**: the profile's `[recipe]` with `register_objective` and `scan_objective` (the
+turret's labels; the Ti2-E's are its 10× and 40×), the profile's `[holder] plate_centre_xy_um`,
+and **a kept camera calibration at each of the two objectives**, made by an expert on the bench
+(*Calibrate the camera* on a field with cells, at each objective: a measurement that succeeds is
+kept on the stand's PC). A missing, too old or failed one stops the recipe at that step and says
+so.
+
+**In a dry run** it does what a dry run can: the calibrations are the kept ones, unchecked, the
+registration is computed from the wells clicked at the holder's estimates (`plate-registration`: a
+dry run measures no wall, so it chooses nothing), the lock is the commanded one, and the focus
+map's scan walks the fields and takes no frame, so no map is kept. It ends there: `Run the recipe:
+a dry run ends after the focus map: it takes no frame, so the map, the <the 40x> scan, the cells,
+the route and the list need the stand`.
+
+**A run document of version 1** (a recipe started before version 2) is refused: `this run
+document holds the timeline of plate-to-nis v1`. Finish it on the bench, or start the recipe on a
+new run document.
+
+**Its timeline** is in the run document (`recipe`: each step's and action's start and end, each
+ask and answer, stamped in UTC). What a hardware session reports against the budget (20 min from
+the plate on the stage to the list in NIS, 15 the aim) is printed by:
+
+```text
+python scripts/dev/recipe_times.py <run.json>
+```
+
+one row per step (its minutes, the operator's minutes in it, how each pass ended), then the
+whole and the count of the operator's actions. Under the rows of the focus map (`map`, the 10×
+scan) and of the scan (the 40×) it also prints where that scan's time went, one line: the
+time of a field and its four parts ([`scan`](../plugins/scan.md#where-each-fields-time-goes)),
+read from the run document and from the focus map the page kept beside it. A scan that recorded
+no timing (a dry run, an older run document) has no line, and what cannot be read is said on
+stderr.
+
+**Not verified yet**: the recipe at the Ti2-E, the baseline (one whole well at the 40×, from the
+plate on the stage to the list loaded in NIS, `recipe_times.py` on its run document), and the
+button and its line in a browser over RDP; for version 2, the lock at the 10× stop and its
+`Engage` after `plate-walls`, the map's minutes per well, the anchors' spread with the default
+`focus_range_um` of 10 µm, and the second well's frames in focus.
+
 ### The expert view and the map
 
 **The expert view.** The *Expert view* switch replaces the step panel's contents with
@@ -1031,8 +1226,16 @@ shows it, so what you typed on one is there on the other.
 **Per browser tab.** The step shown and the switch belong to the tab: two tabs may show two
 screens, and what each draws (the ticks, the lines, the map) is the server's.
 
-**The map**. The plate in stage µm, X right and Y up, wells as circles (96-well and
-below) or squares (384 and 1536), turned by the plate's rotation. **It is framed on what the
+**The map**. The plate as you face it, wells as circles (96-well and below) or squares
+(384 and 1536), turned by the plate's rotation. **When the stand's profile says which side is
+its back and which your right** (`[holder] back` and `right`), the top of the map is the back
+of the stand and its right is your right: a plate that lies with A1 at the back left has A1 at
+the top left of the map, on every stand (m5 §26 D1). The map's data stay in stage µm and only
+its two axes are drawn backwards where the stand needs it (on the Ti2-E both, so the stage's
+numbers on the axes run right to left and top to bottom), so a click on the map is a click at
+that stage position. Without the sides, or with the back on the stage's X axis and the right
+on Y, the map keeps the stage's axes (X right, Y up) and a note under *Plate lies* says so.
+**It is framed on what the
 screen is about** (m5 §17.12 D16): on the Stand and Plate screens and in the expert view, the
 plate with a pitch of margin all round; on the Wells, Scan and Results screens, **the plan's
 wells** with a pitch of margin (the plate when there is no plan, or none of its wells is on
@@ -1046,20 +1249,21 @@ plate was placed**, in one of four ways, because a well name read off the map is
   registration that measured them (`plate-registration`, `plate-walls`, a lattice fit), and
   the title names the corner A1 is at in the stand's words (in stage terms, `A1 at stage -X
   +Y`, on a stand whose profile does not say its sides). The corner depends on the stand and
-  on *Plate lies*: `A1 at the back left` here is a stand whose back is +Y and whose operator's
-  right is +X not turned, or the Ti2-E with *Plate lies* at `Turned 180°`.
+  on *Plate lies*: `A1 at the back left` here is the choice of that name, on every stand.
 - `96-well: placed from one well (B3), not registered: the rotation is taken from the
   declared orientation, A1 at the back left, not measured`: a registration from one well only
   (a *seed*): A1 is where that well says, the plate lies the way *Plate lies* said, and
   nothing checked it.
 - `24-well: estimated from the stand's holder, not registered: centred at stage (400, -325)
-  µm, declared not turned, A1 at the top left of this map`: no plate is registered (or the
+  µm, declared A1 at the back left`: no plate is registered (or the
   registered one is not the plate you chose), and the stand's profile says where its holder
   puts a plate ([`[holder]`](../../profiles/README.md#holder-where-the-holder-puts-a-plate)).
   The plate is drawn there, **an estimate good to a few hundred µm**: a plate put back moved
-  by 285 µm on the Ti2-E. Which way round it lies is what *Plate lies* says (`declared turned
-  180°, A1 at the bottom right of this map` when turned): compare the A1 of the map with the
-  A1 printed on the plate (see *Which way the plate lies*, below).
+  by 285 µm on the Ti2-E. Which way round it lies is what *Plate lies* says, and the title
+  says the corner you declared (`declared`: nothing measured it): compare the A1 of the map
+  with the A1 printed on the plate (see *Which way the plate lies*, below). On a stand whose
+  sides the profile does not name the map is the stage's drawing, and the title says its own
+  corner instead: `declared not turned, A1 at the top left of this map`.
 - `96-well: not registered, and this stand does not say where its plate lies: A1 is drawn at
   stage (0, 0), so the cross shows the stage and not a well`: the stand's profile has no
   `[holder]`, so the wells are drawn from the origin and name nothing about the stage.
@@ -1087,10 +1291,11 @@ the stand and which the operator's right (`[holder] back`, `right`:
 [profiles](../../profiles/README.md#back-right-the-sides-of-the-stand)), the map labels
 its four sides around the wells: *back of the stand*, *front of the stand*, *operator's
 left*, *operator's right*, half a well's pitch outside them, inside the frame, the left and
-the right one **turned 90° along the plate's sides**. The map is drawn in stage terms (X
-right, Y up), so on the Ti2-E, whose back is -Y and whose operator's right is -X, the back is
-at the bottom of the map and the operator's right on its left; on a stand whose back is +Y
-it is at the top, and on one whose back is -X it is on the left. Without them there are no side labels. **A1 is always labelled, bold**,
+the right one **turned 90° along the plate's sides** (the left one reads upwards, the right
+one downwards). The map is drawn as you face the stand, so the back is at the top and the
+operator's left on the left, on the Ti2-E as on a stand whose back is +Y; on a stand whose
+back is on the stage's X axis the map keeps the stage's axes, and each label is at the side
+it names. Without the sides there are no side labels. **A1 is always labelled, bold**,
 on every plate: it is the one name you check against the plate.
 
 Names are drawn up to 96 wells. The selection has a thick blue
@@ -1110,11 +1315,13 @@ drive, at rest): a snap never moves it, since its frame is old by the time it is
 Live ends the cross is drawn from the stage again within a second.
 
 **Which way the plate lies.** A plate goes into its holder one of two ways round, and the
-page cannot see which. **Say it in *Plate lies***, next to *Plate*: `A1 at the front right`
-or `Turned 180°: A1 at the back left` on the Ti2-E (a plate with A1 at the back left is the
-second), worded from the stand's sides (in stage terms, `Not turned: A1 at stage
--X +Y` and `Turned 180°: A1 at stage +X -Y`, with a note under the menu, on a stand whose
-profile does not say them). Every plate tool is given the choice (`orientation=` of
+page cannot see which. **Say it in *Plate lies***, next to *Plate*: `A1 at the back left` or
+`A1 at the front right` (the corner A1 is at, on every stand whose profile says its sides;
+the usual pose, with A1 at the back left, is first, and **the page starts on it**: on the
+Ti2-E it is the plate turned 180° in the stage's terms, which the page no longer says). On a
+stand whose profile does not say them the choices are in stage terms, `Not turned: A1 at
+stage -X +Y` and `Turned 180°: A1 at stage +X -Y`, with a note under the menu that the
+map is then the stage's drawing. Every plate tool is given the choice (`orientation=` of
 `plate-registration`, `plate-walls`, `plate-finding` and `plate-orientation`); no tool's form
 offers it a second time. The next plate chosen keeps it: it is likely put down the same way.
 
@@ -1223,7 +1430,8 @@ grey, stretched between the 0.5 and 99.5 percentiles of the frame, so a hot pixe
 not decide the contrast; a **flat** frame is shown against the camera's range instead, so
 a saturated frame is white and a dark one black and not a stretched grey. The image has
 **no axes**: it takes the whole of its box, with the toolbar's pan, wheel zoom, box zoom, reset
-and save, and **a scale bar** at the bottom right that follows the zoom. The view is drawn in
+and save, and **a scale bar** at the bottom right that follows the zoom, in a box that is
+translucent (60 % opaque), so that a cell behind it shows through. The view is drawn in
 **micrometres** when the camera knows its pixel size, so the bar reads a length; when it does
 not (the demo's camera, a plugin's frame) the view is in the camera's pixels, there is **no
 scale bar**, and the title ends with `; no scale bar: pixel size unknown`. A frame of **Live**
@@ -1243,8 +1451,31 @@ something else is going: a snap is one activity like a run, so only one runs at 
 stop; ...` and halts the stand. A frame the page cannot show (not 2-D `uint8` or
 `uint16`) is an outcome under the strip and is not kept.
 
-**A frame that carries no light says so**, beside *Snap* and *Live* (m5 §17.12 D22, #457): `The
-frame is dark: is the light on, and the light path on the camera?` when the frame's 1st to 99th
+**Smoothing** (the select after *Live* on the image's bar, and on the enlarged bar too; m5 §24.4,
+issue #679). Live's frames differ by the camera's noise, and a screen that shows them as they come
+shows pixels changing for ever. **Smoothing: 2 frames**, **4 frames** or **8 frames** shows the **mean of
+the last 2, 4 or 8 frames of the same Live** instead, and the title says it: `<the frame's summary>;
+mean of 4 frames` (fewer while the mean fills up: a mean of one frame is the frame, and says
+nothing). It is **off** by default, **each tab's own** (another tab's choice changes nothing here),
+and the mean is of the frames this tab drew, so a tab on a slow link averages fewer and says how
+many. It **starts again** at each *Live* and **after every move you make from the page while Live
+runs** (an arrow, Z, the objective, the light, the autofocus), so that a move is shown sharp at
+once and never as a blur of where the stage was; it starts again after an action that failed too.
+A **snap**, and a frame a **scan** or another tool hands the page, are shown **alone**. **It
+changes what the screen shows, never what a snap, a scan or a tool reads or saves**: the frame the
+page keeps, which every tool reads, is the camera's own, and the mean is made for the screen
+and thrown away. Two things to know. A **focus you turn by hand at the stand is not seen by the
+page**, so the mean keeps showing the frames from before the turn for up to its length: **turn
+smoothing off to focus by hand**. And after an objective change or an autofocus lock the stage may
+still be settling when the first frames of the new series come, so the mean blends them for up to
+its length: at about 6 frames a second on the Ti2-E, 8 frames are about a second and a half of the
+past, and *off* is the remedy. The mean is 5 ms at 1200 x 1200 and 14 ms at 2048 x 2048 (measured on
+a laptop), once for each frame a tab draws.
+
+**A frame that carries no light says so**, **under the image** and above the drive bar (m5 §17.12
+D22, #457; the line moved there in m5 §24.4: it takes no height while it is empty and wraps at the
+image's width): `The frame is dark: is the light on, and the light path on the camera?` when the
+frame's 1st to 99th
 percentile spans fewer counts than the camera's dark floor (`smc.plugins.frame_signal`, the
 calibration's own measure: 50 counts at 16 bits, scaled with the depth, and a sparse field of a few
 beads still counts as light), and `The frame is saturated: lower the exposure.` when at least **one
@@ -1355,8 +1586,12 @@ command, so each has its command-line twin:
 | **Change objective**, then **Turn the turret** | `smc objective set LABEL --confirm` |
 | **Light on**, **Light off** | `smc light on`, `smc light off` |
 
-The pad is in the **stage's axes**, as the map (X right, Y up): `→` jogs `+step` in
-X, `↑` `+step` in Y. The arrows stay so (it is the stage that moves, so the image is
+The pad is in the **stage's axes**, not the map's (m5 §26 D7): `→` jogs `+step` in
+X, `↑` `+step` in Y. On a stand whose map is drawn as you face it (the Ti2-E: back -Y,
+operator's right -X) `↑` is `+Y`, towards the front, so the **cross goes down the map** while
+the 10x image moves up: the cross goes against the arrow because the stage moves and the
+field goes the other way, the microscope standard, and the map now agrees with the image and
+the plate. The arrows stay so (it is the stage that moves, so the image is
 normally inverted, and microscopy's standards are kept). **Which way the *image* moves**
 depends on how the camera is turned on the stand, and the note under the pad says it from
 the latest usable `camera-calibration`: `On the image, ↑ moves it up, → moves it right; ↓
@@ -1400,6 +1635,22 @@ page never changes it again, and the strip says which objective is in place. A t
 whose positions could not be read at first (`objective: its positions could not be
 read`) is read again on every tick until they are offered, and the failure is logged
 once, not once a tick.
+
+**Z goes down before the turret turns** where the profile sets `[safety]
+turret_turn_z_um` (the Ti2-E: 3700 µm, chosen, m2 §15) and Z stands nearer the sample
+than it: the turret turns at that height, and Z then comes back to where it was plus
+the stand's own step on that turn, so the new objective lands where the stand alone
+would have put it, never nearer the sample. No console `z move` is needed first. With a
+plate registered under another objective, and `[focus_plane]` putting the new
+objective's glass plane under that objective's focus (the 40× under the 10×), Z is then
+moved down to the registration's focus if it stands above it, so that `scan` will not
+refuse the plane. The outcome says each step: `objective set: objective '<40x>'; Z went
+down to 3700.00 µm for the turn and came back by the stand's own step: from 4297.50 to
+4250.00 µm (-47.50 µm); then down to 4195.02 µm, the registration's focus under
+'<10x>': ...`. When Z could not be brought back (not read after the turn, a step over
+500 µm, a move refused), Z stays low, away from the sample, and the outcome says where
+it is: focus up from there. In a dry run the outcome says what the turn would do and
+nothing moves.
 
 On a command line the empty position is `smc objective set "" --confirm`. **In Windows
 PowerShell 5.1** an empty argument is dropped on its way to a program, so there it is
@@ -1887,10 +2138,13 @@ to 0.5 s there during Live); the cross and its label at the PC's screen and zoom
 `plate-walls` from one rough position in each of three wells, with the time it takes.
 
 **Which way the plate lies** adds, for the owner at the Ti2-E: the profile's `back = "-Y"`
-and `right = "-X"` were seen in session 5 (#540), so a plate with A1 at the back left is
-asked for as `Turned 180°: A1 at the back left`, and **one line of the checklist checks it:
-a drive to B2 lands on B2**; the *Plate lies* switch read by an
-operator who has not read this page, with the cross over a well they can see; and whether a
+and `right = "-X"` were seen in session 5 (#540), so the map is drawn as the operator faces
+the plate (m5 §26) and a plate with A1 at the back left is the page's starting pose, and
+**one line of the checklist checks it: a drive to B2 lands on B2**; the map read against the
+plate on the stage (A1 at the top left of the map when A1 is at the back left, the cross over
+a well you can see); a first drive on an estimate from the page's starting pose; the pad
+against the map (`↑` takes the cross down the Ti2-E's map, D7); the *Plate lies* switch read by an
+operator who has not read this page; Firefox and the stand PC's screen; and whether a
 selection that keeps its names after a turn is what the operator expects.
 
 **Live** adds: the rate a real browser shows, locally and over RDP (the demo camera

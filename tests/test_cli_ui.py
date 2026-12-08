@@ -30,6 +30,7 @@ from typer.testing import CliRunner, Result
 
 import smc.cli as cli
 import smc.ui.controller as controller_module
+import smc.ui.session as session_module
 from smc.cli import app
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Camera, XYStage
@@ -403,7 +404,7 @@ def test_ui_and_ui_plate_serve_the_same_page(
     seen: list[tuple[type, Path, int, bool]] = []
 
     def serve(page: PlatePage, *, port: int) -> None:
-        seen.append((type(page), page._run_doc, port, page.status().dry_run))
+        seen.append((type(page), page.session._run_doc, port, page.status().dry_run))
 
     _stand_in(monkeypatch, serve)
     doc = tmp_path / "run.json"
@@ -496,9 +497,9 @@ def test_ui_plate_on_demo_sample_serves_frames_that_follow_the_stage(
 
     def serve(page: PlatePage, *, port: int) -> None:
         _connected(page)
-        camera = page._stand().require(Camera)
+        camera = page.session._stand().require(Camera)
         means.append(float(camera.snap().mean()))
-        page._stand().require(XYStage).move_to_um(4500.0, -4500.0)
+        page.session._stand().require(XYStage).move_to_um(4500.0, -4500.0)
         means.append(float(camera.snap().mean()))
 
     _stand_in(monkeypatch, serve)
@@ -531,13 +532,17 @@ class _SpyPage(PlatePage):
         ]
         super()._setup(*args, **kwargs)
 
-    def stop(self) -> None:
-        _SpyPage.order.append("stop")
-        super().stop()
-
     def close(self) -> None:
         _SpyPage.close_calls.append("close")
         super().close()
+
+
+class _SpySession(session_module.StandSession):
+    """The session under a ``_SpyPage``: it says when it was told to stop, which ``close()`` asks of it."""
+
+    def stop(self) -> None:
+        _SpyPage.order.append("stop")
+        super().stop()
 
 
 @pytest.fixture
@@ -546,6 +551,7 @@ def spy_page(monkeypatch: pytest.MonkeyPatch) -> type[_SpyPage]:
     _SpyPage.order = []
     _SpyPage.plugins = (Slow, FailsOnStop, Stubborn)
     monkeypatch.setattr(controller_module, "PlatePage", _SpyPage)
+    monkeypatch.setattr(controller_module, "StandSession", _SpySession)
     return _SpyPage
 
 
@@ -696,7 +702,7 @@ def test_a_run_that_does_not_end_is_a_failure_and_the_stand_is_still_released(
     spy_page: type[_SpyPage],
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setattr(controller_module, "_CLOSE_WAIT_S", 1.0)
+    monkeypatch.setattr(session_module, "_CLOSE_WAIT_S", 1.0)
     _stand_in(monkeypatch, _starts("stubborn"))
     result = _plate(doc=tmp_path / "run.json")
     lines = result.output.splitlines()
@@ -782,7 +788,7 @@ def test_a_second_ctrl_c_during_close_still_releases_the_stand(
 ) -> None:
     events: list[str] = []
 
-    class Interrupted(_SpyPage):
+    class Interrupted(session_module.StandSession):
         def stop(self) -> None:
             events.append("stop")
             super().stop()
@@ -791,12 +797,13 @@ def test_a_second_ctrl_c_during_close_still_releases_the_stand(
             events.append("join")
             raise KeyboardInterrupt  # the operator's second Ctrl-C, from the stub (FM-44)
 
-    monkeypatch.setattr(controller_module, "PlatePage", Interrupted)
+    monkeypatch.setattr(controller_module, "PlatePage", _SpyPage)
+    monkeypatch.setattr(controller_module, "StandSession", Interrupted)
 
     def serve(page: PlatePage, *, port: int) -> None:
-        # The base class's join: this page's own raises the second Ctrl-C.
+        # The base class's join: this session's own raises the second Ctrl-C.
         page.connect()
-        assert PlatePage.join(page, 5)
+        assert session_module.StandSession.join(page.session, 5)
         page.run("slow", [])
         assert Slow.started.wait(5)
 

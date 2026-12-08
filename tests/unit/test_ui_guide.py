@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from pathlib import Path, PureWindowsPath
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, get_args
 
 import pytest
 from hypothesis import given
@@ -37,6 +37,8 @@ from smc.hardware.errors import (
 )
 from smc.hardware.safety import Executor, Motion, Safety
 from smc.plugins.api import Progress
+from smc.plugins.cells.live import LiveMiss, LiveSnapshot
+from smc.plugins.cells.store import LiveMissKind
 from smc.plugins.geometry import Matrix2
 from smc.plugins.presets import Preset, PresetCheck, PresetFile
 from smc.plugins.scan_plan.algorithm import plan_fields
@@ -53,8 +55,8 @@ from smc.plugins.slots import (
     WellFit,
     WellRef,
 )
+from smc.plugins.slots.plate import WellPassedOver
 from smc.ui.controller import (
-    _CHECKLIST,
     ChainEnd,
     ChainStatus,
     CheckItem,
@@ -86,6 +88,7 @@ from smc.ui.guide import (
     CELL_FOCUS_WORDS,
     CENTRES_CUT_NOTE,
     CENTRES_UNREACHABLE_NOTE,
+    COUNT_CELLS_LABEL,
     COVERAGE_WORDS,
     DISCONNECT_RELEASES,
     DRY_RUN_NO_FRAME,
@@ -97,6 +100,7 @@ from smc.ui.guide import (
     GOTO_NOT_DURING_LIVE,
     GOTO_UNPLACED,
     LAY_OUT_FIRST,
+    LIVE_MISS_WORDS,
     MAP_FIELDS_UP_TO,
     MAX_POSITIONS,
     MEASURE_THE_TIME,
@@ -136,6 +140,7 @@ from smc.ui.guide import (
     SCREEN_LEADS,
     SCREEN_TITLES,
     SELECT_WELLS,
+    SIDES_ON_OTHER_AXES,
     STAND_HALTED,
     STEP_OF_SLOT,
     STEP_TITLES,
@@ -191,6 +196,7 @@ from smc.ui.guide import (
     colour_bar_title,
     command_line,
     continue_label,
+    count_cells_note,
     drive_image_note,
     duration_text,
     error_words,
@@ -205,6 +211,7 @@ from smc.ui.guide import (
     image_sides_note,
     known_text,
     lay_out_wait,
+    live_cells_lines,
     local_time,
     map_frame,
     map_title,
@@ -227,6 +234,8 @@ from smc.ui.guide import (
     offsets_written_line,
     opening_step,
     orientation_label,
+    orientation_note,
+    orientation_order,
     page_words,
     plain_default,
     plan_calibration_frame,
@@ -268,6 +277,7 @@ from smc.ui.guide import (
     time_line,
     tool_title,
     turret_position,
+    usual_orientation,
     wall_touches_note,
     walls_card_lines,
     walls_centres_problem,
@@ -276,6 +286,8 @@ from smc.ui.guide import (
     wells_known_lines,
     wells_text,
 )
+from smc.ui.plate_drawing import MAP_CELLS_UP_TO
+from smc.ui.session import _CHECKLIST
 
 
 def _item(
@@ -910,7 +922,12 @@ def _fit(well: str, centre: tuple[float, float], frames: tuple[int, ...]) -> Wel
 
 
 def _walls_result(
-    residual: float | None, *, wells: tuple[WellFit, ...], plate: str = "24-well"
+    residual: float | None,
+    *,
+    wells: tuple[WellFit, ...],
+    plate: str = "24-well",
+    passed_over: tuple[WellPassedOver, ...] = (),
+    chosen: bool = False,
 ) -> PlateResult:
     return PlateResult(
         plate=plate,
@@ -929,8 +946,49 @@ def _walls_result(
             frames=sum(w.n_points for w in wells),
             folder="plate-walls/abc",
             elapsed_s=16.5,
+            chosen=chosen or bool(passed_over),
+            passed_over=passed_over,
         ),
     )
+
+
+def test_walls_card_lines_show_the_wells_passed_over_between_the_wells_and_the_plate() -> (
+    None
+):
+    # m3 §33.7: smc chose the wells and passed B5 and B2 over, in that order; the line names
+    # them in the order tried, which is not alphabetical, and the card cuts a line at 80
+    # characters.
+    passed = (
+        WellPassedOver(
+            well="B5", recorded_xy_um=(29575.0, 9400.0), why="wall lost on the -Y side"
+        ),
+        WellPassedOver(
+            well="B2", recorded_xy_um=(-28775.0, 9400.0), why="no wall on the +X side"
+        ),
+    )
+    result = _walls_result(
+        3.24,
+        wells=(
+            _fit("C5", (1.0, 2.0), (2, 3, 2, 3)),
+            _fit("B3", (10182.04, -10087.93), (3, 4, 3, 4)),
+        ),
+        passed_over=passed,
+    )
+
+    lines = walls_card_lines(result)
+
+    assert lines == (
+        "C5: centre (1.0, 2.0) µm, 15298 µm across, 10 frames",
+        "B3: centre (10182.0, -10087.9) µm, 15298 µm across, 14 frames",
+        "passed over: B5, B2",
+        "plate 24-well: residual 3.2 µm, rotation 0.12°",
+    )
+    # A chosen registration that lost no well has the card of one that was given wells.
+    clean = _walls_result(
+        3.24, wells=(_fit("C5", (1.0, 2.0), (2, 3, 2, 3)),), chosen=True
+    )
+    assert not any(line.startswith("passed over") for line in walls_card_lines(clean))
+    assert max(len(line) for line in lines) <= 80
 
 
 def test_walls_card_lines_show_each_well_then_the_plate() -> None:
@@ -1291,6 +1349,71 @@ def test_map_title_says_which_pose_in_the_words_of_the_design() -> None:
     )
 
 
+def test_an_estimates_title_says_the_declared_corner_when_the_map_faces_the_operator() -> (
+    None
+):
+    # D5: in the operator's view the corner is the operator's word, and "declared" stays,
+    # since the estimate measured nothing (FM-217).
+    turned = MapPose(
+        "estimated",
+        holder_centre_um=(400.0, -325.0),
+        orientation="turned-180",
+        a1_corner="the back left",
+        facing=True,
+    )
+    assert map_title("24-well", turned) == (
+        "24-well: estimated from the stand's holder, not registered: "
+        f"centred at stage (400, -325) {UM}, declared A1 at the back left"
+    )
+    # The demo's `+Y`/`+X` faces the operator too (no flips is still the operator's view).
+    upright = MapPose(
+        "estimated",
+        holder_centre_um=(400.0, -325.0),
+        a1_corner="the back left",
+        facing=True,
+    )
+    assert map_title("24-well", upright).endswith(", declared A1 at the back left")
+    # No centre: no position claimed, and the sentence still reads.
+    assert map_title(
+        "24-well", MapPose("estimated", a1_corner="the front right", facing=True)
+    ) == (
+        "24-well: estimated from the stand's holder, not registered: "
+        "declared A1 at the front right"
+    )
+
+
+def test_an_estimates_title_in_the_stage_axes_is_unchanged() -> None:
+    # Without `facing` the map's corner is the information (D5): today's sentence, untouched,
+    # whatever `a1_corner` says.
+    assert map_title(
+        "24-well",
+        MapPose(
+            "estimated",
+            holder_centre_um=(400.0, -325.0),
+            orientation="turned-180",
+            a1_corner="stage +X -Y",
+        ),
+    ) == (
+        "24-well: estimated from the stand's holder, not registered: "
+        f"centred at stage (400, -325) {UM}, declared turned 180{DEG}, "
+        "A1 at the bottom right of this map"
+    )
+    # A registered plate's and a seed's titles do not change with `facing`.
+    assert (
+        map_title(
+            "96-well", MapPose("registered", a1_corner="the back left", facing=True)
+        )
+        == "96-well: the registered plate, A1 at the back left"
+    )
+    assert map_title(
+        "24-well",
+        MapPose("seed", seed_well="C4", a1_corner="the back left", facing=True),
+    ) == (
+        "24-well: placed from one well (C4), not registered: the rotation is taken "
+        "from the declared orientation, A1 at the back left, not measured"
+    )
+
+
 def test_the_estimated_title_rounds_the_holder_to_whole_microns() -> None:
     # `:.0f` would print "-0" for a point a fraction of a micron below zero.
     near = MapPose("estimated", holder_centre_um=(400.4, -324.6))
@@ -1314,11 +1437,6 @@ def test_the_a1_corner_is_in_the_operators_words_when_the_stand_says_its_sides()
     # A stand whose back is +Y and whose operator's right is +X (the demo sample's).
     assert a1_corner("not-turned", "+Y", "+X") == "the back left"
     assert a1_corner("turned-180", "+Y", "+X") == "the front right"
-    assert orientation_label("not-turned", "+Y", "+X") == "A1 at the back left"
-    assert (
-        orientation_label("turned-180", "+Y", "+X")
-        == f"Turned 180{DEG}: A1 at the front right"
-    )
     # A stand whose back is +X: a word tied to an axis, or to the sign of Y, would say
     # the first stand's corner here (FM-73). A1 at -X +Y is the front right of it, and
     # +X -Y the back left.
@@ -1328,6 +1446,78 @@ def test_the_a1_corner_is_in_the_operators_words_when_the_stand_says_its_sides()
     # first stand.
     assert a1_corner("not-turned", "-Y", "-X") == "the front right"
     assert a1_corner("turned-180", "-Y", "-X") == "the back left"
+
+
+def test_orientation_labels_name_a1s_corner_alone_when_the_stand_says_its_sides() -> (
+    None
+):
+    # D3: "Turned" is a word of the stage's frame; with the sides known the choice says
+    # where A1 is, on every stand, and no other word (the Ti2-E's usual pose is turned-180).
+    for back, right in (("+Y", "+X"), ("-Y", "-X"), ("+X", "+Y"), ("+Y", "-X")):
+        for orientation in ("not-turned", "turned-180"):
+            label = orientation_label(orientation, back, right)
+            assert label == f"A1 at {a1_corner(orientation, back, right)}"
+            assert "Turned" not in label
+            assert "Not turned" not in label
+    assert orientation_label("not-turned", "+Y", "+X") == "A1 at the back left"
+    assert orientation_label("turned-180", "+Y", "+X") == "A1 at the front right"
+    assert orientation_label("turned-180", "-Y", "-X") == "A1 at the back left"
+    assert orientation_label("not-turned", "-Y", "-X") == "A1 at the front right"
+
+
+def test_usual_orientation_is_the_one_that_puts_a1_at_the_back_left() -> None:
+    # The demo's `+Y`/`+X`: useq's layout already has A1 at the back left.
+    assert usual_orientation("+Y", "+X") == "not-turned"
+    # The Ti2-E's (#540): the plate the operator calls upright is turned in the stage's terms.
+    assert usual_orientation("-Y", "-X") == "turned-180"
+    # A quarter-turn pair that has one: A1 at +X -Y is the back left of it.
+    assert usual_orientation("+X", "+Y") == "turned-180"
+    # Without sides the stage's own default, as the tools have it.
+    assert usual_orientation(None, None) == "not-turned"
+    assert usual_orientation("-Y", None) == "not-turned"
+    assert usual_orientation(None, "-X") == "not-turned"
+
+
+def test_a_mirrored_pair_has_no_usual_orientation_and_starts_not_turned() -> None:
+    # Neither turn lays A1 at the back left of a mirrored stand (m3 §24): both labels say
+    # where A1 is, and the page starts on the stage's default.
+    for back, right in (("+Y", "-X"), ("-Y", "+X")):
+        corners = {a1_corner(o, back, right) for o in ("not-turned", "turned-180")}
+        assert "the back left" not in corners
+        assert usual_orientation(back, right) == "not-turned"
+
+
+def test_orientation_order_puts_the_usual_pose_first() -> None:
+    assert orientation_order("-Y", "-X") == ("turned-180", "not-turned")
+    assert orientation_order("+Y", "+X") == ("not-turned", "turned-180")
+    assert orientation_order(None, None) == ("not-turned", "turned-180")
+    assert orientation_order("+Y", "-X") == ("not-turned", "turned-180")
+    # Both are always offered, once each.
+    assert set(orientation_order("+X", "+Y")) == {"not-turned", "turned-180"}
+
+
+def test_the_note_under_plate_lies_says_which_axes_the_map_is_in() -> None:
+    # The map faces the operator: nothing to say.
+    assert orientation_note("-Y", "-X") == ""
+    assert orientation_note("+Y", "+X") == ""
+    assert orientation_note("+Y", "-X") == ""
+    # The sides are named but on the other axes: the map is not turned a quarter.
+    assert orientation_note("+X", "+Y") == SIDES_ON_OTHER_AXES
+    # No side (or one): the stage's terms and the stage's axes.
+    assert orientation_note(None, None) == ORIENTATION_IN_STAGE_TERMS
+    assert orientation_note("+Y", None) == ORIENTATION_IN_STAGE_TERMS
+    # The texts are the design's, character for character (m5 §26.3).
+    assert SIDES_ON_OTHER_AXES == (
+        "this stand's back is on the stage's X axis and its right on Y, which the map "
+        "does not draw: it stays in the stage's axes (X to the right, Y up), and its "
+        "side labels say which side is which"
+    )
+    assert ORIENTATION_IN_STAGE_TERMS == (
+        "this stand does not say which side of it is the back, so the corners are "
+        "named in stage terms and the map is drawn in the stage's axes (X to the right, "
+        "Y up): its profile's [holder] back and right would name them and draw the map "
+        "as you face the stand"
+    )
 
 
 def test_the_a1_corner_is_in_stage_terms_when_the_stand_does_not() -> None:
@@ -4879,6 +5069,29 @@ def test_a_calibration_line_says_its_objective_and_its_date_or_that_none_is_know
     )
 
 
+def test_a_calibration_line_of_a_reuse_says_when_it_was_measured_and_when_it_was_reused() -> (
+    None
+):
+    # #735: the date of a copy is not the age of the calibration; the line says both.
+    measured = "2026-11-24T11:07:13+00:00"
+    copied = "2026-12-01T11:40:39+00:00"
+    assert calibration_read_line("p.json", _FORTY_X, measured, copied) == (
+        f"p.json: calibrated at {_FORTY_X} on 2026-11-24, reused on 2026-12-01"
+    )
+    # A measurement of an unknown time that was reused, and a copy of an unknown time.
+    assert calibration_read_line("p.json", None, "at an unknown time", copied) == (
+        "p.json: calibrated at an unknown objective, at an unknown time, "
+        "reused on 2026-12-01"
+    )
+    assert calibration_read_line(
+        "p.json", _FORTY_X, measured, "at an unknown time"
+    ) == (f"p.json: calibrated at {_FORTY_X} on 2026-11-24, reused at an unknown time")
+    # Not a reuse: not a word more than before.
+    assert calibration_read_line("p.json", _FORTY_X, measured, None) == (
+        f"p.json: calibrated at {_FORTY_X} on 2026-11-24"
+    )
+
+
 def test_the_lead_while_the_turret_is_not_read_does_not_say_it_has_no_other_objective() -> (
     None
 ):
@@ -5264,6 +5477,25 @@ def test_the_plan_calibration_texts_are_the_designs_whole() -> None:
         "unknown time (calibrations/position-1.json): the camera's turn and mirror "
         "are measured, not assumed."
     )
+    # A reuse says when the calibration was made and when it was reused (#735, F15: the
+    # note said "made on" the day of the copy).
+    assert plan_calibration_used(
+        _FORTY_X,
+        "position-3.json",
+        "2026-11-24T11:07:13+00:00",
+        "2026-12-01T11:40:39+00:00",
+    ) == (
+        f"Lay out the fields uses the camera calibration of {_FORTY_X} made on "
+        "2026-11-24 and reused on 2026-12-01 (calibrations/position-3.json): the "
+        "camera's turn and mirror are measured, not assumed."
+    )
+    assert plan_calibration_used(
+        _FORTY_X, "position-3.json", "at an unknown time", "2026-12-01T11:40:39+00:00"
+    ) == (
+        f"Lay out the fields uses the camera calibration of {_FORTY_X} made at an "
+        "unknown time and reused on 2026-12-01 (calibrations/position-3.json): the "
+        "camera's turn and mirror are measured, not assumed."
+    )
     assert plan_calibration_missing(_FORTY_X, PLAN_CALIBRATION_NONE_MADE) == (
         f"No camera calibration of {_FORTY_X} can be used (none has been made): Lay "
         "out the fields assumes the profile's pixel size, rotation 0 and no mirror, "
@@ -5344,6 +5576,12 @@ def test_the_held_calibration_lines_say_objective_date_problem_and_why_a_documen
         return calibration_held_line(**kwargs)
 
     assert line() == f"{_FORTY_X}: calibrated on 2026-11-17"
+    assert line(reused="2026-11-24T08:00:00+00:00") == (
+        f"{_FORTY_X}: calibrated on 2026-11-17, reused on 2026-11-24"
+    )
+    assert line(reused="at an unknown time") == (
+        f"{_FORTY_X}: calibrated on 2026-11-17, reused at an unknown time"
+    )
     assert line(measured="at an unknown time") == (
         f"{_FORTY_X}: calibrated, at an unknown time"
     )
@@ -5580,3 +5818,239 @@ def test_scan_lock_note_says_nothing_for_a_lock_that_reads_locked_or_unknown_or_
     assert (
         scan_lock_note(mode, autofocus_locked=False, dry_run=False, halted=False) != ""
     )
+
+
+# --- the cells counted as the scan goes (m5 §27.2 D1, D5) ---------------------------
+
+
+def _live(**changes: Any) -> LiveSnapshot:
+    """A worker's snapshot: running a local model, 3 of 5 frames detected, nothing waiting or missed."""
+    base = LiveSnapshot(
+        state="running",
+        message="",
+        handed=5,
+        detected=3,
+        cells=12,
+        waiting=0,
+        missed=(),
+        seconds_per_frame=0.84,
+        model="cell-classes-v2",
+        runs_on="local:cpu",
+        device="cpu",
+    )
+    return dataclasses.replace(base, **changes)
+
+
+def test_live_cells_lines_while_the_model_is_got_ready() -> None:
+    lines = live_cells_lines(
+        _live(state="starting", handed=4, detected=0, cells=0, waiting=4, model=None),
+        scanning=True,
+        finish_timeout_s=120.0,
+    )
+    # The starting line says the frames waiting itself: no second waiting line during the scan.
+    assert lines == (
+        "Cells as the scan goes: getting the model ready; 4 frames wait in memory.",
+    )
+
+
+def test_live_cells_lines_while_running_say_the_counts_and_the_pace() -> None:
+    assert live_cells_lines(_live(), scanning=True, finish_timeout_s=120.0) == (
+        "Cells as the scan goes: 3 of 5 frames detected, 12 cells so far "
+        "(cell-classes-v2 on local:cpu, 0.84 s a frame).",
+    )
+
+
+def test_live_cells_lines_before_the_first_frame_have_no_pace() -> None:
+    lines = live_cells_lines(
+        _live(detected=0, cells=0, seconds_per_frame=None),
+        scanning=True,
+        finish_timeout_s=120.0,
+    )
+    assert lines == (
+        "Cells as the scan goes: 0 of 5 frames detected, 0 cells so far "
+        "(cell-classes-v2 on local:cpu).",
+    )
+    # And no parenthesis at all while the model is not known.
+    assert live_cells_lines(
+        _live(model=None, runs_on=None, seconds_per_frame=None),
+        scanning=True,
+        finish_timeout_s=120.0,
+    ) == ("Cells as the scan goes: 3 of 5 frames detected, 12 cells so far.",)
+
+
+@pytest.mark.parametrize("state", ["stopped", "failed"])
+def test_live_cells_lines_of_a_stopped_worker_say_why(state: str) -> None:
+    message = (
+        "the detection stopped after 3 failures in a row, the last on B2 f3: "
+        "unreachable; cells detects the frames it missed after the scan"
+    )
+    lines = live_cells_lines(
+        _live(state=state, message=message), scanning=True, finish_timeout_s=120.0
+    )
+    assert lines[0].startswith("Cells as the scan goes: 3 of 5 frames detected")
+    assert lines[1] == f"{message}."
+
+
+def test_live_cells_lines_when_finished_say_what_is_left_for_cells() -> None:
+    lines = live_cells_lines(
+        _live(state="finished", handed=72, detected=70, cells=25),
+        scanning=False,
+        finish_timeout_s=120.0,
+    )
+    assert lines[0] == (
+        "Cells as the scan goes: 70 of 72 frames detected, 25 cells; the cells tool "
+        "detects the other 2."
+    )
+    done = live_cells_lines(
+        _live(state="finished", handed=72, detected=72, cells=25),
+        scanning=False,
+        finish_timeout_s=120.0,
+    )
+    assert done == (
+        "Cells as the scan goes: 72 of 72 frames detected, 25 cells; none is left for "
+        "the cells tool.",
+    )
+    # A worker that had stopped keeps its message after the finish; one that ran to the
+    # end does not say a served model's check message again.
+    stopped = live_cells_lines(
+        _live(
+            state="finished",
+            message="the detection stopped after 3 failures in a row",
+            missed=(LiveMiss("B2 f4", "stopped", "the detection stopped"),),
+        ),
+        scanning=False,
+        finish_timeout_s=120.0,
+    )
+    assert stopped[1] == "the detection stopped after 3 failures in a row."
+    checked = live_cells_lines(
+        _live(state="finished", message="the served model answers"),
+        scanning=False,
+        finish_timeout_s=120.0,
+    )
+    assert all("served model answers" not in line for line in checked)
+
+
+def test_live_cells_lines_say_the_frames_waiting_during_and_after_the_scan() -> None:
+    during = live_cells_lines(_live(waiting=7), scanning=True, finish_timeout_s=120.0)
+    assert during[1] == "7 frames waiting: the detector is behind the scan."
+    after = live_cells_lines(_live(waiting=7), scanning=False, finish_timeout_s=120.0)
+    assert after[1] == (
+        "The scan has ended: the 7 frames waiting are detected now (at most 120 s); "
+        "the cells tool detects any left after that."
+    )
+    # The bound said is the one given, not a constant of the function's.
+    assert (
+        "(at most 2.5 s)"
+        in live_cells_lines(_live(waiting=1), scanning=False, finish_timeout_s=2.5)[1]
+    )
+    # Nothing waiting, nothing said; a finished worker has nothing waiting to say.
+    assert len(live_cells_lines(_live(), scanning=True, finish_timeout_s=1.0)) == 1
+    assert (
+        len(
+            live_cells_lines(
+                _live(state="finished", waiting=3, detected=5),
+                scanning=False,
+                finish_timeout_s=1.0,
+            )
+        )
+        == 1
+    )
+
+
+def test_live_cells_lines_name_the_misses_by_kind_most_first_and_the_first_miss() -> (
+    None
+):
+    missed = (
+        LiveMiss("B2 f1", "unreachable", "the model server did not answer\nat all."),
+        LiveMiss("B2 f2", "full", "the backlog held 64 frames"),
+        LiveMiss("B2 f3", "full", "the backlog held 64 frames"),
+        LiveMiss("B2 f4", "timeout", "a call timed out"),
+    )
+    lines = live_cells_lines(
+        _live(missed=missed), scanning=True, finish_timeout_s=120.0
+    )
+    # Most first; the tie of unreachable and timeout in LiveMissKind's order; the first
+    # miss's message on one line, its own full stop not doubled.
+    assert lines[-1] == (
+        "Missed 4 frames: 2 the detector was behind the scan, 1 the model server did "
+        "not answer, 1 a call timed out; the cells tool detects them after the scan. "
+        "The first: B2 f1, the model server did not answer at all."
+    )
+
+
+def test_live_cells_lines_say_the_map_cap_over_it() -> None:
+    over = live_cells_lines(
+        _live(cells=MAP_CELLS_UP_TO + 1), scanning=True, finish_timeout_s=120.0
+    )
+    assert over[-1] == f"The map shows the first {MAP_CELLS_UP_TO} cells found."
+    at = live_cells_lines(
+        _live(cells=MAP_CELLS_UP_TO), scanning=True, finish_timeout_s=120.0
+    )
+    assert all("The map shows" not in line for line in at)
+
+
+def test_count_cells_note_names_the_pairs_or_the_defaults() -> None:
+    assert count_cells_note(["detector=blobs", "score_threshold=0.4"]) == (
+        "With the cells settings of the Results screen: detector=blobs "
+        "score_threshold=0.4."
+    )
+    assert count_cells_note([]) == (
+        "With the cells settings of the Results screen: the tool's defaults."
+    )
+    assert COUNT_CELLS_LABEL == "Count the cells as the scan goes"
+
+
+def test_every_live_miss_kind_has_its_words() -> None:
+    kinds: tuple[str, ...] = get_args(LiveMissKind)
+    # Every kind, and in LiveMissKind's order: the order of a tie in the line of the misses.
+    assert tuple(LIVE_MISS_WORDS) == kinds
+    assert all(LIVE_MISS_WORDS[kind] for kind in kinds)
+
+
+#: The words of m5 §27.3, written out (FM-45): the line says each as the design does.
+_MISS_WORDS_OF_THE_DESIGN = {
+    "unreachable": "the model server did not answer",
+    "timeout": "a call timed out",
+    "error": "the model failed",
+    "identity": "the served model changed",
+    "malformed": "the answer could not be read",
+    "failed": "the detector failed",
+    "label": "a class the model does not declare",
+    "no-model": "no model",
+    "stopped": "after the detection stopped",
+    "full": "the detector was behind the scan",
+    "store": "the store could not be written",
+    "unfinished": "not reached when the scan ended",
+}
+
+
+@pytest.mark.parametrize(("kind", "words"), sorted(_MISS_WORDS_OF_THE_DESIGN.items()))
+def test_a_single_miss_is_said_in_the_words_of_its_kind(kind: str, words: str) -> None:
+    lines = live_cells_lines(
+        _live(missed=(LiveMiss("B2_0001", kind, "why"),)),  # type: ignore[arg-type]
+        scanning=True,
+        finish_timeout_s=120.0,
+    )
+    assert lines[-1] == (
+        f"Missed 1 frame: 1 {words}; the cells tool detects them after the scan. "
+        "The first: B2_0001, why."
+    )
+
+
+@pytest.mark.parametrize("kind", sorted(_MISS_WORDS_OF_THE_DESIGN))
+def test_a_finished_worker_says_its_message_only_after_a_stop_of_its_own(
+    kind: str,
+) -> None:
+    lines = live_cells_lines(
+        _live(
+            state="finished",
+            message="the message the worker kept",
+            missed=(LiveMiss("B2_0001", kind, "why"),),  # type: ignore[arg-type]
+        ),
+        scanning=False,
+        finish_timeout_s=120.0,
+    )
+    said = "the message the worker kept." in lines
+    # A worker that stopped, had no model or could not write its store says why; a miss of
+    # any other kind leaves the message (a served model's check) unsaid.
+    assert said is (kind in ("stopped", "no-model", "store")), lines

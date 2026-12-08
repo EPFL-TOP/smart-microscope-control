@@ -426,8 +426,17 @@ def test_a_document_that_saves_nothing_but_refused_a_plugin_says_so() -> None:
 #: ``detector="blobs"`` refuses a ``model_path``, a ``device`` and the model's
 #: pre-processing (``model_um_per_px``, the percentiles, ``checked_um_per_px``).
 CASES: dict[str, list[dict[str, Any]]] = {
+    # Three cases: `from_kept` refuses a `from_run_doc` beside it (FM-128), and a search
+    # refuses both (m3 §32.5).
     "camera-calibration": [
-        {"step_um": 12.5, "settle_ms": 30.0, "from_run_doc": "C:\\runs\\a b\\run.json"}
+        {"step_um": 12.5, "settle_ms": 30.0, "from_run_doc": "C:\\runs\\a b\\run.json"},
+        {"from_kept": True},
+        {
+            "search_well": "B2",
+            "search_plate": "96-well",
+            "search_max_fields": 5,
+            "search_max_s": 30.0,
+        },
     ],
     "cells": [
         {
@@ -523,6 +532,8 @@ CASES: dict[str, list[dict[str, Any]]] = {
             "orientation": "turned-180",
             "settle_ms": 30.0,
             "save_frames": False,
+            "wells_to_measure": 4,
+            "spare_wells": 1,
         }
     ],
     "report": [{"max_cells_drawn_per_well": 500}],
@@ -550,6 +561,7 @@ CASES: dict[str, list[dict[str, Any]]] = {
             "autofocus": "off",
             "check_plate": False,
             "max_plate_shift_um": 40.0,
+            "check_start_plane": False,
             "max_failed_in_row": 2,
             "max_unlocked_in_row": 3,
             "landing_tolerance": 0.1,

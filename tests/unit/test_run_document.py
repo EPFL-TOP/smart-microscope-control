@@ -15,14 +15,18 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from smc.run import (
+    RECIPE_TEXT_CHARS,
     SCHEMA_VERSION,
     ReadRecord,
+    RecipeEvent,
     RunDocument,
     RunDocumentError,
     StageRecord,
     StageStatus,
+    append_recipe_event,
     write_stage,
 )
 from smc.run import files as files_mod
@@ -833,3 +837,122 @@ def test_excluding_a_plugin_that_does_not_provide_the_slot_changes_nothing() -> 
     ):
         assert doc.provider("plate", excluding="plan") == doc.provider("plate")
         assert _reader_unusable(doc, "plan") == _reader_unusable(doc, None)
+
+
+# --- the recipe's timeline (m5 §28.3) ----------------------------------------------------
+
+
+def _event(kind: str, step: str = "stand", **fields: Any) -> RecipeEvent:
+    values: dict[str, Any] = {"utc": T0, "kind": kind, "step": step}
+    values.update(fields)
+    return RecipeEvent(**values)
+
+
+def test_a_document_without_a_recipe_is_written_without_the_key(
+    tmp_path: Path,
+) -> None:
+    # Byte for byte what a document was before the field existed (m5 §28.2 D10): the
+    # three keys in their order, and the text the dict without the field dumps to.
+    path = tmp_path / "run.json"
+    written = write_stage(path, _record("a"))
+
+    text = path.read_text(encoding="ascii")
+    stored = json.loads(text)
+    assert list(stored) == ["schema_version", "created_utc", "stages"]
+    before = {
+        "schema_version": SCHEMA_VERSION,
+        "created_utc": written.created_utc.isoformat().replace("+00:00", "Z"),
+        "stages": {"a": _record("a").model_dump(mode="json")},
+    }
+    assert text == json.dumps(before, indent=2, ensure_ascii=True) + "\n"
+    assert RunDocument.load(path).recipe is None
+
+
+def test_a_recipe_timeline_round_trips_and_survives_write_stage(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "run.json"
+    write_stage(path, _record("a"))
+    append_recipe_event(path, recipe="plate-to-nis", version=1, event=_event("started"))
+    long = "x" * (RECIPE_TEXT_CHARS + 50)
+    append_recipe_event(
+        path,
+        recipe="plate-to-nis",
+        version=1,
+        event=_event(
+            "ended",
+            action="connect",
+            how="done",
+            text=f"two\nlines {long}",
+            utc=T0 + timedelta(seconds=3),
+        ),
+    )
+    # A stage written after the timeline keeps it: the document is copied, not rebuilt.
+    write_stage(path, _record("b", minute=1))
+
+    loaded = RunDocument.load(path)
+    assert set(loaded.stages) == {"a", "b"}
+    assert loaded.recipe is not None
+    assert (loaded.recipe.recipe, loaded.recipe.version) == ("plate-to-nis", 1)
+    assert [event.kind for event in loaded.recipe.events] == ["started", "ended"]
+    ended = loaded.recipe.events[1]
+    assert ended.action == "connect"
+    assert ended.how == "done"
+    # One line, cut by the writer to the bound with its mark, never refused.
+    assert len(ended.text) == RECIPE_TEXT_CHARS
+    assert ended.text.startswith("two lines xxx")
+    assert ended.text.endswith("…")
+    assert ended.utc == T0 + timedelta(seconds=3)
+    assert "recipe" in json.loads(path.read_text(encoding="ascii"))
+
+
+def test_a_timeline_of_another_recipe_is_refused_and_nothing_is_written(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "run.json"
+    append_recipe_event(path, recipe="plate-to-nis", version=1, event=_event("started"))
+    before = path.read_bytes()
+
+    for recipe, version in (("time-lapse", 1), ("plate-to-nis", 2)):
+        with pytest.raises(RunDocumentError) as raised:
+            append_recipe_event(
+                path, recipe=recipe, version=version, event=_event("started")
+            )
+        assert raised.value.reason == (
+            "this run document holds the timeline of plate-to-nis v1"
+        )
+    assert path.read_bytes() == before
+
+
+def test_how_is_set_on_ended_events_only() -> None:
+    assert _event("ended", how="failed").how == "failed"
+    for kind in ("started", "asked", "answered"):
+        assert _event(kind).how is None
+        with pytest.raises(ValidationError, match="has no how"):
+            _event(kind, how="done")
+    with pytest.raises(ValidationError, match="says how it ended"):
+        _event("ended")
+    with pytest.raises(ValidationError):
+        _event("ended", how="maybe")
+    with pytest.raises(ValidationError):
+        _event("started", step="")
+
+
+def test_a_naive_recipe_stamp_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValidationError):
+        _event("started", utc=datetime(2026, 12, 4, 9, 0))
+    # And a file that holds one is refused on load, never read as local time.
+    path = tmp_path / "run.json"
+    _write_json(
+        path,
+        _valid_json(
+            recipe={
+                "recipe": "plate-to-nis",
+                "version": 1,
+                "events": [
+                    {"utc": "2026-12-04T09:00:00", "kind": "started", "step": "stand"}
+                ],
+            }
+        ),
+    )
+    assert _error_of(path).reason.startswith("recipe.events.0.utc: ")

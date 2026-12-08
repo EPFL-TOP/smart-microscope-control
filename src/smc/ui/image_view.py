@@ -47,9 +47,11 @@ from smc.ui.frames import Box, display_image
 __all__ = [
     "BOX_TEXT_CHARS",
     "ENLARGE_LABEL",
+    "IMAGE_FIGURE_NAME",
     "LIVE_MAX_SIDE_PX",
     "NO_SCALE_TEXT",
     "REDUCE_LABEL",
+    "SCALE_BAR_BACKGROUND_ALPHA",
     "STILL_MAX_SIDE_PX",
     "Box",
     "ImageView",
@@ -69,8 +71,18 @@ BOX_TEXT_CHARS = 60
 ENLARGE_LABEL = "Enlarge"
 REDUCE_LABEL = "Reduce"
 
+#: The figure's name, by which a browser script finds it (``/ui-check`` reads its title, m5 §24.6).
+IMAGE_FIGURE_NAME = "smc-image-view"
+
 #: What the title says when the pixel size is unknown and the view is in pixels (D4).
 NO_SCALE_TEXT = "no scale bar: pixel size unknown"
+
+#: The opacity of the scale bar's box. Bokeh's own is nearly opaque white, about 110 x 45 px in
+#: the frame's bottom-right corner: a third of the frame's width and about 5 % of its area at
+#: the page's size, where it can hide a cell. 0.6 keeps the figures legible over a noisy frame
+#: and lets the frame show through; it is chosen, not measured on a real frame (the owner judges
+#: it at the stand), and one constant changes it (#679, #631's follow-up).
+SCALE_BAR_BACKGROUND_ALPHA = 0.6
 
 #: The class the root gains while the view is enlarged, and the one the figure's box carries:
 #: the stylesheet names both, and a test reads both from here.
@@ -146,6 +158,7 @@ class ImageView:
         self.source = ColumnDataSource(dict(_EMPTY_FRAME))
         self.boxes_source = ColumnDataSource(dict(_EMPTY_BOXES))
         self.figure = figure(
+            name=IMAGE_FIGURE_NAME,
             match_aspect=True,
             sizing_mode="stretch_both",
             title=title,
@@ -198,6 +211,7 @@ class ImageView:
             dimensional=MetricLength(),
             location="bottom_right",
             bar_length=0.2,
+            background_fill_alpha=SCALE_BAR_BACKGROUND_ALPHA,
             visible=False,
         )
         self.figure.add_layout(self.scale_bar)

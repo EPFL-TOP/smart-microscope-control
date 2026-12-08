@@ -49,13 +49,17 @@ __all__ = [
     "AutofocusSection",
     "CameraSection",
     "ChannelsSection",
+    "CondenserSection",
+    "FocusPlaneSection",
     "HolderSection",
+    "KeptSection",
     "LightSourceSection",
     "MicroManagerSection",
     "MicroscopeSection",
     "ObjectiveOffsetEntry",
     "ObjectivesSection",
     "Profile",
+    "RecipeSection",
     "RolesSection",
     "SafetySection",
     "SampleSection",
@@ -96,6 +100,12 @@ MAX_SAMPLE_CELLS = 50_000
 _MAX_SAMPLE_POSITION_UM = 1e6
 _MAX_CELLS_PER_WELL = 500
 _MAX_CELL_RADIUS_UM = 50.0
+#: The bounds of a ``[replay]`` (m1 §8): a match wider than a frame's pitch would
+#: serve one frame for a neighbour's field, a Z tolerance beyond a millimetre
+#: serves a blurred frame as sharp, and a Z origin beyond a metre is a typo.
+_MAX_REPLAY_MATCH_UM = 100.0
+_MAX_REPLAY_Z_TOLERANCE_UM = 1000.0
+_MAX_REPLAY_Z_ORIGIN_UM = 1e6
 #: The smallest spot the synthetic sample's renderer accepts (``smc.testing.synthetic``
 #: ``_MIN_RADIUS_UM``, which a test pins): below it the exponent underflows, and a
 #: radius this module let through would fail at open, with no key named.
@@ -229,6 +239,9 @@ class SafetySection(_Section):
     z_soft_limits_um: tuple[float, float] | None = None
     xy_soft_limits_um: tuple[tuple[float, float], tuple[float, float]] | None = None
     turret_requires_confirm: bool = True
+    #: Z the focus drive is lowered to before the objective turret turns, when Z
+    #: lies nearer the sample than it; None: Z is not moved for a turn (m2 §15).
+    turret_turn_z_um: float | None = None
     #: In ``[autofocus] offset_unit``. ``None``: every relative offset change
     #: needs ``force=True``, since no default exists for a stand's own unit.
     max_autofocus_offset_jog: float | None = None
@@ -386,6 +399,69 @@ class SafetySection(_Section):
                 f"more loosely than an engage at a seen offset (m2 §12.11 D8)"
             )
         return self
+
+    @field_validator("turret_turn_z_um", mode="before")
+    @classmethod
+    def _turn_z_not_boolean(cls, value: Any) -> Any:
+        # pydantic's lax mode would read `true` as a height of 1 µm (#106).
+        return _no_boolean("turret_turn_z_um", value)
+
+    @field_validator("turret_turn_z_um")
+    @classmethod
+    def _turn_z_finite(cls, value: float | None) -> float | None:
+        # An infinite height would lower Z to no place a drive can reach.
+        if value is not None and not math.isfinite(value):
+            raise ValueError(
+                f"turret_turn_z_um must be a finite number of µm, got {value}"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _turn_z_reachable_and_sided(self) -> SafetySection:
+        # A height outside the soft limits would refuse every lowering at the
+        # stand, and one with no known side could be a rise toward the sample
+        # (m2 §15.3).
+        height = self.turret_turn_z_um
+        if height is None:
+            return self
+        limits = self.z_soft_limits_um
+        if limits is not None and not limits[0] <= height <= limits[1]:
+            raise ValueError(
+                f"turret_turn_z_um {height:g} lies outside z_soft_limits_um "
+                f"[{limits[0]:g}, {limits[1]:g}]: a turn could not lower Z to it"
+            )
+        if self.z_away_from_sample is None:
+            raise ValueError(
+                "turret_turn_z_um needs [safety] z_away_from_sample: which side of "
+                "the height is nearer the sample is seen at the stand, never "
+                "guessed (#98)"
+            )
+        return self
+
+    def turn_z_for(self, z_um: float) -> float | None:
+        """The height a turn from ``z_um`` lowers Z to, or ``None`` when it moves no Z.
+
+        The one place that says whether a turn lowers Z (m2 §15.3): the layer's
+        turn and the drive's text both ask it, so the two never disagree. Z is
+        lowered only when it lies nearer the sample than the height, so a turn
+        never moves Z toward the sample before the turret swings (D2).
+
+        Raises:
+            ValueError: ``z_um`` is not a finite number (FM-104): a NaN compares
+                false both ways and would read as "at the height".
+        """
+        if not math.isfinite(z_um):
+            raise ValueError(
+                f"Z {z_um} is not a finite number: whether a turn lowers it is unknown"
+            )
+        height = self.turret_turn_z_um
+        if height is None:
+            return None
+        if self.z_away_from_sample == "decreasing":
+            return height if z_um > height else None
+        if self.z_away_from_sample == "increasing":
+            return height if z_um < height else None
+        return None
 
     @field_validator("max_jog_um")
     @classmethod
@@ -782,6 +858,105 @@ class ObjectivesSection(_Section):
         )
 
 
+class CondenserSection(_Section):
+    """Which condenser position follows each objective (m2 §14.6).
+
+    The Ti2-E's condenser module is turned by hand at every objective change
+    (Ph1 for the 10x, N2 for the 40x, session 6): a turn of the objective sets
+    the position named here, so no caller can forget it. Keyed by the turret's
+    labels, as ``[camera] pixel_size_um`` is. The labels are not checked
+    against the stand here, since a profile cannot know it: the turn checks
+    them before it sends anything, and ``smc condenser list`` names the strays.
+    """
+
+    #: Objective label -> condenser label. Empty: the condenser never follows.
+    for_objective: dict[str, str] = Field(default_factory=dict)
+    #: When, in which session and who read it: "2026-11-24, session 6 (#620)".
+    measured: str = ""
+
+    @field_validator("for_objective")
+    @classmethod
+    def _no_blank_label(cls, value: dict[str, str]) -> dict[str, str]:
+        for objective, position in value.items():
+            if not objective.strip():
+                raise ValueError(
+                    "for_objective must name an objective by its turret label: "
+                    'give { "<objective>" = "<position>" }, not an empty one'
+                )
+            if not position.strip():
+                raise ValueError(
+                    f"for_objective[{objective!r}] must name a condenser position "
+                    "by its label, not an empty one; remove the entry to leave the "
+                    "condenser where it is at that objective"
+                )
+        return value
+
+    @model_validator(mode="after")
+    def _a_map_needs_its_provenance(self) -> CondenserSection:
+        if self.for_objective and not self.measured.strip():
+            raise ValueError(
+                'for_objective needs measured = "<date>, session N (#issue): who '
+                'read it": a position nobody read at the stand is a guess'
+            )
+        return self
+
+
+class FocusPlaneSection(_Section):
+    """Under which objective's focus an objective's glass plane lies (m3 §29, #731).
+
+    At the Ti2-E the operator focused the 40x by eye on a plane 47 µm above the
+    cells on the glass, and the scan, its route and its NIS list were all taken
+    there. Every 40x plane of cells or beads seen at that stand lay *under* the
+    10x's focus, by 23 to 130 µm; the one wrong plane lay above it. Only the sign
+    held at every visit, so it is all the layer is told: a scan at a key's
+    objective refuses a start above the Z ``plate-walls`` ran at under the value's
+    (FM-207: the difference itself is a measurement per visit, never a constant).
+    Keyed by the turret's labels as ``[condenser]`` is, and the labels are not
+    checked against the stand here, since a profile cannot know it: a label that
+    names no objective is never matched, and ``scan`` says so in a line.
+    """
+
+    #: Objective label -> the label of the objective under whose focus its glass
+    #: plane lies: a lower Z, as ZStage.position_um() reads it. Empty: no
+    #: objective is checked (m3 §29).
+    glass_under_focus_of: dict[str, str] = Field(default_factory=dict)
+    #: When and in which sessions: "2026-12-01, session 7 (#737, F16) ...".
+    measured: str = ""
+
+    @field_validator("glass_under_focus_of")
+    @classmethod
+    def _no_blank_or_self_relation(cls, value: dict[str, str]) -> dict[str, str]:
+        for objective, reference in value.items():
+            if not objective.strip():
+                raise ValueError(
+                    "glass_under_focus_of must name an objective by its turret label: "
+                    'give { "<objective>" = "<its reference objective>" }, not an '
+                    "empty one"
+                )
+            if not reference.strip():
+                raise ValueError(
+                    f"glass_under_focus_of[{objective!r}] must name the objective "
+                    "under whose focus its glass plane lies, not an empty one; "
+                    f"remove the entry to leave {objective!r} unchecked"
+                )
+            if objective == reference:
+                raise ValueError(
+                    f"glass_under_focus_of[{objective!r}] names {objective!r} "
+                    "itself: an objective's glass plane is checked against another "
+                    "objective's focus"
+                )
+        return value
+
+    @model_validator(mode="after")
+    def _a_relation_needs_its_provenance(self) -> FocusPlaneSection:
+        if self.glass_under_focus_of and not self.measured.strip():
+            raise ValueError(
+                'glass_under_focus_of needs measured = "<date>, session N (#issue)": '
+                "a relation nobody saw at the stand is a guess"
+            )
+        return self
+
+
 class HolderSection(_Section):
     """Where this stand's plate holder puts a plate: one point, an estimate (m5 §15 D2).
 
@@ -908,6 +1083,10 @@ class SampleSection(_Section):
     #: objective whose shift is zero). Empty: no objective is offset, and the
     #: camera reads no turret (m3 §20.8).
     objective_shift_um: dict[str, tuple[float, float]] = Field(default_factory=dict)
+    #: The labels of a demo condenser to load, in position order (m2 §14.7);
+    #: empty: none. Loaded before the roles are resolved, so it fills the
+    #: condenser role.
+    condenser: tuple[str, ...] = ()
 
     @field_validator(
         "a1_center_xy_um",
@@ -1081,6 +1260,108 @@ class SampleSection(_Section):
                 )
         return value
 
+    @field_validator("condenser")
+    @classmethod
+    def _condenser_labels_are_distinct(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        # Micro-Manager defines a state label once: a second "2-Ph1" would make
+        # two positions answer to one name, and a blank one a position no
+        # profile can name.
+        seen: set[str] = set()
+        for label in value:
+            if not label.strip():
+                raise ValueError(
+                    "condenser must list the demo condenser's labels, none of them "
+                    f"empty; got {list(value)}"
+                )
+            if label in seen:
+                raise ValueError(
+                    f"condenser lists {label!r} twice: each position needs a label "
+                    "of its own"
+                )
+            seen.add(label)
+        return value
+
+
+class ReplaySection(_Section):
+    """The recorded runs a replay stand serves frames from (m1 §8, "The replay stand").
+
+    Present only on a replay profile (``profiles/replay-2026-12-01.toml``):
+    ``Microscope.from_core`` then replaces the demo camera's pixels with the
+    frames of the scans these run documents hold, at the stage positions they
+    were taken at. The paths are checked when the stand opens, not when the
+    profile loads, so that a replay profile in ``profiles/`` loads (and is
+    listed) on a machine that does not hold the recording.
+    """
+
+    #: Run documents whose ``scan`` frames are replayed, as typed; a relative
+    #: one follows the profile file (``Profile.replay_runs``). At least one.
+    runs: tuple[str, ...]
+    #: In ``(0, 100]``: a position this close to a recorded frame's gets that
+    #: frame as recorded. The default is three times the largest distance from
+    #: a frame's readback to its target that was measured (0.33 µm).
+    match_um: float = 1.0
+    #: Stage Z of the recording that the demo's Z calls 0 (the demo's Z reaches
+    #: ±300 µm only); finite, ``|v| <= 1e6``. ``None``: the median recorded Z.
+    z_origin_um: float | None = None
+    #: In ``[0, 1000]``: this close to a frame's recorded Z the frame is served
+    #: sharp; beyond it, blurred by the synthetic sample's rule (assumed).
+    z_tolerance_um: float = 10.0
+
+    @field_validator("match_um", "z_origin_um", "z_tolerance_um", mode="before")
+    @classmethod
+    def _not_boolean(cls, value: Any, info: ValidationInfo) -> Any:
+        # pydantic reads `true` as 1.0: `match_um = true` would load as 1 µm.
+        return _no_boolean(str(info.field_name), value)
+
+    @field_validator("runs")
+    @classmethod
+    def _runs_are_named(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if not value:
+            raise ValueError(
+                "runs needs at least one run document to replay the frames of, "
+                'such as runs = ["../local/scans/run.json"]'
+            )
+        for position, entry in enumerate(value):
+            if not entry.strip():
+                raise ValueError(
+                    f"runs[{position}] is empty: name a run document, a path "
+                    "that follows this file when it is relative"
+                )
+        return value
+
+    @field_validator("match_um")
+    @classmethod
+    def _match_bounded(cls, value: float) -> float:
+        if not (math.isfinite(value) and 0.0 < value <= _MAX_REPLAY_MATCH_UM):
+            raise ValueError(
+                f"match_um must be a finite number of µm in (0, "
+                f"{_MAX_REPLAY_MATCH_UM:g}], got {value}"
+            )
+        return value
+
+    @field_validator("z_tolerance_um")
+    @classmethod
+    def _z_tolerance_bounded(cls, value: float) -> float:
+        if not (math.isfinite(value) and 0.0 <= value <= _MAX_REPLAY_Z_TOLERANCE_UM):
+            raise ValueError(
+                f"z_tolerance_um must be a finite number of µm in [0, "
+                f"{_MAX_REPLAY_Z_TOLERANCE_UM:g}], got {value}"
+            )
+        return value
+
+    @field_validator("z_origin_um")
+    @classmethod
+    def _z_origin_bounded(cls, value: float | None) -> float | None:
+        if value is not None and not (
+            math.isfinite(value) and abs(value) <= _MAX_REPLAY_Z_ORIGIN_UM
+        ):
+            raise ValueError(
+                f"z_origin_um must be a finite stage Z within "
+                f"[-{_MAX_REPLAY_Z_ORIGIN_UM:g}, {_MAX_REPLAY_Z_ORIGIN_UM:g}] µm, "
+                f"got {value}; omit it for the median recorded Z"
+            )
+        return value
+
 
 def check_pairs(items: Sequence[str]) -> None:
     """Refuse ``items`` unless each is a ``key=value`` pair with a key of its own.
@@ -1146,6 +1427,75 @@ class SuggestSection(_Section):
         return value
 
 
+class KeptSection(_Section):
+    """How long, and how far, a measurement of the stand kept on its PC holds (m3 §30.3).
+
+    ADR-0012 keeps a measurement of the stand (a camera calibration now) on the
+    stand's PC and reuses it by default, refused past an age and when a check on
+    the plate finds the camera turned or its pixel size changed more than these.
+    The names carry their kind, so a later kind adds its own fields. The defaults
+    are **assumed**, not measured at a stand: 14 days because the 10x drifted
+    0.13 degrees in a week (#737) and a weekly visit is the stand's rhythm; 0.5
+    degrees and 1.5 % from the check's prototype on the demo (m3 §30.1). A session
+    at the stand that measures the check fills ``measured`` (#773).
+    """
+
+    #: A kept camera calibration older than this is refused (assumed, #737).
+    camera_calibration_max_age_days: float = Field(default=14.0, gt=0.0, le=365.0)
+    #: The check refuses a camera turned more than this since the kept calibration
+    #: (assumed: a 0.9 degree turn read 0.9 to 1.1, an upright camera under 0.2 on
+    #: the demo, m3 §30.1).
+    camera_calibration_max_turn_deg: float = Field(default=0.5, gt=0.0, le=10.0)
+    #: ... or a pixel size changed more than this share (assumed: a sparse field
+    #: reads +-0.5 %, a change of objective or magnifier 50 % or more, m3 §30.1).
+    camera_calibration_max_scale_pct: float = Field(default=1.5, gt=0.0, le=50.0)
+    #: When and in which session the limits were measured at the stand; empty while
+    #: they are assumed.
+    measured: str = ""
+
+
+class RecipeSection(_Section):
+    """The two objectives the recipe from the plate to the NIS list turns to on this stand (m5 §28.2 D5).
+
+    The plate is registered at ``register_objective`` and scanned at ``scan_objective``,
+    as session 7 did at the Ti2-E (the 10x, then the 40x, #737). They are the stand's,
+    so they are its profile's, by the turret's labels as ``[condenser]`` keys them; the
+    labels are not checked against the stand here, since a profile cannot know it: the
+    recipe's first step checks them against the turret. Both or neither: a recipe that
+    registers at one and has nothing to scan at is no recipe, and neither is one that
+    turns to the objective it is already at.
+    """
+
+    register_objective: str | None = None
+    scan_objective: str | None = None
+
+    @model_validator(mode="after")
+    def _both_or_neither_named_and_distinct(self) -> RecipeSection:
+        for key in ("register_objective", "scan_objective"):
+            value = getattr(self, key)
+            if value is not None and not value.strip():
+                raise ValueError(
+                    f"{key} must name an objective by its turret label, not a blank one"
+                )
+        if (self.register_objective is None) != (self.scan_objective is None):
+            raise ValueError(
+                "register_objective and scan_objective go together: name both "
+                "objectives, or neither "
+                f"(got register_objective = {self.register_objective!r}, "
+                f"scan_objective = {self.scan_objective!r})"
+            )
+        if (
+            self.register_objective is not None
+            and self.register_objective == self.scan_objective
+        ):
+            raise ValueError(
+                f"register_objective and scan_objective are both "
+                f"{self.register_objective!r}: the recipe registers at one objective "
+                "and scans at another"
+            )
+        return self
+
+
 class Profile(_Section):
     """One instrument's stand-specific facts, validated.
 
@@ -1163,12 +1513,23 @@ class Profile(_Section):
     light_source: LightSourceSection = Field(default_factory=LightSourceSection)
     channels: ChannelsSection = Field(default_factory=ChannelsSection)
     objectives: ObjectivesSection = Field(default_factory=ObjectivesSection)
+    #: Which condenser position follows each objective (m2 §14.6).
+    condenser: CondenserSection = Field(default_factory=CondenserSection)
+    #: Under which objective's focus an objective's glass plane lies (m3 §29).
+    focus_plane: FocusPlaneSection = Field(default_factory=FocusPlaneSection)
     #: Where the plate holder puts a plate, an estimate the map draws (m5 §15 D2).
     holder: HolderSection = Field(default_factory=HolderSection)
+    #: How long, and how far, a kept measurement of the stand holds (m3 §30.3).
+    kept: KeptSection = Field(default_factory=KeptSection)
+    #: The objectives the recipe from the plate to the NIS list turns to (m5 §28.2 D5).
+    recipe: RecipeSection = Field(default_factory=RecipeSection)
     quirks: dict[str, Any] = Field(default_factory=dict)
     #: ``None`` on every stand but the demo-sample one. After ``micromanager``:
     #: ``_sample_only_on_the_demo`` reads it from ``info.data``.
     sample: SampleSection | None = None
+    #: ``None`` on every stand but a replay one (m1 §8, "The replay stand"). After
+    #: ``micromanager`` and ``sample``: ``_replay_only_on_the_demo`` reads both.
+    replay: ReplaySection | None = None
     #: Per plugin name; allowed on every stand, since what a real stand
     #: suggests is the owner's call after a session there (m5 §8.1).
     suggest: dict[str, SuggestSection] = Field(default_factory=dict)
@@ -1189,6 +1550,32 @@ class Profile(_Section):
                 "[sample] replaces the demo camera's pixels and is only for the "
                 "demo configuration; it cannot go with micromanager.config "
                 f'{micromanager.config!r}: set config = "" or remove [sample]'
+            )
+        return value
+
+    @field_validator("replay")
+    @classmethod
+    def _replay_only_on_the_demo(
+        cls, value: ReplaySection | None, info: ValidationInfo
+    ) -> ReplaySection | None:
+        # Recorded frames over a real stage would look like a working stand,
+        # and a sample is the other way to replace the camera's pixels. A
+        # field validator, as `_sample_only_on_the_demo`: the error is located
+        # at `replay`, and a `micromanager` or a `sample` that failed is
+        # absent, so that its own error stands alone.
+        if value is None:
+            return value
+        micromanager = info.data.get("micromanager")
+        if micromanager is not None and micromanager.config != "":
+            raise ValueError(
+                "[replay] replaces the demo camera's pixels and is only for the "
+                "demo configuration; it cannot go with micromanager.config "
+                f'{micromanager.config!r}: set config = "" or remove [replay]'
+            )
+        if info.data.get("sample") is not None:
+            raise ValueError(
+                "[replay] and [sample] both replace the demo camera's pixels: "
+                "a stand has one of them; remove [sample] to replay a recording"
             )
         return value
 
@@ -1258,7 +1645,7 @@ class Profile(_Section):
         """
         if not self.micromanager.config:
             return None
-        return self._resolve_entry("config", self.micromanager.config)
+        return self._resolve_entry("micromanager.config", self.micromanager.config)
 
     def adapter_search_dirs(self) -> list[Path]:
         """The extra adapter directories, in file order, resolved like :meth:`config_path`.
@@ -1270,13 +1657,29 @@ class Profile(_Section):
         the GUI install has (#77).
         """
         return [
-            self._resolve_entry("adapter_search_paths", e)
+            self._resolve_entry("micromanager.adapter_search_paths", e)
             for e in self.micromanager.adapter_search_paths
         ]
 
+    def replay_runs(self) -> tuple[Path, ...]:
+        """The run documents a ``[replay]`` names, resolved like :meth:`config_path`; ``()`` with none.
+
+        Resolved, never checked: whether the files exist is for the stand that
+        opens them to say, naming the run as typed (m1 §8), so that a replay
+        profile loads on a machine that does not hold the recording.
+        """
+        if self.replay is None:
+            return ()
+        return tuple(
+            self._resolve_entry(f"replay.runs[{position}]", entry)
+            for position, entry in enumerate(self.replay.runs)
+        )
+
     def _resolve_entry(self, key: str, entry: str) -> Path:
         # One rule for every path in the profile: ``~`` expands, and a
-        # relative path follows the file, not the working directory.
+        # relative path follows the file, not the working directory. ``key`` is
+        # the full dotted key, for the messages (``micromanager.config``,
+        # ``replay.runs[1]``).
         try:
             path = Path(entry).expanduser()
         except RuntimeError as exc:
@@ -1284,7 +1687,7 @@ class Profile(_Section):
             # so that a listing of profiles reports this one and goes on.
             where = f"{self.source}: " if self.source is not None else ""
             raise ProfileError(
-                f"{where}micromanager.{key}: cannot expand '~' in {entry} ({exc}). "
+                f"{where}{key}: cannot expand '~' in {entry} ({exc}). "
                 "Write an absolute path, or set HOME (USERPROFILE on Windows)."
             ) from exc
         if not path.is_absolute() and self.source is not None:
@@ -1294,7 +1697,7 @@ class Profile(_Section):
                 # An embedded NUL, or a drive that does not answer: a
                 # ProfileError, so that a listing reports this profile and goes on.
                 raise ProfileError(
-                    f"{self.source}: micromanager.{key}: cannot resolve {entry} "
+                    f"{self.source}: {key}: cannot resolve {entry} "
                     f"({getattr(exc, 'strerror', None) or exc}). Write a path the "
                     "operating system accepts."
                 ) from exc
@@ -1477,7 +1880,11 @@ _SECTIONS: dict[tuple[str, ...], type[BaseModel]] = {
     ("light_source",): LightSourceSection,
     ("channels",): ChannelsSection,
     ("objectives",): ObjectivesSection,
+    ("condenser",): CondenserSection,
+    ("focus_plane",): FocusPlaneSection,
+    ("kept",): KeptSection,
     ("sample",): SampleSection,
+    ("replay",): ReplaySection,
 }
 
 

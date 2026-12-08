@@ -71,13 +71,17 @@ New findings arrive as *Hardware session report* issues and land here.
   and at 1** (0 → 1, 1 → 2), and as written from 1000 to 17794; at the 10×
   the same day 0 read back 0. `in range` was yes at 17794, the stand's own
   offset, and no at 14000 down to 1000, so no first lock from the floor
-  can be tried at the 40× (session 6, #620; #621).
+  can be tried at the 40× (session 6, #620; #621). **Without a plate**, after
+  a power-on, 0, 1, 2, 3, 10 and 100 read back as written at both objectives
+  (session 7, #737): the write + 1 is not reproduced there.
 - **The stand keeps a PFS offset per objective and restores it on a turn**
   (inferred from session 3's reads): 9370 for the 10×, also at power-on,
   and 17794 for the 40×; the 4× leaves it as it was. An offset written
   before a turn is gone after it (#407). Session 5 saw it on all 21 turns,
   whatever offset was locked before (#550); session 6 saw 17794 and 9370
-  again, after offsets of 7987 and 2.
+  again, after offsets of 7987 and 2. NIS-Elements left PFS **on** and the
+  40×'s offset at 8, set on purpose for an experiment; the stand still
+  restored 17794 at the next turn to the 40× (session 7, #737).
 - **XY and Z moves return only once they have ended**, and neither reads
   busy: 10 mm of XY in about 0.6 s, 50 µm of Z in 0.2–0.35 s (#221). A read
   takes under 0.05 ms (a cache in the adapter, inferred).
@@ -89,7 +93,9 @@ New findings arrive as *Hardware session report* issues and land here.
   −47.52 µm over 10 turns in session 5; −47.58 µm and +47.14 µm back in
   session 6). The 40×'s focus lies about 60 µm under the 10×'s, so a turn
   from the 10×'s focus lands the 40× about
-  12 µm short of its focus (session 5, #550). A turret left
+  12 µm short of its focus (session 5, #550). On session 7's plate the 40×'s
+  glass plane lay 23 µm under the 10×'s by-eye focus, and a by-eye focus at
+  the 40× landed on a plane 47 µm above the glass (#731). A turret left
   between positions fails `getStateLabel` ("Cannot get current position
   label"), and seating it from the stand finishes the restore: Z rose
   485 → 3657 µm by itself (#406). `setConfig` of the lab's `BF` preset takes 7.1 s.
@@ -121,7 +127,8 @@ New findings arrive as *Hardware session report* issues and land here.
   reads 178.33° and 178.32°**: the camera turned by about +0.9° since
   session 5, the turret unchanged (**inferred:** the camera was turned on
   its port, after work on the microscope; a calibration older than
-  2026-11-24 is suspect for rotation; #620). The Prime 95B is on the left
+  2026-11-24 is suspect for rotation; #620). Session 7: 1.125514 µm and
+  178.456° at 10×, +0.13° in a week (#737). The Prime 95B is on the left
   port (`LightPath` `L100`); a frame with the light path elsewhere is dark
   (#408). Cells at the 40× in a 24-well plate fill about 2 % of the
   camera's range at 10 ms (session 6).
@@ -141,7 +148,11 @@ New findings arrive as *Hardware session report* issues and land here.
 - **PVCAM and the hub load from an SSH session** (OpenSSH Server, key
   login): `smc doctor` exits 0 there; prefix it with `set PYTHONUTF8=1&&`
   (session 5, #550). It needs `SMC_PROFILE` set, or `-p` after the command
-  (session 6).
+  (session 6). Reinstalling the OpenSSH server resets the firewall rule to
+  the `Private` profile, and port 22 then times out: `-Profile Any` again
+  (sessions 5 and 7).
+- **The stand is shared**: other users leave their plate on the stage and the
+  40× in place (session 7).
 - The lab's `MMConfig.cfg` (nikon-control, 2026-09-16) has no Startup
   preset and no `Core,TimeoutMs`. Its state labels are its own, and
   FilterTurret2's are truncated fragments, unusable as channel names.

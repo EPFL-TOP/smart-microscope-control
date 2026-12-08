@@ -65,6 +65,18 @@ back = "+Y"
 right = "+X"
 directions_measured = "by construction: the demo map's +Y is up and +X right, seen from the front"
 
+[condenser]
+# Which condenser position follows each objective: a turn of the objective sets it (m2 §14).
+# The condenser is the demo one that [sample] condenser loads, with the Ti2-E's labels.
+for_objective = { "Nikon 10X S Fluor" = "2-Ph1", "Nikon 40X Plan Fluor ELWD" = "7-N2" }
+measured = "by construction: the demo-sample stand's condenser (m2 §14)"
+
+[recipe]
+# The objectives the recipe from the plate to the NIS list turns to (m5 section 28, #772): the
+# Ti2-E's pair, on the demo turret's labels.
+register_objective = "Nikon 10X S Fluor"
+scan_objective = "Nikon 40X Plan Fluor ELWD"
+
 [quirks]
 # Behaviours the facade must encode for this stand. None for the simulator.
 
@@ -81,6 +93,7 @@ doublet_fraction = 0.3         # the share of cells that are two spots side by s
 cell_radius_um = 5.0           # the radius of a cell's spot, in [1e-6, 50]
 seed = 0                       # the same seed gives the same cells, texture and noise
 # objective_shift_um = {}      # turret label -> [x, y] µm: under it a feature is centred at its position plus this (m3 §20.8)
+condenser = ["1-OPEN", "2-Ph1", "3-", "4-", "5-", "6-Shutter", "7-N2"]  # a demo condenser with these labels, loaded before the roles (m2 §14.7); [] = none
 
 # What this stand suggests for a tool's run: the pairs `smc run --param` takes, and why.
 # The plate page offers them in its next step (docs/design/m5-web-ui.md §8.1, #293).

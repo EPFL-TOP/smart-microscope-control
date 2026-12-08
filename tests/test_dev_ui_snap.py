@@ -223,6 +223,15 @@ def _fake_page(
     page.locator.return_value.count.return_value = 0
     page.locator.return_value.all_inner_texts.return_value = ["a pane"]
     page.get_by_label.return_value.count.return_value = 0
+    # The *Plate lies* select's two options (m5 §26 D3): the `turned` state takes the second,
+    # and fails, naming the select, on a select that offers fewer.
+    page.get_by_label.return_value.locator.return_value.all_inner_texts.return_value = [
+        "A1 at the back left",
+        "A1 at the front right",
+    ]
+    # What BokehJS answers `well-framed`'s probe (m5 §24.6): the map's ranges, the page point
+    # of the frame and the image's title.
+    page.evaluate.return_value = dict(MAP_PROBE)
     if fails_on_fill:
         page.get_by_label.return_value.fill.side_effect = _FakeError(
             "Locator.fill: Timeout 10000ms exceeded.\nCall log:\n  - waiting"
@@ -247,6 +256,27 @@ def _fake_page(
 #: What a seed that was to fail says when it did (``Stand.run_failing``'s return).
 FAILING_SEED = "camera-calibration exited 1: the frames barely correlate"
 
+#: BokehJS's answer to ``well-framed``'s probe on the fake page: the map's ranges, the point.
+MAP_PROBE = {
+    "x0": -60000.0,
+    "x1": 60000.0,
+    "y0": -40000.0,
+    "y1": 40000.0,
+    "px": 300.0,
+    "py": 400.0,
+    "title": "B2 B2_0000; 3 cells",
+}
+
+
+#: The chain's first frame as ``Stand.first_frame`` gives it: the frame, its readback, its well's outline.
+_FIRST_FRAME = SimpleNamespace(
+    well="B2",
+    name="B2_0000",
+    x_um=9000.0,
+    y_um=4500.0,
+    outline=(6000.0, 1500.0, 12000.0, 7500.0),
+)
+
 
 def _fake_stand(run_chain=lambda steps: None, **kw: object) -> SimpleNamespace:
     """A stand that runs nothing: its chain is ``run_chain``, its failing seed fails as the tool does, its camera images a sample."""
@@ -255,6 +285,9 @@ def _fake_stand(run_chain=lambda steps: None, **kw: object) -> SimpleNamespace:
         "run_failing": lambda step: FAILING_SEED,
         "images_sample": True,
         "viewport": (1280, 800),
+        "first_frame": lambda: _FIRST_FRAME,
+        "scanned_frame": None,
+        "map_ranges": None,
     }
     fields.update(kw)
     return SimpleNamespace(**fields)
@@ -437,6 +470,9 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         "with-route",
         # The Results screen's chain (m5 §17.11.4): between the route and the turn.
         "results-all",
+        # A well of the chain's scan framed by a double-click, a field's frame clicked, then
+        # *Whole plate* (m5 §24.6, #680): before the turn, which renames the wells.
+        "well-framed",
         "turned",
         # The short-page shots of D12 (m5 §17.8): after them, and reached with no chain.
         "stand-620",
@@ -461,7 +497,13 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         "scan-focus-map",
     )
     assert snap.FAILED_STATES == ("stand-failed-620",)
-    assert snap.CHAIN_STATES == ("after-density", "with-route", "results-all", "turned")
+    assert snap.CHAIN_STATES == (
+        "after-density",
+        "with-route",
+        "results-all",
+        "well-framed",
+        "turned",
+    )
     # `enlarged` and `expert` are among the first five, so that both stands reach them (m5
     # §17.8, §24.6).
     assert snap.ALONE_STATES == (
@@ -472,7 +514,7 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         "expert",
     )
     alone = [True, True, True, True, True]
-    chained = [False, False, False, False]
+    chained = [False, False, False, False, False]
     short = [True, True]
     # The guided states register the plate from the sample themselves and need no chain
     # (`wells-timed` runs its own `timing`, and no result of the chain).
@@ -497,15 +539,15 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         *no_sample,
         *failed_seed,
     ]
-    for plan in demo[5:9]:
+    for plan in demo[5:10]:
         assert plan.reason == (
             "the demo camera images no sample: no cells, no density; "
             "use --stand demo-sample"
         )
-    assert [p.reason for p in demo[11:15]] == [
+    assert [p.reason for p in demo[12:16]] == [
         "the demo has no sample to register from"
     ] * 4
-    assert demo[15].reason is None
+    assert demo[16].reason is None
     assert snap.NO_SAMPLE_TO_REGISTER == "the demo has no sample to register from"
 
     # With no chain, or after a chain that failed, the guided states are still reached:
@@ -518,8 +560,8 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         *guided,
         *failed_seed,
     ]
-    assert {p.reason for p in skipped[5:9]} == {"skipped by --no-results"}
-    assert [p.reason for p in skipped[11:]] == [None, None, None, None, None]
+    assert {p.reason for p in skipped[5:10]} == {"skipped by --no-results"}
+    assert [p.reason for p in skipped[12:]] == [None, None, None, None, None]
 
     failed = snap.plan_states(
         "demo-sample", results=True, chain_failure="cells exited 1: no detector"
@@ -531,10 +573,11 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         *guided,
         *failed_seed,
     ]
-    assert [p.name for p in failed[5:9]] == [
+    assert [p.name for p in failed[5:10]] == [
         "after-density",
         "with-route",
         "results-all",
+        "well-framed",
         "turned",
     ]
     assert failed[5].reason == "cells exited 1: no detector"
@@ -542,13 +585,14 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     assert "cells exited 1: no detector" in failed[6].reason
     assert failed[7].reason == failed[6].reason
     assert failed[8].reason == failed[6].reason
-    # `wells-timed` (D42) is the thirteenth state: reached on `demo-sample` with the chain,
+    assert failed[9].reason == failed[6].reason
+    # `wells-timed` (D42) is the fourteenth state: reached on `demo-sample` with the chain,
     # without it and after a chain that failed (it runs its own `timing`, and reads no
     # result of the chain), and named with the guided states' reason on the plain demo.
     for plans in (full, skipped, failed):
-        assert (plans[12].name, plans[12].reachable) == ("wells-timed", True)
-    assert (demo[12].name, demo[12].reachable) == ("wells-timed", False)
-    assert demo[12].reason == "the demo has no sample to register from"
+        assert (plans[13].name, plans[13].reachable) == ("wells-timed", True)
+    assert (demo[13].name, demo[13].reachable) == ("wells-timed", False)
+    assert demo[13].reason == "the demo has no sample to register from"
     # None is silent: every state that is not reached says why.
     for plans in (demo, skipped, failed):
         assert all(p.reachable or p.reason for p in plans)
@@ -1078,6 +1122,7 @@ def test_a_failed_chain_names_the_states_that_needed_it(snap, tmp_path) -> None:
         ("after-density", False),
         ("with-route", False),
         ("results-all", False),
+        ("well-framed", False),
         ("turned", False),
         # The short-page shots need no chain, and nor do the guided states; `wells-timed`
         # runs a `timing` of its own, and a `timing` that fails is named as every chain
@@ -1095,7 +1140,8 @@ def test_a_failed_chain_names_the_states_that_needed_it(snap, tmp_path) -> None:
     assert records[6].reason == "needs the chain: cells exited 1: x"
     assert records[7].reason == "needs the chain: cells exited 1: x"
     assert records[8].reason == "needs the chain: cells exited 1: x"
-    assert records[12].reason == "cells exited 1: x"
+    assert records[9].reason == "needs the chain: cells exited 1: x"
+    assert records[13].reason == "cells exited 1: x"
     assert (errors, warnings) == ([], 0)
 
 
@@ -1105,8 +1151,8 @@ def test_a_state_whose_control_times_out_is_named_and_the_next_state_runs(
     page = _fake_page(fails_on_button="Snap")
     records, _, _ = _drive(snap, tmp_path, page, lambda steps: None)
     # `after-density` takes a Snap too (the page reads the run document again at its
-    # end, #297), so it fails on the same control; `enlarged`, `expert`, `with-route` and
-    # `results-all` run.
+    # end, #297), so it fails on the same control; `enlarged`, `expert`, `with-route`,
+    # `results-all` and `well-framed` run.
     assert [r.reached for r in records] == [
         True,
         True,
@@ -1114,16 +1160,7 @@ def test_a_state_whose_control_times_out_is_named_and_the_next_state_runs(
         True,
         True,
         False,
-        True,
-        True,
-        True,
-        True,
-        True,
-        True,
-        True,
-        True,
-        True,
-        True,
+        *([True] * 11),
     ]
     assert records[2].reason == "Locator.click: Timeout 10000ms exceeded."
     assert records[5].reason == records[2].reason
@@ -1144,7 +1181,7 @@ def test_a_step_button_that_times_out_names_the_state_and_the_next_one_runs(
     assert [r.reached for r in records] == [
         True,
         False,
-        *([True] * 9),
+        *([True] * 10),
         False,
         True,
         True,
@@ -1152,7 +1189,7 @@ def test_a_step_button_that_times_out_names_the_state_and_the_next_one_runs(
         True,
     ]
     assert records[1].reason == "Locator.click: Timeout 10000ms exceeded."
-    assert records[11].reason == records[1].reason
+    assert records[12].reason == records[1].reason
     page.screenshot.assert_any_call(path=str(tmp_path / "wells-selected-FAILED.png"))
     page.screenshot.assert_any_call(path=str(tmp_path / "wells-laid-out-FAILED.png"))
 
@@ -1168,7 +1205,7 @@ def test_a_state_whose_control_times_out_alone_is_the_only_one_named(
     assert [r.reached for r in records] == [
         True,
         False,
-        *([True] * 9),
+        *([True] * 10),
         False,
         False,
         True,
@@ -1176,7 +1213,7 @@ def test_a_state_whose_control_times_out_alone_is_the_only_one_named(
         True,
     ]
     assert records[1].reason == "Locator.fill: Timeout 10000ms exceeded."
-    assert records[11].reason == records[1].reason
+    assert records[12].reason == records[1].reason
     page.screenshot.assert_any_call(path=str(tmp_path / "wells-selected-FAILED.png"))
 
 
@@ -1184,16 +1221,17 @@ def _no_chain() -> SimpleNamespace:
     return _fake_stand()
 
 
-def test_the_turned_state_picks_the_selects_turned_label_and_waits_for_the_outcome(
+def test_the_turned_state_picks_the_selects_second_option_and_waits_for_the_outcome(
     snap,
 ) -> None:
-    # The label is worded from the stand's sides, so it is read from the select; the
+    # The option is the second, whatever its words: the choices are A1's corner alone on
+    # every stand (m5 §26 D3), the usual pose first, so no word tells them apart; the
     # state ends on the strip's outcome line, never on a delay (FM-162, m5 §16.4).
     page = MagicMock()
     select = page.get_by_label.return_value
     select.locator.return_value.all_inner_texts.return_value = [
         " A1 at the back left ",
-        "Turned 180\N{DEGREE SIGN}: A1 at the front right",
+        "A1 at the front right",
     ]
     assert snap.ACTIONS["turned"] is snap._act_turned
     # The select waits to be drawn before its options are read: the click on the Plate
@@ -1205,20 +1243,46 @@ def test_the_turned_state_picks_the_selects_turned_label_and_waits_for_the_outco
         seen.append("read")
         or [
             " A1 at the back left ",
-            "Turned 180\N{DEGREE SIGN}: A1 at the front right",
+            "A1 at the front right",
         ]
     )
     snap._act_turned(page, _no_chain())
     assert seen == ["wait", "read"]
     assert _step_names(page) == [r"^2\. Plate"]
     page.get_by_label.assert_called_once_with("Plate lies", exact=True)
-    select.select_option.assert_called_once_with(
-        label="Turned 180\N{DEGREE SIGN}: A1 at the front right"
-    )
+    select.select_option.assert_called_once_with(label="A1 at the front right")
     page.locator.assert_any_call("pre")
     page.locator.return_value.filter.assert_any_call(has_text="Plate orientation done")
     page.locator.return_value.filter.return_value.first.wait_for.assert_called_once_with()
     page.wait_for_timeout.assert_not_called()
+
+
+def test_the_turned_state_takes_the_second_option_on_a_stand_whose_usual_pose_is_turned(
+    snap,
+) -> None:
+    # The Ti2-E lists the usual pose first (m5 §26 D4): the word-based pick this replaces
+    # would have looked for *Turned* and found neither option. Empty options are not options.
+    page = MagicMock()
+    select = page.get_by_label.return_value
+    select.locator.return_value.all_inner_texts.return_value = [
+        "",
+        " A1 at the back left ",
+        "A1 at the front right",
+    ]
+    snap._act_turned(page, _no_chain())
+    select.select_option.assert_called_once_with(label="A1 at the front right")
+
+
+@pytest.mark.parametrize("options", [[], ["A1 at the back left"], ["", "  "]])
+def test_the_turned_state_names_the_select_when_it_offers_fewer_than_two_options(
+    snap, options: list[str]
+) -> None:
+    page = MagicMock()
+    select = page.get_by_label.return_value
+    select.locator.return_value.all_inner_texts.return_value = options
+    with pytest.raises(snap.ChainFailedError, match='"Plate lies" select offers'):
+        snap._act_turned(page, _no_chain())
+    select.select_option.assert_not_called()
 
 
 def _step_names(page: MagicMock) -> list[str]:
@@ -1346,6 +1410,7 @@ def test_expert_waits_for_the_pressed_class_and_the_switch_goes_off_after_the_ph
     assert {
         "enlarged": snap._after_enlarged,
         "expert": snap._after_expert,
+        "well-framed": snap._after_well_framed,
         "stand-620": snap._after_short,
         "plate-620": snap._after_short,
         "stand-failed-620": snap._after_short,
@@ -1372,6 +1437,139 @@ def test_expert_waits_for_the_pressed_class_and_the_switch_goes_off_after_the_ph
         "expert-full.png",
         "click:Expert view",
     ]
+
+
+# --- `well-framed`: a well framed by a double-click, a field's frame, Whole plate (m5 §24.6, #680)
+
+
+def test_the_figures_names_and_whole_plate_are_the_components_own(snap) -> None:
+    # The script imports nothing of smc at import: its copies are pinned here (FM-45).
+    from smc.ui.image_view import IMAGE_FIGURE_NAME
+    from smc.ui.plate_map import MAP_FIGURE_NAME, WHOLE_PLATE_LABEL
+
+    assert snap.MAP_FIGURE_NAME == MAP_FIGURE_NAME
+    assert snap.IMAGE_FIGURE_NAME == IMAGE_FIGURE_NAME
+    assert snap.WHOLE_PLATE_LABEL == WHOLE_PLATE_LABEL
+    assert snap.ACTIONS["well-framed"] is snap._act_well_framed
+    assert snap.AFTER_ACTIONS["well-framed"] is snap._after_well_framed
+
+
+def _probes(*answers: dict[str, Any]) -> MagicMock:
+    """A page whose BokehJS probe answers each of ``answers`` in turn."""
+    page = MagicMock()
+    page.evaluate.side_effect = list(answers)
+    return page
+
+
+def _at(x0: float, x1: float, y0: float, y1: float, **more: Any) -> dict[str, Any]:
+    return {"x0": x0, "x1": x1, "y0": y0, "y1": y1, "px": 300.0, "py": 400.0, **more}
+
+
+def test_well_framed_double_clicks_the_frames_readback_and_waits_for_the_map_to_narrow(
+    snap,
+) -> None:
+    page = _probes(_at(-60000, 60000, -40000, 40000), _at(-60000, 60000, -40000, 40000))
+    stand = _fake_stand()
+    snap._act_well_framed(page, stand)
+    # The point is the frame's readback, placed by BokehJS: both probes ask for it.
+    for call in page.evaluate.call_args_list:
+        assert call.args[1] == [
+            snap.MAP_FIGURE_NAME,
+            snap.IMAGE_FIGURE_NAME,
+            _FIRST_FRAME.x_um,
+            _FIRST_FRAME.y_um,
+        ]
+    page.mouse.dblclick.assert_called_once_with(300.0, 400.0)
+    # The wait is for the map to narrow to under half its width, never a delay (FM-162).
+    page.wait_for_function.assert_called_once()
+    assert page.wait_for_function.call_args.kwargs["arg"] == [
+        snap.MAP_FIGURE_NAME,
+        60000.0,
+        False,
+    ]
+    assert stand.scanned_frame is _FIRST_FRAME
+    assert stand.map_ranges == (-60000.0, 60000.0, -40000.0, 40000.0)
+
+
+def test_well_framed_clicks_the_field_then_whole_plate_and_says_the_ranges(
+    snap,
+) -> None:
+    stand = _fake_stand(
+        scanned_frame=_FIRST_FRAME, map_ranges=(-60000.0, 60000.0, -40000.0, 40000.0)
+    )
+    page = _probes(
+        _at(5000, 13000, 1000, 8000),  # framed
+        _at(5000, 13000, 1000, 8000),  # the point, placed again on the zoomed map
+        {"title": "B2 B2_0000; 3 cells"},
+        _at(-60000, 60000, -40000, 40000),  # after Whole plate
+    )
+    readings = snap._after_well_framed(page, stand)
+    page.mouse.click.assert_called_once_with(300.0, 400.0)
+    waits = [call.kwargs["arg"] for call in page.wait_for_function.call_args_list]
+    # The image's title names the frame, then the map widens back past the framed width.
+    assert waits == [
+        [snap.IMAGE_FIGURE_NAME, "B2_0000"],
+        [snap.MAP_FIGURE_NAME, 12000.0, True],
+    ]
+    page.get_by_role.assert_any_call("button", name="Whole plate", exact=True)
+    assert snap.well_framed_facts(readings) == [
+        "frame clicked: B2 B2_0000 at (9000.0, 4500.0)",
+        "map before: x -60000 to 60000, y -40000 to 40000",
+        "map framed: x 5000 to 13000, y 1000 to 8000; holds the well: yes",
+        "image title after the click: B2 B2_0000; 3 cells",
+        "map after Whole plate: x -60000 to 60000, y -40000 to 40000; "
+        "same ranges as before: yes",
+    ]
+
+
+def test_well_framed_says_no_when_the_frame_misses_the_well_or_the_plate_is_not_given_back(
+    snap,
+) -> None:
+    stand = _fake_stand(
+        scanned_frame=_FIRST_FRAME, map_ranges=(-60000.0, 60000.0, -40000.0, 40000.0)
+    )
+    page = _probes(
+        _at(7000, 13000, 1000, 8000),  # misses the well's left edge (6000)
+        _at(7000, 13000, 1000, 8000),
+        {},  # no title read
+        _at(-60000, 60010, -40000, 40000),  # 10 µm off
+    )
+    facts = snap.well_framed_facts(snap._after_well_framed(page, stand))
+    assert facts[2].endswith("holds the well: NO")
+    assert facts[3] == "image title after the click: ?"
+    assert facts[4].endswith("same ranges as before: NO")
+    # Ranges that cannot be read are `?`, never a guess.
+    assert snap._holds(None, _FIRST_FRAME.outline) == "?"
+    assert snap._same_ranges(None, (0.0, 1.0, 0.0, 1.0)) == "?"
+    assert snap._ranges({"x0": 1.0, "x1": float("nan"), "y0": 0.0, "y1": 1.0}) is None
+    assert snap._ranges({"x0": True, "x1": 1.0, "y0": 0.0, "y1": 1.0}) is None
+
+
+def test_a_page_where_bokehjs_finds_no_map_fails_the_state_named(snap) -> None:
+    page = _probes({}, {})
+    with pytest.raises(snap.ChainFailedError, match="not found through BokehJS"):
+        snap._act_well_framed(page, _fake_stand())
+    page.mouse.dblclick.assert_not_called()
+
+
+def test_first_frame_reads_the_chains_first_frame_and_its_wells_outline(
+    snap, tmp_path
+) -> None:
+    from select_fields_seed import CENTRES, RADIUS_UM, seed_run
+
+    seed = seed_run(tmp_path, cells=[], wells=("B2", "A1"))
+    frame = snap.first_frame(seed.path)
+    first = seed.scan.frames[0]
+    assert (frame.well, frame.name) == (first.well, first.name) == ("B2", first.name)
+    assert (frame.x_um, frame.y_um) == (first.x_um, first.y_um)
+    x, y = CENTRES["B2"]
+    assert frame.outline == pytest.approx(
+        (x - RADIUS_UM, y - RADIUS_UM, x + RADIUS_UM, y + RADIUS_UM)
+    )
+    # A document with no usable scan is the state's failure, in the loader's words.
+    (tmp_path / "other").mkdir()
+    with pytest.raises(snap.ChainFailedError, match="no scan to frame a well of"):
+        snap.first_frame(tmp_path / "other" / "run.json")
 
 
 # --- `enlarged`: the image over the window and back (m5 §24.6, #631) ---------------------
@@ -2299,7 +2497,7 @@ def test_on_screen_measures_the_first_line_of_a_pane_and_never_guesses(
 
 
 UPRIGHT = "A1 at the back left"
-TURNED = "Turned 180\N{DEGREE SIGN}: A1 at the front right"
+TURNED = "A1 at the front right"
 
 
 def _recording_page(*, plate_lies: str = TURNED) -> tuple[MagicMock, list[str]]:
@@ -2398,6 +2596,33 @@ def test_the_wells_laid_out_state_leaves_a_plate_that_is_already_upright_alone(
     assert not [line for line in order if line.startswith("select:")]
     assert "wait:Plate orientation done" not in order
     page.wait_for_timeout.assert_not_called()
+
+
+def test_declare_upright_selects_the_first_option_whatever_its_words(snap) -> None:
+    # The usual pose is the select's first option on every stand (m5 §26 D4), and no option
+    # says *Turned* any more (D3): the first is chosen by its place, not by a word. A page
+    # left on the second option goes back to the first, and waits for the run's outcome.
+    page, order = _recording_page(plate_lies="A1 at the front right")
+    box = page.get_by_label.return_value
+    # A stand whose usual pose is the one in the stage's terms turned: its first option is
+    # the one that used to be called turned.
+    box.locator.return_value.all_inner_texts.return_value = [
+        "",
+        " A1 at the back left ",
+        "A1 at the front right",
+    ]
+    snap._declare_upright(page)
+    assert order == [
+        "wait-select",
+        "select:A1 at the back left",
+        "wait:Plate orientation done",
+    ]
+
+
+def test_declare_upright_leaves_the_first_option_alone(snap) -> None:
+    page, order = _recording_page(plate_lies="A1 at the back left")
+    snap._declare_upright(page)
+    assert order == ["wait-select"]
 
 
 def test_the_scanned_state_starts_the_scan_and_waits_for_its_own_outcome(snap) -> None:
@@ -2739,20 +2964,105 @@ def test_scan_facts_say_the_progress_and_the_result_or_that_they_are_not_on_the_
         "Field 72 of 72\nElapsed 0 s",
         "Scanned in a dry run: no frame was taken\nassumed: dry run: 72 fields walked",
     ]
+    unread = "count cells: not read; not on the page; Start the scan not read"  # m5 §27.6, below
     assert snap.scan_facts(texts) == [
         "progress: Field 72 of 72 | Elapsed 0 s",
         "result: Scanned in a dry run: no frame was taken | assumed: dry run: 72 "
         "fields walked",
+        unread,
     ]
     # A pane the page did not draw is said, never guessed.
     assert snap.scan_facts(["Scan B2 and B11"]) == [
         "progress: not on the page",
         "result: not on the page",
+        unread,
     ]
     assert snap.scan_facts([]) == [
         "progress: not on the page",
         "result: not on the page",
+        unread,
     ]
+
+
+def test_scan_facts_say_the_count_cells_check_its_line_and_where_start_the_scan_is(
+    snap,
+) -> None:
+    from smc.ui.guide import COUNT_CELLS_DRY
+
+    texts = ["Scan B2 and B11", COUNT_CELLS_DRY, "Field 72 of 72\nElapsed 0 s"]
+    readings = [
+        ("default", "a reading of another state's, ignored"),
+        (snap.COUNT_CELLS_CHECK, "unchecked, disabled"),
+        (snap.START_THE_SCAN_BOX, "wholly inside the page (y 412 to 444 of 800)"),
+    ]
+    assert snap.scan_facts(texts, readings)[2] == (
+        f"count cells: unchecked, disabled; {COUNT_CELLS_DRY}; Start the scan wholly "
+        "inside the page (y 412 to 444 of 800)"
+    )
+    assert snap.state_facts("scanned", texts, readings) == snap.scan_facts(
+        texts, readings
+    )
+    pairs = "With the cells settings of the Results screen: detector=blobs."
+    assert snap.scan_facts([pairs], readings[1:2])[2] == (
+        f"count cells: unchecked, disabled; {pairs}; Start the scan not read"
+    )
+
+
+def test_the_count_cells_words_are_the_guides(snap) -> None:
+    from smc.ui.guide import COUNT_CELLS_DRY, COUNT_CELLS_LABEL, count_cells_note
+
+    # The script imports nothing of smc at import, so its copy of the words is pinned.
+    assert snap.COUNT_CELLS_LABEL == COUNT_CELLS_LABEL
+    assert count_cells_note([]).startswith(snap.COUNT_CELLS_NOTE_STARTS[0])
+    assert count_cells_note(["a=b"]).startswith(snap.COUNT_CELLS_NOTE_STARTS[0])
+    assert COUNT_CELLS_DRY.startswith(snap.COUNT_CELLS_NOTE_STARTS[1])
+
+
+@pytest.mark.parametrize(
+    ("found", "said"),
+    [
+        ([True, False], "checked, enabled"),
+        ([False, True], "unchecked, disabled"),
+        (None, "not on the page"),
+        (["yes", False], "not on the page"),
+    ],
+)
+def test_the_scanned_state_reads_the_count_cells_check_as_the_page_answers(
+    snap, found: Any, said: str
+) -> None:
+    page = MagicMock()
+    page.evaluate.return_value = found
+    page.viewport_size = {"width": 1280, "height": 800}
+    page.get_by_role.return_value.bounding_box.return_value = {
+        "y": 343.0,
+        "height": 31.0,
+    }
+    readings = snap._act_scanned(page, MagicMock())
+    assert readings == [
+        (snap.COUNT_CELLS_CHECK, said),
+        (snap.START_THE_SCAN_BOX, "wholly inside the page (y 343 to 374 of 800)"),
+    ]
+    # The label the page's script looks for is the check's own.
+    assert page.evaluate.call_args.args[1] == snap.COUNT_CELLS_LABEL
+
+
+def test_inside_the_page_says_a_box_wholly_inside_partly_out_or_not_drawn(
+    snap,
+) -> None:
+    page = SimpleNamespace(viewport_size={"width": 1280, "height": 800})
+
+    def box(y: float, height: float) -> Any:
+        return SimpleNamespace(bounding_box=lambda: {"y": y, "height": height})
+
+    assert snap._inside_the_page(page, box(412.0, 32.0)) == (
+        "wholly inside the page (y 412 to 444 of 800)"
+    )
+    assert snap._inside_the_page(page, box(790.0, 32.0)) == (
+        "NOT wholly inside the page (y 790 to 822 of 800)"
+    )
+    assert snap._inside_the_page(page, SimpleNamespace(bounding_box=lambda: None)) == (
+        "not drawn"
+    )
 
 
 def test_the_summary_says_a_states_facts_after_what_is_on_screen(snap) -> None:
@@ -2786,10 +3096,15 @@ def test_only_the_scanned_wells_timed_and_results_all_states_carry_facts(
     records, _, _ = _drive(snap, tmp_path, page, lambda steps: None)
     by_name = {r.name: r for r in records}
     # The fake page's one pane is `a pane`: neither line is on it, and each says so.
-    assert by_name["scanned"].facts == [
+    assert by_name["scanned"].facts[:2] == [
         "progress: not on the page",
         "result: not on the page",
     ]
+    # The check's line is not on the fake page either, and its box is no box (m5 §27.6); the
+    # check's own state is whatever the fake's mock answers.
+    (count,) = by_name["scanned"].facts[2:]
+    assert count.startswith("count cells: ")
+    assert count.endswith("; not on the page; Start the scan not drawn")
     assert by_name["results-all"].facts == [
         *(f"row {name}: not on the page" for name in snap.RESULT_ROWS),
         "chain: not on the page",
@@ -2816,9 +3131,20 @@ def test_only_the_scanned_wells_timed_and_results_all_states_carry_facts(
     ]
     # `scan-focus-map` says the focus map pane, as not on the page when the page has none.
     assert by_name["scan-focus-map"].facts == ["focus map: not on the page"]
+    # `well-framed` says the frame it clicked, the map's ranges and the image's title (m5 §24.6):
+    # the fake page answers the probe with the same ranges every time.
+    ranges = "x -60000 to 60000, y -40000 to 40000"
+    assert by_name["well-framed"].facts == [
+        "frame clicked: B2 B2_0000 at (9000.0, 4500.0)",
+        f"map before: {ranges}",
+        f"map framed: {ranges}; holds the well: yes",
+        "image title after the click: B2 B2_0000; 3 cells",
+        f"map after Whole plate: {ranges}; same ranges as before: yes",
+    ]
     assert [n for n, r in by_name.items() if r.facts] == [
         "enlarged",
         "results-all",
+        "well-framed",
         "stand-620",
         "wells-timed",
         "scanned",
