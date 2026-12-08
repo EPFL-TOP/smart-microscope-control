@@ -48,6 +48,7 @@ adapter_search_paths = []      # extra adapter directories, searched before pymm
 
 # [zeiss]                      # a Zeiss stand only (m4 §5)
 # mtb_api_dll = "C:\\Program Files\\Carl Zeiss\\MTB 2011 - 3.14.10.0\\MTB Server Console\\MTBApi.dll"   # the installed MTB's MTBApi.dll; omitted: MTB 2.12's MTBApi\MTBApi.dll; checked when the stand opens (#873)
+# mtb_runtime_config = "C:\\Program Files\\Carl Zeiss\\MTB 2011 - 3.14.10.0\\MTB Server Console\\MTBService.runtimeconfig.json"   # MTB 3.14 is .NET 8: pythonnet loads coreclr from this file before clr; omitted: .NET Framework (MTB 2.12); checked when the stand opens (#878)
 
 [roles.assign]                 # overrides only; keys are Role values
 # xy_stage = "XY"

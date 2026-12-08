@@ -78,18 +78,25 @@ def no_model_server_in_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def no_mtb_api_dll_outlives_its_test() -> Iterator[None]:
-    """The ``MTBApi.dll`` a test set (``Microscope.open`` on a Zeiss profile) is forgotten after it (#873).
+    """The ``MTBApi.dll`` and the .NET runtime config a test set (``Microscope.open`` on a Zeiss profile) are forgotten after it (#873, #878).
 
-    ``use_api_factory`` forgets it at the end of its block, but a Zeiss profile
-    opened outside one (an open that fails at the ``.cfg``) sets it too. The
-    module is only read if a test imported it: a Nikon test imports nothing of
-    zeiss_mtb.
+    ``use_api_factory`` forgets them at the end of its block, but a Zeiss
+    profile opened outside one (an open that fails at the ``.cfg``) sets them
+    too. The module is only read if a test imported it: a Nikon test imports
+    nothing of zeiss_mtb.
     """
     yield
     module = sys.modules.get("smc.hardware.backends.zeiss_mtb.session")
     if module is not None:
         module._api_dll = None
+        module._runtime_config = None
         module._dll_loaded = False
+    # What a test's fake pythonnet "loaded": the file coreclr was set up from
+    # (dotnet.connect remembers it for the process, #878).
+    dotnet = sys.modules.get("smc.hardware.backends.zeiss_mtb.dotnet")
+    if dotnet is not None:
+        dotnet._coreclr_config = None
+        dotnet._coreclr_loaded = False
 
 
 @pytest.fixture(scope="session", autouse=True)

@@ -213,9 +213,19 @@ class ZeissSection(_Section):
     resolves like every other path key and is not looked for here: the
     profile is read on machines with no MTB, and ``connect`` says at open
     which key to fix.
+
+    ``mtb_runtime_config`` is the ``runtimeconfig.json`` of the .NET runtime
+    that MTB needs (#878); empty means .NET Framework, which pythonnet loads
+    by default and which MTB 2.12 runs on. MTB 3.14 is a .NET 8 stack (its
+    zrpc connection logs through ``Microsoft.Extensions.Logging``, which asks
+    for ``System.IAsyncDisposable``, a type .NET Framework does not have), so
+    its stand names the ``MTBService.runtimeconfig.json`` that ships next to
+    ``MTBApi.dll``: it follows the MTB install, where a file of our own would
+    drift from it. Resolved and never checked, like ``mtb_api_dll``.
     """
 
     mtb_api_dll: str = ""
+    mtb_runtime_config: str = ""
 
     @field_validator("mtb_api_dll")
     @classmethod
@@ -225,6 +235,18 @@ class ZeissSection(_Section):
             raise ValueError(
                 'mtb_api_dll must name MTBApi.dll; leave it out, or set "" for '
                 "the default"
+            )
+        return value
+
+    @field_validator("mtb_runtime_config")
+    @classmethod
+    def _runtime_config_not_blank(cls, value: str) -> str:
+        # Same trap as mtb_api_dll, and a worse one: a blank that read as
+        # "no key" would load .NET Framework where the operator named a file.
+        if value and not value.strip():
+            raise ValueError(
+                "mtb_runtime_config must name MTB's runtimeconfig.json; leave it "
+                'out, or set "" for .NET Framework'
             )
         return value
 
@@ -1863,6 +1885,19 @@ class Profile(_Section):
         if not self.zeiss.mtb_api_dll:
             return None
         return self._resolve_entry("zeiss.mtb_api_dll", self.zeiss.mtb_api_dll)
+
+    def mtb_runtime_config(self) -> Path | None:
+        """The ``runtimeconfig.json`` of the .NET runtime MTB needs, resolved like :meth:`mtb_api_dll`; ``None`` for .NET Framework.
+
+        Resolved, never checked, for the reason :meth:`mtb_api_dll` gives:
+        ``dotnet.connect`` says at open that the file is missing and which key
+        to fix (#878).
+        """
+        if not self.zeiss.mtb_runtime_config:
+            return None
+        return self._resolve_entry(
+            "zeiss.mtb_runtime_config", self.zeiss.mtb_runtime_config
+        )
 
     def replay_runs(self) -> tuple[Path, ...]:
         """The run documents a ``[replay]`` names, resolved like :meth:`config_path`; ``()`` with none.

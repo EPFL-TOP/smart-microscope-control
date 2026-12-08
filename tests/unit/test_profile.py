@@ -2312,7 +2312,7 @@ def test_zeiss_mtb_api_dll_is_empty_by_default_and_resolves_when_set(
 def test_an_unknown_key_in_the_zeiss_section_is_refused(tmp_path: Path) -> None:
     msg = _load_error(tmp_path, "[zeiss]\nmtb_api = 'C:/MTBApi.dll'\n")
     assert "unknown key in [zeiss]" in msg
-    assert "allowed keys: mtb_api_dll" in msg
+    assert "allowed keys: mtb_api_dll, mtb_runtime_config" in msg
 
 
 def test_a_blank_zeiss_mtb_api_dll_is_refused(tmp_path: Path) -> None:
@@ -2321,3 +2321,70 @@ def test_a_blank_zeiss_mtb_api_dll_is_refused(tmp_path: Path) -> None:
     msg = _load_error(tmp_path, "[zeiss]\nmtb_api_dll = '  '\n")
     assert "zeiss.mtb_api_dll" in msg
     assert 'leave it out, or set "" for the default' in msg
+
+
+# -- zeiss.mtb_runtime_config (#878) -------------------------------------------
+
+
+def test_zeiss_mtb_runtime_config_is_empty_by_default_and_resolves_when_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Empty means .NET Framework, the runtime of MTB 2.12: nothing changes for
+    # a PC that runs it. A set path resolves like every other path key and is
+    # not looked for: the profile is read on the laptop and in CI, where no
+    # MTB is installed.
+    assert Profile.demo().zeiss.mtb_runtime_config == ""
+    assert Profile.demo().mtb_runtime_config() is None
+    bare = Profile.load(write_profile(tmp_path / "bare.toml", ""))
+    assert bare.mtb_runtime_config() is None
+    absolute = (
+        tmp_path
+        / "MTB 2011 - 3.14.10.0"
+        / "MTB Server Console"
+        / "MTBService.runtimeconfig.json"
+    )
+    stand = tmp_path / "stand"
+    path = write_profile(
+        stand / "p.toml", f"[zeiss]\nmtb_runtime_config = '{absolute.as_posix()}'\n"
+    )
+    assert not absolute.exists()
+    assert Profile.load(path).mtb_runtime_config() == absolute
+    relative = write_profile(
+        stand / "r.toml", "[zeiss]\nmtb_runtime_config = 'mtb/MTBService.json'\n"
+    )
+    monkeypatch.chdir(tmp_path)  # a different directory than the profile's
+    assert (
+        Profile.load(relative).mtb_runtime_config()
+        == (stand / "mtb" / "MTBService.json").resolve()
+    )
+
+
+def test_a_blank_zeiss_mtb_runtime_config_is_refused(tmp_path: Path) -> None:
+    # "  " would resolve to a file named by spaces next to the profile, and the
+    # stand would say "not found" for a path nobody wrote; and a blank key
+    # must not read as "load .NET Framework" when the operator meant a file.
+    msg = _load_error(tmp_path, "[zeiss]\nmtb_runtime_config = '  '\n")
+    assert "zeiss.mtb_runtime_config" in msg
+    assert 'leave it out, or set "" for .NET Framework' in msg
+
+
+@pytest.mark.parametrize("key", ["mtb_api_dll", "mtb_runtime_config"])
+def test_a_zeiss_path_whose_home_cannot_be_expanded_names_its_own_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    # The two Zeiss keys resolve through one rule; the message must name the
+    # key the operator wrote, not its neighbour (#878). Resolved when asked,
+    # not at load, so the profile still loads on a laptop.
+    path = write_profile(tmp_path / "p.toml", f"[zeiss]\n{key} = '~nosuchuser/x'\n")
+    profile = Profile.load(path)
+
+    def no_home(self: Path) -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    # "~nosuchuser" does this on POSIX; Windows has no such failure to provoke.
+    monkeypatch.setattr(Path, "expanduser", no_home)
+    with pytest.raises(ProfileError) as info:
+        getattr(profile, key)()
+    assert f"{path}: zeiss.{key}: cannot expand '~' in ~nosuchuser/x " in str(
+        info.value
+    )

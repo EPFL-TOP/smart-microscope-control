@@ -44,6 +44,7 @@ __all__ = [
     "LIGHT_MAY_STILL_BE_ON",
     "MTBSession",
     "set_api_dll",
+    "set_runtime_config",
     "shared",
     "use_api_factory",
 ]
@@ -67,9 +68,13 @@ _factory: Callable[[], MTBApi] | None = None
 #: The ``MTBApi.dll`` the profile named (``set_api_dll``); ``None`` means the
 #: code's default, MTB 2.12's (#873).
 _api_dll: Path | None = None
+#: The ``runtimeconfig.json`` of the .NET runtime the profile named
+#: (``set_runtime_config``); ``None`` means pythonnet's default, .NET Framework
+#: (MTB 2.12) (#878).
+_runtime_config: Path | None = None
 #: ``dotnet.connect`` returned once: the DLL is in the process's .NET runtime,
 #: even when the login that followed failed (the stand was off), and .NET
-#: does not unload an assembly.
+#: does not unload an assembly. The runtime pythonnet loaded for it stays too.
 _dll_loaded = False
 
 
@@ -99,8 +104,35 @@ def set_api_dll(path: Path | None) -> None:
     )
 
 
+def set_runtime_config(path: Path | None) -> None:
+    """Load pythonnet on the .NET runtime ``path`` names (``None``: the default) at this process's login, if none is loaded yet (#878).
+
+    ``Microscope.open`` calls it with the profile's
+    ``[zeiss] mtb_runtime_config`` next to ``set_api_dll``, for the same
+    reason and under the same rule. pythonnet loads one runtime per process
+    and ``pythonnet.load`` does nothing once one is loaded, so another file
+    once a DLL is loaded (a login, or a login that failed after the load) is
+    a WARNING naming both, and changes nothing: the runtime in use stays the
+    one loaded (FM-315, applied to the runtime). ``use_api_factory`` still
+    wins over it (tests). Imports nothing of pythonnet.
+    """
+    global _runtime_config
+    with _lock:
+        loaded = _session is not None or _logged_out or _dll_loaded
+        if not loaded or path == _runtime_config:
+            _runtime_config = path
+            return
+        in_use = _runtime_config
+    log.warning(
+        "MTB already runs on %s in this process; the profile's [zeiss] "
+        "mtb_runtime_config %s takes effect only in a new process",
+        in_use if in_use is not None else "the default .NET runtime",
+        path if path is not None else "(the default .NET runtime)",
+    )
+
+
 def _default_factory() -> MTBApi:
-    """``dotnet.connect()`` on the DLL set, imported here so that nothing else imports pythonnet.
+    """``dotnet.connect()`` on the DLL and the .NET runtime set, imported here so that nothing else imports pythonnet.
 
     Called by :func:`shared` under ``_lock`` (not re-entrant), so it reads
     and writes the module's state without taking it.
@@ -109,7 +141,10 @@ def _default_factory() -> MTBApi:
     from smc.hardware.backends.zeiss_mtb import dotnet
 
     dll = _api_dll
-    api = dotnet.connect(dll if dll is not None else dotnet.DEFAULT_MTB_API)
+    api = dotnet.connect(
+        dll if dll is not None else dotnet.DEFAULT_MTB_API,
+        runtime_config=_runtime_config,
+    )
     _dll_loaded = True
     return api
 
@@ -482,7 +517,7 @@ def use_api_factory(factory: Callable[[], MTBApi]) -> AbstractContextManager[Non
 
 @contextmanager
 def _using(factory: Callable[[], MTBApi]) -> Iterator[None]:
-    global _factory, _session, _logged_out, _api_dll, _dll_loaded
+    global _factory, _session, _logged_out, _api_dll, _runtime_config, _dll_loaded
     with _lock:
         if _factory is not None or (
             _session is not None and _session._factory is not factory
@@ -506,6 +541,8 @@ def _using(factory: Callable[[], MTBApi]) -> Iterator[None]:
                 _session = None
                 _logged_out = False
                 _factory = None
-                # A profile's DLL set in the block must not reach the next test.
+                # A profile's DLL and runtime set in the block must not reach
+                # the next test.
                 _api_dll = None
+                _runtime_config = None
                 _dll_loaded = False

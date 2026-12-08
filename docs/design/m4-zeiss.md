@@ -323,7 +323,9 @@ DEFAULT_MTB_API = Path(
 )
 
 
-def connect(dll: Path = DEFAULT_MTB_API) -> MTBApi: ...
+def connect(
+    dll: Path = DEFAULT_MTB_API, runtime_config: Path | None = None
+) -> MTBApi: ...
 ```
 
 - `connect` imports `clr` (pythonnet) and `ZEISS.MTB.Api` inside the
@@ -359,6 +361,31 @@ def connect(dll: Path = DEFAULT_MTB_API) -> MTBApi: ...
   `MTB API: <path>` at INFO before the load, and a missing file names the
   key to fix, never falls back to the default. `DEFAULT_MTB_API` stays 2.12's:
   a profile without the key changes nothing for a PC that runs 2.12.
+- **The profile names the .NET runtime** (#878). MTB 3.14 is a .NET 8 stack,
+  while pythonnet loads .NET Framework 4.8.1 by default on Windows, which has
+  no `System.IAsyncDisposable`: every device failed at `MTBConnection()` with
+  a `TypeLoadException` (Zeiss session 1, 2026-12-08). `[zeiss]
+  mtb_runtime_config` names the `MTBService.runtimeconfig.json` that ships
+  next to `MTBApi.dll` (not a file of ours: it follows the MTB install), and
+  `connect(dll, runtime_config=...)` loads `pythonnet.load("coreclr",
+  runtime_config=...)` **before** the first `import clr` of the process, which
+  `connect` alone does. It reads the runtime first, since `pythonnet.load`
+  returns at once when one is loaded, and remembers the file it set coreclr up
+  from (`get_runtime_info()` cannot say, and answers coreclr after a load that
+  failed halfway, since pythonnet sets its runtime before it initialises
+  `Python.Runtime.dll`): coreclr it loaded goes on (the page's reconnect), or
+  is loaded again when it had not finished; another file is a WARNING naming
+  both, since the process keeps the first (FM-315, applied to the runtime);
+  coreclr that something else set up (`PYTHONNET_RUNTIME`) is left alone. Any
+  other runtime, a missing file or a load that fails is an `MTBSessionError`
+  naming the file and the key, never a fall back to .NET Framework. The key
+  travels as `mtb_api_dll` does: `Microscope.open` hands it to
+  `session.set_runtime_config`, the default factory passes it to `connect`,
+  another file once a DLL is loaded is a WARNING there too, and a profile
+  without the key changes nothing (.NET Framework, MTB 2.12). `connect` logs
+  `MTB .NET runtime: coreclr, <path>` at INFO; without the key it logs the
+  runtime read back from pythonnet after `import clr` (`.NET Framework (not set
+  by the profile)`), `netfx (default)` only when it cannot be read.
 
 ## 6. The session owner — `zeiss_mtb/session.py`
 
