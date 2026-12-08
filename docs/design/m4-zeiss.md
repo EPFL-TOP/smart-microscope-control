@@ -636,6 +636,16 @@ condition on `pymmcore_plus.__version__` being 0.18.1 or older, so that the
 release turns it red until the mark goes; the Report lists each such mark.
 Any other failure is a defect of #25.
 
+### 9.3 The Zeiss-like demo stand (#867)
+
+The same Python devices over `FakeMTB`, with the demo camera and a
+synthetic 24-well plate, opened from a profile: `profiles/demo-zeiss.toml`
+and its `[fake_mtb]` table, so that `smc run`, `smc ui` and `smc doctor`
+reach it as they reach `demo-sample`. Decided in M1 §8, *The Zeiss-like
+demo stand*. `FakeMTB` gains `focus_um` (where its focus axis starts; 1000.0
+by default, as above). The contract stand `demo-zeiss` runs beside
+`zeiss-fake`, which keeps no camera and the stand's own profile.
+
 ## 10. Profile and configuration
 
 `profiles/zeiss-observer7.cfg` — **ASCII only** (unicore reads it as cp1252
