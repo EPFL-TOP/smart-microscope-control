@@ -11968,8 +11968,10 @@ class PlatePage:
 ### 30.7 What this does not do
 
 - No stitched wells (until §30.11: the map's scan only), cells by class, route controls or *Back*; no second recipe.
+  §30.12 keeps it so: the 10x end of the recipe is its version 6, which replaces the 40x end; the tool offers
+  no choice of recipe, and the 40x scan by smc stays on the bench.
 - No second page model over one session (D2), and no `smc tool` process.
-- No change of a plugin or of the recipe's steps; the asks' words only (D6).
+- No change of a plugin or of the recipe's steps; the asks' words only (D6). §30.12 changes the steps.
 - The bench's guided screens stay until the tool has served at a hardware session (ADR-0012).
 
 ### 30.8 The screen in two halves, and the scan as it goes (#888, #885)
@@ -12729,3 +12731,189 @@ draws a well only when its count changed), FM-151 (per view: the view chosen, th
 - No mosaic of the 40× scan, of the bench's scans or of a dry run (a dry run takes no frame); no zoomable pyramid.
 - No turn of the canvas by the plate's angle (D39); no seam blending: a later frame covers an earlier.
 - No mosaic on the `plate`, `ended` and `done` screens (§30.8 D13): the right half is shown on `focus` and `going` only.
+
+### 30.12 The recipe's 10x end: the objects, the 40x fields and their route, the list (#946)
+
+Fixed by #946's plan (design session, 2026-12-09). After the walk at the Ti2-E with the collaborator, the owner
+asked for the recipe to go on from the 10x map to the NIS-Elements list with no console and no notebook: the
+dark objects found on the 10x frames, the 40x fields chosen from them and their route, with the algorithm's
+own defaults, and the list corrected by the plate's 10x-to-40x offset. The collaborator keeps working on the
+algorithm without that getting in the way (ADR-0010, `docs/design/algorithms.md` §7.2).
+
+#### 30.12.1 What is known (2026-12-09, `main` `a5ee8c8`)
+
+- **The run document keeps one record per plugin**, the latest start being the provider. After `map` (step 9
+  of version 5) the live document holds the 10x `scan-plan` and `scan`; the page's copy of the map is
+  `<stem>.focus-map.json`. `cells` reads the latest `scan` provider and runs offline (`reads=("scan",)`,
+  `offline=True`), so a `Run("cells", ...)` after `map` reads the map's frames; it does not skip `unlocked`
+  frames today (#931 decides, FM-154). The map scan is `autofocus=required`.
+- **`route`'s field is its `objective` parameter's**: unset, the scan's (here the 10x); another label, the
+  scan's matrix scaled by the pixel sizes of the turret (or, offline, the profile's `[camera]`). For another
+  objective than the scan's, every stop has `z_um` and `pfs_offset` `None` and `assumed` says that no offset
+  between the objectives is applied. `nis-export` then writes `z_mode` `none` (one flag for the list).
+- **`route` records the selector's name in its stage record's `params` only**, as typed (`selector_params={}`
+  for the defaults), and in one `assumed` sentence; its result names neither the selector nor its resolved
+  parameters, so two records with `{}` made under two releases of the algorithm cannot be told apart.
+- **A recipe's `Run` merges three layers**: `merge_pairs(<profile's [suggest.<plugin>]>, <preset's>,
+  <recipe's>)` (`StandSession._recipe_run`). `demo-sample.toml` suggests `detector=blobs` for `cells`; a
+  preset saved at the bench may carry `model_path`, `fields_per_well` or `selector_params`.
+- **A well with no stop** leaves `route` `done` when another well has one; no stop at all is `route`'s
+  refusal (`_no_route`). Version 5's done line appends the wells its 40x scan left out
+  (`_left_out_of_the_list`); the tool's done screen shows the minutes and the actions, not that line.
+- **The demo sample's cells are bright** (`sample_stand.CELL_INTENSITY = +3000`). Measured with
+  `smc.selection.dark_objects` at low-mag-survey's defaults on 10x frames (0.65 µm/px, 512 × 512) centred on
+  ten cells of B2: bright cells, 0 of 10 found; `CELL_INTENSITY = -2500`, 10 of 10, 7.0 µm across at half
+  depth (under low-mag-survey's `cell_min_diameter_um` 8); `-2500` with `cell_radius_um = 6`, 9 of 10, 8.1 µm.
+- **The objective shift's convention** is `smc.plugins.objectives.objective_shift_um`: what to add to a
+  position found with `origin` to have it with `target` is `target - origin` (m2 §13.2). The demo camera
+  centres a feature at its position plus its objective's `[sample] objective_shift_um`.
+
+#### 30.12.2 Decisions
+
+- **D50. Version 6 replaces the 40x end** (the owner, 2026-12-09). One recipe, `plate-to-nis`, one path on
+  the tool; no choice of recipe on any screen, and §30.7's "no second recipe" holds. Its steps are version 5's
+  as `main` holds them when #946 is built (after #924), with three changes, in this order:
+  1. `lay-out`, `scan` and `results` are removed;
+  2. each of `scan-objective`, `focus-scan` and `calibrate-scan` is removed unless a step of #924's reads
+     what it makes (#924's plan names which; its steps sit between `map` and `lay-out`, see D55);
+  3. `objects` and `fields` (D51) go immediately before `export`, which is unchanged.
+
+  The 40x scan by smc stays the bench's (*Lay out the fields*, *Scan*, the cells, `density`, `route`,
+  `report`, `nis-export`). `version` is the live version plus one; a timeline of an older version is another
+  recipe's, as before (§28.12 D36): the next plate starts a new run document (§30 D10). `dry_run_ends_after`
+  stays `"map"`. The first ask's `_turns` names only the turns version 6 makes (FM-14): "and later to
+  {scan}" only when a `Turn("scan")` is kept.
+- **D51. The two new steps, with no ask:**
+
+  | Key | Title | Action | Closed when |
+  |---|---|---|---|
+  | `objects` | `The objects on the {map} frames` | `Run("cells", _objects_pairs, own_pairs_only=True)` | `f.unusable("cells")` is `None` |
+  | `fields` | `The {scan} fields and their route` | `Run("route", _fields_pairs, own_pairs_only=True)` | `f.unusable("route")` is `None` |
+
+  `_objects_pairs` is `("detector=dark-objects",)`. `_fields_pairs` is `selector=low-mag-survey`,
+  `objective=<facts.scan_objective>`, `wall_margin_um=800` and `labels=<the cells record's classes as a
+  JSON list>`; no scan objective is `NO_RECIPE_OBJECTIVES`, and no usable `cells` record is refused with
+  `the objects were not found on this plate: press Try again`. 800 µm is the wall's exclusion measured on
+  the Ti2-E's 10x frames (`docs/algorithms/low-mag-survey.md`, *The wall band*): a stand's number, on `route`,
+  which the recipe holds as `WALL_MARGIN_UM`. The labels are read from the record, not named, so that a
+  detector registered under `dark-objects` with another class needs no change here.
+- **D52. Only the recipe's pairs for those two.** `Run.own_pairs_only: bool = False`; `True` makes
+  `_recipe_run` pass the recipe's pairs alone, with neither the profile's `[suggest.<plugin>]` nor the
+  preset's: the algorithm runs at its own defaults whatever the bench saved (#946: "the others are the
+  algorithm's own defaults"), and a preset's `model_path` cannot meet `dark-objects`' refusal of weights.
+- **D53. The algorithm by its registered names.** `plate_to_nis.py` imports nothing of `smc.selection` nor of
+  `smc.plugins.cells`; `DETECTOR = "dark-objects"` and `SELECTOR = "low-mag-survey"` are strings, and the
+  orderer is `route`'s default. A detector or a selector registered under those names (a stand-in in a test,
+  the collaborator's next release) runs with no change of the stand's code.
+- **D54. The identity in the run document.** The detector's is the `cells` record's (`model`,
+  `model_sha256`, `classes`, its stage record's `params`; #931). The selector's and the orderer's go into
+  `RouteResult` as two fields, `selector: AlgorithmUse | None = None` and `orderer: AlgorithmUse | None =
+  None`, filled by every `route` run (`most-cells` and `nearest` included), where `AlgorithmUse` holds the
+  `name` and `params`, the validated `Params` dumped with every default resolved (`model_dump(mode="json")`).
+  A record written before loads, with `None`. Two lists are compared by these and the detector's
+  `model_sha256`.
+- **D55. The offset: one owner per step.** #924 is built first and owns: the slot that holds the plate's
+  offset, the step(s) that measure it (between `map` and `lay-out` in version 5, at the scan objective, so
+  that version 6 keeps them where they are), `nis-export` applying it, and `NisExportResult.offset_um:
+  tuple[float, float] | None = None`, the `(x, y)` µm added to every route stop, `None` when none was
+  applied (with its `assumed` line). The convention is `objective_shift_um`'s: scan objective minus map
+  objective, added to the route's positions. #946 owns: those steps kept in version 6 (D50), the done screen's
+  line when `offset_um` is `None` (D57), and the walk on `demo-sample` that compares the list with the cells
+  (30.12.4).
+- **D56. No Z and no autofocus offset in the list** (the owner, 2026-12-09, to be read again after the visit
+  of 2026-12-10). `route` at the scan objective from a 10x scan gives none, and `nis-export` writes `z_mode`
+  `none`: nothing is built for it. The done screen says what the operator does in NIS-Elements (D57). A
+  change after the visit is an edit of this decision and of #946's plan before `/develop`.
+- **D57. What the run's end says**, from the pure `done_notes(document, *, map_objective, scan_objective) ->
+  tuple[str, ...]` in `plate_to_nis.py`. For each well of the map's `scan-plan` with no stop in the `route`
+  record, in the plan's order, the first cause that holds:
+  1. none of its frames in the `scan` record is `locked`: `NOT_LOCKED`;
+  2. the `cells` record holds no object in it: `NO_OBJECT`;
+  3. otherwise: `NO_FIELD`, with the well's count of objects.
+
+  Then `OFFSET_NOT_MEASURED` when the `nis-export` record's `offset_um` is `None`, and `NO_Z` when its
+  `z_mode` is `none`. A record that does not validate adds nothing (as `_left_out_of_the_list`). The
+  session's done line appends the wells' lines (`; left out of the list: ...`) as version 5 did; the tool's
+  done screen draws every note, one line each, under the done line and above the link. The other wells'
+  list is written in every case: a well is never a reason to fail `fields` or `export`.
+- **D58. A STOP during `objects` or `fields`** ends the step `stopped`; *Try again* runs the step again from
+  its first action, `cells` resuming from its partial file (#931) and a `route` that ended `done` kept
+  (FM-236).
+
+The texts (`{well}` the well, `{map}` and `{scan}` the objectives' labels, `{n}` a count, `{selector}`
+`SELECTOR`):
+
+- `NOT_LOCKED`: `{well}: the autofocus was not locked on its {map} frames, so its objects were not read and it
+  is not in the list; scan it again on a new plate`
+- `NO_OBJECT`: `{well}: no object was found on its {map} frames, so it is not in the list; check on the bench
+  that the well holds cells and that the map is in focus`
+- `NO_FIELD`: `{well}: {n} objects were found on its {map} frames, but {selector} kept no {scan} field there,
+  so it is not in the list`
+- `OFFSET_NOT_MEASURED`: `The list is not corrected for the shift between {map} and {scan}, which was not
+  measured on this plate: in NIS-Elements the cells may lie off the centre of their fields.`
+- `NO_Z`: `The list carries no Z and no autofocus offset: in NIS-Elements, focus at {scan} and switch the
+  Perfect Focus on before you start the acquisition.`
+
+#### 30.12.3 Interface
+
+```python
+# smc/recipes/shape.py
+@dataclass(frozen=True, slots=True)
+class Run:
+    plugin: str
+    pairs: Callable[[RecipeFacts], tuple[str, ...] | str] = no_pairs
+    into: Literal["run-doc", "objective-doc"] = "run-doc"
+    count_cells: bool = False
+    in_dry_run: str | None = None
+    asks: AskFor | None = None
+    rerun_unless_closed: bool = False
+    skip_when: Callable[[RecipeFacts], str | None] | None = None
+    own_pairs_only: bool = False  # D52
+```
+
+```python
+# smc/recipes/plate_to_nis.py
+DETECTOR: Final = "dark-objects"
+SELECTOR: Final = "low-mag-survey"
+WALL_MARGIN_UM: Final = 800.0
+NOT_LOCKED: Final[str]
+NO_OBJECT: Final[str]
+NO_FIELD: Final[str]
+OFFSET_NOT_MEASURED: Final[str]
+NO_Z: Final[str]
+
+
+def done_notes(
+    document: RunDocument, *, map_objective: str | None, scan_objective: str | None
+) -> tuple[str, ...]: ...
+```
+
+```python
+# smc/plugins/slots/route.py
+class AlgorithmUse(BaseModel):
+    name: str
+    params: dict[str, JsonValue]
+```
+
+`RouteResult` gains `selector` and `orderer` (D54); `NisExportResult` gains `offset_um` (#924, D55).
+
+#### 30.12.4 Tests
+
+- `tests/unit/test_recipe_plate_to_nis.py`: the step keys of version 6 in order; the pairs of `objects` and
+  `fields`, `own_pairs_only` on both; the labels read from a record's classes; the refusals; `_turns` without
+  a scan turn; the module imports nothing of `smc.selection` or `smc.plugins.cells` (a subprocess).
+- `tests/unit/test_wells_left_out.py`: `done_notes`' three causes and their order, a well with a stop says
+  nothing, the offset and Z lines on and off, a record that does not validate adds nothing.
+- `tests/unit/test_route_algorithm_identity.py`: `selector` and `orderer` with resolved defaults, for
+  `most-cells` and for a stand-in; a record without them loads.
+- `tests/test_recipe_ten_x_end_demo.py` (`demo-sample`, through the tool's page as `tests/test_tool_demo.py`):
+  the recipe to `done` with a stand-in detector and a stand-in selector under the two names; the list on the
+  cells with the real algorithm, dark cells and an objective shift larger than half a 40x field; a STOP in
+  `objects` and *Try again*; a well with no object.
+
+#### 30.12.5 What this does not do
+
+- No choice of recipe, of detector or of selector on the tool; no parameter of the algorithm but `route`'s
+  `wall_margin_um`, `objective` and `labels`.
+- No Z or autofocus offset in the list (D56); no 40x scan by smc on the tool.
+- No offset measured here (#924), no point names (#919), no choice on the well's mosaic (#947).
