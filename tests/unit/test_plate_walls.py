@@ -34,6 +34,7 @@ from hypothesis import strategies as st
 
 from smc.plugins.errors import PluginRunError
 from smc.plugins.geometry import Matrix2, pixel_matrix, stage_of_pixel
+from smc.plugins.plate_registration.algorithm import SCALE_TOLERANCE, nominal_offsets
 from smc.plugins.plate_walls.algorithm import (
     BAND_PX,
     MAX_FRAMES,
@@ -50,9 +51,18 @@ from smc.plugins.plate_walls.algorithm import (
     wall_points_um,
     why_no_wall,
     within_limits,
+    worst_pair_mismatch,
 )
-from smc.plugins.plate_walls.loop import check_walk_size
-from smc.plugins.slots import well_geometry
+from smc.plugins.plate_walls.loop import (
+    KEPT_WALK_FRAMES,
+    check_walk_size,
+    found_name,
+    frame_names,
+    lost_name,
+    seen_name,
+    walk_name,
+)
+from smc.plugins.slots import WellRef, well_geometry
 from smc.testing.synthetic import PlateSample
 
 pytestmark = pytest.mark.filterwarnings("error::RuntimeWarning")
@@ -1426,3 +1436,310 @@ def test_session_3s_10x_centres_stay_near_the_midpoint_rules(
     assert fit.diameter_um == pytest.approx(15_600.0, rel=0.01)
     assert fit.rms_um < MAX_RMS_FRACTION * HALF_WELL_UM
     assert math.dist(fit.center_xy_um, midpoint_centre) < 40.0
+
+
+# --- worst_pair_mismatch: the recorded wells against the plate (m3 §17.11 D2) ---------
+
+#: The plates with round wells that ``useq`` and the lab's own plates define.
+ROUND_PLATES = [
+    "6-well",
+    "12-well",
+    "24-well",
+    "48-well",
+    "96-well",
+    "greiner-24-well",
+    "greiner-662892-24-well",
+]
+
+
+def _recorded(
+    plate: str, shifts: dict[str, tuple[float, float]]
+) -> tuple[list[WellRef], dict[str, tuple[float, float]], float]:
+    """The wells of ``shifts`` recorded at their nominal place plus a shift; the nominal offsets; the plate's radius.
+
+    A1 is at the origin: the nominal offsets are the places the recorded wells are
+    compared with, and a shift is how far off the operator centred the well.
+    """
+    nominal = nominal_offsets(plate)
+    radius_um = float(useq.WellPlate.from_str(plate).well_size[0]) * 500.0
+    refs = [
+        WellRef(well=well, x_um=nominal[well][0] + dx, y_um=nominal[well][1] + dy)
+        for well, (dx, dy) in shifts.items()
+    ]
+    return refs, nominal, radius_um
+
+
+@pytest.mark.parametrize("plate", ROUND_PLATES)
+def test_wells_centred_inside_their_wells_agree_with_the_plate(plate: str) -> None:
+    # The first and the last well, each off by one radius, in opposite directions along
+    # the line that joins them and across it: the worst a well "centred by eye" does.
+    nominal = nominal_offsets(plate)
+    first, last = "A1", max(nominal, key=lambda w: math.dist(nominal[w], (0.0, 0.0)))
+    radius_um = float(useq.WellPlate.from_str(plate).well_size[0]) * 500.0
+    dx, dy = nominal[last]
+    length = math.hypot(dx, dy)
+    along = (radius_um * dx / length, radius_um * dy / length)
+    across = (-along[1], along[0])
+    for sign in (1.0, -1.0):
+        for direction in (along, across):
+            refs, nominal, radius_um = _recorded(
+                plate,
+                {
+                    first: (-sign * direction[0], -sign * direction[1]),
+                    last: (sign * direction[0], sign * direction[1]),
+                },
+            )
+
+            assert (
+                worst_pair_mismatch(
+                    nominal, refs, radius_um=radius_um, scale_tolerance=SCALE_TOLERANCE
+                )
+                is None
+            )
+
+
+def test_a_distance_ten_times_the_nominal_one_is_a_mismatch_that_names_the_pair() -> (
+    None
+):
+    # The 96-well plate, A1 and D7 typed ten times too far: A1 at (3000, -2000) µm, D7
+    # at (543036, -257132) µm. The plate's A1-D7 distance is 6 pitches by 3: 9000 µm
+    # times sqrt(45); a well is 3200 µm in radius, so the bound is 6400 µm and 2 % of it.
+    refs = [
+        WellRef(well="A1", x_um=3000.0, y_um=-2000.0),
+        WellRef(well="D7", x_um=543036.0, y_um=-257132.0),
+    ]
+    nominal_um = 9000.0 * math.sqrt(45.0)
+
+    found = worst_pair_mismatch(
+        nominal_offsets("96-well"),
+        refs,
+        radius_um=3200.0,
+        scale_tolerance=SCALE_TOLERANCE,
+    )
+
+    assert found is not None
+    assert (found.well_a, found.well_b) == ("A1", "D7")
+    assert found.recorded_um == pytest.approx(math.hypot(540036.0, 255132.0))
+    assert found.nominal_um == pytest.approx(nominal_um)
+    assert found.bound_um == pytest.approx(6400.0 + 0.02 * nominal_um)
+    # ... and a tenth of it is a mismatch too, as is a distance of nothing.
+    tenth = [
+        WellRef(well="A1", x_um=0.0, y_um=0.0),
+        WellRef(well="D7", x_um=5430.36, y_um=-2571.32),
+    ]
+    assert (
+        worst_pair_mismatch(
+            nominal_offsets("96-well"),
+            tenth,
+            radius_um=3200.0,
+            scale_tolerance=SCALE_TOLERANCE,
+        )
+        is not None
+    )
+
+
+@pytest.mark.parametrize("plate", ROUND_PLATES)
+def test_a_well_recorded_one_pitch_off_is_a_mismatch_on_every_round_plate(
+    plate: str,
+) -> None:
+    # A2 recorded where A3 is: one pitch further along the row than the plate has it. The
+    # pitch is 1.12 to 1.41 wells in diameter, so it is past 2 radii and 2 % of the
+    # distance on every plate (the 6-well's 4 mm are left of its nearest pair's bound).
+    nominal = nominal_offsets(plate)
+    pitch_um = nominal["A2"][0] - nominal["A1"][0]
+    refs, nominal, radius_um = _recorded(
+        plate, {"A1": (0.0, 0.0), "A2": (pitch_um, 0.0)}
+    )
+
+    found = worst_pair_mismatch(
+        nominal, refs, radius_um=radius_um, scale_tolerance=SCALE_TOLERANCE
+    )
+
+    assert found is not None
+    assert (found.well_a, found.well_b) == ("A1", "A2")
+    assert found.recorded_um == pytest.approx(2.0 * pitch_um)
+    assert found.nominal_um == pytest.approx(pitch_um)
+    # ... the same well recorded right is not one.
+    refs, nominal, radius_um = _recorded(plate, {"A1": (0.0, 0.0), "A2": (0.0, 0.0)})
+    assert (
+        worst_pair_mismatch(
+            nominal, refs, radius_um=radius_um, scale_tolerance=SCALE_TOLERANCE
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("turn_deg", "mirrored"),
+    [(10.0, False), (170.0, False), (10.0, True), (170.0, True)],
+)
+def test_the_distances_do_not_depend_on_the_plates_rotation_or_mirror(
+    turn_deg: float, mirrored: bool
+) -> None:
+    # A plate turned 10 or 170 degrees on the stage, or seen with an axis mirrored, has
+    # the same distances between its wells; A1 is not at the origin. Each well is off
+    # by 1 000 µm, a third of its radius.
+    nominal = nominal_offsets("96-well")
+    angle = math.radians(turn_deg)
+    flip = -1.0 if mirrored else 1.0
+    wells = ["A1", "A12", "H1", "H12", "D7"]
+    errors = [
+        (1000.0, 0.0),
+        (0.0, -1000.0),
+        (-700.0, 700.0),
+        (700.0, 700.0),
+        (0.0, 0.0),
+    ]
+    refs = []
+    for well, (ex, ey) in zip(wells, errors, strict=True):
+        x, y = flip * nominal[well][0], nominal[well][1]
+        refs.append(
+            WellRef(
+                well=well,
+                x_um=12_345.0 + x * math.cos(angle) - y * math.sin(angle) + ex,
+                y_um=-6_789.0 + x * math.sin(angle) + y * math.cos(angle) + ey,
+            )
+        )
+
+    assert (
+        worst_pair_mismatch(
+            nominal, refs, radius_um=3200.0, scale_tolerance=SCALE_TOLERANCE
+        )
+        is None
+    )
+
+
+def test_the_bound_is_two_radii_plus_the_scale_tolerance() -> None:
+    # A1 and A2 of the 96-well plate are 9000 µm apart; two radii are 6400 µm and 2 % of
+    # 9000 are 180 µm: a recorded distance may be 6580 µm too long or too short. 50 µm
+    # inside and 50 µm outside, each way.
+    nominal = nominal_offsets("96-well")
+    for recorded_um, outside in (
+        (9000.0 + 6580.0 - 50.0, False),
+        (9000.0 + 6580.0 + 50.0, True),
+        (9000.0 - 6580.0 + 50.0, False),
+        (9000.0 - 6580.0 - 50.0, True),
+    ):
+        refs = [
+            WellRef(well="A1", x_um=0.0, y_um=0.0),
+            WellRef(well="A2", x_um=recorded_um, y_um=0.0),
+        ]
+
+        found = worst_pair_mismatch(
+            nominal, refs, radius_um=3200.0, scale_tolerance=SCALE_TOLERANCE
+        )
+
+        assert (found is not None) is outside
+        if found is not None:
+            assert found.bound_um == pytest.approx(6580.0)
+            assert found.recorded_um == pytest.approx(recorded_um)
+    # Without the tolerance the bound is the 6400 µm of the two radii: the term counts.
+    refs = [
+        WellRef(well="A1", x_um=0.0, y_um=0.0),
+        WellRef(well="A2", x_um=9000.0 + 6500.0, y_um=0.0),
+    ]
+    assert (
+        worst_pair_mismatch(nominal, refs, radius_um=3200.0, scale_tolerance=0.0)
+        is not None
+    )
+    assert (
+        worst_pair_mismatch(nominal, refs, radius_um=3200.0, scale_tolerance=0.02)
+        is None
+    )
+
+
+def test_the_pair_with_the_largest_excess_is_named_and_a_tie_goes_to_the_first() -> (
+    None
+):
+    # Three wells of a row of 9000 µm pitch, written out so that the distances are exact.
+    nominal = {"A1": (0.0, 0.0), "A2": (9000.0, 0.0), "A3": (18000.0, 0.0)}
+    # A2 recorded 20 000 µm across the row: A1-A2 and A2-A3 are the same distance off, and
+    # A1-A3 is right. The tie goes to the first pair in the order given.
+    refs = [
+        WellRef(well="A1", x_um=0.0, y_um=0.0),
+        WellRef(well="A2", x_um=9000.0, y_um=20_000.0),
+        WellRef(well="A3", x_um=18000.0, y_um=0.0),
+    ]
+    found = worst_pair_mismatch(
+        nominal, refs, radius_um=3200.0, scale_tolerance=SCALE_TOLERANCE
+    )
+    assert found is not None
+    assert (found.well_a, found.well_b) == ("A1", "A2")
+    assert found.recorded_um == pytest.approx(math.hypot(9000.0, 20_000.0))
+
+    # In another order the first of the tied pairs is another one.
+    found = worst_pair_mismatch(
+        nominal,
+        [refs[2], refs[1], refs[0]],
+        radius_um=3200.0,
+        scale_tolerance=SCALE_TOLERANCE,
+    )
+    assert found is not None
+    assert (found.well_a, found.well_b) == ("A3", "A2")
+
+    # A2 right and A3 recorded 60 000 µm too far along the row: A1-A3 and A2-A3 are both
+    # off by 60 000 µm, and A2-A3's bound is the smaller (6 400 + 2 % of 9 000 = 6 580 µm,
+    # against 6 400 + 2 % of 18 000 = 6 760 µm), so its excess is the largest although
+    # A1-A3 comes first in the order given.
+    refs = [
+        WellRef(well="A1", x_um=0.0, y_um=0.0),
+        WellRef(well="A2", x_um=9000.0, y_um=0.0),
+        WellRef(well="A3", x_um=78000.0, y_um=0.0),
+    ]
+    found = worst_pair_mismatch(
+        nominal, refs, radius_um=3200.0, scale_tolerance=SCALE_TOLERANCE
+    )
+    assert found is not None
+    assert (found.well_a, found.well_b) == ("A2", "A3")
+
+
+def test_a_ref_that_is_not_a_well_of_the_plate_is_a_value_error_and_names_are_normalised() -> (
+    None
+):
+    nominal = {"A1": (0.0, 0.0), "A2": (9000.0, 0.0)}
+    with pytest.raises(ValueError, match="B1"):
+        worst_pair_mismatch(
+            nominal,
+            [
+                WellRef(well="A1", x_um=0.0, y_um=0.0),
+                WellRef(well="b1", x_um=1.0, y_um=1.0),
+            ],
+            radius_um=3200.0,
+            scale_tolerance=SCALE_TOLERANCE,
+        )
+    found = worst_pair_mismatch(
+        nominal,
+        [
+            WellRef(well="a01", x_um=0.0, y_um=0.0),
+            WellRef(well="a2", x_um=90_000.0, y_um=0.0),
+        ],
+        radius_um=3200.0,
+        scale_tolerance=SCALE_TOLERANCE,
+    )
+    assert found is not None
+    assert (found.well_a, found.well_b) == ("A1", "A2")
+    with pytest.raises(ValueError, match="radius_um"):
+        worst_pair_mismatch(
+            nominal, [], radius_um=math.nan, scale_tolerance=SCALE_TOLERANCE
+        )
+
+
+# --- the names of the files a run writes (m3 §17.11 D4) --------------------------------
+
+
+def test_the_frame_names_of_a_well_are_found_walk_seen_and_lost() -> None:
+    # Written out from §17.8.3: a found wall's frame, up to seven frames of a walk that
+    # found none, and the frames that saw a wall and lost it, per side.
+    assert found_name("H12", "+X") == "H12_+X.tif"
+    assert walk_name("H12", "-Y", 7) == "H12_-Y_walk7.tif"
+    assert seen_name("A1", "+Y") == "A1_+Y_seen.tif"
+    assert lost_name("A1", "+Y") == "A1_+Y_lost.tif"
+    expected = {
+        f"H12_{side}{kind}.tif"
+        for side in ("+X", "+Y", "-X", "-Y")
+        for kind in ("", "_seen", "_lost", *(f"_walk{k}" for k in range(1, 8)))
+    }
+    names = frame_names("H12")
+    assert set(names) == expected
+    assert len(names) == len(expected) == 40
+    assert KEPT_WALK_FRAMES == 7

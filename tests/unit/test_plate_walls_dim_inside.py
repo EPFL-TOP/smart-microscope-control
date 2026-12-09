@@ -168,6 +168,38 @@ def test_a_float_frame_whose_two_levels_are_a_rounding_apart_is_refused_not_aver
     assert "its two parts cannot be told apart" in reason
 
 
+def _a_dip_before_the_plastic() -> npt.NDArray[np.uint16]:
+    # The inside at 1 000 counts to column 299, then two plateaus of 30 columns that do not
+    # reach the line's end: 145 counts (0.05 of the way from the plastic to the inside, under
+    # INSIDE_LEVEL) and 370 (0.3 of the way, over it, under the midpoint), then the plastic
+    # at 100 to the end. Written out from m3 §17.11.1.
+    frame = np.full((_HEIGHT, _WIDTH), _PLASTIC)
+    frame[:, :300] = 1_000.0
+    frame[:, 300:330] = 145.0
+    frame[:, 330:360] = 370.0
+    return frame.astype(np.uint16)
+
+
+def test_the_runs_stay_at_the_midpoint_and_not_at_the_inside_level() -> None:
+    """Pins §17.9.2's decision on the runs below the midpoint, not that the dip is the wall.
+
+    The runs of the plastic are read below the midpoint (550 counts here), where #409's
+    meniscus rule was measured, and not below ``INSIDE_LEVEL`` of the way (280): the
+    first dip, a run of 30 samples, reaches no end and would be skipped at 280, and the
+    plastic found behind it at column 359.5 where the midpoint's run starts at the dip.
+    The wall is then at 299.5, the dip's own edge. Moving a found wall by up to 19.5 µm
+    was the reason the runs were left alone (#837); this fails if they go back to the
+    split of the classes.
+    """
+    frame = _a_dip_before_the_plastic()
+
+    edge = find_wall(frame, outward_xy=(1.0, 0.0), matrix=_MATRIX)
+
+    assert edge is not None
+    assert edge.points_px.shape == (12, 2)
+    assert float(np.median(edge.points_px[:, 0])) == pytest.approx(299.5, abs=1.0)
+
+
 def _plastic_stripe_at_the_start() -> npt.NDArray[np.uint16]:
     # A plateau at 505 with plastic in columns 0-119, a rim of 560 and the wall:
     # every line starts on the plastic, whatever follows.

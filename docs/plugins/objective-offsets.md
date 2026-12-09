@@ -225,7 +225,7 @@ group is checked **before anything turns or moves**.
 | `the calibration in <path> is of <objective>, which is not in targets: …` / `<a> and <b> are both calibrations of <t>: give one per target` | One calibration per target, no more. |
 | `the camera calibration is not of this stand: …` | A calibration of another frame or an unusable matrix: run `camera-calibration` again at that objective. |
 | `the profile's offsets are measured from <R> ([objectives] reference), which this run does not measure: add <R> to targets, or clear the reference` | The profile's reference is neither the plate's objective nor a target. |
-| `search_um … is more than the well's radius …` / `up to <n> frames: …` / `<well>'s <side> wall would be looked for at … outside the stage's soft limits` | As in [`plate-walls`](plate-walls.md#what-each-refusal-means), per target. |
+| `search_um … is more than the well's radius …` / `up to <n> frames: …` / `<well>'s <side> wall would be looked for at (<x>, <y>) µm (the <far or near> end of its search of <s> µm, …), outside the stage's soft limits` | As in [`plate-walls`](plate-walls.md#what-each-refusal-means), per target: the soft limits are checked against the two ends of this tool's own search (`min(1000, the well's radius)` unless `search_um` is given), where the frame centred on a wall found near its end would lie. |
 
 The others come **after the turret has turned**, which stays where it is:
 

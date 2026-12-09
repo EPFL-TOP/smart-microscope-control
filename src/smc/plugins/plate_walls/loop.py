@@ -19,7 +19,8 @@ refusal that names the well; nothing moves to put something back (FM-88).
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
@@ -60,27 +61,35 @@ from smc.plugins.slots import (
     WellFit,
     WellRef,
 )
-from smc.run.files import write_atomically
+from smc.run.files import resolve_in_run, temporary_path, write_atomically
 
 __all__ = [
     "AUTOFOCUS_LEFT_OFF",
     "AUTOFOCUS_OFF_LINE",
     "KEPT_WALK_FRAMES",
+    "MAX_PATH",
     "NO_LIMITS_LINE",
+    "ON_WINDOWS",
     "SwitchOff",
     "WallWalk",
     "WellRefused",
     "Where",
     "check_calibration",
     "check_frame",
+    "check_frame_paths",
     "check_soft_limits",
     "check_walk_size",
     "checked_search",
+    "found_name",
+    "frame_names",
+    "lost_name",
     "measure_well",
     "move",
     "run_saying_autofocus_left_off",
+    "seen_name",
     "stage_bounds",
     "switch_off_autofocus",
+    "walk_name",
     "warn_left",
 ]
 
@@ -114,6 +123,12 @@ AUTOFOCUS_LEFT_OFF = (
 #: nearest to it. Seven is a 24-well plate's whole walk at the 10x on the
 #: Ti2-E, and bounds what is held (FM-74).
 KEPT_WALK_FRAMES = 7
+#: Windows' MAX_PATH, which counts the terminating NUL: a path of 260 characters is not
+#: one a write can make. The scan's, the cell focus's and the dataset's copies are not
+#: shared on purpose (m3 §17.11 D4). Module attributes, read at the call, so that a test
+#: sets them.
+MAX_PATH: int = 260
+ON_WINDOWS: bool = os.name == "nt"
 _T = TypeVar("_T")
 #: A frame the loop holds: its pixels, where the stage read when it was taken, the
 #: offset it was sent to (a target), and the focus drive's readback right after it
@@ -166,7 +181,8 @@ class WellRefused(PluginRunError):  # noqa: N818 (the name is fixed by m3 §33.4
     +X side``, ``wall lost on the -Y side``, ``walls do not make a circle``,
     ``measures 6900 µm across``, ``wall points off a circle``); only a tool that
     chooses its wells tells it from a refusal that ends the run: a move the layer
-    refused, a frame of another shape, a halt, a stop. It never leaves ``run``: the run
+    refused, a frame of another shape, a frame that is not finite, a halt, a stop. It
+    never leaves ``run``: the run
     document keeps an error as ``<Type>: <message>`` and the plate page prints it, so
     the tool catches it inside its loop, and what ends a run is a plain
     ``PluginRunError``.
@@ -595,9 +611,18 @@ def _read_z(walk: WallWalk, ctx: RunContext, where: str) -> float | None:
 def _snap(
     camera: Camera, ctx: RunContext, walk: WallWalk, where: str
 ) -> tuple[npt.NDArray[np.generic], float | None]:
-    """Settle, then one frame, which must be the calibration's shape (a binning or region change is a refusal), and the Z it was taken at.
+    """Settle, then one frame, which must be the calibration's shape (a binning or region change is a refusal) and, when it is a floating one, finite; and the Z it was taken at.
 
-    Z is read after the shape check, so that a refused frame costs no read, and
+    A floating frame with a pixel that is not a finite number ends the run with a
+    plain ``PluginRunError`` and never a ``WellRefused`` (m3 §17.11 D3): it is the
+    camera's, not the well's, so a tool that chooses its wells does not pass the well over
+    for another and go on with a camera that gives no numbers. Before this the walk
+    went on past a ``nan`` it could not tell from a frame with no wall (and a ``+inf``
+    gave an edge). An integer frame holds no such pixel and is not tested. Nothing is
+    written for a refused frame, as for one of another shape (m3 §17.8.3); the stage is
+    where the last move left it and the caller's WARNING says where.
+
+    Z is read after both checks, so that a refused frame costs no read, and
     never before the first frame: nothing here asks the drive anything until a
     frame exists to say it for.
     """
@@ -609,6 +634,16 @@ def _snap(
             f"the frame has shape {frame.shape}, the calibration {walk.shape}: "
             "check the camera's binning and region",
         )
+    if frame.dtype.kind == "f":
+        # Counted, never compared: a nan in a comparison is a RuntimeWarning (FM-131).
+        unusable = frame.size - int(np.count_nonzero(np.isfinite(frame)))
+        if unusable:
+            raise PluginRunError(
+                walk.stage,
+                f"the camera's frame for {where} has {unusable} of {frame.size} pixels "
+                f"that are not finite numbers (a {frame.dtype} frame): give the camera "
+                "a mode that returns numbers",
+            )
     return frame, _read_z(walk, ctx, where)
 
 
@@ -842,7 +877,7 @@ def _measure_side(
     file = _save(
         walk,
         frame,
-        f"{well}_{side}.tif",
+        found_name(well, side),
         {"well": well, "side": side, "x_um": at[0], "y_um": at[1], "z_um": z_um},
         save_errors,
     )
@@ -901,7 +936,7 @@ def _keep_walk(
             "z_um": z_um,
             "walk_offset_um": d,
         }
-        if _save(walk, frame, f"{well}_{side}_walk{k}.tif", meta, errors) is not None:
+        if _save(walk, frame, walk_name(well, side, k), meta, errors) is not None:
             written += 1
     if not errors:
         return (
@@ -933,8 +968,8 @@ def _keep_seen_and_lost(
     errors: list[str] = []
     saved: list[str] = []
     for name, (frame, at, d, z_um) in (
-        (f"{well}_{side}_seen.tif", seen),
-        (f"{well}_{side}_lost.tif", lost),
+        (seen_name(well, side), seen),
+        (lost_name(well, side), lost),
     ):
         meta = {
             "well": well,
@@ -949,8 +984,8 @@ def _keep_seen_and_lost(
     where = walk.folder_text
     if not errors:
         return (
-            f"; both are kept in {where}/ as {well}_{side}_seen.tif and "
-            f"{well}_{side}_lost.tif"
+            f"; both are kept in {where}/ as {seen_name(well, side)} and "
+            f"{lost_name(well, side)}"
         )
     if not saved:
         return f"; neither could be saved: {errors[0]}"
@@ -983,6 +1018,95 @@ def _save(
         save_errors.append(" ".join(f"{type(exc).__name__}: {why}".split()))
         return None
     return name
+
+
+def found_name(well: str, side: WallSide) -> str:
+    """The file of the frame centred on a side's wall: ``<well>_<side>.tif`` (m3 §17.8.3)."""
+    return f"{well}_{side}.tif"
+
+
+def walk_name(well: str, side: WallSide, k: int) -> str:
+    """The file of the ``k``-th frame of a walk that found no wall, ``k`` from 1: ``<well>_<side>_walk<k>.tif``."""
+    return f"{well}_{side}_walk{k}.tif"
+
+
+def seen_name(well: str, side: WallSide) -> str:
+    """The file of the frame that saw a wall that the frame centred on it then lost: ``<well>_<side>_seen.tif``."""
+    return f"{well}_{side}_seen.tif"
+
+
+def lost_name(well: str, side: WallSide) -> str:
+    """The file of the frame centred on a wall that it lost: ``<well>_<side>_lost.tif``."""
+    return f"{well}_{side}_lost.tif"
+
+
+def frame_names(well: str) -> tuple[str, ...]:
+    """Every file name a well can have in the run's folder: the four kinds, for each side, ``k`` in ``1..KEPT_WALK_FRAMES``.
+
+    The writes name their files with the same functions, so that ``check_frame_paths``
+    measures the names a run can write and cannot differ from them (FM-24's rule for
+    ``temporary_path``); a test reads the run's folder against this list.
+    """
+    names: list[str] = []
+    for side in SIDES:
+        names.append(found_name(well, side))
+        names.extend(walk_name(well, side, k) for k in range(1, KEPT_WALK_FRAMES + 1))
+        names.append(seen_name(well, side))
+        names.append(lost_name(well, side))
+    return tuple(names)
+
+
+def check_frame_paths(
+    stage: str, run_dir: Path, folder: str, wells: Iterable[str], remedy: str
+) -> None:
+    """On Windows, refuse a run whose longest frame path reaches ``MAX_PATH``, before anything moves (m3 §17.11 D4, FM-24).
+
+    The longest file a run writes is the temporary file of ``write_atomically``
+    (``temporary_path``, 18 characters more than the name) of the longest name of a well
+    that ``frame_names`` lists, which is a walk frame's (``H12_+X_walk7.tif``) and not the
+    found wall's. A write that fails today is a line in ``assumed`` that says what the OS
+    said, whatever its cause; a refusal here names the cause and costs nothing. ``folder``
+    is the run-relative folder the frames go in (``plate-walls/<token>``), ``wells`` the
+    wells the run can write, ``remedy`` the sentence that ends the text. A run that does
+    not save its frames does not call this, and a run off Windows has no such limit.
+
+    Raises:
+        PluginRunError: The longest path reaches ``MAX_PATH``, or the run folder cannot be
+            resolved (a share that dropped, FM-116). Raised outside the handler (FM-98).
+    """
+    if not ON_WINDOWS:
+        return
+    names = [name for well in wells for name in frame_names(well)]
+    if not names:
+        return
+    longest = max(names, key=len)
+    problem = ""
+    length = 0
+    try:
+        length = len(
+            str(temporary_path(resolve_in_run(run_dir, f"{folder}/{longest}")))
+        )
+    except (ValueError, OSError) as exc:
+        # `resolve_in_run` wraps the OS's refusal in a ValueError whose cause it is.
+        unreadable = exc if isinstance(exc, OSError) else exc.__cause__
+        if isinstance(unreadable, OSError):
+            problem = (
+                f"the run folder cannot be read ({unreadable.strerror or unreadable}): "
+                f"check the disk or the network share, then run {stage} again"
+            )
+        else:
+            problem = str(exc)
+        del unreadable
+    if problem:
+        # Raised outside the handler: nothing here keeps the OS's error (FM-98).
+        raise PluginRunError(stage, problem)
+    if length >= MAX_PATH:
+        raise PluginRunError(
+            stage,
+            f"a frame's path would reach {length} characters while it is written, and "
+            f"Windows takes {MAX_PATH - 1} at most unless long paths are enabled (not "
+            f"assumed): {remedy}",
+        )
 
 
 def warn_left(

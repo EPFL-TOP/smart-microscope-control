@@ -104,7 +104,9 @@ give calibration=<a run document whose camera-calibration was made with it in pl
 §18.6)`) or one of another objective or frame; a plate that `plate-walls` did not
 register (a plate registered by eye or fitted has positions nobody measured); a well the
 registration did not measure, one given twice, fewer than two; a walk that is too long
-or leaves the stage's soft limits.
+or whose search leaves the stage's soft limits at either end (the check's own search is
+1 000 µm unless `search_um` is given: the far end is the nominal wall's distance plus
+it, where the frame centred on a wall found near its end would lie).
 
 **The autofocus.** An engaged PFS is switched off once, before the first move, and read
 back off: a lock in one well follows its reference over the wall into the next. The

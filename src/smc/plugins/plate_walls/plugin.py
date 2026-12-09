@@ -7,7 +7,8 @@ estimate of each well smc chose (m3 §33): the candidates are the wells whose wh
 walk the soft limits allow, taken farthest first, and a well that loses its wall is
 passed over for another within ``spare_wells``. The two ways share every decision below;
 only a refusal that is *a well's* is ever passed over (a move the layer refused, a frame
-of another shape, a halt and a stop end the run), and the record says which wells were
+of another shape, a frame that is not finite, a halt and a stop end the run), and the
+record says which wells were
 chosen, which were passed over, and that their starting points are the holder's estimate
 and not a measurement (FM-217). The decisions that keep a registration from lying:
 
@@ -79,6 +80,7 @@ from smc.plugins.api import PluginParams, RunContext
 from smc.plugins.errors import PluginRunError
 from smc.plugins.plate_registration.algorithm import (
     MAX_ROTATION_DEG,
+    SCALE_TOLERANCE,
     calibrate,
     nominal_offsets,
 )
@@ -87,6 +89,7 @@ from smc.plugins.plate_walls.algorithm import (
     SIDES,
     STEP_FRACTION,
     walk_offsets_um,
+    worst_pair_mismatch,
 )
 from smc.plugins.plate_walls.choice import (
     MIN_WELLS,
@@ -109,6 +112,7 @@ from smc.plugins.plate_walls.loop import (
     Where,
     check_calibration,
     check_frame,
+    check_frame_paths,
     check_soft_limits,
     check_walk_size,
     checked_search,
@@ -296,14 +300,18 @@ class PlateWallsPlugin:
         Raises:
             PluginRunError: A dry run, square wells, references that are fewer
                 than two, more than six, off the plate, twice or beyond the
-                stage's travel (with no references: no holder in the profile, or
+                stage's travel or not the plate's distance apart (with no
+                references: no holder in the profile, or
                 fewer than two wells whose walk the soft limits allow), a
                 calibration that is not of this objective and
                 frame, a frame that is too small or holds a whole well, a walk
-                that is too long or leaves the soft limits, an engaged
+                that is too long or whose search leaves the soft limits at
+                either end, a run folder too long for Windows with
+                ``save_frames``, an engaged
                 autofocus that could not be switched off or still reads on
                 (nothing moved); or, the stage then where it was left: a wall
-                that is not found or was lost, a move the layer refused, a frame of another shape, a
+                that is not found or was lost, a move the layer refused, a frame of another
+                shape or one with a pixel that is not finite, a
                 well of another size or whose walls do not make a circle, a
                 well that the others do not put where it is, a rotation beyond
                 ``max_rotation_deg``.
@@ -345,7 +353,9 @@ class PlateWallsPlugin:
         # the wells from the holder's estimate (m3 §33), which needs the holder.
         choosing = not params.refs
         estimate = _holder_estimate(microscope, params) if choosing else None
-        refs = () if choosing else _checked_refs(params)
+        refs = (
+            () if choosing else _checked_refs(params, float(plate.well_size[0]) * 500.0)
+        )
 
         objective = turret.current() if turret is not None else None
         calibration = ctx.upstream("camera-calibration", CameraCalibration)
@@ -396,6 +406,17 @@ class PlateWallsPlugin:
         bound = min(n_wells, len(candidates))
 
         token = new_token()
+        if params.save_frames:
+            # The longest path of a frame this run can write, before anything moves (m3
+            # §17.11 D4, FM-24): the wells are the refs, or every candidate smc may try.
+            check_frame_paths(
+                _NAME,
+                ctx.run_dir,
+                f"plate-walls/{token}",
+                [ref.well for ref in refs] if refs else list(candidates),
+                "move the run document to a shorter folder, or give "
+                f"save_frames=false, then run {_NAME} again",
+            )
         walk = WallWalk(
             stage=_NAME,
             plate=params.plate,
@@ -666,8 +687,8 @@ def _measure_chosen(
     next well is the one ``next_well`` gives from the wells measured and passed over;
     each starts at its estimated centre, an absolute move from wherever the last one left
     the stage (nothing is put back, FM-88). **Only a ``WellRefused`` is passed over**: a
-    move the layer refused, a frame of another shape, a halt and a stop propagate and end
-    the run (FM-64). The handler keeps two strings and no exception (FM-98), and a well
+    move the layer refused, a frame of another shape, a frame that is not finite, a halt
+    and a stop propagate and end the run (FM-64). The handler keeps two strings and no exception (FM-98), and a well
     passed over is an INFO line, not a WARNING: it is the rule working.
 
     Raises:
@@ -756,13 +777,18 @@ def _one_line(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {lines[0] if lines else ''}".rstrip()
 
 
-def _checked_refs(params: PlateWallsParams) -> tuple[WellRef, ...]:
+def _checked_refs(params: PlateWallsParams, radius_um: float) -> tuple[WellRef, ...]:
     """The references with their names normalised, or the refusal; nothing has moved.
 
     A well that is not on the plate, a well given twice and a coordinate no
     stage reaches are each a refusal that names the well: a typo in a well's
     name or a unit slip would otherwise send the stage to look for a wall where
-    there is none (FM-32).
+    there is none (FM-32). Last, the wells are checked against each other: two
+    recorded positions whose distance is not the plate's for those two wells, beyond
+    what a well centred by eye allows, are a refusal that names the pair (m3 §17.11 D2).
+    That one is the only check of a typed position that needs no soft limits: a
+    position ten times too large is inside the bound of ±1 000 000 µm, and a stand that
+    names no limits would move for it. ``radius_um`` is the plate's well radius.
     """
     refs = params.refs
     if len(refs) < _MIN_WELLS:
@@ -794,6 +820,19 @@ def _checked_refs(params: PlateWallsParams) -> tuple[WellRef, ...]:
                 f"beyond ±{_MAX_CENTRE_UM:g} µm: is it in µm?",
             )
         checked.append(WellRef(well=name, x_um=ref.x_um, y_um=ref.y_um))
+    mismatch = worst_pair_mismatch(
+        wells, checked, radius_um=radius_um, scale_tolerance=SCALE_TOLERANCE
+    )
+    if mismatch is not None:
+        raise PluginRunError(
+            _NAME,
+            f"{mismatch.well_a} and {mismatch.well_b} were recorded "
+            f"{mismatch.recorded_um:.0f} µm apart and the {params.plate} plate's wells "
+            f"are {mismatch.nominal_um:.0f} µm apart; a well centred by eye lies within "
+            f"{radius_um:.0f} µm of its centre, so they may differ by "
+            f"{mismatch.bound_um:.0f} µm at most: are the positions in µm, and is each "
+            "recorded in the well it is named for?",
+        )
     return tuple(checked)
 
 
