@@ -97,7 +97,13 @@ from smc.hardware.errors import (
     SafetyRefusedError,
     TurnZNotRestoredError,
 )
-from smc.hardware.profile import MAX_Z_OFFSET_UM, TURN_Z_STEP_TOLERANCE_UM, TurnZStep
+from smc.hardware.offset_law import seed_offset
+from smc.hardware.profile import (
+    MAX_Z_OFFSET_UM,
+    TURN_Z_STEP_TOLERANCE_UM,
+    OffsetLaw,
+    TurnZStep,
+)
 from smc.hardware.roles import Role, device_type_name
 from smc.hardware.safety import (
     POLL_INTERVAL_S,
@@ -169,6 +175,7 @@ _MAX_SETTLE_S = 60.0
 #: The note a message carries when the lock wait is the default.
 _ASSUMED_TIMEOUT = " (assumed: the profile sets no [autofocus] lock_timeout_s)"
 _NO_FACTORS: Mapping[str, float] = MappingProxyType({})
+_NO_LAWS: Mapping[str, OffsetLaw] = MappingProxyType({})
 
 logger = logging.getLogger("smc.hardware.backends.mm")
 
@@ -919,6 +926,22 @@ class _EngageRefusedError(SafetyRefusedError):
         return (type(self), (self.detail, self.label))
 
 
+@dataclass(frozen=True)
+class _Seed:
+    """A first lock seeded from an offset law: what its INFO line says (m2 §12.14 D25).
+
+    ``offset`` is the offset read back after the seed's write (or found already
+    set at it): the engage check compares the offset it reads with it.
+    """
+
+    objective: str
+    offset: float
+    z_eye_um: float
+    target_um: float
+    below_um: float
+    measured: str
+
+
 class _EngageGuard:
     """The Z guard and the settle window around one engage (m2 §12.2 D2, D3).
 
@@ -993,6 +1016,9 @@ class _EngageGuard:
         #: The (objective, offset) it engages at, on a declared stand: what a
         #: trip forgets.
         self.seen: tuple[str | None, float] | None = None
+        #: The objective whose offset law seeded this first lock; ``None``: not
+        #: seeded (m2 §12.14 D25). A trip marks it (D24).
+        self.seeded_by: str | None = None
         #: Why Z tripped it, and the read that did; or why Z could not be read.
         self.why = ""
         self.tripped_z_um: float | None = None
@@ -1038,8 +1064,13 @@ class _EngageGuard:
         return z_um < self.z_start_um
 
     def what_happened(self) -> str:
-        """The first clause of the error (m2 §12.5, §12.10.5)."""
-        engaged = "engaged from the offset's floor" if self.first_lock else "engaged"
+        """The first clause of the error (m2 §12.5, §12.10.5, §12.14 D25)."""
+        if self.seeded_by is not None:
+            engaged = "engaged at the offset law's seed"
+        elif self.first_lock:
+            engaged = "engaged from the offset's floor"
+        else:
+            engaged = "engaged"
         if self.tripped_z_um is None:
             return f"Z could not be read while it {engaged} ({self.failure})"
         return (
@@ -1383,6 +1414,7 @@ class MMAutofocus:
         engage_drives_z_to_offset: bool = False,
         settle_s: float = 0.0,
         settle_tolerance_um: float = 0.5,
+        offset_laws: Mapping[str, OffsetLaw] = _NO_LAWS,
     ) -> None:
         if lock_timeout_s is not None:
             lock_timeout_s = _checked_lock_timeout(lock_timeout_s, "lock_timeout_s")
@@ -1449,6 +1481,17 @@ class MMAutofocus:
         #: stand only, and replaced whole at each change: one store, no lock
         #: (FM-70).
         self._seen: dict[str | None, frozenset[float]] = {}
+        #: Per objective label: the offset law a first lock there is seeded from
+        #: (m2 §12.14 D20); none: the floor's first lock, as before.
+        self._offset_laws = dict(offset_laws)
+        #: Per objective label: the last seed written and not yet read locked,
+        #: the *pending seed* (m2 §12.14 D24). An engage at it with the
+        #: autofocus off is a first lock again. Replaced whole, as ``_seen``
+        #: (FM-70); dropped by ``_record_seen`` once a lock is read at it.
+        self._seeds: dict[str | None, float] = {}
+        #: The objectives where a seeded first lock tripped its guard since this
+        #: was built: their first locks go from the floor (D24). Replaced whole.
+        self._seed_tripped: frozenset[str | None] = frozenset()
         #: Whether the last lock read could not read its offset or objective:
         #: ``state()`` makes that read for every frame of a live view, so the
         #: line is written when it starts to fail, not on every call (FM-178).
@@ -1532,6 +1575,13 @@ class MMAutofocus:
         known = seen.get(objective, frozenset())
         if offset not in known:
             self._seen = {**seen, objective: known | {offset}}
+        seeds = self._seeds
+        if objective in seeds and seeds[objective] == offset:
+            # A seed read locked is an offset seen like any other: an engage at
+            # it is no longer a first lock (m2 §12.14 D24).
+            self._seeds = {
+                key: value for key, value in seeds.items() if key != objective
+            }
 
     def _forget(self, objective: str | None, offset: float) -> None:
         """Drop ``offset`` from the seen offsets of ``objective``: it drove Z out of bounds."""
@@ -1678,6 +1728,18 @@ class MMAutofocus:
         not the floor was seen locked: one floor named planes 104 µm apart in
         two wells (§12.11 D9).
 
+        With an offset law for the objective in place (m2 §12.14), that first
+        lock is *seeded*: before the switch-on, with the autofocus off, the
+        offset is set to the one whose plane the law puts ``below_um`` under
+        the Z read now (Z by eye), which moves no Z, and the lock lands near
+        it instead of at the floor's plane. The band and ``R`` are the first
+        lock's. A seed not yet read locked (the *pending seed*) is a first
+        lock again at the next ``engage()``; a seeded lock whose guard trips
+        makes every later first lock at that objective go from the floor,
+        which is written first when the offset is still the pending seed. A
+        Z outside the law's range, or a seed outside the offset's soft
+        limits, takes the floor too, with a WARNING that says why.
+
         Raises:
             ValueError: ``timeout_s`` is not finite or not in (0, 600] s, or
                 not above ``settle_s``; nothing was sent.
@@ -1716,8 +1778,9 @@ class MMAutofocus:
 
         def run() -> bool:
             with self._ended_by_a_z_stop(description, suspended=False):
+                seeded = self._seed_first_lock(description)
                 return self._engage(
-                    description, limit_s, assumed, first_lock=True
+                    description, limit_s, assumed, first_lock=True, seeded=seeded
                 ).locked
 
         # Its own compound, so that the link and the check for a Z stop made
@@ -1732,6 +1795,7 @@ class MMAutofocus:
         *,
         z_held: float | None = None,
         first_lock: bool = False,
+        seeded: _Seed | None = None,
     ) -> _Lock:
         """``engage``'s action, also run nested by the relocks; how the wait ended.
 
@@ -1740,6 +1804,8 @@ class MMAutofocus:
         held Z before a relock's Z move, which widens the band. Only
         ``engage()`` passes ``first_lock``: a relock brings Z back to where
         PFS held it, so an unseen offset there is a lost lock (m2 §12.10 D4).
+        Only ``engage()`` passes ``seeded`` too: the relocks never seed (m2
+        §12.14 D22).
         """
         label = self._label
         switch_off_failures: list[Exception] = []
@@ -1789,7 +1855,9 @@ class MMAutofocus:
             nonlocal guard
             self._check_slot()  # in dry-run too
             # In dry-run too.
-            guard, send = self._check_engage(z_held, limit_s, first_lock=first_lock)
+            guard, send = self._check_engage(
+                z_held, limit_s, first_lock=first_lock, seeded=seeded
+            )
             return Step(
                 log=description,
                 send=send,
@@ -1903,6 +1971,7 @@ class MMAutofocus:
         *,
         seen: tuple[str | None, float] | None = None,
         open_side: Literal["below", "above"] | None = None,
+        seeded_by: str | None = None,
     ) -> _EngageGuard | None:
         """The engage's guard, or ``None`` when Z was not read: no drive, or no bound.
 
@@ -1929,10 +1998,16 @@ class MMAutofocus:
             ),
         )
         guard.seen = seen
+        guard.seeded_by = seeded_by
         return guard
 
     def _check_engage(
-        self, z_held: float | None, limit_s: float, *, first_lock: bool = False
+        self,
+        z_held: float | None,
+        limit_s: float,
+        *,
+        first_lock: bool = False,
+        seeded: _Seed | None = None,
     ) -> tuple[_EngageGuard | None, Callable[[], None]]:
         """Refuse an engage before the switch-on; its guard and its switch-on (m2 §12.4).
 
@@ -1965,6 +2040,13 @@ class MMAutofocus:
         The guard is built once, at the return that takes it: one-sided for a
         first lock, symmetric otherwise. The switch-on of a first lock first
         logs what Z may do.
+
+        ``seeded`` is the seed ``engage()`` just wrote, or found set, with the
+        autofocus off (m2 §12.14 D22): an offset that reads as it, with the same
+        objective, takes the first lock's branch as the floor does, everything
+        in it unchanged but the line before the switch-on and the guard's texts.
+        A pending seed found with the autofocus on comes with no ``seeded``: it
+        is refused, switched off first, as any unseen offset is.
         """
         label = self._label
         focus = self._focus()
@@ -1995,7 +2077,15 @@ class MMAutofocus:
         unit = self._unit_suffix()
         on: bool | None = None
         searching_at_the_floor = False
-        if first_lock and offset_limits is not None and offset <= offset_limits[0]:
+        is_seed = seeded is not None and (seeded.objective, seeded.offset) == (
+            objective,
+            offset,
+        )
+        if (
+            first_lock
+            and offset_limits is not None
+            and (offset <= offset_limits[0] or is_seed)
+        ):
             # At or below the floor, engage() is a first lock whether or not the
             # floor was seen locked (m2 §12.11 D9): one floor named planes 104 µm
             # apart in two wells (F11), and the floor is set at each new place.
@@ -2007,9 +2097,10 @@ class MMAutofocus:
                     propagate=offset in seen and not missing
                 )
             except Exception as exc:
+                at = "the offset law's seed" if is_seed else "the offset's floor"
                 raise _EngageRefusedError(
-                    f"its state could not be read ({_named(exc)}); at the offset's "
-                    f"floor ({offset:g}{unit}), whether it is off decides how far Z "
+                    f"its state could not be read ({_named(exc)}); at {at} "
+                    f"({offset:g}{unit}), whether it is off decides how far Z "
                     f"may move toward the sample (m2 §12.11 D9), so nothing was sent",
                     label=label,
                 ) from exc
@@ -2033,9 +2124,16 @@ class MMAutofocus:
                     limit_s,
                     seen=(objective, offset),
                     open_side="below" if direction == "decreasing" else "above",
+                    seeded_by=seeded.objective
+                    if seeded is not None and is_seed
+                    else None,
                 )
                 # The bound toward the sample: R if set, else E (m2 §12.11 D8).
                 bound_um = excursion if rise is None else rise
+                if seeded is not None and is_seed:
+                    return guard, functools.partial(
+                        self._send_on_for_a_seeded_first_lock, offset, bound_um, seeded
+                    )
                 return guard, functools.partial(
                     self._send_on_for_a_first_lock, offset, bound_um
                 )
@@ -2204,6 +2302,133 @@ class MMAutofocus:
         )
         self._send_on()
 
+    def _send_on_for_a_seeded_first_lock(
+        self, offset: float, bound_um: float, seed: _Seed
+    ) -> None:
+        """The switch-on of a seeded first lock, after its line in place of the floor's (m2 §12.14 D25).
+
+        The words for where the seed's plane lies follow the direction (m2
+        §12.12 D15): under Z by eye on a ``"decreasing"`` stand, over it on an
+        ``"increasing"`` one; both are away from the sample.
+        """
+        side = "under" if self._safety.z_away_from_sample == "decreasing" else "over"
+        logger.info(
+            "autofocus %s: a first lock seeded from the offset law of %r (%s): offset "
+            "%s%s for Z %.2f µm, %s µm %s Z %.2f µm; Z may move away from the sample, "
+            "and at most %s µm toward it",
+            self._label,
+            seed.objective,
+            seed.measured,
+            f"{offset:g}",
+            self._unit_suffix(),
+            seed.target_um,
+            f"{seed.below_um:g}",
+            side,
+            seed.z_eye_um,
+            f"{bound_um:g}",
+        )
+        self._send_on()
+
+    def _seed_first_lock(self, description: str) -> _Seed | None:
+        """Seed a first lock from the objective's offset law, before the engage check (m2 §12.14 D22).
+
+        Run by ``engage()`` only, inside its compound and under its lock, with
+        no lock of its own (FM-70). It does anything only where ``engage()``
+        would take a first lock: a declared stand that lacks nothing a first
+        lock needs, the autofocus off, and the offset at or below the floor or
+        at the pending seed. Otherwise it returns ``None`` and the engage check
+        decides as before; a read that fails here returns ``None`` too, and the
+        check reads again and decides (FM-19).
+
+        With a law for the objective in place and a seed (``seed_offset``), the
+        seed is written unless the offset already reads it: with the
+        autofocus off the write moves no Z (m2 §4.5), and D6 lets it through.
+        A factor whose sign contradicts the direction refuses first, with
+        nothing written (m2 §12.12 D12). In dry run the write sends nothing, so
+        nothing is recorded and the check takes the floor's first lock (D22).
+        With a law and no seed, a WARNING says why, and the pending seed, if
+        that is the offset, is replaced by the floor first (D24): the floor's
+        first lock is the one that needs no law. A write that fails is raised
+        with nothing switched on and nothing recorded (D26).
+
+        Z is read once here: PFS off, the write moves no Z, so the check's own
+        read is the same Z by eye (D23). A Z outside the soft limits seeds
+        nothing, so that the check's refusal comes with nothing written.
+        """
+        safety = self._safety
+        limits = safety.autofocus_offset_soft_limits
+        direction = safety.z_away_from_sample
+        # No law, no read: a stand without one reads and sends what it did before.
+        if not self._offset_laws or not self._declared:
+            return None
+        if limits is None or direction is None:
+            return None
+        focus = self._focus()
+        if focus is None or self._first_lock_missing(focus):
+            return None
+        try:
+            objective = self._objective_label()
+            law = None if objective is None else self._offset_laws.get(objective)
+            if objective is None or law is None:
+                return None
+            offset = self._read_offset()
+            pending = objective in self._seeds and self._seeds[objective] == offset
+            if not (offset <= limits[0] or pending) or self._read_engaged():
+                return None
+        except Exception as exc:
+            logger.debug(
+                "autofocus %s: a read before %s failed (%s); the engage check decides",
+                self._label,
+                description,
+                _named(exc),
+            )
+            return None
+        floor = limits[0]
+        z_eye = float(focus.position_um())
+        z_limits = safety.z_soft_limits_um
+        if z_limits is not None and not z_limits[0] <= z_eye <= z_limits[1]:
+            return None  # the check refuses it, with nothing written
+        if objective in self._seed_tripped:
+            why = (
+                "a seeded first lock at this objective tripped its guard since the "
+                "stand was opened"
+            )
+        else:
+            outcome = seed_offset(law, z_eye, away=direction, limits=limits)
+            seed = outcome.offset
+            if seed is not None:
+                self._check_the_factors_sign(objective, direction)
+                readback = (
+                    offset
+                    if seed == offset
+                    else self._set_offset(self._describe_move_to(seed), seed)
+                )
+                if self._executor.dry_run:
+                    return None
+                self._seeds = {**self._seeds, objective: readback}
+                return _Seed(
+                    objective=objective,
+                    offset=readback,
+                    z_eye_um=z_eye,
+                    target_um=outcome.target_um,
+                    below_um=law.below_um,
+                    measured=law.measured,
+                )
+            why = outcome.why
+        logger.warning(
+            "autofocus %s: the first lock is not seeded from the offset law of %r: %s; "
+            "it goes from the floor (%s%s), and Z drops to the floor's plane",
+            self._label,
+            objective,
+            why,
+            f"{floor:g}",
+            self._unit_suffix(),
+        )
+        if offset > floor:
+            # The pending seed: written while off, it moves no Z (D24).
+            self._set_offset(self._describe_move_to(floor), floor)
+        return None
+
     def _guard_ended(
         self, guard: _EngageGuard, switch_off_failures: list[Exception]
     ) -> NoReturn:
@@ -2217,6 +2442,11 @@ class MMAutofocus:
         label = self._label
         if guard.seen is not None:
             self._forget(*guard.seen)
+        if guard.seeded_by is not None and guard.tripped_z_um is not None:
+            # The law missed by more than the guard allows at this place: it
+            # would miss again at the next press, so that one goes from the
+            # floor (m2 §12.14 D24). A Z read that failed says nothing of the law.
+            self._seed_tripped = self._seed_tripped | {guard.seeded_by}
         what = guard.what_happened()
         if switch_off_failures:
             raise _LostLockError(
@@ -2244,6 +2474,26 @@ class MMAutofocus:
             f"The guard reads Z every {POLL_INTERVAL_S * 1000:g} ms: it stops {label} "
             f"once a jump is read, it does not prevent one"
         )
+        if guard.seeded_by is not None and guard.toward_sample:
+            # The seed's plane lay above Z by eye by more than R: the law's
+            # error here, not the operator's focus (m2 §12.14 D23, D25).
+            not_past = "not below" if guard.open_side == "below" else "not above"
+            rise = self._safety.first_lock_max_rise_um
+            bound = (
+                f"[safety] max_engage_excursion_um "
+                f"({self._safety.max_engage_excursion_um:g} µm)"
+                if rise is None
+                else f"[safety] first_lock_max_rise_um ({rise:g} µm)"
+            )
+            raise AutofocusExcursionError(
+                f"autofocus {label}: {what}; it was switched off. The seed's plane is "
+                f"{not_past} where Z started: the offset law of "
+                f"{guard.seeded_by!r} misses by more than {bound} here. Engage again: "
+                f"the next first lock at this objective goes from the floor (m2 "
+                f"§12.14 D24). {guards}",
+                guard.z_start_um,
+                z_um,
+            )
         if guard.first_lock and guard.toward_sample:
             # The floor's plane was not away from the sample (m2 §12.10.5): the
             # operator had not focused first, or here the floor's plane lies
@@ -2291,8 +2541,17 @@ class MMAutofocus:
         At the floor, raising it brings the plane closer (m2 §12.10.7). From an
         offset below the floor, raising the floor cannot help: the offset
         itself is the one to set (m2 §12.12 D14). The offset is the one the
-        guard engaged at; the floor is the profile's.
+        guard engaged at; the floor is the profile's. From a seed, neither: the
+        law is wrong at this place, and the next press goes from the floor (m2
+        §12.14 D24, D25).
         """
+        if guard.seeded_by is not None:
+            return (
+                f"The seed's plane lies past the Z soft limits, away from the sample: "
+                f"the offset law of {guard.seeded_by!r} is wrong here. Engage again: "
+                f"the next first lock at this objective goes from the floor (m2 "
+                f"§12.14 D24)"
+            )
         offset = None if guard.seen is None else guard.seen[1]
         limits = self._safety.autofocus_offset_soft_limits
         if offset is not None and limits is not None and offset < limits[0]:
