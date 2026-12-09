@@ -13,6 +13,7 @@ has it; the kept calibrations are measured first (a measurement that succeeds is
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -22,6 +23,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 
 if os.environ.get("SMC_REQUIRE_UI"):
@@ -29,6 +31,7 @@ if os.environ.get("SMC_REQUIRE_UI"):
 else:
     pytest.importorskip("panel")
 
+from smc.data.draw import Canvas
 from smc.hardware import Microscope
 from smc.hardware.capabilities import ObjectiveTurret
 from smc.hardware.profile import Profile
@@ -45,6 +48,7 @@ from smc.recipes.plate_to_nis import (
 from smc.run import RecipeEvent, RunDocument, StageStatus
 from smc.ui.controller import PlatePage
 from smc.ui.guide import RECIPE_DRY_RUN_END, SCAN_HALTED
+from smc.ui.plate_drawing import MapFlips
 from smc.ui.plate_page import plate_drawing
 from smc.ui.session import StandSession
 from smc.ui.tool import (
@@ -54,7 +58,8 @@ from smc.ui.tool import (
     LABEL_PLATE_ON,
     LABEL_TRY_AGAIN,
 )
-from smc.ui.tool_page import NO_WELLS_YET, ToolView
+from smc.ui.tool_page import FRAMES_VIEW, NO_WELLS_YET, WELL_VIEW, ToolView
+from smc.ui.well_mosaic import MOSAIC_MAX_PX, WellMosaics
 
 pytestmark = pytest.mark.demo
 
@@ -156,6 +161,9 @@ class Sample:
     marks: int
     framed: str | None
     title: str
+    #: The right half's view the radio said at the tick (m5 §30.11 D45): *Frames* until the map's
+    #: scan ends, *Well* from then on.
+    right: str = ""
 
 
 def _sample(view: ToolView) -> Sample:
@@ -175,6 +183,7 @@ def _sample(view: ToolView) -> Sample:
         marks=len(view.well_map.imaged_source.data["x"]),
         framed=view.well_map.framed_well,
         title=str(view.image_view.figure.title.text),
+        right=str(view.right_view.value),
     )
 
 
@@ -522,6 +531,12 @@ def test_the_tool_walks_the_recipe_with_four_presses_and_a_link_to_the_nis_list(
     assert not view.lock_button.visible
 
     # 4. The last answer: the scan, the cells, the route and the list, and the screen is done.
+    # The map's scan ended with the well on the right half, and it stays there until the
+    # operator chooses *Frames* or presses *Live* (m5 §30.11 D46): to watch the 40x scan's
+    # frames come, as the going screen's test below does for the map's, the operator chooses
+    # *Frames* (#927).
+    assert view.right_view.value == WELL_VIEW
+    view.right_view.value = FRAMES_VIEW
     samples: list[Sample] = []
     pace = ScanPace(monkeypatch)
     assert _press(view, samples, pace) == ["going", "done"]
@@ -866,3 +881,158 @@ def test_a_restart_at_the_focus_question_goes_on_to_the_dry_runs_end_with_the_we
     # which asks for the wells in other words, is no end).
     assert not [e for e in _events(again) if e.kind == "ended" and NO_WELLS in e.text]
     assert {e.how for e in _events(again) if e.kind == "ended"} == {"done"}
+
+
+def _data_point(
+    canvas: Canvas, flips: MapFlips, x_um: float, y_um: float
+) -> tuple[float, float]:
+    """Where a stage point is on the drawn well, in the view's data (the picture's pixels times the canvas's scale): a click there is a click on that point."""
+    scale = canvas.um_per_px
+    col = (x_um - canvas.x_min_um) / scale
+    row = (canvas.y_max_um - y_um) / scale
+    if flips.x:
+        col = canvas.width_px - col
+    if flips.y:
+        row = canvas.height_px - row
+    return col * scale, row * scale
+
+
+def test_the_maps_scan_ends_with_the_well_on_the_right_half(
+    make_page: Callable[..., PlatePage],
+) -> None:
+    # m5 §30.11 D37, D45 to D47 (#927): the map's 10x scan builds each well's mosaic as its
+    # frames arrive; the right half shows the frames until the scan ends, then the well once,
+    # sent 2000 px wide, with each well in the select; a click on a field opens its frame and
+    # *Back to the well* returns; and every well is a PNG recorded in the run document.
+    page = make_page()
+    view = ToolView(page)
+    view.tick()
+    _to_the_lock_at_the_ten(view)
+    samples: list[Sample] = []
+
+    assert _press(view, samples) == ["going", "focus"]
+
+    assert view.state is not None
+    assert view.state.ask == "focus-scan"
+    # While the scan counted fields the right half was the frames; the switch is the end's.
+    counted = [s for s in samples if s.done is not None]
+    last = max(s.done for s in counted if s.done is not None)
+    assert last >= 60
+    assert {s.right for s in counted if s.done is not None and s.done < last} == {
+        FRAMES_VIEW
+    }
+    assert view.right_view.visible
+    assert view.right_view.value == WELL_VIEW
+    mosaics = page.mosaics()
+    assert mosaics is not None
+    assert mosaics.ended() == "done"
+    assert set(mosaics.wells()) == {"B2", "B3"}
+    assert view.mosaic_well.visible
+    assert set(view.mosaic_well.options.values()) == {"B2", "B3"}
+    # The zoom's well when the scan ended: the second well the scan imaged (the zoom is on
+    # B3 and then B2, as the going screen's own test has it).
+    assert view.mosaic_well.value == "B2"
+    well_title = str(view.image_view.figure.title.text)
+    assert re.fullmatch(
+        r"B2: (\d+) of \1 fields; click a field to open its frame", well_title
+    ), well_title
+    sent = view.image_view.source.data["image"][0]
+    assert sent.dtype == np.uint8
+    assert sent.shape[1] == MOSAIC_MAX_PX
+    assert not view.mosaic_back.visible
+
+    # Each well is a PNG and a record of the run document, at the place D42 says.
+    doc = RunDocument.load(page.run_doc)
+    assert sorted(record.well for record in doc.mosaics) == ["B2", "B3"]
+    for record in doc.mosaics:
+        assert record.file.startswith("scan/")
+        assert record.file.endswith(f"/mosaic/{record.well}.png")
+        assert (page.run_doc.parent / record.file).is_file()
+        assert record.missing == ()
+        assert len(record.fields) == len(set(f.name for f in record.fields))
+
+    # A click on a field opens its frame whole, and *Back to the well* the well again.
+    record = next(r for r in doc.mosaics if r.well == "B2")
+    picture = mosaics.picture("B2")
+    assert picture is not None
+    field = record.fields[0]
+    x, y = _data_point(picture.canvas, view._flips(), field.x_um, field.y_um)
+    height, width = record.image_shape_px
+
+    view.on_mosaic_tap(x, y)
+
+    assert str(view.image_view.figure.title.text).startswith(
+        f"{field.name} at full resolution: {width} x {height} "
+    )
+    assert view.image_view.source.data["image"][0].shape == (height, width)
+    assert view.mosaic_back.visible
+    view.mosaic_back.clicks += 1
+    assert str(view.image_view.figure.title.text) == well_title
+    assert not view.mosaic_back.visible
+
+
+def test_after_a_stop_in_the_maps_scan_and_try_again_every_well_is_whole_and_recorded(
+    make_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §30.11 D48 (#927): a STOP *inside* the second well. The first well was finished, so
+    # it is recorded and its picture kept; the second is not recorded, since the checkpoint
+    # does not hold it and the resume scans it again. After *Resume* and *Try again* the scan
+    # ends done, the first well is the stopped run's own (its record is not written again),
+    # and the second is whole and recorded.
+    real_put = WellMosaics.put
+    pressed: dict[str, PlatePage] = {}
+    labels: list[str] = []
+
+    def stop_in_the_second_well(self: WellMosaics, shown: Any) -> None:
+        real_put(self, shown)
+        labels.append(str(shown.label))
+        page = pressed.get("page")
+        first = labels[0].split("_")[0]
+        in_the_second = [label for label in labels if label.split("_")[0] != first]
+        if page is not None and len(in_the_second) == 4:
+            del pressed["page"]
+            page.stop()
+
+    monkeypatch.setattr(WellMosaics, "put", stop_in_the_second_well)
+    page = make_page()
+    view = ToolView(page)
+    view.tick()
+    _to_the_lock_at_the_ten(view)
+    pressed["page"] = page
+
+    screens = _press(view)
+
+    assert "page" not in pressed  # the STOP was pressed, once
+    assert screens[-1] == "ended"
+    first = labels[0].split("_")[0]
+    stopped = RunDocument.load(page.run_doc)
+    assert stopped.stages["scan"].status is StageStatus.stopped
+    # Only the finished well is recorded; the one the stop interrupted is not.
+    assert [record.well for record in stopped.mosaics] == [first]
+    first_record = stopped.mosaics[0]
+    assert first_record.missing == ()
+
+    view.resume_button.clicks += 1
+    assert not page.status().halted
+    assert _press(view)[-1] == "focus"
+
+    assert view.state is not None
+    assert view.state.ask == "focus-scan"
+    done = RunDocument.load(page.run_doc)
+    assert sorted(record.well for record in done.mosaics) == ["B2", "B3"]
+    # The first well is the stopped run's own: read back, never written again.
+    assert next(r for r in done.mosaics if r.well == first) == first_record
+    mosaics = page.mosaics()
+    assert mosaics is not None
+    assert mosaics.ended() == "done"
+    for record in done.mosaics:
+        assert record.missing == ()
+        assert len(record.fields) == len(set(f.name for f in record.fields))
+        assert (page.run_doc.parent / record.file).is_file()
+        picture = mosaics.picture(record.well)
+        assert picture is not None
+        assert not picture.imaging
+        assert picture.placed == picture.planned == len(record.fields)
+    # The right half goes to the well once the resumed scan ends, as after a scan with no stop.
+    assert view.right_view.value == WELL_VIEW
+    assert set(view.mosaic_well.options.values()) == {"B2", "B3"}
