@@ -47,9 +47,8 @@ harm.
   each with ``_measure_here``, the measurement above. A dark or saturated frame, a probe
   that left the sample, a fit that does not hold on a stage that did move are the
   field's (``FieldRefused``); a stage that did not arrive, a fault, a stop and a soft
-  limit end the run, because no other field cures them (FM-222). The stage stays on the
-  field that calibrated and comes back to the start when none did, and only when the
-  search ended normally (FM-88). **A field the measurement accepted and labelled weak is
+  limit end the run, because no other field cures them (FM-222). The search ends where it
+  began, calibrated or not (m3 §32.11, D8), and only when it ended normally (FM-88). **A field the measurement accepted and labelled weak is
   passed over too** (m3 §32.10, #841): one only the second look read, one whose X and Y
   scales are more than 1 % apart, one whose return could not be checked, judged by
   ``weak_field`` on what ``_measure_here`` returned. ``_measure_here`` itself is not

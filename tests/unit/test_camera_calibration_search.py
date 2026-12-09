@@ -664,6 +664,7 @@ def test_the_dark_start_text_is_two_lines_inside_the_bounds() -> None:
         # are above (the 1.00 of a refusal that says "more than 1" read as no reason).
         (1.0049, "1.0049"),
         (1.00001, "1.000010"),
+        (1.0000001, "1.000000100"),
         # Two decimals are already above the bound: as they were.
         (1.063, "1.06"),
         (3.2, "3.20"),

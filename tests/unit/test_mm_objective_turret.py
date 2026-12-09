@@ -1969,14 +1969,33 @@ _STAYS_OFF = ", and the autofocus, switched off for the turn, stays off"
 
 
 def _the_lowering_is_refused(
-    which: str, monkeypatch: pytest.MonkeyPatch, *, engaged: bool
+    which: str,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    engaged: bool,
+    unreadable: bool = False,
 ) -> str:
-    """Turn to the 40x on ``_from(4195.0)`` with the autofocus ``engaged`` or not, break the lowering the way ``which`` says, and give the refusal's text."""
+    """Turn to the 40x on ``_from(4195.0)`` with the autofocus ``engaged`` or not, break the lowering the way ``which`` says, and give the refusal's text.
+
+    ``unreadable`` makes the autofocus's state answer nothing once, the read that
+    precedes the turn: it is counted as engaged and switched off all the same (FM-19).
+    """
     fake_clock(monkeypatch)
     with ti2(_lowering(), core=_from(4195.0)) as (core, microscope):
         if engaged:
             core.enableContinuousFocus(True)
         core.log.clear()
+        real_enabled = core.isContinuousFocusEnabled
+        unanswered = [False]
+
+        def no_answer_once() -> bool:
+            if not unanswered[0]:
+                unanswered[0] = True
+                raise RuntimeError("PFS: no answer")
+            return real_enabled()
+
+        if unreadable:
+            core.isContinuousFocusEnabled = no_answer_once  # type: ignore[method-assign]
         lowered = [False]
         real_set = core.setPosition
         drifting_reads: list[int] = []
@@ -2006,13 +2025,14 @@ def _the_lowering_is_refused(
                 microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
         finally:
             core.failing.clear()
-            for name in ("setPosition", "getPosition"):
+            for name in ("setPosition", "getPosition", "isContinuousFocusEnabled"):
                 core.__dict__.pop(name, None)
         # The turret did not turn, and the lock is gone for good where it was held.
         assert TURN_40 not in core.log
         assert core.getStateLabel("Nosepiece") == TEN
         assert core.isContinuousFocusEnabled() is False
         assert (OFF in core.log) is engaged
+        assert unanswered[0] is unreadable
         return str(refused.value)
 
 
@@ -2024,6 +2044,18 @@ def test_a_refusal_of_the_lowering_says_the_autofocus_stays_off_when_the_turn_sw
     # read it as "nothing changed" (m2 §15.10 D11). Each text is whole (FM-45).
     assert (
         _the_lowering_is_refused(which, monkeypatch, engaged=True)
+        == _REFUSALS[which] + _STAYS_OFF
+    )
+
+
+@pytest.mark.parametrize("which", list(_REFUSALS))
+def test_a_refusal_of_the_lowering_says_the_autofocus_stays_off_when_its_state_was_unreadable(
+    which: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An autofocus counted as engaged because its state could not be read is switched
+    # off, and the lock it may have held is as gone as when it was read engaged.
+    assert (
+        _the_lowering_is_refused(which, monkeypatch, engaged=True, unreadable=True)
         == _REFUSALS[which] + _STAYS_OFF
     )
 

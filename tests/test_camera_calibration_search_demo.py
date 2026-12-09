@@ -42,6 +42,7 @@ from smc.plugins.camera_calibration.plugin import (
     FieldRefused,
 )
 from smc.plugins.camera_calibration.search import (
+    PROBE_CAP_LINE,
     dark_start_reason,
     probe_too_long,
     scale_gap_pct,
@@ -1753,6 +1754,35 @@ def test_a_derived_step_over_the_probe_bound_is_sent_capped(
         pytest.approx((500.0, 0.0), abs=0.05),
         pytest.approx((0.0, 500.0), abs=0.05),
     ]
+
+
+def test_a_capped_probe_is_labelled_assumed_in_the_calibration_it_kept(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    # FM-267: the cap is an assumed bound and the record says so, in place of the plain
+    # run's line for the largest probe, never with it. A 24-well plate, whose reach holds
+    # the 4x's frame, with a textured sample at 6 µm a pixel (a quarter of the smaller
+    # side is 576 µm).
+    microscope = _stand(
+        demo_microscope_with_sample, texture_std=40.0, pixel_size_um=6.0
+    )
+    stage = _stage(microscope)
+
+    result = _result(
+        _run(
+            microscope,
+            tmp_path / "run.json",
+            search_well="A1",
+            search_plate="greiner-24-well",
+        )
+    )
+
+    assert stage.targets[:2] == [
+        pytest.approx((500.0, 0.0), abs=0.05),
+        pytest.approx((0.0, 500.0), abs=0.05),
+    ]
+    assert result.assumed.count(PROBE_CAP_LINE) == 1
+    assert not [line for line in result.assumed if "2000" in line]
 
 
 def test_a_first_field_with_no_light_ends_the_search_before_any_move_and_says_the_light(
