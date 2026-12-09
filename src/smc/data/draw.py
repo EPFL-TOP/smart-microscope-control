@@ -539,7 +539,8 @@ class Stop:
 
     ``rank`` is the stop's place among the well's stops by the record's ``order``,
     never parsed from ``name``: it is the ``k + 1`` of ``<well>_r<k:03d>``, so "stop 3"
-    on a picture is the ``E8_r002`` that the NIS list names. ``order`` is the route's
+    on a picture is the ``E8_r002`` that the NIS list's names end with
+    (``xy<NNN>_E8_r002``, #919). ``order`` is the route's
     own, plate-wide (the second well's first stop is not 0).
     """
 

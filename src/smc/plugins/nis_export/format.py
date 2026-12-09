@@ -28,7 +28,8 @@ with it:
 differently: more than 100 000 points (the numbering has five digits), a value that is not
 a finite number, and a name with a character XML 1.0 cannot hold (below U+0020, a lone
 surrogate, U+FFFE, U+FFFF). A lone surrogate is refused, not replaced (FM-05): route names
-are ``<well>_r<k>`` in ASCII, so meeting one means the record was edited.
+are ``<well>_r<k>`` in ASCII (written as ``xy<NNN>_<well>_r<k>``, #919), so meeting one
+means the record was edited.
 
 ``decode`` exists for the round trip and the tests. It is strict, so that a list that
 differs from the sample's structure fails with the element that differs, and it is

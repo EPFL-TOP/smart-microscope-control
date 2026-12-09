@@ -10,6 +10,10 @@ program says that the two agree:
   and direction is not measured, so there is no sign flip and no offset here, and the
   result says so in ``assumed`` (unknown beats guessed). The owner compares one stop with
   ``smc stage`` at the stand (#198).
+* **A point's name is the list's, not the route's.** ``xy<NNN>_<route name>``, ``NNN`` the
+  1-based position in the list: the route's ``k`` restarts in every well, and NIS-Elements
+  names the file it splits per position after this name, so two wells gave two files of one
+  name (#919). ``route`` and its records keep their names; the report and the plate page too.
 * **Z follows what the scan knew.** Every stop with a Z and an offset gives
   ``pfs-offset``; every stop with a Z, ``z``; otherwise ``none``. One flag covers the whole
   list, so a single stop without a Z (a well whose frames were all ``unlocked``, FM-154)
@@ -121,7 +125,11 @@ class NisExportPlugin:
         stops = route.positions
         _require_numbered(stops)
         mode = _z_mode(stops)
-        positions = [_nis_position(stop, mode) for stop in stops]
+        names = _point_names(stops)
+        positions = [
+            _nis_position(name, stop, mode)
+            for name, stop in zip(names, stops, strict=True)
+        ]
 
         problem = ""
         data = b""
@@ -180,9 +188,28 @@ def _z_mode(stops: Sequence[RoutePosition]) -> Literal["z", "pfs-offset", "none"
     return "none"
 
 
-def _nis_position(stop: RoutePosition, mode: str) -> NisPosition:
+def _point_names(stops: Sequence[RoutePosition]) -> tuple[str, ...]:
+    """The name each point is written under: ``xy<NNN>_<route name>``, ``NNN`` its place in the list.
+
+    NIS-Elements splits an acquisition into one file per position and names each after its
+    ``strName``. A route's ``k`` starts again at 0 in every well (``B2_r004`` and ``C2_r004``),
+    so the route's names alone made two files of one name and one loader's cell ID for two
+    fields (HSClass002, #919). The list is what numbers its positions across the wells, and this
+    plugin defines the list, so the number is written here: the 1-based position, which is
+    NIS-Elements' own XY index, zero-padded to ``max(3, len(str(n)))`` digits so that the names
+    sort in list order up to the 100 000 positions the format allows. The route's name stays
+    inside it, so the well and the stop still lead back to the report; ``route`` is not touched.
+    """
+    width = max(3, len(str(len(stops))))
+    return tuple(
+        f"xy{position:0{width}d}_{stop.name}"
+        for position, stop in enumerate(stops, start=1)
+    )
+
+
+def _nis_position(name: str, stop: RoutePosition, mode: str) -> NisPosition:
     return NisPosition(
-        name=stop.name,
+        name=name,
         x_um=stop.x_um,
         y_um=stop.y_um,
         z_um=stop.z_um if mode != "none" else None,

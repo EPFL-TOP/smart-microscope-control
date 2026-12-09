@@ -191,12 +191,13 @@ def test_nis_export_through_the_runner_writes_the_route_in_order(
     assert _stored(tmp_path) == first
     data = (tmp_path / name).read_bytes()
     assert data.startswith(b"\xff\xfe")  # the file NIS reads: UTF-16 with a BOM
-    # Names, X and Y in the route's order: the seed's own values.
+    # Names, X and Y in the route's order: the seed's own values. A name is the list's
+    # position, then the route's name (#919).
     points = decode(data)
     assert [(p.name, p.x_um, p.y_um) for p in points] == [
-        ("A1_r000", -11613.300000000001, 4822.5),
-        ("A1_r001", -8271.25, 5612.6),
-        ("B2_r000", 12000.75, -9500.125),
+        ("xy001_A1_r000", -11613.300000000001, 4822.5),
+        ("xy002_A1_r001", -8271.25, 5612.6),
+        ("xy003_B2_r000", 12000.75, -9500.125),
     ]
     before = data
 
@@ -206,6 +207,44 @@ def test_nis_export_through_the_runner_writes_the_route_in_order(
     assert _result(second).file != name
     assert (tmp_path / name).read_bytes() == before
     assert len(list((tmp_path / "nis-export").glob("*.xml"))) == 2
+
+
+def test_a_run_with_two_wells_gives_one_list_of_unique_names_that_sort_in_acquisition_order(
+    demo_microscope: Microscope, tmp_path: Path
+) -> None:
+    """HSClass002 (#919): ``route`` restarts ``k`` in every well, so both wells had an ``r004``."""
+    stops = tuple(
+        _stop(
+            order,
+            f"{well}_r{k:03d}",
+            1000.5 + order,
+            2000.5 + order,
+            4089.5 + order,
+            9370.5 + order,
+        )
+        for order, (well, k) in enumerate(
+            [("B2", 0), ("B2", 1), ("B2", 2), ("C2", 0), ("C2", 1), ("C2", 2)]
+        )
+    )
+    # The route's own names repeat across the wells: that is the collision.
+    assert len({stop.name.split("_")[1] for stop in stops}) == 3
+    _seed(tmp_path, stops)
+
+    record = _run(demo_microscope, tmp_path)
+
+    names = [p.name for p in _points_of(tmp_path, record)]
+    assert names == [
+        "xy001_B2_r000",
+        "xy002_B2_r001",
+        "xy003_B2_r002",
+        "xy004_C2_r000",
+        "xy005_C2_r001",
+        "xy006_C2_r002",
+    ]
+    assert len(set(names)) == 6
+    assert names == sorted(names)
+    # What the loader downstream keys on, the position number, is unique and the list's own.
+    assert [int(name[2:].split("_")[0]) for name in names] == [1, 2, 3, 4, 5, 6]
 
 
 def test_stops_that_all_have_z_and_an_offset_are_exported_in_pfs_offset_mode(
@@ -468,9 +507,11 @@ def test_a_name_the_list_cannot_carry_is_refused_naming_the_route(
 
     refused = _refused(demo_microscope, tmp_path)
 
+    # The message names the position and the name the list would have held: the route's
+    # name is inside it, after the list's index (#919).
     assert refused.reason == (
-        f"position 1: name {name!r} holds {chr(0x01)!r}, which the list cannot "
-        f"carry; run route again"
+        f"position 1: name {'xy002_' + name!r} holds {chr(0x01)!r}, which the list "
+        f"cannot carry; run route again"
     )
 
 
@@ -504,9 +545,9 @@ def test_out_writes_there_and_records_its_absolute_posix_path(
     assert _result(record).file == out.resolve().as_posix()
     assert _result(record).positions == 3
     assert [p.name for p in decode(out.read_bytes())] == [
-        "A1_r000",
-        "A1_r001",
-        "B2_r000",
+        "xy001_A1_r000",
+        "xy002_A1_r001",
+        "xy003_B2_r000",
     ]
     assert not (tmp_path / "nis-export").exists()
 

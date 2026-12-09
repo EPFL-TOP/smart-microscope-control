@@ -982,11 +982,17 @@ def test_nis_export_exports_a_route_from_a_selector_unchanged(
     assert record.result is not None
     exported = NisExportResult.model_validate(record.result)
     points = decode((tmp_path / exported.file).read_bytes())
-    # The positions in `order`, by name and place; the file holds no score.
+    # The positions in `order`, by name and place; the file holds no score. A name is the
+    # list's position, then the route's name (#919).
     assert [(p.name, p.x_um, p.y_um) for p in points] == [
-        (s.name, s.x_um, s.y_um) for s in route.positions
+        (f"xy{place:03d}_{s.name}", s.x_um, s.y_um)
+        for place, s in enumerate(route.positions, start=1)
     ]
-    assert [p.name for p in points] == ["A2_r000", "A1_r000", "A1_r001"]
+    assert [p.name for p in points] == [
+        "xy001_A2_r000",
+        "xy002_A1_r000",
+        "xy003_A1_r001",
+    ]
     # NIS-Elements' list is UTF-16.
     text = (tmp_path / exported.file).read_bytes().decode("utf-16")
     assert "score" not in text

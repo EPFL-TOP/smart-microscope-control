@@ -219,7 +219,9 @@ def test_a_selector_chosen_on_the_page_gives_scored_stops_that_the_map_the_repor
         assert exported.positions == len(stops)
         written = tmp_path / exported.file
         points: Any = decode(written.read_bytes())
-        assert [point.name for point in points] == [stop.name for stop in stops]
+        assert [point.name for point in points] == [
+            f"xy{place:03d}_{stop.name}" for place, stop in enumerate(stops, start=1)
+        ]
         text = written.read_bytes().decode("utf-16")
         assert "score" not in text
         assert "cells_in_field" not in text
