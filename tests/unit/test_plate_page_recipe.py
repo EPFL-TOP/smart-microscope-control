@@ -548,8 +548,8 @@ def test_the_recipe_runs_to_its_end_and_says_its_minutes_and_operator_actions(
     # A click on a recipe that is done says so and writes nothing.
     before = run_doc.read_bytes()
     assert _click(page) == (
-        "Run the recipe: done: the list for NIS-Elements; a new plate needs a new run "
-        "document"
+        "Run the recipe: done: the list for NIS-Elements; start a new plate on the "
+        "operator's tool"
     )
     assert run_doc.read_bytes() == before
 
@@ -1602,8 +1602,8 @@ def test_a_well_the_map_scan_left_out_is_named_on_the_recipes_last_line(
     )
     # A click after the end says it again: the list is the same list.
     assert _click(page, _probe(lambda f: None)) == (
-        f"Run the recipe: done: the list for NIS-Elements; {left}; a new plate needs a "
-        "new run document"
+        f"Run the recipe: done: the list for NIS-Elements; {left}; start a new plate "
+        "on the operator's tool"
     )
 
 
