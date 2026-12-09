@@ -11827,7 +11827,9 @@ On `main` `59e3d35`, read in the code and measured with the main `.venv` (Panel 
   skill's Chrome note). The tool's states are #859's: `tool-closed`, `tool-wells` (B5 and C5 clicked),
   `tool-focus` (Live on at `focus-register`) and `tool-dry-end` (the dry run's end after `map`) at 1280 × 800,
   and `tool-closed-short` at 1280 × 620. #888 adds two before them, `tool-focus-enlarged` and
-  `tool-going-scan`, on a server that is not in dry run (§30.8 D22).
+  `tool-going-scan`, on a server that is not in dry run (§30.8 D22). The states are `ui_snap.STATE_NAMES`; this
+  record does not repeat their count (it drifted: nineteen when #888 was built, twenty-five once #859, #909 and
+  #911 had added theirs, §30.9 D27).
 - **D12. The stand's failures of session 8 do not hold the build** (the owner, 2026-12-08). #838, #839, #840
   and #829 live in the plugins, the hardware layer and the recipe; the page is built and tested on the demo
   stand now. The tool's first walk at the Ti2-E (#733's second round) waits for those the owner decides to
@@ -12098,7 +12100,9 @@ stage's `Velocity` at 100000 as `tests/test_tool_demo.py` has it, unless said.
   camera pixel (the canvas's inner width over the x range's width in the sent frame's pixels) before and
   after two new frames (the zoom kept or not); for `tool-going-scan`, the note, the image's title and the
   zoom map's ranges. A wait has its own bound, `TOOL_SCAN_TIMEOUT_S = 240` (the map step took 64 s at the
-  demo's speed). On `demo` both are "not reached" (no sample to register from). Nineteen states in all.
+  demo's speed). On `demo` both are "not reached" (no sample to register from). Nineteen states in all when
+  #888 was built; the count is `len(ui_snap.STATE_NAMES)` (twenty-five after #859, #909 and #911, §30.9 D27) and
+  is not repeated here.
 
 #### 30.8.3 Interface
 
@@ -12179,7 +12183,7 @@ the large map is named `smc-tool-big-map`; `image_stop_button`; the constants `P
 
 `docs/ui/tool.md`: the two halves, the frames during the scan, *Enlarge* and the wheel for the focus, and the
 recipe's version 5 (the focus at the map objective before the registration). `.claude/skills/ui-check/SKILL.md`:
-nineteen states. Failure modes: FM-145 (the tick: `well_under` once, the marks only on a change), FM-151 (per
+the states of `ui_snap.STATE_NAMES` (nineteen then). Failure modes: FM-145 (the tick: `well_under` once, the marks only on a change), FM-151 (per
 view: the frame seen, the marks drawn, the well framed), FM-171 and FM-174 (each figure one root, the image's
 classes changed under the lock, nothing re-parented), FM-140 (no marks past `MAP_FIELDS_UP_TO`), FM-146 and
 FM-169 (the image's STOP is `page.stop()`, a tab closed ends nothing).
@@ -12233,3 +12237,147 @@ fixes the follow-ups; nothing else of §30.8 changes.
   measured on macOS in headless Chromium: the stand PC's fonts may give other line heights, which only the owner's walk
   there, or `/ui-check` run on it (read `tool-focus-short`), tells. The owner's walk may change them, and `FRAME_BELOW_PX`, `PLATE_MAP_PX`, `WELL_MAP_PX` and `LEFT_ABOVE_MAPS_PX` are the
   constants to change.
+
+### 30.10 After the first build: a stand held before the recipe, a restart, a profile with no recipe (#892)
+
+Fixed by #892's plan (design session, 2026-12-09). The build of #782 (PR #872) and its review left five items; none
+stopped the owner's walk of session 9 (#884). This section measures them and fixes each; nothing else of §30
+changes. The service's restart that serves the first plate's document, not the newest, needs the owner's choice and
+is #920.
+
+#### 30.10.1 What was measured (2026-12-09, `main` `28aa08d`, the worktree's `.venv`, Panel 1.10.0)
+
+- **A stand held by the bench's *Connect* and a fresh run document** (`demo-sample`, dry run): the tool draws `plate`
+  at step `stand` with *The plate is on: go on*, the lead *Choose the plate and click the wells to scan.* and
+  `status().recipe` `None`. Press 1 (one well tapped) ends on `plate`, `plate-on`, ask `plate-on`; the next press
+  would answer it. Calling #858's `_post_the_question` from that press would change nothing, since the press already
+  runs the recipe's own *Run*, whose first stop is the question: what is wrong is what the button **says**.
+- **A restart at the `focus-map` question** (a page rebuilt over the same run document): the plate is `96-well`, the
+  profile's `[sample]` (not the document's), the selection is `()`, the screen is `focus` with the question's words
+  from the stamp (`Focus on the cells in B2 ...`); the press connects, the next goes on, and `register` ends with
+  `Registration: click the wells to scan on the map` and only *Try again*. The run document holds neither the plate
+  nor the wells until `scan-plan` has run: the page restores the wells from `scan-plan`'s `wells` pair and the plate
+  from the registration, else the profile's sample, else the placeholder.
+- **A restart in the middle of a step** (last stamp `started`) with Live started on the bench: `going`, no button,
+  `running` `live`, `status().recipe` `None`. The recipe's worker is inferred from the activity's name
+  (`_the_worker_is_mid_recipe`), which the worker's actions and the expert's tools share.
+- **The tick that runs the recipe for a press that waited for Live**, in a process whose earlier press left a recipe
+  line: `_report_a_refusal` reads the status the tick began with. With a worker that refuses and has ended before
+  `run_recipe` returns, the warning line says the **earlier** line and the press is forgotten, so the refusal's own
+  words are never said. The review of #872 called it cosmetic; the words shown are wrong.
+- **The bench with a run document it cannot read** (the file holds `{ not json`): `refresh` draws an empty view and
+  puts `run document: <path>: is not valid JSON ...` in its problems. Once the file is readable again a tick does not
+  read it (FM-145): the line and the empty view stay until a shared state changes (a click on a well, the end of a
+  run). It says so, and it does not heal.
+- **A profile with no `[recipe]`** (the demo's, `nikon-tie`, `zeiss-observer7`): the first press connects and the
+  `stand` step ends `failed` with `the profile names no [recipe] objectives: an expert adds map_objective and
+  scan_objective` and *Try again*, which fails the same way: the profile does not change while the service runs.
+
+#### 30.10.2 Decisions
+
+- **D29. A stand held before the recipe says *Begin*.** `tool_state` gives `LABEL_BEGIN` (`Begin`), not `LABEL_PLATE_ON`,
+  when the screen is `plate`, the stand is held, no question waits (`ask` is `None`) and the timeline holds no stamp;
+  the lead is `BEGIN_FIRST`. The press calls `ToolView._post_the_question`, #858's helper and the one place that
+  posts a question, and answers nothing: the operator reads the turns the question names first (FM-14). It checks
+  nothing of the plate and the wells: the question asks for them, and *The plate is on: go on* checks them. It is
+  not a tick's work: a tick that posted would stamp a run document with no press, the expert's bench session
+  included, whenever a tool tab is open beside it (FM-145, FM-146). A closed stand's first press stays *Connect the
+  stand*, and after *Start a new plate* the question is posted already (D10). Amends D4's `plate` row and D5.
+- **D30. `going` is inferred only for a process that ran the recipe.** `tool_state(..., recipe_pressed=True)`; the
+  view passes `status.recipe is not None` (`StandStatus.recipe` is `None` until the process's first *Run the
+  recipe* and after a new plate), and `_the_worker_is_mid_recipe` answers `False` when it is `False`. A process
+  that never ran the recipe has no worker: an activity that goes is the operator's (Live, a bench tool), the screen
+  is the one the stamps draw (`ended` after a step that began) and the button is blocked by `<activity> is running`.
+  After the process's first press nothing changes. An activity's name is shared by the worker's actions and the
+  expert's tools, so it is no evidence of the worker (FM-321).
+- **D31. A refusal's line is read at the next tick.** `_follow_live` says whether it ran the recipe and `tick` does
+  not call `_report_a_refusal` in that tick: its status is from before the run. The press stays recorded, and the
+  next tick, with a fresh status, says the recipe's line once.
+- **D32. A profile with no `[recipe]` ends on a screen with no button.** `tool_state(..., recipe_named=True)`; the
+  view passes `profile.recipe.map_label is not None`. On `ended` at step `stand`, with `recipe_named` `False`, there
+  is no button (`label` `None`): *Try again* would fail the same way. The lead is `PROFILE_INCOMPLETE`, the outcome
+  keeps the recipe's own words (`NO_RECIPE_OBJECTIVES`, one source for them) and the bench link stays. The first
+  press still connects the stand; no other `ended` step loses its button.
+- **D33. A restart keeps the plate and the wells in the run document.** The worker stamps them on the `answered`
+  event: `RecipeEvent.plate` and `RecipeEvent.wells`, from the page's `recipe_view` (the plate once chosen, the
+  selection) at the click, on an `answered` event only and left out of the file when empty, so that every other event
+  and every document written before this change are byte-identical. The other way the issue allowed, the map on the
+  `focus` and `ended` screens, is not chosen: the document holds the wells nowhere before `scan-plan` ran (measured),
+  so a map drawn from it shows none, and a map the operator may tap after the plate was confirmed changes the wells
+  that the registration, the map and the scan read after the turns were confirmed (D4: no control of a step not
+  reached). `SCHEMA_VERSION` stays 1 (§28.2 D10's rule): an older smc refuses a timeline that holds the fields
+  (`extra="forbid"`, FM-107), as it refuses any timeline.
+- **D34. The page reads them at its start.** `_read_document(keep_plate=False)`: the plate is, in order, the
+  registered plate's (as before), the latest answer's (it counts as chosen), the profile's `[sample]`, the
+  placeholder; the wells are `scan-plan`'s (as before), else the latest answer's when its plate is the page's and
+  each name is a well of it (else none and one log line, as for `scan-plan`'s). A new plate (`keep_plate=True`)
+  reads none of it: its document is empty.
+- **D35. The bench heals a run document it could not read.** `PlateView.unreadable: str | None = None` is the reason
+  the view's read gave; the bench keeps it from each `refresh`, and its `tick` reads the run document (not the view)
+  while it is set, and calls `refresh()` when the document reads. Nothing else of the tick reads a file (FM-145).
+- **D36. The tests' toy recipes say the recipe's words.** `ASK` and `ASK_WELL` of `test_plate_page_recipe.py` are
+  built from `ASK_PLATE_ON` and `ASK_FOCUS_LEFT_OUT`, not copies that said *then press Run the recipe* after the
+  recipe's asks changed (D6).
+
+#### 30.10.3 Interface
+
+```python
+# smc/ui/tool.py
+LABEL_BEGIN: Final = "Begin"
+
+
+def tool_state(
+    recipe: Recipe,
+    timeline: RecipeTimeline | None,
+    *,
+    connected: bool,
+    dry_run: bool,
+    running: str | None,
+    recipe_pressed: bool = True,  # status.recipe is not None (D30)
+    recipe_named: bool = True,  # the profile names [recipe] objectives (D32)
+) -> ToolState: ...
+
+
+# smc/run/document.py
+class RecipeEvent(BaseModel):
+    ...
+    plate: str | None = None  # an "answered" event only (D33)
+    wells: tuple[str, ...] = ()  # needs plate; left out of the file when empty
+
+
+# smc/ui/controller.py
+@dataclass(frozen=True)
+class PlateView:
+    ...
+    unreadable: str | None = None  # why the run document could not be read (D35)
+```
+
+`smc/ui/tool_page.py`: `BEGIN_FIRST` and `PROFILE_INCOMPLETE` (the lead's two new lines); `ToolView._follow_live` returns
+a `bool`. `StandSession._recipe_event` takes `plate` and `wells` (the worker passes them for an answer, from
+`self._activity_page.recipe_view`).
+
+#### 30.10.4 Tests
+
+`tests/unit/test_tool_state.py` (the label, the two keywords), `tests/unit/test_tool_page.py` (the press, the lead, the
+refusal's line, the ended screen with no button), `tests/unit/test_run_document.py` (the event's fields),
+`tests/unit/test_plate_page_recipe.py` (the answer carries the choice; the toy asks),
+`tests/unit/test_plate_page_restart.py` (new: the page after a restart),
+`tests/unit/test_plate_page_unreadable_view.py` (new: the bench's D35), and `tests/test_tool_demo.py` (a restart at
+`focus-map` on `demo-sample` reaches the dry run's end with no `click the wells`).
+
+#### 30.10.5 Docs and failure modes
+
+`docs/ui/tool.md` (the table's *Begin*, the paragraph on a restart, what the profile needs), `docs/ui/service.md`
+(the restart paragraph names #920). Failure modes: FM-14 (the question is posted and never answered), FM-24
+(nothing resolves the run document's path), FM-38 (the answer's stamp is written as every stamp is), FM-107 (an
+older smc refuses the new fields: said in the docs), FM-145 (the tick reads a file only while the bench says it
+could not), FM-151 (the restored plate and wells are the page's, read before any tab), FM-169 (the handlers read
+the state again), FM-229 (an unreadable document is not an empty one), FM-321 (the worker is not inferred from a
+name two kinds of activity share); a new entry for the one finding of this section that no entry names: a line
+drawn from a status read before the call that changed it (D31).
+
+#### 30.10.6 What this does not do
+
+- No map on the `focus` or `ended` screens, no *Back*, no second recipe.
+- No choice of the run document a restart serves: #920.
+- No change of the recipe's steps, of a plugin or of the hardware layer.
