@@ -900,6 +900,11 @@ class ToolView:
         a halted stand. The screen is drawn from the stamps, so it would not change, and the
         press would look dead. The line is the recipe's own words; it stays until the next
         press that works takes it away.
+
+        The line is said through ``_warn``: a worker that ends before the click's own tick
+        reads the status (a loaded machine) has its refusal said by that tick, inside the
+        handler, whose guard clears the line of a press that worked: the press would look
+        dead, and ``_press`` is forgotten here, so no later tick would say it (#941).
         """
         press = self._press
         if press is None or status.running is not None:
@@ -910,7 +915,7 @@ class ToolView:
         self._press = None
         written = 0 if self._timeline is None else len(self._timeline.events)
         if written == stamps and status.recipe is not None:
-            _say(self.message, status.recipe.text)
+            self._warn(status.recipe.text)
 
     def _draw(self, status: PageStatus, state: ToolState) -> None:
         screen = state.screen

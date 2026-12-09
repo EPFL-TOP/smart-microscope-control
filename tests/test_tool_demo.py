@@ -13,6 +13,7 @@ has it; the kept calibrations are measured first (a measurement that succeeds is
 from __future__ import annotations
 
 import os
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -32,6 +33,7 @@ from smc.hardware import Microscope
 from smc.hardware.capabilities import ObjectiveTurret
 from smc.hardware.profile import Profile
 from smc.plugins import load, parse_params, run_plugin
+from smc.plugins.api import Progress
 from smc.plugins.kept import kept_path, stand_data_root
 from smc.plugins.scan import plugin as scan_plugin
 from smc.recipes.plate_to_nis import (
@@ -44,6 +46,7 @@ from smc.run import RecipeEvent, RunDocument, StageStatus
 from smc.ui.controller import PlatePage
 from smc.ui.guide import RECIPE_DRY_RUN_END, SCAN_HALTED
 from smc.ui.plate_page import plate_drawing
+from smc.ui.session import StandSession
 from smc.ui.tool import (
     LABEL_CONNECT,
     LABEL_FOCUSED,
@@ -175,26 +178,128 @@ def _sample(view: ToolView) -> Sample:
     )
 
 
-def _press(view: ToolView, samples: list[Sample] | None = None) -> list[str]:
+#: How many of a scan's first reports the pace holds, one tick each: the frames the going
+#: screen draws then are as many, and the test asks for more than ten of them.
+_FIELDS_HELD_FIRST = 12
+#: How long the pace holds the scan's worker for a tick at the most (FM-44): a tick of a
+#: loaded runner is seconds, and a hold that no tick ends lets the scan go on and the
+#: assertions say what was not seen.
+_HOLD_S = 60.0
+
+
+class ScanPace:
+    """Holds the scan's worker at some of its reports until a tick has drawn them, so that what a test sees of the scan does not depend on how fast the runner ticks (#941).
+
+    A sample taken on the test's own timer meets the scan wherever the ticks fall. The 40x
+    scan's 1058 fields go by in about 50 s and a tick of a loaded Windows runner can be
+    seconds long: the scan's last reports came between two ticks, and the zoom's marks read
+    900 (``main``) and 309 (#939) against a floor of 1000. The reports held are the first
+    ``_FIELDS_HELD_FIRST`` (their frames, and the zoom on the first well), the one before the
+    last and the last (the zoom on the second well, and its marks at the scan's end). The
+    worker is paused inside the report, after the page holds the count, and goes on when a
+    tick has sampled a count at least as far (``sampled``): no sleep, no retry, one event.
+    ``let_go`` ends every hold for good, and ``_press`` calls it when it ends, whatever
+    way it ends.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        #: The counts the worker was held at, in order, the ones whose hold ran out
+        #: (``_HOLD_S``: no tick ended it), and the scan's own total.
+        self.held: list[int] = []
+        self.ran_out: list[int] = []
+        self.total: int | None = None
+        self._holding: int | None = None
+        self._open = False
+        self._release = threading.Event()
+        real = StandSession._on_progress
+        pace = self
+
+        def paced(session: StandSession, progress: Progress) -> None:
+            real(session, progress)
+            pace._hold(progress)
+
+        monkeypatch.setattr(StandSession, "_on_progress", paced)
+
+    def _hold(self, progress: Progress) -> None:
+        """On the worker, after the page took the report: wait for a tick to sample it, when it is one the pace holds."""
+        total = progress.total
+        if progress.plugin != "scan" or total is None or self._open:
+            return
+        self.total = total
+        done = progress.done
+        held_here = 1 <= done <= _FIELDS_HELD_FIRST or done >= total - 1
+        if done in self.held or not held_here:
+            return
+        self.held.append(done)
+        self._release.clear()
+        if self._open:
+            # ``let_go`` came between the check above and the clear: its set is erased, and
+            # nothing would end this hold before ``_HOLD_S`` (a press that failed).
+            return
+        self._holding = done
+        if not self._release.wait(_HOLD_S):
+            self.ran_out.append(done)
+
+    def unseen(self, samples: list[Sample]) -> list[int]:
+        """The counts the worker was held at that no tick drew as the scan's own: none."""
+        drawn = {s.done for s in samples if s.running == "scan"}
+        return [done for done in self.held if done not in drawn]
+
+    def sampled(self, sample: Sample) -> None:
+        """On the test's thread, after a tick: let the worker go on when the tick showed the count it is held at."""
+        holding = self._holding
+        if holding is not None and sample.done is not None and sample.done >= holding:
+            self._holding = None
+            self._release.set()
+
+    def let_go(self) -> None:
+        """End the hold and every later one: the press is over, or failed."""
+        self._open = True
+        self._holding = None
+        self._release.set()
+
+
+def _held_at(total: int) -> list[int]:
+    """The counts the pace is to hold a scan of ``total`` fields at, spelled out so that the tests do not take them from the pace's own rule: the first twelve, the next to last and the last."""
+    return [*range(1, 13), total - 1, total]
+
+
+def _press(
+    view: ToolView,
+    samples: list[Sample] | None = None,
+    pace: ScanPace | None = None,
+) -> list[str]:
     """Press the one button and tick while the worker runs; the screens drawn, in order, with no repeat.
 
     A screen other than the going one that shows between two actions of the recipe is a
     flicker the operator would see: a button to press while the recipe still runs. The frame
-    tick runs too, as the page's callback does, and ``samples`` receives what each tick showed.
+    tick runs too, as the page's callback does, and ``samples`` receives what each tick showed;
+    ``pace`` (which needs ``samples``) holds the scan's worker until a tick has sampled it,
+    and is let go whatever way the press ends, the click's own tick included.
     """
-    view.on_button()
-    assert view.state is not None
-    seen = [view.state.screen]
-    deadline = time.monotonic() + WAIT_S
-    while not view.page.join(0.05):
-        view.tick()
-        view.frame_tick()
+    assert pace is None or samples is not None
+    try:
+        view.on_button()
         assert view.state is not None
-        if samples is not None:
-            samples.append(_sample(view))
-        if view.state.screen != seen[-1]:
-            seen.append(view.state.screen)
-        assert time.monotonic() < deadline, "the recipe did not end"
+        seen = [view.state.screen]
+        deadline = time.monotonic() + WAIT_S
+        while not view.page.join(0.05):
+            view.tick()
+            view.frame_tick()
+            assert view.state is not None
+            if samples is not None:
+                samples.append(_sample(view))
+                if pace is not None:
+                    pace.sampled(samples[-1])
+                    # A hold that no tick ended says so at once, with its own words, and not
+                    # after the deadline with the recipe's.
+                    assert not pace.ran_out, f"no tick drew the count of {pace.ran_out}"
+            if view.state.screen != seen[-1]:
+                seen.append(view.state.screen)
+            assert time.monotonic() < deadline, "the recipe did not end"
+    finally:
+        if pace is not None:
+            pace.let_go()
     view.tick()
     assert view.state is not None
     if view.state.screen != seen[-1]:
@@ -212,6 +317,15 @@ def _scan_frames(samples: list[Sample]) -> set[str]:
 def _scan_marks(samples: list[Sample]) -> list[int]:
     """The zoom's marks at each tick at which the scan ran."""
     return [s.marks for s in samples if s.running == "scan"]
+
+
+def _marks_off_the_count(samples: list[Sample]) -> list[Sample]:
+    """The ticks of the scan at which the zoom's marks were not the scan's count: the marks are drawn from the status the tick read (m5 §30.8 D17), so none."""
+    return [
+        s
+        for s in samples
+        if s.running == "scan" and s.done is not None and s.marks != s.done
+    ]
 
 
 #: The zoom is on the scan's well from the first field the scan reports (m5 §30.9 D25, #911).
@@ -242,8 +356,124 @@ def _tap(view: ToolView, well: str) -> None:
     view.on_tap(SimpleNamespace(x=x_um, y=y_um))
 
 
+def _report(done: int, total: int = 72, plugin: str = "scan") -> Progress:
+    return Progress(plugin, done, total, f"B3_{done:04d}")
+
+
+def _tick_that_showed(done: int | None) -> Sample:
+    return Sample(
+        screen="going",
+        running="scan",
+        done=done,
+        marks=done or 0,
+        framed=None,
+        title="",
+    )
+
+
+def _hold_on_a_thread(pace: ScanPace, progress: Progress) -> threading.Thread:
+    """``pace._hold`` as the scan's worker calls it, on a thread; returned once the worker is held or has gone on."""
+    worker = threading.Thread(target=pace._hold, args=(progress,), daemon=True)
+    worker.start()
+    deadline = time.monotonic() + 10.0
+    while worker.is_alive() and pace._holding != progress.done:
+        assert time.monotonic() < deadline, "the worker neither held nor went on"
+        time.sleep(0.001)
+    return worker
+
+
+def test_the_pace_holds_a_report_until_a_tick_has_sampled_a_count_at_least_as_far(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The rule that makes what a test sees independent of the tick's speed: a tick whose status
+    # was read before the worker reached the report (a count behind, or none) lets nothing go.
+    pace = ScanPace(monkeypatch)
+    worker = _hold_on_a_thread(pace, _report(3))
+
+    pace.sampled(_tick_that_showed(2))
+    pace.sampled(_tick_that_showed(None))
+    worker.join(0.3)
+    assert worker.is_alive()
+
+    pace.sampled(_tick_that_showed(3))
+    worker.join(10.0)
+    assert not worker.is_alive()
+    assert pace.held == [3]
+    assert pace.ran_out == []
+
+
+def test_the_pace_holds_the_first_twelve_fields_and_the_last_two_of_a_scan_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pace = ScanPace(monkeypatch)
+
+    for done in range(1, 73):
+        worker = _hold_on_a_thread(pace, _report(done))
+        if worker.is_alive():
+            pace.sampled(_tick_that_showed(done))
+        worker.join(10.0)
+        assert not worker.is_alive()
+    # The same count reported again (a message of the scan's own) is not held twice, and
+    # another plugin's report is not held at all.
+    _hold_on_a_thread(pace, _report(1)).join(10.0)
+    _hold_on_a_thread(pace, _report(72, plugin="cells")).join(10.0)
+
+    assert pace.held == _held_at(72)
+    assert pace.total == 72
+
+
+def test_a_hold_that_no_tick_ends_runs_out_and_is_said(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(f"{__name__}._HOLD_S", 0.05)
+    pace = ScanPace(monkeypatch)
+
+    worker = _hold_on_a_thread(pace, _report(5))
+    worker.join(10.0)
+
+    assert not worker.is_alive()
+    assert pace.ran_out == [5]
+
+
+def test_let_go_ends_the_hold_that_waits_and_every_later_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pace = ScanPace(monkeypatch)
+    worker = _hold_on_a_thread(pace, _report(3))
+
+    pace.let_go()
+    worker.join(10.0)
+
+    assert not worker.is_alive()
+    assert pace.ran_out == []
+    # Every later report goes by: the worker of a press that failed runs on to its end.
+    _hold_on_a_thread(pace, _report(4)).join(10.0)
+    assert pace.held == [3]
+
+
+def test_a_let_go_that_comes_between_the_check_and_the_clear_is_not_lost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The windows reviewer's interleaving (#941): ``let_go`` sets the event after the worker
+    # checked that the pace was open and before it cleared the event, and the clear would
+    # erase the set. Forced here by a clear that lets go first.
+    pace = ScanPace(monkeypatch)
+
+    class LetGoThenClear(threading.Event):
+        def clear(self) -> None:
+            pace.let_go()
+            super().clear()
+
+    pace._release = LetGoThenClear()
+    worker = threading.Thread(target=pace._hold, args=(_report(3),), daemon=True)
+    worker.start()
+    worker.join(10.0)
+
+    assert not worker.is_alive()
+
+
 def test_the_tool_walks_the_recipe_with_four_presses_and_a_link_to_the_nis_list(
-    make_page: Callable[..., PlatePage],
+    make_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     page = make_page()
     view = ToolView(page)
@@ -293,12 +523,22 @@ def test_the_tool_walks_the_recipe_with_four_presses_and_a_link_to_the_nis_list(
 
     # 4. The last answer: the scan, the cells, the route and the list, and the screen is done.
     samples: list[Sample] = []
-    assert _press(view, samples) == ["going", "done"]
+    pace = ScanPace(monkeypatch)
+    assert _press(view, samples, pace) == ["going", "done"]
     # The 40x scan as it goes (m5 §30.8): its frames on the right half, its fields marked on
-    # the zoom from the progress (the last report may come between two ticks), and the zoom
-    # on the well the stage is over, in the scan's order.
+    # the zoom from the progress, and the zoom on the well the scan is imaging, in the scan's
+    # order. The pace held the worker at the scan's first fields and at its last two until a
+    # tick drew them (#941), so what the ticks saw does not depend on the runner's speed: the
+    # marks at the last report are the scan's whole plan (a timer's samples met them at 900
+    # and 309 on a loaded Windows runner).
+    assert pace.total is not None
+    assert pace.total >= 1000
+    assert pace.held == _held_at(pace.total)
+    assert pace.ran_out == []
+    assert pace.unseen(samples) == []
     assert len(_scan_frames(samples)) > 10
-    assert max(_scan_marks(samples)) >= 1000
+    assert _marks_off_the_count(samples) == []
+    assert max(_scan_marks(samples)) == pace.total
     assert _zoom_wells(samples) == ["B3", "B2"]
     doc = RunDocument.load(page.run_doc)
     exported: Any = doc.stages["nis-export"].result
@@ -363,7 +603,7 @@ def _to_the_lock_at_the_ten(view: ToolView) -> None:
 
 
 def test_the_going_screen_of_the_maps_scan_draws_its_frames_marks_its_fields_and_frames_its_wells(
-    make_page: Callable[..., PlatePage],
+    make_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The owner after session 9 (#888): "during the scan we do not see the images; it should
     # zoom on the well in question; the scanned tiles do not appear as done during the scan".
@@ -372,18 +612,30 @@ def test_the_going_screen_of_the_maps_scan_draws_its_frames_marks_its_fields_and
     view.tick()
     _to_the_lock_at_the_ten(view)
     samples: list[Sample] = []
+    # The scan lasts about 7 s on the demo, a few ticks of a loaded runner: the pace holds the
+    # worker at its first fields and its last two until a tick has drawn them (#941).
+    pace = ScanPace(monkeypatch)
 
-    assert _press(view, samples) == ["going", "focus"]
+    assert _press(view, samples, pace) == ["going", "focus"]
 
     assert view.state is not None
     assert view.state.ask == "focus-scan"
+    assert pace.total is not None
+    assert pace.held == _held_at(pace.total)
+    assert pace.ran_out == []
+    assert pace.unseen(samples) == []
     assert len(_scan_frames(samples)) > 10
     marks = _scan_marks(samples)
-    # The count only grows while the scan runs, step by step, to (nearly) the plan's 72.
+    # The count only grows while the scan runs, step by step, to the plan's last field (72).
     assert marks == sorted(marks)
     assert len(set(marks)) >= 5
-    assert max(marks) >= 60
-    # The zoom follows the stage: B3 first (the scan's order), then B2.
+    assert _marks_off_the_count(samples) == []
+    assert pace.total >= 60
+    assert max(marks) == pace.total
+    # The zoom is on the well of the fields the ticks drew: B3 first (the scan's order), then
+    # B2. The held worker gives the stage's readback time to settle, so the readback's lag
+    # behind the scan's count (#911) is pinned by the walk, whose long scan the pace does not
+    # hold between its reports, and by the unit test of ``progress_field``, not by this test.
     assert _zoom_wells(samples) == ["B3", "B2"]
 
 
