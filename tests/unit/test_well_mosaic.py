@@ -63,9 +63,15 @@ def _plan(
     *,
     wells: tuple[str, ...] = ("B2", "B3"),
     offsets_um: tuple[float, ...] = (-450.0, -150.0, 150.0, 450.0),
+    rows_um: tuple[float, ...] = (0.0,),
     matrix: Matrix2 | None = None,
 ) -> ScanPlanResult:
-    """Two wells of the 96-well plate, one row of overlapping fields along X in each (400 x 300 um frames)."""
+    """Two wells of the 96-well plate, rows of overlapping fields along X in each (400 x 300 um frames).
+
+    ``rows_um`` are the rows' Y offsets from the well's centre: one row on the centre's line
+    by default. A test of a flip needs rows off that line: a vertical flip maps the middle
+    row of the canvas onto itself, and a field on it cannot tell the flip from none (FM-73).
+    """
     matrix = _camera() if matrix is None else matrix
     plate = PlateResult(
         plate="96-well",
@@ -89,14 +95,14 @@ def _plan(
     fields: list[PlannedField] = []
     for well in wells:
         centre = well_geometry(plate_plan, well).center_um
-        for k, dx in enumerate(offsets_um):
+        for k, (dy, dx) in enumerate((dy, dx) for dy in rows_um for dx in offsets_um):
             fields.append(
                 PlannedField(
                     well=well,
                     index=k,
                     name=f"{well}_{k:04d}",
                     x_um=centre[0] + dx,
-                    y_um=centre[1],
+                    y_um=centre[1] + dy,
                 )
             )
     return ScanPlanResult(
@@ -109,7 +115,7 @@ def _plan(
         image_shape_px=SHAPE,
         fov_um=(400.0, 300.0),
         overlap=0.0,
-        rows=1,
+        rows=len(rows_um),
         columns=len(offsets_um),
         fields=tuple(fields),
         estimate_s=None,
@@ -245,14 +251,9 @@ def test_a_frame_not_in_the_plan_of_another_shape_or_of_a_finished_well_is_dropp
     assert mosaics.dropped == 0
 
     mosaics.put(_shown(plan, "B2_0002", label="Z9_0000"))  # not a field of the plan
-    mosaics.put(_shown(plan, "B2_0002", image=np.zeros((60, 80, 3), dtype=np.uint16)))
-    mosaics.put(_shown(plan, "B2_0002", image=np.zeros((80, 60), dtype=np.uint16)))
-    mosaics.put(_shown(plan, "B2_0002", image=np.full(SHAPE, "x")))
-    mosaics.put(_shown(plan, "B2_0002", image=[[1, 2], [3, 4]]))
-    mosaics.put(_shown(plan, "B2_0002", xy_um=(math.nan, 0.0)))
     # A frame of a finished well, even a field it was missing: the scan visits each well once.
     mosaics.put(_shown(plan, "B2_0002"))
-    assert mosaics.dropped == 7
+    assert mosaics.dropped == 2
     # A dropped frame did not open a well, finish one or place anything.
     assert mosaics.wells() == ("B2", "B3")
     assert mosaics.imaging() == "B3"
@@ -264,6 +265,96 @@ def test_a_frame_not_in_the_plan_of_another_shape_or_of_a_finished_well_is_dropp
     warned = [r for r in caplog.records if r.levelno >= logging.WARNING]
     assert len(warned) == 1
     assert "Z9_0000" in warned[0].getMessage()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"image": np.zeros((60, 80, 3), dtype=np.uint16)},  # not 2-D
+        {"image": np.zeros((80, 60), dtype=np.uint16)},  # another shape than the plan's
+        {"image": np.zeros((60,), dtype=np.uint16)},  # one-dimensional
+        {"image": np.full(SHAPE, "x")},  # not numbers
+        {"image": [[1, 2], [3, 4]]},  # not an array
+        {"image": np.full(SHAPE, math.nan, dtype=np.float32)},  # not finite
+        {"image": np.full(SHAPE, math.inf, dtype=np.float64)},
+        {"xy_um": (math.nan, 0.0)},  # a readback that is not a number, either axis
+        {"xy_um": (0.0, math.nan)},
+        {"xy_um": (math.inf, 0.0)},
+        {"xy_um": (0.0, -math.inf)},
+    ],
+    ids=[
+        "3-d",
+        "other-shape",
+        "1-d",
+        "text",
+        "list",
+        "nan-pixels",
+        "inf-pixels",
+        "nan-x",
+        "nan-y",
+        "inf-x",
+        "inf-y",
+    ],
+)
+def test_a_malformed_frame_of_the_well_being_imaged_is_dropped_and_counted_and_places_nothing(
+    tmp_path: Path, bad: dict[str, Any]
+) -> None:
+    # The frame is for a field of the well being imaged, so that nothing but the validity guard
+    # can refuse it (a finished well's drop would answer the same way, FM-208).
+    mosaics, plan = _builder(tmp_path)
+    mosaics.put(_shown(plan, "B3_0000"))
+    assert mosaics.count("B3") == (1, True)
+
+    mosaics.put(_shown(plan, "B3_0001", **bad))
+
+    assert mosaics.dropped == 1
+    assert mosaics.count("B3") == (1, True)
+    assert (mosaics.wells(), mosaics.imaging()) == (("B3",), "B3")
+    picture = mosaics.picture("B3")
+    assert picture is not None
+    assert picture.placed == 1
+    # The field is still to come, and a good frame of it is placed: the guard keeps no state.
+    mosaics.put(_shown(plan, "B3_0001"))
+    assert mosaics.count("B3") == (2, True)
+
+
+def test_a_finite_float_frame_of_the_plans_shape_is_placed(tmp_path: Path) -> None:
+    # The positive control of the guard above: a float32 frame is a frame (a camera that
+    # delivers floats), and only the non-finite ones are refused.
+    mosaics, plan = _builder(tmp_path)
+
+    mosaics.put(_shown(plan, "B3_0000", image=np.full(SHAPE, 12.5, dtype=np.float32)))
+
+    assert mosaics.dropped == 0
+    assert mosaics.count("B3") == (1, True)
+
+
+def test_a_frame_is_placed_at_its_readback_and_not_at_the_plans_position(
+    tmp_path: Path,
+) -> None:
+    # The stage does not land on its target: the frame is where the stage read it, the field's
+    # record, the picture and a click say so (D39). 300 um along the frame's long axis (turned
+    # 30 degrees) is beyond its 200 um half length, so the plan's point is off the frame.
+    mosaics, plan = _builder(tmp_path, _plan(offsets_um=(0.0,)))
+    field = plan.fields[0]
+    c, s = math.cos(math.radians(30.0)), math.sin(math.radians(30.0))
+    read = (field.x_um + 300.0 * c, field.y_um + 300.0 * s)
+
+    mosaics.put(_shown(plan, field.name, xy_um=read))
+
+    picture = mosaics.picture("B2")
+    assert picture is not None
+    canvas = picture.canvas
+    col, row = canvas.px_of(*read)
+    assert picture.grey[round(row), round(col)] != UNPLACED_GREY
+    col, row = canvas.px_of(field.x_um, field.y_um)
+    assert picture.grey[round(row), round(col)] == UNPLACED_GREY
+    placed = mosaics._states["B2"].placed[field.name]
+    assert (placed.x_um, placed.y_um) == read
+    found = mosaics.field_at("B2", *read)
+    assert found is not None
+    assert found.name == field.name
+    assert mosaics.field_at("B2", field.x_um, field.y_um) is None
 
 
 def test_a_finished_wells_missing_fields_are_the_plans_that_never_arrived_and_none_while_imaged(
@@ -353,13 +444,15 @@ def test_field_at_uses_the_frames_edge_and_not_a_circle_around_its_centre(
 def test_picture_point_round_trips_a_stage_point_under_the_four_flips(
     tmp_path: Path, flips: MapFlips
 ) -> None:
-    mosaics, plan = _builder(tmp_path)
+    # Two rows 1 mm apart, one on each side of the well's middle line: a vertical flip moves each
+    # of them to the other side of the canvas, where a field on the middle line stays put.
+    mosaics, plan = _builder(tmp_path, _plan(rows_um=(-500.0, 500.0)))
     _feed(mosaics, plan, ("B2",))
     picture = mosaics.picture("B2")
     assert picture is not None
     canvas = picture.canvas
     scale = canvas.um_per_px
-    for field in plan.fields[:4]:
+    for field in plan.fields[:8]:
         # The stage point as a drawn pixel, by hand: canvas pixel (px_of is centre-based, so
         # +0.5 is the continuous coordinate), then the flips, then the view's scale.
         col, row = (v + 0.5 for v in canvas.px_of(field.x_um, field.y_um))
@@ -401,18 +494,20 @@ def test_drawn_grey_flips_the_columns_for_x_and_the_rows_for_y(
 def test_missing_boxes_surround_the_footprint_in_the_drawn_pixels(
     tmp_path: Path, flips: MapFlips
 ) -> None:
-    mosaics, plan = _builder(tmp_path)
-    _feed(mosaics, plan, ("B2",), skip=("B2_0001",))
+    # The missing field is in the row 500 um above the well's middle line (see the round trip's
+    # test): a vertical flip puts its box in the lower half of the picture.
+    mosaics, plan = _builder(tmp_path, _plan(rows_um=(-500.0, 500.0)))
+    _feed(mosaics, plan, ("B2",), skip=("B2_0005",))
     mosaics.put(_shown(plan, "B3_0000"))
     picture = mosaics.picture("B2")
     assert picture is not None
     boxes = missing_boxes(picture, flips)
     assert len(boxes) == 1
     box = boxes[0]
-    assert (box.colour, box.text) == (MISSING_COLOUR, "1")
+    assert (box.colour, box.text) == (MISSING_COLOUR, "5")  # the field's number
 
     canvas = picture.canvas
-    field = plan.fields[1]
+    field = plan.fields[5]
     corners = footprint(
         field.x_um, field.y_um, matrix=plan.matrix_um_per_px, image_shape_px=SHAPE
     )
@@ -778,6 +873,13 @@ def test_words_of_a_failure_say_what_the_system_said_without_a_path_of_this_pc(
     missing = FileNotFoundError(2, "No such file or directory", str(here))
 
     assert words_of(missing, tmp_path) == "No such file or directory"
-    quoted = ValueError(f"{here} is not a TIFF file")
+    # A path in the posix form is scrubbed to the same text on every platform; the native form
+    # of Windows keeps its backslashes after the folder, so it is compared by its pieces (FM-24:
+    # a path compared with a literal compares flavours).
+    quoted = ValueError(f"{here.as_posix()} is not a TIFF file")
     assert words_of(quoted, tmp_path) == "<run folder>/scan/x.tif is not a TIFF file"
+    native = words_of(ValueError(f"{here} is not a TIFF file"), tmp_path)
+    assert native.startswith("<run folder>")
+    assert native.endswith("x.tif is not a TIFF file")
+    assert str(tmp_path) not in native
     assert str(tmp_path) not in words_of(RuntimeError(f"in {tmp_path}"), tmp_path)

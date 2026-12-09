@@ -3041,10 +3041,12 @@ def hold_mosaics(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> _Held:
 
 
 def _scan(
-    page: PlatePage, wells: tuple[str, ...] = ("B2", "B3")
+    page: PlatePage,
+    wells: tuple[str, ...] = ("B2", "B3"),
+    rows_um: tuple[float, ...] = (0.0,),
 ) -> tuple[WellMosaics, ScanPlanResult]:
     """A builder over the plan, with no frame yet, writing into the page's own run folder (never the working directory)."""
-    plan = _mosaic_plan(wells=wells)
+    plan = _mosaic_plan(wells=wells, rows_um=rows_um)
     return WellMosaics(page.run_doc.parent, plan, max_px=400), plan
 
 
@@ -3629,7 +3631,9 @@ def test_a_click_on_a_field_opens_its_frame_whole_and_back_draws_the_well(
     )
     ask(page, "focus-map", "focus-map")
     view = shown(page)
-    builder, plan = _scan(page)
+    # Two rows of fields, one each side of the well's middle line: a click that forgot the
+    # vertical flip lands on the other row's field, where a field on the line would not tell.
+    builder, plan = _scan(page, rows_um=(-500.0, 500.0))
     _write_frames(page, plan)
     _put(builder, plan, *_fields_of(plan, "B2"))
     builder.finish("done", page.run_doc)
@@ -3640,7 +3644,7 @@ def test_a_click_on_a_field_opens_its_frame_whole_and_back_draws_the_well(
     picture = builder.picture("B2")
     assert picture is not None
     well_shape = _drawn(view).shape
-    field = next(f for f in plan.fields if f.name == "B2_0001")
+    field = next(f for f in plan.fields if f.name == "B2_0005")
     # The click's data point on the picture as drawn: the canvas's pixel times its scale, from
     # the top left of the picture, flipped as the maps are (the field is not at the centre of the
     # well, so that a click that forgot the flips lands on another field or on none).
@@ -3657,7 +3661,7 @@ def test_a_click_on_a_field_opens_its_frame_whole_and_back_draws_the_well(
     )
 
     assert _title(view) == (
-        "B2_0001 at full resolution: 80 x 60 uint16; Back to the well returns"
+        "B2_0005 at full resolution: 80 x 60 uint16; Back to the well returns"
     )
     assert _drawn(view).shape == MOSAIC_SHAPE
     assert view.image_view.boxes_source.data["colour"] == []
@@ -3667,7 +3671,7 @@ def test_a_click_on_a_field_opens_its_frame_whole_and_back_draws_the_well(
     assert view.mosaic_back.visible
     # The tick does not draw the well over the field while it is open.
     view.tick()
-    assert _title(view).startswith("B2_0001 at full resolution")
+    assert _title(view).startswith("B2_0005 at full resolution")
 
     view.mosaic_back.clicks += 1
 
@@ -3675,6 +3679,52 @@ def test_a_click_on_a_field_opens_its_frame_whole_and_back_draws_the_well(
     assert _drawn(view).shape == well_shape
     assert view._right == "well"
     assert not view.mosaic_back.visible
+
+
+@pytest.mark.parametrize(
+    ("rows", "columns", "sent"),
+    [
+        # Above the live stride (1024) and below the still one (2048): sent whole, as the title says.
+        (1100, 1300, (1100, 1300)),
+        # Above the still stride: strided by 2, and the title still names the frame's own size.
+        (2200, 2300, (1100, 1150)),
+    ],
+    ids=["a-1412-px-class-frame", "a-frame-over-2048"],
+)
+def test_a_field_opened_at_full_resolution_is_sent_at_the_stills_stride_not_the_lives(
+    page: PlatePage,
+    monkeypatch: pytest.MonkeyPatch,
+    rows: int,
+    columns: int,
+    sent: tuple[int, int],
+) -> None:
+    # D43: a real camera's frame (a Prime 95B's is 1412 px) is sent whole to a zoom that reaches
+    # the camera's own pixels; the tests above use 60 x 80 frames, which no stride touches.
+    view, held = _focus_view(page, monkeypatch)
+    builder, plan = _scan(page)
+    _write_frames(page, plan)
+    big = np.zeros((rows, columns), dtype=np.uint16)
+    path = page.run_doc.parent / "scan" / MOSAIC_TOKEN / "B2" / "B2_0001.tif"
+    tifffile.imwrite(path, big)
+    _put(builder, plan, *_fields_of(plan, "B2"))
+    builder.finish("done", page.run_doc)
+    held.builder = builder
+    view.tick()
+    _choose_well_view(view)
+    picture = builder.picture("B2")
+    assert picture is not None
+    field = next(f for f in plan.fields if f.name == "B2_0001")
+    x = field.x_um - picture.canvas.x_min_um
+    y = picture.canvas.y_max_um - field.y_um
+
+    view.image_view.figure._trigger_event(
+        Tap(view.image_view.figure, x=x, y=y, sx=0, sy=0)
+    )
+
+    assert _title(view).startswith(
+        f"B2_0001 at full resolution: {columns} x {rows} uint16"
+    )
+    assert _drawn(view).shape == sent
 
 
 def test_choosing_a_well_from_a_field_is_the_way_back_too(

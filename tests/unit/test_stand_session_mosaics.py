@@ -12,6 +12,7 @@ real one saves (its token and the wells it finished); the pictures themselves ar
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
@@ -253,6 +254,18 @@ def _write_the_plan(run_doc: Path) -> None:
     )
 
 
+def _later(run_doc: Path) -> None:
+    """Move the document's modification time two seconds on.
+
+    The session tells that a document changed by its ``(st_mtime_ns, st_size)``, and two
+    rewrites of one size a few milliseconds apart are one clock tick on NTFS (about 15.6 ms):
+    the test says "it changed" with a stamp that does change, whatever the file system's clock
+    (FM-197).
+    """
+    stat = run_doc.stat()
+    os.utime(run_doc, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+
+
 def _click(session: StandSession, recipe: Recipe | None = None) -> str:
     """*Run the recipe* and its end; the strip's outcome."""
     session.run_recipe(_map() if recipe is None else recipe)
@@ -390,6 +403,29 @@ def test_a_builder_that_cannot_finish_costs_the_scan_nothing_and_the_log_has_its
     assert len(failed) == 1
     assert "RuntimeError: the pictures could not be finished" in failed[0].getMessage()
     assert failed[0].exc_info is None
+
+
+def test_what_the_builder_could_not_write_is_said_in_the_scans_outcome_and_the_step_is_done(
+    session: StandSession, run_doc: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # D42: a picture that could not be written is a sentence of the map step's outcome, never a
+    # failure of the step (a note about a scan's end never costs it its outcome).
+    _write_the_plan(run_doc)
+    sentence = "the mosaic of B3 was not written: No space left on device"
+    seen: list[str] = []
+
+    def said(self: WellMosaics, ended: str, doc_path: Path) -> tuple[str, ...]:
+        seen.append(ended)
+        return (sentence,)
+
+    monkeypatch.setattr(WellMosaics, "finish", said)
+
+    outcome = _click(session)
+
+    assert seen == ["done"]
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    assert RunDocument.load(run_doc).stages["scan"].status is StageStatus.done
+    assert any(sentence in text for text in _scan_texts(run_doc)), _scan_texts(run_doc)
 
 
 @pytest.mark.parametrize(
@@ -562,6 +598,7 @@ def test_a_restarted_service_reads_the_mosaics_back_once_per_document_state(
         # A document that changed in other ways is read again, and the pictures are kept: the
         # records say they are the same.
         _write_the_plan(run_doc)
+        _later(run_doc)
         assert again.mosaics() is read
         assert len(reads) == 2
 
@@ -573,6 +610,7 @@ def test_a_restarted_service_reads_the_mosaics_back_once_per_document_state(
                 update={"made_utc": record.made_utc + timedelta(hours=1)}
             ),
         )
+        _later(run_doc)
         changed = again.mosaics()
         assert changed is not None
         assert changed is not read
