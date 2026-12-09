@@ -83,6 +83,7 @@ from smc.ui.plate_page import (
     PlatePageView,
     TextPane,
     posix_quoting_note,
+    progress_field,
     progress_imaged,
 )
 
@@ -1877,6 +1878,34 @@ def test_progress_imaged_marks_nothing_for_a_plan_whose_fields_are_not_drawn(
     undrawn = dataclasses.replace(_PLAN, count=6000, fields=())
     assert progress_imaged(undrawn, _scan_status(page, done=3000)) == ()
     assert progress_imaged(None, _scan_status(page, done=3)) == ()
+
+
+def test_progress_field_is_the_centre_of_the_last_field_the_scan_reported(
+    page: PlatePage,
+) -> None:
+    # The well being imaged, which the stage's read is one or two ticks late to say (§30.9 D25).
+    assert progress_field(_PLAN, _scan_status(page, done=1)) == (0.0, 0.0)
+    assert progress_field(_PLAN, _scan_status(page, done=3)) == (200.0, 0.0)
+    # Bounded by the plan: a done past the last field is the last field.
+    assert progress_field(_PLAN, _scan_status(page, done=9)) == (300.0, 0.0)
+
+
+def test_progress_field_is_none_where_the_scan_has_reported_no_field_of_the_plan(
+    page: PlatePage,
+) -> None:
+    # None means "keep to the stage's read": before the first field, no scan, a dry run (it
+    # takes no frame and reports nothing true), another plugin's report, a plan with no
+    # field drawn (FM-140) or no plan at all.
+    assert progress_field(_PLAN, _scan_status(page, done=0)) is None
+    assert progress_field(_PLAN, _scan_status(page, done=-1)) is None
+    assert progress_field(_PLAN, _scan_status(page, done=None)) is None
+    assert progress_field(_PLAN, _scan_status(page, running=None, done=2)) is None
+    assert progress_field(_PLAN, _scan_status(page, running="live", done=2)) is None
+    assert progress_field(_PLAN, _scan_status(page, done=3, dry_run=True)) is None
+    assert progress_field(_PLAN, _scan_status(page, done=3, plugin="timing")) is None
+    undrawn = dataclasses.replace(_PLAN, count=6000, fields=())
+    assert progress_field(undrawn, _scan_status(page, done=3000)) is None
+    assert progress_field(None, _scan_status(page, done=3)) is None
 
 
 def test_the_bar_never_holds_a_value_above_its_maximum_nor_a_maximum_below_one(

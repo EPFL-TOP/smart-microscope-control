@@ -241,6 +241,7 @@ __all__ = [
     "card_text",
     "next_step_text",
     "plate_drawing",
+    "progress_field",
     "progress_imaged",
     "serve",
 ]
@@ -822,16 +823,38 @@ def progress_imaged(
         return None
     if plan is None:
         return ()
-    progress = status.progress
-    done = (
-        min(max(progress.done, 0), len(plan.fields))
-        if progress is not None and progress.plugin == "scan" and not status.dry_run
-        else 0
-    )
+    done = _fields_reported(plan, status)
     # A field drawn from the progress has no frame to show yet (D13): a click on it selects
     # as on its well.
     shape = _layer_shape(plan.field_shape, plan.fov_um)
     return tuple(MapField(x_um, y_um, shape) for x_um, y_um in plan.fields[:done])
+
+
+def _fields_reported(plan: PlanLayer, status: PageStatus) -> int:
+    """How many of the plan's drawn fields the scan that runs has reported, 0 for a dry run or another plugin's report (``progress_imaged``'s rule, shared with ``progress_field``)."""
+    progress = status.progress
+    if progress is None or progress.plugin != "scan" or status.dry_run:
+        return 0
+    return min(max(progress.done, 0), len(plan.fields))
+
+
+def progress_field(
+    plan: PlanLayer | None, status: PageStatus
+) -> tuple[float, float] | None:
+    """The centre, in stage µm, of the last field a running scan has reported: the well being imaged, which the stand's own read is late to say (m5 §30.9 D25, #911).
+
+    ``status()`` serves the stand's position from the last stored read while an activity runs
+    and starts a read in the background, so a tick's position is one or two ticks old (measured
+    at the first fields of a scan: the zoom was still on a well the stage crossed on its way).
+    The scan's own report is never late. ``None`` when no scan runs, for a dry run (it takes no
+    frame and reports nothing), before the first field, for another plugin's report and for a
+    plan whose fields are not drawn (past ``MAP_FIELDS_UP_TO``, FM-140): the caller then keeps
+    to the stage's read. It reads its two arguments only (FM-145).
+    """
+    if status.running != "scan" or plan is None:
+        return None
+    done = _fields_reported(plan, status)
+    return plan.fields[done - 1] if done >= 1 else None
 
 
 def plate_drawing(
