@@ -5378,6 +5378,11 @@ the autofocus keeps the last seed it wrote, until a lock is read at it
   seed, the layer first writes the floor (PFS off) and then takes §12.10's
   first lock from it, with D25's WARNING. A law that missed by more than R
   at this place would miss again at the next press.
+- **No seed at the pending seed.** Whenever a first lock at the pending
+  seed is not seeded (a trip, as above, or D21 refuses the Z now), the
+  layer writes the floor first, with PFS off. The first lock then goes
+  from the floor, and D25's WARNING says why. The floor's first lock is
+  the one that needs no law.
 - **A seed seen locked** leaves `_seeds`. From then on it is an offset seen
   like any other (D1), and an engage at it is not a first lock.
 - **A turn** restores the stand's own offset (9370, 17794). That offset is
