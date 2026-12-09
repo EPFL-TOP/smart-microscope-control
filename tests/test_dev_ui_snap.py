@@ -517,6 +517,7 @@ def test_the_tools_names_are_the_pages_own(snap) -> None:
         tool.LABEL_PLATE_ON,
         tool.LABEL_FOCUSED,
         tool.LABEL_TRY_AGAIN,
+        tool.LABEL_NEW_PLATE,
     )
     assert snap.TOOL_NO_FRAME_YET == tool_page.NO_FRAME_YET
     assert snap.TOOL_BIG_MAP_NAME == tool_page.BIG_MAP_NAME
@@ -3465,6 +3466,32 @@ def test_the_tool_button_line_names_the_button_drawn_and_whether_it_is_enabled(
     # A browser that refuses the read is a `?`, never a guess (and never an exception).
     page.get_by_role = MagicMock(side_effect=_FakeError("Target closed"))
     assert snap._tool_button_line(page) == "?"
+
+
+def test_the_done_screens_own_button_is_read_and_said_not_to_be_the_recipes(
+    snap,
+) -> None:
+    # #910: the dry run's end draws *Start a new plate* and no recipe button, and its summary
+    # said `button: none` while the PNG showed it. The line names it, whether it can be
+    # pressed, and that it is the done screen's own, so that it is not read as the recipe's.
+    page = _ToolPage(shown={snap.TOOL_NEW_PLATE})
+    assert snap._tool_button_line(page) == (
+        "Start a new plate (enabled), the done screen's own button, not the recipe's"
+    )
+    page.disabled.add(snap.TOOL_NEW_PLATE)
+    assert snap._tool_button_line(page) == (
+        "Start a new plate (disabled), the done screen's own button, not the recipe's"
+    )
+    # The recipe's buttons say nothing of the kind: the note is for this one only.
+    for label in snap.TOOL_BUTTON_LABELS[:-1]:
+        assert "own button" not in snap._tool_button_line(_ToolPage(shown={label}))
+    # The summary of the dry run's end is this line (the state's own reading, no other).
+    assert snap.TOOL_AFTER_ACTIONS["tool-dry-end"](page, _fake_stand()) == [
+        (
+            "button",
+            "Start a new plate (disabled), the done screen's own button, not the recipe's",
+        )
+    ]
 
 
 def test_the_mouse_rests_by_the_corner_of_the_pages_viewport_and_never_clicks(

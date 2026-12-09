@@ -276,18 +276,24 @@ TOOL_PLATE_ON = "The plate is on: go on"
 TOOL_FOCUSED = "In focus: go on"
 TOOL_TRY_AGAIN = "Try again"
 #: The done screen's own button (``smc.ui.tool.LABEL_NEW_PLATE``, which a test pins this to): a
-#: dry run's end offers it as the real done screen does (#911). It is no recipe button, so it
-#: is not in ``TOOL_BUTTON_LABELS``.
+#: dry run's end offers it as the real done screen does (#911). It is no recipe button: its press
+#: makes the next plate's run document and runs nothing of the recipe's timeline, so the summary
+#: says so (``TOOL_DONE_BUTTON_NOTE``) and a reader never takes it for the recipe's one button
+#: (#910: ``tool-dry-end`` said ``button: none`` while its PNG showed it).
 TOOL_NEW_PLATE = "Start a new plate"
-#: The tool's one button, whichever screen it is on (``smc.ui.tool_page``: each screen's label, the
-#: recipe's *Run*): ``tool-dry-end`` and the other four of ``TOOL_DRY_STATES`` say which of them is
-#: on the page and whether it can be pressed.
+#: What the summary's ``button:`` line adds after ``TOOL_NEW_PLATE``.
+TOOL_DONE_BUTTON_NOTE = "the done screen's own button, not the recipe's"
+#: The buttons the tool's screens draw by themselves, whichever screen it is on
+#: (``smc.ui.tool_page``: each screen's label, the recipe's *Run*, and the done screen's own
+#: ``TOOL_NEW_PLATE``): ``tool-dry-end`` and the other four of ``TOOL_DRY_STATES`` say which of
+#: them is on the page and whether it can be pressed.
 TOOL_BUTTON_LABELS = (
     TOOL_CONNECT,
     TOOL_BEGIN,
     TOOL_PLATE_ON,
     TOOL_FOCUSED,
     TOOL_TRY_AGAIN,
+    TOOL_NEW_PLATE,
 )
 TOOL_LOCK = "Lock the autofocus"
 TOOL_Z_UP_1 = "Z +1"
@@ -2734,12 +2740,22 @@ def _mouse_away(page: Any) -> None:
 
 
 def _tool_button_line(page: Any) -> str:
-    """The tool's one button as the page draws it: ``<label> (enabled)``, ``<label> (disabled)``, ``none`` for a screen with no button, or ``?`` when the browser refuses the read (#859)."""
+    """The tool's one button as the page draws it: ``<label> (enabled)``, ``<label> (disabled)``, ``none`` for a screen with no button, or ``?`` when the browser refuses the read (#859).
+
+    The done screen's *Start a new plate* is read too, and said to be the screen's own button
+    (``TOOL_DONE_BUTTON_NOTE``): it makes the next plate's document and is not a step of the
+    recipe, so ``none`` for a done screen that draws it would be false (#910).
+    """
     try:
         for label in TOOL_BUTTON_LABELS:
             button = _tool_button(page, label).first
             if button.is_visible():
-                return f"{label} ({'enabled' if button.is_enabled() else 'disabled'})"
+                line = f"{label} ({'enabled' if button.is_enabled() else 'disabled'})"
+                return (
+                    f"{line}, {TOOL_DONE_BUTTON_NOTE}"
+                    if label == TOOL_NEW_PLATE
+                    else line
+                )
     except Exception:
         return "?"
     return "none"
