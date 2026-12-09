@@ -36,7 +36,7 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from smc.hardware.backends.mm import _core_timeout, _named, as_hardware_errors
+from smc.hardware.backends.mm import _core_timeout, as_hardware_errors
 from smc.hardware.capabilities import FocusReference, FocusStabilized, FocusStep
 from smc.hardware.errors import (
     AutofocusExcursionError,
@@ -46,7 +46,7 @@ from smc.hardware.errors import (
     SafetyRefusedError,
 )
 from smc.hardware.roles import Role
-from smc.hardware.safety import Motion, SafeCall, Step
+from smc.hardware.safety import Motion, SafeCall, Step, _named
 
 if TYPE_CHECKING:
     from pymmcore_plus import CMMCorePlus
