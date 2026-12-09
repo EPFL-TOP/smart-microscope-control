@@ -43,6 +43,7 @@ else:  # pragma: no cover - exercised on the 3.10 CI job
     import tomli as tomllib
 
 __all__ = [
+    "FAKE_MTB_FOCUS_RANGE_UM",
     "MAX_HOLDER_CENTRE_UM",
     "MAX_SAMPLE_CELLS",
     "MAX_XY_OFFSET_UM",
@@ -53,6 +54,7 @@ __all__ = [
     "CameraSection",
     "ChannelsSection",
     "CondenserSection",
+    "FakeMtbSection",
     "FocusPlaneSection",
     "HolderSection",
     "KeptSection",
@@ -111,6 +113,10 @@ _MAX_CELL_RADIUS_UM = 50.0
 _MAX_REPLAY_MATCH_UM = 100.0
 _MAX_REPLAY_Z_TOLERANCE_UM = 1000.0
 _MAX_REPLAY_Z_ORIGIN_UM = 1e6
+#: The fake MTB's focus travel in µm (``FakeMTB``'s ``MTBFocus`` axis, m4 §1.1): a
+#: ``[fake_mtb] focus_um`` outside it is a unit mistake, not a start. This pure
+#: module cannot import ``smc.testing``, so a test pins that the two agree.
+FAKE_MTB_FOCUS_RANGE_UM = (-14_000.0, 14_000.0)
 #: The smallest spot the synthetic sample's renderer accepts (``smc.testing.synthetic``
 #: ``_MIN_RADIUS_UM``, which a test pins): below it the exponent underflows, and a
 #: radius this module let through would fail at open, with no key named.
@@ -1474,6 +1480,39 @@ class SampleSection(_Section):
         return value
 
 
+class FakeMtbSection(_Section):
+    """The Zeiss's Python devices over ``FakeMTB``: the stand a profile's ``.cfg`` loads (m1 §8, "The Zeiss-like demo stand", #867).
+
+    Present only on ``profiles/demo-zeiss.toml``: ``Microscope.open`` then
+    serves the ``.cfg``'s ``#py`` devices (``MTBFocus``, ``MTBDefiniteFocus``,
+    ``MTBColibri``...) with a ``FakeMTB`` instead of Zeiss's MTB, so that a tool
+    meets a one-shot autofocus and a light source chosen by wavelength with no
+    Zeiss software. The code does not reach MTB for it, so it is refused
+    beside a profile that names a stand's MTB (see ``Profile.fake_mtb``).
+    """
+
+    #: Where the fake's focus axis starts, in µm; ``FakeMTB``'s own start by
+    #: default (m4 §9.1). ``demo-zeiss`` sets 0, the plane of its sample.
+    focus_um: float = 1000.0
+
+    @field_validator("focus_um", mode="before")
+    @classmethod
+    def _focus_not_boolean(cls, value: Any) -> Any:
+        # pydantic reads `true` as 1.0, a plausible start (#106, FM-104).
+        return _no_boolean("focus_um", value)
+
+    @field_validator("focus_um")
+    @classmethod
+    def _focus_within_the_fakes_travel(cls, value: float) -> float:
+        low, high = FAKE_MTB_FOCUS_RANGE_UM
+        if not (math.isfinite(value) and low <= value <= high):
+            raise ValueError(
+                f"focus_um must be a finite number of µm within the fake's focus "
+                f"travel [{low:g}, {high:g}], got {value}"
+            )
+        return value
+
+
 class ReplaySection(_Section):
     """The recorded runs a replay stand serves frames from (m1 §8, "The replay stand").
 
@@ -1738,6 +1777,11 @@ class Profile(_Section):
     #: The objectives the recipe from the plate to the NIS list turns to (m5 §28.2 D5).
     recipe: RecipeSection = Field(default_factory=RecipeSection)
     quirks: dict[str, Any] = Field(default_factory=dict)
+    #: ``None`` on every stand but the Zeiss-like demo one (m1 §8, "The Zeiss-like
+    #: demo stand"). After ``micromanager`` and ``zeiss``, which
+    #: ``_fake_mtb_only_over_the_cfgs_devices`` reads, and before ``sample``, which
+    #: ``_sample_only_on_the_demo`` reads it beside.
+    fake_mtb: FakeMtbSection | None = None
     #: ``None`` on every stand but the demo-sample one. After ``micromanager``:
     #: ``_sample_only_on_the_demo`` reads it from ``info.data``.
     sample: SampleSection | None = None
@@ -1749,6 +1793,44 @@ class Profile(_Section):
     suggest: dict[str, SuggestSection] = Field(default_factory=dict)
     source: Path | None = Field(default=None, exclude=True)
 
+    @field_validator("fake_mtb")
+    @classmethod
+    def _fake_mtb_only_over_the_cfgs_devices(
+        cls, value: FakeMtbSection | None, info: ValidationInfo
+    ) -> FakeMtbSection | None:
+        # The fake serves the Python devices a `.cfg` loads, so the demo
+        # configuration (which has none) leaves it nothing to serve; and a profile
+        # that names a stand's MTB would show the fake as that stand. A field
+        # validator, as `_sample_only_on_the_demo`: the error is located at
+        # `fake_mtb`, and a `micromanager` or a `zeiss` that failed is absent, so
+        # that its own error stands alone.
+        if value is None:
+            return value
+        micromanager = info.data.get("micromanager")
+        if micromanager is not None and micromanager.config == "":
+            raise ValueError(
+                "[fake_mtb] serves the .cfg's Python devices, and the demo "
+                "configuration has none: set micromanager.config to a .cfg that "
+                "loads them, or remove [fake_mtb]"
+            )
+        zeiss = info.data.get("zeiss")
+        if zeiss is not None:
+            named = [
+                key
+                for key, entry in (
+                    ("mtb_api_dll", zeiss.mtb_api_dll),
+                    ("mtb_runtime_config", zeiss.mtb_runtime_config),
+                )
+                if entry
+            ]
+            if named:
+                raise ValueError(
+                    f"[fake_mtb] cannot go with [zeiss] {' or '.join(named)}: a "
+                    "profile that names a stand's MTB would show the fake as that "
+                    "stand; remove the [zeiss] key, or remove [fake_mtb]"
+                )
+        return value
+
     @field_validator("sample")
     @classmethod
     def _sample_only_on_the_demo(
@@ -1757,13 +1839,22 @@ class Profile(_Section):
         # Synthetic frames over a real stage would look like a working stand.
         # A field validator, not a root one, so the error is located at
         # `sample`; a `micromanager` that failed is absent, and then its own
-        # error stands alone.
+        # error stands alone. A `.cfg` is accepted when `[fake_mtb]` is present
+        # and valid: its devices are the Zeiss's Python ones over a fake, and
+        # the camera check at install (`require_demo_camera`) still refuses a
+        # `.cfg` whose camera is not the demo's.
         micromanager = info.data.get("micromanager")
-        if value is not None and micromanager is not None and micromanager.config != "":
+        if (
+            value is not None
+            and micromanager is not None
+            and micromanager.config != ""
+            and info.data.get("fake_mtb") is None
+        ):
             raise ValueError(
                 "[sample] replaces the demo camera's pixels and is only for the "
                 "demo configuration; it cannot go with micromanager.config "
-                f'{micromanager.config!r}: set config = "" or remove [sample]'
+                f'{micromanager.config!r}: set config = "" or remove [sample], or '
+                "add [fake_mtb]"
             )
         return value
 
@@ -2122,6 +2213,7 @@ _SECTIONS: dict[tuple[str, ...], type[BaseModel]] = {
     ("condenser",): CondenserSection,
     ("focus_plane",): FocusPlaneSection,
     ("kept",): KeptSection,
+    ("fake_mtb",): FakeMtbSection,
     ("sample",): SampleSection,
     ("replay",): ReplaySection,
 }
