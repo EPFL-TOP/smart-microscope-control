@@ -8,7 +8,7 @@
   §13 for #340 (2026-11-05); §8.11 D8 and §12.10's amendments for #407
   (2026-11-10); §11.12 for #221 (2026-11-14), §11.12.8 for #508 (2026-11-16);
   §12.13 for #539 (2026-11-18); §14 for #628 (2026-12-02); §15 for #776
-  (2026-12-04); §16 for #838 (2026-12-08).
+  (2026-12-04); §16 for #838 (2026-12-08), §16.7 for #877 (2026-12-09).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1, this document is the contract between issues that are
   built in parallel. Names, module paths and signatures below are fixed; an
@@ -6105,7 +6105,9 @@ step 2, `z_lowered` is `_settle_z`'s read, not the move's readback. When `_settl
 `None`: a halt raises `MicroscopeHaltedError`; otherwise `HardwareError` `objective_turret: not
 turned to '<label>': Z, lowered to <h> µm, could not be read once still; nothing turned`, raised
 before the turn (the settle's WARNING has the cause). `_settle_z`'s WARNING texts name what they
-follow (`after the turn`, `after the lowering`).
+follow (`after the turn`, `after the lowering`). *Amended by §16.7 D11 (#877)*: the refusal says
+which of the settle's reasons ended it; `could not be read once still` stays the text of a read
+that failed.
 
 **D7. The step is checked against the stand's steps per pair of objectives, and a step outside
 them brings Z back by the step farther from the sample** (the owner's decision of 2026-12-08).
@@ -6226,3 +6228,96 @@ profile's value. `Executor.segmented` builds segment `k < n`'s step with `say_of
   that is 8 µm off at rest, as session 8 saw for minutes, is not caught by a settle or by the
   band; whether such a read also moves the drive's absolute target is what session 9's witness
   tells.
+
+### 16.7 Follow-ups of #874 (#877)
+
+What #874's develop report deferred and its design review found off the default path. None of it
+changes what the Ti2-E does with its shipped profile (no `z_landing_wait_s`, a band for each of its
+four pairs, all four pairs' labels on its turret). Measured on 2026-12-09 on
+`test_mm_channels.ti2_core()` with `mm.time` and `safety.time` replaced by a `FakeClock`:
+`_settle_z` over reads `nan, 10, 20, 30, ...` (Z moving 10 µm a read) returned `110.0` after 12
+reads, settled; during a Z move's landing wait (`z_landing_wait_s = 0.5`, end read 8 µm off for
+three reads) an XY `move_by_um` from another thread was still blocked after 1 s, not refused, and
+`Executor.moving()` read `()`; a `[safety.turn_z_step_um]` table naming `'2-Plan Fluor 10X'` (the
+turret reads `'2-Plan Fluor 10x'`) built the facade with no line.
+
+**D10. A settle's read that is no number is no read** (FM-104, FM-195). `_settle_z` ends at the
+first read that is not finite, the first read of the stretch included, as at a read that fails:
+WARNING `objective_turret: Z read no number (<z> µm) <when>` (`<when>`: `around the turn` or
+`after the lowering`, as the failed read's WARNING; not said when `say_unreadable` is false), and
+no Z is returned. A NaN never anchors a stretch and never ends one as still. `_lower`'s own check of
+a non-finite `z_lowered` goes: the settle never returns one.
+
+**D11. The turn says which of the settle's reasons ended it.** `_settle_z` returns
+
+```python
+class _Settled(NamedTuple):
+    z_um: float | None  # Z once still; None: the settle gave up
+    gave_up: str | None  # why, said of Z; None when z_um is a number
+```
+
+with `gave_up` one of `could not be read once still` (a read failed), `read no number` (D10),
+`was still changing at the <b:g> s bound` (the core timeout) and `was not waited for: the stand
+was halted`. Its WARNINGs are unchanged. `_report_z` returns the `_Settled`, and `_Lowered` keeps
+`z_landed` and gains `landed_gave_up: str | None`.
+- `_lower`: a halt raises `MicroscopeHaltedError`, as before; otherwise `HardwareError`
+  `objective_turret: not turned to '<label>': Z, lowered to <h> µm, <gave_up>; nothing turned`,
+  and the WARNING that Z was left low has the cause `Z <gave_up>`.
+- `_bring_back`: a halt raises `MicroscopeHaltedError`, as before; otherwise
+  `TurnZNotRestoredError` with the reason `Z <landed_gave_up> after the turn` (a failed read keeps
+  today's `Z could not be read once still after the turn`). Its check of a step that is no number
+  stays (FM-104), although the settle no longer returns one.
+
+**D12. A read that fails during the landing wait ends the wait, and the move returns the last read
+that worked** (amends D2-D4). In `Executor._landed`, a `step.readback()` or `landing.position()` that
+raises an `Exception` while the end read is read again ends the wait; the read returned is the last
+one that worked (the end read, or a later read again). The move had ended (the drive read idle), so
+no stop is sent, and under an engaged autofocus the relock runs with that read (§3.4). The last or
+only segment: D3's WARNING, with the tail `, and a read again <t:.2f> s later failed (<cause>)` in
+the place of `, and still <w:g> s later` (`<t>` from the first read, at least `POLL_INTERVAL_S`,
+FM-197; `<cause>` the failure's text, FM-98). An intermediate segment: WARNING `` `<log>`: <motion>:
+a read again of its end <t:.2f> s later failed (<cause>) ``, then §11.12 D5's refusal as today,
+on the read returned. A first end read that fails is the move's error, as before: there is no read
+to return. A `KeyboardInterrupt` passes unchanged.
+- Not chosen: *the move's error*, as #874 built it: the move was made and its end was read once;
+  a failure of a read that only informs the WARNING must not turn it into a failed move that skips
+  the relock.
+
+**D13. The landing wait refuses a contender at once, as the motion wait does** (design §13). From
+the first sleep of the wait to its end (a `finally`), the lock holder's `waiting_for` names the
+move's motion, restored to its previous value after. Another thread's action is then refused at
+once with `MotionInProgressError` naming the motion (`` `<description>` is waiting for it ``),
+never left to time out on the lock and be told that the driver may be hung, and `moving()` names
+the motion while the drive is read again. STOP and the safe calls go through, and a stop ends the
+wait (D4).
+- Not chosen: *a busy text that names the wait*: the caller would still wait up to the lock
+  timeout, which a 120 s wait can pass.
+
+**D14. The labels of `[safety.turn_z_step_um]` are compared with the turret's when the facade is
+built.** In `Microscope.__init__`, after the roles, on a stand with a core: when the table is not
+empty and a device fills `objective_turret`, its labels are read once (`getStateLabels`). Every
+label the table names, as an objective turned from or to, that the turret does not have is said
+in one WARNING, each label once, in the table's order: `profile '<name>': [safety.turn_z_step_um]
+names '<a>', '<b>', which objective turret '<device>' does not have: a turn from or to it is never
+checked against a band; its labels are: '<l1>', '<l2>', ...`. A read that fails is a WARNING
+`profile '<name>': the labels of [safety.turn_z_step_um] were not checked: objective turret
+'<device>''s labels could not be read (<cause>)`. The facade opens in both cases (a failure is a
+finding), and a stand with no turret is not read. The method, `Microscope._check_objective_labels()`,
+is the one place where a profile's objective labels are compared with the turret's at open: #755's
+`[condenser] for_objective` keys are added there.
+- Not chosen: *a refusal of the profile*: the turn with no band is the turn of §15, which a
+  WARNING at open is enough to flag. *At each turn*: a line per turn for one typo.
+
+**D15. `drive._read_z` reads a Z that is no number as no read.** It returns `None` for a read that
+is not finite, as for one that raises a `HardwareError`, so `jog_z` has no target and no clause
+(D5) and `set_objective`'s text says that Z could not be read around the turn. Its callers' own
+finiteness checks may stay.
+
+**D16. `turn_z_step_um` needs `turret_turn_z_um`.** A band checks the step of a turn that lowered
+Z, and with no height no turn lowers it: the table is refused at load, after the direction's check,
+with `turn_z_step_um needs [safety] turret_turn_z_um: a band checks the step of a turn that lowered
+Z, and with no height no turn lowers it`. `profiles/README.md`'s row and `demo.toml`'s comment say
+so.
+
+**Open, not here.** A lowering the drive ignores (Z reads the height it started from) needs a
+tolerance for the lowered height before it can be refused: a decision of its own (§15).
