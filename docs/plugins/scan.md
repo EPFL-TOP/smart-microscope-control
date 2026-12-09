@@ -137,7 +137,12 @@ written, and the message says what to do:
 10. **The plate check's walk** ([below](#the-plate-check)), when the check is made: the
     frame must not hold a whole well, the walk must not be too long, and every frame of
     it must lie inside the stage's soft limits, as for
-    [`plate-walls`](plate-walls.md#what-each-refusal-means). Such a refusal ends with
+    [`plate-walls`](plate-walls.md#what-each-refusal-means). **On Windows**, the longest
+    path of the check's frames (`plate-check/<token>/H12_+X_walk7.tif`, through its
+    temporary name, for the pair of wells the check chose) must be shorter than 260
+    characters too: `a frame's path would reach <n> characters while it is written, and
+    Windows takes 259 at most unless long paths are enabled (not assumed): move the run
+    document to a shorter folder, then run scan again`. Such a refusal ends with
     `(the plate check before the first field; nothing moved: check_plate=false scans
     without it)`.
 
