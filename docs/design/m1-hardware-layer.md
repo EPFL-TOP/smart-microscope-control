@@ -2175,7 +2175,9 @@ after a move waits for the move, then snaps.
   unprotected runs between the command returning and the wait starting, so
   a Ctrl-C landing there still sends the stop.
 - **Idle**: if the device's stop generation moved since the action was
-  called, raise `MotionStoppedError`; otherwise read back and return.
+  called, raise `MotionStoppedError`; otherwise read back and return. A Z
+  move whose profile sets a landing wait is still waited for while its end
+  is read and read again (m2 §16.8 D19).
 - **Giving up** (the deadline, `KeyboardInterrupt`, any other exception):
   send the device's stop **first**, register the motion if the device still
   reads busy (or cannot be read), then log, then re-raise.
