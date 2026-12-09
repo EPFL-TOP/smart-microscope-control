@@ -3515,7 +3515,12 @@ class MMObjectiveTurret:
             raise
 
     def _lower(
-        self, zstage: ZStage, label: str, z_before: float | None
+        self,
+        zstage: ZStage,
+        label: str,
+        z_before: float | None,
+        *,
+        switched_off: bool,
     ) -> tuple[float, float, float] | None:
         """Lower Z to the profile's height before the turret swings (m2 §15.5 step 2).
 
@@ -3537,14 +3542,21 @@ class MMObjectiveTurret:
         Every refusal comes before the turn, so nothing turned; a halt or a stop
         during the lowering passes unchanged (FM-64), and any other failure of
         the move is said with its cause, raised outside the handler (FM-98).
+        ``switched_off`` is whether the turn switched the autofocus off before
+        this (``_switch_off_first``): each of the three refusals then ends by saying
+        that it stays off, because "nothing turned" is true of the turret and reads
+        as "nothing changed" to an operator whose lock was released (m2 §15.10 D11).
         """
         if self._turn_z_um is None:
             return None
+        ended = "nothing turned"
+        if switched_off:
+            ended += ", and the autofocus, switched off for the turn, stays off"
         if z_before is None or not math.isfinite(z_before):
             raise HardwareError(
                 f"objective_turret: not turned to {label!r}: Z could not be read "
                 f"before the turn, and the profile's [safety] turret_turn_z_um "
-                f"lowers it to {_um(self._turn_z_um)} µm first; nothing turned"
+                f"lowers it to {_um(self._turn_z_um)} µm first; {ended}"
             )
         height = self._turn_z_for(z_before)
         if height is None:
@@ -3559,7 +3571,7 @@ class MMObjectiveTurret:
         if cause is not None:
             raise HardwareError(
                 f"objective_turret: not turned to {label!r}: Z could not be lowered "
-                f"to {_um(height)} µm first ({cause}); nothing turned"
+                f"to {_um(height)} µm first ({cause}); {ended}"
             )
         logger.info(
             "objective_turret: Z lowered from %s to %s µm before the turn ([safety] "
@@ -3582,7 +3594,7 @@ class MMObjectiveTurret:
             _say_left_low(height, f"Z {settled.gave_up}")
             raise HardwareError(
                 f"objective_turret: not turned to {label!r}: Z, lowered to "
-                f"{_um(height)} µm, {settled.gave_up}; nothing turned"
+                f"{_um(height)} µm, {settled.gave_up}; {ended}"
             )
         return z_before, height, settled.z_um
 
@@ -3746,12 +3758,17 @@ class MMObjectiveTurret:
             return label, None
         autofocus = self._autofocus()
         zstage = self._z_stage()
+        switched_off = False
         if autofocus is not None and not self._executor.dry_run:
-            self._switch_off_first(autofocus, label)
+            switched_off = self._switch_off_first(autofocus, label)
         # Nothing turns in dry-run, so Z is not read around it.
         watched = None if self._executor.dry_run else zstage
         z_before = None if watched is None else self._z_read(watched)
-        lowering = None if watched is None else self._lower(watched, label, z_before)
+        lowering = (
+            None
+            if watched is None
+            else self._lower(watched, label, z_before, switched_off=switched_off)
+        )
         if zstage is None and self._turn_z_um is not None:
             # The profile promises a guard the stand cannot give: say so rather
             # than turn as if it ran.
@@ -3978,8 +3995,14 @@ class MMObjectiveTurret:
                 anchor_z, anchor_t = z, now
         return _Settled(z, None)
 
-    def _switch_off_first(self, autofocus: Autofocus, label: str) -> None:
-        """Switch ``autofocus`` off if it is engaged, or if that cannot be read (FM-19)."""
+    def _switch_off_first(self, autofocus: Autofocus, label: str) -> bool:
+        """Switch ``autofocus`` off if it is engaged, or if that cannot be read (FM-19).
+
+        Returns whether it was switched off: ``True`` only once ``disengage()`` was sent,
+        ``False`` for an autofocus that was not engaged. A refusal of the lowering that
+        follows says so, because the lock the operator had is gone and the turret did
+        not turn (m2 §15.10 D11).
+        """
         name = autofocus._label if isinstance(autofocus, MMAutofocus) else "autofocus"
         try:
             engaged = autofocus.is_engaged()
@@ -3992,7 +4015,7 @@ class MMObjectiveTurret:
             )
             engaged = True
         if not engaged:
-            return
+            return False
         try:
             autofocus.disengage()
         except Exception as exc:
@@ -4007,6 +4030,7 @@ class MMObjectiveTurret:
             "engage() it once in focus",
             name,
         )
+        return True
 
     def pixel_size_um(self, label: str | None = None) -> float:
         """The profile's ``[camera] pixel_size_um`` for ``label`` (default: the current one).

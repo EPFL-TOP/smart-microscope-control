@@ -568,6 +568,39 @@ def test_calibrating_another_objective_leaves_run_json_byte_identical_and_the_pl
     assert [h.position for h in view.calibrations] == [1]
 
 
+@pytest.mark.parametrize("button", BUTTONS)
+def test_a_calibration_into_a_positions_document_records_the_loaded_preset(
+    fake_microscope: Microscope, run_doc: Path, tmp_path: Path, button: str
+) -> None:
+    # The preset the page holds is the preset of the record, for the run into a position's
+    # document as for a run into the page's own (the review of #810's nit): either button
+    # that drops it leaves the record with none, and the provenance of the calibration says
+    # nothing about the weekly preset it was made under.
+    preset = tmp_path / "weekly.toml"
+    preset.write_text('stand = "demo"\n', encoding="utf-8")
+    _seed_plate(run_doc)
+    _turn(fake_microscope, FORTY)
+    page = _page(fake_microscope, run_doc)
+    document = _folder(run_doc) / f"position-{POSITION[FORTY]}.json"
+    try:
+        page.load_preset(str(preset))
+        _calibrate(page, FORTY, button=button)
+        loaded = RunDocument.load(document).provider("camera-calibration")
+        # After the preset is let go, a second calibration records none.
+        page.forget_preset()
+        _calibrate(page, FORTY, button=button)
+        forgotten = RunDocument.load(document).provider("camera-calibration")
+    finally:
+        page.close()
+
+    assert loaded is not None
+    assert loaded.status is StageStatus.done
+    assert loaded.preset == "weekly"
+    assert forgotten is not None
+    assert forgotten.status is StageStatus.done
+    assert forgotten.preset is None
+
+
 @pytest.mark.parametrize("label", [FORTY, TWENTY], ids=["position-1", "position-4"])
 def test_the_document_is_the_labels_index_plus_one_for_a_label_after_empty_positions(
     fake_microscope: Microscope, run_doc: Path, label: str
