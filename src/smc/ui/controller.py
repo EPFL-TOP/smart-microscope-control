@@ -4583,17 +4583,42 @@ class PlatePage:
         """The plate the page starts with, and whether anything named it (m5 §11.3).
 
         In order: the plate of the latest provider of ``plate`` (what the operator was
-        working on, whatever its status), the profile's ``[sample]``, which is what
-        the stand's camera images, and last the ``96-well`` placeholder, which
-        nothing named: the page then asks.
+        working on, whatever its status), the plate the operator had chosen when the
+        recipe's latest question was answered (m5 §30.10 D34: a restart before any
+        registration), the profile's ``[sample]``, which is what the stand's camera
+        images, and last the ``96-well`` placeholder, which nothing named: the page then
+        asks.
         """
         named = self._plate_named_by(doc)
         if named is not None:
             return named, True
+        answered = self._answered_choice(doc)
+        if answered is not None:
+            return answered[0], True
         sample = self._session.profile.sample
         if sample is not None and sample.plate in useq.registered_well_plate_keys():
             return sample.plate, True
         return "96-well", False
+
+    @staticmethod
+    def _answered_choice(doc: RunDocument) -> tuple[str, tuple[str, ...]] | None:
+        """The plate and the wells of the recipe's latest answer that holds a plate, or ``None`` (m5 §30.10 D34).
+
+        The worker stamps them on the ``answered`` event (``RecipeEvent.plate``), which a
+        restart reads back: the document holds neither before ``scan-plan`` ran. Read as
+        data (FM-125): a plate ``useq`` does not know (a hand-edited file) is no plate, and
+        the answer before it is the latest that holds one. A document written before the
+        fields has none.
+        """
+        timeline = doc.recipe
+        if timeline is None:
+            return None
+        known = useq.registered_well_plate_keys()
+        for event in reversed(timeline.events):
+            plate = event.plate
+            if event.kind == "answered" and plate is not None and plate in known:
+                return plate, event.wells
+        return None
 
     def _plate_named_by(self, doc: RunDocument) -> str | None:
         """The plate the latest provider of ``plate`` holds, read as data (FM-125), or ``None``.
@@ -4653,6 +4678,8 @@ class PlatePage:
                     wells,
                     _one_line(exc),
                 )
+        if not self.selection:
+            self._restore_answered_wells(doc)
         # The captures come from the record the plate does: the latest provider of
         # ``plate`` (m5 §11.3), not the last registration by name, so that a newer
         # wall registration's centres are the ones the page holds. A record whose
@@ -4665,6 +4692,23 @@ class PlatePage:
         if provider is None or self._plate_of(provider) != self._plate:
             return
         self._restore_captures(provider)
+
+    def _restore_answered_wells(self, doc: RunDocument) -> None:
+        """The wells the recipe's latest answer held, when ``scan-plan`` gave none and they are wells of the page's plate (m5 §30.10 D34).
+
+        A plate that is not the page's (a registration of another one won) names wells this
+        page cannot build; a name off the plate is dropped with the rest and one log line,
+        as ``scan-plan``'s wells are.
+        """
+        answered = self._answered_choice(doc)
+        if answered is None or answered[0] != self._plate or not answered[1]:
+            return
+        try:
+            self.selection = parse_wells(self._plate, ",".join(answered[1]))
+        except ValueError as exc:
+            log.info(
+                "the answered wells %r are not read: %s", answered[1], _one_line(exc)
+            )
 
     def _restore_captures(self, provider: StageRecord) -> None:
         """The captures a fit's record was run with: centres, and the walls of a registration."""
