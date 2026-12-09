@@ -412,6 +412,27 @@ def test_engage_is_unsupported_and_sends_nothing(
     assert _sent(fake_mtb) == []
 
 
+def test_the_one_shot_stabilizer_cannot_engage_and_reads_nothing(
+    stand: Microscope, fake_mtb: FakeMTB
+) -> None:
+    # m4 §11.9 D1: a kind, so it answers with the stand halted and in a dry run,
+    # and neither the core nor MTB is called to say it.
+    dry = Microscope.from_core(stand.core, stand.profile, dry_run=True)
+    before = len(fake_mtb.calls)
+    assert stand.require(Autofocus).can_engage() is False
+    assert dry.require(Autofocus).can_engage() is False
+    assert len(fake_mtb.calls) == before
+    with pytest.raises(StopRefusedError):
+        stand.stop()
+    try:
+        assert stand.state().halted
+        before = len(fake_mtb.calls)
+        assert stand.require(Autofocus).can_engage() is False
+        assert len(fake_mtb.calls) == before
+    finally:
+        stand.resume()
+
+
 def test_a_non_zero_offset_is_unsupported_and_zero_sends_nothing(
     stand: Microscope, fake_mtb: FakeMTB
 ) -> None:

@@ -253,6 +253,9 @@ class _Autofocus:
     With ``plane_um`` and ``z``, an engage that locks drives Z to that plane, as
     PFS drives it to the plane its offset names (the plate's bottom, while the
     sample camera is sharp at 0: the cells' plane, m3 §21.9).
+
+    With ``can_engage=False`` it is one that holds focus one shot at a time (DF2):
+    ``engaged`` stands for its periodic mode, and ``engage`` is refused.
     """
 
     def __init__(
@@ -262,9 +265,11 @@ class _Autofocus:
         locked: bool,
         plane_um: float | None = None,
         z: ZStage | None = None,
+        can_engage: bool = True,
     ) -> None:
         self.engaged = engaged
         self.locked = locked
+        self._can_engage = can_engage
         self.offset = 4242.0
         self.calls: list[str] = []
         #: What successive ``engage`` calls return (and leave); empty: they lock.
@@ -275,6 +280,9 @@ class _Autofocus:
 
     def lose_lock(self) -> None:
         self.locked = False
+
+    def can_engage(self) -> bool:
+        return self._can_engage
 
     def is_engaged(self) -> bool:
         self.calls.append("is_engaged")
@@ -290,6 +298,8 @@ class _Autofocus:
 
     def engage(self, timeout_s: float | None = None) -> bool:
         self.calls.append("engage")
+        if not self._can_engage:
+            raise AutofocusUnsupportedError("engage() on the stub: one shot at a time")
         result = self.engage_results.pop(0) if self.engage_results else True
         # A failed engage leaves it off (the protocol's promise), one that
         # raises as well.

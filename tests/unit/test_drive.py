@@ -156,6 +156,9 @@ class StubTurret:
 class NeverLocks:
     """An autofocus whose ``engage`` returns ``False``, as one that found no lock does."""
 
+    def can_engage(self) -> bool:
+        return True
+
     def is_engaged(self) -> bool:
         return False
 

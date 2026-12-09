@@ -194,6 +194,14 @@ class MMFocusStabilizer:
 
     # --- reads -----------------------------------------------------------------
 
+    def can_engage(self) -> bool:
+        """``False``: it holds focus one shot at a time; a kind, no device read (m4 §11.9).
+
+        It answers while halted and in dry-run, because it touches neither the
+        core nor the executor: a tool asks it before it decides what to offer.
+        """
+        return False
+
     def is_engaged(self) -> bool:
         """Whether its periodic mode is on: smc never switches it on (m4 §11.2)."""
         return self._executor.read(lambda: self._read(PERIODIC) == ON)

@@ -777,6 +777,22 @@ def test_another_action_during_the_lock_wait_is_refused_at_once() -> None:
         assert stand.core.log == [ON, OFF]
 
 
+def test_the_pfs_autofocus_can_engage() -> None:
+    # m4 §11.9 D1: a kind, so it answers with the stand halted and in a dry run,
+    # and the core saw no call.
+    with _ti2() as stand:
+        assert stand.af.can_engage() is True
+        assert stand.core.log == []
+        stand.microscope.stop()
+        sent = list(stand.core.log)
+        assert stand.af.can_engage() is True
+        assert stand.core.log == sent  # the stop's own calls, and not one more
+        stand.microscope.resume()
+    with _ti2(dry_run=True) as stand:
+        assert stand.af.can_engage() is True
+        assert stand.core.log == []
+
+
 def test_dry_run_engage_returns_true_and_sends_nothing() -> None:
     with _ti2(dry_run=True) as stand:
         stand.core.autofocus_lockable = False
@@ -4084,6 +4100,9 @@ class _StubAutofocus:
 
     def _note(self, name: str) -> None:
         self.calls.append(name)
+
+    def can_engage(self) -> bool:
+        return True
 
     def is_engaged(self) -> bool:
         self._note("is_engaged")

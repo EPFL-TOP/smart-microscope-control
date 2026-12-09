@@ -210,11 +210,18 @@ class _Stage:
 
 
 class _Autofocus:
-    """An autofocus that records every call; the survey may read it and may only switch it off."""
+    """An autofocus that records every call; the survey may read it and may only switch it off.
 
-    def __init__(self, *, engaged: bool) -> None:
+    With ``can_engage=False`` it is one that holds focus one shot at a time (DF2).
+    """
+
+    def __init__(self, *, engaged: bool, can_engage: bool = True) -> None:
         self.engaged = engaged
+        self._can_engage = can_engage
         self.calls: list[str] = []
+
+    def can_engage(self) -> bool:
+        return self._can_engage
 
     def is_engaged(self) -> bool:
         self.calls.append("is_engaged")

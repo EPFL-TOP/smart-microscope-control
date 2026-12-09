@@ -721,6 +721,9 @@ class _RefusesUntilLocked:
             )
         return self._inner.engage(timeout_s)
 
+    def can_engage(self) -> bool:
+        return self._inner.can_engage()
+
     def is_engaged(self) -> bool:
         return self._inner.is_engaged()
 

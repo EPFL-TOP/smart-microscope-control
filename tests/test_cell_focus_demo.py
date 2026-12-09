@@ -110,13 +110,21 @@ class _Z:
 
 
 class _Autofocus:
-    """An autofocus that records every call; ``locked`` is what it reads while engaged."""
+    """An autofocus that records every call; ``locked`` is what it reads while engaged.
 
-    def __init__(self, *, engaged: bool, locked: bool) -> None:
+    With ``can_engage=False`` it is one that holds focus one shot at a time (DF2):
+    ``engaged`` stands for its periodic mode, and ``engage`` is refused.
+    """
+
+    def __init__(self, *, engaged: bool, locked: bool, can_engage: bool = True) -> None:
         self.engaged = engaged
         self.locked = locked
+        self._can_engage = can_engage
         self.calls: list[str] = []
         self.engage_result: bool = True
+
+    def can_engage(self) -> bool:
+        return self._can_engage
 
     def is_engaged(self) -> bool:
         self.calls.append("is_engaged")
@@ -131,6 +139,8 @@ class _Autofocus:
 
     def engage(self, timeout_s: float | None = None) -> bool:
         self.calls.append("engage")
+        if not self._can_engage:
+            raise AutofocusUnsupportedError("engage() on the stub: one shot at a time")
         self.engaged = self.locked = self.engage_result
         return self.engage_result
 

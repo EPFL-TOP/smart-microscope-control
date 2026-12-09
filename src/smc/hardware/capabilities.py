@@ -352,7 +352,21 @@ class Autofocus(Protocol):
     off: one left searching can move Z with no action holding the
     microscope, which the layer forbids (design §13). ``disengage`` is a
     safe call, like closing a shutter: it is never refused.
+
+    ``can_engage()`` tells the two ways apart without calling ``engage``,
+    which drives Z on PFS: a tool reads it, never the class or a label, and
+    treats an autofocus that cannot engage as no lock at all (m4 §11.9).
     """
+
+    def can_engage(self) -> bool:
+        """Whether ``engage()`` can hold focus on this autofocus.
+
+        A kind, not a state: ``True`` for one that holds focus continuously
+        (PFS), ``False`` for one that holds it one shot at a time (DF2), which
+        refuses ``engage()`` and every offset but zero. It reads no device, so
+        it answers in dry-run and while halted, and it never raises.
+        """
+        ...
 
     def is_engaged(self) -> bool:
         """Whether continuous focus is switched on."""

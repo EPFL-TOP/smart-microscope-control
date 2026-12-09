@@ -36,6 +36,9 @@ class RecordingAutofocus:
             ``disengage()`` was called: a read back that fails.
         stays_on: ``disengage()`` records the call and leaves it as it was: a
             switch-off that does not hold.
+        can_engage: What ``can_engage()`` answers; ``False`` is an autofocus that
+            holds focus one shot at a time (DF2), whose periodic mode ``engaged``
+            stands for (m4 §11.9). Not recorded in ``calls``: it reads no device.
     """
 
     def __init__(
@@ -46,12 +49,14 @@ class RecordingAutofocus:
         fails: Failing | None = None,
         read_fails_after_off: bool = False,
         stays_on: bool = False,
+        can_engage: bool = True,
     ) -> None:
         self.engaged = engaged
         self.locked = locked
         self.fails = fails
         self.read_fails_after_off = read_fails_after_off
         self.stays_on = stays_on
+        self._can_engage = can_engage
         self.switched_off = False
         self.offset = 4242.0
         self.calls: list[str] = []
@@ -59,6 +64,9 @@ class RecordingAutofocus:
     def _fail_if_asked(self, name: str) -> None:
         if self.fails == name:
             raise CoreError(f"{name} failed on the fake")
+
+    def can_engage(self) -> bool:
+        return self._can_engage
 
     def is_engaged(self) -> bool:
         self.calls.append("is_engaged")
@@ -77,6 +85,10 @@ class RecordingAutofocus:
 
     def engage(self, timeout_s: float | None = None) -> bool:
         self.calls.append("engage")
+        if not self._can_engage:
+            raise AutofocusUnsupportedError(
+                "engage() on the fake: it holds focus one shot at a time"
+            )
         self.engaged = True
         return self.locked
 
