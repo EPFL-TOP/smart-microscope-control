@@ -1756,14 +1756,14 @@ def test_a_frame_of_another_shape_than_the_calibrations_is_refused(
 
 
 def _not_finite_at(
-    snap_number: int, value: float
+    snap_number: int, value: float, dtype: type[np.floating[Any]] = np.float32
 ) -> Callable[[int, npt.NDArray[np.uint16]], npt.NDArray[Any]]:
-    """A ``spoil`` that gives a ``float32`` frame with three pixels of ``value`` at one snap, and leaves the others."""
+    """A ``spoil`` that gives a floating frame (``float32`` unless told) with three pixels of ``value`` at one snap, and leaves the others."""
 
     def spoil(snap: int, frame: npt.NDArray[np.uint16]) -> npt.NDArray[Any]:
         if snap != snap_number:
             return frame
-        bad = frame.astype(np.float32)
+        bad = frame.astype(dtype)
         for row, col in ((0, 0), (5, 7), (100, 200)):
             bad[row, col] = value
         return bad
@@ -1812,6 +1812,25 @@ def test_a_frame_with_a_pixel_that_is_not_finite_ends_the_run_and_names_the_came
     assert line.startswith(
         "plate-walls stopped at A1's +X wall: the stage is left at ("
     )
+
+
+@pytest.mark.parametrize("dtype", [np.float16, np.float64], ids=["float16", "float64"])
+def test_a_floating_frame_of_any_width_with_a_pixel_that_is_not_finite_is_refused(
+    fake_microscope: Microscope, tmp_path: Path, dtype: type[np.floating[Any]]
+) -> None:
+    """The rule is the frame's kind, not one dtype: a ``float64`` frame is what numpy hands over by default, and it is named for what it is (m3 §17.11 D3)."""
+    camera = _on_fake(fake_microscope, spoil=_not_finite_at(1, math.nan, dtype))
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+
+    refused = _refused(fake_microscope, run_doc, _refs("A1", "H12"))
+
+    assert refused.reason == (
+        f"the camera's frame for A1's +X wall has 3 of {SHAPE[0] * SHAPE[1]} pixels "
+        f"that are not finite numbers (a {np.dtype(dtype)} frame): give the camera a "
+        "mode that returns numbers"
+    )
+    assert camera.snaps == 1
 
 
 def test_a_float_frame_with_every_pixel_finite_is_measured_as_any_other(
@@ -2523,6 +2542,35 @@ def test_a_run_folder_that_cannot_be_read_is_refused_before_any_move_on_windows(
         "the run folder cannot be read (the share dropped): check the disk or the "
         "network share, then run plate-walls again"
     )
+    assert camera.snaps == 0
+
+
+def test_a_frames_folder_that_leads_out_of_the_run_folder_is_refused_with_a_remedy(
+    fake_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``resolve_in_run`` refuses a link that leads outside the run folder with no OS error behind it: the refusal is still raised, names the folder and the remedy, and keeps the run folder's path and the file nobody typed out of the result (FM-50)."""
+    camera = _on_fake(fake_microscope)
+    stage = _Stage(fake_microscope.require(XYStage))
+    fake_microscope.override(XYStage, stage)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+
+    def escaping(run_dir: Path, relative: str) -> Path:
+        raise ValueError(f"{relative!r} leads outside the run folder {run_dir}")
+
+    monkeypatch.setattr(loop_module, "ON_WINDOWS", True)
+    monkeypatch.setattr(loop_module, "resolve_in_run", escaping)
+
+    refused = _refused(fake_microscope, run_doc, _refs("A1", "H12"))
+
+    assert re.fullmatch(
+        r"plate-walls/[0-9a-f]{12} cannot be used inside the run folder \(a link that "
+        r"leads outside it is the usual cause\): move the run document to a folder "
+        r"with no such link, or give save_frames=false, then run plate-walls again",
+        refused.reason,
+    )
+    assert str(tmp_path) not in refused.reason
+    assert stage.moves == 0
     assert camera.snaps == 0
 
 

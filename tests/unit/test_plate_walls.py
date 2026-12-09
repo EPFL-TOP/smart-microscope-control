@@ -35,6 +35,7 @@ from hypothesis import strategies as st
 from smc.plugins.errors import PluginRunError
 from smc.plugins.geometry import Matrix2, pixel_matrix, stage_of_pixel
 from smc.plugins.plate_registration.algorithm import SCALE_TOLERANCE, nominal_offsets
+from smc.plugins.plate_walls import loop as loop_module
 from smc.plugins.plate_walls.algorithm import (
     BAND_PX,
     MAX_FRAMES,
@@ -55,6 +56,7 @@ from smc.plugins.plate_walls.algorithm import (
 )
 from smc.plugins.plate_walls.loop import (
     KEPT_WALK_FRAMES,
+    check_frame_paths,
     check_walk_size,
     found_name,
     frame_names,
@@ -63,6 +65,7 @@ from smc.plugins.plate_walls.loop import (
     walk_name,
 )
 from smc.plugins.slots import WellRef, well_geometry
+from smc.run.files import temporary_path
 from smc.testing.synthetic import PlateSample
 
 pytestmark = pytest.mark.filterwarnings("error::RuntimeWarning")
@@ -1724,6 +1727,29 @@ def test_a_ref_that_is_not_a_well_of_the_plate_is_a_value_error_and_names_are_no
         )
 
 
+@pytest.mark.parametrize(
+    ("radius_um", "scale_tolerance", "name"),
+    [
+        (-1.0, SCALE_TOLERANCE, "radius_um"),
+        (math.inf, SCALE_TOLERANCE, "radius_um"),
+        (3200.0, -0.01, "scale_tolerance"),
+        (3200.0, math.inf, "scale_tolerance"),
+        (3200.0, math.nan, "scale_tolerance"),
+    ],
+)
+def test_a_radius_or_a_tolerance_that_is_negative_or_not_finite_is_a_value_error(
+    radius_um: float, scale_tolerance: float, name: str
+) -> None:
+    """An infinite tolerance would turn the check off and a negative radius would tighten it past the plate's own distances: neither is a bound, so neither is silently used."""
+    with pytest.raises(ValueError, match=name):
+        worst_pair_mismatch(
+            {"A1": (0.0, 0.0), "A2": (9000.0, 0.0)},
+            [],
+            radius_um=radius_um,
+            scale_tolerance=scale_tolerance,
+        )
+
+
 # --- the names of the files a run writes (m3 §17.11 D4) --------------------------------
 
 
@@ -1743,3 +1769,46 @@ def test_the_frame_names_of_a_well_are_found_walk_seen_and_lost() -> None:
     assert set(names) == expected
     assert len(names) == len(expected) == 40
     assert KEPT_WALK_FRAMES == 7
+
+
+def _link(link: Path, target: Path) -> None:
+    """A directory link, or a skip where the system will not make one (Windows without the privilege)."""
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this system cannot make a symbolic link")
+
+
+def test_the_path_checked_is_the_path_written_when_the_run_folder_is_a_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The loop writes under ``run_dir`` as it is given, links not followed, and Windows applies its limit to that string: the check measures it, not the folder the OS resolves it to (FM-24)."""
+    folder = "plate-walls/" + "0" * 12
+    name = "H12_+X_walk7.tif"
+    long_target = tmp_path / ("long-" * 8) / "data"
+    long_target.mkdir(parents=True)
+    short_target = tmp_path / "s"
+    short_target.mkdir()
+    short_link = tmp_path / "z"
+    long_link = tmp_path / ("linkname-" * 8)
+    _link(short_link, long_target)
+    _link(long_link, short_target)
+
+    def written(run_dir: Path) -> int:
+        return len(str(temporary_path(run_dir / folder / name)))
+
+    limit = written(short_link) + 1
+    # A setup that tells the two ways of measuring apart: the folder a short link leads to is
+    # over the limit and the written path is under it, and the other way round for the long one.
+    assert written(short_link) < limit <= written(long_target.resolve())
+    assert written(short_target.resolve()) < limit <= written(long_link)
+    monkeypatch.setattr(loop_module, "ON_WINDOWS", True)
+    monkeypatch.setattr(loop_module, "MAX_PATH", limit)
+
+    # Written through the short link: under the limit, whatever the folder it leads to.
+    check_frame_paths("plate-walls", short_link, folder, ["H12"], "remedy")
+
+    # Written through the long link: over it, whatever the short folder it leads to.
+    with pytest.raises(PluginRunError) as refused:
+        check_frame_paths("plate-walls", long_link, folder, ["H12"], "remedy")
+    assert f"would reach {written(long_link)} characters" in refused.value.reason

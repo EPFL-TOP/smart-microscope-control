@@ -1064,8 +1064,10 @@ def check_frame_paths(
     The longest file a run writes is the temporary file of ``write_atomically``
     (``temporary_path``, 18 characters more than the name) of the longest name of a well
     that ``frame_names`` lists, which is a walk frame's (``H12_+X_walk7.tif``) and not the
-    found wall's. A write that fails today is a line in ``assumed`` that says what the OS
-    said, whatever its cause; a refusal here names the cause and costs nothing. ``folder``
+    found wall's, measured as the loop writes it (``run_dir / folder / name`` made
+    absolute, links not followed: the limit is Windows's on the string it is given). A
+    write that fails today is a line in ``assumed`` that says what the OS said, whatever
+    its cause; a refusal here names the cause and costs nothing. ``folder``
     is the run-relative folder the frames go in (``plate-walls/<token>``), ``wells`` the
     wells the run can write, ``remedy`` the sentence that ends the text. A run that does
     not save its frames does not call this, and a run off Windows has no such limit.
@@ -1083,9 +1085,14 @@ def check_frame_paths(
     problem = ""
     length = 0
     try:
-        length = len(
-            str(temporary_path(resolve_in_run(run_dir, f"{folder}/{longest}")))
-        )
+        # The loop writes under the run folder as the run has it, not as the OS resolves
+        # it: through a link, a mapped drive or a short name the two lengths differ, and
+        # Windows applies its limit to the one that is written (FM-24). The resolve is
+        # still made, to learn that the folder cannot be read or that it leads out of
+        # the run folder; it is not what is measured.
+        resolve_in_run(run_dir, f"{folder}/{longest}")
+        written = Path(os.path.abspath(run_dir / folder / longest))
+        length = len(str(temporary_path(written)))
     except (ValueError, OSError) as exc:
         # `resolve_in_run` wraps the OS's refusal in a ValueError whose cause it is.
         unreadable = exc if isinstance(exc, OSError) else exc.__cause__
@@ -1095,7 +1102,13 @@ def check_frame_paths(
                 f"check the disk or the network share, then run {stage} again"
             )
         else:
-            problem = str(exc)
+            # Its own text: `resolve_in_run`'s names a file nobody typed and the run
+            # folder's whole path (FM-50), and says nothing of what to do.
+            problem = (
+                f"{folder} cannot be used inside the run folder (a link that leads "
+                f"outside it is the usual cause): move the run document to a folder "
+                f"with no such link, or give save_frames=false, then run {stage} again"
+            )
         del unreadable
     if problem:
         # Raised outside the handler: nothing here keeps the OS's error (FM-98).
