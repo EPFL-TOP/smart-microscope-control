@@ -13604,7 +13604,8 @@ from a copy of those step lines (a list shared by two attempts would repeat the
 precision line) and takes a `progress(done, label)` hook: a plain run's is
 `ctx.progress(done, 3, label)`, the same calls with the same arguments as now. **The
 existing suite is the proof and is not edited.** The search is `_search`, which takes
-the attempt as a function so that a later check can use it (§32.9). `run` ends with
+the attempt as a function so that the loop is tested with no stand, and not for a
+check to reuse (§32.11 D11). `run` ends with
 `_kept_for_the_stand(microscope, ctx, measured)` for both paths.
 
 **`_search`**, with `_SEARCH_CLOCK = time.monotonic` a module attribute (a test
@@ -13637,7 +13638,8 @@ replaces it):
    `why=None`) and `assumed` gaining **first** `field search in <well> took the
    stage's start as the well's centre, not read from a plate: field <i> calibrated,
    <i - 1> passed over` (the strip shows the first line; under 160 characters). **The
-   stage stays on the field that calibrated**: it is where the cells were last seen.
+   stage goes back to the origin, as after step 6** (§32.11 D8; #774 left it on the
+   field that calibrated), so that a second search starts where the first one did.
 6. **No field calibrates**: after the loop (all `n` tried, or a bound), `ctx.raise_if_stopped()`,
    then, when the stage is not at the origin, `xy.move_to_um(origin)` and `ctx.wait_s(settle)`
    (the return runs only because the search ended normally, FM-88), then
@@ -13702,8 +13704,8 @@ a plate of the lab's cells; and the failure's text read at the stand.
 
 The check of `from_kept` (§30.5) does not search: on a field it cannot read it says
 `move to a field with cells and run again`. A recipe whose reuse starts on a sparse
-field meets that, and the same loop over fields (`_search` takes the attempt as a
-function) is the follow-up. A survey that ranks the fields by a cheap texture score
+field meets that. The same loop over fields is **not built** (§32.11 D11), and
+`_search` is not offered to a check. A survey that ranks the fields by a cheap texture score
 before the first attempt, ring distances from the profile (#779's), and skipping the
 fields outside the soft limits are later issues.
 
@@ -13847,6 +13849,188 @@ sparse cells (which field passed, how many were passed over as `sparse field`, `
 differ` and `no return check`, the time); that 1.0 % lets a good 40× field pass; the
 kept 40× calibration replaced by a first-look read and checked on a plate (the check of
 the kept 40× was never made, #836).
+
+### 32.11 After #799 and session 8: where a second search starts, a probe in the reach, a dark first field, the loop around the check (#817)
+
+Items 1 to 4 of #817 and three of the notes on it are decided here: where a second
+search starts, a probe that may cross the wall, a first field with no light, the
+loop around the check of `from_kept`, the pixel-size WARNING of a field that is passed
+over, and the digits of the scale gap. §32.1 to §32.10 stand except where §32.5 step
+5 and §32.9 point here. No parameter and no field of the result is added, and
+`SCHEMA_VERSION` stays 1.
+
+**What was measured (2026-12-09, planning #817)** on `main` `61344a8`, the demo stand
+with `SampleCamera` (384 × 512, 1 µm a pixel) and `PlateSample(texture_std=0)`, and a
+throwaway script (not committed).
+
+- **A search leaves the stage on the field that calibrated** (§32.5 step 5), and a
+  second search from there takes that field for the well's centre. A first search
+  whose cells are in its fourth field, (470, 814), ended there; the second run began
+  on it, calibrated on its first field and sent the moves (566, 814), (470, 910),
+  (470, 814). The reach disc is then centred 940 µm or more from the well's centre.
+  On the Ti2-E's 1412 × 1412 frame in a 96-well (6400 µm round) and the profile's
+  pixel sizes, the reach of §32.2 is 1078 µm at the 10× and 1924 µm at the 40×. A
+  second search that starts on an outer-ring field of the first one (1078 µm and 1924
+  µm from the centre) reaches 2156 µm and 3849 µm from the centre, and the frame's
+  corner 3278 µm and 4124 µm, against a wall at 3200 µm: the walk of the second
+  search crosses the wall at both objectives (FM-223).
+- **A first field with no light**, the demo's camera returning a flat frame for every
+  snap: the search sent 13 moves, tried the 13 fields and failed with `no field of A1
+  calibrates (13 tried in 3 s): an expert redoes the calibration on the bench.`, line 2
+  naming `dark or flat` thirteen times: not a word about the light. The reference is
+  refused before any probe, so the first field cost one snap and no move. The floor
+  that refuses it is 50 counts of spread at 16 bits (`frame_signal.py`); the Prime
+  95B's two dark frames of session 2 spanned 11 counts and the dimmest of its 200 lit
+  frames 177, so a lit field, empty or not, is not refused for it.
+- **No probe is bounded in a search.** The Ti2-E's derived steps (a quarter of the
+  frame at the profile's pixel sizes) are 966.9 µm at the 4×, 396.8 µm at the 10× and
+  97.4 µm at the 40×; the cap is `_MAX_STEP_UM`, 2000 µm. A camera reporting 6 µm a
+  pixel on the demo's 384 × 512 frame sent probes of 576 µm, to (576, 0) and (0, 576),
+  and an explicit `step_um` is sent as typed, 2000 µm into the 1000 µm that
+  `WALL_MARGIN_UM` keeps from the wall.
+- **The pixel-size WARNING of a field the search passes over.** A camera reporting
+  0.5 µm a pixel for frames at 1.0 µm, with the first field's frame after its return
+  replaced by noise (passed over as `no return check`), logged `the camera reports 0.5
+  µm per pixel for ..., measured 1.00209: update the profile's pixel size` for the field
+  passed over and `measured 0.99896` for the field kept: two WARNINGs, the first from
+  a measurement the search rejected.
+- **The scale gap's text.** A gap of 1.0049 % reads `the camera's X and Y scales are
+  1.00 % apart, more than the 1 % a search accepts`.
+
+- **D8. A search ends where it began, calibrated or not.** After a field calibrates,
+  the stage goes back to the origin as after a search that found nothing (§32.5 step
+  6): `ctx.raise_if_stopped()`, then `xy.move_to_um(origin)` when the stage is not at
+  the origin, the readback checked with `_arrived` (a return that did not arrive is a
+  WARNING from `_warn_left`, as in step 6, and does not fail a measurement that was
+  made, FM-34), then `ctx.wait_s(settle)`. The first field is the origin, so a
+  search that calibrates there sends no move after its three. A STOP asked before the
+  return ends the run `stopped` with nothing kept and the stage on the field that
+  calibrated, a WARNING saying where it is and where the search began (FM-88: no
+  return after a stop). `fields_tried[-1]` stays the stage's readback on arriving at
+  the field that calibrated, and the first `assumed` line is unchanged.
+  - *Why the layer and not the recipe alone.* The search takes where the stage stands
+    for the well's centre and cannot read the plate (§32.6: the registration needs
+    this calibration), so "start from the well's centre" can only mean "start where
+    the caller put the stage". A layer that ends where it began makes the second
+    search start where the first did, for a recipe that calibrates two objectives and
+    for *Calibrate* pressed twice; the return is a chord of the reach disc, so it
+    crosses no wall (FM-223).
+  - *What is given up*: the stage on the field that calibrated, "where the cells were
+    last seen". Session 8's 40× search began on the field the 10× had calibrated on,
+    and that field was sparse at the 40× (F12, #836): it served nothing. A caller that
+    wants the stage on cells goes there.
+  - *The caller's part.* The first search of a run begins where the caller put the
+    stage. A recipe step that searches begins with `GoTo()` (the holder's estimate of
+    the well, §5.5): that line and its test belong to the issue that wires `search_well`
+    into a step. None does today: the steps of the recipe pass `from_kept=true`
+    (§30.6).
+  - The return costs one move of at most the reach (1078 µm at the 10×); it was not
+    timed at the Ti2-E (§32.8).
+- **D9. A probe stays in the reach: an explicit step over `MAX_PROBE_UM` is refused, a
+  derived one is capped.** `MAX_PROBE_UM = WALL_MARGIN_UM / 2` = 500 µm, in `search.py`,
+  **assumed** (FM-267): the margin is what lies between the reach disc and the wall, a
+  probe puts the frame up to its length beyond a field of the disc, in +X and in +Y,
+  and the glue's width and the holder's estimate (111 to 189 µm in session 7) share
+  that margin, so a probe of the whole margin leaves them none and half of it leaves
+  half. Two cases, both with `search_well` only, both before any move and after the
+  three refusals of §32.5:
+  1. **An explicit `step_um` over 500 µm** is a `PluginRunError`, raised outside any
+     handler (FM-98): `a probe of <step_um:g> µm may cross the wall: a search keeps its
+     probes within <MAX_PROBE_UM:g> µm; give step_um of at most <MAX_PROBE_UM:g>, or
+     leave it out.` (one line, 124 characters at 2000 µm, measured). A search is not
+     run with another step than the one typed.
+  2. **A derived step over 500 µm** is capped at 500 µm, with the `assumed` line `step
+     capped at 500 µm for a search: a quarter of the field is further than a probe may
+     go from a field near the wall` (116 characters) **in place of** the line that
+     `_MAX_STEP_UM` gives (the search's cap is the lower, so one line says the cap that
+     applied).
+  - The Ti2-E's 10× (396.8 µm) and 40× (97.4 µm) keep the step they have. The 4×
+    (966.9 µm) is capped: in a 96-well no frame keeps clear at the 4× and the search
+    tries the start alone (§32.1), and 500 µm is 182 px at 2.739 µm a pixel, above the
+    tenth of the 1412 px frame (141 px) that `precision_reasons` asks for.
+  - A plain run (no `search_well`) and a reuse are as they were: their step stays
+    under `_MAX_STEP_UM`.
+  - *Why refuse the typed step and cap the derived one*: an operator who typed a number
+    is told it was not used, and nobody typed the derived one; the cap is
+    `_MAX_STEP_UM`'s own precedent (FM-121).
+- **D10. A first field that reads dark ends the search before any move.** The start is
+  where the caller put the stage, the well's centre by the holder's estimate. A
+  reference with no light there is the light, the light path, or a stage that is not
+  at the well: every other field of a disc centred on it is wrong too, and the 12 moves
+  that follow cost the walk and say nothing of the cause. In `_search`, a
+  `FieldRefused` with `why == WHY_DARK` on field 1 (the reference refused before any
+  probe: §32.3's table gives a dark probe frame `WHY_LEFT`, so the word means no move
+  was made) ends the loop: the handler keeps the text it needs and raises outside
+  (FM-98) a plain `PluginRunError` of two lines, with no entry in `fields_tried`, no
+  INFO line of a field passed over, nothing in the slot and nothing kept, the stage
+  where it began:
+  `the first field of <well> reads no light: check that the light is on and the light
+  path is on the camera, then run again.` and `Nothing was moved and no other field was
+  tried: a start with no light is the light or a stage that is not at the well's
+  centre, and another field cures neither.` (119 and 160 characters with a four-letter
+  well, measured; line 1 under 160, the whole under 600, no angle bracket, no path).
+  - **Only `dark or flat`, only the first field.** A dark field after the first is
+    passed over as §32.3 says (it may be the plastic), and a saturated first field goes
+    on (the remedy is the exposure, §32.3, and no stand has shown it: *Not here*).
+  - The floor that decides is the one of `frame_signal.py` (50 counts, a lit blank
+    frame spans 177 on the Prime 95B), so an empty well's centre is not refused for it.
+- **D11. The check of `from_kept` is not given the loop, and `_search` is not offered to
+  it.** Three reasons. No stand has shown the need: the check of the kept 40× was never
+  made (#836), so no field of cells was refused by it. The loop's judgement `weak_field`
+  (§32.10) reads a **fresh** measurement: a reuse has `return_error_um = None` by
+  contract, so a reuse run through `_search` is passed over on every field as `no return
+  check` (the review of #852). And what a check returns is a verdict on a kept
+  calibration, not a `CameraCalibration`: the loop's `attempt`, its bounds and its texts
+  are another design. When a stand session shows a check refused on a sparse field, an
+  issue with the numbers designs it. `_search`'s docstring says that the attempt is a
+  function so that the loop is tested with no stand, and that the weak-field judgement
+  is for a fresh measurement.
+- **D12. The pixel-size WARNING comes from the calibration the run keeps.** The block of
+  `_measure_here` that compares the camera's reported size with the measured one moves
+  to `run`, after `attempt` or `_search` returned, and reads the **result's**
+  `pixel_size_um`: the same condition (`_usable(reported_um)` and the 2 % tolerance),
+  the same text and level, once. A field passed over logs none (its INFO line is its
+  record), a plain run logs the line it logged, a reuse (it returns before) none.
+  `test_a_misreported_pixel_size_is_logged` is the proof for the plain run and is not
+  edited.
+- **D13. The scale gap is printed above the bound it was refused for.** `weak_field`'s
+  `scales differ` reason writes the gap with two decimals when that text, read back as
+  a number, is above `MAX_SCALE_GAP_PCT`, else with 4, then 6, then 9 decimals, the last
+  as it comes (measured: 1.0049 gives `1.0049`, 1.063 stays `1.06`, 3.2 stays `3.20`,
+  `inf` stays `inf`). The sentence is otherwise §32.10 D1's, and its bounds hold. Not
+  here: the short `step_um` typed by hand (about 18 px at the 10×) whose sub-pixel noise
+  opens the gap past 1 % and reads `scales differ` for every field (the review of
+  #852): never seen, and the default step is far from it. If it is seen, §32.10 D3's
+  failure line is the number to bring back.
+
+**Tests (#817)**:
+
+- `tests/unit/test_camera_calibration_search.py`: `MAX_PROBE_UM` and the texts' bounds
+  (D9, D10), the gap's digits (D13) at 1.0049, 1.063 and 3.2.
+- `tests/test_camera_calibration_search_demo.py`: a search that calibrates on its fourth
+  field leaves the stage at its start, and a second search lists the same fields as the
+  first (D8); a STOP before the return ends it `stopped` with nothing kept and the stage
+  on the fourth field; a return that does not arrive keeps the calibration and warns;
+  an explicit step over 500 µm refused with no move, a derived one capped with its
+  line, probes of 500 µm sent (D9); a flat first field ends the search with no move and
+  the light's words, and a flat field after the first is passed over (D10); one
+  WARNING, from the field kept, for a pixel size misreported over a field passed over as
+  `no return check` (D12).
+- The tests of #774 and #841 that assert the stage's place after a search are tests of
+  the old rule and change with it, each named in the commit.
+
+**Failure modes**: FM-34, FM-64, FM-88, FM-98, FM-104, FM-121, FM-157, FM-167, FM-205,
+FM-222, FM-223, FM-232, FM-267, FM-288. The develop session adds an entry for *a series
+whose start is where the last series ended* if the adversarial review confirms it.
+
+**Not verified (for the owner).** At the Ti2-E: the time of the return after a
+search at the 10× and at the 40×; that 500 µm is not too short a probe for a good fit at
+the 4× (a 24-well, where the reach is 4065 µm); the first search's text with the light
+off, read at the strip.
+
+**Not here.** A saturated first field with the same remedy-first rule (no stand has shown
+it); the check's loop (D11); reading the registered plate; the recipe's `GoTo()` before
+a step that searches (the issue that wires the search into a step).
 
 ## 33. The plate registered from the holder's estimate: smc chooses the wells (#775)
 
@@ -14373,3 +14557,49 @@ unedited, the proof that `refs` and the two tools that share the loop are as the
 were.
 
 **Failure modes**: FM-64, FM-74, FM-98, FM-106, FM-124, FM-205, FM-217, FM-240.
+
+### 33.12 After #809: the reason a well was out of room, the size line with a well measured (#817)
+
+The two nits that #809's adversarial review deferred (items 7 and 8 of #817), both
+about a sentence that blames something the facts do not show. §33.1 to §33.11 stand
+except where this section names a text.
+
+**What was measured (2026-12-09, planning #817)** on `main` `61344a8`, the demo stand,
+and `choice.failure_reason`.
+
+- **`no-room` is chosen on whether the stage names soft limits** (§33.11 D14). A 6-well
+  plate (`PlateSample("6-well", (-39120.0, 19560.0), 0.0, seed=11)`), `wells_to_measure=6`,
+  `spare_wells=1`, A1's +X wall lost, and soft limits of ±200 000 µm that cut no well, ended
+  with `5 of the 6 wells asked were measured: no other well keeps its walls inside the
+  stage's soft limits`: the plate has six wells for seven tries, and the limits are not what
+  ended it.
+- **The size line does not look at how many wells were measured** (§33.11 D11).
+  `failure_reason(1, [("A1", "measures 5000 µm across"), ("A2", "measures 5100 µm
+  across")], search_um=1000.0, plate="96-well", diameter_um=6400.0)` gives `no
+  registration: 1 of 2 wells measured, 2 passed over for a size off the 96-well plate's
+  6400 µm: check the plate type, then run again.` A well that was measured has the plate's
+  size (a size off is what is passed over), so one well measured says the type is right,
+  and the line sends the operator to the wrong place.
+
+- **D15. `no-room` is the limits' reason only when the plate has the wells.** The run
+  chooses `"bound"` when the candidates are at least `n_wells` (as it does), else
+  `"no-room"` when the **plate** has at least `n_wells` wells (the soft limits cut the
+  candidates below what the plate would give), else `"no-well"` (the plate itself has
+  too few, with or without limits). `_candidates` returns the plate's well count
+  (`len(estimate.all_well_positions)`) in place of the bool `limited`; `NO_LIMITS_LINE`
+  stays keyed on `bounds is None`. A plate with too few wells *and* limits that cut one
+  says `no-well`: the plate cannot give the wells asked whatever the limits are.
+- **D16. The size line is for no well measured.** `failure_reason`'s line 1 names the
+  plate type when `measured == 0` and **every** well passed over was passed over for its
+  size, and is today's other line (the light, the holder) in every other case: a mix of
+  reasons, or a well measured at the right size. The text of both lines is as it was.
+
+**Tests (#817)**: in `tests/unit/test_plate_walls_choice.py`, the size line with `measured
+= 1` and size whys only is the light-and-holder line, with 0 measured it is the plate
+type's (the test of #809 that covers 1 measured changes with D16); in
+`tests/test_plate_walls_auto_demo.py`, the 6-well run above with limits that cut none says
+`the plate has no other well to try` and not the limits, and the existing
+`test_fewer_wells_than_asked_for_want_of_room_say_so` (a 96-well with limits that cut
+wells) still says `no other well keeps its walls inside the stage's soft limits`.
+
+**Failure modes**: FM-106, FM-124, FM-205, FM-240.
