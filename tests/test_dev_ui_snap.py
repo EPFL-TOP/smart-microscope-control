@@ -478,6 +478,22 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
     ]
 
 
+def test_the_plain_demo_names_no_recipe_objectives_and_the_sample_stand_names_both(
+    snap,
+) -> None:
+    # `NO_RECIPE_OBJECTIVES` is a fact about `profiles/demo.toml` (measured in a dry run on
+    # 2026-12-09: the recipe stops at its first step): a profile that gains the objectives must
+    # turn this red, or `--stand demo` would skip three states with a false reason.
+    from smc.hardware.profile import Profile
+
+    demo = Profile.load(snap.PROFILES_DIR / "demo.toml")
+    sample = Profile.load(snap.PROFILES_DIR / "demo-sample.toml")
+    assert demo.recipe.map_objective is None
+    assert demo.recipe.scan_objective is None
+    assert sample.recipe.map_objective
+    assert sample.recipe.scan_objective
+
+
 def test_the_tools_names_are_the_pages_own(snap) -> None:
     # The script imports nothing of smc at import: its copies are pinned here.
     import useq
@@ -497,6 +513,13 @@ def test_the_tools_names_are_the_pages_own(snap) -> None:
     assert snap.TOOL_NO_FRAME_YET == tool_page.NO_FRAME_YET
     assert snap.TOOL_BIG_MAP_NAME == tool_page.BIG_MAP_NAME
     assert snap.TOOL_WELL_MAP_NAME == tool_page.WELL_MAP_NAME
+    # The plate list's label: the page writes it inline (no constant), so it is read there.
+    source = Path(tool_page.__file__).read_text(encoding="utf-8")
+    assert snap.TOOL_PLATE_LABEL == "Plate"
+    assert re.search(
+        rf'plate_select = pn\.widgets\.Select\(\s*label="{snap.TOOL_PLATE_LABEL}"',
+        source,
+    )
     assert snap.TOOL_SERVER_LOG == "tool-server.log"
     assert snap.TOOL_DRY_SERVER_LOG == "tool-dry-server.log"
     # The done line of a dry run is the recipe's own words with a capital (`_sentence`).
@@ -2656,10 +2679,15 @@ def test_the_check_serves_and_runs_its_chain_with_a_store_in_its_work_folder(
         return [], [], 0
 
     commands: list[list[str]] = []
+    logs: list[str] = []
+    said: list[str] = []
 
     def popen(*args: Any, **kwargs: Any) -> MagicMock:
         commands.append(list(args[0]))
         served.append(dict(kwargs["env"]))
+        # The file a server's output goes to: the bench's, the scan server's and the dry-run
+        # server's each have their own, or one would truncate the other's (FM-161).
+        logs.append(Path(str(getattr(kwargs.get("stdout"), "name", ""))).name)
         child = MagicMock()
         child.wait.return_value = 0  # the tool's calibration seed passes
         return child
@@ -2671,9 +2699,17 @@ def test_the_check_serves_and_runs_its_chain_with_a_store_in_its_work_folder(
     monkeypatch.setattr(snap.subprocess, "Popen", popen)
     outcome = snap.StopOutcome("sigint", 0, 0.1, "stopped by SIGINT, exit 0", True)
     monkeypatch.setattr(snap, "stop_server", lambda server: outcome)
-    monkeypatch.setattr(snap, "_say", lambda text="": None)
+    monkeypatch.setattr(snap, "_say", lambda text="": said.append(text))
     args = snap.build_parser().parse_args(["--stand", "demo-sample", "--out", str(out)])
     snap._serve_and_drive(args, SimpleNamespace(), MagicMock(), Path("/p"), out, work)
+    assert [logs[i] for i in (0, 2, 4)] == [
+        "server.log",
+        "tool-server.log",
+        "tool-dry-server.log",
+    ]
+    # The files the run says it wrote: the dry-run server's log is one of them.
+    assert str(out / "tool-dry-server.log") in said
+    assert str(out / "tool-server.log") in said
     # The server and every step of the chain (they share the Stand's environment) keep
     # the stand's store in the work folder, which goes with it; none is the real one. The
     # tool's seed and server (m5 §30.8 D22) keep theirs in the tool's own folder in it, and the
@@ -3082,10 +3118,10 @@ class _ToolPage:
         button.first.is_enabled.side_effect = lambda: name not in self.disabled
         return button
 
-    def get_by_label(self, label: str, *, exact: bool = False) -> MagicMock:
+    def get_by_label(self, control: str, *, exact: bool = False) -> MagicMock:
         found = MagicMock()
         found.select_option.side_effect = lambda label: self.order.append(
-            f"select:{label}"
+            f"select:{control}={label}"
         )
         return found
 
@@ -3141,7 +3177,7 @@ def test_the_tool_wells_state_connects_picks_the_plate_taps_both_wells_and_moves
     assert page.order == [
         "click:Connect the stand",
         "wait:The plate is on: go on@30000",
-        "select:96-well",
+        "select:Plate=96-well",
         "tap:500,150",
         r"wait-text:Wells chosen:.*\bB5\b",
         "tap:500,190",
@@ -3151,9 +3187,11 @@ def test_the_tool_wells_state_connects_picks_the_plate_taps_both_wells_and_moves
 
 
 def test_the_tool_focus_state_goes_on_from_the_plate_and_waits_for_the_screen_and_a_frame_within_the_dry_bound(
-    snap,
+    snap, monkeypatch
 ) -> None:
-    page = _ToolPage(shown={snap.TOOL_PLATE_ON})
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _ToolPage(shown={snap.TOOL_PLATE_ON}, clock=clock)
 
     # The focus screen is drawn some time after the click: the button of the next screen
     # appears when the server answers (here at the second rest of the poll), and *Live* is
@@ -3164,7 +3202,10 @@ def test_the_tool_focus_state_goes_on_from_the_plate_and_waits_for_the_screen_an
 
     page.on_wait = server_answers
     readings = snap._act_tool_focus(page, _fake_stand())
-    assert page.waits == [snap.TOOL_DRY_POLL_MS] * 2
+    # A quarter of a second a poll (plan step 3): a longer rest would make a screen that is
+    # drawn after a few seconds a state not reached for the bound it is given.
+    assert snap.TOOL_DRY_POLL_MS == 250
+    assert page.waits == [250] * 2
     assert page.order == [
         "click:The plate is on: go on",
         "click:Live",
@@ -3186,7 +3227,7 @@ def test_the_tool_dry_end_state_waits_for_the_recipes_own_done_line_and_says_it(
     readings = snap._act_tool_dry_end(page, _fake_stand())
     assert page.order == ["click:In focus: go on"]
     # Polled twice before the line was drawn, never a fixed delay (FM-162).
-    assert page.waits == [snap.TOOL_DRY_POLL_MS] * 2
+    assert page.waits == [250] * 2
     assert readings == [
         (
             "done line",
@@ -3228,7 +3269,7 @@ def test_the_dry_wait_is_bounded_by_the_dry_runs_own_bound_and_says_what_the_pan
     assert "the dry run's end did not appear within 30 s" in words
     assert "still going" in words
     assert snap.TOOL_DRY_TIMEOUT_S == 30
-    assert clock.now == pytest.approx(30.0, abs=snap.TOOL_DRY_POLL_MS / 1000.0)
+    assert clock.now == pytest.approx(30.0, abs=0.25)
 
 
 def test_the_tool_button_line_names_the_button_drawn_and_whether_it_is_enabled(
@@ -3795,6 +3836,61 @@ def test_on_screen_reads_the_enlarged_parts_of_enlarged_and_only_there(
         "STOP: yes (y 5 to 36 of 800, x 10 to 68 of 1280)",
         "offsets block: not on this screen",
     ]
+
+
+def test_on_screen_reads_the_tool_parts_of_every_tool_state_and_says_the_zoom_below_the_fold_as_it_is(
+    snap, monkeypatch
+) -> None:
+    page = MagicMock()
+    page.viewport_size = {"width": 1280, "height": 800}
+    page.get_by_role.return_value.count.return_value = 0
+
+    def drawn(box: dict[str, float]) -> MagicMock:
+        found = MagicMock()
+        found.count.return_value = 1
+        found.first.bounding_box.return_value = box
+        return found
+
+    # The focus screen as measured (2026-12-09, #859): the zoom's box runs from y 515 to 815 of
+    # an 800 px window, so its lower part is under the fold, and the summary must say NO.
+    parts = [
+        ("whole plate", drawn(_box(0, 234, 640, 240))),
+        ("zoom", drawn(_box(0, 515, 640, 300))),
+        ("image", drawn(_box(640, 82, 640, 630))),
+    ]
+    asked: list[str] = []
+
+    def tool_parts(page: Any, state: str) -> list:
+        asked.append(state)
+        return parts
+
+    def bench_parts(page: Any) -> list:
+        raise AssertionError("a tool state was measured with the bench's parts")
+
+    monkeypatch.setattr(snap, "_tool_parts", tool_parts)
+    monkeypatch.setattr(snap, "_frame_parts", bench_parts)
+    for state in snap.TOOL_STATES:
+        assert snap._on_screen(page, state) == [
+            "whole plate: yes (y 234 to 474 of 800, x 0 to 640 of 1280)",
+            "zoom: NO (y 515 to 815 of 800, x 0 to 640 of 1280)",
+            "image: yes (y 82 to 712 of 800, x 640 to 1280 of 1280)",
+            "offsets block: not on this screen",
+        ]
+    assert asked == list(snap.TOOL_STATES)
+
+
+def test_a_tool_states_step_is_said_to_be_none_and_the_benchs_is_not(snap) -> None:
+    page = MagicMock()
+    page.viewport_size = None
+    # No step button, no expert switch, no Wells box, no text pane: only what the state says.
+    page.locator.return_value.count.return_value = 0
+    page.locator.return_value.filter.return_value.count.return_value = 0
+    page.locator.return_value.all_inner_texts.return_value = []
+    page.get_by_label.return_value.count.return_value = 0
+    for state in snap.TOOL_STATES:
+        assert snap._read_page(page, state)[0] == "(the tool's page has no step bar)"
+    assert snap._read_page(page, "snap")[0] is None
+    assert snap._read_page(page)[0] is None
 
 
 def test_the_enlarged_state_looks_for_the_figure_and_the_pressed_class_by_these_selectors(

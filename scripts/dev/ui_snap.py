@@ -274,6 +274,8 @@ TOOL_LOCK = "Lock the autofocus"
 TOOL_Z_UP_1 = "Z +1"
 TOOL_NO_FRAME_YET = "Press Live to see the cells"
 TOOL_PLATE = "96-well"
+#: The label of the tool's plate list (``tool_page``'s ``plate_select``): the control is found by it.
+TOOL_PLATE_LABEL = "Plate"
 TOOL_WELLS = ("B2", "B3")
 #: The wells ``tool-wells`` taps (m5 §30.2 D11): B5 and C5, two wells of two rows, as an
 #: operator's two wells; the scan states keep ``TOOL_WELLS``.
@@ -2497,7 +2499,7 @@ def _act_tool_focus_enlarged(page: Any, stand: Stand) -> list[tuple[str, str]]:
     """
     _tool_button(page, TOOL_CONNECT).click()
     _tool_button(page, TOOL_PLATE_ON).wait_for(timeout=_tool_timeout_ms())
-    page.get_by_label("Plate", exact=True).select_option(label=TOOL_PLATE)
+    page.get_by_label(TOOL_PLATE_LABEL, exact=True).select_option(label=TOOL_PLATE)
     page.wait_for_timeout(SETTLE_MS)
     _tool_tap_wells(page)
     _tool_button(page, TOOL_PLATE_ON).click()
@@ -2669,7 +2671,7 @@ def _act_tool_wells(page: Any, stand: Stand) -> None:
     """
     _tool_button(page, TOOL_CONNECT).click()
     _tool_button(page, TOOL_PLATE_ON).wait_for(timeout=_dry_timeout_ms())
-    page.get_by_label("Plate", exact=True).select_option(label=TOOL_PLATE)
+    page.get_by_label(TOOL_PLATE_LABEL, exact=True).select_option(label=TOOL_PLATE)
     page.wait_for_timeout(SETTLE_MS)
     _tool_tap_wells(page, TOOL_DRY_WELLS)
     _mouse_away(page)
