@@ -1554,9 +1554,179 @@ def test_unknown_autofocus_key_is_refused(tmp_path: Path) -> None:
     msg = _load_error(tmp_path, "[autofocus]\nlock_timeout = 5.0\n")
     assert "autofocus.lock_timeout: unknown key in [autofocus]" in msg
     assert (
-        "allowed keys: offset_unit, lock_timeout_s, offset_per_um, "
+        "allowed keys: offset_unit, lock_timeout_s, offset_per_um, offset_law, "
         "in_range_property, in_range_values"
     ) in msg
+
+
+# -- [autofocus.offset_law]: the seed of a first lock (m2 §12.14 D20) ----------
+
+TEN_X_LAW = (
+    '[autofocus.offset_law."2-Plan Fluor 10x"]\n'
+    "intercept_um = 3020.3\n"
+    "um_per_unit = 0.1575\n"
+    "z_range_um = [3018.8, 4239.8]\n"
+    "below_um = 10.0\n"
+    'measured = "Ti2-E session 8 (#839)"\n'
+)
+
+
+def _law(**override: str) -> str:
+    """The 10x law's table with some lines replaced (``key = value``, as TOML)."""
+    lines = []
+    for line in TEN_X_LAW.splitlines():
+        key = line.split(" = ")[0]
+        lines.append(f"{key} = {override[key]}" if key in override else line)
+    return "\n".join(lines) + "\n"
+
+
+def test_offset_law_loads_per_objective_from_toml(tmp_path: Path) -> None:
+    path = write_profile(
+        tmp_path / "p.toml",
+        TEN_X_LAW + '[autofocus.offset_law."3-Plan Apo LmbdD0.25 40x"]\n'
+        "intercept_um = 3958\n"
+        "um_per_unit = 0.0089\n"
+        "z_range_um = [3950, 4020]\n"
+        "below_um = 2\n"
+        'measured = "a guess for this test"\n',
+    )
+
+    laws = Profile.load(path).autofocus.offset_law
+
+    assert set(laws) == {"2-Plan Fluor 10x", "3-Plan Apo LmbdD0.25 40x"}
+    ten = laws["2-Plan Fluor 10x"]
+    assert (ten.intercept_um, ten.um_per_unit) == (3020.3, 0.1575)
+    assert (ten.z_range_um, ten.below_um) == ((3018.8, 4239.8), 10.0)
+    assert ten.measured == "Ti2-E session 8 (#839)"
+    forty = laws["3-Plan Apo LmbdD0.25 40x"]
+    # Integers are numbers, as for every numeric key.
+    assert (forty.intercept_um, forty.um_per_unit) == (3958.0, 0.0089)
+    assert (forty.z_range_um, forty.below_um) == ((3950.0, 4020.0), 2.0)
+    assert forty.measured == "a guess for this test"
+
+
+def test_offset_law_defaults_to_empty(tmp_path: Path) -> None:
+    assert (
+        Profile.load(write_profile(tmp_path / "p.toml", "")).autofocus.offset_law == {}
+    )
+
+
+@pytest.mark.parametrize(
+    ("override", "phrase"),
+    [
+        (
+            {"intercept_um": "true"},
+            "intercept_um must be a number, not a boolean (got true)",
+        ),
+        (
+            {"z_range_um": "[3018.8, false]"},
+            "each bound of z_range_um must be a number, not a boolean (got false)",
+        ),
+        ({"um_per_unit": "inf"}, "um_per_unit must be a finite number, got inf"),
+        ({"um_per_unit": "0.0"}, "um_per_unit must not be 0"),
+        (
+            {"z_range_um": "[4000.0, 3000.0]"},
+            "z_range_um limits must be [low, high] with low < high",
+        ),
+        (
+            {"z_range_um": "[3000.0, nan]"},
+            "z_range_um limits must be finite numbers",
+        ),
+        ({"below_um": "0.0"}, "below_um must be above 0 µm"),
+        ({"measured": '"  "'}, "measured must say where and when the law was measured"),
+    ],
+    ids=[
+        "boolean-intercept",
+        "boolean-bound",
+        "inf-slope",
+        "zero-slope",
+        "reversed-range",
+        "nan-bound",
+        "zero-below",
+        "blank-measured",
+    ],
+)
+def test_offset_law_refuses_a_value_it_cannot_use(
+    tmp_path: Path, override: dict[str, str], phrase: str
+) -> None:
+    msg = _load_error(tmp_path, _law(**override))
+
+    assert "autofocus.offset_law.2-Plan Fluor 10x" in msg
+    assert phrase in msg
+
+
+@pytest.mark.parametrize(
+    "key", ["intercept_um", "um_per_unit", "z_range_um", "below_um", "measured"]
+)
+def test_offset_law_needs_all_five_keys(tmp_path: Path, key: str) -> None:
+    body = "".join(
+        f"{line}\n"
+        for line in TEN_X_LAW.splitlines()
+        if not line.startswith(f"{key} =")
+    )
+
+    msg = _load_error(tmp_path, body)
+
+    assert f"autofocus.offset_law.2-Plan Fluor 10x.{key}" in msg
+
+
+def test_offset_law_whose_sign_puts_a_lower_offset_toward_the_sample_is_refused(
+    tmp_path: Path,
+) -> None:
+    msg = _load_error(
+        tmp_path,
+        '[safety]\nz_away_from_sample = "decreasing"\n' + _law(um_per_unit="-0.1575"),
+    )
+
+    # Located at `autofocus`: the law is checked against [safety] there.
+    assert (
+        "  - autofocus: offset_law for objective '2-Plan Fluor 10x' has um_per_unit "
+        "-0.1575: a larger "
+        'offset gives a smaller Z, and [safety] z_away_from_sample is "decreasing", so '
+        "a lower offset would name a plane toward the sample (m2 §12.14 D20); one of the "
+        "two is wrong for this stand"
+    ) in msg
+
+
+@pytest.mark.parametrize(
+    ("direction", "slope"), [("decreasing", "0.1575"), ("increasing", "-0.1575")]
+)
+def test_offset_law_whose_sign_agrees_with_the_direction_loads(
+    tmp_path: Path, direction: str, slope: str
+) -> None:
+    path = write_profile(
+        tmp_path / "p.toml",
+        f'[safety]\nz_away_from_sample = "{direction}"\n' + _law(um_per_unit=slope),
+    )
+
+    law = Profile.load(path).autofocus.offset_law["2-Plan Fluor 10x"]
+
+    assert law.um_per_unit == float(slope)
+
+
+def test_offset_law_whose_sign_disagrees_with_the_objectives_factor_is_refused(
+    tmp_path: Path,
+) -> None:
+    msg = _load_error(
+        tmp_path,
+        '[autofocus.offset_per_um]\n"2-Plan Fluor 10x" = -5.9\n' + TEN_X_LAW,
+    )
+
+    assert (
+        "offset_law for objective '2-Plan Fluor 10x' has um_per_unit 0.1575, and "
+        "[autofocus.offset_per_um] for the same objective is -5.9: their signs "
+        "disagree, so one of the two is wrong for this stand (m2 §12.14 D20)"
+    ) in msg
+
+
+def test_offset_law_with_a_factor_of_another_objective_loads(tmp_path: Path) -> None:
+    # The factor of the 40x says nothing of the 10x's law.
+    path = write_profile(
+        tmp_path / "p.toml",
+        '[autofocus.offset_per_um]\n"3-Plan Apo LmbdD0.25 40x" = -112.6\n' + TEN_X_LAW,
+    )
+
+    assert set(Profile.load(path).autofocus.offset_law) == {"2-Plan Fluor 10x"}
 
 
 # -- [sample]: the synthetic plate of the demo-sample stand (#260) -------------
