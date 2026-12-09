@@ -156,6 +156,11 @@ not be read after the survey (…); check it before the scan`), not a lost surve
 of the stand during that read ends the run as a halt does (`failed`, the checkpoint
 complete, so `--resume` fits it again without moving).
 
+An autofocus that holds focus one shot at a time (Definite Focus 2 on the Zeiss
+Observer 7: `Autofocus.can_engage()` is `False`) has no lock to take on the sample, so the
+result says nothing of it and does not read it at the end. A periodic mode that another
+program switched on is still switched off before the first move, as a lock is.
+
 ## During the survey
 
 - **Stopping.** Ctrl-C ends the survey between two moves and the run is `stopped`; the

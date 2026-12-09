@@ -409,6 +409,12 @@ same without any lock: the time of a `scan` with `autofocus=off`. It is equal to
 with no lock time) and never above it. The plan names no mode itself: the plate page's
 `Time` line takes the figure that its `autofocus` field names.
 
+**An autofocus that holds focus one shot at a time** (Definite Focus 2 on the Zeiss
+Observer 7: `Autofocus.can_engage()` is `False`) never locks, so no lock is charged, whatever
+the `timings` stage says (one written before `timing` knew it may hold a refocus): the two
+figures are equal, and the estimate's own line is the second one below, which says nothing of
+a lock.
+
 What the timings assumed (a refocus that was not timed, soft limits the stage did not
 report) is named in `assumed`, one line each starting with `timings:`, and then the
 estimate's own lines, starting with `estimate:`. With a lock counted there are two:
