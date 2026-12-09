@@ -321,8 +321,25 @@ def test_check_flags_a_lane_without_a_step_and_a_segment_without_an_issue() -> N
 # --- the state of a segment ---------------------------------------------------------
 
 
-def _issue(number: int, comments: tuple = (), state: str = "OPEN") -> dict:
-    return {"number": number, "state": state, "labels": [], "comments": list(comments)}
+def _issue(
+    number: int,
+    comments: tuple = (),
+    state: str = "OPEN",
+    labels: tuple[str, ...] = (),
+) -> dict:
+    return {
+        "number": number,
+        "state": state,
+        "labels": [{"name": name} for name in labels],
+        "comments": list(comments),
+    }
+
+
+# What #673 carried: the labels that tell a docs issue (built on a `docs/<N>-<slug>` branch, with
+# `Refs`) from a code issue, whose `docs/<N>-<slug>` PR is the design PR of its plan (#890).
+DOCS_LABELS = ("type: docs", "area: docs", "priority: p2")
+# What #838 carried, a code issue whose design PR was `docs/838-z-end-read` (#871).
+CODE_LABELS = ("type: bug", "area: backend", "scope: nikon-ti2", "priority: p0")
 
 
 def _plan(at: str, body: str | None = None) -> dict:
@@ -604,21 +621,28 @@ def test_a_branch_of_another_issue_or_a_decision_branch_is_not_the_issues_pr() -
     # digits), and neither are a number with no slug of its own, a branch with no number, another
     # issue's `docs/` branch and an `adr/` branch, which is a decision and never a develop's PR
     # (scripts/ci/check_closing_refs.py reads the branch the same way). A `docs/<N>-<slug>`
-    # branch is the issue's own, by the rule of the test below.
-    for branch in (
-        "feat/6-the-slug",
-        "feat/55-the-slug",
-        "feat/the-slug",
-        "docs/6-the-slug",
-        "docs/55-the-slug",
-        "docs/the-slug",
-        "adr/5-the-slug",
-        "",
-        "worktree-agent-a25c2fd155f236077",
-    ):
-        facts = _facts([_issue(5)], [_pr(12, (), branch=branch, at=AFTER)])
-        assert _state(_seg("merge"), facts)[0] == "owner", branch
-        assert _state(_seg("feature"), facts) == ("session", "feature 5"), branch
+    # branch is the issue's own only for a docs issue, by the rules of the tests below; the
+    # loop holds for a docs issue too, which is the one that reads a `docs/` branch at all.
+    for labels in ((), DOCS_LABELS):
+        for branch in (
+            "feat/6-the-slug",
+            "feat/55-the-slug",
+            "feat/the-slug",
+            "docs/6-the-slug",
+            "docs/55-the-slug",
+            "docs/the-slug",
+            "adr/5-the-slug",
+            "",
+            "worktree-agent-a25c2fd155f236077",
+        ):
+            facts = _facts(
+                [_issue(5, labels=labels)], [_pr(12, (), branch=branch, at=AFTER)]
+            )
+            assert _state(_seg("merge"), facts)[0] == "owner", (branch, labels)
+            assert _state(_seg("feature"), facts) == ("session", "feature 5"), (
+                branch,
+                labels,
+            )
     for branch in ("feat/5-x", "fix/5-x", "chore/5", "perf/5-x"):
         facts = _facts([_issue(5)], [_pr(12, (), branch=branch, at=AFTER)])
         assert _state(_seg("feature"), facts) == ("done", "PR #12"), branch
@@ -644,12 +668,12 @@ def test_a_docs_branch_of_the_issue_is_the_feature_and_develop_steps_pr_unless_t
     # references check refuses `Closes` there), so the lane never saw its PR: it started the
     # `/feature` again after the merge and the review and the merge read `no PR for #673`.
     # The body of the PR is not read (the listing has none): its design PR is told by the plan.
-    open_pr = _facts([_issue(5)], [_docs_pr(12, 5)])
+    open_pr = _facts([_issue(5, labels=DOCS_LABELS)], [_docs_pr(12, 5)])
     for kind in ("feature", "develop"):
         assert _state(_seg(kind), open_pr) == ("done", "PR #12"), kind
     assert _state(_seg("review"), open_pr) == ("session", "review 12")
     assert _state(_seg("merge"), open_pr) == ("wait", "merge #12")
-    merged = _facts([_issue(5)], [_docs_pr(12, 5, state="MERGED")])
+    merged = _facts([_issue(5, labels=DOCS_LABELS)], [_docs_pr(12, 5, state="MERGED")])
     assert _state(_seg("merge"), merged) == ("done", "PR #12 merged")
     assert _state(_seg("review"), merged) == ("done", "PR #12 merged")
     lanes = lane.parse_point(
@@ -668,7 +692,9 @@ def test_a_docs_branch_of_the_issue_is_the_feature_and_develop_steps_pr_unless_t
         AFTER,
         "**Depends on**: none\n\n**Ready for /develop**: blocked by #12",
     )
-    designed = _facts([_issue(5, (plan,))], [_docs_pr(12, 5)], pr_numbers=[12])
+    designed = _facts(
+        [_issue(5, (plan,), labels=DOCS_LABELS)], [_docs_pr(12, 5)], pr_numbers=[12]
+    )
     assert _state(_seg("develop"), designed) == ("wait", "merge #12")
     assert _state(_seg("feature"), designed) == ("session", "feature 5")
     assert _state(_seg("merge"), designed)[0] == "owner"
@@ -676,7 +702,7 @@ def test_a_docs_branch_of_the_issue_is_the_feature_and_develop_steps_pr_unless_t
     assert _state(_seg("design-merge"), designed) == ("wait", "merge #12")
     # ... while a second `docs/5-...` PR, not on the Ready line, is the build's
     both = _facts(
-        [_issue(5, (plan,))],
+        [_issue(5, (plan,), labels=DOCS_LABELS)],
         [_docs_pr(12, 5, state="MERGED"), _docs_pr(13, 5)],
         refs={12: "merged"},
         pr_numbers=[12, 13],
@@ -686,7 +712,9 @@ def test_a_docs_branch_of_the_issue_is_the_feature_and_develop_steps_pr_unless_t
     assert _state(_seg("design-merge"), both) == ("done", "design PR merged")
 
     # A `/plan` step does not read a PR at all: a design PR with no plan posted is not "done".
-    assert _state(_seg("plan"), _facts([_issue(5)], [_docs_pr(12, 5)])) == (
+    assert _state(
+        _seg("plan"), _facts([_issue(5, labels=DOCS_LABELS)], [_docs_pr(12, 5)])
+    ) == (
         "session",
         "plan 5",
     )
@@ -698,16 +726,23 @@ def test_a_docs_pr_older_than_the_point_or_closed_or_of_another_issue_is_not_thi
     # The date guard of the branch link holds for `docs/` too: an earlier cycle's merged docs PR
     # must not read as done when this Point lists the issue again (a silent skip, #614).
     old = _docs_pr(12, 5, state="MERGED", at=BEFORE)
-    assert _state(_seg("feature"), _facts([_issue(5)], [old])) == (
+    assert _state(_seg("feature"), _facts([_issue(5, labels=DOCS_LABELS)], [old])) == (
         "session",
         "feature 5",
     )
     on_time = _docs_pr(12, 5, at=T0)
-    assert _state(_seg("feature"), _facts([_issue(5)], [on_time])) == ("done", "PR #12")
+    assert _state(
+        _seg("feature"), _facts([_issue(5, labels=DOCS_LABELS)], [on_time])
+    ) == ("done", "PR #12")
     closed = _docs_pr(12, 5, state="CLOSED")
-    assert _state(_seg("merge"), _facts([_issue(5)], [closed]))[0] == "owner"
+    assert (
+        _state(_seg("merge"), _facts([_issue(5, labels=DOCS_LABELS)], [closed]))[0]
+        == "owner"
+    )
     other = _docs_pr(12, 6)
-    assert _state(_seg("feature"), _facts([_issue(5)], [other])) == (
+    assert _state(
+        _seg("feature"), _facts([_issue(5, labels=DOCS_LABELS)], [other])
+    ) == (
         "session",
         "feature 5",
     )
@@ -715,12 +750,16 @@ def test_a_docs_pr_older_than_the_point_or_closed_or_of_another_issue_is_not_thi
     # numbers say: the lower number is the newer here, and then the older
     later = "2026-11-11T16:30:00Z"
     docs_newer = [_refs_only(13, 5, at=AFTER), _docs_pr(12, 5, at=later)]
-    assert _state(_seg("merge"), _facts([_issue(5)], docs_newer)) == (
+    assert _state(
+        _seg("merge"), _facts([_issue(5, labels=DOCS_LABELS)], docs_newer)
+    ) == (
         "wait",
         "merge #12",
     )
     code_newer = [_refs_only(13, 5, at=later), _docs_pr(12, 5, at=AFTER)]
-    assert _state(_seg("merge"), _facts([_issue(5)], code_newer)) == (
+    assert _state(
+        _seg("merge"), _facts([_issue(5, labels=DOCS_LABELS)], code_newer)
+    ) == (
         "wait",
         "merge #13",
     )
@@ -737,17 +776,23 @@ def test_the_design_pr_is_told_by_the_latest_plan_of_this_issue_only() -> None:
     )
     pr = _docs_pr(12, 5)
     # the old plan named it, the newest does not: it is the build's PR
-    replanned = _facts([_issue(5, (names, drops))], [pr], pr_numbers=[12])
+    replanned = _facts(
+        [_issue(5, (names, drops), labels=DOCS_LABELS)], [pr], pr_numbers=[12]
+    )
     assert _state(_seg("develop"), replanned) == ("done", "PR #12")
     # the old plan did not, the newest does: it is the design PR
     newer = _plan(
         "2026-11-11T17:00:00Z",
         "**Depends on**: none\n\n**Ready for /develop**: blocked by #12",
     )
-    named_last = _facts([_issue(5, (drops, newer))], [pr], pr_numbers=[12])
+    named_last = _facts(
+        [_issue(5, (drops, newer), labels=DOCS_LABELS)], [pr], pr_numbers=[12]
+    )
     assert _state(_seg("develop"), named_last) == ("wait", "merge #12")
     # another issue's plan naming #12 says nothing about issue 5's PR
-    other = _facts([_issue(6, (names,)), _issue(5)], [pr], pr_numbers=[12])
+    other = _facts(
+        [_issue(6, (names,)), _issue(5, labels=DOCS_LABELS)], [pr], pr_numbers=[12]
+    )
     assert _state(_seg("develop"), other) == ("done", "PR #12")
 
 
@@ -822,6 +867,325 @@ def test_a_later_done_segment_marks_the_earlier_ones_done() -> None:
     assert _rows(facts, lanes=owner) == [("owner", "done"), ("develop", "done")]
     # with nothing done, the first segment is the next action
     assert _rows(_facts([_issue(5)]))[0] == ("plan", "session")
+
+
+# --- #890: the S1 lane of 2026-12-08 ended while #870 was open, and took #871 for #838's develop ---
+#
+# The S1 lane of the evening Point of 2026-12-07, cut to its last two steps, and the PRs as GitHub
+# gave them on 2026-12-08: #870 (S1.2's develop, open, unreviewed), #871 (the design PR of #838,
+# on `docs/838-z-end-read`, merged, it closes nothing), #874 (the develop of #838, built later).
+
+POINT_1207 = "2026-12-07T17:28:54Z"
+S1_1207 = lane.parse_point(
+    "**S1 — the registration**\n"
+    "S1.2 `/plan 846` (Opus) → merge its design PR → `/develop 846` (the plan's model)"
+    " → `/review <pr>` (Opus) → merge\n"
+    "S1.3 `/develop 838` (the plan's model) → `/review <pr>` (Opus) → merge\n"
+)
+
+
+def _pr_870(**kw: Any) -> dict:
+    kw.setdefault("state", "OPEN")
+    return _pr(
+        870,
+        (846,),
+        at="2026-12-08T07:34:09Z",
+        branch="feat/846-register-at-lowest-objective",
+        **kw,
+    )
+
+
+def _pr_871() -> dict:
+    return _pr(
+        871,
+        (),
+        state="MERGED",
+        at="2026-12-08T07:34:47Z",
+        branch="docs/838-z-end-read",
+    )
+
+
+def _pr_874(**kw: Any) -> dict:
+    kw.setdefault("state", "OPEN")
+    return _pr(
+        874,
+        (838,),
+        at="2026-12-08T10:18:32Z",
+        branch="feat/838-z-landing-end-read",
+        **kw,
+    )
+
+
+def _facts_1208(prs: list, ready: str = "yes") -> Any:
+    """#846 and #838 with the plans they had (``ready``: #838's Ready line, `yes` as it was)."""
+    body = "**Depends on**: none\n**Risk**: moves-hardware\n**Suggested model**: sonnet\n\n"
+    plan_846 = _plan("2026-12-07T18:00:00Z", body + "**Ready for /develop**: yes")
+    plan_838 = _plan("2026-12-08T07:36:37Z", body + f"**Ready for /develop**: {ready}")
+    return _facts(
+        [
+            _issue(846, (plan_846,), labels=("type: feature", "area: ui")),
+            _issue(838, (plan_838,), labels=CODE_LABELS),
+        ],
+        prs,
+        refs={871: "merged"},
+        pr_numbers=[871],
+    )
+
+
+def _lane_1208(facts: Any) -> list[tuple[str, str, str]]:
+    rows = lane.lane_status(S1_1207, "S1", facts, POINT_1207)
+    return [
+        (f"{step.id}/{seg.kind}", state, detail) for step, seg, state, detail in rows
+    ]
+
+
+def test_a_review_and_a_merge_of_an_open_pr_are_not_done_because_a_later_segment_is() -> (
+    None
+):
+    # The later segment is done for a right reason: #838's develop PR (#874) is merged, #870
+    # (S1.2's) is not. The propagation of "a later segment is done" marked #870's review and merge
+    # done and the lane ended with #870 open and unreviewed (the note of S1 of 2026-12-08, 08:05).
+    facts = _facts_1208([_pr_870(), _pr_874(state="MERGED")])
+    assert _lane_1208(facts) == [
+        ("S1.2/plan", "done", "plan of #846 posted since the point"),
+        ("S1.2/design-merge", "done", "design PR merged"),
+        ("S1.2/develop", "done", "PR #870"),
+        ("S1.2/review", "session", "review 870"),
+        ("S1.2/merge", "wait", "merge #870"),
+        ("S1.3/develop", "done", "PR #874"),
+        ("S1.3/review", "done", "PR #874 merged"),
+        ("S1.3/merge", "done", "PR #874 merged"),
+    ]
+    rows = lane.lane_status(S1_1207, "S1", facts, POINT_1207)
+    view = lane.render("S1", rows, facts, {"createdAt": POINT_1207, "id": "IC_1"}, 51)
+    assert view.next_kind == "session"
+    assert view.lines[-2] == "NEXT: session review 870 opus"
+    assert view.lines[-1].startswith("BRIEF: ")
+
+
+def test_an_open_pr_keeps_its_review_and_its_merge_whatever_state_the_pr_is_in() -> (
+    None
+):
+    # Each state of the open PR is the segment's own answer, as when nothing later is done:
+    # the review is reviewed, running, red, or has no checks; the merge waits for the owner.
+    later = _pr_874(state="MERGED")
+    reviewed = _pr_870(texts=(_review("ready to merge", "2026-12-08T08:30:00Z"),))
+    for pr_870, review in (
+        (reviewed, ("done", "ready to merge")),
+        (_pr_870(checks="running"), ("wait", "CI of #870")),
+        (_pr_870(checks="red"), ("owner", "#870 is red: tests")),
+        (
+            _pr_870(checks="none"),
+            ("owner", "#870 has no checks: it may conflict with main"),
+        ),
+    ):
+        got = _lane_1208(_facts_1208([pr_870, later]))
+        assert got[3][1:] == review, review
+        assert got[4][1:] == ("wait", "merge #870"), review
+        assert [state for _, state, _ in got[5:]] == ["done", "done", "done"], review
+    # a draft PR (a review sent it back) is open too
+    draft = {**_pr_870(), "isDraft": True}
+    assert _lane_1208(_facts_1208([draft, later]))[4][1:] == ("wait", "merge #870")
+    # merged, both are done by their own state, and the lane has nothing left
+    both = _facts_1208([_pr_870(state="MERGED"), later])
+    got = _lane_1208(both)
+    assert got[3][1:] == ("done", "PR #870 merged")
+    assert got[4][1:] == ("done", "PR #870 merged")
+
+
+def test_a_segment_with_no_open_pr_is_still_done_by_a_later_one() -> None:
+    # The owner did it by hand, or its PR was closed: no open PR holds the segment back, so the
+    # rule "a later segment is done marks the earlier ones done" still reads it as done.
+    lanes = lane.parse_point(
+        "**S1 — x**\n"
+        "S1.1 `/plan 5` → merge its design PR → `/develop 5` → `/review <pr>` → merge\n"
+        "S1.2 `/develop 6`\n"
+    )
+    closed = _pr(12, (5,), state="CLOSED", branch="feat/5-x", at=AFTER)
+    later = _pr(13, (6,), state="MERGED", branch="fix/6-y", at=AFTER)
+    for prs in ([later], [closed, later]):
+        facts = _facts([_issue(5), _issue(6)], prs)
+        rows = lane.lane_status(lanes, "S1", facts, T0)
+        assert [state for _, _, state, _ in rows] == ["done"] * 6
+        assert rows[3][3] == "done: a later segment is done"
+
+
+def test_two_open_prs_of_two_issues_are_both_held_by_a_later_done_step() -> None:
+    # Each issue has its own open PR: the rule "a later step waits for the same PR" must not
+    # let one open PR's segment stand for another's (the review of #12 and of #13 are two).
+    lanes = lane.parse_point(
+        "**S1 — x**\n"
+        "S1.1 `/develop 5` → `/review <pr>` → merge\n"
+        "S1.2 `/develop 6` → `/review <pr>` → merge\n"
+        "S1.3 `/develop 7`\n"
+    )
+    prs = [
+        _pr(12, (), branch="feat/5-a", at=AFTER),
+        _pr(13, (), branch="feat/6-b", at=AFTER),
+        _pr(14, (), state="MERGED", branch="fix/7-c", at=AFTER),
+    ]
+    facts = _facts([_issue(5), _issue(6), _issue(7)], prs)
+    rows = lane.lane_status(lanes, "S1", facts, T0)
+    assert [(s.id, seg.kind, state, detail) for s, seg, state, detail in rows] == [
+        ("S1.1", "develop", "done", "PR #12"),
+        ("S1.1", "review", "session", "review 12"),
+        ("S1.1", "merge", "wait", "merge #12"),
+        ("S1.2", "develop", "done", "PR #13"),
+        ("S1.2", "review", "session", "review 13"),
+        ("S1.2", "merge", "wait", "merge #13"),
+        ("S1.3", "develop", "done", "PR #14"),
+    ]
+
+
+def test_an_open_design_pr_does_not_hold_its_merge_when_a_later_segment_is_done() -> (
+    None
+):
+    # Only a `review` and a `merge` are held: `/develop` refuses to start before the design PR
+    # is merged, so a develop PR that exists means the owner did it by hand, and the merge of
+    # the design PR (#12, open on the Ready line) is read as done by the later segment.
+    body = "**Depends on**: none\n\n**Ready for /develop**: blocked by #12"
+    facts = _facts(
+        [_issue(5, (_plan(AFTER, body),))],
+        [_pr(13, (), branch="feat/5-x", at=AFTER)],
+        refs={12: "open"},
+        pr_numbers=[12],
+    )
+    lanes = lane.parse_point(
+        "**S1 — x**\nS1.1 `/plan 5` → merge its design PR → `/develop 5`\n"
+    )
+    rows = lane.lane_status(lanes, "S1", facts, T0)
+    assert [(seg.kind, state, detail) for _, seg, state, detail in rows] == [
+        ("plan", "done", "plan of #5 posted since the point"),
+        ("design-merge", "done", "done: a later segment is done"),
+        ("develop", "done", "PR #13"),
+    ]
+    # the design merge on its own still waits for the PR it names
+    assert _state(_seg("design-merge"), facts) == ("wait", "merge #12")
+
+
+def test_a_review_that_names_its_pr_is_held_by_that_pr_alone() -> None:
+    # `/review 12` reads PR #12, not the issue's newest PR: what holds the segment is the PR the
+    # segment reads. #12 is open and unreviewed, #13 (the issue's newest) is merged, S1.2 is done.
+    lanes = lane.parse_point(
+        "**S1 — x**\nS1.1 `/develop 5` → `/review 12` → merge\nS1.2 `/develop 6`\n"
+    )
+    open_12 = _pr(12, (5,), branch="feat/5-x", at=AFTER)
+    merged_13 = _pr(
+        13, (5,), state="MERGED", branch="fix/5-y", at="2026-11-11T16:30:00Z"
+    )
+    later = _pr(14, (6,), state="MERGED", branch="fix/6-y", at=AFTER)
+    facts = _facts([_issue(5), _issue(6)], [open_12, merged_13, later])
+    rows = lane.lane_status(lanes, "S1", facts, T0)
+    assert [(seg.kind, state, detail) for _, seg, state, detail in rows] == [
+        ("develop", "done", "PR #13"),
+        ("review", "session", "review 12"),
+        ("merge", "done", "PR #13 merged"),
+        ("develop", "done", "PR #14"),
+    ]
+    # a PR closed without a merge holds nothing: its review is the owner's and is done by a
+    # later segment, as a review with no PR at all
+    closed_12 = _pr(12, (5,), state="CLOSED", branch="feat/5-x", at=AFTER)
+    rows = lane.lane_status(
+        lanes, "S1", _facts([_issue(5), _issue(6)], [closed_12, later]), T0
+    )
+    assert [state for _, _, state, _ in rows] == ["done"] * 4
+    assert rows[1][3] == "done: a later segment is done"
+
+
+def test_an_issue_listed_in_two_steps_runs_the_later_steps_review_as_it_always_did() -> (
+    None
+):
+    # `issue_pr` reads the issue's newest PR (#13, open) for both steps, so both reviews and both
+    # merges read it. Holding the earlier step's review too would run it on Sonnet, the earlier
+    # step's model: the later step's segment is the one waited for, the earlier one is done by it.
+    lanes = lane.parse_point(
+        "**S1 — x**\n"
+        "S1.1 `/develop 5` → `/review <pr>` (Sonnet) → merge\n"
+        "S1.2 `/develop 5` → `/review <pr>` (Opus) → merge\n"
+    )
+    first = _pr(12, (), state="MERGED", branch="feat/5-a", at=AFTER)
+    second = _pr(13, (), branch="feat/5-b", at="2026-11-11T16:30:00Z")
+    facts = _facts([_issue(5, (_plan(AFTER),))], [first, second])
+    rows = lane.lane_status(lanes, "S1", facts, T0)
+    assert [(s.id, seg.kind, state) for s, seg, state, _ in rows] == [
+        ("S1.1", "develop", "done"),
+        ("S1.1", "review", "done"),
+        ("S1.1", "merge", "done"),
+        ("S1.2", "develop", "done"),
+        ("S1.2", "review", "session"),
+        ("S1.2", "merge", "wait"),
+    ]
+    view = lane.render("S1", rows, facts, {"createdAt": T0, "id": "IC_1"}, 51)
+    assert "NEXT: session review 13 opus" in view.lines
+
+
+def test_a_merged_design_pr_on_a_docs_branch_is_not_the_develop_pr_of_a_code_issue() -> (
+    None
+):
+    # #871 (`docs/838-z-end-read`, merged, closes nothing) read as #838's develop PR when the
+    # plan's Ready line said `yes` and named no design PR: S1.3 ended before its develop ran.
+    design = _pr_871()
+    for ready in ("yes", "blocked by #871"):
+        facts = _facts_1208([design], ready)
+        assert _state(_seg("develop", 838), facts) == ("session", "develop 838"), ready
+        assert _state(_seg("feature", 838), facts) == ("session", "feature 838"), ready
+        assert _state(_seg("review", 838), facts) == ("owner", "no PR for #838"), ready
+        assert _state(_seg("merge", 838), facts) == ("owner", "no PR for #838"), ready
+    # the same PR on a docs issue (`type: docs` or `area: docs`, #718's case): the build's PR
+    # when the plan does not name it, the design PR when it does
+    for labels in (("type: docs",), ("area: docs",), DOCS_LABELS):
+        plan_yes = _plan("2026-12-08T07:36:37Z")
+        facts = _facts([_issue(838, (plan_yes,), labels=labels)], [design])
+        assert _state(_seg("develop", 838), facts) == ("done", "PR #871"), labels
+        assert _state(_seg("merge", 838), facts) == ("done", "PR #871 merged"), labels
+        body = "**Depends on**: none\n\n**Ready for /develop**: blocked by #871"
+        plan_named = _plan("2026-12-08T07:36:37Z", body)
+        named = _facts(
+            [_issue(838, (plan_named,), labels=labels)],
+            [design],
+            refs={871: "merged"},
+            pr_numbers=[871],
+        )
+        assert _state(_seg("develop", 838), named) == ("session", "develop 838"), labels
+    # a decision branch is nobody's develop PR, whatever the labels
+    decision = _pr(
+        872, (), state="MERGED", at="2026-12-08T07:34:47Z", branch="adr/838-x"
+    )
+    for labels in ((), DOCS_LABELS, CODE_LABELS):
+        plan = _plan("2026-12-08T07:36:37Z")
+        facts = _facts([_issue(838, (plan,), labels=labels)], [decision])
+        assert _state(_seg("develop", 838), facts) == ("session", "develop 838"), labels
+
+
+def test_the_lane_of_2026_12_08_stops_at_the_open_review_and_then_runs_the_develop() -> (
+    None
+):
+    # What `lane.py S1` printed at 08:05 and 10:20 UTC on 2026-12-08 was `NEXT: done`, twice.
+    comment = {"createdAt": POINT_1207, "id": "IC_1"}
+
+    def next_lines(prs: list) -> list[str]:
+        facts = _facts_1208(prs)
+        rows = lane.lane_status(S1_1207, "S1", facts, POINT_1207)
+        lines = lane.render("S1", rows, facts, comment, 51).lines
+        return [ln for ln in lines if ln.startswith(("NEXT:", "BRIEF:"))]
+
+    # #870 open, #871 merged: the review of #870 comes first
+    first = next_lines([_pr_870(), _pr_871()])
+    assert first[0] == "NEXT: session review 870 opus"
+    # #870 reviewed: the merge is the owner's, the lane waits for it
+    reviewed = _pr_870(texts=(_review("ready to merge", "2026-12-08T08:30:00Z"),))
+    assert next_lines([reviewed, _pr_871()]) == ["NEXT: wait merge #870"]
+    # #870 merged: S1.3's develop has not run, whatever #871 says
+    second = next_lines([_pr_870(state="MERGED"), _pr_871()])
+    assert second[0] == "NEXT: session develop 838 sonnet"
+    assert second[1].startswith("BRIEF: You are a fresh session that `/lane S1`")
+    assert "skill `develop` and args `838`" in second[1]
+    # #874 open: the review of #874
+    third = next_lines([_pr_870(state="MERGED"), _pr_871(), _pr_874()])
+    assert third[0] == "NEXT: session review 874 opus"
+    # all merged: nothing is left
+    done = next_lines([_pr_870(state="MERGED"), _pr_871(), _pr_874(state="MERGED")])
+    assert done == ["NEXT: done"]
 
 
 def test_from_takes_the_steps_before_it_as_done() -> None:

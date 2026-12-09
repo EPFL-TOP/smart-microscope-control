@@ -371,6 +371,17 @@ def _pr_state(pr: dict[str, Any]) -> str:
     return str(pr.get("state", "")).upper()
 
 
+# The labels of an issue built on a ``docs/<N>-<slug>`` branch (`/develop` step 13, `/feature`).
+_DOCS_LABELS = frozenset({"area: docs", "type: docs"})
+
+
+def is_docs_issue(facts: Facts, number: int) -> bool:
+    """Whether the issue is a docs issue: its own work is a ``docs/<N>-<slug>`` PR."""
+    issue = facts.issues.get(number, {})
+    labels = {str(x.get("name")) for x in issue.get("labels") or []}
+    return bool(labels & _DOCS_LABELS)
+
+
 def issue_pr(facts: Facts, number: int, since: str = "") -> dict[str, Any] | None:
     """The newest PR of the issue that was not closed without a merge.
 
@@ -383,10 +394,14 @@ def issue_pr(facts: Facts, number: int, since: str = "") -> dict[str, Any] | Non
     A ``docs/<number>-<slug>`` branch closes nothing (the closing references check refuses
     ``Closes`` there) and is two things: the work of a docs issue, built with ``Refs #N``
     (#718: the lane started the ``/feature`` of #673 again after its merge), and a plan's
-    design PR. The plan tells them apart: it names its design PR on its ``Ready for
-    /develop`` line, so a ``docs/`` PR that line names is not the develop's. The
-    PR's body is not read (the listing has none, and a design PR says ``Refs #N`` as well).
-    A ``/plan`` step never comes here: it reads the plan comment.
+    design PR (``/plan`` opens it on the same kind of branch, whatever the issue is). The
+    issue tells them apart: a **code** issue (``type: bug``, ``area: backend``, ...) has no
+    ``docs/`` PR of its own, so such a PR is its design PR, named on the plan's Ready line
+    or not (#890: the merged #871 of #838 ended S1.3 before its ``/develop`` ran, the plan's
+    line said ``yes``). A **docs** issue (``area: docs`` or ``type: docs``) takes the
+    ``docs/`` PR as its develop's unless its plan names that PR on its ``Ready for
+    /develop`` line. The PR's body is not read (the listing has none, and a design PR says
+    ``Refs #N`` as well). A ``/plan`` step never comes here: it reads the plan comment.
 
     ``since`` is the Point's time: a PR linked **by its branch only** counts when it was created
     at or after it, so that an issue an earlier cycle left open does not read as done when this
@@ -395,6 +410,7 @@ def issue_pr(facts: Facts, number: int, since: str = "") -> dict[str, Any] | Non
     """
     hits = []
     designs = design_prs(facts, number)
+    docs_issue = is_docs_issue(facts, number)
     for p in facts.prs:
         if _pr_state(p) == "CLOSED":
             continue
@@ -405,7 +421,8 @@ def issue_pr(facts: Facts, number: int, since: str = "") -> dict[str, Any] | Non
         by_branch = (
             number in closing_refs.allowed(branch)
             or (
-                branch.startswith("docs/")
+                docs_issue
+                and branch.startswith("docs/")
                 and closing_refs.branch_issue(branch) == number
                 and int(p["number"]) not in designs
             )
@@ -443,13 +460,38 @@ def _blocked(plan: str, facts: Facts) -> tuple[str, str] | None:
     return None
 
 
+def _segment_pr(seg: Segment, facts: Facts, t0: str) -> dict[str, Any] | None:
+    """The PR a ``review`` or ``merge`` segment is about: the one it names, else the issue's.
+
+    One reader for the state of the segment and for what holds it back
+    (``_open_pr``), so that the two cannot read different PRs.
+    """
+    if seg.pr is not None:
+        return next((p for p in facts.prs if int(p["number"]) == seg.pr), None)
+    if seg.issue is not None:
+        return issue_pr(facts, seg.issue, t0)
+    return None
+
+
+def _open_pr(seg: Segment, facts: Facts, t0: str) -> int | None:
+    """The number of the PR a review or a merge segment reads, when it is still open.
+
+    An open PR is first-hand evidence that the segment is not done, whatever a later
+    segment says: the later one may be done for a wrong reason (#871, a design PR, read as the
+    develop of #838) or by an order the Point did not plan, and ``lane_status`` would end the
+    lane with the PR unreviewed (#890: #870 stayed open and unreviewed behind a ``NEXT: done``).
+    """
+    if seg.kind not in ("review", "merge"):
+        return None
+    pr = _segment_pr(seg, facts, t0)
+    if pr is None or _pr_state(pr) != "OPEN":
+        return None
+    return int(pr["number"])
+
+
 def _review_state(seg: Segment, facts: Facts, t0: str) -> tuple[str, str]:
     n = seg.issue
-    pr = None
-    if seg.pr is not None:
-        pr = next((p for p in facts.prs if int(p["number"]) == seg.pr), None)
-    elif n is not None:
-        pr = issue_pr(facts, n, t0)
+    pr = _segment_pr(seg, facts, t0)
     if pr is None:
         if seg.pr is not None:
             return ("owner", f"PR #{seg.pr} is not among the last 100 pull requests")
@@ -537,7 +579,7 @@ def segment_state(seg: Segment, facts: Facts, t0: str) -> tuple[str, str]:
         return _blocked(str(plan["body"]), facts) or ("session", f"develop {n}")
     if seg.kind == "review":
         return _review_state(seg, facts, t0)
-    pr = issue_pr(facts, n, t0)  # merge
+    pr = _segment_pr(seg, facts, t0)  # merge
     if pr is None:
         return ("owner", f"no PR for #{n}")
     if _pr_state(pr) == "MERGED":
@@ -592,8 +634,11 @@ def lane_status(
     """Every segment of a lane with its state, in order.
 
     A segment followed by a done segment is done (the owner did it, or it was
-    done by hand); the steps before ``start`` are done. A step that follows
-    others waits for them before its first segment starts.
+    done by hand); the steps before ``start`` are done. The one exception is a
+    ``review`` or a ``merge`` of a PR that is still open: it keeps its own state
+    (``_open_pr``), so a step is done only when its open PRs are reviewed and merged,
+    whatever a later segment reads. A step that follows others waits for them before its
+    first segment starts.
     """
     steps = lanes[lane_id]
     ids = [s.id for s in steps]
@@ -614,12 +659,21 @@ def lane_status(
                         state, detail = waiting
             rows.append((step, seg, state, detail))
     later_done = False
+    # The (kind, PR) of the open PRs that a later segment already waits for: an issue listed in
+    # two steps reads its newest PR in both (`issue_pr`), and the later step's review is the one
+    # to run, as it was before an open PR held its segment (#890).
+    waiting: set[tuple[str, int]] = set()
     for k in range(len(rows) - 1, -1, -1):
         step, seg, state, _ = rows[k]
         if state == "done":
             later_done = True
-        elif later_done:
+            continue
+        open_pr = _open_pr(seg, facts, t0)
+        key = (seg.kind, open_pr) if open_pr is not None else None
+        if later_done and (key is None or key in waiting):
             rows[k] = (step, seg, "done", "done: a later segment is done")
+        elif key is not None:
+            waiting.add(key)
     return rows
 
 
