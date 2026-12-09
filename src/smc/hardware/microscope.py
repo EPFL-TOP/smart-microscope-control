@@ -352,6 +352,7 @@ class Microscope:
                     "[roles.assign] condenser",
                     profile.microscope.name,
                 )
+            self._check_objective_labels()
         safety = profile.safety
         # Only a stand that has a focus drive has a Z jog to guard; the
         # profile cannot know that at load time, so the warning waits for the
@@ -951,6 +952,57 @@ class Microscope:
             "roles say",
             label,
             current,
+        )
+
+    def _check_objective_labels(self) -> None:
+        """WARN, once at open, of a label of ``[safety.turn_z_step_um]`` the turret does not have.
+
+        A misspelt objective (``'2-Plan Fluor 10X'`` for the turret's
+        ``'2-Plan Fluor 10x'``) is a pair with no band: an INFO line at each
+        turn and the guard silently off (m2 §16.7 D14, #877). The profile
+        cannot know the turret's labels at load, so they are read here, once,
+        straight from the core and never at a turn; a stand with no turret, or a
+        profile with no bands, reads nothing. A label that is missing is a
+        WARNING and the facade opens (a failure is a finding), and so is a read
+        that fails, with its cause as text (FM-92, FM-98).
+
+        This is the one place where a profile's objective labels are compared
+        with the turret's at open: the condenser map's ``for_objective`` keys
+        are added here (#755).
+        """
+        bands = self.profile.safety.turn_z_step_um
+        turret = self.roles.get(Role.objective_turret)
+        if not bands or turret is None:
+            return
+        name = self.profile.microscope.name
+        try:
+            labels = [str(text) for text in self.core.getStateLabels(turret)]
+        except Exception as exc:
+            # Text, never the error: its traceback holds the core (FM-92).
+            log.warning(
+                "profile %r: the labels of [safety.turn_z_step_um] were not checked: "
+                "objective turret %r's labels could not be read (%s)",
+                name,
+                turret,
+                str(exc) or type(exc).__name__,
+            )
+            return
+        # Each from-label, then its to-labels, in the table's order, each once.
+        named: list[str] = []
+        for from_label, targets in bands.items():
+            for label in (from_label, *targets):
+                if label not in labels and label not in named:
+                    named.append(label)
+        if not named:
+            return
+        log.warning(
+            "profile %r: [safety.turn_z_step_um] names %s, which objective turret %r "
+            "does not have: a turn from or to it is never checked against a band; "
+            "its labels are: %s",
+            name,
+            ", ".join(repr(label) for label in named),
+            turret,
+            ", ".join(repr(label) for label in labels),
         )
 
     def _objective_label(self) -> Callable[[], str | None]:

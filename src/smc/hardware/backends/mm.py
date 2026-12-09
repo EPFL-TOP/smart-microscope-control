@@ -61,6 +61,7 @@ from typing import (
     Any,
     Generic,
     Literal,
+    NamedTuple,
     NoReturn,
     Protocol,
     TypeVar,
@@ -3527,12 +3528,15 @@ class MMObjectiveTurret:
         read refuses the turn (D6): whether it lies above the height is not
         known, and a move "down" to it could be a rise. A Z that reads as no
         number is refused the same way: ``turn_z_for`` could not say on which
-        side it lies. So is a Z lowered that cannot be read once still or that
-        reads as no number (a halt excepted), with a WARNING that Z was left
-        low, as for a halt or a Ctrl-C in the settle (FM-88). Every refusal comes
-        before the turn, so nothing turned; a halt or a stop during the lowering
-        passes unchanged (FM-64), and any other failure of the move is said with
-        its cause, raised outside the handler (FM-98).
+        side it lies. So is a Z lowered that the settle gave up on (a halt
+        excepted), whatever the reason (a read that failed, a read that was no
+        number, the time bound): the refusal names the settle's own reason
+        (``_Settled.gave_up``, m2 §16.7 D11), with a WARNING that Z was left low,
+        as for a halt or a Ctrl-C in the settle (FM-88). A Z read that is no
+        number never reaches here as a Z: the settle ends at it (D10, FM-104).
+        Every refusal comes before the turn, so nothing turned; a halt or a stop
+        during the lowering passes unchanged (FM-64), and any other failure of
+        the move is said with its cause, raised outside the handler (FM-98).
         """
         if self._turn_z_um is None:
             return None
@@ -3564,31 +3568,23 @@ class MMObjectiveTurret:
             _um(height),
         )
         try:
-            z_lowered = self._settle_z(zstage, after="the lowering")
+            settled = self._settle_z(zstage, after="the lowering")
         except BaseException as exc:
             # Z is already low and the autofocus is off: a Ctrl-C or a halt in the
             # settle must say where Z was left (FM-88).
             _say_left_low(height, _named(exc))
             raise
-        if z_lowered is None and self._executor.halted:
+        if settled.z_um is None and self._executor.halted:
             # The settle gave up on a halt (FM-64): the halt is the caller's.
             _say_left_low(height, "the stand was halted")
             raise MicroscopeHaltedError
-        if z_lowered is not None and not math.isfinite(z_lowered):
-            # No number is no read, and a NaN counts as still in the settle (FM-104):
-            # a step measured from it could not be checked against its band.
-            logger.warning(
-                "objective_turret: Z read no number (%s µm) after the lowering",
-                _um(z_lowered),
-            )
-            z_lowered = None
-        if z_lowered is None:
-            _say_left_low(height, "Z could not be read once still")
+        if settled.z_um is None:
+            _say_left_low(height, f"Z {settled.gave_up}")
             raise HardwareError(
                 f"objective_turret: not turned to {label!r}: Z, lowered to "
-                f"{_um(height)} µm, could not be read once still; nothing turned"
+                f"{_um(height)} µm, {settled.gave_up}; nothing turned"
             )
-        return z_before, height, z_lowered
+        return z_before, height, settled.z_um
 
     def _bring_back(self, lowered: _Lowered, label: str, landed: str) -> None:
         """Bring Z back by the stand's own step after a turn that lowered it (m2 §15.5 step 5).
@@ -3603,9 +3599,11 @@ class MMObjectiveTurret:
         off never brings the new objective nearer the sample. A turret that
         reads another label leaves Z where the turn
         left it and says so (the caller already says ``although``); every
-        other failure leaves Z low and raises ``TurnZNotRestoredError`` (D5).
-        A halt or a stop during the move back passes unchanged (FM-64), with
-        Z where the stop left it, under the target.
+        other failure leaves Z low and raises ``TurnZNotRestoredError`` (D5),
+        whose reason, for a Z the settle after the turn gave up on, is the
+        settle's own: ``Z <reason> after the turn`` (m2 §16.7 D11). A halt or a
+        stop during the move back passes unchanged (FM-64), with Z where the
+        stop left it, under the target.
         """
         if landed != label:
             where = (
@@ -3625,12 +3623,15 @@ class MMObjectiveTurret:
             # see, not "Z could not be read".
             raise MicroscopeHaltedError
         if lowered.z_landed is None:
+            # The settle's own reason (m2 §16.7 D11): a read that failed, a read that
+            # was no number (D10), or the bound; a halt was raised above.
             raise self._not_restored(
-                lowered, landed, "Z could not be read once still after the turn", None
+                lowered, landed, f"Z {lowered.landed_gave_up} after the turn", None
             )
         step_read = lowered.z_landed - lowered.z_lowered
         if not math.isfinite(step_read):
-            # FM-104: a NaN compares false against the bound below.
+            # FM-104: a NaN compares false against the bound below. The settle no
+            # longer returns one (D10); this stays as the second line.
             raise self._not_restored(
                 lowered,
                 landed,
@@ -3823,9 +3824,15 @@ class MMObjectiveTurret:
             self._report_z(watched, label, z_before, turned=landed == label)
             return landed, None
         z_from, height, z_lowered = lowering
-        z_landed = self._report_z(watched, label, z_lowered, turned=landed == label)
+        settled = self._report_z(watched, label, z_lowered, turned=landed == label)
         return landed, _Lowered(
-            watched, from_label, z_from, height, z_lowered, z_landed
+            watched,
+            from_label,
+            z_from,
+            height,
+            z_lowered,
+            settled.z_um,
+            settled.gave_up,
         )
 
     def _z_read(
@@ -3852,7 +3859,7 @@ class MMObjectiveTurret:
 
     def _report_z(
         self, zstage: ZStage, label: str, z_before: float | None, *, turned: bool
-    ) -> float | None:
+    ) -> _Settled:
         """Wait until Z is still after the turn, say what the stand did to it, return Z.
 
         The wait comes whether or not Z could be read before the turn: it is
@@ -3861,13 +3868,15 @@ class MMObjectiveTurret:
         ``None``), so a failure after it is not said again, and there is then
         no line about what the stand did. Nor is there one when the label read
         back is not the label asked for: the WARNING of the re-read has said
-        that, and "turned to" would contradict it (FM-155). The settled Z is
-        returned (``None`` when ``_settle_z`` gave none) for the move back of
-        a turn that lowered Z (m2 §15.5 step 5).
+        that, and "turned to" would contradict it (FM-155). What the settle
+        returned is returned as it is, ``_Settled`` (no Z, with its reason,
+        when it gave up), for the move back of a turn that lowered Z (m2 §15.5
+        step 5, §16.7 D11).
         """
-        z_after = self._settle_z(zstage, say_unreadable=z_before is not None)
+        settled = self._settle_z(zstage, say_unreadable=z_before is not None)
+        z_after = settled.z_um
         if z_before is None or z_after is None or not turned:
-            return z_after
+            return settled
         if abs(z_after - z_before) > TURN_Z_STILL_UM:
             logger.info(
                 "objective_turret: turned to %r; the stand moved Z from %s µm to %s µm "
@@ -3883,7 +3892,7 @@ class MMObjectiveTurret:
                 label,
                 _um(z_before),
             )
-        return z_after
+        return settled
 
     def _settle_z(
         self,
@@ -3891,7 +3900,7 @@ class MMObjectiveTurret:
         *,
         say_unreadable: bool = True,
         after: str = "the turn",
-    ) -> float | None:
+    ) -> _Settled:
         """Read Z every ``POLL_INTERVAL_S`` until it has been still for ``TURN_Z_SETTLE_S``.
 
         The call of a turn returned while Z read 500.0 µm and came back to its
@@ -3901,31 +3910,55 @@ class MMObjectiveTurret:
         lies within ``TURN_Z_STILL_UM`` of the stretch's first; a read outside
         it starts a new stretch there. The two constants are read at the call.
 
-        Returns the last read once settled, else ``None`` after a WARNING:
-        the core timeout passed first (the bound, so that a Z that never stops
-        cannot hold the lock for ever; the turn still returns its label), the
-        stand was halted, or a read failed (said once: not when
-        ``say_unreadable`` is false, because the read before the turn said it).
-        The wait holds the microscope lock, so another action waits behind it;
-        reads, STOP and the safe calls go through (FM-16). ``after`` names what
-        the settle follows in the WARNINGs: ``the turn``, or ``the lowering``
-        (m2 §16 D6).
+        A read that is no number is no read, the first of the settle included
+        (m2 §16.7 D10, FM-104, FM-195): ``abs(nan - anchor) > still_um`` is
+        false, so a NaN anchoring a stretch made every later read count as
+        still (``nan, 10, 20, ...`` settled on 110.0 after 12 reads while Z
+        moved 10 µm a read), and a NaN inside a stretch counted as still.
+
+        Returns Z once settled, with no reason; else ``None`` for Z, with the
+        reason said of Z (D11, ``_Settled.gave_up``) after a WARNING: a read
+        failed (``could not be read once still``), a read was no number
+        (``read no number``), the core timeout passed first (the bound, so that
+        a Z that never stops cannot hold the lock for ever; the turn still
+        returns its label) or the stand was halted. A read that fails or that
+        is no number is said once: not when ``say_unreadable`` is false,
+        because the read before the turn said it. The wait holds the
+        microscope lock, so another action waits behind it; reads, STOP and the
+        safe calls go through (FM-16). ``after`` names what the settle follows
+        in the WARNINGs: ``the turn``, or ``the lowering`` (m2 §16 D6).
         """
         settle_s, still_um = TURN_Z_SETTLE_S, TURN_Z_STILL_UM
         bound_s = _core_timeout(self._core)()
         deadline = time.monotonic() + bound_s
         read_when = "around the turn" if after == "the turn" else f"after {after}"
-        z = self._z_read(zstage, say=say_unreadable, when=read_when)
-        if z is None:
-            return None
-        anchor_z = z
+
+        def read() -> _Settled:
+            """One read of the settle: a number, or the reason it is none."""
+            seen = self._z_read(zstage, say=say_unreadable, when=read_when)
+            if seen is None:
+                return _Settled(None, "could not be read once still")
+            if not math.isfinite(seen):
+                if say_unreadable:
+                    logger.warning(
+                        "objective_turret: Z read no number (%s µm) %s",
+                        _um(seen),
+                        read_when,
+                    )
+                return _Settled(None, "read no number")
+            return _Settled(seen, None)
+
+        first = read()
+        if first.z_um is None:
+            return first
+        z = anchor_z = first.z_um
         anchor_t = now = time.monotonic()
         while now - anchor_t < settle_s:
             if self._executor.halted:
                 logger.warning(
                     "objective_turret: Z was not waited for: the stand was halted"
                 )
-                return None
+                return _Settled(None, "was not waited for: the stand was halted")
             if now >= deadline:
                 logger.warning(
                     "objective_turret: Z was still changing %g s after %s (%s µm "
@@ -3934,15 +3967,16 @@ class MMObjectiveTurret:
                     after,
                     _um(z),
                 )
-                return None
+                return _Settled(None, f"was still changing at the {bound_s:g} s bound")
             time.sleep(POLL_INTERVAL_S)
-            z = self._z_read(zstage, say=say_unreadable, when=read_when)
-            if z is None:
-                return None
+            again = read()
+            if again.z_um is None:
+                return again
+            z = again.z_um
             now = time.monotonic()
             if abs(z - anchor_z) > still_um:
                 anchor_z, anchor_t = z, now
-        return z
+        return _Settled(z, None)
 
     def _switch_off_first(self, autofocus: Autofocus, label: str) -> None:
         """Switch ``autofocus`` off if it is engaged, or if that cannot be read (FM-19)."""
@@ -4028,6 +4062,19 @@ class _Follow:
     wanted: str | None
 
 
+class _Settled(NamedTuple):
+    """What ``_settle_z`` gives: Z once still, or why there is none (m2 §16.7 D11).
+
+    ``gave_up`` is said of Z, so a refusal reads ``Z <gave_up>``: ``could not
+    be read once still``, ``read no number``, ``was still changing at the <b>
+    s bound`` or ``was not waited for: the stand was halted``. It is ``None``
+    exactly when ``z_um`` is a number.
+    """
+
+    z_um: float | None
+    gave_up: str | None
+
+
 @dataclass(frozen=True)
 class _Lowered:
     """A turn that lowered Z, and what its move back needs (m2 §15.5).
@@ -4035,10 +4082,11 @@ class _Lowered:
     ``z_before`` is Z before the lowering, ``height`` the profile's,
     ``z_lowered`` Z read once still after the lowering (never the move's own
     end read, m2 §16 D6), ``z_landed`` Z once still after the turn (``None``:
-    not read, still changing at the bound, or halted). ``from_label`` is the
-    objective the turret read before the turn: the key of the profile's band
-    for the step (D7). Held for the length of one compound, and holding the
-    focus drive only, never the facade (FM-92).
+    not read, read as no number, still changing at the bound, or halted) and
+    ``landed_gave_up`` why, when it is ``None`` (the settle's own reason, m2
+    §16.7 D11). ``from_label`` is the objective the turret read before the
+    turn: the key of the profile's band for the step (D7). Held for the length
+    of one compound, and holding the focus drive only, never the facade (FM-92).
     """
 
     zstage: ZStage
@@ -4047,6 +4095,7 @@ class _Lowered:
     height: float
     z_lowered: float
     z_landed: float | None
+    landed_gave_up: str | None
 
 
 def _say_left_low(height: float, cause: str) -> None:

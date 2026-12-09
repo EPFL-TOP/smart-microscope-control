@@ -13,11 +13,11 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 import pytest
-from test_mm_channels import FakeClock, ti2, ti2_core, ti2_profile
+from test_mm_channels import FakeClock, Thread, ti2, ti2_core, ti2_profile
 
 import smc.hardware.backends.mm as mm
 import smc.hardware.safety as safety
@@ -25,6 +25,7 @@ from smc.hardware.capabilities import XYStage, ZStage
 from smc.hardware.errors import (
     HardwareError,
     MicroscopeHaltedError,
+    MotionInProgressError,
     MotionStoppedError,
     StopNote,
     StopOutcome,
@@ -540,6 +541,8 @@ def test_a_halt_during_the_wait_ends_it(clock: FakeClock) -> None:
         # No read after the halt: one sleep more, then the check, then nothing.
         assert len(reads) == 2
         assert len(clock.sleeps) == 2
+        # The wait's "waiting for" went with it (m2 §16.7 D13).
+        assert microscope._executor.moving() == ()
 
 
 def test_a_stop_during_the_wait_ends_it_and_the_next_segment_is_not_sent(
@@ -647,6 +650,7 @@ def test_a_stop_the_drive_accepts_during_the_wait_says_it_was_stopped(
     assert stopped.value.detail == (
         "it was stopped while its end read was read again, 8 µm from its target"
     )
+    assert microscope._executor.moving() == ()
 
 
 # --- what is not compared ------------------------------------------------------------
@@ -730,26 +734,399 @@ def test_the_relock_gets_the_read_the_wait_ended_on(
 # --- a failing read ------------------------------------------------------------------
 
 
-def test_a_read_that_fails_during_the_wait_is_the_moves_error_and_sends_no_stop(
+#: What a read that raises ``RuntimeError("ZDrive: no answer")`` is once the core's
+#: wrapper has named the role (``as_hardware_errors``): the cause the lines carry.
+NO_ANSWER = (
+    "focus: getPosition('ZDrive') failed (ZDrive: no answer); check the device: "
+    "power, cable, another program holding it"
+)
+
+
+@contextmanager
+def _failing_from_read(
+    core: FakeCore, n: int, error: BaseException
+) -> Iterator[list[float]]:
+    """From the ``n``-th read of ``ZDrive`` after its next set, every read raises ``error``.
+
+    The read before the set (a plan's, a guard's) is not counted: read 1 is the
+    move's end read, read 2 the first read again. It may be nested in another
+    hook of ``setPosition`` and ``getPosition``: each is put back as it was, an
+    instance attribute or the class's method, never both ``del``ed twice and never
+    left as a bound method of the core that holds the core (FM-92).
+    """
+    was_set, was_get = vars(core).get("setPosition"), vars(core).get("getPosition")
+    real_set, real_get = core.setPosition, core.getPosition
+    reads: list[float] = []
+    armed = [False]
+
+    def set_position(label: str, z_um: float) -> None:
+        real_set(label, z_um)
+        armed[0] = True
+
+    def get_position(label: str | None = None) -> float:
+        if armed[0]:
+            reads.append(0.0)
+            if len(reads) >= n:
+                raise error
+        return real_get(label)
+
+    core.setPosition = set_position  # type: ignore[method-assign]
+    core.getPosition = get_position  # type: ignore[method-assign]
+    try:
+        yield reads
+    finally:
+        for name, before in (("setPosition", was_set), ("getPosition", was_get)):
+            if before is None:
+                delattr(core, name)
+            else:
+                setattr(core, name, before)
+
+
+def test_a_read_that_fails_during_the_wait_returns_the_last_read_and_sends_no_stop(
+    clock: FakeClock, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The move had ended and its end read, 8 µm off, was in hand: a failure of the
+    # read again is not the move's error (m2 §16.7 D12). The first read stands, the
+    # WARNING says that the read again failed and why.
+    core = ti2_core()
+    core.make_landings_off("ZDrive", OFF_UM, reads=None)
+    with ti2(ti2_profile(safety=_wait(0.5)), core=core) as (_, microscope):
+        with (
+            _failing_from_read(core, 2, RuntimeError("ZDrive: no answer")) as reads,
+            caplog.at_level(logging.WARNING),
+        ):
+            landed = microscope.require(ZStage).move_to_um(100.0)
+        assert landed == 108.0
+        assert len(reads) == 2  # the wait read no further
+        assert clock.sleeps == [POLL_INTERVAL_S]
+        assert _warnings(caplog) == [
+            "`z: move_to 100.0 µm`: z ZDrive read 108.0 µm at its end, 8 µm from its "
+            f"target 100.0 µm, beyond 1 µm, and a read again 0.01 s later failed "
+            f"({NO_ANSWER})" + WARNING_TAIL
+        ]
+        # The move had ended (the drive read idle): nothing to give up on.
+        assert not any(line.startswith("stop") for line in core.log)
+        assert microscope._executor.moving() == ()
+
+
+def test_a_read_that_fails_after_a_read_again_returns_that_read(
+    clock: FakeClock, caplog: pytest.LogCaptureFixture
+) -> None:
+    # 8 µm off, then 4 µm off, then a read that fails: the last read that worked is
+    # returned and named, not the first (D12).
+    core = ti2_core()
+    with ti2(ti2_profile(safety=_wait(0.5)), core=core) as (_, microscope):
+        with (
+            _end_reads(core, [8.0, 4.0]),
+            _failing_from_read(core, 3, RuntimeError("ZDrive: no answer")),
+            caplog.at_level(logging.WARNING),
+        ):
+            landed = microscope.require(ZStage).move_to_um(100.0)
+        assert landed == 104.0
+        assert _warnings(caplog) == [
+            "`z: move_to 100.0 µm`: z ZDrive read 104.0 µm at its end, 4 µm from its "
+            f"target 100.0 µm, beyond 1 µm, and a read again 0.02 s later failed "
+            f"({NO_ANSWER})" + WARNING_TAIL
+        ]
+        assert not any(line.startswith("stop") for line in core.log)
+
+
+def test_a_read_that_fails_during_the_wait_still_relocks_the_autofocus(
+    clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Under PFS the move runs inside the interlock's compound (m2 §3.4): a failed
+    # move never relocks, and a failed read again used to be one. The relock is told
+    # the read that worked, the first one here (D12).
+    core = ti2_core()
+    core.make_landings_off("ZDrive", OFF_UM, reads=None)
+    core.autofocus_lockable = True
+    with ti2(ti2_profile(safety=_wait(0.5)), core=core) as (_, microscope):
+        core.enableContinuousFocus(True)
+        relocks: list[object] = []
+        real = mm.MMAutofocus.relock
+
+        def recording(self: mm.MMAutofocus, reason: str, *, z_um: float | None) -> None:
+            relocks.append(z_um)
+            real(self, reason, z_um=z_um)
+
+        monkeypatch.setattr(mm.MMAutofocus, "relock", recording)
+        with _failing_from_read(core, 2, RuntimeError("ZDrive: no answer")):
+            landed = microscope.require(ZStage).move_to_um(100.0)
+        assert (landed, relocks) == (108.0, [108.0])
+
+
+def test_a_segment_whose_read_again_fails_warns_and_refuses_as_before(
+    clock: FakeClock, caplog: pytest.LogCaptureFixture
+) -> None:
+    # An intermediate segment's own check refuses (§11.12 D5) on the read the wait
+    # ended on: the WARNING says why the wait ended, and the next segment is never sent.
+    with ti2(ti2_profile(safety={**CUT, "z_landing_wait_s": 0.5})) as (
+        core,
+        microscope,
+    ):
+        with (
+            _off_from_set(core, 1, reads=None),
+            _failing_from_read(core, 2, RuntimeError("ZDrive: no answer")),
+            caplog.at_level(logging.WARNING),
+            pytest.raises(HardwareError) as refused,
+        ):
+            microscope.require(ZStage).move_to_um(150.0)
+        assert _z_sets(core) == ["setPosition('ZDrive', 75.0)"]
+        assert _warnings(caplog) == [
+            "`z: move_to 150.0 µm, segment 1 of 2 to 75.0 µm`: z ZDrive: a read again "
+            f"of its end 0.01 s later failed ({NO_ANSWER})"
+        ]
+    assert str(refused.value).startswith(
+        "`z: move_to 150.0 µm`: segment 1 of 2 read 83.0 µm "
+    )
+    assert "the rest of the move was not sent" in str(refused.value)
+
+
+def test_a_first_end_read_that_fails_is_still_the_moves_error(
+    clock: FakeClock,
+) -> None:
+    # There is no read to return: the move's own error, as before, and no stop (the
+    # drive read idle).
+    core = ti2_core()
+    core.make_landings_off("ZDrive", OFF_UM, reads=None)
+    with ti2(ti2_profile(safety=_wait(0.5)), core=core) as (_, microscope):
+        with (
+            _failing_from_read(core, 1, RuntimeError("ZDrive: no answer")),
+            pytest.raises(HardwareError, match="no answer"),
+        ):
+            microscope.require(ZStage).move_to_um(100.0)
+        assert clock.sleeps == []
+        assert not any(line.startswith("stop") for line in core.log)
+
+
+def test_a_ctrl_c_during_a_read_again_passes_unchanged(clock: FakeClock) -> None:
+    # Only an Exception ends the wait with the last read: an interrupt is not a failed
+    # read, and the wait's "waiting for" is cleared as it passes (D13).
+    core = ti2_core()
+    core.make_landings_off("ZDrive", OFF_UM, reads=None)
+    with ti2(ti2_profile(safety=_wait(0.5)), core=core) as (_, microscope):
+        with (
+            _failing_from_read(core, 2, KeyboardInterrupt()),
+            pytest.raises(KeyboardInterrupt),
+        ):
+            microscope.require(ZStage).move_to_um(100.0)
+        assert not any(line.startswith("stop") for line in core.log)
+        assert microscope._executor.moving() == ()
+
+
+@pytest.mark.parametrize(
+    ("error", "cause"),
+    [
+        (ValueError("garbled"), "garbled"),
+        (OSError("pipe"), "pipe"),
+        (ValueError(), "ValueError"),
+    ],
+    ids=["value-error", "os-error", "empty-text"],
+)
+def test_a_read_that_fails_with_any_exception_returns_the_last_read(
+    clock: FakeClock, caplog: pytest.LogCaptureFixture, error: Exception, cause: str
+) -> None:
+    # The core's translator turns what a read raises into a HardwareError for the
+    # errors it knows and passes the others untouched: the wait ends at an
+    # ``Exception``, not at a ``HardwareError``, and an exception with no text is
+    # named by its type (FM-98).
+    core = ti2_core()
+    core.make_landings_off("ZDrive", OFF_UM, reads=None)
+    with ti2(ti2_profile(safety=_wait(0.5)), core=core) as (_, microscope):
+        with (
+            _failing_from_read(core, 2, error),
+            caplog.at_level(logging.WARNING),
+        ):
+            landed = microscope.require(ZStage).move_to_um(100.0)
+        assert landed == 108.0
+        assert _warnings(caplog) == [
+            "`z: move_to 100.0 µm`: z ZDrive read 108.0 µm at its end, 8 µm from its "
+            f"target 100.0 µm, beyond 1 µm, and a read again 0.01 s later failed "
+            f"({cause})" + WARNING_TAIL
+        ]
+        assert not any(line.startswith("stop") for line in core.log)
+
+
+def test_a_failed_read_again_is_never_logged_as_no_time_on_a_coarse_clock(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Windows' monotonic ticks every 15.625 ms below Python 3.13: the poll of 10 ms
+    # before the read that failed can measure as 0.00 s (FM-197).
+    monkeypatch.setattr(safety, "time", FakeClock(tick_s=0.015625))
+    core = ti2_core()
+    core.make_landings_off("ZDrive", OFF_UM, reads=None)
+    with ti2(ti2_profile(safety=_wait(2.0)), core=core) as (_, microscope):
+        with (
+            _failing_from_read(core, 2, RuntimeError("ZDrive: no answer")),
+            caplog.at_level(logging.WARNING),
+        ):
+            microscope.require(ZStage).move_to_um(100.0)
+        (warning,) = _warnings(caplog)
+        assert ", and a read again 0.01 s later failed (" in warning
+
+
+@contextmanager
+def _stopping_in_a_failing_read(
+    core: FakeCore, stop: Callable[[], None]
+) -> Iterator[None]:
+    """The first read again of ``ZDrive`` after its next set presses ``stop``, then raises.
+
+    A drive that blocks for seconds on a read and fails, while the operator
+    presses STOP: the stop comes during the read, after the loop's own check.
+    """
+    was_set, was_get = vars(core).get("setPosition"), vars(core).get("getPosition")
+    real_set, real_get = core.setPosition, core.getPosition
+    reads: list[float] = []
+    armed = [False]
+
+    def set_position(label: str, z_um: float) -> None:
+        real_set(label, z_um)
+        armed[0] = True
+
+    def get_position(label: str | None = None) -> float:
+        if armed[0]:
+            reads.append(0.0)
+            if len(reads) == 2:
+                stop()
+                raise RuntimeError("ZDrive: no answer")
+        return real_get(label)
+
+    core.setPosition = set_position  # type: ignore[method-assign]
+    core.getPosition = get_position  # type: ignore[method-assign]
+    try:
+        yield
+    finally:
+        for name, before in (("setPosition", was_set), ("getPosition", was_get)):
+            if before is None:
+                delattr(core, name)
+            else:
+                setattr(core, name, before)
+
+
+def test_a_stop_pressed_during_a_read_again_that_fails_still_ends_the_move_as_stopped(
+    clock: FakeClock,
+) -> None:
+    # The wait's own check of the stop runs before each read, so a stop that came
+    # during a read that then failed was lost: the move returned the first read as
+    # if nobody had pressed STOP, and a scan went on to its next step (FM-64).
+    core = ti2_core()
+    core.make_landings_off("ZDrive", OFF_UM, reads=None)
+    with ti2(ti2_profile(safety=_wait(0.5)), core=core) as (_, microscope):
+        z = microscope.require(ZStage)
+        with (
+            _stopping_in_a_failing_read(core, z.stop),
+            pytest.raises(MotionStoppedError) as stopped,
+        ):
+            z.move_to_um(100.0)
+        assert stopped.value.detail == (
+            "it was stopped while its end read was read again, 8 µm from its target"
+        )
+        assert microscope._executor.moving() == ()
+
+
+def test_a_halt_during_a_read_again_that_fails_still_ends_the_move_as_halted(
     clock: FakeClock,
 ) -> None:
     core = ti2_core()
     core.make_landings_off("ZDrive", OFF_UM, reads=None)
     with ti2(ti2_profile(safety=_wait(0.5)), core=core) as (_, microscope):
+        with (
+            _stopping_in_a_failing_read(core, microscope.stop),
+            pytest.raises(MicroscopeHaltedError),
+        ):
+            microscope.require(ZStage).move_to_um(100.0)
+        microscope.resume()
+        assert microscope._executor.moving() == ()
+
+
+# --- the wait refuses a contender at once (m2 §16.7 D13) ------------------------------
+
+
+def test_another_threads_move_is_refused_at_once_during_the_landing_wait(
+    clock: FakeClock,
+) -> None:
+    # The wait runs under the lock for up to 120 s: a caller behind it used to wait
+    # for the lock and be told that the driver may be hung, and ``moving()`` read ()
+    # (measured on main, 2026-12-09). It is refused at once, naming the motion.
+    core = ti2_core()
+    core.make_landings_off("ZDrive", OFF_UM, reads=None)
+    with ti2(ti2_profile(safety=_wait(0.5)), core=core) as (_, microscope):
         real = core.getPosition
         reads: list[float] = []
+        seen: dict[str, object] = {}
 
-        def failing(label: str | None = None) -> float:
+        def contended(label: str | None = None) -> float:
             reads.append(0.0)
-            if len(reads) == 2:
-                raise RuntimeError("ZDrive: no answer")
+            if len(reads) == 2:  # the first read again
+                contender = Thread(
+                    lambda: microscope.require(XYStage).move_by_um(1.0, 0.0)
+                )
+                contender.join()  # fails after 5 s, not a hang, on main
+                seen["error"] = contender.error
+                seen["moving"] = microscope._executor.moving()
             return real(label)
 
-        core.getPosition = failing  # type: ignore[method-assign]
+        core.getPosition = contended  # type: ignore[method-assign]
         try:
-            with pytest.raises(HardwareError, match="no answer"):
-                microscope.require(ZStage).move_to_um(100.0)
+            microscope.require(ZStage).move_to_um(100.0)
         finally:
             del core.getPosition
-        # The move had ended (the drive read idle): nothing to give up on.
-        assert not any(line.startswith("stop") for line in core.log)
+        error = seen["error"]
+        assert isinstance(error, MotionInProgressError)
+        assert error.moving == ("z ZDrive",)
+        assert error.detail == "`z: move_to 100.0 µm` is waiting for it"
+        assert seen["moving"] == ("z ZDrive",)
+        assert not any(line.startswith("setXYPosition") for line in core.log)
+        # The wait is over: nothing is waited for, and the next caller is not refused.
+        assert microscope._executor.moving() == ()
+        microscope.require(XYStage).move_by_um(1.0, 0.0)
+
+
+def test_nothing_is_waited_for_when_the_warning_of_a_wait_that_ran_out_is_logged(
+    clock: FakeClock,
+) -> None:
+    # The line can block on a console (FM-62): from the end of the wait the holder is
+    # an ordinary one, whom a caller waits behind rather than is refused by (D13).
+    core = ti2_core()
+    core.make_landings_off("ZDrive", OFF_UM, reads=None)
+    with ti2(ti2_profile(safety=_wait(0.5)), core=core) as (_, microscope):
+        seen: list[tuple[str, ...]] = []
+
+        class Probe(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                if record.levelno >= logging.WARNING:
+                    seen.append(microscope._executor.moving())
+
+        probe = Probe()
+        logger = logging.getLogger(LOGGER)
+        logger.addHandler(probe)
+        try:
+            microscope.require(ZStage).move_to_um(100.0)
+        finally:
+            logger.removeHandler(probe)
+        assert seen == [()]
+
+
+def test_nothing_is_waited_for_when_the_info_of_a_late_landing_is_logged(
+    clock: FakeClock, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The same for the line of a landing that came late: it is written after the wait.
+    core = ti2_core()
+    core.make_landings_off("ZDrive", OFF_UM, reads=2)
+    with ti2(ti2_profile(safety=_wait(0.5)), core=core) as (_, microscope):
+        seen: list[tuple[str, ...]] = []
+
+        class Probe(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                if "on its target" in record.getMessage():
+                    seen.append(microscope._executor.moving())
+
+        probe = Probe()
+        logger = logging.getLogger(LOGGER)
+        logger.addHandler(probe)
+        try:
+            with caplog.at_level(logging.INFO, logger=LOGGER):
+                microscope.require(ZStage).move_to_um(100.0)
+        finally:
+            logger.removeHandler(probe)
+        assert seen == [()]

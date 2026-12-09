@@ -2344,6 +2344,41 @@ def test_jog_z_with_a_first_read_that_failed_has_no_landing_clause() -> None:
         assert result == DriveResult("Z 4091.94 µm")
 
 
+def test_jog_z_with_a_first_read_that_is_no_number_has_no_landing_clause() -> None:
+    # A nan taken as the jog's start made its target nan, and the text said
+    # "nan µm from the nan µm asked" for a jog whose end read was fine (m2 §16.7
+    # D15, FM-104). As for a first read that failed: no target, no clause.
+    core = ti2_core()
+    core.setPosition("ZDrive", 4090.0)
+    core.make_landings_off("ZDrive", -8.06, reads=None)
+    with ti2(core=core) as (_, microscope):
+        real = core.getPosition
+        asked: list[bool] = []
+
+        def no_number_once(label: str | None = None) -> float:
+            if not asked:
+                asked.append(True)
+                return float("nan")
+            return real(label)
+
+        core.getPosition = no_number_once  # type: ignore[method-assign]
+        try:
+            result = drive.jog_z(microscope, 10.0)
+        finally:
+            del core.getPosition
+        assert result == DriveResult("Z 4091.94 µm")
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_read_z_reads_a_z_that_is_no_number_as_no_read(value: float) -> None:
+    zstage = cast("ZStage", SimpleNamespace(position_um=lambda: value))
+    assert drive._read_z(zstage) is None
+    assert (
+        drive._read_z(cast("ZStage", SimpleNamespace(position_um=lambda: 4090.5)))
+        == 4090.5
+    )
+
+
 @pytest.mark.parametrize("offset_um", [0.0, 0.5, 1.0, -1.0])
 def test_move_z_on_target_has_no_landing_clause(offset_um: float) -> None:
     # Within the 1 µm tolerance, the edge included, the text is what it always was.

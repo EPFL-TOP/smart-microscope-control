@@ -638,6 +638,19 @@ class SegmentPlan(Generic[T]):
     max_segment_um: float
 
 
+def _named(failure: BaseException) -> str:
+    """``failure`` for a log line: ``str()`` is empty for an interrupt, so its type names it.
+
+    The same few lines as ``backends/mm.py``'s: that module imports this one, so
+    it cannot be imported here. Also when ``str()`` itself fails: a line that
+    only informs must not turn a finished move into an error (FM-98).
+    """
+    try:
+        return str(failure) or type(failure).__name__
+    except Exception:
+        return type(failure).__name__
+
+
 def _coords(point: tuple[float, ...], digits: int | None = None) -> str:
     """A point as the move lines write it: ``12.0`` for Z, ``(1.0, 2.0)`` for XY.
 
@@ -1283,6 +1296,30 @@ class Executor:
         finally:
             self._set_waiting(previous)
 
+    def _refuse_if_stopped_while_read_again(
+        self, motion: Motion, generation: int, distance: float
+    ) -> None:
+        """Raise ``MotionStoppedError`` when ``motion``'s device was stopped since the action was called (D4).
+
+        Called between two reads of a move's end read and after one that failed.
+        A declared refusal never says "it was stopped" (FM-117): the drive may
+        still be on its way to the target it is being read for. ``distance`` is
+        the last read that worked, from the target.
+        """
+        if self._generation(motion.device) == generation:
+            return
+        if motion.stop_refused:
+            raise MotionStoppedError(
+                motion.name,
+                f"{_STOPPED_DECLARED}; its end read, read again, lay "
+                f"{distance:.3g} µm from its target",
+            )
+        raise MotionStoppedError(
+            motion.name,
+            f"it was stopped while its end read was read again, "
+            f"{distance:.3g} µm from its target",
+        )
+
     def _landed(
         self, step: Step[T], motion: Motion, generation: int, halt_mark: int | None
     ) -> T:
@@ -1300,6 +1337,20 @@ class Executor:
         for the last or only segment (D3); an intermediate segment's own check
         raises, with the read this returns.
 
+        A read again that fails (an ``Exception``) ends the wait too, and the
+        read returned is the last one that worked, the first or a later one
+        (m2 §16.7 D12, amending D2-D4): the move had ended and its end was read,
+        so a failure of a read that only informs the WARNING is not the move's
+        error, and under an engaged autofocus the relock then runs with that
+        read. The WARNING says the read again failed, and why; an intermediate
+        segment has its own WARNING for it before its check refuses. The first
+        end read, before any wait, is the move's own and raises as it did, and a
+        ``KeyboardInterrupt`` passes. A halt or a stop that came while that read
+        was blocked still ends the move as halted or stopped, as between two
+        reads. While the wait runs, the lock holder
+        waits for the motion (D13): another caller is refused at once, naming
+        it, and ``moving()`` names it; STOP and the safe calls go through.
+
         Raises:
             MicroscopeHaltedError: Halted since the action was called, during
                 the wait.
@@ -1316,44 +1367,89 @@ class Executor:
             return read
         first = where
         wait_s = landing.wait_s
+        failed: str | None = None
+        failed_after_s = 0.0
+        landed_after_s: float | None = None
         if wait_s is not None:
             started = time.monotonic()
-            while time.monotonic() - started < wait_s:
-                time.sleep(POLL_INTERVAL_S)
-                self._refuse_if_halted(halt_mark)
-                if self._generation(motion.device) != generation:
-                    # A declared refusal never says "it was stopped" (FM-117): the
-                    # drive may still be on its way to the target it is being read for.
-                    if motion.stop_refused:
-                        raise MotionStoppedError(
-                            motion.name,
-                            f"{_STOPPED_DECLARED}; its end read, read again, lay "
-                            f"{distance:.3g} µm from its target",
-                        )
-                    raise MotionStoppedError(
-                        motion.name,
-                        f"it was stopped while its end read was read again, "
-                        f"{distance:.3g} µm from its target",
+            # The holder waits for the motion while its end read is read again
+            # (m2 §16.7 D13): a contender is refused at once, naming it, never
+            # left to time out on the lock and be told that the driver may be
+            # hung, and ``moving()`` names the motion. Restored whatever ends
+            # the wait: a halt, a stop, a Ctrl-C. Nothing is logged inside it: a
+            # line can block on a console (FM-62), and from the end of the wait
+            # the holder is an ordinary one, whom a caller waits behind.
+            previous = self._set_waiting(motion.name)
+            try:
+                while time.monotonic() - started < wait_s:
+                    time.sleep(POLL_INTERVAL_S)
+                    self._refuse_if_halted(halt_mark)
+                    self._refuse_if_stopped_while_read_again(
+                        motion, generation, distance
                     )
-                read = step.readback()
-                where = landing.position(read)
-                distance = math.dist(where, target)
-                if distance <= SEGMENT_END_TOLERANCE_UM:
-                    self._log(
-                        logging.INFO,
-                        "`%s`: %s read %s µm at its end and %s µm, on its target, "
-                        "%.2f s later ([safety] z_landing_wait_s)",
-                        step.log,
-                        motion.name,
-                        _coords(first),
-                        _coords(where),
+                    try:
+                        read_again = step.readback()
+                        where_again = landing.position(read_again)
+                    except Exception as exc:
+                        # The move had ended and was read once: a read that only
+                        # informs the WARNING must not turn it into a failed move
+                        # (m2 §16.7 D12), which would skip the autofocus relock.
+                        # The last read that worked stays, as the cause stays text
+                        # (FM-98); nothing is given up on, the drive read idle.
+                        failed = _named(exc)
+                        # At least one poll, whatever a coarse clock measured (FM-197).
+                        failed_after_s = max(
+                            time.monotonic() - started, POLL_INTERVAL_S
+                        )
+                        break
+                    read, where = read_again, where_again
+                    distance = math.dist(where, target)
+                    if distance <= SEGMENT_END_TOLERANCE_UM:
                         # A read that was repeated is a wait of at least one poll,
                         # whatever a coarse clock measured (FM-197).
-                        max(time.monotonic() - started, POLL_INTERVAL_S),
-                    )
-                    return read
+                        landed_after_s = max(
+                            time.monotonic() - started, POLL_INTERVAL_S
+                        )
+                        break
+            finally:
+                self._set_waiting(previous)
+        if landed_after_s is not None:
+            self._log(
+                logging.INFO,
+                "`%s`: %s read %s µm at its end and %s µm, on its target, "
+                "%.2f s later ([safety] z_landing_wait_s)",
+                step.log,
+                motion.name,
+                _coords(first),
+                _coords(where),
+                landed_after_s,
+            )
+            return read
+        if failed is not None:
+            # The read that failed may have blocked while a halt or a stop came, and
+            # the loop's own check does not run after it: a stop ends the wait as it
+            # does between two reads (D4), never a move that returns as if it were
+            # not pressed (FM-64).
+            self._refuse_if_halted(halt_mark)
+            self._refuse_if_stopped_while_read_again(motion, generation, distance)
+        if failed is not None and not landing.say_off:
+            # An intermediate segment: the check after it refuses, with its own
+            # text, on the read this returns; this line says why the wait ended.
+            self._log(
+                logging.WARNING,
+                "`%s`: %s: a read again of its end %.2f s later failed (%s)",
+                step.log,
+                motion.name,
+                failed_after_s,
+                failed,
+            )
         if landing.say_off:
-            later = "" if wait_s is None else f", and still {wait_s:g} s later"
+            if failed is not None:
+                later = (
+                    f", and a read again {failed_after_s:.2f} s later failed ({failed})"
+                )
+            else:
+                later = "" if wait_s is None else f", and still {wait_s:g} s later"
             self._log(
                 logging.WARNING,
                 "`%s`: %s read %s µm at its end, %s µm from its target %s µm, beyond "

@@ -164,7 +164,8 @@ def jog_z(microscope: Microscope, dz_um: float, *, force: bool = False) -> Drive
 
     The text says so when the drive's end read lies more than 1 µm from where
     the jog should have put it (m2 §16 D5): the drive's own read before the
-    jog plus ``dz_um``, none when that read failed.
+    jog plus ``dz_um``, none when that read failed or read no number (m2 §16.7
+    D15).
 
     Raises:
         CapabilityMissingError: The stand has no focus drive.
@@ -246,15 +247,19 @@ def _moved(
 
 
 def _read_z(zstage: ZStage) -> float | None:
-    """Z now, or ``None`` when the read fails: a turn that was sent is not undone by it.
+    """Z now, or ``None`` when the read fails or reads no number: a turn that was sent is not undone by it.
 
+    A read that is not finite is no read (FM-104, m2 §16.7 D15): a NaN
+    taken as the jog's start gave it a target that compares false against
+    every bound, and ``nan µm`` in the text of a turn that said Z was read.
     The turret's own WARNING has the cause, and nothing here keeps the
     exception (FM-98).
     """
     try:
-        return float(zstage.position_um())
+        z_um = float(zstage.position_um())
     except HardwareError:
         return None
+    return z_um if math.isfinite(z_um) else None
 
 
 def _z_clause(before: float | None, after: float | None) -> str:
