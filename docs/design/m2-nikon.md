@@ -8,7 +8,8 @@
   §13 for #340 (2026-11-05); §8.11 D8 and §12.10's amendments for #407
   (2026-11-10); §11.12 for #221 (2026-11-14), §11.12.8 for #508 (2026-11-16);
   §12.13 for #539 (2026-11-18); §14 for #628 (2026-12-02); §15 for #776
-  (2026-12-04); §16 for #838 (2026-12-08), §16.7 for #877 (2026-12-09).
+  (2026-12-04); §16 for #838 (2026-12-08), §16.7 for #877 (2026-12-09);
+  §12.14 for #925 (2026-12-09).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1, this document is the contract between issues that are
   built in parallel. Names, module paths and signatures below are fixed; an
