@@ -5253,6 +5253,21 @@ show), and that a stop exported this way is the field the scan imaged.
 *Amended by §26 (#392)*: in `pfs-offset` mode, `assumed` gains a line when a
 stop's offset was derived by `route` (§26.5).
 
+*Amended by #919*: a point's `strName` is `xy<NNN>_<route name>`, made by the
+plugin (`_point_names`) and not by `route` or `encode`. `NNN` is the point's
+1-based place in the list, which is NIS-Elements' XY index, zero-padded to
+`max(3, len(str(n)))` digits so that the names sort in list order up to the
+100 000 positions the format numbers (measured: n = 1, 6, 99, 100, 999, 1000,
+99 999 and 100 000 give `n` distinct names that sort as written and decode
+back unchanged). NIS-Elements splits an acquisition into one file per position
+and names each file after the position's name, and `route`'s `k` starts again at
+0 in every well (§11), so two wells gave two files of one name (HSClass002,
+2026-12-02). `RoutePosition.name`, the run record, the report and the plate
+page keep `<well>_r<k:03d>`; the route's name is inside the exported one, so
+the stop is still found. The index is the position in the list, which
+`_require_numbered` makes equal to `order`. Not verified: that NIS-Elements 6.20
+shows these names and splits its files with them as given (joins #198).
+
 ## 15. The plate page (#197)
 
 ADR-0006, Panel, a view only. `src/smc/ui/controller.py` (no Panel
