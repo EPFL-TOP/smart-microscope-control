@@ -31,6 +31,7 @@ from objective_offsets_stand import (
     opened,
     profile_with_offsets,
 )
+from recording_autofocus import RecordingAutofocus
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Autofocus, Camera, ObjectiveTurret
 from smc.plugins import PluginRunError, load, run_plugin
@@ -1217,6 +1218,29 @@ def test_the_estimate_says_the_locks_it_counted_and_what_it_leaves_out(
     bare = _result(_run(microscope, tmp_path, wells="A1:A2", **SMALL))
     assert bare.estimate_without_autofocus_s == bare.estimate_s
     assert bare.assumed == (*unknown.assumed, LEFT_OUT_WITHOUT_LOCKS)
+
+
+def test_a_scan_plan_charges_no_lock_on_a_one_shot_autofocus_whatever_the_timings_say(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    """A ``timings`` stage with a lock's cost (written before ``timing`` knew DF2) still charges none on an autofocus that cannot engage (m4 §11.9 D3, #583)."""
+    microscope = _stand(demo_microscope_with_sample, tmp_path)
+    _write_timings(tmp_path / "run.json", refocus_ms=400.0)
+
+    # The control: the demo's PFS engages, so the two wells are charged two locks.
+    assert microscope.require(Autofocus).can_engage()
+    locked = _result(_run(microscope, tmp_path, wells="A1:A2", **SMALL))
+    assert locked.estimate_s is not None
+    assert locked.estimate_s != pytest.approx(locked.estimate_without_autofocus_s)
+    assert locked.assumed[-2:] == TWO_LOCK_LINES
+
+    microscope.override(Autofocus, RecordingAutofocus(engaged=False, can_engage=False))
+    one_shot = _result(_run(microscope, tmp_path, wells="A1:A2", **SMALL))
+
+    assert one_shot.estimate_s == pytest.approx(one_shot.estimate_without_autofocus_s)
+    # Neither ``estimate:`` line speaks of a lock: the plan's second text (M3 §7.4 D5).
+    assert one_shot.assumed[-1:] == (LEFT_OUT_WITHOUT_LOCKS,)
+    assert not any("lock" in line for line in one_shot.assumed)
 
 
 # ------------------------------------------------------------ dry run, reading back

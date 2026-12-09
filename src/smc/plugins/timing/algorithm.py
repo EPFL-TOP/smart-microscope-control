@@ -180,7 +180,7 @@ def _switch_ms(timings: TimingsResult) -> float:
 def describe_timings(timings: TimingsResult) -> list[str]:
     """The measured model in lines, for ``smc run -v``: the costs, then what was assumed."""
     refocus = (
-        "not applicable: no autofocus"
+        "not applicable: no autofocus that holds a lock"
         if timings.refocus_ms is None
         else f"{timings.refocus_ms:.0f} ms"
     )
