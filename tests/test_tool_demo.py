@@ -34,7 +34,12 @@ from smc.hardware.profile import Profile
 from smc.plugins import load, parse_params, run_plugin
 from smc.plugins.kept import kept_path, stand_data_root
 from smc.plugins.scan import plugin as scan_plugin
-from smc.recipes.plate_to_nis import ASK_FOCUS_MAP, ASK_FOCUS_SCAN, ASK_PLATE_ON
+from smc.recipes.plate_to_nis import (
+    ASK_FOCUS_MAP,
+    ASK_FOCUS_SCAN,
+    ASK_PLATE_ON,
+    NO_WELLS,
+)
 from smc.run import RecipeEvent, RunDocument, StageStatus
 from smc.ui.controller import PlatePage
 from smc.ui.guide import RECIPE_DRY_RUN_END, SCAN_HALTED
@@ -114,9 +119,11 @@ def make_page(
 ) -> Iterator[Callable[..., PlatePage]]:
     pages: list[PlatePage] = []
 
-    def make(*, dry_run: bool = False) -> PlatePage:
-        run_doc = tmp_path / "run" / "run.json"
-        run_doc.parent.mkdir()
+    def make(*, dry_run: bool = False, over: Path | None = None) -> PlatePage:
+        """A page over a new run document, or over ``over``: the same document a process that restarted finds."""
+        run_doc = tmp_path / "run" / "run.json" if over is None else over
+        if over is None:
+            run_doc.parent.mkdir()
 
         def opener() -> Microscope:
             stand = _open(dry_run=dry_run)
@@ -552,3 +559,58 @@ def test_a_dry_run_from_the_tool_ends_at_the_done_screen_after_the_map_and_says_
     # A finished screen: the real done screen's own button, which starts the next plate.
     assert view.new_plate_button.visible
     assert not view.resume_button.visible
+
+
+def test_a_restart_at_the_focus_question_goes_on_to_the_dry_runs_end_with_the_wells_chosen_before(
+    make_page: Callable[..., PlatePage], opened: list[Microscope]
+) -> None:
+    # m5 §30.10 D33, D34 (#892): the service restarted (a PC's night update, a crash) at the
+    # focus map's question. The run document held the wells nowhere before `scan-plan` ran, so
+    # the page that came back had none and the map step ended `click the wells to scan on the
+    # map`, with only *Try again* to press: the same line again.
+    page = make_page(dry_run=True)
+    view = ToolView(page)
+    view.tick()
+    assert _press(view) == ["going", "plate"]
+    _tap(view, "B2")
+    _tap(view, "C3")
+    assert _press(view) == ["going", "focus"]
+    assert view.state is not None
+    assert view.state.ask == "focus-map"
+    run_doc = page.run_doc
+    # The answer to the plate's question carries what the operator had chosen.
+    [answer] = [e for e in _events(page) if e.kind == "answered"]
+    assert (answer.plate, answer.wells) == ("96-well", ("B2", "C3"))
+
+    # The process ends and a new one starts over the same run document: a page, a session, a
+    # stand that is closed until the operator presses.
+    page.close()
+    opened.pop().close()
+    again = make_page(dry_run=True, over=run_doc)
+    assert not again.connected
+    assert (again.plate, again.plate_chosen) == ("96-well", True)
+    assert again.selection == ("B2", "C3")
+    reopened = ToolView(again)
+    reopened.tick()
+    assert reopened.state is not None
+    assert (reopened.state.screen, reopened.state.ask) == ("focus", "focus-map")
+    assert reopened.button.label == LABEL_CONNECT
+    assert reopened.wells_line.object == "Wells chosen: B2, C3"
+
+    # Connect, the operator's lock, and the press that goes on: the map's step lays the fields
+    # of the wells chosen before the restart and the dry run ends where it always does.
+    reopened.on_button()
+    assert again.join(WAIT_S), "the stand did not open"
+    reopened.tick()
+    assert reopened.button.label == LABEL_FOCUSED
+    reopened.lock_button.clicks += 1
+    assert again.join(WAIT_S), "the engage did not end"
+    assert _press(reopened) == ["going", "done"]
+
+    assert reopened.message.object == ""
+    document = RunDocument.load(run_doc)
+    assert document.stages["scan-plan"].params["wells"] == "B2,C3"
+    # No step ended on the line a restart used to end the map on (the plate's own question,
+    # which asks for the wells in other words, is no end).
+    assert not [e for e in _events(again) if e.kind == "ended" and NO_WELLS in e.text]
+    assert {e.how for e in _events(again) if e.kind == "ended"} == {"done"}

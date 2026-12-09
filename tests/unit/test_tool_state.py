@@ -19,6 +19,7 @@ from smc.recipes.plate_to_nis import MAP_AGAIN
 from smc.run.document import RecipeEvent, RecipeTimeline
 from smc.ui.guide import RUN_THE_RECIPE, TRY_AGAIN
 from smc.ui.tool import (
+    LABEL_BEGIN,
     LABEL_CONNECT,
     LABEL_FOCUSED,
     LABEL_PLATE_ON,
@@ -66,6 +67,8 @@ def state(
     connected: bool = True,
     dry_run: bool = False,
     running: str | None = None,
+    recipe_pressed: bool = True,
+    recipe_named: bool = True,
 ) -> ToolState:
     return tool_state(
         PLATE_TO_NIS,
@@ -73,6 +76,8 @@ def state(
         connected=connected,
         dry_run=dry_run,
         running=running,
+        recipe_pressed=recipe_pressed,
+        recipe_named=recipe_named,
     )
 
 
@@ -93,8 +98,21 @@ def test_a_closed_stand_is_the_plate_screen_with_connect() -> None:
     assert state(None, connected=False) == ToolState(
         "plate", "stand", None, LABEL_CONNECT
     )
-    # Open, with nothing asked yet: the first press only reaches the plate's question.
-    assert state(None) == ToolState("plate", "stand", None, LABEL_PLATE_ON)
+
+
+def test_a_held_stand_with_no_stamp_and_no_question_says_begin() -> None:
+    # Open, with nothing stamped and nothing asked: the first press only reaches the plate's
+    # question and answers nothing, so it must not say that the plate is on (m5 §30.10 D29).
+    assert state(None) == ToolState("plate", "stand", None, LABEL_BEGIN)
+    assert state(Stamps().timeline()) == ToolState("plate", "stand", None, LABEL_BEGIN)
+    # The closed stand's first press connects, whatever the document holds.
+    assert state(None, connected=False).label == LABEL_CONNECT
+    # A plate screen with a stamp and no question waiting keeps its old label: the press
+    # there is not the recipe's first.
+    stand_done = Stamps().done("stand").timeline()
+    assert state(stand_done) == ToolState("plate", "plate-on", None, LABEL_PLATE_ON)
+    # The question asked: the press answers it.
+    assert state(asking("plate-on", "plate-on")).label == LABEL_PLATE_ON
 
 
 def test_the_plate_ask_is_the_plate_screen_with_the_plate_is_on() -> None:
@@ -333,6 +351,87 @@ def test_an_activity_that_is_the_operators_is_not_the_recipe() -> None:
     assert state(failed, running="scan") == ToolState(
         "ended", "map", None, LABEL_TRY_AGAIN, "scan is running"
     )
+
+
+@pytest.mark.parametrize("step", ["plate-on", "register", "focus-map", "map"])
+def test_an_activity_is_the_operators_when_the_process_never_ran_the_recipe(
+    step: str,
+) -> None:
+    # A restart in the middle of a step, with Live started on the bench: the last stamp is
+    # the step's start, but this process has no worker. An activity's name is shared by the
+    # worker's actions and the expert's tools, so it is no evidence of one (m5 §30.10 D30).
+    timeline = before(step).add("started", step).timeline()
+
+    never = state(timeline, running="live", recipe_pressed=False)
+
+    assert never == ToolState("ended", step, None, LABEL_TRY_AGAIN, "live is running")
+    # After the process's first press the same stamps and the same activity are the worker's.
+    ran = state(timeline, running="live", recipe_pressed=True)
+    assert ran == ToolState("going", step, None, None)
+
+
+def test_an_answer_stamped_before_a_restart_is_not_the_workers_either() -> None:
+    # The last stamp is the answer the worker wrote just before the process ended.
+    asked = asking("focus-scan", "focus-scan", ("goto-well", None))
+    answered = RecipeEvent(
+        utc=T0 + timedelta(hours=1),
+        kind="answered",
+        step="focus-scan",
+        action="ask focus-scan",
+    )
+    timeline = RecipeTimeline(
+        recipe="plate-to-nis", version=4, events=(*asked.events, answered)
+    )
+
+    ran = state(timeline, running="camera-calibration", recipe_pressed=True)
+    never = state(timeline, running="camera-calibration", recipe_pressed=False)
+
+    assert ran.screen == "going"
+    assert never.screen == "ended"
+    assert never.blocked == "camera-calibration is running"
+
+
+def test_the_recipe_running_is_going_whether_or_not_it_was_pressed_in_this_process() -> (
+    None
+):
+    # ``Run the recipe`` is the worker itself: nothing but the recipe's own press names it.
+    assert state(None, running=RUN_THE_RECIPE, recipe_pressed=False).screen == "going"
+
+
+def test_a_profile_with_no_recipe_has_no_button_on_the_stand_step_only() -> None:
+    failed = (
+        Stamps()
+        .add("started", "stand")
+        .add("ended", "stand", how="failed", text="no [recipe] objectives")
+        .timeline()
+    )
+
+    # The stand step ended failed and the profile names no objectives: *Try again* would
+    # fail the same way, for the profile does not change while the service runs (D32).
+    assert state(failed, recipe_named=False) == ToolState("ended", "stand", None, None)
+    assert state(failed, recipe_named=True).label == LABEL_TRY_AGAIN
+    # A closed stand's first press connects, whatever the profile names.
+    assert state(failed, connected=False, recipe_named=False).label == LABEL_CONNECT
+    # No other ended step loses its button.
+    map_failed = (
+        before("map")
+        .add("started", "map")
+        .add("ended", "map", how="failed", text="why")
+        .timeline()
+    )
+    assert state(map_failed, recipe_named=False).label == LABEL_TRY_AGAIN
+    for step in ("plate-on", "register"):
+        stopped = (
+            before(step)
+            .add("started", step)
+            .add("ended", step, how="stopped", text="why")
+            .timeline()
+        )
+        assert state(stopped, recipe_named=False).label == LABEL_TRY_AGAIN
+    # The screens that are not the ended one keep their labels.
+    assert state(None, recipe_named=False).label == LABEL_BEGIN
+    asked = asking("plate-on", "plate-on")
+    assert state(asked, recipe_named=False).label == LABEL_PLATE_ON
 
 
 def test_a_closed_stand_after_a_restart_asks_to_connect_before_any_answer() -> None:

@@ -27,7 +27,7 @@ own next *Run*; the tool adds no step.
 
 | Screen | When | You see | The button |
 |---|---|---|---|
-| **Plate** | the stand is closed, or the recipe asks for the plate | the plate (a *Plate* select), the large map: **tap the wells to scan**, *Clear the wells* | *Connect the stand*, then *The plate is on: go on* (waits for the plate and a well) |
+| **Plate** | the stand is closed, or the recipe asks for the plate | the plate (a *Plate* select), the large map: **tap the wells to scan**, *Clear the wells* | *Connect the stand* (the stand is closed) or *Begin* (the stand is open and nothing was asked yet), then *The plate is on: go on* (waits for the plate and a well) |
 | **Focus** | the recipe asks for a focus | two halves: on the left the question, how to see single pixels, then under one *Whole plate* the whole plate and a zoom on the well being imaged, side by side; on the right the live frame, as large as the window allows, with *Enlarge*, and under it *Live*, *End Live* and *Z +10 +1 -1 -10*; at the first focus also *Lock the autofocus* | *In focus: go on* |
 | **Going** | the recipe runs | the same two halves: on the left the step it is on (`Step 9 of 16, ...`), *Whole plate*, the whole plate and the zoom, the fields already imaged turning green as the scan goes; on the right each frame the stand takes | none |
 | **Ended** | a step stopped, failed or was refused | the step's title and the words it ended with, *Open the bench* | *Try again* |
@@ -65,7 +65,11 @@ to the next. Focus with the Z buttons, lock the autofocus if the screen asks for
    wells to scan. The list starts on *Choose the plate* unless the profile names the plate: a
    96-well plate nothing named is only the page's placeholder, and a 24-well plate registered
    as a 96-well one would be wrong everywhere after it, so the button waits for the plate to be
-   named (to name the plate that is shown, choose it in the list).
+   named (to name the plate that is shown, choose it in the list). A stand that is **already
+   open** (connected from the bench, or held for the next plate that a STOP kept from being
+   asked) says **Begin** instead: one press that only asks the plate's question,
+   which names every turn the recipe will make, and answers nothing, so you read it before the
+   button that confirms it.
 2. **The plate is on: go on.** The recipe turns to the **map objective** and drives to the
    first well. It stops and asks you to **focus on the cells** there with Live and the Z buttons
    (*Focusing by eye* above) and to **lock the autofocus** (*Lock the autofocus*).
@@ -112,11 +116,19 @@ button, and the screen already drawn stays until it can be read again.
 
 A stand that was closed in the middle of the recipe (the service restarted) shows the screen the
 recipe is at with the button *Connect the stand*: the press opens it and answers nothing, so no
-answer is written without your focus behind it. The **wells and the plate you chose are kept in
-the running service, not in the run document**: after a restart in the middle of the recipe they
-are gone, the tool chooses wells on its first screen only, and the step that needs them says so
-(`click the wells to scan on the map`); *Open the bench* and choose them there, then press
-*Try again*.
+answer is written without your focus behind it. **The plate and the wells you chose are kept in
+the run document with your answer to the plate's question**, so a restart in the middle of the
+recipe finds them again: the page starts on the plate that was registered, else the one you
+answered with, else the profile's `[sample]`, and its wells are the ones you had tapped when you
+pressed *The plate is on: go on* (the wells of the scan plan, once that ran, come first). A
+run document written **before** this change holds neither: the step that needs the wells says
+so (`click the wells to scan on the map`); *Open the bench*, choose them there, then press
+*Try again*. An older `smc` refuses a run document that holds them, as it refuses any timeline
+it does not know the fields of: serve the folder with the same `smc` that wrote it.
+
+A press that finds **Live going after a restart** (Live started on the bench) is not the
+recipe's: this process never pressed the recipe, so nothing of it runs, the screen is the one the
+stamps draw, and the button says `live is running` until you end Live.
 
 While another activity of the bench goes (a snap, a scan of the bench, a calibration), the button
 is disabled and its hint names it (`snap is running`).
@@ -139,11 +151,21 @@ calibration at each objective, made on the bench. [The plate page's recipe secti
 and what to do when it stops. In a **dry run** the tool ends on **Done** after the focus map
 (`a dry run ends after the focus map ...`).
 
+A profile that names **no `[recipe]` objectives** (`demo`, `nikon-tie`, `zeiss-observer7`) cannot
+run the recipe: the first press connects the stand and ends on the **Ended** screen of *The
+stand* with the profile's own words (`This stand's profile does not name the recipe's
+objectives ...`) and **no button**, for *Try again* would fail the same way (the profile does not
+change while the service runs). A stand that did **not** connect keeps *Connect the stand* and the
+generic line, for that retry may work. An expert adds `map_objective` and `scan_objective` to the
+profile and restarts the service, or works on the bench with *Open the bench*.
+
 ## For the next developer
 
 - `smc.ui.tool` is the pure part (no Panel): `tool_state(recipe, timeline, connected=, dry_run=,
-  running=)` returns the screen, the step, the pending ask, the button's label and why it waits.
-  Tested with hand-written timelines (`tests/unit/test_tool_state.py`).
+  running=, recipe_pressed=, recipe_named=)` returns the screen, the step, the pending ask, the
+  button's label and why it waits. Tested with hand-written timelines
+  (`tests/unit/test_tool_state.py`). The two last keywords are facts only the view holds: whether
+  this process pressed the recipe (`status.recipe is not None`) and whether the profile names it.
 - `smc.ui.tool_page` is the Panel view, `ToolView`, built once per browser session by `build(page)`
   over the server's one `PlatePage`. It keeps view state only and re-reads the server's state at
   each press, since a button Panel draws disabled still calls its handler (FM-169).
@@ -152,8 +174,18 @@ and what to do when it stops. In a **dry run** the tool ends on **Done** after t
 - **Why `going` is read from the timeline**: while the recipe runs, the page's activity is named
   for the action in hand (`goto-well`, `scan-plan`, `turn scan`), not `Run the recipe`
   (measured on the demo stand, #782). The tool treats an activity as the recipe's when the
-  timeline's last stamp says the worker is mid-recipe, and as the operator's (Live at a focus,
-  a bench tool after a failure) otherwise.
+  timeline's last stamp says the worker is mid-recipe **and this process pressed the recipe**
+  (`recipe_pressed`: an activity's name is shared by the worker's actions and the expert's tools,
+  so after a restart a Live of the bench is no evidence of a worker, FM-321), and as the
+  operator's (Live at a focus, a bench tool after a failure) otherwise.
+- *Begin* is the plate screen of a held stand whose run document holds no stamp. Its press is
+  `ToolView._post_the_question`, the same helper *Start a new plate* calls and the one place that
+  posts the plate's question: a tick never does, for it would stamp a document with no press behind
+  it (FM-145, FM-146). On a run document that cannot be read the press posts nothing and says
+  why on the warning line, with the words of the note under the button (FM-311, FM-229). The
+  answer to that question carries the plate and the wells
+  (`RecipeEvent.plate`, `.wells`, an `answered` event only, left out of the file when empty), which
+  `PlatePage._read_document` reads back at the page's start.
 - Every line is the bench's escaping `TextPane`: the stand's and the tools' words are shown as the
   characters they hold (FM-139, FM-271). The three links are the only HTML.
 - `/ui-check` photographs eight states of the tool: `tool-focus-enlarged` and `tool-going-scan` on a

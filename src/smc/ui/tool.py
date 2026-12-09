@@ -22,6 +22,7 @@ __all__ = [
     "BENCH_LINK",
     "CONNECT_FIRST",
     "ENDING_LIVE",
+    "LABEL_BEGIN",
     "LABEL_CONNECT",
     "LABEL_FOCUSED",
     "LABEL_NEW_PLATE",
@@ -30,6 +31,7 @@ __all__ = [
     "LIVE_ACTIVITY",
     "OPEN_THE_BENCH",
     "PLATE_STEPS",
+    "STAND_STEP",
     "ToolScreen",
     "ToolState",
     "tool_state",
@@ -38,6 +40,9 @@ __all__ = [
 ToolScreen = Literal["plate", "focus", "going", "ended", "done"]
 
 LABEL_CONNECT: Final = "Connect the stand"
+#: A held stand and a document that holds no stamp: the press posts the plate's question and
+#: answers nothing, so it does not say that the plate is on (m5 §30.10 D29).
+LABEL_BEGIN: Final = "Begin"
 LABEL_PLATE_ON: Final = "The plate is on: go on"
 LABEL_FOCUSED: Final = "In focus: go on"
 LABEL_TRY_AGAIN: Final = TRY_AGAIN
@@ -54,6 +59,9 @@ LIVE_ACTIVITY: Final = "live"
 
 #: The recipe's steps that belong to the plate screen: the stand, then the plate and the wells.
 PLATE_STEPS: Final = ("stand", "plate-on")
+
+#: The recipe's first step: the one whose check reads the profile's ``[recipe]`` objectives.
+STAND_STEP: Final = PLATE_STEPS[0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +87,8 @@ def tool_state(
     connected: bool,
     dry_run: bool,
     running: str | None,
+    recipe_pressed: bool = True,
+    recipe_named: bool = True,
 ) -> ToolState:
     """The screen the recipe's position draws and its button, from facts read once (D4, D5).
 
@@ -92,7 +102,9 @@ def tool_state(
 
     A closed stand takes the button's label whatever the screen: the recipe's own ``Connect``
     opens it at the first press, and after a restart of the process (the service's, a PC's) the
-    timeline holds questions the stand cannot answer until it is open again.
+    timeline holds questions the stand cannot answer until it is open again. A held stand on a
+    document that holds no stamp says *Begin*: the press posts the plate's question and answers
+    nothing (D29).
 
     Args:
         recipe: The recipe whose timeline is read.
@@ -100,6 +112,13 @@ def tool_state(
         connected: Whether the page holds the stand.
         dry_run: Whether the page was served with ``--dry-run``.
         running: ``StandSession.status().running``, the activity going or ``None``.
+        recipe_pressed: Whether this process ran the recipe (``StandStatus.recipe`` is not
+            ``None``). An activity's name is shared by the worker's actions and the expert's
+            tools, so a process that never ran the recipe has no worker to infer from it: the
+            activity that goes is the operator's (D30, FM-321).
+        recipe_named: Whether the profile names the recipe's objectives. With none, the
+            ``stand`` step ends the same way at every press, and its ended screen has no
+            button (D32).
     """
     position = next_position(recipe, timeline)
     step = None if position is None else recipe.steps[position.step].key
@@ -107,7 +126,7 @@ def tool_state(
         return ToolState("going", step, None, None)
     if position is None or (dry_run and _dry_run_is_over(recipe, timeline)):
         return ToolState("done", None, None, None)
-    if _the_worker_is_mid_recipe(timeline, running):
+    if recipe_pressed and _the_worker_is_mid_recipe(timeline, running):
         return ToolState("going", step, None, None)
     ask = pending_ask(recipe, timeline)
     key = recipe.steps[position.step].key
@@ -116,6 +135,7 @@ def tool_state(
         ask is not None,
         _last_own_event(timeline, key),
         running,
+        recipe_pressed,
     )
     labels: dict[ToolScreen, str] = {
         "plate": LABEL_PLATE_ON,
@@ -125,24 +145,41 @@ def tool_state(
     blocked = ""
     if running is not None and not (running == LIVE_ACTIVITY and screen == "focus"):
         blocked = f"{running} is running"
+    label: str | None = labels[screen] if connected else LABEL_CONNECT
+    if connected and screen == "plate" and ask is None and _no_stamp(timeline):
+        label = LABEL_BEGIN
+    elif connected and screen == "ended" and key == STAND_STEP and not recipe_named:
+        # The stand step's check says the profile names no objectives at every press: the
+        # profile does not change while the service runs, so *Try again* is a dead end (D32).
+        label = None
     return ToolState(
         screen,
         step,
         None if ask is None else ask.key,
-        labels[screen] if connected else LABEL_CONNECT,
+        label,
         blocked,
     )
 
 
+def _no_stamp(timeline: RecipeTimeline | None) -> bool:
+    """Whether the run document holds no stamp of the recipe: nothing was pressed on it yet (D29)."""
+    return timeline is None or not timeline.events
+
+
 def _screen(
-    step: str, asking: bool, last: RecipeEvent | None, running: str | None
+    step: str,
+    asking: bool,
+    last: RecipeEvent | None,
+    running: str | None,
+    recipe_pressed: bool = True,
 ) -> ToolScreen:
     """``ended``, ``plate`` or ``focus`` for the next ``step``, its last own event ``last`` and whether a question waits."""
     if not asking and last is not None:
         if last.kind == "ended" and last.how != "done":
             return "ended"
-        if last.kind == "started" and running is None:
-            # The process ended in the middle of the step (a restart, a crash): nothing runs.
+        if last.kind == "started" and (running is None or not recipe_pressed):
+            # The process ended in the middle of the step (a restart, a crash): nothing runs
+            # for the recipe, and an activity that goes is the operator's (D30).
             return "ended"
     if step in PLATE_STEPS:
         return "plate"

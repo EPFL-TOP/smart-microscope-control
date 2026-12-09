@@ -142,7 +142,11 @@ nssm restart smc-ui
   AppParameters ...` or `nssm restart smc-ui`. A restart ends a run that is going,
   as Ctrl-C does, and serves the run document in `--run-doc`, **not the newest
   plate**: a restart in the middle of the second plate opens on the first plate's
-  document, whose screen is the one the first plate ended on.
+  document, whose screen is the one the first plate ended on (which document a
+  restart should serve is #920). The plate and the wells the operator chose are
+  kept in that run document with the answer to the plate's question, so a restart
+  in the middle of a plate finds them again (`docs/ui/tool.md`); a document written
+  before that holds none, and an older `smc` refuses one that does.
 - **What the command prints**, and what the page did (above), goes to the log file,
   not to a console.
 - **Stopping the PC**: press Disconnect first. How long Windows lets a service stop

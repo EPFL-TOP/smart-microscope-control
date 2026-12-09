@@ -63,7 +63,11 @@ from smc.recipes import (
     Step,
     Turn,
 )
-from smc.recipes.plate_to_nis import PLATE_TO_NIS
+from smc.recipes.plate_to_nis import (
+    ASK_FOCUS_LEFT_OUT,
+    ASK_PLATE_ON,
+    PLATE_TO_NIS,
+)
 from smc.run import (
     RECIPE_TEXT_CHARS,
     ReadRecord,
@@ -89,7 +93,10 @@ from smc.ui.guide import (
 WAIT_S = 10.0
 TEN = "Nikon 10X S Fluor"
 FORTY = "Nikon 40X Plan Fluor ELWD"
-ASK = "Put the plate on the stage, then press Run the recipe."
+#: What the first ask of ``PLATE_TO_NIS`` names after "the recipe then": a toy's words, so that
+#: the ask is the recipe's own text (D36) and not a copy that fell behind it.
+TURNS = "turns to the scan objective"
+ASK = ASK_PLATE_ON.format(turns=TURNS)
 #: When set, every read of the run document through the page answers as a held file (FM-24).
 HELD: dict[str, bool] = {"on": False}
 
@@ -515,6 +522,75 @@ def test_an_ask_ends_the_activity_and_its_answer_carries_the_clicks_stamp(
     following = events[events.index(answered) + 1]
     assert following.utc > answered.utc
     assert following.utc in _Ticking.given[1:]
+
+
+def test_the_answer_stamps_the_plate_and_wells_the_page_held_at_the_click(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # m5 §30.10 D33: what the operator chose is in the run document once the question is
+    # answered, for a restart cannot read it from anywhere else. The plate is not the page's
+    # placeholder (96-well), so a stamp that wrote the placeholder would be seen (FM-312).
+    page = make_page()
+    page.choose_plate("384-well")
+    page.select_text("B2,B3")
+    _Stub.behaviour["scan"] = "fail"
+    WAITING["well"] = "D5"
+    assert _click(page, ASKING_RECIPE) == f"Run the recipe: {ask_well('D5')}"
+    assert [e for e in _events(run_doc) if e.kind == "answered"] == []
+
+    # The first answer: the wells the page held when the button was pressed.
+    page.select_text("C4")
+    _click(page, ASKING_RECIPE)
+    # The scan fails for the same well again: the step stops, the next click resumes it,
+    # and a well it then waits for in is asked after its own drive (D17).
+    _click(page, ASKING_RECIPE)
+    WAITING["well"] = "B3"
+    assert _click(page, ASKING_RECIPE) == f"Run the recipe: {ask_well('B3')}"
+    # The second answer: other wells, each answer its own.
+    page.select_text("D4,D5,E6")
+    _click(page, ASKING_RECIPE)
+
+    answers = [e for e in _events(run_doc) if e.kind == "answered"]
+    assert [(e.action, e.plate, e.wells) for e in answers] == [
+        ("ask focus-well D5", "384-well", ("C4",)),
+        ("ask focus-well B3", "384-well", ("D4", "D5", "E6")),
+    ]
+    # Every other event holds no choice.
+    assert all(
+        e.plate is None and e.wells == ()
+        for e in _events(run_doc)
+        if e.kind != "answered"
+    )
+
+
+def test_an_answer_stamps_no_choice_before_a_plate_is_chosen(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    page = make_page()
+    # The placeholder plate is not the operator's choice, so the wells clicked on it are not
+    # kept either: a reader would take a plate that nobody chose for the page's own.
+    page.select_text("B2,B3")
+    assert _click(page) == f"Run the recipe: {ASK}"
+    _click(page)
+
+    [answer] = [e for e in _events(run_doc) if e.kind == "answered"]
+    assert (answer.plate, answer.wells) == (None, ())
+
+
+def test_an_answer_stamps_no_choice_for_a_session_run_with_no_page(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # A notebook runs the recipe on the session with no page (NO_PAGE): no plate, no wells.
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2,B3")
+    page.session.run_recipe(RECIPE)
+    assert page.join(WAIT_S)
+    page.session.run_recipe(RECIPE)
+    assert page.join(WAIT_S)
+
+    [answer] = [e for e in _events(run_doc) if e.kind == "answered"]
+    assert (answer.plate, answer.wells) == (None, ())
 
 
 def test_the_recipe_runs_to_its_end_and_says_its_minutes_and_operator_actions(
@@ -1938,7 +2014,11 @@ def test_an_engage_with_the_turret_at_another_objective_is_refused_before_it_mov
 
 #: The well the stub scan waits for when its record is failed: what the Run's question reads.
 WAITING: dict[str, str | None] = {"well": None}
-ASK_WELL = "Focus in {well}, then press Run the recipe."
+
+
+def ask_well(well: str) -> str:
+    """The question the toy scan asks: the recipe's own words, at the toy profile's scan objective (D36)."""
+    return ASK_FOCUS_LEFT_OUT.format(well=well, scan=FORTY)
 
 
 def _waiting_well(facts: RecipeFacts) -> str | None:
@@ -1963,7 +2043,9 @@ ASKING_RECIPE = Recipe(
                     asks=AskFor(
                         "focus-well",
                         _waiting_well,
-                        lambda f, well: ASK_WELL.format(well=well),
+                        lambda f, well: ASK_FOCUS_LEFT_OUT.format(
+                            well=well, scan=f.scan_objective
+                        ),
                     ),
                 ),
             ),
@@ -2001,7 +2083,7 @@ def test_a_run_that_ends_waiting_for_a_well_drives_there_and_asks(
 
     outcome = _click(page, ASKING_RECIPE)
 
-    question = ASK_WELL.format(well="D5")
+    question = ask_well("D5")
     assert outcome == f"Run the recipe: {question}"
     # The run's own end is written, failed, with its words; the drive's two events are named
     # goto-well; the step's own end is not written: it waits open, as at an Ask (D7).
@@ -2099,9 +2181,7 @@ def test_a_second_failure_for_a_well_answered_stops_the_step_with_the_tools_word
     assert sum(1 for e in _events(run_doc) if e.kind == "asked") == 1
     # Another well the scan then waits for is asked, after its own drive.
     WAITING["well"] = "B3"
-    assert _click(page, ASKING_RECIPE) == (
-        f"Run the recipe: {ASK_WELL.format(well='B3')}"
-    )
+    assert _click(page, ASKING_RECIPE) == (f"Run the recipe: {ask_well('B3')}")
     _at_centre(page, "B3")
 
 
@@ -2148,9 +2228,7 @@ def test_a_drive_that_does_not_reach_the_well_stops_the_step(
     assert not [e for e in events if e.kind == "asked"]
     # The next click resumes the scan, and asks again after a drive (D17).
     WAITING["well"] = "D5"
-    assert _click(waiting_page, ASKING_RECIPE) == (
-        f"Run the recipe: {ASK_WELL.format(well='D5')}"
-    )
+    assert _click(waiting_page, ASKING_RECIPE) == (f"Run the recipe: {ask_well('D5')}")
     assert _Stub.resumed == [False, True]
 
 

@@ -506,12 +506,14 @@ def test_the_tools_names_are_the_pages_own(snap) -> None:
     from smc.ui import guide, tool, tool_page
 
     assert snap.TOOL_CONNECT == tool.LABEL_CONNECT
+    assert snap.TOOL_BEGIN == tool.LABEL_BEGIN
     assert snap.TOOL_PLATE_ON == tool.LABEL_PLATE_ON
     assert snap.TOOL_FOCUSED == tool.LABEL_FOCUSED
     assert snap.TOOL_TRY_AGAIN == tool.LABEL_TRY_AGAIN
     assert snap.TOOL_NEW_PLATE == tool.LABEL_NEW_PLATE
     assert snap.TOOL_BUTTON_LABELS == (
         tool.LABEL_CONNECT,
+        tool.LABEL_BEGIN,
         tool.LABEL_PLATE_ON,
         tool.LABEL_FOCUSED,
         tool.LABEL_TRY_AGAIN,
@@ -540,6 +542,16 @@ def test_the_tools_names_are_the_pages_own(snap) -> None:
     }
     assert set(snap.TOOL_DRY_WELLS) <= wells
     assert snap.TOOL_DRY_WELLS == ("B5", "C5")
+
+
+def test_the_begin_label_is_the_tools(snap) -> None:
+    # A page served on a held stand with a fresh document says *Begin* (m5 §30.10 D29): the
+    # script reads it as the tool's one button, so that its summary says it and does not say
+    # `none` for a page that has one.
+    from smc.ui import tool
+
+    assert snap.TOOL_BEGIN == tool.LABEL_BEGIN
+    assert snap.TOOL_BEGIN in snap.TOOL_BUTTON_LABELS
 
 
 def test_the_tool_focus_facts_say_the_canvas_the_controls_in_view_and_the_pixels_per_camera_pixel(

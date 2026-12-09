@@ -3971,11 +3971,16 @@ class PlatePageView:
             # finish and `cells` take (FM-244). Once per worker, whichever tick sees it first.
             self._scan_ended_drawn = status.live.generation
             self.refresh()
-        elif chain_moved or self._shared_state() != self._seen_state:
+        elif (
+            chain_moved
+            or self._shared_state() != self._seen_state
+            or self._reads_again()
+        ):
             # Another tab chose wells or a plate, or took a capture: the controller is
             # the server's, so a tab that does not redraw would run `scan-plan` with
             # wells it does not show. Reading five attributes is no view: the view is
-            # rebuilt only when one of them changed.
+            # rebuilt only when one of them changed. Or the run document that could not
+            # be read at the last view reads now (D35).
             self.refresh()
         # The chain's line last: after the rows it is about have been redrawn (D20's note).
         self._draw_chain_line(status)
@@ -4127,6 +4132,21 @@ class PlatePageView:
         if view is None or self.expert or self.step not in ("wells", "scan", "results"):
             return ()
         return view.frame_wells
+
+    def _reads_again(self) -> bool:
+        """Whether the run document that the last view could not read reads now (m5 §30.10 D35).
+
+        A document a sync client holds, or a hand-edit left half written, gives an empty view
+        and the line ``run document: ... could not be read``; nothing the tick compares
+        changes when the file is mended, so the line and the empty map stayed until a click.
+        The tick reads the document (one file, never the view) only while the view says it
+        could not, and a view that had no problem reads nothing (FM-145). A document that
+        reads is the signal to build the view again; its own failure is still the view's.
+        """
+        view = self._view
+        if view is None or view.unreadable is None:
+            return False
+        return self.page.session.document()[1] is None
 
     def _shared_state(self) -> tuple[Any, ...]:
         """What the controller holds that every tab draws: compared, never rebuilt.
