@@ -120,6 +120,23 @@ settle_tolerance_um = 0.5
 "2-Plan Fluor 10x" = 5.9
 "3-Plan Apo LmbdD0.25 40x" = 112.6
 
+# Where PFS locks at the 10x, as a line of its offset (m2 §12.14 D20, #925): under lock the plane
+# lies at Z = intercept_um + um_per_unit x offset. A first lock at the 10x with PFS off is seeded
+# with the offset whose plane lies below_um under the Z focused by eye, not dropped to the floor's
+# plane 1200 um lower (#912). Session 8 (#836, #839), C3 of a Greiner 662892 24-well plate: offset
+# 0 from 15 jog starts (Z 3018.8-3021.1), 7057 under the map (mean of 109 fields) and 7554-7556 on
+# cells; within about 4 um over 7500 units, slopes 0.1573-0.1582. Session 9 (#884), C5: 109 map
+# fields under 7669 read 4226.14-4239.76 um against 4228.2 by the law, so the constant moves with
+# the place on the plate (up to 12 um off). The range is the lowest and highest Z read under the
+# law's offsets in sessions 8 and 9: a Z by eye outside it (a glass dish, 4261-4269 um) takes the
+# floor. The 40x has no law: no lock there was measured against one.
+[autofocus.offset_law."2-Plan Fluor 10x"]
+intercept_um = 3020.3
+um_per_unit = 0.1575
+z_range_um = [3018.8, 4239.8]
+below_um = 10.0  # the owner, 2026-12-09 (#912, #925)
+measured = "Ti2-E session 8 (2026-12-07, #836, #839), C3 of a Greiner 662892 24-well plate; up to 12 um off at C5 in session 9 (#884)"
+
 [camera]
 # A missing objective is unknown, never guessed: the 4-, 5- and 6- positions have no entry. The
 # nominal 2.75 µm (4x), 1.1 µm (10x) and 0.275 µm (40x) were assumed, not measured (#22); session 3
@@ -257,7 +274,8 @@ scan_objective = "3-Plan Apo LmbdD0.25 40x"
 # - The PFS offset changes on a turn (read: 9370 after a turn to the 10x, also at power-on, 17794
 #   after one to the 40x, unchanged after one to the 4x). That the stand remembers an offset per
 #   objective and restores it is inferred from these reads. A first lock sets the floor after the
-#   last turn, right before it engages.
+#   last turn, right before it engages; at the 10x, whose [autofocus.offset_law] holds a law, the
+#   layer then replaces the floor by the law's seed for the Z by eye (m2 §12.14).
 # - A command sometimes fails to load the configuration: three of about ten commands in a row did,
 #   `Error in device "Ti2-E__0": (Error message unavailable) (-10)` twice and once PVCAM's
 #   `pl_cam_open failed (PL_ERR_DDI_DEVICE_OPEN_FAILED)` (F10, #411). A failed load sends nothing
