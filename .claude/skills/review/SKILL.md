@@ -59,7 +59,8 @@ a verdict, do what it unlocks (labels, dependents), and end the session.
       develop session's `.claude/worktrees/issue-<N>-<slug>`, or `git worktree
       add .claude/worktrees/pr-<N> <branch>` and `python scripts/dev/worktree.py
       setup`), never by switching the main checkout, with `--out` your
-      scratchpad. Read the viewport PNG of each state the PR changes and the
+      scratchpad, on `demo-sample` and on `--stand demo-zeiss` (the skill's
+      *Both demo stands*). Read the viewport PNG of each state the PR changes and the
       summary's server-error line, and cite what you saw
       (`ui-check <state>.png: …`). The Report's **Verified** line names the
       develop session's own run.

@@ -169,9 +169,12 @@ them if it is not the one you run on.
     (#93).
 11. **An `area: ui` issue only**: look at the page you changed, with
     **`/ui-check`** (`scripts/dev/ui_snap.py`, from the worktree's `.venv`,
-    `--out` your scratchpad). Read the viewport PNGs of the states the change
-    touches and `summary.txt`; a server error line or a state not reached is
-    a finding to fix or to put in the Report. The tests build the page and
+    `--out` your scratchpad) **on both demo stands**, `demo-sample` and then
+    `--stand demo-zeiss` (the Zeiss-like one: 25 states and 22 of them, three
+    named with their reason, #893). Read the viewport PNGs of the states the
+    change touches and `summary.txt` of each; a server error line or a state
+    not reached that the skill does not list is a finding to fix or to put
+    in the Report. The tests build the page and
     never open a session, so a handler that fails only in one passes them all
     (FM-161). It never replaces a test: it is for looking.
 12. Run **`/adversarial-review $ARGUMENTS`**: cheap reviewer agents attack

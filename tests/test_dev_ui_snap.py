@@ -280,11 +280,13 @@ _FIRST_FRAME = SimpleNamespace(
 
 
 def _fake_stand(run_chain=lambda steps: None, **kw: object) -> SimpleNamespace:
-    """A stand that runs nothing: its chain is ``run_chain``, its failing seed fails as the tool does, its camera images a sample."""
+    """A stand that runs nothing: its chain is ``run_chain``, its failing seed fails as the tool does, its camera images ``demo-sample``'s plate (unless ``sample`` says another)."""
     fields: dict[str, object] = {
         "run_chain": run_chain,
         "run_failing": lambda step: FAILING_SEED,
         "images_sample": True,
+        # The module is the `snap` fixture's, registered under this name when it loads.
+        "sample": sys.modules["ui_snap_script"].DEMO_SAMPLE,
         "viewport": (1280, 800),
         "first_frame": lambda: _FIRST_FRAME,
         "scanned_frame": None,
@@ -325,7 +327,7 @@ def _drive(snap, tmp_path: Path, page: MagicMock, run_chain):
         str(ROOT / "profiles" / "nikon-ti2.toml"),
     ],
 )
-def test_the_guard_refuses_every_stand_but_the_two_demos(snap, name) -> None:
+def test_the_guard_refuses_every_stand_but_the_three_demos(snap, name) -> None:
     with pytest.raises(snap.RefusedStandError, match="not one of the demo stands"):
         snap.stand_profile(name, profiles_dir=_Untouchable())
 
@@ -367,7 +369,7 @@ def test_the_guard_refuses_a_stand_whose_file_is_missing_or_does_not_load(
         snap.stand_profile("demo", profiles_dir=tmp_path)
 
 
-@pytest.mark.parametrize("name", ["demo", "demo-sample"])
+@pytest.mark.parametrize("name", ["demo", "demo-sample", "demo-zeiss"])
 def test_the_guard_returns_the_repos_own_file_by_absolute_path(snap, name) -> None:
     path = snap.stand_profile(name)
     assert path.is_absolute()
@@ -376,8 +378,60 @@ def test_the_guard_returns_the_repos_own_file_by_absolute_path(snap, name) -> No
     assert path.is_file()
 
 
-def test_the_allowed_stands_are_the_two_demos_and_nothing_else(snap) -> None:
-    assert snap.ALLOWED_STANDS == ("demo-sample", "demo")
+def test_the_allowed_stands_are_the_three_demos_and_nothing_else(snap) -> None:
+    assert snap.ALLOWED_STANDS == ("demo-sample", "demo", "demo-zeiss")
+
+
+def _zeiss_like_copy(tmp_path: Path, *, config: str, drop: str | None = None) -> Path:
+    """A copy of ``demo-zeiss.toml`` in ``tmp_path/profiles`` with its ``config`` changed and, for ``drop`` (``[sample]``), one table left out; its own ``.cfg`` beside it."""
+    text = (ROOT / "profiles" / "demo-zeiss.toml").read_text(encoding="utf-8")
+    assert 'config = "demo-zeiss.cfg"' in text
+    text = text.replace('config = "demo-zeiss.cfg"', f'config = "{config}"')
+    if drop is not None:
+        start = text.index(f"\n{drop}\n")
+        end = text.index("\n# What this stand suggests", start)
+        text = text[:start] + text[end:]
+        assert drop not in text
+    folder = tmp_path / "profiles"
+    folder.mkdir()
+    (folder / "demo-zeiss.toml").write_text(text, encoding="utf-8")
+    (folder / "demo-zeiss.cfg").write_text("", encoding="utf-8")
+    (tmp_path / "elsewhere.cfg").write_text("", encoding="utf-8")
+    return folder
+
+
+def test_the_guard_serves_a_cfg_only_with_a_fake_mtb_and_a_sample_beside_it(
+    snap, tmp_path
+) -> None:
+    # The unchanged copy is the repository's own file: served by absolute path.
+    folder = _zeiss_like_copy(tmp_path, config="demo-zeiss.cfg")
+    assert (
+        snap.stand_profile("demo-zeiss", profiles_dir=folder)
+        == (folder / "demo-zeiss.toml").resolve()
+    )
+
+
+def test_the_guard_refuses_a_fake_mtb_stand_whose_camera_is_not_the_demos(
+    snap, tmp_path
+) -> None:
+    # `[sample]` is what holds the camera to the demo's at open (m1 §8 rule 1): a `.cfg` with
+    # a `[fake_mtb]` and no `[sample]` could name a real camera.
+    folder = _zeiss_like_copy(tmp_path, config="demo-zeiss.cfg", drop="[sample]")
+    from smc.hardware.profile import Profile
+
+    loaded = Profile.load(folder / "demo-zeiss.toml")
+    assert loaded.fake_mtb is not None
+    assert loaded.sample is None
+    with pytest.raises(snap.RefusedStandError, match="Micro-Manager configuration"):
+        snap.stand_profile("demo-zeiss", profiles_dir=folder)
+
+
+def test_the_guard_refuses_a_cfg_that_is_not_beside_the_profile(snap, tmp_path) -> None:
+    # A `config` that climbs out of the profile's directory names a file the checkout does not
+    # own (the loader accepts it: it only resolves the path).
+    folder = _zeiss_like_copy(tmp_path, config="../elsewhere.cfg")
+    with pytest.raises(snap.RefusedStandError, match="not a file beside the profile"):
+        snap.stand_profile("demo-zeiss", profiles_dir=folder)
 
 
 # --- the commands ----------------------------------------------------------
@@ -536,13 +590,18 @@ def test_the_tools_names_are_the_pages_own(snap) -> None:
         snap.TOOL_DRY_END[0].lower() + snap.TOOL_DRY_END[1:]
     )
     assert snap.TOOL_DRY_END[0].isupper()
-    # The two wells of `tool-wells` are wells of the plate the state chooses.
-    plate = useq.WellPlate.from_str(snap.TOOL_PLATE)
-    wells = {
-        f"{chr(65 + r)}{c + 1}" for r in range(plate.rows) for c in range(plate.columns)
-    }
-    assert set(snap.TOOL_DRY_WELLS) <= wells
+    # The wells the tool states tap are wells of the plate each stand has them choose.
+    for sample in snap.SAMPLES.values():
+        plate = useq.WellPlate.from_str(sample.plate)
+        wells = {
+            f"{chr(65 + r)}{c + 1}"
+            for r in range(plate.rows)
+            for c in range(plate.columns)
+        }
+        assert set(snap.TOOL_DRY_WELLS) <= wells, sample.plate
+        assert set(snap.TOOL_WELLS) <= wells, sample.plate
     assert snap.TOOL_DRY_WELLS == ("B5", "C5")
+    assert snap.TOOL_WELLS == ("B2", "B3")
 
 
 def test_the_begin_label_is_the_tools(snap) -> None:
@@ -682,7 +741,136 @@ def test_the_demo_sample_profile_still_fits_the_chains_refs(snap) -> None:
     assert sample.rotation_deg == 0
 
 
+def test_the_stands_with_a_sample_are_the_two_whose_camera_images_one(snap) -> None:
+    assert set(snap.SAMPLES) == {"demo-sample", "demo-zeiss"}
+    assert snap.SAMPLES["demo-sample"] is snap.DEMO_SAMPLE
+    assert snap.SAMPLES["demo-zeiss"] is snap.DEMO_ZEISS_SAMPLE
+    assert "demo" not in snap.SAMPLES
+
+
+@pytest.mark.parametrize("name", ["demo-sample", "demo-zeiss"])
+def test_a_stands_sample_is_its_profiles_plate_centred_with_wells_it_has(
+    snap, name
+) -> None:
+    # The refs, the wells and the plate's name are facts about the stand's `[sample]`: a profile
+    # that changes its plate, or puts the plate off the origin, turns this red instead of
+    # failing the chain with `the measured well spacing is off the 96-well definition`.
+    import useq
+
+    from smc.hardware.profile import Profile
+    from smc.testing.sample_stand import centred_a1_um
+
+    section = Profile.load(snap.stand_profile(name)).sample
+    assert section is not None
+    sample = snap.SAMPLES[name]
+    assert sample.plate == section.plate
+    assert section.a1_center_xy_um is None
+    assert section.rotation_deg == 0
+    plate = useq.WellPlate.from_str(section.plate)
+    pitch_x_um, pitch_y_um = (v * 1000.0 for v in plate.well_spacing)
+    a1_x_um, a1_y_um = centred_a1_um(section.plate)
+    last = f"{chr(64 + plate.rows)}{plate.columns}"
+    assert {well: (x, y) for well, x, y in sample.refs} == {
+        "A1": (a1_x_um, a1_y_um),
+        last: (
+            a1_x_um + (plate.columns - 1) * pitch_x_um,
+            a1_y_um - (plate.rows - 1) * pitch_y_um,
+        ),
+    }
+    names = {
+        f"{chr(65 + r)}{c + 1}" for r in range(plate.rows) for c in range(plate.columns)
+    }
+    assert set(sample.wells) <= names
+    assert len(set(sample.wells)) == 2
+
+
+def test_the_scan_screens_title_names_the_stands_two_wells_as_the_guide_draws_it(
+    snap,
+) -> None:
+    from smc.ui.guide import scan_title
+
+    for sample in (snap.DEMO_SAMPLE, snap.DEMO_ZEISS_SAMPLE):
+        assert sample.scan_title == scan_title(list(reversed(sample.wells)), [])
+        assert sample.wells_text == ",".join(sample.wells)
+    assert snap.DEMO_SAMPLE.scan_title == snap.SCREEN_TITLE_OF["scanned"]
+    assert snap.DEMO_ZEISS_SAMPLE.scan_title == "Scan B2 and B5"
+
+
+def test_the_chain_registers_and_scans_the_plate_of_the_stand_it_runs_on(snap) -> None:
+    # `plate-registration` takes its plate by name (96-well by default: its refs on the 24-well
+    # plate were refused as `off the 96-well definition by +111.1%`, measured), and `scan-plan`
+    # the wells that plate has.
+    steps = snap.chain_steps(snap.DEMO_ZEISS_SAMPLE)
+    assert [step.plugin for step in steps] == [s.plugin for s in snap.CHAIN]
+    registration = dict(steps[0].params)
+    assert registration["plate"] == "24-well"
+    assert {
+        r["well"]: (r["x_um"], r["y_um"]) for r in json.loads(registration["refs"])
+    } == {
+        "A1": (-47500, 28500),
+        "D6": (47500, -28500),
+    }
+    assert dict(steps[1].params)["wells"] == "B2,B5"
+    assert dict(snap.CHAIN[0].params)["plate"] == "96-well"
+    assert dict(snap.CHAIN[1].params)["wells"] == "B2,B11"
+    assert snap.chain_steps(snap.DEMO_SAMPLE) == snap.CHAIN
+
+
 # --- the states ------------------------------------------------------------
+
+
+def test_demo_zeiss_reaches_the_states_demo_sample_reaches_and_names_wells_timed(
+    snap,
+) -> None:
+    # #893: the Zeiss-like stand's camera images a sample, so the chain, the guided screens and
+    # the tool's states are taken as on `demo-sample`; the one state it cannot give is named with
+    # its measured reason, never dropped. The tool's states past the focus question are tried:
+    # the page says why on its ended screen.
+    zeiss = snap.plan_states("demo-zeiss", results=True)
+    sample = snap.plan_states("demo-sample", results=True)
+    assert [p.name for p in zeiss] == list(snap.STATE_NAMES)
+    assert [p.name for p in zeiss] == [p.name for p in sample]
+    assert [(p.name, p.reason) for p in zeiss if not p.reachable] == [
+        ("wells-timed", snap.ONE_SHOT_NO_TIME_LINE)
+    ]
+    assert sum(p.reachable for p in zeiss) == len(snap.STATE_NAMES) - 1
+    assert snap.STAND_CANNOT == {
+        "demo-zeiss": {"wells-timed": snap.ONE_SHOT_NO_TIME_LINE}
+    }
+    # Without the chain, and after a chain that failed, the rest is as on `demo-sample`.
+    for results, failure in ((False, None), (True, "cells exited 1: no detector")):
+        zeiss = snap.plan_states("demo-zeiss", results=results, chain_failure=failure)
+        sample = snap.plan_states("demo-sample", results=results, chain_failure=failure)
+        assert [(p.name, p.reachable) for p in zeiss if p.name != "wells-timed"] == [
+            (p.name, p.reachable) for p in sample if p.name != "wells-timed"
+        ]
+        assert [p.reason for p in zeiss if p.name != "wells-timed"] == [
+            p.reason for p in sample if p.name != "wells-timed"
+        ]
+        wells_timed = next(p for p in zeiss if p.name == "wells-timed")
+        assert (wells_timed.reachable, wells_timed.reason) == (
+            False,
+            snap.ONE_SHOT_NO_TIME_LINE,
+        )
+    # No other stand is affected.
+    assert all(p.reachable for p in snap.plan_states("demo-sample", results=True))
+    plain = snap.plan_states("demo", results=True)
+    assert next(p for p in plain if p.name == "wells-timed").reason == (
+        snap.NO_SAMPLE_TO_REGISTER
+    )
+
+
+def test_the_reason_wells_timed_is_not_taken_on_demo_zeiss_holds(
+    snap, demo_zeiss_microscope
+) -> None:
+    # The state waits for the Time line to change after each autofocus mode typed. The line is
+    # the same in all three when the plan has no lock time (`guide.time_line`), which a stand
+    # whose autofocus holds focus one shot at a time never gives: a stand that gains an
+    # autofocus that locks turns this red, and the skip with it.
+    from smc.hardware.capabilities import Autofocus
+
+    assert demo_zeiss_microscope.require(Autofocus).can_engage() is False
+    assert "one shot at a time" in snap.ONE_SHOT_NO_TIME_LINE
 
 
 def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
@@ -1688,7 +1876,9 @@ def test_after_density_takes_a_snap_and_then_reads_the_results_step(snap) -> Non
     redrawn. The checklist's ``✓ density`` is the expert view's now."""
     page = MagicMock()
     chains: list[list[object]] = []
-    snap._act_after_density(page, SimpleNamespace(run_chain=chains.append))
+    snap._act_after_density(
+        page, SimpleNamespace(run_chain=chains.append, sample=snap.DEMO_SAMPLE)
+    )
     assert chains == [snap.CHAIN]
     calls = page.mock_calls
     assert [call[0] for call in calls] == [
@@ -1711,6 +1901,18 @@ def test_after_density_takes_a_snap_and_then_reads_the_results_step(snap) -> Non
     # No tab to click, and no Refresh.
     assert not [c for c in calls if c[0] == "get_by_text"]
     assert not [c for c in calls if c.kwargs.get("name") == "Refresh"]
+
+
+def test_after_density_runs_the_chain_of_the_stands_own_plate(snap) -> None:
+    """The chain registers the plate the stand's camera images and scans two wells it has: on
+    ``demo-zeiss`` the 24-well plate's, not ``demo-sample``'s 96 wells (B11 is not a well there)."""
+    chains: list[list[object]] = []
+    snap._act_after_density(
+        MagicMock(),
+        SimpleNamespace(run_chain=chains.append, sample=snap.DEMO_ZEISS_SAMPLE),
+    )
+    assert chains == [snap.chain_steps(snap.DEMO_ZEISS_SAMPLE)]
+    assert chains != [snap.CHAIN]
 
 
 def test_with_route_presses_the_refresh_in_the_maps_header(snap) -> None:
@@ -2290,7 +2492,7 @@ def test_on_screen_ends_with_the_offsets_block_line_and_a_page_without_a_viewpor
     parts = _located({"STOP": _box(1200, 5, 60, 30)})
     monkeypatch.setattr(snap, "_frame_parts", lambda page: parts)
     monkeypatch.setattr(snap, "_short_parts", lambda page, state: parts)
-    monkeypatch.setattr(snap, "_guided_parts", lambda page, state: parts)
+    monkeypatch.setattr(snap, "_guided_parts", lambda page, state, sample: parts)
     monkeypatch.setattr(snap, "_results_parts", lambda page: parts)
     for state in (
         None,
@@ -3138,6 +3340,100 @@ def test_the_plain_demo_serves_the_dry_run_server_for_its_closed_screens_with_no
     assert code == 3
 
 
+def test_the_zeiss_like_demo_walks_every_server_with_its_own_plate_and_the_same_five_commands(
+    snap, monkeypatch, tmp_path
+) -> None:
+    # #893: the bench's server and each of the tool's two are served on `demo-zeiss` as on
+    # `demo-sample` (its camera images a sample: the seeds run), and each server's `Stand` carries
+    # the 24-well plate the states register and choose their wells on.
+    real = snap.Stand
+    made: list[Any] = []
+
+    def stand(*args: Any, **kwargs: Any) -> Any:
+        found = real(*args, **kwargs)
+        made.append(found)
+        return found
+
+    monkeypatch.setattr(snap, "Stand", stand)
+    code, summary, commands = _serve_all(
+        snap, monkeypatch, tmp_path, stand="demo-zeiss"
+    )
+    assert [(c[3:5], "--dry-run" in c) for c in commands] == [
+        (["ui", "plate"], True),
+        (["run", "camera-calibration"], False),
+        (["ui", "plate"], False),
+        (["run", "camera-calibration"], False),
+        (["ui", "plate"], True),
+    ]
+    assert len(made) == 3
+    assert [s.run_doc.parent.name for s in made] == ["work", "tool", "tool-dry"]
+    assert all(s.sample is snap.DEMO_ZEISS_SAMPLE for s in made)
+    assert all(s.images_sample for s in made)
+    for name in snap.TOOL_STATES:
+        assert f"== {name} ==\nreached" in summary
+    assert code == 0
+
+
+def test_drive_and_drive_tool_read_each_state_for_the_plate_of_their_stand(
+    snap, monkeypatch, tmp_path
+) -> None:
+    # The Scan screen's title is read for the stand's two wells (`Scan B2 and B5` on `demo-zeiss`):
+    # both walks hand the stand's sample to the read of the page.
+    seen: list[Any] = []
+
+    def read(page: Any, state: Any = None, sample: Any = None) -> tuple:
+        seen.append((state, sample))
+        return None, None, [], []
+
+    monkeypatch.setattr(snap, "_read_page", read)
+    stand = _fake_stand(sample=snap.DEMO_ZEISS_SAMPLE)
+    for walk, plans in (
+        (snap.drive, [snap.StatePlan("empty", True)]),
+        (snap.drive_tool, [snap.StatePlan("tool-closed", True)]),
+    ):
+        context = MagicMock()
+        context.new_page.return_value = _fake_page()
+        kwargs: dict[str, Any] = {"stand_name": "demo-zeiss", "results": True}
+        if walk is snap.drive_tool:
+            kwargs = {}
+        walk(
+            SimpleNamespace(Error=_FakeError),
+            context,
+            port=1,
+            plans=plans,
+            stand=stand,
+            out=tmp_path,
+            **kwargs,
+        )
+    assert seen == [
+        ("empty", snap.DEMO_ZEISS_SAMPLE),
+        ("tool-closed", snap.DEMO_ZEISS_SAMPLE),
+    ]
+
+
+def test_the_demo_sample_stands_carry_the_96_well_plate_and_the_plain_demo_the_default(
+    snap, monkeypatch, tmp_path
+) -> None:
+    real = snap.Stand
+    made: list[Any] = []
+
+    def stand(*args: Any, **kwargs: Any) -> Any:
+        found = real(*args, **kwargs)
+        made.append(found)
+        return found
+
+    monkeypatch.setattr(snap, "Stand", stand)
+    first = tmp_path / "sample"
+    first.mkdir()
+    _serve_all(snap, monkeypatch, first)
+    assert [s.sample for s in made] == [snap.DEMO_SAMPLE] * 3
+    made.clear()
+    second = tmp_path / "plain"
+    second.mkdir()
+    _serve_all(snap, monkeypatch, second, stand="demo")
+    assert [s.images_sample for s in made] == [False, False]
+
+
 def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
     snap, monkeypatch, tmp_path
 ) -> None:
@@ -3364,6 +3660,29 @@ def test_the_tool_wells_state_connects_picks_the_plate_taps_both_wells_and_moves
         r"wait-text:Wells chosen:.*\bC5\b",
         "move:1270,790",
     ]
+
+
+def test_the_tool_wells_state_picks_the_plate_of_the_stand_it_serves(snap) -> None:
+    # `demo-zeiss` images a 24-well plate: the list's option is its `24-well` (#893), and the two
+    # wells tapped are wells of it (B5 and C5 are in columns 1 to 6 and rows A to D).
+    page = _ToolPage()
+    snap._act_tool_wells(page, _fake_stand(sample=snap.DEMO_ZEISS_SAMPLE))
+    assert "select:Plate=24-well" in page.order
+    assert "select:Plate=96-well" not in page.order
+
+
+def test_the_tool_focus_enlarged_state_picks_the_plate_of_the_stand_it_serves(
+    snap,
+) -> None:
+    # The walk ends at the first tap (no well is found on a bare page), after the plate was chosen.
+    page = MagicMock()
+    page.evaluate.return_value = {}
+    with pytest.raises(snap.ChainFailedError, match="well B2 was not found"):
+        snap._act_tool_focus_enlarged(page, _fake_stand(sample=snap.DEMO_ZEISS_SAMPLE))
+    page.get_by_label.assert_any_call(snap.TOOL_PLATE_LABEL, exact=True)
+    page.get_by_label.return_value.select_option.assert_called_once_with(
+        label="24-well"
+    )
 
 
 def test_the_tool_focus_state_goes_on_from_the_plate_and_waits_for_the_screen_and_a_frame_within_the_dry_bound(
@@ -3690,6 +4009,53 @@ def _going_page(snap) -> tuple[_ToolPage, list[str]]:
     page.get_by_role = get_by_role  # type: ignore[method-assign]
     page.set_viewport_size = lambda size: events.append(f"viewport:{size['height']}")  # type: ignore[method-assign]
     return page, events
+
+
+def test_the_going_scan_says_the_words_of_an_ended_screen_at_once_and_does_not_wait_240_s(
+    snap, monkeypatch
+) -> None:
+    # #893: on `demo-zeiss` the recipe ends at the focus map (the lock is refused) and no scan
+    # ever starts: the poll waited its whole bound, 240 s, before it said so. The ended screen's
+    # words are the reason, as in the dry run's waits.
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _ToolPage(
+        shown={snap.TOOL_TRY_AGAIN},
+        clock=clock,
+        panes=[
+            [
+                "strip",
+                "This step did not finish.",
+                "The focus map at Fluar 10x/0.50\nautofocus engage: AutofocusUnsupportedError",
+            ]
+        ],
+        frame_title="The frames appear here as the stand takes them",
+    )
+    with pytest.raises(snap.ChainFailedError) as caught:
+        snap._act_tool_going_scan(page, _fake_stand())
+    words = str(caught.value)
+    assert "ended on its ended screen while the page waited for the map's scan" in words
+    assert "This step did not finish." in words
+    assert (
+        "The focus map at Fluar 10x/0.50 / autofocus engage: AutofocusUnsupportedError"
+        in words
+    )
+    assert "240 s" not in words
+    assert page.waits == []
+    assert clock.now == 0.0
+
+
+def test_the_going_scan_still_waits_for_a_scan_that_has_not_started_yet(
+    snap, monkeypatch
+) -> None:
+    # The ended screen is the only early exit: a page that draws neither a scan note nor *Try
+    # again* is polled until the bound, which says what the note and the image held.
+    clock = _Clock(limit=2000)
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _ToolPage(clock=clock, panes=[["strip", "waiting for the stage"]])
+    with pytest.raises(snap.ChainFailedError, match="did not reach 10 fields"):
+        snap._act_tool_going_scan(page, _fake_stand())
+    assert clock.now == pytest.approx(snap.TOOL_SCAN_TIMEOUT_S, abs=1.0)
 
 
 def test_the_going_scan_reads_its_note_and_title_from_the_poll_and_rests_before_it_reads_the_zoom(
@@ -4043,6 +4409,17 @@ def test_the_wells_laid_out_state_clicks_the_pages_own_buttons_and_ends_on_texts
         r"wait:Fields: \d+ in 2 wells",
     ]
     page.wait_for_timeout.assert_not_called()
+
+
+def test_the_wells_laid_out_state_types_the_two_wells_of_the_stands_own_plate(
+    snap,
+) -> None:
+    # B11 is no well of a 24-well plate: `demo-zeiss` types B2 and B5 (#893).
+    page, order = _recording_page()
+    snap._act_wells_laid_out(page, _fake_stand(sample=snap.DEMO_ZEISS_SAMPLE))
+    assert "fill:B2,B5" in order
+    assert "fill:B2,B11" not in order
+    assert order[-1] == r"wait:Fields: \d+ in 2 wells"
 
 
 def test_the_wells_laid_out_state_leaves_a_plate_that_is_already_upright_alone(
@@ -4438,6 +4815,39 @@ def test_the_guided_parts_are_the_frames_and_the_screens_title_and_first_action(
     page.locator.return_value.filter.assert_any_call(has_text="Scan B2 and B11")
 
 
+def test_the_scan_screens_title_is_read_for_the_wells_of_the_stands_plate(snap) -> None:
+    # The Scan screen's title names the plan's wells: B2 and B11 on `demo-sample`, B2 and B5 on
+    # the 24-well plate of `demo-zeiss`. The Wells screen's stays the screen's own name.
+    for state in ("scanned", "scan-focus-map"):
+        page = MagicMock()
+        snap._guided_parts(page, state, snap.DEMO_ZEISS_SAMPLE)
+        page.locator.return_value.filter.assert_any_call(has_text="Scan B2 and B5")
+    page = MagicMock()
+    snap._guided_parts(page, "wells-laid-out", snap.DEMO_ZEISS_SAMPLE)
+    page.locator.return_value.filter.assert_any_call(has_text="Which wells?")
+
+
+def test_on_screen_hands_the_stands_sample_to_the_guided_parts(
+    snap, monkeypatch
+) -> None:
+    page = MagicMock()
+    page.viewport_size = {"width": 1280, "height": 800}
+    seen: list[object] = []
+
+    def parts(page, state, sample):
+        seen.append(sample)
+        return []
+
+    monkeypatch.setattr(snap, "_guided_parts", parts)
+    monkeypatch.setattr(snap, "_header_height_px", lambda page: None)
+    monkeypatch.setattr(snap, "_offsets_block_line", lambda page: "")
+    snap._on_screen(page, "scanned", snap.DEMO_ZEISS_SAMPLE)
+    assert seen == [snap.DEMO_ZEISS_SAMPLE]
+    seen.clear()
+    snap._read_page(page, "scanned", snap.DEMO_ZEISS_SAMPLE)
+    assert seen == [snap.DEMO_ZEISS_SAMPLE]
+
+
 def test_on_screen_reads_the_guided_parts_of_a_guided_state_and_only_there(
     snap, monkeypatch
 ) -> None:
@@ -4457,7 +4867,7 @@ def test_on_screen_reads_the_guided_parts_of_a_guided_state_and_only_there(
         # The first action past the page's bottom: what the summary must say as NO.
         part("first action", _box(10, 790, 120, 31)),
     ]
-    monkeypatch.setattr(snap, "_guided_parts", lambda page, state: guided)
+    monkeypatch.setattr(snap, "_guided_parts", lambda page, state, sample: guided)
     for state in ("wells-laid-out", "wells-timed", "scanned", "scan-focus-map"):
         assert snap._on_screen(page, state) == [
             "STOP: yes (y 5 to 35 of 800, x 1200 to 1260 of 1280)",
