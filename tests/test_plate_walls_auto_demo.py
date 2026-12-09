@@ -46,6 +46,7 @@ from smc.plugins.plate_walls.plugin import PlateWallsParams, PlateWallsPlugin
 from smc.plugins.slots import PlateCheckResult, WellRef
 from smc.plugins.slots.plate import WellPassedOver
 from smc.run import RunDocument, StageRecord, StageStatus
+from smc.run.files import temporary_path
 from smc.testing.fixtures import SampleMicroscopeFactory
 from smc.testing.synthetic import PlateSample
 from smc.ui.guide import walls_square_wells
@@ -162,6 +163,9 @@ class _Blanks:
         self.everything = False
         self.reshape_at: int | None = None
         self.blank_snap: int | None = None
+        #: A snap whose frame is a ``float32`` one with a pixel that is not finite.
+        self.not_finite_at: int | None = None
+        self.not_finite_value = math.nan
         #: Replaces every frame's rendering (a sample's, drawn somewhere else), when set.
         self.replace: (
             Callable[[int, npt.NDArray[np.uint16]], npt.NDArray[Any]] | None
@@ -173,6 +177,10 @@ class _Blanks:
             return self.replace(snap, frame)
         if snap == self.reshape_at:
             return frame[:10, :10]
+        if snap == self.not_finite_at:
+            floating = frame.astype(np.float32)
+            floating[5, 7] = self.not_finite_value
+            return floating
         if self.everything or snap == self.blank_snap:
             return np.full_like(frame, 2000)
         x, y = self.camera.positions[-1]
@@ -703,6 +711,57 @@ def test_a_stop_or_a_halt_in_a_well_is_never_a_well_passed_over(
     assert camera.snaps == 3
 
 
+@pytest.mark.parametrize("value", [math.nan, math.inf], ids=["nan", "inf"])
+def test_a_frame_that_is_not_finite_is_not_a_reason_to_pass_a_well_over(
+    holder_stand: Stand, tmp_path: Path, value: float
+) -> None:
+    """A camera that gives no numbers is the camera's, not the well's: the run ends, and no other well is tried (m3 §17.11 D3)."""
+    stand, camera, blanks = holder_stand(_sample())
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    blanks.not_finite_at = 3
+    blanks.not_finite_value = value
+
+    # `_refusal` holds the type: a plain `PluginRunError`, never a `WellRefused`.
+    refused = _refusal(stand, run_doc)
+
+    # The plate is at the estimate, so each side takes two frames: the third is the
+    # nominal frame of A1's +Y wall, after the +X wall's two.
+    assert refused.reason == (
+        "the camera's frame for A1's +Y wall has 1 of "
+        f"{SHAPE[0] * SHAPE[1]} pixels that are not finite numbers (a float32 "
+        "frame): give the camera a mode that returns numbers"
+    )
+    assert camera.snaps == 3
+    assert all(math.dist(p, _estimate("A1")) < 5000.0 for p in camera.positions)
+
+
+def test_a_run_folder_too_long_for_windows_is_refused_before_any_move_with_no_well_given(
+    holder_stand: Stand, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wells smc may try are the candidates: with no soft limits, all 96, and the longest name among them is a three-character one (m3 §17.11 D4)."""
+    stand, camera, _ = holder_stand(_sample())
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    stage = _stage_on(stand)
+    token_folder = tmp_path.resolve() / "plate-walls" / ("0" * 12)
+    longest = len(str(temporary_path(token_folder / "H12_+X_walk7.tif")))
+    monkeypatch.setattr(walls_loop, "ON_WINDOWS", True)
+    monkeypatch.setattr(walls_loop, "MAX_PATH", longest)
+
+    refused = _refusal(stand, run_doc)
+
+    assert refused.reason == (
+        f"a frame's path would reach {longest} characters while it is written, and "
+        f"Windows takes {longest - 1} at most unless long paths are enabled (not "
+        "assumed): move the run document to a shorter folder, or give "
+        "save_frames=false, then run plate-walls again"
+    )
+    assert stage.moves == 0
+    assert camera.snaps == 0
+    assert not (tmp_path / "plate-walls").exists()
+
+
 # ------------------------------------------------------------ the soft limits choose
 
 
@@ -844,9 +903,11 @@ def test_the_walk_bound_with_refs_given_names_no_parameter_of_the_choice(
     run_doc = tmp_path / "run.json"
     _calibrate(stand, camera, run_doc)
     stage = _stage_on(stand)
+    # Recorded where the plate puts them: the pair check of m3 §17.11 D2 comes before the
+    # count, and refuses wells recorded at distances the plate cannot have.
     refs = tuple(
-        WellRef(well=well, x_um=1000.0 * k, y_um=-500.0 * k)
-        for k, well in enumerate(("A1", "A12", "H1", "H12", "D7", "B2"))
+        WellRef(well=well, x_um=_estimate(well)[0], y_um=_estimate(well)[1])
+        for well in ("A1", "A12", "H1", "H12", "D7", "B2")
     )
 
     refused = _refused(stand, run_doc, refs, search_um=3200.0)

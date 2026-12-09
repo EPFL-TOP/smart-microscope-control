@@ -679,6 +679,50 @@ def test_a_check_that_finds_no_wall_keeps_its_frames_in_the_check_folder(
     ) in refused.reason
 
 
+def test_the_far_end_of_the_checks_search_is_what_the_soft_limits_are_checked_against(
+    stands: list[Microscope], run_doc: Path
+) -> None:
+    """The check's own search is 1000 µm, so its far end is 4200 µm out of a well's centre (m3 §17.11 D1).
+
+    The upper x limit lies 968 µm past the nominal wall of H12: between the walk's
+    furthest frame (5 steps of 187.2 µm, 936 µm) and the search's far end (1000 µm), so
+    that every frame of the walk is allowed and the search is not. The check is refused
+    before anything moves, whatever the autofocus.
+    """
+    # The registration's centre of H12 is where the 10X centres it: the truth and the shift.
+    h12_x, h12_y = truth("H12")[0] + 5.0, truth("H12")[1] - 2.5
+    base = profile()
+    limited = base.model_copy(
+        update={
+            "safety": base.safety.model_copy(
+                update={
+                    "xy_soft_limits_um": (
+                        (-1_000_000.0, h12_x + 3200.0 + 968.0),
+                        (-1_000_000.0, 1_000_000.0),
+                    )
+                }
+            )
+        }
+    )
+    af = RecordingAutofocus(engaged=True)
+    rig = _rig(stands, limited, autofocus=af)
+
+    refused = _refused(rig, run_doc)
+
+    found = re.fullmatch(
+        r"H12's \+X wall would be looked for at \((-?\d+\.\d), (-?\d+\.\d)\) µm \(the "
+        r"far end of its search of 1000 µm, 4200 µm out of the recorded centre\), "
+        r"outside the stage's soft limits",
+        refused.reason,
+    )
+    assert found is not None, refused.reason
+    assert float(found[1]) == pytest.approx(h12_x + 4200.0, abs=2.0)
+    assert float(found[2]) == pytest.approx(h12_y, abs=2.0)
+    _nothing_moved(rig)
+    assert "disengage" not in af.calls
+    assert af.engaged is True
+
+
 def test_an_unmeasured_offset_is_refused_before_anything_moves(
     stands: list[Microscope], run_doc: Path, documents: Documents
 ) -> None:

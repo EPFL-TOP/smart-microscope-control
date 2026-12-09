@@ -63,17 +63,19 @@ from smc.plugins.camera_calibration.plugin import (
     CameraCalibrationParams,
     CameraCalibrationPlugin,
 )
+from smc.plugins.plate_walls import loop as loop_module
 from smc.plugins.plate_walls.algorithm import (
+    SIDES,
     STEP_FRACTION,
     find_wall,
     walk_offsets_um,
     why_no_wall,
 )
-from smc.plugins.plate_walls.loop import KEPT_WALK_FRAMES
+from smc.plugins.plate_walls.loop import KEPT_WALK_FRAMES, frame_names
 from smc.plugins.plate_walls.plugin import PlateWallsParams, PlateWallsPlugin
 from smc.plugins.slots import CameraCalibration, PlateResult, WellRef
 from smc.run import RunDocument, StageRecord, StageStatus, write_stage
-from smc.run.files import write_atomically
+from smc.run.files import temporary_path, write_atomically
 from smc.testing.fixtures import SampleMicroscopeFactory
 from smc.testing.synthetic import PlateSample, SampleCamera
 from smc.ui.guide import walls_square_wells
@@ -1216,8 +1218,8 @@ def test_a_walk_outside_the_soft_limits_is_refused_before_anything_moves(
     run_doc = tmp_path / "run.json"
     _seed(run_doc, fake_microscope)
     refs = _refs("A1", "H12")
-    # H12's +X walk reaches 3200 + 1600 µm along +X of the recorded centre at its
-    # furthest offset; the stage is limited to 1000 µm past the nominal wall.
+    # H12's search reaches 3200 + 1600 µm along +X of the recorded centre at its far
+    # end (m3 §17.11 D1); the stage is limited to 1000 µm past the nominal wall.
     limit_x = refs[1].x_um + RADIUS_UM + 1000.0
     stage = _Stage(
         fake_microscope.require(XYStage),
@@ -1228,14 +1230,13 @@ def test_a_walk_outside_the_soft_limits_is_refused_before_anything_moves(
 
     refused = _refused(fake_microscope, run_doc, refs)
 
-    # A1's walks are well inside. H12's goes r, r+s, r-s, r+2s, ...: the first
-    # offset past the limit is r + 6s (5 steps are 936 µm, 6 are 1123 µm).
-    k = math.floor(1000.0 / STEP_UM) + 1
-    assert k == 6
-    x = refs[1].x_um + RADIUS_UM + k * STEP_UM
+    # A1's search is well inside. H12's far end is 4800 µm out of its recorded
+    # centre, the nominal wall's 3200 plus the search's 1600.
+    x = refs[1].x_um + RADIUS_UM + 1600.0
     assert refused.reason == (
-        f"H12's +X wall would be looked for at ({x:.1f}, {refs[1].y_um:.1f}) µm, "
-        "outside the stage's soft limits"
+        f"H12's +X wall would be looked for at ({x:.1f}, {refs[1].y_um:.1f}) µm "
+        "(the far end of its search of 1600 µm, 4800 µm out of the recorded "
+        "centre), outside the stage's soft limits"
     )
     assert stage.moves == 0
     assert camera.snaps == 0
@@ -1277,14 +1278,15 @@ def test_a_walk_that_leaves_the_travel_on_any_axis_is_refused_before_anything_mo
 
     refused = _refused(fake_microscope, run_doc, refs)
 
-    # The walk goes r, r+s, r-s, r+2s, ...: the first offset past 1000 µm beyond
-    # the nominal wall is r + 6s, on the other axis the recorded coordinate.
-    d = RADIUS_UM + 6 * STEP_UM
+    # The search's far end is the nominal wall's 3200 µm and the search's 1600 out of
+    # the recorded centre, on the other axis the recorded coordinate (m3 §17.11 D1).
+    d = RADIUS_UM + 1600.0
     x = ref.x_um + direction[0] * d
     y = ref.y_um + direction[1] * d
     assert refused.reason == (
         f"{well}'s {side} wall would be looked for at ({x + 0.0:.1f}, {y + 0.0:.1f}) "
-        "µm, outside the stage's soft limits"
+        "µm (the far end of its search of 1600 µm, 4800 µm out of the recorded "
+        "centre), outside the stage's soft limits"
     )
     assert stage.moves == 0
     _left_on(af)
@@ -1294,16 +1296,28 @@ def test_a_walk_that_leaves_the_travel_on_any_axis_is_refused_before_anything_mo
 def test_a_frame_exactly_on_a_limit_is_inside_it_and_a_run_with_limits_says_nothing_of_none(
     fake_microscope: Microscope, tmp_path: Path
 ) -> None:
-    """The layer's own test is ``low <= v <= high``: the walk's furthest frame on each of four limits passes."""
+    """The layer's own test is ``low <= v <= high``: the search's far end on each of four limits passes, and a micrometre short of one is refused."""
     camera = _on_fake(fake_microscope)
     run_doc = tmp_path / "run.json"
     _seed(run_doc, fake_microscope)
     refs = _refs("A1", "H12")
     a1, h12 = refs
-    # 1600 µm is 8 steps of 187.2: the furthest offset of the walk is r + 8s.
-    d = RADIUS_UM + 8 * STEP_UM
+    # The far end of the search is the nominal wall's 3200 µm and the search's 1600.
+    d = RADIUS_UM + 1600.0
+    inner = fake_microscope.require(XYStage)
+    short = _Stage(
+        inner,
+        limits=(
+            Limits(a1.x_um + -1.0 * d + 1.0, h12.x_um + 1.0 * d),
+            Limits(h12.y_um + -1.0 * d, a1.y_um + 1.0 * d),
+        ),
+    )
+    fake_microscope.override(XYStage, short)
+    refused = _refused(fake_microscope, run_doc, refs)
+    assert refused.reason.startswith("A1's -X wall would be looked for at (")
+    assert short.moves == 0
     stage = _Stage(
-        fake_microscope.require(XYStage),
+        inner,
         limits=(
             Limits(a1.x_um + -1.0 * d, h12.x_um + 1.0 * d),
             Limits(h12.y_um + -1.0 * d, a1.y_um + 1.0 * d),
@@ -1320,6 +1334,75 @@ def test_a_frame_exactly_on_a_limit_is_inside_it_and_a_run_with_limits_says_noth
     )
     assert result.walls is not None
     assert result.walls.frames == camera.snaps
+
+
+def test_a_wall_found_at_the_end_of_the_search_is_refused_before_anything_moves_when_its_frame_would_leave_the_travel(
+    open_limited: Callable[..., Microscope], tmp_path: Path
+) -> None:
+    """The frame centred on a wall found 1550 µm past the nominal one is not one of the walk's offsets (m3 §17.11 D1).
+
+    H12 is recorded 1550 µm short of its centre in x, so its +X wall lies 4750 µm out
+    of the recorded centre, inside the search of 1600 µm. The stage's upper x limit is
+    the walk's furthest frame plus 10 µm: every frame of the walk is allowed, and the
+    frame centred on the wall (4750 µm out) is not. The walk's own check passed this and
+    the layer refused the centred move in the middle of the run, the stage left where
+    the last frame put it. The search's far end (4800 µm out) is refused instead,
+    before anything moves.
+    """
+    h12_truth = _truth("H12")
+    h12 = WellRef(well="H12", x_um=h12_truth[0] - 1550.0, y_um=h12_truth[1])
+    # 8 steps of 187.2 µm: the furthest offset of the walk is r + 8s.
+    limit_x = h12.x_um + RADIUS_UM + 8 * STEP_UM + 10.0
+    stand = open_limited(((-100_000.0, limit_x), (-100_000.0, 100_000.0)))
+    stand.core.setProperty("XY", "Velocity", "100000")
+    camera = _Camera(stand, _plate())
+    stand.override(Camera, camera)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, stand)
+    af = _engaged(stand)
+    start = _here(stand)
+
+    refused = _refused(stand, run_doc, (_refs("A1")[0], h12))
+
+    x = h12.x_um + RADIUS_UM + 1600.0
+    assert refused.reason == (
+        f"H12's +X wall would be looked for at ({x:.1f}, {h12.y_um + 0.0:.1f}) µm "
+        "(the far end of its search of 1600 µm, 4800 µm out of the recorded "
+        "centre), outside the stage's soft limits"
+    )
+    assert camera.snaps == 0
+    assert _here(stand) == start
+    _left_on(af)
+
+
+def test_a_recorded_centre_outside_the_travel_is_refused_at_the_near_end_of_the_search(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    """A lower x limit between the +X wall's near end (1600 µm out) and its far end (4800) refuses the near end, which names it (m3 §17.11 D1)."""
+    camera = _on_fake(fake_microscope)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    refs = _refs("A1", "H12")
+    a1 = refs[0]
+    stage = _Stage(
+        fake_microscope.require(XYStage),
+        limits=(Limits(a1.x_um + 3200.0, 1e6), Limits(-1e6, 1e6)),
+    )
+    fake_microscope.override(XYStage, stage)
+    af = _engaged(fake_microscope)
+
+    refused = _refused(fake_microscope, run_doc, refs)
+
+    # A1 is the first ref and +X the first side; the far end (4800 µm out) is inside.
+    x = a1.x_um + RADIUS_UM - 1600.0
+    assert refused.reason == (
+        f"A1's +X wall would be looked for at ({x:.1f}, {a1.y_um:.1f}) µm (the near "
+        "end of its search of 1600 µm, 1600 µm out of the recorded centre), "
+        "outside the stage's soft limits"
+    )
+    assert stage.moves == 0
+    assert camera.snaps == 0
+    _left_on(af)
 
 
 def test_a_calibration_of_another_frame_is_refused_before_anything_moves(
@@ -1464,6 +1547,76 @@ def test_the_references_are_checked_before_anything_moves(
     assert camera.snaps == 0
 
 
+def _apart_text(a: str, b: str, recorded_um: float, nominal_um: float) -> str:
+    """The refusal of two recorded wells that are not the plate's distance apart (m3 §17.11.3), for the 96-well plate: r = 3200 µm, the bound 6400 µm and 2 % of the nominal distance."""
+    bound_um = 6400.0 + 0.02 * nominal_um
+    return (
+        f"{a} and {b} were recorded {recorded_um:.0f} µm apart and the 96-well "
+        f"plate's wells are {nominal_um:.0f} µm apart; a well centred by eye lies "
+        f"within 3200 µm of its centre, so they may differ by {bound_um:.0f} µm at "
+        "most: are the positions in µm, and is each recorded in the well it is named "
+        "for?"
+    )
+
+
+def test_references_recorded_ten_times_too_far_are_refused_before_anything_moves(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    """A unit slip is inside the bound of ±1 000 000 µm; with no soft limits nothing else refuses it (m3 §17.11 D2).
+
+    A1 and D7 are typed ten times too far. On ``main`` the stage made 17 moves and took
+    17 frames at A1 before "no wall found".
+    """
+    camera = _on_fake(fake_microscope)
+    stage = _Stage(fake_microscope.require(XYStage))
+    fake_microscope.override(XYStage, stage)
+    af = _engaged(fake_microscope)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    refs = (
+        WellRef(well="A1", x_um=3000.0, y_um=-2000.0),
+        WellRef(well="D7", x_um=543036.0, y_um=-257132.0),
+    )
+
+    refused = _refused(fake_microscope, run_doc, refs)
+
+    # D7 is 6 pitches and 3 rows from A1: 9000 µm times sqrt(45).
+    assert refused.reason == _apart_text(
+        "A1",
+        "D7",
+        math.hypot(543036.0 - 3000.0, -257132.0 + 2000.0),
+        9000.0 * math.sqrt(45.0),
+    )
+    assert stage.moves == 0
+    assert camera.snaps == 0
+    _left_on(af)
+
+
+def test_a_well_recorded_in_the_wrong_well_is_refused_before_anything_moves(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    """D7's position is given as H12's: the pair is the plate's 117 mm apart, not its 60 mm (m3 §17.11 D2)."""
+    camera = _on_fake(fake_microscope)
+    stage = _Stage(fake_microscope.require(XYStage))
+    fake_microscope.override(XYStage, stage)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    a1 = _refs("A1")[0]
+    h12 = _truth("H12")
+    refs = (a1, WellRef(well="D7", x_um=h12[0], y_um=h12[1]))
+
+    refused = _refused(fake_microscope, run_doc, refs)
+
+    assert refused.reason == _apart_text(
+        "A1",
+        "D7",
+        math.hypot(h12[0] - a1.x_um, h12[1] - a1.y_um),
+        9000.0 * math.sqrt(45.0),
+    )
+    assert stage.moves == 0
+    assert camera.snaps == 0
+
+
 @pytest.mark.parametrize(
     ("shape", "params", "reason"),
     [
@@ -1600,6 +1753,101 @@ def test_a_frame_of_another_shape_than_the_calibrations_is_refused(
     # Z is read after the shape check (#837): the first frame's read was made, and the
     # refused second frame cost none.
     assert z.reads_after_a_frame == 1
+
+
+def _not_finite_at(
+    snap_number: int, value: float, dtype: type[np.floating[Any]] = np.float32
+) -> Callable[[int, npt.NDArray[np.uint16]], npt.NDArray[Any]]:
+    """A ``spoil`` that gives a floating frame (``float32`` unless told) with three pixels of ``value`` at one snap, and leaves the others."""
+
+    def spoil(snap: int, frame: npt.NDArray[np.uint16]) -> npt.NDArray[Any]:
+        if snap != snap_number:
+            return frame
+        bad = frame.astype(dtype)
+        for row, col in ((0, 0), (5, 7), (100, 200)):
+            bad[row, col] = value
+        return bad
+
+    return spoil
+
+
+@pytest.mark.parametrize(
+    "value", [math.nan, math.inf, -math.inf], ids=["nan", "inf", "-inf"]
+)
+@pytest.mark.parametrize(
+    "snap",
+    [1, 2, 4],
+    ids=["the nominal frame", "a later frame of the walk", "the centred frame"],
+)
+def test_a_frame_with_a_pixel_that_is_not_finite_ends_the_run_and_names_the_camera(
+    fake_microscope: Microscope,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    value: float,
+    snap: int,
+) -> None:
+    """A1 is recorded 300 µm off: the walk's 1st and 2nd frames have no wall, the 3rd finds it and the 4th is centred on it (m3 §17.11 D3)."""
+    camera = _on_fake(fake_microscope, spoil=_not_finite_at(snap, value))
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    z = _Z(fake_microscope.require(ZStage), camera)
+    fake_microscope.override(ZStage, z)
+
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        refused = _refused(fake_microscope, run_doc, _refs("A1", "H12"))
+
+    assert refused.reason == (
+        f"the camera's frame for A1's +X wall has 3 of {SHAPE[0] * SHAPE[1]} pixels "
+        "that are not finite numbers (a float32 frame): give the camera a mode that "
+        "returns numbers"
+    )
+    # The run is over: the next frame of the walk was not asked for, nothing was
+    # written, and Z was read for the frames before and for none after.
+    assert camera.snaps == snap
+    assert not (tmp_path / "plate-walls").exists()
+    assert z.reads_after_a_frame == snap - 1
+    # The stage is where the last frame left it, and a line says so.
+    assert _here(fake_microscope) == pytest.approx(camera.positions[-1], abs=0.1)
+    (line,) = [r.getMessage() for r in caplog.records if r.name == LOGGER]
+    assert line.startswith(
+        "plate-walls stopped at A1's +X wall: the stage is left at ("
+    )
+
+
+@pytest.mark.parametrize("dtype", [np.float16, np.float64], ids=["float16", "float64"])
+def test_a_floating_frame_of_any_width_with_a_pixel_that_is_not_finite_is_refused(
+    fake_microscope: Microscope, tmp_path: Path, dtype: type[np.floating[Any]]
+) -> None:
+    """The rule is the frame's kind, not one dtype: a ``float64`` frame is what numpy hands over by default, and it is named for what it is (m3 §17.11 D3)."""
+    camera = _on_fake(fake_microscope, spoil=_not_finite_at(1, math.nan, dtype))
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+
+    refused = _refused(fake_microscope, run_doc, _refs("A1", "H12"))
+
+    assert refused.reason == (
+        f"the camera's frame for A1's +X wall has 3 of {SHAPE[0] * SHAPE[1]} pixels "
+        f"that are not finite numbers (a {np.dtype(dtype)} frame): give the camera a "
+        "mode that returns numbers"
+    )
+    assert camera.snaps == 1
+
+
+def test_a_float_frame_with_every_pixel_finite_is_measured_as_any_other(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    """Only a pixel that is not a number is refused: a ``float32`` camera mode registers the plate as before (m3 §17.11 D3)."""
+
+    def floating(snap: int, frame: npt.NDArray[np.uint16]) -> npt.NDArray[Any]:
+        return frame.astype(np.float32)
+
+    _on_fake(fake_microscope, spoil=floating)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+
+    result = _result(_run(fake_microscope, run_doc, _refs("A1", "H12")))
+
+    assert result.rotation_deg == pytest.approx(PLATE_DEG, abs=0.5)
 
 
 def test_a_wall_lost_in_the_frame_centred_on_it_is_refused(
@@ -2160,6 +2408,205 @@ def test_frames_are_not_saved_when_asked_not_to(
     assert [line for line in result.assumed if "could not be saved" in line] == []
 
 
+# ------------------------------------- the longest path a run writes (m3 §17.11 D4)
+
+
+def _temporary_length(run_dir: Path, name: str) -> int:
+    """The length of the temporary file's path that ``write_atomically`` makes for ``name`` in a run's folder (a token of 12 characters): written out from the path, never read from the check."""
+    return len(
+        str(temporary_path(run_dir.resolve() / "plate-walls" / ("0" * 12) / name))
+    )
+
+
+def _too_long_text(length: int, limit: int) -> str:
+    """The refusal of a path that reaches the limit (m3 §17.11.5), whole."""
+    return (
+        f"a frame's path would reach {length} characters while it is written, and "
+        f"Windows takes {limit - 1} at most unless long paths are enabled (not "
+        "assumed): move the run document to a shorter folder, or give "
+        "save_frames=false, then run plate-walls again"
+    )
+
+
+def test_a_run_folder_too_long_for_windows_is_refused_before_any_move(
+    fake_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The longest file is the seventh frame of H12's +X walk, written through its temporary name (FM-24)."""
+    camera = _on_fake(fake_microscope)
+    stage = _Stage(fake_microscope.require(XYStage))
+    fake_microscope.override(XYStage, stage)
+    af = _engaged(fake_microscope)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    longest = _temporary_length(tmp_path, "H12_+X_walk7.tif")
+    monkeypatch.setattr(loop_module, "ON_WINDOWS", True)
+    monkeypatch.setattr(loop_module, "MAX_PATH", longest)
+
+    refused = _refused(fake_microscope, run_doc, _refs("A1", "H12"))
+
+    assert refused.reason == _too_long_text(longest, longest)
+    assert stage.moves == 0
+    assert camera.snaps == 0
+    assert not (tmp_path / "plate-walls").exists()
+    _left_on(af)
+
+
+def test_a_frame_path_one_character_under_the_limit_is_written(
+    fake_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _on_fake(fake_microscope)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    longest = _temporary_length(tmp_path, "H12_+X_walk7.tif")
+    monkeypatch.setattr(loop_module, "ON_WINDOWS", True)
+    monkeypatch.setattr(loop_module, "MAX_PATH", longest + 1)
+
+    result = _result(_run(fake_microscope, run_doc, _refs("A1", "H12")))
+
+    assert result.walls is not None
+    assert all(w.file is not None for f in result.walls.wells for w in f.walls)
+    assert len(list(_kept_folder(tmp_path).iterdir())) == 8
+
+
+def test_a_long_path_is_not_refused_off_windows(
+    fake_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _on_fake(fake_microscope)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    monkeypatch.setattr(loop_module, "ON_WINDOWS", False)
+    monkeypatch.setattr(loop_module, "MAX_PATH", 10)
+
+    result = _result(_run(fake_microscope, run_doc, _refs("A1", "H12")))
+
+    assert len(list(_kept_folder(tmp_path).iterdir())) == 8
+    assert result.walls is not None
+
+
+def test_a_long_path_is_not_refused_without_save_frames(
+    fake_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _on_fake(fake_microscope)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    monkeypatch.setattr(loop_module, "ON_WINDOWS", True)
+    monkeypatch.setattr(loop_module, "MAX_PATH", 10)
+
+    result = _result(
+        _run(fake_microscope, run_doc, _refs("A1", "H12"), save_frames=False)
+    )
+
+    assert result.walls is not None
+    assert not (tmp_path / "plate-walls").exists()
+
+
+def test_the_longest_name_of_the_run_is_the_one_checked(
+    fake_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A limit one over the found frame's temporary name still refuses: the longest file is a walk frame's, six characters (``_walk7``) longer."""
+    camera = _on_fake(fake_microscope)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    found = _temporary_length(tmp_path, "H12_+X.tif")
+    walk = _temporary_length(tmp_path, "H12_+X_walk7.tif")
+    assert walk == found + len("_walk7")
+    monkeypatch.setattr(loop_module, "ON_WINDOWS", True)
+    monkeypatch.setattr(loop_module, "MAX_PATH", found + 1)
+
+    refused = _refused(fake_microscope, run_doc, _refs("A1", "H12"))
+
+    assert refused.reason == _too_long_text(walk, found + 1)
+    assert camera.snaps == 0
+
+
+def test_a_run_folder_that_cannot_be_read_is_refused_before_any_move_on_windows(
+    fake_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``resolve_in_run`` wraps the OS's refusal (a share that dropped, FM-116); the refusal is raised outside the handler (FM-98)."""
+    camera = _on_fake(fake_microscope)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+
+    def dropped(run_dir: Path, relative: str) -> Path:
+        try:
+            raise OSError(errno.EIO, "the share dropped")
+        except OSError as exc:
+            raise ValueError(f"{relative!r} cannot be resolved") from exc
+
+    monkeypatch.setattr(loop_module, "ON_WINDOWS", True)
+    monkeypatch.setattr(loop_module, "resolve_in_run", dropped)
+
+    refused = _refused(fake_microscope, run_doc, _refs("A1", "H12"))
+
+    assert refused.reason == (
+        "the run folder cannot be read (the share dropped): check the disk or the "
+        "network share, then run plate-walls again"
+    )
+    assert camera.snaps == 0
+
+
+def test_a_frames_folder_that_leads_out_of_the_run_folder_is_refused_with_a_remedy(
+    fake_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``resolve_in_run`` refuses a link that leads outside the run folder with no OS error behind it: the refusal is still raised, names the folder and the remedy, and keeps the run folder's path and the file nobody typed out of the result (FM-50)."""
+    camera = _on_fake(fake_microscope)
+    stage = _Stage(fake_microscope.require(XYStage))
+    fake_microscope.override(XYStage, stage)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+
+    def escaping(run_dir: Path, relative: str) -> Path:
+        raise ValueError(f"{relative!r} leads outside the run folder {run_dir}")
+
+    monkeypatch.setattr(loop_module, "ON_WINDOWS", True)
+    monkeypatch.setattr(loop_module, "resolve_in_run", escaping)
+
+    refused = _refused(fake_microscope, run_doc, _refs("A1", "H12"))
+
+    assert re.fullmatch(
+        r"plate-walls/[0-9a-f]{12} cannot be used inside the run folder \(a link that "
+        r"leads outside it is the usual cause\): move the run document to a folder "
+        r"with no such link, or give save_frames=false, then run plate-walls again",
+        refused.reason,
+    )
+    assert str(tmp_path) not in refused.reason
+    assert stage.moves == 0
+    assert camera.snaps == 0
+
+
+@pytest.mark.parametrize("scenario", ["registered", "lost", "no wall"])
+def test_every_file_a_run_writes_is_a_name_the_check_knows(
+    fake_microscope: Microscope, tmp_path: Path, scenario: str
+) -> None:
+    """The names the check measures are the names the writes use: a found wall's frame, the frames that saw a wall and lost it, and the frames of a walk that found none."""
+
+    def spoil(snap: int, frame: npt.NDArray[np.uint16]) -> npt.NDArray[Any]:
+        blank = (scenario == "lost" and snap == 2) or scenario == "no wall"
+        return np.full_like(frame, 2000) if blank else frame
+
+    _on_fake(fake_microscope, spoil=spoil)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    a1 = _truth("A1")
+    refs = (WellRef(well="A1", x_um=a1[0], y_um=a1[1]), _refs("H12")[0])
+    expected = {
+        "registered": {
+            f"{well}_{side}.tif" for well in ("A1", "H12") for side in SIDES
+        },
+        "lost": {"A1_+X_seen.tif", "A1_+X_lost.tif"},
+        "no wall": {f"A1_+X_walk{k}.tif" for k in range(1, 8)},
+    }[scenario]
+    if scenario == "registered":
+        _result(_run(fake_microscope, run_doc, refs))
+    else:
+        _refused(fake_microscope, run_doc, refs)
+
+    written = {p.name for p in _kept_folder(tmp_path).iterdir()}
+
+    assert written == expected
+    assert written <= set(frame_names("A1")) | set(frame_names("H12"))
+
+
 def test_the_soft_limits_of_the_layer_refuse_a_move_and_name_it(
     open_limited: Callable[..., Microscope], tmp_path: Path
 ) -> None:
@@ -2171,18 +2618,21 @@ def test_the_soft_limits_of_the_layer_refuse_a_move_and_name_it(
     stand.override(Camera, camera)
     run_doc = tmp_path / "run.json"
     _seed(run_doc, stand)
+    # A2 is where the plate's pitch puts it (9000 µm from A1): a recorded distance that
+    # the plate does not have is refused first (m3 §17.11 D2).
     refs = (
         WellRef(well="A1", x_um=0.0, y_um=0.0),
-        WellRef(well="A2", x_um=100.0, y_um=0.0),
+        WellRef(well="A2", x_um=9000.0, y_um=0.0),
     )
 
     refused = _refused(stand, run_doc, refs)
 
     # The check before anything moves is the same test the layer makes: the
-    # walk of A1 reaches +3200 µm in x, past 500.
+    # search of A1 reaches +4800 µm in x (3200 and the search's 1600), past 500.
     assert refused.reason == (
-        "A1's +X wall would be looked for at (3200.0, 0.0) µm, outside the stage's "
-        "soft limits"
+        "A1's +X wall would be looked for at (4800.0, 0.0) µm (the far end of its "
+        "search of 1600 µm, 4800 µm out of the recorded centre), outside the "
+        "stage's soft limits"
     )
     assert camera.snaps == 0
 

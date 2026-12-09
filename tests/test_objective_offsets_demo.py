@@ -343,17 +343,20 @@ class _Stage:
 
 
 class _Camera:
-    """The stand's camera, counting the snaps and calling ``before(n)`` and ``after(n)`` around snap ``n``; each method is written out."""
+    """The stand's camera, counting the snaps and calling ``before(n)`` and ``after(n)`` around snap ``n``, ``spoil(n, frame)`` replacing its frame; each method is written out."""
 
     def __init__(
         self,
         inner: Camera,
         before: Callable[[int], None] | None = None,
         after: Callable[[int], None] | None = None,
+        spoil: Callable[[int, npt.NDArray[np.generic]], npt.NDArray[np.generic]]
+        | None = None,
     ) -> None:
         self._inner = inner
         self._before = before
         self._after = after
+        self._spoil = spoil
         self.snaps = 0
 
     def snap(self) -> npt.NDArray[np.generic]:
@@ -363,7 +366,7 @@ class _Camera:
         frame = self._inner.snap()
         if self._after is not None:
             self._after(self.snaps)
-        return frame
+        return frame if self._spoil is None else self._spoil(self.snaps, frame)
 
     def exposure_ms(self) -> float:
         return self._inner.exposure_ms()
@@ -421,11 +424,13 @@ def _rig(
     turret: Callable[[ObjectiveTurret], _Turret] = _Turret,
     before: Callable[[int], None] | None = None,
     after: Callable[[int], None] | None = None,
+    spoil: Callable[[int, npt.NDArray[np.generic]], npt.NDArray[np.generic]]
+    | None = None,
 ) -> _Rig:
     """Put the counting doubles on the stand; ``turret`` builds the one that stands for the turret."""
     turret_double = turret(stand.require(ObjectiveTurret))
     stage = _Stage(stand.require(XYStage))
-    camera = _Camera(stand.require(Camera), before, after)
+    camera = _Camera(stand.require(Camera), before, after, spoil)
     stand.override(ObjectiveTurret, turret_double)
     stand.override(XYStage, stage)
     stand.override(Camera, camera)
@@ -1043,11 +1048,48 @@ def test_a_walk_that_leaves_the_soft_limits_is_refused_before_the_turret_turns(
 
     refused = _refused(rig.stand, run_doc, (FORTY,), (documents.forty,))
 
-    assert "wall would be looked for at" in refused.reason
-    assert refused.reason.endswith("outside the stage's soft limits")
+    # A1 is the first well and +X the first side; the search is min(1000, r) = 1000 µm,
+    # so its far end is 3200 + 1000 = 4200 µm out of the recorded centre (m3 §17.11 D1).
+    # The centre is the registration's measured one: the truth and the 10X's shift.
+    found = re.fullmatch(
+        r"A1's \+X wall would be looked for at \((-?\d+\.\d), (-?\d+\.\d)\) µm \(the "
+        r"far end of its search of 1000 µm, 4200 µm out of the recorded centre\), "
+        r"outside the stage's soft limits",
+        refused.reason,
+    )
+    assert found is not None, refused.reason
+    assert float(found[1]) == pytest.approx(_centred("A1", TEN)[0] + 4200.0, abs=30.0)
+    assert float(found[2]) == pytest.approx(_centred("A1", TEN)[1], abs=30.0)
     _nothing_moved(rig)
     assert "disengage" not in af.calls
     assert af.engaged is True
+
+
+def test_a_frame_that_is_not_finite_ends_the_run_through_the_shared_loop(
+    open_stand: Callable[..., Microscope], run_doc: Path, documents: Documents
+) -> None:
+    """``_snap`` is plate-walls' loop's, so a float frame with a pixel that is not a number ends this tool too (m3 §17.11 D3)."""
+
+    def spoil(snap: int, frame: npt.NDArray[np.generic]) -> npt.NDArray[np.generic]:
+        if snap != 2:
+            return frame
+        floating = frame.astype(np.float32)
+        floating[5, 7] = np.nan
+        return floating
+
+    rig = _rig(open_stand(), spoil=spoil)
+    height, width = rig.camera.image_shape()
+
+    refused = _refused(rig.stand, run_doc, (FORTY,), (documents.forty,))
+
+    assert refused.reason == (
+        f"the camera's frame for A1's +X wall has 1 of {height * width} pixels that "
+        "are not finite numbers (a float32 frame): give the camera a mode that "
+        "returns numbers"
+    )
+    # The second frame of the first wall: the run ended there, with the turret turned.
+    assert rig.camera.snaps == 2
+    assert rig.turret.turns == [FORTY]
 
 
 def _edited_calibration(

@@ -192,7 +192,7 @@ def prepare_check(
         WellRef(well=name, x_um=x + shift_um[0], y_um=y + shift_um[1])
         for name, (x, y) in zip(chosen, registered, strict=True)
     )
-    assumed = check_soft_limits(stage, xy, refs, offsets)
+    assumed = check_soft_limits(stage, xy, refs, radius_um=radius_um, search_um=search)
     walk = WallWalk(
         stage=stage,
         plate=plate.plate,

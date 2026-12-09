@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import io
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -42,7 +43,7 @@ import numpy.typing as npt
 import tifffile
 
 from smc.plugins.geometry import Matrix2, pixel_of_stage
-from smc.plugins.slots import WallSide
+from smc.plugins.slots import WallSide, WellRef, normalise_well
 
 __all__ = [
     "BAND_PX",
@@ -61,6 +62,7 @@ __all__ = [
     "STEP_FRACTION",
     "WALL_LEVEL",
     "CircleFit",
+    "PairMismatch",
     "WallEdge",
     "along_um",
     "encode_wall_frame",
@@ -70,6 +72,7 @@ __all__ = [
     "wall_points_um",
     "why_no_wall",
     "within_limits",
+    "worst_pair_mismatch",
 ]
 
 #: A line is the mean of this many rows (or columns) of the frame: noise falls
@@ -526,6 +529,79 @@ def within_limits(
     """
     (x_low, x_high), (y_low, y_high) = bounds
     return x_low <= x_um <= x_high and y_low <= y_um <= y_high
+
+
+@dataclass(frozen=True, slots=True)
+class PairMismatch:
+    """Two recorded wells whose distance is not the plate's, beyond what a hand-centred well allows (m3 §17.11 D2).
+
+    ``recorded_um`` is the distance between the two recorded positions, ``nominal_um``
+    the distance between the two wells on the plate, and ``bound_um`` how far they
+    may differ: ``2 * radius_um + scale_tolerance * nominal_um``.
+    """
+
+    well_a: str
+    well_b: str
+    recorded_um: float
+    nominal_um: float
+    bound_um: float
+
+
+def worst_pair_mismatch(
+    nominal_offsets_um: Mapping[str, tuple[float, float]],
+    refs: Sequence[WellRef],
+    *,
+    radius_um: float,
+    scale_tolerance: float,
+) -> PairMismatch | None:
+    """The pair of recorded wells that disagrees most with the plate, or ``None`` when every pair agrees (m3 §17.11 D2).
+
+    A **distance** and not the vectors: the plate's rotation, its orientation and a
+    mirrored stage axis all leave a distance as it is, and A1's place is unknown before
+    the plate is fitted. A well centred by eye lies within its radius of the centre, so
+    two recorded wells differ from the plate's distance by at most ``2 * radius_um``,
+    and the plate's own pitch by ``scale_tolerance`` of it (the fit's own bound). A
+    pair is a mismatch when ``|recorded - nominal|`` exceeds that bound; the result is
+    the pair with the largest excess, the first of equal ones in the order given. What
+    it catches: a unit slip in one well or in all, a well recorded in its neighbour, the
+    wrong plate type. What it cannot: every well shifted by the same offset.
+
+    Pure and cheap: at most 15 pairs for the six wells the tool allows (FM-74), and
+    nothing here is the operator's to tune.
+
+    Args:
+        nominal_offsets_um: Each well's centre offset from A1's, as
+            ``plate_registration.algorithm.nominal_offsets`` gives it.
+        refs: The recorded wells, two or more; their names are normalised here.
+        radius_um: The well's radius.
+        scale_tolerance: The plate's pitch tolerance as a fraction of the distance.
+
+    Raises:
+        ValueError: A ref names a well that ``nominal_offsets_um`` does not have, or
+            ``radius_um`` or ``scale_tolerance`` is negative or not finite.
+    """
+    for name, value in (("radius_um", radius_um), ("scale_tolerance", scale_tolerance)):
+        if not (math.isfinite(value) and value >= 0.0):
+            raise ValueError(f"{name} must be finite and not negative, got {value!r}")
+    names = [normalise_well(ref.well) for ref in refs]
+    for name in names:
+        if name not in nominal_offsets_um:
+            raise ValueError(f"{name} is not a well of the plate")
+    worst: PairMismatch | None = None
+    worst_excess = 0.0
+    for i, a in enumerate(refs):
+        for j in range(i + 1, len(refs)):
+            b = refs[j]
+            nominal = math.dist(
+                nominal_offsets_um[names[i]], nominal_offsets_um[names[j]]
+            )
+            recorded = math.dist((a.x_um, a.y_um), (b.x_um, b.y_um))
+            bound = 2.0 * radius_um + scale_tolerance * nominal
+            excess = abs(recorded - nominal) - bound
+            if excess > worst_excess:
+                worst_excess = excess
+                worst = PairMismatch(names[i], names[j], recorded, nominal, bound)
+    return worst
 
 
 def walk_offsets_um(
