@@ -437,7 +437,7 @@ def _release_after_failed_load(core: CMMCorePlus) -> None:
     which can be the notification thread (FM-179), or at the interpreter's
     exit (FM-246, which ``_detach_live_cores_at_exit`` covers late). A unicore
     core is held by the tracebacks of its own fallback to a Python device
-    whatever we do (failure-modes.md), so the collector is what frees it; this
+    whatever we do (FM-325), so the collector is what frees it; this
     call makes sure that it is detached and empty when it does. The error the
     caller raises is the load's own.
     """

@@ -416,12 +416,17 @@ def use_api_factory(factory: Callable[[], MTBApi]) -> AbstractContextManager[Non
   in twice in one process")`.
 - A login that fails leaves no session: the next `shared()` tries again (the
   stand was off; it is now on). Only a logout is final.
-- **For tests only**: `use_api_factory(factory)` makes `shared()` build its
-  session from `factory` inside the block. It refuses to enter
-  (`MTBSessionError`) while a session made by another factory exists. On
+- **For tests, and the `[fake_mtb]` stand**: `use_api_factory(factory)` makes
+  `shared()` build its session from `factory` inside the block. It refuses to
+  enter (`MTBSessionError`) while a session made by another factory exists. On
   exit it runs that session's exit handler (darken, logout), unregisters it
   from `atexit`, and forgets the session, so the next block starts clean
-  (FM-46). Production code never calls it.
+  (FM-46); the DLL and the .NET runtime the process was set to, and the "a DLL
+  was loaded" that a login which failed after the load leaves, go back to what
+  they were when the block was entered, so that a block loading none does not
+  erase a failed real login's (FM-315, #902). The one production caller is
+  `Microscope.open` for a profile with a `[fake_mtb]` table (m1 §8), which turns
+  the refusal into a `CoreError` naming the stand that holds the session.
 
 ## 7. The devices — `zeiss_mtb/devices.py`
 

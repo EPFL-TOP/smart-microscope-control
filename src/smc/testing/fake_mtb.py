@@ -579,9 +579,8 @@ def fake_mtb_session(section: FakeMtbSection) -> Iterator[FakeMTB]:
     That is all it promises. It does not promise that closing the facade frees
     its core without the cyclic collector: no stand with Python devices does,
     this one or the real Zeiss's, since the tracebacks of ``UniMMCore.loadDevice``'s
-    fallback keep the core and the facade until the collector runs (see
-    ``docs/design/failure-modes.md``, the entry on a unicore core held by the
-    traceback of its fallback; measured with pymmcore-plus 0.18.1 and 0.19.0).
+    fallback keep the core and the facade until the collector runs (FM-325;
+    measured with pymmcore-plus 0.18.1 and 0.19.0).
     """
     fake = FakeMTB(focus_um=section.focus_um)
     with mtb_session.use_api_factory(lambda: fake):

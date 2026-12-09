@@ -516,8 +516,8 @@ def test_a_dropped_demo_zeiss_facade_and_core_are_freed_by_the_cyclic_collector(
     0.18.1, ``zeiss_fake_microscope``'s included. ``UniMMCore.loadDevice`` tries the C++
     ``loadDevice`` first, which raises, and falls back to the Python device; the ten
     exceptions of a Zeiss ``.cfg`` keep their tracebacks, whose frames hold the core and,
-    by ``f_back``, the frame of ``Microscope.open`` and so the facade (Plan deviation on
-    #867). What a ``[fake_mtb]`` stand could add is a holder that outlives the cycle (a
+    by ``f_back``, the frame of ``Microscope.open`` and so the facade (FM-325; Plan
+    deviation on #867). What a ``[fake_mtb]`` stand could add is a holder that outlives the cycle (a
     module global, the MTB session, the stand-in's block), and that is what this finds.
     """
     if not mm_available:
