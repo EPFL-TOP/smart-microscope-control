@@ -21,7 +21,8 @@
   where each field's time goes in the scan, §31, for issue #778 (2026-12-04);
   the camera calibration that finds a field it can calibrate on, §32, for issue
   #774 (2026-12-04); the plate registered from the holder's estimate, the wells
-  chosen by smc, §33, for issue #775 (2026-12-04).
+  chosen by smc, §33, for issue #775 (2026-12-04); the gaps in what `plate-walls`
+  checks before the first move, §17.11, for issue #352 (2026-12-09).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 and M2, this document is the contract between issues
   that are built in parallel. Names, module paths and signatures below are
@@ -6384,7 +6385,9 @@ and nothing moved:
 3. The references: fewer than 2 (`give at least two wells in refs, each with
    the stage position where it was centred by eye`), more than 6, a well not
    on the plate (`<well> is not a well of the <plate> plate`), a well given
-   twice after `normalise_well`, or a coordinate beyond ±1 000 000 µm (FM-32).
+   twice after `normalise_well`, or a coordinate beyond ±1 000 000 µm (FM-32); since #352,
+   also two references that lie further apart or closer together than the plate's wells
+   can be (§17.11 D2).
 4. The calibration (`ctx.upstream("camera-calibration", CameraCalibration)`):
    its `objective` must equal the objective in place and its
    `image_shape_px` `camera.image_shape()`, with scan-plan's words for each
@@ -6404,15 +6407,20 @@ and nothing moved:
    `len(refs) × 4 × (len(walk_offsets_um(r, search_um, step)) + 1)`, above
    `MAX_FRAMES` is refused (`up to <n> frames: use a lower magnification or a
    smaller search_um`; FM-74).
-7. **The soft limits.** When `xy.limits_um()` is not `None`, every frame of
+7. **The soft limits.** (Since #352 the test is on the two ends of the search,
+   `r ± search_um`, which holds the walk's frames and the frame centred on the wall: §17.11
+   D1.) When `xy.limits_um()` is not `None`, every frame of
    every walk (the recorded centre plus `OUTWARD[side] × offset`) must lie
    within them (`low <= v <= high`, the layer's own test), else `<well>'s
    <side> wall would be looked for at (<x>, <y>) µm, outside the stage's soft
    limits`. With `None`, `assumed` gains `the stage reports no soft limits, so
    the frames' moves were not checked against any travel` (as §6.2's).
+8. **The frames' paths** (since #352, §17.11 D4): with `save_frames`, on Windows, the
+   longest path a write makes must be under `MAX_PATH`.
 
 Then `xy.wait()` (FM-85), the start position is read (for the warning
-below), and the clock starts.
+below), and the clock starts. A frame that is not finite is refused at the frame
+(§17.11 D3).
 
 **Each well, in the order given; each side, in `SIDES` order**:
 
@@ -7133,6 +7141,303 @@ residual 0.003 µm, `PlateResult.objective == "Objective-2"`, `walls.pixel_size_
 
 **Not verified (for the owner)**: real walls at the Ti2-E's 4×, with the condenser where the 10× leaves
 it (m5 §28.12 D35), and §17.9.6's dim inside at the 4×.
+
+### 17.11 The gaps in what is checked before the first move (#352)
+
+#328's adversarial review and #351's design review deferred four gaps in §17.4's checks before
+anything moves (steps 3 to 7) and in what the loop writes. None lets the stage past the layer's own
+guards. Each costs the operator a run, or gives a wrong diagnosis. #366 listed the first two as well;
+this section decides them, and #352 carries the build of all four. The loop is shared (§20.2, §27), so
+D1 and D3 hold for `objective-offsets` and the plate check too, and D4 is built for `plate-walls` only.
+
+#### 17.11.1 What was measured (2026-12-09, planning #352)
+
+On `main` `61344a8`, numpy 2.5.3, useq-schema 0.9.2, the demo devices and the fake core.
+
+- **The centred frame leaves the travel mid-run.** The layer's own limits on the demo stage
+  (`open_limited` of `tests/test_plate_walls_demo.py`: `x ≤ H12's recorded x + 3200 + 8 × 187.2 + 10`, the
+  walk's furthest frame plus 10 µm). H12 recorded 1 550 µm short of its centre, so that its +X wall lies
+  1 550 µm out, inside the search of 1 600 µm. The pre-check of §17.4 step 7 passes, the walk finds the wall,
+  and the move to the frame centred on it is refused by the layer: `H12's +X wall: the move to (103496.8,
+  -60912.9) µm was refused`, the stage left at (103 445.3, −60 912.9) µm and the run's work lost.
+- **A unit slip passes `_checked_refs`.** The 96-well plate, A1 and D7 recorded ten times too far
+  ((3 000, −2 000) and (543 036, −257 132) µm): both are inside the bound of ±1 000 000 µm, and with no soft
+  limits the stage made 17 moves and took 17 frames at A1 before "no wall found". Had A1's wall been
+  found, the next move was to D7. `WellRef` refuses a `nan` or an `inf` already (measured), so the pair
+  check below needs no finiteness test of its own.
+- **A frame with a pixel that is not a number.** `find_wall` returns `None` on one `nan` pixel of a
+  `float32` frame (the percentile is a `nan`, §17.8.2's first predicate `holds a value that is not a
+  number`). So the refusal of a frame at the nominal wall already says it, since #732. A later frame of the
+  walk that holds one is not told apart from a frame with no wall: the walk goes on, and the refusal at the
+  end names the first frame. A `+inf` or `-inf` pixel does not move the percentiles, and `find_wall` gives an
+  edge; a block of 5 % `+inf` raises a `RuntimeWarning` (an error in the tests, FM-131). With the wells
+  chosen by smc (§33) the loop passes such a well over for another, whatever the camera does. `np.isfinite(
+  frame).all()` costs 0.03 ms on a 1 200 × 1 200 `uint16` frame and 0.08 ms on a `float32` one.
+- **The pair of recorded centres, for a bound.** A distance between two wells does not depend on the
+  plate's rotation or mirror, so the bound needs neither `max_rotation_deg` nor the orientation. A well
+  centred by eye is inside the well, within its radius `r` of the centre; `search_um` is held to at most `r`
+  (FM-121). Two recorded centres then differ from the nominal distance by at most `2r`, and the plate's
+  own pitch by `SCALE_TOLERANCE` (2 %, §17.4's fit refuses beyond it) of the nominal distance. Over every
+  round plate of useq's registry (6-, 12-, 24-, 48- and 96-well, and the two Greiner 24-wells), the nearest
+  pair of wells is more than `2r + 2 %` apart, so a well recorded one pitch off is outside the bound on
+  every one (the pitch is 1.12 to 1.41 diameters); a distance of ten times the nominal one is outside it
+  and so is one a tenth of it, on every plate but the 6-well (its adjacent wells: the error is 35 208 µm and
+  the bound 2 × 17 400 + 0.02 × 39 120 = 35 582 µm, so a slip of a tenth in its nearest pair is not seen, and
+  one of a hundredth is).
+- **The soft-limit check on the Ti2-E.** The soft limits ±49 000 × ±29 000 µm and the holder
+  (400, −325) µm, for the 24-well and the 96-well plate, both orientations, the 1200 × 1200 frame at 1.124 µm
+  and the 384 × 512 one at 0.65 µm, the default search: the wells that pass the walk's offsets are the wells
+  that pass `r ± search` (8 of 24, 60 of 96): D1 refuses no well of the stand's own plates that the walk's
+  check kept.
+- **The runs of §17.3 step 4.1.** Two mutants on `main`: the runs of `below` at `plastic + INSIDE_LEVEL ×
+  (inside − plastic)` instead of `threshold` **survives** `test_plate_walls.py` and
+  `test_plate_walls_dim_inside.py` (the private-frame tests that would catch it are skipped in CI); the class
+  count (`dark = pixels < threshold`) at the split is killed by one test, the float frame whose two levels are
+  a rounding apart. The class count can differ from the midpoint's only on such a frame (the 2nd percentile
+  is under the split, so its dark class holds at least 2 % of the pixels whatever the frame). A prototype
+  frame tells the runs apart: 96 × 640 at 1.125 µm, the inside at 1 000 counts to column 299, then 30
+  columns at 145 (0.05 of the way), 30 at 370 (0.3), the plastic at 100 to the end. The midpoint's run
+  starts at the dip and `find_wall` puts the wall at column 299.5 (12 points); with the runs at the split
+  the dip is a run of 30 samples that reaches no end and is skipped, and the wall is at 359.5.
+- **The longest file a run writes.** The temporary file of `write_atomically` (`temporary_path`, 18 characters
+  more than the file's name) of `<well>_<side>_walk<k>.tif` for `k = KEPT_WALK_FRAMES` (`H12_+X_walk7.tif`),
+  which is longer than the found wall's `<well>_<side>.tif` and than `_seen`/`_lost`. A write that fails
+  today is a line in `assumed` that names the OS's error (`FileNotFoundError: ...`), whatever its cause.
+
+#### 17.11.2 D1 — the soft-limit check covers the search's two ends
+
+`check_soft_limits` (in `plate_walls/loop.py`, called by `plate-walls`, `objective-offsets` and the plate
+check) takes the search and not the walk's offsets:
+
+```python
+def check_soft_limits(
+    stage: str,
+    xy: XYStage,
+    refs: tuple[WellRef, ...],
+    *,
+    radius_um: float,
+    search_um: float,
+) -> list[str]: ...
+```
+
+For each ref, each side in `SIDES`, two points: the **far end** `recorded + OUTWARD[side] × wall_reach_um(
+radius_um, search_um)` (§33's function, so that the choice of the wells and this check read one number),
+and the **near end** `recorded + OUTWARD[side] × (radius_um − search_um)`. Each is tested by `within_limits`
+(the layer's own `low <= v <= high`). The first that fails, the far end first, is the refusal:
+
+```text
+<well>'s <side> wall would be looked for at (<x>, <y>) µm (the <far|near> end of its search of <s:g> µm, <d:.0f> µm out of the recorded centre), outside the stage's soft limits
+```
+
+The start and the end of the text are today's, so that the readers of the scan's suffix and of
+`endswith("outside the stage's soft limits")` hold. `+ 0.0` and `:.1f` for `x`, `y` as today. With no limits
+the result is `[NO_LIMITS_LINE]` as today.
+
+- **Why two ends cover everything.** The walk's offsets are `r` and `r ± k·s` for `k ≤ floor(search/step)`,
+  so they lie in `[r − search, r + search]`. The frame centred on the wall is at the wall's measured distance
+  `found`, with `|found − r| ≤ search`: the same interval. The soft limits are a box (a limit per axis), and a
+  segment is inside a box when both its ends are. The move to the last well's
+  fitted centre (§17.4, the end) is inside the diamond that the four far ends span when `search ≤ r`, which
+  `checked_search` holds.
+- **The cost is a refusal that the walk's check would have kept.** A well whose nominal wall is inside the
+  travel and whose search is not is now refused before anything moves, where it used to run until a wall was
+  found near the end of the search. The text names the search, and `search_um` is the remedy (as the plugin
+  page says). §33 D3 already chose the wells so: a candidate is a well whose whole reach is inside.
+- **Not chosen: clipping the search to the travel and saying so in `assumed`.** The operator would then
+  get "no wall found" for a wall that lies in the part of the search that was cut, which is a wrong diagnosis
+  again. Not chosen: checking the centred frame in the loop, before its move: the stage is then mid-run with
+  PFS off and the frames of the walk taken, which is the problem.
+- The three callers pass `radius_um` and `search_um` (the `distances` of `objective-offsets` and `offsets` of
+  the plate check are still built, for the walk). `plate_walls/choice.py`'s docstrings that say the choice is
+  "the soft-limit check of the walk itself" say `r + search` instead.
+
+#### 17.11.3 D2 — the recorded centres are checked against each other and the plate
+
+When `refs` are given (not when smc chooses the wells: nobody typed those), after step 3's per-well checks,
+before anything moves and before the calibration is read:
+
+```python
+@dataclass(frozen=True, slots=True)
+class PairMismatch:
+    well_a: str
+    well_b: str
+    recorded_um: float
+    nominal_um: float
+    bound_um: float
+
+
+def worst_pair_mismatch(
+    nominal_offsets_um: Mapping[str, tuple[float, float]],
+    refs: Sequence[WellRef],
+    *,
+    radius_um: float,
+    scale_tolerance: float,
+) -> PairMismatch | None: ...
+```
+
+in `plate_walls/algorithm.py` (pure). For every pair of refs `(i, j)`, `i < j` in the order given:
+`recorded = hypot` of the recorded positions' difference, `nominal` the same of `nominal_offsets_um` (the
+plugin gives `plate_registration.algorithm.nominal_offsets(plate)`; the well names are `normalise_well`'d),
+`bound = 2 × radius_um + scale_tolerance × nominal`, and the pair's excess `|recorded − nominal| − bound`. The
+result is the pair with the **largest positive** excess (the first of equal ones), `None` when no pair has a
+positive excess. The plugin passes `radius_um = well_size[0] × 500` and `scale_tolerance = SCALE_TOLERANCE`
+(`plate_registration.algorithm`, the bound that `calibrate` applies to the fitted centres). The refusal, a
+`PluginRunError`:
+
+```text
+<A> and <B> were recorded <recorded:.0f> µm apart and the <plate> plate's wells are <nominal:.0f> µm apart; a well centred by eye lies within <r:.0f> µm of its centre, so they may differ by <bound:.0f> µm at most: are the positions in µm, and is each recorded in the well it is named for?
+```
+
+- **Why a distance and not the vectors.** The plate's rotation (up to `max_rotation_deg`), its orientation
+  and a mirrored stage axis all leave a distance as it is, and the plate's A1 is unknown at this point. The
+  issue's "plus a few degrees of rotation" is for a comparison of vectors, which needs a fitted plate.
+- **Why `2r`.** It is the operator's own contract, "centred by eye in the well" (§17), and it needs no
+  search: one value for the page's captures and the CLI's `refs`. The walk brings back a ref off by up to
+  `search_um` (at most `r`, the default `r / 2`) along an axis (§17.4), so a ref that the walk can serve is
+  within `2r` of another in distance. Only two refs each off by about `√2 r`, in opposite directions along their
+  line, could pass the walk and fail the bound, and a well centred by eye while the operator watches Live is
+  not that far off.
+- **What it catches** (§17.11.1): a coordinate typed ten times too large or too small for one well or for all
+  of them, a position in mm, a well recorded in its neighbour (one pitch), the wrong plate type. **What it does
+  not**: every ref shifted by the same offset (the stage's origin, a plate put on the stage by hand), which
+  `max_residual_um` and the walk's "no wall found" still meet; a slip of a tenth in a 6-well plate's nearest
+  pair (§17.11.1). §17.4's bound of ±1 000 000 µm stays (FM-32); this check is the one that needs the plate.
+- No new parameter: nothing here is the operator's to tune, and a recorded position that fails is a wrong
+  recording.
+
+#### 17.11.4 D3 — a frame that is not finite ends the run and says the camera
+
+`_snap` (in `plate_walls/loop.py`, so for the three tools), after the shape check and before the Z read: a
+frame whose `dtype.kind` is `"f"` and that holds a pixel that is not finite is refused with a plain
+`PluginRunError` (never a `WellRefused`: it is the camera's, not the well's, so a tool that chooses its wells
+does not pass the well over):
+
+```text
+the camera's frame for <where> has <n> of <size> pixels that are not finite numbers (a <dtype> frame): give the camera a mode that returns numbers
+```
+
+`<where>` is `_snap`'s `where` (`H12's +X wall`), `<dtype>` is `frame.dtype` (`float32`). An integer frame is
+not tested. Nothing is written for it (as for a frame of another shape, §17.8.3), the stage is where the last
+move left it, and the callers' WARNING says where. `camera-calibration` asks for the same mode in nearly the
+same words (`the camera's frame has a value that is not finite; nothing was moved. Give the camera a mode that
+returns numbers`); this one cannot say "nothing was moved". `_look`'s `holds a value that is not a number`
+stays, for a caller of `find_wall` that does not go through the loop.
+
+#### 17.11.5 D4 — a run folder too long for Windows is refused before anything moves
+
+`plate-walls` with `save_frames` true, on Windows, checks the longest path it can write before the first
+move, as the scan does (FM-24, §8): in `plate_walls/loop.py`,
+
+```python
+def check_frame_paths(
+    stage: str, run_dir: Path, folder: str, wells: Iterable[str], remedy: str
+) -> None: ...
+```
+
+with module attributes `MAX_PATH: int = 260` and `ON_WINDOWS: bool = os.name == "nt"`, read at the call so
+that a test sets them (the pattern of `scan` and `cell-focus`: unifying the copies is not this issue).
+`folder` is the run-relative folder (`plate-walls/<token>`), `wells` the wells the run can write (`refs`' names,
+or the chosen candidates' names), `remedy` the sentence that ends the text. It resolves the longest path with
+`resolve_in_run(run_dir, f"{folder}/{name}")`, takes `len(str(temporary_path(path)))` and refuses when it is
+`>= MAX_PATH`:
+
+```text
+a frame's path would reach <n> characters while it is written, and Windows takes <MAX_PATH - 1> at most unless long paths are enabled (not assumed): move the run document to a shorter folder, or give save_frames=false, then run plate-walls again
+```
+
+- **The names come from one place.** The loop's file names become functions of `loop.py` (`found_name(well,
+  side)`, `walk_name(well, side, k)`, `seen_name(well, side)`, `lost_name(well, side)`), used by the writes
+  and by `frame_names(well)`, which lists all of them for `k` in `1..KEPT_WALK_FRAMES`; the check takes the
+  longest. The check and the write cannot differ (FM-24's rule for `temporary_path`).
+- The token is made before the check (`new_token()`, 12 characters, as it is now). A run folder that cannot
+  be resolved (`resolve_in_run`'s `ValueError`, or its `OSError` cause) is `the run folder cannot be read (<the
+  OS's words>): check the disk or the network share, then run plate-walls again`, raised outside the handler
+  (FM-98), as `cell-focus`'s `_resolve` does.
+- **Not chosen: running without the frames and saying so.** A refusal that has no frame cannot be diagnosed
+  afterwards (§17.8, FM-222), and the scan that follows would be refused on the same run document.
+- **Out of scope:** `objective-offsets` and the plate check save under their own folders and have the same
+  gap. They call the same function with their folder (an issue of its own, opened with this plan).
+
+#### 17.11.6 D5 — what a pull request that touches the walls' detector must keep
+
+§17.9.2 fixes the runs and the class count at the midpoint and the ratio's split at `INSIDE_LEVEL`. The
+class count is pinned (§17.11.1). The runs are not, so the build adds the test below and a failure-modes entry
+(*a statistic over a subset that a derived threshold defines can be empty*: `_look` took the mean of the pixels
+under `low + 0.2 × (high − low)`, which holds none on a float frame whose two levels are a rounding apart, and
+`nan > MAX_DARK_RATIO` is False; #837's report).
+
+#### 17.11.7 Tests
+
+All expected values are written from the plate's geometry and from the arithmetic here, never from a result
+(FM-124). A test value is never the bound it is compared with: it lies on each side of it.
+
+- `tests/test_plate_walls_demo.py` (edit):
+  - D1: `test_a_wall_found_at_the_end_of_the_search_is_refused_before_anything_moves_when_its_frame_would_leave_the_travel`
+    (§17.11.1's run on `open_limited`: 0 snaps, the stage at its start, the reason of D1 with `the far end of
+    its search of 1600 µm, 4800 µm out`; on `main` the run is refused mid-run by the layer). Edited: the four
+    tests that read the soft-limit text (`test_a_walk_outside_the_soft_limits_is_refused_before_anything_moves`,
+    the parametrized `test_a_walk_that_leaves_the_travel_on_any_axis_is_refused_before_anything_moves`,
+    `test_a_frame_exactly_on_a_limit_is_inside_it_and_a_run_with_limits_says_nothing_of_none` with `d = r +
+    search`, `test_the_soft_limits_of_the_layer_refuse_a_move_and_name_it`). New:
+    `test_a_recorded_centre_outside_the_travel_is_refused_at_the_near_end_of_the_search` (the lower limit of x
+    at A1's recorded x plus 3 200 µm, between its +X wall's near end at 1 600 and far end at 4 800: A1 is the
+    first ref and +X the first side, and the near end names it).
+  - D2: `test_references_recorded_ten_times_too_far_are_refused_before_anything_moves` (A1 and D7 as in
+    §17.11.1: no move, no snap, both wells and both distances in the text),
+    `test_a_well_recorded_in_the_wrong_well_is_refused_before_anything_moves` (D7's position given as H12's).
+    No test of a ref that must pass: the registrations of the module and of the others that give `refs` (638
+    passed, one changed, with D2 built as a prototype) pass it, 4.5 mm off in
+    `test_a_side_with_no_wall_keeps_the_nearest_frames_of_its_walk` included.
+  - D3: `test_a_frame_with_a_pixel_that_is_not_finite_ends_the_run_and_names_the_camera`, parametrized over
+    `nan`, `inf`, `-inf` and over the nominal frame, a later walk frame and the centred frame (through
+    `_Camera(spoil=...)`, a `float32` frame); the text whole, the stage where it was left (the WARNING of
+    §17.4), nothing written; on `main` the walk goes on.
+  - D4: `test_a_run_folder_too_long_for_windows_is_refused_before_any_move`,
+    `test_a_frame_path_one_character_under_the_limit_is_written`,
+    `test_a_long_path_is_not_refused_off_windows`, `test_a_long_path_is_not_refused_without_save_frames`,
+    `test_the_longest_name_of_the_run_is_the_one_checked` (a limit one over the found frame's name refuses: it
+    is the seventh walk frame's), `test_every_file_a_run_writes_is_a_name_the_check_knows` (a registration
+    and a side with no wall, every file in `plate-walls/<token>/` is in `frame_names(well)`).
+- `tests/test_plate_walls_auto_demo.py` (edit): `test_a_frame_that_is_not_finite_is_not_a_reason_to_pass_a_well_over`
+  (§33 mode: the run ends with D3's text, no `WellRefused`, the next candidate is not tried).
+- `tests/test_objective_offsets_demo.py` (edit): D1's far end in the walk's refusal, and D3's refusal (the
+  shared loop). `tests/test_plate_check_demo.py` (edit):
+  `test_the_far_end_of_the_checks_search_is_what_the_soft_limits_are_checked_against` (limits between the
+  walk's furthest frame and `r + 1000`): D1 has a test per caller, each with its own search. Measured with D1
+  and then D2 built as a prototype: the existing tests
+  of `objective-offsets`, the plate check, the scan's plate check (its `H12's` still begins the text), the
+  chosen wells and the recipe pass unchanged. The ones that change are `test_plate_walls_demo.py`'s: the four
+  soft-limit tests above (six cases) and, for D2, `test_the_soft_limits_of_the_layer_refuse_a_move_and_name_it`:
+  it records A2 100 µm from A1, where the plate's pitch is 9 000 µm, and D2 refuses that first. Its A2 goes to
+  (9 000, 0) µm, and its expected text is D1's.
+- `tests/unit/test_plate_walls.py` (edit): `worst_pair_mismatch` on `nominal_offsets` of each round plate:
+  `test_wells_centred_inside_their_wells_agree_with_the_plate` (errors of one radius in opposite directions),
+  `test_a_distance_ten_times_the_nominal_one_is_a_mismatch_that_names_the_pair`,
+  `test_a_well_recorded_one_pitch_off_is_a_mismatch_on_every_round_plate` (parametrized over the plates),
+  `test_the_distances_do_not_depend_on_the_plates_rotation_or_mirror` (10° and 170°, mirrored: `None`),
+  `test_the_bound_is_two_radii_plus_the_scale_tolerance` (a pair 50 µm inside and 50 µm outside),
+  `test_the_pair_with_the_largest_excess_is_named_and_a_tie_goes_to_the_first`,
+  `test_the_frame_names_of_a_well_are_found_walk_seen_and_lost`.
+- `tests/unit/test_plate_walls_dim_inside.py` (edit): `test_the_runs_stay_at_the_midpoint_and_not_at_the_inside_level`
+  (§17.11.1's frame: the edge's median column within 1 px of 299.5, 12 points). The develop session runs
+  `scripts/dev/mutant.py` with the runs at the split (`below = lines < (plastic + INSIDE_LEVEL × (inside −
+  plastic))`): killed by this test and by no other non-skipped test of the module before it.
+
+**Failure modes**: FM-24 (the longest path, checked on the file `write_atomically` makes first), FM-30, FM-32
+(the bound of ±1 000 000 µm gains the check of the recorded positions against each other), FM-64 (a halt and
+a stop pass `_snap` unchanged), FM-73, FM-74 (at most 15 pairs, one `isfinite` per frame), FM-88, FM-98,
+FM-121, FM-124, FM-131, FM-142, FM-222 (the refusal that is decided on a frame says what it counted).
+
+#### 17.11.8 Not verified (for the owner)
+
+- At the Ti2-E: a registration with `refs` of two wells whose typed positions are ten times too large (the
+  refusal and nothing moved), and the same wells typed right. A real camera in a float mode does not exist
+  on the Ti2-E (the Prime 95B is 16-bit): D3 is a guard.
+- On a Windows PC with a long run folder (more than 240 characters): D4's refusal, and the scan's that
+  follows it on the same folder. The tests set `ON_WINDOWS` and `MAX_PATH`; the real limit depends on the
+  PC's long-path setting, which is not assumed.
+- D1 on a stand other than the Ti2-E: the Zeiss profile's soft limits have not been run through §17.11.1's
+  comparison.
 
 ## 18. The plate in another objective's frame (#340)
 
