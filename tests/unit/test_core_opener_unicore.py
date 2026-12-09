@@ -122,7 +122,10 @@ _MTB = "smc.hardware.backends.zeiss_mtb.devices"
         (b"#py pyDevice,Sh,smc.hardware.backends.zeiss_mtb_other,Sh\n", False),
         # The marker must start the line, and the line must declare a device.
         (f"# a note: #py pyDevice,Focus,{_MTB},MTBFocus\n".encode(), False),
-        (f"#py Property,Core,Focus,{_MTB}\n".encode(), False),
+        # The module in the third field of a line that is no device: the kind decides.
+        (f"#py Property,Core,{_MTB},x\n".encode(), False),
+        # A device line cut short: the class is missing.
+        (f"#py pyDevice,Focus,{_MTB}\n".encode(), False),
         (b"Device,Camera,DemoCamera,DCam\n", False),
         # A .cfg saved in cp1252 (a micro sign is 0xB5): bytes UTF-8 refuses (FM-05).
         (b"# 10\xb5m\r\n#py pyDevice,Focus," + _MTB.encode() + b",MTBFocus\r\n", True),
@@ -135,6 +138,7 @@ _MTB = "smc.hardware.backends.zeiss_mtb.devices"
         "lookalike-module",
         "mention-in-a-comment",
         "property-line",
+        "device-line-cut-short",
         "c++-device",
         "cp1252",
     ],
@@ -246,10 +250,19 @@ def test_a_failed_load_of_the_demo_configuration_closes_the_core_it_built(
     import smc.hardware.core as core_module
 
     core = _CoreThatCannotLoad()
+    closed: list[object] = []
+    real_close = core_module.close_core
+
+    def spy_close(released: CMMCorePlus) -> None:
+        closed.append(released)
+        real_close(released)
+
     monkeypatch.setattr(core_module, "_new_core", lambda *a, **k: (core, ""))
     monkeypatch.setattr(core_module, "find_install", lambda: Path("/an/install"))
+    monkeypatch.setattr(core_module, "close_core", spy_close)
 
     with pytest.raises(CoreError, match="could not load the demo configuration"):
         open_core(None)
 
+    assert closed == [core]
     assert core.unloaded == 1

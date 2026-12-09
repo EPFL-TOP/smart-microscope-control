@@ -1817,17 +1817,22 @@ Rules:
    open, or beside a test's `use_api_factory` block or a Zeiss login, is
    refused by `Microscope.open` with a `CoreError` that names the stand that
    holds the session (the profile's name, kept as text in a module variable
-   of `microscope.py`, never the facade), before anything is loaded, and the
-   first stand is untouched; `use_api_factory`'s own `MTBSessionError` is its
-   cause. (`smc` prints a `CoreError` as one line; a bare `MTBSessionError`
-   read "unexpected ... file an issue".) A fake whose facade is never closed
-   holds the session until the process ends, so `Microscope.open` of a profile
-   that names an MTB (`[zeiss] mtb_api_dll` or `mtb_runtime_config` set, or a
-   `.cfg` with a `#py pyDevice` line of the `smc.hardware.backends.zeiss_mtb`
-   package) while a `[fake_mtb]` stand is open is refused the same way, naming
-   it, before `_hand_over_mtb_settings`: its Python devices would log in to the
-   fake. A test's own block is not a held stand: it still serves such a
-   profile, as `zeiss_fake_microscope` does (#902).
+   of `microscope.py` beside a weak reference to the block's stack, never the
+   facade), before anything is loaded, and the first stand is untouched;
+   `use_api_factory`'s own `MTBSessionError` is its cause. (`smc` prints a
+   `CoreError` as one line; a bare `MTBSessionError` read "unexpected ... file
+   an issue".) A fake whose facade is never closed holds the session as long as
+   the facade lives (a facade dropped without `close()` releases it when the
+   collector frees its stack, and the holder with it, measured), so
+   `Microscope.open` of a profile that names an MTB (`[zeiss] mtb_api_dll` or
+   `mtb_runtime_config` set, or a `.cfg` with a `#py pyDevice` line of the
+   `smc.hardware.backends.zeiss_mtb` package) while a `[fake_mtb]` stand is
+   open is refused the same way, naming it, before `_hand_over_mtb_settings`:
+   its Python devices would log in to the fake. A `.cfg` that is missing is
+   left to `open_core`'s own message; one that exists and cannot be read at
+   that moment is refused too, since `open_core` could read it a moment later.
+   A test's own block is not a held stand: it still serves such a profile, as
+   `zeiss_fake_microscope` does (#902).
    `use_api_factory`'s exit gives the DLL and runtime state back as it found it
    (m4 §6), so a `[fake_mtb]` stand's close does not erase what a failed real
    login set (FM-315).

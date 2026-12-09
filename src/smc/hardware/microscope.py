@@ -201,11 +201,26 @@ def _note_still_moving(exc: BaseException | None, tracked: tuple[str, ...]) -> N
 #: from ``sys.modules`` without importing it.
 _MTB_SESSION = "smc.hardware.backends.zeiss_mtb.session"
 
-#: The name of the stand whose ``[fake_mtb]`` block holds the process's MTB
-#: session, ``None`` while none does (#902). Text and never the facade, so that
-#: it holds nothing alive (FM-92): it says *who* holds the session when a second
-#: open is refused, and tells a held fake from a real login or a test's block.
-_stand_in_holder: str | None = None
+#: The stand whose ``[fake_mtb]`` block holds the process's MTB session, ``None``
+#: while none does (#902): its name, and a weak reference to the block's stack.
+#: The name says *who* holds the session when an open is refused, and tells a held
+#: fake from a real login or a test's block; the weak reference ties "held" to the
+#: block itself, since a facade dropped without ``close()`` releases the session
+#: when the collector frees its stack (measured) and no flag set by ``close()``
+#: would be cleared then. It holds nothing alive (FM-92). Read through
+#: ``_held_by``; set and cleared under ``_stand_in_lock``, so that the late clear
+#: of one stand's close cannot erase the holder of the stand opened since.
+_stand_in_holder: tuple[str, weakref.ReferenceType[ExitStack]] | None = None
+_stand_in_lock = threading.Lock()
+
+
+def _held_by() -> str | None:
+    """The name of the stand whose ``[fake_mtb]`` block holds the MTB session now, else ``None``."""
+    holder = _stand_in_holder
+    if holder is None:
+        return None
+    name, stack = holder
+    return name if stack() is not None else None
 
 
 def _hand_over_mtb_settings(profile: Profile) -> None:
@@ -246,9 +261,10 @@ def _refuse_a_fake_served_as_a_real_mtb(profile: Profile) -> None:
     Raises:
         CoreError: A ``[fake_mtb]`` stand is open and this profile names an MTB.
     """
-    holder = _stand_in_holder
+    holder = _held_by()
     if holder is None or profile.fake_mtb is not None:
         return
+    name = profile.microscope.name
     zeiss = profile.zeiss
     names_an_mtb = bool(zeiss.mtb_api_dll or zeiss.mtb_runtime_config)
     if not names_an_mtb:
@@ -256,15 +272,25 @@ def _refuse_a_fake_served_as_a_real_mtb(profile: Profile) -> None:
         if config is not None:
             try:
                 names_an_mtb = declares_mtb_devices(config)
-            except OSError:
-                # An unreadable .cfg is `open_core`'s to report, with its own message.
+            except FileNotFoundError:
+                # `open_core` reports "configuration not found", and nothing can be served.
                 return
+            except OSError as exc:
+                # A .cfg that exists and cannot be read now (a scanner or a sync client holds
+                # it for a moment) must not pass the guard: `open_core` may read it a moment
+                # later and serve the fake to a stand that names an MTB.
+                raise CoreError(
+                    f"{name}: cannot open: {config} cannot be read to tell whether it "
+                    f"names an MTB ({exc}), and the fake MTB of the stand {holder!r}, "
+                    f"which is open, holds this process's MTB session. Close {holder!r} "
+                    f"first, or try again"
+                ) from exc
     if names_an_mtb:
         raise CoreError(
-            f"{profile.microscope.name}: cannot open: this profile names an MTB, and "
-            f"the fake MTB of the stand {holder!r}, which is open, holds this "
-            f"process's MTB session: the fake would be served as this stand's MTB. "
-            f"Close {holder!r} first, or open this stand in another process"
+            f"{name}: cannot open: this profile names an MTB, and the fake MTB of "
+            f"the stand {holder!r}, which is open, holds this process's MTB "
+            f"session: the fake would be served as this stand's MTB. Close "
+            f"{holder!r} first, or open this stand in another process"
         )
 
 
@@ -296,7 +322,7 @@ def _enter_stand_in(profile: Profile) -> ExitStack | None:
     except MTBSessionError as exc:
         # `smc` prints a HardwareError as its own line; a bare MTBSessionError read
         # "unexpected ... file an issue" (#902). The original is the cause.
-        holder = _stand_in_holder
+        holder = _held_by()
         if holder is not None:
             who = (
                 f"the stand {holder!r} is open and holds this process's one MTB "
@@ -311,7 +337,8 @@ def _enter_stand_in(profile: Profile) -> ExitStack | None:
                 "another process"
             )
         raise CoreError(f"{name}: cannot open: {who}") from exc
-    _stand_in_holder = name
+    with _stand_in_lock:
+        _stand_in_holder = (name, weakref.ref(stack))
     return stack
 
 
@@ -321,7 +348,8 @@ def _leave_stand_in(stack: ExitStack, name: str) -> None:
     Text, never the error: its traceback would hold what the frames hold, the
     core and the facade included (FM-92, FM-98). A ``KeyboardInterrupt`` is not
     caught: the operator's second Ctrl-C ends the close. The block's exit
-    forgets the session whatever it raises, so the holder is forgotten with it.
+    forgets the session whatever it raises, so the holder is forgotten with it,
+    unless a stand opened since has taken the name over (it is this stack's only).
     """
     global _stand_in_holder
     try:
@@ -334,7 +362,10 @@ def _leave_stand_in(stack: ExitStack, name: str) -> None:
             repr(exc),
         )
     finally:
-        _stand_in_holder = None
+        with _stand_in_lock:
+            holder = _stand_in_holder
+            if holder is not None and holder[1]() is stack:
+                _stand_in_holder = None
 
 
 @dataclass
