@@ -1795,6 +1795,10 @@ class PlatePage:
         """Why the light cannot be switched on from the page, or ``None`` (``StandSession.light_lacks``)."""
         return self._session.light_lacks()
 
+    def autofocus_engage_lacks(self) -> str | None:
+        """Why the autofocus cannot be switched on from the page, or ``None`` (``StandSession.autofocus_engage_lacks``, m4 §11.9)."""
+        return self._session.autofocus_engage_lacks()
+
     def jog_limits_um(self) -> tuple[float, float]:
         """The profile's XY and Z jog limits, in µm (``StandSession.jog_limits_um``)."""
         return self._session.jog_limits_um()

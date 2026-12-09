@@ -767,7 +767,9 @@ class StandStatus:
     autofocus reads locked, from the same read as ``autofocus``: ``None`` with the stand closed,
     without an autofocus, when a read it needs failed and while the autofocus is on and not
     locked (PFS searching: the scan refuses it, so no note advises a lock then), ``False`` for
-    off only (m5 §20 D1, as amended by the owner's decision on #546). A decision (a note that
+    off only (m5 §20 D1, as amended by the owner's decision on #546). It is ``None`` too for an
+    autofocus that cannot engage (DF2 holds focus one shot at a time: there is no lock to keep
+    or to take again, so no note speaks of one, m4 §11.9). A decision (a note that
     says how to lock again) reads it and never the words of ``autofocus`` (FM-155).
     ``auto_shutter`` is whether the core opens the shutter around each exposure, read in the same
     pass as ``light_on`` **only when the light reads off** (``None`` otherwise, and with no shutter
@@ -3850,6 +3852,10 @@ class StandSession:
     def autofocus(self, on: bool) -> None:
         """``smc autofocus engage`` or ``disengage``; switching off runs while halted.
 
+        An engage is held back by ``autofocus_engage_lacks()``: a disabled button
+        is a courtesy (FM-169), and this is the guard that a click that gets
+        through meets.
+
         Raises:
             RuntimeError: As ``jog_xy``.
         """
@@ -3858,6 +3864,7 @@ class StandSession:
                 "autofocus engage",
                 Autofocus,
                 lambda: drive.engage_autofocus(self._stand()),
+                lacks=self.autofocus_engage_lacks,
             )
         else:
             self._drive(
@@ -3866,6 +3873,23 @@ class StandSession:
                 lambda: drive.disengage_autofocus(self._stand()),
                 switch_off=True,
             )
+
+    def autofocus_engage_lacks(self) -> str | None:
+        """Why the page cannot switch the autofocus on, or ``None``: ``drive.ONE_SHOT_AUTOFOCUS`` for one that holds focus one shot at a time.
+
+        ``None`` with the stand closed or with no autofocus too: ``lacks(Autofocus)``
+        says those, and the bench reads it first. ``can_engage()`` is a constant of
+        the autofocus (m4 §11.9 D1), so this takes no lock, reads no device and
+        keeps no facade; it is read inside ``reading()`` so that a Disconnect that
+        dropped the stand waits for it (FM-92). The bench asks every tick.
+        """
+        with self.reading() as microscope:
+            if microscope is None:
+                return None
+            autofocus = microscope.get(Autofocus)
+            if autofocus is None or autofocus.can_engage():
+                return None
+            return drive.ONE_SHOT_AUTOFOCUS
 
     def light(self, on: bool) -> None:
         """``smc light on`` or ``off``; on is held back by ``light_lacks()``, off never is.
@@ -4271,8 +4295,20 @@ class StandSession:
                 # an autofocus that is on and not locked (PFS searching): no note may
                 # advise a lock then, the scan refuses it and the engage is refused
                 # at an offset not seen locked (FM-252).
+                #
+                # An autofocus that cannot engage (DF2: one shot at a time, m4 §11.9)
+                # holds no lock: its periodic mode reads as engaged and locked while
+                # another program's is on, and a note that said "lock it again" would
+                # advise what the engage refuses. ``can_engage()`` reads no device.
                 autofocus_locked: bool | None = None
-                if microscope.has(Autofocus) and autofocus_known(state):
+                holder = (
+                    microscope.get(Autofocus) if microscope.has(Autofocus) else None
+                )
+                if (
+                    holder is not None
+                    and holder.can_engage()
+                    and autofocus_known(state)
+                ):
                     if not state.autofocus_engaged:
                         autofocus_locked = False
                     elif state.autofocus_locked:

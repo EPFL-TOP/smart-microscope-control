@@ -636,6 +636,25 @@ def test_autofocus_get_of_an_unknown_state_exits_1_with_the_clause_after_the_cau
 
 @pytest.mark.demo
 @pytest.mark.usefixtures("demo")
+@pytest.mark.parametrize("dry", [[], ["--dry-run"]], ids=["real", "dry-run"])
+def test_autofocus_engage_on_demo_zeiss_says_what_to_use_instead(
+    dry: list[str],
+) -> None:
+    # m4 §11.9 D3: DF2 holds focus one shot at a time, so there is nothing to switch
+    # on; the command says so, sends nothing and names the way out (exit 1).
+    profile = Path(__file__).resolve().parents[1] / "profiles" / "demo-zeiss.toml"
+
+    result = runner.invoke(app, ["autofocus", "engage", "-p", str(profile), *dry])
+
+    assert result.exit_code == 1, result.output
+    last = " ".join(result.output.splitlines()[-1].split())
+    assert last == f"✗ {drive.ENGAGE_ONE_SHOT}"
+    for words in ("one shot at a time", "nothing was sent", "smc z move"):
+        assert words in result.output
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
 @pytest.mark.parametrize(
     ("given", "text"),
     [

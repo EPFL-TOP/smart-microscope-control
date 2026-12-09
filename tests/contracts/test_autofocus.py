@@ -124,11 +124,18 @@ def test_an_autofocus_holds_focus_one_way_or_the_other(
     # m4 §11.7: each way may be unsupported, never both. Without this case a
     # stand that skipped every case of both would pass with an autofocus that
     # holds focus no way at all.
+    # m4 §11.9 D1: ``can_engage()`` is what a tool reads instead of calling
+    # ``engage()``, which drives Z on PFS, so it must say what ``engage()`` does.
     try:
         locked = _engage(autofocus, backend)
     except AutofocusUnsupportedError:
-        pass
+        assert not autofocus.can_engage(), (
+            "engage() is unsupported and can_engage() says it can"
+        )
     else:
+        assert autofocus.can_engage(), (
+            "engage() was accepted and can_engage() says it cannot"
+        )
         if not locked and backend == "hardware":
             pytest.skip("no lock on this sample: focus on it by eye, then run again")
         assert locked, "no lock, on a backend that locks at once"

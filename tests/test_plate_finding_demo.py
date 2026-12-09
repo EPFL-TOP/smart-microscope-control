@@ -210,11 +210,18 @@ class _Stage:
 
 
 class _Autofocus:
-    """An autofocus that records every call; the survey may read it and may only switch it off."""
+    """An autofocus that records every call; the survey may read it and may only switch it off.
 
-    def __init__(self, *, engaged: bool) -> None:
+    With ``can_engage=False`` it is one that holds focus one shot at a time (DF2).
+    """
+
+    def __init__(self, *, engaged: bool, can_engage: bool = True) -> None:
         self.engaged = engaged
+        self._can_engage = can_engage
         self.calls: list[str] = []
+
+    def can_engage(self) -> bool:
+        return self._can_engage
 
     def is_engaged(self) -> bool:
         self.calls.append("is_engaged")
@@ -791,6 +798,37 @@ def test_a_stand_without_an_autofocus_says_nothing_about_it(
         )
     finally:
         microscope.close()
+
+
+@pytest.mark.parametrize(
+    ("engaged", "calls"),
+    [
+        (False, ["is_engaged"]),
+        (True, ["is_engaged", "disengage"]),
+    ],
+    ids=["off", "periodic-mode-on"],
+)
+def test_an_autofocus_that_cannot_engage_says_nothing_about_it(
+    fake_microscope: Microscope,
+    tmp_path: Path,
+    engaged: bool,
+    calls: list[str],
+) -> None:
+    """DF2 holds focus one shot at a time: there is no lock to take before the scan, so no line advises one (m4 §11.9, #583).
+
+    A periodic mode another program switched on is still switched off before the
+    stage moves, as a lock is (D2); what is said at the end is nothing, and it is
+    not read: the autofocus is read once, for the switch-off.
+    """
+    spy = _Autofocus(engaged=engaged, can_engage=False)
+    fake_microscope.override(Autofocus, spy)
+    _on_fake(fake_microscope, _plate_at())
+
+    record = _run(fake_microscope, tmp_path, plates=["12-well"])
+
+    assert _result(record).assumed == (NO_LIMITS_LINE, ORIENTATION_LINE)
+    assert spy.calls == calls
+    assert spy.engaged is False
 
 
 def test_an_autofocus_engaged_again_before_the_end_is_not_reported_off(

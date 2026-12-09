@@ -21,6 +21,17 @@ was made for. It does not read the wells or the plate again.
   locked when the scan starts, and a scan with it on but not locked is refused:
   engaging it drives Z to the plane of whatever offset is stored, and only a lock you
   took on this sample shows that offset is yours (#205).
+- **An autofocus that holds focus one shot at a time** (Definite Focus 2 on the Zeiss
+  Observer 7: `Autofocus.can_engage()` is `False`) never locks, so the scan does not use
+  it: every frame reads `focus="none"` and `pfs_offset=None`, as on a stand with no
+  autofocus, and nothing else of the scan changes. `autofocus=required` is refused before
+  anything moves (`autofocus=required, and this stand's autofocus holds focus one shot at
+  a time: it never locks …: run with autofocus=if-engaged or autofocus=off`). A periodic
+  mode that another program switched on is refused too, whatever `autofocus` says, since it
+  would run over every well's wall (`the autofocus is on (a periodic mode that another
+  program switched on): …: switch it off with smc autofocus disengage, then run the scan
+  again`); a state that cannot be read is refused as unknown. Both are read-only, so a dry
+  run and a resume meet them.
 - **The disk has room** for every frame left, plus a tenth.
 
 ## Running it

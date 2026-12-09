@@ -1951,12 +1951,35 @@ def _check_autofocus(
     stored, and only a lock on this sample shows that offset is the
     operator's (#205).
 
+    An autofocus that cannot engage (``can_engage()`` ``False``: DF2 holds focus
+    one shot at a time) is none for the scan, which never uses it: ``(None,
+    False)``, so the frames read ``focus="none"`` and ``pfs_offset=None``.
+    ``required`` is refused (no lock can come), and any mode is refused while the
+    periodic mode that another program switched on reads on, or cannot be read.
+    Both are read-only, so a dry run and a resume make them too (m4 §11.9 D3).
+
     Raises:
         PluginRunError: ``off`` and the autofocus is on or cannot be read; or
-            ``required`` and it is not locked; or on and not locked.
+            ``required`` and it is not locked; or on and not locked; or the
+            autofocus cannot engage and ``required`` was asked, or its periodic
+            mode is on or cannot be read.
         MicroscopeHaltedError, MotionStoppedError: Passed (FM-64).
     """
     af = microscope.get(Autofocus)
+    if af is not None and not af.can_engage():
+        # DF2 holds focus one shot at a time: it never locks, so the scan neither
+        # uses it nor records it (``focus="none"``, m4 §11.9 D3). ``required`` is
+        # refused, since no lock can come; only a periodic mode that another
+        # program switched on matters, and it is refused whatever was asked.
+        if params.autofocus == "required":
+            raise PluginRunError(
+                _NAME,
+                "autofocus=required, and this stand's autofocus holds focus one "
+                "shot at a time: it never locks, so the scan cannot be made to wait "
+                "for one: run with autofocus=if-engaged or autofocus=off",
+            )
+        _refuse_periodic_mode_on(af)
+        return None, False
     if params.autofocus == "off":
         if af is not None:
             _refuse_autofocus_on(af)
@@ -1977,6 +2000,45 @@ def _check_autofocus(
             "it off and run with autofocus=off",
         )
     return af, locked
+
+
+def _refuse_periodic_mode_on(af: Autofocus) -> None:
+    """Refuse a scan while the periodic mode of an autofocus that cannot engage is on or cannot be read (m4 §11.9 D3).
+
+    ``is_engaged()`` of DF2 reads its periodic mode, which smc never switches on:
+    one that reads on is another program's, and the scan neither takes it for a
+    lock nor switches it off for the operator, so it would run over every well's
+    wall (the same refusal as ``autofocus=off``'s, for ``if-engaged`` too). A read
+    that fails counts as on (FM-19), said as unknown, never as on.
+
+    Raises:
+        PluginRunError: It reads on, or the read raised. Raised outside the
+            handler, with the error's text only (FM-98).
+        MicroscopeHaltedError, MotionStoppedError: Passed (FM-64).
+    """
+    cause: str | None = None
+    on = False
+    try:
+        on = af.is_engaged()
+    except (MicroscopeHaltedError, MotionStoppedError):
+        raise
+    except HardwareError as exc:
+        cause = _one_line(exc)
+    if cause is not None:
+        raise PluginRunError(
+            _NAME,
+            f"whether the autofocus is on could not be read ({cause}): its periodic "
+            "mode may be on, which another program switched on, and the scan cannot "
+            "tell: switch it off with smc autofocus disengage, then run the scan again",
+        )
+    if on:
+        raise PluginRunError(
+            _NAME,
+            "the autofocus is on (a periodic mode that another program switched on): "
+            "this stand's autofocus holds focus one shot at a time and the scan never "
+            "uses it, but the mode would keep correcting focus over every well's "
+            "wall: switch it off with smc autofocus disengage, then run the scan again",
+        )
 
 
 def _refuse_autofocus_on(af: Autofocus) -> None:

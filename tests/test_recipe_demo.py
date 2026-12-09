@@ -144,7 +144,7 @@ class Walk:
         """What the outcome of the click that stops at the map says: the step, the action, the error."""
         return (
             f"stopped at The focus map at {self.map_objective}: autofocus engage: "
-            "AutofocusUnsupportedError"
+            "AutofocusUnsupportedError: the autofocus holds focus one shot at a time"
         )
 
 
@@ -345,11 +345,12 @@ WALKS = [
         marks=pytest.mark.xfail(
             strict=True,
             raises=WalkStopped,
-            reason="#583, #861: the walk stops at the step map (the focus map at the 10x): "
-            "AutofocusUnsupportedError: autofocus DefiniteFocus: engage() is not supported: "
-            "it holds focus one shot at a time. The recipe has the operator lock the autofocus "
-            "by hand and engages it for the map's scan, and Definite Focus 2 never engages "
-            "(m4 section 11.7); the Zeiss's own recipe is #861's",
+            reason="#868, #861: the walk stops at the step map (the focus map at the 10x): "
+            "autofocus engage: AutofocusUnsupportedError: the autofocus holds focus one shot "
+            "at a time, so there is nothing to switch on. The recipe has the operator lock "
+            "the autofocus by hand and engages it for the map's scan, and Definite Focus 2 "
+            "never engages (m4 sections 11.7 and 11.9); refusing the recipe on such a stand "
+            "before its first step is #868's, and the Zeiss's own recipe is #861's",
         ),
     ),
 ]
@@ -720,6 +721,9 @@ class _RefusesUntilLocked:
                 "objective, and none was"
             )
         return self._inner.engage(timeout_s)
+
+    def can_engage(self) -> bool:
+        return self._inner.can_engage()
 
     def is_engaged(self) -> bool:
         return self._inner.is_engaged()

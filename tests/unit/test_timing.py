@@ -330,7 +330,7 @@ def test_a_budget_is_frozen() -> None:
 
 def test_describe_names_a_missing_refocus_and_a_missing_switch() -> None:
     lines = describe_timings(fixed(refocus_ms=None, channel_switch_ms=None))
-    assert "refocus      not applicable: no autofocus" in lines
+    assert "refocus      not applicable: no autofocus that holds a lock" in lines
     assert "channel swap not measured" in lines
 
 

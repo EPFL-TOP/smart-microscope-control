@@ -1230,6 +1230,56 @@ def test_a_stand_without_autofocus_has_no_refocus(
     assert [p.total for p in seen] == [3, 3, 3]
 
 
+def test_an_autofocus_that_cannot_engage_has_no_refocus_and_no_reason_of_one(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    """DF2 holds focus one shot at a time: no lock is timed, none is assumed, and no line speaks of one (m4 §11.9, #583)."""
+    af = RecordingAutofocus(engaged=False, can_engage=False)
+    fake_microscope.override(Autofocus, af)
+    seen: list[Progress] = []
+
+    result = _result(
+        _run(
+            fake_microscope,
+            tmp_path,
+            on_progress=seen.append,
+            repeats=1,
+            distances_um=SHORT,
+        )
+    )
+
+    assert result.refocus_ms is None
+    # "engaging drives Z" and "refocus 400 ms is assumed" were the lock's lines.
+    assert not any(
+        word in line for line in result.assumed for word in ("refocus", "engag")
+    )
+    assert [p.total for p in seen] == [3, 3, 3]
+    # The lock section was not entered: nothing was engaged, nothing read as a lock.
+    assert "engage" not in af.calls
+    assert "is_locked" not in af.calls
+    assert "refocus      not applicable: no autofocus that holds a lock" in (
+        describe_timings(result)
+    )
+
+
+def test_an_autofocus_that_cannot_engage_is_still_switched_off_before_the_probe(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    """A periodic mode another program switched on is switched off as a lock is (m4 §11.9 D2), and it is still no lock to time."""
+    af = RecordingAutofocus(engaged=True, can_engage=False)
+    fake_microscope.override(Autofocus, af)
+    stage = _costed(fake_microscope, _Clock())
+
+    result = _result(_run(fake_microscope, tmp_path, repeats=1, distances_um=SHORT))
+
+    assert af.engaged is False
+    assert af.calls == ["is_engaged", "disengage", "is_engaged"]
+    assert stage.moves > 0
+    assert result.assumed[0] == AUTOFOCUS_OFF_LINE
+    assert result.refocus_ms is None
+    assert not any("refocus" in line for line in result.assumed)
+
+
 def test_an_autofocus_switched_off_from_outside_is_not_switched_on_again(
     fake_core: FakeCore, fake_microscope: Microscope, tmp_path: Path
 ) -> None:

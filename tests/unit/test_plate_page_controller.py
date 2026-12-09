@@ -50,6 +50,7 @@ from smc.hardware import Microscope
 from smc.hardware.capabilities import (
     Autofocus,
     Camera,
+    LightSource,
     ObjectiveOffset,
     ObjectiveTurret,
     XYStage,
@@ -1802,6 +1803,30 @@ def test_status_autofocus_locked_is_unknown_with_the_stand_closed(
     )
 
 
+def test_autofocus_engage_lacks_says_nothing_of_an_autofocus_that_can_engage_or_is_absent(
+    page: PlatePage, fake_microscope: Microscope
+) -> None:
+    # ``lacks(Autofocus)`` says an absent autofocus; this one says only the one-shot kind.
+    assert page.autofocus_engage_lacks() is None
+    real_get = fake_microscope.get
+
+    def without_autofocus(capability: Any) -> Any:
+        return None if capability is Autofocus else real_get(capability)
+
+    with _replaced(fake_microscope, "get", without_autofocus):
+        assert page.autofocus_engage_lacks() is None
+
+
+def test_autofocus_engage_lacks_says_nothing_with_the_stand_closed(
+    fake_microscope: Microscope, run_doc: Path
+) -> None:
+    closed = PlatePage.closed(fake_microscope.profile, run_doc)
+    try:
+        assert closed.autofocus_engage_lacks() is None
+    finally:
+        closed.close()
+
+
 def test_a_light_that_cannot_be_read_is_a_problem_and_not_a_crash(
     page: PlatePage, fake_microscope: Microscope
 ) -> None:
@@ -1809,7 +1834,16 @@ def test_a_light_that_cannot_be_read_is_a_problem_and_not_a_crash(
         def is_on(self) -> bool | None:
             raise RuntimeError("the lamp\ndoes not answer")
 
-    with _replaced(fake_microscope, "get", lambda capability: Broken()):
+    real_get = fake_microscope.get
+    # Only the light is the broken one: the autofocus is asked for ``can_engage()``
+    # by the same read (m4 §11.9), and the stand's own answers it.
+    with _replaced(
+        fake_microscope,
+        "get",
+        lambda capability: (
+            Broken() if capability is LightSource else real_get(capability)
+        ),
+    ):
         status = page.status()
     assert status.light_on is None
     assert status.problems == ("light: RuntimeError: the lamp does not answer",)

@@ -1583,6 +1583,10 @@ class MMAutofocus:
         """`` PFSOffset units`` after an offset in a message; nothing when unknown."""
         return f" {self._offset_unit}" if self._offset_unit else ""
 
+    def can_engage(self) -> bool:
+        """``True``: PFS holds focus continuously; a kind, so no device read (m4 §11.9)."""
+        return True
+
     def is_engaged(self) -> bool:
         """Whether continuous focus is switched on (``isContinuousFocusEnabled``)."""
         return self._executor.read(self._read_engaged)

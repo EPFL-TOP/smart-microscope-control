@@ -87,6 +87,9 @@ def test_stage_protocols_require_stop() -> None:
 class _AutofocusWithoutFocusBy:
     """Every ``Autofocus`` method except ``focus_by_um`` (m2 §3.1)."""
 
+    def can_engage(self) -> bool:
+        return True
+
     def is_engaged(self) -> bool:
         return False
 

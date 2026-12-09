@@ -40,7 +40,8 @@ __all__ = [
 
 #: ``locked``: the autofocus was used and locked when the frame was taken;
 #: ``unlocked``: used, not locked; ``off``: the stand has one and the scan did
-#: not use it; ``none``: the stand has none.
+#: not use it; ``none``: the stand has no autofocus that holds a lock (none at
+#: all, or one that holds focus one shot at a time, m4 §11.9).
 FocusState = Literal["locked", "unlocked", "off", "none"]
 
 #: Past this many seconds ``ScanResult.timing_line`` says minutes: a baseline of

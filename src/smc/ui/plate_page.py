@@ -5960,29 +5960,37 @@ class PlatePageView:
         frames (m5 §6.3). A control whose stand lacks its capability is disabled
         too, and ``drive_note`` says why, one line each. A tick that finds the
         controls disabled disarms the objective's confirmation.
+
+        *Autofocus on* has a reason of its own after the stand's: an autofocus that
+        holds focus one shot at a time has nothing to switch on (m4 §11.9). *Autofocus
+        off* is held back by the stand's lack only: it switches the periodic mode
+        off, a safe call. The button is a courtesy; the session's guard is what holds
+        (FM-169).
         """
         page = self.page
         busy = self._running is not None and not page.is_live
         objective = page.lacks(ObjectiveTurret)
         if objective is None and not self._objective_labels:
             objective = "its positions could not be read"
+        autofocus = page.lacks(Autofocus)
         reasons = {
             "pad": page.lacks(XYStage),
             "focus": page.lacks(ZStage),
-            "autofocus": page.lacks(Autofocus),
+            "autofocus": autofocus or page.autofocus_engage_lacks(),
             "objective": objective,
             "light": page.light_lacks(),
         }
         controls: dict[str, list[Any]] = {
             "pad": [*self.jog_buttons.values()],
             "focus": [*self.z_buttons.values()],
-            "autofocus": [self.autofocus_on_button, self.autofocus_off_button],
+            "autofocus": [self.autofocus_on_button],
             "objective": [self.objective_button, self.objective_confirm_button],
             "light": [self.light_on_button, self.light_off_button],
         }
         for name, widgets in controls.items():
             for widget in widgets:
                 widget.disabled = busy or reasons[name] is not None
+        self.autofocus_off_button.disabled = busy or autofocus is not None
         self.xy_step_select.disabled = reasons["pad"] is not None
         self.z_step_select.disabled = reasons["focus"] is not None
         # *Drive* arms the next click on a well, which runs `goto-well` on the stand: with the

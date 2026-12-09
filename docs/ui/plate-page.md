@@ -1683,6 +1683,17 @@ command, so each has its command-line twin:
 | **Change objective**, then **Turn the turret** | `smc objective set LABEL --confirm` |
 | **Light on**, **Light off** | `smc light on`, `smc light off` |
 
+**On a stand whose autofocus holds focus one shot at a time** (Definite Focus 2 on the Zeiss
+Observer 7: `Autofocus.can_engage()` is `False`), there is nothing to switch on: **Autofocus
+on** is disabled, and the note under the controls says `autofocus: the autofocus holds focus
+one shot at a time, so there is nothing to switch on`. A click that reaches the page all the
+same is refused with that text and starts nothing (`smc autofocus engage` exits 1 and adds
+what to use instead: `smc z move`, or by hand). **Autofocus off** stays available: it
+switches off a periodic mode that another program switched on. The strip's `autofocus` field
+may then read `autofocus locked` (that mode is on), which is no lock to keep: the notes that
+advise locking the autofocus again (after *Measure the time*, and before a scan that wants a
+lock) are not drawn.
+
 The pad is in the **stage's axes**, not the map's (m5 §26 D7): `→` jogs `+step` in
 X, `↑` `+step` in Y. On a stand whose map is drawn as you face it (the Ti2-E: back -Y,
 operator's right -X) `↑` is `+Y`, towards the front, so the **cross goes down the map** while

@@ -34,6 +34,12 @@ as for any stage move:
   **switched off before the stage moves, and left off**: a PFS locked during the 9 mm
   probe would follow its reference over a well's wall with nothing to stop it (m3 §12,
   #513). **Engage it again before the scan**, in the well you scan first.
+- **An autofocus that holds focus one shot at a time** (Definite Focus 2 on the Zeiss
+  Observer 7: `Autofocus.can_engage()` is `False`) holds no lock, so there is none to
+  time and no refocus to assume: `refocus_ms` is `null`, as on a stand with no autofocus,
+  and no `assumed` line speaks of a refocus. A periodic mode that another program
+  switched on is still switched off before the stage moves, as a lock is. `with_autofocus`
+  changes nothing there.
 - **A snap is taken at the channel and exposure the stand has**, `repeats` times, and
   with `channels` the stand selects each channel in turn.
 
@@ -140,7 +146,7 @@ The slot `timings` holds a `TimingsResult` (`smc.plugins.slots`):
 | Field | Meaning |
 |---|---|
 | `move_overhead_ms`, `move_ms_per_mm` | The line fitted to the stage's two distances. `move_ms(distance_um)` is `0` for no move and the overhead plus the rate otherwise. |
-| `refocus_ms` | The median lock time, **or 400 ms assumed** (see `assumed`), or `null` on a stand that has no autofocus ("not applicable", never 0). |
+| `refocus_ms` | The median lock time, **or 400 ms assumed** (see `assumed`), or `null` on a stand that has no autofocus that holds a lock: none at all, or one that holds focus one shot at a time ("not applicable", never 0; `smc run -v` says `refocus      not applicable: no autofocus that holds a lock`). |
 | `snap_ms` | A bare snap, at the channel and exposure the stand has. |
 | `channel_ms` | Per channel given: snaps in that channel. Empty without `channels`. |
 | `channel_switch_ms` | The median switch, or `null`: no channel was given, or none was switched to. |

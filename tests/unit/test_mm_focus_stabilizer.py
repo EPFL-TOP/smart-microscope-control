@@ -12,7 +12,9 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any, NoReturn, cast
 
 import pytest
 
@@ -66,6 +68,33 @@ def _with_safety(stand: Microscope, **safety: object) -> Microscope:
     return Microscope.from_core(
         stand.core, stand.profile.model_copy(update={"safety": merged})
     )
+
+
+class _Untouched:
+    """Stands for a core or an executor: any use of it fails the test.
+
+    A read of the core (``getProperty``) or an ``executor.read`` leaves no
+    trace in ``fake.calls`` that this file can rely on: the way to show that a
+    method reads nothing is to take away what it could read with.
+    """
+
+    def __init__(self, what: str) -> None:
+        self._what = what
+
+    def __getattr__(self, name: str) -> NoReturn:
+        raise AssertionError(f"touched the {self._what} ({name})")
+
+
+@contextmanager
+def _no_device_access(af: Autofocus) -> Iterator[None]:
+    """``af`` with its core and its executor replaced by tripwires, then restored."""
+    holder = cast("Any", af)
+    core, executor = holder._core, holder._executor
+    holder._core, holder._executor = _Untouched("core"), _Untouched("executor")
+    try:
+        yield
+    finally:
+        holder._core, holder._executor = core, executor
 
 
 class _Thread:
@@ -410,6 +439,32 @@ def test_engage_is_unsupported_and_sends_nothing(
         assert af.is_locked() is False
         assert af.is_in_range() is None
     assert _sent(fake_mtb) == []
+
+
+def test_the_one_shot_stabilizer_cannot_engage_and_reads_nothing(
+    stand: Microscope, fake_mtb: FakeMTB
+) -> None:
+    # m4 §11.9 D1: a kind, so it answers with the stand halted and in a dry run,
+    # and neither the core nor MTB is used to say it (a tripwire on the core and
+    # the executor of the autofocus, and MTB's call list unchanged).
+    dry = Microscope.from_core(stand.core, stand.profile, dry_run=True)
+    before = len(fake_mtb.calls)
+    for microscope in (stand, dry):
+        af = microscope.require(Autofocus)
+        with _no_device_access(af):
+            assert af.can_engage() is False
+    assert len(fake_mtb.calls) == before
+    with pytest.raises(StopRefusedError):
+        stand.stop()
+    try:
+        assert stand.state().halted
+        before = len(fake_mtb.calls)
+        af = stand.require(Autofocus)
+        with _no_device_access(af):
+            assert af.can_engage() is False
+        assert len(fake_mtb.calls) == before
+    finally:
+        stand.resume()
 
 
 def test_a_non_zero_offset_is_unsupported_and_zero_sends_nothing(

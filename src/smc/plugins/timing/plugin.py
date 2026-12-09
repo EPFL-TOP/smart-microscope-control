@@ -253,14 +253,22 @@ class TimingPlugin:
         sign, limits_note = _direction(xy, start, params.distances_um[1])
         assumed: list[str] = [] if limits_note is None else [limits_note]
 
+        # An autofocus that cannot engage holds focus one shot at a time (DF2): it is
+        # no lock, so none is timed and no refocus is assumed, as on a stand with no
+        # autofocus. The raw ``autofocus`` stays what the switch-off below and the
+        # warning read: a periodic mode that another program switched on is switched
+        # off as a lock is (m4 §11.9 D2).
+        locking = (
+            autofocus if autofocus is not None and autofocus.can_engage() else None
+        )
         # Read before any move: the `is_locked()` read is what makes the offset a
         # seen one on a stand where engaging drives Z (m2 §12).
         skipped = (
             None
-            if autofocus is None
-            else _why_not_measured(autofocus, params.with_autofocus)
+            if locking is None
+            else _why_not_measured(locking, params.with_autofocus)
         )
-        timed_autofocus = autofocus is not None and skipped is None
+        timed_autofocus = locking is not None and skipped is None
         step = _Steps(ctx, 2 + (1 if timed_autofocus else 0) + 1 + len(order))
 
         left = _Left()
@@ -271,13 +279,13 @@ class TimingPlugin:
         # different reason. This one alone decides the normal end's warning.
         lock_left_off = False
         try:
-            if autofocus is None:
+            if locking is None:
                 pass
             elif skipped is not None:
                 refocus_ms = ASSUMED_REFOCUS_MS
                 assumed.append(_assumed_refocus(skipped))
             else:
-                measured = _time_autofocus(autofocus, params.repeats, ctx, left)
+                measured = _time_autofocus(locking, params.repeats, ctx, left)
                 step("autofocus lock")
                 samples += measured.samples
                 if measured.ms is None:

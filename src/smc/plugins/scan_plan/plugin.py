@@ -336,11 +336,15 @@ class ScanPlanPlugin:
         estimate_lines: tuple[str, ...] = ()
         if timings is not None:
             # A lock is the scan's, one in each well (m3 §7.4 D1): charged only on a
-            # stand that has an autofocus and a lock time that was measured, so that
-            # an unknown cost is left out and nothing is said about a lock.
+            # stand that has an autofocus that can engage and a lock time that was
+            # measured, so that an unknown cost is left out and nothing is said about
+            # a lock. A one-shot autofocus (DF2) never locks, so a ``timings`` stage
+            # written before ``timing`` knew it still charges nothing (m4 §11.9 D3).
+            autofocus = microscope.get(Autofocus)
             locks = (
                 refocus_count(fields)
-                if microscope.get(Autofocus) is not None
+                if autofocus is not None
+                and autofocus.can_engage()
                 and timings.refocus_ms is not None
                 else 0
             )

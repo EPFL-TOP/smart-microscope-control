@@ -110,13 +110,21 @@ class _Z:
 
 
 class _Autofocus:
-    """An autofocus that records every call; ``locked`` is what it reads while engaged."""
+    """An autofocus that records every call; ``locked`` is what it reads while engaged.
 
-    def __init__(self, *, engaged: bool, locked: bool) -> None:
+    With ``can_engage=False`` it is one that holds focus one shot at a time (DF2):
+    ``engaged`` stands for its periodic mode, and ``engage`` is refused.
+    """
+
+    def __init__(self, *, engaged: bool, locked: bool, can_engage: bool = True) -> None:
         self.engaged = engaged
         self.locked = locked
+        self._can_engage = can_engage
         self.calls: list[str] = []
         self.engage_result: bool = True
+
+    def can_engage(self) -> bool:
+        return self._can_engage
 
     def is_engaged(self) -> bool:
         self.calls.append("is_engaged")
@@ -131,6 +139,8 @@ class _Autofocus:
 
     def engage(self, timeout_s: float | None = None) -> bool:
         self.calls.append("engage")
+        if not self._can_engage:
+            raise AutofocusUnsupportedError("engage() on the stub: one shot at a time")
         self.engaged = self.locked = self.engage_result
         return self.engage_result
 
@@ -405,6 +415,30 @@ def test_relock_false_leaves_it_off_at_the_best_plane(
     assert af.engaged is False
     assert result.relocked is None
     assert result.assumed == ("the autofocus was left off, at the best plane",)
+
+
+@pytest.mark.parametrize("engaged", [False, True], ids=["off", "periodic-mode-on"])
+def test_focus_on_cells_on_a_one_shot_autofocus_reports_none_and_never_relocks(
+    open_stand: Callable[..., Microscope], run_doc: Path, engaged: bool
+) -> None:
+    """DF2 holds focus one shot at a time: it is no lock to switch off or to take again (m4 §11.9 D3).
+
+    A periodic mode that another program left on is not refused here: the Z
+    interlock suspends it at each move of the sweep (m4 §11.6).
+    """
+    stand = open_stand()
+    af = _Autofocus(engaged=engaged, locked=engaged, can_engage=False)
+    stand.override(Autofocus, af)
+
+    result = _result(_run(stand, run_doc))
+
+    assert result.sweep.outcome == "peak"
+    assert result.autofocus == "none"
+    assert result.pfs_offset is None
+    assert result.relocked is None
+    assert result.assumed == ()
+    # Not read, not switched off, not engaged: it is no lock for this tool.
+    assert af.calls == []
 
 
 def test_a_relock_that_does_not_lock_is_said_and_not_a_failure(

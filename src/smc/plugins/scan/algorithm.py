@@ -198,7 +198,10 @@ def focus_state(has_autofocus: bool, used: bool, locked: bool) -> FocusState:
     """What the autofocus was for a frame: ``none``, ``off``, ``locked`` or ``unlocked``.
 
     ``off`` is an autofocus the scan did not use, whatever it was doing: a
-    lock the scan did not ask for is not one it can vouch for.
+    lock the scan did not ask for is not one it can vouch for. ``none`` is a
+    stand with no autofocus that holds a lock: none at all, or one that holds
+    focus one shot at a time (DF2), which the scan does not use and passes as
+    ``has_autofocus=False`` (m4 §11.9).
     """
     if not has_autofocus:
         return "none"

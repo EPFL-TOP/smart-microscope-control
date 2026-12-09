@@ -79,6 +79,12 @@ the range is the sweep session 6 measured (m3 §21.11.6).
    With `relock=false`, `assumed` says `the autofocus was left off, at the best plane`
    (or `at the centre`), and Z stays there.
 
+An autofocus that holds focus one shot at a time (Definite Focus 2 on the Zeiss
+Observer 7: `Autofocus.can_engage()` is `False`) is `none` for this tool: it is not read,
+not switched off, never used and never relocked (`autofocus` is `none`, `pfs_offset` and
+`relocked` are `null`). A periodic mode that another program left on is not refused: the
+layer's Z interlock suspends it at each move of the sweep.
+
 ## What you get
 
 The slot `cell-focus` holds a `CellFocusResult` (`smc.plugins.slots`):

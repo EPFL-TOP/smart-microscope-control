@@ -325,21 +325,103 @@ def test_plate_walls_chooses_the_far_corners_and_a_third_well_on_each_demo_stand
     assert [ref["well"] for ref in result["refs"]] == CHOSEN[stand]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="#583: timing explains its assumed refocus by 'engaging drives Z', as if the "
-    "autofocus engaged and held; Definite Focus 2 never engages, it corrects one shot at a "
-    "time, and the tool has no word for that",
-)
+def _stage_result(ran: Ran, tool: str) -> dict[str, Any]:
+    """The ``result`` of ``tool``'s stage in the run document ``ran`` wrote; the stage must be done."""
+    assert ran.status(tool) is StageStatus.done, ran.output
+    result = RunDocument.load(ran.run_doc).stages[tool].result
+    assert result is not None
+    return result
+
+
 def test_timing_gives_no_reason_of_an_engaging_autofocus_on_a_one_shot_one(
     matrix: Matrix,
 ) -> None:
-    # The case that would have caught #583 before the Zeiss stand did: timing runs to the end on
-    # demo-zeiss (its case above passes) and says something that is not true of that stand.
-    ran = matrix.of("demo-zeiss", "timing")
-    assert ran.status("timing") is StageStatus.done, ran.output
-    result = RunDocument.load(ran.run_doc).stages["timing"].result
-    assert result is not None
+    # The case that caught #583 before the Zeiss stand did: timing runs to the end on
+    # demo-zeiss (its case above passes), and it once said something that is not true of that
+    # stand ("engaging drives Z", as if the autofocus engaged and held). A one-shot autofocus
+    # holds no lock: nothing is timed or assumed of one (m4 §11.9).
+    result = _stage_result(matrix.of("demo-zeiss", "timing"), "timing")
     engaging = [line for line in result["assumed"] if "engag" in line]
     assert engaging == []
+    assert result["refocus_ms"] is None
+
+
+def test_the_scan_plan_after_timing_charges_no_lock_on_demo_zeiss(
+    matrix: Matrix, tmp_path: Path
+) -> None:
+    # Measured before the change (2026-12-09): ``estimate_s`` 1.05 against 0.25 and
+    # ``(2 locks)`` in the text, two locks of the assumed 400 ms that Definite Focus 2 never makes.
+    timed = matrix.of("demo-zeiss", "timing")
+    folder = tmp_path / "scan-plan-after-timing"
+    shutil.copytree(timed.run_doc.parent, folder)
+
+    ran = _smc_run(
+        Stand.named("demo-zeiss"),
+        folder / "run.json",
+        "scan-plan",
+        ["wells=B2,B3", "rows=2", "columns=2"],
+    )
+
+    assert ran.exit_code == 0, ran.output
+    result = _stage_result(ran, "scan-plan")
+    assert result["estimate_s"] is not None
+    assert result["estimate_s"] == pytest.approx(result["estimate_without_autofocus_s"])
+    # The plan's second text of m3 §7.4 D5, whole (FM-45): no line speaks of a lock.
+    estimates = [line for line in result["assumed"] if line.startswith("estimate:")]
+    assert estimates == [
+        "estimate: the timed moves and snaps; it leaves out each frame's write, a "
+        "channel change, the cells, the report and the export"
+    ]
+    assert not any("lock" in line for line in result["assumed"])
+
+
+def test_plate_finding_on_demo_zeiss_does_not_advise_a_lock(matrix: Matrix) -> None:
+    # It once said "lock it on the sample before the scan" (#583): DF2 cannot, and the scan
+    # never uses it. The survey says nothing of the autofocus there.
+    result = _stage_result(matrix.of("demo-zeiss", "plate-finding"), "plate-finding")
+    assert not any("lock it" in line for line in result["assumed"])
+    assert not any("autofocus" in line for line in result["assumed"])
+
+
+def test_the_scan_on_demo_zeiss_records_no_focus_and_no_offset(matrix: Matrix) -> None:
+    # The chain's scan, as an operator runs it: DF2 is off and holds no lock, so the frames say
+    # ``none`` (the stand has no autofocus that holds a lock), not ``off`` as on demo-sample.
+    result = _stage_result(matrix.of("demo-zeiss", "scan"), "scan")
+    assert result["frames"]
+    assert {frame["focus"] for frame in result["frames"]} == {"none"}
+    assert {frame["pfs_offset"] for frame in result["frames"]} == {None}
+
+
+def test_focus_on_cells_on_demo_zeiss_does_not_use_the_autofocus(
+    matrix: Matrix,
+) -> None:
+    # Once ``off`` (DF2 reads not engaged), as if a lock could be taken again after the sweep.
+    # It cannot: the sweep is made with no autofocus, and says so (m4 §11.9 D5).
+    result = _stage_result(matrix.of("demo-zeiss", "focus-on-cells"), "focus-on-cells")
+    assert result["autofocus"] == "none"
+    assert result["pfs_offset"] is None
+
+
+def test_scan_autofocus_required_is_refused_on_demo_zeiss_before_a_frame_is_taken(
+    matrix: Matrix, tmp_path: Path
+) -> None:
+    # The scan the chain ran, again, in a copy of its folder with the one value that asks for a
+    # lock: DF2 never gives one, so the run ends failed with what to do instead.
+    chain = matrix.of("demo-zeiss", "scan-plan")
+    folder = tmp_path / "scan-autofocus-required"
+    shutil.copytree(chain.run_doc.parent, folder, ignore=shutil.ignore_patterns("scan"))
+
+    ran = _smc_run(
+        Stand.named("demo-zeiss"),
+        folder / "run.json",
+        "scan",
+        ["check_plate=false", "autofocus=required"],
+    )
+
+    assert ran.exit_code != 0, ran.output
+    assert ran.status("scan") is StageStatus.failed, ran.output
+    record = RunDocument.load(ran.run_doc).stages["scan"]
+    assert record.error is not None
+    assert "holds focus one shot at a time: it never locks" in record.error
+    assert "autofocus=if-engaged or autofocus=off" in record.error
+    assert not (folder / "scan").exists()
