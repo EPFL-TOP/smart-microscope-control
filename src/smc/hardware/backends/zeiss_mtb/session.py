@@ -506,9 +506,15 @@ def use_api_factory(factory: Callable[[], MTBApi]) -> AbstractContextManager[Non
 
     On exit it runs the session's exit handler (darken, logout), unregisters it
     from ``atexit`` and forgets the session, so the next block starts clean
-    (FM-46). The one caller outside tests is ``Microscope.open``, for a profile
-    with a ``[fake_mtb]`` table, which is refused beside a profile that names
-    an MTB: a real stand never reaches a fake.
+    (FM-46). The DLL and the .NET runtime the process was set to (``set_api_dll``,
+    ``set_runtime_config``, and the ``_dll_loaded`` that a login which failed
+    after the load leaves) go back to what they were when the block was
+    entered: what a profile set inside it does not reach the next test, and a
+    block of a ``[fake_mtb]`` stand, which loads and sets none, does not erase a
+    failed real login's (FM-315, #902). The one caller outside tests is
+    ``Microscope.open``, for a profile with a ``[fake_mtb]`` table, which is
+    refused beside a profile that names an MTB: a real stand never reaches a
+    fake.
 
     Raises:
         MTBSessionError: On entry, while a session made by another factory
@@ -529,6 +535,7 @@ def _using(factory: Callable[[], MTBApi]) -> Iterator[None]:
                 "swap the API before the process has logged in"
             )
         _factory = factory
+        found = (_api_dll, _runtime_config, _dll_loaded)
     try:
         yield
     finally:
@@ -543,8 +550,7 @@ def _using(factory: Callable[[], MTBApi]) -> Iterator[None]:
                 _session = None
                 _logged_out = False
                 _factory = None
-                # A profile's DLL and runtime set in the block must not reach
-                # the next test.
-                _api_dll = None
-                _runtime_config = None
-                _dll_loaded = False
+                # Given back as found, not reset: a profile's DLL and runtime set
+                # in the block must not reach the next test, but a failed real
+                # login's `_dll_loaded` is not the block's to erase.
+                _api_dll, _runtime_config, _dll_loaded = found
