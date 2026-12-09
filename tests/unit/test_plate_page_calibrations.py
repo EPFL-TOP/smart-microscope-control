@@ -2510,8 +2510,13 @@ def test_a_new_plate_holds_the_calibrations_of_its_own_folder_and_never_the_last
         assert view.calibrations == ()
         assert page.calibrations_folder == new.parent / "calibrations"
         assert not page.calibrations_folder.exists()
-        # What a calibration of the new plate is made into is its own folder, and the last
-        # plate's document is left as it was.
+        # What a calibration of the new plate is made into is its own folder: the path both
+        # calibrate buttons and the recipe's calibration steps write to is read from the
+        # session's document now, not from the first plate's (the write side of FM-322). The
+        # last plate's document is left as it was.
+        assert page.session.calibrate_position_target(
+            TWENTY, _labels(fake_microscope)
+        ) == (page.calibrations_folder / "position-4.json")
         _seed_calibration(page.calibrations_folder / "position-4.json", TWENTY)
         assert [h.position for h in page.view().calibrations] == [4]
         assert (last / "position-1.json").read_bytes() == kept
