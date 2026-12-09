@@ -118,6 +118,7 @@ __all__ = [
     "MEASURE_AFTER_THE_SCAN",
     "MEASURE_NOT_IN_A_DRY_RUN",
     "MEASURE_THE_TIME",
+    "MOSAIC_NO_PLAN",
     "NOTHING_LEFT",
     "NOT_CONNECTED",
     "NO_CALIBRATION_FOR_SIDES",
@@ -527,6 +528,10 @@ MAP_NOT_COPIED = (
     "the scan at {register} could not be kept as {file}: close any program that holds "
     "that file open"
 )
+#: Said in the map scan's outcome when its mosaic is not drawn because the scan plan could not
+#: be read at the click (m5 §30.11 D37): a document changed between the check and the scan, never
+#: a refusal of the scan.
+MOSAIC_NO_PLAN = "the well's mosaic is not drawn: the scan plan could not be read"
 SCAN_MAP_RESUME_NOTE = (
     "Continue the scan keeps the focus this scan started with: focusing again now "
     "changes nothing. Start again takes the focus as it is now."
