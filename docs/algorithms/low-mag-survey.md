@@ -46,6 +46,7 @@ overlap). Each candidate gets:
 | `rough_fraction` | the share of the field's 72 um tiles whose texture is above `max_texture` |
 | `coverage` | the share of the field that a read 10x frame covers |
 | `wall_distance_um` | from the field's farthest corner to the wall (the plate's nominal circle) |
+| `recentred_um` | the length of the slide of the field toward its cells (below, #932); 0 when the field stayed, and in every `Choice` whatever `recentre` is. The other measures are those of the final centre |
 
 A field is banned when `n_large > max_large` (0), `rough_fraction > max_rough_fraction`
 (0.1), `coverage < min_coverage` (0.9), `n_cells < min_cells` (1), or its density is above
@@ -61,7 +62,8 @@ known only at run time). The rest are ranked by `n_cells`, then by
 `wall_distance_um`. With `placement="greedy"` they are taken in that order when they
 overlap none taken before (a field can sit anywhere, centred on a group of cells that the
 lattice would cut in two); with `placement="lattice"` the touching lattice is kept as it
-is. The first `fields_per_well` are returned. A frame whose autofocus
+is. The first `fields_per_well` are returned; with `placement="greedy"` each is then slid
+toward the cells it counts, without losing one (`recentre`, below). A frame whose autofocus
 was `unlocked` is not read: the fields over it lose coverage. `route`'s default orderer
 (`nearest`) then orders them for the stage.
 
@@ -114,6 +116,7 @@ A test fails when a parameter says neither.
 | `lattice_offset_y_um` | 0.0 | **chosen** | the lattice of fields is laid from the well's centre moved by this, in y. |
 | `placement` | `greedy` | **measured** | how the fields are placed. 'lattice': the touching lattice, each cell in one field. 'greedy': candidates on a lattice finer by greedy_subdivisions, and the best field that overlaps none taken before, again and again. Greedy put 16 to 26 % more 40x cells in the first 100 to 200 fields of C3 and C4, 4 % more in C4's first 500, and needed a quarter to a third fewer fields for 90 % of the lattice's cells in B3, B4 and C3; it packs a dense well worse without a cap (C4: 486 fields where the lattice keeps 823). |
 | `greedy_subdivisions` | 4 | **chosen** | greedy placement's candidates step by a field's extent divided by this (4: a quarter field, 16 shifted lattices). |
+| `recentre` | left out (`None`): `bbox` on greedy, `none` on a lattice | **chosen** | left out, greedy fields are slid by `bbox` and a lattice is not moved. After greedy placement each kept field slides toward the cells it counts (the `n_cells` ones, inside `count_margin_um`) without losing one: `centroid` moves it to their centroid, clamped so every one stays held; `bbox` to the centre of their bounding box (the most room for drift); `none` leaves the fields where greedy put them. A slide is made only when the new centre is allowed, passes every ban, counts no fewer cells and overlaps no other kept field. `placement="lattice"` is never recentred: a lattice with `recentre` left out is not, and `centroid` or `bbox` given with it is refused. The numbers are in "Recentring the kept fields". |
 
 Not parameters, because they decide nothing: the robust spread's factor 1.4826 (the
 median absolute deviation of a normal sample to its standard deviation), the blur's
@@ -188,11 +191,11 @@ measured before #913):
 | Well | placement | fields kept | of the 40x tiling's 1544 frames | 40x cells in the kept fields |
 | --- | --- | --- | --- | --- |
 | C4, no cap | lattice | 817 (823) | 53 % (53 %) | 4816 (4823): 94 % (94 %) of the allowed fields', 73 % (73 %) of the well's |
-| C4, no cap | greedy | 497 (486) | 32 % (31 %) | 3796 (3838): 74 % (75 %) of the allowed fields', 58 % (58 %) of the well's |
+| C4, no cap | greedy, `recentre="none"` | 497 (486) | 32 % (31 %) | 3796 (3838): 74 % (75 %) of the allowed fields', 58 % (58 %) of the well's |
 | C4, `fields_per_well=500` | lattice | 500 (500) | 32 % (32 %) | 3662 (3687): 71 % (72 %) of the allowed fields', 56 % (56 %) of the well's |
-| C4, `fields_per_well=500` | greedy | 497 (486) | 32 % (31 %) | 3796 (3838): 74 % (75 %) of the allowed fields', 58 % (58 %) of the well's |
+| C4, `fields_per_well=500` | greedy, `recentre="none"` | 497 (486) | 32 % (31 %) | 3796 (3838): 74 % (75 %) of the allowed fields', 58 % (58 %) of the well's |
 | C3 | lattice | 279 (319) | 18 % (21 %) | 362 (392): 83 % (90 %) of the allowed fields', 66 % (72 %) of the well's |
-| C3 | greedy | 262 (263) | 17 % (17 %) | 409 (398): 94 % (91 %) of the allowed fields', 75 % (73 %) of the well's |
+| C3 | greedy, `recentre="none"` | 262 (263) | 17 % (17 %) | 409 (398): 94 % (91 %) of the allowed fields', 75 % (73 %) of the well's |
 
 Some of the cells near the wall are the same droplets at 40x. C3, a sparse well, is
 where the plan saves most: 83 % of the 40x frames for a loss of a tenth of the allowed
@@ -241,7 +244,8 @@ image holds whole. The same survey, `fields_per_well=500`, the margins of 0, 9 (
 cell diameter), 13.5 (the default), 20 and 40 um. "Own margin" counts inside the row's own
 margin; at 0 it is the whole field.
 
-With the default `placement="greedy"`:
+With the default `placement="greedy"` and `recentre="none"` (the fields as placed, before
+#932's slide):
 
 | `count_margin_um` | fields kept B4 / B3 / C3 / C4 | C3 40x cells: whole / own margin / at 13.5 um | C3 first 100 at 13.5 um | C4 40x cells: whole / own margin / at 13.5 um | C4 first 100 at 13.5 um |
 | --- | --- | --- | --- | --- | --- |
@@ -272,6 +276,93 @@ chosen value on one session. On the lattice a margin cannot move a field, it onl
 re-ranks them and drops those whose cells are all at the edge (C3: 319 fields to 279):
 the cells well inside barely change (C3 -1 %, C4 +1 %), so `placement="lattice"` gains
 nothing from it, and `count_margin_um=0` keeps a lattice's every non-empty field.
+
+### Recentring the kept fields
+
+The window that holds the most cells has cells on its border, so a greedy field often
+sits with its cluster against one edge and the rest of it empty: a stop that lands a few
+um off then loses the cluster (#932). After placement each kept field is **slid toward
+the cells it counts**, in rank order, one at a time (`recentre`; `bbox` by default on
+greedy, `centroid` and `none` on request):
+
+- the cells are the ones `n_cells` counts, inside `count_margin_um`; the target is their
+  `centroid` or the centre of their bounding box (`bbox`, which maximises the smallest
+  distance from a cell to an edge: the most room for drift), taken per pixel axis of the
+  imaging camera (a turned, non-square camera has its own columns and rows);
+- the shift is clamped per axis so that every counted cell stays inside the inner edge
+  by half a pixel (a rounding guard: without it 43 cells were lost on B2); on an axis
+  where the cells span the inner field there is no room and the field does not move on
+  it;
+- the slide is made only when the new centre is allowed, passes every ban measured again
+  there, still counts every cell it counted (checked through the same test `route` uses,
+  whatever the guard) and overlaps no other kept field where that one now is; otherwise
+  the field stays;
+- the measures of a slid field are those of its new centre (cells may join), the order
+  of the fields is kept, `fields_per_well` is not applied again, and `recentred_um` is the
+  length of the slide.
+
+It never loses a cell a field counts and never moves a lattice: `placement="lattice"`
+with `recentre` left out is not recentred, and with `centroid` or `bbox` given it is
+refused with the parameters. The default is `bbox`: the first design chose `centroid` on
+the table at margin 0, before the count margin; at the shipped margin of 13.5 um `bbox`
+keeps more cells (1310 against 1299), fewer fields against one edge (4 % against 5 %)
+and more room to the edge (35.7 against 14.0 um). `centroid` stays available, and it
+sits closer to the operator's corrections.
+
+**B2 of 2026-12-09** (190 fields, `fields_per_well=190`, the 10x scan's cached survey;
+the six `smc run route --offline` runs on a copy of the run folder give these fields,
+and at margin 0 with `recentre="none"` the 190 fields of the original route exactly).
+Cells are the 10x objects of 8 to 25 um in the kept fields (each counted once, whole
+field); "cluster against one edge" is a smallest cell-to-edge distance under 5 % of the
+field's width with the cells' centroid more than 0.35 of the half-field off centre:
+
+| `count_margin_um` | `recentre` | cells in the kept fields | centroid offset, median | smallest cell-to-edge distance, median | cluster against one edge | slid / stayed |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | none | 1353 | 0.26 | 8.1 um | 26 % | - |
+| 0 | bbox | 1374 | 0.19 | 23.6 um | 11 % | 156 / 34 |
+| 0 | centroid | 1383 | 0.05 | 6.1 um | 11 % | 161 / 29 |
+| 13.5 | none | 1291 | 0.25 | 20.8 um | 13 % | - |
+| 13.5 | bbox | 1310 | 0.18 | 35.7 um | 4 % | 157 / 33 |
+| 13.5 | centroid | 1299 | 0.08 | 14.0 um | 5 % | 157 / 33 |
+
+No slide lowered a field's `n_cells` and `check_choices` accepts every slid set. At
+margin 0 `bbox` and `centroid` bring the kept fields' cells to 1374 and 1383; at 13.5 the
+count margin already pulls the fields onto their cells (the median smallest distance is
+20.8 um before any slide), and the step adds 19 or 8 cells and cuts the fields with a
+cluster against one edge from 13 % to 4 or 5 %. The ones that remain hold a straggler on the far edge: none can
+be centred without dropping it.
+
+The operator's corrections at the 40x (60 of the 184 fields were moved, 6 deleted) are a sanity check, not a target. At margin 0 the median distance from an
+operator's position to the nearest kept field is 100 um for the fields as placed, 98 um
+under `bbox` and 82 um under `centroid`. 47 of the 60 moved fields lost at least one 10x
+cell; a constant term of about (+21, -25) um explains part of the moves (R2 0.43 with the
+centroid offset), which suggests that the (-5, +44) um 10x-to-40x shift was off; and many
+of the 124 fields left alone are as off-centre as the moved ones. At 13.5 um the kept
+fields are not the ones the operator corrected, so the distance is not taken there. The
+drawings of the three variants over the 10x mosaic (`smc dataset draw`) are for the lead
+to look at.
+
+**The session of 2026-11-24** (the cached surveys, `fields_per_well=500`, greedy,
+`count_margin_um=13.5`; the fields kept are the same under the three rules: B4 489, B3
+306, C3 262, C4 497). Fields slid, of those kept: `bbox` B4 209, B3 148, C3 151, C4 208;
+`centroid` 211, 151, 151, 211 (the rest stayed, a slide refused or no room). The 40x cells
+(single and doublet, each once, at the 40x position minus the shift above) in the kept
+fields, whole field and at least 13.5 um inside, all fields and the first 100:
+
+| `recentre` | C3 whole / inside, all | C3 first 100 | C4 whole / inside, all | C4 first 100 |
+| --- | --- | --- | --- | --- |
+| none | 409 / 384 | 234 / 226 | 3796 / 3510 | 1197 / 1109 |
+| bbox | 404 / **390** | 233 / 226 | 3790 / **3535** | 1197 / **1126** |
+| centroid | 404 / 388 | 233 / 224 | 3795 / 3506 | **1204** / 1111 |
+
+The gain in 40x cells well inside the fields is small on this session (`bbox`: C3 +1.6 %,
+C4 +0.7 %, C4's first 100 +1.5 %), because the count margin had already moved the fields
+onto their cells (#913), and the cells in the whole field fall by a few (C3 -5, C4 -6):
+a slide presumably gives up cells in the margin band at the far edge, which the margin
+does not count. Through `route` itself on a copy of the 10x run folder (the command above, every
+default, so `recentre` left out is `bbox`) the stops are B4 485, B3 307, C3 266 and C4
+478 (1536): the same as without the step, and a slide never changes how many fields a
+well has, as the page's 1536 before #932.
 
 ## What it is not
 

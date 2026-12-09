@@ -14,27 +14,32 @@ import math
 from collections.abc import Sequence
 from pathlib import Path
 from types import MappingProxyType
+from typing import Literal
 
 import numpy as np
 import numpy.typing as npt
+import pydantic
 import pytest
 
 from select_fields_seed import CENTRES, matrix_of, seed_run
 from smc.data import load_scan
 from smc.plugins.geometry import Matrix2, pixel_of_stage, stage_of_pixel
 from smc.plugins.route.algorithm import _inverse_of
+from smc.plugins.route.plugin import RouteParams, selector_params_of
 from smc.plugins.slots import ScanFrame
-from smc.selection import SelectionError, SelectionInput, check_choices
+from smc.selection import SelectionError, SelectionInput, check_choices, low_mag_survey
 from smc.selection.low_mag_survey import (
     Candidate,
     LowMagSurvey,
     LowMagSurveyParams,
     WellSurvey,
     _held,
+    _inner_size_px,
     _merged,
     candidates_of,
     frame_scale_um_per_px,
     rank_candidates,
+    recentre_fields,
     survey_well,
 )
 from smc.selection.registry import selector, selector_names
@@ -827,6 +832,323 @@ def test_a_count_margin_of_zero_counts_the_whole_field() -> None:
     assert _n_cells_at_centre(data, [(199.0, 0.0, 13.0)]) == 0
 
 
+# --- recentring the kept fields (#932) ---------------------------------------------
+
+
+def _kept_at(
+    data: SelectionInput, survey: WellSurvey, dx: float, dy: float
+) -> Candidate:
+    """The candidate centred exactly at ``(dx, dy)`` from the well's centre, as a kept field."""
+    pin = LowMagSurveyParams(
+        placement=LATTICE,
+        min_cells=0,
+        lattice_offset_x_um=dx,
+        lattice_offset_y_um=dy,
+    )
+    return _at(candidates_of(data, "B2", survey, pin), data, dx, dy)
+
+
+def _slid(
+    data: SelectionInput,
+    survey: WellSurvey,
+    kept_at: Sequence[tuple[float, float]],
+    params: LowMagSurveyParams | None = None,
+) -> list[Candidate]:
+    kept = [_kept_at(data, survey, dx, dy) for dx, dy in kept_at]
+    return recentre_fields(kept, data, "B2", survey, params or LowMagSurveyParams())
+
+
+def _edge_cluster(*xs: float) -> list[tuple[float, float, float]]:
+    return [(x, 0.0, 13.0) for x in xs]
+
+
+def test_a_cluster_against_an_edge_ends_on_its_bounding_box_centre_by_default() -> None:
+    data = _hand_input()
+    survey = _hand_survey(data, _edge_cluster(150.0, 152.0, 154.0, 180.0))
+    cx, _ = data.scan.geometry["B2"].center_um
+    (field,) = _slid(data, survey, [(0.0, 0.0)])
+    assert field.x_um - cx == pytest.approx(165.0)
+    assert field.recentred_um == pytest.approx(165.0)
+    assert field.n_cells == 4
+
+
+def test_a_cluster_against_an_edge_ends_on_its_centroid_under_centroid() -> None:
+    data = _hand_input()
+    survey = _hand_survey(data, _edge_cluster(150.0, 152.0, 154.0, 180.0))
+    cx, _ = data.scan.geometry["B2"].center_um
+    (field,) = _slid(
+        data, survey, [(0.0, 0.0)], LowMagSurveyParams(recentre="centroid")
+    )
+    assert field.x_um - cx == pytest.approx(159.0)
+
+
+def test_a_lone_cell_on_the_far_edge_stays_held_and_stops_the_slide() -> None:
+    # The cell at -180 um is 45.0 px from the centre, the inner half width is
+    # 46.625 px: the slide may only be 46.625 - 0.5 - 45.0 = 1.125 px (4.5 um). Taking
+    # the clamp with the rows' half size (45.5 px) gives no slide at all.
+    data = _hand_input()
+    survey = _hand_survey(data, _edge_cluster(-180.0, 150.0, 160.0, 170.0, 180.0))
+    cx, _ = data.scan.geometry["B2"].center_um
+    (field,) = _slid(
+        data, survey, [(0.0, 0.0)], LowMagSurveyParams(recentre="centroid")
+    )
+    assert field.x_um - cx == pytest.approx(4.5)
+    assert field.n_cells == 5
+
+
+def test_a_lone_cell_on_the_far_row_edge_stops_the_slide_along_the_rows() -> None:
+    # The cell at y = -130 um is 43.33 px (3 um rows) from the centre, the inner half
+    # height is 45.5 px: the slide may only be 45.5 - 0.5 - 43.33 = 1.667 px (5 um).
+    # With the columns' half size (46.625 px) it would be 8.4 um.
+    data = _hand_input()
+    survey = _hand_survey(
+        data, [(0.0, -130.0, 13.0), (0.0, 100.0, 13.0), (0.0, 110.0, 13.0)]
+    )
+    _, cy = data.scan.geometry["B2"].center_um
+    (field,) = _slid(
+        data, survey, [(0.0, 0.0)], LowMagSurveyParams(recentre="centroid")
+    )
+    assert field.y_um - cy == pytest.approx(5.0)
+    assert field.n_cells == 3
+
+
+@pytest.mark.parametrize(
+    ("rule", "expected"),
+    [("centroid", (38.8909, 30.4056)), ("bbox", (41.0122, 32.5269))],
+)
+def test_the_slide_is_taken_in_the_cameras_pixel_axes(
+    rule: Literal["centroid", "bbox"], expected: tuple[float, float]
+) -> None:
+    # A 4 x 3 um pixel camera turned by 45 degrees, 30 rows x 40 columns. Cells at
+    # pixel offsets (d_col, d_row) (10, -4), (11, 0), (12, 4), (16, 8). The centroid
+    # is (12.25, 2) px, the bounding box's centre (13, 2) px. A bounding box taken in
+    # stage axes (41.0122, 31.1127), or with the axes swapped, lands elsewhere.
+    turn = math.radians(45.0)
+    cos, sin = math.cos(turn), math.sin(turn)
+    matrix: Matrix2 = ((4.0 * cos, 3.0 * sin), (4.0 * sin, -3.0 * cos))
+    height, width = 30, 40
+    data = dataclasses.replace(
+        _hand_input(), matrix_um_per_px=matrix, image_shape_px=(height, width)
+    )
+
+    def offset(d_col: float, d_row: float) -> tuple[float, float]:
+        return stage_of_pixel(
+            0.0,
+            0.0,
+            (width - 1) / 2.0 + d_col,
+            (height - 1) / 2.0 + d_row,
+            matrix=matrix,
+            image_shape_px=(height, width),
+        )
+
+    cells = [offset(*p) for p in ((10, -4), (11, 0), (12, 4), (16, 8))]
+    survey = _hand_survey(data, [(x, y, 13.0) for x, y in cells])
+    cx, cy = data.scan.geometry["B2"].center_um
+    (field,) = _slid(data, survey, [(0.0, 0.0)], LowMagSurveyParams(recentre=rule))
+    assert field.x_um - cx == pytest.approx(expected[0], abs=1e-3)
+    assert field.y_um - cy == pytest.approx(expected[1], abs=1e-3)
+    assert field.n_cells == 4
+
+
+def test_a_slide_onto_a_neighbour_is_refused_and_the_field_stays() -> None:
+    data = _hand_input()
+    survey = _hand_survey(
+        data, [*_edge_cluster(150.0, 160.0, 170.0, 180.0), (400.0, 0.0, 13.0)]
+    )
+    a, b = _slid(data, survey, [(0.0, 0.0), (400.0, 0.0)])
+    assert a.recentred_um == 0.0
+    assert b.recentred_um == 0.0
+
+
+def test_a_neighbour_is_checked_where_it_was_slid() -> None:
+    data = _hand_input()
+    survey = _hand_survey(
+        data,
+        _edge_cluster(150.0, 160.0, 170.0, 180.0, 550.0, 560.0, 570.0, 580.0),
+    )
+    cx, _ = data.scan.geometry["B2"].center_um
+    b, a = _slid(data, survey, [(400.0, 0.0), (0.0, 0.0)])
+    assert b.x_um - cx == pytest.approx(565.0)
+    assert a.x_um - cx == pytest.approx(165.0)
+    a2, b2 = _slid(data, survey, [(0.0, 0.0), (400.0, 0.0)])
+    assert a2.recentred_um == 0.0
+    assert b2.x_um - cx == pytest.approx(565.0)
+
+
+def test_a_slide_onto_a_large_object_is_refused() -> None:
+    data = _hand_input()
+    survey = _hand_survey(
+        data, [*_edge_cluster(150.0, 160.0, 170.0, 180.0), (300.0, 0.0, 40.0)]
+    )
+    (field,) = _slid(data, survey, [(0.0, 0.0)])
+    assert field.recentred_um == 0.0
+
+
+def test_a_slide_onto_rough_tiles_is_refused() -> None:
+    data = _hand_input()
+    survey = _hand_survey(
+        data, _edge_cluster(150.0, 160.0, 170.0, 180.0), rough=[(400.0, 0.0)]
+    )
+    (field,) = _slid(data, survey, [(0.0, 0.0)])
+    assert field.recentred_um == 0.0
+
+
+def test_a_slide_out_of_the_well_is_refused() -> None:
+    # Radius 3200 um, wall margin 800 um: a field at +2150 has its far corner at
+    # 2354.8 um (allowed); slid to the cells at +2300..+2330 the corner would be at
+    # 2519 um, past the margin, while every tile is read and no ban sees it: only
+    # `data.allowed` refuses.
+    data = _hand_input(wall_margin_um=800.0)
+    survey = _hand_survey(data, _edge_cluster(2300.0, 2310.0, 2320.0, 2330.0))
+    (field,) = _slid(data, survey, [(2150.0, 0.0)])
+    assert field.recentred_um == 0.0
+    assert field.n_cells == 4
+
+
+def test_a_field_with_no_counted_cell_stays() -> None:
+    # No cell at all, and one in the margin band only (not counted): nothing to slide
+    # toward, and no crash on the empty set.
+    data = _hand_input()
+    for objects in ([], _edge_cluster(190.0)):
+        survey = _hand_survey(data, objects)
+        kept = [_kept_at(data, survey, 0.0, 0.0)]
+        assert kept[0].n_cells == 0
+        assert recentre_fields(kept, data, "B2", survey, LowMagSurveyParams()) == kept
+
+
+def test_cells_spanning_the_inner_field_leave_no_room_to_slide() -> None:
+    # Cells at -185 and +185 um span 92.5 px, the inner width less twice the guard is
+    # 92.25 px: the clamp's interval is empty and the shift is 0, not the interval's
+    # nearest end.
+    data = _hand_input()
+    survey = _hand_survey(data, _edge_cluster(-185.0, 185.0, 150.0))
+    (field,) = _slid(
+        data, survey, [(0.0, 0.0)], LowMagSurveyParams(recentre="centroid")
+    )
+    assert field.recentred_um == 0.0
+
+
+def test_a_slide_recounts_the_cells_of_the_new_centre() -> None:
+    data = _hand_input()
+    survey = _hand_survey(data, _edge_cluster(150.0, 160.0, 170.0, 180.0, 300.0))
+    (field,) = _slid(data, survey, [(0.0, 0.0)])
+    assert field.recentred_um > 0.0
+    assert field.n_cells == 5
+    assert field.choice("B2").score == 5.0
+
+
+def test_a_slide_that_would_lose_a_counted_cell_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # With a guard of -1 px the clamp lets the slide reach 10.5 um: the cell at -180
+    # leaves the inner field and the one at +195 joins it, so n_cells does not drop
+    # and only the "every counted cell stays counted" check refuses it.
+    data = _hand_input()
+    survey = _hand_survey(
+        data, _edge_cluster(-180.0, 150.0, 160.0, 170.0, 180.0, 195.0)
+    )
+    centroid = LowMagSurveyParams(recentre="centroid")
+    (default,) = _slid(data, survey, [(0.0, 0.0)], centroid)
+    assert default.recentred_um == pytest.approx(4.5)
+    monkeypatch.setattr(low_mag_survey, "_EDGE_GUARD_PX", -1.0)
+    (field,) = _slid(data, survey, [(0.0, 0.0)], centroid)
+    assert field.recentred_um == 0.0
+
+
+def _random_greedy_input() -> tuple[SelectionInput, WellSurvey]:
+    data = _hand_input(fields_per_well=500)
+    rng = np.random.default_rng(3)
+    cells = [(dx, dy, 13.0) for dx, dy in rng.uniform(-2000, 2000, size=(400, 2))]
+    return data, _hand_survey(data, cells)
+
+
+def test_recentre_none_keeps_the_placed_fields() -> None:
+    data, survey = _random_greedy_input()
+    params = LowMagSurveyParams(recentre="none")
+    ranked = _rank(data, survey, params)
+    assert recentre_fields(ranked, data, "B2", survey, params) == ranked
+    assert all(c.recentred_um == 0.0 for c in ranked)
+
+
+def test_a_lattice_left_at_the_default_is_not_recentred() -> None:
+    data = _hand_input()
+    survey = _hand_survey(data, _edge_cluster(150.0, 152.0, 154.0, 180.0))
+    (field,) = _slid(data, survey, [(0.0, 0.0)], LowMagSurveyParams(placement=LATTICE))
+    assert field.recentred_um == 0.0
+
+
+@pytest.mark.parametrize("rule", ["centroid", "bbox"])
+def test_a_lattice_with_a_recentre_rule_is_refused(rule: str) -> None:
+    with pytest.raises(pydantic.ValidationError, match="recentre="):
+        LowMagSurveyParams.model_validate({"placement": "lattice", "recentre": rule})
+    assert LowMagSurveyParams(placement=LATTICE, recentre="none").recentre == "none"
+
+
+def test_the_rule_left_out_is_bbox_on_greedy_and_none_on_a_lattice() -> None:
+    assert LowMagSurveyParams().recentre_rule == "bbox"
+    assert LowMagSurveyParams(placement=LATTICE).recentre_rule == "none"
+    dump = LowMagSurveyParams(placement=LATTICE).model_dump()
+    assert dump["recentre"] is None
+    assert LowMagSurveyParams.model_validate(dump).recentre_rule == "none"
+
+
+def test_recentre_reaches_the_selector_through_routes_selector_params() -> None:
+    params = selector_params_of(
+        RouteParams(selector="low-mag-survey", selector_params={"recentre": "bbox"}),
+        selector("low-mag-survey"),
+    )
+    assert isinstance(params, LowMagSurveyParams)
+    assert params.recentre == "bbox"
+    with pytest.raises(pydantic.ValidationError) as caught:
+        RouteParams(
+            selector="low-mag-survey",
+            selector_params={"placement": "lattice", "recentre": "centroid"},
+        )
+    assert "selector_params:" in str(caught.value)
+    assert "recentre" in str(caught.value)
+
+
+@pytest.mark.parametrize("rule", ["centroid", "bbox"])
+def test_recentred_fields_never_overlap_lose_no_cell_and_pass_routes_checks(
+    rule: Literal["centroid", "bbox"],
+) -> None:
+    data, survey = _random_greedy_input()
+    params = LowMagSurveyParams(recentre=rule)
+    ranked = _rank(data, survey, params)
+    slid = recentre_fields(ranked, data, "B2", survey, params)
+    assert len(slid) == len(ranked) > 20
+    assert any(c.recentred_um > 0.0 for c in slid)
+    for k, c in enumerate(slid):
+        for other in slid[k + 1 :]:
+            assert (
+                abs(other.x_um - c.x_um) >= FIELD_UM[0] - 1e-6
+                or abs(other.y_um - c.y_um) >= FIELD_UM[1] - 1e-6
+            )
+    check_choices([c.choice("B2") for c in slid], data)
+    height, width = data.image_shape_px
+    inverse = _inverse_of(data.matrix_um_per_px)
+    inner_w, inner_h = _inner_size_px(
+        data.matrix_um_per_px, width, height, params.count_margin_um
+    )
+    for before, after in zip(ranked, slid, strict=True):
+        was = _held(
+            survey.x_um - before.x_um,
+            survey.y_um - before.y_um,
+            inverse,
+            inner_w,
+            inner_h,
+        )
+        now = _held(
+            survey.x_um - after.x_um,
+            survey.y_um - after.y_um,
+            inverse,
+            inner_w,
+            inner_h,
+        )
+        assert not (was & ~now).any()
+        assert after.n_cells >= before.n_cells
+
+
 # --- the whole selector ------------------------------------------------------------
 
 
@@ -857,6 +1179,7 @@ def test_measures_carry_their_units_and_are_finite(tmp_path: Path) -> None:
         "rough_fraction",
         "coverage",
         "wall_distance_um",
+        "recentred_um",
     }
     for choice in chosen:
         assert set(choice.measures) == expected
