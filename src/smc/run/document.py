@@ -172,6 +172,13 @@ class RecipeEvent(BaseModel):
     #: The ask, or the end's outcome: one line, cut by the writer to ``RECIPE_TEXT_CHARS``,
     #: keeping both ends of a longer one (m5 §28.11).
     text: str = ""
+    #: What the operator chose when this ``answered`` event was stamped (m5 §30.10 D33): the
+    #: plate's registered key and the wells clicked on it. A restart reads them back, for
+    #: the run document holds neither before ``scan-plan`` ran. On an ``answered`` event only
+    #: and left out of the file when empty, so every other event, and every document
+    #: written before the fields, is written exactly as before.
+    plate: str | None = None
+    wells: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def _how_on_an_end_only(self) -> RecipeEvent:
@@ -182,6 +189,33 @@ class RecipeEvent(BaseModel):
         if self.kind != "ended" and self.how is not None:
             raise ValueError(f"a {self.kind} event has no how; only an ended one does")
         return self
+
+    @model_validator(mode="after")
+    def _a_choice_is_an_answers(self) -> RecipeEvent:
+        # A reader takes the latest event that holds a plate as the operator's choice: a
+        # start's or an ask's would be read as one. Wells name wells of a plate, so they
+        # cannot stand without it.
+        if self.kind != "answered" and (self.plate is not None or self.wells):
+            raise ValueError(
+                f"a {self.kind} event holds no plate or wells; only an answered one does"
+            )
+        if self.wells and self.plate is None:
+            raise ValueError("wells need a plate: the plate says what their names mean")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _leave_out_what_is_not_set(
+        self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
+    ) -> dict[str, Any]:
+        # An event with no choice is written exactly as before the fields existed, and
+        # SCHEMA_VERSION stays 1 (m5 §28.2 D10): an older smc refuses a timeline that holds
+        # them (extra="forbid", FM-107), as it refuses any timeline. Each key on its own.
+        data: dict[str, Any] = handler(self)
+        if self.plate is None:
+            data.pop("plate", None)
+        if not self.wells:
+            data.pop("wells", None)
+        return data
 
 
 class RecipeTimeline(BaseModel):

@@ -1083,6 +1083,119 @@ def test_how_is_set_on_ended_events_only() -> None:
         _event("started", step="")
 
 
+#: The keys an event was written with before ``plate`` and ``wells`` existed (m5 §30.10 D33).
+EVENT_KEYS = {"utc", "kind", "step", "action", "how", "text"}
+
+
+def test_an_answer_carries_the_plate_and_wells_and_no_other_event_does(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "run.json"
+    append_recipe_event(
+        path,
+        recipe="plate-to-nis",
+        version=1,
+        event=_event(
+            "answered", action="ask plate-on", plate="96-well", wells=("B2", "C3")
+        ),
+    )
+
+    loaded = RunDocument.load(path)
+    assert loaded.recipe is not None
+    [answered] = loaded.recipe.events
+    assert (answered.plate, answered.wells) == ("96-well", ("B2", "C3"))
+    stored = json.loads(path.read_text(encoding="ascii"))["recipe"]["events"][0]
+    assert stored["plate"] == "96-well"
+    assert stored["wells"] == ["B2", "C3"]
+    # A copy with another text (the writer's cut) keeps the choice.
+    cut = answered.model_copy(update={"text": "cut"})
+    assert (cut.plate, cut.wells) == ("96-well", ("B2", "C3"))
+    # A plate with no wells yet is an answer's too, and writes no "wells" key.
+    plate_only = _event("answered", plate="24-well")
+    assert plate_only.model_dump(mode="json").keys() == EVENT_KEYS | {"plate"}
+
+    # No other kind of event holds a choice: a reader that takes the latest event that has
+    # a plate would read a start's as the operator's.
+    for kind in ("started", "asked"):
+        with pytest.raises(ValidationError, match="only an answered one"):
+            _event(kind, plate="96-well")
+        with pytest.raises(ValidationError, match="only an answered one"):
+            _event(kind, plate="96-well", wells=("B2",))
+    with pytest.raises(ValidationError, match="only an answered one"):
+        _event("ended", how="done", plate="96-well")
+    # Wells of no plate could not be read back: the plate says what the names mean.
+    with pytest.raises(ValidationError, match="wells need a plate"):
+        _event("answered", wells=("B2",))
+
+
+def test_an_event_with_no_choice_is_written_as_before(tmp_path: Path) -> None:
+    path = tmp_path / "run.json"
+    for kind, fields in (
+        ("started", {}),
+        ("asked", {"text": "an ask"}),
+        ("ended", {"how": "done"}),
+        ("answered", {"action": "ask plate-on"}),
+    ):
+        append_recipe_event(
+            path, recipe="plate-to-nis", version=1, event=_event(kind, **fields)
+        )
+
+    text = path.read_text(encoding="ascii")
+    assert '"plate"' not in text
+    assert '"wells"' not in text
+    events = json.loads(text)["recipe"]["events"]
+    assert [set(event) for event in events] == [EVENT_KEYS] * 4
+
+
+def test_a_document_written_before_the_fields_loads_and_is_rewritten_unchanged(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "run.json"
+    # The six keys, in the order the writer dumped them before the two fields existed.
+    events = [
+        {
+            "utc": "2026-12-04T09:00:00Z",
+            "kind": "started",
+            "step": "stand",
+            "action": None,
+            "how": None,
+            "text": "",
+        },
+        {
+            "utc": "2026-12-04T09:00:05Z",
+            "kind": "asked",
+            "step": "plate",
+            "action": "ask plate-on",
+            "how": None,
+            "text": "Choose the plate",
+        },
+        {
+            "utc": "2026-12-04T09:01:00Z",
+            "kind": "answered",
+            "step": "plate",
+            "action": "ask plate-on",
+            "how": None,
+            "text": "",
+        },
+    ]
+    old = {
+        "schema_version": SCHEMA_VERSION,
+        "created_utc": "2026-10-26T09:00:00Z",
+        "stages": {},
+        "recipe": {"recipe": "plate-to-nis", "version": 1, "events": events},
+    }
+    written = json.dumps(old, indent=2, ensure_ascii=True) + "\n"
+    path.write_bytes(written.encode("ascii"))
+
+    loaded = RunDocument.load(path)
+
+    assert loaded.recipe is not None
+    assert all(e.plate is None and e.wells == () for e in loaded.recipe.events)
+    # What a rewrite dumps, byte for byte as the file had it (the writer's own dump).
+    again = json.dumps(loaded.model_dump(mode="json"), indent=2, ensure_ascii=True)
+    assert (again + "\n").encode("ascii") == written.encode("ascii")
+
+
 def test_a_naive_recipe_stamp_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValidationError):
         _event("started", utc=datetime(2026, 12, 4, 9, 0))
