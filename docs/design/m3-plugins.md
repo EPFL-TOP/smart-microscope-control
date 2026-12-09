@@ -7369,7 +7369,7 @@ under `low + 0.2 × (high − low)`, which holds none on a float frame whose two
 #### 17.11.7 Tests
 
 All expected values are written from the plate's geometry and from the arithmetic here, never from a result
-(FM-124). A test value differs from the bound it is compared with by at least 50 µm.
+(FM-124). A test value is never the bound it is compared with: it lies on each side of it.
 
 - `tests/test_plate_walls_demo.py` (edit):
   - D1: `test_a_wall_found_at_the_end_of_the_search_is_refused_before_anything_moves_when_its_frame_would_leave_the_travel`
@@ -7380,7 +7380,8 @@ All expected values are written from the plate's geometry and from the arithmeti
     `test_a_frame_exactly_on_a_limit_is_inside_it_and_a_run_with_limits_says_nothing_of_none` with `d = r +
     search`, `test_the_soft_limits_of_the_layer_refuse_a_move_and_name_it`). New:
     `test_a_recorded_centre_outside_the_travel_is_refused_at_the_near_end_of_the_search` (the lower limit of x
-    set between the +X wall's near and far ends: the near end names it).
+    at A1's recorded x plus 3 200 µm, between its +X wall's near end at 1 600 and far end at 4 800: A1 is the
+    first ref and +X the first side, and the near end names it).
   - D2: `test_references_recorded_ten_times_too_far_are_refused_before_anything_moves` (A1 and D7 as in
     §17.11.1: no move, no snap, both wells and both distances in the text),
     `test_a_well_recorded_in_the_wrong_well_is_refused_before_anything_moves` (D7's position given as H12's).
@@ -7399,8 +7400,11 @@ All expected values are written from the plate's geometry and from the arithmeti
     and a side with no wall, every file in `plate-walls/<token>/` is in `frame_names(well)`).
 - `tests/test_plate_walls_auto_demo.py` (edit): `test_a_frame_that_is_not_finite_is_not_a_reason_to_pass_a_well_over`
   (§33 mode: the run ends with D3's text, no `WellRefused`, the next candidate is not tried).
-- `tests/test_objective_offsets_demo.py` (edit): D1's far end in the walk's refusal (the shared function),
-  and D3's refusal (the shared loop). Measured with D1 and then D2 built as a prototype: the existing tests
+- `tests/test_objective_offsets_demo.py` (edit): D1's far end in the walk's refusal, and D3's refusal (the
+  shared loop). `tests/test_plate_check_demo.py` (edit):
+  `test_the_far_end_of_the_checks_search_is_what_the_soft_limits_are_checked_against` (limits between the
+  walk's furthest frame and `r + 1000`): D1 has a test per caller, each with its own search. Measured with D1
+  and then D2 built as a prototype: the existing tests
   of `objective-offsets`, the plate check, the scan's plate check (its `H12's` still begins the text), the
   chosen wells and the recipe pass unchanged. The ones that change are `test_plate_walls_demo.py`'s: the four
   soft-limit tests above (six cases) and, for D2, `test_the_soft_limits_of_the_layer_refuse_a_move_and_name_it`:
