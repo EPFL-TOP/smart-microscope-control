@@ -107,6 +107,7 @@ from smc.hardware.safety import (
     SegmentPlan,
     Step,
     StopLink,
+    _named,
     line_coords_um,
     segment_targets_um,
 )
@@ -815,18 +816,6 @@ def _joined(items: Sequence[str]) -> str:
     if len(items) <= 1:
         return "".join(items)
     return f"{', '.join(items[:-1])} and {items[-1]}"
-
-
-def _named(failure: BaseException) -> str:
-    """``failure`` for a message: an interrupt's ``str()`` is empty, so its type names it.
-
-    Also when ``str()`` itself fails: a log line or a read that is unknown
-    "never an error" must not become one (#166).
-    """
-    try:
-        return str(failure) or type(failure).__name__
-    except Exception:
-        return type(failure).__name__
 
 
 def _check_autofocus_slot(core: CMMCorePlus, label: str) -> None:
@@ -3268,6 +3257,10 @@ TURN_Z_SETTLE_S = 0.1
 #: How far two Z reads may differ and count as still. Chosen: Z read 561.48
 #: then 561.44 µm at rest (session 2). Read at the call.
 TURN_Z_STILL_UM = 0.5
+#: The reason ``_settle_z`` returns for Z when the stand was halted, said of Z.
+#: ``_lower`` and ``_bring_back`` compare it, so that a halt is read from what
+#: the settle decided as well as from the flag, which a ``resume()`` clears (#908).
+_GAVE_UP_HALTED = "was not waited for: the stand was halted"
 
 
 def _um(value: float) -> str:
@@ -3590,8 +3583,15 @@ class MMObjectiveTurret:
             # settle must say where Z was left (FM-88).
             _say_left_low(height, _named(exc))
             raise
-        if settled.z_um is None and self._executor.halted:
-            # The settle gave up on a halt (FM-64): the halt is the caller's.
+        if settled.z_um is None and (
+            settled.gave_up == _GAVE_UP_HALTED or self._executor.halted
+        ):
+            # A halt ended the settle (FM-64): the halt is the caller's. Read from the
+            # settle's reason first: a ``resume()`` between the settle and here (a
+            # handler of its WARNING) clears the flag, and a halt that was pressed
+            # would end as a refusal that says it was not waited for. The flag too:
+            # a halt pressed during a first read that then failed ends the settle
+            # for that failure, before its loop looks at the flag.
             _say_left_low(height, "the stand was halted")
             raise MicroscopeHaltedError
         if settled.z_um is None:
@@ -3634,9 +3634,12 @@ class MMObjectiveTurret:
                 label,
             )
             return
-        if lowered.z_landed is None and self._executor.halted:
-            # The settle gave up on a halt (FM-64): the halt is the caller's to
-            # see, not "Z could not be read".
+        if lowered.z_landed is None and (
+            lowered.landed_gave_up == _GAVE_UP_HALTED or self._executor.halted
+        ):
+            # A halt ended the settle (FM-64): the halt is the caller's to see, not
+            # "Z could not be read". The settle's reason says so, and the flag when
+            # the settle ended for a failed read first (see ``_lower``).
             raise MicroscopeHaltedError
         if lowered.z_landed is None:
             # The settle's own reason (m2 §16.7 D11): a read that failed, a read that
@@ -3887,16 +3890,31 @@ class MMObjectiveTurret:
         for the next action, which must not start while the stand moves Z. A
         read that failed before the turn has said so (``z_before`` is
         ``None``), so a failure after it is not said again, and there is then
-        no line about what the stand did. Nor is there one when the label read
+        no line about what the stand did. A read that was no number is not
+        ``None`` (``_z_read`` returns it, and the settle tells a NaN from a
+        failure through it): it is said here, in the words of the settle's own
+        (m2 §16.7 D10), the settle's reads are still said, and there is no line
+        either, since ``Z is nan µm, as before`` says nothing true of what the
+        stand did (FM-104). Nor is there one when the label read
         back is not the label asked for: the WARNING of the re-read has said
         that, and "turned to" would contradict it (FM-155). What the settle
         returned is returned as it is, ``_Settled`` (no Z, with its reason,
         when it gave up), for the move back of a turn that lowered Z (m2 §15.5
         step 5, §16.7 D11).
         """
+        if z_before is not None and not math.isfinite(z_before):
+            logger.warning(
+                "objective_turret: Z read no number (%s µm) around the turn",
+                _um(z_before),
+            )
         settled = self._settle_z(zstage, say_unreadable=z_before is not None)
         z_after = settled.z_um
-        if z_before is None or z_after is None or not turned:
+        if (
+            z_before is None
+            or not math.isfinite(z_before)
+            or z_after is None
+            or not turned
+        ):
             return settled
         if abs(z_after - z_before) > TURN_Z_STILL_UM:
             logger.info(
@@ -3976,10 +3994,8 @@ class MMObjectiveTurret:
         anchor_t = now = time.monotonic()
         while now - anchor_t < settle_s:
             if self._executor.halted:
-                logger.warning(
-                    "objective_turret: Z was not waited for: the stand was halted"
-                )
-                return _Settled(None, "was not waited for: the stand was halted")
+                logger.warning("objective_turret: Z %s", _GAVE_UP_HALTED)
+                return _Settled(None, _GAVE_UP_HALTED)
             if now >= deadline:
                 logger.warning(
                     "objective_turret: Z was still changing %g s after %s (%s µm "

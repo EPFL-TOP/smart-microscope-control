@@ -102,7 +102,7 @@ from smc.hardware.errors import (
 from smc.hardware.profile import Profile
 from smc.hardware.roles import DeviceInfo, Role, RoleMap, core_roles, devices_from_core
 from smc.hardware.roles import resolve as resolve_roles
-from smc.hardware.safety import DEFAULT_MAX_Z_JOG_UM, Executor, Safety
+from smc.hardware.safety import DEFAULT_MAX_Z_JOG_UM, Executor, Safety, _named
 
 if TYPE_CHECKING:
     from pymmcore_plus import CMMCorePlus
@@ -1083,7 +1083,7 @@ class Microscope:
 
         This is the one place where a profile's objective labels are compared
         with the turret's at open: the condenser map's ``for_objective`` keys
-        are added here (#755).
+        are to be added here (#755).
         """
         bands = self.profile.safety.turn_z_step_um
         turret = self.roles.get(Role.objective_turret)
@@ -1099,7 +1099,7 @@ class Microscope:
                 "objective turret %r's labels could not be read (%s)",
                 name,
                 turret,
-                str(exc) or type(exc).__name__,
+                _named(exc),
             )
             return
         # Each from-label, then its to-labels, in the table's order, each once.
