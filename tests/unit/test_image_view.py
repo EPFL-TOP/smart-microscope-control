@@ -287,6 +287,70 @@ def test_clear_empties_the_frame_and_the_boxes() -> None:
     assert view.figure.title.text == "no frame yet"
 
 
+def _reframe(view: ImageView) -> list[int]:
+    return [int(flag) for flag in view.source.data["reframe"]]
+
+
+def test_a_picture_of_another_extent_reframes_the_figure_and_one_of_the_same_does_not() -> (
+    None
+):
+    # m5 §30.11 (#927): an operator's wheel zoom on a 512 px frame is kept across new frames, and
+    # the well's picture of several millimetres must not be shown through it (its top left corner,
+    # dark grey, was all `/ui-check` saw): a picture of another extent frames the figure again.
+    view = ImageView()
+    assert _reframe(_shown(view)) == [
+        0
+    ]  # the first picture: the automatic frame is right
+    assert _reframe(_shown(view)) == [
+        0
+    ]  # a new frame of the same extent keeps the zoom
+    big = np.full((200, 200), 90, dtype=np.uint8)
+    view.show(big, bit_depth=8, pixel_size_um=3.0, stretch=False)
+    assert _reframe(view) == [1]
+    view.show(big, bit_depth=8, pixel_size_um=3.0, stretch=False)
+    assert _reframe(view) == [0]  # a well being imaged is drawn again at its extent
+    view.clear("no picture")
+    view.show(big, bit_depth=8, pixel_size_um=3.0, stretch=False)
+    assert _reframe(view) == [
+        0
+    ]  # a clear between two pictures of one extent keeps the zoom
+    _shown(view)
+    assert _reframe(view) == [1]  # back to the frame
+    # Pixels are an extent too: a frame whose size became unknown is another picture.
+    _shown(view, pixel_size_um=0.0)
+    assert _reframe(view) == [1]
+
+
+def test_a_frame_that_is_refused_does_not_move_the_extent() -> None:
+    view = _shown(ImageView())
+    with pytest.raises(ValueError, match="float32"):
+        view.show(np.zeros((5, 5), dtype=np.float32), bit_depth=8, pixel_size_um=1.0)  # type: ignore[arg-type]
+    assert _reframe(_shown(view)) == [0]
+
+
+def test_the_reframe_is_a_reset_of_the_plot_on_the_pictures_data() -> None:
+    view = ImageView()
+    callbacks = view.source.js_property_callbacks["change:data"]
+    assert len(callbacks) == 1
+    assert callbacks[0].args == {"plot": view.figure}
+    assert "plot.reset.emit()" in callbacks[0].code
+    assert "reframe" in callbacks[0].code
+
+
+def test_the_boxes_are_written_before_the_picture_that_reframes_the_figure() -> None:
+    # The reframe reads the figure's bounds when the picture's data changes: the boxes of the
+    # last picture, still in them, would widen the frame of the new one (a well's boxes in
+    # millimetres over a frame of a few hundred micrometres).
+    view = ImageView()
+    order: list[str] = []
+    view.boxes_source.on_change("data", lambda attr, old, new: order.append("boxes"))
+    view.source.on_change("data", lambda attr, old, new: order.append("picture"))
+
+    _shown(view, boxes=[Box(10, 10, 20, 20, GOLD, "cell")])
+
+    assert order == ["boxes", "picture"]
+
+
 def test_the_title_given_at_construction_is_the_figures() -> None:
     assert ImageView(title="no frame yet").figure.title.text == "no frame yet"
 
