@@ -31,7 +31,7 @@ import struct
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from importlib.metadata import EntryPoint
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeVar, cast
@@ -120,6 +120,7 @@ from smc.run import (
     StageRecord,
     StageStatus,
 )
+from smc.run.next_plate import next_run_doc
 from smc.selection import SelectionError, registry
 from smc.ui.frames import Box, Frame
 from smc.ui.guide import (
@@ -357,6 +358,11 @@ _Capture = TypeVar("_Capture", WellRef, WallTouch)
 
 #: "No ``view()`` has read the run document yet": not an attempt, and not ``None`` (no provider).
 _UNSEEN = object()
+
+
+def _today() -> date:
+    """The PC's local date, the day a plate's folder is named for (``new_plate``); a function so that a test fixes it."""
+    return date.today()
 
 
 #: The providers of ``plate`` whose ``plate`` parameter is the plate on the stage. Another
@@ -1580,6 +1586,22 @@ class PlatePage:
             tuple[str, tuple[float, float], float], tuple[WellGeometry, ...]
         ] = {}
         self._names: dict[str, frozenset[str]] = {}
+        self._read_document(keep_plate=False)
+
+    def _read_document(self, *, keep_plate: bool) -> None:
+        """The state that comes from the run document, read from the session's now: a page's first read and a new plate's (m5 §30 D10, #858).
+
+        ``_attach`` reads it with ``keep_plate=False``: the plate and whether it was chosen
+        come from the document or the profile's sample, and the orientation from the
+        registered plate or the stand's usual pose. A new plate (``keep_plate=True``) keeps
+        the plate, whether it was chosen and the orientation **shown** (a registered plate's
+        included, as ``choose_plate`` keeps it): the next plate is likely the same kind, put
+        down the way the last one was (m5 §16 D4), and the document is a new, empty one that
+        holds nothing to read them from. Everything else is read again whole and never edited
+        in place, so that a tab reading between two assignments sees one state or the other
+        (FM-151).
+        """
+        session = self._session
         # What this page wrote into a profile's file, under ``_lock``: the ``finished_utc`` of the
         # ``objective-offsets`` result and the file (m5 §18.2 D7). The block says *Written* while
         # the usable result is that one, and no longer once the tool has run again.
@@ -1590,6 +1612,8 @@ class PlatePage:
         # The cells file's cells for the map, under ``_lock``, keyed by the cells record's end and
         # read once for every tab (m5 §27.2 D7, FM-151).
         self._map_cells: MapCells | None = None
+        # The orientation of the last plate, read before the registration it came from goes.
+        kept = self.orientation if keep_plate else None
         self.current = None
         self.selection = ()
         self.refs = ()
@@ -1600,12 +1624,15 @@ class PlatePage:
         # (FM-151). A capture restored from a run document has no entry: unknown.
         self._capture_objectives: dict[str, str | None] = {}
         doc, _unreadable = session.document()
-        self._plate, self._plate_chosen = self._initial_plate(doc)
+        if not keep_plate:
+            self._plate, self._plate_chosen = self._initial_plate(doc)
         # The orientation the operator declared, for an estimate and the next fit (m5
         # §16 D4), and the registered plate's as last read: ``(plate, orientation)``,
         # so that the tick compares it without reading the document (FM-145).
         self._registered: tuple[str, PlateOrientation] | None = None
-        self._orientation: PlateOrientation = self._read_orientation(doc)
+        self._orientation: PlateOrientation = (
+            self._read_orientation(doc) if kept is None else kept
+        )
         self._restore(doc)
 
     # --- the stand session (m5 §29) -------------------------------------------------------
@@ -1842,6 +1869,31 @@ class PlatePage:
             RuntimeError: As ``StandSession.run_recipe``.
         """
         self._session.run_recipe(recipe, preset=self.preset, page=self._hooks)
+
+    def new_plate(self) -> Path:
+        """Start the next plate: a new run document in a dated folder beside the last one, the stand held (m5 §30 D10, #858).
+
+        The session switches to ``<runs>/plate-<date>-<n>/run.json`` (``next_run_doc``,
+        ``StandSession.new_run``) and the page reads its state again from that empty document:
+        the wells, the captures, the registration, the map's cells and the offsets block's state
+        go; the plate, whether it was chosen and the orientation stay (``_read_document``). The
+        busy check is the first thing: ``next_run_doc`` stats folders, and a press while a scan
+        goes must stat nothing (FM-238). Every tab draws the new document at its next tick,
+        because ``run_doc`` is part of what they compare (FM-151).
+
+        Returns:
+            The new run document's path, absolute.
+
+        Raises:
+            RuntimeError: As ``StandSession.new_run`` (an activity goes, the page is closed, the
+                folder could not be made).
+            ValueError: The path ``next_run_doc`` named exists (a press that raced another).
+        """
+        self._session.refuse_if_busy()
+        path = next_run_doc(self._session.run_doc_as_given, _today())
+        self._session.new_run(path)
+        self._read_document(keep_plate=True)
+        return path
 
     @property
     def focus_map_path(self) -> Path:
