@@ -72,6 +72,7 @@ from smc.ui.tool import (
     CONNECT_FIRST,
     ENDING_LIVE,
     LABEL_CONNECT,
+    LABEL_NEW_PLATE,
     LABEL_PLATE_ON,
     LIVE_ACTIVITY,
     OPEN_THE_BENCH,
@@ -221,6 +222,9 @@ class ToolView:
 
     def __init__(self, page: PlatePage) -> None:
         self.page = page
+        #: The run document this view's state is of: a new plate (any tab's) changes the page's,
+        #: and the view forgets what it kept of the last one (``_forget_the_document``, #858).
+        self._run_doc = page.run_doc
         #: What the last refresh read; the tick draws from them and re-reads them on an event.
         self.state: ToolState | None = None
         self._status: PageStatus | None = None
@@ -341,6 +345,14 @@ class ToolView:
         self.ended_link = pn.pane.HTML(_link(OPEN_THE_BENCH), margin=(10, 10))
         self.done_line = _prose()
         self.done_link = pn.pane.HTML("", margin=(5, 10))
+        #: The done screen's own button (D7, #858): not the one button, which stays hidden on
+        #: ``done``, and not in ``ToolState``; its state is drawn from ``status.running``.
+        self.new_plate_button = pn.widgets.Button(
+            label=LABEL_NEW_PLATE,
+            color="primary",
+            sizing_mode="stretch_width",
+            height=48,
+        )
 
         for step in JOG_STEPS_UM:
             self.z_buttons[step].on_click(
@@ -352,6 +364,7 @@ class ToolView:
         self.image_view.on_enlarge(self._on_image_enlarged)
         self.resume_button.on_click(self._guarded(lambda event: self.on_resume()))
         self.button.on_click(self._guarded(lambda event: self.on_button()))
+        self.new_plate_button.on_click(self._guarded(lambda event: self.on_new_plate()))
         self.live_button.on_click(self._guarded(lambda event: self.page.live(True)))
         self.end_live_button.on_click(
             self._guarded(lambda event: self.page.live(False))
@@ -385,7 +398,11 @@ class ToolView:
             visible=False,
         )
         self.done_screen = pn.Column(
-            self.done_line, self.done_link, sizing_mode="stretch_width", visible=False
+            self.done_line,
+            self.done_link,
+            self.new_plate_button,
+            sizing_mode="stretch_width",
+            visible=False,
         )
         # Two halves (D13): each Panel object in one place only (FM-174). The left column
         # holds the words and the button on every screen, then the screen's own rows; the
@@ -554,6 +571,47 @@ class ToolView:
         self.page.run_recipe()
         self._press = (stamps, ended)
 
+    def on_new_plate(self) -> None:
+        """*Start a new plate*: the next run document in a dated folder, the stand held, and the plate's question on the screen (#858).
+
+        The state is read again here, on the server (FM-169): a press that finds another screen
+        (a double press, a second tab behind the one that pressed, a button drawn before the
+        recipe moved) does nothing but draw where the page is, with no line and no second plate.
+        The page's own refusal (an activity goes, the folder could not be made) is the line.
+        The view reads the new document before it asks the question, because forgetting the last
+        document also forgets the count a press keeps (``_press``).
+        """
+        _status, _timeline, state = self._read()
+        if state.screen != "done":
+            self.refresh()
+            self.tick()
+            return
+        self.page.new_plate()
+        self.refresh()
+        self._post_the_question()
+        self.tick()
+
+    def _post_the_question(self) -> None:
+        """Run the recipe's own *Run* once on the fresh document: its first question is then on the screen, as after *Connect the stand* (D6).
+
+        Without it the plate button takes two presses on every plate after the first: the stand
+        is held, so the recipe's ``Connect`` is a no-op and the first press only *posts* the
+        plate's question, which the second would answer unread. The question carries the turns
+        it names (FM-14), so it is posted and never answered: the run stops at the ask. It is the
+        one place that posts a question on a fresh document, and only for a stand that is held,
+        not halted, with nothing running and a document that holds no stamp: any other state is
+        the operator's to choose from the screen (the closed stand's first press is *Connect
+        the stand*, which posts it with the connect).
+        """
+        status = self.page.status()
+        if not status.connected or status.halted or status.running is not None:
+            return
+        doc, unreadable = self.page.session.document()
+        timeline = doc.recipe
+        if unreadable is not None or (timeline is not None and timeline.events):
+            return
+        self._run_recipe(timeline)
+
     def on_lock(self) -> None:
         """*Lock the autofocus*: engage it, at the question that offers it only (FM-169).
 
@@ -649,10 +707,36 @@ class ToolView:
             # A new stamp of the timeline moves the recipe's line with it.
             status.recipe,
             status.connected,
+            # Any tab's new plate (#858): every tab draws the new document and forgets the last.
+            page.run_doc,
         )
+
+    def _forget_the_document(self) -> None:
+        """Forget what this view kept of the last run document: a press, the questions and frames drawn, the marks and the zoom (#858).
+
+        Each is state *of a document*: a press count that compared the new timeline's stamps with
+        the old one's, the question a picture was of, the scan's marks and the well the zoom
+        followed would all draw the last plate on the next one. The view's own widgets and the
+        screen it shows are redrawn from the new document by the refresh that follows, and
+        every tab does it at its own tick (FM-151). ``_unreadable`` is not here: that refresh
+        writes it, from the new document, whichever way it reads.
+        """
+        self._run_doc = self.page.run_doc
+        self._press = None
+        self._drawn = None
+        self._focus_question = None
+        self._focus_frame = None
+        self._going_drew = False
+        self._go_on_after_live = False
+        self._imaged_drawn = None
+        self._imaged_fields = ()
+        self._zoom_well = None
+        self._zoom_framed = None
 
     def refresh(self) -> None:
         """Read the run document again: the timeline, and the view the maps are drawn from."""
+        if self.page.run_doc != self._run_doc:
+            self._forget_the_document()
         status = self.page.status()
         doc, unreadable = self.page.session.document()
         if unreadable is None:
@@ -901,6 +985,12 @@ class ToolView:
             text = _sentence(recipe, DONE_FALLBACK)
         _say(self.done_line, text)
         self.done_link.object = self._nis_link()
+        # The words a press would be refused with, as the button's own (FM-169: it still calls).
+        running = status.running
+        self.new_plate_button.disabled = running is not None
+        self.new_plate_button.description = (
+            None if running is None else f"{running} is running"
+        )
 
     def _nis_link(self) -> str:
         """The list for NIS as a link to ``/run-files/`` when its file lies in the run folder, else nothing.

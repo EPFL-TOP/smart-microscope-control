@@ -4574,6 +4574,90 @@ class StandSession:
                 self._live_worker = None
                 self._live_off = ""
 
+    def new_run(self, run_doc: Path) -> None:
+        """Start the next plate: ``run_doc`` is the session's run document from now on, the stand still held (m5 §30 D10, #858).
+
+        A run document is one plate's, and the recipe resumes from its timeline: a finished
+        document runs nothing. The service is not restarted for the next plate, so the session
+        switches documents in place and forgets what the last plate left on it (a status that
+        still said ``scan 72/72`` would be the last plate's, written over the new one). The
+        stand is not touched and nothing is written: the first stamp of the new timeline is the
+        recipe's own, at the operator's next press.
+
+        The order is the point (FM-238). The busy check comes **before** any file is looked at or
+        made, so a press that arrives while a scan goes stats and makes nothing; the folder is
+        made one level deep, never a tree (a runs folder that does not exist is a mistake that
+        ``--run-doc`` refuses too), and the switch itself is one critical section that asks
+        again whether the page is closed and whether an activity began meanwhile. An empty folder
+        left by a press that lost that race is skipped by the next ``next_run_doc``, and one
+        that is accepted here is empty: a folder that holds anything (a sync client restoring
+        another plate's files, a second PC on the share) is not a new plate's, whatever it is
+        called, and the frames of two plates never share one.
+
+        What is cleared is what described the last document's activities: the progress, the
+        clock, the reports, the attempts, the chain, the outcome, the drive's text, the counting
+        worker and the recipe's line. What is kept is the operator's and the stand's: the halt and
+        its note (STOP is the operator's last word until *Resume*), the stand's latest frame and
+        the series counter (it never repeats), the worker's own last ending, and the stand, the
+        profile and the registry.
+
+        Raises:
+            RuntimeError: An activity goes (``<name> is running``), the page is closed, or the
+                folder could not be looked into or made (the system's reason, ``strerror``,
+                after the plain path: ``str`` of the error would spell the path a second time
+                with every backslash doubled, FM-288).
+            ValueError: ``run_doc`` exists (a file or a folder), or its folder holds
+                something: a plate never starts in a document or a folder that is in use.
+        """
+        self.refuse_if_busy()
+        parent = run_doc.parent
+        try:
+            if run_doc.exists():
+                raise ValueError(
+                    f"{run_doc} exists already: a new plate never starts in a run document "
+                    "or a folder that is there"
+                )
+            parent.mkdir(exist_ok=True)
+            if any(parent.iterdir()):
+                raise ValueError(
+                    f"{parent} holds files already: a new plate never starts in a folder "
+                    "that is in use"
+                )
+        except OSError as exc:
+            raise RuntimeError(
+                f"could not make or look into the folder {parent}: "
+                f"{exc.strerror or type(exc).__name__}"
+            ) from exc
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("the page is closed")
+            if self._current_run is not None:
+                raise RuntimeError(f"{self._current_run[0]} is running")
+            self._run_doc = run_doc
+            self._progress = None
+            while True:
+                try:
+                    self._queue.get_nowait()
+                except queue.Empty:
+                    break
+            self._clock_of = None
+            self._clock_start = None
+            self._clock_end = None
+            self._first_report = self._last_report = None
+            self._reported = {}
+            self._stopped_activity = set()
+            self._attempts = {}
+            self._counted_over = None
+            self._chain = None
+            self._outcome = None
+            # A drive's text never outlives the plate it was measured on (``_run_plugin``).
+            self._goto = ""
+            self._goto_answer = None
+            self._live_worker = None
+            self._live_off = ""
+            self._recipe_line = None
+        log.info("new plate: the run document is now %s", run_doc)
+
     def run_recipe(
         self,
         recipe: Recipe = PLATE_TO_NIS,
@@ -4660,8 +4744,8 @@ class StandSession:
             return self._recipe_end(
                 recipe,
                 at,
-                f"done: {self._export_file(doc)}{_left_out_of_the_list(doc)}; a new "
-                "plate needs a new run document",
+                f"done: {self._export_file(doc)}{_left_out_of_the_list(doc)}; start a "
+                "new plate on the operator's tool",
             )
         dropped = self._recipe_drops_a_checkpoint(recipe, start, doc)
         if dropped is not None:

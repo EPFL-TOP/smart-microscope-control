@@ -17,7 +17,7 @@ import os
 import threading
 import time
 from collections.abc import Callable, Iterator
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,11 +34,11 @@ else:
 from bokeh.events import Tap
 
 from smc.hardware import Microscope
-from smc.hardware.profile import Profile
+from smc.hardware.profile import HolderSection, Profile, RecipeSection
 from smc.plugins.api import PluginParams, PluginResult, Progress, RunContext
 from smc.plugins.registry import GROUP
 from smc.recipes import PLATE_TO_NIS
-from smc.recipes.plate_to_nis import NO_RECIPE_OBJECTIVES
+from smc.recipes.plate_to_nis import ASK_PLATE_ON, NO_RECIPE_OBJECTIVES
 from smc.recipes.shape import action_name
 from smc.run.document import RecipeEvent, RunDocument, append_recipe_event
 from smc.testing import FakeCore
@@ -53,6 +53,7 @@ from smc.ui.tool import (
     ENDING_LIVE,
     LABEL_CONNECT,
     LABEL_FOCUSED,
+    LABEL_NEW_PLATE,
     LABEL_PLATE_ON,
     LABEL_TRY_AGAIN,
 )
@@ -1839,10 +1840,10 @@ def test_every_handler_the_tool_registers_is_guarded(page: PlatePage) -> None:
         fn for fn in registered if getattr(fn, "__module__", "") == tool_page.__name__
     ]
 
-    # STOP, the image's STOP, Resume, the one button, Live, End Live, the four Z steps, Lock,
-    # Clear, the plate list and the tap: a handler lost from the walk (a container, a screen)
-    # goes under it.
-    assert len(ours) == 14
+    # STOP, the image's STOP, Resume, the one button, Start a new plate, Live, End Live, the
+    # four Z steps, Lock, Clear, the plate list and the tap: a handler lost from the walk (a
+    # container, a screen) goes under it.
+    assert len(ours) == 15
     assert [
         getattr(fn, "__qualname__", repr(fn))
         for fn in ours
@@ -1940,3 +1941,400 @@ def test_the_server_serves_the_tool_at_the_root_and_the_bench_at_bench(
     assert LABEL_CONNECT not in bench_labels
     assert "STOP" in labels
     assert "STOP" in bench_labels
+
+
+# --- the next plate (#858) -------------------------------------------------------------------
+
+DAY = date(2026, 12, 9)
+TEN = "Nikon 10X S Fluor"
+FORTY = "Nikon 40X Plan Fluor ELWD"
+
+
+@pytest.fixture
+def fixed_day(monkeypatch: pytest.MonkeyPatch) -> date:
+    """The day the next plate's folder is named for, read once and never twice (D12)."""
+    monkeypatch.setattr("smc.ui.controller._today", lambda: DAY)
+    return DAY
+
+
+@pytest.fixture
+def recipe_page(tmp_path: Path) -> Iterator[PlatePage]:
+    """``page``, with the two objectives of the recipe and a holder: the recipe runs to its first question."""
+    opened: list[Microscope] = []
+    profile = Profile.demo().model_copy(
+        update={
+            "recipe": RecipeSection(register_objective=TEN, scan_objective=FORTY),
+            "holder": HolderSection(
+                plate_centre_xy_um=(0.0, 0.0), measured="by construction, a test"
+            ),
+        }
+    )
+
+    def opener() -> Microscope:
+        microscope = Microscope.from_core(
+            cast("Any", FakeCore.demo_like()), profile, dry_run=False
+        )
+        opened.append(microscope)
+        return microscope
+
+    controller = PlatePage.closed(
+        profile,
+        tmp_path / "run.json",
+        opener=opener,
+        entry_points=[EntryPoint(name="slow", value=f"{__name__}:Slow", group=GROUP)],
+    )
+    try:
+        yield controller
+    finally:
+        controller.close()
+        controller.release()
+        for microscope in opened:
+            microscope.close()
+
+
+def finish(page: PlatePage) -> None:
+    """Every step of the recipe started and ended done in the page's run document: the done screen."""
+    for key in KEYS:
+        stamp(page, "started", key)
+        stamp(page, "ended", key, how="done")
+
+
+def press_new_plate(view: ToolView) -> None:
+    """*Start a new plate* as a browser presses it: a click, which reaches a disabled button's handler too (FM-169)."""
+    view.new_plate_button.clicks += 1
+
+
+def test_the_done_screen_offers_start_a_new_plate_and_no_other_screen_does(
+    page: PlatePage,
+) -> None:
+    connect(page)
+    view = shown(page)
+    assert not view.done_screen.visible
+    ask(page, "focus-map", "focus-map")
+    update(view)
+    assert view.state is not None
+    assert view.state.screen == "focus"
+    assert not view.done_screen.visible
+
+    finish(page)
+    update(view)
+
+    assert view.state.screen == "done"
+    assert view.done_screen.visible
+    assert view.new_plate_button.visible
+    assert view.new_plate_button.label == LABEL_NEW_PLATE
+    assert not view.new_plate_button.disabled
+    assert view.new_plate_button.description is None
+    # The one button of the other screens stays hidden on `done`; this one is the screen's own,
+    # and in one place only of the layout (FM-174).
+    assert not view.button.visible
+    assert view.new_plate_button in view.done_screen.objects
+    labels = [b.label for b in view.layout.select(pn.widgets.Button)]
+    assert labels.count(LABEL_NEW_PLATE) == 1
+
+
+def test_start_a_new_plate_makes_the_next_run_document_and_shows_the_plate_screen_with_no_well(
+    recipe_page: PlatePage, tmp_path: Path, fixed_day: date
+) -> None:
+    page = recipe_page
+    connect(page)
+    page.choose_plate("24-well")
+    page.select_text("A1")
+    finish(page)
+    old = page.run_doc
+    before = old.read_bytes()
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "done"
+
+    press_new_plate(view)
+    assert page.join(WAIT_S), "the recipe did not stop at its question"
+    view.tick()
+
+    assert page.run_doc == tmp_path / "plate-2026-12-09-1" / "run.json"
+    assert old.read_bytes() == before
+    assert page.connected
+    # The plate screen of the new plate, with its question on it, and no well chosen yet: the
+    # press that follows is the plate's own, with the wells the operator taps (D6).
+    assert view.state.screen == "plate"
+    assert view.state.step == "plate-on"
+    assert view.state.ask == "plate-on"
+    assert visible_screens(view) == ["plate"]
+    assert not view.done_screen.visible
+    assert view.lead.object.startswith(ASK_PLATE_ON.split("{")[0])
+    assert view.wells_line.object == "No well chosen yet."
+    assert view.plate_select.value == "24-well"
+    assert view.message.object == ""
+    assert view.button.label == LABEL_PLATE_ON
+    # What the page says it asked is what the document holds: one question, never answered.
+    last = events(page)[-1]
+    assert (last.kind, last.action) == ("asked", "ask plate-on")
+    assert not [e for e in events(page) if e.kind == "answered"]
+    # The next press, with a well tapped, goes on to the focus question of the map.
+    view.on_tap(tap(view, "B2"))
+    assert page.selection == ("B2",)
+
+
+def test_start_a_new_plate_runs_the_recipe_once_when_the_stand_is_held_and_not_halted_and_never_otherwise(
+    recipe_page: PlatePage, fixed_day: date, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = recipe_page
+    runs: list[int] = []
+    real_run = page.run_recipe
+
+    def counted(*args: Any, **kwargs: Any) -> None:
+        runs.append(1)
+        real_run(*args, **kwargs)
+
+    monkeypatch.setattr(page, "run_recipe", counted)
+    finish(page)
+    view = shown(page)
+
+    # The stand closed: the first press of the new plate is *Connect the stand*, which posts the
+    # question with the connect; nothing is run here.
+    press_new_plate(view)
+    assert runs == []
+    assert page.run_doc.parent.name == "plate-2026-12-09-1"
+    view.tick()
+    assert view.button.label == LABEL_CONNECT
+
+    # The stand held, the document new: one run, which stops at the plate's question.
+    connect(page)
+    finish(page)
+    update(view)
+    press_new_plate(view)
+    assert page.join(WAIT_S)
+    assert runs == [1]
+    assert page.run_doc.parent.name == "plate-2026-12-09-2"
+
+    # A stand that STOP halted: the question is not posted for the operator, who presses
+    # Resume first; no activity starts.
+    finish(page)
+    update(view)
+    page.stop()
+    assert page.status().halted
+    press_new_plate(view)
+    assert runs == [1]
+    assert page.run_doc.parent.name == "plate-2026-12-09-3"
+    assert page.status().running is None
+    page.resume()
+
+    # A document that already holds a stamp is not posted to again.
+    stamp(page, "started", "stand")
+    view._post_the_question()
+    assert runs == [1]
+
+
+def test_the_question_posted_at_a_new_plate_counts_as_a_press_of_the_new_document(
+    recipe_page: PlatePage, fixed_day: date, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ``on_new_plate`` reads the new document before it posts the question: forgetting the
+    # last document also forgets the press count, so a post made first would leave no count and
+    # a refusal of the worker's (a click that stamps nothing) would never be told (FM-169).
+    page = recipe_page
+    connect(page)
+    finish(page)
+    view = shown(page)
+    # The press as a worker that refuses it ends: it counts, writes nothing, starts nothing.
+    monkeypatch.setattr(page, "run_recipe", lambda *args, **kwargs: None)
+
+    press_new_plate(view)
+
+    assert view._press == (0, page.activities_ended)
+
+
+def test_the_question_is_not_posted_while_an_activity_goes_or_on_a_document_that_cannot_be_read(
+    recipe_page: PlatePage, fixed_day: date, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = recipe_page
+    runs: list[int] = []
+    monkeypatch.setattr(page, "run_recipe", lambda *args, **kwargs: runs.append(1))
+    connect(page)
+    view = shown(page)
+    view._post_the_question()
+    assert runs == [1], (
+        "the fresh document of a held, running-nothing stand is posted to"
+    )
+
+    # An activity goes (another tab's): the recipe's click would be refused by the worker.
+    runs.clear()
+    page.run("slow", [])
+    assert Slow.started.wait(WAIT_S)
+    view._post_the_question()
+    assert runs == []
+    Slow.release.set()
+    assert page.join(WAIT_S)
+
+    # A document that is there and cannot be read reads as an empty one (FM-229): the recipe is
+    # not run on it, whatever its text says.
+    page.run_doc.write_text("{ this is not a run document", encoding="utf-8")
+    assert page.session.document()[1] is not None
+    view._post_the_question()
+    assert runs == []
+
+
+def test_a_stale_tab_pressing_start_a_new_plate_after_another_tab_did_makes_no_second_plate(
+    recipe_page: PlatePage, tmp_path: Path, fixed_day: date
+) -> None:
+    page = recipe_page
+    connect(page)
+    finish(page)
+    one, other = shown(page), shown(page)
+    assert other.state is not None
+    assert other.state.screen == "done"
+
+    press_new_plate(one)
+    assert page.join(WAIT_S)
+    press_new_plate(other)
+
+    assert page.run_doc == tmp_path / "plate-2026-12-09-1" / "run.json"
+    assert not (tmp_path / "plate-2026-12-09-2").exists()
+    # No line and no second plate: the tab draws where the page is.
+    assert other.message.object == ""
+    assert other.state.screen == "plate"
+    assert not other.done_screen.visible
+
+
+def test_start_a_new_plate_is_refused_while_an_activity_goes_with_the_sessions_words(
+    page: PlatePage, tmp_path: Path, fixed_day: date
+) -> None:
+    connect(page)
+    finish(page)
+    page.run("slow", [])
+    assert Slow.started.wait(WAIT_S)
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "done"
+    assert view.new_plate_button.disabled
+    assert view.new_plate_button.description == "slow is running"
+
+    # A button drawn disabled still calls its handler (FM-169): the page says why, and nothing
+    # is made, not the document and not its folder.
+    press_new_plate(view)
+
+    assert view.message.object == "slow is running"
+    assert page.run_doc == tmp_path / "run.json"
+    assert not (tmp_path / "plate-2026-12-09-1").exists()
+    Slow.release.set()
+    assert page.join(WAIT_S)
+    view.tick()
+    assert not view.new_plate_button.disabled
+
+
+def test_a_second_tool_view_draws_the_new_plate_when_the_first_started_it(
+    recipe_page: PlatePage, fixed_day: date
+) -> None:
+    # FM-151: the page holds the new document, and every tab draws it at its own tick.
+    page = recipe_page
+    connect(page)
+    finish(page)
+    one, other = shown(page), shown(page)
+
+    press_new_plate(one)
+    assert page.join(WAIT_S)
+    other.tick()
+
+    assert other.state is not None
+    assert other.state.screen == "plate"
+    assert other.state.ask == "plate-on"
+    assert not other.done_screen.visible
+    assert other._timeline is not None
+    assert other._timeline.events[-1].kind == "asked"
+    assert other.lead.object == events(page)[-1].text
+
+
+def test_a_tab_draws_a_new_plate_even_when_the_run_document_is_all_that_changed(
+    page: PlatePage, fixed_day: date
+) -> None:
+    # No wells, captures, activity or recipe line differ between the last plate and the new one:
+    # the document's own path is the one thing the tick compares (FM-145, FM-151).
+    connect(page)
+    finish(page)
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "done"
+
+    page.new_plate()
+    view.tick()
+
+    assert view.state.screen == "plate"
+    assert view.state.step == "stand"
+    assert visible_screens(view) == ["plate"]
+    assert view._timeline is None
+
+
+def test_a_view_forgets_the_last_plates_zoom_question_press_and_marks_when_the_document_changes(
+    page: PlatePage, fixed_day: date
+) -> None:
+    connect(page)
+    finish(page)
+    view = shown(page)
+    old = page.run_doc
+    assert view._run_doc == old
+    # What a view keeps of a document, set as the last plate left it.
+    view._press = (999, page.activities_ended)
+    view._drawn = ("old-step", "old-ask")
+    view._focus_question = ("old-step", "old-ask")
+    view._focus_frame = Frame(
+        number=3,
+        image=np.zeros((2, 2), dtype=np.uint8),
+        bit_depth=8,
+        exposure_ms=None,
+        pixel_size_um=None,
+        xy_um=None,
+        taken_utc=datetime.now(timezone.utc),
+        summary="the last plate's",
+    )
+    view._going_drew = True
+    view._go_on_after_live = True
+    view._imaged_drawn = 40
+    view._imaged_fields = ((1.0, 2.0),)  # type: ignore[assignment]
+    view._zoom_well = "C3"
+    view._zoom_framed = "C3"
+    view._unreadable = "run document: held"
+
+    page.new_plate()
+    # The refresh alone, not a tick: a tick redraws the screen and would put back some of what
+    # the view forgot (``_drawn``, the marks), so a reset that is gone could not be seen.
+    view.refresh()
+
+    assert view._run_doc == page.run_doc != old
+    assert view._press is None
+    assert view._drawn is None
+    assert view._focus_question is None
+    assert view._focus_frame is None
+    assert view._going_drew is False
+    assert view._go_on_after_live is False
+    assert view._imaged_drawn is None
+    assert view._imaged_fields == ()
+    assert view._zoom_well is None
+    assert view._zoom_framed is None
+    assert view._unreadable == ""
+
+
+def test_the_zoom_of_a_new_plate_starts_on_its_own_first_well_not_the_last_ones(
+    page: PlatePage, fixed_day: date, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    page.choose_plate("96-well")
+    page.select_text("B3")
+    _placed(page, monkeypatch)
+    ask(page, "focus-map", "focus-map")
+    real_status = page.status
+    stage: dict[str, tuple[float, float] | None] = {"xy": _centre(page, "B3")}
+    monkeypatch.setattr(
+        page, "status", lambda: dataclasses.replace(real_status(), xy_um=stage["xy"])
+    )
+    view = shown(page)
+    assert view.well_map.framed_well == "B3"
+
+    # The next plate: its first well is C4, and the stage is over no well (off the plate).
+    page.new_plate()
+    page.select_text("C4")
+    ask(page, "focus-map", "focus-map")
+    stage["xy"] = None
+    view.tick()
+
+    assert view.state is not None
+    assert view.state.screen == "focus"
+    assert view.well_map.framed_well == "C4"

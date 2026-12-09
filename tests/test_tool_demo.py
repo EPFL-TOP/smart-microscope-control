@@ -16,6 +16,7 @@ import os
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -38,7 +39,13 @@ from smc.run import RecipeEvent, RunDocument, StageStatus
 from smc.ui.controller import PlatePage
 from smc.ui.guide import RECIPE_DRY_RUN_END, SCAN_HALTED
 from smc.ui.plate_page import plate_drawing
-from smc.ui.tool import LABEL_CONNECT, LABEL_FOCUSED, LABEL_PLATE_ON, LABEL_TRY_AGAIN
+from smc.ui.tool import (
+    LABEL_CONNECT,
+    LABEL_FOCUSED,
+    LABEL_NEW_PLATE,
+    LABEL_PLATE_ON,
+    LABEL_TRY_AGAIN,
+)
 from smc.ui.tool_page import NO_WELLS_YET, ToolView
 
 pytestmark = pytest.mark.demo
@@ -48,6 +55,13 @@ TEN = "Nikon 10X S Fluor"
 FORTY = "Nikon 40X Plan Fluor ELWD"
 #: Bounded waits (FM-44): a 40x scan of two wells at the profile's coverage is about a minute.
 WAIT_S = 600.0
+#: The day the next plates' folders are named for: read once, never twice (#858, D12).
+DAY = date(2026, 12, 9)
+
+
+@pytest.fixture(autouse=True)
+def _a_fixed_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("smc.ui.controller._today", lambda: DAY)
 
 
 def _open(*, dry_run: bool = False) -> Microscope:
@@ -285,6 +299,41 @@ def test_the_tool_walks_the_recipe_with_four_presses_and_a_link_to_the_nis_list(
     assert str(exported["file"]) in view.done_link.object
     assert view.message.object == ""
 
+    # 5. The next plate (#858): the done screen's own button makes the next run document, the
+    # stand stays held with the kept calibrations, and the plate's question is on the screen.
+    old = page.run_doc
+    served = Path(str(exported["file"])).as_posix()
+    assert page.run_file(served) == (old.parent / served).resolve()
+    assert view.new_plate_button.label == LABEL_NEW_PLATE
+    first_plate = old.read_bytes()
+
+    view.new_plate_button.clicks += 1
+    assert page.join(WAIT_S), "the recipe did not stop at the new plate's question"
+    view.tick()
+
+    new = old.parent / f"plate-{DAY.isoformat()}-1" / "run.json"
+    assert page.run_doc == new
+    assert page.connected
+    assert old.read_bytes() == first_plate
+    assert view.state is not None
+    assert (view.state.screen, view.state.ask) == ("plate", "plate-on")
+    assert view.lead.object == ASK_PLATE_ON.format(
+        turns=f"turns to {TEN} and later to {FORTY}"
+    )
+    assert view.wells_line.object == "No well chosen yet."
+    # The last plate's list is not served for this one, and its map is not this plate's.
+    assert page.run_file(served) is None
+    assert page.kept_focus_map() is None
+    # One press, with a well tapped, reaches the map's focus question at the map objective on
+    # the new document: the kept calibrations stand, nothing of the stand is measured again.
+    _tap(view, "B2")
+    assert _press(view) == ["going", "focus"]
+    assert view.state.ask == "focus-map"
+    assert view.lead.object == ASK_FOCUS_MAP.format(well="B2", map=TEN)
+    assert page.connected
+    assert "camera-calibration" not in RunDocument.load(new).stages
+    assert old.read_bytes() == first_plate
+
 
 def _events(page: PlatePage) -> list[RecipeEvent]:
     timeline = RunDocument.load(page.run_doc).recipe
@@ -399,6 +448,84 @@ def test_a_stop_in_the_maps_scan_is_the_ended_screen_and_try_again_continues_the
         if e.step == "map" and e.action == "scan" and e.kind == "ended"
     ]
     assert scans == ["stopped", "done"]
+
+
+def _plate_to_done(view: ToolView) -> None:
+    """The plate's question is on the screen; the wells are tapped and the two presses end the dry run at its done screen."""
+    assert view.state is not None
+    assert (view.state.screen, view.state.ask) == ("plate", "plate-on")
+    _tap(view, "B2")
+    _tap(view, "B3")
+    assert _press(view) == ["going", "focus"]
+    view.lock_button.clicks += 1
+    assert view.page.join(WAIT_S), "the engage did not end"
+    assert _press(view) == ["going", "done"]
+
+
+def test_two_plates_in_a_row_through_the_tool_each_have_their_own_run_document_and_timeline(
+    make_page: Callable[..., PlatePage],
+) -> None:
+    # #858: the service is not restarted between two plates. A dry run, so that three plates are
+    # quick: each has its own run document in a dated folder beside the first, its own timeline
+    # (the same steps, its own stamps) and its own scan record, and the first is left as it was.
+    page = make_page(dry_run=True)
+    view = ToolView(page)
+    view.tick()
+    _to_the_lock_at_the_ten(view)
+    assert _press(view) == ["going", "done"]
+    first = page.run_doc
+    plates = [first]
+
+    for number in (1, 2):
+        before = [path.read_bytes() for path in plates]
+        view.new_plate_button.clicks += 1
+        assert page.join(WAIT_S), "the recipe did not stop at the plate's question"
+        view.tick()
+        assert (
+            page.run_doc
+            == first.parent / f"plate-{DAY.isoformat()}-{number}" / "run.json"
+        )
+        assert page.connected
+        assert view.message.object == ""
+        # The question is on the screen after one press, with the turns it names (FM-14).
+        assert view.lead.object == ASK_PLATE_ON.format(
+            turns=f"turns to {TEN} and later to {FORTY}"
+        )
+        _plate_to_done(view)
+        plates.append(page.run_doc)
+        # Nothing a later plate did touched an earlier plate's document.
+        assert [path.read_bytes() for path in plates[:-1]] == before
+
+    assert [path.parent.name for path in plates[1:]] == [
+        f"plate-{DAY.isoformat()}-1",
+        f"plate-{DAY.isoformat()}-2",
+    ]
+    documents = [RunDocument.load(path) for path in plates]
+    timelines = [document.recipe for document in documents]
+    assert all(timeline is not None for timeline in timelines)
+    started = [
+        [
+            (event.step, event.utc)
+            for event in timeline.events
+            if event.kind == "started" and event.action is None
+        ]
+        for timeline in timelines
+        if timeline is not None
+    ]
+    # The same steps in the same order, each plate stamped at its own time.
+    assert [[step for step, _ in plate] for plate in started] == [
+        [step for step, _ in started[0]]
+    ] * 3
+    assert started[0][0][1] < started[1][0][1] < started[2][0][1]
+    scans = [document.stages["scan"] for document in documents]
+    assert all(scan.status is StageStatus.done for scan in scans)
+    # Each plate's scan is its own: it started after the last plate's ended, so that the first
+    # plate's is never taken for the second's.
+    first_end, second_end = scans[0].finished_utc, scans[1].finished_utc
+    assert first_end is not None
+    assert second_end is not None
+    assert scans[1].started_utc > first_end
+    assert scans[2].started_utc > second_end
 
 
 def test_a_dry_run_from_the_tool_ends_at_the_done_screen_after_the_map_and_says_why(

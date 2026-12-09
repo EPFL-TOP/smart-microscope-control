@@ -24,6 +24,7 @@ __all__ = [
     "ENDING_LIVE",
     "LABEL_CONNECT",
     "LABEL_FOCUSED",
+    "LABEL_NEW_PLATE",
     "LABEL_PLATE_ON",
     "LABEL_TRY_AGAIN",
     "LIVE_ACTIVITY",
@@ -40,6 +41,8 @@ LABEL_CONNECT: Final = "Connect the stand"
 LABEL_PLATE_ON: Final = "The plate is on: go on"
 LABEL_FOCUSED: Final = "In focus: go on"
 LABEL_TRY_AGAIN: Final = TRY_AGAIN
+#: The done screen's own button (#858): not the one button, so not in ``ToolState`` (D7).
+LABEL_NEW_PLATE: Final = "Start a new plate"
 ENDING_LIVE: Final = "Ending Live, then going on"
 CONNECT_FIRST: Final = "Connect the stand to begin"
 BENCH_LINK: Final = "Bench (experts)"

@@ -14,7 +14,7 @@ import os
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,6 +39,7 @@ from smc.plugins.registry import GROUP
 from smc.plugins.slots import PlateResult
 from smc.run import RunDocument, StageRecord, StageStatus, write_stage
 from smc.testing import FakeCore
+from smc.ui import controller
 from smc.ui.controller import NOT_CONNECTED, PlatePage
 from smc.ui.guide import NextStep
 from smc.ui.plate_page import _WARNING, PlatePageView, TextPane, next_step_text
@@ -923,3 +924,30 @@ def test_a_failure_of_the_echo_does_not_leave_the_guard_up(
     view.select_input.param.unwatch(watcher)
     view.select_input.value = "C1"
     assert page.selection == ("C1",)
+
+
+def test_the_benchs_run_document_header_and_shared_state_follow_a_new_plate(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The operator's tool starts the next plate in the same process (#858): a bench open beside
+    # it must show the new document at its next tick, not the last plate's checklist under the
+    # last plate's path. Nothing else of the page changes for a plate of the same size.
+    _seed_plate(run_doc)
+    page = make_page()
+    view = PlatePageView(page)
+    view.tick()
+    assert view.run_document_text.object == f"Run document  {run_doc.absolute()}"
+    assert "✓ plate" in view.checklist_text.object
+    assert page.run_doc in view._shared_state()
+
+    monkeypatch.setattr(controller, "_today", lambda: date(2026, 12, 9))
+    new = page.new_plate()
+    view.tick()
+
+    assert new == run_doc.parent / "plate-2026-12-09-1" / "run.json"
+    assert view.run_document_text.object == f"Run document  {new}"
+    assert "✓ plate" not in view.checklist_text.object
+    assert "· plate" in view.checklist_text.object
+    assert page.run_doc in view._shared_state()

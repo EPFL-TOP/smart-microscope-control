@@ -31,7 +31,7 @@ own next *Run*; the tool adds no step.
 | **Focus** | the recipe asks for a focus | two halves: on the left the question, how to see single pixels, the whole plate and a zoom on the well under the stage; on the right the live frame, as large as the window allows, with *Enlarge*, and under it *Live*, *End Live* and *Z +10 +1 -1 -10*; at the first focus also *Lock the autofocus* | *In focus: go on* |
 | **Going** | the recipe runs | the same two halves: on the left the step it is on (`Step 9 of 16, ...`), the whole plate and the zoom, the fields already imaged turning green as the scan goes; on the right each frame the stand takes | none |
 | **Ended** | a step stopped, failed or was refused | the step's title and the words it ended with, *Open the bench* | *Try again* |
-| **Done** | the recipe has no step left | how long it took and how many actions were yours, the list for NIS-Elements as a link | none |
+| **Done** | the recipe has no step left | how long it took and how many actions were yours, the list for NIS-Elements as a link | none; under the link, *Start a new plate* |
 
 **STOP** is always in the top row. It halts the stand; *Resume* appears beside it while the
 stand is halted, and the one button is refused (`Press Resume (top right) first: the stand is
@@ -71,6 +71,15 @@ to the next. Focus with the Z buttons, lock the autofocus if the screen asks for
 4. **In focus: go on.** The fields are laid out, the scan counts the cells as it goes, then the
    density, the route, the report and the list for NIS-Elements follow. The tool then shows
    **Done**, with the list as a link.
+5. **Start a new plate.** Load the list in NIS-Elements first: the link serves the plate that is
+   shown, and once the next plate is started the page serves the next plate's folder only. Then
+   press *Start a new plate* under the link. The page makes the next run document, in a folder
+   `plate-<date>-<n>` beside the last one (`<n>` is the smallest number of the day that is free),
+   and keeps the stand connected, the plate you named and the way the plate lies. The wells are
+   cleared and the page asks for the next plate at once, as it did after *Connect the stand*:
+   put the plate on the stage, tap its wells and press *The plate is on: go on*. The last
+   plate's run document is left as it was, in its folder. The button is disabled while another
+   activity goes (`scan is running`), and nothing is made then.
 
 This is the recipe's version 5 (sixteen steps, m5 §28.12): on a stand with nothing lower than
 the map objective, the registration is at the map objective and nothing more is turned.
@@ -102,6 +111,11 @@ are gone, the tool chooses wells on its first screen only, and the step that nee
 
 While another activity of the bench goes (a snap, a scan of the bench, a calibration), the button
 is disabled and its hint names it (`snap is running`).
+
+A restart of the service serves the run document the service was given (`--run-doc`), and not
+the newest plate: a restart in the middle of the second plate shows the first plate's screen.
+Start the service on the run document of the plate in hand (`docs/ui/service.md`), or open the
+newest plate's folder from the bench.
 
 A tab that fell behind (a second tab went on, or the browser slept) is not allowed to answer a
 question it never drew: its press says `The question changed while this page was open: read the
@@ -137,5 +151,10 @@ and what to do when it stops. In a **dry run** the tool ends on **Done** after t
   server of the demo-sample stand without dry run (m5 §30.8 D22), and, on a server in dry run,
   `tool-closed`, `tool-closed-short` (1280 x 620), `tool-wells`, `tool-focus` and `tool-dry-end`
   (m5 §30.2 D11; a dry run's frame is noise and its recipe ends after the focus map).
-- Not in this version: *Back*, *Start a new plate* and stitched wells (m5 §30;
-  [#858](https://github.com/EPFL-TOP/smart-microscope-control/issues/858)).
+- Not in this version: *Back* and stitched wells (m5 §30).
+- *Start a new plate* is `PlatePage.new_plate()`: `next_run_doc` (`smc.run.next_plate`, pure) names
+  the folder, `StandSession.new_run` switches the session to it and clears what described the last
+  document, and the page reads its state again from the empty one. A view forgets its own state of
+  the last document when it finds another (`ToolView._forget_the_document`), every tab at its own
+  tick. The press posts the plate's question once, by running the recipe's own *Run* on the fresh
+  document (`ToolView._post_the_question`), and never answers it (FM-14).

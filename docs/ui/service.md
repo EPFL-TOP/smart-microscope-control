@@ -59,7 +59,11 @@ nssm stop smc-ui
 nssm remove smc-ui confirm
 ```
 
-Another profile, run document or port is a change of its parameters, then a restart:
+Another profile or port is a change of its parameters, then a restart. The next **plate** is
+not: *Start a new plate* on [the operator's tool](tool.md) makes the next run document
+(`plate-<date>-<n>/run.json`, beside the one the service was given) in the running service, with
+the stand held, so no `nssm set` and no restart sit between two plates. A different run document
+for the service itself (another folder of runs) is still a change of its parameters:
 
 ```bat
 nssm set smc-ui AppParameters "-m smc.cli ui -p nikon-ti2 --run-doc C:\smc\runs\other.json --port 5006"
@@ -134,9 +138,11 @@ nssm restart smc-ui
 - **Files**: the run document and what the tools write belong to the service's
   account, so their folder must be writable by it. A service does not see mapped
   drive letters (`Z:`): give local or UNC paths.
-- **Restarts**: a changed profile, or another run document, needs `nssm set smc-ui
+- **Restarts**: a changed profile, or another runs folder, needs `nssm set smc-ui
   AppParameters ...` or `nssm restart smc-ui`. A restart ends a run that is going,
-  as Ctrl-C does.
+  as Ctrl-C does, and serves the run document in `--run-doc`, **not the newest
+  plate**: a restart in the middle of the second plate opens on the first plate's
+  document, whose screen is the one the first plate ended on.
 - **What the command prints**, and what the page did (above), goes to the log file,
   not to a console.
 - **Stopping the PC**: press Disconnect first. How long Windows lets a service stop
