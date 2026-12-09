@@ -2012,11 +2012,18 @@ def test_a_press_that_waited_for_live_is_dropped_when_another_activity_goes(
     assert view.lead.object != ENDING_LIVE
 
 
+@pytest.mark.parametrize("worker_ends", ["after_the_clicks_tick", "before_it"])
 def test_a_press_the_worker_refuses_before_it_writes_says_why(
-    page: PlatePage,
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, worker_ends: str
 ) -> None:
     # A run folder kept from before a version of the recipe: the worker refuses the click and
     # writes nothing, the screen is drawn from the stamps and would not change at all.
+    #
+    # Which tick says it depends on how fast the worker is: on a quiet machine the click's own
+    # tick still finds the worker going and the next one says it; on a loaded runner the
+    # worker is over before the click's tick reads the status, which says it inside the
+    # handler, and the handler's guard cleared it (#941: one run in six under ``-n auto``).
+    # Both orders are forced here, so that neither depends on the runner.
     connect(page)
     ask(page, "focus-map", "focus-map", "Focus on the cells in B2.")
     document = json.loads(page.run_doc.read_text(encoding="utf-8"))
@@ -2024,8 +2031,22 @@ def test_a_press_the_worker_refuses_before_it_writes_says_why(
     page.run_doc.write_text(json.dumps(document), encoding="utf-8")
     view = shown(page)
     before = page.run_doc.read_bytes()
+    real_run = page.run_recipe
+    real_status = page.status
+
+    def run_the_press(*args: Any, **kwargs: Any) -> None:
+        real_run(*args, **kwargs)
+        if worker_ends == "before_it":
+            assert page.join(WAIT_S), "the recipe did not end"
+            return
+        # The click's own tick reads one status, taken while the worker still went.
+        busy = dataclasses.replace(real_status(), running=RUN_THE_RECIPE)
+        monkeypatch.setattr(page, "status", lambda: busy)
+
+    monkeypatch.setattr(page, "run_recipe", run_the_press)
 
     view.button.clicks += 1
+    monkeypatch.setattr(page, "status", real_status)
     assert page.join(WAIT_S), "the recipe did not end"
     view.tick()
 
