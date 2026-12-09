@@ -216,8 +216,10 @@ wall on the +X side); C2 (wall lost on the -Y side)` when a well was passed over
 named, then `; and <k> more`); the no-soft-limits line; and, when fewer wells were
 measured than `wells_to_measure`, `2 of the 3 wells asked were measured: the bound of 5
 wells tried was reached` (or `no other well keeps its walls inside the stage's soft
-limits` when the stage names soft limits that cut the candidates, or `the plate has no
-other well to try` when it names none and the plate has too few wells). The plate page's
+limits` when the stage's soft limits cut the candidates of a plate that had the wells, or
+`the plate has no other well to try` when the plate has fewer wells than the tries, **whether
+the stage names soft limits or not**: a 6-well has six wells for seven tries, and limits that
+cut none did not end it; [m3 §33.12](../design/m3-plugins.md) D15). The plate page's
 card adds `passed over: B3, C2` between the wells and the plate.
 
 **The orientation is not checked.** The wells of every round-well plate of the registry
@@ -256,9 +258,9 @@ at the kept frames. An expert's way out is `refs` centred by eye, or the bench's
 registration.
 
 **The next thing to do follows the reason.** A well's size is the plate's property, not
-one well's: when **every** well passed over was passed over because it measured another
-size than the plate's (`measures 4800 µm across`), the wrong `plate` is the cause and the
-first line says so instead of the light:
+one well's: when **no** well was measured and **every** well passed over was passed over
+because it measured another size than the plate's (`measures 4800 µm across`), the wrong
+`plate` is the cause and the first line says so instead of the light:
 
 ```text
 no registration: 0 of 2 wells measured, 5 passed over for a size off the 96-well plate's 6400 µm: check the plate type, then run again.
@@ -266,8 +268,10 @@ Started where the holder puts each well and searched within 1600 µm of that; pa
 ```
 
 One well passed over for another reason keeps the first line above (the light, the
-holder): a mix of reasons is not the plate type alone. The second line is the same in
-both. The run does not stop at the second wrong size: the bound of wells tried ends it.
+holder): a mix of reasons is not the plate type alone. So does a well that **was** measured
+(`1 of 2 wells measured, 2 passed over`): it has the plate's size, a size off is what is
+passed over, so one measured says the type is right ([m3 §33.12](../design/m3-plugins.md)
+D16). The second line is the same in both. The run does not stop at the second wrong size: the bound of wells tried ends it.
 
 **A plate page's recipe** (*Run the recipe*) registers this way in a real run: the wells
 clicked on the map are the wells **scanned**, not the registration's. A dry run keeps
@@ -420,7 +424,7 @@ a WARNING:
 | `the fit turns the plate by <r>°, beyond ±<m>°: a reference well is misidentified …` | The tilt from the declared orientation is past `max_rotation_deg`: a well is misnamed. |
 | `<well> is <n> µm from where the other wells put it (bound <b> µm): record it again, or check the plate type` | A well that the others do not put where it is, or a plate whose pitch is not the one named (a 96-well plate of pitch 9.03 mm fitted as 9.0 mm leaves two wells 196 µm off). When smc chose the wells it ends `smc chooses the same wells each run: give refs centred by eye, or check the plate type` in place of `record it again, or check the plate type`: nobody recorded anything, and a run again walks the same wells. |
 | `no registration: <m> of 2 wells measured, <n> passed over: check that the light is on and the plate lies in its holder, then run again.` and a second line | With no `refs`: fewer than two wells kept their wall, so nothing was fitted; see [Letting smc choose the wells](#letting-smc-choose-the-wells). The wells chosen and passed over lose their wall one by one without ending the run: this is the end. |
-| `no registration: <m> of 2 wells measured, <n> passed over for a size off the <plate> plate's <d> µm: check the plate type, then run again.` and a second line | The same, when **every** well passed over was passed over for its size (`measures <D> µm across`): the `plate` is not the plate on the stage. |
+| `no registration: <m> of 2 wells measured, <n> passed over for a size off the <plate> plate's <d> µm: check the plate type, then run again.` and a second line | The same, when no well was measured and **every** well passed over was passed over for its size (`measures <D> µm across`): the `plate` is not the plate on the stage. |
 
 **When the PFS was switched off first.** Every refusal of this second table, when the run
 had switched the PFS off before anything moved, ends with `; the autofocus was switched

@@ -49,7 +49,7 @@ smc run camera-calibration -p <profile> --run-doc run.json --param search_well=B
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `step_um` | a quarter of the smaller side of the frame, from the camera's pixel size; 50 µm when the camera reports none | The probe distance, at most 2000 µm (a larger default is capped to it). Far enough for a precise shift, and well inside half the frame (below). On a **periodic** target, a grid slide or a stage micrometer, give a step under half the period (below). |
+| `step_um` | a quarter of the smaller side of the frame, from the camera's pixel size; 50 µm when the camera reports none | The probe distance, at most 2000 µm (a larger default is capped to it). Far enough for a precise shift, and well inside half the frame (below). On a **periodic** target, a grid slide or a stage micrometer, give a step under half the period (below). **With `search_well` the bound is 500 µm** (an **assumed** half of the margin a search keeps from the wall): a step you type over it is refused before anything moves, and a derived one is cut to it with a line in `assumed` ([below](#letting-smc-find-the-field)). |
 | `settle_ms` | 0 | A wait after each move, before the frame: for a stage that rings. |
 | `from_run_doc` | none | Reuse the calibration in another run document, never the one `--run-doc` names. Nothing moves. |
 | `from_kept` | `false` | Reuse the stand's kept calibration of the objective in place, once a check on the plate (two probes of its step and a return) says it still holds ([below](#the-stands-kept-calibration)). Not with `from_run_doc`. |
@@ -282,7 +282,9 @@ The slot `camera-calibration` holds a `CameraCalibration`
 `assumed` can hold: `field search in B2 took the stage's start as the well's centre, not
 read from a plate: field 4 calibrated, 3 passed over` (first, when a search chose the
 field); `step of 50 µm: no pixel size was known` and `step capped at
-2000 µm: ...` (probe distances, not results); `sparse field: the camera's own
+2000 µm: ...` (probe distances, not results; in a search the cap is 500 µm, and its line is `step
+capped at 500 µm for a search: a quarter of the field is further than a probe may go from a field
+near the wall`, **in place of** the 2000 µm one); `sparse field: the camera's own
 pattern won at zero shift, so both shifts are the strongest peaks away from it (4.7
 and 4.9 times the next, 1.5 asked)` (the second look read the probes, after the step
 lines and before the next one; at most 160 characters, the length the page's strip
@@ -357,7 +359,9 @@ first calibration at the stand (#198, and #212).
 When the pixel size the camera reports (the `pixel_size_um` entry of the
 profile's `[camera]` section for this objective, scaled by the binning and the
 magnifier factor) is finite and positive and differs from the measured one by
-more than 2 %, a WARNING says so. For example:
+more than 2 %, a WARNING says so, **once and from the calibration the run keeps**: a field a search
+passed over logs none, its INFO line is its record ([m3 §32.11](../design/m3-plugins.md) D12). For
+example:
 
 ```text
 the camera reports 0.5 µm per pixel for Nikon 40X Plan Fluor ELWD, measured 0.55: update the profile's pixel size
@@ -462,10 +466,12 @@ smc run camera-calibration -p <profile> --run-doc run.json --param search_well=B
 reads no plate (the registered plate is what `plate-walls` needs this result for), so put the
 stage at the well's centre first, with `goto-well` or the Drive pad, and the result says it took
 the start for the centre (the first line of `assumed`). A field on the plastic reads dark and is
-passed over. **A search that succeeded leaves the stage on the field it calibrated on**, which may be
-as far as the reach from the centre: a second search from there takes *that* field for the centre and
-walks its rings out of the well, so go to the well's centre again before a second search. The fields
-are fixed and the same every time:
+passed over. **A search ends where it began, calibrated or not** ([m3 §32.11](../design/m3-plugins.md)):
+the stage goes back to its start after the field that calibrated, as it does after a search that found
+nothing, so a second search, or *Calibrate* pressed twice, starts where the first one did. A search that
+left the stage on the field it calibrated on, as far as the reach from the centre, would take *that*
+field for the centre the next time and walk its rings out of the well. The first search of a run begins
+where you put the stage. The fields are fixed and the same every time:
 
 1. the start itself, which costs no move;
 2. an inner ring of six points at half the **reach**, then an outer ring of six at the reach, the
@@ -485,8 +491,12 @@ for the holder's estimate. With the Ti2-E's 1412 x 1412 frame and the profile's 
 | 40x | 1924 µm | 6524 µm | 424 µm |
 
 The reach keeps the **frame** clear of the wall, not the probes: a probe goes `step_um` from the
-field, a quarter of the frame by default, so a `step_um` over the 1000 µm margin lets a probe of an
-outer field cross the wall, and that field is passed over as `left the sample`. Where no frame keeps
+field, a quarter of the frame by default, into the 1000 µm margin that the glue and the holder's
+estimate share. So **a search bounds its probe at 500 µm** (half the margin, **assumed**): a `step_um`
+typed over it is refused (`a probe of 600 µm may cross the wall: a search keeps its probes within 500 µm;
+give step_um of at most 500, or leave it out.`), and a derived step over it is cut to it with the line
+above, which at the Ti2-E's 4x is 966.9 µm to 500 µm (the 10x's 396.8 µm and the 40x's 97.4 µm are as
+they were). A plain run keeps its own bound. Where no frame keeps
 clear the search tries the start alone and says so (`No other field keeps
 clear of the wall at this objective`). **The margin, the rings and their order are assumed**: no
 real well was read, and the first rounds at the Ti2-E record which field passed.
@@ -503,7 +513,10 @@ Everything else ends the run: a camera's fault, a stage that did not arrive (aft
 fields the readback must be within the larger of 10 µm and 2 % of the move from its target:
 `it did not arrive, so the field is not the cause`), a stop, and the layer's own refusal (a soft limit, which cannot be
 forced). A saturated or dark reference may be the light and not the field; the search cannot tell,
-and goes on.
+and goes on. **One exception, the first field**: a reference with no light at the start ends the
+search before any move, with the light's words (below), because the start is where you put the stage,
+the well's centre, and every other field of a disc around it would read the same. A dark field after
+the first (it may be the plastic) and a saturated first field are passed over as above.
 
 **A measurement that went through and was read weakly is passed over too**
 ([m3 §32.10](../design/m3-plugins.md), issue 841): the search exists to find a field the measurement
@@ -530,11 +543,24 @@ read, so the first search at the 40x replaces it. Each field passed over costs a
 at the 40x), so a well that is sparse everywhere ends on the default `search_max_s` of 60 s before the
 last field, and line 2 of the failure says so.
 
-**What it leaves.** On success the stage **stays on the field that calibrated**, where the cells
-were last seen; `well` and `fields_tried` are in the result, the last field with no `why`, and the
-calibration is kept for the stand like any other that fits, fields included. It never touches Z, the
-autofocus or the light: with the autofocus off a field some millimetres away may be out of focus and
-is then passed over as `no usable shift`.
+**What it leaves.** On success the stage **goes back to where the search began** (one move of at most
+the reach, 1077 µm at the 10x; its time was not measured at the Ti2-E): `well` and `fields_tried`
+are in the result, the last field with no `why` (where the stage read it was on arriving there, not
+where it ends), and the calibration is kept for the stand like any other that fits, fields included. A
+stop asked before that return ends the run `stopped` with nothing kept, a stop wins, and the stage is
+left on the field that calibrated with a WARNING that says where it is and where the search began; a
+return that did not arrive is a WARNING too and keeps the calibration. A search whose first field
+calibrates sends no move after its three. A caller that wants the stage on cells goes there. It never
+touches Z, the autofocus or the light: with the autofocus off a field some millimetres away may be out
+of focus and is then passed over as `no usable shift`.
+
+**When the first field reads no light**, the search ends before any move, nothing is tried further,
+nothing is kept and the record is `failed`, with two lines:
+
+```text
+the first field of B2 reads no light: check that the light is on and the light path is on the camera, then run again.
+Nothing was moved and no other field was tried: a start with no light is the light or a stage that is not at the well's centre, and another field cures neither.
+```
 
 **When no field calibrates**, the stage goes back to where the search began (only when the search
 ended normally: after a stop or a fault it is left where it is, and a WARNING says where it is and
@@ -553,9 +579,14 @@ lists `scales differ` for every field of a 40x well is the number to bring back 
 **Refused before anything moves**, each with its next action: a camera that reports no pixel size
 (`measure on one field first (leave search_well out)`), a plate `useq` does not know, a well that is
 not on it, a dry run, `search_well` without `search_plate` (or the reverse), and `search_well` beside
-`from_run_doc` or `from_kept`: a reuse that silently ignored the search would be a trap. The check of
+`from_run_doc` or `from_kept`: a reuse that silently ignored the search would be a trap. An explicit `step_um`
+over 500 µm is refused before anything moves too, as above. The check of
 `from_kept` ([below](#the-stands-kept-calibration)) does not search: on a field it cannot read it says
-`move to a field with cells and run again`.
+`move to a field with cells and run again`. **It is not given the loop** ([m3 §32.11](../design/m3-plugins.md)
+D11): no stand has shown a check refused on a field of cells, the loop's judgement of a weak field
+reads a **fresh** measurement and a reuse has no return check (every field of it would be passed over),
+and what a check returns is a verdict on a kept calibration, not a calibration. When a stand session
+shows a check refused on a sparse field, an issue with the numbers designs it.
 
 ## The stand's kept calibration
 
