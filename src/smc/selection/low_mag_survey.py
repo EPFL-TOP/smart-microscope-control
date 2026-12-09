@@ -10,7 +10,9 @@ model was trained on 40x and misses almost every cell at 10x, so
 dark objects and the rough background of every frame (``dark_objects``), places
 them on the stage, and returns the 40x fields of each well that pass the bans,
 the most cells first: placed freely and greedily by default (each the best that
-does not overlap the ones before), or on a touching lattice.
+does not overlap the ones before), or on a touching lattice. After a greedy
+placement each kept field is slid toward the cells it counts, never losing one
+(``recentre_fields``, #932).
 
 What was measured to set the defaults, on the 10x scan of 2026-11-24, is on the
 page ``docs/algorithms/low-mag-survey.md``. The choices are in **the 10x scan's
@@ -21,6 +23,7 @@ this selector's (FM-207).
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import math
 from collections.abc import Sequence
@@ -50,8 +53,13 @@ __all__ = [
     "candidates_of",
     "frame_scale_um_per_px",
     "rank_candidates",
+    "recentre_fields",
     "survey_well",
 ]
+
+#: A rounding guard of the slide: a counted cell stays this far (in pixels) inside the
+#: inner edge. Not a tunable. Without it 43 cells were lost on B2 of 2026-12-09 (#932).
+_EDGE_GUARD_PX = 0.5
 
 #: The session every "measured" default was measured on (``docs/algorithms/low-mag-survey.md``).
 MEASURED_ON = (
@@ -278,6 +286,42 @@ class LowMagSurveyParams(SelectorParams):
         le=8,
     )
 
+    recentre: Literal["none", "centroid", "bbox"] | None = _chosen(
+        None,
+        "left out (None), greedy fields are slid by 'bbox' and a lattice is not moved. "
+        "After greedy placement each kept field slides toward the cells it counts (the "
+        "n_cells ones, inside count_margin_um) without losing one: 'centroid' moves it "
+        "to their centroid, clamped so every one stays held; 'bbox' to the centre of "
+        "their bounding box (the most room for drift); 'none' leaves the fields where "
+        "greedy put them. A slide is made only when the new centre is allowed, passes "
+        "every ban, counts no fewer cells and overlaps no other kept field. "
+        "placement='lattice' is never recentred: a lattice with recentre left out is "
+        "not, and 'centroid' or 'bbox' given with it is refused. On B2 of 2026-12-09 "
+        "at the default margin (190 fields) the kept fields hold 1291 cells with "
+        "'none', 1310 with 'bbox' and 1299 with 'centroid', the smallest "
+        "cell-to-edge distance (median) is 20.8, 35.7 and 14.0 um, and 13, 4 and 5 % "
+        "of the fields have their cells against one edge; at margin 0: 1353, 1374 "
+        "and 1383 cells, 8.1, 23.6 and 6.1 um, 26, 11 and 11 %.",
+    )
+
+    @property
+    def recentre_rule(self) -> Literal["none", "centroid", "bbox"]:
+        """The rule the fields are slid by: ``recentre`` when given, else ``bbox`` on greedy and ``none`` on a lattice."""
+        if self.recentre is not None:
+            return self.recentre
+        return "bbox" if self.placement == "greedy" else "none"
+
+    @model_validator(mode="after")
+    def _recentre_needs_greedy(self) -> LowMagSurveyParams:
+        # The value, never ``model_fields_set``: a dump of the parameters validated
+        # again must be accepted.
+        if self.placement == "lattice" and self.recentre in ("centroid", "bbox"):
+            raise ValueError(
+                f"recentre={self.recentre!r} slides the fields off the lattice: give "
+                f"recentre='none' with placement='lattice', or placement='greedy'"
+            )
+        return self
+
     @model_validator(mode="after")
     def _bands_in_order(self) -> LowMagSurveyParams:
         if not self.cell_min_diameter_um < self.cell_max_diameter_um:
@@ -330,6 +374,7 @@ class Candidate:
     coverage: float
     density_per_mm2: float
     wall_distance_um: float
+    recentred_um: float = 0.0
 
     def choice(self, well: str) -> Choice:
         """This field as the contract's ``Choice``: the score is its cells, the measures its numbers."""
@@ -345,6 +390,7 @@ class Candidate:
                 "rough_fraction": self.rough_fraction,
                 "coverage": self.coverage,
                 "wall_distance_um": self.wall_distance_um,
+                "recentred_um": self.recentred_um,
             },
         )
 
@@ -360,7 +406,7 @@ class LowMagSurvey:
     Params = LowMagSurveyParams
 
     def select(self, data: SelectionInput, params: LowMagSurveyParams) -> list[Choice]:
-        """Survey each well of the scan, in its order, and keep its best ``fields_per_well`` fields.
+        """Survey each well of the scan, in its order, keep its best ``fields_per_well`` fields and slide each toward its cells.
 
         Raises:
             SelectionError: The scan's camera cannot place a pixel on the stage,
@@ -370,8 +416,10 @@ class LowMagSurvey:
         for well in data.scan.wells:
             survey = survey_well(data, well, params)
             candidates = candidates_of(data, well, survey, params)
+            ranked = rank_candidates(candidates, params, data)
             chosen.extend(
-                c.choice(well) for c in rank_candidates(candidates, params, data)
+                c.choice(well)
+                for c in recentre_fields(ranked, data, well, survey, params)
             )
         return chosen
 
@@ -538,44 +586,11 @@ def candidates_of(
             imaging camera cannot be inverted, or ``count_margin_um`` is half the
             field's shorter side or more.
     """
-    geometry = _circular_geometry(data, well)
-    centre_x, centre_y = geometry.center_um
-    radius = geometry.size_um[0] / 2.0
+    meter = _meter_of(data, well, survey, params)
+    centre_x, centre_y = meter.centre_um
     step_x, step_y = data.fov_um
-    height, width = data.image_shape_px
-    try:
-        inverse = _inverse_of(data.matrix_um_per_px)
-    except ValueError as exc:
-        raise SelectionError(f"the imaging camera cannot be inverted: {exc}") from None
-    inner_width_px, inner_height_px = _inner_size_px(
-        data.matrix_um_per_px, width, height, params.count_margin_um
-    )
-    field_area_um2 = (
-        frame_scale_um_per_px(data.matrix_um_per_px) ** 2
-        * inner_width_px
-        * inner_height_px
-    )
-
-    diameter = survey.diameter_um
-    is_cell = (diameter >= params.cell_min_diameter_um) & (
-        diameter <= params.cell_max_diameter_um
-    )
-    is_large = diameter >= params.large_min_diameter_um
-    texture = survey.tile_texture
-    is_rough = (
-        np.zeros(len(texture), dtype=bool)
-        if params.max_texture is None
-        else np.nan_to_num(texture, nan=0.0) > params.max_texture
-    )
-    is_known = ~np.isnan(texture)
-    tile_side_um = math.sqrt(survey.tile_area_um2)
-    tile_grid = _grid_of(survey.tile_x_um, survey.tile_y_um, tile_side_um)
-    probe_dx, probe_dy = _probe_offsets(
-        data.matrix_um_per_px, data.image_shape_px, params.coverage_probes_per_side
-    )
-
-    reach_x = math.ceil(radius / step_x) + 1
-    reach_y = math.ceil(radius / step_y) + 1
+    reach_x = math.ceil(meter.radius_um / step_x) + 1
+    reach_y = math.ceil(meter.radius_um / step_y) + 1
     parts = params.greedy_subdivisions if params.placement == "greedy" else 1
     origins = [
         (
@@ -593,41 +608,161 @@ def candidates_of(
         y = origin_y + j * step_y
         if not data.allowed(x, y, well):
             continue
-        held = _held(survey.x_um - x, survey.y_um - y, inverse, width, height)
+        candidates.append(meter.measure(x, y))
+    return candidates
+
+
+@dataclass(frozen=True)
+class _FieldMeter:
+    """What a well's survey shows in a field of the imaging camera at any centre, built once per well.
+
+    ``candidates_of`` measures the lattice's fields with it and ``recentre_fields``
+    a slid field at its new centre, so one field is measured by one code path
+    wherever it stands.
+    """
+
+    survey: WellSurvey
+    data: SelectionInput
+    params: LowMagSurveyParams
+    centre_um: tuple[float, float]
+    radius_um: float
+    inverse: tuple[tuple[float, float], tuple[float, float]]
+    width_px: int
+    height_px: int
+    inner_width_px: float
+    inner_height_px: float
+    field_area_um2: float
+    is_cell: npt.NDArray[np.bool_]
+    is_large: npt.NDArray[np.bool_]
+    is_rough: npt.NDArray[np.bool_]
+    is_known: npt.NDArray[np.bool_]
+    tile_grid: dict[tuple[int, int], list[int]]
+    tile_side_um: float
+    probe_dx: npt.NDArray[np.float64]
+    probe_dy: npt.NDArray[np.float64]
+
+    def measure(self, x_um: float, y_um: float) -> Candidate:
+        """The field centred at ``(x_um, y_um)`` with the survey's numbers in it (``recentred_um`` 0)."""
+        survey, data, params = self.survey, self.data, self.params
+        centre_x, centre_y = self.centre_um
+        held = _held(
+            survey.x_um - x_um,
+            survey.y_um - y_um,
+            self.inverse,
+            self.width_px,
+            self.height_px,
+        )
         held_tiles = _held(
-            survey.tile_x_um - x, survey.tile_y_um - y, inverse, width, height
+            survey.tile_x_um - x_um,
+            survey.tile_y_um - y_um,
+            self.inverse,
+            self.width_px,
+            self.height_px,
         )
-        inner = _held(
-            survey.x_um - x, survey.y_um - y, inverse, inner_width_px, inner_height_px
-        )
-        n_cells = int(np.sum(inner & is_cell))
-        known = held_tiles & is_known
+        counted = self.counted_px(x_um, y_um)[0]
+        n_cells = int(np.sum(counted))
+        known = held_tiles & self.is_known
         corners = footprint(
-            x, y, matrix=data.matrix_um_per_px, image_shape_px=data.image_shape_px
+            x_um,
+            y_um,
+            matrix=data.matrix_um_per_px,
+            image_shape_px=data.image_shape_px,
         )
         farthest = max(math.hypot(cx - centre_x, cy - centre_y) for cx, cy in corners)
-        candidates.append(
-            Candidate(
-                x_um=x,
-                y_um=y,
-                n_cells=n_cells,
-                n_large=int(np.sum(held & is_large)),
-                rough_fraction=float(
-                    np.sum(known & is_rough) / max(int(np.sum(known)), 1)
-                ),
-                coverage=_covered_share(
-                    x + probe_dx,
-                    y + probe_dy,
-                    survey,
-                    tile_grid,
-                    tile_side_um,
-                    params.coverage_reach_tiles,
-                ),
-                density_per_mm2=n_cells / (field_area_um2 / 1e6),
-                wall_distance_um=radius - farthest,
-            )
+        return Candidate(
+            x_um=x_um,
+            y_um=y_um,
+            n_cells=n_cells,
+            n_large=int(np.sum(held & self.is_large)),
+            rough_fraction=float(
+                np.sum(known & self.is_rough) / max(int(np.sum(known)), 1)
+            ),
+            coverage=_covered_share(
+                x_um + self.probe_dx,
+                y_um + self.probe_dy,
+                survey,
+                self.tile_grid,
+                self.tile_side_um,
+                params.coverage_reach_tiles,
+            ),
+            density_per_mm2=n_cells / (self.field_area_um2 / 1e6),
+            wall_distance_um=self.radius_um - farthest,
         )
-    return candidates
+
+    def counted_px(
+        self, x_um: float, y_um: float
+    ) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+        """The mask of the cells the field at ``(x_um, y_um)`` counts, and every object's ``(d_col, d_row)`` from its centre.
+
+        The mask is the exact set of ``n_cells``: inside the count margin, through
+        ``_held``, and a cell by its diameter.
+        """
+        dx = self.survey.x_um - x_um
+        dy = self.survey.y_um - y_um
+        inner = _held(dx, dy, self.inverse, self.inner_width_px, self.inner_height_px)
+        d_col, d_row = _pixel_offsets(dx, dy, self.inverse)
+        return inner & self.is_cell, d_col, d_row
+
+
+def _meter_of(
+    data: SelectionInput, well: str, survey: WellSurvey, params: LowMagSurveyParams
+) -> _FieldMeter:
+    """The measures of a field at any centre over ``well``, with everything that does not depend on the centre read once.
+
+    Raises:
+        SelectionError: The well is not one of the scan's or not circular, the
+            imaging camera cannot be inverted, or ``count_margin_um`` is half the
+            field's shorter side or more.
+    """
+    geometry = _circular_geometry(data, well)
+    height, width = data.image_shape_px
+    try:
+        inverse = _inverse_of(data.matrix_um_per_px)
+    except ValueError as exc:
+        raise SelectionError(f"the imaging camera cannot be inverted: {exc}") from None
+    inner_width_px, inner_height_px = _inner_size_px(
+        data.matrix_um_per_px, width, height, params.count_margin_um
+    )
+    field_area_um2 = (
+        frame_scale_um_per_px(data.matrix_um_per_px) ** 2
+        * inner_width_px
+        * inner_height_px
+    )
+    diameter = survey.diameter_um
+    is_cell = (diameter >= params.cell_min_diameter_um) & (
+        diameter <= params.cell_max_diameter_um
+    )
+    texture = survey.tile_texture
+    is_rough = (
+        np.zeros(len(texture), dtype=bool)
+        if params.max_texture is None
+        else np.nan_to_num(texture, nan=0.0) > params.max_texture
+    )
+    tile_side_um = math.sqrt(survey.tile_area_um2)
+    probe_dx, probe_dy = _probe_offsets(
+        data.matrix_um_per_px, data.image_shape_px, params.coverage_probes_per_side
+    )
+    return _FieldMeter(
+        survey=survey,
+        data=data,
+        params=params,
+        centre_um=geometry.center_um,
+        radius_um=geometry.size_um[0] / 2.0,
+        inverse=inverse,
+        width_px=width,
+        height_px=height,
+        inner_width_px=inner_width_px,
+        inner_height_px=inner_height_px,
+        field_area_um2=field_area_um2,
+        is_cell=is_cell,
+        is_large=diameter >= params.large_min_diameter_um,
+        is_rough=is_rough,
+        is_known=~np.isnan(texture),
+        tile_grid=_grid_of(survey.tile_x_um, survey.tile_y_um, tile_side_um),
+        tile_side_um=tile_side_um,
+        probe_dx=probe_dx,
+        probe_dy=probe_dy,
+    )
 
 
 def rank_candidates(
@@ -651,22 +786,96 @@ def rank_candidates(
     from the wall; a share above 10 % bans 2 % of those and 16 % of the fields
     0.8 to 1.5 mm from it (``docs/algorithms/low-mag-survey.md``).
     """
-    kept = [
-        c
-        for c in candidates
-        if c.n_large <= params.max_large
-        and c.rough_fraction <= params.max_rough_fraction
-        and c.coverage >= params.min_coverage
-        and c.n_cells >= params.min_cells
-        and (
-            params.max_density_per_mm2 is None
-            or c.density_per_mm2 <= params.max_density_per_mm2
-        )
-    ]
+    kept = [c for c in candidates if _passes_bans(c, params)]
     kept.sort(key=lambda c: (-c.n_cells, -c.wall_distance_um))
     if params.placement == "greedy":
         kept = _without_overlap(kept, data.fov_um, data.fields_per_well)
     return kept[: data.fields_per_well]
+
+
+def recentre_fields(
+    kept: Sequence[Candidate],
+    data: SelectionInput,
+    well: str,
+    survey: WellSurvey,
+    params: LowMagSurveyParams,
+) -> list[Candidate]:
+    """The kept fields, each slid toward the cells it counts so that none of them leaves it (#932).
+
+    Greedy places a field where it holds the most cells, which often leaves its
+    cluster against one edge, where the stop's drift loses it. Each field, in
+    rank order, slides (per pixel axis of the imaging camera) to the centroid
+    or to the centre of the bounding box of the cells it counts (those
+    ``n_cells`` counts, inside ``count_margin_um``), clamped so that every one
+    stays ``_EDGE_GUARD_PX`` inside the inner edge; on an axis where they span
+    the inner field there is no room and the field does not move on it. The
+    slide is made only when the new centre is allowed, passes every ban, counts
+    no fewer cells, still counts every cell it counted (checked through
+    ``_held``, so the guarantee does not rest on the guard) and overlaps no
+    other kept field where that one now is. A field that cannot slide stays. The
+    measures of a slid field are those of its new centre. ``recentre_rule``
+    ``none`` (a lattice always) returns the fields unchanged.
+    """
+    if params.recentre_rule == "none":
+        return list(kept)
+    meter = _meter_of(data, well, survey, params)
+    ((a, b), (c, d)) = data.matrix_um_per_px
+    fov_w, fov_h = data.fov_um
+    half_w = meter.inner_width_px / 2.0
+    half_h = meter.inner_height_px / 2.0
+    out = list(kept)
+    for i, field in enumerate(kept):
+        counted, d_col, d_row = meter.counted_px(field.x_um, field.y_um)
+        if not counted.any():
+            continue
+        shifts: list[float] = []
+        for offsets, half in ((d_col[counted], half_w), (d_row[counted], half_h)):
+            lo_d, hi_d = float(offsets.min()), float(offsets.max())
+            target = (
+                float(offsets.mean())
+                if params.recentre_rule == "centroid"
+                else (lo_d + hi_d) / 2.0
+            )
+            low = hi_d - half + _EDGE_GUARD_PX
+            high = lo_d + half - _EDGE_GUARD_PX
+            shifts.append(0.0 if low > high else min(max(target, low), high))
+        s_col, s_row = shifts
+        if s_col == 0.0 and s_row == 0.0:
+            continue
+        x = field.x_um + a * s_col + b * s_row
+        y = field.y_um + c * s_col + d * s_row
+        if not data.allowed(x, y, well):
+            continue
+        new = meter.measure(x, y)
+        if not _passes_bans(new, params) or new.n_cells < field.n_cells:
+            continue
+        counted_new = meter.counted_px(x, y)[0]
+        if (counted & ~counted_new).any():
+            continue
+        if any(
+            abs(other.x_um - x) < fov_w and abs(other.y_um - y) < fov_h
+            for j, other in enumerate(out)
+            if j != i
+        ):
+            continue
+        out[i] = dataclasses.replace(
+            new, recentred_um=math.hypot(x - field.x_um, y - field.y_um)
+        )
+    return out
+
+
+def _passes_bans(candidate: Candidate, params: LowMagSurveyParams) -> bool:
+    """Whether a field passes every ban of ``rank_candidates``: large objects, rough share, coverage, cells, density."""
+    return (
+        candidate.n_large <= params.max_large
+        and candidate.rough_fraction <= params.max_rough_fraction
+        and candidate.coverage >= params.min_coverage
+        and candidate.n_cells >= params.min_cells
+        and (
+            params.max_density_per_mm2 is None
+            or candidate.density_per_mm2 <= params.max_density_per_mm2
+        )
+    )
 
 
 def _without_overlap(
