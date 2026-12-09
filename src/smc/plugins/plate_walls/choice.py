@@ -35,6 +35,7 @@ __all__ = [
     "LISTED",
     "MIN_WELLS",
     "asked_line",
+    "asked_reason",
     "candidate_wells",
     "chosen_line",
     "failure_reason",
@@ -235,8 +236,9 @@ def asked_line(
 ) -> str:
     """The line for a registration that measured fewer wells than were asked (FM-106): how many, and which bound ended it.
 
-    ``no-room`` is the soft limits that left too few candidates; ``no-well`` is the plate
-    having too few wells when the stage names no limits to blame (m3 §33 D14).
+    ``no-room`` is the soft limits that left too few candidates of a plate that had the
+    wells; ``no-well`` is the plate having too few, with or without limits (m3 §33 D14,
+    D15): ``asked_reason`` chooses.
     """
     ended = {
         "bound": f"the bound of {tried} wells tried was reached",
@@ -244,6 +246,24 @@ def asked_line(
         "no-well": "the plate has no other well to try",
     }[reason]
     return f"{measured} of the {asked} wells asked were measured: {ended}"
+
+
+def asked_reason(
+    *, candidates: int, plate_wells: int, n_wells: int
+) -> Literal["bound", "no-room", "no-well"]:
+    """Which of the three ended a series that measured fewer wells than were asked (m3 §33.12 D15).
+
+    ``n_wells`` is the tries the run may make. The candidates reaching it means the
+    bound of tries ended the series. Else the candidates were too few: the soft limits cut
+    them when the **plate** had the wells (``plate_wells`` at least ``n_wells``), and when
+    it had not, the plate is to blame whatever the limits are: a stage whose limits cut no
+    well, or one that names none, must not be told its limits ended it (FM-106).
+    """
+    if candidates >= n_wells:
+        return "bound"
+    if plate_wells >= n_wells:
+        return "no-room"
+    return "no-well"
 
 
 def failure_reason(
@@ -260,12 +280,14 @@ def failure_reason(
     because the page shows a failure on one line. Both are bounded, with every well
     passed over counted and four named (FM-205, FM-288).
 
-    The next action follows the reason (m3 §33 D11). A well's size is the plate's
-    property: when at least one well was passed over and **every** one was passed over
-    for its size, the plate type is wrong and "check that the light is on" would send the
-    operator the wrong way. A mix of reasons keeps the light and the holder.
+    The next action follows the reason (m3 §33 D11, D16). A well's size is the plate's
+    property: when **no** well was measured, at least one was passed over and **every**
+    one was passed over for its size, the plate type is wrong and "check that the light is
+    on" would send the operator the wrong way. A well that was measured has the plate's
+    size (a size off is what is passed over), so one measured says the type is right: that
+    case, and a mix of reasons, keep the light and the holder.
     """
-    if passed and all(is_size_why(why) for _, why in passed):
+    if measured == 0 and passed and all(is_size_why(why) for _, why in passed):
         first = (
             f"no registration: {measured} of {MIN_WELLS} wells measured, "
             f"{len(passed)} passed over for a size off the {plate} plate's "

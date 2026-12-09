@@ -988,6 +988,38 @@ def test_fewer_wells_than_asked_on_a_stage_with_no_limits_blame_the_plate(
     assert [line for line in result.assumed if "no other well keeps" in line] == []
 
 
+def test_fewer_wells_than_asked_on_a_stage_whose_limits_cut_none_blame_the_plate(
+    holder_stand: Stand, tmp_path: Path
+) -> None:
+    """m3 §33.12 D15: the run of the test above on a stage that names limits no well comes near; the plate has six wells for seven tries, and the limits did not end it."""
+    sample = PlateSample("6-well", (-39120.0, 19560.0), 0.0, seed=11)
+    stand, camera, blanks = holder_stand(
+        sample, limits=((-200000.0, 200000.0), (-200000.0, 200000.0))
+    )
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+    blanks.blank_snap = 2
+
+    result = _result(
+        _choose(
+            stand,
+            run_doc,
+            plate="6-well",
+            wells_to_measure=6,
+            spare_wells=1,
+            search_um=1000.0,
+        )
+    )
+
+    assert [ref.well for ref in result.refs] == ["A3", "B1", "A2", "B2", "B3"]
+    # The stage names limits and they cut no well: the plate is to blame, not them.
+    assert result.assumed[-1] == (
+        "5 of the 6 wells asked were measured: the plate has no other well to try"
+    )
+    assert NO_LIMITS_LINE not in result.assumed
+    assert [line for line in result.assumed if "no other well keeps" in line] == []
+
+
 # ------------------------------------------- the holder, the other refusals, the bounds
 
 
