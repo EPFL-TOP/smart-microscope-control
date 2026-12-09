@@ -390,8 +390,13 @@ def _check_autofocus(
     Used means on and locked: then the plane it holds is the sweep's centre,
     and its offset is the lock the sweep was centred on. One that is on and
     searching would move Z under the sweep.
+
+    An autofocus that cannot engage (DF2 holds focus one shot at a time) is none
+    for the sweep, answered before any read: it is never used and never relocked.
+    A periodic mode that another program left on is not refused here: the Z
+    interlock suspends it at each of the sweep's moves (m4 §11.6, §11.9 D3).
     """
-    if af is None:
+    if af is None or not af.can_engage():
         return False, "none", None
     if not af.is_engaged():
         return False, "off", None

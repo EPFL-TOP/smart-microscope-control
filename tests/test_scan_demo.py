@@ -2365,6 +2365,152 @@ def test_a_stand_without_an_autofocus_records_none(
     assert [f.focus for f in result.frames] == ["none"] * 12
 
 
+# ------------------------------- an autofocus that holds focus one shot at a time (#583)
+
+#: What the scan says of a one-shot autofocus (DF2), words pinned (m4 §11.9 D4).
+_REQUIRED_ONE_SHOT = (
+    "autofocus=required, and this stand's autofocus holds focus one shot at a time: "
+    "it never locks"
+)
+_PERIODIC_MODE_ON = (
+    "the autofocus is on (a periodic mode that another program switched on)"
+)
+
+
+@pytest.mark.parametrize("mode", ["if-engaged", "off"])
+def test_a_scan_on_a_one_shot_autofocus_records_no_focus_and_no_offset(
+    rig: _Rig, mode: str
+) -> None:
+    """DF2 never locks: the scan does not use it and says ``none``, as on a stand with no autofocus (m4 §11.9 D3)."""
+    af = _Autofocus(engaged=False, locked=False, can_engage=False)
+    rig.microscope.override(Autofocus, af)
+
+    result = _result(_scan(rig, autofocus=mode))
+
+    assert [f.focus for f in result.frames] == ["none"] * 12
+    assert {f.pfs_offset for f in result.frames} == {None}
+    # Read once, at the start; never engaged, never switched off, no offset read.
+    assert af.calls == ["is_engaged"]
+
+
+def test_autofocus_required_is_refused_on_a_one_shot_autofocus_before_anything_moves(
+    rig: _Rig,
+) -> None:
+    af = _Autofocus(engaged=False, locked=False, can_engage=False)
+    rig.microscope.override(Autofocus, af)
+    where = rig.stage.position_um()
+
+    reason = _refused(rig, autofocus="required")
+
+    assert reason.startswith(_REQUIRED_ONE_SHOT)
+    assert reason.endswith("run with autofocus=if-engaged or autofocus=off")
+    # Not even a read: it never locks, whatever it reads.
+    assert af.calls == []
+    assert rig.stage.position_um() == where
+
+
+@pytest.mark.parametrize("mode", ["if-engaged", "off"])
+def test_a_periodic_mode_left_on_refuses_the_scan_before_anything_moves(
+    rig: _Rig, mode: str
+) -> None:
+    """Another program's periodic mode would run over every well's wall: it is no lock to use and is not switched off for the operator."""
+    af = _Autofocus(engaged=True, locked=True, can_engage=False)
+    rig.microscope.override(Autofocus, af)
+
+    reason = _refused(rig, autofocus=mode)
+
+    assert reason.startswith(_PERIODIC_MODE_ON)
+    assert "smc autofocus disengage" in reason
+    assert af.calls == ["is_engaged"]
+    assert af.engaged is True
+
+
+@pytest.mark.parametrize("mode", ["if-engaged", "off"])
+def test_a_periodic_mode_that_cannot_be_read_counts_as_on(rig: _Rig, mode: str) -> None:
+    """FM-19: unknown is refused, said as unknown; raised outside the handler (FM-98)."""
+    af = RecordingAutofocus(engaged=False, fails="is_engaged", can_engage=False)
+    rig.microscope.override(Autofocus, af)
+
+    with pytest.raises(PluginRunError) as raised:
+        _scan(rig, autofocus=mode)
+
+    assert raised.value.reason.startswith(
+        "whether the autofocus is on could not be read "
+        "(CoreError: is_engaged failed on the fake)"
+    )
+    assert "smc autofocus disengage" in raised.value.reason
+    assert raised.value.__context__ is None
+    assert raised.value.__cause__ is None
+    assert af.calls == ["is_engaged"]
+    assert rig.stage.moves == 0
+    assert rig.camera.snaps == 0
+    assert _stored(rig).status is StageStatus.failed
+
+
+def test_a_periodic_mode_left_on_refuses_the_scan_in_a_dry_run_too(
+    demo_microscope_dry: Microscope, tmp_path: Path
+) -> None:
+    """The refusal only reads, and a dry run rehearses the refusal the run would meet."""
+    rig = _build(demo_microscope_dry, tmp_path)
+    _plan(rig)
+    af = _Autofocus(engaged=True, locked=True, can_engage=False)
+    demo_microscope_dry.override(Autofocus, af)
+
+    reason = _refused(rig)
+
+    assert reason.startswith(_PERIODIC_MODE_ON)
+    assert af.calls == ["is_engaged"]
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [MicroscopeHaltedError(), MotionStoppedError("the stage was stopped")],
+    ids=["halt", "motion-stopped"],
+)
+def test_a_halt_from_the_read_of_a_periodic_mode_reaches_the_caller_unchanged(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch, fault: Exception
+) -> None:
+    """A halt or a stop is not a state that cannot be read (FM-64)."""
+    af = RecordingAutofocus(engaged=False, can_engage=False)
+
+    def fails() -> bool:
+        raise fault
+
+    monkeypatch.setattr(af, "is_engaged", fails)
+    rig.microscope.override(Autofocus, af)
+
+    with pytest.raises(type(fault)) as raised:
+        _scan(rig)
+
+    assert raised.value is fault
+    assert rig.stage.moves == 0
+
+
+def test_a_scan_on_a_one_shot_autofocus_that_is_stopped_resumes_from_its_checkpoint_with_no_refusal(
+    rig: _Rig,
+) -> None:
+    """A one-shot stand switches nothing off between wells, so a stop leaves nothing the resume must refuse (m3 §8, m4 §11.9)."""
+    af = _Autofocus(engaged=False, locked=False, can_engage=False)
+    rig.microscope.override(Autofocus, af)
+    stop = threading.Event()
+
+    stopped_record = _scan(rig, stop=stop, on_progress=_at(5, stop.set))
+
+    assert stopped_record.status is StageStatus.stopped
+    checkpoint = _checkpoint(rig)
+    assert checkpoint.wells_done == ("A1",)
+    assert {frame.focus for frame in checkpoint.frames} == {"none"}
+    rig.stage.moves = 0
+
+    result = _result(_scan(rig, resume=True))
+
+    # Went on from the checkpoint: A1 was not run again, A2 and B2 were.
+    assert result.frames[:4] == checkpoint.frames
+    assert [f.focus for f in result.frames] == ["none"] * 12
+    assert rig.stage.moves == 8
+    assert not MUTATING & set(af.calls)
+
+
 # ------------------------------------------- PFS across a well's wall (m3 §8, #416)
 
 
