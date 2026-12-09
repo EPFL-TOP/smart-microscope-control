@@ -31,10 +31,16 @@ Three rules the view keeps, each measured or decided:
   escapes what it quotes.
 * **Bokeh models are written from the callbacks and the guarded handlers** (FM-171), and the
   view is rebuilt when a shared state changed, never at each tick (FM-145, FM-151).
+
+Where the stand moves or the operator focuses (the ``focus`` and ``going`` screens) the page
+is two halves (m5 §30.8): on the left the words, the button, the whole plate and a zoom on
+the well the stage is over, the fields marked as the scan images them; on the right the
+image, as high as the window allows, with *Enlarge* for a focus by eye (#885).
 """
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import html
 import logging
@@ -47,14 +53,17 @@ import useq
 from smc.recipes import PLATE_TO_NIS, timeline_summary
 from smc.run.document import RecipeEvent, RecipeTimeline
 from smc.ui.controller import PageStatus, PlatePage, PlateView, RecipeLine
-from smc.ui.guide import SCAN_HALTED, files_html, stage_label
+from smc.ui.frames import Frame
+from smc.ui.guide import SCAN_HALTED, files_html, well_label, well_under
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX, ImageView
+from smc.ui.plate_drawing import MapField
 from smc.ui.plate_map import PlateMap
 from smc.ui.plate_page import (
     FRAME_TICK_MS,
     TICK_MS,
     TextPane,
     plate_drawing,
+    progress_imaged,
     run_text,
     status_line,
 )
@@ -82,13 +91,22 @@ log = logging.getLogger(__name__)
 #: Where the expert's bench is served (D3), opened in a new tab so that the tool's page is kept.
 BENCH_URL = "/bench"
 
-#: The sizes of D4's table: the large map of the plate screen, the small one beside the frame
-#: and under the going screen, and the live frame.
+#: The sizes of m5 §30.8 D14: the large map of the plate screen; on the focus and going
+#: screens the whole plate and, under it, the zoom on one well, in the left half; the image's
+#: box in the right half, ``calc(100vh - FRAME_BELOW_PX)`` high and never below
+#: ``FRAME_MIN_PX``. ``FRAME_BELOW_PX`` is the one constant to change when the header grows:
+#: it is what the strip, the image's bar and the Z row take of the window (measured at 1280 x
+#: 800 and 1280 x 620 on a mock, §30.8.1).
 BIG_MAP_PX = 440
-SMALL_MAP_PX = 260
-FRAME_PX = 520
-#: The width of the column that holds the small map: the plate is a strip a third of the page wide.
-SIDE_WIDTH_PX = 380
+PLATE_MAP_PX = 240
+WELL_MAP_PX = 300
+FRAME_BELOW_PX = 170
+FRAME_MIN_PX = 360
+
+#: The maps' figure names, by which ``/ui-check`` finds the one it taps (D22).
+BIG_MAP_NAME = "smc-tool-big-map"
+PLATE_MAP_NAME = "smc-tool-plate"
+WELL_MAP_NAME = "smc-tool-well"
 
 #: The Z buttons, in µm: the operator focuses by eye with them (the drive bar's steps).
 JOG_STEPS_UM = (10, 1, -1, -10)
@@ -104,6 +122,13 @@ QUESTION_CHANGED = (
     "The question changed while this page was open: read the screen again."
 )
 NO_FRAME_YET = "Press Live to see the cells"
+#: The image's title on the going screen until the stand takes a frame (D15).
+GOING_NO_FRAME = "The frames appear here as the stand takes them"
+#: How to judge a focus on the frame (#885, D20): under the button on the focus screen only.
+FOCUS_HINT = (
+    "Enlarge fills the window: turn the mouse wheel over the cells until single pixels "
+    "show, focus with the Z buttons under the frame, then Reduce and go on."
+)
 DONE_FALLBACK = "The recipe is done."
 DONE_DRY_RUN = "A dry run ends after the focus map: it takes no frame, so the rest needs the stand."
 
@@ -222,6 +247,19 @@ class ToolView:
         self._warned = False
         #: Why the run document could not be read at the last refresh, or nothing.
         self._unreadable = ""
+        #: The marks of a running scan (D17): the count drawn, ``None`` while no scan runs
+        #: (the next refresh draws the record), and the fields, which a redraw keeps.
+        self._imaged_drawn: int | None = None
+        self._imaged_fields: tuple[MapField, ...] = ()
+        #: The well the stage was last over (D18), kept off the wells, and the well the zoom
+        #: frames now: the zoom is framed again (a reset) only when the two differ.
+        self._zoom_well: str | None = None
+        self._zoom_framed: str | None = None
+        #: The focus question's last frame, and whether the going screen drew one since: a
+        #: press the worker refused shows the going screen for a tick, and the question
+        #: coming back keeps the picture the operator focused on.
+        self._focus_frame: Frame | None = None
+        self._going_drew = False
 
         self.strip = TextPane("", styles=_WRAP_STYLES, stylesheets=[_WRAP_SHEET])
         self.strip.sizing_mode = "stretch_width"
@@ -239,6 +277,8 @@ class ToolView:
         )
         self.note = _prose()
         self.note.visible = False
+        self.focus_line = _prose()
+        self.focus_line.visible = False
 
         # The page's plate is a placeholder until something names it: the list says so, and
         # choosing the plate it already shows is a change from the placeholder entry.
@@ -255,14 +295,41 @@ class ToolView:
             label="Clear the wells", align="end", width=140
         )
         self.wells_line = _prose()
-        self.big_map = PlateMap(height_px=BIG_MAP_PX, tools_visible=False)
-        # The small map sits in a column a third of the page wide: its title (the plate's
-        # long words) would be cut at the edge, and it is the large map's to say.
-        self.small_map = PlateMap(
-            height_px=SMALL_MAP_PX, tools_visible=False, title_visible=False
+        # No toolbar, no colour bar and no axes on the tool's maps (D9, D19): the operator taps
+        # wells and follows the stage, in the wells' names, not in stage micrometres.
+        self.big_map = PlateMap(
+            height_px=BIG_MAP_PX,
+            tools_visible=False,
+            axes_visible=False,
+            name=BIG_MAP_NAME,
         )
-        self.image_view = ImageView(height_px=FRAME_PX)
+        # The whole plate and the zoom share the left half with the words: their titles (the
+        # plate's long words) are the large map's to say.
+        self.plate_map = PlateMap(
+            height_px=PLATE_MAP_PX,
+            tools_visible=False,
+            title_visible=False,
+            axes_visible=False,
+            name=PLATE_MAP_NAME,
+        )
+        self.well_map = PlateMap(
+            height_px=WELL_MAP_PX,
+            tools_visible=False,
+            title_visible=False,
+            axes_visible=False,
+            name=WELL_MAP_NAME,
+        )
+        self.image_view = ImageView(
+            height_px=FRAME_MIN_PX,
+            enlargeable=True,
+            fit_window_below_px=FRAME_BELOW_PX,
+        )
         self.image_view.clear(NO_FRAME_YET)
+        # The strip is under the enlarged image, so the enlarged bar has a STOP of its own
+        # (ADR-0006 principle 4, the bench's m5 §24.2 D3), shown only while enlarged.
+        self.image_stop_button = pn.widgets.Button(
+            label="STOP", color="danger", visible=False
+        )
         self.live_button = pn.widgets.Button(label="Live")
         self.end_live_button = pn.widgets.Button(label="End Live")
         self.z_buttons = {
@@ -281,6 +348,8 @@ class ToolView:
             )
         self.big_map.on_tap(self._guarded(self.on_tap))
         self.stop_button.on_click(self._guarded(lambda event: self.page.stop()))
+        self.image_stop_button.on_click(self._guarded(lambda event: self.page.stop()))
+        self.image_view.on_enlarge(self._on_image_enlarged)
         self.resume_button.on_click(self._guarded(lambda event: self.on_resume()))
         self.button.on_click(self._guarded(lambda event: self.on_button()))
         self.live_button.on_click(self._guarded(lambda event: self.page.live(True)))
@@ -299,18 +368,13 @@ class ToolView:
             self.wells_line,
             sizing_mode="stretch_width",
         )
-        self.focus_screen = pn.Column(
-            self.image_view.panel(
-                below=[
-                    pn.Row(
-                        self.live_button,
-                        self.end_live_button,
-                        *self.z_buttons.values(),
-                        self.lock_button,
-                    )
-                ]
-            ),
-            sizing_mode="stretch_width",
+        # The Z row is the image view's ``below``: it stays under the frame when the view is
+        # enlarged, where the operator focuses (D20). Nothing else goes there (D14).
+        self.controls = pn.Row(
+            self.live_button,
+            self.end_live_button,
+            *self.z_buttons.values(),
+            self.lock_button,
             visible=False,
         )
         self.ended_screen = pn.Column(
@@ -323,10 +387,30 @@ class ToolView:
         self.done_screen = pn.Column(
             self.done_line, self.done_link, sizing_mode="stretch_width", visible=False
         )
-        # The small map is one root, in a column of its own beside whatever the screen shows:
-        # a Panel object belongs to one place (FM-174), and the focus and going screens share it.
-        self.side = pn.Column(
-            self.small_map.panel(), width=SIDE_WIDTH_PX, visible=False
+        # Two halves (D13): each Panel object in one place only (FM-174). The left column
+        # holds the words and the button on every screen, then the screen's own rows; the
+        # right one the image, shown on the focus and going screens only, and hidden it gives
+        # the left the page's width. The two maps' roots are hidden with them.
+        self.plate_map.panel().visible = False
+        self.well_map.panel().visible = False
+        self.left = pn.Column(
+            self.lead,
+            self.button,
+            self.focus_line,
+            self.note,
+            self.plate_screen,
+            self.ended_screen,
+            self.done_screen,
+            self.plate_map.panel(),
+            self.well_map.panel(),
+            sizing_mode="stretch_width",
+        )
+        self.right = pn.Column(
+            self.image_view.panel(
+                toolbar=[self.image_stop_button], below=[self.controls]
+            ),
+            sizing_mode="stretch_width",
+            visible=False,
         )
         self.layout = pn.Column(
             pn.Row(
@@ -337,20 +421,7 @@ class ToolView:
                 sizing_mode="stretch_width",
             ),
             self.message,
-            self.lead,
-            self.button,
-            self.note,
-            pn.Row(
-                pn.Column(
-                    self.plate_screen,
-                    self.focus_screen,
-                    self.ended_screen,
-                    self.done_screen,
-                    sizing_mode="stretch_width",
-                ),
-                self.side,
-                sizing_mode="stretch_width",
-            ),
+            pn.Row(self.left, self.right, sizing_mode="stretch_width"),
             sizing_mode="stretch_width",
         )
 
@@ -396,6 +467,16 @@ class ToolView:
         """Say ``text`` on the warning line from a handler that then returns: ``_guarded`` keeps it."""
         self._warned = True
         _say(self.message, text)
+
+    def _on_image_enlarged(self, enlarged: bool) -> None:
+        """Show the image's STOP while the view covers the window, where the header's is not in view (D20).
+
+        Not through ``_guarded``: a change of screen reduces the view (D21), and the guard
+        would take away the warning line the same tick wrote. It writes one widget, under the
+        lock (FM-171), and raises nothing.
+        """
+        with pn.io.unlocked():
+            self.image_stop_button.visible = enlarged
 
     def _read(self) -> tuple[PageStatus, RecipeTimeline | None, ToolState]:
         """The status, the run document's timeline and the state they make, read now: what a press acts on (FM-169)."""
@@ -606,6 +687,7 @@ class ToolView:
         self.resume_button.visible = status.halted
         self._follow_live(status, state)
         self._draw(status, state)
+        self._draw_marks(status)
         self._draw_cross(status)
         self._report_a_refusal(status)
 
@@ -662,21 +744,50 @@ class ToolView:
         asked_anew = screen == "focus" and (
             self._focus_question != (state.step, state.ask)
         )
+        previous = self._shown
         self._shown = screen
+        if changed:
+            # A new screen is never drawn under the enlarged frame (D21): an ended screen
+            # after a STOP, or one another tab moved to, is drawn in the page.
+            self.image_view.enlarge_toggle.value = False
+        halves = screen in ("focus", "going")
         self.plate_screen.visible = screen == "plate"
-        self.focus_screen.visible = screen == "focus"
         self.ended_screen.visible = screen == "ended"
         self.done_screen.visible = screen == "done"
-        self.side.visible = screen in ("focus", "going")
+        self.right.visible = halves
+        self.controls.visible = screen == "focus"
+        self.plate_map.panel().visible = halves
+        self.well_map.panel().visible = halves
+        _say(self.focus_line, FOCUS_HINT if screen == "focus" else "")
         if asked_anew:
             # The frame the page holds when the question appears is the last field's, or the
             # last question's (the 10x Live frame at the 40x question), not the cells: it is not
             # drawn, the picture the view still holds from the last question is taken off, and
             # only a frame taken after it is drawn (``frame_tick``).
-            latest = self.page.frame()
-            self._seen_frame = None if latest is None else latest.number
+            self._skip_latest_frame()
             self.image_view.clear(NO_FRAME_YET)
             self._focus_question = (state.step, state.ask)
+            self._focus_frame = None
+        elif changed and screen == "going":
+            # The same rule on the going screen (D15): the latest frame is the operator's last
+            # Live frame or the last step's last field; the first one the stand hands after it
+            # is drawn, and each new one.
+            self._skip_latest_frame()
+            self.image_view.clear(GOING_NO_FRAME)
+            self._going_drew = False
+        elif (
+            changed
+            and screen == "focus"
+            and previous == "going"
+            and not self._going_drew
+        ):
+            # The same question back after a tick of the going screen that drew nothing (a
+            # press the worker refused): the picture is still the question's, or its words
+            # when it had none, never the going screen's.
+            if self._focus_frame is not None:
+                self._show_frame(self._focus_frame)
+            else:
+                self.image_view.clear(NO_FRAME_YET)
         if changed:
             self._draw_map(screen, reset_frame=True)
         selected = self.page.selection
@@ -805,52 +916,133 @@ class ToolView:
         links = files_html({"nis-export": card}, self.page.run_doc.parent)
         return links if "<a href=" in links else ""
 
-    def _map_of(self, screen: ToolScreen | None) -> PlateMap | None:
-        """The map a screen shows: the large one on the plate screen, the small one beside the frame and the going line."""
+    def _map_of(self, screen: ToolScreen | None) -> tuple[PlateMap, ...]:
+        """The maps a screen shows: the large one on the plate screen, the whole plate and the zoom on the focus and going screens."""
         if screen == "plate":
-            return self.big_map
-        return self.small_map if screen in ("focus", "going") else None
+            return (self.big_map,)
+        if screen in ("focus", "going"):
+            return (self.plate_map, self.well_map)
+        return ()
+
+    def _zoom_target(self) -> str | None:
+        """The well the zoom frames (D18): the stage's last well, else the page's first chosen one, else none (the whole plate)."""
+        if self._zoom_well is not None:
+            return self._zoom_well
+        selected = self.page.selection
+        return selected[0] if selected else None
 
     def _draw_map(self, screen: ToolScreen, *, reset_frame: bool) -> None:
-        """Draw the map the screen shows from the last view; ``reset_frame`` frames the whole plate, as the bench does on a change of screen."""
+        """Draw the maps the screen shows from the last view; ``reset_frame`` frames them, as the bench does on a change of screen.
+
+        While a scan runs the marks are the ones drawn from its progress (D17), never the
+        record's, which is an older scan's: a redraw (another tab's click, a new stamp)
+        keeps them, as the bench's ``_draw_wells`` does.
+        """
         shown = self._map_of(screen)
         view = self._view
-        if shown is None or view is None:
+        if not shown or view is None:
             return
-        shown.draw(plate_drawing(view, label=None, frame_wells=()))
+        drawing = plate_drawing(view, label=None, frame_wells=())
+        status = self._status
+        if status is not None and status.running == "scan":
+            drawing = dataclasses.replace(drawing, imaged=self._imaged_fields)
+        for plate_map in shown:
+            plate_map.draw(drawing)
         if reset_frame:
             # A map drawn while its screen was hidden is never framed (Bokeh: "could not set
             # initial ranges"), so the frame is asked for once the screen is the one shown.
-            shown.frame_well(None)
+            if screen == "plate":
+                self.big_map.frame_well(None)
+            else:
+                self.plate_map.frame_well(None)
+                self._zoom_framed = self._zoom_target()
+                self.well_map.frame_well(self._zoom_framed)
+
+    def _draw_marks(self, status: PageStatus) -> None:
+        """The fields a running scan has imaged, on the whole plate and the zoom, only when the count changed (D17, FM-145).
+
+        The rule is the bench's (``progress_imaged``). With no scan running nothing is drawn
+        here and the count is forgotten: the next refresh draws the record's frames, and the
+        next scan's first report is drawn from its own count, never over an older scan's.
+        """
+        view = self._view
+        fields = progress_imaged(None if view is None else view.plan, status)
+        if fields is None:
+            self._imaged_drawn = None
+            self._imaged_fields = ()
+            return
+        if len(fields) == self._imaged_drawn:
+            return
+        self._imaged_drawn = len(fields)
+        self._imaged_fields = fields
+        self.plate_map.draw_imaged(fields)
+        self.well_map.draw_imaged(fields)
 
     def _draw_cross(self, status: PageStatus) -> None:
-        """The stage's cross on the maps that are shown, labelled with the well it is over."""
-        view = self._view
-        label = "" if view is None else stage_label(view.wells, view.pose, status.xy_um)
-        shown = self._map_of(self._shown)
-        if shown is not None:
-            shown.draw_cross(status.xy_um, label)
+        """The stage's cross on the maps that are shown, labelled with the well it is over, and the zoom on that well (D18).
 
-    def frame_tick(self) -> None:
-        """The frame callback's body: the page's frame in the image view when it is new, on the focus screen only.
-
-        It reads no status and no document (FM-145): ten times a second it asks the page for
-        the latest frame and draws it when its number is not the one drawn. A frame that was
-        the latest when the screen appeared is not drawn: it is the last field's, not the cells.
+        The well is found once (``well_under``) for the label and the zoom (FM-145). Off every
+        well the zoom keeps its well; it is framed again, which resets an operator's wheel
+        zoom, only when the well changed, and only while it is shown (a map framed while
+        hidden is never framed: the change of screen frames it).
         """
-        if self._shown != "focus":
-            return
-        frame = self.page.frame()
-        if frame is None or frame.number == self._seen_frame:
-            return
-        self._seen_frame = frame.number
+        view = self._view
+        well = None if view is None else well_under(view.wells, view.pose, status.xy_um)
+        label = "" if view is None else well_label(well, view.pose)
+        shown = self._map_of(self._shown)
+        for plate_map in shown:
+            plate_map.draw_cross(status.xy_um, label)
+        if well is not None:
+            self._zoom_well = well
+        if self.well_map in shown:
+            target = self._zoom_target()
+            if target != self._zoom_framed:
+                self._zoom_framed = target
+                self.well_map.frame_well(target)
+
+    def _skip_latest_frame(self) -> None:
+        """Count the page's latest frame as seen: only a frame taken after now is drawn."""
+        latest = self.page.frame()
+        self._seen_frame = None if latest is None else latest.number
+
+    def _show_frame(self, frame: Frame) -> None:
+        """Draw ``frame``, strided as the screen and the view want it (D15, D20).
+
+        On the going screen the operator follows the scan: Live's stride. On the focus screen
+        a frame is sent whole while the view is enlarged or Live is not going, so that a wheel
+        zoom reaches one camera pixel a screen pixel; Live in the reduced view keeps its stride.
+        """
+        if self._shown == "focus":
+            whole = bool(self.image_view.enlarge_toggle.value) or not self.page.is_live
+            max_side_px = STILL_MAX_SIDE_PX if whole else LIVE_MAX_SIDE_PX
+            self._focus_frame = frame
+        else:
+            max_side_px = LIVE_MAX_SIDE_PX
+            self._going_drew = True
         self.image_view.show(
             frame.image,
             bit_depth=frame.bit_depth,
             pixel_size_um=frame.pixel_size_um,
             title=frame.summary,
-            max_side_px=LIVE_MAX_SIDE_PX if self.page.is_live else STILL_MAX_SIDE_PX,
+            max_side_px=max_side_px,
         )
+
+    def frame_tick(self) -> None:
+        """The frame callback's body: the page's frame in the image view when it is new, on the focus and going screens only.
+
+        It reads no status and no document (FM-145): ten times a second it asks the page for
+        the latest frame and draws it when its number is not the one drawn. A frame that was
+        the latest when the screen appeared is not drawn: it is the last field's or the last
+        Live frame, not the cells or the scan. On the other screens no frame is read: the
+        image is hidden, and a frame sent to it would cost the loop for nothing.
+        """
+        if self._shown not in ("focus", "going"):
+            return
+        frame = self.page.frame()
+        if frame is None or frame.number == self._seen_frame:
+            return
+        self._seen_frame = frame.number
+        self._show_frame(frame)
 
 
 def build(page: PlatePage) -> Any:

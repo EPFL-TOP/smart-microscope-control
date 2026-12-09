@@ -170,6 +170,35 @@ def test_a_map_keeps_its_tools_by_default() -> None:
     assert plate_map.colour_bar.visible is True
 
 
+def test_a_map_without_axes_shows_no_axis_tick_label_or_grid() -> None:
+    # The operator's tool (m5 §30.8 D19): "the axes of the plots go" (the owner, session 9).
+    plate_map = PlateMap(axes_visible=False, name="smc-tool-well")
+    plate_map.draw(_drawing())
+
+    figure = plate_map.figure
+    assert figure.name == "smc-tool-well"
+    # An axis hidden takes its ticks and its label with it; the grid is apart.
+    assert [axis.visible for axis in figure.xaxis] == [False]
+    assert [axis.visible for axis in figure.yaxis] == [False]
+    assert [grid.visible for grid in figure.xgrid] == [False]
+    assert [grid.visible for grid in figure.ygrid] == [False]
+    # The map is still a map: the wells are drawn, the frame is set.
+    assert plate_map.wells_source.data["name"] == ["A1", "A2", "B1"]
+    assert plate_map.frame_source.data["x"]
+
+
+def test_the_benchs_map_keeps_its_axes_and_its_name_by_default() -> None:
+    plate_map = PlateMap()
+
+    figure = plate_map.figure
+    assert figure.name == MAP_FIGURE_NAME
+    assert [axis.visible for axis in figure.xaxis] == [True]
+    assert [axis.visible for axis in figure.yaxis] == [True]
+    assert [grid.visible for grid in figure.xgrid] == [True]
+    assert [grid.visible for grid in figure.ygrid] == [True]
+    assert figure.xaxis[0].axis_label == "stage X (µm)"
+
+
 def test_the_wells_glyph_follows_the_plates_shape() -> None:
     plate_map = PlateMap()
     plate_map.draw(_drawing())

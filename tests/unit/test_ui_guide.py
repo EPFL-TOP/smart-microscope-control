@@ -282,6 +282,7 @@ from smc.ui.guide import (
     walls_card_lines,
     walls_centres_problem,
     walls_square_wells,
+    well_under,
     wells_from_line,
     wells_known_lines,
     wells_text,
@@ -1625,6 +1626,22 @@ def test_stage_label_is_empty_where_the_map_cannot_name_a_well() -> None:
     # No wells at all, and a point that is not a number: unknown is not inside.
     assert stage_label((), MapPose("registered"), (0.0, 0.0)) == ""
     assert stage_label(WELLS, MapPose("registered"), (float("nan"), 0.0)) == ""
+
+
+def test_well_under_names_the_well_and_none_off_the_wells_unplaced_or_without_a_position() -> (
+    None
+):
+    # The tool's zoom frames this well (m5 §30.8 D18): the name only, whatever the pose's
+    # note, so that an estimated map still zooms where the cross says.
+    on_b3 = (18000.0, -9000.0)
+    assert well_under(WELLS, MapPose("registered"), on_b3) == "B3"
+    assert well_under(WELLS, MapPose("estimated"), on_b3) == "B3"
+    assert well_under(WELLS, MapPose("seed"), on_b3) == "B3"
+    assert well_under(WELLS, MapPose("registered"), (50000.0, 0.0)) == "C5"
+    assert well_under(WELLS, MapPose("registered"), (9000.0, -4500.0)) is None
+    assert well_under(WELLS, MapPose("registered"), None) is None
+    assert well_under(WELLS, MapPose("unplaced"), (0.0, 0.0)) is None
+    assert well_under((), MapPose("registered"), (0.0, 0.0)) is None
 
 
 def test_stage_label_follows_the_rotation_of_a_square_well() -> None:

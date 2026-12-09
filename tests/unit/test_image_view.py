@@ -363,6 +363,38 @@ def test_the_figures_box_has_the_class_the_enlarged_rule_names() -> None:
     assert ":host(.smc-image-enlarged)" in stylesheet
 
 
+def test_a_box_that_fits_the_window_keeps_its_class_when_enlarged_and_reduced() -> None:
+    # The operator's tool (m5 §30.8 D14): the box follows the window's height. *Reduce* that
+    # dropped the fit class would let the box fall back to its least height.
+    view = ImageView(height_px=360, enlargeable=True, fit_window_below_px=170)
+    root = view.panel()
+    assert list(root.css_classes) == ["smc-image-fit"]
+    view.enlarge_toggle.value = True
+    assert list(root.css_classes) == ["smc-image-fit", "smc-image-enlarged"]
+    view.enlarge_toggle.value = False
+    assert list(root.css_classes) == ["smc-image-fit"]
+    stylesheet = "".join(str(s) for s in root.stylesheets)
+    # The rule measured in Chromium (§30.8.1), and not while enlarged (the overlay's rule).
+    assert ":host(.smc-image-fit:not(.smc-image-enlarged)) .smc-image-box" in stylesheet
+    assert "height: calc(100vh - 170px) !important" in stylesheet
+    assert "flex: 0 0 auto" in stylesheet
+    assert "min-height: 360px" in stylesheet
+    # The overlay's rule is kept beside it.
+    assert ":host(.smc-image-enlarged)" in stylesheet
+
+
+def test_a_view_that_does_not_fit_the_window_has_no_fit_class() -> None:
+    # The bench and a notebook: the fixed box, as before.
+    view = ImageView(height_px=360, enlargeable=True)
+    root = view.panel()
+    assert list(root.css_classes) == []
+    view.enlarge_toggle.value = True
+    assert list(root.css_classes) == ["smc-image-enlarged"]
+    stylesheet = "".join(str(s) for s in root.stylesheets)
+    assert "smc-image-fit" not in stylesheet
+    assert "calc(100vh" not in stylesheet
+
+
 def test_the_enlarged_rule_covers_the_window_over_the_pages_sticky_header() -> None:
     # The browser is what shows the look (`/ui-check`'s `enlarged` state), but two words of the
     # rule are a promise the tests can keep: the overlay is fixed over the window, and it is

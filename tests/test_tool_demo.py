@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -121,11 +122,40 @@ def make_page(
             page.close()
 
 
-def _press(view: ToolView) -> list[str]:
+@dataclass(frozen=True)
+class Sample:
+    """What the going screen showed at one tick of a press (m5 §30.8): the scan's count, the zoom's marks and well, the image's title."""
+
+    screen: str
+    running: str | None
+    done: int | None
+    marks: int
+    framed: str | None
+    title: str
+
+
+def _sample(view: ToolView) -> Sample:
+    assert view.state is not None
+    status = view.page.status()
+    progress = status.progress
+    return Sample(
+        screen=view.state.screen,
+        running=status.running,
+        done=progress.done
+        if progress is not None and progress.plugin == "scan"
+        else None,
+        marks=len(view.well_map.imaged_source.data["x"]),
+        framed=view.well_map.framed_well,
+        title=str(view.image_view.figure.title.text),
+    )
+
+
+def _press(view: ToolView, samples: list[Sample] | None = None) -> list[str]:
     """Press the one button and tick while the worker runs; the screens drawn, in order, with no repeat.
 
     A screen other than the going one that shows between two actions of the recipe is a
-    flicker the operator would see: a button to press while the recipe still runs.
+    flicker the operator would see: a button to press while the recipe still runs. The frame
+    tick runs too, as the page's callback does, and ``samples`` receives what each tick showed.
     """
     view.on_button()
     assert view.state is not None
@@ -133,7 +163,10 @@ def _press(view: ToolView) -> list[str]:
     deadline = time.monotonic() + WAIT_S
     while not view.page.join(0.05):
         view.tick()
+        view.frame_tick()
         assert view.state is not None
+        if samples is not None:
+            samples.append(_sample(view))
         if view.state.screen != seen[-1]:
             seen.append(view.state.screen)
         assert time.monotonic() < deadline, "the recipe did not end"
@@ -142,6 +175,40 @@ def _press(view: ToolView) -> list[str]:
     if view.state.screen != seen[-1]:
         seen.append(view.state.screen)
     return seen
+
+
+def _scan_frames(samples: list[Sample]) -> set[str]:
+    """The scan's frames the going screen drew, by their titles (``scan B3_0005: ...``)."""
+    return {
+        s.title for s in samples if s.screen == "going" and s.title.startswith("scan ")
+    }
+
+
+def _scan_marks(samples: list[Sample]) -> list[int]:
+    """The zoom's marks at each tick at which the scan ran."""
+    return [s.marks for s in samples if s.running == "scan"]
+
+
+#: The zoom follows the stage's readback, which the status serves from a thread of its own
+#: and can be a field or two behind the scan's count (m5 §30.8.1): at its first field the
+#: stage was read once over the plate's check (H12), and the 40x scan's first fields (in B3)
+#: were seen with the zoom still on the map step's last well (B2). From the third field on it
+#: is the field's. The plan's assertion counted from the first field; the lag is the Report's.
+_SETTLED_DONE = 3
+
+
+def _zoom_wells(samples: list[Sample]) -> list[str | None]:
+    """The wells the zoom framed while the scan imaged its fields, in order, with no repeat."""
+    wells: list[str | None] = []
+    scanning = [
+        s.framed
+        for s in samples
+        if s.running == "scan" and s.done is not None and s.done >= _SETTLED_DONE
+    ]
+    for framed in scanning:
+        if not wells or wells[-1] != framed:
+            wells.append(framed)
+    return wells
 
 
 def _tap(view: ToolView, well: str) -> None:
@@ -187,7 +254,7 @@ def test_the_tool_walks_the_recipe_with_four_presses_and_a_link_to_the_nis_list(
     assert view.lead.object == ASK_FOCUS_MAP.format(well="B2", map=TEN)
     assert view.button.label == LABEL_FOCUSED
     assert view.lock_button.visible
-    assert view.side.visible
+    assert view.right.visible
     assert view.layout.visible
 
     # 3. The operator locks the autofocus by hand (the screen's button) and goes on.
@@ -200,7 +267,14 @@ def test_the_tool_walks_the_recipe_with_four_presses_and_a_link_to_the_nis_list(
     assert not view.lock_button.visible
 
     # 4. The last answer: the scan, the cells, the route and the list, and the screen is done.
-    assert _press(view) == ["going", "done"]
+    samples: list[Sample] = []
+    assert _press(view, samples) == ["going", "done"]
+    # The 40x scan as it goes (m5 §30.8): its frames on the right half, its fields marked on
+    # the zoom from the progress (the last report may come between two ticks), and the zoom
+    # on the well the stage is over, in the scan's order.
+    assert len(_scan_frames(samples)) > 10
+    assert max(_scan_marks(samples)) >= 1000
+    assert _zoom_wells(samples) == ["B3", "B2"]
     doc = RunDocument.load(page.run_doc)
     exported: Any = doc.stages["nis-export"].result
     assert exported is not None
@@ -226,6 +300,31 @@ def _to_the_lock_at_the_ten(view: ToolView) -> None:
     assert _press(view) == ["going", "focus"]
     view.lock_button.clicks += 1
     assert view.page.join(WAIT_S), "the engage did not end"
+
+
+def test_the_going_screen_of_the_maps_scan_draws_its_frames_marks_its_fields_and_frames_its_wells(
+    make_page: Callable[..., PlatePage],
+) -> None:
+    # The owner after session 9 (#888): "during the scan we do not see the images; it should
+    # zoom on the well in question; the scanned tiles do not appear as done during the scan".
+    page = make_page()
+    view = ToolView(page)
+    view.tick()
+    _to_the_lock_at_the_ten(view)
+    samples: list[Sample] = []
+
+    assert _press(view, samples) == ["going", "focus"]
+
+    assert view.state is not None
+    assert view.state.ask == "focus-scan"
+    assert len(_scan_frames(samples)) > 10
+    marks = _scan_marks(samples)
+    # The count only grows while the scan runs, step by step, to (nearly) the plan's 72.
+    assert marks == sorted(marks)
+    assert len(set(marks)) >= 5
+    assert max(marks) >= 60
+    # The zoom follows the stage: B3 first (the scan's order), then B2.
+    assert _zoom_wells(samples) == ["B3", "B2"]
 
 
 def test_a_stop_in_the_maps_scan_is_the_ended_screen_and_try_again_continues_the_scan_after_resume(
@@ -285,8 +384,14 @@ def test_a_stop_in_the_maps_scan_is_the_ended_screen_and_try_again_continues_the
     # After Resume: the same button continues the scan and the recipe asks the 40x's focus.
     view.resume_button.clicks += 1
     assert not page.status().halted
-    assert _press(view)[-1] == "focus"
+    samples: list[Sample] = []
+    assert _press(view, samples)[-1] == "focus"
     assert view.state.ask == "focus-scan"
+    # The continued scan's marks start from the checkpoint's well (36 of the 72 fields), never
+    # from 0: the page's count adds the checkpoint's fields back (m5 §30.8 D17).
+    drawn = [m for m in _scan_marks(samples) if m > 0]
+    assert drawn, "no field was marked during the continued scan"
+    assert drawn[0] >= 36, drawn[:5]
     assert calls.count(f" at the end of well {first}") == 1, calls
     scans = [
         e.how

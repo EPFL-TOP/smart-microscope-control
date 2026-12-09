@@ -1,6 +1,6 @@
 ---
 name: ui-check
-description: Look at the plate page like a user does — serve it on a demo stand in dry run, drive it with headless Chromium at 1280 x 800 through ten states (empty, a typed well range, a snap, the image enlarged over the window and reduced again, the expert view, after density, with the route, Run all that are left, a well framed by a double-click with a field's frame clicked and Whole plate pressed, the plate turned), at 1280 x 620 through two more (the Stand screen with a calibration seeded, and the Plate screen), at 1280 x 800 through four guided ones (the fields laid out, the Time line read under the autofocus's three modes, the scan done, the Scan screen's focus map lines with map typed in cell_focus) and, last, at 1280 x 620 the Stand screen after a calibration that failed, seventeen in all, and read the PNGs and summary.txt it writes. Use it on every area:ui issue, in /develop before the adversarial review and in /review of an area:ui PR; it also says how a session drives the served page through a Chrome MCP (tried once: screenshots and clicks, no page reading). Never an assertion or a baseline.
+description: Look at the plate page like a user does — serve it on a demo stand in dry run, drive it with headless Chromium at 1280 x 800 through ten states (empty, a typed well range, a snap, the image enlarged over the window and reduced again, the expert view, after density, with the route, Run all that are left, a well framed by a double-click with a field's frame clicked and Whole plate pressed, the plate turned), at 1280 x 620 through two more (the Stand screen with a calibration seeded, and the Plate screen), at 1280 x 800 through four guided ones (the fields laid out, the Time line read under the autofocus's three modes, the scan done, the Scan screen's focus map lines with map typed in cell_focus) at 1280 x 620 the Stand screen after a calibration that failed and, last, on demo-sample, the operator's tool served without dry run on its simulated stand through two (the focus screen enlarged with a wheel zoom, the going screen during the map's scan), nineteen in all, and read the PNGs and summary.txt it writes. Use it on every area:ui issue, in /develop before the adversarial review and in /review of an area:ui PR; it also says how a session drives the served page through a Chrome MCP (tried once: screenshots and clicks, no page reading). Never an assertion or a baseline.
 ---
 
 # /ui-check
@@ -53,7 +53,14 @@ the chain; `--no-results` skips the chain when the change has nothing to do with
 results, and then `after-density`, `with-route`, `results-all`, `well-framed` and `turned` are named as not reached. `--stand demo` serves
 the demo whose camera images no sample. Nothing else is a parameter: there is no
 `--profile`, because the page can move a stage, and the script serves only
-`demo-sample` and `demo`, the repository's own files, and always with `--dry-run`.
+`demo-sample` and `demo`, the repository's own files, and the bench always with `--dry-run`.
+The two `tool-*` states are the one exception (m5 §30.8 D22, #888): after the bench's
+seventeen, on `demo-sample` only, a **second server without `--dry-run`** (the repository's
+`demo-sample.toml` by its absolute path, whose `[micromanager] config` is `""`: a simulated
+stage, nothing real to move), on a port of its own, its own run document `<work>/tool/run.json`
+and stand data `<work>/tool/stand-data` (never the developer's), a `camera-calibration` seeded
+there first. Its log is `tool-server.log`. The walk adds about two minutes (the map's scan at the
+demo's speed).
 
 | State | What the script does | Reached on |
 |---|---|---|
@@ -74,6 +81,8 @@ the demo whose camera images no sample. Nothing else is a parameter: there is no
 | `scanned` | then the *4. Scan* step and *Start the scan* (a wait for `scan done`). The page is a dry run, which walks the fields and takes **no frame**: the bar is full, the lines say `Field <n> of <n>` and `Elapsed`, the result line says `Scanned in a dry run: no frame was taken`, and the map has **no green field**. `summary.txt` says the progress lines and the result line (`progress:`, `result:`), and whether the title (`Scan B2 and B11`) and the first action (*Start the scan*) are inside the page. It also says `count cells:` (m5 §27.6): the check *Count the cells as the scan goes* as read (`unchecked, disabled` on this dry-run page), the line under it (`In a dry run the scan takes no frame: no cells are counted.`) and whether *Start the scan* is still **wholly** inside the 800 px page with the check under it. A scan in motion, counting its cells, is the one-off session below | `demo-sample`, last |
 | `scan-focus-map` | after `scanned`, on the Scan screen (m5 §25 D2, D3, #634): the *4. Scan* step (idempotent), `map` typed in the scan's `cell_focus` field (its label is the field's name), Enter, and a wait for the focus map pane's own words (`No focus map kept yet` on the dry-run page, where no 10x scan was kept as the map; never a delay: FM-162). The field is left as it is: nothing after this state scans. Read the **focus block above *Start the scan***: the words (`How the scan focuses on the cells`), the field with its *from* line, then the pane's two lines (the focus map line and `Before you start: with Live, focus by eye on the cells near the centre of B11. …`); the anchor names the first well of the plan's visiting order, which is not the one the title says first. `summary.txt` says `focus map:` (the pane's lines joined by ` \| `, or `not on the page`) and whether the title (`Scan B2 and B11`) and the first action (*Start the scan*) are inside the 800 px page: the block pushes the action down, so read **`first action:`** before anything else. The 40x Scan screen is not photographed (a dry-run facade does not turn the turret): #667 decides | `demo-sample`, last |
 | `stand-failed-620` | **a `camera-calibration` that must fail** beside the page first (`step_um=2000`, the tool's own largest probe: `the frames barely correlate ... a step over 40 % of the field may wrap` on `demo-sample`, `the two moves gave parallel shifts` on `demo`, both exit 1, measured; its record ends `failed` and **replaces** the good calibration, which is why this state is the last of all: #658), then the same as `stand-620` (Connect, *Refresh*, 1280 x 620, the *1. Stand* step) and a wait for the line under *Calibrate the camera* (`The last calibration failed: <the tool's words>`, m5 §22.2). `summary.txt` says the Stand screen's four parts as `stand-620` does, then **`calibration failed, first line`** (its first line only: the sentence wraps to several lines below it) and `failing calibration seed: camera-calibration exited 1: <the tool's own line>`. A seed that passes, hangs or exits with another code than 1 is a state **not reached**, named | both stands, last, with or without `--no-results` (it reads no result of the chain) |
+| `tool-focus-enlarged` | the **operator's tool** at `http://localhost:<port>/`, on the second, non-dry server, at 1280 x 800, by its own controls: *Connect the stand*, `96-well` in the *Plate* list, **B2 and B3 tapped** on the large map (each tap placed through BokehJS from the map's `wells_source` and its frame's scales, `smc-tool-big-map`, and a settling pause before each: two quick taps are a double tap, which frames a well), *The plate is on: go on*, a wait for *In focus: go on* (the recipe turns to the map objective and drives to the first well), *Live*, a new frame, *Enlarge* and a wait for its `bk-active` class, then the **mouse wheel** over the frame's middle. The photograph is the frame over the window with the Z row and *Lock the autofocus* under it. `summary.txt` says `canvas enlarged:`, `screen px per camera px after the wheel:` (the frame's width on screen over its camera pixels shown, from the image's ranges), whether **Z +1** and **Lock the autofocus** are wholly in the window, then after two new frames `screen px per camera px after two new frames:` and **`wheel zoom kept across two new frames:`** (`yes`, `NO` or `?`). After the photograph: *Reduce*, *Lock the autofocus* and *In focus: go on* | `demo-sample`, after `stand-failed-620`, with or without `--no-results`; on `demo` named `not reached` (no sample) |
+| `tool-going-scan` | goes on from `tool-focus-enlarged`: the going screen while the recipe registers the plate and scans the focus map, a **poll** of the page's texts (never a delay, FM-162) until the note reads `scan: <n>/72` with `n` at least 10 and the image's title begins with `scan`, within `TOOL_SCAN_TIMEOUT_S` (240 s). The photograph: the two halves, the whole plate and the zoom on the left with the **imaged fields** green and the cross over the stage's well (`over B3`), the scan's last frame on the right. `summary.txt` says `note:`, `image title:` and `zoom map ranges:`. After the photograph the header's **STOP** halts the simulated stand, then the server is stopped | `demo-sample`, last |
 
 The calibration that `stand-620` seeds is the only one of the dry-run page's states that
 comes from a run beside it other than the chain's: the page cannot measure, and the Stand screen
@@ -203,11 +212,12 @@ would not choose) is reported as what it shows, not as a defect.
 
 - Run a tool from its own section, drive the stage or press STOP through the page (the
   guided screens' three buttons, in the four guided states, and the Results screen's *Run all
-  that are left*, in `results-all`, are the one thing it presses, on the dry-run page); start
-  the page on any
-  other stand, or without `--dry-run` (the one exception is below: a simulated stand
-  in a live walk where the owner wants the Run buttons pressed); run two sessions on
-  the same page.
+  that are left*, in `results-all`, are the one thing it presses, on the dry-run page; the
+  two `tool-*` states press the tool's own button and its STOP, on `demo-sample`'s simulated
+  stand only); start the page on any
+  other stand, or without `--dry-run` (the exceptions: the tool's server of the two `tool-*`
+  states, and below, a simulated stand in a live walk where the owner wants the Run buttons
+  pressed); run two sessions on the same page.
 - Compare a PNG with another, or put one in a test.
 - Put a browser in `pytest` or in CI.
 
@@ -291,7 +301,7 @@ window, Live, Drive).
 3. **It opens `http://localhost:<port>/bench`**, the plate page (the bench), as the
    command prints it: the websocket accepts `localhost` only, not `127.0.0.1`. The
    operator's tool is at `http://localhost:<port>/` (`docs/ui/tool.md`); `ui_snap.py`
-   does not walk it yet (#859).
+   walks two of its screens (`tool-focus-enlarged`, `tool-going-scan`), the others are #859.
 4. **It drives the page with the MCP's own tools.** What can be inspected: buttons,
    inputs, selects, tabs and the `pre` text panes, in Panel's shadow DOM (whether
    Claude in Chrome's page snapshot does not pierce it; see above). What cannot: the plate map and

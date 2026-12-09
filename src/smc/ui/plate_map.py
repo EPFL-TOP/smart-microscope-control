@@ -134,6 +134,8 @@ class PlateMap:
         height_px: int = 360,
         title_visible: bool = True,
         tools_visible: bool = True,
+        axes_visible: bool = True,
+        name: str = MAP_FIGURE_NAME,
     ) -> None:
         """Build the models, with nothing drawn and nothing on a server.
 
@@ -147,6 +149,13 @@ class PlateMap:
                 and the bar, empty until a density exists, took a strip of the figure. The
                 tools still work (the wheel zooms, a hover names a well); only their
                 chrome is hidden.
+            axes_visible: Whether the figure shows its axes, their ticks and labels, and its
+                grid. The operator's tool hides them (m5 §30.8 D19, the owner after session
+                9: "the axes of the plots go"): stage micrometres mean nothing to an operator
+                following a scan, and the wells' names say where the stage is.
+            name: The figure's name, by which a browser script finds it. The bench's map
+                keeps ``MAP_FIGURE_NAME``; the tool's three maps take their own, so that
+                ``/ui-check`` finds the one it taps (§30.8 D22).
         """
         self._drawing: PlateDrawing | None = None
         # The last drawing's flips: a scan's progress redraws the green layer alone, and a
@@ -196,7 +205,7 @@ class PlateMap:
             palette=Viridis256, low=0.0, high=1.0, nan_color=_UNKNOWN_FILL
         )
         self.figure = figure(
-            name=MAP_FIGURE_NAME,
+            name=name,
             match_aspect=True,
             height=height_px,
             sizing_mode="stretch_width",
@@ -231,6 +240,11 @@ class PlateMap:
         # (``/ui-check``, #443; FM-174 reads the tick labels for it).
         self.figure.xaxis.formatter = BasicTickFormatter(use_scientific=False)
         self.figure.yaxis.formatter = BasicTickFormatter(use_scientific=False)
+        if not axes_visible:
+            self.figure.xaxis.visible = False
+            self.figure.yaxis.visible = False
+            self.figure.xgrid.visible = False
+            self.figure.ygrid.visible = False
         self.wells_renderer = None
         self.hover = HoverTool(tooltips="@tip")
         self.figure.add_tools(self.hover)
