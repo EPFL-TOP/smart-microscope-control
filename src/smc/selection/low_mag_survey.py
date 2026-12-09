@@ -4,15 +4,20 @@ A whole well at 40x is about 1500 fields and a quarter of an hour; at 10x it is
 109 fields and under a minute. The 10x scan says where the 40x is worth going:
 not near the wall, where the meniscus and dried droplets cover the glass; not on
 a bubble or a clump; not where the 10x scan did not look; and not where there is
-nothing (or too much). This selector reads the 10x frames themselves (the cell
-model was trained on 40x and misses almost every cell at 10x, so
-``data.cells`` is not read and ``route``'s ``labels`` do not matter), finds the
-dark objects and the rough background of every frame (``dark_objects``), places
-them on the stage, and returns the 40x fields of each well that pass the bans,
-the most cells first: placed freely and greedily by default (each the best that
-does not overlap the ones before), or on a touching lattice. After a greedy
-placement each kept field is slid toward the cells it counts, never losing one
-(``recentre_fields``, #932).
+nothing (or too much). The selector is the second half of a pair (#930): the
+dark objects are the detector's (``dark_objects.detect_dark_objects``), read
+from the scan's cells record when the cells stage made it with
+``detector=dark-objects``. Without such a record (none, or one of the cell
+model, which was trained on 40x and misses almost every cell at 10x) the
+selector finds the objects in the frames itself, a fallback that every choice's
+measure ``objects_from_cells_record`` and a WARNING say, until #931's follow-up
+removes it. ``route``'s ``labels`` do not matter: every object is read, and the
+selector sorts them by size. The frames are read on both paths for the rough
+background of every tile (``dark_objects.tile_texture``). The selector returns
+the 40x fields of each well that pass the bans, the most cells first: placed
+freely and greedily by default (each the best that does not overlap the ones
+before), or on a touching lattice. After a greedy placement each kept field is
+slid toward the cells it counts, never losing one (``recentre_fields``, #932).
 
 What was measured to set the defaults, on the 10x scan of 2026-11-24, is on the
 page ``docs/algorithms/low-mag-survey.md``. The choices are in **the 10x scan's
@@ -25,6 +30,7 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
+import logging
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -40,8 +46,12 @@ from smc.plugins.route.algorithm import _inverse_of, _pixel_offsets
 from smc.plugins.slots import WellGeometry
 from smc.selection.api import Choice, SelectionError, SelectionInput, SelectorParams
 from smc.selection.dark_objects import (
-    find_dark_objects,
-    relative_contrast,
+    DETECTOR,
+    DarkObjectParams,
+    _chosen,
+    contrast_and_objects,
+    detector_sha256,
+    pixel_scale_um,
     tile_texture,
 )
 
@@ -52,10 +62,13 @@ __all__ = [
     "WellSurvey",
     "candidates_of",
     "frame_scale_um_per_px",
+    "objects_from_record",
     "rank_candidates",
     "recentre_fields",
     "survey_well",
 ]
+
+_log = logging.getLogger(__name__)
 
 #: A rounding guard of the slide: a counted cell stays this far (in pixels) inside the
 #: inner edge. Not a tunable. Without it 43 cells were lost on B2 of 2026-12-09 (#932).
@@ -65,16 +78,6 @@ _EDGE_GUARD_PX = 0.5
 MEASURED_ON = (
     "the 10x scan of 2026-11-24 (B3, B4, C3, C4) against the 40x tilings of C3 and C4"
 )
-
-
-def _chosen(default: Any, description: str, **constraints: Any) -> Any:
-    """A parameter whose default was **chosen**, not measured: said in its description and its schema."""
-    return Field(
-        default,
-        description=f"Chosen, not measured: {description}",
-        json_schema_extra={"basis": "chosen"},
-        **constraints,
-    )
 
 
 def _measured(default: Any, description: str, **constraints: Any) -> Any:
@@ -87,7 +90,7 @@ def _measured(default: Any, description: str, **constraints: Any) -> Any:
     )
 
 
-class LowMagSurveyParams(SelectorParams):
+class LowMagSurveyParams(DarkObjectParams, SelectorParams):
     """Every number of the survey and of the choice, each saying whether its default was measured or chosen.
 
     Nothing the algorithm decides with is a constant of the module: a default
@@ -95,55 +98,18 @@ class LowMagSurveyParams(SelectorParams):
     its description and in its JSON schema (``basis``), so that ``route
     --show-params`` and the page say which numbers rest on a measurement. A test
     holds every field to it.
+
+    The first seven fields are the detector's (``DarkObjectParams``, inherited
+    first so that they stay first): they find the objects on the fallback and,
+    on both paths, make the mask the tiles' texture leaves out.
     """
 
-    # --- finding dark objects in a frame (``dark_objects``) -----------------------
-    background_sigma_um: float = _chosen(
-        34.0,
-        "the blur that estimates a frame's background (30 px at 10x): well above a "
-        "cell (~10 um), well below the vignetting's slope (hundreds of um).",
-        gt=0.0,
-        le=500.0,
-    )
-    smooth_sigma_um: float = _chosen(
-        1.7,
-        "the blur against the shot noise (1.5 px at 10x): small next to a cell.",
-        gt=0.0,
-        le=20.0,
-    )
-    k_noise: float = _chosen(
-        5.0,
-        "how many noise levels (the frame's robust spread) dark an object's pixel is.",
-        gt=0.0,
-    )
-    min_contrast: float = _chosen(
-        0.06,
-        "how much darker than its background an object's darkest point is; "
-        "checked only through the per-field match with the 40x counts.",
-        gt=0.0,
-        lt=1.0,
-    )
-    extent_fraction: float = _chosen(
-        0.5,
-        "an object's pixels are at least this fraction of min_contrast dark, so "
-        "its extent reaches past its darkest core.",
-        gt=0.0,
-        le=1.0,
-    )
-    diameter_depth_fraction: float = _chosen(
-        0.5,
-        "the diameter is that of the pixels at least this fraction of the object's "
-        "own darkest contrast (0.5: the width at half depth).",
-        gt=0.0,
-        lt=1.0,
-    )
-    min_area_um2: float = _chosen(
-        15.0, "the smallest object, in um2 (12 px at 10x): below is noise.", gt=0.0
-    )
     merge_radius_um: float = _chosen(
         5.0,
         "two sightings of one object by two overlapping frames are this close or "
-        "closer; two touching cells are ~10 um apart, and the cells stage merges at 5.",
+        "closer; two touching cells are ~10 um apart, and the cells stage merges at 5. "
+        "Read only when the objects are found in the frames; a dark-objects record "
+        "was merged by the cells stage at its own merge_radius_um.",
         ge=0.0,
         le=50.0,
     )
@@ -305,6 +271,13 @@ class LowMagSurveyParams(SelectorParams):
     )
 
     @property
+    def detection(self) -> DarkObjectParams:
+        """The detector's seven parameters of these, as the detector's own model."""
+        return DarkObjectParams.model_validate(
+            self.model_dump(include=set(DarkObjectParams.model_fields))
+        )
+
+    @property
     def recentre_rule(self) -> Literal["none", "centroid", "bbox"]:
         """The rule the fields are slid by: ``recentre`` when given, else ``bbox`` on greedy and ``none`` on a lattice."""
         if self.recentre is not None:
@@ -376,8 +349,13 @@ class Candidate:
     wall_distance_um: float
     recentred_um: float = 0.0
 
-    def choice(self, well: str) -> Choice:
-        """This field as the contract's ``Choice``: the score is its cells, the measures its numbers."""
+    def choice(self, well: str, *, from_record: bool = False) -> Choice:
+        """This field as the contract's ``Choice``: the score is its cells, the measures its numbers.
+
+        ``objects_from_cells_record`` is 1.0 when the survey's objects came from
+        a ``dark-objects`` cells record and 0.0 when the selector found them in
+        the frames itself; the key is in every choice, so that two runs compare.
+        """
         return Choice(
             well=well,
             x_um=self.x_um,
@@ -391,6 +369,7 @@ class Candidate:
                 "coverage": self.coverage,
                 "wall_distance_um": self.wall_distance_um,
                 "recentred_um": self.recentred_um,
+                "objects_from_cells_record": 1.0 if from_record else 0.0,
             },
         )
 
@@ -408,20 +387,67 @@ class LowMagSurvey:
     def select(self, data: SelectionInput, params: LowMagSurveyParams) -> list[Choice]:
         """Survey each well of the scan, in its order, keep its best ``fields_per_well`` fields and slide each toward its cells.
 
+        The objects are the scan's cells record's when the cells stage made it
+        with ``detector=dark-objects`` (``objects_from_record``); otherwise the
+        selector finds them in the frames itself. Which one is said once, before
+        the wells: a WARNING for the fallback with its reason, and one for a
+        record found with other detection parameters than these; and in every
+        choice, by the measure ``objects_from_cells_record``.
+
         Raises:
             SelectionError: The scan's camera cannot place a pixel on the stage,
-                a well is not circular, or a frame cannot be read.
+                a well is not circular, a frame cannot be read, or the cells
+                record names a frame the scan does not have.
         """
+        from_record = objects_from_record(data)
+        _say_where_the_objects_come_from(data, params, from_record=from_record)
         chosen: list[Choice] = []
         for well in data.scan.wells:
             survey = survey_well(data, well, params)
             candidates = candidates_of(data, well, survey, params)
             ranked = rank_candidates(candidates, params, data)
             chosen.extend(
-                c.choice(well)
+                c.choice(well, from_record=from_record)
                 for c in recentre_fields(ranked, data, well, survey, params)
             )
         return chosen
+
+
+def objects_from_record(data: SelectionInput) -> bool:
+    """Whether the survey reads its objects from the scan's cells record: one made by ``dark-objects``, and loaded.
+
+    Any other record (a cell model, ``blobs``, ``make_input``) holds other
+    objects than this selector's, and the selector finds its own in the frames.
+    """
+    result = data.scan.cells_result
+    return (
+        result is not None and data.scan.cells is not None and result.model == DETECTOR
+    )
+
+
+def _say_where_the_objects_come_from(
+    data: SelectionInput, params: LowMagSurveyParams, *, from_record: bool
+) -> None:
+    """A WARNING when the objects are not the record's, or the record's detection is not these parameters'."""
+    result = data.scan.cells_result
+    if not from_record:
+        if result is None or data.scan.cells is None:
+            reason = "the scan has no cells record"
+        else:
+            reason = f"the cells record was made by {result.model!r}, not by {DETECTOR}"
+        _log.warning(
+            "low-mag-survey found the objects in the frames itself: %s; run cells "
+            "with detector=%s",
+            reason,
+            DETECTOR,
+        )
+        return
+    if result is not None and result.model_sha256 != detector_sha256(params.detection):
+        _log.warning(
+            "the dark objects were found by the cells stage with other detection "
+            "parameters than this selector's; the objects are the record's, the "
+            "tiles' texture is measured with the selector's"
+        )
 
 
 def frame_scale_um_per_px(matrix: Matrix2) -> float:
@@ -434,14 +460,13 @@ def frame_scale_um_per_px(matrix: Matrix2) -> float:
     Raises:
         SelectionError: The scale is not finite and positive.
     """
-    (a, b), (c, d) = matrix
-    determinant = a * d - b * c
-    if not (math.isfinite(determinant) and determinant != 0.0):
-        raise SelectionError(
-            f"the scan's camera matrix {matrix!r} cannot place a pixel on the stage "
-            f"(its determinant is {determinant!r}): run camera-calibration again"
-        )
-    return math.sqrt(abs(determinant))
+    problem = ""
+    try:
+        return pixel_scale_um(matrix)
+    except ValueError as exc:
+        problem = str(exc)
+    # Raised outside the handler: nothing keeps the ValueError as context (FM-98).
+    raise SelectionError(problem)
 
 
 def survey_well(
@@ -449,21 +474,33 @@ def survey_well(
 ) -> WellSurvey:
     """Every dark object and tile of ``well``'s frames, on the stage, once each, inside the well.
 
+    The objects are the cells record's when it was made by ``dark-objects``
+    (``objects_from_record``): read as they are, since the cells stage merged
+    the overlapping frames' sightings already (a second merge here would be
+    another rule than the record ``route`` counts). Otherwise they are found in
+    the frames and merged at ``merge_radius_um``. The frames are read on both
+    paths: a tile's texture needs the frame's contrast and its objects' mask,
+    which a record does not hold, and they are found with these parameters'
+    ``detection``.
+
     A frame whose ``focus`` is ``unlocked`` is not read (FM-154): the autofocus
     lost the sample there, and what it shows is not the plane of the cells. Its
-    region keeps no object and no tile, so the fields over it lose coverage.
+    region keeps no tile and, on both paths, no object, so the fields over it
+    lose coverage.
 
     Raises:
         SelectionError: The camera matrix is singular, the well is not one of
-            the scan's or not circular, or a frame cannot be read.
+            the scan's or not circular, a frame cannot be read, or the cells
+            record names a frame the scan does not have.
     """
     scan = data.scan
     geometry = _circular_geometry(data, well)
     matrix = scan.matrix_um_per_px
     shape = scan.image_shape_px
     scale = frame_scale_um_per_px(matrix)
+    detection = params.detection
+    from_record = objects_from_record(data)
     tile_px = max(1, round(params.tile_um / scale))
-    min_area_px = max(1, math.ceil(params.min_area_um2 / scale**2))
     band_px = (params.texture_low_um / scale, params.texture_high_um / scale)
     halo_px = round(params.halo_um / scale)
 
@@ -484,17 +521,8 @@ def survey_well(
         if problem:
             # Raised outside the handler: nothing keeps the loader's error (FM-98).
             raise SelectionError(problem)
-        contrast = relative_contrast(
-            image, background_sigma_px=params.background_sigma_um / scale
-        )
-        found, mask = find_dark_objects(
-            contrast,
-            smooth_sigma_px=params.smooth_sigma_um / scale,
-            k_noise=params.k_noise,
-            min_contrast=params.min_contrast,
-            min_area_px=min_area_px,
-            extent_fraction=params.extent_fraction,
-            diameter_depth_fraction=params.diameter_depth_fraction,
+        contrast, found, mask = contrast_and_objects(
+            image, scale_um_per_px=scale, params=detection
         )
         texture = tile_texture(
             contrast,
@@ -541,9 +569,13 @@ def survey_well(
             tiles, centres, index, geometry, start=len(tiles) - texture.size
         )
 
-    object_array = _merged(
-        np.array(objects, dtype=np.float64).reshape(-1, 6), params.merge_radius_um
-    )
+    if from_record:
+        # The frames' own sightings are discarded: their mask has made the tiles.
+        object_array = _recorded_objects(data, well, scale)
+    else:
+        object_array = _merged(
+            np.array(objects, dtype=np.float64).reshape(-1, 6), params.merge_radius_um
+        )
     inside = geometry.contains_many(object_array[:, 0], object_array[:, 1])
     object_array = object_array[inside]
     tile_array = np.array(tiles, dtype=np.float64).reshape(-1, 3)
@@ -558,6 +590,47 @@ def survey_well(
         tile_texture=tile_array[:, 2],
         tile_area_um2=(tile_px * scale) ** 2,
     )
+
+
+def _recorded_objects(
+    data: SelectionInput, well: str, scale_um_per_px: float
+) -> npt.NDArray[np.float64]:
+    """The ``dark-objects`` record's objects of ``well``, as the survey's rows, in the file's order.
+
+    A row is ``(x, y, diameter, contrast, frame, 0)``, as ``_merged``'s: the
+    diameter is the side of the cell's box times the scan's pixel, the contrast
+    minus its score (``detect_dark_objects`` says how an object fits a cell).
+    A cell of a frame whose ``focus`` is ``unlocked`` is left out, as the
+    fallback reads no such frame (FM-154).
+
+    Raises:
+        SelectionError: A cell names a frame the scan does not have: the record
+            was made from another scan.
+    """
+    frames = data.scan.result.frames
+    rows: list[tuple[float, ...]] = []
+    for cell in data.cells:
+        if cell.well != well:
+            continue
+        if cell.frame >= len(frames):
+            raise SelectionError(
+                f"the cells record names frame {cell.frame} of well {well}, and the "
+                f"scan has {len(frames)} frames: run cells again"
+            )
+        if frames[cell.frame].focus == "unlocked":
+            continue
+        box = cell.box_px
+        rows.append(
+            (
+                cell.x_um,
+                cell.y_um,
+                (box[3] - box[1]) * scale_um_per_px,
+                -cell.score,
+                float(cell.frame),
+                0.0,
+            )
+        )
+    return np.array(rows, dtype=np.float64).reshape(-1, 6)
 
 
 def candidates_of(
