@@ -1320,6 +1320,20 @@ def test_a_first_end_read_that_is_no_number_is_read_again_and_can_land(
         assert _warnings(caplog) == []
 
 
+def test_a_read_again_that_is_no_number_is_never_logged_as_no_time_on_a_coarse_clock(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Windows' monotonic ticks every 15.625 ms below Python 3.13: the poll of 10 ms
+    # before the read again that is no number can measure as 0.00 s (FM-197).
+    monkeypatch.setattr(safety, "time", FakeClock(tick_s=0.015625))
+    core = ti2_core()
+    with ti2(ti2_profile(safety=_wait(2.0)), core=core) as (_, microscope):
+        with _end_reads(core, [OFF_UM, math.nan]), caplog.at_level(logging.WARNING):
+            microscope.require(ZStage).move_to_um(100.0)
+        (warning,) = _warnings(caplog)
+        assert ", and a read again 0.01 s later read no number (nan µm)" in warning
+
+
 # --- the wait refuses a contender at once (m2 §16.7 D13) ------------------------------
 
 
@@ -1667,3 +1681,65 @@ def test_nothing_is_waited_for_after_a_move_with_a_wait_whatever_ended_it(
         contender = Thread(lambda: microscope.require(XYStage).move_by_um(1.0, 0.0))
         contender.join()
         assert contender.error is None
+
+
+@pytest.mark.parametrize(
+    "arranged",
+    [_first_read_fails, _stopped_during_the_motion],
+    ids=["first-read-fails", "stopped-during-the-motion"],
+)
+def test_nothing_is_waited_for_when_a_pfs_move_that_ended_in_error_says_it_left_the_autofocus_off(
+    arranged: Callable[[FakeCore, ZStage], AbstractContextManager[None]],
+    clock: FakeClock,
+) -> None:
+    # Under an engaged autofocus the move runs inside the interlock's compound, which
+    # writes its own WARNING (``autofocus PFS: left off, because ... did not complete``)
+    # while it still holds the lock, after the move's error has passed ``_move``: the
+    # motion is given back by ``_move``'s ``finally`` alone on these two paths, and a
+    # holder that still waited for a motion that is over would refuse a caller at its
+    # next poll (FM-62). The assertions after the move cannot see it: the holder is gone.
+    core = ti2_core()
+    core.autofocus_lockable = True
+    with ti2(ti2_profile(safety=_wait(0.5)), core=core) as (_, microscope):
+        core.enableContinuousFocus(True)
+        z = microscope.require(ZStage)
+        seen: list[tuple[str, ...]] = []
+
+        class Probe(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                if "left off, because" in record.getMessage():
+                    seen.append(microscope._executor.moving())
+
+        probe = Probe()
+        logger = logging.getLogger(mm.__name__)
+        logger.addHandler(probe)
+        try:
+            with arranged(core, z), pytest.raises(HardwareError):
+                z.move_to_um(100.0)
+        finally:
+            logger.removeHandler(probe)
+        assert seen == [()]
+
+
+def test_a_stop_pressed_during_the_only_end_read_of_a_move_with_no_wait_is_not_checked_again(
+    clock: FakeClock, caplog: pytest.LogCaptureFixture
+) -> None:
+    # D17 runs only when a wait ran (m2 §16.8, and §13 is unchanged): a move that is read
+    # once returns what it read, with the WARNING of an end read beyond the tolerance. A
+    # stop pressed during that one read is the ordinary race of a move that has ended.
+    core = ti2_core()
+    core.make_landings_off("ZDrive", OFF_UM, reads=None)
+    with ti2(core=core) as (_, microscope):
+        z = microscope.require(ZStage)
+
+        def press() -> None:
+            z.stop()
+
+        with _during_read(core, 1, press), caplog.at_level(logging.WARNING):
+            landed = z.move_to_um(100.0)
+        assert landed == 108.0
+        assert _warnings_of_the_move(caplog) == [
+            "`z: move_to 100.0 µm`: z ZDrive read 108.0 µm at its end, 8 µm from its "
+            "target 100.0 µm, beyond 1 µm" + WARNING_TAIL
+        ]
+        assert clock.sleeps == []

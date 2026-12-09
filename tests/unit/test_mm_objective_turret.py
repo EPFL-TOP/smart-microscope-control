@@ -2015,6 +2015,76 @@ def test_a_resume_after_a_halt_in_the_settle_after_the_turn_still_ends_the_move_
         assert [m for m in core.log if m.startswith("setPosition")] == [LOWER]
 
 
+def test_a_halt_pressed_in_the_lowerings_first_settle_read_that_then_fails_still_ends_as_halted(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A drive that hangs while STOP is pressed and then fails: the settle ends for that
+    # failure at its first read, before its loop looks at the halt, so its reason is
+    # ``could not be read once still`` and the halt lives in the flag alone. Read from the
+    # settle's reason only, it was a ``HardwareError`` a tool may catch and carry on after
+    # (FM-64; the review of #908 measured it, main raised the halt).
+    fake_clock(monkeypatch)
+    with ti2(_lowering(), core=_from(4195.0)) as (core, microscope):
+        real = core.getPosition
+        real_set = core.setPosition
+        lowered = [False]
+        reads_after_the_lowering: list[int] = []
+
+        def set_position(label: str, z_um: float) -> None:
+            real_set(label, z_um)
+            lowered[0] = True
+
+        def hanging_then_failing(label: str | None = None) -> float:
+            if lowered[0]:
+                reads_after_the_lowering.append(1)
+                if len(reads_after_the_lowering) == 2:  # the settle's first read
+                    microscope.stop()
+                    raise RuntimeError("ZDrive: no answer")
+            return real(label)
+
+        core.setPosition = set_position  # type: ignore[method-assign]
+        core.getPosition = hanging_then_failing  # type: ignore[method-assign]
+        try:
+            with caplog.at_level(logging.WARNING), pytest.raises(MicroscopeHaltedError):
+                microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        finally:
+            del core.setPosition, core.getPosition
+            microscope.resume()
+        assert TURN_40 not in core.log
+        assert LEFT_LOW.format("the stand was halted") in _mm_lines(
+            caplog, logging.WARNING
+        )
+
+
+def test_a_halt_pressed_in_the_first_settle_read_after_the_turn_that_then_fails_still_ends_as_halted(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The same after the turn: ``TurnZNotRestoredError`` (``Z could not be read once
+    # still after the turn``) when only the settle's reason is read, where the halt is the
+    # caller's to see.
+    fake_clock(monkeypatch)
+    with ti2(_lowering(), core=_from(4195.0)) as (core, microscope):
+        real = core.getPosition
+        pressed: list[bool] = []
+
+        def hanging_then_failing(label: str | None = None) -> float:
+            if not pressed and core.getStateLabel("Nosepiece") == FORTY:
+                pressed.append(True)
+                microscope.stop()
+                raise RuntimeError("ZDrive: no answer")
+            return real(label)
+
+        core.getPosition = hanging_then_failing  # type: ignore[method-assign]
+        try:
+            with caplog.at_level(logging.WARNING), pytest.raises(MicroscopeHaltedError):
+                microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        finally:
+            del core.getPosition
+            microscope.resume()
+        assert TURN_40 in core.log
+        assert [m for m in core.log if m.startswith("setPosition")] == [LOWER]
+
+
 def test_a_lowered_z_that_reads_no_number_refuses_the_turn_with_nothing_turned(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -2469,25 +2539,29 @@ def test_a_nan_in_the_settle_is_not_said_when_the_read_before_the_turn_said_so(
         assert len(_z_lines(caplog)) == 1  # the one failed read's WARNING
 
 
+@pytest.mark.parametrize(("no_number", "shown"), NO_NUMBERS)
 def test_a_z_that_reads_no_number_before_a_turn_is_warned_and_never_said_as_before(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    no_number: float,
+    shown: str,
 ) -> None:
     # The read before the turn was a NaN, which is a number to ``float`` and compares
     # false against everything: ``abs(z_after - nan) > 0.5`` is false, so the report
     # said ``Z is nan µm, as before`` (measured on main, 2026-12-09), a line that says
-    # nothing true of what the stand did (FM-104). The turn went on, and it is now said
-    # as the settle says its own reads (m2 §16.7 D10).
+    # nothing true of what the stand did (FM-104). An infinity is as little a Z. The
+    # turn went on, and it is now said as the settle says its own reads (m2 §16.7 D10).
     fake_clock(monkeypatch)
     core = _core_at(561.52, 0.04, escape=False)
     with ti2(BOUNDED, core=core) as (_, microscope):
         real = core.getPosition
         reads: list[int] = []
 
-        def nan_first(label: str | None = None) -> float:
+        def no_number_first(label: str | None = None) -> float:
             reads.append(0)
-            return math.nan if len(reads) == 1 else real(label)
+            return no_number if len(reads) == 1 else real(label)
 
-        core.getPosition = nan_first  # type: ignore[method-assign]
+        core.getPosition = no_number_first  # type: ignore[method-assign]
         try:
             with caplog.at_level(logging.INFO):
                 landed = microscope.require(ObjectiveTurret).select(FOUR, confirm=True)
@@ -2495,13 +2569,35 @@ def test_a_z_that_reads_no_number_before_a_turn_is_warned_and_never_said_as_befo
             del core.getPosition
         assert landed == FOUR
         assert _z_lines(caplog) == [
-            "objective_turret: Z read no number (nan µm) around the turn"
+            f"objective_turret: Z read no number ({shown} µm) around the turn"
         ]
         assert [
             r.levelname for r in caplog.records if "no number" in r.getMessage()
         ] == ["WARNING"]
         assert not [m for m in caplog.messages if "as before" in m]
         assert not [m for m in caplog.messages if "the stand moved Z" in m]
+
+
+def test_a_z_that_reads_no_number_before_and_after_a_turn_is_said_for_each_read(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Only a read that failed before the turn is not said again after it (the settle's
+    # ``say_unreadable``): a NaN before the turn is not a failed read, so a settle whose
+    # own read is no number says so as well, once for each read.
+    fake_clock(monkeypatch)
+    core = _core_at(561.52, 0.04, escape=False)
+    with ti2(BOUNDED, core=core) as (_, microscope):
+        core.getPosition = lambda label=None: math.nan  # type: ignore[method-assign]
+        try:
+            with caplog.at_level(logging.INFO):
+                landed = microscope.require(ObjectiveTurret).select(FOUR, confirm=True)
+        finally:
+            del core.getPosition
+        assert landed == FOUR
+        assert (
+            _z_lines(caplog)
+            == ["objective_turret: Z read no number (nan µm) around the turn"] * 2
+        )
 
 
 def test_a_z_that_never_stills_after_a_lowered_turn_is_not_restored_and_says_the_bound(

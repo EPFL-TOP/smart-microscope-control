@@ -3259,7 +3259,7 @@ TURN_Z_SETTLE_S = 0.1
 TURN_Z_STILL_UM = 0.5
 #: The reason ``_settle_z`` returns for Z when the stand was halted, said of Z.
 #: ``_lower`` and ``_bring_back`` compare it, so that a halt is read from what
-#: the settle decided and not from the flag, which a ``resume()`` clears (#908).
+#: the settle decided as well as from the flag, which a ``resume()`` clears (#908).
 _GAVE_UP_HALTED = "was not waited for: the stand was halted"
 
 
@@ -3583,11 +3583,15 @@ class MMObjectiveTurret:
             # settle must say where Z was left (FM-88).
             _say_left_low(height, _named(exc))
             raise
-        if settled.gave_up == _GAVE_UP_HALTED:
-            # The settle gave up on a halt (FM-64): the halt is the caller's. Read
-            # from its reason, not from the flag: a ``resume()`` between the settle
-            # and here (a handler of its WARNING) clears the flag, and a halt that
-            # was pressed would end as a refusal that says it was not waited for.
+        if settled.z_um is None and (
+            settled.gave_up == _GAVE_UP_HALTED or self._executor.halted
+        ):
+            # A halt ended the settle (FM-64): the halt is the caller's. Read from the
+            # settle's reason first: a ``resume()`` between the settle and here (a
+            # handler of its WARNING) clears the flag, and a halt that was pressed
+            # would end as a refusal that says it was not waited for. The flag too:
+            # a halt pressed during a first read that then failed ends the settle
+            # for that failure, before its loop looks at the flag.
             _say_left_low(height, "the stand was halted")
             raise MicroscopeHaltedError
         if settled.z_um is None:
@@ -3630,10 +3634,12 @@ class MMObjectiveTurret:
                 label,
             )
             return
-        if lowered.landed_gave_up == _GAVE_UP_HALTED:
-            # The settle gave up on a halt (FM-64): the halt is the caller's to
-            # see, not "Z could not be read". Its reason, not the flag, says so
-            # (see ``_lower``).
+        if lowered.z_landed is None and (
+            lowered.landed_gave_up == _GAVE_UP_HALTED or self._executor.halted
+        ):
+            # A halt ended the settle (FM-64): the halt is the caller's to see, not
+            # "Z could not be read". The settle's reason says so, and the flag when
+            # the settle ended for a failed read first (see ``_lower``).
             raise MicroscopeHaltedError
         if lowered.z_landed is None:
             # The settle's own reason (m2 §16.7 D11): a read that failed, a read that
