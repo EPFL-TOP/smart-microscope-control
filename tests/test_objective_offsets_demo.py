@@ -1043,8 +1043,18 @@ def test_a_walk_that_leaves_the_soft_limits_is_refused_before_the_turret_turns(
 
     refused = _refused(rig.stand, run_doc, (FORTY,), (documents.forty,))
 
-    assert "wall would be looked for at" in refused.reason
-    assert refused.reason.endswith("outside the stage's soft limits")
+    # A1 is the first well and +X the first side; the search is min(1000, r) = 1000 µm,
+    # so its far end is 3200 + 1000 = 4200 µm out of the recorded centre (m3 §17.11 D1).
+    # The centre is the registration's measured one: the truth and the 10X's shift.
+    found = re.fullmatch(
+        r"A1's \+X wall would be looked for at \((-?\d+\.\d), (-?\d+\.\d)\) µm \(the "
+        r"far end of its search of 1000 µm, 4200 µm out of the recorded centre\), "
+        r"outside the stage's soft limits",
+        refused.reason,
+    )
+    assert found is not None, refused.reason
+    assert float(found[1]) == pytest.approx(_centred("A1", TEN)[0] + 4200.0, abs=30.0)
+    assert float(found[2]) == pytest.approx(_centred("A1", TEN)[1], abs=30.0)
     _nothing_moved(rig)
     assert "disengage" not in af.calls
     assert af.engaged is True

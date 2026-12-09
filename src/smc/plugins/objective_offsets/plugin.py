@@ -347,7 +347,9 @@ class ObjectiveOffsetsPlugin:
             step_um = STEP_FRACTION * min(shape) * calibration.pixel_size_um
             check_walk_size(_NAME, len(refs), search_um, step_um)
             distances = walk_offsets_um(radius_um, search_um, step_um)
-            line = check_soft_limits(_NAME, xy, refs, distances)
+            line = check_soft_limits(
+                _NAME, xy, refs, radius_um=radius_um, search_um=search_um
+            )
             if line and not assumed:
                 assumed.extend(line)
             prepared.append(

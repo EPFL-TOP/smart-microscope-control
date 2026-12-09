@@ -33,7 +33,6 @@ from pydantic import ValidationError
 
 from smc.hardware.capabilities import Limits
 from smc.plugins import PluginRunError
-from smc.plugins.plate_walls.algorithm import walk_offsets_um
 from smc.plugins.plate_walls.choice import (
     LISTED,
     MIN_WELLS,
@@ -233,15 +232,13 @@ def test_stage_bounds_turns_the_stages_limits_into_the_shape_of_the_inside_test(
 
 def test_every_candidate_passes_the_soft_limit_check_of_its_own_walk() -> None:
     # The seam (FM-124, FM-240): the candidates are chosen by one function and the walk is
-    # checked by another, and a candidate must never be refused by it. The walks are the
-    # Ti2-E's at the 10x: 1 412 px of the camera at 1.124 µm, a step of 0.75 of that.
-    step_um = 0.75 * 1412 * 1.124
+    # checked by another, and a candidate must never be refused by it. The check reads the
+    # search's two ends (m3 §17.11 D1) and the choice the far one, the same ``wall_reach_um``.
     stage = cast("Any", _Stage())
     for plan, radius_um, search_um in (
         (_greiner(), 7800.0, 3900.0),
         (_well96(), 3200.0, 1600.0),
     ):
-        offsets = walk_offsets_um(radius_um, search_um, step_um)
         found = candidate_wells(
             plan, stage_bounds(stage), wall_reach_um(radius_um, search_um)
         )
@@ -249,7 +246,11 @@ def test_every_candidate_passes_the_soft_limit_check_of_its_own_walk() -> None:
         for name, (x, y) in found.items():
             assert (
                 check_soft_limits(
-                    "plate-walls", stage, (WellRef(well=name, x_um=x, y_um=y),), offsets
+                    "plate-walls",
+                    stage,
+                    (WellRef(well=name, x_um=x, y_um=y),),
+                    radius_um=radius_um,
+                    search_um=search_um,
                 )
                 == []
             )
@@ -263,7 +264,8 @@ def test_every_candidate_passes_the_soft_limit_check_of_its_own_walk() -> None:
             "plate-walls",
             stage,
             (WellRef(well="A1", x_um=a1.x, y_um=a1.y),),
-            walk_offsets_um(3200.0, 1600.0, step_um),
+            radius_um=3200.0,
+            search_um=1600.0,
         )
 
 

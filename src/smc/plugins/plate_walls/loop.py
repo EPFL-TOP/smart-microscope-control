@@ -52,7 +52,7 @@ from smc.plugins.plate_walls.algorithm import (
     why_no_wall,
     within_limits,
 )
-from smc.plugins.plate_walls.choice import size_why
+from smc.plugins.plate_walls.choice import size_why, wall_reach_um
 from smc.plugins.slots import (
     CameraCalibration,
     WallFrame,
@@ -365,31 +365,55 @@ def stage_bounds(
 
 
 def check_soft_limits(
-    stage: str, xy: XYStage, refs: tuple[WellRef, ...], offsets: tuple[float, ...]
+    stage: str,
+    xy: XYStage,
+    refs: tuple[WellRef, ...],
+    *,
+    radius_um: float,
+    search_um: float,
 ) -> list[str]:
-    """Refuse a walk that leaves the stage's soft limits; say when there are none to check.
+    """Refuse a search that leaves the stage's soft limits at either end; say when there are none to check.
 
-    The test is the layer's own (``within_limits``: ``low <= v <= high`` on both axes), so a walk
-    frame that passes here is one the move will not refuse. The frame centred on
-    the wall is not one of them: it lies at the wall's measured distance, which can
-    be a step past the walk's last offset, and the layer refuses it if it leaves the
-    travel (the stage stays where it is). ``limits_um()`` is ``None`` when the
-    stand does not say, and then the result says that no travel was checked: what
-    is true of the layer, not what to do about it.
+    The test is the layer's own (``within_limits``: ``low <= v <= high`` on both axes). The
+    walk's frames and the frame centred on the wall that it finds all lie between the
+    search's two ends, ``radius_um - search_um`` and ``wall_reach_um(radius_um,
+    search_um)`` out of the recorded centre, and the limits are a box, so a segment is
+    inside it when both its ends are (m3 §17.11 D1). The centred frame is why the walk's
+    own offsets are not enough: the wall is found at its measured distance, which can be
+    a step past the walk's last offset, and the layer then refuses that move mid-run with
+    PFS off and the walk's frames taken, the stage left where it was. The far end is read
+    from ``choice.wall_reach_um``, the number the choice of the wells reads too, so that a
+    well the choice keeps is never one this refuses.
+
+    The cost is a refusal that the walk's own offsets would have kept: a well whose nominal
+    wall is inside the travel and whose search is not is refused before anything moves,
+    where it used to run until a wall was found near the end of the search (not clipped:
+    a wall in the part that was cut would be "no wall found", a wrong diagnosis). The text
+    names the search, and ``search_um`` is the remedy. ``limits_um()`` is ``None`` when
+    the stand does not say, and then the result says that no travel was checked: what is
+    true of the layer, not what to do about it.
+
+    Raises:
+        PluginRunError: A side's far end, else its near end, is outside the limits; the
+            first of the refs, sides in ``SIDES`` order.
+        ValueError: ``radius_um`` or ``search_um`` is not finite and positive.
     """
     bounds = stage_bounds(xy)
     if bounds is None:
         return [NO_LIMITS_LINE]
+    reach_um = wall_reach_um(radius_um, search_um)
     for ref in refs:
         for side in SIDES:
             ox, oy = OUTWARD[side]
-            for d in offsets:
+            for end, d in (("far", reach_um), ("near", radius_um - search_um)):
                 x, y = ref.x_um + ox * d, ref.y_um + oy * d
                 if not within_limits(x, y, bounds):
                     raise PluginRunError(
                         stage,
                         f"{ref.well}'s {side} wall would be looked for at "
-                        f"({x + 0.0:.1f}, {y + 0.0:.1f}) µm, outside the stage's soft limits",
+                        f"({x + 0.0:.1f}, {y + 0.0:.1f}) µm (the {end} end of its "
+                        f"search of {search_um:g} µm, {d:.0f} µm out of the recorded "
+                        "centre), outside the stage's soft limits",
                     )
     return []
 

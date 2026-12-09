@@ -87,9 +87,10 @@ def candidate_wells(
 
     A well is a candidate when its centre moved ``reach_um`` out along each of the four
     walls' directions stays inside both limits (``low <= v <= high``, the edge counts),
-    which is the soft-limit check of the walk itself, ``check_soft_limits``, on the same
-    arithmetic: a candidate is never a well whose frame the layer will refuse (FM-124,
-    FM-240). ``limits`` is ``((x_low, x_high), (y_low, y_high))``, ``None`` when the stage
+    which is the far end of the search that ``check_soft_limits`` checks, on the same
+    arithmetic and the same number (``reach_um`` is ``wall_reach_um(radius, search)``, which
+    the check reads too, m3 §17.11 D1): a candidate is never a well whose frame the layer
+    will refuse (FM-124, FM-240). ``limits`` is ``((x_low, x_high), (y_low, y_high))``, ``None`` when the stage
     names none, and then every well is a candidate. The centres come from one
     ``all_well_positions`` call (FM-145).
 
@@ -120,7 +121,7 @@ def _walk_inside(
     limits: tuple[tuple[float, float], tuple[float, float]],
     reach_um: float,
 ) -> bool:
-    """Whether the four walls' farthest points lie inside the limits, by ``check_soft_limits``' own test (``within_limits``, m3 §33 D14)."""
+    """Whether the four walls' farthest points lie inside the limits, by ``check_soft_limits``' own test and the far end of its search (``within_limits``, ``wall_reach_um``, m3 §33 D14, §17.11 D1)."""
     for side in SIDES:
         ox, oy = OUTWARD[side]
         if not within_limits(

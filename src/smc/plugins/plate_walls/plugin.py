@@ -389,7 +389,9 @@ class PlateWallsPlugin:
                 params, xy, estimate, radius_um, search_um
             )
         else:
-            limit_lines = check_soft_limits(_NAME, xy, refs, offsets)
+            limit_lines = check_soft_limits(
+                _NAME, xy, refs, radius_um=radius_um, search_um=search_um
+            )
         want = min(params.wells_to_measure, len(candidates))
         bound = min(n_wells, len(candidates))
 

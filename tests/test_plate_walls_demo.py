@@ -1216,8 +1216,8 @@ def test_a_walk_outside_the_soft_limits_is_refused_before_anything_moves(
     run_doc = tmp_path / "run.json"
     _seed(run_doc, fake_microscope)
     refs = _refs("A1", "H12")
-    # H12's +X walk reaches 3200 + 1600 µm along +X of the recorded centre at its
-    # furthest offset; the stage is limited to 1000 µm past the nominal wall.
+    # H12's search reaches 3200 + 1600 µm along +X of the recorded centre at its far
+    # end (m3 §17.11 D1); the stage is limited to 1000 µm past the nominal wall.
     limit_x = refs[1].x_um + RADIUS_UM + 1000.0
     stage = _Stage(
         fake_microscope.require(XYStage),
@@ -1228,14 +1228,13 @@ def test_a_walk_outside_the_soft_limits_is_refused_before_anything_moves(
 
     refused = _refused(fake_microscope, run_doc, refs)
 
-    # A1's walks are well inside. H12's goes r, r+s, r-s, r+2s, ...: the first
-    # offset past the limit is r + 6s (5 steps are 936 µm, 6 are 1123 µm).
-    k = math.floor(1000.0 / STEP_UM) + 1
-    assert k == 6
-    x = refs[1].x_um + RADIUS_UM + k * STEP_UM
+    # A1's search is well inside. H12's far end is 4800 µm out of its recorded
+    # centre, the nominal wall's 3200 plus the search's 1600.
+    x = refs[1].x_um + RADIUS_UM + 1600.0
     assert refused.reason == (
-        f"H12's +X wall would be looked for at ({x:.1f}, {refs[1].y_um:.1f}) µm, "
-        "outside the stage's soft limits"
+        f"H12's +X wall would be looked for at ({x:.1f}, {refs[1].y_um:.1f}) µm "
+        "(the far end of its search of 1600 µm, 4800 µm out of the recorded "
+        "centre), outside the stage's soft limits"
     )
     assert stage.moves == 0
     assert camera.snaps == 0
@@ -1277,14 +1276,15 @@ def test_a_walk_that_leaves_the_travel_on_any_axis_is_refused_before_anything_mo
 
     refused = _refused(fake_microscope, run_doc, refs)
 
-    # The walk goes r, r+s, r-s, r+2s, ...: the first offset past 1000 µm beyond
-    # the nominal wall is r + 6s, on the other axis the recorded coordinate.
-    d = RADIUS_UM + 6 * STEP_UM
+    # The search's far end is the nominal wall's 3200 µm and the search's 1600 out of
+    # the recorded centre, on the other axis the recorded coordinate (m3 §17.11 D1).
+    d = RADIUS_UM + 1600.0
     x = ref.x_um + direction[0] * d
     y = ref.y_um + direction[1] * d
     assert refused.reason == (
         f"{well}'s {side} wall would be looked for at ({x + 0.0:.1f}, {y + 0.0:.1f}) "
-        "µm, outside the stage's soft limits"
+        "µm (the far end of its search of 1600 µm, 4800 µm out of the recorded "
+        "centre), outside the stage's soft limits"
     )
     assert stage.moves == 0
     _left_on(af)
@@ -1294,16 +1294,28 @@ def test_a_walk_that_leaves_the_travel_on_any_axis_is_refused_before_anything_mo
 def test_a_frame_exactly_on_a_limit_is_inside_it_and_a_run_with_limits_says_nothing_of_none(
     fake_microscope: Microscope, tmp_path: Path
 ) -> None:
-    """The layer's own test is ``low <= v <= high``: the walk's furthest frame on each of four limits passes."""
+    """The layer's own test is ``low <= v <= high``: the search's far end on each of four limits passes, and a micrometre short of one is refused."""
     camera = _on_fake(fake_microscope)
     run_doc = tmp_path / "run.json"
     _seed(run_doc, fake_microscope)
     refs = _refs("A1", "H12")
     a1, h12 = refs
-    # 1600 µm is 8 steps of 187.2: the furthest offset of the walk is r + 8s.
-    d = RADIUS_UM + 8 * STEP_UM
+    # The far end of the search is the nominal wall's 3200 µm and the search's 1600.
+    d = RADIUS_UM + 1600.0
+    inner = fake_microscope.require(XYStage)
+    short = _Stage(
+        inner,
+        limits=(
+            Limits(a1.x_um + -1.0 * d + 1.0, h12.x_um + 1.0 * d),
+            Limits(h12.y_um + -1.0 * d, a1.y_um + 1.0 * d),
+        ),
+    )
+    fake_microscope.override(XYStage, short)
+    refused = _refused(fake_microscope, run_doc, refs)
+    assert refused.reason.startswith("A1's -X wall would be looked for at (")
+    assert short.moves == 0
     stage = _Stage(
-        fake_microscope.require(XYStage),
+        inner,
         limits=(
             Limits(a1.x_um + -1.0 * d, h12.x_um + 1.0 * d),
             Limits(h12.y_um + -1.0 * d, a1.y_um + 1.0 * d),
@@ -1320,6 +1332,75 @@ def test_a_frame_exactly_on_a_limit_is_inside_it_and_a_run_with_limits_says_noth
     )
     assert result.walls is not None
     assert result.walls.frames == camera.snaps
+
+
+def test_a_wall_found_at_the_end_of_the_search_is_refused_before_anything_moves_when_its_frame_would_leave_the_travel(
+    open_limited: Callable[..., Microscope], tmp_path: Path
+) -> None:
+    """The frame centred on a wall found 1550 µm past the nominal one is not one of the walk's offsets (m3 §17.11 D1).
+
+    H12 is recorded 1550 µm short of its centre in x, so its +X wall lies 4750 µm out
+    of the recorded centre, inside the search of 1600 µm. The stage's upper x limit is
+    the walk's furthest frame plus 10 µm: every frame of the walk is allowed, and the
+    frame centred on the wall (4750 µm out) is not. The walk's own check passed this and
+    the layer refused the centred move in the middle of the run, the stage left where
+    the last frame put it. The search's far end (4800 µm out) is refused instead,
+    before anything moves.
+    """
+    h12_truth = _truth("H12")
+    h12 = WellRef(well="H12", x_um=h12_truth[0] - 1550.0, y_um=h12_truth[1])
+    # 8 steps of 187.2 µm: the furthest offset of the walk is r + 8s.
+    limit_x = h12.x_um + RADIUS_UM + 8 * STEP_UM + 10.0
+    stand = open_limited(((-100_000.0, limit_x), (-100_000.0, 100_000.0)))
+    stand.core.setProperty("XY", "Velocity", "100000")
+    camera = _Camera(stand, _plate())
+    stand.override(Camera, camera)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, stand)
+    af = _engaged(stand)
+    start = _here(stand)
+
+    refused = _refused(stand, run_doc, (_refs("A1")[0], h12))
+
+    x = h12.x_um + RADIUS_UM + 1600.0
+    assert refused.reason == (
+        f"H12's +X wall would be looked for at ({x:.1f}, {h12.y_um + 0.0:.1f}) µm "
+        "(the far end of its search of 1600 µm, 4800 µm out of the recorded "
+        "centre), outside the stage's soft limits"
+    )
+    assert camera.snaps == 0
+    assert _here(stand) == start
+    _left_on(af)
+
+
+def test_a_recorded_centre_outside_the_travel_is_refused_at_the_near_end_of_the_search(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    """A lower x limit between the +X wall's near end (1600 µm out) and its far end (4800) refuses the near end, which names it (m3 §17.11 D1)."""
+    camera = _on_fake(fake_microscope)
+    run_doc = tmp_path / "run.json"
+    _seed(run_doc, fake_microscope)
+    refs = _refs("A1", "H12")
+    a1 = refs[0]
+    stage = _Stage(
+        fake_microscope.require(XYStage),
+        limits=(Limits(a1.x_um + 3200.0, 1e6), Limits(-1e6, 1e6)),
+    )
+    fake_microscope.override(XYStage, stage)
+    af = _engaged(fake_microscope)
+
+    refused = _refused(fake_microscope, run_doc, refs)
+
+    # A1 is the first ref and +X the first side; the far end (4800 µm out) is inside.
+    x = a1.x_um + RADIUS_UM - 1600.0
+    assert refused.reason == (
+        f"A1's +X wall would be looked for at ({x:.1f}, {a1.y_um:.1f}) µm (the near "
+        "end of its search of 1600 µm, 1600 µm out of the recorded centre), "
+        "outside the stage's soft limits"
+    )
+    assert stage.moves == 0
+    assert camera.snaps == 0
+    _left_on(af)
 
 
 def test_a_calibration_of_another_frame_is_refused_before_anything_moves(
@@ -2171,18 +2252,21 @@ def test_the_soft_limits_of_the_layer_refuse_a_move_and_name_it(
     stand.override(Camera, camera)
     run_doc = tmp_path / "run.json"
     _seed(run_doc, stand)
+    # A2 is where the plate's pitch puts it (9000 µm from A1): a recorded distance that
+    # the plate does not have is refused first (m3 §17.11 D2).
     refs = (
         WellRef(well="A1", x_um=0.0, y_um=0.0),
-        WellRef(well="A2", x_um=100.0, y_um=0.0),
+        WellRef(well="A2", x_um=9000.0, y_um=0.0),
     )
 
     refused = _refused(stand, run_doc, refs)
 
     # The check before anything moves is the same test the layer makes: the
-    # walk of A1 reaches +3200 µm in x, past 500.
+    # search of A1 reaches +4800 µm in x (3200 and the search's 1600), past 500.
     assert refused.reason == (
-        "A1's +X wall would be looked for at (3200.0, 0.0) µm, outside the stage's "
-        "soft limits"
+        "A1's +X wall would be looked for at (4800.0, 0.0) µm (the far end of its "
+        "search of 1600 µm, 4800 µm out of the recorded centre), outside the "
+        "stage's soft limits"
     )
     assert camera.snaps == 0
 
