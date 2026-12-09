@@ -1261,6 +1261,30 @@ def test_the_tools_browser_warnings_are_counted_by_kind_too(snap, tmp_path) -> N
     assert errors == ["console: boom"]
 
 
+@pytest.mark.parametrize(
+    ("kinds", "left_out"),
+    [(8, []), (9, ["  and 1 other kinds"]), (3, [])],
+)
+def test_the_summary_says_how_many_kinds_it_leaves_out_at_the_boundary_and_never_hides_one(
+    snap, kinds: int, left_out: list[str]
+) -> None:
+    warnings = Counter({f"kind {i}": 50 - i for i in range(kinds)})
+    text = snap.format_summary(
+        [],
+        server="s",
+        server_errors=[],
+        browser_errors=[],
+        browser_warnings=warnings,
+    )
+    lines = text.splitlines()
+    start = lines.index(f"browser warnings: {sum(warnings.values())}")
+    shown = min(kinds, 8)
+    assert lines[start + 1 : start + 1 + shown] == [
+        f"  {50 - i} x kind {i}" for i in range(shown)
+    ]
+    assert lines[start + 1 + shown :] == left_out
+
+
 def test_the_summary_names_the_most_frequent_kinds_with_their_counts_and_counts_the_rest(
     snap,
 ) -> None:
@@ -3627,6 +3651,42 @@ def _going_page(snap) -> tuple[_ToolPage, list[str]]:
     page.get_by_role = get_by_role  # type: ignore[method-assign]
     page.set_viewport_size = lambda size: events.append(f"viewport:{size['height']}")  # type: ignore[method-assign]
     return page, events
+
+
+def test_the_going_scan_reads_its_note_and_title_from_the_poll_and_rests_before_it_reads_the_zoom(
+    snap,
+) -> None:
+    # #911: the note and the zoom's reframing come from one tick of the server and the browser
+    # applies the reframing after it has drawn the note: the ranges are read after a rest.
+    order: list[str] = []
+    page = SimpleNamespace()
+    page.locator = lambda selector: SimpleNamespace(
+        all_inner_texts=lambda: ["strip", "scan: 12/72 B3_0011\nrunning"]
+    )
+
+    def evaluate(script: str, arg: list[Any]) -> dict[str, Any]:
+        if len(arg) == 1:
+            order.append("evaluate:image")
+            return {"title": "scan B3_0011: 512x512 uint16"}
+        order.append("evaluate:zoom")
+        return dict(MAP_PROBE)
+
+    page.evaluate = evaluate
+    page.wait_for_timeout = lambda ms: order.append(f"wait:{ms:g}")
+
+    readings = snap._act_tool_going_scan(page, _fake_stand())
+
+    assert order == [
+        "evaluate:image",
+        f"wait:{snap.TOOL_SHORT_SETTLE_MS:g}",
+        "evaluate:zoom",
+    ]
+    assert readings[:2] == [
+        ("note", "scan: 12/72 B3_0011 | running"),
+        ("image title", "scan B3_0011: 512x512 uint16"),
+    ]
+    assert readings[2][0] == "zoom map ranges"
+    assert readings[2][1].startswith("x -60000 to 60000")
 
 
 def test_the_going_screen_is_read_at_620_while_the_scan_goes_then_the_viewport_and_stop_come_back(

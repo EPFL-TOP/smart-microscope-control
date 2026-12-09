@@ -1576,6 +1576,8 @@ def test_the_two_maps_are_side_by_side_under_the_one_whole_plate_button_below_th
     assert button is view.whole_plate_button
     assert isinstance(row, pn.Row)
     assert row.objects == [view.plate_map.panel(), view.well_map.panel()]
+    # Side by side, each half the left half's width: the sizing modes that make it so.
+    assert row.sizing_mode == view.maps.sizing_mode == "stretch_width"
     # Neither map draws a button of its own.
     assert view.plate_map.whole_plate_button not in row.select(pn.widgets.Button)
     assert view.well_map.whole_plate_button not in row.select(pn.widgets.Button)
@@ -1594,6 +1596,9 @@ def test_the_sizes_of_the_focus_and_going_screens_fit_the_stands_620_px_window()
     # #911: the two maps and every button were 15 px under an 800 px window and 195 px under the
     # stand's 620 px one. The sum of the left column's heights, and the image's box, against the
     # window's: a size that grows past it fails here, before a photograph says it.
+    # `LEFT_ABOVE_MAPS_PX` is a measured number, not one derived from the layout: this keeps
+    # the constants honest with one another, and `/ui-check`'s `on screen:` lines keep them
+    # honest with the page.
     assert LEFT_ABOVE_MAPS_PX + max(PLATE_MAP_PX, WELL_MAP_PX) <= SHORT_WINDOW_PX
     assert FRAME_BELOW_PX + FRAME_MIN_PX <= SHORT_WINDOW_PX
     # What the header row, the image's bar and the Z row take, measured on the page (§30.9

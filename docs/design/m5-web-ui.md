@@ -12229,6 +12229,7 @@ fixes the follow-ups; nothing else of §30.8 changes.
   the screen draws; the dry run's end also reads *Start a new plate*.
 - **D28. The sizes.** `FRAME_BELOW_PX = 150`: the frame's box is `calc(100vh - 150px)` high, the chrome above and below
   it being 128 px measured (the header row and the *Enlarge* bar 82, the Z row 46) and one more line of the strip being
-  allowed for. They are the numbers of this build's photographs (no owner's note of the header's height exists); the
-  owner's walk may change them, and `FRAME_BELOW_PX`, `PLATE_MAP_PX`, `WELL_MAP_PX` and `LEFT_ABOVE_MAPS_PX` are the
+  allowed for. They are the numbers of this build's photographs (no owner's note of the header's height exists),
+  measured on macOS in headless Chromium: the stand PC's fonts may give other line heights, which only the owner's walk
+  there, or `/ui-check` run on it (read `tool-focus-short`), tells. The owner's walk may change them, and `FRAME_BELOW_PX`, `PLATE_MAP_PX`, `WELL_MAP_PX` and `LEFT_ABOVE_MAPS_PX` are the
   constants to change.
