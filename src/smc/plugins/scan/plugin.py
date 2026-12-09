@@ -125,6 +125,7 @@ from smc.plugins.plate_check.algorithm import DEFAULT_MAX_SHIFT_UM
 from smc.plugins.plate_check.loop import (
     CheckSetup,
     PlateMovedError,
+    check_setup_paths,
     checked_line,
     objective_text,
     prepare_check,
@@ -201,6 +202,10 @@ _CHECK_REFUSED = (
     " (the plate check before the first field; nothing moved: check_plate=false "
     "scans without it)"
 )
+#: What ends the refusal of a check whose frames' path is too long for Windows: the
+#: folder is the operator's to shorten, and ``_CHECK_REFUSED`` that follows says the
+#: scan runs without the check.
+_CHECK_PATH_REMEDY = "move the run document to a shorter folder, then run scan again"
 #: The end of a refusal of the check's own measurement (``measure_well``'s: no
 #: wall in view, a wall lost, walls that fit no circle): the stage moved, so it
 #: does not say ``nothing moved``, and the scan can be run without the check. A
@@ -1408,8 +1413,8 @@ def _prepare_plate_check(
     is guessed to make a check possible.
 
     Raises:
-        PluginRunError: ``prepare_check``'s refusals: the scan is refused before
-            anything moves.
+        PluginRunError: ``prepare_check``'s refusals, and on Windows a check folder too
+            long for the frames: the scan is refused before anything moves.
         UpstreamError: The plate record cannot be read by this smc.
     """
     skip = _plate_check_skip(ctx, plan, params, nothing_left=nothing_left)
@@ -1438,8 +1443,13 @@ def _prepared_check(
     shift_um: tuple[float, float],
     token: str,
 ) -> CheckSetup:
-    """``prepare_check`` with the scan's arguments (m3 §27.5); ``z`` is the drive its frames' Z is read from (§17.9.4)."""
-    return prepare_check(
+    """``prepare_check`` with the scan's arguments (m3 §27.5), then the check's frames' path limit; ``z`` is the drive its frames' Z is read from (§17.9.4).
+
+    The check's frames are always saved, in ``plate-check/<token>``, so on Windows
+    their longest path is measured here with the pair of wells the check chose, before
+    anything moves (m3 §17.11 D4, FM-24); the scan's own frames have their own check.
+    """
+    setup = prepare_check(
         _NAME,
         xy,
         plate,
@@ -1457,6 +1467,8 @@ def _prepared_check(
         again=_PLATE_AGAIN,
         z=z,
     )
+    check_setup_paths(setup, ctx.run_dir, _CHECK_PATH_REMEDY)
+    return setup
 
 
 def _plate_check_skip(

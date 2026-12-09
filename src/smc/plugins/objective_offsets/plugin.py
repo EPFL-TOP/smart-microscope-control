@@ -85,6 +85,7 @@ from smc.plugins.plate_walls.loop import (
     Where,
     check_calibration,
     check_frame,
+    check_frame_paths,
     check_soft_limits,
     check_walk_size,
     checked_search,
@@ -255,9 +256,10 @@ class ObjectiveOffsetsPlugin:
                 turret, is the plate's objective or is given twice, a well the
                 registration did not measure, a missing, doubled or unfit
                 calibration, a profile reference this run does not measure, a
-                walk that is too long or leaves the soft limits, an engaged
-                autofocus that could not be switched off or still reads on
-                (nothing turned or moved); or, the turret and the stage then where they
+                walk that is too long or leaves the soft limits, on Windows a run
+                folder too long for the frames, an engaged autofocus that could
+                not be switched off or still reads on (nothing turned or moved);
+                or, the turret and the stage then where they
                 were left: a turn the layer refused, a turret that reads
                 another label after it, a Z that is still moving, a wall that
                 is not found, wells that do not agree on the offset, or an
@@ -366,6 +368,20 @@ class ObjectiveOffsetsPlugin:
                 )
             )
 
+        token = new_token()
+        if params.save_frames:
+            # The longest path of a frame this run can write, before anything turns or
+            # moves (m3 §17.11 D4, FM-24): the last target's folder, whose number has
+            # the most digits, and the wells measured.
+            check_frame_paths(
+                _NAME,
+                ctx.run_dir,
+                f"{_NAME}/{token}/{len(prepared)}",
+                [ref.well for ref in refs],
+                "move the run document to a shorter folder, or give "
+                f"save_frames=false, then run {_NAME} again",
+            )
+
         # Every check is done, and nothing has turned or moved: the one switch-off
         # of the run, outside the `try` below (m3 §5.7 D1). The layer's turret also
         # switches PFS off before a turn, but not when it already reads the target,
@@ -380,7 +396,6 @@ class ObjectiveOffsetsPlugin:
         xy.wait()
         start = xy.position_um()
         started = time.monotonic()
-        token = new_token()
         where = Where()
         save_errors: list[str] = []
         measures: list[TargetMeasure] = []

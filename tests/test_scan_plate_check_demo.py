@@ -69,12 +69,14 @@ from smc.plugins.plate_registration.plugin import (
     PlateRegistrationParams,
     PlateRegistrationPlugin,
 )
+from smc.plugins.plate_walls import loop as walls_loop
 from smc.plugins.plate_walls.loop import AUTOFOCUS_LEFT_OFF
 from smc.plugins.scan import plugin as scan_plugin
 from smc.plugins.scan.plugin import ScanParams, ScanPlugin
 from smc.plugins.scan_plan.plugin import ScanPlanParams, ScanPlanPlugin
 from smc.plugins.slots import ScanResult
 from smc.run import RunDocument, StageRecord, StageStatus, write_stage
+from smc.run.files import temporary_path
 from smc.testing.sample_stand import sample_refs
 
 pytestmark = [pytest.mark.demo, pytest.mark.filterwarnings("error::RuntimeWarning")]
@@ -452,6 +454,78 @@ def test_a_walk_the_soft_limits_refuse_ends_the_scan_before_anything_moves(
     assert rig.camera.snaps == 0
     assert "disengage" not in af.calls
     assert af.engaged is True
+
+
+def _temporary_length(run_dir: Path, name: str) -> int:
+    """The length of the temporary file's path that ``write_atomically`` makes for ``name`` in a check's folder (a token of 12 characters): written out from the path, never read from the scan."""
+    return len(
+        str(temporary_path(run_dir.resolve() / "plate-check" / ("0" * 12) / name))
+    )
+
+
+def test_a_run_folder_too_long_for_the_checks_frames_is_refused_before_anything_moves(
+    stands: list[Microscope],
+    documents: Documents,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check's frames are the scan's own, written to ``plate-check/<token>``: on Windows the longest is the seventh frame of H12's +X walk (FM-24, #922). The scan's own check of its frames is not patched, so this is the check's refusal alone."""
+    af = RecordingAutofocus(engaged=True, locked=True)
+    rig = _rig(stands, documents, tmp_path, autofocus=af)
+    longest = _temporary_length(tmp_path, "H12_+X_walk7.tif")
+    monkeypatch.setattr(walls_loop, "ON_WINDOWS", True)
+    monkeypatch.setattr(walls_loop, "MAX_PATH", longest)
+
+    refused = _refused(rig)
+
+    assert refused.reason == (
+        f"a frame's path would reach {longest} characters while it is written, and "
+        f"Windows takes {longest - 1} at most unless long paths are enabled (not "
+        "assumed): move the run document to a shorter folder, then run scan again"
+        " (the plate check before the first field; nothing moved: check_plate=false "
+        "scans without it)"
+    )
+    assert rig.stage.moves == 0
+    assert rig.camera.snaps == 0
+    assert not (tmp_path / "plate-check").exists()
+    assert "disengage" not in af.calls
+    assert af.engaged is True
+
+
+def test_check_plate_false_is_the_way_past_a_run_folder_too_long_for_the_check(
+    stands: list[Microscope],
+    documents: Documents,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refusal says ``check_plate=false scans without it``: the scan then writes only its own frames, whose own limit is the scan's."""
+    rig = _rig(stands, documents, tmp_path)
+    monkeypatch.setattr(walls_loop, "ON_WINDOWS", True)
+    monkeypatch.setattr(walls_loop, "MAX_PATH", 10)
+
+    result = _result(_scan(rig, check_plate=False))
+
+    assert result.plate_check is None
+    assert not (tmp_path / "plate-check").exists()
+    assert len(_frames_written(rig)) == 2
+
+
+def test_a_check_path_one_character_under_the_limit_is_written_by_the_scan(
+    stands: list[Microscope],
+    documents: Documents,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig(stands, documents, tmp_path)
+    longest = _temporary_length(tmp_path, "H12_+X_walk7.tif")
+    monkeypatch.setattr(walls_loop, "ON_WINDOWS", True)
+    monkeypatch.setattr(walls_loop, "MAX_PATH", longest + 1)
+
+    result = _result(_scan(rig))
+
+    assert result.plate_check is not None
+    assert result.plate_check.folder is not None
+    assert len(list((tmp_path / result.plate_check.folder).iterdir())) == 8
 
 
 def test_a_stop_during_the_check_ends_stopped_and_says_the_autofocus_was_left_off(
