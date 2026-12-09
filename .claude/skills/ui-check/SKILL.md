@@ -80,10 +80,13 @@ showed the same; the PNGs of both are read all the same.
 .venv/bin/python scripts/dev/ui_snap.py --out <scratchpad>/ui-check
 ```
 
-(Windows: `.venv\Scripts\python`.) About 3 minutes on macOS in all (171 s measured on 2026-12-09, all
-24 states: 66 s for the bench's seventeen, 85 s for the first tool server and 25 s for the dry-run
-one, which `tool-focus-short` has since lengthened by a few seconds; the bench's alone took 60 s on 2026-11-23, with `wells-timed`, 19 s of them the `scan` of
-the chain); `--no-results` skips the chain when the change has nothing to do with
+(Windows: `.venv\Scripts\python`.) About 3 minutes on macOS for `demo-sample` (171 s measured on
+2026-12-09, all 25 states; the bench's alone took 60 s on 2026-11-23, 19 s of them the `scan` of the
+chain) and about a minute and a half for `demo-zeiss` (83 s, 22 states: the map's scan of the tool's
+server is not walked, since its recipe ends at the focus question, and `wells-timed` is not
+taken). A run that names a state `not reached` ends **exit 3**, whatever the reason: the three of
+`demo-zeiss` are the stand's, and a run of it that ends with any other state named, a server error
+line or a browser error is the one to read first; `--no-results` skips the chain when the change has nothing to do with
 results, and then `after-density`, `with-route`, `results-all`, `well-framed` and `turned` are named as not reached. `--stand demo-zeiss`
 serves the Zeiss-like demo, and `--stand demo` the demo whose camera images no sample. Nothing else is a
 parameter: there is no `--profile`, because the page can move a stage, and the script serves only
@@ -260,6 +263,12 @@ would not choose) is reported as what it shows, not as a defect.
   move, so every frame of `demo-sample` is plastic. The chain runs *without*
   `--dry-run` on the simulated stage for that reason, and the page, which is in dry
   run, only **reads** its results: a `Refresh` redraws it from the file.
+- On `demo-zeiss` (#893, macOS): the operator's tool is Nikon-shaped. `tool-focus.png` leads with
+  `lock the autofocus there` and offers *Lock the autofocus*, and *In focus: go on* then ends
+  the recipe at `autofocus engage: AutofocusUnsupportedError`, which is why `tool-going-scan` and
+  `tool-dry-end` are named `not reached` with the ended screen's words. That is the tool's focus
+  question on a one-shot autofocus (a follow-up issue, not this script's to work around): a tool that
+  answers it turns the two states green with no change here.
 - Not measured: Windows (the stop is `terminate()`, and the summary says that the
   Ctrl-C path was not exercised), Linux, Python 3.10, Panel 1.9, Playwright before
   1.64.
