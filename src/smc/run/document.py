@@ -50,6 +50,7 @@ __all__ = [
     "RECIPE_TEXT_CHARS",
     "RECIPE_TEXT_TAIL_CHARS",
     "SCHEMA_VERSION",
+    "MosaicField",
     "ReadRecord",
     "RecipeEvent",
     "RecipeTimeline",
@@ -57,7 +58,9 @@ __all__ = [
     "RunDocumentError",
     "StageRecord",
     "StageStatus",
+    "WellMosaicRecord",
     "append_recipe_event",
+    "write_mosaic",
     "write_stage",
 ]
 
@@ -228,6 +231,53 @@ class RecipeTimeline(BaseModel):
     events: tuple[RecipeEvent, ...] = ()
 
 
+class MosaicField(BaseModel):
+    """One frame of a well's mosaic, in the order it was placed (m5 §30.11 D44).
+
+    ``file`` is the frame's TIFF relative to the run folder, POSIX, ``""`` when the scan did
+    not say: a reader that opens a frame by a click cannot open one without.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    name: str
+    x_um: float
+    y_um: float
+    file: str
+
+
+class WellMosaicRecord(BaseModel):
+    """What a reader needs to use one well's mosaic PNG: where it is and how pixels map to the plate (m5 §30.11 D44).
+
+    The picture is the canvas of ``smc.data.draw`` unflipped, +X to the right and +Y up: pixel
+    ``(c, r)`` is centred at ``(x_min_um + (c + 0.5) * um_per_px, y_max_um - (r + 0.5) *
+    um_per_px)`` in stage micrometres. ``fields`` are the frames placed, in order (a later one
+    covers an earlier), and ``missing`` the plan's fields of the well that are not on it.
+    ``allow_inf_nan=False``: ``model_dump(mode="json")`` writes a non-finite float as ``null``,
+    which the document then refuses to load, so a bad number is refused here, before it is
+    written.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    well: str
+    objective: str | None
+    #: ``scan/<token>/mosaic/<well>.png``, relative to the run folder, POSIX.
+    file: str
+    x_min_um: float
+    y_max_um: float
+    um_per_px: float = Field(gt=0)
+    width_px: int = Field(ge=1)
+    height_px: int = Field(ge=1)
+    reduction: int = Field(ge=1)
+    #: The camera's matrix and the frame's (height, width), which place a field's footprint.
+    matrix_um_per_px: tuple[tuple[float, float], tuple[float, float]]
+    image_shape_px: tuple[int, int]
+    fields: tuple[MosaicField, ...]
+    missing: tuple[str, ...]
+    made_utc: AwareDatetime
+
+
 class RunDocumentError(Exception):
     """The run document could not be read or written; ``reason`` says what to do.
 
@@ -267,18 +317,24 @@ class RunDocument(BaseModel):
     #: The timeline of the recipe run into this document (m5 §28.3), written only by
     #: ``append_recipe_event``; ``None`` for a document no recipe ran into.
     recipe: RecipeTimeline | None = None
+    #: The mosaic of each well the recipe's map scan drew (m5 §30.11 D44), one record a well,
+    #: written only by ``write_mosaic``; empty for a document no map scan drew into.
+    mosaics: tuple[WellMosaicRecord, ...] = ()
 
     @model_serializer(mode="wrap")
-    def _leave_out_no_recipe(
+    def _leave_out_what_is_not_set(
         self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
     ) -> dict[str, Any]:
-        # A document no recipe ran into is written exactly as before the field existed,
-        # so that an older smc still reads it and SCHEMA_VERSION stays 1 (m5 §28.2 D10,
-        # ``StageRecord.preset``'s rule). An older smc refuses one that holds a timeline
-        # (FM-107), which is what the version is for.
+        # A document no recipe ran into and no mosaic was drawn for is written exactly as
+        # before the fields existed, so that an older smc still reads it and SCHEMA_VERSION
+        # stays 1 (m5 §28.2 D10, ``StageRecord.preset``'s rule). An older smc refuses one
+        # that holds a timeline or a mosaic (FM-107), which is what the version is for. Each
+        # key is left out on its own.
         data: dict[str, Any] = handler(self)
         if self.recipe is None:
             data.pop("recipe", None)
+        if not self.mosaics:
+            data.pop("mosaics", None)
         return data
 
     @classmethod
@@ -511,6 +567,33 @@ def write_stage(path: Path, record: StageRecord) -> RunDocument:
         _write_document(path, written)
     except RunDocumentError as exc:
         raise RunDocumentError(exc.path, exc.reason, exc.kept, record) from exc
+    return written
+
+
+def write_mosaic(path: Path, record: WellMosaicRecord) -> RunDocument:
+    """Put ``record`` into the document's ``mosaics``, replacing the same well's, and replace the file atomically (m5 §30.11 D42).
+
+    Read fresh and written as ``write_stage`` writes (FM-38), so the stages and the timeline
+    another writer added meanwhile survive: the mosaic is made after the scan returned, while
+    the recipe goes on stamping its timeline. A well drawn again (a resumed scan) replaces its
+    record in place, so the order of the wells is the order they were first drawn in.
+
+    Returns:
+        The document that was written.
+
+    Raises:
+        RunDocumentError: The document cannot be read (it is left as it is, and never
+            replaced) or the file cannot be written.
+    """
+    current = RunDocument.load_or_new(path)
+    kept = tuple(record if old.well == record.well else old for old in current.mosaics)
+    mosaics = (
+        kept
+        if any(old.well == record.well for old in current.mosaics)
+        else (*current.mosaics, record)
+    )
+    written = current.model_copy(update={"mosaics": mosaics})
+    _write_document(path, written)
     return written
 
 
