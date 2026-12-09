@@ -2286,3 +2286,104 @@ def test_a_turret_built_without_turn_z_step_brings_z_back_by_the_step_read(
             f"objective_turret: no band in [safety.turn_z_step_um] for {TEN!r} -> "
             f"{FORTY!r}: the step read, -47.50 µm, is used as read"
         ) in _mm_lines(caplog, logging.INFO)
+
+
+# --- the band labels are compared with the turret's when the facade is built --------
+# (m2 §16.7 D14, #877)
+
+#: The labels the Ti2-E's turret reads, measured on the stand (session 0).
+TURRET_LABELS = (
+    "'1-Plan Fluor 4x', '2-Plan Fluor 10x', '3-Plan Apo LmbdD0.25 40x', '4-', "
+    "'5-', '6-'"
+)
+
+
+def _facade_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_band_labels_the_turret_lacks_are_warned_once_when_the_facade_is_built(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # A misspelt objective is a pair with no band, an INFO line at each turn and the
+    # guard off without a word (measured on main, 2026-12-09: no line at open).
+    # Table order: the from-label, then the labels it turns to, each once.
+    bands = {
+        "2-Plan Fluor 10X": {FORTY: [-47.6, -47.3]},
+        FORTY: {"5-Nothing": [47.0, 47.35], "2-Plan Fluor 10X": [47.0, 47.35]},
+    }
+    with caplog.at_level(logging.WARNING), ti2(_lowering(turn_z_step_um=bands)):
+        pass
+    assert _facade_warnings(caplog) == [
+        "profile 'ti2e-fake': [safety.turn_z_step_um] names '2-Plan Fluor 10X', "
+        "'5-Nothing', which objective turret 'Nosepiece' does not have: a turn from "
+        "or to it is never checked against a band; its labels are: " + TURRET_LABELS
+    ]
+
+
+def test_the_shipped_ti2_bands_name_only_the_turrets_labels(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    shipped = Profile.load(REPO / "profiles" / "nikon-ti2.toml").safety
+    assert shipped.turn_z_step_um  # the four pairs: the check has something to read
+    profile = ti2_profile().model_copy(update={"safety": shipped})
+    with caplog.at_level(logging.WARNING), ti2(profile):
+        pass
+    assert [m for m in _facade_warnings(caplog) if "turn_z_step_um" in m] == []
+
+
+@pytest.mark.parametrize(
+    ("profile", "expected"),
+    [(_lowering(), []), (_banded(), ["Nosepiece"])],
+    ids=["no-bands", "bands"],
+)
+def test_the_turrets_labels_are_read_at_open_only_for_a_profile_with_bands(
+    profile: Profile, expected: list[str]
+) -> None:
+    # Nothing to compare without bands: the labels are not read for nothing. With
+    # them, once, at open and never at a turn (a closed core is not reused: a second
+    # facade over it would find no devices).
+    core = ti2_core()
+    reads: list[str] = []
+    real = core.getStateLabels
+
+    def counted(label: str) -> tuple[str, ...]:
+        reads.append(label)
+        return tuple(real(label))
+
+    core.getStateLabels = counted  # type: ignore[method-assign]
+    try:
+        with ti2(profile, core=core):
+            assert reads == expected
+    finally:
+        del core.getStateLabels
+
+
+def test_band_labels_that_cannot_be_read_are_warned_and_the_facade_opens(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    core = ti2_core()
+    real = core.getStateLabels
+    calls: list[str] = []
+
+    def unreadable_once(label: str) -> tuple[str, ...]:
+        calls.append(label)
+        if len(calls) == 1:
+            raise RuntimeError("Nosepiece: no answer")
+        return tuple(real(label))
+
+    core.getStateLabels = unreadable_once  # type: ignore[method-assign]
+    try:
+        with (
+            caplog.at_level(logging.WARNING),
+            ti2(_banded(), core=core) as (_, microscope),
+        ):
+            assert _facade_warnings(caplog) == [
+                "profile 'ti2e-fake': the labels of [safety.turn_z_step_um] were "
+                "not checked: objective turret 'Nosepiece''s labels could not be "
+                "read (Nosepiece: no answer)"
+            ]
+            # A failure is a finding: the facade is usable.
+            assert microscope.require(ObjectiveTurret).labels()[0] == FOUR
+    finally:
+        del core.getStateLabels
