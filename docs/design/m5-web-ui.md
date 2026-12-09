@@ -10559,6 +10559,8 @@ calibrations it needs (an expert keeps them on the bench), `[recipe]` in the pro
   one well (the farthest reachable corner), seven (six), no holder, no plate; each `closed`; the asks under
   200 characters with the Ti2-E's labels; the module imports nothing of `smc.ui`, `smc.hardware`'s backends
   or Panel.
+- `tests/unit/test_recipe_plate_to_nis.py`: the map's `scan` is the
+  one `Run` with `mosaic=True`. The session builds a `WellMosaics` for it, none for the 40× scan and none in a dry run.
 - `tests/unit/test_run_document.py`: a document without a timeline dumps byte-identical; a timeline round
   trip; `write_stage` keeps it; another recipe refused; `how` rules; a naive stamp refused.
 - `tests/unit/test_profile_recipe.py`: `[recipe]` loads; one without the other, blank or equal refused; the
@@ -11965,7 +11967,7 @@ class PlatePage:
 
 ### 30.7 What this does not do
 
-- No stitched wells, cells by class, route controls or *Back*; no second recipe.
+- No stitched wells (until §30.11: the map's scan only), cells by class, route controls or *Back*; no second recipe.
 - No second page model over one session (D2), and no `smc tool` process.
 - No change of a plugin or of the recipe's steps; the asks' words only (D6).
 - The bench's guided screens stay until the tool has served at a hardware session (ADR-0012).
@@ -12381,3 +12383,349 @@ drawn from a status read before the call that changed it (D31).
 - No map on the `focus` or `ended` screens, no *Back*, no second recipe.
 - No choice of the run document a restart serves: #920.
 - No change of the recipe's steps, of a plugin or of the hardware layer.
+
+### 30.11 The scanned well's mosaic, built during the 10x scan (#927)
+
+Fixed by #927's plan (design session, 2026-12-09). Idea #912 decided with the owner (2026-12-09): "the well's mosaic is
+built during the scan and shown large in the tool (not a file opened apart, not a zoomable pyramid yet); images are
+placed and corrected by the calibration's rotation and the plate's". Until this section the only mosaic was offline
+(`smc dataset draw`, `smc.data.draw`), and §30.7 said "no stitched wells"; this section changes that line for the map's
+scan only. Nothing else of §30 changes. **Merging this section decides it.**
+
+#### 30.11.1 What was measured (2026-12-09, `main` `92bac48`, the main `.venv`)
+
+- **`smc.data.draw.Mosaic` already places a frame by the camera's matrix, rotation and mirror included.** A throwaway
+  script ran `camera-calibration`, `plate-registration` (the sample's references), `scan-plan wells=B2 coverage=0.4`
+  and `scan` on `demo-sample` with the stage's `Velocity` at 100000, then `Mosaic`, and compared each isolated simulated
+  cell (`scatter_cells`, no doublet, at least 20 px inside its frame) with the centroid of the mosaic's raw pixels at
+  `canvas.px_of` of its true position:
+
+  | `[sample] camera_rotation_deg` | `mirrored` | `[sample] rotation_deg` (the plate) | cells | median error | largest |
+  |---|---|---|---|---|---|
+  | 0 | no | 0 | 16 | 0.36 px | 0.61 px |
+  | 30 | no | 0 | 6 | 0.18 px | 0.43 px |
+  | 178 | no | 0 | 17 | 0.34 px | 0.66 px |
+  | 30 | yes | 1.2 | 6 | 0.17 px | 0.37 px |
+  | -90 | no | 0 | 16 | 0.36 px | 0.61 px |
+
+  (canvas pixels of a 96-well well at `max_px` 1600: 4.08 µm a pixel, a reduction of 4). An identity matrix at 30° puts
+  them tens of pixels off, so such a test fails on a matrix that is not used. The plate's turn is already in the stage
+  positions the frames are taken at: no frame is turned by it. The simulator offers both knobs (`[sample]
+  camera_rotation_deg` in [-180, 180], `mirrored`, and the plate's `rotation_deg` in [-45, 45]); the truth is
+  `scatter_cells(section)` (`smc.testing.sample_stand`), in stage µm.
+- **The cost.** A Prime 95B frame (1412 × 1412 `uint16`, 1.1 µm, turned -0.93°) into the canvas of a 24-well well
+  (15.54 mm) at 2000 px: 7.9 µm a canvas pixel, a reduction of 7, **2.4 ms** a frame (`Mosaic.add`, median of 20),
+  `grey()` 17.6 ms, a PNG of 2000 × 2000 written 51 to 71 ms (3.9 MB of noise, the worst case). `ImageView.show` of the
+  2000 px `uint8` picture: 33 ms at `STILL_MAX_SIDE_PX` (2000 px sent), 7 ms at `LIVE_MAX_SIDE_PX` (1000 px sent, a
+  stride of 2). A 24-well well of 109 fields costs 0.26 s of `add` against about 110 s of scan at the stand.
+- **The page keeps the latest frame only.** The map's scan hands each field to the page's `_LatestShown`, one slot in
+  which the newest frame wins (`session.py`); the tool's frame tick reads it at 10 Hz and misses fields. Only the 40×
+  counting scan has a second listener (`_FrameListeners(self._shown.put, live.put)`, §27.2 D6). A mosaic is therefore
+  built by a listener of every frame, not from `page.frame()`.
+- **What a shown frame carries.** `ShownFrame(plugin, image, xy_um, label, taken_utc)`: the snap's own array, the
+  stage's readback and the field's name (`B3_0005`); no well, no file. The scan writes the TIFF and appends its
+  `ScanFrame` (whose `file` is `scan/<token>/<well>/<name>.tif`, relative, POSIX) **before** it hands the frame. A field
+  that fails (a move, a snap, the autofocus) is a `FailedField`, reported by `progress` and never shown. A dry run shows
+  no frame at all.
+- **Where the map's records go.** The run document holds one record per plugin: the 40× `scan` replaces the map's, and
+  only the focus map's copy (`<stem>.focus-map.json`, §25 D1) keeps it. The checkpoint of a stopped scan is written at
+  each well's end, and a resumed scan scans the interrupted well again from its first field. `scan-plan`'s record (the
+  wells, `plate_plan`, the camera's matrix, pixel size and shape, the fields) is written `done` before the scan starts.
+- **The right half at 1280 × 800** is 640 px wide and draws a frame about 545 px square (§30.8.1); enlarged, the canvas
+  is 1280 × 718, and a round well, drawn with its aspect, about 718 px. No layout of an 800 px window draws a round well
+  1000 screen pixels wide.
+
+#### 30.11.2 Decisions
+
+- **D37. Built by a listener of every frame, on the scan's thread, for the recipe's map only.** `smc.ui.well_mosaic`
+  (new, no Panel) holds `WellMosaics`, built by the stand session from the document's `scan-plan` record when a recipe
+  `Run` with `mosaic=True` runs `scan` and the session is not in a dry run, and handed as a second listener:
+  `_FrameListeners(self._shown.put, mosaics.put)`. `put` reduces and places the frame under the object's lock, on the
+  scan's thread: 2.4 ms a frame (30.11.1), no thread to start or join, no file held. A listener that raises is dropped
+  by `_FrameListeners` for the rest of the run and never ends the scan (§27.2 D6). The recipe's `map` step's `scan` is
+  the one `Run` with `mosaic=True`; the 40× scan and the bench's scans draw none (a mosaic of the 40× is out, #912).
+- **D38. The frame's file comes with it.** `ShownFrame` gains `file: str = ""` (last, defaulted: every construction
+  stays valid) and `RunContext.show_frame` the keyword `file: str = ""`; the scan passes its `ScanFrame.file`. Additive:
+  a plugin that does not pass it hands `""`. A frame with no file is placed and cannot be opened by a click (D43).
+- **D39. The picture: the well in stage axes, as the operator faces the plate.** One canvas a well, `canvas_of(well,
+  MOSAIC_MAX_PX)` with `MOSAIC_MAX_PX = 2000` (the idea's ~2000 px; the reduction follows, about 7 for the Prime 95B
+  at the 10×), cut to the **registered** well (`well_geometry(plan.plate_plan, well)`), each frame placed by
+  `Mosaic.add` at its readback with the plan's camera matrix: the camera's rotation and mirror through the matrix, the
+  plate's rotation through the stage positions and the well's centre (30.11.1). The canvas is **not** turned by the
+  plate's angle: it is the stage's axes, the axes of every map of the tool, so that a field green on the zoom and the
+  same field on the mosaic are where each other says; on the screen it is drawn **as the operator faces the plate**,
+  flipped as the maps are (`MapFlips` of the profile's sides, §26 D1: `x` flips the columns, `y` the rows). The PNG on
+  disk is the canvas unflipped (`Canvas`'s rule: +X to the right, +Y up), as `smc dataset draw` writes it, so that a
+  reader needs only the record's numbers (D42).
+- **D40. A finished well is kept as 8 bits.** The well being imaged is the one `float32` canvas held (16 MB at 2000
+  px); when the first frame of another well arrives, the last is stretched once (`stretch_to_uint8`) and kept as its
+  `uint8` picture (4 MB). A well is **finished** when a frame of another well has arrived or the run ended `done`. A
+  frame whose label is not a field of the plan, whose shape is not the plan's or which is not 2-D is dropped and
+  counted (`dropped`), its field then missing; a frame of a well already finished is dropped and counted too (the scan
+  visits each well once).
+- **D41. A missing field is a hole that says so.** The canvas starts unplaced (`nan`, drawn `UNPLACED_GREY`), and the
+  scan's fields only cover what the plan covers (a map's `coverage` leaves the well's rim unplaced, which is not a
+  hole). The **missing** fields of a finished well are the plan's fields of that well that never arrived (failed,
+  dropped, or not reached when a STOP ended the run). The view draws each as a red box (`MISSING_COLOUR = "#ff4040"`)
+  around its footprint (the axis-aligned box of `footprint`, in the picture's pixels after the flips) with its index as
+  text, and the title counts them: `B3: 107 of 109 fields; 2 missing, outlined in red`. No neighbour is stretched
+  over it: frames are placed at their stage positions, never moved to close a gap.
+- **D42. Written at the run's end, recorded in the run document.** `WellMosaics.finish(ended)` runs on the activity's
+  thread after `_run_plugin` returns, on every path (in a `finally`). For a run that ended `done` it writes every well
+  that received a frame; for one stopped or failed, the finished wells only (the interrupted one is scanned again by the
+  resume, 30.11.1). Each well is `scan/<token>/mosaic/<well>.png` (the scan's folder, the `<token>` of its frames'
+  `file`), the `uint8` canvas as Pillow's PNG, written through `write_atomically` (`smc.run.files`), and a
+  `WellMosaicRecord` in the run document's new top-level `mosaics` (D44), written by `write_mosaic`, which reads the
+  document fresh and replaces the well's record (FM-38). A file or document that cannot be written is said in the
+  step's outcome (`the mosaic of B3 was not written: <the system's words>`) and never fails the step: the frames are
+  the data, the mosaic is a view of them.
+- **D43. A click on a field opens its frame.** `ImageView.on_tap(callback)` (new) calls `callback(x, y)` with a
+  click's data coordinates (a Bokeh `Tap` on the figure, as `PlateMap`'s; the image's data are its pixels times the
+  `pixel_size_um` given to `show`, row 0 on top). The tool shows the mosaic with `pixel_size_um` set to the canvas's
+  `um_per_px`, so a click's `(x, y)` is a picture pixel `(x / s, y / s)`; the flips are undone, the canvas pixel is
+  turned into a stage point, and the field is the **last placed** whose frame holds that point (`pixel_of_stage` within
+  `[-0.5, W - 0.5)` and `[-0.5, H - 0.5)`, the order of placement, as the picture shows the later frame over the
+  earlier). Its file is read (`resolve_in_run`, `tifffile`, as `load_frame` reads) on the server's loop and shown at
+  `STILL_MAX_SIDE_PX` (a 1412 px frame is sent whole), titled `B3_0012 at full resolution: 1412 x 1412 uint16; Back to
+  the well returns`. A click off every field, on a field with no file, or one whose file cannot be read changes nothing
+  of the picture and says why in the title (`no field under the click`; `B3_0012: <the system's words>`, its paths
+  scrubbed, FM-50).
+- **D44. The record.** `smc.run.document` gains `WellMosaicRecord` (frozen, `extra="forbid"`) and `RunDocument.mosaics:
+  tuple[WellMosaicRecord, ...] = ()`, left out of the dump when empty (the rule of `recipe`, §28.2 D10:
+  `SCHEMA_VERSION` stays 1, and a document with mosaics is refused by an older smc, FM-107). `write_stage` keeps it, as
+  it keeps `recipe`. A new plate's document (`next_plate`) starts with none. The FOV tool (#928) and a notebook read the
+  PNG through the record; the map's frames themselves stay where the focus map's copy has them.
+- **D45. The right half's views.** On `focus` and `going`, when the document has a mosaic or the session builds one,
+  the image's bar gains a two-choice `pn.widgets.RadioButtonGroup` (`RIGHT_VIEWS = ("Frames", "Well")`, name
+  `smc-tool-right-view`) and, in *Well* with two wells or more, a `pn.widgets.Select` of the wells in the scan's order
+  (`smc-tool-mosaic-well`), the one being imaged named `B2 (imaging)`. *Frames* is today's view (§30.8 D15, D20).
+  *Well* draws the chosen well's picture and its red boxes; while the well is imaged it is drawn again at the view's
+  1 s tick when its count of placed fields changed, at `LIVE_MAX_SIDE_PX` (1000 px sent, 7 ms), and once finished at
+  `STILL_MAX_SIDE_PX` (2000 px sent, 33 ms), once. A click in *Well* opens a field (D43) and shows *Back to the well*
+  (`smc-tool-mosaic-back`) in the bar, which draws the well again. The select follows the well being imaged until the
+  operator chooses one; the choice holds until the next scan. *Enlarge* and the wheel zoom work on every view. With no
+  mosaic the bar is today's.
+- **D46. At the end of the map's scan the tool shows the well.** Once per run of the builder (`WellMosaics.run_id`), the
+  first tick that finds it ended `done` switches the view to *Well* on the zoom's well when it has a picture, else the
+  first scanned well, and draws it: the picture is in memory, so it is shown at the next tick after the scan returns, a
+  second or two after the last frame (D42's writes are not waited for). During the scan the view stays on what the
+  operator chose (*Frames* first: the owner's #888 asked to see the frames as they come). Pressing *Live* switches to
+  *Frames*. The switch does not move the screen: the recipe's next screens are the turn to the scan objective
+  (`going`) and the 40× focus (`focus`), and the well stays on the right until the operator chooses *Frames* or presses
+  *Live*. A view opened later (a second tab, a reload) shows *Frames* and offers *Well*.
+- **D47. "At least 1000 px wide" is the picture's width.** The criterion of #927 reads as the picture sent: 2000 px
+  once the well is finished, 1000 px while it is imaged. On the screen the right half draws it about 545 px at
+  1280 × 800 and *Enlarge* about 718 px (30.11.1); the wheel zoom reaches one picture pixel a screen pixel.
+- **D48. After a STOP and a resume, or a restart.** The resumed map scan builds a new `WellMosaics`; the wells
+  recorded by the stopped run are its pictures from the start (their PNG read back, D42), and the wells it images are
+  built again. A view on a service restarted after the map has no builder: the session makes one from the document's
+  records alone (read once per document and per record's `made_utc`), so *Well* is offered there too. Each view forgets
+  its mosaic state with the document (`_forget_the_document`).
+- **D49. `/ui-check` photographs the mosaic.** One state more, `tool-well-mosaic` at 1280 × 800, on the server of the
+  scan states (not in dry run), after `tool-going-scan`: that state's STOP leaves the tool on `ended`; this one presses
+  *Try again* (the map's scan resumes, so the photograph covers D48), waits for *In focus: go on* and the right view
+  reading *Well* (bound `TOOL_SCAN_TIMEOUT_S`), and takes the photograph. `summary.txt` says the image's title, the
+  width of the picture sent, the select's options, and, after a click at the picture's centre, the title (a field at
+  full resolution) and, after *Back to the well*, the title again; then the tool's STOP.
+
+#### 30.11.3 Interface
+
+```python
+# smc/plugins/api.py (additive)
+@dataclass(frozen=True, slots=True)
+class ShownFrame:
+    plugin: str
+    image: npt.NDArray[Any]
+    xy_um: tuple[float, float] | None
+    label: str
+    taken_utc: datetime
+    # the frame's file, relative to the run folder, POSIX; "" when not given (D38)
+    file: str = ""
+
+
+class RunContext:
+    def show_frame(
+        self,
+        image: npt.NDArray[Any],
+        *,
+        xy_um: tuple[float, float] | None = None,
+        label: str = "",
+        file: str = "",
+    ) -> None: ...
+```
+
+```python
+# smc/recipes/shape.py (additive)
+class Run:
+    ...
+    # a scan that builds the wells' mosaics as it goes (D37)
+    mosaic: bool = False
+```
+
+```python
+# smc/run/document.py (additive); both models frozen, extra="forbid"
+class MosaicField(BaseModel):
+    name: str
+    x_um: float
+    y_um: float
+    # "" when the scan did not say
+    file: str
+
+
+class WellMosaicRecord(BaseModel):
+    well: str
+    objective: str | None
+    # scan/<token>/mosaic/<well>.png, relative, POSIX
+    file: str
+    # the Canvas: pixel (c, r) is centred at x_min + (c + 0.5) s, y_max - (r + 0.5) s
+    x_min_um: float
+    y_max_um: float
+    um_per_px: float
+    width_px: int
+    height_px: int
+    reduction: int
+    # the camera's matrix and the frame's (height, width)
+    matrix_um_per_px: tuple[tuple[float, float], tuple[float, float]]
+    image_shape_px: tuple[int, int]
+    # in the order they were placed
+    fields: tuple[MosaicField, ...]
+    # the plan's fields of the well that are not on it
+    missing: tuple[str, ...]
+    made_utc: AwareDatetime
+
+
+class RunDocument(BaseModel):
+    ...
+    # left out of the dump when empty
+    mosaics: tuple[WellMosaicRecord, ...] = ()
+
+
+# the well's record replaced, on a fresh read
+def write_mosaic(path: Path, record: WellMosaicRecord) -> RunDocument: ...
+```
+
+```python
+# smc/ui/well_mosaic.py (new); numpy, Pillow, smc.data.draw, smc.plugins, smc.run; no Panel
+MOSAIC_MAX_PX: Final = 2000
+MISSING_COLOUR: Final = "#ff4040"
+
+
+@dataclass(frozen=True, slots=True)
+class WellPicture:
+    well: str
+    # the canvas, unflipped (Canvas's rule)
+    grey: npt.NDArray[np.uint8]
+    canvas: Canvas
+    placed: int
+    planned: int
+    # the plan's positions of the fields not on it; empty while the well is imaged
+    missing: tuple[MosaicField, ...]
+    imaging: bool
+    # the camera's, for the missing fields' footprints
+    matrix_um_per_px: Matrix2
+    image_shape_px: tuple[int, int]
+
+
+class WellMosaics:
+    # a new number for each object (D46)
+    run_id: int
+
+    def __init__(
+        self, run_dir: Path, plan: ScanPlanResult, *, max_px: int = MOSAIC_MAX_PX
+    ) -> None: ...
+
+    @classmethod
+    def from_records(
+        cls, run_dir: Path, records: Sequence[WellMosaicRecord]
+    ) -> WellMosaics: ...
+
+    # a resume's recorded wells (D48)
+    def seed(self, records: Sequence[WellMosaicRecord]) -> None: ...
+
+    # the on_frame listener, on the scan's thread
+    def put(self, shown: ShownFrame) -> None: ...
+
+    # the scan's order, recorded wells first
+    def wells(self) -> tuple[str, ...]: ...
+
+    def imaging(self) -> str | None: ...
+
+    def ended(self) -> Literal["running", "done", "stopped", "failed"]: ...
+
+    # a copy taken under the lock
+    def picture(self, well: str) -> WellPicture | None: ...
+
+    # the last placed field whose frame holds the point (D43)
+    def field_at(self, well: str, x_um: float, y_um: float) -> MosaicField | None: ...
+
+    # writes (D42); returns the sentences of what could not be written
+    def finish(
+        self, ended: Literal["done", "stopped", "failed"], doc_path: Path
+    ) -> tuple[str, ...]: ...
+
+
+# a click's data point on the drawn picture -> the stage point (D43)
+def picture_point(
+    canvas: Canvas, flips: MapFlips, x: float, y: float
+) -> tuple[float, float]: ...
+
+
+# the picture as drawn: the grey flipped as the maps are (D39)
+def drawn_grey(picture: WellPicture, flips: MapFlips) -> npt.NDArray[np.uint8]: ...
+
+
+# the red boxes of D41, in the drawn picture's pixels
+def missing_boxes(picture: WellPicture, flips: MapFlips) -> tuple[Box, ...]: ...
+```
+
+```python
+# smc/ui/image_view.py (additive)
+class ImageView:
+    # a click's data x, y (D43)
+    def on_tap(self, callback: Callable[[float, float], None]) -> None: ...
+```
+
+`StandSession` (and `PlatePage`, which forwards it): `mosaics() -> WellMosaics | None` (the builder of the run in hand,
+else one from the document's records, else `None`). `ToolView`: `right_view` (the radio), `mosaic_well` (the select),
+`mosaic_back` (the button), `on_mosaic_tap(x, y)`; the constants `RIGHT_VIEWS`, `MOSAIC_TITLE`; its public methods are
+otherwise unchanged.
+
+#### 30.11.4 Tests
+
+- `tests/unit/test_well_mosaic.py`: frames handed in order make one picture a well, the first frame of the next well
+  finishes the last (8 bits kept, the float canvas dropped); a dropped frame (a label not in the plan, a wrong shape, a
+  3-D array) is counted and its field missing; the missing fields of a finished well, none while it is imaged; `field_at`
+  takes the last placed of two overlapping fields and `None` off every field; `picture_point` round-trips a stage point
+  under the four `MapFlips`; `finish("done")` writes every well and its record, `finish("stopped")` the finished wells
+  only, a PNG that cannot be written is a sentence and the others are written; `from_records` and `seed` give the
+  recorded wells back from their PNGs; a listener that raises inside `put` is dropped by `_FrameListeners` and the scan
+  goes on.
+- `tests/unit/test_run_document.py`: `mosaics` left out of the dump when empty; `write_mosaic` replaces one well's record
+  and keeps the stages and the timeline; `write_stage` keeps `mosaics`.
+- `tests/unit/test_tool_page.py`: the radio and the select on `focus` and `going` only when a mosaic exists; *Well*
+  draws the picture with its red boxes; the switch at the map's end once per run, the zoom's well first; *Live* switches
+  to *Frames*; a click opens the field at `STILL_MAX_SIDE_PX` and *Back to the well* draws the well again; a click off
+  every field and an unreadable file change no picture; the state forgotten with the document.
+- `tests/test_well_mosaic_demo.py` (`demo-sample`, camera turned 30° and mirrored, plate turned 1.2°): the recipe's
+  map scan through the session builds the well's picture, and each isolated simulated cell is within 2 canvas pixels of
+  its true position (the measurement of 30.11.1, as a test); the record and the PNG are written, the PNG's pixels
+  equal to the picture's. A field that fails cannot be made on a served stand: the unit tests take it.
+- `tests/test_tool_demo.py`: after the map's scan the tool shows *Well*; after a STOP in the map's scan and *Try
+  again*, the first well's picture is whole and the record count is the wells'.
+- `tests/test_dev_ui_snap.py`: the new state's plan and facts.
+
+#### 30.11.5 Docs and failure modes
+
+`docs/ui/tool.md`: the well on the right half (*Frames* / *Well*, the select, a click, *Back to the well*, the red
+boxes), and the line "Not in this version: stitched wells" goes. `.claude/skills/ui-check/SKILL.md`: the new state.
+Failure modes: FM-38 (the record written on a fresh read), FM-50 (no path in a title), FM-74 and FM-75 (a canvas's
+numbers bounded before they are integers: `canvas_of`, `place_frame`), FM-98 (a listener's failure logged by its text),
+FM-107 (an older smc refuses `mosaics`), FM-136 (the canvas cut to the well, never to the frames), FM-145 (the tick
+draws a well only when its count changed), FM-151 (per view: the view chosen, the well chosen, the switch done), FM-24
+(the PNG written atomically, the frame read with the retry on `PermissionError`).
+
+#### 30.11.6 What this does not do
+
+- No mosaic of the 40× scan, of the bench's scans or of a dry run (a dry run takes no frame); no zoomable pyramid.
+- No turn of the canvas by the plate's angle (D39); no seam blending: a later frame covers an earlier.
+- No mosaic on the `plate`, `ended` and `done` screens (§30.8 D13): the right half is shown on `focus` and `going` only.
