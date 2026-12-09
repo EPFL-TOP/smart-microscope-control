@@ -9,7 +9,7 @@
   (2026-11-10); §11.12 for #221 (2026-11-14), §11.12.8 for #508 (2026-11-16);
   §12.13 for #539 (2026-11-18); §14 for #628 (2026-12-02); §15 for #776
   (2026-12-04); §16 for #838 (2026-12-08), §16.7 for #877 (2026-12-09);
-  §12.14 for #925 (2026-12-09).
+  §12.14 for #925 (2026-12-09); §16.8 for #908 (2026-12-09).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1, this document is the contract between issues that are
   built in parallel. Names, module paths and signatures below are fixed; an
@@ -6633,3 +6633,54 @@ so.
 
 **Open, not here.** A lowering the drive ignores (Z reads the height it started from) needs a
 tolerance for the lowered height before it can be refused: a decision of its own (§15).
+
+### 16.8 Follow-ups of #907 (#908)
+
+Found by the design review of #907 and measured on 2026-12-09 on `test_mm_channels.ti2_core()` with
+`safety.time` replaced by a `FakeClock`: with `z_landing_wait_s = 0.5`, a STOP of the drive or a
+`Microscope.stop()` pressed inside the read again that found the drive on target returned `100.0`
+as if nothing had been pressed; with `0.05`, a STOP pressed inside a read again that blocked past
+the end of the wait, the drive still 8 µm off, returned `108.0`; an end read 8 µm off followed by
+reads again of `nan` was waited for to the end (51 polls), returned `nan` and gave the autofocus
+relock `z_um=nan`; and `Executor.moving()` read `()` during the move's first end read, so a caller
+that saw it, then blocked on the lock, was refused with `MotionInProgressError` once the wait began.
+None of it is reached with the Ti2-E's shipped profile, which sets no `z_landing_wait_s`.
+
+**D17. A halt or a stop is checked once the wait has ended, whatever ended it** (amends D4 and
+§16.7 D12). In `Executor._landed`, after the wait (a read on target, the wait run out, a read again
+that failed, a read again that was no number, D18), a halt since the action was called raises
+`MicroscopeHaltedError` and a stop of the drive since then raises D4's `MotionStoppedError`, `<d>`
+being the distance of the last read kept. The check comes before any line is logged: a move that
+ends stopped or halted writes neither the INFO of a late landing nor D3's WARNING. It runs only
+when a wait ran; a move read once is checked as §13 says, before its readback.
+- The read that blocks is the one during which the operator presses STOP, and the loop's own
+  check ran before it: the move returned and a scan sent its next step (FM-64). D12's check after
+  a read that failed becomes this one.
+
+**D18. A read again that is no number ends the wait, as a read that fails does** (amends D2's "the
+return is the last read" and §16.7 D12, as §16.7 D10 did for the settle). A read again whose
+position has a coordinate that is not finite (a NaN, an infinity) is never kept: the wait ends, and
+the read returned, which the relock is given (§3.4), is the last one kept, the end read or a later
+read again. The last or only segment: D3's WARNING, with the tail `, and a read again <t:.2f> s
+later read no number (<v> µm)` in the place of `, and still <w:g> s later` (`<v>` the position
+read, written by `_coords`; `<t>` as in D12). An intermediate segment: WARNING `` `<log>`: <motion>:
+a read again of its end <t:.2f> s later read no number (<v> µm) ``, then §11.12 D5's refusal as
+today, on the read returned. A first end read that is no number is the move's own and is unchanged:
+it lies off its target (D1), so where a wait is set it is read again, and a read again that is a
+number replaces it; with no wait, or when the first read again is no number either, it is
+returned, with D3's WARNING.
+- Not chosen: *reading on past a read that is no number*: the reads that only inform follow one
+  rule, the settle's (D10) and the failed read's (D12).
+
+**D19. A move whose landing has a wait is waited for until the wait has ended** (amends §16.7 D13
+and §13's *Idle*). For a step whose `Landing` has a `wait_s`, the lock holder's `waiting_for`
+stays the motion's from the command, through the drive reading idle and the end read, to the end of
+the wait: `_move` no longer clears it at the idle read for such a step, and `_landed` restores the
+value from before the command (`_move`'s `previous`, passed to it) when the end read lies on target,
+in the wait's `finally`, and in every case before a line is logged (FM-62). There is then no moment
+between the idle read and the wait when `moving()` reads `()` and a caller that saw it is refused
+at its next poll of the lock. A step with no landing, or a landing with no wait (the Ti2-E's
+shipped profile, every XY move), is unchanged: from the idle read on the holder is an ordinary one,
+and a caller that saw the stage idle waits for the lock (#68).
+- Not chosen: *stating the gap* in `_move`'s docstring and in §13: a caller would still be refused
+  for a motion it had seen end. "The move is waited for until its end is known" is one rule.
