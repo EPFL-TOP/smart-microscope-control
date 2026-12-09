@@ -910,6 +910,9 @@ def _probe(
         ("status", "state"),
         ("status", "is_on"),
         ("light_lacks", "is_on"),
+        # No device call of its own (``can_engage()`` is a constant, m4 §11.9): the
+        # lookup of the capability is the read that must be registered.
+        ("autofocus_engage_lacks", "get"),
         ("objective_labels", "labels"),
         ("capture_centre", "position_um"),
         ("capture_wall", "position_um"),
@@ -936,6 +939,7 @@ def test_every_read_of_the_page_registers_itself(
     call: dict[str, Callable[[], object]] = {
         "status": page.status,
         "light_lacks": page.light_lacks,
+        "autofocus_engage_lacks": page.autofocus_engage_lacks,
         "objective_labels": page.objective_labels,
         "capture_centre": lambda: page.capture_centre("A1"),
         "capture_wall": lambda: page.capture_wall("A1", "left"),
@@ -945,6 +949,7 @@ def test_every_read_of_the_page_registers_itself(
         "state": microscope,
         "stop": microscope,
         "is_on": Light("LED", None),
+        "get": microscope,
         "labels": microscope.require(ObjectiveTurret),
         "position_um": microscope.require(XYStage),
     }
