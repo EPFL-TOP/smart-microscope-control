@@ -428,6 +428,14 @@ class SafetySection(_Section):
                 "band is farther from the sample is seen at the stand, never "
                 "guessed (#98)"
             )
+        # After the direction, which a stand with neither is told first. A band
+        # checks the step of a turn that lowered Z (m2 §16.7 D16), and with no
+        # height no turn lowers it: the table would be accepted and never used.
+        if self.turn_z_step_um and self.turret_turn_z_um is None:
+            raise ValueError(
+                "turn_z_step_um needs [safety] turret_turn_z_um: a band checks the "
+                "step of a turn that lowered Z, and with no height no turn lowers it"
+            )
         return self
 
     def turn_z_step(self, from_label: str, to_label: str, step_um: float) -> TurnZStep:

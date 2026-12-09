@@ -27,8 +27,9 @@ from smc.hardware.safety import MAX_Z_LANDING_WAIT_S
 
 REPO = Path(__file__).resolve().parents[2]
 TEN, FORTY, FOUR = "2-Plan Fluor 10x", "3-Plan Apo LmbdD0.25 40x", "1-Plan Fluor 4x"
-DECREASING = {"z_away_from_sample": "decreasing"}
-INCREASING = {"z_away_from_sample": "increasing"}
+#: A table of bands needs a direction and a height (m2 §16 D7, §16.7 D16).
+DECREASING = {"z_away_from_sample": "decreasing", "turret_turn_z_um": 3700.0}
+INCREASING = {"z_away_from_sample": "increasing", "turret_turn_z_um": 3700.0}
 BAND = {TEN: {FORTY: [-47.6, -47.3]}}
 
 
@@ -104,7 +105,8 @@ def test_turn_z_step_um_loads_from_nested_tables() -> None:
 def test_turn_z_step_um_loads_from_a_toml_file(tmp_path: Path) -> None:
     path = tmp_path / "bands.toml"
     path.write_text(
-        '[microscope]\nname = "bands"\n\n[safety]\nz_away_from_sample = "decreasing"\n\n'
+        '[microscope]\nname = "bands"\n\n[safety]\nz_away_from_sample = "decreasing"\n'
+        "turret_turn_z_um = 3700.0\n\n"
         f'[safety.turn_z_step_um."{TEN}"]\n"{FORTY}" = [-47.6, -47.3]\n',
         encoding="utf-8",
     )
@@ -204,6 +206,24 @@ def test_turn_z_step_um_needs_z_away_from_sample() -> None:
         "turn_z_step_um needs [safety] z_away_from_sample: which edge of a band is "
         "farther from the sample is seen at the stand, never guessed (#98)"
     ) in _refusal(turn_z_step_um=BAND)
+
+
+def test_turn_z_step_um_needs_turret_turn_z_um() -> None:
+    # A band checks the step of a turn that lowered Z; with no height no turn lowers
+    # it, and the table was accepted and never used (m2 §16.7 D16, #877).
+    refusal = _refusal(z_away_from_sample="decreasing", turn_z_step_um=BAND)
+    assert (
+        "turn_z_step_um needs [safety] turret_turn_z_um: a band checks the step of a "
+        "turn that lowered Z, and with no height no turn lowers it"
+    ) in refusal
+
+
+def test_turn_z_step_um_without_a_direction_names_the_direction_first() -> None:
+    # Neither key: the direction's message, the first thing to add; the height's
+    # comes once it is there.
+    refusal = _refusal(turn_z_step_um=BAND)
+    assert "turn_z_step_um needs [safety] z_away_from_sample" in refusal
+    assert "turret_turn_z_um" not in refusal
 
 
 # --- turn_z_step ---------------------------------------------------------------------
