@@ -4132,6 +4132,10 @@ class PlatePageView:
             # The controller's loaded preset, by identity: another tab's load changes
             # the next step and the note without changing anything above (FM-151).
             page.preset,
+            # The operator's tool starts the next plate in another run document (#858): a
+            # bench open beside it draws the new document's checklist and header, not the
+            # last plate's, with no reload. Nothing above changes for a plate the same size.
+            page.run_doc,
         )
 
     def _note_the_end_of_the_counting_scan_this_redraw_draws(self) -> None:
@@ -4163,6 +4167,8 @@ class PlatePageView:
         self._kept_map = self.page.kept_focus_map()
         self._blocked = dict(view.blocked)
         self._problems_view = view.problems
+        # The document the checklist below is of, which a new plate changes (#858).
+        self.run_document_text.object = f"Run document  {self.page.run_doc}"
         labels = list(view.labels)
         self.label_select.options = labels
         if self.label_select.value not in labels:
