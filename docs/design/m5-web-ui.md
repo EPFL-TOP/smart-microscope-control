@@ -12183,3 +12183,52 @@ nineteen states. Failure modes: FM-145 (the tick: `well_under` once, the marks o
 view: the frame seen, the marks drawn, the well framed), FM-171 and FM-174 (each figure one root, the image's
 classes changed under the lock, nothing re-parented), FM-140 (no marks past `MAP_FIELDS_UP_TO`), FM-146 and
 FM-169 (the image's STOP is `page.stop()`, a tab closed ends nothing).
+
+### 30.9 After the first build: the two halves as photographed, the dry run's end, the zoom's first fields (#911)
+
+Written by the `/feature` session of #911 (planned and built in one session, so the owner reads it as a design change
+and approves it with the PR). After #888 and #859 the photographs of the tool showed what the first sizes did not
+foresee, and the owner's walk of 2026-12-09 is the next measure. This section amends D14's sizes and D18's rule and
+fixes the follow-ups; nothing else of §30.8 changes.
+
+- **D23. `PlateMap(whole_plate=True)`.** One more keyword, additive: `False` leaves the *Whole plate* button out of
+  `panel()`'s root (and the row that held it, when no toolbar is given either). The bench and the notebook pass nothing
+  and keep one on each map. The button's handler stays on the object; whoever builds the layout owns the button it
+  draws.
+- **D24. The whole plate and the zoom side by side, one *Whole plate*.** On `focus` and `going` the left half holds the
+  words and the button, then one *Whole plate* button, then the two maps in a row, each half of the left half wide and
+  `PLATE_MAP_PX = WELL_MAP_PX = 270` high (D14's 240 and 300, one above the other, ended 15 px below an 800 px window
+  and 195 px below the stand's 620 px one: measured in `tool-focus`, #859). The button is the tool's own
+  (`ToolView.whole_plate_button`, `on_whole_plate`) and frames both maps on the whole plate (the zoom shows the whole
+  plate, as `docs/ui/tool.md` says, and the overview's wheel zoom is undone); the zoom goes back to its well when the
+  stage or the scan changes wells. The plate screen keeps its large map's own *Whole plate*: a screen draws one. The left
+  column's height above the maps is `LEFT_ABOVE_MAPS_PX = 245` at the stand's window width (238 measured, one more line
+  of the question allowed), and a test pins `LEFT_ABOVE_MAPS_PX + 270` under the window's 620.
+- **D25. The zoom from the scan's first field.** During a scan that is not a dry run, once it has reported a field
+  (`done >= 1`), the zoom frames the well of **the last field reported** (`plate_page.progress_field`, the plan's
+  numbering, `well_under` of its centre), not the stage's read, which `status()` serves from the last stored read and
+  is one or two ticks old. Before the first report, in a dry run (it reports no frame), for a plan whose fields are not
+  drawn (FM-140) and in every other step it frames the stage's well as D18 says. The cross and its label stay the
+  stage's read. A resumed scan's `done` counts the checkpoint's fields (D17), so its first zoom is the checkpoint's
+  last well. **Measured (#911):** the reading of the zoom's ranges that `/ui-check` could not explain (the zoom on `C5`
+  when the scan was in `B3`) was traced over four runs of the scan states, with a log at every tick of `framed_well`
+  and the stage's read. In each the zoom sat on a well the stage crossed on its way (`E7` three times, `C5` once) until
+  the tick that first reported ten fields, which frames `B3` in the same tick that draws the note: a probe that reads
+  BokehJS's ranges just after the note can see the previous framing. The browser itself showed that previous framing in
+  none of the four runs (all four read `B3`'s ranges), so the misread is not reproduced; the lag on the server is,
+  four times in four. D25 removes the lag, and the probe rests `TOOL_SHORT_SETTLE_MS` before it reads.
+- **D26. The dry run's done screen** is a finished screen: its sentence (the recipe's own words) ends with a full stop,
+  and the button is the real done screen's, *Start a new plate* (#909's). A test pins both.
+- **D27. `/ui-check`.** The browser's warnings are counted by kind (a warning's first line, its numbers folded to `N`,
+  cut at 100 characters) and the summary names the eight most frequent with their counts and the number of kinds left
+  out; the total counts them all. One state more, at 1280 x 620: `tool-focus-short` (the dry-run server, after
+  `tool-focus`, the viewport put back after it): twenty-five states in all. The going screen at 620 is **read**, not
+  photographed (the map's scan lasts about seven seconds on the demo and cannot be photographed twice):
+  `tool-going-scan` reads every part's box at 1280 x 620 before the tool's STOP. The *Whole plate* button, *Enlarge*
+  and the figures drawn are parts of the focus and going states, and the summary says how many *Whole plate* buttons
+  the screen draws; the dry run's end also reads *Start a new plate*.
+- **D28. The sizes.** `FRAME_BELOW_PX = 150`: the frame's box is `calc(100vh - 150px)` high, the chrome above and below
+  it being 128 px measured (the header row and the *Enlarge* bar 82, the Z row 46) and one more line of the strip being
+  allowed for. They are the numbers of this build's photographs (no owner's note of the header's height exists); the
+  owner's walk may change them, and `FRAME_BELOW_PX`, `PLATE_MAP_PX`, `WELL_MAP_PX` and `LEFT_ABOVE_MAPS_PX` are the
+  constants to change.
