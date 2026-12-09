@@ -77,6 +77,78 @@ def test_a_folder_that_only_looks_like_a_plate_folder_is_a_runs_folder(
     )
 
 
+def test_the_tenth_plate_of_a_day_is_still_a_plate_folder_and_the_next_stays_beside_it(
+    tmp_path: Path,
+) -> None:
+    # Two digits: a pattern that took one would nest the eleventh plate in the tenth's folder.
+    runs = tmp_path / "runs"
+    (runs / "plate-2026-12-09-10").mkdir(parents=True)
+    assert next_run_doc(runs / "plate-2026-12-09-10" / "run.json", DAY) == (
+        runs / "plate-2026-12-09-1" / "run.json"
+    )
+    for number in range(1, 10):
+        (runs / f"plate-2026-12-09-{number}").mkdir()
+    assert next_run_doc(runs / "plate-2026-12-09-10" / "run.json", DAY) == (
+        runs / "plate-2026-12-09-11" / "run.json"
+    )
+
+
+@pytest.mark.parametrize("name", ["Plate-2026-12-09-2", "PLATE-2026-12-09-2"])
+def test_a_plate_folder_typed_in_another_case_is_still_a_plate_folder(
+    tmp_path: Path, name: str
+) -> None:
+    # NTFS and APFS fold case, and a ``--run-doc`` is typed by hand (FM-24): the folder is the one
+    # this module made, so the next plate goes beside it and never inside it. A text check, so it
+    # holds on a volume that does not fold case too.
+    assert PLATE_FOLDER.fullmatch(name) is not None
+    runs = tmp_path / "runs"
+    (runs / name).mkdir(parents=True)
+    assert next_run_doc(runs / name / "run.json", DAY) == (
+        runs / "plate-2026-12-09-1" / "run.json"
+    )
+
+
+def test_next_run_doc_keeps_a_symbolic_link_in_the_runs_folder_unresolved(
+    tmp_path: Path,
+) -> None:
+    # FM-24: a mapped drive or a link is the operator's spelling; resolving it would write the
+    # plates' paths into the run document under the target's name.
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links need a privilege on this platform")
+    assert next_run_doc(link / "run.json", DAY) == (
+        link / "plate-2026-12-09-1" / "run.json"
+    )
+
+
+def test_a_runs_folder_that_cannot_be_looked_into_is_told_with_the_systems_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A share that dropped or a folder the service's account may not search: ``Path.exists``
+    # re-raises these on Python 3.10 to 3.13. The folder is named once, as typed, and the
+    # error's own spelling of the path (the repr that doubles every backslash, FM-288) is not.
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    refused = PermissionError(13, "Access is denied", r"C:\smc\runs\plate-2026-12-09-1")
+
+    def exists(self: Path, *args: object, **kwargs: object) -> bool:
+        raise refused
+
+    monkeypatch.setattr(Path, "exists", exists)
+    with pytest.raises(RuntimeError, match="could not look into the folder") as error:
+        next_run_doc(runs / "run.json", DAY)
+
+    text = str(error.value)
+    assert str(runs) in text
+    assert "Access is denied" in text
+    assert "C:\\\\smc" not in text
+    assert error.value.__cause__ is refused
+
+
 def test_next_run_doc_skips_a_file_named_like_the_folder(tmp_path: Path) -> None:
     runs = tmp_path / "runs"
     runs.mkdir()

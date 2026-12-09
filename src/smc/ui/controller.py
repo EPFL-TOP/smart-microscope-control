@@ -1886,8 +1886,10 @@ class PlatePage:
 
         Raises:
             RuntimeError: As ``StandSession.new_run`` (an activity goes, the page is closed, the
-                folder could not be made).
-            ValueError: The path ``next_run_doc`` named exists (a press that raced another).
+                folder could not be made), or the runs folder could not be looked into
+                (``next_run_doc``): each with the folder and the system's reason.
+            ValueError: The path ``next_run_doc`` named exists, or its folder holds files (a
+                press that raced another).
         """
         self._session.refuse_if_busy()
         path = next_run_doc(self._session.run_doc_as_given, _today())

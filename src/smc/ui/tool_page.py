@@ -718,7 +718,8 @@ class ToolView:
         the old one's, the question a picture was of, the scan's marks and the well the zoom
         followed would all draw the last plate on the next one. The view's own widgets and the
         screen it shows are redrawn from the new document by the refresh that follows, and
-        every tab does it at its own tick (FM-151).
+        every tab does it at its own tick (FM-151). ``_unreadable`` is not here: that refresh
+        writes it, from the new document, whichever way it reads.
         """
         self._run_doc = self.page.run_doc
         self._press = None
@@ -731,7 +732,6 @@ class ToolView:
         self._imaged_fields = ()
         self._zoom_well = None
         self._zoom_framed = None
-        self._unreadable = ""
 
     def refresh(self) -> None:
         """Read the run document again: the timeline, and the view the maps are drawn from."""

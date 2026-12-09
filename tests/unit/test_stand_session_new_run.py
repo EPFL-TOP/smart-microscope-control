@@ -232,12 +232,148 @@ def test_new_run_with_a_missing_runs_folder_is_a_refusal_and_creates_no_tree(
     held = session()
     missing = tmp_path / "typed-wrong" / "plate-2026-12-09-1"
 
-    with pytest.raises(RuntimeError, match="could not make the folder") as error:
+    with pytest.raises(RuntimeError, match="could not make or look into") as error:
         held.new_run(missing / "run.json")
 
     assert str(missing) in str(error.value)
     assert not (tmp_path / "typed-wrong").exists()
     assert held.run_doc_as_given == run_doc
+
+
+def test_new_run_says_the_systems_reason_and_names_the_folder_once_as_typed(
+    session: Callable[[], StandSession],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # FM-288: ``str`` of an OSError spells its file name with ``repr``, every backslash doubled,
+    # and not as the operator typed it; the line says the folder once and the system's reason.
+    held = session()
+    new = _next(run_doc)
+
+    def refused(self: Path, *args: object, **kwargs: object) -> None:
+        raise PermissionError(13, "Access is denied", r"C:\smc\runs\plate-2026-12-09-1")
+
+    monkeypatch.setattr(Path, "mkdir", refused)
+    with pytest.raises(RuntimeError) as error:
+        held.new_run(new)
+
+    text = str(error.value)
+    assert str(new.parent) in text
+    assert "Access is denied" in text
+    assert "C:\\\\smc" not in text
+    assert held.run_doc_as_given == run_doc
+
+
+def test_new_run_whose_folder_cannot_be_looked_at_is_a_refusal_not_a_defect(
+    session: Callable[[], StandSession],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ``Path.exists`` re-raises what a dropped share or a refused search answers (Python 3.10 to
+    # 3.13): the tool shows the refusal's line, not "that action failed on the page" (FM-98).
+    held = session()
+    new = _next(run_doc)
+
+    def exists(self: Path, *args: object, **kwargs: object) -> bool:
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "exists", exists)
+    with pytest.raises(RuntimeError, match="could not make or look into") as error:
+        held.new_run(new)
+
+    assert "Permission denied" in str(error.value)
+    assert held.run_doc_as_given == run_doc
+
+
+def test_new_run_accepts_an_empty_folder_a_lost_race_left_behind(
+    session: Callable[[], StandSession], run_doc: Path
+) -> None:
+    held = session()
+    new = _next(run_doc)
+    new.parent.mkdir()
+
+    held.new_run(new)
+
+    assert held.run_doc_as_given == new
+
+
+def test_new_run_refuses_a_folder_that_holds_anything_and_makes_no_switch(
+    session: Callable[[], StandSession], run_doc: Path
+) -> None:
+    # A sync client restoring another plate's frames, a second PC on the share: the folder
+    # exists with no run.json in it, and the scan's frames would land beside theirs.
+    held = session()
+    new = _next(run_doc)
+    new.parent.mkdir()
+    (new.parent / "B2_0001.tif").write_bytes(b"another plate's frame")
+
+    with pytest.raises(ValueError, match="holds files already"):
+        held.new_run(new)
+
+    assert held.run_doc_as_given == run_doc
+    assert [path.name for path in new.parent.iterdir()] == ["B2_0001.tif"]
+
+
+def test_new_run_asks_again_under_the_lock_when_an_activity_starts_while_the_folder_is_made(
+    session: Callable[[], StandSession],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Another tab presses Run between the busy check and the switch (the window holds a stat and
+    # a mkdir, long on a share): the document must not change under the activity, whose records
+    # are written to ``self._run_doc`` as they come (FM-238, FM-70).
+    held = session()
+    new = _next(run_doc)
+    original = Path.mkdir
+    fired: list[Path] = []
+
+    def mkdir(self: Path, *args: Any, **kwargs: Any) -> None:
+        original(self, *args, **kwargs)
+        if self == new.parent and not fired:
+            fired.append(self)
+            held.run("slow", [])
+            assert _Stub.started.wait(WAIT_S)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    with pytest.raises(RuntimeError, match=r"^slow is running$"):
+        held.new_run(new)
+
+    assert held.run_doc_as_given == run_doc
+
+
+def test_new_run_asks_again_under_the_lock_when_the_page_closes_while_the_folder_is_made(
+    session: Callable[[], StandSession],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    held = session()
+    new = _next(run_doc)
+    original = Path.mkdir
+
+    def mkdir(self: Path, *args: Any, **kwargs: Any) -> None:
+        original(self, *args, **kwargs)
+        if self == new.parent:
+            held._closed = True
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    with pytest.raises(RuntimeError, match=r"^the page is closed$"):
+        held.new_run(new)
+
+    assert held.run_doc_as_given == run_doc
+
+
+def test_a_report_still_in_the_queue_is_not_the_new_plates_progress(
+    session: Callable[[], StandSession], run_doc: Path
+) -> None:
+    # The operator can press before any tick has read the last report: the queue, not only the
+    # status, is the last plate's (``_ended`` in the other tests reads the status, which drains it).
+    held = session()
+    held.run("quick", [])
+    assert held.join(WAIT_S)
+
+    held.new_run(_next(run_doc))
+
+    assert held.status().progress is None
 
 
 def _a_plate_s_worth_of_status(held: StandSession) -> None:

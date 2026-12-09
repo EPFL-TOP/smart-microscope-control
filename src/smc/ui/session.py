@@ -4589,7 +4589,10 @@ class StandSession:
         made one level deep, never a tree (a runs folder that does not exist is a mistake that
         ``--run-doc`` refuses too), and the switch itself is one critical section that asks
         again whether the page is closed and whether an activity began meanwhile. An empty folder
-        left by a press that lost that race is skipped by the next ``next_run_doc``.
+        left by a press that lost that race is skipped by the next ``next_run_doc``, and one
+        that is accepted here is empty: a folder that holds anything (a sync client restoring
+        another plate's files, a second PC on the share) is not a new plate's, whatever it is
+        called, and the frames of two plates never share one.
 
         What is cleared is what described the last document's activities: the progress, the
         clock, the reports, the attempts, the chain, the outcome, the drive's text, the counting
@@ -4600,22 +4603,30 @@ class StandSession:
 
         Raises:
             RuntimeError: An activity goes (``<name> is running``), the page is closed, or the
-                folder could not be made.
-            ValueError: ``run_doc`` exists (a file or a folder): a plate never starts in a
-                document that is there.
+                folder could not be looked into or made (the system's reason, ``strerror``,
+                after the plain path: ``str`` of the error would spell the path a second time
+                with every backslash doubled, FM-288).
+            ValueError: ``run_doc`` exists (a file or a folder), or its folder holds
+                something: a plate never starts in a document or a folder that is in use.
         """
         self.refuse_if_busy()
-        if run_doc.exists():
-            raise ValueError(
-                f"{run_doc} exists already: a new plate never starts in a run document "
-                "or a folder that is there"
-            )
         parent = run_doc.parent
         try:
+            if run_doc.exists():
+                raise ValueError(
+                    f"{run_doc} exists already: a new plate never starts in a run document "
+                    "or a folder that is there"
+                )
             parent.mkdir(exist_ok=True)
+            if any(parent.iterdir()):
+                raise ValueError(
+                    f"{parent} holds files already: a new plate never starts in a folder "
+                    "that is in use"
+                )
         except OSError as exc:
             raise RuntimeError(
-                f"could not make the folder {parent}: {_one_line(exc)}"
+                f"could not make or look into the folder {parent}: "
+                f"{exc.strerror or type(exc).__name__}"
             ) from exc
         with self._lock:
             if self._closed:

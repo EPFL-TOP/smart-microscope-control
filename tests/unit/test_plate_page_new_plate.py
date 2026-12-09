@@ -11,6 +11,7 @@ stub tool for the records a card names and one that waits. The day is fixed by r
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Iterator
 from datetime import date, datetime, timedelta, timezone
 from importlib.metadata import EntryPoint
@@ -31,6 +32,8 @@ from smc.ui.controller import MapCell, MapCells, PlatePage
 DAY = date(2026, 12, 9)
 T0 = datetime(2026, 12, 9, 9, 0, tzinfo=timezone.utc)
 WAIT_S = 10.0
+#: The page's own clock, taken before the autouse fixture replaces it with a fixed day.
+REAL_TODAY = controller._today
 
 
 class NoParams(PluginParams):
@@ -297,6 +300,27 @@ def test_two_new_plates_in_a_row_take_the_next_numbers_and_leave_the_first_docum
     # Neither new document was written: the recipe's own first stamp makes it.
     assert not one.exists()
     assert not two.exists()
+
+
+@pytest.mark.skipif(
+    not hasattr(time, "tzset"), reason="a process cannot change its zone on Windows"
+)
+def test_the_day_of_a_new_plate_is_the_pcs_local_date_and_not_utcs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A plate started at 00:30 in Lausanne is filed under that day, not under yesterday's UTC.
+    # Two zones 25 hours apart: at any instant one of them is on another date than UTC.
+    try:
+        for zone in ("UTC-14", "UTC+11"):
+            monkeypatch.setenv("TZ", zone)
+            time.tzset()
+            before = date.today()
+            found = REAL_TODAY()
+            after = date.today()
+            assert before <= found <= after, zone
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 def test_run_files_serve_the_new_folder_and_no_longer_the_last_plates(

@@ -2125,6 +2125,54 @@ def test_start_a_new_plate_runs_the_recipe_once_when_the_stand_is_held_and_not_h
     assert runs == [1]
 
 
+def test_the_question_posted_at_a_new_plate_counts_as_a_press_of_the_new_document(
+    recipe_page: PlatePage, fixed_day: date, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ``on_new_plate`` reads the new document before it posts the question: forgetting the
+    # last document also forgets the press count, so a post made first would leave no count and
+    # a refusal of the worker's (a click that stamps nothing) would never be told (FM-169).
+    page = recipe_page
+    connect(page)
+    finish(page)
+    view = shown(page)
+    # The press as a worker that refuses it ends: it counts, writes nothing, starts nothing.
+    monkeypatch.setattr(page, "run_recipe", lambda *args, **kwargs: None)
+
+    press_new_plate(view)
+
+    assert view._press == (0, page.activities_ended)
+
+
+def test_the_question_is_not_posted_while_an_activity_goes_or_on_a_document_that_cannot_be_read(
+    recipe_page: PlatePage, fixed_day: date, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = recipe_page
+    runs: list[int] = []
+    monkeypatch.setattr(page, "run_recipe", lambda *args, **kwargs: runs.append(1))
+    connect(page)
+    view = shown(page)
+    view._post_the_question()
+    assert runs == [1], (
+        "the fresh document of a held, running-nothing stand is posted to"
+    )
+
+    # An activity goes (another tab's): the recipe's click would be refused by the worker.
+    runs.clear()
+    page.run("slow", [])
+    assert Slow.started.wait(WAIT_S)
+    view._post_the_question()
+    assert runs == []
+    Slow.release.set()
+    assert page.join(WAIT_S)
+
+    # A document that is there and cannot be read reads as an empty one (FM-229): the recipe is
+    # not run on it, whatever its text says.
+    page.run_doc.write_text("{ this is not a run document", encoding="utf-8")
+    assert page.session.document()[1] is not None
+    view._post_the_question()
+    assert runs == []
+
+
 def test_a_stale_tab_pressing_start_a_new_plate_after_another_tab_did_makes_no_second_plate(
     recipe_page: PlatePage, tmp_path: Path, fixed_day: date
 ) -> None:
@@ -2246,11 +2294,13 @@ def test_a_view_forgets_the_last_plates_zoom_question_press_and_marks_when_the_d
     view._unreadable = "run document: held"
 
     page.new_plate()
-    view.tick()
+    # The refresh alone, not a tick: a tick redraws the screen and would put back some of what
+    # the view forgot (``_drawn``, the marks), so a reset that is gone could not be seen.
+    view.refresh()
 
     assert view._run_doc == page.run_doc != old
     assert view._press is None
-    assert view._drawn != ("old-step", "old-ask")
+    assert view._drawn is None
     assert view._focus_question is None
     assert view._focus_frame is None
     assert view._going_drew is False
