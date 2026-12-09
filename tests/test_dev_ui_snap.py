@@ -382,11 +382,18 @@ def test_the_allowed_stands_are_the_three_demos_and_nothing_else(snap) -> None:
     assert snap.ALLOWED_STANDS == ("demo-sample", "demo", "demo-zeiss")
 
 
-def _zeiss_like_copy(tmp_path: Path, *, config: str, drop: str | None = None) -> Path:
-    """A copy of ``demo-zeiss.toml`` in ``tmp_path/profiles`` with its ``config`` changed and, for ``drop`` (``[sample]``), one table left out; its own ``.cfg`` beside it."""
+def _zeiss_like_copy(
+    tmp_path: Path, *, config: str, drop: str | None = None, literal: bool = False
+) -> Path:
+    """A copy of ``demo-zeiss.toml`` in ``tmp_path/profiles`` with its ``config`` changed and, for ``drop`` (``[sample]``), one table left out; its own ``.cfg`` beside it.
+
+    ``literal`` writes the ``config`` as a TOML literal string, the way a Windows PC writes a path
+    with backslashes (a basic string would read them as escapes).
+    """
     text = (ROOT / "profiles" / "demo-zeiss.toml").read_text(encoding="utf-8")
     assert 'config = "demo-zeiss.cfg"' in text
-    text = text.replace('config = "demo-zeiss.cfg"', f'config = "{config}"')
+    quote = "'" if literal else '"'
+    text = text.replace('config = "demo-zeiss.cfg"', f"config = {quote}{config}{quote}")
     if drop is not None:
         start = text.index(f"\n{drop}\n")
         end = text.index("\n# What this stand suggests", start)
@@ -432,6 +439,37 @@ def test_the_guard_refuses_a_cfg_that_is_not_beside_the_profile(snap, tmp_path) 
     folder = _zeiss_like_copy(tmp_path, config="../elsewhere.cfg")
     with pytest.raises(snap.RefusedStandError, match="not a file beside the profile"):
         snap.stand_profile("demo-zeiss", profiles_dir=folder)
+
+
+def test_the_guards_refusals_name_the_config_as_typed_with_its_backslashes(
+    snap, tmp_path
+) -> None:
+    # FM-288: a path the operator wrote with backslashes (a TOML literal string, as a Windows PC
+    # writes it) is named as typed, not as a repr that doubles each of them.
+    def touch(folder: Path, typed: str) -> None:
+        # The loader wants the file: a name with a backslash on POSIX, a path under `folder`
+        # on Windows, so the parent is made either way.
+        target = folder / typed
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("", encoding="utf-8")
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    no_sample = _zeiss_like_copy(
+        tmp_path / "a", config=r"dir\x.cfg", drop="[sample]", literal=True
+    )
+    touch(no_sample, r"dir\x.cfg")
+    with pytest.raises(snap.RefusedStandError) as first:
+        snap.stand_profile("demo-zeiss", profiles_dir=no_sample)
+    assert r"configuration ('dir\x.cfg')" in str(first.value)
+    climbing = _zeiss_like_copy(
+        tmp_path / "b", config=r"../elsewhere\x.cfg", literal=True
+    )
+    touch(climbing, r"../elsewhere\x.cfg")
+    with pytest.raises(snap.RefusedStandError) as second:
+        snap.stand_profile("demo-zeiss", profiles_dir=climbing)
+    assert r"configuration ('../elsewhere\x.cfg')" in str(second.value)
+    assert "\\\\" not in str(first.value) + str(second.value)
 
 
 # --- the commands ----------------------------------------------------------
@@ -3432,6 +3470,7 @@ def test_the_demo_sample_stands_carry_the_96_well_plate_and_the_plain_demo_the_d
     second.mkdir()
     _serve_all(snap, monkeypatch, second, stand="demo")
     assert [s.images_sample for s in made] == [False, False]
+    assert [s.sample for s in made] == [snap.DEMO_SAMPLE] * 2
 
 
 def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
@@ -4041,6 +4080,13 @@ def test_the_going_scan_says_the_words_of_an_ended_screen_at_once_and_does_not_w
         in words
     )
     assert "240 s" not in words
+    # The header's strip is the stand's line, not the recipe's words; the panes after it are
+    # joined by ` | `, the lines of each by ` / `.
+    assert "strip" not in words
+    assert words.endswith(
+        "map's scan: This step did not finish. | "
+        "The focus map at Fluar 10x/0.50 / autofocus engage: AutofocusUnsupportedError"
+    )
     assert page.waits == []
     assert clock.now == 0.0
 

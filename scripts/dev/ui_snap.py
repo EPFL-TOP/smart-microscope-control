@@ -637,14 +637,14 @@ def _refuse_unless_the_fake_stand(profile: Any, path: Path) -> None:
     config = profile.micromanager.config
     if profile.fake_mtb is None or profile.sample is None:
         raise RefusedStandError(
-            f"{path.name} names a Micro-Manager configuration ({config!r}); only the "
+            f"{path.name} names a Micro-Manager configuration ('{config}'); only the "
             'simulator\'s (config = "") or a fake Zeiss stand ([fake_mtb] with [sample] '
             "over its .cfg) may be served here"
         )
     cfg = profile.config_path()
     if cfg is None or cfg.resolve().parent != path.resolve().parent:
         raise RefusedStandError(
-            f"{path.name} names a configuration ({config!r}) that is not a file beside "
+            f"{path.name} names a configuration ('{config}') that is not a file beside "
             "the profile: only the repository's own .cfg may be served here"
         )
 
