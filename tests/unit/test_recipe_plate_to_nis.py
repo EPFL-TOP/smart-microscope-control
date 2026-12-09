@@ -376,6 +376,20 @@ def test_only_the_map_scan_and_the_register_calibration_rerun_unless_closed() ->
     assert calibration.into == "run-doc"
 
 
+def test_only_the_maps_scan_builds_the_mosaic() -> None:
+    # m5 §30.11 D37: the one Run with ``mosaic=True`` is the map's scan. The 40x scan
+    # (which counts cells) and every other Run draw none: a mosaic is a view of the
+    # 10x scan the operator picks the wells from, and a second one costs memory.
+    drawing = [
+        (step.key, action.plugin)
+        for step in PLATE_TO_NIS.steps
+        for action in step.actions
+        if isinstance(action, Run) and action.mosaic
+    ]
+    assert drawing == [("map", "scan")]
+    assert Run("scan").mosaic is False
+
+
 def test_a_map_problem_ends_with_what_the_next_click_does() -> None:
     # m5 §28.10 D22: the problem without its final full stop, then MAP_AGAIN for the first
     # well clicked.

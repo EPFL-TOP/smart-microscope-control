@@ -570,7 +570,7 @@ PLATE_TO_NIS = Recipe(
                 GoTo(),
                 Engage(),
                 Run("scan-plan", _map_pairs),
-                Run("scan", _map_scan_pairs, rerun_unless_closed=True),
+                Run("scan", _map_scan_pairs, rerun_unless_closed=True, mosaic=True),
             ),
             _mapped,
         ),

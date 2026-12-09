@@ -1216,6 +1216,7 @@ class ScanPlugin:
                         pixels,
                         xy_um=(readback.x_um, readback.y_um),
                         label=planned.name,
+                        file=written.file,
                     )
                 walked_ok += 1
                 ctx.progress(done, total, planned.name)

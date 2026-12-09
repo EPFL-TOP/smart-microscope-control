@@ -196,6 +196,9 @@ class Run:
     the step made (a map scan that kept no copy, a calibration of another objective) took the
     same record at every click and failed on the same words (FM-236's rule, #814, #800). A
     ``done`` record holds no checkpoint, so nothing is resumed and nothing reachable is lost.
+
+    ``mosaic`` (m5 §30.11 D37): a scan that builds each well's mosaic as its frames arrive, shown
+    large on the tool's right half and recorded in the run document. Only the map's scan sets it.
     """
 
     plugin: str
@@ -206,6 +209,7 @@ class Run:
     asks: AskFor | None = None
     rerun_unless_closed: bool = False
     skip_when: Callable[[RecipeFacts], str | None] | None = None
+    mosaic: bool = False
 
 
 Action: TypeAlias = Connect | Ask | GoTo | Turn | Engage | Run
