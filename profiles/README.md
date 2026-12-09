@@ -82,6 +82,8 @@ pixel_size_um = { "Nikon 10X S Fluor" = 0.65, "Nikon 40X Plan Fluor ELWD" = 0.16
 offset_unit = ""               # "" = unknown, shown as "device units"
 # lock_timeout_s = 5.0         # omitted: 5 s, assumed and labelled
 offset_per_um = {}             # objective label -> offset change per µm, measured
+# [autofocus.offset_law."2-Plan Fluor 10x"]   # one table per objective: where it locks, Z = intercept_um + um_per_unit x offset (m2 §12.14)
+# intercept_um = 3020.3; um_per_unit = 0.1575; z_range_um = [3018.8, 4239.8]; below_um = 10.0; measured = "session 8 (#839)"   # all five required
 in_range_property = ""
 in_range_values = []
 # engage_drives_z_to_offset = false  # true: engage only at an offset seen locked
@@ -144,6 +146,7 @@ reference = ""                 # "" = no offsets: the objective every offset is 
 | `autofocus.offset_unit` | What the offset's numbers are (`"PFS offset steps"`), for messages; `""` is unknown and shows as "device units". The offset is never converted to µm implicitly. |
 | `autofocus.lock_timeout_s` | How long `engage()` and the Z interlock wait for a lock, in (0, 600] s. Omitted: 5 s, a figure from `nikon-control` that was never measured, labelled as assumed wherever it shows. A Z move under an engaged autofocus that finds no lock within it raises `AutofocusLostError`, and the autofocus is then off. |
 | `autofocus.offset_per_um` | Objective label (as the objective turret reports it) -> offset change per µm of focus, **measured** with the autofocus locked, sign included; finite and non-zero. `focus_by_um()` while locked refuses for an objective that has none. |
+| `autofocus.offset_law."<label>"` | One table per objective label (as the objective turret reports it): where the autofocus locks, as a line of its offset, **measured**. Under lock the plane lies at Z = `intercept_um` + `um_per_unit` × offset; `z_range_um = [low, high]` is the span of Z it was measured over; `below_um` is how far under the Z focused by eye (away from the sample) the seed's plane is placed; `measured` says where and when. All five are required: no boolean, every number finite, `um_per_unit` not 0, `low < high`, `below_um` above 0, `measured` not blank. With `[safety] z_away_from_sample` set, a lower offset must name a plane away from the sample (`um_per_unit` > 0 with `"decreasing"`, < 0 with `"increasing"`), and a factor in `[autofocus.offset_per_um]` for the same objective must have the same sign; otherwise the profile is refused. On a stand that takes a first lock from below, a first lock at that objective (with the autofocus off, the offset at its floor) is *seeded*: the offset is first set, which moves no Z with the autofocus off, to the whole unit the law gives for Z by eye minus `below_um`, rounded down, and the lock lands near the focus, under the first lock's band. A Z by eye outside the range, or a seed at or below the floor, above the offset's soft limits or whose plane lies past the Z soft limits, takes the floor, with a WARNING that says why (a seed the device does not read back is not taken as one either); so does every first lock at an objective whose seeded lock tripped its guard since the stand was opened. A seed counts as seen only once read locked; until then an engage at it, with the autofocus off, is a first lock again. No law: the first lock drops to the floor's plane, as before (m2 §12.14). |
 | `autofocus.in_range_property` / `in_range_values` | The autofocus device's property that says whether its reference is in range, and the values of it that mean so. Both or neither, and no empty value. Without them, `is_in_range()` is `None`: the layer never guesses which property means "in range". |
 | `autofocus.engage_drives_z_to_offset` | `true` declares that engaging drives Z to the plane the stored offset names, whatever the operator focused (measured on the Ti2-E, #205). `engage()` and the Z interlock's relock then send nothing unless the offset now set is one this autofocus has been read locked at, with the same objective, since the stand was opened: lock it at the stand first, and smc sees the lock at its first read. Not forceable. `false` (the default): it engages as before (m2 §12). |
 | `autofocus.settle_s` / `settle_tolerance_um` | With `settle_s` > 0, `engage()` returns `True` only once every Z read of the last `settle_s` seconds lies within `settle_tolerance_um` µm of each other, still locked; a lock that has not settled by the lock timeout is switched off and is `False`. `settle_s` is in [0, 60] s and below `lock_timeout_s` (5 s when unset), which bounds the lock and the settling together; the tolerance is positive and finite. `0` (the default): the first locked read ends the wait (m2 §12.2 D3). |
@@ -176,7 +179,8 @@ copy; the owner decides whether to commit it.
 
 The new numeric keys (`lock_timeout_s`, `offset_per_um`'s values,
 `max_autofocus_offset_jog`, the offset soft limits, `settle_s`,
-`settle_tolerance_um`, `max_engage_excursion_um`, `first_lock_max_rise_um`)
+`settle_tolerance_um`, `max_engage_excursion_um`, `first_lock_max_rise_um`,
+and an `offset_law`'s `intercept_um`, `um_per_unit`, `z_range_um` and `below_um`)
 refuse a TOML boolean
 (`true` would otherwise load as `1.0`) and accept an integer.
 

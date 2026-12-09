@@ -913,6 +913,7 @@ class Microscope:
                 engage_drives_z_to_offset=af.engage_drives_z_to_offset,
                 settle_s=af.settle_s,
                 settle_tolerance_um=af.settle_tolerance_um,
+                offset_laws=af.offset_law,
             )
         if (
             capability is ObjectiveTurret

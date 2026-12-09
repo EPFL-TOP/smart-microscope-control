@@ -63,6 +63,7 @@ __all__ = [
     "MicroscopeSection",
     "ObjectiveOffsetEntry",
     "ObjectivesSection",
+    "OffsetLaw",
     "Profile",
     "RecipeSection",
     "RolesSection",
@@ -732,6 +733,86 @@ class CameraSection(_Section):
         return value
 
 
+class OffsetLaw(_Section):
+    """Where an objective's autofocus locks, as a line of its offset, measured (m2 §12.14 D20).
+
+    Under lock the plane lies at Z = ``intercept_um + um_per_unit * offset``.
+    The layer seeds a first lock with the offset whose plane lies
+    ``below_um`` under the Z the operator focused by eye (D21), so that the
+    lock lands near the cells instead of at the floor's plane, 1200 µm lower
+    at the Ti2-E's 10x (#912). The law holds only over the Z it was measured
+    on (``z_range_um``), and only where it was measured: ``measured`` says
+    where, for the line that names it. ``below_um`` has no default: a number
+    in code would be the constant #925 forbids.
+    """
+
+    intercept_um: float
+    um_per_unit: float
+    z_range_um: tuple[float, float]
+    below_um: float
+    measured: str
+
+    @field_validator("intercept_um", "um_per_unit", "below_um", mode="before")
+    @classmethod
+    def _numbers_not_boolean(cls, value: Any, info: ValidationInfo) -> Any:
+        return _no_boolean(str(info.field_name), value)
+
+    @field_validator("z_range_um", mode="before")
+    @classmethod
+    def _range_not_boolean(cls, value: Any) -> Any:
+        if isinstance(value, (list, tuple)):
+            for bound in value:
+                _no_boolean("each bound of z_range_um", bound)
+        return value
+
+    @field_validator("intercept_um", "um_per_unit", "below_um")
+    @classmethod
+    def _numbers_finite(cls, value: float, info: ValidationInfo) -> float:
+        # nan or inf would reach the offset device as a seed.
+        if not math.isfinite(value):
+            raise ValueError(f"{info.field_name} must be a finite number, got {value}")
+        return value
+
+    @field_validator("um_per_unit")
+    @classmethod
+    def _slope_not_zero(cls, value: float) -> float:
+        # A flat law names no offset for any Z: the seed would divide by zero.
+        if value == 0:
+            raise ValueError(
+                "um_per_unit must not be 0: it is the µm of Z per unit of offset "
+                "under lock, measured"
+            )
+        return value
+
+    @field_validator("z_range_um")
+    @classmethod
+    def _range_ordered(cls, value: tuple[float, float]) -> tuple[float, float]:
+        _check_ordered(value, "z_range_um")
+        return value
+
+    @field_validator("below_um")
+    @classmethod
+    def _below_positive(cls, value: float) -> float:
+        # 0 seeds at the eye's Z itself, and a miss of the law upward trips R
+        # (m2 §12.14, Not chosen); below 0 puts the seed toward the sample.
+        if value <= 0:
+            raise ValueError(
+                f"below_um must be above 0 µm: how far under the Z by eye the seed's "
+                f"plane lies; got {value}"
+            )
+        return value
+
+    @field_validator("measured")
+    @classmethod
+    def _measured_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError(
+                "measured must say where and when the law was measured (a session, "
+                "an issue); it is blank"
+            )
+        return value
+
+
 class AutofocusSection(_Section):
     """What the stand's continuous autofocus is, as far as it was measured (m2 §3.9).
 
@@ -749,6 +830,9 @@ class AutofocusSection(_Section):
     #: Objective label -> offset change per µm of focus, measured with the
     #: autofocus locked; sign included.
     offset_per_um: dict[str, float] = Field(default_factory=dict)
+    #: Objective label -> where it locks as a line of its offset: a first lock
+    #: at that objective is seeded from it (m2 §12.14); none: from the floor.
+    offset_law: dict[str, OffsetLaw] = Field(default_factory=dict)
     #: A property of the autofocus device that says whether its reference is
     #: in range; "" = the stand does not say.
     in_range_property: str = ""
@@ -1800,6 +1884,37 @@ class Profile(_Section):
     #: suggests is the owner's call after a session there (m5 §8.1).
     suggest: dict[str, SuggestSection] = Field(default_factory=dict)
     source: Path | None = Field(default=None, exclude=True)
+
+    @field_validator("autofocus")
+    @classmethod
+    def _offset_law_agrees_with_the_direction_and_the_factors(
+        cls, value: AutofocusSection, info: ValidationInfo
+    ) -> AutofocusSection:
+        # The seed is rounded down and lies under the eye's Z only if a lower
+        # offset names a plane away from the sample (m2 §12.14 D20, D12's rule
+        # for the factor). A field validator, as `_sample_only_on_the_demo`: the
+        # error is located at `autofocus`, and a `safety` that failed is absent.
+        safety = info.data.get("safety")
+        direction = None if safety is None else safety.z_away_from_sample
+        for objective, law in value.offset_law.items():
+            slope = law.um_per_unit
+            where = f"offset_law for objective {objective!r}"
+            if direction is not None and (slope > 0) != (direction == "decreasing"):
+                larger = "larger" if slope > 0 else "smaller"
+                raise ValueError(
+                    f"{where} has um_per_unit {slope:g}: a larger offset gives a "
+                    f'{larger} Z, and [safety] z_away_from_sample is "{direction}", so '
+                    f"a lower offset would name a plane toward the sample (m2 §12.14 "
+                    f"D20); one of the two is wrong for this stand"
+                )
+            factor = value.offset_per_um.get(objective)
+            if factor is not None and (factor > 0) != (slope > 0):
+                raise ValueError(
+                    f"{where} has um_per_unit {slope:g}, and [autofocus.offset_per_um] "
+                    f"for the same objective is {factor:g}: their signs disagree, so "
+                    f"one of the two is wrong for this stand (m2 §12.14 D20)"
+                )
+        return value
 
     @field_validator("fake_mtb")
     @classmethod

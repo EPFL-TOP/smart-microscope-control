@@ -106,7 +106,11 @@ def test_every_objective_the_profile_names_is_a_label_of_the_nosepiece() -> None
     assert labels[:3] == [FOUR_X, TEN_X, FORTY_X]
 
     loaded = Profile.load(TI2)
-    named = {*loaded.camera.pixel_size_um, *loaded.autofocus.offset_per_um}
+    named = {
+        *loaded.camera.pixel_size_um,
+        *loaded.autofocus.offset_per_um,
+        *loaded.autofocus.offset_law,
+    }
     assert named <= set(labels), sorted(named - set(labels))
 
 
@@ -138,6 +142,48 @@ def test_only_the_three_calibrated_objectives_have_a_pixel_size() -> None:
         TEN_X: 1.12447,
         FORTY_X: 0.276136,
     }
+
+
+def test_the_shipped_profile_holds_the_10x_offset_law_of_session_8() -> None:
+    # The whole table (FM-45): a law for the 40x, or a below_um not the owner's, would seed a
+    # first lock that nothing measured (m2 §12.14 D20, #925).
+    laws = Profile.load(TI2).autofocus.offset_law
+    assert {label: law.model_dump() for label, law in laws.items()} == {
+        TEN_X: {
+            "intercept_um": 3020.3,
+            "um_per_unit": 0.1575,
+            "z_range_um": (3018.8, 4239.8),
+            "below_um": 10.0,
+            "measured": (
+                "Ti2-E session 8 (2026-12-07, #836, #839), C3 of a Greiner 662892 "
+                "24-well plate; up to 12 um off at C5 in session 9 (#884)"
+            ),
+        }
+    }
+
+
+def test_the_shipped_10x_law_seeds_session_9s_lock() -> None:
+    # The profile -> Microscope -> MMAutofocus hop, with the shipped values: the law re-keyed to
+    # the fake's "10x" label, and PFS driving Z to the plane the law names (session 8).
+    profile = _shipped()
+    law = profile.autofocus.offset_law[TEN_X]
+    keyed = profile.model_copy(
+        update={
+            "autofocus": profile.autofocus.model_copy(
+                update={"offset_law": {"10x": law}}
+            )
+        }
+    )
+
+    with _stand(keyed, offset=0.0, z_um=4234.60) as stand:
+        core = stand.core
+        core.autofocus_target_um = lambda: (
+            law.intercept_um + law.um_per_unit * core.getPosition("PFSOffset")
+        )
+        assert stand.af.engage() is True
+
+        assert stand.af.offset_native() == 7646.0
+        assert stand.z.position_um() == pytest.approx(4224.545)
 
 
 def test_locked_at_the_40x_an_offset_write_is_bounded_by_the_z_soft_limit() -> None:
