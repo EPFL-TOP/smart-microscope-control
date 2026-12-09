@@ -133,8 +133,9 @@ and what to do when it stops. In a **dry run** the tool ends on **Done** after t
   a bench tool after a failure) otherwise.
 - Every line is the bench's escaping `TextPane`: the stand's and the tools' words are shown as the
   characters they hold (FM-139, FM-271). The three links are the only HTML.
-- `/ui-check` walks two of the tool's screens, `tool-focus-enlarged` and `tool-going-scan`, on a
-  second server of the demo-sample stand without dry run (m5 §30.8 D22).
-- Not in this version: *Back*, *Start a new plate*, stitched wells and a `/ui-check` walk of the
-  tool's other screens (m5 §30; [#858](https://github.com/EPFL-TOP/smart-microscope-control/issues/858),
-  [#859](https://github.com/EPFL-TOP/smart-microscope-control/issues/859)).
+- `/ui-check` photographs seven states of the tool: `tool-focus-enlarged` and `tool-going-scan` on a
+  server of the demo-sample stand without dry run (m5 §30.8 D22), and, on a server in dry run,
+  `tool-closed`, `tool-closed-short` (1280 x 620), `tool-wells`, `tool-focus` and `tool-dry-end`
+  (m5 §30.2 D11; a dry run's frame is noise and its recipe ends after the focus map).
+- Not in this version: *Back*, *Start a new plate* and stitched wells (m5 §30;
+  [#858](https://github.com/EPFL-TOP/smart-microscope-control/issues/858)).
