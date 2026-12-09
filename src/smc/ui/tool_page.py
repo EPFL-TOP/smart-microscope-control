@@ -208,6 +208,11 @@ def _say(pane: TextPane, text: str) -> None:
     pane.visible = bool(text)
 
 
+def _unreadable_line(reason: str) -> str:
+    """Why the run document could not be read, on one line: the words of the note under the button and of a press that is refused for it."""
+    return " ".join(f"run document: {reason}".split())
+
+
 def _sentence(recipe: RecipeLine | None, fallback: str) -> str:
     """The recipe's last line as a sentence: its ``Step n of m, title:`` prefix taken off (it means nothing at the end), the first letter capital.
 
@@ -669,8 +674,14 @@ class ToolView:
         if not status.connected or status.halted or status.running is not None:
             return
         doc, unreadable = self.page.session.document()
+        if unreadable is not None:
+            # A held or unparsable document reads as an empty one, whose first screen says
+            # *Begin*: the press posts nothing, and says why where a refusal is said (FM-311,
+            # FM-229; before *Begin* this press ran the recipe, whose refusal said it).
+            self._warn(_unreadable_line(unreadable))
+            return
         timeline = doc.recipe
-        if unreadable is not None or (timeline is not None and timeline.events):
+        if timeline is not None and timeline.events:
             return
         self._run_recipe(timeline)
 
@@ -824,7 +835,7 @@ class ToolView:
             # timeline is the first screen: the screen already drawn stays, the words say why,
             # and the next tick reads again, since nothing was recorded as seen (FM-24).
             self._seen = None
-            self._unreadable = " ".join(f"run document: {unreadable}".split())
+            self._unreadable = _unreadable_line(unreadable)
         self._view = self.page.view()
         self._sync_plate()
         if self._shown is not None:
@@ -997,9 +1008,13 @@ class ToolView:
                 else "Going on\N{HORIZONTAL ELLIPSIS}"
             )
         elif state.screen == "ended":
+            # The profile's words only for a stand that is held, as the button's (D32): a
+            # stand that did not connect offers *Connect the stand* again, a retry that may work.
             text = (
                 PROFILE_INCOMPLETE
-                if not self._recipe_named and state.step == STAND_STEP
+                if status.connected
+                and not self._recipe_named
+                and state.step == STAND_STEP
                 else "This step did not finish."
             )
         else:

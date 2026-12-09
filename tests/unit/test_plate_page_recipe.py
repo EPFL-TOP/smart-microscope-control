@@ -528,9 +528,10 @@ def test_the_answer_stamps_the_plate_and_wells_the_page_held_at_the_click(
     make_page: Callable[..., PlatePage], run_doc: Path
 ) -> None:
     # m5 §30.10 D33: what the operator chose is in the run document once the question is
-    # answered, for a restart cannot read it from anywhere else.
+    # answered, for a restart cannot read it from anywhere else. The plate is not the page's
+    # placeholder (96-well), so a stamp that wrote the placeholder would be seen (FM-312).
     page = make_page()
-    page.choose_plate("96-well")
+    page.choose_plate("384-well")
     page.select_text("B2,B3")
     _Stub.behaviour["scan"] = "fail"
     WAITING["well"] = "D5"
@@ -551,8 +552,8 @@ def test_the_answer_stamps_the_plate_and_wells_the_page_held_at_the_click(
 
     answers = [e for e in _events(run_doc) if e.kind == "answered"]
     assert [(e.action, e.plate, e.wells) for e in answers] == [
-        ("ask focus-well D5", "96-well", ("C4",)),
-        ("ask focus-well B3", "96-well", ("D4", "D5", "E6")),
+        ("ask focus-well D5", "384-well", ("C4",)),
+        ("ask focus-well B3", "384-well", ("D4", "D5", "E6")),
     ]
     # Every other event holds no choice.
     assert all(

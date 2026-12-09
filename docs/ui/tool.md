@@ -155,7 +155,8 @@ A profile that names **no `[recipe]` objectives** (`demo`, `nikon-tie`, `zeiss-o
 run the recipe: the first press connects the stand and ends on the **Ended** screen of *The
 stand* with the profile's own words (`This stand's profile does not name the recipe's
 objectives ...`) and **no button**, for *Try again* would fail the same way (the profile does not
-change while the service runs). An expert adds `map_objective` and `scan_objective` to the
+change while the service runs). A stand that did **not** connect keeps *Connect the stand* and the
+generic line, for that retry may work. An expert adds `map_objective` and `scan_objective` to the
 profile and restarts the service, or works on the bench with *Open the bench*.
 
 ## For the next developer
@@ -180,7 +181,9 @@ profile and restarts the service, or works on the bench with *Open the bench*.
 - *Begin* is the plate screen of a held stand whose run document holds no stamp. Its press is
   `ToolView._post_the_question`, the same helper *Start a new plate* calls and the one place that
   posts the plate's question: a tick never does, for it would stamp a document with no press behind
-  it (FM-145, FM-146). The answer to that question carries the plate and the wells
+  it (FM-145, FM-146). On a run document that cannot be read the press posts nothing and says
+  why on the warning line, with the words of the note under the button (FM-311, FM-229). The
+  answer to that question carries the plate and the wells
   (`RecipeEvent.plate`, `.wells`, an `answered` event only, left out of the file when empty), which
   `PlatePage._read_document` reads back at the page's start.
 - Every line is the bench's escaping `TextPane`: the stand's and the tools' words are shown as the

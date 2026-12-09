@@ -2904,3 +2904,79 @@ def test_the_press_that_waited_for_live_does_not_say_the_status_of_before_the_ru
     view.message.object = "something else"
     view.tick()
     assert view.message.object == "something else"
+
+
+def test_the_begin_press_posts_through_the_one_helper_and_not_through_the_recipes_run(
+    recipe_page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # D29: the one place that posts a question on a fresh document is `_post_the_question`.
+    # A press that fell to the recipe's run would act the same on a readable document, so
+    # the call itself is what is pinned (the adversarial review of #892).
+    page = recipe_page
+    connect(page)
+    view = shown(page)
+    posted: list[bool] = []
+    real_post = view._post_the_question
+
+    def post() -> None:
+        posted.append(True)
+        real_post()
+
+    monkeypatch.setattr(view, "_post_the_question", post)
+
+    assert view.button.label == LABEL_BEGIN
+    press(view)
+    assert page.join(WAIT_S), "the recipe did not stop at its question"
+
+    assert posted == [True]
+    assert events(page)[-1].kind == "asked"
+
+
+def test_a_begin_press_on_a_run_document_that_cannot_be_read_says_why_and_writes_nothing(
+    recipe_page: PlatePage,
+) -> None:
+    # A document a sync client holds, or a hand-edit left unparsable, reads as an empty one,
+    # whose first screen says *Begin*. Before Begin the press ran the recipe, whose refusal
+    # said why on the warning line; the press that posts nothing must say it too, not leave
+    # the reason to the note under the button alone (FM-311, FM-229).
+    page = recipe_page
+    connect(page)
+    page.run_doc.write_text("{ not json", encoding="utf-8")
+    view = shown(page)
+    assert view.button.label == LABEL_BEGIN
+    assert not view.button.disabled
+
+    press(view)
+
+    assert view.message.object.startswith("run document: ")
+    assert "not valid JSON" in view.message.object
+    assert page.run_doc.read_text(encoding="utf-8") == "{ not json"
+    assert page.status().running is None
+    # The line is kept by the guard, as the line of any handler that refuses and returns.
+    view.tick()
+    assert view.message.object.startswith("run document: ")
+
+
+def test_a_stand_that_failed_to_connect_on_a_profile_with_no_recipe_still_offers_connect_and_says_the_step_failed(
+    page: PlatePage,
+) -> None:
+    # D32 takes the button away for a stand that is held and whose profile names no objectives.
+    # A stand that did not connect is not held: its retry is a connect that may work, and the
+    # lead must not tell the operator that the tool cannot run here (adversarial review of #892).
+    stamp(page, "started", "stand")
+    stamp(
+        page,
+        "ended",
+        "stand",
+        how="failed",
+        text="connect: RuntimeError: the Micro-Manager server does not answer",
+    )
+    view = shown(page)
+
+    assert not page.connected
+    assert view.state is not None
+    assert (view.state.screen, view.state.step) == ("ended", "stand")
+    assert view.state.label == LABEL_CONNECT
+    assert view.button.visible
+    assert view.button.label == LABEL_CONNECT
+    assert view.lead.object == "This step did not finish."
