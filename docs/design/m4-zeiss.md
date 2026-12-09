@@ -1057,6 +1057,98 @@ the objective is read live (`getStateLabel`, never the cached `Label`,
   issue; the predecessor defaulted to DF2 owning Z, and called the choice a
   scientific one, to settle by running both.
 
+### 11.9 Telling the two ways apart: `Autofocus.can_engage()` (#583)
+
+Fixed by `/plan 583` (2026-12-09), on §11.5 and ADR-0003 (a tool reads a
+capability, never a class or a label). The tools and the page were written
+when every autofocus engaged. On a stand whose autofocus holds focus one shot
+at a time (DF2) they offer a button that always fails, charge a lock the scan
+never makes and advise one that cannot be taken. The review of #581 found it;
+the Zeiss-like demo stand (`demo-zeiss`, M1 §8) shows it.
+
+**Measured 2026-12-09** (pymmcore-plus 0.18.1, Python 3.13.0, macOS), on
+`demo-zeiss`, before the change:
+- `smc autofocus engage` and `--dry-run` both end `✗ autofocus DefiniteFocus:
+  engage() is not supported: it holds focus one shot at a time:
+  learn_reference(), stabilize_now(); nothing was sent`, exit 1.
+- `timing with_autofocus=true` gives `refocus_ms` 400.0 and `refocus 400 ms is
+  assumed: the autofocus was off, and the plugin does not switch it on:
+  engaging drives Z`; a `scan-plan wells=B2,B3 rows=2 columns=2` after it
+  reads `estimate_s` 1.05 and `estimate_without_autofocus_s` 0.25 (two locks of
+  400 ms) and `estimate: the autofocus holds its lock between fields and locks
+  again once in each well (2 locks)`. `demo-sample`, the same.
+- A `scan` on it records `focus="off"` and `pfs_offset=None` on every frame;
+  `focus-on-cells` returns `autofocus="off"`; `plate-finding`'s
+  `_autofocus_lines` is `the autofocus is off after the survey; the scan never
+  switches it on: lock it on the sample before the scan`.
+- With the fake's `periodic_on` set (another MTB client's periodic mode),
+  `is_engaged()` and `is_locked()` both read `True`, `offset_native()` `0.0`,
+  `engage()` raises and `disengage()` switches it off.
+
+**D1. The capability.** `Autofocus` (`smc.hardware.capabilities`) gains one
+method, the only thing a caller needs to know before it acts:
+
+```python
+def can_engage(self) -> bool:
+    """Whether ``engage()`` can hold focus on this autofocus.
+
+    A kind, not a state: ``True`` for one that holds focus continuously (PFS),
+    ``False`` for one that holds it one shot at a time (DF2), which refuses
+    ``engage()`` and every offset but zero. It reads no device, so it answers
+    in dry-run and while halted, and it never raises.
+    """
+```
+
+`MMAutofocus.can_engage()` returns `True` and `MMFocusStabilizer.can_engage()`
+`False`, both constants. It is not a profile key (ADR-0007, point 2: no
+backend selection), and a caller never learns the kind by calling `engage()`
+and catching `AutofocusUnsupportedError`: an engage drives Z on PFS. The one
+shot way has no twin method: an autofocus that cannot engage holds focus one
+shot at a time (§11.5, the contract that keeps a stand from lacking both); the
+day a stand holds both ways, the issue that needs it adds what it needs.
+`Microscope.override(Autofocus, x)` refuses an `x` without the method
+(`TypeError`, as for every method of a Protocol), so every test double of an
+autofocus gains it.
+
+**D2. The rule for tools.** For a tool, an autofocus whose `can_engage()` is
+`False` is **no lock**: it is not offered, not charged, not advised and not
+recorded as one. Its readings are not a lock either: `is_engaged()` reads DF2's
+periodic mode, which smc never switches on and `initialize()` switches off, and
+`is_locked()` is `is_engaged()` (§11.6). What **switches the autofocus off**
+before it moves the stage keeps reading `is_engaged()` and calling
+`disengage()` (`plate-walls`, `plate-finding`, `plate-check`, `goto-well`,
+`timing`, `objective-offsets`, the scan's wall): a periodic mode that another
+program switched on is switched off, as a lock is. Their texts say "engage it
+again", which is false for it; that is left (Out of scope of #583, a follow-up
+if it is ever seen: the case needs another program to switch the mode on).
+
+**D3. What each consumer does**, with `can_engage()` `False`; with it `True`
+nothing changes:
+
+| Consumer | Behaviour |
+|---|---|
+| `drive.engage_autofocus` (`smc autofocus engage`, the page's *Autofocus on*, the tool's *Lock the autofocus*) | Refused before anything is sent, in a dry run too: `AutofocusUnsupportedError` whose text says it holds focus one shot at a time, that nothing was sent, that smc has no command for its one shot yet, and to focus with `smc z move` or by hand. Exit 1 on the CLI, as today. `set_autofocus_offset` is unchanged: the layer's refusal of a non-zero offset already names the one shot calls. |
+| the page's *Autofocus on* (the bench) | Disabled with the reason `the autofocus holds focus one shot at a time, so there is nothing to switch on`, in `drive_note` (`autofocus: <reason>`). *Autofocus off* stays enabled: it switches the periodic mode off, a safe call. The session refuses a click that gets through (`StandSession.autofocus(True)` says `autofocus engage: <reason>`, nothing starts). |
+| the page's notes `RELOCK_NOTE`, `SCAN_NEEDS_A_LOCK`, `SCAN_WITHOUT_A_LOCK` | Silent: `StandStatus.autofocus_locked` is `None` (m5 §20 D1: unknown or nothing to lock), as it is on a stand with no autofocus. |
+| `timing` | The lock is not timed and no refocus is assumed: `refocus_ms` is `None`, as on a stand with no autofocus, and no `assumed` line speaks of one. `describe_timings` says `refocus      not applicable: no autofocus that holds a lock`. The switch-off before the stage probe is unchanged (D2). |
+| `scan-plan` | No lock is charged, whatever the timings say: `locks = 0` unless the autofocus can engage, so a run document whose `timings` came from an older `timing` does not charge one either. `estimate_s == estimate_without_autofocus_s`, and neither `estimate:` line speaks of a lock (M3 §7.4 D5, its second text). |
+| `plate-finding` | Says nothing of the autofocus after the survey: `_autofocus_lines` is `[]`. |
+| `scan` | The autofocus is not used and the frames read `focus="none"` and `pfs_offset=None`; `FocusState`'s `none` is "the stand has no autofocus that holds a lock". `autofocus=required` is refused at the start, before anything moves, with words that say it never locks here (run with `if-engaged` or `off`). With the periodic mode **on** (another program's), `if-engaged` and `off` are refused the same way before anything moves: the scan does not take it for a lock and would carry it over every well, and `disengage` (`smc autofocus disengage`) is the way out. A read that fails counts as on (FM-19). |
+| `focus-on-cells` | `autofocus="none"`, `pfs_offset=None`, never used and never relocked. A periodic mode left on is suspended by the Z interlock at each of the sweep's moves (§11.6) and is not refused. |
+| the recipe `plate-to-nis` | Not changed: it needs an autofocus that engages, and **#868** (a recipe declares what it needs of a stand) owns refusing it before its first step, with its strict `xfail` in `tests/test_recipe_demo.py`. #583 only reads: the `xfail`'s reason stops naming #583. |
+
+**D4. Texts** (a test pins each by its words): `smc.drive.ONE_SHOT_AUTOFOCUS`
+is the page's reason above; `engage_autofocus`'s text is that sentence, then
+`; nothing was sent. smc has no command for its one shot yet: focus with smc z
+move, or by hand`. `scan`'s refusals begin `autofocus=required, and this
+stand's autofocus holds focus one shot at a time: it never locks` and `the
+autofocus is on (a periodic mode that another program switched on)`.
+
+**Not in #583:** the one shot's own CLI commands and the tool that visits
+positions with references (#559), the recipe's refusal (#868), the DF2
+follow-ups of the device (#584), `describe_autofocus`'s `autofocus off` for a
+stand that never engages, and the "engage it again" texts of D2.
+
 ## 12. Not verified (for #27)
 
 - A pymmcore-plus release with #629 and #635; the `[zeiss]` extra and the

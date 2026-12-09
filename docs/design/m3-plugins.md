@@ -3220,11 +3220,14 @@ with one lock per well the figure is 14.16 s.
   `stabilize_now` moves Z, on PFS both are refused before anything is sent.
   The scan uses no one-shot autofocus yet (DF2's `engage()` is refused and
   `is_engaged()` reads its periodic mode, off, so `required` refuses and
-  `if-engaged` does not use it): on the Observer 7 the figure charges one
-  assumed refocus per well that the scan does not make, 0.4 s each. The issue
-  that lets the scan use `stabilize_now` owns the per-field charge,
-  `estimate_s(..., refocuses=len(fields))`, and the flag that tells the kinds
-  apart: `refocuses` is the hook it needs.
+  `if-engaged` does not use it). *Revised 2026-12-09 (#583):* the flag that
+  tells the kinds apart is `Autofocus.can_engage()` (M4 §11.9): `timing`
+  gives `refocus_ms=None` on an autofocus that cannot engage, and the plan
+  charges no lock there whatever its timings say (D1), so the Observer 7's
+  figure no longer carries the assumed 0.4 s per well that the scan does not
+  make. The issue that lets the scan use `stabilize_now` (#559) owns the
+  per-field charge, `estimate_s(..., refocuses=len(fields))`: `refocuses` is
+  the hook it needs.
 - **D5. `assumed`**, after the timings' lines (the page puts the word
   `assumed` and a colon before each), when `estimate_s` is not `None`:
   1. when the stand has an `Autofocus`, `refocus_ms` is known and `refocus_count`
