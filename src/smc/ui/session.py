@@ -4801,12 +4801,19 @@ class StandSession:
                 # recipe is not refused here: its first action fails on the halt with the
                 # words that say to press Resume (D20, #814), and the step runs again.
                 return self._recipe_end(recipe, at, SCAN_HALTED)
+            # The answer carries what the operator had chosen at the click: a restart reads
+            # the plate and the wells back from it (m5 §30.10 D33). A page with no plate (a
+            # notebook) has none to carry, nor has a page that was not asked for one.
+            view = self._activity_page.recipe_view(doc)
+            plate = None if view is None else view.plate
             timeline = self._recipe_event(
                 recipe,
                 "answered",
                 recipe.steps[start.step].key,
                 action_name(asked),
                 utc=clicked,
+                plate=plate,
+                wells=() if view is None or plate is None else tuple(view.wells),
             )
         dry_end = self._dry_run_end(recipe)
         while True:
@@ -5777,11 +5784,15 @@ class StandSession:
         how: RecipeEnd | None = None,
         text: str = "",
         utc: datetime | None = None,
+        plate: str | None = None,
+        wells: tuple[str, ...] = (),
     ) -> RecipeTimeline:
         """Append one stamp to the recipe's timeline in the run document (FM-38); the timeline written.
 
-        Stamped now unless ``utc`` is given (an answer carries its click's). Only the recipe's
-        worker writes the timeline, between plugin runs: one writer at a time (m3 §1.13).
+        Stamped now unless ``utc`` is given (an answer carries its click's). ``plate`` and
+        ``wells`` are what the operator had chosen at an answer, which a restart reads back
+        (m5 §30.10 D33). Only the recipe's worker writes the timeline, between plugin runs:
+        one writer at a time (m3 §1.13).
 
         Raises:
             RunDocumentError: The document cannot be read or written, or holds another
@@ -5798,6 +5809,8 @@ class StandSession:
                 action=action,
                 how=how,
                 text=text,
+                plate=plate,
+                wells=wells,
             ),
         )
         if written.recipe is None:  # unreachable: the writer just wrote one

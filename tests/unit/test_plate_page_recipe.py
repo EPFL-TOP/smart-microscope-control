@@ -524,6 +524,74 @@ def test_an_ask_ends_the_activity_and_its_answer_carries_the_clicks_stamp(
     assert following.utc in _Ticking.given[1:]
 
 
+def test_the_answer_stamps_the_plate_and_wells_the_page_held_at_the_click(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # m5 §30.10 D33: what the operator chose is in the run document once the question is
+    # answered, for a restart cannot read it from anywhere else.
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2,B3")
+    _Stub.behaviour["scan"] = "fail"
+    WAITING["well"] = "D5"
+    assert _click(page, ASKING_RECIPE) == f"Run the recipe: {ask_well('D5')}"
+    assert [e for e in _events(run_doc) if e.kind == "answered"] == []
+
+    # The first answer: the wells the page held when the button was pressed.
+    page.select_text("C4")
+    _click(page, ASKING_RECIPE)
+    # The scan fails for the same well again: the step stops, the next click resumes it,
+    # and a well it then waits for in is asked after its own drive (D17).
+    _click(page, ASKING_RECIPE)
+    WAITING["well"] = "B3"
+    assert _click(page, ASKING_RECIPE) == f"Run the recipe: {ask_well('B3')}"
+    # The second answer: other wells, each answer its own.
+    page.select_text("D4,D5,E6")
+    _click(page, ASKING_RECIPE)
+
+    answers = [e for e in _events(run_doc) if e.kind == "answered"]
+    assert [(e.action, e.plate, e.wells) for e in answers] == [
+        ("ask focus-well D5", "96-well", ("C4",)),
+        ("ask focus-well B3", "96-well", ("D4", "D5", "E6")),
+    ]
+    # Every other event holds no choice.
+    assert all(
+        e.plate is None and e.wells == ()
+        for e in _events(run_doc)
+        if e.kind != "answered"
+    )
+
+
+def test_an_answer_stamps_no_choice_before_a_plate_is_chosen(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    page = make_page()
+    # The placeholder plate is not the operator's choice, so the wells clicked on it are not
+    # kept either: a reader would take a plate that nobody chose for the page's own.
+    page.select_text("B2,B3")
+    assert _click(page) == f"Run the recipe: {ASK}"
+    _click(page)
+
+    [answer] = [e for e in _events(run_doc) if e.kind == "answered"]
+    assert (answer.plate, answer.wells) == (None, ())
+
+
+def test_an_answer_stamps_no_choice_for_a_session_run_with_no_page(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # A notebook runs the recipe on the session with no page (NO_PAGE): no plate, no wells.
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2,B3")
+    page.session.run_recipe(RECIPE)
+    assert page.join(WAIT_S)
+    page.session.run_recipe(RECIPE)
+    assert page.join(WAIT_S)
+
+    [answer] = [e for e in _events(run_doc) if e.kind == "answered"]
+    assert (answer.plate, answer.wells) == (None, ())
+
+
 def test_the_recipe_runs_to_its_end_and_says_its_minutes_and_operator_actions(
     make_page: Callable[..., PlatePage], run_doc: Path
 ) -> None:
