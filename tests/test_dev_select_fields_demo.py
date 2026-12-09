@@ -99,7 +99,10 @@ def test_nis_export_reads_the_prototype_record_unchanged(
     assert (
         result.z_mode == "pfs-offset"
     )  # every frame was locked: a Z and an offset each
-    assert [p.name for p in points] == [s.name for s in chosen]
+    # A name is the list's position, then the route's name (#919).
+    assert [p.name for p in points] == [
+        f"xy{place:03d}_{s.name}" for place, s in enumerate(chosen, start=1)
+    ]
     # Each stop is its own frame's readback, Z and autofocus offset, exported as they are.
     frames = {(f.x_um, f.y_um): f for f in seed.scan.frames}
     for point in points:
@@ -264,4 +267,8 @@ def test_a_stop_without_a_wanted_cell_is_never_exported(
     capsys.readouterr()
     result = _export(demo_microscope, tmp_path / "run-selected.json")
     points = decode((tmp_path / result.file).read_bytes())
-    assert [p.name for p in points] == ["A1_r000", "A1_r001", "A1_r002"]
+    assert [p.name for p in points] == [
+        "xy001_A1_r000",
+        "xy002_A1_r001",
+        "xy003_A1_r002",
+    ]

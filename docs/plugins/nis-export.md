@@ -51,7 +51,29 @@ up to 1e-15 µm away, far under what a stage resolves). Every point is written c
 The sample is kept as `tests/data/nis/nis-elements-6.20-multipoints.xml`, marked `binary` and
 excluded from the text hooks of `pre-commit`: do not open it in an editor that saves it.
 
-The name of a position is the route stop's (`<well>_r<k>`, for example `B03_r000`).
+## Names of the positions
+
+A position is written as **`xy<NNN>_<route name>`**, for example `xy076_B2_r000`:
+
+- `NNN` is the position's **place in the list, counted from 1**, which is NIS-Elements' own XY
+  index. It is zero-padded to at least three digits and to as many as the list needs
+  (`max(3, len(str(n)))`, so `xy001` to `xy999`, then `xy0001` to `xy1000`, up to the 100 000
+  positions the format allows), so that the names sort in the order of the list.
+- The rest is the route stop's name (`<well>_r<k>`, see [`route`](route.md)), unchanged: the
+  well and the stop stay readable, and lead back to the same stop in the report, the plate page
+  and the run record, which keep the route's name.
+
+Why: NIS-Elements splits an acquisition into one file per position and names each file after
+the position's name, and the route's `k` starts again at 0 in **every well**. Written as it was,
+two wells gave two points called `..._r004`, two files of one name, and a loader that builds a
+cell ID from the position number alone took two different fields for one cell (HSClass002,
+2026-12-02, #919). With the place in the list in the name, every name is unique across the run
+and the files sort in acquisition order.
+
+**One run with several wells gives one list**: `scan-plan --param "wells=B2,C2"` makes one scan,
+one route and one export, so the indices run `xy001` to `xyNNN` across both wells and no name
+repeats. **Do not merge two exports by hand**: the second list's indices start again at `xy001`
+and collide with the first's. Export once, from the run that holds every well.
 
 ## Z: three modes
 
@@ -134,6 +156,8 @@ Nothing in this page was opened in NIS-Elements. For the owner at the Ti2-E (#19
 - **NIS shows the names, and its X, Y and Z for a stop equal `smc stage`'s readings at that
   stop** (`smc stage get`), with the same origin and direction. This is the check that the
   first assumed line is true.
+- **NIS-Elements 6.20 shows the names as `xy<NNN>_<route name>` and its split of an acquisition
+  into files uses them as given**, in the list's order (#919).
 - **With `bPFSEnabled` false and `dPFSOffset` 0** NIS neither complains nor moves the
   autofocus offset.
 - **A derived `dPFSOffset`** (a scan with the focus on the cells, m3 §26.9): load the list with

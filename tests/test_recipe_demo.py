@@ -470,7 +470,9 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
     assert routed.objective == forty
     points: Any = decode(file.read_bytes())
     stops = sorted(routed.positions, key=lambda stop: stop.order)
-    assert [point.name for point in points] == [stop.name for stop in stops]
+    assert [point.name for point in points] == [
+        f"xy{place:03d}_{stop.name}" for place, stop in enumerate(stops, start=1)
+    ]
     assert {stop.well for stop in stops} == {"B2", "B3"}
     # What the hardware session reports: the sixteen steps and the three actions.
     script = _recipe_times()
@@ -583,8 +585,14 @@ def test_a_well_the_forty_scan_did_not_anchor_is_asked_and_scanned_at_the_operat
     routed = RouteResult.model_validate(doc.stages["route"].result)
     assert {stop.well for stop in routed.positions} == {"B2", "B3"}
     points: Any = decode(file.read_bytes())
-    named = {stop.name: stop.well for stop in routed.positions}
-    assert {named[point.name] for point in points} == {"B2", "B3"}
+    # The point's name is the list's position, then the route's name (#919): one point per
+    # stop in the route's order, unique across the two wells, the well the second part.
+    stops = sorted(routed.positions, key=lambda stop: stop.order)
+    assert [point.name for point in points] == [
+        f"xy{place:03d}_{stop.name}" for place, stop in enumerate(stops, start=1)
+    ]
+    assert {point.name.split("_")[1] for point in points} == {"B2", "B3"}
+    assert len({point.name for point in points}) == len(points)
 
 
 def _recipe_times() -> ModuleType:

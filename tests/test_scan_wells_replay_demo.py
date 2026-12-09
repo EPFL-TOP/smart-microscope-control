@@ -122,9 +122,13 @@ def test_the_chain_after_one_scan_of_two_recorded_wells_gives_one_nis_list_over_
     # One list for NIS-Elements, one point per stop in the route's order, holding both wells.
     exported = NisExportResult.model_validate(doc.stages["nis-export"].result)
     points = decode((document.parent / exported.file).read_bytes())
-    assert [point.name for point in points] == [stop.name for stop in stops]
-    assert any(point.name.startswith("E7_") for point in points)
-    assert any(point.name.startswith("E8_") for point in points)
+    # A name is the list's position, then the route's name: unique across both wells (#919).
+    assert [point.name for point in points] == [
+        f"xy{place:03d}_{stop.name}" for place, stop in enumerate(stops, start=1)
+    ]
+    assert len({point.name for point in points}) == len(points)
+    assert any(point.name.split("_")[1] == "E7" for point in points)
+    assert any(point.name.split("_")[1] == "E8" for point in points)
     # Each stop at the Z of the nearest frame of its own well, as the scan recorded it.
     for point, stop in zip(points, stops, strict=True):
         own = [frame for frame in scan.frames if frame.well == stop.well]

@@ -298,7 +298,9 @@ def test_the_40x_walk_from_the_page_ends_with_the_exported_list(rig: Rig) -> Non
     assert exported.positions == len(routed.positions)
     points: Any = decode((rig.run_doc.parent / exported.file).read_bytes())
     stops = sorted(routed.positions, key=lambda stop: stop.order)
-    assert [point.name for point in points] == [stop.name for stop in stops]
+    assert [point.name for point in points] == [
+        f"xy{place:03d}_{stop.name}" for place, stop in enumerate(stops, start=1)
+    ]
     # The page kept no focus map for a walk with no locked frame (the autofocus was never on).
     assert not rig.page.focus_map_path.exists()
 
