@@ -40,8 +40,8 @@ overlap). Each candidate gets:
 
 | Measure | What |
 | --- | --- |
-| `n_cells` | dark objects of 8 to 25 um in the field (the score) |
-| `density_per_mm2` | `n_cells` over the field's area |
+| `n_cells` | dark objects of 8 to 25 um whose centre is at least `count_margin_um` (13.5 um) inside every edge of the field (the score) |
+| `density_per_mm2` | `n_cells` over the area inside that margin |
 | `n_large` | dark objects of 30 um or more: clumps, bubbles, debris |
 | `rough_fraction` | the share of the field's 72 um tiles whose texture is above `max_texture` |
 | `coverage` | the share of the field that a read 10x frame covers |
@@ -49,7 +49,15 @@ overlap). Each candidate gets:
 
 A field is banned when `n_large > max_large` (0), `rough_fraction > max_rough_fraction`
 (0.1), `coverage < min_coverage` (0.9), `n_cells < min_cells` (1), or its density is above
-`max_density_per_mm2` (no bound by default). The rest are ranked by `n_cells`, then by
+`max_density_per_mm2` (no bound by default). `n_cells`, `min_cells` and the density read
+the field **less `count_margin_um` on every side** (#913): a cell at the edge is cut by the
+image, or lost when the stop lands a few um off, and should not count as much as one in
+the middle. The margin is taken along the camera's columns and rows, each through its own
+pixel. `n_large`, `rough_fraction`, `coverage` and `wall_distance_um` read the **whole
+field**, as do placement and the no-overlap rule: a clump or a rough patch at the edge
+still spoils the image. A margin of half the field's shorter side or more ends the
+selector with an error naming `count_margin_um` (the field's size is the imaging camera's,
+known only at run time). The rest are ranked by `n_cells`, then by
 `wall_distance_um`. With `placement="greedy"` they are taken in that order when they
 overlap none taken before (a field can sit anywhere, centred on a group of cells that the
 lattice would cut in two); with `placement="lattice"` the touching lattice is kept as it
@@ -96,6 +104,7 @@ A test fails when a parameter says neither.
 | `max_texture` | 0.32 | **measured** | a tile rougher than this is rough: in each well >= 90 % of the tiles within 600 um of the wall and <= 2 % beyond 1.5 mm. None: no texture ban. |
 | `max_rough_fraction` | 0.1 | **chosen** | a field whose share of rough tiles is above this is banned; banning on one rough tile (0) emptied 22 % of C4's clean fields, 0.1 bans 2 % of them. |
 | `min_cells` | 1 | **chosen** | a field must hold at least this many cells: not an empty field. |
+| `count_margin_um` | 13.5 | **chosen** | a cell counts toward a field (its n_cells, min_cells and density_per_mm2) only when its centre is at least this far inside every edge of the field, where the image cuts it or a stop a few um off loses it; 13.5 um is 1.5 times the median cell diameter measured on the 10x scan of 2026-11-24 (9 um), the factor not optimised on data. 0 counts the whole field. |
 | `max_density_per_mm2` | None | **chosen** | a field denser than this is banned (overgrown). None: no bound, as no overgrown well was seen. |
 | `max_large` | 0 | **chosen** | a field may hold at most this many large objects. |
 | `min_coverage` | 0.9 | **chosen** | the share of a field that a frame that was read covers; tolerates a seam, not a missing frame. |
@@ -172,14 +181,18 @@ its whole footprint is beyond the margin: the allowed fields of the lattice hold
 C4's 6571 cells and 79 % of C3's 548 (the disc beyond 800 um holds 89 and 90 %; the
 fields cannot reach its edge).
 
+The 40x cells are counted in the whole of each kept field. Each row is given at the
+default `count_margin_um=13.5` and, in brackets, at `count_margin_um=0` (the numbers
+measured before #913):
+
 | Well | placement | fields kept | of the 40x tiling's 1544 frames | 40x cells in the kept fields |
 | --- | --- | --- | --- | --- |
-| C4, no cap | lattice | 823 | 53 % | 4823: 94 % of the allowed fields', 73 % of the well's |
-| C4, no cap | greedy | 486 | 31 % | 3838: 75 % of the allowed fields', 58 % of the well's |
-| C4, `fields_per_well=500` | lattice | 500 | 32 % | 3687: 72 % of the allowed fields', 56 % of the well's |
-| C4, `fields_per_well=500` | greedy | 486 | 31 % | 3838: 75 % of the allowed fields', 58 % of the well's |
-| C3 | lattice | 319 | 21 % | 392: 90 % of the allowed fields', 72 % of the well's |
-| C3 | greedy | 263 | 17 % | 398: 91 % of the allowed fields', 73 % of the well's |
+| C4, no cap | lattice | 817 (823) | 53 % (53 %) | 4816 (4823): 94 % (94 %) of the allowed fields', 73 % (73 %) of the well's |
+| C4, no cap | greedy | 497 (486) | 32 % (31 %) | 3796 (3838): 74 % (75 %) of the allowed fields', 58 % (58 %) of the well's |
+| C4, `fields_per_well=500` | lattice | 500 (500) | 32 % (32 %) | 3662 (3687): 71 % (72 %) of the allowed fields', 56 % (56 %) of the well's |
+| C4, `fields_per_well=500` | greedy | 497 (486) | 32 % (31 %) | 3796 (3838): 74 % (75 %) of the allowed fields', 58 % (58 %) of the well's |
+| C3 | lattice | 279 (319) | 18 % (21 %) | 362 (392): 83 % (90 %) of the allowed fields', 66 % (72 %) of the well's |
+| C3 | greedy | 262 (263) | 17 % (17 %) | 409 (398): 94 % (91 %) of the allowed fields', 75 % (73 %) of the well's |
 
 Some of the cells near the wall are the same droplets at 40x. C3, a sparse well, is
 where the plan saves most: 83 % of the 40x frames for a loss of a tenth of the allowed
@@ -187,8 +200,12 @@ fields' cells. `route` stops at 500 fields a well, which a dense well like C4 ex
 the lattice.
 
 Through `route` itself (the command above, `fields_per_well=500`) the stops were, with
-`placement="lattice"`, B4 500, B3 359, C3 313 and C4 500 (1672), and with the default
-`placement="greedy"`, B4 479, B3 302, C3 263 and C4 477 (1521). `route` lays the 40x
+`placement="lattice"` and `count_margin_um=0`, B4 500, B3 359, C3 313 and C4 500 (1672);
+with the default `placement="greedy"` and `count_margin_um=0`, B4 479, B3 302, C3 263 and
+C4 477 (1521); and with every default (`count_margin_um=13.5`), B4 485, B3 307, C3 266 and
+C4 478 (1536). A stop's `counts` are `route`'s own, over the whole field; its
+`measures.n_cells` is the selector's, inside the count margin, so the two differ by the
+cells in the margin. `route` lays the 40x
 field from the scan's camera scaled by the profile's pixel sizes, a few um off the 40x
 scan's own camera that the evaluation used, so a few fields at the margin differ.
 
@@ -198,10 +215,12 @@ Nothing asks for a lattice: `route` checks only that the fields do not overlap, 
 allowed, and are at most `fields_per_well`. The two placements on the same survey and the
 same bans, 40x cells in the first fields chosen:
 
-| Well | first 100 | first 200 | first 500 | all kept |
-| --- | --- | --- | --- | --- |
-| C3, lattice / greedy | 179 / **226** | 275 / **335** | 392 / 398 | 392 (319 fields) / 398 (263) |
-| C4, lattice / greedy | 1051 / **1218** | 1834 / **2197** | 3687 / **3838** | **4823** (823 fields) / 3838 (486) |
+| Well | `count_margin_um` | first 100 | first 200 | first 500 | all kept |
+| --- | --- | --- | --- | --- | --- |
+| C3, lattice / greedy | 13.5 | 172 / **234** | 277 / **344** | 362 / **409** | 362 (279 fields) / **409** (262) |
+| C3, lattice / greedy | 0 | 179 / **226** | 275 / **335** | 392 / 398 | 392 (319 fields) / 398 (263) |
+| C4, lattice / greedy | 13.5 | 1027 / **1197** | 1805 / **2136** | 3662 / **3796** | **4816** (817 fields) / 3796 (497) |
+| C4, lattice / greedy | 0 | 1051 / **1218** | 1834 / **2197** | 3687 / **3838** | **4823** (823 fields) / 3838 (486) |
 
 Fields for 90 % of the lattice's 10x count: B3 314 / 211, B4 602 / 479, C3 278 / 204; C4
 greedy never reaches it. Greedy takes the best spot first, so its first fields hold more
@@ -211,6 +230,48 @@ no cap a dense well ends with fewer fields and fewer cells (C4: 486 against 823)
 `route`'s cap it is ahead in every well, hence the default; `placement="lattice"` is for
 a whole-well tiling or tiles to stitch. Greedy is the greedy order, not the best packing:
 filling its gaps with lattice fields is a follow-up.
+
+### The count margin
+
+A cell at the very edge of a field is cut by the image, or lost when the stop lands a few
+um off, yet without a margin it counts as much as one in the middle (#913). The margin is
+measured here by the 40x cells of the kept fields that lie **at least 13.5 um inside**
+their field (each cell once, the 40x position minus the shift below): the cells a 40x
+image holds whole. The same survey, `fields_per_well=500`, the margins of 0, 9 (one median
+cell diameter), 13.5 (the default), 20 and 40 um. "Own margin" counts inside the row's own
+margin; at 0 it is the whole field.
+
+With the default `placement="greedy"`:
+
+| `count_margin_um` | fields kept B4 / B3 / C3 / C4 | C3 40x cells: whole / own margin / at 13.5 um | C3 first 100 at 13.5 um | C4 40x cells: whole / own margin / at 13.5 um | C4 first 100 at 13.5 um |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 488 / 307 / 263 / 486 | 398 / 398 / 328 | 196 | 3838 / 3838 / 3315 | 1048 |
+| 9 | 487 / 301 / 261 / 498 | 410 / 383 / 363 | 215 | 3840 / 3644 / 3471 | 1091 |
+| **13.5** | 489 / 306 / 262 / 497 | 409 / 384 / **384** | **226** | 3796 / 3510 / 3510 | **1109** |
+| 20 | 495 / 306 / 267 / 500 | 410 / 373 / **397** | 220 | 3789 / 3397 / **3530** | 1086 |
+| 40 | 493 / 312 / 282 / 489 | 407 / 367 / 399 | 207 | 3581 / 2832 / 3309 | 1038 |
+
+With `placement="lattice"` (C4 keeps its 500 at every margin):
+
+| `count_margin_um` | C3 fields kept | C3 40x cells: whole / at 13.5 um | C4 40x cells: whole / at 13.5 um |
+| --- | --- | --- | --- |
+| 0 | 319 | 392 / 345 | 3687 / 3205 |
+| 9 | 293 | 376 / 344 | 3654 / 3221 |
+| 13.5 | 279 | 362 / 340 | 3662 / 3237 |
+| 20 | 264 | 347 / 329 | 3653 / 3236 |
+| 40 | 221 | 295 / 281 | 3595 / 3167 |
+
+With greedy placement, a margin moves the fields onto their cells: at 13.5 um the kept
+fields hold 17 % more 40x cells well inside them in C3 (384 against 328) and 6 % more in
+C4 (3510 against 3315), 15 % and 6 % more in the first 100 fields, for about the same
+number of fields and of cells in the whole field (C3 +3 %, C4 -1 %). 20 um is level with
+13.5 (C3 and C4 a little more cells in all, fewer in the first 100), 40 um loses in C4.
+The measure at 13.5 um favours a margin of 13.5 by construction, so the plateau from 13.5
+to 20 is what the data say, not the exact optimum: **13.5 um stays the default**, a
+chosen value on one session. On the lattice a margin cannot move a field, it only
+re-ranks them and drops those whose cells are all at the edge (C3: 319 fields to 279):
+the cells well inside barely change (C3 -1 %, C4 +1 %), so `placement="lattice"` gains
+nothing from it, and `count_margin_um=0` keeps a lattice's every non-empty field.
 
 ## What it is not
 
