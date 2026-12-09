@@ -748,6 +748,9 @@ class PlateView:
     profile's ``[holder] back`` and ``right``, m5 §26 D2): the axes it draws backwards, none
     included; ``None`` is the stage's axes, because the profile names no side or names them
     on the other axes. Every tab draws the same flips from it (FM-151).
+    ``unreadable`` is why the run document could not be read at this read, ``None`` when it
+    was (m5 §30.10 D35): the bench's tick reads the document, and not the view, while it is
+    set, and redraws when the document reads again (FM-145, FM-229).
     """
 
     plate: str
@@ -779,6 +782,7 @@ class PlateView:
     calibrations_denied: str | None = None
     calibration_failed: str | None = None
     facing: MapFlips | None = None
+    unreadable: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -3249,6 +3253,7 @@ class PlatePage:
             facing=operator_flips(
                 self._session.profile.holder.back, self._session.profile.holder.right
             ),
+            unreadable=unreadable,
         )
 
     @staticmethod
