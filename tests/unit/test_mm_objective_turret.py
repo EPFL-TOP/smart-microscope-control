@@ -1946,6 +1946,130 @@ def test_a_lowered_z_that_reads_no_number_refuses_the_turn_with_nothing_turned(
         ]
 
 
+#: The three refusals of the lowering, each whole as it ends for a turn that switched no
+#: autofocus off (m2 §15.10 D11). The turn's FakeCore stand is ``_from(4195.0)``.
+_NOT_TURNED = f"objective_turret: not turned to {FORTY!r}: "
+_REFUSALS = {
+    "Z unread before the turn": (
+        _NOT_TURNED + "Z could not be read before the turn, and the profile's [safety] "
+        "turret_turn_z_um lowers it to 3700.00 µm first; nothing turned"
+    ),
+    "the lowering failed": (
+        _NOT_TURNED + "Z could not be lowered to 3700.00 µm first (focus: "
+        "setPosition('ZDrive', 3700.0) failed (ZDrive: jammed); check the device: "
+        "power, cable, another program holding it); nothing turned"
+    ),
+    "the settle gave up": (
+        _NOT_TURNED + "Z, lowered to 3700.00 µm, was still changing at the 2 s bound; "
+        "nothing turned"
+    ),
+}
+#: What an engaged autofocus, switched off for the turn, adds to the end of each.
+_STAYS_OFF = ", and the autofocus, switched off for the turn, stays off"
+
+
+def _the_lowering_is_refused(
+    which: str,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    engaged: bool,
+    unreadable: bool = False,
+) -> str:
+    """Turn to the 40x on ``_from(4195.0)`` with the autofocus ``engaged`` or not, break the lowering the way ``which`` says, and give the refusal's text.
+
+    ``unreadable`` makes the autofocus's state answer nothing once, the read that
+    precedes the turn: it is counted as engaged and switched off all the same (FM-19).
+    """
+    fake_clock(monkeypatch)
+    with ti2(_lowering(), core=_from(4195.0)) as (core, microscope):
+        if engaged:
+            core.enableContinuousFocus(True)
+        core.log.clear()
+        real_enabled = core.isContinuousFocusEnabled
+        unanswered = [False]
+
+        def no_answer_once() -> bool:
+            if not unanswered[0]:
+                unanswered[0] = True
+                raise RuntimeError("PFS: no answer")
+            return real_enabled()
+
+        if unreadable:
+            core.isContinuousFocusEnabled = no_answer_once  # type: ignore[method-assign]
+        lowered = [False]
+        real_set = core.setPosition
+        drifting_reads: list[int] = []
+
+        def jammed(*args: object) -> None:
+            raise RuntimeError("ZDrive: jammed")
+
+        def set_position(label: str, z_um: float) -> None:
+            real_set(label, z_um)
+            lowered[0] = True
+
+        def drifting(label: str | None = None) -> float:
+            if not lowered[0]:
+                return 4195.0
+            drifting_reads.append(0)
+            return 3700.0 + 5.0 * len(drifting_reads)
+
+        if which == "Z unread before the turn":
+            core.failing["ZDrive"] = RuntimeError("ZDrive: no answer")
+        elif which == "the lowering failed":
+            core.setPosition = jammed  # type: ignore[method-assign]
+        else:
+            core.setPosition = set_position  # type: ignore[method-assign]
+            core.getPosition = drifting  # type: ignore[method-assign]
+        try:
+            with pytest.raises(HardwareError) as refused:
+                microscope.require(ObjectiveTurret).select(FORTY, confirm=True)
+        finally:
+            core.failing.clear()
+            for name in ("setPosition", "getPosition", "isContinuousFocusEnabled"):
+                core.__dict__.pop(name, None)
+        # The turret did not turn, and the lock is gone for good where it was held.
+        assert TURN_40 not in core.log
+        assert core.getStateLabel("Nosepiece") == TEN
+        assert core.isContinuousFocusEnabled() is False
+        assert (OFF in core.log) is engaged
+        assert unanswered[0] is unreadable
+        return str(refused.value)
+
+
+@pytest.mark.parametrize("which", list(_REFUSALS))
+def test_a_refusal_of_the_lowering_says_the_autofocus_stays_off_when_the_turn_switched_it_off(
+    which: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # "Nothing turned" is true of the turret; the operator whose lock was held would
+    # read it as "nothing changed" (m2 §15.10 D11). Each text is whole (FM-45).
+    assert (
+        _the_lowering_is_refused(which, monkeypatch, engaged=True)
+        == _REFUSALS[which] + _STAYS_OFF
+    )
+
+
+@pytest.mark.parametrize("which", list(_REFUSALS))
+def test_a_refusal_of_the_lowering_says_the_autofocus_stays_off_when_its_state_was_unreadable(
+    which: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An autofocus counted as engaged because its state could not be read is switched
+    # off, and the lock it may have held is as gone as when it was read engaged.
+    assert (
+        _the_lowering_is_refused(which, monkeypatch, engaged=True, unreadable=True)
+        == _REFUSALS[which] + _STAYS_OFF
+    )
+
+
+@pytest.mark.parametrize("which", list(_REFUSALS))
+def test_a_refusal_of_the_lowering_keeps_its_text_when_no_autofocus_was_engaged(
+    which: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Nothing was switched off, so there is nothing to say stays off: the old text.
+    assert (
+        _the_lowering_is_refused(which, monkeypatch, engaged=False) == _REFUSALS[which]
+    )
+
+
 def test_a_ctrl_c_while_the_lowered_z_settles_says_z_is_left_low(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

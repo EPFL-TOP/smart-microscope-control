@@ -41,8 +41,10 @@ from smc.plugins.geometry import Matrix2
 
 __all__ = [
     "MAX_FIELDS",
+    "MAX_PROBE_UM",
     "MAX_SCALE_GAP_PCT",
     "POINT_ORDER_DEG",
+    "PROBE_CAP_LINE",
     "RING_FRACTIONS",
     "RING_TURN_DEG",
     "WALL_MARGIN_UM",
@@ -56,10 +58,13 @@ __all__ = [
     "SearchStop",
     "WeakField",
     "candidate_fields",
+    "dark_start_reason",
     "failure_reason",
     "half_diagonal_um",
+    "probe_too_long",
     "reach_um",
     "scale_gap_pct",
+    "step_in_reach",
     "stop_sentence",
     "weak_field",
 ]
@@ -77,6 +82,18 @@ POINT_ORDER_DEG = (0.0, 180.0, 60.0, 240.0, 120.0, 300.0)
 #: registered centres in session 7 (#737). The profile's ring distances (#779) will
 #: replace it.
 WALL_MARGIN_UM = 1000.0
+#: The longest probe a search sends (m3 §32.11 D9). A probe puts the frame up to its length
+#: beyond a field of the reach disc, in +X and in +Y, into the margin the glue and the
+#: holder's estimate share: the whole margin would leave them none, half of it leaves
+#: them half. **Assumed** (FM-267): no real well was read, and that 500 µm is not too
+#: short a probe for a good fit at the 4x is for the Ti2-E.
+MAX_PROBE_UM = WALL_MARGIN_UM / 2.0
+#: What a search says when it cut a derived step to ``MAX_PROBE_UM``: one line, in place of
+#: the line of the plugin's own largest step, which a search never reaches.
+PROBE_CAP_LINE = (
+    f"step capped at {MAX_PROBE_UM:g} µm for a search: a quarter of the field is "
+    "further than a probe may go from a field near the wall"
+)
 #: The start and every point of every ring.
 MAX_FIELDS = 1 + len(RING_FRACTIONS) * len(POINT_ORDER_DEG)
 
@@ -207,6 +224,62 @@ def candidate_fields(
     return tuple(fields)
 
 
+def probe_too_long(step_um: float) -> str:
+    """What a search says to a ``step_um`` typed over ``MAX_PROBE_UM``: one line, with the next action (m3 §32.11 D9).
+
+    The step is not used: a search is not run with another step than the one typed,
+    and the operator is told so. One line, 124 characters at the largest step a profile
+    lets through, no angle bracket (the page parses a text as HTML, #625) and no path.
+    """
+    return (
+        f"a probe of {step_um:g} µm may cross the wall: a search keeps its probes "
+        f"within {MAX_PROBE_UM:g} µm; give step_um of at most {MAX_PROBE_UM:g}, "
+        "or leave it out."
+    )
+
+
+def step_in_reach(
+    derived_um: float, explicit_um: float | None
+) -> tuple[float, str | None]:
+    """The step a search sends and the line that says it was cut, or a refusal: a probe stays in the reach (m3 §32.11 D9).
+
+    ``explicit_um`` is what the operator typed, ``derived_um`` what the camera's field
+    gives (a quarter of its smaller side). A typed step over ``MAX_PROBE_UM`` is refused
+    (nobody else knows why it was typed) and a derived one is cut to it, with
+    ``PROBE_CAP_LINE``: nobody typed it, and the cap of the plugin's own largest probe
+    is the precedent (FM-121). A step that is no distance, typed or derived, is refused
+    too (FM-104).
+
+    Raises:
+        ValueError: The step to send is not finite, or was typed and is over the bound;
+            the text is the one ``probe_too_long`` writes.
+    """
+    step_um = derived_um if explicit_um is None else explicit_um
+    if not math.isfinite(step_um):
+        raise ValueError(probe_too_long(step_um))
+    if step_um <= MAX_PROBE_UM:
+        return step_um, None
+    if explicit_um is not None:
+        raise ValueError(probe_too_long(explicit_um))
+    return MAX_PROBE_UM, PROBE_CAP_LINE
+
+
+def dark_start_reason(well: str) -> str:
+    """What a search says when the first field reads no light, in two lines (m3 §32.11 D10).
+
+    Line 1 is the next action, the light's, and ends with a full stop; line 2 opens
+    with a capital and says what was not done and why another field would not help
+    (FM-205). 119 and 160 characters with a four-letter well, no angle bracket, no path.
+    """
+    return (
+        f"the first field of {well} reads no light: check that the light is on and the "
+        "light path is on the camera, then run again.\n"
+        "Nothing was moved and no other field was tried: a start with no light is the "
+        "light or a stage that is not at the well's centre, and another field cures "
+        "neither."
+    )
+
+
 def stop_sentence(stop: SearchStop, *, max_fields: int, max_s: float) -> str:
     """The sentence that opens line 2 of a failure: what ended the search.
 
@@ -269,6 +342,22 @@ def scale_gap_pct(matrix_um_per_px: Matrix2) -> float:
     return 100.0 * abs(x_um_per_px - y_um_per_px) / mean
 
 
+def _gap_text(gap_pct: float) -> str:
+    """The gap with two decimals when that text, read back, is above the bound it was refused for; else more digits (m3 §32.11 D13).
+
+    A gap of 1.0049 % printed with two decimals reads ``1.00 %`` beside "more than the
+    1 %": a refusal that looks like none. Four, six, then nine decimals, the last as it
+    comes: a gap too close to the bound for nine is the bound to the digits a float has
+    to spare, and the text says no more than that.
+    """
+    text = f"{gap_pct:.2f}"
+    for digits in (4, 6, 9):
+        if float(text) > MAX_SCALE_GAP_PCT:
+            break
+        text = f"{gap_pct:.{digits}f}"
+    return text
+
+
 def weak_field(
     *, matrix_um_per_px: Matrix2, read_away: bool, return_checked: bool
 ) -> WeakField | None:
@@ -294,8 +383,8 @@ def weak_field(
     if not gap_pct <= MAX_SCALE_GAP_PCT:
         return WeakField(
             WHY_SCALES,
-            f"the camera's X and Y scales are {gap_pct:.2f} % apart, more than the "
-            f"{MAX_SCALE_GAP_PCT:g} % a search accepts",
+            f"the camera's X and Y scales are {_gap_text(gap_pct)} % apart, more than "
+            f"the {MAX_SCALE_GAP_PCT:g} % a search accepts",
         )
     if not return_checked:
         return WeakField(

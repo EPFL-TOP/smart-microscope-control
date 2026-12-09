@@ -58,7 +58,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 import useq
 from pydantic import Field, field_validator
@@ -91,6 +91,7 @@ from smc.plugins.plate_walls.algorithm import (
 from smc.plugins.plate_walls.choice import (
     MIN_WELLS,
     asked_line,
+    asked_reason,
     candidate_wells,
     chosen_line,
     failure_reason,
@@ -136,8 +137,6 @@ if TYPE_CHECKING:
 __all__ = ["PlateWallsParams", "PlateWallsPlugin"]
 
 _NAME = "plate-walls"
-#: Which bound ended a series that measured fewer wells than were asked (``choice.asked_line``).
-_AskedReason = Literal["bound", "no-room", "no-well"]
 #: The one minimum is ``choice.MIN_WELLS`` (m3 §33 D14); the page's copy is pinned to this name.
 _MIN_WELLS = MIN_WELLS
 _MAX_WELLS = 6
@@ -384,9 +383,9 @@ class PlateWallsPlugin:
         )
         offsets = walk_offsets_um(radius_um, search_um, step_um)
         candidates: dict[str, tuple[float, float]] = {}
-        limited = False
+        plate_wells = 0
         if estimate is not None:
-            candidates, limit_lines, limited = _candidates(
+            candidates, limit_lines, plate_wells = _candidates(
                 params, xy, estimate, radius_um, search_um
             )
         else:
@@ -471,12 +470,11 @@ class PlateWallsPlugin:
         assumed.extend(limit_lines)
         if choosing and len(fits) < params.wells_to_measure:
             # The candidates, not the bound of tries, ended the series when there are fewer
-            # than the tries: the soft limits cut them when the stage names some, else
-            # the plate has too few wells and the limits are not to blame (m3 §33 D14).
-            reason: _AskedReason = (
-                "bound"
-                if len(candidates) >= n_wells
-                else ("no-room" if limited else "no-well")
+            # than the tries: the soft limits cut them when the plate had the wells, else
+            # the plate has too few and the limits are not to blame, whether the stage
+            # names some or not (m3 §33.12 D15).
+            reason = asked_reason(
+                candidates=len(candidates), plate_wells=plate_wells, n_wells=n_wells
             )
             assumed.append(
                 asked_line(
@@ -612,15 +610,16 @@ def _candidates(
     estimate: useq.WellPlatePlan,
     radius_um: float,
     search_um: float,
-) -> tuple[dict[str, tuple[float, float]], list[str], bool]:
-    """The wells smc may choose from, the ``assumed`` lines about the travel, and whether the stage names soft limits (m3 §33.6 step 7).
+) -> tuple[dict[str, tuple[float, float]], list[str], int]:
+    """The wells smc may choose from, the ``assumed`` lines about the travel, and how many wells the plate has (m3 §33.6 step 7).
 
     A candidate is a well whose whole walk, to ``radius_um + search_um`` from its
     estimated centre on each side, lies inside the stage's soft limits, so that no
     frame of its walk is a move the layer will refuse (m3 §33 D3). A stage that names no
-    limits keeps every well and the result says that no travel was checked. The bool is
-    carried so that the run chooses the ``asked_line``'s reason from the fact and not from
-    the text of a line (m3 §33 D14).
+    limits keeps every well and the result says that no travel was checked. The plate's
+    own well count is carried so that the run chooses the ``asked_line``'s reason from the
+    facts and not from the text of a line: the soft limits are to blame for too few
+    candidates only when the plate had the wells they cut (m3 §33.12 D15).
 
     Raises:
         PluginRunError: Fewer than two wells are candidates. Nothing has moved.
@@ -644,7 +643,11 @@ def _candidates(
     if problem:
         # Raised outside the handler: nothing here keeps the value error (FM-98).
         raise PluginRunError(_NAME, problem)
-    return found, ([NO_LIMITS_LINE] if bounds is None else []), bounds is not None
+    return (
+        found,
+        ([NO_LIMITS_LINE] if bounds is None else []),
+        len(estimate.all_well_positions),
+    )
 
 
 def _measure_chosen(

@@ -41,7 +41,12 @@ from smc.plugins.camera_calibration.plugin import (
     CameraCalibrationPlugin,
     FieldRefused,
 )
-from smc.plugins.camera_calibration.search import scale_gap_pct
+from smc.plugins.camera_calibration.search import (
+    PROBE_CAP_LINE,
+    dark_start_reason,
+    probe_too_long,
+    scale_gap_pct,
+)
 from smc.plugins.errors import ParamsError, PluginRunError
 from smc.plugins.kept import read_kept
 from smc.plugins.params import parse_params
@@ -90,8 +95,10 @@ class _Stage:
         # The numbered move lands ``miss_um`` further along X than it was sent.
         self._miss_move = miss_move
         self._miss_um = miss_um
-        # The numbered move goes only that share of the way from where the stage is,
-        # on both its axes: a stage whose Y scale is not its X scale (m3 §32.10).
+        # The numbered move goes only that share of the way from where the stage stands,
+        # on both its axes. The +Y probe starts one probe to the side of the start, so it
+        # is short along X as well as along Y, and its readback is offset along X too: a
+        # stage whose Y scale is not its X scale, and a little more (m3 §32.10).
         self._short_move = short_move
         # The event is set once the numbered move has been made and has returned.
         self._stop_after_move = stop_after_move
@@ -174,6 +181,17 @@ class _ScriptedCamera(SampleCamera):
                 0, 4000, size=SHAPE, dtype=np.uint16
             )
         return super().snap()
+
+
+class _ReportingCamera(_ScriptedCamera):
+    """The scripted camera, reporting a pixel size other than the one its frames are rendered at (1 µm a pixel)."""
+
+    def __init__(self, *args: Any, reported_um: float, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._reported_um = reported_um
+
+    def pixel_size_um(self) -> float:
+        return self._reported_um
 
 
 class _StopOnLog(logging.Handler):
@@ -323,8 +341,8 @@ def test_a_sparse_start_is_passed_over_and_a_dense_field_is_used(
         "field search in A1 took the stage's start as the well's centre"
     )
     assert result.assumed[0].endswith("field 4 calibrated, 3 passed over")
-    # The stage stays on the field that calibrated, where the cells were last seen.
-    _close(_here(microscope), FOURTH)
+    # The search ends where it began, whichever field calibrated (m3 §32.11 D8).
+    _close(_here(microscope), START)
     assert result.pixel_size_um == pytest.approx(1.0, rel=0.02)
     kept = read_kept(KIND, profile="demo", objective=result.objective)
     assert kept is not None
@@ -825,12 +843,21 @@ def test_a_field_found_by_the_search_is_kept_and_a_reuse_keeps_its_fields(
 def test_the_search_gives_the_calibration_a_plain_run_gives_on_that_field(
     demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
 ) -> None:
+    # No noise, so the two measurements are the same to the digit; the start holds one
+    # cell that leaves on the +Y probe, as a first field with no light would end the
+    # search (m3 §32.11 D10).
+    leaving_at_the_start = ((START[0], START[1] - 175.0),)
     microscope = _stand(
-        demo_microscope_with_sample, _dense_around(THIRD), noise_std=0.0
+        demo_microscope_with_sample,
+        leaving_at_the_start + _dense_around(THIRD),
+        noise_std=0.0,
     )
     searched = _result(_run(microscope, tmp_path / "searched.json", **SEARCH))
     found = searched.fields_tried[-1]
-    _close(_here(microscope), (found.x_um, found.y_um))
+    # The search came back to its start (m3 §32.11 D8): the plain run is made on the
+    # field it calibrated on, which the test goes to.
+    _close(_here(microscope), START)
+    _put_stage_at(microscope, (found.x_um, found.y_um))
 
     plain = _result(_run(microscope, tmp_path / "plain.json"))
 
@@ -928,7 +955,8 @@ def test_the_fields_are_laid_out_around_where_the_stage_stands_not_the_origin(
     ):
         _close((field.x_um, field.y_um), _beside(AWAY, offset))
     assert result.fields_tried[-1].why is None
-    _close(_here(microscope), fourth)
+    # Where the stage was put, not the origin and not the field that calibrated.
+    _close(_here(microscope), AWAY)
 
 
 def test_a_failure_counts_its_fields_from_the_start_and_the_stage_comes_back_to_it(
@@ -979,11 +1007,14 @@ def test_a_stop_names_the_start_the_search_began_at_and_not_the_origin(
 
 
 @pytest.mark.parametrize(
-    ("replace", "why"),
+    ("replace", "why", "sparse_start"),
     [
-        ({1: "flat"}, "dark or flat"),
-        ({1: "full"}, "saturated"),
-        ({2: "flat"}, "left the sample"),
+        # A first field with no light ends the search (m3 §32.11 D10): the dark word is
+        # the second field's, behind a sparse start that costs three snaps, so that
+        # snap 4 is the second field's reference.
+        ({4: "flat"}, "dark or flat", True),
+        ({1: "full"}, "saturated", False),
+        ({2: "flat"}, "left the sample", False),
     ],
     ids=["a reference with no light", "a saturated reference", "a probe that left"],
 )
@@ -992,21 +1023,25 @@ def test_each_refusal_that_is_the_fields_is_passed_over_with_its_own_word(
     tmp_path: Path,
     replace: dict[int, str],
     why: str,
+    sparse_start: bool,
 ) -> None:
     # Dense cells at the start and at the second field: the first is refused for the
     # scripted frame, the second calibrates. Snap 1 is the reference of the first field
-    # and snap 2 its +X probe.
+    # and snap 2 its +X probe. With a sparse start the first field is passed over for
+    # its own refusal after three snaps, the scripted field is the second, and the
+    # third (dense) calibrates.
+    cells = (
+        _dense_around(THIRD)
+        if sparse_start
+        else _dense_around(START) + _dense_around(SECOND)
+    )
     microscope = _stand(demo_microscope_with_sample)
     microscope.override(
         Camera,
         _ScriptedCamera(
             microscope,
             PlateSample(
-                texture_std=0.0,
-                blobs=[
-                    Blob(x, y, 5.0, 3000.0)
-                    for x, y in _dense_around(START) + _dense_around(SECOND)
-                ],
+                texture_std=0.0, blobs=[Blob(x, y, 5.0, 3000.0) for x, y in cells]
             ),
             pixel_size_um=1.0,
             shape=SHAPE,
@@ -1016,23 +1051,31 @@ def test_each_refusal_that_is_the_fields_is_passed_over_with_its_own_word(
 
     result = _result(_run(microscope, tmp_path / "run.json", **SEARCH))
 
-    assert [field.why for field in result.fields_tried] == [why, None]
-    _close(_here(microscope), SECOND)
-    assert result.assumed[0].endswith("field 2 calibrated, 1 passed over")
+    expected = [WHY_NONE, why, None] if sparse_start else [why, None]
+    assert [field.why for field in result.fields_tried] == expected
+    _close(_here(microscope), START)
+    assert result.assumed[0].endswith(
+        f"field {len(expected)} calibrated, {len(expected) - 1} passed over"
+    )
 
 
 def test_a_field_with_no_light_at_all_is_dark_or_flat_not_no_usable_shift(
     demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
 ) -> None:
-    # No noise and no texture: an empty field is flat, which is the light's word.
+    # No noise and no texture: an empty field is flat, which is the light's word. The
+    # start is a field of one cell that leaves on the +Y probe (a first field with no
+    # light ends the search, m3 §32.11 D10); the second field is empty and flat.
+    leaving_at_the_start = ((START[0], START[1] - 175.0),)
     microscope = _stand(
-        demo_microscope_with_sample, _dense_around(THIRD), noise_std=0.0
+        demo_microscope_with_sample,
+        leaving_at_the_start + _dense_around(THIRD),
+        noise_std=0.0,
     )
 
     result = _result(_run(microscope, tmp_path / "run.json", **SEARCH))
 
     assert [field.why for field in result.fields_tried] == [
-        "dark or flat",
+        "left the sample",
         "dark or flat",
         None,
     ]
@@ -1309,7 +1352,8 @@ def test_the_sparse_40x_of_session_8_is_passed_over_and_the_next_field_is_used(
     assert len(seen) == 2
     _close(seen[0], START)
     _close(seen[1], SECOND)
-    _close(_here(microscope), SECOND)
+    # The search came back to its start (m3 §32.11 D8).
+    _close(_here(microscope), START)
     # The result is the second measurement's, with the search's line first.
     assert result.matrix_um_per_px == tuple(
         tuple(row) for row in CLEAN_40X["matrix_um_per_px"]
@@ -1329,7 +1373,10 @@ def test_the_sparse_40x_of_session_8_is_passed_over_and_the_next_field_is_used(
     assert [(r.levelno, r.getMessage()) for r in passed] == [
         (logging.INFO, f"field 1 of 13 passed over: {SPARSE_REASON}")
     ]
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    # The one warning is the scripted result's, a 40x of 0.28 µm a pixel under the demo
+    # camera's 1 µm, said once and from the field kept (m3 §32.11 D12); no other.
+    assert len(_warnings(caplog)) == 1
+    assert "measured 0.277555" in _warnings(caplog)[0]
 
 
 def test_a_weak_read_on_a_field_the_stage_moved_to_is_passed_over_too(
@@ -1353,7 +1400,8 @@ def test_a_weak_read_on_a_field_the_stage_moved_to_is_passed_over_too(
     ]
     for place, expected in zip(seen, (START, SECOND, THIRD), strict=True):
         _close(place, expected)
-    _close(_here(microscope), THIRD)
+    # The search came back to its start (m3 §32.11 D8).
+    _close(_here(microscope), START)
     assert result.assumed[0].endswith("field 3 calibrated, 2 passed over")
 
 
@@ -1442,7 +1490,8 @@ def test_a_return_that_could_not_be_checked_is_passed_over_with_its_own_word(
     result = _result(_run(microscope, tmp_path / "run.json", **SEARCH))
 
     assert [field.why for field in result.fields_tried] == ["no return check", None]
-    _close(_here(microscope), SECOND)
+    # The search came back to its start (m3 §32.11 D8).
+    _close(_here(microscope), START)
     # The field that was kept had its return checked.
     assert result.return_error_um is not None
     passed = [r.getMessage() for r in caplog.records if "passed over" in r.getMessage()]
@@ -1500,3 +1549,325 @@ def test_a_stop_after_a_field_passed_over_as_weak_sends_no_move(
     assert stage.moves == 0
     _close(_here(microscope), START)
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+# --------------------- where a search ends, a probe in the reach, a dark start (m3 §32.11)
+
+
+def _scripted(
+    microscope: Microscope,
+    cells_um: tuple[tuple[float, float], ...] = (),
+    *,
+    replace: dict[int, str],
+    reported_um: float | None = None,
+) -> None:
+    """Put a camera whose numbered snaps are replaced over the plate: a flat reference, a noisy return.
+
+    ``reported_um`` is the pixel size it reports, the frames staying at 1 µm a pixel.
+    """
+    sample = PlateSample(
+        texture_std=0.0, blobs=[Blob(x, y, 5.0, 3000.0) for x, y in cells_um]
+    )
+    camera: SampleCamera
+    if reported_um is None:
+        camera = _ScriptedCamera(
+            microscope, sample, pixel_size_um=1.0, shape=SHAPE, replace=replace
+        )
+    else:
+        camera = _ReportingCamera(
+            microscope,
+            sample,
+            pixel_size_um=1.0,
+            shape=SHAPE,
+            replace=replace,
+            reported_um=reported_um,
+        )
+    microscope.override(Camera, camera)
+
+
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_a_second_search_starts_where_the_first_one_started(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    # D8: the cells are in the fourth field, the search calibrates there and goes back.
+    # A second search from where the first ended would take that field for the well's
+    # centre, and its walk would cross the wall (FM-223): it begins where the caller
+    # put the stage, as the first did.
+    cells = LEAVING_CELL + _dense_around(FOURTH)
+    microscope = _stand(demo_microscope_with_sample, cells)
+    stage = _stage(microscope)
+
+    first = _result(_run(microscope, tmp_path / "first.json", **SEARCH))
+
+    _close(_here(microscope), START)
+    _close(stage.targets[-1], START)
+    # Field 1 (3 moves) and three fields of a move and three: 15, then the return.
+    assert stage.moves == 16
+    second = _result(_run(microscope, tmp_path / "second.json", **SEARCH))
+
+    _close(_here(microscope), START)
+    assert [field.why for field in first.fields_tried] == [WHY_NONE] * 3 + [None]
+    assert [field.why for field in second.fields_tried] == [
+        field.why for field in first.fields_tried
+    ]
+    for found, expected in zip(
+        second.fields_tried, (START, SECOND, THIRD, FOURTH), strict=True
+    ):
+        _close((found.x_um, found.y_um), expected)
+
+
+def test_a_stop_before_the_return_of_a_search_that_calibrated_sends_no_return_and_keeps_nothing(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # D8, FM-88: a stop wins over the return, and over the measurement it would have
+    # brought back. No log line is written between the last measurement and the
+    # check, so the stop is set where the last step is reported.
+    cells = LEAVING_CELL + _dense_around(FOURTH)
+    microscope = _stand(demo_microscope_with_sample, cells)
+    stage = _stage(microscope)
+    stop = threading.Event()
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+
+    def stop_at_the_return_of_field_4(event: Progress) -> None:
+        if event.message == "field 4 of 13: return":
+            stop.set()
+
+    record = _run(
+        microscope,
+        tmp_path / "run.json",
+        stop=stop,
+        on_progress=stop_at_the_return_of_field_4,
+        **SEARCH,
+    )
+
+    assert record.status is StageStatus.stopped
+    # Field 1 (3 moves), then three fields of a move and three: the return is the 16th.
+    assert stage.moves == 15
+    _close(_here(microscope), FOURTH)
+    assert read_kept(KIND, profile="demo", objective=_objective(microscope)) is None
+    assert any(
+        "left at (470.0, 814.1) µm, not returned to (0.0, 0.0) µm" in line
+        for line in _warnings(caplog)
+    )
+
+
+def test_a_return_that_did_not_arrive_keeps_the_calibration_and_warns(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # D8, FM-34: the measurement was made; a stage that ignored the move home says
+    # where it is and does not take the calibration away. Moves: 3, 4, 4, 4, then the
+    # return, the 16th.
+    cells = LEAVING_CELL + _dense_around(FOURTH)
+    microscope = _stand(demo_microscope_with_sample, cells)
+    stage = _stage(microscope, ignore_move=16)
+    caplog.set_level(logging.WARNING, logger=LOGGER)
+
+    result = _result(_run(microscope, tmp_path / "run.json", **SEARCH))
+
+    assert stage.moves == 16
+    _close(_here(microscope), FOURTH)
+    assert result.fields_tried[-1].why is None
+    assert read_kept(KIND, profile="demo", objective=result.objective) is not None
+    assert any(
+        "left at (470.0, 814.1) µm, not returned to (0.0, 0.0) µm" in line
+        for line in _warnings(caplog)
+    )
+
+
+def test_a_search_that_calibrates_on_its_first_field_sends_no_return_move(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    # The start is the origin: there is nowhere to return to (the moves are the two
+    # probes and their return, as in test_a_start_that_calibrates_is_the_only_field_tried).
+    microscope = _stand(demo_microscope_with_sample, texture_std=40.0)
+    stage = _stage(microscope)
+
+    _result(_run(microscope, tmp_path / "run.json", **SEARCH))
+
+    assert stage.moves == 3
+    _close(stage.targets[-1], START)
+
+
+def test_an_explicit_step_over_the_probe_bound_is_refused_before_any_move(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    microscope = _stand(demo_microscope_with_sample, texture_std=40.0)
+    stage = _stage(microscope)
+
+    reason = _failure(microscope, tmp_path / "run.json", step_um=600.0, **SEARCH)
+
+    assert reason == probe_too_long(600.0)
+    assert stage.moves == 0
+    assert "\n" not in reason
+    assert read_kept(KIND, profile="demo", objective=_objective(microscope)) is None
+
+
+def test_an_explicit_step_at_the_probe_bound_is_sent_and_a_plain_run_is_not_bounded(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    # The bound is asserted on its other side too: 500 µm is sent as typed. Whether a
+    # fit holds at that probe in a 384 x 512 frame is not this test's concern.
+    microscope = _stand(demo_microscope_with_sample, texture_std=40.0)
+    stage = _stage(microscope)
+
+    reason = _failure(
+        microscope, tmp_path / "run.json", step_um=500.0, search_max_fields=1, **SEARCH
+    )
+
+    assert "may cross the wall" not in reason
+    assert "(1 tried in " in reason
+    assert stage.targets[:2] == [
+        pytest.approx((500.0, 0.0), abs=0.05),
+        pytest.approx((0.0, 500.0), abs=0.05),
+    ]
+    # No search: the probe is the one typed, whatever its length (a plain run keeps
+    # its own bound, the largest probe).
+    plain = _stage(microscope)
+    with pytest.raises(PluginRunError) as raised:
+        _run(microscope, tmp_path / "plain.json", step_um=1500.0)
+    assert "may cross the wall" not in raised.value.reason
+    assert plain.targets[:2] == [
+        pytest.approx((1500.0, 0.0), abs=0.05),
+        pytest.approx((0.0, 1500.0), abs=0.05),
+    ]
+
+
+def test_a_derived_step_over_the_probe_bound_is_sent_capped(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    # A camera that reports 6 µm a pixel on a 384 x 512 frame: a quarter of the
+    # smaller side is 576 µm, over the bound.
+    microscope = _stand(demo_microscope_with_sample)
+    _scripted(microscope, replace={}, reported_um=6.0)
+    stage = _stage(microscope)
+
+    _failure(microscope, tmp_path / "run.json", search_max_fields=1, **SEARCH)
+
+    assert stage.targets[:2] == [
+        pytest.approx((500.0, 0.0), abs=0.05),
+        pytest.approx((0.0, 500.0), abs=0.05),
+    ]
+
+
+def test_a_capped_probe_is_labelled_assumed_in_the_calibration_it_kept(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    # FM-267: the cap is an assumed bound and the record says so, in place of the plain
+    # run's line for the largest probe, never with it. A 24-well plate, whose reach holds
+    # the 4x's frame, with a textured sample at 6 µm a pixel (a quarter of the smaller
+    # side is 576 µm).
+    microscope = _stand(
+        demo_microscope_with_sample, texture_std=40.0, pixel_size_um=6.0
+    )
+    stage = _stage(microscope)
+
+    result = _result(
+        _run(
+            microscope,
+            tmp_path / "run.json",
+            search_well="A1",
+            search_plate="greiner-24-well",
+        )
+    )
+
+    assert stage.targets[:2] == [
+        pytest.approx((500.0, 0.0), abs=0.05),
+        pytest.approx((0.0, 500.0), abs=0.05),
+    ]
+    assert result.assumed.count(PROBE_CAP_LINE) == 1
+    assert not [line for line in result.assumed if "2000" in line]
+
+
+def test_a_first_field_with_no_light_ends_the_search_before_any_move_and_says_the_light(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # D10: every snap is flat, as with the light off. The reference is refused before
+    # any probe, and the twelve fields after it would say the same.
+    microscope = _stand(demo_microscope_with_sample)
+    _scripted(microscope, replace={n: "flat" for n in range(1, 200)})
+    stage = _stage(microscope)
+    caplog.set_level(logging.INFO, logger=LOGGER)
+
+    reason = _failure(microscope, tmp_path / "run.json", **SEARCH)
+
+    assert reason == dark_start_reason("A1")
+    assert stage.moves == 0
+    _close(_here(microscope), START)
+    assert read_kept(KIND, profile="demo", objective=_objective(microscope)) is None
+    assert not [r for r in caplog.records if "passed over" in r.getMessage()]
+    assert not _warnings(caplog)
+    # A plain error, no field's: the record keeps the layer's name for it.
+    error = RunDocument.load(tmp_path / "run.json").stages[KIND].error
+    assert error is not None
+    assert error.startswith("PluginRunError: camera-calibration: ")
+
+
+def test_a_dark_field_after_the_first_is_still_passed_over(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    # D10, the boundary: field 1 is a sparse start (three snaps), so snap 4 is field
+    # 2's reference; a dark second field may be the plastic and is passed over.
+    microscope = _stand(demo_microscope_with_sample)
+    _scripted(microscope, _dense_around(THIRD), replace={4: "flat"})
+
+    result = _result(_run(microscope, tmp_path / "run.json", **SEARCH))
+
+    assert [field.why for field in result.fields_tried] == [
+        WHY_NONE,
+        "dark or flat",
+        None,
+    ]
+    _close(_here(microscope), START)
+
+
+def test_a_saturated_first_field_is_still_passed_over(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    # D10, the boundary: only a first field with no light ends the search; the remedy
+    # for a saturated one is the exposure, which another field may not need.
+    microscope = _stand(demo_microscope_with_sample)
+    _scripted(microscope, _dense_around(SECOND), replace={1: "full"})
+    stage = _stage(microscope)
+
+    result = _result(_run(microscope, tmp_path / "run.json", **SEARCH))
+
+    assert [field.why for field in result.fields_tried] == ["saturated", None]
+    assert stage.moves > 0
+
+
+def test_the_pixel_size_warning_is_logged_from_the_field_kept_only(
+    demo_microscope_with_sample: SampleMicroscopeFactory,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # D12: the camera reports 0.5 µm a pixel for frames at 1 µm. Field 1's frame after
+    # its return is noise, so the field is passed over as `no return check`: its
+    # measurement read 1.00209, the one kept 0.99896. One WARNING, from the kept one.
+    microscope = _stand(demo_microscope_with_sample)
+    second = (1020.0, 0.0)  # half the reach at 0.5 µm a pixel
+    _scripted(
+        microscope,
+        _dense_around(START) + _dense_around(second),
+        replace={4: "noise"},
+        reported_um=0.5,
+    )
+    caplog.set_level(logging.INFO, logger=LOGGER)
+
+    result = _result(_run(microscope, tmp_path / "run.json", **SEARCH))
+
+    assert [field.why for field in result.fields_tried] == ["no return check", None]
+    warned = [line for line in _warnings(caplog) if "pixel size" in line]
+    assert len(warned) == 1
+    assert f"measured {result.pixel_size_um:g}" in warned[0]
+    assert "the camera reports 0.5 µm per pixel" in warned[0]
+    passed = [r for r in caplog.records if "passed over" in r.getMessage()]
+    assert [r.levelno for r in passed] == [logging.INFO]

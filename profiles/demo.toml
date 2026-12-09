@@ -23,7 +23,7 @@ max_jog_um = 5000.0            # a relative move above this is refused unless fo
 max_z_jog_um = 100.0           # a relative Z move above this is refused unless forced
 z_soft_limits_um = [-1000.0, 1000.0]
 turret_requires_confirm = true
-# turret_turn_z_um = 3700.0  # Z is lowered to this before the objective turret turns, when it lies nearer the sample; needs z_away_from_sample (m2 §15)
+# turret_turn_z_um = 10.0  # Z is lowered to this before the objective turret turns, when it lies nearer the sample; needs z_away_from_sample (m2 §15)
 # max_autofocus_offset_jog = 50.0                # in [autofocus] offset_unit; omitted: every relative offset change needs force=True
 # autofocus_offset_soft_limits = [0.0, 15000.0]  # in [autofocus] offset_unit; not forceable
 # stop_refused_by = []  # roles whose device refuses stop(): "xy_stage", "focus", "autofocus_offset"; measured at a stand (m2 §11)

@@ -9,6 +9,7 @@ compared whole (FM-45).
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,11 @@ import pytest
 from pydantic import ValidationError
 
 from smc.hardware.profile import Profile, SafetySection
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
 
 REPO = Path(__file__).resolve().parents[2]
 DECREASING = {"z_away_from_sample": "decreasing"}
@@ -119,3 +125,25 @@ def test_the_ti2_profile_carries_its_chosen_height() -> None:
     loaded = Profile.load(REPO / "profiles" / "nikon-ti2.toml")
     assert loaded.safety.turret_turn_z_um == 3700.0
     assert loaded.safety.turn_z_for(4195.0) == 3700.0
+
+
+def test_the_demo_profiles_commented_turn_height_loads_when_uncommented() -> None:
+    # The example a person copies from the demo profile must load: 3700 µm is the Ti2's
+    # height and lies outside the demo's z_soft_limits_um of [-1000, 1000] µm, so the
+    # profile refused to load with the line uncommented (m2 §15.10 D10).
+    text = (REPO / "profiles" / "demo.toml").read_text(encoding="utf-8")
+    uncommented, count = re.subn(
+        r"^# (turret_turn_z_um = |z_away_from_sample = )", r"\1", text, flags=re.M
+    )
+    assert count == 2
+
+    section = Profile.model_validate(tomllib.loads(uncommented)).safety
+
+    assert section.turret_turn_z_um == 10.0
+    assert section.z_away_from_sample == "decreasing"
+    # Z at 500 µm lies nearer the sample than the height by "decreasing": it is lowered.
+    assert section.turn_z_for(500.0) == 10.0
+    # The README's annotated sample has the same limits and carries the same example.
+    readme = (REPO / "profiles" / "README.md").read_text(encoding="utf-8")
+    assert "# z_soft_limits_um = [-1000.0, 1000.0]\n" in readme
+    assert "\n# turret_turn_z_um = 10.0  " in readme

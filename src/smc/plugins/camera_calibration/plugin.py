@@ -47,9 +47,8 @@ harm.
   each with ``_measure_here``, the measurement above. A dark or saturated frame, a probe
   that left the sample, a fit that does not hold on a stage that did move are the
   field's (``FieldRefused``); a stage that did not arrive, a fault, a stop and a soft
-  limit end the run, because no other field cures them (FM-222). The stage stays on the
-  field that calibrated and comes back to the start when none did, and only when the
-  search ended normally (FM-88). **A field the measurement accepted and labelled weak is
+  limit end the run, because no other field cures them (FM-222). The search ends where it
+  began, calibrated or not (m3 §32.11, D8), and only when it ended normally (FM-88). **A field the measurement accepted and labelled weak is
   passed over too** (m3 §32.10, #841): one only the second look read, one whose X and Y
   scales are more than 1 % apart, one whose return could not be checked, judged by
   ``weak_field`` on what ``_measure_here`` returned. ``_measure_here`` itself is not
@@ -111,9 +110,11 @@ from smc.plugins.camera_calibration.search import (
     WHY_SATURATED,
     SearchStop,
     candidate_fields,
+    dark_start_reason,
     failure_reason,
     half_diagonal_um,
     reach_um,
+    step_in_reach,
     stop_sentence,
     weak_field,
 )
@@ -383,7 +384,18 @@ class CameraCalibrationPlugin:
         bit_depth = int(camera.bit_depth())
         assumed: list[str] = []
         used_fallback = False
-        if params.step_um is not None:
+        if searching is not None:
+            # A probe of a search stays in the reach (m3 §32.11 D9): the derived step is the
+            # raw quarter of the smaller side, which the search's own cap, lower than
+            # ``_MAX_STEP_UM``, cuts, and its line says so in place of that one.
+            step_um, cap_line = _search_step(
+                self.name,
+                DEFAULT_STEP_FRACTION * min(shape) * reported_um,
+                params.step_um,
+            )
+            if cap_line is not None:
+                assumed.append(cap_line)
+        elif params.step_um is not None:
             step_um = params.step_um
         elif _usable(reported_um):
             step_um = DEFAULT_STEP_FRACTION * min(shape) * reported_um
@@ -430,6 +442,11 @@ class CameraCalibrationPlugin:
                 settle_s=settle_s,
                 attempt=attempt,
             )
+        # Said once, from the calibration the run keeps: a field a search passed over
+        # logs nothing here, its INFO line is its record (m3 §32.11 D12).
+        _warn_if_the_pixel_size_differs(
+            ctx, reported_um, objective, measured.pixel_size_um
+        )
         # Only a measurement is kept: never a dry run (it cannot measure, above) and
         # never a reuse of either kind (they returned before), m3 §30.5. A search's
         # is kept with the fields it tried.
@@ -457,7 +474,10 @@ def _measure_here(
     ``run`` and for each field of a search (m3 §32.5). ``step_lines`` are the
     ``assumed`` lines the step already has, copied into a list of this call's own: two
     attempts that shared one would repeat the precision line. ``progress(done, label)``
-    is how it reports, ``done`` counting 1 to 3 within this field.
+    is how it reports, ``done`` counting 1 to 3 within this field. It does **not** log
+    the camera's misreported pixel size: a search may pass this field over, and a
+    warning from a measurement it rejected would blame the profile for it; ``run``
+    says it once, from the calibration it keeps (m3 §32.11 D12).
 
     Raises:
         FieldRefused: The field is no good and another may do: no signal in the
@@ -606,17 +626,6 @@ def _measure_here(
             f"correlate ({after_return.response:.2f})"
         )
 
-    if (
-        _usable(reported_um)
-        and abs(fitted.pixel_size_um / reported_um - 1.0) > _PIXEL_SIZE_TOLERANCE
-    ):
-        ctx.logger.warning(
-            "the camera reports %g µm per pixel for %s, measured %g: update "
-            "the profile's pixel size",
-            reported_um,
-            objective if objective is not None else "this stand",
-            fitted.pixel_size_um,
-        )
     return CameraCalibration(
         objective=objective,
         image_shape_px=shape,
@@ -701,6 +710,46 @@ def _well_to_search(
     return found
 
 
+def _search_step(
+    name: str, derived_um: float, explicit_um: float | None
+) -> tuple[float, str | None]:
+    """The probe a search sends and the line that says it was cut, or a refusal before anything moves (m3 §32.11 D9).
+
+    ``derived_um`` is a quarter of the camera's smaller side, **not** yet cut by
+    ``_MAX_STEP_UM``: the search's bound is the lower, and one line says the cap that
+    applied. The pure ``step_in_reach`` decides; its text is taken in the handler and
+    raised outside it, so that nothing keeps its error (FM-98).
+    """
+    problem = ""
+    try:
+        return step_in_reach(derived_um, explicit_um)
+    except ValueError as exc:
+        problem = str(exc)
+    raise PluginRunError(name, problem)
+
+
+def _warn_if_the_pixel_size_differs(
+    ctx: RunContext, reported_um: float, objective: str | None, measured_um: float
+) -> None:
+    """Warn, once, that the pixel size the camera reports is not the one the calibration measured (the profile's to update).
+
+    It reads the calibration the run keeps and not each measurement: a field a search
+    passed over is not the stand's measurement, and its warning blamed the profile
+    for a number the search rejected (m3 §32.11 D12). The camera's own size counts
+    only when it is a size at all (0 means "not measured", FM-104).
+    """
+    if _usable(reported_um) and abs(measured_um / reported_um - 1.0) > (
+        _PIXEL_SIZE_TOLERANCE
+    ):
+        ctx.logger.warning(
+            "the camera reports %g µm per pixel for %s, measured %g: update "
+            "the profile's pixel size",
+            reported_um,
+            objective if objective is not None else "this stand",
+            measured_um,
+        )
+
+
 def _search(
     ctx: RunContext,
     xy: XYStage,
@@ -722,18 +771,26 @@ def _search(
     other field cures them. A measurement that went through is passed over too, as a
     ``FieldRefused`` the search raises itself, when ``weak_field`` says it is weak: a
     second-look read, X and Y scales further apart than the bound, a return that could
-    not be checked (§32.10); a result that none of these touches is kept. A field that
-    calibrates ends the search with the stage left on it, where the cells were last
-    seen; one that found nothing brings the stage back to where it began, and only
-    when it ended normally (FM-88): after a stop or a fault a WARNING says where the
-    stage is, and no move is sent.
+    not be checked (§32.10); a result that none of these touches is kept. **Calibrated
+    or not, the search ends where it began** (§32.11 D8), so that a second one, or
+    *Calibrate* pressed twice, starts where the first did and not on the field that
+    served: the stage comes back, and only when the search ended normally (FM-88). After
+    a stop or a fault a WARNING says where the stage is, and no move is sent; a stop
+    before the return of a field that calibrated loses that measurement, a stop wins
+    (FM-64). A return that did not arrive is a WARNING and does not take the measurement
+    away (FM-34). **A first field that reads no light ends the search before any move**
+    (D10): the cause is the light or a stage that is not at the well, and no other field
+    cures either.
 
     ``attempt`` is the measurement on the field the stage is on, given a ``progress``
-    hook; it is a function so that the reuse's check can run the same loop (§32.9).
+    hook; it is a function so that the loop is tested with no stand. It is not offered to
+    the reuse's check (§32.11 D11): ``weak_field`` judges a fresh measurement, and a
+    reuse has no return check, so every field of it would be passed over.
 
     Raises:
         PluginRunError: Nothing calibrates (the text is two lines, the first ends with
-            what to do), or the stage did not arrive where a move sent it.
+            what to do), the first field reads no light, or the stage did not arrive
+            where a move sent it.
         StopRequested: The operator stopped it.
     """
     name = CameraCalibrationPlugin.name
@@ -753,8 +810,33 @@ def _search(
     here = origin
     calibrated: CameraCalibration | None = None
     timed_out = False
+    # The first field read no light: the handler says so, the loop ends, and the error is
+    # raised outside the handler (FM-98).
+    dark_start = False
     # Whether a move between fields was sent and the stage is not back at the origin.
     away = False
+
+    def come_back() -> None:
+        """Bring the stage back to the origin, for a search that calibrated and for one that did not (m3 §32.11 D8).
+
+        The return runs only because the search ended normally (FM-88). ``away`` goes
+        down once the move is over: a stop in the settle that follows leaves the stage
+        at the origin and has nothing to warn about.
+        """
+        nonlocal away
+        ctx.raise_if_stopped()
+        if (here.x_um, here.y_um) != (origin.x_um, origin.y_um):
+            back = xy.move_to_um(origin.x_um, origin.y_um)
+            away = False
+            if not _arrived(back, (origin.x_um, origin.y_um), here):
+                # The longest move of the search, and the one the operator counts on: a
+                # stage that ignored it is said where it is (FM-167); the failure that
+                # follows is the search's, as ever, and a measurement that was made
+                # is kept (FM-34).
+                _warn_left(ctx, xy, origin)
+            ctx.wait_s(settle_s)
+        away = False
+
     try:
         for number, (target_x, target_y) in enumerate(fields, start=1):
             if number > 1 and _SEARCH_CLOCK() - started >= max_s:
@@ -784,6 +866,11 @@ def _search(
                     raise FieldRefused(name, weak.reason, why=weak.why)
                 calibrated = measured
             except FieldRefused as refused:
+                if number == 1 and refused.why == WHY_DARK:
+                    # Refused before any probe, so nothing moved (§32.3): the light, and
+                    # no other field cures it. No entry, no INFO line, nothing kept.
+                    dark_start = True
+                    break
                 passed.append((here.x_um, here.y_um, refused.why))
                 # A field passed over is routine, not a warning: its text is the
                 # refusal's own, in full.
@@ -792,21 +879,9 @@ def _search(
                 )
                 continue
             break
-        if calibrated is None:
-            ctx.raise_if_stopped()
-            # The return runs only because the search ended normally (FM-88).
-            if (here.x_um, here.y_um) != (origin.x_um, origin.y_um):
-                back = xy.move_to_um(origin.x_um, origin.y_um)
-                # The move is over: a stop in the settle that follows leaves the stage at
-                # the origin and has nothing to warn about.
-                away = False
-                if not _arrived(back, (origin.x_um, origin.y_um), here):
-                    # The longest move of the search, and the one the operator counts on:
-                    # a stage that ignored it is said where it is (FM-167); the failure
-                    # that follows is the search's, as ever.
-                    _warn_left(ctx, xy, origin)
-                ctx.wait_s(settle_s)
-            away = False
+        if dark_start:
+            raise PluginRunError(name, dark_start_reason(well))
+        come_back()
     except BaseException:
         # A stop, a halt, a fault or a refused move: the stage stays where it is and
         # the exception goes on (FM-88); the attempt said where its own field began.

@@ -38,6 +38,7 @@ from smc.plugins.plate_walls.choice import (
     LISTED,
     MIN_WELLS,
     asked_line,
+    asked_reason,
     candidate_wells,
     chosen_line,
     failure_reason,
@@ -453,6 +454,33 @@ def test_asked_line_with_no_soft_limits_blames_the_plate_not_the_limits() -> Non
     assert "soft limits" not in line
 
 
+@pytest.mark.parametrize(
+    ("candidates", "plate_wells", "n_wells", "reason"),
+    [
+        # The candidates reach the tries: the bound ended it, whatever the plate has.
+        (5, 96, 5, "bound"),
+        (6, 96, 5, "bound"),
+        (5, 5, 5, "bound"),
+        # Fewer candidates than tries, and the plate has the wells: the limits cut them.
+        (4, 5, 5, "no-room"),
+        (2, 96, 5, "no-room"),
+        # The plate itself has fewer wells than tries (with or without limits to cut one).
+        (4, 4, 5, "no-well"),
+        (3, 4, 5, "no-well"),
+        (0, 0, 5, "no-well"),
+    ],
+)
+def test_asked_reason_names_the_plates_wells_before_the_limits(
+    candidates: int, plate_wells: int, n_wells: int, reason: str
+) -> None:
+    # `no-room` blames the soft limits, so it needs the plate to have had the wells they
+    # cut; a 6-well plate has six wells for seven tries whatever the limits (m3 §33.12 D15).
+    assert (
+        asked_reason(candidates=candidates, plate_wells=plate_wells, n_wells=n_wells)
+        == reason
+    )
+
+
 def test_the_one_minimum_is_two_wells_and_the_plugin_reads_it() -> None:
     from smc.plugins.plate_walls import plugin
 
@@ -473,32 +501,47 @@ def test_a_failure_whose_wells_were_all_passed_over_for_their_size_names_the_pla
 ):
     passed = [(f"A{k}", size_why(6900.0)) for k in range(1, 6)]
 
-    for measured, line_1 in (
-        (
-            0,
-            "no registration: 0 of 2 wells measured, 5 passed over for a size off the "
-            "96-well plate's 6400 µm: check the plate type, then run again.",
-        ),
-        (
-            1,
-            "no registration: 1 of 2 wells measured, 5 passed over for a size off the "
-            "96-well plate's 6400 µm: check the plate type, then run again.",
-        ),
-    ):
-        reason = failure_reason(
-            measured, passed, search_um=1600.0, plate="96-well", diameter_um=6400.0
-        )
+    reason = failure_reason(
+        0, passed, search_um=1600.0, plate="96-well", diameter_um=6400.0
+    )
 
-        first, second = reason.split("\n")
-        assert first == line_1
-        assert "light" not in first
-        assert first.endswith(".")
-        # Line 2 is as it was: where the wells started, the search, the wells and why.
-        assert second.startswith(
-            "Started where the holder puts each well and searched within 1600 µm of "
-            "that; passed over: A1 (measures 6900 µm across); "
-        )
-        assert second[0].isupper()
+    first, second = reason.split("\n")
+    assert first == (
+        "no registration: 0 of 2 wells measured, 5 passed over for a size off the "
+        "96-well plate's 6400 µm: check the plate type, then run again."
+    )
+    assert "light" not in first
+    assert first.endswith(".")
+    # Line 2 is as it was: where the wells started, the search, the wells and why.
+    assert second.startswith(
+        "Started where the holder puts each well and searched within 1600 µm of "
+        "that; passed over: A1 (measures 6900 µm across); "
+    )
+    assert second[0].isupper()
+
+
+def test_a_failure_with_one_well_measured_keeps_the_light_and_the_holder_when_the_rest_were_off_in_size() -> (
+    None
+):
+    # A well that was measured has the plate's size (a size off is what is passed over):
+    # one measured says the type is right, and "check the plate type" would send the
+    # operator to the wrong place (m3 §33.12 D16).
+    passed = [(f"A{k}", size_why(6900.0)) for k in range(1, 3)]
+
+    first, second = failure_reason(
+        1, passed, search_um=1600.0, plate="96-well", diameter_um=6400.0
+    ).split("\n")
+
+    assert first == (
+        "no registration: 1 of 2 wells measured, 2 passed over: check that the light is "
+        "on and the plate lies in its holder, then run again."
+    )
+    assert "plate type" not in first
+    # Line 2 is as it was.
+    assert second.startswith(
+        "Started where the holder puts each well and searched within 1600 µm of that; "
+        "passed over: A1 (measures 6900 µm across); "
+    )
 
 
 def test_the_size_line_names_the_plate_and_the_diameter_it_is_given() -> None:

@@ -12,6 +12,7 @@ measured), so every Z here is positive. Texts are written here (FM-124).
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -140,6 +141,49 @@ def test_a_turn_from_the_page_caps_the_40x_at_the_registrations_focus(
         f"then down to 30.00 µm, the registration's focus under {TEN!r}: the "
         f"profile's [focus_plane] puts the glass plane under {FORTY!r} under it"
     )
+    assert stand.require(ZStage).position_um() == pytest.approx(FOCUS_Z_UM)
+
+
+def test_the_ceiling_is_built_when_the_turn_runs_not_when_it_is_clicked(
+    stand: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The registration the ceiling comes from may be written between the click and the
+    # worker's read (a run in the same session): the ceiling is built from the run
+    # document as the turn runs. A page that built it at the click kept the plate it
+    # saw then, and no test of the page's turn said so (m2 §15.10, the deferred test of
+    # #792). The run document holds no plate at the click; the first read from a thread
+    # other than the main one finds it written.
+    run_doc = tmp_path / "run.json"
+    real = RunDocument.load_or_new.__func__  # type: ignore[attr-defined]
+    seen: list[str] = []
+    written: list[bool] = []
+
+    def spy(cls: type[RunDocument], path: Path) -> RunDocument:
+        seen.append(threading.current_thread().name)
+        if threading.current_thread() is not threading.main_thread() and not written:
+            # First, for the write below reads the document through this very spy.
+            written.append(True)
+            _seed_plate(run_doc)
+        return real(cls, path)  # type: ignore[no-any-return]
+
+    page = PlatePage(stand, run_doc)
+    try:
+        assert not run_doc.exists()
+        monkeypatch.setattr(RunDocument, "load_or_new", classmethod(spy))
+        page.objective(FORTY, confirm=True)
+        assert page.join(30.0)
+        outcome = page.status().outcome
+    finally:
+        monkeypatch.undo()
+        page.close()
+
+    # The write came from the turn's own thread, so the click saw no plate.
+    assert written == [True]
+    assert any(name != "MainThread" for name in seen)
+    assert (
+        f"then down to 30.00 µm, the registration's focus under {TEN!r}: the "
+        f"profile's [focus_plane] puts the glass plane under {FORTY!r} under it"
+    ) in outcome
     assert stand.require(ZStage).position_um() == pytest.approx(FOCUS_Z_UM)
 
 
