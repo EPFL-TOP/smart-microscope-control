@@ -14,6 +14,7 @@ import gc
 import importlib
 import json
 import logging
+import re
 import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -34,9 +35,9 @@ from smc.hardware.capabilities import (
     XYStage,
     ZStage,
 )
-from smc.hardware.errors import AutofocusUnsupportedError, HardwareError
+from smc.hardware.errors import AutofocusUnsupportedError, CoreError, HardwareError
 from smc.hardware.microscope import Microscope
-from smc.hardware.profile import Profile
+from smc.hardware.profile import Profile, ZeissSection
 from smc.hardware.roles import Role
 from smc.plugins import load, parse_params, run_plugin
 from smc.plugins.slots import ScanPlanResult
@@ -197,15 +198,33 @@ def test_a_failed_open_of_demo_zeiss_leaves_no_mtb_session(
         assert stand.require(Camera).image_shape() == (1200, 1200)
 
 
-def test_a_second_open_while_one_is_open_is_refused_and_the_first_still_works(
-    demo_zeiss_microscope: Microscope, mm_available: bool
+def _renamed(profile: Profile, name: str) -> Profile:
+    """``profile`` under another name: a second stand of the same files, told apart in a message."""
+    return profile.model_copy(
+        update={"microscope": profile.microscope.model_copy(update={"name": name})}
+    )
+
+
+def test_a_second_open_is_refused_with_a_core_error_that_names_the_open_stand(
+    demo_zeiss_microscope: Microscope,
 ) -> None:
     first = demo_zeiss_microscope
+    second = _renamed(Profile.load(DEMO_ZEISS_TOML), "demo-zeiss-second")
 
     stands: list[Microscope] = []
     try:
-        with pytest.raises(MTBSessionError):
-            stands.append(Microscope.open(DEMO_ZEISS_TOML))
+        # `smc` prints a HardwareError as its own line; an MTBSessionError (a RuntimeError of
+        # the Zeiss backend) read "unexpected MTBSessionError ... file an issue" (#902). The
+        # message is read through `match`: an ExceptionInfo kept in a local would hold the
+        # traceback (FM-98).
+        with pytest.raises(
+            CoreError,
+            match=(
+                "demo-zeiss-second: cannot open: the stand 'demo-zeiss' is open and "
+                "holds this process's one MTB session"
+            ),
+        ):
+            stands.append(Microscope.open(second))
     finally:
         for unexpected in stands:
             unexpected.close()
@@ -213,6 +232,168 @@ def test_a_second_open_while_one_is_open_is_refused_and_the_first_still_works(
     # Refused before anything was loaded: the first stand is untouched.
     assert first.require(Camera).snap().shape == (1200, 1200)
     assert first.require(ZStage).position_um() == pytest.approx(0.0, abs=0.01)
+
+
+def test_a_fake_stand_opened_beside_a_tests_fake_block_says_no_stand_holds_it(
+    mm_available: bool,
+) -> None:
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    stands: list[Microscope] = []
+    try:
+        with (
+            mtb_session.use_api_factory(FakeMTB),
+            pytest.raises(
+                CoreError,
+                match=(
+                    r"demo-zeiss: cannot open: .*no \[fake_mtb\] stand holds it: "
+                    "a Zeiss stand's login"
+                ),
+            ),
+        ):
+            stands.append(Microscope.open(DEMO_ZEISS_TOML))
+    finally:
+        for unexpected in stands:
+            unexpected.close()
+
+    _session_is_free()
+
+
+def _naming_the_mtb(how: str) -> Profile:
+    """A profile without ``[fake_mtb]`` that names an MTB, one way at a time, as a real Zeiss profile does."""
+    demo = Profile.load(DEMO_ZEISS_TOML)
+    # The two keys are tried over the demo configuration (no `.cfg`, so no Python device), so
+    # that each rule refuses alone; the `.cfg` rule over a `.cfg` and no key.
+    no_cfg = demo.micromanager.model_copy(update={"config": ""})
+    if how == "mtb_api_dll":
+        return demo.model_copy(
+            update={
+                "fake_mtb": None,
+                "micromanager": no_cfg,
+                "zeiss": ZeissSection(mtb_api_dll=str(PROFILES / "MTBApi.dll")),
+            }
+        )
+    if how == "mtb_runtime_config":
+        return demo.model_copy(
+            update={
+                "fake_mtb": None,
+                "micromanager": no_cfg,
+                "zeiss": ZeissSection(mtb_runtime_config=str(PROFILES / "rt.json")),
+            }
+        )
+    if how == "cfg_with_mtb_devices":
+        return demo.model_copy(update={"fake_mtb": None})
+    assert how == "zeiss-observer7"
+    return Profile.load(ZEISS_TOML)
+
+
+@pytest.mark.parametrize(
+    "how",
+    ["mtb_api_dll", "mtb_runtime_config", "cfg_with_mtb_devices", "zeiss-observer7"],
+)
+def test_a_held_fake_is_not_served_to_a_profile_that_names_an_mtb(
+    demo_zeiss_microscope: Microscope, how: str
+) -> None:
+    # A [fake_mtb] stand that is never closed leaves its fake as the process's MTB session, and
+    # the Python devices of the next stand log in to whatever `session.shared()` holds (#902).
+    first = demo_zeiss_microscope
+    other = _naming_the_mtb(how)
+
+    stands: list[Microscope] = []
+    try:
+        with pytest.raises(
+            CoreError,
+            match=(
+                f"{re.escape(other.microscope.name)}: cannot open: .*the stand "
+                "'demo-zeiss'.*the fake would be served as this stand's MTB"
+            ),
+        ):
+            stands.append(Microscope.open(other))
+    finally:
+        for unexpected in stands:
+            unexpected.close()
+
+    # Refused before `_hand_over_mtb_settings`, which would have set the DLL or the runtime.
+    assert mtb_session._api_dll is None
+    assert mtb_session._runtime_config is None
+    assert first.require(Camera).snap().shape == (1200, 1200)
+
+
+def test_a_tests_own_fake_block_is_still_served_to_a_profile_that_names_an_mtb(
+    mm_available: bool,
+) -> None:
+    # The positive control: the refusal is of a held `[fake_mtb]` stand only. A test's own
+    # `use_api_factory` block serves a profile whose `.cfg` has MTB devices through
+    # `Microscope.open`, as `zeiss_fake_microscope` does through `from_core`.
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    other = _naming_the_mtb("cfg_with_mtb_devices")
+
+    with mtb_session.use_api_factory(FakeMTB):
+        stand = Microscope.open(other)
+        try:
+            assert stand.require(ZStage).position_um() == pytest.approx(
+                1000.0, abs=0.01
+            )
+        finally:
+            stand.close()
+
+
+def test_the_holder_is_forgotten_when_its_stand_closes_or_its_open_fails(
+    mm_available: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # What a profile that names an MTB meets after the stand is gone is its own open, not the
+    # refusal: `open_core` is patched to stop it at a sentinel, so that no login is made.
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    microscope_module = importlib.import_module("smc.hardware.microscope")
+    other = _naming_the_mtb("cfg_with_mtb_devices")
+
+    def sentinel(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("stopped before the core")
+
+    def meets_the_sentinel() -> None:
+        with monkeypatch.context() as patch:
+            patch.setattr(microscope_module, "open_core", sentinel)
+            with pytest.raises(RuntimeError, match="stopped before the core"):
+                Microscope.open(other)
+
+    Microscope.open(DEMO_ZEISS_TOML).close()
+    meets_the_sentinel()
+
+    stands: list[Microscope] = []
+    try:
+        with pytest.raises(HardwareError):
+            stands.append(Microscope.open(_broken_copy(tmp_path)))
+    finally:
+        for unexpected in stands:
+            unexpected.close()
+    meets_the_sentinel()
+
+
+def test_a_failed_real_logins_dll_state_survives_a_fake_stand(
+    mm_available: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # A real login that failed after the DLL loaded leaves `_dll_loaded` set (.NET keeps the
+    # assembly), and the DLL and runtime it was given. The fake stand names none, loads none:
+    # its open and its close leave all three, and say nothing about a DLL (FM-315, #902).
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    dll = PROFILES / "MTBApi.dll"
+    config = PROFILES / "MTBService.runtimeconfig.json"
+    monkeypatch.setattr(mtb_session, "_dll_loaded", True)
+    monkeypatch.setattr(mtb_session, "_api_dll", dll)
+    monkeypatch.setattr(mtb_session, "_runtime_config", config)
+    caplog.set_level(logging.WARNING, logger="smc.hardware.zeiss_mtb")
+
+    Microscope.open(DEMO_ZEISS_TOML).close()
+
+    assert mtb_session._dll_loaded is True
+    assert mtb_session._api_dll == dll
+    assert mtb_session._runtime_config == config
+    assert "MTB already runs on" not in caplog.text
 
 
 def test_an_open_whose_facade_cannot_be_built_leaves_no_mtb_session(
