@@ -401,8 +401,13 @@ def test_a_field_above_max_density_is_not_chosen() -> None:
     data = _hand_input()
     # A 400 x 300 um field is 0.12 mm2: 3 cells are 25 per mm2, 6 are 50.
     survey = _hand_survey(data, [(0.0, 0.0, 13.0)] * 6 + [(800.0, 0.0, 13.0)] * 3)
+    # The density ban on the whole field: no count margin.
     chosen = _rank(
-        data, survey, LowMagSurveyParams(max_density_per_mm2=40.0, placement=LATTICE)
+        data,
+        survey,
+        LowMagSurveyParams(
+            max_density_per_mm2=40.0, placement=LATTICE, count_margin_um=0.0
+        ),
     )
     assert not _chosen_at(chosen, data, 0.0, 0.0)
     assert _chosen_at(chosen, data, 800.0, 0.0)
@@ -635,8 +640,11 @@ def test_greedy_placement_centres_a_field_on_a_cluster_the_lattice_cuts() -> Non
     data = _hand_input()
     cluster = [(x, 0.0, 13.0) for x in (185.0, 195.0, 205.0, 215.0)]
     survey = _hand_survey(data, cluster)
-    lattice = _rank(data, survey, LowMagSurveyParams(placement=LATTICE))
-    greedy = _rank(data, survey, LowMagSurveyParams())
+    # The placement on the whole field: no count margin.
+    lattice = _rank(
+        data, survey, LowMagSurveyParams(placement=LATTICE, count_margin_um=0.0)
+    )
+    greedy = _rank(data, survey, LowMagSurveyParams(count_margin_um=0.0))
     assert [c.n_cells for c in lattice] == [2, 2]
     assert [c.n_cells for c in greedy] == [4]
 
@@ -705,6 +713,118 @@ def test_params_refuse_a_cell_band_that_is_empty_or_overlaps_large() -> None:
         LowMagSurveyParams(cell_min_diameter_um=20.0, cell_max_diameter_um=10.0)
     with pytest.raises(ValueError, match="large_min_diameter_um"):
         LowMagSurveyParams(cell_max_diameter_um=30.0, large_min_diameter_um=25.0)
+
+
+# --- the count margin (#913) -------------------------------------------------------
+
+
+def _n_cells_at_centre(
+    data: SelectionInput,
+    objects: Sequence[tuple[float, float, float]],
+    params: LowMagSurveyParams | None = None,
+) -> int:
+    params = params or LowMagSurveyParams(placement=LATTICE)
+    survey = _hand_survey(data, objects)
+    return _at(candidates_of(data, "B2", survey, params), data, 0.0, 0.0).n_cells
+
+
+def test_a_cell_inside_the_count_margin_counts_and_one_outside_does_not() -> None:
+    # 400 x 300 um field, margin 13.5 um: the inner half width is 186.5 um, the inner
+    # half height 136.5 um.
+    data = _hand_input()
+    assert _n_cells_at_centre(data, [(186.0, 0.0, 13.0)]) == 1
+    assert _n_cells_at_centre(data, [(187.0, 0.0, 13.0)]) == 0
+    assert _n_cells_at_centre(data, [(0.0, 136.0, 13.0)]) == 1
+    assert _n_cells_at_centre(data, [(0.0, 137.0, 13.0)]) == 0
+
+
+def test_the_count_margin_is_taken_along_the_columns_and_along_the_rows() -> None:
+    # A camera turned by 178.3 degrees whose pixel is 4 um along its columns and 3 um
+    # along its rows, 30 rows x 40 columns: the margin (13.5 um) is 3.375 px along
+    # the columns and 4.5 px along the rows, so the inner half sizes are 16.625 and
+    # 10.5 px. A point 16 px along the columns counts; one 11 px along the rows does
+    # not. Taking the margin with the other axis's pixel (15.5 and 11.625 px) swaps
+    # both answers.
+    turn = math.radians(178.3)
+    cos, sin = math.cos(turn), math.sin(turn)
+    matrix: Matrix2 = ((4.0 * cos, 3.0 * sin), (4.0 * sin, -3.0 * cos))
+    height, width = 30, 40
+    data = dataclasses.replace(
+        _hand_input(), matrix_um_per_px=matrix, image_shape_px=(height, width)
+    )
+    centre_col, centre_row = (width - 1) / 2.0, (height - 1) / 2.0
+
+    def offset(d_col: float, d_row: float) -> tuple[float, float]:
+        return stage_of_pixel(
+            0.0,
+            0.0,
+            centre_col + d_col,
+            centre_row + d_row,
+            matrix=matrix,
+            image_shape_px=(height, width),
+        )
+
+    along_cols = offset(16.0, 0.0)
+    along_rows = offset(0.0, 11.0)
+    assert _n_cells_at_centre(data, [(*along_cols, 13.0)]) == 1
+    assert _n_cells_at_centre(data, [(*along_rows, 13.0)]) == 0
+
+
+def test_the_density_is_over_the_area_inside_the_count_margin() -> None:
+    # 400 x 300 um less 13.5 um on every side: 373 x 273 um, 0.101829 mm2.
+    data = _hand_input()
+    survey = _hand_survey(data, [(0.0, 0.0, 13.0)])
+    params = LowMagSurveyParams(placement=LATTICE)
+    candidate = _at(candidates_of(data, "B2", survey, params), data, 0.0, 0.0)
+    assert candidate.density_per_mm2 == pytest.approx(1 / 0.101829)
+
+
+def test_a_large_object_in_the_margin_still_bans_the_field() -> None:
+    # 195 um from the centre along x: in the 400 um wide field, outside the inner
+    # rectangle (186.5 um). A clump at the edge still spoils the image.
+    data = _hand_input()
+    survey = _hand_survey(data, [(0.0, 0.0, 13.0), (195.0, 0.0, 40.0)])
+    params = LowMagSurveyParams(placement=LATTICE)
+    assert _at(candidates_of(data, "B2", survey, params), data, 0.0, 0.0).n_large == 1
+    assert not _chosen_at(_rank(data, survey, params), data, 0.0, 0.0)
+    tolerant = LowMagSurveyParams(placement=LATTICE, max_large=1)
+    assert _chosen_at(_rank(data, survey, tolerant), data, 0.0, 0.0)
+
+
+def test_min_cells_reads_the_cells_inside_the_count_margin() -> None:
+    data = _hand_input()
+    survey = _hand_survey(
+        data, [(190.0, 0.0, 13.0), (-190.0, 0.0, 13.0), (0.0, 0.0, 13.0)]
+    )
+    params = LowMagSurveyParams(min_cells=2, placement=LATTICE)
+    assert not _chosen_at(_rank(data, survey, params), data, 0.0, 0.0)
+    whole = LowMagSurveyParams(min_cells=2, placement=LATTICE, count_margin_um=0.0)
+    assert _chosen_at(_rank(data, survey, whole), data, 0.0, 0.0)
+
+
+def test_a_count_margin_of_half_the_shorter_side_is_a_selection_error() -> None:
+    data = _hand_input()
+    survey = _hand_survey(data)
+    with pytest.raises(
+        SelectionError,
+        match=r"count_margin_um \(150 um\) leaves nothing of the 400 x 300 um field: "
+        r"it must be below half its shorter side \(150 um\)",
+    ):
+        candidates_of(data, "B2", survey, LowMagSurveyParams(count_margin_um=150.0))
+    assert candidates_of(data, "B2", survey, LowMagSurveyParams(count_margin_um=149.0))
+    # A field narrower than tall (50 columns of 4 um, 100 rows of 3 um): the width
+    # alone runs out.
+    narrow = dataclasses.replace(data, image_shape_px=(100, 50))
+    with pytest.raises(SelectionError, match=r"shorter side \(100 um\)"):
+        candidates_of(narrow, "B2", survey, LowMagSurveyParams(count_margin_um=100.0))
+    assert candidates_of(narrow, "B2", survey, LowMagSurveyParams(count_margin_um=99.0))
+
+
+def test_a_count_margin_of_zero_counts_the_whole_field() -> None:
+    data = _hand_input()
+    whole = LowMagSurveyParams(placement=LATTICE, count_margin_um=0.0)
+    assert _n_cells_at_centre(data, [(199.0, 0.0, 13.0)], whole) == 1
+    assert _n_cells_at_centre(data, [(199.0, 0.0, 13.0)]) == 0
 
 
 # --- the whole selector ------------------------------------------------------------
