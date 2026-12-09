@@ -546,6 +546,9 @@ def test_a_dry_run_from_the_tool_ends_at_the_done_screen_after_the_map_and_says_
 
     assert not view.button.visible
     expected = RECIPE_DRY_RUN_END.format(scan=FORTY)
-    assert view.done_line.object == expected[:1].upper() + expected[1:]
+    # The recipe's words with a capital and, on a finished screen, a full stop (#911).
+    assert view.done_line.object == expected[:1].upper() + expected[1:] + "."
     assert view.done_link.object == ""
+    # A finished screen: the real done screen's own button, which starts the next plate.
+    assert view.new_plate_button.visible
     assert not view.resume_button.visible

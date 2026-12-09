@@ -3689,8 +3689,9 @@ def test_a_scan_that_ended_before_the_short_reading_says_so_in_the_going_screens
     assert ("at 1280 x 620 the note", "none (the scan had ended)") in readings
 
 
+@pytest.mark.parametrize("state", ["tool-closed-short", "tool-focus-short"])
 def test_a_short_tool_state_that_fails_leaves_the_next_one_at_the_runs_height(
-    snap, monkeypatch, tmp_path
+    snap, monkeypatch, tmp_path, state: str
 ) -> None:
     page = _fake_page()
 
@@ -3698,24 +3699,26 @@ def test_a_short_tool_state_that_fails_leaves_the_next_one_at_the_runs_height(
         page.set_viewport_size({"width": 1280, "height": 620})
         raise snap.ChainFailedError("the button was not found")
 
-    monkeypatch.setattr(snap, "TOOL_ACTIONS", {"tool-closed-short": shrinks_and_fails})
+    monkeypatch.setattr(snap, "TOOL_ACTIONS", {state: shrinks_and_fails})
+    # The state is walked alone: what it goes on from is not this test's.
+    monkeypatch.setattr(snap, "TOOL_NEEDS", {})
     context = MagicMock()
     context.new_page.return_value = page
     records, _, _ = snap.drive_tool(
         SimpleNamespace(Error=_FakeError),
         context,
         port=1,
-        plans=[snap.StatePlan("tool-closed-short", True)],
+        plans=[snap.StatePlan(state, True)],
         stand=_fake_stand(),
         out=tmp_path,
     )
     assert [(r.name, r.reached, r.reason) for r in records] == [
-        ("tool-closed-short", False, "the button was not found")
+        (state, False, "the button was not found")
     ]
     assert page.set_viewport_size.call_args_list[-1].args == (
         {"width": 1280, "height": 800},
     )
-    page.screenshot.assert_any_call(path=str(tmp_path / "tool-closed-short-FAILED.png"))
+    page.screenshot.assert_any_call(path=str(tmp_path / f"{state}-FAILED.png"))
 
 
 def test_every_dry_run_state_says_the_button_the_page_drew_as_a_fact_of_the_summary(
