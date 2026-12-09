@@ -601,8 +601,13 @@ def _autofocus_lines(autofocus: Autofocus | None) -> list[str]:
     before: the scan finds it off whoever did it. Only a read is made here: no
     ``engage``, no ``disengage`` (FM-88). A read that fails is a finding, not a
     lost survey, and a halt or a motion stop is not (FM-64).
+
+    An autofocus that cannot engage (DF2 holds focus one shot at a time) says
+    nothing: there is no lock to take on the sample before the scan, which never
+    uses it, and the advice would be one the stand cannot follow (m4 §11.9 D3).
+    The answer comes before any read.
     """
-    if autofocus is None:
+    if autofocus is None or not autofocus.can_engage():
         return []
     try:
         engaged = autofocus.is_engaged()
