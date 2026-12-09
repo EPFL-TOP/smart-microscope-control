@@ -6008,6 +6008,57 @@ its exception: a turn may add one move of Z down to the ceiling (D7).
 - That the stand's step read on a turn from 3700 µm equals the one from a focus (session 3 read it
   from 561 to 4195 µm, without a plate; session 7's turns from 3695 and 3697 µm agree).
 
+### 15.10 After #792's review: the demo's example, a refusal after the switch-off, and what is not done (#817)
+
+The review of #792 listed six optional points (item 5 of #817). Two are fixed, three are closed
+with their reason, and the sixth is a test. §15.1 to §15.9 stand; the plan of #817 names each
+test.
+
+- **D10. The demo profile's commented example loads when it is uncommented.**
+  `profiles/demo.toml` carried `# turret_turn_z_um = 3700.0` beside `z_soft_limits_um =
+  [-1000.0, 1000.0]` and no `z_away_from_sample` line active. Measured on `main` `61344a8`:
+  uncommenting that line and `# z_away_from_sample = "decreasing"` fails with `turret_turn_z_um
+  3700 lies outside z_soft_limits_um [-1000, 1000]: a turn could not lower Z to it`, and with
+  `10.0` in its place the profile loads. The commented value becomes `10.0` (the height the
+  page's test profile uses, inside the demo's limits), in `profiles/demo.toml` **and** in
+  `profiles/README.md`'s annotated sample, which carries the same pair of keys with the same
+  limits; `profiles/nikon-ti2.toml` keeps 3700.0, its own. `Profile.demo()` and the file stay
+  equal: the keys stay commented (§15.3).
+- **D11. A refusal of the lowering says that the autofocus stays off.** The switch-off
+  (`_switch_off_first`) runs before the lowering and leaves the autofocus off whatever follows
+  (§15.2 D4); the refusals of `_lower` (Z not read before the turn, the lowering that failed,
+  the settle that gave up) end in `nothing turned`, which is true of the turret and reads as
+  "nothing changed" to an operator whose lock was released. `_switch_off_first` returns whether
+  it switched the autofocus off (`True` only after `disengage()` was sent; an autofocus that was
+  not engaged, no autofocus and a dry run: `False`), `_turn` hands that to `_lower`, and each of
+  its three refusals ends `; nothing turned, and the autofocus, switched off for the turn, stays
+  off` when it is `True`, as it was when it is `False`. The WARNING of the switch-off is as it
+  was. The autofocus's own refusal (it could not be switched off) is unchanged: nothing was
+  switched off.
+- **Closed: the drive's clause and the layer's read of Z may differ.** `drive.set_objective`
+  predicts the lowering from its own read of Z, taken before `select` switches the autofocus
+  off, and the layer decides from its own, taken after. They differ only if Z moves at the
+  switch-off while it lies within a few µm of the height, and on the Ti2-E Z sits about 500 µm
+  above it. The cure is a layer that reports whether it lowered, which changes the return of
+  `select` that D1 keeps; it belongs to the decision of #905 (what the drive does with a lowering
+  it ignored), which reads the same two numbers.
+- **Closed: an unread Z after the turn is `reached=True` with `not checked`.** §15.7 says so word
+  for word, and the check that matters runs later: `scan`'s start check refuses a plane above the
+  registration's focus (m3 §29.6). A turn that did turn is not unreached because a read failed
+  after it, and `reached=False` would stop a recipe on a stage that moved. Closed with this line.
+- **Closed: `_bring_back` has an `isfinite` guard.** It was added by #907: `not
+  math.isfinite(step_read)` raises `TurnZNotRestoredError`, as the second line behind the settle
+  that never returns a number (§16.7 D10). No test reaches it, because the settle gives none
+  (a mutant that drops it survives by design); not tested.
+- **Tests (#817)**: `tests/unit/test_profile_turret_turn_z.py` loads the demo file with its two
+  commented lines uncommented; `tests/unit/test_mm_objective_turret.py` has each of the three
+  refusals of D11 with an engaged autofocus (the new ending) and with none engaged (the old
+  text); `tests/test_objective_turn_z_demo.py` has the page build the ceiling when the action
+  runs: a registration written after the click and before the worker reads the run document is
+  the one that caps the turn (measured: a ceiling built at the click survives every test of
+  `test_objective_turn_z_demo.py`, `test_stand_session.py` and `test_plate_page_drive.py`).
+  **Failure modes**: FM-45, FM-64, FM-88, FM-98, FM-104.
+
 ## 16. A Z move's end read off its target (#838)
 
 At Ti2-E session 8 (#836, F5, F6, F21) smc's own read at the end of a Z move lay about 8 µm from
