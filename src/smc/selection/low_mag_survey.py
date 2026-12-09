@@ -208,6 +208,15 @@ class LowMagSurveyParams(SelectorParams):
     min_cells: int = _chosen(
         1, "a field must hold at least this many cells: not an empty field.", ge=0
     )
+    count_margin_um: float = _chosen(
+        13.5,
+        "a cell counts toward a field (its n_cells, min_cells and density_per_mm2) "
+        "only when its centre is at least this far inside every edge of the field, "
+        "where the image cuts it or a stop a few um off loses it; 13.5 um is 1.5 "
+        "times the median cell diameter measured on the 10x scan of 2026-11-24 (9 "
+        "um), the factor not optimised on data. 0 counts the whole field.",
+        ge=0.0,
+    )
     max_density_per_mm2: float | None = _chosen(
         None,
         "a field denser than this is banned (overgrown). None: no bound, as no "
@@ -518,9 +527,16 @@ def candidates_of(
     ``|d_row| <= H/2``), never re-derived (FM-132). The shifted lattices come in
     order, each with its rows first, then its columns.
 
+    The cells (``n_cells``, so the score, ``min_cells`` and the density, over the
+    inner area) are counted in the field less ``count_margin_um`` on every side:
+    a cell at the edge is cut by the image or lost when the stop lands a few um
+    off (#913). The large objects, the texture and the coverage read the whole
+    field, where a clump or a rough patch at the edge still spoils the image.
+
     Raises:
-        SelectionError: The well is not one of the scan's or not circular, or
-            the imaging camera cannot be inverted.
+        SelectionError: The well is not one of the scan's or not circular, the
+            imaging camera cannot be inverted, or ``count_margin_um`` is half the
+            field's shorter side or more.
     """
     geometry = _circular_geometry(data, well)
     centre_x, centre_y = geometry.center_um
@@ -531,7 +547,14 @@ def candidates_of(
         inverse = _inverse_of(data.matrix_um_per_px)
     except ValueError as exc:
         raise SelectionError(f"the imaging camera cannot be inverted: {exc}") from None
-    field_area_um2 = frame_scale_um_per_px(data.matrix_um_per_px) ** 2 * width * height
+    inner_width_px, inner_height_px = _inner_size_px(
+        data.matrix_um_per_px, width, height, params.count_margin_um
+    )
+    field_area_um2 = (
+        frame_scale_um_per_px(data.matrix_um_per_px) ** 2
+        * inner_width_px
+        * inner_height_px
+    )
 
     diameter = survey.diameter_um
     is_cell = (diameter >= params.cell_min_diameter_um) & (
@@ -574,7 +597,10 @@ def candidates_of(
         held_tiles = _held(
             survey.tile_x_um - x, survey.tile_y_um - y, inverse, width, height
         )
-        n_cells = int(np.sum(held & is_cell))
+        inner = _held(
+            survey.x_um - x, survey.y_um - y, inverse, inner_width_px, inner_height_px
+        )
+        n_cells = int(np.sum(inner & is_cell))
         known = held_tiles & is_known
         corners = footprint(
             x, y, matrix=data.matrix_um_per_px, image_shape_px=data.image_shape_px
@@ -762,15 +788,48 @@ def _held(
     dx: npt.NDArray[np.float64],
     dy: npt.NDArray[np.float64],
     inverse: tuple[tuple[float, float], tuple[float, float]],
-    width: int,
-    height: int,
+    width: float,
+    height: float,
 ) -> npt.NDArray[np.bool_]:
-    """Which stage offsets from a field's centre the field holds: ``route``'s rule on the pixel offset."""
+    """Which stage offsets from a field's centre the field holds: ``route``'s rule on the pixel offset.
+
+    It also answers for the rectangle inside the count margin, whose sides in
+    pixels are not whole: ``width`` and ``height`` are floats for that.
+    """
     d_col, d_row = _pixel_offsets(dx, dy, inverse)
     held: npt.NDArray[np.bool_] = (np.abs(d_col) <= width / 2.0) & (
         np.abs(d_row) <= height / 2.0
     )
     return held
+
+
+def _inner_size_px(
+    matrix: Matrix2, width: int, height: int, margin_um: float
+) -> tuple[float, float]:
+    """The field's width and height in pixels less ``margin_um`` on every side, each through its own axis's pixel.
+
+    A pixel's length along the columns and along the rows are the matrix's two
+    columns, not one ``sqrt(|det|)``: a pixel need not be square, and a single
+    scale would put the inner edge in the wrong place on both axes.
+
+    Raises:
+        SelectionError: The margin leaves nothing of the field. The field's size
+            is the imaging camera's, known only here, so the parameters cannot
+            refuse it themselves.
+    """
+    (a, b), (c, d) = matrix
+    col_um = math.hypot(a, c)
+    row_um = math.hypot(b, d)
+    inner_width_px = width - 2.0 * margin_um / col_um
+    inner_height_px = height - 2.0 * margin_um / row_um
+    if inner_width_px <= 0.0 or inner_height_px <= 0.0:
+        width_um, height_um = width * col_um, height * row_um
+        raise SelectionError(
+            f"count_margin_um ({margin_um:g} um) leaves nothing of the {width_um:g} "
+            f"x {height_um:g} um field: it must be below half its shorter side "
+            f"({min(width_um, height_um) / 2.0:g} um)"
+        )
+    return inner_width_px, inner_height_px
 
 
 def _probe_offsets(
