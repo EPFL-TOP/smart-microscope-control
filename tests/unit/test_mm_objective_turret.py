@@ -45,7 +45,9 @@ from smc.hardware.profile import (
     CondenserSection,
     ObjectivesSection,
     Profile,
+    RolesSection,
 )
+from smc.hardware.roles import Role
 from smc.hardware.safety import POLL_INTERVAL_S
 from smc.testing import FakeCore
 
@@ -2128,8 +2130,17 @@ def test_a_step_that_is_no_number_is_not_restored_and_says_so(
 # --- the settle ends at a read that is no number (m2 §16.7 D10, D11, #877) ---------
 
 
+#: Every read that is no number (FM-104): a check of NaN alone leaves the infinities,
+#: which anchor a stretch whose later distances are NaN too.
+NO_NUMBERS = [(math.nan, "nan"), (math.inf, "inf"), (-math.inf, "-inf")]
+
+
+@pytest.mark.parametrize(("no_number", "shown"), NO_NUMBERS)
 def test_a_turn_whose_first_read_after_it_is_no_number_does_not_settle_on_it(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    no_number: float,
+    shown: str,
 ) -> None:
     # A NaN anchored the stretch, so every later read counted as still: Z, moving
     # 10 µm a read after the nan, "settled" on 110.0 after 12 reads (measured on
@@ -2144,7 +2155,7 @@ def test_a_turn_whose_first_read_after_it_is_no_number_does_not_settle_on_it(
             if len(reads) == 1:  # the read before the turn
                 return 561.52
             if len(reads) == 2:  # the first read of the settle
-                return math.nan
+                return no_number
             return 561.52 + 10.0 * (len(reads) - 2)
 
         core.getPosition = nan_then_moving  # type: ignore[method-assign]
@@ -2157,7 +2168,7 @@ def test_a_turn_whose_first_read_after_it_is_no_number_does_not_settle_on_it(
             landed == FOUR
         )  # the turn was sent: a read that informs a report fails nothing
         assert _z_lines(caplog) == [
-            "objective_turret: Z read no number (nan µm) around the turn"
+            f"objective_turret: Z read no number ({shown} µm) around the turn"
         ]
         assert [
             r.levelname for r in caplog.records if "no number" in r.getMessage()
@@ -2166,8 +2177,12 @@ def test_a_turn_whose_first_read_after_it_is_no_number_does_not_settle_on_it(
         assert clock.sleeps == []
 
 
+@pytest.mark.parametrize(("no_number", "shown"), NO_NUMBERS)
 def test_a_read_that_is_no_number_inside_the_settle_ends_it(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    no_number: float,
+    shown: str,
 ) -> None:
     # 570.0, nan, 570.0, ...: a nan inside a stretch counted as still too, and the
     # settle went on to report 570.0; a check of the first read only would pass the
@@ -2181,7 +2196,7 @@ def test_a_read_that_is_no_number_inside_the_settle_ends_it(
             reads.append(0)
             if len(reads) == 1:  # the read before the turn
                 return 561.52
-            return math.nan if len(reads) == 3 else 570.0
+            return no_number if len(reads) == 3 else 570.0
 
         core.getPosition = nan_in_the_middle  # type: ignore[method-assign]
         try:
@@ -2190,7 +2205,7 @@ def test_a_read_that_is_no_number_inside_the_settle_ends_it(
         finally:
             del core.getPosition
         assert _z_lines(caplog) == [
-            "objective_turret: Z read no number (nan µm) around the turn"
+            f"objective_turret: Z read no number ({shown} µm) around the turn"
         ]
         assert len(reads) == 3  # the settle read no further
 
@@ -2307,10 +2322,12 @@ def test_band_labels_the_turret_lacks_are_warned_once_when_the_facade_is_built(
 ) -> None:
     # A misspelt objective is a pair with no band, an INFO line at each turn and the
     # guard off without a word (measured on main, 2026-12-09: no line at open).
-    # Table order: the from-label, then the labels it turns to, each once.
+    # Table order: the from-label, then the labels it turns to, each once: here the
+    # missing from-label comes before the missing to-label of the same entry, and
+    # is named again as a to-label of the next one.
     bands = {
-        "2-Plan Fluor 10X": {FORTY: [-47.6, -47.3]},
-        FORTY: {"5-Nothing": [47.0, 47.35], "2-Plan Fluor 10X": [47.0, 47.35]},
+        "2-Plan Fluor 10X": {"5-Nothing": [47.0, 47.35], FORTY: [-47.6, -47.3]},
+        FORTY: {"2-Plan Fluor 10X": [47.0, 47.35]},
     }
     with caplog.at_level(logging.WARNING), ti2(_lowering(turn_z_step_um=bands)):
         pass
@@ -2359,8 +2376,16 @@ def test_the_turrets_labels_are_read_at_open_only_for_a_profile_with_bands(
         del core.getStateLabels
 
 
+@pytest.mark.parametrize(
+    ("error", "cause"),
+    [
+        (RuntimeError("Nosepiece: no answer"), "Nosepiece: no answer"),
+        (RuntimeError(), "RuntimeError"),  # no text: the type names it (FM-98)
+    ],
+    ids=["with-text", "empty-text"],
+)
 def test_band_labels_that_cannot_be_read_are_warned_and_the_facade_opens(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, error: Exception, cause: str
 ) -> None:
     core = ti2_core()
     real = core.getStateLabels
@@ -2369,7 +2394,7 @@ def test_band_labels_that_cannot_be_read_are_warned_and_the_facade_opens(
     def unreadable_once(label: str) -> tuple[str, ...]:
         calls.append(label)
         if len(calls) == 1:
-            raise RuntimeError("Nosepiece: no answer")
+            raise error
         return tuple(real(label))
 
     core.getStateLabels = unreadable_once  # type: ignore[method-assign]
@@ -2381,9 +2406,32 @@ def test_band_labels_that_cannot_be_read_are_warned_and_the_facade_opens(
             assert _facade_warnings(caplog) == [
                 "profile 'ti2e-fake': the labels of [safety.turn_z_step_um] were "
                 "not checked: objective turret 'Nosepiece''s labels could not be "
-                "read (Nosepiece: no answer)"
+                f"read ({cause})"
             ]
             # A failure is a finding: the facade is usable.
             assert microscope.require(ObjectiveTurret).labels()[0] == FOUR
+    finally:
+        del core.getStateLabels
+
+
+def test_a_stand_with_no_objective_turret_reads_no_labels_and_warns_of_none() -> None:
+    # Bands and no turret: nothing to compare with, and no call of ``getStateLabels``
+    # with no device (the role is excluded here, as a profile may).
+    profile = _banded().model_copy(
+        update={"roles": RolesSection(exclude={Role.objective_turret: ["Nosepiece"]})}
+    )
+    core = ti2_core()
+    reads: list[str] = []
+    real = core.getStateLabels
+
+    def counted(label: str) -> tuple[str, ...]:
+        reads.append(label)
+        return tuple(real(label))
+
+    core.getStateLabels = counted  # type: ignore[method-assign]
+    try:
+        with ti2(profile, core=core) as (_, microscope):
+            assert not microscope.has(ObjectiveTurret)
+            assert reads == []
     finally:
         del core.getStateLabels
