@@ -16,7 +16,10 @@ from pydantic import ValidationError
 
 from smc.plugins.camera_calibration.search import (
     MAX_FIELDS,
+    MAX_PROBE_UM,
     MAX_SCALE_GAP_PCT,
+    PROBE_CAP_LINE,
+    WALL_MARGIN_UM,
     WHY_DARK,
     WHY_LEFT,
     WHY_NO_RETURN,
@@ -26,10 +29,13 @@ from smc.plugins.camera_calibration.search import (
     WHY_SPARSE,
     WeakField,
     candidate_fields,
+    dark_start_reason,
     failure_reason,
     half_diagonal_um,
+    probe_too_long,
     reach_um,
     scale_gap_pct,
+    step_in_reach,
     stop_sentence,
     weak_field,
 )
@@ -567,3 +573,118 @@ def test_a_failure_with_every_why_stays_under_the_bounds(why: str) -> None:
     assert len(text) < 600
     assert "<" not in text
     assert ">" not in text
+
+
+# ------------------------------------------------- a probe in the reach (m3 §32.11 D9)
+
+_TOO_LONG_AT_2000 = (
+    "a probe of 2000 µm may cross the wall: a search keeps its probes within 500 µm; "
+    "give step_um of at most 500, or leave it out."
+)
+_CAP_LINE = (
+    "step capped at 500 µm for a search: a quarter of the field is further than a "
+    "probe may go from a field near the wall"
+)
+
+
+def test_the_probe_bound_is_half_the_margin_a_search_keeps_from_the_wall() -> None:
+    # Half, so that the glue and the holder's estimate keep the other half (D9).
+    assert MAX_PROBE_UM == WALL_MARGIN_UM / 2.0
+    assert MAX_PROBE_UM == 500.0
+
+
+def test_step_in_reach_refuses_an_explicit_step_over_the_bound_and_caps_a_derived_one() -> (
+    None
+):
+    # An explicit step over the bound is refused with its own number in the text.
+    with pytest.raises(
+        ValueError, match="a probe of 600 µm may cross the wall"
+    ) as refused:
+        step_in_reach(396.8, 600.0)
+    assert str(refused.value) == probe_too_long(600.0)
+    # At the bound and under it, the step typed is the step sent, and no line.
+    assert step_in_reach(396.8, 500.0) == (500.0, None)
+    assert step_in_reach(396.8, 499.0) == (499.0, None)
+    # A derived step over the bound is capped and says so; at or under it, it stays.
+    assert step_in_reach(966.9, None) == (500.0, PROBE_CAP_LINE)
+    assert step_in_reach(396.8, None) == (396.8, None)
+    assert step_in_reach(97.4, None) == (97.4, None)
+    assert step_in_reach(500.0, None) == (500.0, None)
+    # What is typed wins over what is derived: the derived one is not looked at.
+    assert step_in_reach(966.9, 100.0) == (100.0, None)
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf])
+def test_a_probe_that_is_not_a_distance_is_refused_typed_or_derived(
+    bad: float,
+) -> None:
+    with pytest.raises(ValueError, match="may cross the wall"):
+        step_in_reach(396.8, bad)
+    with pytest.raises(ValueError, match="may cross the wall"):
+        step_in_reach(bad, None)
+
+
+def test_the_probe_texts_stay_under_the_strip_and_have_no_angle_bracket() -> None:
+    # The whole texts, as the design writes them (FM-45), at the worst case: the
+    # largest step a profile's `le` lets through.
+    assert probe_too_long(2000.0) == _TOO_LONG_AT_2000
+    assert PROBE_CAP_LINE == _CAP_LINE
+    for text in (probe_too_long(2000.0), PROBE_CAP_LINE):
+        assert len(text) < 160
+        assert "\n" not in text
+        for bad in "<>/\\":
+            assert bad not in text
+
+
+def test_the_dark_start_text_is_two_lines_inside_the_bounds() -> None:
+    text = dark_start_reason("AF12")
+
+    first, second = text.split("\n")
+    assert first == (
+        "the first field of AF12 reads no light: check that the light is on and the "
+        "light path is on the camera, then run again."
+    )
+    assert second == (
+        "Nothing was moved and no other field was tried: a start with no light is the "
+        "light or a stage that is not at the well's centre, and another field cures "
+        "neither."
+    )
+    assert len(first) < 160
+    assert first.endswith(".")
+    assert second[0].isupper()
+    assert len(text) < 600
+    for bad in "<>/\\":
+        assert bad not in text
+
+
+@pytest.mark.parametrize(
+    ("gap_pct", "printed"),
+    [
+        # Two decimals read back are the bound, or under it: more digits, until they
+        # are above (the 1.00 of a refusal that says "more than 1" read as no reason).
+        (1.0049, "1.0049"),
+        (1.00001, "1.000010"),
+        # Two decimals are already above the bound: as they were.
+        (1.063, "1.06"),
+        (3.2, "3.20"),
+        (200.0, "200.00"),
+        (math.inf, "inf"),
+    ],
+)
+def test_the_scale_gap_is_printed_above_the_bound_it_was_refused_for(
+    gap_pct: float, printed: str
+) -> None:
+    # A matrix whose columns have the mean 1 and the gap asked for: 1 +- gap / 200.
+    if math.isinf(gap_pct):
+        matrix: Matrix2 = ((1.0, 0.0), (0.0, math.nan))
+    else:
+        matrix = ((1.0 + gap_pct / 200.0, 0.0), (0.0, 1.0 - gap_pct / 200.0))
+
+    weak = weak_field(matrix_um_per_px=matrix, read_away=False, return_checked=True)
+
+    assert weak is not None
+    assert weak.why == WHY_SCALES
+    assert weak.reason == (
+        f"the camera's X and Y scales are {printed} % apart, more than the "
+        f"{MAX_SCALE_GAP_PCT:g} % a search accepts"
+    )
