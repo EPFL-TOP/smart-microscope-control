@@ -27,6 +27,7 @@ if os.environ.get("SMC_REQUIRE_UI"):
 else:
     pn = pytest.importorskip("panel")
 
+from bokeh.events import Tap
 from bokeh.models import LabelSet, MetricLength
 from bokeh.palettes import Greys256
 
@@ -309,6 +310,20 @@ def test_every_callback_of_the_view_is_called_in_the_order_it_was_given() -> Non
     view.panel()
     view.enlarge_toggle.value = True
     assert order == ["first", "second"]
+
+
+def test_a_tap_hands_its_data_point_to_each_callback() -> None:
+    # The mosaic's tool turns the point back into a picture pixel (m5 §30.11 D43): it gets the
+    # data coordinates the view drew, as floats, in the order the callbacks were given.
+    view = _shown(ImageView())
+    seen: list[tuple[str, float, float]] = []
+    view.on_tap(lambda x, y: seen.append(("first", x, y)))
+    view.on_tap(lambda x, y: seen.append(("second", x, y)))
+
+    view.figure._trigger_event(Tap(view.figure, x=12, y=34.5, sx=0, sy=0))
+
+    assert seen == [("first", 12.0, 34.5), ("second", 12.0, 34.5)]
+    assert all(isinstance(v, float) for _, x, y in seen for v in (x, y))
 
 
 def test_the_enlarge_toggle_is_hidden_unless_enlargeable() -> None:

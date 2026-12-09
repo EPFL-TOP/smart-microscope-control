@@ -121,9 +121,11 @@ def _mosaic_plan() -> ScanPlanResult:
 class ShowingScan:
     """The 10x scan as the session meets it: a frame for each field, a checkpoint at the end of each well.
 
-    ``how`` is ``done``, or ``stop_after_first_well``: it saves its first well's checkpoint, says
-    it started, waits for the test's STOP and ends stopped, as the real scan ends at a STOP
-    between two wells. A resumed run shows only the wells its checkpoint does not list.
+    ``how`` is ``done``, ``stop_after_first_well`` (it saves its first well's checkpoint, says it
+    started, waits for the test's STOP and ends stopped, as the real scan ends at a STOP between
+    two wells) or ``stop_inside_second_well`` (the same after the first frame of the second well,
+    whose checkpoint is not saved yet). A resumed run shows only the wells its checkpoint does
+    not list.
     """
 
     name = provides = "scan"
@@ -154,6 +156,14 @@ class ShowingScan:
                     label=field.name,
                     file=f"scan/{TOKEN}/{well}/{field.name}.tif",
                 )
+                if (
+                    ShowingScan.how == "stop_inside_second_well"
+                    and saved is None
+                    and field.name == f"{ShowingScan.plan.wells[1]}_0000"
+                ):
+                    ShowingScan.started.set()
+                    ShowingScan.release.wait(WAIT_S)
+                    ctx.raise_if_stopped()
             finished.append(well)
             ctx.save_checkpoint(ScanCheckpoint(token=TOKEN, wells_done=finished))
             if ShowingScan.how == "stop_after_first_well" and saved is None:
@@ -382,11 +392,21 @@ def test_a_builder_that_cannot_finish_costs_the_scan_nothing_and_the_log_has_its
     assert failed[0].exc_info is None
 
 
+@pytest.mark.parametrize(
+    ("how", "drawn"),
+    [
+        # Between two wells: the checkpoint lists B2, which is whole and recorded.
+        ("stop_after_first_well", ("B2",)),
+        # Inside B3: B2 is whole and recorded; B3 is a picture for the view, not recorded, since
+        # the resume scans it again from its first field.
+        ("stop_inside_second_well", ("B2", "B3")),
+    ],
+)
 def test_a_stopped_map_scan_keeps_the_wells_it_finished_and_the_resume_goes_on_from_them(
-    session: StandSession, run_doc: Path
+    session: StandSession, run_doc: Path, how: str, drawn: tuple[str, ...]
 ) -> None:
     _write_the_plan(run_doc)
-    ShowingScan.how = "stop_after_first_well"
+    ShowingScan.how = how
 
     session.run_recipe(_map())
     assert ShowingScan.started.wait(WAIT_S)
@@ -396,7 +416,7 @@ def test_a_stopped_map_scan_keeps_the_wells_it_finished_and_the_resume_goes_on_f
 
     stopped = session.mosaics()
     assert stopped is not None
-    assert (stopped.wells(), stopped.ended()) == (("B2",), "stopped")
+    assert (stopped.wells(), stopped.ended()) == (drawn, "stopped")
     first = RunDocument.load(run_doc).mosaics
     assert [r.well for r in first] == ["B2"]
 

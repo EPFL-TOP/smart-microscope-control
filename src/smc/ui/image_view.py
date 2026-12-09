@@ -32,6 +32,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 import panel as pn
+from bokeh.events import Tap
 from bokeh.models import (
     ColumnDataSource,
     LabelSet,
@@ -188,6 +189,7 @@ class ImageView:
             self._stylesheets.append(_fit_css(fit_window_below_px, height_px))
         self._root: pn.viewable.Viewable | None = None
         self._callbacks: list[Callable[[bool], None]] = []
+        self._tap_callbacks: list[Callable[[float, float], None]] = []
         self.source = ColumnDataSource(dict(_EMPTY_FRAME))
         self.boxes_source = ColumnDataSource(dict(_EMPTY_BOXES))
         self.figure = figure(
@@ -248,6 +250,7 @@ class ImageView:
             visible=False,
         )
         self.figure.add_layout(self.scale_bar)
+        self.figure.on_event(Tap, self._tapped)
         self.enlarge_toggle = pn.widgets.Toggle(
             label=ENLARGE_LABEL,
             value=False,
@@ -320,6 +323,24 @@ class ImageView:
         page wraps its own in the guard that makes a failure a line of the page.
         """
         self._callbacks.append(callback)
+
+    def on_tap(self, callback: Callable[[float, float], None]) -> None:
+        """Call ``callback(x, y)`` on each click on the figure, with the click's data coordinates (m5 §30.11 D43).
+
+        The coordinates are the ones ``show`` drew: the frame's pixels times the
+        ``pixel_size_um`` it was given (pixels when the size is unknown), row 0 on top. The
+        mosaic's tool turns one back into a picture pixel. A callback is called as it is, in
+        the order they were given: the page wraps its own in the guard that makes a failure a
+        line of the page (FM-169), and a Tap that raises would reach no one else here. A click
+        on an empty figure still delivers its point: what is under it is the page's to know.
+        """
+        self._tap_callbacks.append(callback)
+
+    def _tapped(self, event: Any) -> None:
+        """Bokeh's ``Tap``: its data point, as floats, to each callback."""
+        x, y = float(event.x), float(event.y)
+        for callback in self._tap_callbacks:
+            callback(x, y)
 
     def panel(
         self,
