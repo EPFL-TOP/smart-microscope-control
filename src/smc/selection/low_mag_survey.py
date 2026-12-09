@@ -847,6 +847,8 @@ def recentre_fields(
         if not data.allowed(x, y, well):
             continue
         new = meter.measure(x, y)
+        # "No fewer cells" is implied by the superset check below; kept as the plan's
+        # own statement of the rule, cheap, and a guard if the check is ever relaxed.
         if not _passes_bans(new, params) or new.n_cells < field.n_cells:
             continue
         counted_new = meter.counted_px(x, y)[0]

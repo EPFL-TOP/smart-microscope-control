@@ -994,11 +994,37 @@ def test_a_slide_onto_rough_tiles_is_refused() -> None:
 
 
 def test_a_slide_out_of_the_well_is_refused() -> None:
-    # Radius 3200 um: a field at +2950 has its far corner at 3153.6 um; slid to the
-    # cells at +3100..+3130 it would put the corner past the wall.
+    # Radius 3200 um, wall margin 800 um: a field at +2150 has its far corner at
+    # 2354.8 um (allowed); slid to the cells at +2300..+2330 the corner would be at
+    # 2519 um, past the margin, while every tile is read and no ban sees it: only
+    # `data.allowed` refuses.
+    data = _hand_input(wall_margin_um=800.0)
+    survey = _hand_survey(data, _edge_cluster(2300.0, 2310.0, 2320.0, 2330.0))
+    (field,) = _slid(data, survey, [(2150.0, 0.0)])
+    assert field.recentred_um == 0.0
+    assert field.n_cells == 4
+
+
+def test_a_field_with_no_counted_cell_stays() -> None:
+    # No cell at all, and one in the margin band only (not counted): nothing to slide
+    # toward, and no crash on the empty set.
     data = _hand_input()
-    survey = _hand_survey(data, _edge_cluster(3100.0, 3110.0, 3120.0, 3130.0))
-    (field,) = _slid(data, survey, [(2950.0, 0.0)])
+    for objects in ([], _edge_cluster(190.0)):
+        survey = _hand_survey(data, objects)
+        kept = [_kept_at(data, survey, 0.0, 0.0)]
+        assert kept[0].n_cells == 0
+        assert recentre_fields(kept, data, "B2", survey, LowMagSurveyParams()) == kept
+
+
+def test_cells_spanning_the_inner_field_leave_no_room_to_slide() -> None:
+    # Cells at -185 and +185 um span 92.5 px, the inner width less twice the guard is
+    # 92.25 px: the clamp's interval is empty and the shift is 0, not the interval's
+    # nearest end.
+    data = _hand_input()
+    survey = _hand_survey(data, _edge_cluster(-185.0, 185.0, 150.0))
+    (field,) = _slid(
+        data, survey, [(0.0, 0.0)], LowMagSurveyParams(recentre="centroid")
+    )
     assert field.recentred_um == 0.0
 
 
