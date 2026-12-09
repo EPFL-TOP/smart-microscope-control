@@ -1230,7 +1230,11 @@ continues a stopped scan rather than starting it afresh. STOP stops it before it
 recipe stopped before <action>: STOP was pressed`); *Resume*, then *Try again*, goes on.
 Another activity refuses the click (`snap is running`): end it first; Live is the exception at a
 focus question, where the tool ends it for you. A plate needs a new run document: on
-one whose recipe is done, the click says so and writes nothing; on one that holds a stopped scan
+one whose recipe is done, the click says so (`start a new plate on the operator's tool`) and
+writes nothing, and the tool's **done screen** has the button that makes it, *Start a new plate*
+(the bench has none): it makes `plate-<date>-<n>/run.json` beside the last plate's, with the stand
+held, and this page draws the new document's header and checklist at its next tick, with no
+reload; on one that holds a stopped scan
 the recipe would put out of date before it reaches it (a scan of the bench), the click says so as
 *Run all that are left* does, and runs nothing: continue it or start it again on the Scan screen,
 or start the recipe on a new run document. A run document another program holds for a moment
