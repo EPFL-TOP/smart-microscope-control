@@ -50,6 +50,46 @@ is the well of the last field reported, because the stage's read is one or two t
 scan's own report is not: the zoom no longer sits on a well the stage crossed on its way. A dry
 run reports no field, so its zoom keeps to the stage.
 
+### The well on the right half
+
+While the recipe scans the **focus map** (the 10x scan of the wells you chose), the stand builds a
+picture of each well from the frames as they come, each frame placed where the stage read it and
+turned by the camera's calibration. The image gets a choice, **Frames** or **Well**, above the
+frame:
+
+- **Frames** is the live frame and the scan's frames as they come, as before. It is what the
+  image shows while the scan goes.
+- **Well** is the picture of one well, as large as the right half allows (*Enlarge* and the wheel
+  zoom work on it too; a zoom made on the frames is not carried over to the well, which opens
+  whole, and a zoom made on the well stays while the well is drawn again), faced as the maps are,
+  so that the well is as you see the plate. With two
+  wells or more a list names them in the scan's order, the one being imaged `B2 (imaging)`. The
+  list follows the well being imaged until you choose one; your choice holds until the next scan.
+  The title says how many of the well's fields are on it; **a field that did not arrive is a red
+  box** over the dark grey of the pixels no frame reached, and the title counts the boxes.
+
+When the focus map's scan ends, the right half switches to **Well** once, on the well the zoom
+shows (the picture is in memory: a second or two after the last frame). The screen does not
+change with it: the recipe's next screens (the turn to the scan objective, the 40x focus) keep
+the well on the right until you choose **Frames** or press **Live**, which goes back to the
+frames. A second tab or a reload opens on **Frames** and offers **Well**.
+
+**Click a field** on the well to open its frame whole, at full resolution; **Back to the well**
+(in the image's bar) returns. A click on no field says so in the title and changes nothing.
+
+Each well is also written when its scan is done, as `scan/<token>/mosaic/<well>.png` in the run's
+folder (the picture as the stage has it, +X to the right and +Y up, not faced like the screen),
+and **recorded in the run document** (`mosaics`: the file, where its pixels are on the plate, the
+fields placed and the ones missing), which the FOV tool and a notebook read. A **STOP** in the
+middle of the map's scan keeps the wells it had finished (recorded); the well it interrupted is
+scanned again after *Resume* and *Try again*, and the resumed scan's wells are whole. A service
+**restarted** after the map's scan reads the wells back from their files: the well is offered there
+too (its title says how many fields are missing, and does not outline them).
+
+Only the focus map's scan builds a picture: not the 40x scan, a scan of the bench, or a dry run
+(which takes no frame). A picture that could not be written is a sentence at the end of the step's
+outcome; it never fails the step.
+
 ### Focusing by eye
 
 Press **Enlarge**: the frame fills the window, with *STOP* and *Reduce* above it and the Z
@@ -78,7 +118,8 @@ to the next. Focus with the Z buttons, lock the autofocus if the screen asks for
    **lowest-magnification objective** that can be used (the profile's `register_objective`, or
    the map objective when nothing lower is calibrated) and registers the plate from its walls
    there. It then turns back to the map objective, locks again in the first well and scans the
-   **focus map** in the wells you chose: the frames and the green fields show it going. It turns
+   **focus map** in the wells you chose: the frames and the green fields show it going, and at
+   its end the right half shows each well as one picture (*The well on the right half*). It turns
    to the **scan objective** and asks for the focus there: focus **up from below** to the first
    sharp plane of cells in the first well.
 4. **In focus: go on.** The fields are laid out, the scan counts the cells as it goes, then the
@@ -191,8 +232,17 @@ profile and restarts the service, or works on the bench with *Open the bench*.
   `PlatePage._read_document` reads back at the page's start.
 - Every line is the bench's escaping `TextPane`: the stand's and the tools' words are shown as the
   characters they hold (FM-139, FM-271). The three links are the only HTML.
-- `/ui-check` photographs eight states of the tool: `tool-focus-enlarged` and `tool-going-scan` on a
-  server of the demo-sample stand without dry run (m5 §30.8 D22), and, on a server in dry run,
+- `smc.ui.well_mosaic` is the pure part of the well's picture (no Panel): `WellMosaics` is the
+  scan's `on_frame` listener (a second one, beside the going screen's own), builds each well on
+  the scan's thread under one lock and writes the PNGs and their records in `finish`;
+  `picture_point`, `drawn_grey` and `missing_boxes` are the three helpers the view draws with
+  (m5 §30.11 D37 to D49). `StandSession.mosaics()` serves the builder in hand, or one made of the
+  document's records. `ToolView` keeps `_right` (*frames*, *well* or *field*), the well chosen and
+  what it drew last, and draws the well again only when its count of placed fields changed (FM-145).
+- `/ui-check` photographs nine states of the tool: `tool-focus-enlarged`, `tool-going-scan` and
+  `tool-well-mosaic` (the scan that `tool-going-scan`'s STOP interrupted, resumed and ended: the
+  well on the right half, a click on a field, *Back to the well*) on a server of the demo-sample stand without dry run (m5
+  §30.8 D22, §30.11 D49), and, on a server in dry run,
   `tool-closed`, `tool-closed-short` (1280 x 620), `tool-wells`, `tool-focus`, `tool-focus-short`
   (the focus screen at 1280 x 620) and `tool-dry-end` (m5 §30.2 D11, §30.9 D27; a dry run's frame is
   noise and its recipe ends after the focus map). The going screen at 1280 x 620 is read, not
@@ -200,7 +250,8 @@ profile and restarts the service, or works on the bench with *Open the bench*.
 - The sizes are constants of `smc.ui.tool_page` (`PLATE_MAP_PX`, `WELL_MAP_PX`, `FRAME_BELOW_PX`,
   `LEFT_ABOVE_MAPS_PX`): a unit test pins that the left column's height and the image's box fit the
   620 px window, and `/ui-check` reads the real boxes. When the header grows, change them there.
-- Not in this version: *Back* and stitched wells (m5 §30).
+- Not in this version: *Back* (m5 §30), a picture of the 40x scan's wells, a zoomable
+  pyramid, a canvas turned by the plate's angle and seam blending (m5 §30.11).
 - *Start a new plate* is `PlatePage.new_plate()`: `next_run_doc` (`smc.run.next_plate`, pure) names
   the folder, `StandSession.new_run` switches the session to it and clears what described the last
   document, and the page reads its state again from the empty one. A view forgets its own state of

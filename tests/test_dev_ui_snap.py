@@ -503,11 +503,17 @@ def test_the_tools_server_is_served_without_dry_run_on_the_guarded_profile(
     assert "--dry-run" in snap.server_command("py", profile, Path("/r.json"), 1)
 
 
-def test_the_tool_states_are_the_eight_in_the_order_of_their_servers(snap) -> None:
-    # m5 §30.8 D22 (#888): the two scan states, on a server that is not in dry run; §30.2 D11
-    # (#859): the five of the dry-run server, `tool-closed-short` second (the stand is open after
-    # the next state's Connect); §30.9 D27 (#911): `tool-focus-short` after `tool-focus`.
-    assert snap.TOOL_SCAN_STATES == ("tool-focus-enlarged", "tool-going-scan")
+def test_the_tool_states_are_the_nine_in_the_order_of_their_servers(snap) -> None:
+    # m5 §30.8 D22 (#888): the scan states, on a server that is not in dry run, and §30.11 D49
+    # (#927): the well's mosaic after the going screen, which the STOP of the going screen
+    # interrupted; §30.2 D11 (#859): the five of the dry-run server, `tool-closed-short` second
+    # (the stand is open after the next state's Connect); §30.9 D27 (#911): `tool-focus-short`
+    # after `tool-focus`.
+    assert snap.TOOL_SCAN_STATES == (
+        "tool-focus-enlarged",
+        "tool-going-scan",
+        "tool-well-mosaic",
+    )
     assert snap.TOOL_DRY_STATES == (
         "tool-closed",
         "tool-closed-short",
@@ -517,15 +523,16 @@ def test_the_tool_states_are_the_eight_in_the_order_of_their_servers(snap) -> No
         "tool-dry-end",
     )
     assert (*snap.TOOL_SCAN_STATES, *snap.TOOL_DRY_STATES) == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-8:] == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-9] == "stand-failed-620"
-    assert len(snap.STATE_NAMES) == 25
+    assert snap.STATE_NAMES[-9:] == snap.TOOL_STATES
+    assert snap.STATE_NAMES[-10] == "stand-failed-620"
+    assert len(snap.STATE_NAMES) == 26
     assert snap.TOOL_SHORT_STATES == ("tool-closed-short", "tool-focus-short")
     assert snap.TOOL_CLOSED_STATES == ("tool-closed", "tool-closed-short")
     # A state goes on from the one it names; the closed ones and `tool-wells` start from the
     # page as it opens, so a failure of `tool-closed-short` blocks nothing.
     assert snap.TOOL_NEEDS == {
         "tool-going-scan": "tool-focus-enlarged",
+        "tool-well-mosaic": "tool-going-scan",
         "tool-focus": "tool-wells",
         "tool-focus-short": "tool-focus",
         "tool-dry-end": "tool-focus",
@@ -536,16 +543,17 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
     snap,
 ) -> None:
     sample = snap.plan_states("demo-sample", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in sample[-8:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in sample[-9:]] == [
         (name, True, None) for name in snap.TOOL_STATES
     ]
     # The plain demo has no sample to register the plate from, and its profile names no
     # `[recipe]` objectives (measured in a dry run: the recipe's first step fails): the two
     # closed screens need neither, the three that go on from Connect are named, never skipped.
     demo = snap.plan_states("demo", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in demo[-8:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in demo[-9:]] == [
         ("tool-focus-enlarged", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-going-scan", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-well-mosaic", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-closed", True, None),
         ("tool-closed-short", True, None),
         ("tool-wells", False, snap.NO_RECIPE_OBJECTIVES),
@@ -561,9 +569,10 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
     )
     skipped = snap.plan_states("demo-sample", results=False)
     for plans in (failed, skipped):
-        assert [p.reachable for p in plans[-8:]] == [True] * 8
+        assert [p.reachable for p in plans[-9:]] == [True] * 9
     skipped_demo = snap.plan_states("demo", results=False)
-    assert [p.reachable for p in skipped_demo[-8:]] == [
+    assert [p.reachable for p in skipped_demo[-9:]] == [
+        False,
         False,
         False,
         True,
@@ -946,6 +955,8 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         # screen at the stand's height after `tool-focus` (m5 §30.9 D27, #911).
         "tool-focus-enlarged",
         "tool-going-scan",
+        # The well's mosaic after the going screen's STOP, resumed (m5 §30.11 D49, #927).
+        "tool-well-mosaic",
         "tool-closed",
         "tool-closed-short",
         "tool-wells",
@@ -986,11 +997,16 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     no_sample = [False, False, False, False]
     # The failed calibration is seeded by a step that fails on both stands and reads no result
     # of the chain: reached on both, with the chain, without it and after one that failed.
-    # The tool's two scan states register the plate through the recipe: `demo-sample` only. Its
+    # The tool's three scan states register the plate through the recipe: `demo-sample` only. Its
     # five dry-run states (#859): the two closed screens need no recipe, so both stands reach
     # them; the three that go on from Connect need a recipe's objectives, `demo-sample` only.
-    failed_seed = [True] * 9
-    failed_seed_demo = [True, False, False, True, True, False, False, False, False]
+    failed_seed = [True] * 10
+    failed_seed_demo = [
+        *[True],
+        *[False] * 3,
+        *[True, True],
+        *[False] * 4,
+    ]
 
     full = snap.plan_states("demo-sample", results=True)
     assert [p.name for p in full] == names
@@ -1029,7 +1045,7 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         *failed_seed,
     ]
     assert {p.reason for p in skipped[5:10]} == {"skipped by --no-results"}
-    assert [p.reason for p in skipped[12:]] == [None] * 13
+    assert [p.reason for p in skipped[12:]] == [None] * 14
 
     failed = snap.plan_states(
         "demo-sample", results=True, chain_failure="cells exited 1: no detector"
@@ -3499,6 +3515,8 @@ def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
     assert [(r.name, r.reached, r.reason) for r in records] == [
         ("tool-focus-enlarged", False, "the plate list was not found"),
         ("tool-going-scan", False, "needs tool-focus-enlarged"),
+        # The well's mosaic goes on from the going screen, which was not reached.
+        ("tool-well-mosaic", False, "needs tool-going-scan"),
     ]
 
 
@@ -4198,6 +4216,349 @@ def test_a_scan_that_ended_before_the_short_reading_says_so_in_the_going_screens
     monkeypatch.setattr(snap, "_part_lines", lambda page, parts: [])
     readings = snap._after_tool_going_scan(page, _fake_stand())
     assert ("at 1280 x 620 the note", "none (the scan had ended)") in readings
+
+
+# --- `tool-well-mosaic`: the well on the tool's right half (m5 §30.11 D49, #927) ---------------
+
+WELL_TITLE = "B2: 36 of 36 fields; click a field to open its frame"
+FIELD_TITLE = "B2_0007 at full resolution: 512 x 512 uint16; Back to the well returns"
+NO_FIELD_TITLE = f"{WELL_TITLE}; no field under the click"
+
+
+class _MosaicPage(_ToolPage):
+    """The tool as ``tool-well-mosaic`` sees it: the radio's text by poll, the well select's options, and an image whose title a click and *Back to the well* change.
+
+    ``titles`` are the image's title after each click on it, in order (the last stays); a click
+    on a button of ``on_click`` does what the test says. ``taps`` are the clicks on the image;
+    the STOP's click is in ``order`` like the others.
+    """
+
+    def __init__(
+        self,
+        snap: Any,
+        *,
+        views: tuple[str, ...] = ("Frames", "Frames", "Well"),
+        options: tuple[str, ...] = ("B3", "B2 (imaging)"),
+        titles: tuple[str, ...] = (),
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
+        self.snap = snap
+        self.views = list(views)
+        self.options = list(options)
+        self.titles = list(titles)
+        self.title = WELL_TITLE
+        self.view_reads = 0
+        self.taps = 0
+        self.image_found = True
+        #: The figure's ranges (x0, x1, y0, y1) and the picture's extent (dw, dh), in µm.
+        self.ranges = (-326.0, 6854.0, -326.0, 6854.0)
+        self.extent = (6528.0, 6528.0)
+        self.mouse = SimpleNamespace(
+            move=lambda x, y: self.order.append(f"move:{x:g},{y:g}"), click=self._tap
+        )
+
+    def _tap(self, x: float, y: float) -> None:
+        self.order.append(f"tap:{x:g},{y:g}")
+        if self.titles:
+            self.title = self.titles[min(self.taps, len(self.titles) - 1)]
+        self.taps += 1
+
+    def get_by_role(self, role: str, *, name: str, exact: bool = False) -> MagicMock:
+        button = super().get_by_role(role, name=name, exact=exact)
+        button.first.click.side_effect = lambda **kw: self._click(name)
+        return button
+
+    def locator(self, selector: str) -> MagicMock:
+        if selector == f".{self.snap.TOOL_RIGHT_VIEW_CLASS} button.bk-active":
+            found = MagicMock()
+
+            def text() -> str:
+                shown = self.views[min(self.view_reads, len(self.views) - 1)]
+                self.view_reads += 1
+                return f" {shown} "
+
+            found.count.side_effect = lambda: 1 if self.views else 0
+            found.first.inner_text.side_effect = text
+            return found
+        if selector == f".{self.snap.TOOL_MOSAIC_WELL_CLASS} option":
+            found = MagicMock()
+            found.all_inner_texts.return_value = list(self.options)
+            return found
+        return super().locator(selector)
+
+    def evaluate(self, script: str, arg: list[Any]) -> dict[str, Any]:
+        if arg == [self.snap.IMAGE_FIGURE_NAME]:
+            if not self.image_found:
+                return {}
+            return {
+                "title": self.title,
+                "left": 640.0,
+                "top": 100.0,
+                "width": 600.0,
+                "height": 400.0,
+                "sent_width": 2000,
+                "x0": self.ranges[0],
+                "x1": self.ranges[1],
+                "y0": self.ranges[2],
+                "y1": self.ranges[3],
+                "dw": self.extent[0],
+                "dh": self.extent[1],
+            }
+        return super().evaluate(script, arg)
+
+
+@pytest.mark.parametrize(
+    ("views", "focus_at"),
+    [
+        # The button is drawn before the radio reads *Well*: the poll goes on for the radio.
+        (("Frames", "Frames", "Well"), 1),
+        # The radio reads *Well* before the button is drawn: the poll goes on for the button.
+        (("Frames", "Well", "Well"), 2),
+    ],
+)
+def test_the_well_mosaic_state_resumes_tries_again_and_polls_for_the_focus_button_and_the_well_on_the_radio(
+    snap, monkeypatch, views: tuple[str, ...], focus_at: int
+) -> None:
+    # The STOP that ended `tool-going-scan` halted the stand: *Try again* is refused until *Resume*
+    # (SCAN_HALTED). The scan then ends done, the recipe asks the 40x's focus, and the page
+    # switches its right half to the well: both are polled for (FM-162), and the picture is read
+    # after a rest.
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _MosaicPage(
+        snap, views=views, shown={snap.TOOL_RESUME, snap.TOOL_TRY_AGAIN}, clock=clock
+    )
+    page.on_click = {
+        snap.TOOL_RESUME: lambda: page.shown.discard(snap.TOOL_RESUME),
+        snap.TOOL_TRY_AGAIN: lambda: page.shown.discard(snap.TOOL_TRY_AGAIN),
+    }
+    page.on_wait = lambda count: (
+        page.shown.add(snap.TOOL_FOCUSED) if count == focus_at else None
+    )
+
+    readings = snap._act_tool_well_mosaic(page, _fake_stand())
+
+    bound = snap.TOOL_SCAN_TIMEOUT_S * 1000
+    assert page.order == [
+        "click:Resume",
+        f"wait:Resume@{bound}",
+        "click:Try again",
+        f"wait:Try again@{bound}",
+    ]
+    assert page.waits == [500, 500, snap.TOOL_SHORT_SETTLE_MS]
+    assert readings == [
+        ("right view", "Well"),
+        ("well select", "B3, B2 (imaging)"),
+        ("image title", WELL_TITLE),
+        ("picture sent", "2000 px wide"),
+        ("picture in view", "yes (x -326 to 6854 of 6528, y -326 to 6854 of 6528)"),
+    ]
+
+
+def test_the_well_mosaic_state_says_so_when_the_zoom_of_the_frames_is_still_on_the_well(
+    snap, monkeypatch
+) -> None:
+    # What the first run of the state photographed (#927): the 10x frames' wheel zoom (x 179 to
+    # 350) over a picture 6528 um wide, the figure showing its top left corner.
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _MosaicPage(snap, shown={snap.TOOL_FOCUSED}, clock=clock)
+    page.ranges = (179.5, 349.6, 35.0, 205.0)
+
+    readings = snap._act_tool_well_mosaic(page, _fake_stand())
+
+    assert readings[-1] == (
+        "picture in view",
+        "NO (x 180 to 350 of 6528, y 35 to 205 of 6528)",
+    )
+
+
+@pytest.mark.parametrize(
+    ("found", "expected"),
+    [
+        # The picture whole, the figure padded on both axes.
+        (
+            {"x0": -10, "x1": 110, "y0": -10, "y1": 60, "dw": 100, "dh": 50},
+            "yes (x -10 to 110 of 100, y -10 to 60 of 50)",
+        ),
+        # The y range is flipped by the figure (row 0 on top): the ends are read as a span.
+        (
+            {"x0": 0, "x1": 100, "y0": 50, "y1": 0, "dw": 100, "dh": 50},
+            "yes (x 0 to 100 of 100, y 0 to 50 of 50)",
+        ),
+        # A zoom into the picture: part of it only.
+        (
+            {"x0": 20, "x1": 60, "y0": 10, "y1": 30, "dw": 100, "dh": 50},
+            "NO (x 20 to 60 of 100, y 10 to 30 of 50)",
+        ),
+        # One axis out is enough.
+        (
+            {"x0": 0, "x1": 100, "y0": 0, "y1": 25, "dw": 100, "dh": 50},
+            "NO (x 0 to 100 of 100, y 0 to 25 of 50)",
+        ),
+        # A part the browser did not give is not guessed.
+        ({"x0": 0, "x1": 100, "y0": 0, "y1": 50, "dw": 100}, "?"),
+        ({}, "?"),
+    ],
+)
+def test_the_picture_is_in_view_only_when_both_ranges_hold_it_whole(
+    snap, found: dict[str, float], expected: str
+) -> None:
+    assert snap.picture_in_view(found) == expected
+
+
+def test_the_well_mosaic_state_says_the_words_of_the_ended_screen_when_the_resumed_scan_fails(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _MosaicPage(
+        snap,
+        shown={snap.TOOL_TRY_AGAIN},
+        clock=clock,
+        panes=[["strip", "This step did not finish.", "scan: StopRequested"]],
+    )
+
+    with pytest.raises(snap.ChainFailedError) as caught:
+        snap._act_tool_well_mosaic(page, _fake_stand())
+
+    assert str(caught.value).endswith(
+        "while the page waited for the resumed map scan's well: "
+        "This step did not finish. | scan: StopRequested"
+    )
+    assert "240 s" not in str(caught.value)
+    assert page.waits == []
+
+
+def test_the_well_mosaic_state_that_never_sees_the_well_says_what_the_radio_and_the_button_held(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock(limit=2000)
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _MosaicPage(snap, views=("Frames",), shown={snap.TOOL_FOCUSED}, clock=clock)
+
+    with pytest.raises(snap.ChainFailedError) as caught:
+        snap._act_tool_well_mosaic(page, _fake_stand())
+
+    assert str(caught.value) == (
+        f"the well did not appear on the right half within {snap.TOOL_SCAN_TIMEOUT_S} s "
+        "(the radio reads 'Frames', 'In focus: go on' is drawn)"
+    )
+    assert clock.now == pytest.approx(snap.TOOL_SCAN_TIMEOUT_S, abs=1.0)
+
+
+def test_the_well_mosaic_after_action_clicks_the_picture_until_a_field_opens_then_presses_back_and_stop(
+    snap,
+) -> None:
+    page = _MosaicPage(
+        snap,
+        titles=(NO_FIELD_TITLE, FIELD_TITLE),
+        shown={snap.TOOL_MOSAIC_BACK},
+    )
+    page.on_click = {snap.TOOL_MOSAIC_BACK: lambda: setattr(page, "title", WELL_TITLE)}
+
+    readings = snap._after_tool_well_mosaic(page, _fake_stand())
+
+    # The middle of the image's canvas (640 + 600 / 2, 100 + 400 / 2), then a tenth of its width
+    # to the right, a settle after each (two quick clicks are a double tap).
+    assert page.order == [
+        "tap:940,300",
+        "tap:1000,300",
+        "click:Back to the well",
+        f"wait-frame@{snap.TOOL_SCAN_TIMEOUT_S * 1000}",
+        "click:STOP",
+    ]
+    assert readings == [
+        ("click 2 opened", FIELD_TITLE),
+        (
+            "the field's frame in view",
+            "yes (x -326 to 6854 of 6528, y -326 to 6854 of 6528)",
+        ),
+        ("after Back to the well", WELL_TITLE),
+        (
+            "the well in view after Back to the well",
+            "yes (x -326 to 6854 of 6528, y -326 to 6854 of 6528)",
+        ),
+    ]
+    # A settle after each click, a short one before each of the two readings of the ranges (the
+    # browser applies a reframing after it has drawn the title), and the STOP's settle.
+    assert page.waits == [
+        snap.SETTLE_MS,
+        snap.SETTLE_MS,
+        snap.TOOL_SHORT_SETTLE_MS,
+        snap.TOOL_SHORT_SETTLE_MS,
+        snap.SETTLE_MS,
+    ]
+
+
+def test_a_well_picture_with_no_field_under_any_click_is_said_and_back_is_not_pressed(
+    snap,
+) -> None:
+    page = _MosaicPage(snap, titles=(NO_FIELD_TITLE,))
+
+    readings = snap._after_tool_well_mosaic(page, _fake_stand())
+
+    assert page.taps == len(snap.TOOL_TAP_OFFSETS) == 9
+    assert readings == [
+        (
+            "no field opened by 9 clicks",
+            f"the last title was {NO_FIELD_TITLE!r}",
+        )
+    ]
+    assert "click:Back to the well" not in page.order
+    # The server is stopped on a halted stand in any case.
+    assert page.order[-1] == "click:STOP"
+
+
+def test_the_well_mosaic_after_action_presses_stop_when_the_image_is_not_found(
+    snap,
+) -> None:
+    page = _MosaicPage(snap)
+    page.image_found = False
+
+    with pytest.raises(
+        snap.ChainFailedError, match="image was not found through BokehJS"
+    ):
+        snap._after_tool_well_mosaic(page, _fake_stand())
+
+    assert page.order == ["click:STOP"]
+
+
+def test_the_well_mosaic_state_is_read_by_its_parts_and_its_names_are_the_pages_own(
+    snap,
+) -> None:
+    from smc.ui import tool_page
+
+    parts = snap._tool_parts(_ToolPage(), "tool-well-mosaic")
+    assert [name for name, _ in parts] == [
+        "STOP",
+        "In focus: go on",
+        "Frames / Well",
+        "well select",
+        "whole plate",
+        "zoom",
+        "image",
+    ]
+    assert snap.TOOL_RIGHT_VIEW_CLASS == tool_page.RIGHT_VIEW_NAME
+    assert snap.TOOL_MOSAIC_WELL_CLASS == tool_page.MOSAIC_WELL_NAME
+    assert snap.TOOL_MOSAIC_BACK == tool_page.MOSAIC_BACK_LABEL
+    assert snap.TOOL_WELL_VIEW == tool_page.WELL_VIEW
+    assert snap.TOOL_NO_FIELD_PART == tool_page.MOSAIC_NO_FIELD
+    # The click's answers: a field's frame whole says so, and the page's words have the part.
+    assert snap.TOOL_FIELD_TITLE_PART in tool_page.MOSAIC_FIELD_TITLE
+    assert (
+        tool_page.MOSAIC_FIELD_TITLE.format(
+            name="B2_0007", width=512, height=512, dtype="uint16"
+        )
+        == FIELD_TITLE
+    )
+    # The header's button that clears the halt: the page writes its label inline (no constant).
+    source = Path(tool_page.__file__).read_text(encoding="utf-8")
+    assert snap.TOOL_RESUME == "Resume"
+    assert re.search(
+        rf'resume_button = pn\.widgets\.Button\(label="{snap.TOOL_RESUME}"', source
+    )
 
 
 @pytest.mark.parametrize("state", ["tool-closed-short", "tool-focus-short"])
