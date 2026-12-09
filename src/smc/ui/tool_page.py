@@ -74,11 +74,13 @@ from smc.ui.tool import (
     BENCH_LINK,
     CONNECT_FIRST,
     ENDING_LIVE,
+    LABEL_BEGIN,
     LABEL_CONNECT,
     LABEL_NEW_PLATE,
     LABEL_PLATE_ON,
     LIVE_ACTIVITY,
     OPEN_THE_BENCH,
+    STAND_STEP,
     ToolScreen,
     ToolState,
     tool_state,
@@ -129,6 +131,18 @@ JOG_STEPS_UM = (10, 1, -1, -10)
 #: What the lines say where the recipe's own words do not reach.
 CHOOSE_AND_CLICK = "Choose the plate and click the wells to scan."
 NO_WELLS_YET = "Click the wells to scan on the map, then go on."
+#: The lead of a held stand with nothing stamped (m5 §30.10 D29): *Begin* only posts the
+#: plate's question, which names every turn the recipe makes, and the next press answers it.
+BEGIN_FIRST = (
+    "Press Begin: the recipe asks for the plate and the wells first, and names every "
+    "turn it will make."
+)
+#: The ended screen of a stand whose profile names no ``[recipe]`` objectives (D32): the
+#: recipe's own words say what is missing, and no press of this tool can supply it.
+PROFILE_INCOMPLETE = (
+    "This stand's profile does not name the recipe's objectives, so the tool cannot run "
+    "its recipe here."
+)
 #: The list's first entry while nothing named the plate, and the line of a press that finds it so.
 CHOOSE_THE_PLATE = "Choose the plate"
 PLATE_NOT_NAMED = "Choose the plate in the list first: nothing has named it yet."
@@ -240,6 +254,9 @@ class ToolView:
 
     def __init__(self, page: PlatePage) -> None:
         self.page = page
+        #: Whether the profile names the recipe's objectives (D32): the profile does not change
+        #: while the service runs, so this is read once.
+        self._recipe_named = page.session.profile.recipe.map_label is not None
         #: The run document this view's state is of: a new plate (any tab's) changes the page's,
         #: and the view forgets what it kept of the last one (``_forget_the_document``, #858).
         self._run_doc = page.run_doc
@@ -534,14 +551,18 @@ class ToolView:
         doc, _unreadable = self.page.session.document()
         return status, doc.recipe, self._state_of(status, doc.recipe)
 
-    @staticmethod
-    def _state_of(status: PageStatus, timeline: RecipeTimeline | None) -> ToolState:
+    def _state_of(
+        self, status: PageStatus, timeline: RecipeTimeline | None
+    ) -> ToolState:
+        """The state the status and the timeline make, with the two facts only the view holds: whether this process ran the recipe and whether the profile names it (D30, D32)."""
         return tool_state(
             PLATE_TO_NIS,
             timeline,
             connected=status.connected,
             dry_run=status.dry_run,
             running=status.running,
+            recipe_pressed=status.recipe is not None,
+            recipe_named=self._recipe_named,
         )
 
     def on_button(self) -> None:
@@ -561,6 +582,8 @@ class ToolView:
           waits with no focus behind it before failing on the closed stand;
         * Live going at the focus question: Live is told to end and the recipe goes on at the
           first tick that finds nothing going (``tick``), never by a wait here (D6);
+        * *Begin*, a held stand and a document with no stamp: the plate's question is posted
+          and nothing is answered (``_post_the_question``, D29);
         * the plate screen: the plate must have been named in the list, and wells chosen.
         """
         status, timeline, state = self._read()
@@ -579,6 +602,10 @@ class ToolView:
             return
         if state.label == LABEL_CONNECT and state.step != PLATE_TO_NIS.steps[0].key:
             self.page.connect()
+        elif state.label == LABEL_BEGIN:
+            # A held stand and a document with no stamp: only the question is posted, and
+            # nothing is answered; the helper holds its own guards (D29, #858).
+            self._post_the_question()
         elif state.screen == "focus" and self.page.is_live:
             self.page.live(False)
             self._go_on_after_live = True
@@ -631,7 +658,9 @@ class ToolView:
         is held, so the recipe's ``Connect`` is a no-op and the first press only *posts* the
         plate's question, which the second would answer unread. The question carries the turns
         it names (FM-14), so it is posted and never answered: the run stops at the ask. It is the
-        one place that posts a question on a fresh document, and only for a stand that is held,
+        one place that posts a question on a fresh document, called by *Start a new plate* and
+        by the *Begin* press of a held stand that was not posted to (D29; never by a tick, which
+        would stamp a document with no press behind it), and only for a stand that is held,
         not halted, with nothing running and a document that holds no stamp: any other state is
         the operator's to choose from the screen (the closed stand's first press is *Connect
         the stand*, which posts it with the connect).
@@ -816,14 +845,18 @@ class ToolView:
         self.state = state
         self.strip.object = status_line(status)
         self.resume_button.visible = status.halted
-        self._follow_live(status, state)
+        ran = self._follow_live(status, state)
         self._draw(status, state)
         self._draw_marks(status)
         self._draw_cross(status)
-        self._report_a_refusal(status)
+        if not ran:
+            # The status above is from before the recipe this tick ran: its line would be an
+            # earlier press's, said as this one's, and the press forgotten. The next tick reads
+            # a fresh status and says the recipe's own line, once (D31).
+            self._report_a_refusal(status)
 
-    def _follow_live(self, status: PageStatus, state: ToolState) -> None:
-        """Carry out a press that found Live going, at the first tick that finds nothing going (D6).
+    def _follow_live(self, status: PageStatus, state: ToolState) -> bool:
+        """Carry out a press that found Live going, at the first tick that finds nothing going (D6); whether it ran the recipe.
 
         The flag is dropped when the screen is no longer the focus one, when another activity
         than Live goes (another tab pressed first and the recipe runs already, and a second
@@ -831,20 +864,22 @@ class ToolView:
         the stand is halted (a STOP pressed while Live ended is the operator's last word).
         """
         if not self._go_on_after_live:
-            return
+            return False
         if (
             status.halted
             or state.screen != "focus"
             or status.running not in (None, LIVE_ACTIVITY)
         ):
             self._go_on_after_live = False
-            return
+            return False
         if status.running is not None:
-            return
+            return False
         self._go_on_after_live = False
         _status, timeline, fresh = self._read()
         if fresh.screen == "focus" and fresh.label is not None and not fresh.blocked:
             self._guarded(lambda: self._run_recipe(timeline))()
+            return True
+        return False
 
     def _report_a_refusal(self, status: PageStatus) -> None:
         """Say the recipe's line when the last press ended with no stamp written: the worker refused it.
@@ -951,6 +986,8 @@ class ToolView:
         elif state.screen in ("plate", "focus"):
             if not status.connected:
                 text = CONNECT_FIRST
+            elif state.label == LABEL_BEGIN:
+                text = BEGIN_FIRST
             else:
                 text = self._asked_text() or CHOOSE_AND_CLICK
         elif state.screen == "going":
@@ -960,7 +997,11 @@ class ToolView:
                 else "Going on\N{HORIZONTAL ELLIPSIS}"
             )
         elif state.screen == "ended":
-            text = "This step did not finish."
+            text = (
+                PROFILE_INCOMPLETE
+                if not self._recipe_named and state.step == STAND_STEP
+                else "This step did not finish."
+            )
         else:
             text = ""
         _say(self.lead, text)

@@ -52,6 +52,7 @@ from smc.ui.tool import (
     BENCH_LINK,
     CONNECT_FIRST,
     ENDING_LIVE,
+    LABEL_BEGIN,
     LABEL_CONNECT,
     LABEL_FOCUSED,
     LABEL_NEW_PLATE,
@@ -59,6 +60,7 @@ from smc.ui.tool import (
     LABEL_TRY_AGAIN,
 )
 from smc.ui.tool_page import (
+    BEGIN_FIRST,
     BENCH_URL,
     CHOOSE_THE_PLATE,
     DONE_DRY_RUN,
@@ -72,6 +74,7 @@ from smc.ui.tool_page import (
     NO_WELLS_YET,
     PLATE_MAP_PX,
     PLATE_NOT_NAMED,
+    PROFILE_INCOMPLETE,
     QUESTION_CHANGED,
     SHORT_WINDOW_PX,
     WELL_MAP_PX,
@@ -218,6 +221,9 @@ def advance(
 
 
 def events(page: PlatePage) -> list[RecipeEvent]:
+    """The run document's stamps; none when nothing was written yet (a fresh document is no file)."""
+    if not page.run_doc.exists():
+        return []
     timeline = RunDocument.load(page.run_doc).recipe
     return [] if timeline is None else list(timeline.events)
 
@@ -295,7 +301,7 @@ def test_a_closed_stand_is_the_plate_screen_with_one_button_to_connect(
     assert BENCH_LINK in view.bench_link.object
 
 
-def test_the_first_press_connects_and_a_step_that_stopped_says_why_on_the_ended_screen(
+def test_the_first_press_on_a_profile_with_no_recipe_ends_with_the_profiles_words_and_no_button(
     page: PlatePage,
 ) -> None:
     view = shown(page)
@@ -305,16 +311,55 @@ def test_the_first_press_connects_and_a_step_that_stopped_says_why_on_the_ended_
     view.tick()
 
     # The recipe's own first step connected the stand and, the demo's profile naming no
-    # objectives, stopped there: the tool says which step and the words it ended with.
+    # objectives, stopped there: the tool says which step and the words it ended with, and
+    # offers no *Try again*, which would fail the same way (m5 §30.10 D32).
     assert page.connected
     assert view.state is not None
     assert (view.state.screen, view.state.step) == ("ended", "stand")
+    assert view.state.label is None
     assert visible_screens(view) == ["ended"]
-    assert view.button.label == LABEL_TRY_AGAIN
-    assert view.button.visible
+    assert not view.button.visible
+    assert seen_buttons(view, LABEL_TRY_AGAIN) == 0
     assert view.ended_title.object == "The stand"
     assert NO_RECIPE_OBJECTIVES in view.ended_outcome.object
     assert BENCH_URL in view.ended_link.object
+    assert view.lead.object == PROFILE_INCOMPLETE
+    # A press that a stale tab still sends does nothing.
+    before = events(page)
+    view.on_button()
+    assert events(page) == before
+
+
+def test_a_step_after_the_stand_that_stopped_keeps_try_again_even_on_a_profile_with_no_recipe(
+    page: PlatePage,
+) -> None:
+    # D32 is the stand step's alone: another step's failure may pass at the next press.
+    connect(page)
+    reach(page, "register")
+    stamp(page, "started", "register")
+    stamp(page, "ended", "register", how="failed", text="it did not reach")
+    view = shown(page)
+
+    assert view.state is not None
+    assert (view.state.screen, view.state.step) == ("ended", "register")
+    assert view.button.visible
+    assert view.button.label == LABEL_TRY_AGAIN
+    assert view.lead.object == "This step did not finish."
+
+
+def test_a_stand_step_that_failed_on_a_profile_that_names_the_recipe_keeps_try_again(
+    recipe_page: PlatePage,
+) -> None:
+    page = recipe_page
+    connect(page)
+    stamp(page, "started", "stand")
+    stamp(page, "ended", "stand", how="failed", text="the turret did not answer")
+    view = shown(page)
+
+    assert view.state is not None
+    assert (view.state.screen, view.state.step) == ("ended", "stand")
+    assert view.button.visible
+    assert view.button.label == LABEL_TRY_AGAIN
     assert view.lead.object == "This step did not finish."
 
 
@@ -1177,7 +1222,17 @@ def _scan_status(
     reach(page, "map")
     stamp(page, "started", "map")
     real_status = page.status
-    said: dict[str, Any] = {"running": "scan", "progress": None}
+    # The worker is the recipe's: this process ran it, so its line is published (a process
+    # that never ran the recipe has no worker, and the scan would be the operator's, D30).
+    line = RecipeLine(
+        recipe=PLATE_TO_NIS.title,
+        step=KEYS.index("map") + 1,
+        steps=len(KEYS),
+        title="The map",
+        text="scan\N{HORIZONTAL ELLIPSIS}",
+        asking=False,
+    )
+    said: dict[str, Any] = {"running": "scan", "progress": None, "recipe": line}
 
     def status() -> Any:
         return dataclasses.replace(real_status(), **said)
@@ -2630,3 +2685,222 @@ def test_the_zoom_of_a_new_plate_starts_on_its_own_first_well_not_the_last_ones(
     assert view.state is not None
     assert view.state.screen == "focus"
     assert view.well_map.framed_well == "C4"
+
+
+# --- a stand held before the recipe, a restart, a refusal (#892) ---------------------------
+
+
+def press(view: ToolView) -> None:
+    """The one button as a browser presses it: a click, which reaches a disabled button's handler too (FM-169)."""
+    view.button.clicks += 1
+
+
+def test_a_stand_held_before_the_recipe_says_begin_and_the_press_posts_the_question_and_answers_nothing(
+    recipe_page: PlatePage,
+) -> None:
+    page = recipe_page
+    connect(page)
+    view = shown(page)
+
+    assert view.state is not None
+    assert (view.state.screen, view.state.step, view.state.ask) == (
+        "plate",
+        "stand",
+        None,
+    )
+    assert view.button.label == LABEL_BEGIN
+    assert view.button.visible
+    assert not view.button.disabled
+    assert view.lead.object == BEGIN_FIRST
+    assert events(page) == []
+
+    press(view)
+    assert page.join(WAIT_S), "the recipe did not stop at its question"
+    view.tick()
+
+    # One press: the plate's question is posted, with the turns it names, and nothing is
+    # answered: the operator reads them first (FM-14).
+    last = events(page)[-1]
+    assert (last.kind, last.action) == ("asked", "ask plate-on")
+    assert not [e for e in events(page) if e.kind == "answered"]
+    assert view.state.ask == "plate-on"
+    assert view.button.label == LABEL_PLATE_ON
+    assert view.lead.object == last.text
+    assert view.lead.object.startswith(ASK_PLATE_ON.split("{")[0])
+    # The button waits for the plate and the wells, and the press that follows answers.
+    assert view.button.disabled
+    page.choose_plate("96-well")
+    page.select_text("B2")
+    view.tick()
+    assert not view.button.disabled
+    press(view)
+    assert page.join(WAIT_S), "the recipe did not end"
+    assert ("answered", "plate-on") in [(e.kind, e.step) for e in events(page)]
+
+
+def test_begin_posts_nothing_on_a_halted_stand_or_while_an_activity_goes(
+    recipe_page: PlatePage,
+) -> None:
+    page = recipe_page
+    connect(page)
+    view = shown(page)
+
+    # A halted stand: STOP is the operator's last word until Resume, and the press says so.
+    page.stop()
+    view.tick()
+    assert view.button.label == LABEL_BEGIN
+    assert view.button.disabled
+    assert view.button.description == SCAN_HALTED
+    press(view)
+    assert view.message.object == SCAN_HALTED
+    assert events(page) == []
+    assert page.status().running is None
+    page.resume()
+
+    # Another activity goes: the press names it and runs nothing.
+    page.run("slow", [])
+    assert Slow.started.wait(WAIT_S)
+    view.tick()
+    assert view.button.disabled
+    assert view.button.description == "slow is running"
+    press(view)
+    assert view.message.object == "slow is running"
+    assert events(page) == []
+    Slow.release.set()
+    assert page.join(WAIT_S)
+
+
+def test_a_tick_never_posts_the_question_on_its_own(
+    recipe_page: PlatePage,
+) -> None:
+    # A tick that posted would stamp a run document with no press behind it, the expert's
+    # bench session included, whenever a tool tab is open beside it (FM-145, FM-146).
+    page = recipe_page
+    connect(page)
+    view, other = shown(page), shown(page)
+
+    for _ in range(5):
+        view.tick()
+        other.tick()
+
+    assert events(page) == []
+    assert not page.run_doc.exists()
+    assert page.status().running is None
+    assert view.button.label == LABEL_BEGIN
+
+
+def test_a_new_plate_on_a_halted_stand_says_begin_once_it_is_resumed(
+    recipe_page: PlatePage, fixed_day: date
+) -> None:
+    page = recipe_page
+    connect(page)
+    finish(page)
+    view = shown(page)
+    page.stop()
+    view.tick()
+
+    # The question is not posted for a halted stand (D10), so the new plate's screen is the
+    # held stand's with no stamp: *Begin*, which waits for Resume.
+    press_new_plate(view)
+    view.tick()
+    assert events(page) == []
+    assert view.state is not None
+    assert (view.state.screen, view.state.step) == ("plate", "stand")
+    assert view.button.label == LABEL_BEGIN
+    assert view.button.disabled
+    page.resume()
+    view.tick()
+    assert not view.button.disabled
+
+    press(view)
+    assert page.join(WAIT_S), "the recipe did not stop at its question"
+    assert events(page)[-1].kind == "asked"
+    assert not [e for e in events(page) if e.kind == "answered"]
+
+
+def test_a_restarted_process_reads_a_live_of_the_bench_as_an_activity_not_as_the_recipes_worker(
+    page: PlatePage,
+) -> None:
+    # The service restarted in the middle of the step ``register`` and the operator started
+    # Live on the bench: no worker runs, since this process never pressed *Run the recipe*.
+    # The activity's name is shared by the worker's actions and the expert's tools (FM-321).
+    connect(page)
+    reach(page, "register")
+    stamp(page, "started", "register")
+    assert page.status().recipe is None
+    page.live(True)
+    view = shown(page)
+    assert page.is_live
+
+    assert view.state is not None
+    assert (view.state.screen, view.state.step) == ("ended", "register")
+    assert view.state.blocked == "live is running"
+    assert visible_screens(view) == ["ended"]
+    assert view.button.visible
+    assert view.button.label == LABEL_TRY_AGAIN
+    assert view.button.disabled
+    assert view.button.description == "live is running"
+    before = events(page)
+    press(view)
+    assert view.message.object == "live is running"
+    assert events(page) == before
+    page.live(False)
+    settle(page)
+
+
+def test_the_press_that_waited_for_live_does_not_say_the_status_of_before_the_run(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A press that found Live going runs the recipe at the first tick that finds nothing
+    # going. The tick read its status before that run: a worker that refuses and has ended
+    # by the time the run returns would be reported with the line an earlier press left, and
+    # the press forgotten, so that the refusal's own words were never said (D31).
+    connect(page)
+    ask(page, "focus-map", "focus-map", "Focus on the cells in B2.")
+    document = json.loads(page.run_doc.read_text(encoding="utf-8"))
+    document["recipe"]["version"] = PLATE_TO_NIS.version - 1
+    page.run_doc.write_text(json.dumps(document), encoding="utf-8")
+    view = shown(page)
+    earlier = RecipeLine(
+        recipe=PLATE_TO_NIS.title,
+        step=3,
+        steps=len(KEYS),
+        title="An earlier step",
+        text="Step 3 of 14, An earlier step: the line an earlier press left",
+        asking=False,
+    )
+    real_status = page.status
+    left = {"patched": 1}
+
+    def status() -> Any:
+        real = real_status()
+        if left["patched"]:
+            left["patched"] -= 1
+            return dataclasses.replace(real, recipe=earlier)
+        return real
+
+    real_run = page.run_recipe
+
+    def run_and_join(*args: Any, **kwargs: Any) -> None:
+        real_run(*args, **kwargs)
+        assert page.join(WAIT_S), "the recipe did not end"
+
+    monkeypatch.setattr(page, "run_recipe", run_and_join)
+    # What a press that found Live going leaves (``on_button``, D6): the next tick runs.
+    view._go_on_after_live = True
+    monkeypatch.setattr(page, "status", status)
+
+    view.tick()
+
+    assert view.message.object != earlier.text
+    assert view._press is not None, "the press is still recorded: the next tick says it"
+    view.tick()
+
+    assert "this run document holds the timeline of plate-to-nis v" in (
+        view.message.object
+    )
+    assert view._press is None
+    # Said once: the next tick does not say it again over a word of the operator's.
+    view.message.object = "something else"
+    view.tick()
+    assert view.message.object == "something else"
