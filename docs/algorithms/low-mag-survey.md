@@ -428,27 +428,29 @@ to 3 um away and with a diameter 0.5 to 1.3 um different (medians). That moves a
 difference is stated, not corrected: the record must stay the one `route`, `density` and
 `report` read.
 
-Measured on a prototype of #930 on `main` before #932 (so without the recentring),
-`count_margin_um=13.5`, every other default; "only on one side" is the number of fields
-of the fallback that the record path does not keep (the same number the other way):
+Measured with #930 on `main` after #932 (the recentring), through `select` end to end,
+every default (2026-11-24: 500 fields a well; B2 of 2026-12-09: 190). A field of `main`
+the record path places within 2 um of where `main` does is the same field, recentred on
+cells the merge put 1 to 3 um elsewhere; "moved" counts the other ones, each paired with
+the nearest field of the other side, and in brackets those that moved 20 um or more (the
+rest moved 2 to 15 um). "First rank in another position" is the first rank whose field is
+not at `main`'s position to 0.001 um, so a field recentred by less than 1 um counts:
 
-| Well | objects fallback / record | cells 8-25 um fallback / record | greedy: fields, only on one side, first rank in another order | lattice: fields, only on one side, first rank in another order |
+| Well | objects `main` / record | cells 8-25 um `main` / record | greedy: fields, moved (>= 20 um), first rank in another position | lattice: same |
 | --- | --- | --- | --- | --- |
-| B2 (2026-12-09) | 11 786 / 11 788 | 5 194 / 5 196 | 190, 1, 19 | 190, 0, 41 |
-| B4 | 7 773 / 7 772 | 4 253 / 4 253 | 489, 2, 46 | 500, 1, 152 |
-| B3 | 4 472 / 4 472 | 1 477 / 1 477 | 306, 2, 34 | 322, 0, 46 |
-| C3 | 4 062 / 4 062 | 1 458 / 1 459 | 262, 1, 72 | 279, 0, identical |
-| C4 | 9 694 / 9 694 | 6 613 / 6 610 | 497, 4, 4 | 500, 1, 81 |
+| B2 (2026-12-09) | 11 786 / 11 788 | 5 194 / 5 196 | 190, 2 (1), 19 | 190, 0, 41 |
+| B4 | 7 773 / 7 772 | 4 253 / 4 253 | 489, 2 (2), 1 | 500, 1 (1), 152 |
+| B3 | 4 472 / 4 472 | 1 477 / 1 477 | 306, 2 (2), 34 | 322, 0, 46 |
+| C3 | 4 062 / 4 062 | 1 458 / 1 459 | 262, 2 (2), 24 | 279, 0, identical |
+| C4 | 9 694 / 9 694 | 6 613 / 6 610 | 497, 5 (4), 0 | 500, 1 (1), 81 |
 
-Every count is within 0.05 % (the bound was 1 %). On B2, through `select` end to end, the
-fallback gave `main`'s 190 choices exactly (positions, order, scores and measures) for
-both placements; the record path kept 189 of greedy's fields (one field of 5 cells
-replaced by one 102 um away with 4, three shared fields counting another `n_cells`) and
-all 190 of the lattice's (2 with another `n_cells`). The 2026-11-24 rows come from the
-survey and the ranking (the same arithmetic as `select`, without the measure). The
-detector took 0.60 s a frame (B2, a laptop, one core). These numbers are to be measured
-again on `main` after #932's recentring, which can move a field whose cells moved by a
-few um a few um more or less.
+The fallback gave `main`'s choices exactly (positions, order, scores and every measure but
+`objects_from_cells_record`, which is 0) for both placements on both days: 1 554 greedy and
+1 601 lattice fields on 2026-11-24, 190 and 190 on B2. Every count of the record path is
+within 0.02 % of `main`'s (the bound was 1 %). A greedy field that moved 20 um or more is
+41 to 191 um away and counts at most two cells more or fewer; the lattice's two are another
+tile of the well, with one cell fewer (B4) or the same number (C4). The detector took 1.73 s a frame on B2 (one
+core of the machine that holds the scans; the prototype took 0.60 s on a laptop).
 
 ## What it is not
 
