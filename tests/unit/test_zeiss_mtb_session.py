@@ -328,6 +328,39 @@ def test_use_api_factory_forgets_the_runtime_config_set_in_its_block(
     assert session._runtime_config is None
 
 
+def test_use_api_factory_puts_the_dll_state_back_as_it_found_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A failed real login left the DLL loaded (.NET does not unload one): a `[fake_mtb]`
+    # stand's block, entered afterwards, must not reset what that login set (FM-315, #902).
+    dll = tmp_path / "MTBApi.dll"
+    config = tmp_path / "MTBService.runtimeconfig.json"
+    monkeypatch.setattr(session, "_dll_loaded", True)
+    monkeypatch.setattr(session, "_api_dll", dll)
+    monkeypatch.setattr(session, "_runtime_config", config)
+
+    with session.use_api_factory(FakeMTB):
+        session.shared()
+
+    assert session._dll_loaded is True
+    assert session._api_dll == dll
+    assert session._runtime_config == config
+
+
+def test_use_api_factory_forgets_what_its_block_set_over_what_it_found(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The block is given back as found, not as set: a path set inside it goes, the one
+    # found on entry returns.
+    found = tmp_path / "found" / "MTBApi.dll"
+    monkeypatch.setattr(session, "_api_dll", found)
+
+    with session.use_api_factory(FakeMTB):
+        monkeypatch.setattr(session, "_api_dll", tmp_path / "set" / "MTBApi.dll")
+
+    assert session._api_dll == found
+
+
 def test_a_profile_without_the_runtime_config_sets_it_back_before_a_login(
     tmp_path: Path,
 ) -> None:

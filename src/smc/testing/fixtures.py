@@ -436,10 +436,11 @@ def demo_zeiss_microscope(mm_available: bool) -> Iterator[Microscope]:
     ``Microscope.open`` serves the devices with a fake MTB and ``close()`` logs it
     out, so the stand leaves no MTB session behind (FM-46); only one of these, or
     of ``zeiss_fake_microscope``, can be open in a process (a second is refused
-    with ``MTBSessionError``). Its autofocus is Definite Focus 2, one shot at a
-    time (it refuses ``engage()``), and its camera renders the synthetic plate at
-    the stage's position. The fake's knobs are not reachable from here: a test
-    that needs them uses ``zeiss_fake_microscope``.
+    with a ``CoreError`` that names the stand holding the session). Its
+    autofocus is Definite Focus 2, one shot at a time (it refuses ``engage()``),
+    and its camera renders the synthetic plate at the stage's position. The
+    fake's knobs are not reachable from here: a test that needs them uses
+    ``zeiss_fake_microscope``.
     """
     _need_mm(mm_available)
     yield from _opened(Profile.load(demo_zeiss_toml()), dry_run=False)

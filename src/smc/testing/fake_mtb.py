@@ -570,11 +570,17 @@ def fake_mtb_session(section: FakeMtbSection) -> Iterator[FakeMTB]:
     next stand of the process starts clean (FM-46). Each call builds a new fake,
     as a Disconnect and a Connect on the page start from the fake's start. A
     second block while one is open raises ``MTBSessionError`` on entry, before
-    anything is loaded, and the first stand is untouched (m1 §8 rule 3).
+    anything is loaded, and the first stand is untouched; ``Microscope.open``
+    turns it into a ``CoreError`` that names the stand holding the session
+    (m1 §8 rule 3, #902).
 
     The block holds the fake and the session's factory, and nothing that refers
-    to a facade, so that closing the facade frees its core without the cyclic
-    collector (FM-92).
+    to a facade or a core: it is no holder of either once the stand is closed.
+    That is all it promises. It does not promise that closing the facade frees
+    its core without the cyclic collector: no stand with Python devices does,
+    this one or the real Zeiss's, since the tracebacks of ``UniMMCore.loadDevice``'s
+    fallback keep the core and the facade until the collector runs (FM-325;
+    measured with pymmcore-plus 0.18.1 and 0.19.0).
     """
     fake = FakeMTB(focus_um=section.focus_um)
     with mtb_session.use_api_factory(lambda: fake):

@@ -426,7 +426,11 @@ finite number inside its travel of ±14 000 µm; `demo-zeiss` sets `0.0`, the sa
 The table is refused with the demo configuration, which has no Python device, and with a
 `[zeiss]` `mtb_api_dll` or `mtb_runtime_config`, which would show the fake as that stand.
 `smc doctor` says the MTB is the fake. One MTB session exists per process: a second open of
-a `[fake_mtb]` stand while one is open is refused.
+a `[fake_mtb]` stand while one is open is refused with a message that names the open stand,
+and so is the open of a profile that names an MTB (a `[zeiss]` `mtb_api_dll` or
+`mtb_runtime_config`, or a `.cfg` with the Zeiss's Python devices) while a `[fake_mtb]` stand
+is open: its devices would log in to the fake. Close the stand (Disconnect) first, or use
+another process.
 
 ## `[replay]`: a recorded run's frames on the demo stand
 

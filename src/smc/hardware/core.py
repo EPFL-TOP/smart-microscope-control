@@ -72,6 +72,7 @@ __all__ = [
     "CoreError",
     "MicroManagerStatus",
     "close_core",
+    "declares_mtb_devices",
     "declares_python_devices",
     "detach_callbacks",
     "find_install",
@@ -282,6 +283,34 @@ def declares_python_devices(config: Path) -> bool:
     )
 
 
+#: The package of the Zeiss MTB Python devices, as a ``.cfg`` names their module (m4 §7).
+_MTB_DEVICE_PACKAGE = b"smc.hardware.backends.zeiss_mtb"
+
+
+def declares_mtb_devices(config: Path) -> bool:
+    """Whether a ``#py pyDevice,<label>,<module>,<class>`` line of ``config`` names a Zeiss MTB device.
+
+    Those devices log in to the process's one MTB session when the ``.cfg``
+    loads (m4 §6), so a stand whose ``.cfg`` has one is served whatever session
+    is held at that moment: ``Microscope.open`` refuses it while a ``[fake_mtb]``
+    stand holds the process's session (#902). A Python device of another module
+    names no MTB. Read as bytes, as :func:`declares_python_devices` is (FM-05).
+    """
+    for line in config.read_bytes().splitlines():
+        stripped = line.lstrip(b" \t")
+        if not stripped.startswith(b"#py "):
+            continue
+        fields = [field.strip() for field in stripped[len(b"#py ") :].split(b",")]
+        if len(fields) < 4 or fields[0] != b"pyDevice":
+            continue
+        module = fields[2]
+        if module == _MTB_DEVICE_PACKAGE or module.startswith(
+            _MTB_DEVICE_PACKAGE + b"."
+        ):
+            return True
+    return False
+
+
 def _new_core(
     adapter_search_paths: Sequence[str | Path], *, python_devices: bool = False
 ) -> tuple[CMMCorePlus, str]:
@@ -375,6 +404,7 @@ def open_core(
         try:
             core.loadSystemConfiguration()
         except Exception as exc:
+            _release_after_failed_load(core)
             raise CoreError(
                 f"could not load the demo configuration: {exc}{searched}"
             ) from exc
@@ -391,10 +421,27 @@ def open_core(
     try:
         core.loadSystemConfiguration(str(path))
     except Exception as exc:
+        _release_after_failed_load(core)
         raise CoreError(f"could not load {path}: {exc}{searched}") from exc
     if python_devices:
         _require_initialized(core, path)
     return core
+
+
+def _release_after_failed_load(core: CMMCorePlus) -> None:
+    """Close the core whose load just failed, so that no caller is left holding one nobody released (#902).
+
+    MMCore unloads the devices it had loaded before it raises (#132), but the
+    core object stays: its notification relay is still attached, and a core
+    that nobody closes is freed by whichever thread runs the cyclic collector,
+    which can be the notification thread (FM-179), or at the interpreter's
+    exit (FM-246, which ``_detach_live_cores_at_exit`` covers late). A unicore
+    core is held by the tracebacks of its own fallback to a Python device
+    whatever we do (FM-325), so the collector is what frees it; this
+    call makes sure that it is detached and empty when it does. The error the
+    caller raises is the load's own.
+    """
+    close_core(core)
 
 
 def _require_initialized(core: CMMCorePlus, path: Path) -> None:

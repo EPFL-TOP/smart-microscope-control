@@ -1800,20 +1800,43 @@ Rules:
    so a `.cfg` whose camera is not the demo's is still refused at open.
    `[replay]` keeps `config = ""` (a Zeiss replay is #865's).
 2. **The open.** `Microscope.open` enters `fake_mtb_session(profile.fake_mtb)`
-   after `_hand_over_mtb_settings` and before `open_core`, since unicore
-   initialises the Python devices, and the first one logs in, while the
-   `.cfg` loads. The facade keeps the block and `close()` exits it after the
-   unload and `detach_callbacks`, in the same `finally`, so that a failed
-   unload or a second Ctrl-C still logs the fake out (FM-49, FM-179). An
+   before `open_core`, since unicore initialises the Python devices, and the
+   first one logs in, while the `.cfg` loads. `_hand_over_mtb_settings`
+   returns at once for a `[fake_mtb]` profile: it names no DLL, and the
+   defaults it would set back would be logged as a refused change of the DLL
+   that a failed real login had loaded (#902). The facade keeps the block and
+   `close()` exits it after the unload and `detach_callbacks`, in the same
+   `finally`, so that a failed unload or a second Ctrl-C still logs the fake
+   out (FM-49, FM-179). An
    open that fails exits it once the core is closed. `from_core` never enters
    one: a test that builds a facade on a core it loaded enters
    `use_api_factory` itself, as `zeiss_fake_microscope` does. Each open gets
    a new `FakeMTB`: a Disconnect and a Connect on the page start from the
    fake's start, as the demo's devices do after a reload.
-3. **One per process.** The MTB session is the process's (m4 §6), so a second
-   open of a `[fake_mtb]` stand, or `zeiss_fake_microscope`, while one is
-   open, is refused by `use_api_factory` with an `MTBSessionError`, before
-   anything is loaded, and the first stand is untouched.
+3. **One per process, and never served to a real stand.** The MTB session is
+   the process's (m4 §6). A second open of a `[fake_mtb]` stand while one is
+   open, or beside a test's `use_api_factory` block or a Zeiss login, is
+   refused by `Microscope.open` with a `CoreError` that names the stand that
+   holds the session (the profile's name, kept as text in a module variable
+   of `microscope.py` beside a weak reference to the block's stack, never the
+   facade), before anything is loaded, and the first stand is untouched;
+   `use_api_factory`'s own `MTBSessionError` is its cause. (`smc` prints a
+   `CoreError` as one line; a bare `MTBSessionError` read "unexpected ... file
+   an issue".) A fake whose facade is never closed holds the session as long as
+   the facade lives (a facade dropped without `close()` releases it when the
+   collector frees its stack, and the holder with it, measured), so
+   `Microscope.open` of a profile that names an MTB (`[zeiss] mtb_api_dll` or
+   `mtb_runtime_config` set, or a `.cfg` with a `#py pyDevice` line of the
+   `smc.hardware.backends.zeiss_mtb` package) while a `[fake_mtb]` stand is
+   open is refused the same way, naming it, before `_hand_over_mtb_settings`:
+   its Python devices would log in to the fake. A `.cfg` that is missing is
+   left to `open_core`'s own message; one that exists and cannot be read at
+   that moment is refused too, since `open_core` could read it a moment later.
+   A test's own block is not a held stand: it still serves such a profile, as
+   `zeiss_fake_microscope` does (#902).
+   `use_api_factory`'s exit gives the DLL and runtime state back as it found it
+   (m4 §6), so a `[fake_mtb]` stand's close does not erase what a failed real
+   login set (FM-315).
 4. **`smc doctor -p demo-zeiss`** prints `fake_mtb_lines` after the roles, as
    it prints `sample_lines`, and passes.
 
@@ -1841,7 +1864,10 @@ objective labels are `FakeMTB`'s; the stand's 5× (#882) waits for #862.
 **Tests.** The section's refusals and the `[sample]` rule (unit); the open
 and close of `demo-zeiss` leave no MTB session (`use_api_factory` enters
 again after), a failed open too, and a second open while one is open is
-refused with the first untouched; the `demo-zeiss` stand in the contract
+refused with a `CoreError` that names the first, which is untouched; a held
+fake is refused to a profile that names an MTB, and forgotten when its stand
+closes or its open fails; a failed real login's DLL state survives an open and a
+close of the stand; the `demo-zeiss` stand in the contract
 suite (`tests/contracts/conftest.py`), beside `zeiss-fake`; every
 registered tool run on `demo-sample` and on `demo-zeiss`
 (`tests/test_tool_contracts_demo.py`); the recipe's walk on both;
