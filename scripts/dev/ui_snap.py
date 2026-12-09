@@ -268,6 +268,10 @@ SAME_RANGES_UM = 1.0
 #: and lines, which a test pins these to: this script imports nothing of smc at import). The
 #: tool's states press its own controls by these names (m5 §30.8 D22).
 TOOL_CONNECT = "Connect the stand"
+#: The first press of a held stand that nothing was posted to (``smc.ui.tool.LABEL_BEGIN``, m5
+#: §30.10 D29): no state of this script reaches it (the stand is closed at the start and the
+#: first press connects), and a page served on a stand that is held reads it.
+TOOL_BEGIN = "Begin"
 TOOL_PLATE_ON = "The plate is on: go on"
 TOOL_FOCUSED = "In focus: go on"
 TOOL_TRY_AGAIN = "Try again"
@@ -278,7 +282,13 @@ TOOL_NEW_PLATE = "Start a new plate"
 #: The tool's one button, whichever screen it is on (``smc.ui.tool_page``: each screen's label, the
 #: recipe's *Run*): ``tool-dry-end`` and the other four of ``TOOL_DRY_STATES`` say which of them is
 #: on the page and whether it can be pressed.
-TOOL_BUTTON_LABELS = (TOOL_CONNECT, TOOL_PLATE_ON, TOOL_FOCUSED, TOOL_TRY_AGAIN)
+TOOL_BUTTON_LABELS = (
+    TOOL_CONNECT,
+    TOOL_BEGIN,
+    TOOL_PLATE_ON,
+    TOOL_FOCUSED,
+    TOOL_TRY_AGAIN,
+)
 TOOL_LOCK = "Lock the autofocus"
 TOOL_Z_UP_1 = "Z +1"
 TOOL_NO_FRAME_YET = "Press Live to see the cells"
