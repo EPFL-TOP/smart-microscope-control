@@ -34,6 +34,13 @@ pane sits in the 620 px page (#658). A calibration that succeeds is kept for the
 so the server and every step of the chain keep it in ``<work>/stand-data`` (``SMC_STAND_DATA``,
 whatever the caller's environment says): the developer's own store is never written (FM-293).
 
+The operator's tool, served at ``/`` beside the bench, is walked on two servers of its own after
+the bench's (#859, #888): its two scan states on one that is **not** in dry run (a dry run's scan
+takes no frame), and its five states of the design (``tool-closed``, ``tool-closed-short``,
+``tool-wells``, ``tool-focus``, ``tool-dry-end``) on one in dry run, each with its run document,
+stand data and log (``tool-server.log``, ``tool-dry-server.log``) and, on ``demo-sample``, a real
+calibration seeded beside it, since the recipe reads the stand's kept one.
+
 Exit codes: 0 every state reached, the server logged no error and stopped by
 Ctrl-C; 1 the job could not be done (no playwright, no browser, the server never
 served); 2 refused (the guard, or a bad option); 3 the PNGs are written and
@@ -60,7 +67,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -115,7 +122,34 @@ FAILED_STATES = ("stand-failed-620",)
 #: of its own that is **not** in dry run (a dry run's scan takes no frame and reports nothing):
 #: the focus screen with the frame enlarged and zoomed by the wheel, then the going screen in
 #: the middle of the map's scan. ``demo-sample`` only (the plain demo has nothing to register).
-TOOL_STATES = ("tool-focus-enlarged", "tool-going-scan")
+TOOL_SCAN_STATES = ("tool-focus-enlarged", "tool-going-scan")
+#: The tool's five states of m5 §30.2 D11 (#859), on a third server, in dry run like the bench's,
+#: with a fresh run document of its own: the closed stand at 1280 x 800 and at 1280 x 620 (the
+#: page as it opens, so before anything connects it), the plate screen with two wells tapped, the
+#: focus screen with Live going and the dry run's end after the map. ``tool-closed-short`` is the
+#: second and not the last as D11 lists it: the stand is open after the next state's Connect, and
+#: a closed screen cannot be photographed again on the same server.
+TOOL_DRY_STATES = (
+    "tool-closed",
+    "tool-closed-short",
+    "tool-wells",
+    "tool-focus",
+    "tool-dry-end",
+)
+#: Every state of the tool, in the order of the servers that take them.
+TOOL_STATES = (*TOOL_SCAN_STATES, *TOOL_DRY_STATES)
+#: The tool states photographed at ``SHORT_VIEWPORT_HEIGHT_PX``: the viewport goes back after each.
+TOOL_SHORT_STATES = ("tool-closed-short",)
+#: The dry-run states that need no recipe step: the stand is closed (reached on both stands).
+TOOL_CLOSED_STATES = ("tool-closed", "tool-closed-short")
+#: The state a tool state goes on from: it is not reached when that one was not (it starts where
+#: the other ended). A state that is in no key is independent: a failed ``tool-closed-short``
+#: blocks nothing, since ``tool-wells`` connects by itself.
+TOOL_NEEDS = {
+    "tool-going-scan": "tool-focus-enlarged",
+    "tool-focus": "tool-wells",
+    "tool-dry-end": "tool-focus",
+}
 STATE_NAMES = (
     *ALONE_STATES,
     *CHAIN_STATES,
@@ -131,6 +165,13 @@ SHORT_PAGE_STATES = (*SHORT_STATES, *FAILED_STATES)
 #: Why the guided states are not reached on the plain demo (m5 §17.10.4): its plate has no
 #: references to register from, and a registration from three centres by eye is a hand's work.
 NO_SAMPLE_TO_REGISTER = "the demo has no sample to register from"
+#: Why the tool's recipe goes no further than its closed screens on the plain demo (measured in a
+#: dry run, #859): the profile names no ``[recipe]`` objectives, so the first step, *The stand*,
+#: ends ``failed`` and the tool shows its ended screen with *Try again*.
+NO_RECIPE_OBJECTIVES = (
+    "the demo profile names no [recipe] objectives: the recipe stops at its first step; "
+    "use --stand demo-sample"
+)
 
 #: The viewport the page is designed for (m5 §17.3): the strip, the step bar, both
 #: figures and the drive bar are on screen at 1280 x 800, the floor of a stand PC.
@@ -224,11 +265,31 @@ SAME_RANGES_UM = 1.0
 TOOL_CONNECT = "Connect the stand"
 TOOL_PLATE_ON = "The plate is on: go on"
 TOOL_FOCUSED = "In focus: go on"
+TOOL_TRY_AGAIN = "Try again"
+#: The tool's one button, whichever screen it is on (``smc.ui.tool_page``: each screen's label, the
+#: recipe's *Run*): ``tool-dry-end`` and the other four of ``TOOL_DRY_STATES`` say which of them is
+#: on the page and whether it can be pressed.
+TOOL_BUTTON_LABELS = (TOOL_CONNECT, TOOL_PLATE_ON, TOOL_FOCUSED, TOOL_TRY_AGAIN)
 TOOL_LOCK = "Lock the autofocus"
 TOOL_Z_UP_1 = "Z +1"
 TOOL_NO_FRAME_YET = "Press Live to see the cells"
 TOOL_PLATE = "96-well"
 TOOL_WELLS = ("B2", "B3")
+#: The wells ``tool-wells`` taps (m5 §30.2 D11): B5 and C5, two wells of two rows, as an
+#: operator's two wells; the scan states keep ``TOOL_WELLS``.
+TOOL_DRY_WELLS = ("B5", "C5")
+#: What the done screen of a dry run starts with: the recipe's own words, ``guide.RECIPE_DRY_RUN_END``
+#: with its first letter a capital (the tool's ``_sentence``), which a test pins.
+TOOL_DRY_END = "A dry run ends after the focus map"
+#: The bound of a wait of the dry-run states for what the page draws: the stage does not move in a
+#: dry run, so the whole recipe takes about 1.5 s (measured, #859); a failure is said in the words
+#: of the ended screen at once, and this bound is for a page that draws neither.
+TOOL_DRY_TIMEOUT_S = 30
+#: How often those waits read the page again.
+TOOL_DRY_POLL_MS = 250
+#: How far from the viewport's bottom-right corner the mouse rests (no click) after a tap, so that
+#: no hover tooltip (measured over the last tap, ``C5``) hides a well's ring in the photograph.
+TOOL_MOUSE_MARGIN_PX = 10
 TOOL_BIG_MAP_NAME = "smc-tool-big-map"
 TOOL_WELL_MAP_NAME = "smc-tool-well"
 #: The bound of every wait of the tool's walk that waits for the stand (D22): the map's step took
@@ -236,8 +297,10 @@ TOOL_WELL_MAP_NAME = "smc-tool-well"
 TOOL_SCAN_TIMEOUT_S = 240
 #: ``tool-going-scan`` is photographed once the note reads ``scan: n/72`` with ``n`` at least this.
 TOOL_MIN_FIELDS = 10
-#: The tool's server's log, beside the bench's ``server.log``.
+#: The tool's servers' logs, beside the bench's ``server.log``: the scan states' and the dry-run
+#: states' (#859).
 TOOL_SERVER_LOG = "tool-server.log"
+TOOL_DRY_SERVER_LOG = "tool-dry-server.log"
 #: What the note says while the map's scan runs (``plate_page.run_text``: ``scan: 12/72 B3_0011``).
 TOOL_SCAN_NOTE = re.compile(r"\bscan: (\d+)/(\d+)")
 #: How far the wheel turns over the enlarged frame: about a zoom of two in Bokeh's wheel zoom,
@@ -494,10 +557,11 @@ def server_command(
 ) -> list[str]:
     """``smc ui plate`` on the guarded profile, in dry run unless told otherwise.
 
-    The bench's states are served in dry run. The operator's tool's are not (m5 §30.8 D22):
-    a dry run's scan takes no frame and reports nothing, so nothing of a scan in progress
-    could be photographed. The profile is the guarded one in both cases (``stand_profile``),
-    so the stage that moves is the simulator's.
+    The bench's states are served in dry run, and so are the tool's five of m5 §30.2 D11
+    (#859). The tool's two scan states are not (§30.8 D22): a dry run's scan takes no frame
+    and reports nothing, so nothing of a scan in progress could be photographed. The profile
+    is the guarded one in every case (``stand_profile``), so the stage that moves is the
+    simulator's.
     """
     return [
         python,
@@ -547,8 +611,12 @@ def plan_states(
         )
         for name in GUIDED_STATES
     ]
-    # The tool's two states run on their own server after the bench's, and register the plate
-    # through the recipe from the sample: ``demo-sample`` only, and nothing of the chain.
+    # The tool's two scan states run on their own server after the bench's, and register the plate
+    # through the recipe from the sample: ``demo-sample`` only, and nothing of the chain. Its five
+    # dry-run states (#859) follow on a third: the two closed screens need no recipe and are
+    # reached on both stands; the three that go on from Connect need the profile's ``[recipe]``
+    # objectives, which the plain demo has none of (measured), and the last a calibration that the
+    # plain demo's camera cannot make either.
     failed = [
         *failed,
         *(
@@ -557,7 +625,17 @@ def plan_states(
                 stand == "demo-sample",
                 None if stand == "demo-sample" else NO_SAMPLE_TO_REGISTER,
             )
-            for name in TOOL_STATES
+            for name in TOOL_SCAN_STATES
+        ),
+        *(
+            StatePlan(
+                name,
+                stand == "demo-sample" or name in TOOL_CLOSED_STATES,
+                None
+                if stand == "demo-sample" or name in TOOL_CLOSED_STATES
+                else NO_RECIPE_OBJECTIVES,
+            )
+            for name in TOOL_DRY_STATES
         ),
     ]
     if stand != "demo-sample":
@@ -2107,7 +2185,13 @@ def clear_outputs(out: Path) -> None:
     for name in STATE_NAMES:
         for path in _outputs(out, name):
             _remove(path)
-    for name in ("summary.txt", "server.log", TOOL_SERVER_LOG, "chain.log"):
+    for name in (
+        "summary.txt",
+        "server.log",
+        TOOL_SERVER_LOG,
+        TOOL_DRY_SERVER_LOG,
+        "chain.log",
+    ):
         _remove(out / name)
 
 
@@ -2338,18 +2422,23 @@ def _tool_timeout_ms() -> float:
     return TOOL_SCAN_TIMEOUT_S * 1000.0
 
 
+def _dry_timeout_ms() -> float:
+    """The bound of a wait of the dry-run states: the stage does not move, so nothing there takes the scan states' minutes."""
+    return TOOL_DRY_TIMEOUT_S * 1000.0
+
+
 def _tool_button(page: Any, name: str) -> Any:
     return page.get_by_role("button", name=name, exact=True)
 
 
-def _tool_tap_wells(page: Any) -> None:
-    """Tap ``TOOL_WELLS`` on the large map, each at its page point read through BokehJS, and wait for the wells line to name it.
+def _tool_tap_wells(page: Any, wells: Sequence[str] = TOOL_WELLS) -> None:
+    """Tap ``wells`` (``TOOL_WELLS``) on the large map, each at its page point read through BokehJS, and wait for the wells line to name it.
 
     The taps are a settle apart and each point is read again before its tap: two taps in
     quick succession are a double-tap to Bokeh, which frames the well (``PlateMap``), and the
     next point would then be read on a map that zoomed (measured, the first run of D22).
     """
-    for well in TOOL_WELLS:
+    for well in wells:
         page.wait_for_timeout(SETTLE_MS)
         points = page.evaluate(_TOOL_WELLS_JS, [TOOL_BIG_MAP_NAME, [well]])
         point = points.get(well) if isinstance(points, dict) else None
@@ -2366,10 +2455,12 @@ def _tool_tap_wells(page: Any) -> None:
         ).first.wait_for()
 
 
-def _wait_new_frame(page: Any, title: str) -> str:
-    """Wait for a frame whose title is not ``title``; return the new title."""
+def _wait_new_frame(page: Any, title: str, timeout_ms: float | None = None) -> str:
+    """Wait for a frame whose title is not ``title``, within ``timeout_ms`` (the scan states' bound by default); return the new title."""
     page.wait_for_function(
-        _IMAGE_TITLE_NOT_JS, arg=[IMAGE_FIGURE_NAME, title], timeout=_tool_timeout_ms()
+        _IMAGE_TITLE_NOT_JS,
+        arg=[IMAGE_FIGURE_NAME, title],
+        timeout=_tool_timeout_ms() if timeout_ms is None else timeout_ms,
     )
     found = _tool_image(page).get("title")
     return found if isinstance(found, str) else "?"
@@ -2503,28 +2594,198 @@ def _after_tool_going_scan(page: Any, stand: Stand) -> None:
     page.wait_for_timeout(SETTLE_MS)
 
 
+def _panes(page: Any) -> list[str]:
+    """The page's text panes that say something, as the page draws them (the tool's lines are ``pre`` elements)."""
+    return [t.strip() for t in page.locator("pre").all_inner_texts() if t.strip()]
+
+
+def _is_visible(page: Any, label: str) -> bool:
+    """Whether the tool's button named ``label`` is drawn now: no wait, and ``False`` for a button that is not on the page."""
+    return bool(_tool_button(page, label).first.is_visible())
+
+
+def _wait_dry(page: Any, what: str, found: Callable[[list[str]], bool]) -> list[str]:
+    """Poll the page until ``found(panes)``, within ``TOOL_DRY_TIMEOUT_S``; return the panes that satisfied it (#859).
+
+    A page that went to its ended screen (the one button *Try again*) is a failure said at once
+    with the panes it draws, which hold the recipe's own words (a calibration that was not kept,
+    a profile with no objectives), never a wait of the whole bound for a text that will not
+    come. The bound's own failure says what the panes held. Never a fixed delay (FM-162).
+    """
+    deadline = time.monotonic() + TOOL_DRY_TIMEOUT_S
+    while True:
+        panes = _panes(page)
+        if found(panes):
+            return panes
+        if _is_visible(page, TOOL_TRY_AGAIN):
+            raise ChainFailedError(
+                f"the tool's recipe ended on its ended screen while the page waited for {what}: "
+                + " | ".join(" / ".join(t.splitlines()) for t in panes[1:])
+            )
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                f"{what} did not appear within {TOOL_DRY_TIMEOUT_S} s (the panes: "
+                + " | ".join(" / ".join(t.splitlines()) for t in panes[1:])
+                + ")"
+            )
+        page.wait_for_timeout(TOOL_DRY_POLL_MS)
+
+
+def _mouse_away(page: Any) -> None:
+    """Rest the mouse by the viewport's bottom-right corner, no click: a hover tooltip (``C5``, measured over the last tap) hides a well's ring otherwise."""
+    size = page.viewport_size
+    width = size["width"] if isinstance(size, dict) else VIEWPORT_WIDTH_PX
+    height = size["height"] if isinstance(size, dict) else VIEWPORT_HEIGHT_PX
+    page.mouse.move(width - TOOL_MOUSE_MARGIN_PX, height - TOOL_MOUSE_MARGIN_PX)
+
+
+def _tool_button_line(page: Any) -> str:
+    """The tool's one button as the page draws it: ``<label> (enabled)``, ``<label> (disabled)``, ``none`` for a screen with no button, or ``?`` when the browser refuses the read (#859)."""
+    try:
+        for label in TOOL_BUTTON_LABELS:
+            button = _tool_button(page, label).first
+            if button.is_visible():
+                return f"{label} ({'enabled' if button.is_enabled() else 'disabled'})"
+    except Exception:
+        return "?"
+    return "none"
+
+
+def _act_tool_closed(page: Any, stand: Stand) -> None:
+    """The tool as it opens, the stand closed (m5 §30.2 D11): nothing to do, ``drive_tool`` loaded the page."""
+
+
+def _act_tool_closed_short(page: Any, stand: Stand) -> None:
+    """The same page at 1280 x 620, the height of the owner's walk (m5 §17.2 D12): its lead, its button and the top of its map."""
+    _short_page(page)
+
+
+def _act_tool_wells(page: Any, stand: Stand) -> None:
+    """*Connect the stand*, ``96-well`` in the list, ``TOOL_DRY_WELLS`` tapped on the large map, the mouse moved off it (D11).
+
+    The plate screen with two wells chosen: the button waits for the wells and says so. Each wait
+    is for what the server draws (FM-162), bounded by ``TOOL_DRY_TIMEOUT_S``: the stand does not
+    move in a dry run.
+    """
+    _tool_button(page, TOOL_CONNECT).click()
+    _tool_button(page, TOOL_PLATE_ON).wait_for(timeout=_dry_timeout_ms())
+    page.get_by_label("Plate", exact=True).select_option(label=TOOL_PLATE)
+    page.wait_for_timeout(SETTLE_MS)
+    _tool_tap_wells(page, TOOL_DRY_WELLS)
+    _mouse_away(page)
+
+
+def _act_tool_focus(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """*The plate is on: go on*, the focus screen, *Live* and a frame (D11); the view stays reduced and Live goes.
+
+    A dry run's frame is noise (measured: ``512x512 uint16 ... min 654, max 947``): it shows that a
+    frame is drawn, not what the cells look like. Returns the frame's title.
+    """
+    _tool_button(page, TOOL_PLATE_ON).click()
+    _wait_dry(
+        page,
+        f"the button {TOOL_FOCUSED!r}",
+        lambda panes: _is_visible(page, TOOL_FOCUSED),
+    )
+    _tool_button(page, "Live").click()
+    title = _wait_new_frame(page, TOOL_NO_FRAME_YET, _dry_timeout_ms())
+    _mouse_away(page)
+    return [("image title", title)]
+
+
+def _act_tool_dry_end(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """*In focus: go on* with Live going (the tool ends Live itself, m5 §30 D6), then the done screen of the dry run (D11).
+
+    The recipe runs every step that a dry run can make and ends after ``map`` (about 1.5 s,
+    measured). The wait is for the recipe's own line (``TOOL_DRY_END``); the ended screen is a
+    failure said with its words. Returns the done line.
+    """
+    _tool_button(page, TOOL_FOCUSED).click()
+    panes = _wait_dry(
+        page,
+        "the dry run's end",
+        lambda found: any(t.startswith(TOOL_DRY_END) for t in found),
+    )
+    line = next(t for t in panes if t.startswith(TOOL_DRY_END))
+    return [("done line", " | ".join(line.splitlines()))]
+
+
+def _after_tool_dry(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """After a dry-run state's photograph: which of the tool's buttons the page drew and whether it was enabled."""
+    return [("button", _tool_button_line(page))]
+
+
+def _after_tool_closed_short(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The button read at the short height, then the run's viewport again, so that ``tool-wells`` starts as the others did."""
+    readings = _after_tool_dry(page, stand)
+    _after_short(page, stand)
+    return readings
+
+
 TOOL_ACTIONS = {
     "tool-focus-enlarged": _act_tool_focus_enlarged,
     "tool-going-scan": _act_tool_going_scan,
+    "tool-closed": _act_tool_closed,
+    "tool-closed-short": _act_tool_closed_short,
+    "tool-wells": _act_tool_wells,
+    "tool-focus": _act_tool_focus,
+    "tool-dry-end": _act_tool_dry_end,
 }
+#: What a tool state does after its photograph. ``tool-focus-enlarged`` and ``tool-going-scan`` end
+#: their walk; the five dry-run states say which button the page drew; ``tool-closed-short`` puts
+#: the viewport back.
 TOOL_AFTER_ACTIONS = {
     "tool-focus-enlarged": _after_tool_focus_enlarged,
     "tool-going-scan": _after_tool_going_scan,
+    "tool-closed": _after_tool_dry,
+    "tool-closed-short": _after_tool_closed_short,
+    "tool-wells": _after_tool_dry,
+    "tool-focus": _after_tool_dry,
+    "tool-dry-end": _after_tool_dry,
 }
 
 
 def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
-    """The tool's parts that must be in the window, by name: the header's STOP, the image, and on the focus screen the Z row and the lock."""
-    parts = [
-        ("STOP", page.get_by_role("button", name="STOP")),
-        ("image", page.locator(".bk-Figure").last),
-    ]
-    if state == "tool-focus-enlarged":
-        parts += [
+    """The tool's parts that must be in the window, by name: the header's STOP and, by the screen, the button, the figures, the Z row, the lock or the done line.
+
+    The figures are the ones **drawn** (``.bk-Figure:visible``): the page holds the plate
+    screen's big map hidden on the other screens, and the first figure of the page is then it,
+    which has no box (measured: four figures, three visible, on the focus screen). On the focus
+    screen the three are the whole plate, the zoom and the frame, in that order.
+    """
+    stop = ("STOP", page.get_by_role("button", name="STOP"))
+    figures = page.locator(".bk-Figure:visible")
+    if state in TOOL_SCAN_STATES:
+        parts = [stop, ("image", page.locator(".bk-Figure").last)]
+        if state == "tool-focus-enlarged":
+            parts += [
+                ("Z +1", _tool_button(page, TOOL_Z_UP_1)),
+                ("Lock the autofocus", _tool_button(page, TOOL_LOCK)),
+            ]
+        return parts
+    if state in TOOL_CLOSED_STATES:
+        return [
+            stop,
+            (TOOL_CONNECT, _tool_button(page, TOOL_CONNECT)),
+            ("map", figures.first),
+        ]
+    if state == "tool-wells":
+        return [
+            stop,
+            (TOOL_PLATE_ON, _tool_button(page, TOOL_PLATE_ON)),
+            ("map", figures.first),
+        ]
+    if state == "tool-focus":
+        return [
+            stop,
+            (TOOL_FOCUSED, _tool_button(page, TOOL_FOCUSED)),
+            ("whole plate", figures.nth(0)),
+            ("zoom", figures.nth(1)),
+            ("image", figures.nth(2)),
             ("Z +1", _tool_button(page, TOOL_Z_UP_1)),
             ("Lock the autofocus", _tool_button(page, TOOL_LOCK)),
         ]
-    return parts
+    return [stop, ("done line", page.locator("pre").filter(has_text=TOOL_DRY_END))]
 
 
 def drive_tool(
@@ -2536,7 +2797,11 @@ def drive_tool(
     stand: Stand,
     out: Path,
 ) -> tuple[list[StateRecord], list[str], int]:
-    """Walk the operator's tool at ``/`` through its two states (D22); the second needs the first's walk."""
+    """Walk the operator's tool at ``/`` through the states of one server (D22, D11): the scan states, or the dry-run ones.
+
+    A state that goes on from another (``TOOL_NEEDS``) is not reached when that one was not; the
+    others are independent, so that a failed ``tool-closed-short`` does not stop ``tool-wells``.
+    """
     page = context.new_page()
     page.set_default_timeout(DEFAULT_TIMEOUT_MS)
     errors: list[str] = []
@@ -2558,13 +2823,14 @@ def drive_tool(
         raise PageNotReadyError(_first_line(str(exc))) from exc
 
     records: list[StateRecord] = []
-    failed: str | None = None
+    reached: set[str] = set()
     for plan in plans:
         if not plan.reachable:
             records.append(StateRecord(plan.name, False, plan.reason))
             continue
-        if failed is not None:
-            records.append(StateRecord(plan.name, False, f"needs {failed}"))
+        needs = TOOL_NEEDS.get(plan.name)
+        if needs is not None and needs not in reached:
+            records.append(StateRecord(plan.name, False, f"needs {needs}"))
             continue
         try:
             readings = list(TOOL_ACTIONS[plan.name](page, stand) or [])
@@ -2572,7 +2838,9 @@ def drive_tool(
             page.screenshot(path=str(out / f"{plan.name}.png"))
             page.screenshot(path=str(out / f"{plan.name}-full.png"), full_page=True)
             step, wells, texts, on_screen = _read_page(page, plan.name)
-            readings += list(TOOL_AFTER_ACTIONS[plan.name](page, stand) or [])
+            after = TOOL_AFTER_ACTIONS.get(plan.name)
+            if after is not None:
+                readings += list(after(page, stand) or [])
         except (pw.Error, ChainFailedError) as exc:
             reason = (
                 exc.args[0]
@@ -2583,9 +2851,14 @@ def drive_tool(
                 _remove(stale)
             with contextlib.suppress(pw.Error):
                 page.screenshot(path=str(out / f"{plan.name}-FAILED.png"))
+            # A short-page state that failed after it shrank the page must not leave the next
+            # state at 620 px (as the bench's, #658).
+            if plan.name in TOOL_SHORT_STATES:
+                with contextlib.suppress(pw.Error):
+                    _after_short(page, stand)
             records.append(StateRecord(plan.name, False, reason))
-            failed = plan.name
             continue
+        reached.add(plan.name)
         records.append(
             StateRecord(
                 plan.name,
@@ -2717,9 +2990,11 @@ def _serve_and_drive(
         images_sample=args.stand == "demo-sample",
     )
     all_plans = plan_states(args.stand, results=not args.no_results)
-    # The bench's states on the dry-run server; the tool's on a server of their own after it.
+    # The bench's states on the dry-run server; the tool's on servers of their own after it: the
+    # scan states on one that is not in dry run, the dry-run states on a third (#859).
     plans = [p for p in all_plans if p.name not in TOOL_STATES]
-    tool_plans = [p for p in all_plans if p.name in TOOL_STATES]
+    scan_plans = [p for p in all_plans if p.name in TOOL_SCAN_STATES]
+    dry_plans = [p for p in all_plans if p.name in TOOL_DRY_STATES]
     log = out / "server.log"
     records: list[StateRecord] = []
     browser_errors: list[str] = []
@@ -2765,23 +3040,34 @@ def _serve_and_drive(
         print(f"server: {outcome.text}", file=sys.stderr)
         return 1
     errors = server_errors(server_log)
-    tool_records, tool_browser, tool_warnings, tool_outcome = _serve_tool(
-        args, pw, browser, profile, out, work, tool_plans
-    )
-    records = [*records, *tool_records]
-    browser_errors = [*browser_errors, *(f"tool: {e}" for e in tool_browser)]
-    warnings += tool_warnings
-    errors += [
-        f"tool: {line}" for line in server_errors(_read_log(out / TOOL_SERVER_LOG))
-    ]
-    if tool_outcome is not None:
-        outcome = StopOutcome(
-            outcome.how,
-            outcome.returncode,
-            outcome.seconds,
-            f"{outcome.text}; the tool's server: {tool_outcome.text}",
-            outcome.clean and tool_outcome.clean,
+    # One after the other, in the order of ``STATE_NAMES``: each stops before the next starts.
+    for tool_plans, dry_run, prefix, tool_log, label in (
+        (scan_plans, False, "tool", TOOL_SERVER_LOG, "the tool's server"),
+        (
+            dry_plans,
+            True,
+            "tool dry run",
+            TOOL_DRY_SERVER_LOG,
+            "the tool's dry-run server",
+        ),
+    ):
+        tool_records, tool_browser, tool_warnings, tool_outcome = _serve_tool(
+            args, pw, browser, profile, out, work, tool_plans, dry_run=dry_run
         )
+        records = [*records, *tool_records]
+        browser_errors = [*browser_errors, *(f"{prefix}: {e}" for e in tool_browser)]
+        warnings += tool_warnings
+        errors += [
+            f"{prefix}: {line}" for line in server_errors(_read_log(out / tool_log))
+        ]
+        if tool_outcome is not None:
+            outcome = StopOutcome(
+                outcome.how,
+                outcome.returncode,
+                outcome.seconds,
+                f"{outcome.text}; {label}: {tool_outcome.text}",
+                outcome.clean and tool_outcome.clean,
+            )
     summary = out / "summary.txt"
     summary.write_text(
         format_summary(
@@ -2803,7 +3089,13 @@ def _serve_and_drive(
         for path in _outputs(out, name):
             if path.is_file():
                 _say(str(path))
-    for path in (summary, log, out / TOOL_SERVER_LOG, out / "chain.log"):
+    for path in (
+        summary,
+        log,
+        out / TOOL_SERVER_LOG,
+        out / TOOL_DRY_SERVER_LOG,
+        out / "chain.log",
+    ):
         if path.is_file():
             _say(str(path))
     reached = sum(1 for record in records if record.reached)
@@ -2831,21 +3123,26 @@ def _serve_tool(
     out: Path,
     work: Path,
     plans: Sequence[StatePlan],
+    *,
+    dry_run: bool = False,
 ) -> tuple[list[StateRecord], list[str], int, StopOutcome | None]:
-    """The operator's tool's states on a server of their own, **not** in dry run (m5 §30.8 D22).
+    """The operator's tool's states on a server of their own: the scan states **not** in dry run (m5 §30.8 D22), the five of ``TOOL_DRY_STATES`` in dry run (§30.2 D11, #859).
 
     After the bench's server has stopped, so that ``stand-failed-620``'s record touches nothing
-    of it: its own run document and stand data under ``<work>/tool/`` (``child_env``: never the
-    developer's store), a camera calibration seeded there first (the demo opens at the 10x,
-    the map objective, and the recipe needs it kept), the guarded profile (``stand_profile``),
-    so the stage that moves is the simulator's. A seed or a server that fails makes the two
-    states *not reached*, named; it never ends the run.
+    of it: its own run document and stand data under ``<work>/tool/`` or ``<work>/tool-dry/``
+    (``child_env``: never the developer's store), a camera calibration seeded there first where
+    the camera images a sample (the demo opens at the 10x, the map objective, and the recipe
+    needs it kept: without it a dry run too ends on the ended screen at *The camera at ...*,
+    measured), the guarded profile (``stand_profile``), so the stage that moves is the
+    simulator's. A seed or a server that fails makes the states *not reached*, named; it never
+    ends the run.
     """
     if not any(p.reachable for p in plans):
         return _not_reached(plans, ""), [], 0, None
-    tool_work = work / "tool"
+    tool_work = work / ("tool-dry" if dry_run else "tool")
     tool_work.mkdir(parents=True, exist_ok=True)
     env = child_env(os.environ, tool_work / "stand-data")
+    sample = args.stand == "demo-sample"
     stand = Stand(
         sys.executable,
         profile,
@@ -2853,21 +3150,25 @@ def _serve_tool(
         out / "chain.log",
         env,
         (args.width, args.height),
+        images_sample=sample,
     )
-    try:
-        stand.run_chain([CALIBRATION_STEP])
-    except ChainFailedError as exc:
-        reason = f"the tool's calibration seed failed: {exc.args[0]}"
-        return _not_reached(plans, reason), [], 0, None
+    if sample:
+        try:
+            stand.run_chain([CALIBRATION_STEP])
+        except ChainFailedError as exc:
+            reason = f"the tool's calibration seed failed: {exc.args[0]}"
+            return _not_reached(plans, reason), [], 0, None
     port = free_port()
-    log = out / TOOL_SERVER_LOG
+    log = out / (TOOL_DRY_SERVER_LOG if dry_run else TOOL_SERVER_LOG)
     records: list[StateRecord] = []
     errors: list[str] = []
     warnings = 0
     failure: str | None = None
     with log.open("wb") as logfile:
         server = subprocess.Popen(
-            server_command(sys.executable, profile, stand.run_doc, port, dry_run=False),
+            server_command(
+                sys.executable, profile, stand.run_doc, port, dry_run=dry_run
+            ),
             cwd=ROOT,
             stdin=subprocess.DEVNULL,
             stdout=logfile,

@@ -410,41 +410,107 @@ def test_the_tools_server_is_served_without_dry_run_on_the_guarded_profile(
     assert "--dry-run" in snap.server_command("py", profile, Path("/r.json"), 1)
 
 
-def test_the_tool_states_come_after_the_benchs_and_are_not_reached_on_the_plain_demo(
+def test_the_tool_states_are_the_seven_in_the_order_of_their_servers(snap) -> None:
+    # m5 §30.8 D22 (#888): the two scan states, on a server that is not in dry run; §30.2 D11
+    # (#859): the five of the dry-run server, `tool-closed-short` second (the stand is open after
+    # the next state's Connect).
+    assert snap.TOOL_SCAN_STATES == ("tool-focus-enlarged", "tool-going-scan")
+    assert snap.TOOL_DRY_STATES == (
+        "tool-closed",
+        "tool-closed-short",
+        "tool-wells",
+        "tool-focus",
+        "tool-dry-end",
+    )
+    assert (*snap.TOOL_SCAN_STATES, *snap.TOOL_DRY_STATES) == snap.TOOL_STATES
+    assert snap.STATE_NAMES[-7:] == snap.TOOL_STATES
+    assert snap.STATE_NAMES[-8] == "stand-failed-620"
+    assert len(snap.STATE_NAMES) == 24
+    assert snap.TOOL_SHORT_STATES == ("tool-closed-short",)
+    assert snap.TOOL_CLOSED_STATES == ("tool-closed", "tool-closed-short")
+    # A state goes on from the one it names; the closed ones and `tool-wells` start from the
+    # page as it opens, so a failure of `tool-closed-short` blocks nothing.
+    assert snap.TOOL_NEEDS == {
+        "tool-going-scan": "tool-focus-enlarged",
+        "tool-focus": "tool-wells",
+        "tool-dry-end": "tool-focus",
+    }
+
+
+def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_the_plain_demo(
     snap,
 ) -> None:
-    assert snap.TOOL_STATES == ("tool-focus-enlarged", "tool-going-scan")
-    assert snap.STATE_NAMES[-2:] == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-3] == "stand-failed-620"
     sample = snap.plan_states("demo-sample", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in sample[-2:]] == [
-        ("tool-focus-enlarged", True, None),
-        ("tool-going-scan", True, None),
+    assert [(p.name, p.reachable, p.reason) for p in sample[-7:]] == [
+        (name, True, None) for name in snap.TOOL_STATES
     ]
-    # The plain demo has no sample to register the plate from.
+    # The plain demo has no sample to register the plate from, and its profile names no
+    # `[recipe]` objectives (measured in a dry run: the recipe's first step fails): the two
+    # closed screens need neither, the three that go on from Connect are named, never skipped.
     demo = snap.plan_states("demo", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in demo[-2:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in demo[-7:]] == [
         ("tool-focus-enlarged", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-going-scan", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-closed", True, None),
+        ("tool-closed-short", True, None),
+        ("tool-wells", False, snap.NO_RECIPE_OBJECTIVES),
+        ("tool-focus", False, snap.NO_RECIPE_OBJECTIVES),
+        ("tool-dry-end", False, snap.NO_RECIPE_OBJECTIVES),
     ]
-    # A chain that failed leaves the tool's states as they were: they read none of it.
+    assert "[recipe] objectives" in snap.NO_RECIPE_OBJECTIVES
+    # A chain that failed, and `--no-results`, leave the tool's states as they were: they read
+    # none of it.
     failed = snap.plan_states(
         "demo-sample", results=True, chain_failure="cells exited 1: no detector"
     )
-    assert [p.reachable for p in failed[-2:]] == [True, True]
+    skipped = snap.plan_states("demo-sample", results=False)
+    for plans in (failed, skipped):
+        assert [p.reachable for p in plans[-7:]] == [True] * 7
+    skipped_demo = snap.plan_states("demo", results=False)
+    assert [p.reachable for p in skipped_demo[-7:]] == [
+        False,
+        False,
+        True,
+        True,
+        False,
+        False,
+        False,
+    ]
 
 
 def test_the_tools_names_are_the_pages_own(snap) -> None:
     # The script imports nothing of smc at import: its copies are pinned here.
-    from smc.ui import tool, tool_page
+    import useq
+
+    from smc.ui import guide, tool, tool_page
 
     assert snap.TOOL_CONNECT == tool.LABEL_CONNECT
     assert snap.TOOL_PLATE_ON == tool.LABEL_PLATE_ON
     assert snap.TOOL_FOCUSED == tool.LABEL_FOCUSED
+    assert snap.TOOL_TRY_AGAIN == tool.LABEL_TRY_AGAIN
+    assert snap.TOOL_BUTTON_LABELS == (
+        tool.LABEL_CONNECT,
+        tool.LABEL_PLATE_ON,
+        tool.LABEL_FOCUSED,
+        tool.LABEL_TRY_AGAIN,
+    )
     assert snap.TOOL_NO_FRAME_YET == tool_page.NO_FRAME_YET
     assert snap.TOOL_BIG_MAP_NAME == tool_page.BIG_MAP_NAME
     assert snap.TOOL_WELL_MAP_NAME == tool_page.WELL_MAP_NAME
     assert snap.TOOL_SERVER_LOG == "tool-server.log"
+    assert snap.TOOL_DRY_SERVER_LOG == "tool-dry-server.log"
+    # The done line of a dry run is the recipe's own words with a capital (`_sentence`).
+    assert guide.RECIPE_DRY_RUN_END.startswith(
+        snap.TOOL_DRY_END[0].lower() + snap.TOOL_DRY_END[1:]
+    )
+    assert snap.TOOL_DRY_END[0].isupper()
+    # The two wells of `tool-wells` are wells of the plate the state chooses.
+    plate = useq.WellPlate.from_str(snap.TOOL_PLATE)
+    wells = {
+        f"{chr(65 + r)}{c + 1}" for r in range(plate.rows) for c in range(plate.columns)
+    }
+    assert set(snap.TOOL_DRY_WELLS) <= wells
+    assert snap.TOOL_DRY_WELLS == ("B5", "C5")
 
 
 def test_the_tool_focus_facts_say_the_canvas_the_controls_in_view_and_the_pixels_per_camera_pixel(
@@ -607,9 +673,15 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         # The Stand screen after a calibration that failed (m5 §22.2, #625, #658): the last of
         # the bench's, since its failed record replaces the calibration `stand-620` seeded.
         "stand-failed-620",
-        # The operator's tool (m5 §30.8 D22, #888): on a server of their own, after the bench's.
+        # The operator's tool (m5 §30.8 D22, #888): on a server of their own, after the bench's,
+        # then its five states of m5 §30.2 D11 (#859) on a third, in dry run.
         "tool-focus-enlarged",
         "tool-going-scan",
+        "tool-closed",
+        "tool-closed-short",
+        "tool-wells",
+        "tool-focus",
+        "tool-dry-end",
     ]
     assert list(snap.STATE_NAMES) == names
     assert snap.GUIDED_STATES == (
@@ -644,9 +716,11 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     no_sample = [False, False, False, False]
     # The failed calibration is seeded by a step that fails on both stands and reads no result
     # of the chain: reached on both, with the chain, without it and after one that failed.
-    # The tool's two states register the plate through the recipe: `demo-sample` only.
-    failed_seed = [True, True, True]
-    failed_seed_demo = [True, False, False]
+    # The tool's two scan states register the plate through the recipe: `demo-sample` only. Its
+    # five dry-run states (#859): the two closed screens need no recipe, so both stands reach
+    # them; the three that go on from Connect need a recipe's objectives, `demo-sample` only.
+    failed_seed = [True] * 8
+    failed_seed_demo = [True, False, False, True, True, False, False, False]
 
     full = snap.plan_states("demo-sample", results=True)
     assert [p.name for p in full] == names
@@ -685,7 +759,7 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         *failed_seed,
     ]
     assert {p.reason for p in skipped[5:10]} == {"skipped by --no-results"}
-    assert [p.reason for p in skipped[12:]] == [None] * 7
+    assert [p.reason for p in skipped[12:]] == [None] * 12
 
     failed = snap.plan_states(
         "demo-sample", results=True, chain_failure="cells exited 1: no detector"
@@ -1190,7 +1264,8 @@ def _output_names(snap) -> list[str]:
         for state in snap.STATE_NAMES
         for suffix in (".png", "-full.png", "-FAILED.png")
     ]
-    return [*names, "summary.txt", "server.log", "chain.log"]
+    logs = ["server.log", "tool-server.log", "tool-dry-server.log", "chain.log"]
+    return [*names, "summary.txt", *logs]
 
 
 def test_clear_outputs_removes_every_fixed_name_and_nothing_else(
@@ -2539,6 +2614,9 @@ def test_the_stand_knows_whether_its_camera_images_a_sample(
         return [], [], 0
 
     monkeypatch.setattr(snap, "drive", drive)
+    # The tool's walks are not this test's: the plain demo serves the dry-run server for the
+    # two closed screens (no seed), which no page here could be driven on.
+    monkeypatch.setattr(snap, "drive_tool", lambda *a, **kw: ([], [], 0))
     monkeypatch.setattr(snap, "free_port", lambda: 1)
     monkeypatch.setattr(snap, "wait_for_serving", lambda server, log: None)
     monkeypatch.setattr(snap.subprocess, "Popen", lambda *a, **kw: MagicMock())
@@ -2598,12 +2676,21 @@ def test_the_check_serves_and_runs_its_chain_with_a_store_in_its_work_folder(
     snap._serve_and_drive(args, SimpleNamespace(), MagicMock(), Path("/p"), out, work)
     # The server and every step of the chain (they share the Stand's environment) keep
     # the stand's store in the work folder, which goes with it; none is the real one. The
-    # tool's seed and server (m5 §30.8 D22) keep theirs in the tool's own folder in it.
+    # tool's seed and server (m5 §30.8 D22) keep theirs in the tool's own folder in it, and the
+    # dry-run server of its five states (§30.2 D11, #859) in a folder of its own too.
     expected = str(work / "stand-data")
     tool = str(work / "tool" / "stand-data")
-    assert [env["SMC_STAND_DATA"] for env in served] == [expected, tool, tool]
-    assert [env["SMC_STAND_DATA"] for env in handed] == [expected, tool]
-    # The bench's server in dry run, the seed a real calibration, the tool's server not dry.
+    dry = str(work / "tool-dry" / "stand-data")
+    assert [env["SMC_STAND_DATA"] for env in served] == [
+        expected,
+        tool,
+        tool,
+        dry,
+        dry,
+    ]
+    assert [env["SMC_STAND_DATA"] for env in handed] == [expected, tool, dry]
+    # The bench's server in dry run, the seed a real calibration, the tool's scan server not
+    # dry, then the same two for the dry-run server, which is dry.
     assert "--dry-run" in commands[0]
     assert commands[1][3:5] == ["run", "camera-calibration"]
     assert commands[2][3:5] == ["ui", "plate"]
@@ -2611,22 +2698,41 @@ def test_the_check_serves_and_runs_its_chain_with_a_store_in_its_work_folder(
     assert commands[2][commands[2].index("--run-doc") + 1] == str(
         work / "tool" / "run.json"
     )
+    assert commands[3][3:5] == ["run", "camera-calibration"]
+    assert commands[3][commands[3].index("--run-doc") + 1] == str(
+        work / "tool-dry" / "run.json"
+    )
+    assert commands[4][3:5] == ["ui", "plate"]
+    assert "--dry-run" in commands[4]
+    assert commands[4][commands[4].index("--run-doc") + 1] == str(
+        work / "tool-dry" / "run.json"
+    )
+    assert len(commands) == 5
     assert not (
         work / "stand-data"
     ).exists()  # made by the first keep, not by the script
 
 
-def _serve_both(
+def _serve_all(
     snap: Any,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     *,
+    stand: str = "demo-sample",
     seed_exit: int = 0,
     tool_failure: str | None = None,
     tool_clean: bool = True,
     tool_log: str = "",
+    dry_seed_exit: int = 0,
+    dry_failure: str | None = None,
+    dry_clean: bool = True,
+    dry_log: str = "",
 ) -> tuple[int, str, list[list[str]]]:
-    """``_serve_and_drive`` with the bench's states reached and the tool's walk faked: the exit code, ``summary.txt`` and the commands started."""
+    """``_serve_and_drive`` with the bench's states reached and the tool's two walks faked: the exit code, ``summary.txt`` and the commands started.
+
+    A command is told by the folder of its run document: the bench's is the work folder itself,
+    the scan states' ``tool`` and the dry-run states' ``tool-dry`` (m5 §30.2 D11, §30.8 D22).
+    """
     out = tmp_path / "out"
     out.mkdir()
     work = tmp_path / "work"
@@ -2634,38 +2740,54 @@ def _serve_both(
     commands: list[list[str]] = []
 
     def popen(*args: Any, **kwargs: Any) -> MagicMock:
+        command = list(args[0])
         child = MagicMock()
-        # The second process is the tool's calibration seed (the first is the bench's server).
-        child.wait.return_value = seed_exit if len(commands) == 1 else 0
-        commands.append(list(args[0]))
+        child.role = Path(command[command.index("--run-doc") + 1]).parent.name
+        seed = command[3:5] == ["run", "camera-calibration"]
+        exits = {"tool": seed_exit, "tool-dry": dry_seed_exit}
+        child.wait.return_value = exits.get(child.role, 0) if seed else 0
+        commands.append(command)
         return child
 
     def drive(pw, context, **kw: Any) -> tuple[list, list, int]:
         return [snap.StateRecord("empty", True, None)], [], 1
 
     def drive_tool(pw, context, **kw: Any) -> tuple[list, list, int]:
-        (out / snap.TOOL_SERVER_LOG).write_text(tool_log, encoding="utf-8")
-        records = [snap.StateRecord(p.name, True, None) for p in kw["plans"]]
-        return records, ["page: boom"] if tool_log else [], 2
+        dry = kw["stand"].run_doc.parent.name == "tool-dry"
+        name, text, warnings = (
+            (snap.TOOL_DRY_SERVER_LOG, dry_log, 4)
+            if dry
+            else (snap.TOOL_SERVER_LOG, tool_log, 2)
+        )
+        (out / name).write_text(text, encoding="utf-8")
+        records = [snap.StateRecord(p.name, p.reachable, p.reason) for p in kw["plans"]]
+        return records, ["page: boom"] if text else [], warnings
 
-    servings = iter([None, tool_failure])
-    bench = snap.StopOutcome("sigint", 0, 0.1, "stopped by SIGINT, exit 0", True)
-    tool = snap.StopOutcome(
-        "sigint" if tool_clean else "kill",
-        0 if tool_clean else -9,
-        0.1,
-        "stopped by SIGINT, exit 0" if tool_clean else "killed after 10 s",
-        tool_clean,
-    )
-    outcomes = iter([bench, tool])
+    def stopped(clean: bool) -> Any:
+        return snap.StopOutcome(
+            "sigint" if clean else "kill",
+            0 if clean else -9,
+            0.1,
+            "stopped by SIGINT, exit 0" if clean else "killed after 10 s",
+            clean,
+        )
+
+    failures = {"work": None, "tool": tool_failure, "tool-dry": dry_failure}
+    outcomes = {
+        "work": stopped(True),
+        "tool": stopped(tool_clean),
+        "tool-dry": stopped(dry_clean),
+    }
     monkeypatch.setattr(snap, "drive", drive)
     monkeypatch.setattr(snap, "drive_tool", drive_tool)
     monkeypatch.setattr(snap, "free_port", lambda: 1)
-    monkeypatch.setattr(snap, "wait_for_serving", lambda server, log: next(servings))
+    monkeypatch.setattr(
+        snap, "wait_for_serving", lambda server, log: failures[server.role]
+    )
     monkeypatch.setattr(snap.subprocess, "Popen", popen)
-    monkeypatch.setattr(snap, "stop_server", lambda server: next(outcomes))
+    monkeypatch.setattr(snap, "stop_server", lambda server: outcomes[server.role])
     monkeypatch.setattr(snap, "_say", lambda text="": None)
-    args = snap.build_parser().parse_args(["--stand", "demo-sample", "--out", str(out)])
+    args = snap.build_parser().parse_args(["--stand", stand, "--out", str(out)])
     code = snap._serve_and_drive(
         args, SimpleNamespace(), MagicMock(), Path("/p"), out, work
     )
@@ -2675,59 +2797,145 @@ def _serve_both(
 def test_the_tools_states_and_its_servers_stop_are_in_the_summary_of_a_clean_run(
     snap, monkeypatch, tmp_path
 ) -> None:
-    code, summary, _ = _serve_both(snap, monkeypatch, tmp_path)
-    assert "== tool-focus-enlarged ==\nreached" in summary
-    assert "== tool-going-scan ==\nreached" in summary
+    code, summary, _ = _serve_all(snap, monkeypatch, tmp_path)
+    for name in snap.TOOL_STATES:
+        assert f"== {name} ==\nreached" in summary
+    # In the order of the servers: the scan states' first, the dry-run states' after.
+    where = [summary.index(f"== {name} ==") for name in snap.TOOL_STATES]
+    assert where == sorted(where)
     assert (
-        "server: stopped by SIGINT, exit 0; the tool's server: stopped by SIGINT, exit 0"
-        in summary
+        "server: stopped by SIGINT, exit 0; the tool's server: stopped by SIGINT, "
+        "exit 0; the tool's dry-run server: stopped by SIGINT, exit 0" in summary
     )
-    assert "browser warnings: 3" in summary
+    # The bench's one warning, the scan server's two and the dry-run server's four.
+    assert "browser warnings: 7" in summary
     assert code == 0
 
 
-def test_a_traceback_a_browser_error_or_an_unclean_stop_of_the_tools_server_is_to_read(
+def test_a_traceback_a_browser_error_or_an_unclean_stop_of_either_tool_server_is_to_read(
     snap, monkeypatch, tmp_path
 ) -> None:
-    # FM-161: the tool's two states are the session-driven ones; a handler that fails there
-    # shows in its server's log only.
-    code, summary, _ = _serve_both(
-        snap,
-        monkeypatch,
-        tmp_path,
-        tool_log="Traceback (most recent call last):\n",
+    # FM-161: the tool's states are the session-driven ones; a handler that fails there
+    # shows in its server's log only. Each server has its own prefix, so that the line says
+    # which one.
+    first = tmp_path / "scan"
+    first.mkdir()
+    code, summary, _ = _serve_all(
+        snap, monkeypatch, first, tool_log="Traceback (most recent call last):\n"
     )
     assert "tool: Traceback (most recent call last):" in summary
     assert "tool: page: boom" in summary
+    assert "tool dry run:" not in summary
     assert code == 3
 
-    clean = tmp_path / "unclean"
-    clean.mkdir()
-    code, summary, _ = _serve_both(snap, monkeypatch, clean, tool_clean=False)
-    assert "the tool's server: killed after 10 s" in summary
+    second = tmp_path / "dry"
+    second.mkdir()
+    code, summary, _ = _serve_all(
+        snap, monkeypatch, second, dry_log="Traceback (most recent call last):\n"
+    )
+    assert "tool dry run: Traceback (most recent call last):" in summary
+    assert "tool dry run: page: boom" in summary
+    assert "\n  tool: " not in summary
     assert code == 3
 
+    for index, (clean, label) in enumerate(
+        (
+            ({"tool_clean": False}, "the tool's server: killed after 10 s"),
+            ({"dry_clean": False}, "the tool's dry-run server: killed after 10 s"),
+        )
+    ):
+        unclean = tmp_path / f"unclean-{index}"
+        unclean.mkdir()
+        code, summary, _ = _serve_all(snap, monkeypatch, unclean, **clean)
+        assert label in summary
+        assert code == 3
 
-def test_a_tool_seed_or_server_that_fails_names_both_tool_states_not_reached(
+
+def test_a_scan_seed_or_server_that_fails_names_the_scan_states_not_reached(
     snap, monkeypatch, tmp_path
 ) -> None:
     seed = tmp_path / "seed"
     seed.mkdir()
-    code, summary, commands = _serve_both(snap, monkeypatch, seed, seed_exit=1)
-    assert len(commands) == 2  # the bench's server and the seed; no tool server
-    for name in snap.TOOL_STATES:
+    code, summary, commands = _serve_all(snap, monkeypatch, seed, seed_exit=1)
+    # The bench's server, the scan seed (which fails: no scan server), the dry-run server's
+    # seed and server.
+    assert [command[3:5] for command in commands] == [
+        ["ui", "plate"],
+        ["run", "camera-calibration"],
+        ["run", "camera-calibration"],
+        ["ui", "plate"],
+    ]
+    for name in snap.TOOL_SCAN_STATES:
         assert (
             f"== {name} ==\nnot reached: the tool's calibration seed failed" in summary
         )
+    for name in snap.TOOL_DRY_STATES:
+        assert f"== {name} ==\nreached" in summary
     assert code == 3
 
     serving = tmp_path / "serving"
     serving.mkdir()
-    code, summary, _ = _serve_both(
+    code, summary, _ = _serve_all(
         snap, monkeypatch, serving, tool_failure="the server exited 1\nTraceback"
     )
-    for name in snap.TOOL_STATES:
+    for name in snap.TOOL_SCAN_STATES:
         assert f"== {name} ==\nnot reached: the server exited 1\n" in summary
+    for name in snap.TOOL_DRY_STATES:
+        assert f"== {name} ==\nreached" in summary
+    assert code == 3
+
+
+def test_a_dry_run_seed_or_server_that_fails_names_the_five_states_not_reached(
+    snap, monkeypatch, tmp_path
+) -> None:
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    code, summary, commands = _serve_all(snap, monkeypatch, seed, dry_seed_exit=1)
+    # The bench's server, the scan states' seed and server, the dry-run server's seed (which
+    # fails: no dry-run server).
+    assert [command[3:5] for command in commands] == [
+        ["ui", "plate"],
+        ["run", "camera-calibration"],
+        ["ui", "plate"],
+        ["run", "camera-calibration"],
+    ]
+    for name in snap.TOOL_DRY_STATES:
+        assert (
+            f"== {name} ==\nnot reached: the tool's calibration seed failed" in summary
+        )
+    for name in snap.TOOL_SCAN_STATES:
+        assert f"== {name} ==\nreached" in summary
+    assert code == 3
+
+    serving = tmp_path / "serving"
+    serving.mkdir()
+    code, summary, _ = _serve_all(
+        snap, monkeypatch, serving, dry_failure="the server exited 1\nTraceback"
+    )
+    for name in snap.TOOL_DRY_STATES:
+        assert f"== {name} ==\nnot reached: the server exited 1\n" in summary
+    assert code == 3
+
+
+def test_the_plain_demo_serves_the_dry_run_server_for_its_closed_screens_with_no_seed(
+    snap, monkeypatch, tmp_path
+) -> None:
+    code, summary, commands = _serve_all(snap, monkeypatch, tmp_path, stand="demo")
+    # The bench's server and the dry-run server, nothing else: no seed (the same run fails on
+    # a camera that images no sample), no scan server (its states need the sample).
+    assert [(c[3:5], "--dry-run" in c) for c in commands] == [
+        (["ui", "plate"], True),
+        (["ui", "plate"], True),
+    ]
+    assert commands[1][commands[1].index("--run-doc") + 1] == str(
+        tmp_path / "work" / "tool-dry" / "run.json"
+    )
+    for name in snap.TOOL_CLOSED_STATES:
+        assert f"== {name} ==\nreached" in summary
+    for name in ("tool-wells", "tool-focus", "tool-dry-end"):
+        assert f"== {name} ==\nnot reached: {snap.NO_RECIPE_OBJECTIVES}" in summary
+    for name in snap.TOOL_SCAN_STATES:
+        assert f"== {name} ==\nnot reached: {snap.NO_SAMPLE_TO_REGISTER}" in summary
     assert code == 3
 
 
@@ -2750,7 +2958,7 @@ def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
         SimpleNamespace(Error=_FakeError),
         context,
         port=1,
-        plans=[snap.StatePlan(name, True) for name in snap.TOOL_STATES],
+        plans=[snap.StatePlan(name, True) for name in snap.TOOL_SCAN_STATES],
         stand=_fake_stand(),
         out=tmp_path,
     )
@@ -2758,6 +2966,459 @@ def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
         ("tool-focus-enlarged", False, "the plate list was not found"),
         ("tool-going-scan", False, "needs tool-focus-enlarged"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("fails", "expected"),
+    [
+        # The short state is independent: `tool-wells` connects by itself.
+        (
+            "tool-closed-short",
+            [
+                ("tool-closed", True, None),
+                ("tool-closed-short", False, "boom"),
+                ("tool-wells", True, None),
+                ("tool-focus", True, None),
+                ("tool-dry-end", True, None),
+            ],
+        ),
+        (
+            "tool-wells",
+            [
+                ("tool-closed", True, None),
+                ("tool-closed-short", True, None),
+                ("tool-wells", False, "boom"),
+                ("tool-focus", False, "needs tool-wells"),
+                ("tool-dry-end", False, "needs tool-focus"),
+            ],
+        ),
+        (
+            "tool-focus",
+            [
+                ("tool-closed", True, None),
+                ("tool-closed-short", True, None),
+                ("tool-wells", True, None),
+                ("tool-focus", False, "boom"),
+                ("tool-dry-end", False, "needs tool-focus"),
+            ],
+        ),
+    ],
+)
+def test_a_dry_run_tool_state_that_fails_blocks_only_the_states_that_go_on_from_it(
+    snap, monkeypatch, tmp_path, fails: str, expected: list
+) -> None:
+    def fine(page: Any, stand: Any) -> list:
+        return []
+
+    def boom(page: Any, stand: Any) -> list:
+        raise snap.ChainFailedError("boom")
+
+    monkeypatch.setattr(
+        snap,
+        "TOOL_ACTIONS",
+        {name: boom if name == fails else fine for name in snap.TOOL_DRY_STATES},
+    )
+    # No after-action at all: a state with none is read as it is (`.get`, not an index).
+    monkeypatch.setattr(snap, "TOOL_AFTER_ACTIONS", {})
+    context = MagicMock()
+    context.new_page.return_value = _fake_page()
+    records, _, _ = snap.drive_tool(
+        SimpleNamespace(Error=_FakeError),
+        context,
+        port=1,
+        plans=[snap.StatePlan(name, True) for name in snap.TOOL_DRY_STATES],
+        stand=_fake_stand(),
+        out=tmp_path,
+    )
+    assert [(r.name, r.reached, r.reason) for r in records] == expected
+
+
+class _ToolPage:
+    """The operator's tool as the actions of the dry-run states see it: what they do, in order, and what the server draws.
+
+    ``shown`` is the set of button names drawn now (a click may draw more, ``on_click``),
+    ``panes`` the texts of the ``pre`` elements by poll (the last one stays), ``order`` every
+    click, wait, select, tap and mouse move (a wait with its bound). A rest is no entry of
+    ``order``: it is in ``waits`` (milliseconds) and moves the test's clock, so that the order
+    says what the walk does and the waits how long it polled (FM-44).
+    """
+
+    def __init__(
+        self,
+        *,
+        shown: tuple[str, ...] | set[str] = (),
+        panes: list[list[str]] | None = None,
+        clock: _Clock | None = None,
+        frame_title: str = "512x512 uint16, exposure 10 ms, min 649, max 950",
+    ) -> None:
+        self.order: list[str] = []
+        self.waits: list[float] = []
+        self.shown = set(shown)
+        self.disabled: set[str] = set()
+        self.on_click: dict[str, Any] = {}
+        self.on_wait: Any = None
+        self.script = [list(p) for p in (panes or [["strip"]])]
+        self.polls = 0
+        self.clock = clock
+        self.frame_title = frame_title
+        self.viewport_size = {"width": 1280, "height": 800}
+        self.mouse = SimpleNamespace(
+            move=lambda x, y: self.order.append(f"move:{x:g},{y:g}"),
+            click=lambda x, y: self.order.append(f"tap:{x:g},{y:g}"),
+        )
+
+    def _click(self, name: str) -> None:
+        self.order.append(f"click:{name}")
+        if name in self.on_click:
+            self.on_click[name]()
+
+    def get_by_role(self, role: str, *, name: str, exact: bool = False) -> MagicMock:
+        button = MagicMock()
+        button.click.side_effect = lambda **kw: self._click(name)
+        button.wait_for.side_effect = lambda **kw: self.order.append(
+            f"wait:{name}@{kw.get('timeout'):g}"
+        )
+        button.first.is_visible.side_effect = lambda: name in self.shown
+        button.first.is_enabled.side_effect = lambda: name not in self.disabled
+        return button
+
+    def get_by_label(self, label: str, *, exact: bool = False) -> MagicMock:
+        found = MagicMock()
+        found.select_option.side_effect = lambda label: self.order.append(
+            f"select:{label}"
+        )
+        return found
+
+    def locator(self, selector: str) -> MagicMock:
+        found = MagicMock()
+
+        def texts() -> list[str]:
+            texts = self.script[min(self.polls, len(self.script) - 1)]
+            self.polls += 1
+            return list(texts)
+
+        def filtered(*, has_text: object) -> MagicMock:
+            pane = MagicMock()
+            pane.first.wait_for.side_effect = lambda **kw: self.order.append(
+                f"wait-text:{getattr(has_text, 'pattern', has_text)}"
+            )
+            return pane
+
+        found.all_inner_texts.side_effect = texts
+        found.filter.side_effect = filtered
+        return found
+
+    def evaluate(self, script: str, arg: list[Any]) -> dict[str, Any]:
+        if arg[0] == "smc-tool-big-map":
+            points = {"B5": [500.0, 150.0], "C5": [500.0, 190.0]}
+            return {well: points[well] for well in arg[1]}
+        return {"title": self.frame_title}
+
+    def wait_for_function(self, script: str, *, arg: Any, timeout: float) -> None:
+        self.order.append(f"wait-frame@{timeout:g}")
+
+    def wait_for_timeout(self, milliseconds: float) -> None:
+        self.waits.append(milliseconds)
+        if self.on_wait is not None:
+            self.on_wait(len(self.waits))
+        if self.clock is not None:
+            self.clock.step(milliseconds / 1000.0)
+
+    def set_viewport_size(self, size: dict[str, int]) -> None:
+        self.order.append(f"viewport:{size['width']}x{size['height']}")
+
+
+def test_the_tool_wells_state_connects_picks_the_plate_taps_both_wells_and_moves_the_mouse_off_the_map(
+    snap,
+) -> None:
+    page = _ToolPage()
+    assert snap._act_tool_wells(page, _fake_stand()) is None
+    # Every wait is for what the server draws (FM-162), bounded by the dry run's 30 s and not
+    # the scan states' 240 s: the stage does not move. The second tap comes only after the
+    # first well is named (two quick taps are a double-tap, which frames the well). The mouse
+    # ends by the corner: the hover tooltip of the last well hides its ring (measured).
+    assert snap.TOOL_DRY_WELLS == ("B5", "C5")
+    assert page.order == [
+        "click:Connect the stand",
+        "wait:The plate is on: go on@30000",
+        "select:96-well",
+        "tap:500,150",
+        r"wait-text:Wells chosen:.*\bB5\b",
+        "tap:500,190",
+        r"wait-text:Wells chosen:.*\bC5\b",
+        "move:1270,790",
+    ]
+
+
+def test_the_tool_focus_state_goes_on_from_the_plate_and_waits_for_the_screen_and_a_frame_within_the_dry_bound(
+    snap,
+) -> None:
+    page = _ToolPage(shown={snap.TOOL_PLATE_ON})
+
+    # The focus screen is drawn some time after the click: the button of the next screen
+    # appears when the server answers (here at the second rest of the poll), and *Live* is
+    # pressed only then, never before it (FM-162).
+    def server_answers(rests: int) -> None:
+        if rests == 2:
+            page.shown.add(snap.TOOL_FOCUSED)
+
+    page.on_wait = server_answers
+    readings = snap._act_tool_focus(page, _fake_stand())
+    assert page.waits == [snap.TOOL_DRY_POLL_MS] * 2
+    assert page.order == [
+        "click:The plate is on: go on",
+        "click:Live",
+        "wait-frame@30000",
+        "move:1270,790",
+    ]
+    assert readings == [("image title", page.frame_title)]
+
+
+def test_the_tool_dry_end_state_waits_for_the_recipes_own_done_line_and_says_it(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    done = f"{snap.TOOL_DRY_END}: it takes no frame,\nso the map needs the stand"
+    page = _ToolPage(
+        clock=clock, panes=[["strip", "In focus"], ["strip", "going"], ["strip", done]]
+    )
+    readings = snap._act_tool_dry_end(page, _fake_stand())
+    assert page.order == ["click:In focus: go on"]
+    # Polled twice before the line was drawn, never a fixed delay (FM-162).
+    assert page.waits == [snap.TOOL_DRY_POLL_MS] * 2
+    assert readings == [
+        (
+            "done line",
+            f"{snap.TOOL_DRY_END}: it takes no frame, | so the map needs the stand",
+        )
+    ]
+
+
+def test_the_dry_wait_says_the_words_of_an_ended_screen_at_once(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    # The recipe ended (a calibration that was not kept): its one button is *Try again* and the
+    # panes hold its words. The wait must not rest for the whole bound for a text that will not come.
+    page = _ToolPage(
+        shown={snap.TOOL_TRY_AGAIN},
+        clock=clock,
+        panes=[["strip", "No camera calibration is kept\nfor demo-sample"]],
+    )
+    with pytest.raises(snap.ChainFailedError) as caught:
+        snap._wait_dry(page, "the focus screen", lambda panes: False)
+    words = str(caught.value)
+    assert "ended on its ended screen" in words
+    assert "the focus screen" in words
+    assert "No camera calibration is kept / for demo-sample" in words
+    assert page.waits == []
+
+
+def test_the_dry_wait_is_bounded_by_the_dry_runs_own_bound_and_says_what_the_panes_held(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _ToolPage(clock=clock, panes=[["strip", "still going"]])
+    with pytest.raises(snap.ChainFailedError) as caught:
+        snap._wait_dry(page, "the dry run's end", lambda panes: False)
+    words = str(caught.value)
+    assert "the dry run's end did not appear within 30 s" in words
+    assert "still going" in words
+    assert snap.TOOL_DRY_TIMEOUT_S == 30
+    assert clock.now == pytest.approx(30.0, abs=snap.TOOL_DRY_POLL_MS / 1000.0)
+
+
+def test_the_tool_button_line_names_the_button_drawn_and_whether_it_is_enabled(
+    snap,
+) -> None:
+    page = _ToolPage(shown={snap.TOOL_FOCUSED})
+    assert snap._tool_button_line(page) == "In focus: go on (enabled)"
+    page.disabled.add(snap.TOOL_FOCUSED)
+    assert snap._tool_button_line(page) == "In focus: go on (disabled)"
+    page.shown.clear()
+    assert snap._tool_button_line(page) == "none"
+    page.shown.add(snap.TOOL_TRY_AGAIN)
+    assert snap._tool_button_line(page) == "Try again (enabled)"
+    # A browser that refuses the read is a `?`, never a guess (and never an exception).
+    page.get_by_role = MagicMock(side_effect=_FakeError("Target closed"))
+    assert snap._tool_button_line(page) == "?"
+
+
+def test_the_mouse_rests_by_the_corner_of_the_pages_viewport_and_never_clicks(
+    snap,
+) -> None:
+    page = _ToolPage()
+    snap._mouse_away(page)
+    page.viewport_size = {"width": 1280, "height": 620}
+    snap._mouse_away(page)
+    assert page.order == ["move:1270,790", "move:1270,610"]
+
+
+def _parts_page() -> MagicMock:
+    """A page whose locators say which selector, which one of its matches, and which filter they are."""
+    page = MagicMock()
+
+    def locator(selector: str) -> MagicMock:
+        found = MagicMock()
+        found.first = SimpleNamespace(selector=selector, which="first")
+        found.last = SimpleNamespace(selector=selector, which="last")
+        found.nth.side_effect = lambda index: SimpleNamespace(
+            selector=selector, which=index
+        )
+        found.filter.side_effect = lambda has_text: SimpleNamespace(
+            selector=selector, which="filter", has_text=has_text
+        )
+        return found
+
+    page.locator.side_effect = locator
+    page.get_by_role.side_effect = lambda role, name=None, exact=False: SimpleNamespace(
+        role=role, name=name, exact=exact
+    )
+    return page
+
+
+def test_the_dry_run_states_name_the_parts_that_must_be_in_the_window_on_the_figures_drawn(
+    snap,
+) -> None:
+    page = _parts_page()
+    parts = {state: snap._tool_parts(page, state) for state in snap.TOOL_DRY_STATES}
+    names = {state: [name for name, _ in found] for state, found in parts.items()}
+    assert names == {
+        "tool-closed": ["STOP", "Connect the stand", "map"],
+        "tool-closed-short": ["STOP", "Connect the stand", "map"],
+        "tool-wells": ["STOP", "The plate is on: go on", "map"],
+        "tool-focus": [
+            "STOP",
+            "In focus: go on",
+            "whole plate",
+            "zoom",
+            "image",
+            "Z +1",
+            "Lock the autofocus",
+        ],
+        "tool-dry-end": ["STOP", "done line"],
+    }
+    # The page holds the plate screen's big map hidden on the focus screen: the figures that
+    # count are the drawn ones, in the order of the screen (measured: four, three visible).
+    by_name = {state: dict(found) for state, found in parts.items()}
+    for state in ("tool-closed", "tool-closed-short", "tool-wells"):
+        assert by_name[state]["map"].selector == ".bk-Figure:visible"
+        assert by_name[state]["map"].which == "first"
+    # The one button of each screen is the screen's own (a button of another screen is another page).
+    assert [
+        (state, by_name[state][label].name)
+        for state, label in (
+            ("tool-closed", "Connect the stand"),
+            ("tool-closed-short", "Connect the stand"),
+            ("tool-wells", "The plate is on: go on"),
+            ("tool-focus", "In focus: go on"),
+        )
+    ] == [
+        ("tool-closed", "Connect the stand"),
+        ("tool-closed-short", "Connect the stand"),
+        ("tool-wells", "The plate is on: go on"),
+        ("tool-focus", "In focus: go on"),
+    ]
+    focus = by_name["tool-focus"]
+    assert [
+        (focus[name].selector, focus[name].which)
+        for name in ("whole plate", "zoom", "image")
+    ] == [
+        (".bk-Figure:visible", 0),
+        (".bk-Figure:visible", 1),
+        (".bk-Figure:visible", 2),
+    ]
+    # Buttons by their role and exact name, so that *Whole plate* is never one of them.
+    assert focus["Z +1"].name == "Z +1"
+    assert focus["Z +1"].exact is True
+    done = by_name["tool-dry-end"]["done line"]
+    assert (done.selector, done.which, done.has_text) == (
+        "pre",
+        "filter",
+        snap.TOOL_DRY_END,
+    )
+
+
+def test_the_scan_states_name_their_parts_as_before_the_dry_run_states(snap) -> None:
+    page = _parts_page()
+    enlarged = snap._tool_parts(page, "tool-focus-enlarged")
+    assert [name for name, _ in enlarged] == [
+        "STOP",
+        "image",
+        "Z +1",
+        "Lock the autofocus",
+    ]
+    image = dict(enlarged)["image"]
+    assert (image.selector, image.which) == (".bk-Figure", "last")
+    going = snap._tool_parts(page, "tool-going-scan")
+    assert [name for name, _ in going] == ["STOP", "image"]
+
+
+def test_a_short_tool_state_shrinks_the_page_and_puts_the_runs_viewport_back_after_its_photograph(
+    snap,
+) -> None:
+    page = _ToolPage(shown={snap.TOOL_CONNECT})
+    assert snap._act_tool_closed(page, _fake_stand()) is None
+    assert page.order == []
+    snap._act_tool_closed_short(page, _fake_stand())
+    assert page.order == ["viewport:1280x620"]
+    readings = snap._after_tool_closed_short(page, _fake_stand())
+    assert readings == [("button", "Connect the stand (enabled)")]
+    assert page.order == ["viewport:1280x620", "viewport:1280x800"]
+
+
+def test_a_short_tool_state_that_fails_leaves_the_next_one_at_the_runs_height(
+    snap, monkeypatch, tmp_path
+) -> None:
+    page = _fake_page()
+
+    def shrinks_and_fails(page: Any, stand: Any) -> list:
+        page.set_viewport_size({"width": 1280, "height": 620})
+        raise snap.ChainFailedError("the button was not found")
+
+    monkeypatch.setattr(snap, "TOOL_ACTIONS", {"tool-closed-short": shrinks_and_fails})
+    context = MagicMock()
+    context.new_page.return_value = page
+    records, _, _ = snap.drive_tool(
+        SimpleNamespace(Error=_FakeError),
+        context,
+        port=1,
+        plans=[snap.StatePlan("tool-closed-short", True)],
+        stand=_fake_stand(),
+        out=tmp_path,
+    )
+    assert [(r.name, r.reached, r.reason) for r in records] == [
+        ("tool-closed-short", False, "the button was not found")
+    ]
+    assert page.set_viewport_size.call_args_list[-1].args == (
+        {"width": 1280, "height": 800},
+    )
+    page.screenshot.assert_any_call(path=str(tmp_path / "tool-closed-short-FAILED.png"))
+
+
+def test_every_dry_run_state_says_the_button_the_page_drew_as_a_fact_of_the_summary(
+    snap, monkeypatch, tmp_path
+) -> None:
+    assert set(snap.TOOL_AFTER_ACTIONS) == set(snap.TOOL_STATES)
+    assert set(snap.TOOL_ACTIONS) == set(snap.TOOL_STATES)
+    monkeypatch.setattr(
+        snap, "TOOL_ACTIONS", {name: lambda p, s: [] for name in snap.TOOL_DRY_STATES}
+    )
+    context = MagicMock()
+    context.new_page.return_value = _fake_page()
+    records, _, _ = snap.drive_tool(
+        SimpleNamespace(Error=_FakeError),
+        context,
+        port=1,
+        plans=[snap.StatePlan(name, True) for name in snap.TOOL_DRY_STATES],
+        stand=_fake_stand(),
+        out=tmp_path,
+    )
+    assert all(r.reached for r in records)
+    assert [r.facts for r in records] == [["button: Connect the stand (enabled)"]] * 5
 
 
 def test_every_step_of_the_chain_is_started_with_the_stands_own_environment(
