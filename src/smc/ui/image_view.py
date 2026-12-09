@@ -268,21 +268,26 @@ class ImageView:
         boxes: Sequence[Box] = (),
         title: str = "",
         max_side_px: int = STILL_MAX_SIDE_PX,
+        stretch: bool = True,
     ) -> None:
         """Draw ``image`` and ``boxes`` over it, and say in the title what the view could not.
 
         The extent drawn is the frame's own: ``width x pixel_size_um`` micrometres when
         the pixel size is known, the frame's pixels when it is not, whatever ``max_side_px``
         strides the picture to (FM-136). ``bit_depth`` ``0`` is "unknown", as ``Frame``
-        says, and the picture is stretched as ``display_image`` does. The title is
-        ``title``, then ``NO_SCALE_TEXT`` when there is no scale, then how many boxes were
-        not drawn, each after a ``"; "``. The view is left as it was when the frame is
-        refused.
+        says, and the picture is stretched as ``display_image`` does, unless ``stretch`` is
+        ``False``: an 8-bit picture whose greys are its own (a well's mosaic, m5 §30.11) is
+        drawn as it is. The title is ``title``, then ``NO_SCALE_TEXT`` when there is no
+        scale, then how many boxes were not drawn, each after a ``"; "``. The view is left
+        as it was when the frame is refused.
 
         Raises:
-            ValueError: The frame is not 2-D ``uint8`` or ``uint16`` (from ``display_image``).
+            ValueError: The frame is not 2-D ``uint8`` or ``uint16`` (``uint8`` with
+                ``stretch=False``), from ``display_image``.
         """
-        shown = display_image(image, bit_depth=bit_depth, max_side_px=max_side_px)
+        shown = display_image(
+            image, bit_depth=bit_depth, max_side_px=max_side_px, stretch=stretch
+        )
         height, width = image.shape
         known = math.isfinite(pixel_size_um) and pixel_size_um > 0.0
         scale = pixel_size_um if known else 1.0

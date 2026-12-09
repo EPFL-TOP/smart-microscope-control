@@ -91,6 +91,21 @@ def test_a_known_pixel_size_draws_micrometres_and_shows_the_scale_bar() -> None:
     assert view.scale_bar.visible
 
 
+def test_a_picture_shown_without_a_stretch_keeps_its_greys_and_its_extent() -> None:
+    # A well's mosaic (m5 §30.11): its dark grey is the pixels no frame reached, and the view must
+    # not stretch it again; its extent is still the picture's, whatever the stride.
+    picture = np.full((60, 80), 40, dtype=np.uint8)
+    picture[20:30, 30:50] = 200
+    view = ImageView()
+
+    view.show(picture, bit_depth=8, pixel_size_um=2.0, stretch=False, max_side_px=40)
+
+    drawn = np.asarray(view.source.data["image"][0])
+    assert np.array_equal(drawn, picture[::2, ::2])
+    assert list(view.source.data["dw"]) == [160.0]
+    assert list(view.source.data["dh"]) == [120.0]
+
+
 @pytest.mark.parametrize("unknown", [0.0, float("nan"), -0.5, float("inf")])
 def test_an_unknown_pixel_size_draws_pixels_and_says_there_is_no_scale_bar(
     unknown: float,

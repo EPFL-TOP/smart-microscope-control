@@ -172,6 +172,7 @@ def display_image(
     *,
     bit_depth: int,
     max_side_px: int = 1024,
+    stretch: bool = True,
 ) -> npt.NDArray[np.uint8]:
     """The frame as 8-bit grey for the screen, in the camera's orientation (row 0 is the top row).
 
@@ -185,14 +186,24 @@ def display_image(
     image's first row at its ``y``, and the image view flips its range so that
     this row is on top (m5 §24.1).
 
+    ``stretch=False`` is for a picture that is already the screen's 8 bits, whose
+    greys mean something (a well's mosaic: the dark grey of the pixels no frame
+    reached is not black, m5 §30.11 D39): it is strided and nothing else, since
+    stretching it again would turn that grey white when most of the picture is it
+    (measured on the mosaic of three fields of a well). Only an ``uint8`` picture is
+    taken so.
+
     Raises:
-        ValueError: The frame is not 2-D ``uint8`` or ``uint16``; the message
-            names its dtype and shape.
+        ValueError: The frame is not 2-D ``uint8`` or ``uint16`` (``uint8`` with
+            ``stretch=False``); the message names its dtype and shape.
     """
-    if not (image.ndim == 2 and image.dtype in (np.uint8, np.uint16)):
+    allowed = (np.uint8, np.uint16) if stretch else (np.uint8,)
+    if not (image.ndim == 2 and image.dtype in allowed):
         raise ValueError(f"a {image.dtype} frame of shape {image.shape} is not shown")
     height, width = image.shape
     stride = max(1, math.ceil(max(height, width) / max_side_px))
+    if not stretch:
+        return np.ascontiguousarray(image[::stride, ::stride], dtype=np.uint8)
     seen = image[::stride, ::stride].astype(np.float64)
     low, high = (
         float(v) for v in np.percentile(seen, (_LOW_PERCENTILE, _HIGH_PERCENTILE))

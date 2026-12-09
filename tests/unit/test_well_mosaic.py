@@ -34,6 +34,8 @@ from smc.ui.well_mosaic import (
     drawn_grey,
     missing_boxes,
     picture_point,
+    read_field,
+    words_of,
 )
 
 SHAPE = (60, 80)
@@ -718,3 +720,64 @@ def test_each_builder_has_its_own_run_id(tmp_path: Path) -> None:
     ids = {WellMosaics(tmp_path, plan).run_id for _ in range(3)}
     assert len(ids) == 3
     assert MosaicField(name="a", x_um=0.0, y_um=0.0, file="").name == "a"
+
+
+def test_count_says_the_fields_placed_and_whether_the_well_is_imaged_without_a_picture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # What a view asks at each tick to know whether to draw again: a copy and a stretch are
+    # not paid for it (FM-145).
+    mosaics, plan = _builder(tmp_path)
+    assert mosaics.count("B2") is None
+    mosaics.put(_shown(plan, "B2_0000"))
+    mosaics.put(_shown(plan, "B2_0001"))
+    assert mosaics.count("B2") == (2, True)
+
+    monkeypatch.setattr(
+        well_mosaic_mod,
+        "stretch_to_uint8",
+        lambda pixels: pytest.fail("count stretches nothing"),
+    )
+    mosaics.put(_shown(plan, "B3_0000"))
+    assert mosaics.count("B2") == (2, False)
+    assert mosaics.count("B3") == (1, True)
+    mosaics.finish("done", _doc(tmp_path))
+    assert mosaics.count("B3") == (1, False)
+    assert mosaics.count("C9") is None
+
+
+def test_read_field_reads_the_frame_as_the_scan_wrote_it_and_refuses_what_is_not_the_run_folders(
+    tmp_path: Path,
+) -> None:
+    import tifffile
+
+    frame = (np.arange(SHAPE[0] * SHAPE[1]) % 4000).astype(np.uint16).reshape(SHAPE)
+    folder = tmp_path / "scan" / TOKEN / "B2"
+    folder.mkdir(parents=True)
+    tifffile.imwrite(folder / "B2_0001.tif", frame)
+
+    def field(file: str) -> MosaicField:
+        return MosaicField(name="B2_0001", x_um=0.0, y_um=0.0, file=file)
+
+    read = read_field(tmp_path, field(f"scan/{TOKEN}/B2/B2_0001.tif"))
+    assert read.dtype == np.uint16
+    assert np.array_equal(read, frame)
+
+    with pytest.raises(ValueError, match="did not say which file"):
+        read_field(tmp_path, field(""))
+    with pytest.raises(ValueError, match=r"'\.\.' part"):
+        read_field(tmp_path, field("../B2_0001.tif"))
+    with pytest.raises(FileNotFoundError):
+        read_field(tmp_path, field(f"scan/{TOKEN}/B2/B2_9999.tif"))
+
+
+def test_words_of_a_failure_say_what_the_system_said_without_a_path_of_this_pc(
+    tmp_path: Path,
+) -> None:
+    here = tmp_path / "scan" / "x.tif"
+    missing = FileNotFoundError(2, "No such file or directory", str(here))
+
+    assert words_of(missing, tmp_path) == "No such file or directory"
+    quoted = ValueError(f"{here} is not a TIFF file")
+    assert words_of(quoted, tmp_path) == "<run folder>/scan/x.tif is not a TIFF file"
+    assert str(tmp_path) not in words_of(RuntimeError(f"in {tmp_path}"), tmp_path)

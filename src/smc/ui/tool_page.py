@@ -38,6 +38,12 @@ whole plate and a zoom on the well being imaged side by side, the fields marked 
 images them; on the right the image, as high as the window allows, with *Enlarge* for a focus
 by eye (#885). The two maps are side by side and share one button so that both, the button
 and every other control are above the fold of the stand's 620 px window (§30.9, #911).
+
+The image has two views once the recipe's map scan builds the wells' mosaics (m5 §30.11,
+#927): *Frames*, the frames as they come, and *Well*, the well being scanned as one picture,
+the fields it lacks outlined in red, which the view shows by itself once when the map's scan
+ends and where a click on a field opens that frame whole. The view is per tab (FM-151) and
+forgets its choices with the run document.
 """
 
 from __future__ import annotations
@@ -46,19 +52,21 @@ import dataclasses
 import functools
 import html
 import logging
+import math
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 import panel as pn
 import useq
 
+from smc.plugins.geometry import Matrix2
 from smc.recipes import PLATE_TO_NIS, timeline_summary
 from smc.run.document import RecipeEvent, RecipeTimeline
 from smc.ui.controller import PageStatus, PlatePage, PlateView, RecipeLine
 from smc.ui.frames import Frame
 from smc.ui.guide import SCAN_HALTED, files_html, well_label, well_under
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX, ImageView
-from smc.ui.plate_drawing import MapField
+from smc.ui.plate_drawing import MapField, MapFlips
 from smc.ui.plate_map import WHOLE_PLATE_LABEL, PlateMap
 from smc.ui.plate_page import (
     FRAME_TICK_MS,
@@ -85,9 +93,20 @@ from smc.ui.tool import (
     ToolState,
     tool_state,
 )
+from smc.ui.well_mosaic import (
+    WellMosaics,
+    WellPicture,
+    drawn_grey,
+    missing_boxes,
+    picture_point,
+    read_field,
+    words_of,
+)
 
 __all__ = [
     "BENCH_URL",
+    "MOSAIC_TITLE",
+    "RIGHT_VIEWS",
     "ToolView",
     "build",
 ]
@@ -161,6 +180,31 @@ FOCUS_HINT = (
 DONE_FALLBACK = "The recipe is done."
 DONE_DRY_RUN = "A dry run ends after the focus map: it takes no frame, so the rest needs the stand."
 
+#: The image's two views on the focus and going screens, offered once the map's scan builds
+#: the wells' mosaics (m5 §30.11 D45): the frames as they come, or the well being scanned.
+FRAMES_VIEW = "Frames"
+WELL_VIEW = "Well"
+RIGHT_VIEWS = (FRAMES_VIEW, WELL_VIEW)
+#: The widgets' class names, by which ``/ui-check`` finds them (the maps' names are figures').
+RIGHT_VIEW_NAME = "smc-tool-right-view"
+MOSAIC_WELL_NAME = "smc-tool-mosaic-well"
+MOSAIC_BACK_NAME = "smc-tool-mosaic-back"
+MOSAIC_BACK_LABEL = "Back to the well"
+#: The well's title (D45): how many of its planned fields are on it, while it is imaged and once
+#: it is finished; a finished well says how many are missing, and whether the red boxes show them.
+MOSAIC_TITLE = "{well}: {placed} of {planned} fields"
+MOSAIC_IMAGING_TITLE = "{well} (imaging): {placed} of {planned} fields"
+MOSAIC_MISSING = "{count} missing"
+MOSAIC_MISSING_OUTLINED = "{count} missing, outlined in red"
+MOSAIC_CLICK_HINT = "click a field to open its frame"
+#: The image's title in *Well* before the first frame of the well arrived.
+MOSAIC_NO_PICTURE = "The well appears when its first frame arrives"
+#: A click's answers (D43): the field's frame whole, or why nothing changed.
+MOSAIC_FIELD_TITLE = (
+    "{name} at full resolution: {width} x {height} {dtype}; Back to the well returns"
+)
+MOSAIC_NO_FIELD = "no field under the click"
+
 #: A line wraps at the window's width, with an unbroken path folded too (the bench's rule).
 _WRAP_STYLES = {"white-space": "pre-wrap", "overflow-wrap": "anywhere"}
 _WRAP_SHEET = "pre { white-space: pre-wrap; overflow-wrap: anywhere; }"
@@ -175,6 +219,9 @@ _WARNING = "#b71c1c"
 _FAILURE_TEXT_CHARS = 300
 
 _ASK_KEY_LOCK = "focus-map"
+
+#: What ``_mosaic_drawn`` holds once the well's words (no picture yet) are on the image.
+_NO_WELL = (0, "", 0, False)
 
 
 def _link(text: str) -> str:
@@ -228,6 +275,42 @@ def _sentence(recipe: RecipeLine | None, fallback: str) -> str:
     sentence = text[:1].upper() + text[1:]
     # The recipe's lines have no final stop: this is a finished screen's sentence (§30.9 D26).
     return sentence if sentence.endswith((".", "!", "?")) else sentence + "."
+
+
+def _mosaic_title(picture: WellPicture) -> str:
+    """The well's title: its fields on it, and, once it is finished, how many are missing and whether the red boxes show them (D41, D45).
+
+    A well restored from a run document without its plan knows how many fields are missing and
+    not where: it says the count and does not claim an outline (unknown beats guessed).
+    """
+    values = {
+        "well": picture.well,
+        "placed": picture.placed,
+        "planned": picture.planned,
+    }
+    if picture.imaging:
+        return MOSAIC_IMAGING_TITLE.format(**values)
+    notes = [MOSAIC_TITLE.format(**values)]
+    absent = picture.planned - picture.placed
+    if absent > 0:
+        notes.append(
+            (MOSAIC_MISSING_OUTLINED if picture.missing else MOSAIC_MISSING).format(
+                count=absent
+            )
+        )
+    notes.append(MOSAIC_CLICK_HINT)
+    return "; ".join(notes)
+
+
+def _pixel_um(matrix: Matrix2) -> float:
+    """The camera's pixel size from its matrix (``um_per_px`` per axis, turned and mirrored): the square root of the determinant's size.
+
+    A field's frame is read back from a file that says no pixel size, and the matrix is what the
+    scan measured; a matrix that is not finite gives ``nan``, which the image view takes for
+    "unknown" and draws in pixels.
+    """
+    (a, b), (c, d) = matrix
+    return math.sqrt(abs(a * d - b * c))
 
 
 def _last_event(timeline: RecipeTimeline | None) -> RecipeEvent | None:
@@ -304,6 +387,30 @@ class ToolView:
         #: coming back keeps the picture the operator focused on.
         self._focus_frame: Frame | None = None
         self._going_drew = False
+        #: The frame the image view drew last in *Frames*, taken off with the picture: coming back
+        #: from *Well* shows it again, or the screen's words when there is none.
+        self._last_frame: Frame | None = None
+        #: The right half's view (D45): the frames, the well's picture, or one field's frame
+        #: opened by a click. Per view, never the page's (FM-151), and forgotten with the
+        #: document. ``_mosaic_well`` is the well drawn and ``_mosaic_chosen`` whether the
+        #: operator chose it (until then it follows the well being imaged); ``_mosaic_drawn`` is
+        #: the builder's run, the well, its count of placed fields and whether it was imaged as
+        #: drawn, so that a well is drawn again only when it changed (FM-145); ``_mosaic_run`` is
+        #: the builder this view follows and ``_mosaic_switched`` the one whose end it dealt with
+        #: (D46); ``_mosaic_read`` whether it has read the page's mosaics before, so that a view
+        #: opened after the scan does not switch to the well; ``_mosaic_options`` what the well
+        #: select holds, and ``_mosaic_error`` the last failure of the well's drawing, said once.
+        self._right: Literal["frames", "well", "field"] = "frames"
+        self._mosaic_well: str | None = None
+        self._mosaic_chosen = False
+        self._mosaic_drawn: tuple[int, str, int, bool] | None = None
+        self._mosaic_run: int | None = None
+        self._mosaic_switched: int | None = None
+        self._mosaic_read = False
+        self._mosaic_options: tuple[tuple[str, str], ...] = ()
+        self._mosaic_error = ""
+        self._syncing_right = False
+        self._syncing_well = False
 
         self.strip = TextPane("", styles=_WRAP_STYLES, stylesheets=[_WRAP_SHEET])
         self.strip.sizing_mode = "stretch_width"
@@ -378,6 +485,29 @@ class ToolView:
         self.image_stop_button = pn.widgets.Button(
             label="STOP", color="danger", visible=False
         )
+        # The image's two views, the well's choice and the way back from a field (D45): all
+        # hidden until the session builds a mosaic, so the bar is the same as before without one.
+        self.right_view = pn.widgets.RadioButtonGroup(
+            options=list(RIGHT_VIEWS),
+            value=FRAMES_VIEW,
+            visible=False,
+            align="start",
+            css_classes=[RIGHT_VIEW_NAME],
+        )
+        self.mosaic_well = pn.widgets.Select(
+            label="",
+            options={},
+            visible=False,
+            width=150,
+            align="start",
+            css_classes=[MOSAIC_WELL_NAME],
+        )
+        self.mosaic_back = pn.widgets.Button(
+            label=MOSAIC_BACK_LABEL,
+            visible=False,
+            align="start",
+            css_classes=[MOSAIC_BACK_NAME],
+        )
         self.live_button = pn.widgets.Button(label="Live")
         self.end_live_button = pn.widgets.Button(label="End Live")
         self.z_buttons = {
@@ -412,7 +542,15 @@ class ToolView:
         self.resume_button.on_click(self._guarded(lambda event: self.on_resume()))
         self.button.on_click(self._guarded(lambda event: self.on_button()))
         self.new_plate_button.on_click(self._guarded(lambda event: self.on_new_plate()))
-        self.live_button.on_click(self._guarded(lambda event: self.page.live(True)))
+        self.live_button.on_click(self._guarded(lambda event: self.on_live()))
+        self.image_view.on_tap(self._guarded(self.on_mosaic_tap))
+        self.right_view.param.watch(
+            self._guarded(lambda event: self.on_right_view(event.new)), "value"
+        )
+        self.mosaic_well.param.watch(
+            self._guarded(lambda event: self.on_mosaic_well(event.new)), "value"
+        )
+        self.mosaic_back.on_click(self._guarded(lambda event: self.on_mosaic_back()))
         self.end_live_button.on_click(
             self._guarded(lambda event: self.page.live(False))
         )
@@ -479,7 +617,13 @@ class ToolView:
         )
         self.right = pn.Column(
             self.image_view.panel(
-                toolbar=[self.image_stop_button], below=[self.controls]
+                toolbar=[
+                    self.right_view,
+                    self.mosaic_well,
+                    self.mosaic_back,
+                    self.image_stop_button,
+                ],
+                below=[self.controls],
             ),
             sizing_mode="stretch_width",
             visible=False,
@@ -775,6 +919,258 @@ class ToolView:
         finally:
             self._syncing_plate = False
 
+    # --- the right half's views (m5 §30.11 D43 to D48) -----------------------------------
+
+    def on_live(self) -> None:
+        """*Live*: the stand's frames, so the right half shows them and not the well (D46).
+
+        Switched after the page took the press: a Live that is refused (another activity goes)
+        leaves the view as it was.
+        """
+        self.page.live(True)
+        if self._right != "frames":
+            self._show_right("frames")
+
+    def on_right_view(self, value: str) -> None:
+        """The radio: *Frames* or *Well*, read again on the server (FM-169).
+
+        A stale tab, or a radio moved on a screen that has no image, goes back to the view the
+        tab holds. Choosing *Well* from a field's frame is the way back, as *Back to the well*.
+        """
+        if self._syncing_right:
+            return
+        _status, _timeline, state = self._read()
+        wanted: Literal["frames", "well"] = "well" if value == WELL_VIEW else "frames"
+        if state.screen not in ("focus", "going") or (
+            wanted == "frames" and self._right == "frames"
+        ):
+            self._sync_right_view()
+            return
+        if wanted == "well" and self._right == "well":
+            return
+        self._show_right(wanted)
+        self.tick()
+
+    def on_mosaic_well(self, value: str | None) -> None:
+        """The well select: that well, and it holds until the next scan (D45); read again on the server (FM-169)."""
+        if self._syncing_well or not value:
+            return
+        _status, _timeline, state = self._read()
+        mosaics = self.page.mosaics()
+        if (
+            state.screen not in ("focus", "going")
+            or mosaics is None
+            or value not in mosaics.wells()
+        ):
+            return
+        self._mosaic_well = value
+        self._mosaic_chosen = True
+        self._mosaic_drawn = None
+        if self._right == "field":
+            self._right = "well"
+            self.mosaic_back.visible = False
+        if self._right == "well":
+            self._draw_well(mosaics)
+        self.tick()
+
+    def on_mosaic_back(self) -> None:
+        """*Back to the well*: the well again, after a field's frame (D45)."""
+        _status, _timeline, state = self._read()
+        if state.screen in ("focus", "going") and self._right == "field":
+            self._show_right("well")
+            self.tick()
+
+    def on_mosaic_tap(self, x: float, y: float) -> None:
+        """A click on the well's picture opens the field under it whole, or says in the title why nothing changed (D43).
+
+        Read again on the server (FM-169): only *Well* takes a click, on the screens that show
+        the image. The point is the drawn picture's (the view's data are its pixels times the
+        canvas's ``um_per_px``); the flips are undone, and the stage point finds the last placed
+        field whose frame holds it. The file is read here, on the server's loop, and the
+        picture's own is left as it was when it cannot be: the sentence is the system's words
+        without a path of this PC (FM-50, FM-125).
+        """
+        _status, _timeline, state = self._read()
+        if state.screen not in ("focus", "going") or self._right != "well":
+            return
+        mosaics = self.page.mosaics()
+        well = self._mosaic_well
+        picture = None if mosaics is None or well is None else mosaics.picture(well)
+        if mosaics is None or well is None or picture is None:
+            return
+        title = _mosaic_title(picture)
+        stage_x, stage_y = picture_point(picture.canvas, self._flips(), x, y)
+        field = mosaics.field_at(well, stage_x, stage_y)
+        if field is None:
+            self.image_view.figure.title.text = f"{title}; {MOSAIC_NO_FIELD}"
+            return
+        run_dir = self.page.run_doc.parent
+        try:
+            image = read_field(run_dir, field)
+            if image.ndim != 2:
+                raise ValueError(f"it is not a 2-D image (shape {image.shape})")
+            height, width = image.shape
+            self.image_view.show(
+                image,
+                bit_depth=0,
+                pixel_size_um=_pixel_um(picture.matrix_um_per_px),
+                title=MOSAIC_FIELD_TITLE.format(
+                    name=field.name, width=width, height=height, dtype=image.dtype
+                ),
+                max_side_px=STILL_MAX_SIDE_PX,
+            )
+        except Exception as exc:
+            # A file of the run folder is data (FM-125): any failure is a line, by its words.
+            words = words_of(exc, run_dir)
+            log.warning("the field %s could not be opened (%s)", field.name, words)
+            self.image_view.figure.title.text = f"{title}; {field.name}: {words}"
+            return
+        self._right = "field"
+        self.mosaic_back.visible = True
+
+    def _flips(self) -> MapFlips:
+        """How the maps face the operator, which the well's picture is drawn as (D39); none when the profile cannot say."""
+        view = self._view
+        return MapFlips() if view is None else (view.facing or MapFlips())
+
+    def _sync_right_view(self) -> None:
+        """Show the view this tab holds on the radio, without choosing it again."""
+        shown = WELL_VIEW if self._right in ("well", "field") else FRAMES_VIEW
+        if self.right_view.value == shown:
+            return
+        self._syncing_right = True
+        try:
+            self.right_view.value = shown
+        finally:
+            self._syncing_right = False
+
+    def _show_right(self, view: Literal["frames", "well"]) -> None:
+        """Make ``view`` the right half's: its radio, no way back from a field, and its picture (D45, D46).
+
+        *Frames* shows the frame the view drew last, or the screen's words when it took it off;
+        a frame the stand takes from now on is drawn by the frame tick. *Well* draws the well
+        chosen, from nothing.
+        """
+        self._right = view
+        self.mosaic_back.visible = False
+        self._sync_right_view()
+        if view == "well":
+            self._mosaic_drawn = None
+            self._draw_well(self.page.mosaics())
+        elif self._last_frame is not None:
+            self._show_frame(self._last_frame)
+        else:
+            self.image_view.clear(
+                GOING_NO_FRAME if self._shown == "going" else NO_FRAME_YET
+            )
+
+    def _follow_mosaics(self, state: ToolState) -> None:
+        """What a tick does for the wells' mosaics: the switch at the map's end, the controls, and the well when it changed (D45, D46).
+
+        The page's mosaics are read once. A builder this view has not followed yet is a new
+        scan: the choice of a well is over, and a view opened after the scan ended (it never
+        saw it go) offers the well and does not switch to it. The first tick that finds the one
+        it follows ended ``done`` switches once to the well, on the zoom's well when that has a
+        picture, else the first scanned. The well is drawn again only when its count of placed
+        fields, or whether it is imaged, changed (FM-145).
+        """
+        mosaics = self.page.mosaics()
+        opened_late = not self._mosaic_read
+        self._mosaic_read = True
+        wells: tuple[str, ...] = ()
+        imaging = None
+        ended = None
+        if mosaics is not None:
+            ended = mosaics.ended()
+            wells = mosaics.wells()
+            imaging = mosaics.imaging()
+            if mosaics.run_id != self._mosaic_run:
+                self._mosaic_run = mosaics.run_id
+                self._mosaic_chosen = False
+                if opened_late and ended != "running":
+                    self._mosaic_switched = mosaics.run_id
+        self._choose_the_well(wells, imaging)
+        if (
+            mosaics is not None
+            and wells
+            and ended == "done"
+            and self._mosaic_switched != mosaics.run_id
+        ):
+            self._mosaic_switched = mosaics.run_id
+            self._mosaic_well = (
+                self._zoom_well if self._zoom_well in wells else wells[0]
+            )
+            self._show_right("well")
+        halves = state.screen in ("focus", "going")
+        offered = halves and ended is not None and (ended == "running" or bool(wells))
+        self.right_view.visible = offered
+        self._sync_well_select(wells, imaging)
+        in_well = self._right in ("well", "field")
+        self.mosaic_well.visible = offered and in_well and len(wells) >= 2
+        self.mosaic_back.visible = offered and self._right == "field"
+        if halves and self._right == "well":
+            self._draw_well(mosaics)
+
+    def _choose_the_well(self, wells: tuple[str, ...], imaging: str | None) -> None:
+        """The well drawn: the one being imaged until the operator chooses, else the one it was, the zoom's, or the first (D45)."""
+        if not wells:
+            return
+        if not self._mosaic_chosen and imaging is not None:
+            self._mosaic_well = imaging
+        elif self._mosaic_well not in wells:
+            self._mosaic_well = (
+                self._zoom_well if self._zoom_well in wells else wells[0]
+            )
+
+    def _sync_well_select(self, wells: tuple[str, ...], imaging: str | None) -> None:
+        """The select's options (the well imaged says so) and its value, written only when they changed, and without choosing (FM-145)."""
+        options = tuple((f"{w} (imaging)" if w == imaging else w, w) for w in wells)
+        self._syncing_well = True
+        try:
+            if options != self._mosaic_options:
+                self._mosaic_options = options
+                self.mosaic_well.options = dict(options)
+            if self._mosaic_well is not None and (
+                self.mosaic_well.value != self._mosaic_well
+                and self._mosaic_well in wells
+            ):
+                self.mosaic_well.value = self._mosaic_well
+        finally:
+            self._syncing_well = False
+
+    def _draw_well(self, mosaics: WellMosaics | None) -> None:
+        """Draw the chosen well's picture with its red boxes, when what was drawn is not what it is now (D45, FM-145).
+
+        The count of placed fields is asked first, without a copy: a well that is still costs
+        nothing at the tick. While the well is imaged it is sent at the live stride (1000 px,
+        7 ms), once finished whole (2000 px), once.
+        """
+        well = self._mosaic_well
+        counted = None if mosaics is None or well is None else mosaics.count(well)
+        if mosaics is None or well is None or counted is None:
+            if self._mosaic_drawn != _NO_WELL:
+                self._mosaic_drawn = _NO_WELL
+                self.image_view.clear(MOSAIC_NO_PICTURE)
+            return
+        if self._mosaic_drawn == (mosaics.run_id, well, *counted):
+            return
+        picture = mosaics.picture(well)
+        if picture is None:
+            return
+        self._mosaic_drawn = (mosaics.run_id, well, picture.placed, picture.imaging)
+        flips = self._flips()
+        self.image_view.show(
+            drawn_grey(picture, flips),
+            bit_depth=8,
+            pixel_size_um=picture.canvas.um_per_px,
+            boxes=missing_boxes(picture, flips),
+            title=_mosaic_title(picture),
+            max_side_px=LIVE_MAX_SIDE_PX if picture.imaging else STILL_MAX_SIDE_PX,
+            # The picture is the 8 bits the builder stretched, its dark grey the pixels no frame
+            # reached: a second stretch by the view would turn that grey white (D39).
+            stretch=False,
+        )
+
     # --- drawing ------------------------------------------------------------------------
 
     def _shared(self, status: PageStatus) -> tuple[Any, ...]:
@@ -813,12 +1209,32 @@ class ToolView:
         self._drawn = None
         self._focus_question = None
         self._focus_frame = None
+        self._last_frame = None
         self._going_drew = False
         self._go_on_after_live = False
         self._imaged_drawn = None
         self._imaged_fields = ()
         self._zoom_well = None
         self._zoom_framed = None
+        # The right half goes back to the frames, with no well chosen and no scan followed: the
+        # next plate's mosaics are another document's (D48, FM-151).
+        self._right = "frames"
+        self._mosaic_well = None
+        self._mosaic_chosen = False
+        self._mosaic_drawn = None
+        self._mosaic_run = None
+        self._mosaic_switched = None
+        self._mosaic_options = ()
+        self._mosaic_error = ""
+        self._syncing_well = True
+        try:
+            self.mosaic_well.options = {}
+        finally:
+            self._syncing_well = False
+        self.right_view.visible = False
+        self.mosaic_well.visible = False
+        self.mosaic_back.visible = False
+        self._sync_right_view()
 
     def refresh(self) -> None:
         """Read the run document again: the timeline, and the view the maps are drawn from."""
@@ -860,6 +1276,7 @@ class ToolView:
         self._draw(status, state)
         self._draw_marks(status)
         self._draw_cross(status)
+        self._draw_mosaics(state)
         if not ran:
             # The status above is from before the recipe this tick ran: its line would be an
             # earlier press's, said as this one's, and the press forgotten. The next tick reads
@@ -946,7 +1363,7 @@ class ToolView:
             # drawn, the picture the view still holds from the last question is taken off, and
             # only a frame taken after it is drawn (``frame_tick``).
             self._skip_latest_frame()
-            self.image_view.clear(NO_FRAME_YET)
+            self._clear_frames(NO_FRAME_YET)
             self._focus_question = (state.step, state.ask)
             self._focus_frame = None
         elif changed and screen == "going":
@@ -954,7 +1371,7 @@ class ToolView:
             # Live frame or the last step's last field; the first one the stand hands after it
             # is drawn, and each new one.
             self._skip_latest_frame()
-            self.image_view.clear(GOING_NO_FRAME)
+            self._clear_frames(GOING_NO_FRAME)
             self._going_drew = False
         elif (
             changed
@@ -965,10 +1382,12 @@ class ToolView:
             # The same question back after a tick of the going screen that drew nothing (a
             # press the worker refused): the picture is still the question's, or its words
             # when it had none, never the going screen's.
-            if self._focus_frame is not None:
-                self._show_frame(self._focus_frame)
-            else:
-                self.image_view.clear(NO_FRAME_YET)
+            self._last_frame = self._focus_frame
+            if self._right == "frames":
+                if self._focus_frame is not None:
+                    self._show_frame(self._focus_frame)
+                else:
+                    self.image_view.clear(NO_FRAME_YET)
         if changed:
             self._draw_map(screen, reset_frame=True)
         selected = self.page.selection
@@ -1236,17 +1655,47 @@ class ToolView:
             title=frame.summary,
             max_side_px=max_side_px,
         )
+        self._last_frame = frame
+
+    def _clear_frames(self, words: str) -> None:
+        """Take the frames' picture off, saying ``words``: the image view only while the frames are what it shows.
+
+        In *Well* the picture on the right is the well's and stays across the recipe's screens
+        (D46); the frame it took off is forgotten either way, so that *Frames* shows the
+        screen's words and not the last question's picture.
+        """
+        self._last_frame = None
+        if self._right == "frames":
+            self.image_view.clear(words)
+
+    def _draw_mosaics(self, state: ToolState) -> None:
+        """``_follow_mosaics`` for a tick: a failure of the well's drawing is a line and a log, said once, and costs the tick nothing else (FM-98).
+
+        The same failure at each tick (once a second) is not logged again (FM-62).
+        """
+        try:
+            self._follow_mosaics(state)
+        except Exception as exc:
+            text = f"the well view failed: {type(exc).__name__}"
+            if text != self._mosaic_error:
+                self._mosaic_error = text
+                log.exception("the well view of the operator's tool failed")
+                _say(self.message, f"{text} (see the server's log)")
+        else:
+            self._mosaic_error = ""
 
     def frame_tick(self) -> None:
-        """The frame callback's body: the page's frame in the image view when it is new, on the focus and going screens only.
+        """The frame callback's body: the page's frame in the image view when it is new, on the focus and going screens only, and in *Frames*.
 
         It reads no status and no document (FM-145): ten times a second it asks the page for
         the latest frame and draws it when its number is not the one drawn. A frame that was
         the latest when the screen appeared is not drawn: it is the last field's or the last
         Live frame, not the cells or the scan. On the other screens no frame is read: the
-        image is hidden, and a frame sent to it would cost the loop for nothing.
+        image is hidden, and a frame sent to it would cost the loop for nothing. In *Well*
+        (or a field's frame) it returns before it reads one and leaves the number seen alone:
+        coming back to *Frames* draws a frame taken meanwhile, by the same rule (D46).
         """
-        if self._shown not in ("focus", "going"):
+        if self._shown not in ("focus", "going") or self._right != "frames":
             return
         frame = self.page.frame()
         if frame is None or frame.number == self._seen_frame:

@@ -35,10 +35,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 import numpy as np
 import numpy.typing as npt
+import tifffile
 from PIL import Image
 
 from smc.data.draw import Canvas, Mosaic, scrub_run_folder, stretch_to_uint8
@@ -68,6 +69,8 @@ __all__ = [
     "drawn_grey",
     "missing_boxes",
     "picture_point",
+    "read_field",
+    "words_of",
 ]
 
 log = logging.getLogger(__name__)
@@ -256,7 +259,7 @@ class WellMosaics:
                 # The text only: a kept exception keeps its traceback's frames (FM-98).
                 problem = (
                     f"the recorded mosaic of {record.well} could not be read back: "
-                    f"{_words(exc, self._run_dir)}"
+                    f"{words_of(exc, self._run_dir)}"
                 )
                 self._seed_problems.append(problem)
                 log.warning("%s", problem)
@@ -359,6 +362,19 @@ class WellMosaics:
         """How the run ended; ``running`` until ``finish``, and ``done`` for a builder made of records."""
         with self._lock:
             return self._ended
+
+    def count(self, well: str) -> tuple[int, bool] | None:
+        """How many fields are on ``well`` and whether it is being imaged, ``None`` when it has no picture: no copy, no stretch (D45).
+
+        What a view asks at each tick to know whether the picture changed, so that the
+        17 ms of a stretch and the copy of a 16 MB canvas are paid when it did (FM-145), and
+        not once a second for a well that is still.
+        """
+        with self._lock:
+            state = self._states.get(well)
+            if state is None:
+                return None
+            return len(state.placed), state.mosaic is not None
 
     def picture(self, well: str) -> WellPicture | None:
         """The well's picture now, ``None`` when it has none: a copy taken under the lock and stretched outside it."""
@@ -523,7 +539,9 @@ class WellMosaics:
             data = _png_bytes(grey)
             write_atomically(resolve_in_run(self._run_dir, relative), data)
         except Exception as exc:
-            return f"the mosaic of {well} was not written: {_words(exc, self._run_dir)}"
+            return (
+                f"the mosaic of {well} was not written: {words_of(exc, self._run_dir)}"
+            )
         plan = self._plan
         try:
             record = WellMosaicRecord(
@@ -546,7 +564,7 @@ class WellMosaics:
         except Exception as exc:
             return (
                 f"the mosaic of {well} was written but not recorded in the run "
-                f"document: {_words(exc, self._run_dir)}"
+                f"document: {words_of(exc, self._run_dir)}"
             )
         return None
 
@@ -674,7 +692,26 @@ def _read_png(run_dir: Path, record: WellMosaicRecord) -> npt.NDArray[np.uint8]:
     return grey
 
 
-def _words(error: BaseException, run_dir: Path) -> str:
+def read_field(run_dir: Path, field: MosaicField) -> npt.NDArray[Any]:
+    """The frame of a placed field, read back from the run folder as the scan wrote it, dtype and shape included (D43).
+
+    A click on the picture opens it, so the file is read on the server's loop (the tool's
+    handler), under the retry the scan's own readers use (FM-24: an antivirus may hold a file the
+    scan wrote a moment ago). The file is the record's: data, so a path that leaves the run
+    folder is refused (``resolve_in_run``, FM-125).
+
+    Raises:
+        ValueError: The field names no file, or a path that leaves the run folder.
+        OSError: The file is missing or cannot be read.
+        Exception: Whatever ``tifffile`` says of a file that is not a readable TIFF.
+    """
+    if not field.file:
+        raise ValueError("the scan did not say which file holds this frame")
+    path = resolve_in_run(run_dir, field.file)
+    return retry_on_permission_error(lambda: tifffile.imread(path))
+
+
+def words_of(error: BaseException, run_dir: Path) -> str:
     """What the system said, without a path of this PC: a picture's sentence is pasted into reports (FM-50).
 
     An ``OSError`` says its ``strerror`` and not its text, which quotes the file's absolute

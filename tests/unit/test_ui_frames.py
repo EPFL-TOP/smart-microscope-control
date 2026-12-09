@@ -148,3 +148,27 @@ def test_the_frame_is_never_changed() -> None:
     before = image.copy()
     display_image(image, bit_depth=16)
     assert (image == before).all()
+
+
+def test_an_8_bit_picture_shown_without_a_stretch_keeps_its_greys() -> None:
+    # A well's mosaic is most of it the dark grey of the pixels no frame reached (m5 §30.11
+    # D39): stretched again it was measured to turn that grey white and the placed pixels black.
+    picture = np.full((6, 10), 40, dtype=np.uint8)
+    picture[2:4, 3:5] = 0
+    assert set(np.unique(display_image(picture, bit_depth=8)).tolist()) == {0, 255}
+
+    shown = display_image(picture, bit_depth=8, stretch=False)
+
+    assert shown.dtype == np.uint8
+    assert np.array_equal(shown, picture)
+
+
+def test_a_picture_shown_without_a_stretch_is_strided_and_only_8_bit() -> None:
+    picture = (np.arange(8 * 12, dtype=np.uint8) % 251).reshape(8, 12)
+
+    strided = display_image(picture, bit_depth=8, max_side_px=4, stretch=False)
+
+    assert np.array_equal(strided, picture[::3, ::3])
+    assert strided.flags.c_contiguous
+    with pytest.raises(ValueError, match=r"uint16 frame of shape .* is not shown"):
+        display_image(_rows_ramp(6, 10, 1000), bit_depth=16, stretch=False)
