@@ -4050,6 +4050,9 @@ Extends D1 and D2 (§12.2), §12.4, §12.5 and the drive commands of m5 §6.
 (2026-11-05): smc sets the floor and engages under its guard, the direction
 is seen at the stand before it is declared, and E stays 50 µm. D1's route
 and §12.5's text are edited in place to point here.
+*Amended by §12.14 (#925)*: on a stand whose profile holds an offset law for
+the objective in place, the first lock is seeded about 10 µm under the eye's Z
+instead of dropping to the floor's plane.
 
 #### 12.10.1 What is known
 
@@ -5206,6 +5209,258 @@ the well**, at any step.
   after every write.
 - The 40×'s factor above offset 6973. The probe does not need it: no
   offset is written under lock.
+
+### 12.14 A first lock seeded from the offset law (#925)
+
+Extends §12.10 (D4, D5, D7) and §12.11 (D8, D9). **Merging this section
+decides it.** The owner chose on #912 (2026-12-09) to keep the two passes:
+first the focus by eye with PFS off, then the knob under the lock. What
+changes is where the first lock lands. On a stand whose profile holds an
+offset law for the objective in place, it is seeded about 10 µm under the
+eye's Z. Elsewhere it drops to the floor's plane, as §12.10 says.
+
+#### 12.14.1 What is known
+
+- **The law, session 8** (#836, #839), at the 10× (`2-Plan Fluor 10x`), C3
+  of a Greiner 662892 24-well plate: `Z_plane ≈ 3020.3 + 0.1575 × offset`
+  µm. It rests on three independent points:
+  - offset 0, from 15 jog starts: Z 3018.8–3021.1;
+  - offset 7057, under the map: the mean of 109 fields;
+  - offsets 7554–7556, on cells.
+
+  It holds to about 4 µm over 7500 units. The three pairs of points give
+  slopes of 0.1573, 0.1577 and 0.1582.
+- **Session 9** (#884), in C5 of the same plate type:
+  - Under offset 7669, the 109 map fields read 4226.14–4239.76 µm. The law
+    gives 4228.2.
+  - So the law's constant depends on where it is read on the plate: within
+    about 4 µm at C3, up to 12 µm off at C5. The plate is tilted
+    0.5 µm/mm, with ±6 µm around that.
+- **Today's path, session 9.**
+  1. `smc autofocus offset --floor` from the console.
+  2. In the tool, the focus by eye ended at Z 4234.60 µm.
+  3. *Lock the autofocus*: a first lock from the floor in 2.4 s. Z went
+     down to about 3020, some 1215 µm lower.
+  4. The knob brought it back up to offset 7669 (Z 4238).
+
+  The 10× ask took 7 min 11 s.
+- With PFS off, an offset write moves no Z (§4.5; the 10× and the 40×,
+  sessions 1, 3 and 5).
+- **Measured for this section** on `main` `1a80867`, on the Ti2-E
+  `FakeCore` of `test_engage_guard.py`. It ran with the shipped profile, and
+  the plane PFS drives Z to followed the law:
+  - an offset written with PFS off (7646) reads back 7646, and Z does not
+    move;
+  - `engage()` at that offset is refused today: it was not seen locked, and
+    it lies above the floor;
+  - in dry run, the write sends nothing and returns the value asked. An
+    `engage()` at the floor sends nothing and returns `True`;
+  - a device that holds whole units reads 7646.35 back as 7646.
+- **Session 9's numbers, through D21.** For Z by eye 4234.60 µm, the seed is
+  `floor((4234.60 − 10 − 3020.3) / 0.1575)` = 7646.
+  - The law puts that offset's plane at 4224.5 µm.
+  - In C5 the plane under 7646 was about 4234.4 µm. This is inferred from
+    4238 at 7669.
+  - So in C5 the lock would have landed about 0.2 µm under the eye's Z,
+    inside R (5 µm). At C3 it would have landed about 10 µm under it.
+
+#### 12.14.2 Decisions
+
+**D20. The law is a profile entry for each objective.** Its table is
+`[autofocus.offset_law."<objective label>"]`, with five keys:
+- `intercept_um` and `um_per_unit`: under lock, the plane lies at Z =
+  `intercept_um + um_per_unit × offset`.
+- `z_range_um = [low, high]`: the span of Z the law was measured over. A Z
+  by eye outside it gets no seed.
+- `below_um`: how far under the Z by eye the seed's plane is placed. The
+  owner chose 10 µm.
+- `measured`: where and when the law was measured, as a non-empty text.
+
+The model is `OffsetLaw` in `profile.py`, and the field is
+`AutofocusSection.offset_law: dict[str, OffsetLaw]`, empty by default. Each
+law is checked when the profile loads:
+- no boolean, and every number finite;
+- `um_per_unit` not 0;
+- `low < high`;
+- `below_um > 0`;
+- `measured` not blank.
+
+A validator on `Profile` checks the law against the other sections. Its
+error is located at `autofocus`.
+- With `[safety] z_away_from_sample` set, a lower offset must lie away
+  from the sample: `um_per_unit > 0` with `"decreasing"`, `< 0` with
+  `"increasing"`. This is D12's rule for the factor.
+- A factor in `[autofocus.offset_per_um]` for the same objective must have
+  the same sign.
+
+With no law, there is no seed, the floor stays as it is today, and nothing
+new is logged.
+
+The Ti2-E entry covers the 10× only, with the values of §12.14.1:
+- `z_range_um = [3018.8, 4239.8]`: the lowest and highest Z read under the
+  law's offsets in sessions 8 and 9;
+- `below_um = 10.0`.
+
+The 40× has no law: no lock there has been measured against one.
+
+**D21. The seed is one pure function.** It is `smc.hardware.offset_law.
+seed_offset(law, z_eye_um, *, away, limits) -> SeedOutcome`. `away` is
+`z_away_from_sample` and `limits` the offset's soft limits. `SeedOutcome`
+has `offset: float | None` and `why: str`.
+- `target = z_eye_um − below_um` on a `"decreasing"` stand, and `+
+  below_um` on an `"increasing"` one.
+- `offset = math.floor((target − intercept_um) / um_per_unit)`. The seed is
+  a whole number of units, rounded down. The Ti2-E holds whole units
+  (FM-119), and by D20 a lower offset lies away from the sample.
+- There is no seed (`offset` is `None`, `why` says why) when:
+  - `z_eye_um` is not finite;
+  - it lies outside `z_range_um`;
+  - the offset is at or below the floor, so the floor's first lock is
+    taken;
+  - the offset lies above the upper soft limit.
+
+**D22. The trigger is an engage that would be a first lock.** There is no
+new call and no new Protocol method. The drive, the CLI and the page do not
+change.
+
+`engage()` takes a first lock (§12.10 D4) when all of these hold:
+- the stand is declared;
+- the autofocus is off;
+- nothing §12.10 needs is missing;
+- the offset is at or below the floor, or it is the seed this autofocus
+  last wrote for the objective in place and has not yet seen locked
+  (D24).
+
+With a law for the objective in place, that first lock is seeded:
+1. Inside `engage()`'s compound, before the engage step, one offset step
+   reads Z, computes the seed and writes it. The step is `_set_offset`:
+   with PFS off it moves no Z, and D6 lets it through.
+2. The engage step then runs §12.10's check, with the seed's readback as
+   the offset. It builds D5's one-sided band, with R (D8) unchanged.
+
+The relocks never seed: only `engage()` passes `first_lock`.
+- **The floor stays the operator's way to ask for a first lock.** Step 2 of
+  §12.10 D7 stays. The operator writes the floor, or the tool does once
+  #839's Level 1 is built. At the engage, the layer replaces it with the
+  seed.
+- **Not at any unseen offset.** The recipe's `Engage` relocks at the
+  operator's offset. It must be refused when the operator did not lock (m5
+  §28.8 D12). A seed there would lock 10 µm under wherever the walls left
+  Z.
+- **Not a separate write before the press.** Z by eye is known only when
+  the operator presses *Lock*. A separate write would need a new button in
+  the tool and a new capability method on every backend.
+- **Dry run.** The offset step is not sent (measured). The check reads the
+  floor, and the engage returns the commanded outcome, as today.
+
+**D23. The seed is guarded by §12.10's band, unchanged.**
+- `z_start` is read again in the engage step's check. PFS off, the write
+  moved no Z, so it is the Z the seed was computed from.
+- The band is open away from the sample and bounds Z toward it by R. R is
+  what bounds the law's error: a seed's plane more than R above Z by eye
+  trips the guard, as a floor's would. A seed adds no motion that a lock
+  from the floor does not allow; it only lands nearer.
+- The seed counts as seen only once a lock is read at it (D1's
+  `_record_seen`). A trip forgets it (`_forget`), as today.
+
+**D24. A seed that did not lock, and the retries.** For each objective,
+the autofocus keeps the last seed it wrote, until a lock is read at it
+(`_seeds`).
+- **A lock that does not come.** An engage at that pending seed, with the
+  autofocus off, is again a first lock (D22). A new seed is computed from Z
+  now, and written if it differs. A lock that timed out, or a STOP before
+  the switch-on, is retried by pressing *Lock* again, with no console. This
+  is what the floor gives today, since it stays written after a failed
+  first lock.
+- **A guard that trips**, on either side, marks the objective. Until the
+  stand is opened again, a first lock there is not seeded. At the pending
+  seed, the layer first writes the floor (PFS off) and then takes §12.10's
+  first lock from it, with D25's WARNING. A law that missed by more than R
+  at this place would miss again at the next press.
+- **A seed seen locked** leaves `_seeds`. From then on it is an offset seen
+  like any other (D1), and an engage at it is not a first lock.
+- **A turn** restores the stand's own offset (9370, 17794). That offset is
+  neither the floor nor the pending seed, so `engage()` is refused, as
+  today.
+
+**D25. The lines.**
+- **INFO before the switch-on of a seeded first lock**, in place of
+  §12.10's line:
+
+  ```text
+  autofocus PFS: a first lock seeded from the offset law of '2-Plan Fluor 10x'
+  (<measured>): offset 7646 PFSOffset units for Z 4224.60 µm, 10 µm under Z
+  4234.60 µm; Z may move away from the sample, and at most 5 µm toward it
+  ```
+
+- **WARNING when a law exists but no seed is written**, before §12.10's
+  own INFO line:
+
+  ```text
+  autofocus PFS: the first lock is not seeded from the offset law of
+  '<objective>': <why>; it goes from the floor (0 PFSOffset units), and Z
+  drops to the floor's plane
+  ```
+
+  The `<why>` is one of:
+  - `Z <z> µm lies outside the law's measured range [<low>, <high>] µm`
+  - `the law gives offset <n> for Z <t> µm, at or below the floor (<floor>)`
+  - `the law gives offset <n> for Z <t> µm, above the offset's soft limits (<high>)`
+  - `a seeded first lock at this objective tripped its guard since the stand was opened`
+- **With no law**, nothing new is logged.
+- **A seeded lock's trip.**
+  - `what_happened` says `engaged at the offset law's seed` where it says
+    `engaged from the offset's floor` today.
+  - Toward the sample: `The seed's plane is not below where Z started: the
+    offset law of '<objective>' misses by more than <R's key and value>
+    here. Engage again: the next first lock at this objective goes from the
+    floor (m2 §12.14 D24)`. On an `"increasing"` stand, *below* reads
+    *above* (D15).
+  - Past a soft limit: `The seed's plane lies past the Z soft limits, away
+    from the sample: the offset law of '<objective>' is wrong here. Engage
+    again: the next first lock at this objective goes from the floor (m2
+    §12.14 D24)`.
+- `drive.engage_autofocus`'s outcome text stays `autofocus locked`.
+
+**D26. A write that fails.** An error in the seed's write ends the engage
+before anything is switched on, and is raised. The offset stays as the
+device left it. Nothing is retried within the call.
+
+**Not chosen:**
+- **A seed at the Z by eye itself** (`below_um = 0`): the law misses by up
+  to 12 µm, and a landing more than R above Z by eye trips. 10 µm keeps a
+  miss like session 9's inside R.
+- **A wider R for a seed**: R is the noise of a Z read (D8), not the law's
+  error.
+- **No knob at all** (#839's Level 2): out of scope (#912).
+- **The floor written by the tool** (#839's Level 1, item 1): not this
+  section. The seed works with the floor as it is written today.
+
+#### 12.14.3 Interfaces
+
+- `profile.py`: `OffsetLaw`, `AutofocusSection.offset_law`, and D20's
+  validator on `Profile`.
+- `smc/hardware/offset_law.py` (new): `SeedOutcome`, `seed_offset`.
+- `MMAutofocus`:
+  - a keyword `offset_laws: Mapping[str, OffsetLaw]` (empty by default);
+  - the private state `_seeds: dict[str | None, float]` and
+    `_seed_tripped: frozenset[str | None]`;
+  - the seed's offset step;
+  - a `seeded` argument to `_check_engage`, whose first-lock branch takes
+    the floor or the pending seed;
+  - the guard told it guards a seed, for D25's texts.
+- `Microscope` passes `offset_laws=af.offset_law`.
+- No Protocol, drive, CLI or page change. `FakeCore` needs nothing new: an
+  `autofocus_target_um` closure reads the offset.
+
+#### 12.14.4 Not verified
+
+- At the Ti2-E, the two measures of #925: the first lock lands within
+  15 µm of Z by eye, and the 10× ask takes under 3 min.
+- The law on another plate type or holder. The range keeps a glass dish
+  (4261–4269 µm, #208) on the floor.
+- That session 9's miss in C5 (about +10 µm) is typical. A miss of more
+  than 15 µm toward the sample (R plus `below_um`) trips.
 
 ## 13. Offsets between objectives (#340)
 
