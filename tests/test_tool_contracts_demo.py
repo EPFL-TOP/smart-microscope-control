@@ -390,3 +390,38 @@ def test_the_scan_on_demo_zeiss_records_no_focus_and_no_offset(matrix: Matrix) -
     assert result["frames"]
     assert {frame["focus"] for frame in result["frames"]} == {"none"}
     assert {frame["pfs_offset"] for frame in result["frames"]} == {None}
+
+
+def test_focus_on_cells_on_demo_zeiss_does_not_use_the_autofocus(
+    matrix: Matrix,
+) -> None:
+    # Once ``off`` (DF2 reads not engaged), as if a lock could be taken again after the sweep.
+    # It cannot: the sweep is made with no autofocus, and says so (m4 §11.9 D5).
+    result = _stage_result(matrix.of("demo-zeiss", "focus-on-cells"), "focus-on-cells")
+    assert result["autofocus"] == "none"
+    assert result["pfs_offset"] is None
+
+
+def test_scan_autofocus_required_is_refused_on_demo_zeiss_before_a_frame_is_taken(
+    matrix: Matrix, tmp_path: Path
+) -> None:
+    # The scan the chain ran, again, in a copy of its folder with the one value that asks for a
+    # lock: DF2 never gives one, so the run ends failed with what to do instead.
+    chain = matrix.of("demo-zeiss", "scan-plan")
+    folder = tmp_path / "scan-autofocus-required"
+    shutil.copytree(chain.run_doc.parent, folder, ignore=shutil.ignore_patterns("scan"))
+
+    ran = _smc_run(
+        Stand.named("demo-zeiss"),
+        folder / "run.json",
+        "scan",
+        ["check_plate=false", "autofocus=required"],
+    )
+
+    assert ran.exit_code != 0, ran.output
+    assert ran.status("scan") is StageStatus.failed, ran.output
+    record = RunDocument.load(ran.run_doc).stages["scan"]
+    assert record.error is not None
+    assert "holds focus one shot at a time: it never locks" in record.error
+    assert "autofocus=if-engaged or autofocus=off" in record.error
+    assert not (folder / "scan").exists()

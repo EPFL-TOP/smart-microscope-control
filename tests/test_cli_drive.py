@@ -636,8 +636,6 @@ def test_autofocus_get_of_an_unknown_state_exits_1_with_the_clause_after_the_cau
 
 @pytest.mark.demo
 @pytest.mark.usefixtures("demo")
-@pytest.mark.demo
-@pytest.mark.usefixtures("demo")
 @pytest.mark.parametrize("dry", [[], ["--dry-run"]], ids=["real", "dry-run"])
 def test_autofocus_engage_on_demo_zeiss_says_what_to_use_instead(
     dry: list[str],
@@ -655,6 +653,8 @@ def test_autofocus_engage_on_demo_zeiss_says_what_to_use_instead(
         assert words in result.output
 
 
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
 @pytest.mark.parametrize(
     ("given", "text"),
     [

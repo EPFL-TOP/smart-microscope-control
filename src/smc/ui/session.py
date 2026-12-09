@@ -4301,7 +4301,9 @@ class StandSession:
                 # another program's is on, and a note that said "lock it again" would
                 # advise what the engage refuses. ``can_engage()`` reads no device.
                 autofocus_locked: bool | None = None
-                holder = microscope.get(Autofocus)
+                holder = (
+                    microscope.get(Autofocus) if microscope.has(Autofocus) else None
+                )
                 if (
                     holder is not None
                     and holder.can_engage()

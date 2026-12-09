@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 import pytest
 from pymmcore_plus import DeviceType
@@ -174,6 +174,33 @@ def _ti2(
         yield Stand(fake, microscope)
     finally:
         microscope.close()
+
+
+class _Untouched:
+    """Stands for a core or an executor: any use of it fails the test.
+
+    ``FakeCore.log`` records commands only, so a read (``isContinuousFocusEnabled``,
+    ``getProperty``, an ``executor.read``) is invisible to it: the way to show
+    that a method reads nothing is to take away what it could read with.
+    """
+
+    def __init__(self, what: str) -> None:
+        self._what = what
+
+    def __getattr__(self, name: str) -> NoReturn:
+        raise AssertionError(f"touched the {self._what} ({name})")
+
+
+@contextmanager
+def _no_device_access(af: Autofocus) -> Iterator[None]:
+    """``af`` with its core and its executor replaced by tripwires, then restored."""
+    holder = cast("Any", af)
+    core, executor = holder._core, holder._executor
+    holder._core, holder._executor = _Untouched("core"), _Untouched("executor")
+    try:
+        yield
+    finally:
+        holder._core, holder._executor = core, executor
 
 
 class _Thread:
@@ -779,17 +806,20 @@ def test_another_action_during_the_lock_wait_is_refused_at_once() -> None:
 
 def test_the_pfs_autofocus_can_engage() -> None:
     # m4 §11.9 D1: a kind, so it answers with the stand halted and in a dry run,
-    # and the core saw no call.
+    # and neither the core nor the executor is used to say it (a tripwire on
+    # both: a read is not in ``core.log``).
     with _ti2() as stand:
-        assert stand.af.can_engage() is True
-        assert stand.core.log == []
+        with _no_device_access(stand.af):
+            assert stand.af.can_engage() is True
         stand.microscope.stop()
-        sent = list(stand.core.log)
-        assert stand.af.can_engage() is True
-        assert stand.core.log == sent  # the stop's own calls, and not one more
-        stand.microscope.resume()
+        try:
+            with _no_device_access(stand.af):
+                assert stand.af.can_engage() is True
+        finally:
+            stand.microscope.resume()
     with _ti2(dry_run=True) as stand:
-        assert stand.af.can_engage() is True
+        with _no_device_access(stand.af):
+            assert stand.af.can_engage() is True
         assert stand.core.log == []
 
 
