@@ -1,0 +1,720 @@
+"""``WellMosaics``: the scan's frames placed in each well's canvas as they come (m5 §30.11, #927).
+
+No stand and no Panel. A plan of two wells of the 96-well plate is built by hand, with a
+camera turned 30 degrees and mirrored, and the frames are handed in as the scan hands them
+(``ShownFrame``). Expected values are written out here, never read back from the code under
+test (FM-124). The placement's accuracy on the simulated cells is ``test_well_mosaic_demo``'s.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+from PIL import Image
+
+import smc.ui.well_mosaic as well_mosaic_mod
+from smc.data.draw import UNPLACED_GREY
+from smc.plugins.api import ShownFrame
+from smc.plugins.geometry import Matrix2, footprint
+from smc.plugins.scan_plan.algorithm import plan_fields
+from smc.plugins.slots import PlannedField, PlateResult, ScanPlanResult, well_geometry
+from smc.run import MosaicField, RunDocument, RunDocumentError, WellMosaicRecord
+from smc.run.files import AtomicWriteError
+from smc.ui.plate_drawing import MapFlips
+from smc.ui.well_mosaic import (
+    MISSING_COLOUR,
+    WellMosaics,
+    WellPicture,
+    drawn_grey,
+    missing_boxes,
+    picture_point,
+)
+
+SHAPE = (60, 80)
+PIXEL_UM = 5.0
+TOKEN = "0123456789ab"
+FLIPS = [
+    MapFlips(x=False, y=False),
+    MapFlips(x=True),
+    MapFlips(y=True),
+    MapFlips(True, True),
+]
+
+
+def _camera(rotation_deg: float = 30.0, mirrored: bool = True) -> Matrix2:
+    """``ps * R(theta) * diag(1, f)``, ``f`` -1 for the upright camera (geometry.py's convention)."""
+    c, s = math.cos(math.radians(rotation_deg)), math.sin(math.radians(rotation_deg))
+    f = 1.0 if mirrored else -1.0
+    return (
+        (PIXEL_UM * c, -PIXEL_UM * s * f),
+        (PIXEL_UM * s, PIXEL_UM * c * f),
+    )
+
+
+def _plan(
+    *,
+    wells: tuple[str, ...] = ("B2", "B3"),
+    offsets_um: tuple[float, ...] = (-450.0, -150.0, 150.0, 450.0),
+    matrix: Matrix2 | None = None,
+) -> ScanPlanResult:
+    """Two wells of the 96-well plate, one row of overlapping fields along X in each (400 x 300 um frames)."""
+    matrix = _camera() if matrix is None else matrix
+    plate = PlateResult(
+        plate="96-well",
+        a1_center_xy_um=(14380.0, 11240.0),
+        rotation_deg=0.0,
+        method="seed",
+        residual_um=None,
+        scale_error=None,
+        n_refs=0,
+    )
+    plate_plan, _ = plan_fields(
+        plate,
+        list(wells),
+        fov_um=(400.0, 300.0),
+        footprint_of=lambda x, y: footprint(x, y, matrix=matrix, image_shape_px=SHAPE),
+        rows=1,
+        columns=1,
+        overlap=0.0,
+        clip_to_well=False,
+    )
+    fields: list[PlannedField] = []
+    for well in wells:
+        centre = well_geometry(plate_plan, well).center_um
+        for k, dx in enumerate(offsets_um):
+            fields.append(
+                PlannedField(
+                    well=well,
+                    index=k,
+                    name=f"{well}_{k:04d}",
+                    x_um=centre[0] + dx,
+                    y_um=centre[1],
+                )
+            )
+    return ScanPlanResult(
+        plate_plan=plate_plan,
+        wells=wells,
+        objective="2-Plan Fluor 10x",
+        pixel_size_um=PIXEL_UM,
+        matrix_um_per_px=matrix,
+        matrix_source="parameter",
+        image_shape_px=SHAPE,
+        fov_um=(400.0, 300.0),
+        overlap=0.0,
+        rows=1,
+        columns=len(offsets_um),
+        fields=tuple(fields),
+        estimate_s=None,
+    )
+
+
+def _shown(
+    plan: ScanPlanResult,
+    name: str,
+    *,
+    value: int = 1000,
+    file: str | None = None,
+    **overrides: Any,
+) -> ShownFrame:
+    """The frame of field ``name``: all its pixels ``value``, at the plan's position, with a file as the scan names it."""
+    field = next(f for f in plan.fields if f.name == name)
+    given: dict[str, Any] = {
+        "plugin": "scan",
+        "image": np.full(SHAPE, value, dtype=np.uint16),
+        "xy_um": (field.x_um, field.y_um),
+        "label": name,
+        "taken_utc": datetime(2026, 12, 9, 9, 30, tzinfo=timezone.utc),
+        "file": f"scan/{TOKEN}/{field.well}/{name}.tif" if file is None else file,
+    }
+    return ShownFrame(**{**given, **overrides})
+
+
+def _feed(
+    mosaics: WellMosaics,
+    plan: ScanPlanResult,
+    wells: tuple[str, ...],
+    *,
+    skip: tuple[str, ...] = (),
+) -> None:
+    """Every field of ``wells`` but ``skip``, in the scan's order, each a brighter frame than the one before."""
+    for k, field in enumerate(f for f in plan.fields if f.well in wells):
+        if field.name not in skip:
+            mosaics.put(_shown(plan, field.name, value=1000 + 100 * k))
+
+
+def _builder(
+    tmp_path: Path, plan: ScanPlanResult | None = None, *, max_px: int = 400
+) -> tuple[WellMosaics, ScanPlanResult]:
+    plan = _plan() if plan is None else plan
+    return WellMosaics(tmp_path, plan, max_px=max_px), plan
+
+
+# --- the builder ------------------------------------------------------------------------
+
+
+def test_the_first_frame_of_the_next_well_finishes_the_last_as_eight_bits(
+    tmp_path: Path,
+) -> None:
+    mosaics, plan = _builder(tmp_path)
+    assert (mosaics.wells(), mosaics.imaging(), mosaics.ended()) == (
+        (),
+        None,
+        "running",
+    )
+
+    _feed(mosaics, plan, ("B2",))
+    first = mosaics.picture("B2")
+    assert first is not None
+    assert (first.imaging, first.placed, first.planned, first.missing) == (
+        True,
+        4,
+        4,
+        (),
+    )
+    assert mosaics.imaging() == "B2"
+
+    mosaics.put(_shown(plan, "B3_0000"))
+    assert mosaics.wells() == ("B2", "B3")
+    assert mosaics.imaging() == "B3"
+    done, imaged = mosaics.picture("B2"), mosaics.picture("B3")
+    assert done is not None
+    assert imaged is not None
+    assert (done.imaging, imaged.imaging) == (False, True)
+    # Eight bits, kept as the picture: the float canvas is gone (D40), and a view cannot edit it.
+    assert done.grey.dtype == np.uint8
+    assert not done.grey.flags.writeable
+    assert mosaics._states["B2"].mosaic is None
+    assert mosaics._states["B3"].mosaic is not None
+    # Stretched once: the same array every time it is asked for.
+    again = mosaics.picture("B2")
+    assert again is not None
+    assert again.grey is done.grey
+    assert mosaics.picture("B9") is None
+
+
+def test_the_well_is_the_registered_wells_canvas_and_the_frames_are_placed_in_it(
+    tmp_path: Path,
+) -> None:
+    mosaics, plan = _builder(tmp_path)
+    _feed(mosaics, plan, ("B2",))
+    picture = mosaics.picture("B2")
+    assert picture is not None
+    geometry = well_geometry(plan.plate_plan, "B2")
+    canvas = picture.canvas
+    # The canvas is the well's bounding box plus 2 %, whatever the frames did (FM-136).
+    half = geometry.size_um[0] / 2.0 * 1.02
+    assert canvas.x_min_um == pytest.approx(geometry.center_um[0] - half)
+    assert canvas.y_max_um == pytest.approx(geometry.center_um[1] + half)
+    assert picture.grey.shape == (canvas.height_px, canvas.width_px)
+    # Where a field's centre is, its value is drawn; far from every field the grey is unplaced.
+    col, row = canvas.px_of(plan.fields[0].x_um, plan.fields[0].y_um)
+    assert picture.grey[round(row), round(col)] != UNPLACED_GREY
+    assert picture.grey[0, 0] == UNPLACED_GREY
+    assert picture.grey[-1, -1] == UNPLACED_GREY
+
+
+def test_a_frame_with_no_position_is_placed_where_the_plan_puts_its_field(
+    tmp_path: Path,
+) -> None:
+    mosaics, plan = _builder(tmp_path)
+    mosaics.put(_shown(plan, "B2_0001", xy_um=None))
+    picture = mosaics.picture("B2")
+    assert picture is not None
+    field = plan.fields[1]
+    col, row = picture.canvas.px_of(field.x_um, field.y_um)
+    assert picture.grey[round(row), round(col)] != UNPLACED_GREY
+    placed = mosaics._states["B2"].placed["B2_0001"]
+    assert (placed.x_um, placed.y_um) == (field.x_um, field.y_um)
+
+
+def test_a_frame_not_in_the_plan_of_another_shape_or_of_a_finished_well_is_dropped_and_its_field_missing(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    mosaics, plan = _builder(tmp_path)
+    caplog.set_level(logging.DEBUG, logger="smc.ui.well_mosaic")
+    _feed(mosaics, plan, ("B2",), skip=("B2_0002",))
+    mosaics.put(_shown(plan, "B3_0000"))  # B2 is finished from here
+    assert mosaics.dropped == 0
+
+    mosaics.put(_shown(plan, "B2_0002", label="Z9_0000"))  # not a field of the plan
+    mosaics.put(_shown(plan, "B2_0002", image=np.zeros((60, 80, 3), dtype=np.uint16)))
+    mosaics.put(_shown(plan, "B2_0002", image=np.zeros((80, 60), dtype=np.uint16)))
+    mosaics.put(_shown(plan, "B2_0002", image=np.full(SHAPE, "x")))
+    mosaics.put(_shown(plan, "B2_0002", image=[[1, 2], [3, 4]]))
+    mosaics.put(_shown(plan, "B2_0002", xy_um=(math.nan, 0.0)))
+    # A frame of a finished well, even a field it was missing: the scan visits each well once.
+    mosaics.put(_shown(plan, "B2_0002"))
+    assert mosaics.dropped == 7
+    # A dropped frame did not open a well, finish one or place anything.
+    assert mosaics.wells() == ("B2", "B3")
+    assert mosaics.imaging() == "B3"
+    done = mosaics.picture("B2")
+    assert done is not None
+    assert done.placed == 3
+    assert [f.name for f in done.missing] == ["B2_0002"]
+    # Said once, never per frame (FM-62, FM-178).
+    warned = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warned) == 1
+    assert "Z9_0000" in warned[0].getMessage()
+
+
+def test_a_finished_wells_missing_fields_are_the_plans_that_never_arrived_and_none_while_imaged(
+    tmp_path: Path,
+) -> None:
+    mosaics, plan = _builder(tmp_path)
+    _feed(mosaics, plan, ("B2",), skip=("B2_0001", "B2_0003"))
+    while_imaged = mosaics.picture("B2")
+    assert while_imaged is not None
+    # A field not there yet is not missing while the well is imaged.
+    assert (while_imaged.placed, while_imaged.planned, while_imaged.missing) == (
+        2,
+        4,
+        (),
+    )
+
+    mosaics.put(_shown(plan, "B3_0000"))
+    finished = mosaics.picture("B2")
+    assert finished is not None
+    assert (finished.placed, finished.planned) == (2, 4)
+    # Where the plan puts them, in the plan's order, with no file.
+    assert [(f.name, f.x_um, f.y_um, f.file) for f in finished.missing] == [
+        (field.name, field.x_um, field.y_um, "")
+        for field in plan.fields
+        if field.name in ("B2_0001", "B2_0003")
+    ]
+    assert finished.matrix_um_per_px == plan.matrix_um_per_px
+    assert finished.image_shape_px == SHAPE
+
+
+def test_a_camera_that_cannot_place_a_frame_raises_and_leaves_the_state_as_it_was(
+    tmp_path: Path,
+) -> None:
+    plan = _plan(matrix=((0.0, 0.0), (0.0, 0.0)))
+    mosaics = WellMosaics(tmp_path, plan, max_px=400)
+    # The scan's own fault, not a frame's: the runner's listener guard drops the listener.
+    with pytest.raises(ValueError, match="cannot be inverted"):
+        mosaics.put(_shown(plan, "B2_0000"))
+    # Nothing was opened by the frame that could not be placed.
+    assert (mosaics.wells(), mosaics.imaging(), mosaics.dropped) == ((), None, 0)
+
+
+# --- clicks and boxes -------------------------------------------------------------------
+
+
+def test_field_at_takes_the_last_placed_of_two_overlapping_fields_and_none_off_every_field(
+    tmp_path: Path,
+) -> None:
+    mosaics, plan = _builder(tmp_path)
+    _feed(mosaics, plan, ("B2",))
+    first, second = (
+        plan.fields[1],
+        plan.fields[2],
+    )  # 300 um apart, 400 um wide: they overlap
+    middle = ((first.x_um + second.x_um) / 2.0, first.y_um)
+    # On both frames: the later one is drawn over the earlier, so it is the one a click opens.
+    found = mosaics.field_at("B2", *middle)
+    assert found is not None
+    assert (found.name, found.file) == ("B2_0002", f"scan/{TOKEN}/B2/B2_0002.tif")
+    # On the first only: 150 um from its centre one way, 250 from the next one's.
+    only_first = mosaics.field_at("B2", first.x_um - 150.0, first.y_um)
+    assert only_first is not None
+    assert only_first.name == "B2_0001"
+    # Off every field, in another well, and in a well that has no picture.
+    assert mosaics.field_at("B2", first.x_um + 2000.0, first.y_um) is None
+    assert mosaics.field_at("B3", *middle) is None
+    assert mosaics.field_at("Z9", *middle) is None
+
+
+def test_field_at_uses_the_frames_edge_and_not_a_circle_around_its_centre(
+    tmp_path: Path,
+) -> None:
+    # A camera turned 30 degrees: the frame is a rotated 400 x 300 um rectangle. A point
+    # 190 um from the centre along the frame's long side is on it, along its short side it
+    # is not (the half-pixel bound is the footprint's own edge).
+    mosaics, plan = _builder(tmp_path, _plan(offsets_um=(0.0,)))
+    field = plan.fields[0]
+    c, s = math.cos(math.radians(30.0)), math.sin(math.radians(30.0))
+    along_long = (field.x_um + 190.0 * c, field.y_um + 190.0 * s)
+    along_short = (field.x_um - 190.0 * s, field.y_um + 190.0 * c)
+    mosaics.put(_shown(plan, field.name))
+    assert mosaics.field_at("B2", *along_long) is not None
+    assert mosaics.field_at("B2", *along_short) is None
+
+
+@pytest.mark.parametrize("flips", FLIPS)
+def test_picture_point_round_trips_a_stage_point_under_the_four_flips(
+    tmp_path: Path, flips: MapFlips
+) -> None:
+    mosaics, plan = _builder(tmp_path)
+    _feed(mosaics, plan, ("B2",))
+    picture = mosaics.picture("B2")
+    assert picture is not None
+    canvas = picture.canvas
+    scale = canvas.um_per_px
+    for field in plan.fields[:4]:
+        # The stage point as a drawn pixel, by hand: canvas pixel (px_of is centre-based, so
+        # +0.5 is the continuous coordinate), then the flips, then the view's scale.
+        col, row = (v + 0.5 for v in canvas.px_of(field.x_um, field.y_um))
+        if flips.x:
+            col = canvas.width_px - col
+        if flips.y:
+            row = canvas.height_px - row
+        clicked = (col * scale, row * scale)
+        x_um, y_um = picture_point(canvas, flips, *clicked)
+        assert x_um == pytest.approx(field.x_um, abs=1e-6)
+        assert y_um == pytest.approx(field.y_um, abs=1e-6)
+        # And the click opens the field it is on.
+        found = mosaics.field_at("B2", x_um, y_um)
+        assert found is not None
+        assert found.name in {f.name for f in plan.fields if f.well == "B2"}
+
+
+@pytest.mark.parametrize("flips", FLIPS)
+def test_drawn_grey_flips_the_columns_for_x_and_the_rows_for_y(
+    tmp_path: Path, flips: MapFlips
+) -> None:
+    mosaics, plan = _builder(tmp_path)
+    _feed(mosaics, plan, ("B2",))
+    picture = mosaics.picture("B2")
+    assert picture is not None
+    grey = picture.grey
+    expected = grey
+    if flips.x:
+        expected = expected[:, ::-1]
+    if flips.y:
+        expected = expected[::-1, :]
+    drawn = drawn_grey(picture, flips)
+    np.testing.assert_array_equal(drawn, expected)
+    assert drawn.flags.c_contiguous
+    assert drawn.shape == grey.shape
+
+
+@pytest.mark.parametrize("flips", FLIPS)
+def test_missing_boxes_surround_the_footprint_in_the_drawn_pixels(
+    tmp_path: Path, flips: MapFlips
+) -> None:
+    mosaics, plan = _builder(tmp_path)
+    _feed(mosaics, plan, ("B2",), skip=("B2_0001",))
+    mosaics.put(_shown(plan, "B3_0000"))
+    picture = mosaics.picture("B2")
+    assert picture is not None
+    boxes = missing_boxes(picture, flips)
+    assert len(boxes) == 1
+    box = boxes[0]
+    assert (box.colour, box.text) == (MISSING_COLOUR, "1")
+
+    canvas = picture.canvas
+    field = plan.fields[1]
+    corners = footprint(
+        field.x_um, field.y_um, matrix=plan.matrix_um_per_px, image_shape_px=SHAPE
+    )
+    cols = [(x - canvas.x_min_um) / canvas.um_per_px for x, _ in corners]
+    rows = [(canvas.y_max_um - y) / canvas.um_per_px for _, y in corners]
+    if flips.x:
+        cols = [canvas.width_px - c for c in cols]
+    if flips.y:
+        rows = [canvas.height_px - r for r in rows]
+    assert box.col0 == pytest.approx(min(cols))
+    assert box.col1 == pytest.approx(max(cols))
+    assert box.row0 == pytest.approx(min(rows))
+    assert box.row1 == pytest.approx(max(rows))
+    # The turned frame's box is larger than the frame's own 80 x 60 reduced pixels.
+    assert box.col1 - box.col0 > 80 * PIXEL_UM / canvas.um_per_px
+    # The box of a turned rectangle is centred on the field's centre, drawn as the picture is.
+    centre_col, centre_row = (v + 0.5 for v in canvas.px_of(field.x_um, field.y_um))
+    if flips.x:
+        centre_col = canvas.width_px - centre_col
+    if flips.y:
+        centre_row = canvas.height_px - centre_row
+    assert (box.col0 + box.col1) / 2.0 == pytest.approx(centre_col, abs=1e-6)
+    assert (box.row0 + box.row1) / 2.0 == pytest.approx(centre_row, abs=1e-6)
+
+
+def test_a_box_at_the_rim_is_clipped_to_the_picture_and_one_off_it_has_no_area(
+    tmp_path: Path,
+) -> None:
+    far = _plan(
+        offsets_um=(0.0, 3200.0, 9000.0)
+    )  # the 6.4 mm well's rim, and beyond it
+    mosaics, plan = _builder(tmp_path, far)
+    mosaics.put(_shown(plan, "B2_0000"))
+    mosaics.put(_shown(plan, "B3_0000"))
+    picture = mosaics.picture("B2")
+    assert picture is not None
+    boxes = missing_boxes(picture, MapFlips())
+    assert [b.text for b in boxes] == ["1", "2"]
+    width, height = picture.canvas.width_px, picture.canvas.height_px
+    for box in boxes:
+        assert 0.0 <= box.col0 <= box.col1 <= width
+        assert 0.0 <= box.row0 <= box.row1 <= height
+    # The one 9 mm from the centre is beyond the picture: nothing of it is left to draw.
+    assert boxes[1].col1 == boxes[1].col0 == float(width)
+
+
+# --- writes and resume ------------------------------------------------------------------
+
+
+def _doc(tmp_path: Path) -> Path:
+    return tmp_path / "run.json"
+
+
+def test_finish_done_writes_every_well_and_its_record_and_stopped_only_the_finished(
+    tmp_path: Path,
+) -> None:
+    done_dir, stopped_dir = tmp_path / "done", tmp_path / "stopped"
+    done_dir.mkdir()
+    stopped_dir.mkdir()
+    plan = _plan()
+
+    finished, _ = _builder(done_dir, plan)
+    _feed(finished, plan, ("B2", "B3"))
+    assert finished.finish("done", _doc(done_dir)) == ()
+    assert (finished.ended(), finished.imaging()) == ("done", None)
+    # A frame that comes after the run's end places nothing: the pictures are written.
+    finished.put(_shown(plan, "B2_0000", value=9))
+    assert finished.dropped == 1
+    loaded = RunDocument.load(_doc(done_dir))
+    assert [m.well for m in loaded.mosaics] == ["B2", "B3"]
+    for record in loaded.mosaics:
+        assert record.file == f"scan/{TOKEN}/mosaic/{record.well}.png"
+        picture = finished.picture(record.well)
+        assert picture is not None
+        on_disk = np.array(Image.open(done_dir / record.file))
+        np.testing.assert_array_equal(on_disk, picture.grey)
+        assert (record.width_px, record.height_px) == (
+            picture.canvas.width_px,
+            picture.canvas.height_px,
+        )
+        assert record.x_min_um == picture.canvas.x_min_um
+        assert record.y_max_um == picture.canvas.y_max_um
+        assert record.um_per_px == picture.canvas.um_per_px
+        assert record.reduction == 3  # 16.6 um a canvas pixel over 5 um: 3, not 7
+        assert record.matrix_um_per_px == plan.matrix_um_per_px
+        assert record.image_shape_px == SHAPE
+        assert record.objective == "2-Plan Fluor 10x"
+        assert [f.name for f in record.fields] == [
+            f"{record.well}_{k:04d}" for k in range(4)
+        ]
+        assert (
+            record.fields[0].file
+            == f"scan/{TOKEN}/{record.well}/{record.well}_0000.tif"
+        )
+        assert record.missing == ()
+
+    # Stopped in the second well: the first is finished and written, the interrupted one is not.
+    halted, _ = _builder(stopped_dir, plan)
+    _feed(halted, plan, ("B2",))
+    halted.put(_shown(plan, "B3_0000"))
+    assert halted.finish("stopped", _doc(stopped_dir)) == ()
+    assert (halted.ended(), halted.imaging()) == ("stopped", None)
+    assert [m.well for m in RunDocument.load(_doc(stopped_dir)).mosaics] == ["B2"]
+    assert not (stopped_dir / "scan" / TOKEN / "mosaic" / "B3.png").exists()
+    # The interrupted well is still a picture for a view, with its holes said.
+    interrupted = halted.picture("B3")
+    assert interrupted is not None
+    assert (interrupted.imaging, interrupted.placed, interrupted.planned) == (
+        False,
+        1,
+        4,
+    )
+    assert [f.name for f in interrupted.missing] == ["B3_0001", "B3_0002", "B3_0003"]
+    # Asked again, it writes nothing more.
+    assert halted.finish("done", _doc(stopped_dir)) == ()
+    assert halted.ended() == "stopped"
+
+
+def test_a_stop_between_two_wells_writes_the_well_whose_every_field_is_on_it(
+    tmp_path: Path,
+) -> None:
+    # The scan saves its checkpoint at the end of each well, so a STOP after the last field
+    # of B2 and before the first of B3 leaves B2 done: the resume does not scan it again, and
+    # no later frame would ever finish it here.
+    mosaics, plan = _builder(tmp_path)
+    _feed(mosaics, plan, ("B2",))
+    assert mosaics.finish("failed", _doc(tmp_path)) == ()
+    assert [m.well for m in RunDocument.load(_doc(tmp_path)).mosaics] == ["B2"]
+    # A frame of a well that had none, after the end: it opens nothing that is never written.
+    mosaics.put(_shown(plan, "B3_0000"))
+    assert (mosaics.wells(), mosaics.dropped) == (("B2",), 1)
+
+
+def test_a_well_whose_frames_named_no_file_is_written_beside_the_run_document(
+    tmp_path: Path,
+) -> None:
+    mosaics, plan = _builder(tmp_path)
+    mosaics.put(_shown(plan, "B2_0000", file=""))
+    assert mosaics.finish("done", _doc(tmp_path)) == ()
+    (record,) = RunDocument.load(_doc(tmp_path)).mosaics
+    assert record.file == "mosaic/B2.png"
+    assert (tmp_path / "mosaic" / "B2.png").is_file()
+    assert record.fields[0].file == ""
+    assert record.missing == ("B2_0001", "B2_0002", "B2_0003")
+
+
+def test_a_png_that_cannot_be_written_is_a_sentence_without_a_path_and_the_others_are_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mosaics, plan = _builder(tmp_path)
+    _feed(mosaics, plan, ("B2", "B3"))
+    real = well_mosaic_mod.write_atomically
+
+    def refuse_b2(path: Path, data: bytes, **kwargs: Any) -> None:
+        if path.name == "B2.png":
+            raise AtomicWriteError(PermissionError(13, "Permission denied", str(path)))
+        real(path, data, **kwargs)
+
+    monkeypatch.setattr(well_mosaic_mod, "write_atomically", refuse_b2)
+    sentences = mosaics.finish("done", _doc(tmp_path))
+
+    assert sentences == ("the mosaic of B2 was not written: Permission denied",)
+    # No path of this PC in what is said (FM-50), and the other well is written and recorded.
+    assert str(tmp_path) not in sentences[0]
+    assert [m.well for m in RunDocument.load(_doc(tmp_path)).mosaics] == ["B3"]
+    assert (tmp_path / "scan" / TOKEN / "mosaic" / "B3.png").is_file()
+    assert mosaics.ended() == "done"
+
+
+def test_a_record_that_cannot_be_written_is_a_sentence_and_the_scan_is_not_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mosaics, plan = _builder(tmp_path)
+    _feed(mosaics, plan, ("B2",))
+
+    def refuse(path: Path, record: WellMosaicRecord) -> RunDocument:
+        raise RunDocumentError(path, f"could not be replaced; kept as {tmp_path}/x.tmp")
+
+    monkeypatch.setattr(well_mosaic_mod, "write_mosaic", refuse)
+    (sentence,) = mosaics.finish("done", _doc(tmp_path))
+    assert sentence == (
+        "the mosaic of B2 was written but not recorded in the run document: "
+        "could not be replaced; kept as <run folder>/x.tmp"
+    )
+
+
+def test_seed_and_from_records_give_the_recorded_wells_back(tmp_path: Path) -> None:
+    plan = _plan()
+    first, _ = _builder(tmp_path, plan)
+    _feed(first, plan, ("B2",), skip=("B2_0002",))
+    first.put(_shown(plan, "B3_0000"))
+    assert first.finish("stopped", _doc(tmp_path)) == ()
+    records = RunDocument.load(_doc(tmp_path)).mosaics
+    assert [m.well for m in records] == ["B2"]
+    assert records[0].missing == ("B2_0002",)
+    before = first.picture("B2")
+    assert before is not None
+
+    # A service restarted after the map: no plan, no frame to come, the wells as recorded.
+    restored = WellMosaics.from_records(tmp_path, records)
+    assert (restored.wells(), restored.imaging(), restored.ended()) == (
+        ("B2",),
+        None,
+        "done",
+    )
+    assert restored.run_id != first.run_id
+    picture = restored.picture("B2")
+    assert picture is not None
+    np.testing.assert_array_equal(picture.grey, before.grey)
+    assert not picture.grey.flags.writeable
+    assert (picture.placed, picture.planned, picture.imaging) == (3, 4, False)
+    # Without its plan it knows one field is missing and not where.
+    assert picture.missing == ()
+    assert picture.canvas == before.canvas
+    middle = plan.fields[1]
+    found = restored.field_at("B2", middle.x_um, middle.y_um)
+    assert found is not None
+    assert found.name == "B2_0001"
+    restored.put(_shown(plan, "B2_0002"))  # nothing is built on a restored one
+    assert restored.dropped == 1
+
+    # The resume: its builder is seeded with B2 and images B3 again from its first field.
+    resumed = WellMosaics(tmp_path, plan, max_px=400)
+    resumed.seed(records)
+    assert (resumed.wells(), resumed.imaging()) == (("B2",), None)
+    seeded = resumed.picture("B2")
+    assert seeded is not None
+    assert [f.name for f in seeded.missing] == ["B2_0002"]  # the plan knows where
+    _feed(resumed, plan, ("B3",))
+    resumed.put(_shown(plan, "B2_0003"))  # a finished well's: dropped
+    assert resumed.dropped == 1
+    assert resumed.wells() == ("B2", "B3")
+    assert resumed.imaging() == "B3"
+    assert resumed.finish("done", _doc(tmp_path)) == ()
+    # B2 is not written again; B3 is, and replaces the stopped run's record of nothing.
+    assert [m.well for m in RunDocument.load(_doc(tmp_path)).mosaics] == ["B2", "B3"]
+
+
+def test_a_recorded_png_that_is_missing_or_not_its_records_size_is_left_out_and_said(
+    tmp_path: Path,
+) -> None:
+    plan = _plan()
+    first, _ = _builder(tmp_path, plan)
+    _feed(first, plan, ("B2", "B3"))
+    first.finish("done", _doc(tmp_path))
+    records = RunDocument.load(_doc(tmp_path)).mosaics
+    (tmp_path / records[0].file).unlink()
+    Image.fromarray(np.zeros((5, 7), dtype=np.uint8)).save(tmp_path / records[1].file)
+
+    resumed = WellMosaics(tmp_path, plan, max_px=400)
+    resumed.seed(records)
+    assert resumed.wells() == ()
+    _feed(resumed, plan, ("B3",))
+    sentences = resumed.finish("done", _doc(tmp_path))
+    assert sentences[0] == (
+        "the recorded mosaic of B2 could not be read back: No such file or directory"
+    )
+    assert sentences[1] == (
+        "the recorded mosaic of B3 could not be read back: it is 7 x 5 pixels and "
+        "the record says "
+        f"{records[1].width_px} x {records[1].height_px}"
+    )
+    assert str(tmp_path) not in " ".join(sentences)
+
+
+def test_a_record_with_a_path_that_leaves_the_run_folder_is_not_read(
+    tmp_path: Path,
+) -> None:
+    plan = _plan()
+    first, _ = _builder(tmp_path, plan)
+    _feed(first, plan, ("B2",))
+    first.finish("done", _doc(tmp_path))
+    (record,) = RunDocument.load(_doc(tmp_path)).mosaics
+    outside = record.model_copy(update={"file": "../secret.png"})
+    restored = WellMosaics.from_records(tmp_path, [outside])
+    assert restored.wells() == ()
+
+
+def test_the_picture_of_a_well_imaged_is_stretched_from_a_copy_outside_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mosaics, plan = _builder(tmp_path)
+    mosaics.put(_shown(plan, "B2_0000"))
+    held: list[bool] = []
+    real = well_mosaic_mod.stretch_to_uint8
+
+    def stretch(pixels: Any) -> Any:
+        held.append(mosaics._lock.locked())
+        return real(pixels)
+
+    monkeypatch.setattr(well_mosaic_mod, "stretch_to_uint8", stretch)
+    before = mosaics.picture("B2")
+    assert before is not None
+    mosaics.put(_shown(plan, "B2_0001", value=60000))
+    assert held == [False]  # the scan's thread is never held for the stretch
+    # The picture taken is a copy: the frame placed afterwards is not in it.
+    after = mosaics.picture("B2")
+    assert after is not None
+    assert not np.array_equal(before.grey, after.grey)
+    assert isinstance(before, WellPicture)
+
+
+def test_each_builder_has_its_own_run_id(tmp_path: Path) -> None:
+    plan = _plan()
+    ids = {WellMosaics(tmp_path, plan).run_id for _ in range(3)}
+    assert len(ids) == 3
+    assert MosaicField(name="a", x_um=0.0, y_um=0.0, file="").name == "a"
