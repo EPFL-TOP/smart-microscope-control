@@ -46,6 +46,7 @@ from smc.ui import tool_page
 from smc.ui.controller import ImagedFrame, MapPose, PlanLayer, PlatePage, RecipeLine
 from smc.ui.frames import Frame
 from smc.ui.guide import RUN_THE_RECIPE, SCAN_HALTED
+from smc.ui.plate_map import WHOLE_PLATE_LABEL
 from smc.ui.plate_page import PlatePageView, plate_drawing
 from smc.ui.tool import (
     BENCH_LINK,
@@ -63,11 +64,17 @@ from smc.ui.tool_page import (
     DONE_DRY_RUN,
     DONE_FALLBACK,
     FOCUS_HINT,
+    FRAME_BELOW_PX,
+    FRAME_MIN_PX,
     GOING_NO_FRAME,
+    LEFT_ABOVE_MAPS_PX,
     NO_FRAME_YET,
     NO_WELLS_YET,
+    PLATE_MAP_PX,
     PLATE_NOT_NAMED,
     QUESTION_CHANGED,
+    SHORT_WINDOW_PX,
+    WELL_MAP_PX,
     ToolView,
 )
 
@@ -247,14 +254,22 @@ def visible_screens(view: ToolView) -> list[str]:
 
 
 def halves(view: ToolView) -> bool:
-    """Whether the page is two halves: the image on the right, the two maps on the left (D13)."""
-    shown = (
-        view.right.visible,
-        view.plate_map.panel().visible,
-        view.well_map.panel().visible,
-    )
+    """Whether the page is two halves: the image on the right, the two maps and their one button on the left (D13, D24)."""
+    shown = (view.right.visible, view.maps.visible)
     assert len(set(shown)) == 1, shown
     return shown[0]
+
+
+def seen_buttons(view: ToolView, label: str) -> int:
+    """How many buttons labelled ``label`` the operator sees: those with no hidden ancestor, as a browser draws them."""
+
+    def count(item: Any, hidden: bool) -> int:
+        hidden = hidden or not item.visible
+        if isinstance(item, pn.widgets.Button):
+            return 0 if hidden or item.label != label else 1
+        return sum(count(child, hidden) for child in getattr(item, "objects", ()))
+
+    return count(view.layout, False)
 
 
 # --- the screens ------------------------------------------------------------------------
@@ -629,6 +644,11 @@ def test_a_dry_run_that_ended_after_the_map_says_what_the_recipe_says_and_offers
     # line, and the minutes of a run that stopped at the map are not the recipe's.
     assert view.done_line.object == DONE_DRY_RUN
     assert view.done_link.object == ""
+    # A finished screen: the real done screen's own button, which starts the next plate (#911).
+    assert view.done_screen.visible
+    assert view.new_plate_button.visible
+    assert view.new_plate_button.label == LABEL_NEW_PLATE
+    assert not view.button.visible
 
 
 def test_the_done_line_of_a_dry_run_is_the_recipes_sentence_without_its_step_prefix(
@@ -654,7 +674,43 @@ def test_the_done_line_of_a_dry_run_is_the_recipes_sentence_without_its_step_pre
     )
     view = shown(page)
 
-    assert view.done_line.object == "A dry run ends after it"
+    assert view.done_line.object == "A dry run ends after it."
+
+
+@pytest.mark.parametrize(
+    ("said", "shown_as"),
+    [
+        ("a dry run ends after it", "A dry run ends after it."),
+        ("a dry run ends after it.", "A dry run ends after it."),
+        ("it stopped!", "It stopped!"),
+        ("did it stop?", "Did it stop?"),
+    ],
+)
+def test_the_done_line_of_a_dry_run_ends_with_one_full_stop_and_never_two(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, said: str, shown_as: str
+) -> None:
+    # The recipe's lines have no final stop; a finished screen's sentence has one (#911).
+    connect(page)
+    for key in KEYS[: KEYS.index("map") + 1]:
+        stamp(page, "started", key)
+        stamp(page, "ended", key, how="done")
+    line = RecipeLine(
+        recipe="Plate to NIS",
+        step=7,
+        steps=14,
+        title="The focus map",
+        text=f"Step 7 of 14, The focus map: {said}",
+        asking=False,
+    )
+    status = page.status()
+    monkeypatch.setattr(
+        page,
+        "status",
+        lambda: dataclasses.replace(status, dry_run=True, recipe=line),
+    )
+    view = shown(page)
+
+    assert view.done_line.object == shown_as
 
 
 def test_the_done_line_falls_back_when_no_timeline_adds_up(page: PlatePage) -> None:
@@ -1335,6 +1391,96 @@ def test_the_zoom_is_framed_again_only_when_the_well_changes(
     assert framed == ["B4"]
 
 
+def test_the_zoom_frames_the_well_of_the_last_field_the_scan_reported_whatever_the_stage_read_says(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #911: the stand's position is served from the last stored read during a scan, so it is one
+    # or two ticks old; at the first fields the zoom was still on a well the stage crossed.
+    connect(page)
+    page.choose_plate("96-well")
+    _placed(page, monkeypatch)
+    _with_plan(page, monkeypatch)
+    say = _scan_status(page, monkeypatch)
+    e7 = _centre(page, "E7")
+    # In transit, before the first field: the stage's well.
+    say(done=0, xy_um=e7)
+    view = shown(page)
+    assert view.well_map.framed_well == "E7"
+
+    # The first field reported (B2's), the read still on the well the stage crossed: the zoom
+    # is on the scan's well from the first field; the cross and its label are the stage's own.
+    say(done=1, xy_um=e7)
+    view.tick()
+    assert view.well_map.framed_well == "B2"
+    assert view.plate_map.framed_well is None
+    assert view.plate_map.stage_source.data["text"] == ["over E7"]
+
+    # The scan goes on to C2 (its first field is the seventh), the read late, in B2.
+    say(done=7, xy_um=_centre(page, "B2"))
+    view.tick()
+    assert view.well_map.framed_well == "C2"
+    assert view.plate_map.stage_source.data["text"] == ["over B2"]
+
+
+def test_the_zoom_follows_the_stage_in_a_dry_run_and_with_no_plan_drawn(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    page.choose_plate("96-well")
+    _placed(page, monkeypatch)
+    plan = _with_plan(page, monkeypatch)
+    say = _scan_status(page, monkeypatch)
+    b2, c2 = _centre(page, "B2"), _centre(page, "C2")
+    # A dry run takes no frame: its progress is not the field of a frame.
+    say(done=7, dry_run=True, xy_um=b2)
+    view = shown(page)
+    assert view.well_map.framed_well == "B2"
+
+    # The scan's fields are not drawn (past MAP_FIELDS_UP_TO, FM-140): the stage's well.
+    undrawn = dataclasses.replace(plan, fields=())
+    real_view = page.view
+    monkeypatch.setattr(
+        page, "view", lambda: dataclasses.replace(real_view(), plan=undrawn)
+    )
+    say(dry_run=False, done=7, xy_um=c2)
+    view.refresh()
+    view.tick()
+    assert view.well_map.framed_well == "C2"
+
+
+def test_the_zoom_is_framed_again_only_when_the_scans_well_changes_not_at_each_field(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    page.choose_plate("96-well")
+    _placed(page, monkeypatch)
+    _with_plan(page, monkeypatch)
+    say = _scan_status(page, monkeypatch)
+    say(done=1, xy_um=_centre(page, "B2"))
+    view = shown(page)
+    assert view.well_map.framed_well == "B2"
+    framed: list[str | None] = []
+    real = view.well_map.frame_well
+
+    def counted(well: str | None) -> None:
+        framed.append(well)
+        real(well)
+
+    monkeypatch.setattr(view.well_map, "frame_well", counted)
+
+    # Six fields in B2 with a stage read that wanders (a move between two fields): no frame.
+    for done, dx in zip(range(2, 7), (500.0, 0.0, -800.0, 300.0, 0.0), strict=True):
+        b2 = _centre(page, "B2")
+        say(done=done, xy_um=(b2[0] + dx, b2[1]))
+        view.tick()
+    assert framed == []
+
+    say(done=7, xy_um=_centre(page, "B2"))
+    view.tick()
+    view.tick()
+    assert framed == ["C2"]
+
+
 def test_the_focus_and_going_screens_are_two_halves_and_the_others_one_column(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1368,6 +1514,152 @@ def test_the_focus_and_going_screens_are_two_halves_and_the_others_one_column(
     assert view.state.screen == "ended"
     assert not halves(view)
     assert not view.controls.visible
+
+
+def test_whole_plate_is_drawn_once_on_the_focus_screen_and_on_no_screen_that_has_no_maps(
+    page: PlatePage,
+) -> None:
+    # #911: two maps side by side would draw the button twice. The count is of what a browser
+    # draws: a button under a hidden ancestor is not seen. The plate screen has the large map's
+    # own; the focus and going screens the tool's one, shared by their two maps; the ended and
+    # done screens none.
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "plate"
+    assert seen_buttons(view, WHOLE_PLATE_LABEL) == 1
+    assert view.big_map.whole_plate_button in view.layout.select(pn.widgets.Button)
+    # Two in the layout, each in one place only (FM-174): the large map's and the tool's.
+    buttons = view.layout.select(pn.widgets.Button)
+    assert [b.label for b in buttons].count(WHOLE_PLATE_LABEL) == 2
+    assert view.whole_plate_button in buttons
+    assert view.plate_map.whole_plate_button not in buttons
+    assert view.well_map.whole_plate_button not in buttons
+
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    update(view)
+    assert view.state.screen == "focus"
+    assert seen_buttons(view, WHOLE_PLATE_LABEL) == 1
+
+    stamp(page, "ended", "focus-map", how="stopped")
+    update(view)
+    assert view.state.screen == "ended"
+    assert seen_buttons(view, WHOLE_PLATE_LABEL) == 0
+
+    finish(page)
+    update(view)
+    assert view.state.screen == "done"
+    assert seen_buttons(view, WHOLE_PLATE_LABEL) == 0
+
+
+def test_whole_plate_is_drawn_once_on_the_going_screen(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    page.choose_plate("96-well")
+    say = _scan_status(page, monkeypatch)
+    say(done=2)
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "going"
+    assert halves(view)
+    assert seen_buttons(view, WHOLE_PLATE_LABEL) == 1
+
+
+def test_the_two_maps_are_side_by_side_under_the_one_whole_plate_button_below_the_words(
+    page: PlatePage,
+) -> None:
+    view = shown(page)
+    # Last in the left column, below the words and the screen's own rows (D24).
+    assert view.left.objects[-1] is view.maps
+    button, row = view.maps.objects
+    assert button is view.whole_plate_button
+    assert isinstance(row, pn.Row)
+    assert row.objects == [view.plate_map.panel(), view.well_map.panel()]
+    # Side by side, each half the left half's width: the sizing modes that make it so.
+    assert row.sizing_mode == view.maps.sizing_mode == "stretch_width"
+    # Neither map draws a button of its own.
+    assert view.plate_map.whole_plate_button not in row.select(pn.widgets.Button)
+    assert view.well_map.whole_plate_button not in row.select(pn.widgets.Button)
+    # Hidden with the right half, which is what the screens without maps do.
+    assert not view.maps.visible
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    update(view)
+    assert view.maps.visible
+    assert view.maps.visible == view.right.visible
+
+
+def test_the_sizes_of_the_focus_and_going_screens_fit_the_stands_620_px_window() -> (
+    None
+):
+    # #911: the two maps and every button were 15 px under an 800 px window and 195 px under the
+    # stand's 620 px one. The sum of the left column's heights, and the image's box, against the
+    # window's: a size that grows past it fails here, before a photograph says it.
+    # `LEFT_ABOVE_MAPS_PX` is a measured number, not one derived from the layout: this keeps
+    # the constants honest with one another, and `/ui-check`'s `on screen:` lines keep them
+    # honest with the page.
+    assert LEFT_ABOVE_MAPS_PX + max(PLATE_MAP_PX, WELL_MAP_PX) <= SHORT_WINDOW_PX
+    assert FRAME_BELOW_PX + FRAME_MIN_PX <= SHORT_WINDOW_PX
+    # What the header row, the image's bar and the Z row take, measured on the page (§30.9
+    # D28): the box may not be given more of the window than there is.
+    assert FRAME_BELOW_PX >= 128
+
+
+def test_the_maps_and_the_images_box_are_sized_by_the_constants_the_test_above_pins(
+    page: PlatePage,
+) -> None:
+    view = shown(page)
+    assert view.plate_map.figure.height == PLATE_MAP_PX
+    assert view.well_map.figure.height == WELL_MAP_PX
+    stylesheet = "".join(str(s) for s in view.image_view.panel().stylesheets)
+    assert f"height: calc(100vh - {FRAME_BELOW_PX}px) !important" in stylesheet
+    assert f"min-height: {FRAME_MIN_PX}px" in stylesheet
+
+
+def test_whole_plate_frames_the_zoom_and_the_whole_plate_on_the_whole_plate_and_the_zoom_stays_there(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    page.choose_plate("96-well")
+    _placed(page, monkeypatch)
+    say = _scan_status(page, monkeypatch)
+    b3 = _centre(page, "B3")
+    say(xy_um=b3)
+    view = shown(page)
+    assert view.well_map.framed_well == "B3"
+    # The operator zoomed the whole plate's map by hand: the button undoes it too.
+    view.plate_map.frame_well("B3")
+    assert view.plate_map.framed_well == "B3"
+
+    view.whole_plate_button.clicks += 1
+
+    assert view.well_map.framed_well is None
+    assert view.plate_map.framed_well is None
+    # The stage stays over the well: nothing frames the zoom again at the ticks, so the
+    # whole plate stays until the stage changes wells.
+    view.tick()
+    view.tick()
+    assert view.well_map.framed_well is None
+    say(xy_um=_centre(page, "B4"))
+    view.tick()
+    assert view.well_map.framed_well == "B4"
+
+
+def test_a_press_of_whole_plate_on_a_screen_that_shows_no_map_frames_nothing(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A stale tab (FM-169): the handler reads the state again on the server.
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "plate"
+    framed: list[str | None] = []
+    for plate_map in (view.plate_map, view.well_map):
+        monkeypatch.setattr(plate_map, "frame_well", framed.append)
+
+    view.whole_plate_button.clicks += 1
+
+    assert framed == []
 
 
 def test_the_focus_line_says_how_to_see_single_pixels_on_the_focus_screen_only(
@@ -1841,9 +2133,9 @@ def test_every_handler_the_tool_registers_is_guarded(page: PlatePage) -> None:
     ]
 
     # STOP, the image's STOP, Resume, the one button, Start a new plate, Live, End Live, the
-    # four Z steps, Lock, Clear, the plate list and the tap: a handler lost from the walk (a
-    # container, a screen) goes under it.
-    assert len(ours) == 15
+    # four Z steps, Lock, Clear, the plate list, Whole plate and the tap: a handler lost from the
+    # walk (a container, a screen) goes under it.
+    assert len(ours) == 16
     assert [
         getattr(fn, "__qualname__", repr(fn))
         for fn in ours

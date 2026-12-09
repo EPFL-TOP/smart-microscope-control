@@ -136,6 +136,7 @@ class PlateMap:
         tools_visible: bool = True,
         axes_visible: bool = True,
         name: str = MAP_FIGURE_NAME,
+        whole_plate: bool = True,
     ) -> None:
         """Build the models, with nothing drawn and nothing on a server.
 
@@ -156,7 +157,13 @@ class PlateMap:
             name: The figure's name, by which a browser script finds it. The bench's map
                 keeps ``MAP_FIGURE_NAME``; the tool's three maps take their own, so that
                 ``/ui-check`` finds the one it taps (§30.8 D22).
+            whole_plate: Whether ``panel()`` draws the *Whole plate* button above the figure.
+                The tool's focus and going screens put two maps side by side and draw one
+                button of their own for both (m5 §30.9 D23, #911): two maps would draw it
+                twice. The bench and a notebook keep one on each map. The button's own
+                handler is kept either way.
         """
+        self._whole_plate = whole_plate
         self._drawing: PlateDrawing | None = None
         # The last drawing's flips: a scan's progress redraws the green layer alone, and a
         # cross's label is aligned from the screen's side, so both read them from here.
@@ -677,11 +684,13 @@ class PlateMap:
         Built once. A second call returns the same object and **ignores its arguments**: a
         Panel object belongs to one place in one layout, and a figure that left the model
         tree has its view destroyed (FM-174). ``get_root()`` works with no server, as a
-        notebook's cell calls it.
+        notebook's cell calls it. A map made with ``whole_plate=False`` has no *Whole plate*
+        in its root, and no row at all when ``toolbar`` is empty too.
         """
         if self._root is None:
+            top = [*toolbar, *([self.whole_plate_button] if self._whole_plate else [])]
             self._root = pn.Column(
-                pn.Row(*toolbar, self.whole_plate_button),
+                *([pn.Row(*top)] if top else []),
                 *above,
                 pn.pane.Bokeh(self.figure, sizing_mode="stretch_width"),
                 sizing_mode="stretch_width",

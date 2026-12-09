@@ -604,6 +604,31 @@ def test_panel_is_built_once_and_get_root_needs_no_document() -> None:
     assert root.get_root() is not None
 
 
+def test_a_map_made_without_its_whole_plate_button_has_none_in_its_root_and_keeps_the_handler() -> (
+    None
+):
+    # The tool's two maps side by side share one *Whole plate* of the tool's own (§30.9 D23):
+    # two maps would draw two. The bench's and a notebook's map keep theirs.
+    bare = PlateMap(height_px=300, whole_plate=False)
+    root = bare.panel()
+    assert bare.whole_plate_button not in root.select(pn.widgets.Button)
+    assert [o for o in root.objects if isinstance(o, pn.pane.Bokeh)]
+    # No toolbar and no button: no row above the figure at all.
+    assert not [o for o in root.objects if isinstance(o, pn.Row)]
+    # The button still exists and its handler is kept: the tool's own button calls it.
+    bare.draw(_drawing())
+    bare.whole_plate_button.clicks += 1
+    assert _frame(bare) == plate_frame(_drawing())
+    assert _ask(bare) > 0
+
+    kept = PlateMap(height_px=300)
+    assert kept.whole_plate_button in kept.panel().select(pn.widgets.Button)
+    extra = pn.widgets.Button(label="extra")
+    with_bar = PlateMap(height_px=300, whole_plate=False)
+    bar = with_bar.panel(toolbar=[extra]).objects[0]
+    assert list(bar.objects) == [extra]
+
+
 _SRC = Path(__file__).resolve().parents[2] / "src" / "smc" / "ui" / "plate_map.py"
 
 

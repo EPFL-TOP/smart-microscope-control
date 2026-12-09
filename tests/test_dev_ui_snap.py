@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -410,29 +411,31 @@ def test_the_tools_server_is_served_without_dry_run_on_the_guarded_profile(
     assert "--dry-run" in snap.server_command("py", profile, Path("/r.json"), 1)
 
 
-def test_the_tool_states_are_the_seven_in_the_order_of_their_servers(snap) -> None:
+def test_the_tool_states_are_the_eight_in_the_order_of_their_servers(snap) -> None:
     # m5 §30.8 D22 (#888): the two scan states, on a server that is not in dry run; §30.2 D11
     # (#859): the five of the dry-run server, `tool-closed-short` second (the stand is open after
-    # the next state's Connect).
+    # the next state's Connect); §30.9 D27 (#911): `tool-focus-short` after `tool-focus`.
     assert snap.TOOL_SCAN_STATES == ("tool-focus-enlarged", "tool-going-scan")
     assert snap.TOOL_DRY_STATES == (
         "tool-closed",
         "tool-closed-short",
         "tool-wells",
         "tool-focus",
+        "tool-focus-short",
         "tool-dry-end",
     )
     assert (*snap.TOOL_SCAN_STATES, *snap.TOOL_DRY_STATES) == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-7:] == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-8] == "stand-failed-620"
-    assert len(snap.STATE_NAMES) == 24
-    assert snap.TOOL_SHORT_STATES == ("tool-closed-short",)
+    assert snap.STATE_NAMES[-8:] == snap.TOOL_STATES
+    assert snap.STATE_NAMES[-9] == "stand-failed-620"
+    assert len(snap.STATE_NAMES) == 25
+    assert snap.TOOL_SHORT_STATES == ("tool-closed-short", "tool-focus-short")
     assert snap.TOOL_CLOSED_STATES == ("tool-closed", "tool-closed-short")
     # A state goes on from the one it names; the closed ones and `tool-wells` start from the
     # page as it opens, so a failure of `tool-closed-short` blocks nothing.
     assert snap.TOOL_NEEDS == {
         "tool-going-scan": "tool-focus-enlarged",
         "tool-focus": "tool-wells",
+        "tool-focus-short": "tool-focus",
         "tool-dry-end": "tool-focus",
     }
 
@@ -441,20 +444,21 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
     snap,
 ) -> None:
     sample = snap.plan_states("demo-sample", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in sample[-7:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in sample[-8:]] == [
         (name, True, None) for name in snap.TOOL_STATES
     ]
     # The plain demo has no sample to register the plate from, and its profile names no
     # `[recipe]` objectives (measured in a dry run: the recipe's first step fails): the two
     # closed screens need neither, the three that go on from Connect are named, never skipped.
     demo = snap.plan_states("demo", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in demo[-7:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in demo[-8:]] == [
         ("tool-focus-enlarged", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-going-scan", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-closed", True, None),
         ("tool-closed-short", True, None),
         ("tool-wells", False, snap.NO_RECIPE_OBJECTIVES),
         ("tool-focus", False, snap.NO_RECIPE_OBJECTIVES),
+        ("tool-focus-short", False, snap.NO_RECIPE_OBJECTIVES),
         ("tool-dry-end", False, snap.NO_RECIPE_OBJECTIVES),
     ]
     assert "[recipe] objectives" in snap.NO_RECIPE_OBJECTIVES
@@ -465,13 +469,14 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
     )
     skipped = snap.plan_states("demo-sample", results=False)
     for plans in (failed, skipped):
-        assert [p.reachable for p in plans[-7:]] == [True] * 7
+        assert [p.reachable for p in plans[-8:]] == [True] * 8
     skipped_demo = snap.plan_states("demo", results=False)
-    assert [p.reachable for p in skipped_demo[-7:]] == [
+    assert [p.reachable for p in skipped_demo[-8:]] == [
         False,
         False,
         True,
         True,
+        False,
         False,
         False,
         False,
@@ -504,6 +509,7 @@ def test_the_tools_names_are_the_pages_own(snap) -> None:
     assert snap.TOOL_PLATE_ON == tool.LABEL_PLATE_ON
     assert snap.TOOL_FOCUSED == tool.LABEL_FOCUSED
     assert snap.TOOL_TRY_AGAIN == tool.LABEL_TRY_AGAIN
+    assert snap.TOOL_NEW_PLATE == tool.LABEL_NEW_PLATE
     assert snap.TOOL_BUTTON_LABELS == (
         tool.LABEL_CONNECT,
         tool.LABEL_PLATE_ON,
@@ -697,13 +703,15 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         # the bench's, since its failed record replaces the calibration `stand-620` seeded.
         "stand-failed-620",
         # The operator's tool (m5 §30.8 D22, #888): on a server of their own, after the bench's,
-        # then its five states of m5 §30.2 D11 (#859) on a third, in dry run.
+        # then its five states of m5 §30.2 D11 (#859) on a third, in dry run, and the focus
+        # screen at the stand's height after `tool-focus` (m5 §30.9 D27, #911).
         "tool-focus-enlarged",
         "tool-going-scan",
         "tool-closed",
         "tool-closed-short",
         "tool-wells",
         "tool-focus",
+        "tool-focus-short",
         "tool-dry-end",
     ]
     assert list(snap.STATE_NAMES) == names
@@ -742,8 +750,8 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     # The tool's two scan states register the plate through the recipe: `demo-sample` only. Its
     # five dry-run states (#859): the two closed screens need no recipe, so both stands reach
     # them; the three that go on from Connect need a recipe's objectives, `demo-sample` only.
-    failed_seed = [True] * 8
-    failed_seed_demo = [True, False, False, True, True, False, False, False]
+    failed_seed = [True] * 9
+    failed_seed_demo = [True, False, False, True, True, False, False, False, False]
 
     full = snap.plan_states("demo-sample", results=True)
     assert [p.name for p in full] == names
@@ -782,7 +790,7 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         *failed_seed,
     ]
     assert {p.reason for p in skipped[5:10]} == {"skipped by --no-results"}
-    assert [p.reason for p in skipped[12:]] == [None] * 12
+    assert [p.reason for p in skipped[12:]] == [None] * 13
 
     failed = snap.plan_states(
         "demo-sample", results=True, chain_failure="cells exited 1: no detector"
@@ -1162,6 +1170,148 @@ def test_a_missing_playwright_says_to_install_the_dev_extra(
     assert 'pip install -e ".[dev]"' in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        (
+            "[Bokeh] could not set initial ranges for figure p1234",
+            "[Bokeh] could not set initial ranges for figure pN",
+        ),
+        ("Slow 1.5 s over 40 frames\n    at foo.js:3", "Slow N s over N frames"),
+        (
+            "\n\n  first line that says something 7  \nsecond",
+            "first line that says something N",
+        ),
+        ("", ""),
+    ],
+)
+def test_a_browser_warning_is_a_kind_by_its_first_line_with_its_numbers_folded(
+    snap, text: str, kind: str
+) -> None:
+    assert snap.warning_kind(text) == kind
+
+
+def test_two_warnings_of_one_kind_on_two_ids_are_one_kind_and_a_long_one_is_cut(
+    snap,
+) -> None:
+    assert snap.warning_kind("could not set ranges on p101") == snap.warning_kind(
+        "could not set ranges on p202"
+    )
+    long = "a" * 400
+    cut = snap.warning_kind(long)
+    assert len(cut) == snap.WARNING_KIND_CHARS
+    assert cut.endswith("...")
+    # A line of exactly the bound is kept whole.
+    exact = "b" * snap.WARNING_KIND_CHARS
+    assert snap.warning_kind(exact) == exact
+
+
+def _console_page(messages: list[tuple[str, str]]) -> MagicMock:
+    """A fake page whose first navigation emits ``messages`` to the console handler the driver registered."""
+    page = _fake_page()
+
+    def goto(url: str) -> None:
+        handler = next(
+            c.args[1] for c in page.on.call_args_list if c.args[0] == "console"
+        )
+        for kind, text in messages:
+            handler(SimpleNamespace(type=kind, text=text))
+
+    page.goto.side_effect = goto
+    return page
+
+
+_CONSOLE = [
+    ("warning", "[Bokeh] could not set initial ranges for figure p101"),
+    ("warning", "[Bokeh] could not set initial ranges for figure p202"),
+    ("warning", "something else 3 times"),
+    ("error", "boom\n    at x.js:1"),
+    ("log", "not a warning"),
+]
+
+
+def test_the_benchs_browser_warnings_are_counted_by_kind_and_errors_stay_errors(
+    snap, tmp_path
+) -> None:
+    _, errors, warnings = _drive(
+        snap, tmp_path, _console_page(_CONSOLE), lambda steps: None
+    )
+    assert warnings == Counter(
+        {
+            "[Bokeh] could not set initial ranges for figure pN": 2,
+            "something else N times": 1,
+        }
+    )
+    assert errors == ["console: boom"]
+
+
+def test_the_tools_browser_warnings_are_counted_by_kind_too(snap, tmp_path) -> None:
+    context = MagicMock()
+    context.new_page.return_value = _console_page(_CONSOLE)
+    _, errors, warnings = snap.drive_tool(
+        SimpleNamespace(Error=_FakeError),
+        context,
+        port=1,
+        plans=[],
+        stand=_fake_stand(),
+        out=tmp_path,
+    )
+    assert sum(warnings.values()) == 3
+    assert warnings["[Bokeh] could not set initial ranges for figure pN"] == 2
+    assert errors == ["console: boom"]
+
+
+@pytest.mark.parametrize(
+    ("kinds", "left_out"),
+    [(8, []), (9, ["  and 1 other kinds"]), (3, [])],
+)
+def test_the_summary_says_how_many_kinds_it_leaves_out_at_the_boundary_and_never_hides_one(
+    snap, kinds: int, left_out: list[str]
+) -> None:
+    warnings = Counter({f"kind {i}": 50 - i for i in range(kinds)})
+    text = snap.format_summary(
+        [],
+        server="s",
+        server_errors=[],
+        browser_errors=[],
+        browser_warnings=warnings,
+    )
+    lines = text.splitlines()
+    start = lines.index(f"browser warnings: {sum(warnings.values())}")
+    shown = min(kinds, 8)
+    assert lines[start + 1 : start + 1 + shown] == [
+        f"  {50 - i} x kind {i}" for i in range(shown)
+    ]
+    assert lines[start + 1 + shown :] == left_out
+
+
+def test_the_summary_names_the_most_frequent_kinds_with_their_counts_and_counts_the_rest(
+    snap,
+) -> None:
+    kinds = Counter({f"kind {i}": 100 - i for i in range(10)})
+    text = snap.format_summary(
+        [],
+        server="stopped by SIGINT, exit 0",
+        server_errors=[],
+        browser_errors=[],
+        browser_warnings=kinds,
+    )
+    lines = text.splitlines()
+    start = lines.index(f"browser warnings: {sum(kinds.values())}")
+    # The eight most frequent, most frequent first, then how many kinds are left out; the
+    # total counts them all (a filter that hid a kind would hide a real warning, FM-308).
+    assert lines[start + 1 : start + 10] == [
+        *[f"  {100 - i} x kind {i}" for i in range(8)],
+        "  and 2 other kinds",
+    ]
+    clean = snap.format_summary(
+        [], server="s", server_errors=[], browser_errors=[], browser_warnings=Counter()
+    )
+    assert clean.endswith("browser warnings: 0\n")
+    default = snap.format_summary([], server="s", server_errors=[], browser_errors=[])
+    assert default == clean
+
+
 def test_the_summary_has_one_block_per_state_and_names_what_it_could_not_read(
     snap,
 ) -> None:
@@ -1182,7 +1332,7 @@ def test_the_summary_has_one_block_per_state_and_names_what_it_could_not_read(
         server="stopped by SIGINT, exit 0 in 0.1 s",
         server_errors=["ERROR a", "Traceback (most recent call last):", "x", "y"],
         browser_errors=[],
-        browser_warnings=3,
+        browser_warnings=Counter({"Bokeh: could not set initial ranges N": 3}),
     )
     assert [line for line in text.splitlines() if line.startswith("== ")] == [
         "== empty ==",
@@ -1206,7 +1356,7 @@ def test_the_summary_has_one_block_per_state_and_names_what_it_could_not_read(
     )
     assert "  y" not in text  # the first three lines only
     assert "browser errors: 0" in text
-    assert "browser warnings: 3" in text
+    assert "browser warnings: 3\n  3 x Bokeh: could not set initial ranges N\n" in text
     assert text.endswith("\n")
 
 
@@ -1364,7 +1514,7 @@ def test_a_failed_chain_names_the_states_that_needed_it(snap, tmp_path) -> None:
     assert records[8].reason == "needs the chain: cells exited 1: x"
     assert records[9].reason == "needs the chain: cells exited 1: x"
     assert records[13].reason == "cells exited 1: x"
-    assert (errors, warnings) == ([], 0)
+    assert (errors, warnings) == ([], Counter())
 
 
 def test_a_state_whose_control_times_out_is_named_and_the_next_state_runs(
@@ -2632,14 +2782,14 @@ def test_the_stand_knows_whether_its_camera_images_a_sample(
 ) -> None:
     seen: dict[str, bool] = {}
 
-    def drive(pw, context, **kw: Any) -> tuple[list, list, int]:
+    def drive(pw, context, **kw: Any) -> tuple[list, list, Counter]:
         seen[kw["stand_name"]] = kw["stand"].images_sample
-        return [], [], 0
+        return [], [], Counter()
 
     monkeypatch.setattr(snap, "drive", drive)
     # The tool's walks are not this test's: the plain demo serves the dry-run server for the
     # two closed screens (no seed), which no page here could be driven on.
-    monkeypatch.setattr(snap, "drive_tool", lambda *a, **kw: ([], [], 0))
+    monkeypatch.setattr(snap, "drive_tool", lambda *a, **kw: ([], [], Counter()))
     monkeypatch.setattr(snap, "free_port", lambda: 1)
     monkeypatch.setattr(snap, "wait_for_serving", lambda server, log: None)
     monkeypatch.setattr(snap.subprocess, "Popen", lambda *a, **kw: MagicMock())
@@ -2670,13 +2820,13 @@ def test_the_check_serves_and_runs_its_chain_with_a_store_in_its_work_folder(
     served: list[dict[str, str]] = []
     handed: list[dict[str, str]] = []
 
-    def drive(pw, context, **kw: Any) -> tuple[list, list, int]:
+    def drive(pw, context, **kw: Any) -> tuple[list, list, Counter]:
         handed.append(dict(kw["stand"].env))
-        return [], [], 0
+        return [], [], Counter()
 
-    def drive_tool(pw, context, **kw: Any) -> tuple[list, list, int]:
+    def drive_tool(pw, context, **kw: Any) -> tuple[list, list, Counter]:
         handed.append(dict(kw["stand"].env))
-        return [], [], 0
+        return [], [], Counter()
 
     commands: list[list[str]] = []
     logs: list[str] = []
@@ -2785,15 +2935,15 @@ def _serve_all(
         commands.append(command)
         return child
 
-    def drive(pw, context, **kw: Any) -> tuple[list, list, int]:
-        return [snap.StateRecord("empty", True, None)], [], 1
+    def drive(pw, context, **kw: Any) -> tuple[list, list, Counter]:
+        return [snap.StateRecord("empty", True, None)], [], Counter(bench=1)
 
-    def drive_tool(pw, context, **kw: Any) -> tuple[list, list, int]:
+    def drive_tool(pw, context, **kw: Any) -> tuple[list, list, Counter]:
         dry = kw["stand"].run_doc.parent.name == "tool-dry"
         name, text, warnings = (
-            (snap.TOOL_DRY_SERVER_LOG, dry_log, 4)
+            (snap.TOOL_DRY_SERVER_LOG, dry_log, Counter(dry=4))
             if dry
-            else (snap.TOOL_SERVER_LOG, tool_log, 2)
+            else (snap.TOOL_SERVER_LOG, tool_log, Counter(scan=2))
         )
         (out / name).write_text(text, encoding="utf-8")
         records = [snap.StateRecord(p.name, p.reachable, p.reason) for p in kw["plans"]]
@@ -3015,6 +3165,7 @@ def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
                 ("tool-closed-short", False, "boom"),
                 ("tool-wells", True, None),
                 ("tool-focus", True, None),
+                ("tool-focus-short", True, None),
                 ("tool-dry-end", True, None),
             ],
         ),
@@ -3025,6 +3176,7 @@ def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
                 ("tool-closed-short", True, None),
                 ("tool-wells", False, "boom"),
                 ("tool-focus", False, "needs tool-wells"),
+                ("tool-focus-short", False, "needs tool-focus"),
                 ("tool-dry-end", False, "needs tool-focus"),
             ],
         ),
@@ -3035,7 +3187,20 @@ def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
                 ("tool-closed-short", True, None),
                 ("tool-wells", True, None),
                 ("tool-focus", False, "boom"),
+                ("tool-focus-short", False, "needs tool-focus"),
                 ("tool-dry-end", False, "needs tool-focus"),
+            ],
+        ),
+        # The focus screen at 620 px is a look: the end of the dry run goes on from `tool-focus`.
+        (
+            "tool-focus-short",
+            [
+                ("tool-closed", True, None),
+                ("tool-closed-short", True, None),
+                ("tool-wells", True, None),
+                ("tool-focus", True, None),
+                ("tool-focus-short", False, "boom"),
+                ("tool-dry-end", True, None),
             ],
         ),
     ],
@@ -3115,6 +3280,8 @@ class _ToolPage:
             f"wait:{name}@{kw.get('timeout'):g}"
         )
         button.first.is_visible.side_effect = lambda: name in self.shown
+        # A button the page does not draw is not in its accessibility tree: none is found.
+        button.count.side_effect = lambda: 1 if name in self.shown else 0
         button.first.is_enabled.side_effect = lambda: name not in self.disabled
         return button
 
@@ -3321,6 +3488,21 @@ def _parts_page() -> MagicMock:
     return page
 
 
+#: The focus screen's parts, in the order of the screen: the one *Whole plate* above the two
+#: maps and the image's *Enlarge* are in the window too (#911).
+FOCUS_PARTS = [
+    "STOP",
+    "In focus: go on",
+    "Whole plate button",
+    "Enlarge",
+    "whole plate",
+    "zoom",
+    "image",
+    "Z +1",
+    "Lock the autofocus",
+]
+
+
 def test_the_dry_run_states_name_the_parts_that_must_be_in_the_window_on_the_figures_drawn(
     snap,
 ) -> None:
@@ -3331,16 +3513,9 @@ def test_the_dry_run_states_name_the_parts_that_must_be_in_the_window_on_the_fig
         "tool-closed": ["STOP", "Connect the stand", "map"],
         "tool-closed-short": ["STOP", "Connect the stand", "map"],
         "tool-wells": ["STOP", "The plate is on: go on", "map"],
-        "tool-focus": [
-            "STOP",
-            "In focus: go on",
-            "whole plate",
-            "zoom",
-            "image",
-            "Z +1",
-            "Lock the autofocus",
-        ],
-        "tool-dry-end": ["STOP", "done line"],
+        "tool-focus": FOCUS_PARTS,
+        "tool-focus-short": FOCUS_PARTS,
+        "tool-dry-end": ["STOP", "done line", "Start a new plate"],
     }
     # The page holds the plate screen's big map hidden on the focus screen: the figures that
     # count are the drawn ones, in the order of the screen (measured: four, three visible).
@@ -3375,6 +3550,16 @@ def test_the_dry_run_states_name_the_parts_that_must_be_in_the_window_on_the_fig
     # Buttons by their role and exact name, so that *Whole plate* is never one of them.
     assert focus["Z +1"].name == "Z +1"
     assert focus["Z +1"].exact is True
+    # The one *Whole plate* and *Enlarge* are the page's own buttons, found by their exact names.
+    assert (focus["Whole plate button"].name, focus["Whole plate button"].exact) == (
+        "Whole plate",
+        True,
+    )
+    assert (focus["Enlarge"].name, focus["Enlarge"].exact) == ("Enlarge", True)
+    # The short state reads the same parts: it is the same screen at the stand's height.
+    assert [
+        (n, getattr(f, "selector", None)) for n, f in parts["tool-focus-short"]
+    ] == [(n, getattr(f, "selector", None)) for n, f in parts["tool-focus"]]
     done = by_name["tool-dry-end"]["done line"]
     assert (done.selector, done.which, done.has_text) == (
         "pre",
@@ -3395,7 +3580,16 @@ def test_the_scan_states_name_their_parts_as_before_the_dry_run_states(snap) -> 
     image = dict(enlarged)["image"]
     assert (image.selector, image.which) == (".bk-Figure", "last")
     going = snap._tool_parts(page, "tool-going-scan")
-    assert [name for name, _ in going] == ["STOP", "image"]
+    # The going screen's two maps, its one *Whole plate* and the image's *Enlarge* are read at
+    # the stand's height too (#911): the parts of the screen that went under the fold.
+    assert [name for name, _ in going] == [
+        "STOP",
+        "Whole plate button",
+        "Enlarge",
+        "whole plate",
+        "zoom",
+        "image",
+    ]
 
 
 def test_a_short_tool_state_shrinks_the_page_and_puts_the_runs_viewport_back_after_its_photograph(
@@ -3411,8 +3605,153 @@ def test_a_short_tool_state_shrinks_the_page_and_puts_the_runs_viewport_back_aft
     assert page.order == ["viewport:1280x620", "viewport:1280x800"]
 
 
+def test_the_focus_screen_at_620_is_the_same_screen_shrunk_and_the_runs_viewport_comes_back(
+    snap,
+) -> None:
+    # m5 §30.9 D27 (#911): the stand's height is a photograph of the focus screen too, with the
+    # Live that goes on, and the number of *Whole plate* buttons the screen draws is a fact.
+    page = _ToolPage(shown={snap.TOOL_FOCUSED, snap.WHOLE_PLATE_LABEL})
+    assert snap._act_tool_focus_short(page, _fake_stand()) is None
+    assert page.order == ["viewport:1280x620"]
+    readings = snap._after_tool_focus_short(page, _fake_stand())
+    assert readings == [
+        ("button", "In focus: go on (enabled)"),
+        ("Whole plate buttons", "1"),
+    ]
+    assert page.order == ["viewport:1280x620", "viewport:1280x800"]
+
+
+def test_a_screen_that_draws_no_whole_plate_or_two_says_the_count_not_a_guess(
+    snap,
+) -> None:
+    assert snap._whole_plate_drawn(_ToolPage(shown={snap.TOOL_FOCUSED})) == "0"
+    page = _ToolPage(shown={snap.WHOLE_PLATE_LABEL})
+    assert snap._whole_plate_drawn(page) == "1"
+    page.get_by_role = MagicMock(side_effect=_FakeError("closed"))  # type: ignore[method-assign]
+    assert snap._whole_plate_drawn(page) == "?"
+    # The tool's focus states, and only they, take the reading.
+    assert snap.TOOL_AFTER_ACTIONS["tool-focus"] is snap._after_tool_focus
+    assert snap.TOOL_AFTER_ACTIONS["tool-focus-short"] is snap._after_tool_focus_short
+
+
+def _going_page(snap) -> tuple[_ToolPage, list[str]]:
+    """A going screen with its scan note, one *Whole plate* and a STOP that records its click."""
+    page = _ToolPage(
+        shown={snap.WHOLE_PLATE_LABEL},
+        panes=[["strip", "scan: 12/72 B3_0011\nwaiting for the stage"]],
+    )
+    events: list[str] = []
+    by_role = page.get_by_role
+
+    def get_by_role(role: str, *, name: str, exact: bool = False) -> MagicMock:
+        button = by_role(role, name=name, exact=exact)
+        button.first.click.side_effect = lambda **kw: events.append(f"click:{name}")
+        return button
+
+    page.get_by_role = get_by_role  # type: ignore[method-assign]
+    page.set_viewport_size = lambda size: events.append(f"viewport:{size['height']}")  # type: ignore[method-assign]
+    return page, events
+
+
+def test_the_going_scan_reads_its_note_and_title_from_the_poll_and_rests_before_it_reads_the_zoom(
+    snap,
+) -> None:
+    # #911: the note and the zoom's reframing come from one tick of the server and the browser
+    # applies the reframing after it has drawn the note: the ranges are read after a rest.
+    order: list[str] = []
+    page = SimpleNamespace()
+    page.locator = lambda selector: SimpleNamespace(
+        all_inner_texts=lambda: ["strip", "scan: 12/72 B3_0011\nrunning"]
+    )
+
+    def evaluate(script: str, arg: list[Any]) -> dict[str, Any]:
+        if len(arg) == 1:
+            order.append("evaluate:image")
+            return {"title": "scan B3_0011: 512x512 uint16"}
+        order.append("evaluate:zoom")
+        return dict(MAP_PROBE)
+
+    page.evaluate = evaluate
+    page.wait_for_timeout = lambda ms: order.append(f"wait:{ms:g}")
+
+    readings = snap._act_tool_going_scan(page, _fake_stand())
+
+    assert order == [
+        "evaluate:image",
+        f"wait:{snap.TOOL_SHORT_SETTLE_MS:g}",
+        "evaluate:zoom",
+    ]
+    assert readings[:2] == [
+        ("note", "scan: 12/72 B3_0011 | running"),
+        ("image title", "scan B3_0011: 512x512 uint16"),
+    ]
+    assert readings[2][0] == "zoom map ranges"
+    assert readings[2][1].startswith("x -60000 to 60000")
+
+
+def test_the_going_screen_is_read_at_620_while_the_scan_goes_then_the_viewport_and_stop_come_back(
+    snap, monkeypatch
+) -> None:
+    # The scan lasts about seven seconds on the demo: two photographs of it cannot be taken, so
+    # the screen at the stand's height is read, part by part, while it goes (#911).
+    page, events = _going_page(snap)
+    monkeypatch.setattr(
+        snap,
+        "_part_lines",
+        lambda page, parts: [f"{name}: yes" for name, _ in parts],
+    )
+
+    readings = snap._after_tool_going_scan(page, _fake_stand())
+
+    assert readings[:2] == [
+        ("Whole plate buttons", "1"),
+        ("at 1280 x 620 the note", "scan: 12/72 B3_0011 | waiting for the stage"),
+    ]
+    assert readings[2:] == [
+        ("at 1280 x 620", f"{name}: yes")
+        for name in (
+            "STOP",
+            "Whole plate button",
+            "Enlarge",
+            "whole plate",
+            "zoom",
+            "image",
+        )
+    ]
+    # The reading is made at the short height; then the run's, then the STOP that ends the scan.
+    assert events == ["viewport:620", "viewport:800", "click:STOP"]
+    assert page.waits == [snap.TOOL_SHORT_SETTLE_MS, snap.SETTLE_MS]
+
+
+def test_the_going_screens_stop_is_pressed_and_the_viewport_put_back_when_a_reading_fails(
+    snap, monkeypatch
+) -> None:
+    page, events = _going_page(snap)
+
+    def fails(page: Any, parts: Any) -> list:
+        raise snap.ChainFailedError("the zoom was not found")
+
+    monkeypatch.setattr(snap, "_part_lines", fails)
+
+    with pytest.raises(snap.ChainFailedError, match="the zoom was not found"):
+        snap._after_tool_going_scan(page, _fake_stand())
+
+    assert events == ["viewport:620", "viewport:800", "click:STOP"]
+
+
+def test_a_scan_that_ended_before_the_short_reading_says_so_in_the_going_screens_facts(
+    snap, monkeypatch
+) -> None:
+    page, _ = _going_page(snap)
+    page.script = [["strip"]]
+    monkeypatch.setattr(snap, "_part_lines", lambda page, parts: [])
+    readings = snap._after_tool_going_scan(page, _fake_stand())
+    assert ("at 1280 x 620 the note", "none (the scan had ended)") in readings
+
+
+@pytest.mark.parametrize("state", ["tool-closed-short", "tool-focus-short"])
 def test_a_short_tool_state_that_fails_leaves_the_next_one_at_the_runs_height(
-    snap, monkeypatch, tmp_path
+    snap, monkeypatch, tmp_path, state: str
 ) -> None:
     page = _fake_page()
 
@@ -3420,24 +3759,26 @@ def test_a_short_tool_state_that_fails_leaves_the_next_one_at_the_runs_height(
         page.set_viewport_size({"width": 1280, "height": 620})
         raise snap.ChainFailedError("the button was not found")
 
-    monkeypatch.setattr(snap, "TOOL_ACTIONS", {"tool-closed-short": shrinks_and_fails})
+    monkeypatch.setattr(snap, "TOOL_ACTIONS", {state: shrinks_and_fails})
+    # The state is walked alone: what it goes on from is not this test's.
+    monkeypatch.setattr(snap, "TOOL_NEEDS", {})
     context = MagicMock()
     context.new_page.return_value = page
     records, _, _ = snap.drive_tool(
         SimpleNamespace(Error=_FakeError),
         context,
         port=1,
-        plans=[snap.StatePlan("tool-closed-short", True)],
+        plans=[snap.StatePlan(state, True)],
         stand=_fake_stand(),
         out=tmp_path,
     )
     assert [(r.name, r.reached, r.reason) for r in records] == [
-        ("tool-closed-short", False, "the button was not found")
+        (state, False, "the button was not found")
     ]
     assert page.set_viewport_size.call_args_list[-1].args == (
         {"width": 1280, "height": 800},
     )
-    page.screenshot.assert_any_call(path=str(tmp_path / "tool-closed-short-FAILED.png"))
+    page.screenshot.assert_any_call(path=str(tmp_path / f"{state}-FAILED.png"))
 
 
 def test_every_dry_run_state_says_the_button_the_page_drew_as_a_fact_of_the_summary(
@@ -3448,8 +3789,17 @@ def test_every_dry_run_state_says_the_button_the_page_drew_as_a_fact_of_the_summ
     monkeypatch.setattr(
         snap, "TOOL_ACTIONS", {name: lambda p, s: [] for name in snap.TOOL_DRY_STATES}
     )
+    page = _fake_page()
+    by_role = page.get_by_role.side_effect
+
+    def one_of_each(role: str, name: object = None, **kwargs: object) -> MagicMock:
+        found = by_role(role, name=name, **kwargs)
+        found.count.return_value = 1
+        return found
+
+    page.get_by_role.side_effect = one_of_each
     context = MagicMock()
-    context.new_page.return_value = _fake_page()
+    context.new_page.return_value = page
     records, _, _ = snap.drive_tool(
         SimpleNamespace(Error=_FakeError),
         context,
@@ -3459,7 +3809,16 @@ def test_every_dry_run_state_says_the_button_the_page_drew_as_a_fact_of_the_summ
         out=tmp_path,
     )
     assert all(r.reached for r in records)
-    assert [r.facts for r in records] == [["button: Connect the stand (enabled)"]] * 5
+    button = "button: Connect the stand (enabled)"
+    # The two focus states say how many *Whole plate* buttons the screen draws (#911).
+    assert [(r.name, r.facts) for r in records] == [
+        ("tool-closed", [button]),
+        ("tool-closed-short", [button]),
+        ("tool-wells", [button]),
+        ("tool-focus", [button, "Whole plate buttons: 1"]),
+        ("tool-focus-short", [button, "Whole plate buttons: 1"]),
+        ("tool-dry-end", [button]),
+    ]
 
 
 def test_every_step_of_the_chain_is_started_with_the_stands_own_environment(

@@ -28,18 +28,27 @@ own next *Run*; the tool adds no step.
 | Screen | When | You see | The button |
 |---|---|---|---|
 | **Plate** | the stand is closed, or the recipe asks for the plate | the plate (a *Plate* select), the large map: **tap the wells to scan**, *Clear the wells* | *Connect the stand*, then *The plate is on: go on* (waits for the plate and a well) |
-| **Focus** | the recipe asks for a focus | two halves: on the left the question, how to see single pixels, the whole plate and a zoom on the well under the stage; on the right the live frame, as large as the window allows, with *Enlarge*, and under it *Live*, *End Live* and *Z +10 +1 -1 -10*; at the first focus also *Lock the autofocus* | *In focus: go on* |
-| **Going** | the recipe runs | the same two halves: on the left the step it is on (`Step 9 of 16, ...`), the whole plate and the zoom, the fields already imaged turning green as the scan goes; on the right each frame the stand takes | none |
+| **Focus** | the recipe asks for a focus | two halves: on the left the question, how to see single pixels, then under one *Whole plate* the whole plate and a zoom on the well being imaged, side by side; on the right the live frame, as large as the window allows, with *Enlarge*, and under it *Live*, *End Live* and *Z +10 +1 -1 -10*; at the first focus also *Lock the autofocus* | *In focus: go on* |
+| **Going** | the recipe runs | the same two halves: on the left the step it is on (`Step 9 of 16, ...`), *Whole plate*, the whole plate and the zoom, the fields already imaged turning green as the scan goes; on the right each frame the stand takes | none |
 | **Ended** | a step stopped, failed or was refused | the step's title and the words it ended with, *Open the bench* | *Try again* |
-| **Done** | the recipe has no step left | how long it took and how many actions were yours, the list for NIS-Elements as a link | none; under the link, *Start a new plate* |
+| **Done** | the recipe has no step left, or a dry run ended after the focus map | how long it took and how many actions were yours, the list for NIS-Elements as a link (a dry run: its one sentence, with a full stop, and no link) | none; under the link, *Start a new plate* (a dry run's too) |
 
 **STOP** is always in the top row. It halts the stand; *Resume* appears beside it while the
 stand is halted, and the one button is refused (`Press Resume (top right) first: the stand is
 halted.`) until it is pressed. A press that was waiting for Live to end is dropped by a STOP.
 
-The zoom on the left follows the stage: it frames the well the stage is over (`over B3` beside
-the cross) and keeps it while the stage crosses between wells. Before the stage is over a well
-it frames the first well chosen. Its *Whole plate* button shows the whole plate in the zoom.
+The two maps and every button of the focus and going screens fit the stand's 1280 x 620 window
+and 1280 x 800: the maps sit side by side, so the left half is the words, the button, *Whole plate*
+and 270 px of maps, and the image's box takes what the window leaves (`FRAME_BELOW_PX`, measured on
+the page). *Whole plate* is drawn once for the two maps and frames both on the whole plate; the
+zoom stays there until the well changes.
+
+The zoom on the left follows the stage until the scan reports its first field: it frames the well
+the stage is over (`over B3` beside the cross) and keeps it while the stage crosses between wells.
+Before the stage is over a well it frames the first well chosen. From the scan's first field on it
+is the well of the last field reported, because the stage's read is one or two ticks old while the
+scan's own report is not: the zoom no longer sits on a well the stage crossed on its way. A dry
+run reports no field, so its zoom keeps to the stage.
 
 ### Focusing by eye
 
@@ -147,10 +156,15 @@ and what to do when it stops. In a **dry run** the tool ends on **Done** after t
   a bench tool after a failure) otherwise.
 - Every line is the bench's escaping `TextPane`: the stand's and the tools' words are shown as the
   characters they hold (FM-139, FM-271). The three links are the only HTML.
-- `/ui-check` photographs seven states of the tool: `tool-focus-enlarged` and `tool-going-scan` on a
+- `/ui-check` photographs eight states of the tool: `tool-focus-enlarged` and `tool-going-scan` on a
   server of the demo-sample stand without dry run (m5 §30.8 D22), and, on a server in dry run,
-  `tool-closed`, `tool-closed-short` (1280 x 620), `tool-wells`, `tool-focus` and `tool-dry-end`
-  (m5 §30.2 D11; a dry run's frame is noise and its recipe ends after the focus map).
+  `tool-closed`, `tool-closed-short` (1280 x 620), `tool-wells`, `tool-focus`, `tool-focus-short`
+  (the focus screen at 1280 x 620) and `tool-dry-end` (m5 §30.2 D11, §30.9 D27; a dry run's frame is
+  noise and its recipe ends after the focus map). The going screen at 1280 x 620 is read, not
+  photographed, in `tool-going-scan` (the scan lasts about seven seconds on the demo).
+- The sizes are constants of `smc.ui.tool_page` (`PLATE_MAP_PX`, `WELL_MAP_PX`, `FRAME_BELOW_PX`,
+  `LEFT_ABOVE_MAPS_PX`): a unit test pins that the left column's height and the image's box fit the
+  620 px window, and `/ui-check` reads the real boxes. When the header grows, change them there.
 - Not in this version: *Back* and stitched wells (m5 §30).
 - *Start a new plate* is `PlatePage.new_plate()`: `next_run_doc` (`smc.run.next_plate`, pure) names
   the folder, `StandSession.new_run` switches the session to it and clears what described the last

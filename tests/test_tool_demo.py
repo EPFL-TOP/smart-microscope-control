@@ -150,7 +150,11 @@ class Sample:
 
 def _sample(view: ToolView) -> Sample:
     assert view.state is not None
-    status = view.page.status()
+    # The status the tick drew from, not a second read of the page: a second read may be a
+    # field ahead of the tick that framed the zoom, and the sample would pair a count with a
+    # well that was framed from the count before (#911).
+    status = view._status
+    assert status is not None
     progress = status.progress
     return Sample(
         screen=view.state.screen,
@@ -203,12 +207,12 @@ def _scan_marks(samples: list[Sample]) -> list[int]:
     return [s.marks for s in samples if s.running == "scan"]
 
 
-#: The zoom follows the stage's readback, which the status serves from a thread of its own
-#: and can be a field or two behind the scan's count (m5 §30.8.1): at its first field the
-#: stage was read once over the plate's check (H12), and the 40x scan's first fields (in B3)
-#: were seen with the zoom still on the map step's last well (B2). From the third field on it
-#: is the field's. The plan's assertion counted from the first field; the lag is the Report's.
-_SETTLED_DONE = 3
+#: The zoom is on the scan's well from the first field the scan reports (m5 §30.9 D25, #911).
+#: It followed the stage's readback, which the status serves from a thread of its own and is a
+#: field or two behind the scan's count (§30.8.1): the first fields were seen with the zoom on
+#: a well the stage crossed on its way (#888 counted from the third field, #911 from the
+#: first). The scan's own report is never late.
+_SETTLED_DONE = 1
 
 
 def _zoom_wells(samples: list[Sample]) -> list[str | None]:
@@ -542,6 +546,9 @@ def test_a_dry_run_from_the_tool_ends_at_the_done_screen_after_the_map_and_says_
 
     assert not view.button.visible
     expected = RECIPE_DRY_RUN_END.format(scan=FORTY)
-    assert view.done_line.object == expected[:1].upper() + expected[1:]
+    # The recipe's words with a capital and, on a finished screen, a full stop (#911).
+    assert view.done_line.object == expected[:1].upper() + expected[1:] + "."
     assert view.done_link.object == ""
+    # A finished screen: the real done screen's own button, which starts the next plate.
+    assert view.new_plate_button.visible
     assert not view.resume_button.visible

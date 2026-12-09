@@ -33,9 +33,11 @@ Three rules the view keeps, each measured or decided:
   view is rebuilt when a shared state changed, never at each tick (FM-145, FM-151).
 
 Where the stand moves or the operator focuses (the ``focus`` and ``going`` screens) the page
-is two halves (m5 §30.8): on the left the words, the button, the whole plate and a zoom on
-the well the stage is over, the fields marked as the scan images them; on the right the
-image, as high as the window allows, with *Enlarge* for a focus by eye (#885).
+is two halves (m5 §30.8): on the left the words, the button, then under one *Whole plate* the
+whole plate and a zoom on the well being imaged side by side, the fields marked as the scan
+images them; on the right the image, as high as the window allows, with *Enlarge* for a focus
+by eye (#885). The two maps are side by side and share one button so that both, the button
+and every other control are above the fold of the stand's 620 px window (§30.9, #911).
 """
 
 from __future__ import annotations
@@ -57,12 +59,13 @@ from smc.ui.frames import Frame
 from smc.ui.guide import SCAN_HALTED, files_html, well_label, well_under
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX, ImageView
 from smc.ui.plate_drawing import MapField
-from smc.ui.plate_map import PlateMap
+from smc.ui.plate_map import WHOLE_PLATE_LABEL, PlateMap
 from smc.ui.plate_page import (
     FRAME_TICK_MS,
     TICK_MS,
     TextPane,
     plate_drawing,
+    progress_field,
     progress_imaged,
     run_text,
     status_line,
@@ -92,17 +95,28 @@ log = logging.getLogger(__name__)
 #: Where the expert's bench is served (D3), opened in a new tab so that the tool's page is kept.
 BENCH_URL = "/bench"
 
-#: The sizes of m5 §30.8 D14: the large map of the plate screen; on the focus and going
-#: screens the whole plate and, under it, the zoom on one well, in the left half; the image's
-#: box in the right half, ``calc(100vh - FRAME_BELOW_PX)`` high and never below
-#: ``FRAME_MIN_PX``. ``FRAME_BELOW_PX`` is the one constant to change when the header grows:
-#: it is what the strip, the image's bar and the Z row take of the window (measured at 1280 x
-#: 800 and 1280 x 620 on a mock, §30.8.1).
+#: The sizes of m5 §30.8 D14 as §30.9 D24 and D28 amend them: the large map of the plate
+#: screen; on the focus and going screens the whole plate and the zoom on one well side by
+#: side in the left half, each half of it wide and ``PLATE_MAP_PX`` and ``WELL_MAP_PX`` high
+#: (one above the other, 240 and 300 px, they ended 15 px under an 800 px window and 195 under the
+#: stand's 620 px one: ``/ui-check``, #859); the image's box in the right half,
+#: ``calc(100vh - FRAME_BELOW_PX)`` high and never below ``FRAME_MIN_PX``. ``FRAME_BELOW_PX``
+#: is the one constant to change when the header grows: it is what the header row and the
+#: image's bar (82 px at the top) and the Z row (46 px) take of the window, measured on the page
+#: at 1280 x 800 and 1280 x 620 (#911), and one more line of the strip.
 BIG_MAP_PX = 440
-PLATE_MAP_PX = 240
-WELL_MAP_PX = 300
-FRAME_BELOW_PX = 170
+PLATE_MAP_PX = 270
+WELL_MAP_PX = 270
+FRAME_BELOW_PX = 150
 FRAME_MIN_PX = 360
+#: What the left column holds above the maps on the focus screen, the tallest, at the stand's
+#: window width (measured, #911): the header row 46, a two-line question 39 + 10, the button
+#: 48 + 10, a two-line focus line 34 + 10 and the *Whole plate* row 31 + 10 make 238; room for
+#: one more line of the question. With the maps it must fit the stand's window, which a test
+#: pins; ``/ui-check`` reads the real boxes.
+LEFT_ABOVE_MAPS_PX = 245
+#: The window of the stand PC: a 1280 x 800 window gave a page 620 high (m5 §17.2 D12).
+SHORT_WINDOW_PX = 620
 
 #: The maps' figure names, by which ``/ui-check`` finds the one it taps (D22).
 BIG_MAP_NAME = "smc-tool-big-map"
@@ -190,7 +204,11 @@ def _sentence(recipe: RecipeLine | None, fallback: str) -> str:
     text = recipe.text.removeprefix(
         f"Step {recipe.step} of {recipe.steps}, {recipe.title}: "
     )
-    return text[:1].upper() + text[1:] if text else fallback
+    if not text:
+        return fallback
+    sentence = text[:1].upper() + text[1:]
+    # The recipe's lines have no final stop: this is a finished screen's sentence (§30.9 D26).
+    return sentence if sentence.endswith((".", "!", "?")) else sentence + "."
 
 
 def _last_event(timeline: RecipeTimeline | None) -> RecipeEvent | None:
@@ -309,12 +327,14 @@ class ToolView:
         )
         # The whole plate and the zoom share the left half with the words: their titles (the
         # plate's long words) are the large map's to say.
+        # Side by side under one *Whole plate* of the tool's own, so the two maps draw none.
         self.plate_map = PlateMap(
             height_px=PLATE_MAP_PX,
             tools_visible=False,
             title_visible=False,
             axes_visible=False,
             name=PLATE_MAP_NAME,
+            whole_plate=False,
         )
         self.well_map = PlateMap(
             height_px=WELL_MAP_PX,
@@ -322,7 +342,9 @@ class ToolView:
             title_visible=False,
             axes_visible=False,
             name=WELL_MAP_NAME,
+            whole_plate=False,
         )
+        self.whole_plate_button = pn.widgets.Button(label=WHOLE_PLATE_LABEL)
         self.image_view = ImageView(
             height_px=FRAME_MIN_PX,
             enlargeable=True,
@@ -359,6 +381,9 @@ class ToolView:
                 self._guarded(lambda event, dz=step: self.page.jog_z(float(dz)))
             )
         self.big_map.on_tap(self._guarded(self.on_tap))
+        self.whole_plate_button.on_click(
+            self._guarded(lambda event: self.on_whole_plate())
+        )
         self.stop_button.on_click(self._guarded(lambda event: self.page.stop()))
         self.image_stop_button.on_click(self._guarded(lambda event: self.page.stop()))
         self.image_view.on_enlarge(self._on_image_enlarged)
@@ -407,9 +432,18 @@ class ToolView:
         # Two halves (D13): each Panel object in one place only (FM-174). The left column
         # holds the words and the button on every screen, then the screen's own rows; the
         # right one the image, shown on the focus and going screens only, and hidden it gives
-        # the left the page's width. The two maps' roots are hidden with them.
-        self.plate_map.panel().visible = False
-        self.well_map.panel().visible = False
+        # the left the page's width. The two maps are side by side under the one *Whole
+        # plate* (D24) and hidden with it.
+        self.maps = pn.Column(
+            self.whole_plate_button,
+            pn.Row(
+                self.plate_map.panel(),
+                self.well_map.panel(),
+                sizing_mode="stretch_width",
+            ),
+            sizing_mode="stretch_width",
+            visible=False,
+        )
         self.left = pn.Column(
             self.lead,
             self.button,
@@ -418,8 +452,7 @@ class ToolView:
             self.plate_screen,
             self.ended_screen,
             self.done_screen,
-            self.plate_map.panel(),
-            self.well_map.panel(),
+            self.maps,
             sizing_mode="stretch_width",
         )
         self.right = pn.Column(
@@ -650,6 +683,20 @@ class ToolView:
         self.page.resume()
         self.tick()
 
+    def on_whole_plate(self) -> None:
+        """*Whole plate*: the zoom and the whole plate's map both framed on the whole plate (m5 §30.9 D24).
+
+        The zoom shows the whole plate until the stage or the scan changes wells (it is framed
+        again only on a change, ``_draw_cross``); the small map's wheel zoom is undone. Read
+        again on the server, like every handler (FM-169): a tab whose maps are hidden does
+        nothing.
+        """
+        _status, _timeline, state = self._read()
+        if state.screen not in ("focus", "going"):
+            return
+        self.plate_map.frame_well(None)
+        self.well_map.frame_well(None)
+
     def on_clear(self) -> None:
         """*Clear the wells*: the page's own way to empty the selection (the bench's *Wells* box emptied)."""
         _status, _timeline, state = self._read()
@@ -840,8 +887,7 @@ class ToolView:
         self.done_screen.visible = screen == "done"
         self.right.visible = halves
         self.controls.visible = screen == "focus"
-        self.plate_map.panel().visible = halves
-        self.well_map.panel().visible = halves
+        self.maps.visible = halves
         _say(self.focus_line, FOCUS_HINT if screen == "focus" else "")
         if asked_anew:
             # The frame the page holds when the question appears is the last field's, or the
@@ -1069,16 +1115,29 @@ class ToolView:
         self.well_map.draw_imaged(fields)
 
     def _draw_cross(self, status: PageStatus) -> None:
-        """The stage's cross on the maps that are shown, labelled with the well it is over, and the zoom on that well (D18).
+        """The stage's cross on the maps that are shown, labelled with the well it is over, and the zoom on the well being imaged (D18, D25).
 
-        The well is found once (``well_under``) for the label and the zoom (FM-145). Off every
-        well the zoom keeps its well; it is framed again, which resets an operator's wheel
-        zoom, only when the well changed, and only while it is shown (a map framed while
-        hidden is never framed: the change of screen frames it).
+        The cross and its label are the stage's own read. The zoom follows the stage's well
+        too, except during a scan that has reported a field: then it is the well of the last
+        field reported (``progress_field``), because the stage's read is one or two ticks old
+        and the zoom was still on a well the stage crossed on its way, at the scan's first
+        fields (measured, #911). Each is found once a tick (FM-145). Off every well the zoom
+        keeps its well; it is framed again, which resets an operator's wheel zoom, only when
+        the well changed, and only while it is shown (a map framed while hidden is never
+        framed: the change of screen frames it).
         """
         view = self._view
-        well = None if view is None else well_under(view.wells, view.pose, status.xy_um)
-        label = "" if view is None else well_label(well, view.pose)
+        stage_well = (
+            None if view is None else well_under(view.wells, view.pose, status.xy_um)
+        )
+        label = "" if view is None else well_label(stage_well, view.pose)
+        field = progress_field(None if view is None else view.plan, status)
+        scan_well = (
+            None
+            if view is None or field is None
+            else well_under(view.wells, view.pose, field)
+        )
+        well = scan_well if scan_well is not None else stage_well
         shown = self._map_of(self._shown)
         for plate_map in shown:
             plate_map.draw_cross(status.xy_um, label)

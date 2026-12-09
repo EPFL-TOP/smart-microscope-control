@@ -67,6 +67,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -123,23 +124,26 @@ FAILED_STATES = ("stand-failed-620",)
 #: the focus screen with the frame enlarged and zoomed by the wheel, then the going screen in
 #: the middle of the map's scan. ``demo-sample`` only (the plain demo has nothing to register).
 TOOL_SCAN_STATES = ("tool-focus-enlarged", "tool-going-scan")
-#: The tool's five states of m5 §30.2 D11 (#859), on a third server, in dry run like the bench's,
-#: with a fresh run document of its own: the closed stand at 1280 x 800 and at 1280 x 620 (the
-#: page as it opens, so before anything connects it), the plate screen with two wells tapped, the
-#: focus screen with Live going and the dry run's end after the map. ``tool-closed-short`` is the
-#: second and not the last as D11 lists it: the stand is open after the next state's Connect, and
-#: a closed screen cannot be photographed again on the same server.
+#: The tool's five states of m5 §30.2 D11 (#859) and the focus screen at the stand's height
+#: (§30.9 D27, #911), on a third server, in dry run like the bench's, with a fresh run document of
+#: its own: the closed stand at 1280 x 800 and at 1280 x 620 (the page as it opens, so before
+#: anything connects it), the plate screen with two wells tapped, the focus screen with Live going
+#: at both heights and the dry run's end after the map. ``tool-closed-short`` is the second and not
+#: the last as D11 lists it: the stand is open after the next state's Connect, and a closed screen
+#: cannot be photographed again on the same server. ``tool-focus-short`` follows ``tool-focus`` and
+#: puts the viewport back, so that ``tool-dry-end`` presses its button where the others did.
 TOOL_DRY_STATES = (
     "tool-closed",
     "tool-closed-short",
     "tool-wells",
     "tool-focus",
+    "tool-focus-short",
     "tool-dry-end",
 )
 #: Every state of the tool, in the order of the servers that take them.
 TOOL_STATES = (*TOOL_SCAN_STATES, *TOOL_DRY_STATES)
 #: The tool states photographed at ``SHORT_VIEWPORT_HEIGHT_PX``: the viewport goes back after each.
-TOOL_SHORT_STATES = ("tool-closed-short",)
+TOOL_SHORT_STATES = ("tool-closed-short", "tool-focus-short")
 #: The dry-run states that need no recipe step: the stand is closed (reached on both stands).
 TOOL_CLOSED_STATES = ("tool-closed", "tool-closed-short")
 #: The state a tool state goes on from: it is not reached when that one was not (it starts where
@@ -148,6 +152,7 @@ TOOL_CLOSED_STATES = ("tool-closed", "tool-closed-short")
 TOOL_NEEDS = {
     "tool-going-scan": "tool-focus-enlarged",
     "tool-focus": "tool-wells",
+    "tool-focus-short": "tool-focus",
     "tool-dry-end": "tool-focus",
 }
 STATE_NAMES = (
@@ -266,6 +271,10 @@ TOOL_CONNECT = "Connect the stand"
 TOOL_PLATE_ON = "The plate is on: go on"
 TOOL_FOCUSED = "In focus: go on"
 TOOL_TRY_AGAIN = "Try again"
+#: The done screen's own button (``smc.ui.tool.LABEL_NEW_PLATE``, which a test pins this to): a
+#: dry run's end offers it as the real done screen does (#911). It is no recipe button, so it
+#: is not in ``TOOL_BUTTON_LABELS``.
+TOOL_NEW_PLATE = "Start a new plate"
 #: The tool's one button, whichever screen it is on (``smc.ui.tool_page``: each screen's label, the
 #: recipe's *Run*): ``tool-dry-end`` and the other four of ``TOOL_DRY_STATES`` say which of them is
 #: on the page and whether it can be pressed.
@@ -305,6 +314,9 @@ TOOL_SERVER_LOG = "tool-server.log"
 TOOL_DRY_SERVER_LOG = "tool-dry-server.log"
 #: What the note says while the map's scan runs (``plate_page.run_text``: ``scan: 12/72 B3_0011``).
 TOOL_SCAN_NOTE = re.compile(r"\bscan: (\d+)/(\d+)")
+#: The rest before the going screen is read at the short height: the layout follows the viewport
+#: at once, and the scan it reads goes on (about seven seconds on the demo), so it is short.
+TOOL_SHORT_SETTLE_MS = 400
 #: How far the wheel turns over the enlarged frame: about a zoom of two in Bokeh's wheel zoom,
 #: what one camera pixel to a screen pixel needs at 1280 x 800 (m5 §30.8.1).
 TOOL_WHEEL_DELTA = -500
@@ -701,14 +713,16 @@ def format_summary(
     server: str,
     server_errors: Sequence[str],
     browser_errors: Sequence[str],
-    browser_warnings: int = 0,
+    browser_warnings: Counter[str] | None = None,
 ) -> str:
     """``summary.txt``: one block per state, then how the server and browser fared.
 
     The plate map and the image are canvas, so they are in the PNGs only; the
     blocks hold what the page's text panes say (read through the shadow DOM).
-    ``?`` marks a read the page did not allow, never a guess.
+    ``?`` marks a read the page did not allow, never a guess. The browser's warnings are
+    the total and then the most frequent kinds with their counts (``warning_kind``, #911).
     """
+    warnings = Counter() if browser_warnings is None else browser_warnings
     lines: list[str] = []
     for record in records:
         lines.append(f"== {record.name} ==")
@@ -729,7 +743,13 @@ def format_summary(
     lines += [f"  {line}" for line in server_errors[:3]]
     lines.append(f"browser errors: {len(browser_errors)}")
     lines += [f"  {line}" for line in browser_errors[:3]]
-    lines.append(f"browser warnings: {browser_warnings}")
+    lines.append(f"browser warnings: {sum(warnings.values())}")
+    lines += [
+        f"  {count} x {kind}"
+        for kind, count in warnings.most_common(WARNING_KINDS_SHOWN)
+    ]
+    if len(warnings) > WARNING_KINDS_SHOWN:
+        lines.append(f"  and {len(warnings) - WARNING_KINDS_SHOWN} other kinds")
     return "\n".join(lines) + "\n"
 
 
@@ -948,6 +968,23 @@ def free_port() -> int:
 
 def _first_line(text: str) -> str:
     return next((line.strip() for line in text.splitlines() if line.strip()), text)
+
+
+#: How a browser warning is named in ``summary.txt`` (#911): its first line, every number folded
+#: to ``N`` (a Bokeh id, a count, a size) and cut here, so that one warning repeated on a hundred
+#: ids is one kind with a count and not a hundred lines. The summary names the eight most
+#: frequent kinds; none is ever filtered out of the total (FM-308).
+WARNING_KIND_CHARS = 100
+WARNING_KINDS_SHOWN = 8
+_NUMBER = re.compile(r"\d+(?:\.\d+)?")
+
+
+def warning_kind(text: str) -> str:
+    """The kind of a browser console warning: its first line, numbers folded to ``N``, cut at ``WARNING_KIND_CHARS`` characters."""
+    line = _NUMBER.sub("N", _first_line(text))
+    if len(line) <= WARNING_KIND_CHARS:
+        return line
+    return line[: WARNING_KIND_CHARS - 3] + "..."
 
 
 @dataclass
@@ -1978,10 +2015,8 @@ def _on_screen(page: Any, state: str | None = None) -> list[str]:
     never guessed to be in view. A page with no viewport size (a fake) gives nothing. The last
     line is ``_offsets_block_line``'s, for every state (m5 §18.6 D23).
     """
-    viewport = page.viewport_size
-    if not isinstance(viewport, dict):
+    if not isinstance(page.viewport_size, dict):
         return []
-    lines: list[str] = []
     if state in SHORT_PAGE_STATES:
         parts = _short_parts(page, state)
     elif state in GUIDED_STATES:
@@ -1994,6 +2029,20 @@ def _on_screen(page: Any, state: str | None = None) -> list[str]:
         parts = _tool_parts(page, state)
     else:
         parts = _frame_parts(page)
+    lines = _part_lines(page, parts)
+    header = _header_height_px(page)
+    if header is not None:
+        lines.append(f"header: {header:.0f} px")
+    lines.append(_offsets_block_line(page))
+    return lines
+
+
+def _part_lines(page: Any, parts: Sequence[tuple[str, Any]]) -> list[str]:
+    """One line for each named part: whether it is wholly in the viewport the page has now, and where; a part that is not on the page, not drawn or unreadable says so (``_on_screen``'s lines, and the 620 px reading of ``tool-going-scan``)."""
+    viewport = page.viewport_size
+    if not isinstance(viewport, dict):
+        return []
+    lines: list[str] = []
     for name, locator in parts:
         if locator.count() == 0:
             lines.append(f"{name}: not on the page")
@@ -2022,10 +2071,6 @@ def _on_screen(page: Any, state: str | None = None) -> list[str]:
             f"{name}: {'yes' if inside else 'NO'} (y {top:.0f} to {bottom:.0f} of "
             f"{viewport['height']}, x {left:.0f} to {right:.0f} of {viewport['width']})"
         )
-    header = _header_height_px(page)
-    if header is not None:
-        lines.append(f"header: {header:.0f} px")
-    lines.append(_offsets_block_line(page))
     return lines
 
 
@@ -2207,19 +2252,19 @@ def drive(
     results: bool,
     stand: Stand,
     out: Path,
-) -> tuple[list[StateRecord], list[str], int]:
+) -> tuple[list[StateRecord], list[str], Counter[str]]:
     """Walk the page through the states; return what was read, the browser's errors
-    and the count of its warnings. A state that fails is named and the next goes on."""
+    and its warnings by kind. A state that fails is named and the next goes on."""
     page = context.new_page()
     page.set_default_timeout(DEFAULT_TIMEOUT_MS)
     errors: list[str] = []
-    warnings = [0]
+    warnings: Counter[str] = Counter()
 
     def on_console(message: Any) -> None:
         if message.type == "error":
             errors.append(f"console: {_first_line(message.text)}")
         elif message.type == "warning":
-            warnings[0] += 1
+            warnings[warning_kind(message.text)] += 1
 
     page.on("pageerror", lambda exc: errors.append(f"page: {_first_line(str(exc))}"))
     page.on("console", on_console)
@@ -2297,7 +2342,7 @@ def drive(
                 state_facts(plan.name, texts, readings),
             )
         )
-    return records, errors, warnings[0]
+    return records, errors, warnings
 
 
 # --- the operator's tool (m5 §30.8 D22) --------------------------------------
@@ -2581,6 +2626,11 @@ def _act_tool_going_scan(page: Any, stand: Stand) -> list[tuple[str, str]]:
                 f"drawn within {TOOL_SCAN_TIMEOUT_S} s (note {note!r}, image {title!r})"
             )
         page.wait_for_timeout(500)
+    # The note and the zoom's reframing come from the same tick of the server (the zoom is on the
+    # well the stage crossed on its way until the scan's first field, #911), and the browser
+    # applies a reframing after it has drawn the note: the ranges are read once it has settled
+    # (a short rest: the scan goes on, and the photograph must still be of it).
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
     zoom = page.evaluate(_MAP_PROBE_JS, [TOOL_WELL_MAP_NAME, IMAGE_FIGURE_NAME, 0, 0])
     ranges = _ranges(zoom) if isinstance(zoom, dict) else None
     return [
@@ -2590,10 +2640,42 @@ def _act_tool_going_scan(page: Any, stand: Stand) -> list[tuple[str, str]]:
     ]
 
 
-def _after_tool_going_scan(page: Any, stand: Stand) -> None:
-    """The tool's STOP (the header's, the first of that name), so that the server is stopped on a halted stand."""
-    page.get_by_role("button", name="STOP").first.click()
-    page.wait_for_timeout(SETTLE_MS)
+def _after_tool_going_scan(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The going screen's parts at 1280 x 620, read while the scan still goes, the viewport back, then the tool's STOP (#911).
+
+    The map's scan lasts about seven seconds on the demo and two photographs of it cannot be
+    taken in that time, so the screen at the stand's height is **read**, not photographed: the
+    same parts as ``tool-going-scan``'s, each wholly in the window or not, and the note the page
+    drew at that moment (a scan that had ended says so: the readings are then of the next
+    screen, which holds the same parts). The STOP (the header's, the first of that name) is
+    pressed in any case, so that the server is stopped on a halted stand.
+    """
+    readings: list[tuple[str, str]] = [
+        ("Whole plate buttons", _whole_plate_drawn(page))
+    ]
+    try:
+        _short_page(page)
+        page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+        note = next((t for t in _panes(page) if TOOL_SCAN_NOTE.search(t)), "")
+        readings.append(
+            (
+                "at 1280 x 620 the note",
+                " | ".join(note.splitlines()) if note else "none (the scan had ended)",
+            )
+        )
+        readings += [
+            ("at 1280 x 620", line)
+            for line in _part_lines(page, _tool_parts(page, "tool-going-scan"))
+        ]
+    finally:
+        # The STOP is pressed whatever the reading did: a scan left going would end the run
+        # with the server killed, which the summary reports as an unclean stop.
+        try:
+            _after_short(page, stand)
+        finally:
+            page.get_by_role("button", name="STOP").first.click()
+            page.wait_for_timeout(SETTLE_MS)
+    return readings
 
 
 def _panes(page: Any) -> list[str]:
@@ -2712,9 +2794,37 @@ def _act_tool_dry_end(page: Any, stand: Stand) -> list[tuple[str, str]]:
     return [("done line", " | ".join(line.splitlines()))]
 
 
+def _act_tool_focus_short(page: Any, stand: Stand) -> None:
+    """The focus screen of ``tool-focus`` at 1280 x 620, the stand's height (#911): Live still goes."""
+    _short_page(page)
+
+
+def _whole_plate_drawn(page: Any) -> str:
+    """How many *Whole plate* buttons the page draws now (a hidden one is not in the accessibility tree): a screen has one (#911), or ``?``."""
+    try:
+        return str(_tool_button(page, WHOLE_PLATE_LABEL).count())
+    except Exception:
+        return "?"
+
+
 def _after_tool_dry(page: Any, stand: Stand) -> list[tuple[str, str]]:
     """After a dry-run state's photograph: which of the tool's buttons the page drew and whether it was enabled."""
     return [("button", _tool_button_line(page))]
+
+
+def _after_tool_focus(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The button read, and how many *Whole plate* buttons the focus screen draws (one, #911)."""
+    return [
+        *_after_tool_dry(page, stand),
+        ("Whole plate buttons", _whole_plate_drawn(page)),
+    ]
+
+
+def _after_tool_focus_short(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """``_after_tool_focus`` at the short height, then the run's viewport again, so that ``tool-dry-end`` starts as the others did."""
+    readings = _after_tool_focus(page, stand)
+    _after_short(page, stand)
+    return readings
 
 
 def _after_tool_closed_short(page: Any, stand: Stand) -> list[tuple[str, str]]:
@@ -2731,18 +2841,21 @@ TOOL_ACTIONS = {
     "tool-closed-short": _act_tool_closed_short,
     "tool-wells": _act_tool_wells,
     "tool-focus": _act_tool_focus,
+    "tool-focus-short": _act_tool_focus_short,
     "tool-dry-end": _act_tool_dry_end,
 }
 #: What a tool state does after its photograph. ``tool-focus-enlarged`` and ``tool-going-scan`` end
-#: their walk; the five dry-run states say which button the page drew; ``tool-closed-short`` puts
-#: the viewport back.
+#: their walk (the second reads the screen at 620 px first); the dry-run states say which button the
+#: page drew (``tool-focus`` and ``tool-focus-short`` the *Whole plate* buttons too); the two short
+#: ones put the viewport back.
 TOOL_AFTER_ACTIONS = {
     "tool-focus-enlarged": _after_tool_focus_enlarged,
     "tool-going-scan": _after_tool_going_scan,
     "tool-closed": _after_tool_dry,
     "tool-closed-short": _after_tool_closed_short,
     "tool-wells": _after_tool_dry,
-    "tool-focus": _after_tool_dry,
+    "tool-focus": _after_tool_focus,
+    "tool-focus-short": _after_tool_focus_short,
     "tool-dry-end": _after_tool_dry,
 }
 
@@ -2757,14 +2870,22 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
     """
     stop = ("STOP", page.get_by_role("button", name="STOP"))
     figures = page.locator(".bk-Figure:visible")
-    if state in TOOL_SCAN_STATES:
-        parts = [stop, ("image", page.locator(".bk-Figure").last)]
-        if state == "tool-focus-enlarged":
-            parts += [
-                ("Z +1", _tool_button(page, TOOL_Z_UP_1)),
-                ("Lock the autofocus", _tool_button(page, TOOL_LOCK)),
-            ]
-        return parts
+    if state == "tool-focus-enlarged":
+        return [
+            stop,
+            ("image", page.locator(".bk-Figure").last),
+            ("Z +1", _tool_button(page, TOOL_Z_UP_1)),
+            ("Lock the autofocus", _tool_button(page, TOOL_LOCK)),
+        ]
+    if state == "tool-going-scan":
+        return [
+            stop,
+            ("Whole plate button", _tool_button(page, WHOLE_PLATE_LABEL)),
+            (ENLARGE_LABEL, _tool_button(page, ENLARGE_LABEL)),
+            ("whole plate", figures.nth(0)),
+            ("zoom", figures.nth(1)),
+            ("image", figures.nth(2)),
+        ]
     if state in TOOL_CLOSED_STATES:
         return [
             stop,
@@ -2777,17 +2898,23 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
             (TOOL_PLATE_ON, _tool_button(page, TOOL_PLATE_ON)),
             ("map", figures.first),
         ]
-    if state == "tool-focus":
+    if state in ("tool-focus", "tool-focus-short"):
         return [
             stop,
             (TOOL_FOCUSED, _tool_button(page, TOOL_FOCUSED)),
+            ("Whole plate button", _tool_button(page, WHOLE_PLATE_LABEL)),
+            (ENLARGE_LABEL, _tool_button(page, ENLARGE_LABEL)),
             ("whole plate", figures.nth(0)),
             ("zoom", figures.nth(1)),
             ("image", figures.nth(2)),
             ("Z +1", _tool_button(page, TOOL_Z_UP_1)),
             ("Lock the autofocus", _tool_button(page, TOOL_LOCK)),
         ]
-    return [stop, ("done line", page.locator("pre").filter(has_text=TOOL_DRY_END))]
+    return [
+        stop,
+        ("done line", page.locator("pre").filter(has_text=TOOL_DRY_END)),
+        (TOOL_NEW_PLATE, _tool_button(page, TOOL_NEW_PLATE)),
+    ]
 
 
 def drive_tool(
@@ -2798,22 +2925,23 @@ def drive_tool(
     plans: Sequence[StatePlan],
     stand: Stand,
     out: Path,
-) -> tuple[list[StateRecord], list[str], int]:
+) -> tuple[list[StateRecord], list[str], Counter[str]]:
     """Walk the operator's tool at ``/`` through the states of one server (D22, D11): the scan states, or the dry-run ones.
 
     A state that goes on from another (``TOOL_NEEDS``) is not reached when that one was not; the
     others are independent, so that a failed ``tool-closed-short`` does not stop ``tool-wells``.
+    The browser's warnings are returned by kind (``warning_kind``).
     """
     page = context.new_page()
     page.set_default_timeout(DEFAULT_TIMEOUT_MS)
     errors: list[str] = []
-    warnings = [0]
+    warnings: Counter[str] = Counter()
 
     def on_console(message: Any) -> None:
         if message.type == "error":
             errors.append(f"console: {_first_line(message.text)}")
         elif message.type == "warning":
-            warnings[0] += 1
+            warnings[warning_kind(message.text)] += 1
 
     page.on("pageerror", lambda exc: errors.append(f"page: {_first_line(str(exc))}"))
     page.on("console", on_console)
@@ -2873,7 +3001,7 @@ def drive_tool(
                 state_facts(plan.name, texts, readings),
             )
         )
-    return records, errors, warnings[0]
+    return records, errors, warnings
 
 
 # --- the script ------------------------------------------------------------
@@ -3000,7 +3128,7 @@ def _serve_and_drive(
     log = out / "server.log"
     records: list[StateRecord] = []
     browser_errors: list[str] = []
-    warnings = 0
+    warnings: Counter[str] = Counter()
     failure: str | None = None
     with log.open("wb") as logfile:
         server = subprocess.Popen(
@@ -3058,7 +3186,7 @@ def _serve_and_drive(
         )
         records = [*records, *tool_records]
         browser_errors = [*browser_errors, *(f"{prefix}: {e}" for e in tool_browser)]
-        warnings += tool_warnings
+        warnings.update(tool_warnings)
         errors += [
             f"{prefix}: {line}" for line in server_errors(_read_log(out / tool_log))
         ]
@@ -3127,7 +3255,7 @@ def _serve_tool(
     plans: Sequence[StatePlan],
     *,
     dry_run: bool = False,
-) -> tuple[list[StateRecord], list[str], int, StopOutcome | None]:
+) -> tuple[list[StateRecord], list[str], Counter[str], StopOutcome | None]:
     """The operator's tool's states on a server of their own: the scan states **not** in dry run (m5 §30.8 D22), the five of ``TOOL_DRY_STATES`` in dry run (§30.2 D11, #859).
 
     After the bench's server has stopped, so that ``stand-failed-620``'s record touches nothing
@@ -3140,7 +3268,7 @@ def _serve_tool(
     ends the run.
     """
     if not any(p.reachable for p in plans):
-        return _not_reached(plans, ""), [], 0, None
+        return _not_reached(plans, ""), [], Counter(), None
     tool_work = work / ("tool-dry" if dry_run else "tool")
     tool_work.mkdir(parents=True, exist_ok=True)
     env = child_env(os.environ, tool_work / "stand-data")
@@ -3159,12 +3287,12 @@ def _serve_tool(
             stand.run_chain([CALIBRATION_STEP])
         except ChainFailedError as exc:
             reason = f"the tool's calibration seed failed: {exc.args[0]}"
-            return _not_reached(plans, reason), [], 0, None
+            return _not_reached(plans, reason), [], Counter(), None
     port = free_port()
     log = out / (TOOL_DRY_SERVER_LOG if dry_run else TOOL_SERVER_LOG)
     records: list[StateRecord] = []
     errors: list[str] = []
-    warnings = 0
+    warnings: Counter[str] = Counter()
     failure: str | None = None
     with log.open("wb") as logfile:
         server = subprocess.Popen(
