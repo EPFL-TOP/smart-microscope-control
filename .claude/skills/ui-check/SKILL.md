@@ -80,11 +80,12 @@ showed the same; the PNGs of both are read all the same.
 .venv/bin/python scripts/dev/ui_snap.py --out <scratchpad>/ui-check
 ```
 
-(Windows: `.venv\Scripts\python`.) About 3 minutes on macOS for `demo-sample` (171 s measured on
-2026-12-09, all 25 states; the bench's alone took 60 s on 2026-11-23, 19 s of them the `scan` of the
-chain) and about a minute and a half for `demo-zeiss` (83 s, 22 states: the map's scan of the tool's
-server is not walked, since its recipe ends at the focus question, and `wells-timed` is not
-taken). A run that names a state `not reached` ends **exit 3**, whatever the reason: the four of
+(Windows: `.venv\Scripts\python`.) About 3.5 minutes on macOS for `demo-sample` (206 s measured on
+2026-12-09, all 26 states, with three reviewer agents running beside it; 171 s for the 25 states
+before `tool-well-mosaic`, which takes about 35 s of its own, the resumed scan's end and the clicks;
+the bench's alone took 60 s on 2026-11-23, 19 s of them the `scan` of the chain) and about a
+minute and a half for `demo-zeiss` (80 s, 22 states: the map's scan of the tool's server is not
+walked, since its recipe ends at the focus question, and `wells-timed` is not taken). A run that names a state `not reached` ends **exit 3**, whatever the reason: the four of
 `demo-zeiss` are the stand's, and a run of it that ends with any other state named, a server error
 line or a browser error is the one to read first; `--no-results` skips the chain when the change has nothing to do with
 results, and then `after-density`, `with-route`, `results-all`, `well-framed` and `turned` are named as not reached. `--stand demo-zeiss`
