@@ -97,7 +97,7 @@ from smc.hardware.errors import (
     SafetyRefusedError,
     TurnZNotRestoredError,
 )
-from smc.hardware.offset_law import seed_offset
+from smc.hardware.offset_law import SeedOutcome, seed_offset
 from smc.hardware.profile import (
     MAX_Z_OFFSET_UM,
     TURN_Z_STEP_TOLERANCE_UM,
@@ -2097,11 +2097,17 @@ class MMAutofocus:
                     propagate=offset in seen and not missing
                 )
             except Exception as exc:
-                at = "the offset law's seed" if is_seed else "the offset's floor"
+                # At a seed, the seed step has written the offset (with the
+                # autofocus off, which moves no Z): the text says so (FM-155).
+                at, sent = (
+                    ("the offset law's seed", "so it was not switched on")
+                    if is_seed
+                    else ("the offset's floor", "so nothing was sent")
+                )
                 raise _EngageRefusedError(
                     f"its state could not be read ({_named(exc)}); at {at} "
                     f"({offset:g}{unit}), whether it is off decides how far Z "
-                    f"may move toward the sample (m2 §12.11 D9), so nothing was sent",
+                    f"may move toward the sample (m2 §12.11 D9), {sent}",
                     label=label,
                 ) from exc
             excursion = self._safety.max_engage_excursion_um
@@ -2353,7 +2359,10 @@ class MMAutofocus:
 
         Z is read once here: PFS off, the write moves no Z, so the check's own
         read is the same Z by eye (D23). A Z outside the soft limits seeds
-        nothing, so that the check's refusal comes with nothing written.
+        nothing, so that the check's refusal comes with nothing written. Two
+        guards beyond D21 (the adversarial review of #925): a seed whose plane,
+        by the law, lies past the Z soft limits is not written (FM-90), and a
+        seed that does not read back as written is not taken as one (FM-119).
         """
         safety = self._safety
         limits = safety.autofocus_offset_soft_limits
@@ -2396,6 +2405,21 @@ class MMAutofocus:
         else:
             outcome = seed_offset(law, z_eye, away=direction, limits=limits)
             seed = outcome.offset
+            target = outcome.target_um
+            if (
+                seed is not None
+                and z_limits is not None
+                and not z_limits[0] <= target <= z_limits[1]
+            ):
+                # The seed's plane, by the law, past a Z soft limit: no seed is
+                # sent toward a plane no Z move may reach (FM-90).
+                seed = None
+                outcome = SeedOutcome(
+                    None,
+                    target,
+                    f"the law puts the seed's plane at Z {target:.2f} µm, outside the "
+                    f"Z soft limits [{z_limits[0]:g}, {z_limits[1]:g}] µm",
+                )
             if seed is not None:
                 self._check_the_factors_sign(objective, direction)
                 readback = (
@@ -2404,6 +2428,20 @@ class MMAutofocus:
                     else self._set_offset(self._describe_move_to(seed), seed)
                 )
                 if self._executor.dry_run:
+                    return None
+                if readback != seed:
+                    # A write the device ignored or clamped: the lock would not
+                    # go from the seed, so it is not labelled or guarded as one
+                    # (FM-119). The check decides on what the offset reads.
+                    logger.warning(
+                        "autofocus %s: the offset law's seed %s%s for objective %r "
+                        "read back %s; the first lock is not seeded",
+                        self._label,
+                        f"{seed:g}",
+                        self._unit_suffix(),
+                        objective,
+                        f"{readback:g}",
+                    )
                     return None
                 self._seeds = {**self._seeds, objective: readback}
                 return _Seed(

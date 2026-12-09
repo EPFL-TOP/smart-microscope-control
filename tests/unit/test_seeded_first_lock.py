@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from typing import Any, cast
 
 import pytest
@@ -424,3 +424,228 @@ def test_z_outside_the_soft_limits_is_refused_with_no_seed_written() -> None:
             stand.af.engage()
         assert stand.core.log == []
         assert _state(stand)._seeds == {}
+
+
+# --- an "increasing" stand: the seed lies above Z by eye (D20, D21, D15) ----------------
+
+INCREASING_LAW = {**LAW, "intercept_um": 5000.0, "um_per_unit": -SLOPE_UM}
+
+
+def _increasing_stand() -> AbstractContextManager[Stand]:
+    """The stand at the floor, Z by eye at 4234.60, on an "increasing" stand with its law."""
+    profile = _seeded_profile(
+        laws={"10x": INCREASING_LAW}, z_away_from_sample="increasing"
+    )
+    return _stand(profile, offset=0.0, z_um=EYE_Z_UM)
+
+
+def test_an_increasing_stand_seeds_above_the_eyes_z_and_says_over(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with _increasing_stand() as stand:
+        core = stand.core
+        core.autofocus_target_um = lambda: (
+            5000.0 - SLOPE_UM * core.getPosition("PFSOffset")
+        )
+        with caplog.at_level(logging.INFO, logger=LOGGER):
+            assert stand.af.engage() is True
+
+        # floor((4244.60 - 5000) / -0.1575) = 4796: its plane 4244.63, above Z by eye.
+        assert stand.core.log == [_write(4796.0), ON]
+        assert stand.z.position_um() == pytest.approx(5000.0 - SLOPE_UM * 4796)
+        assert stand.z.position_um() > EYE_Z_UM
+        assert (
+            "autofocus PFS: a first lock seeded from the offset law of '10x' (session 8 "
+            "(#839)): offset 4796 PFSOffset units for Z 4244.60 µm, 10 µm over Z 4234.60 "
+            "µm; Z may move away from the sample, and at most 5 µm toward it"
+        ) in caplog.messages
+
+
+def test_an_increasing_stands_seed_whose_plane_lies_below_trips_and_says_not_above() -> (
+    None
+):
+    with _increasing_stand() as stand:
+        core = stand.core
+        # The plane 20 µm under the law: 4224.63, more than R below Z by eye.
+        core.autofocus_target_um = lambda: (
+            4980.0 - SLOPE_UM * core.getPosition("PFSOffset")
+        )
+        error = _trip(stand)
+
+        assert "The seed's plane is not above where Z started" in str(error)
+        assert _state(stand)._seed_tripped == frozenset({"10x"})
+
+
+# --- what a seed needs: every gate of the first lock (plan step 4.1) -------------------
+
+
+@pytest.mark.parametrize(
+    "safety",
+    [{"z_soft_limits_um": None}, {"max_engage_excursion_um": None}],
+    ids=["no-z-soft-limits", "no-excursion"],
+)
+def test_a_law_on_a_stand_that_lacks_a_first_lock_condition_writes_no_seed(
+    safety: dict[str, Any],
+) -> None:
+    with _at_the_floor(_seeded_profile(**safety)) as stand:
+        with pytest.raises(SafetyRefusedError, match="A first lock from below"):
+            stand.af.engage()
+        assert stand.core.log == []
+        assert _state(stand)._seeds == {}
+
+
+def test_a_law_on_an_undeclared_stand_writes_no_seed() -> None:
+    profile = _seeded_profile()
+    undeclared = profile.model_copy(
+        update={
+            "autofocus": profile.autofocus.model_copy(
+                update={"engage_drives_z_to_offset": False}
+            )
+        }
+    )
+    with _at_the_floor(undeclared) as stand:
+        stand.core.autofocus_target_um = None  # Z stays where it is
+        assert stand.af.engage() is True
+        assert stand.core.log == [ON]
+        assert _state(stand)._seeds == {}
+
+
+def test_a_z_read_that_fails_under_a_seeded_lock_does_not_mark_the_law(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A failed read says nothing of the law: the next press seeds again (D24 marks a trip).
+    with _at_the_floor() as stand:
+        core = stand.core
+        read = core.getPosition
+        failing = [True]
+
+        def unreadable_once_on(label: str | None = None) -> float:
+            if failing[0] and label == "ZDrive" and core.isContinuousFocusEnabled():
+                raise RuntimeError("ZDrive: no answer")
+            return read(label)
+
+        monkeypatch.setattr(core, "getPosition", unreadable_once_on)
+        with pytest.raises(
+            HardwareError, match="while it engaged at the offset law's seed"
+        ):
+            stand.af.engage()
+        assert _state(stand)._seed_tripped == frozenset()
+
+        failing[0] = False
+        core.setPosition("ZDrive", EYE_Z_UM)
+        core.log.clear()
+        assert stand.af.engage() is True
+        assert core.log == [ON]  # the pending seed, seeded again: nothing to write
+        assert stand.af.offset_native() == SEED
+
+
+# --- one record per objective (FM-70) ------------------------------------------------
+
+
+def test_a_trip_at_each_of_two_objectives_marks_both() -> None:
+    profile = _seeded_profile(laws={"10x": LAW, "40x": LAW})
+    with _at_the_floor(profile, shift_um=20.0) as stand:
+        _trip(stand)
+        core = stand.core
+        core.setState("Nosepiece", 2)  # the 40x
+        core.setPosition("PFSOffset", 0.0)
+        core.setPosition("ZDrive", EYE_Z_UM)
+        _trip(stand)
+
+        assert _state(stand)._seed_tripped == frozenset({"10x", "40x"})
+
+
+def test_a_lock_read_at_another_offset_keeps_the_pending_seed() -> None:
+    with _at_the_floor() as stand:
+        stand.core.autofocus_lockable = False
+        assert stand.af.engage(timeout_s=LOCK_S) is False
+        stand.core.setPosition("PFSOffset", 7000.0)  # PFS off
+        stand.engage_directly()
+        assert stand.af.is_locked() is True
+
+        state = _state(stand)
+        assert 7000.0 in state._seen["10x"]
+        assert state._seeds == {"10x": SEED}
+
+
+# --- the adversarial review's defensive fixes ---------------------------------------
+
+
+def test_a_state_read_that_fails_at_a_written_seed_says_it_was_not_switched_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Well 1 locks at the seed (seen); at well 2, with the floor written, the seed is written
+    # again and the check's own state read fails: the refusal says the seed was written.
+    with _at_the_floor() as stand:
+        assert stand.af.engage() is True
+        stand.af.disengage()
+        stand.core.setPosition("PFSOffset", 0.0)
+        stand.core.setPosition("ZDrive", EYE_Z_UM)
+        stand.core.log.clear()
+        autofocus = _state(stand)
+        real = autofocus._read_engaged
+        reads: list[str] = []
+
+        def fails_at_the_check() -> bool:
+            # The seed step's read, the write's own (D6), then the check's.
+            reads.append("engaged")
+            if len(reads) == 3:
+                raise RuntimeError("no answer")
+            return bool(real())
+
+        monkeypatch.setattr(autofocus, "_read_engaged", fails_at_the_check)
+        with pytest.raises(SafetyRefusedError) as refused:
+            autofocus.engage()
+
+        assert str(refused.value) == (
+            "autofocus PFS: not engaged: its state could not be read (no answer); at "
+            "the offset law's seed (7646 PFSOffset units), whether it is off decides how "
+            "far Z may move toward the sample (m2 §12.11 D9), so it was not switched on"
+        )
+        assert stand.core.log == [_write(SEED)]
+
+
+def test_a_seed_the_device_does_not_hold_is_not_labelled_a_seed(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _at_the_floor() as stand:
+        core = stand.core
+        set_position = core.setPosition
+
+        def ignores_the_offset(label: str, value: float) -> None:
+            if label != "PFSOffset":
+                set_position(label, value)
+
+        monkeypatch.setattr(core, "setPosition", ignores_the_offset)
+        with caplog.at_level(logging.INFO, logger=LOGGER):
+            assert stand.af.engage() is True
+
+        # The offset still reads the floor: the floor's own first lock, named as such.
+        assert stand.z.position_um() == pytest.approx(INTERCEPT_UM)
+        assert (
+            "autofocus PFS: the offset law's seed 7646 PFSOffset units for objective "
+            "'10x' read back 0; the first lock is not seeded"
+        ) in _lines(caplog, logging.WARNING)
+        assert FLOOR_LINE in caplog.messages
+        assert not [line for line in caplog.messages if "a first lock seeded" in line]
+        assert _state(stand)._seeds == {}
+
+
+def test_a_seed_whose_plane_lies_past_a_z_soft_limit_is_not_written(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Z by eye 4234.60 inside the limits, the seed's plane 4224.60 below the lower one (FM-90).
+    profile = _seeded_profile(z_soft_limits_um=(4228.0, 4350.0))
+    with _at_the_floor(profile) as stand:
+        with (
+            caplog.at_level(logging.WARNING, logger=LOGGER),
+            pytest.raises(AutofocusExcursionError),
+        ):
+            stand.af.engage()
+
+        assert _write(SEED) not in stand.core.log
+        why = (
+            "the law puts the seed's plane at Z 4224.60 µm, outside the Z soft limits "
+            "[4228, 4350] µm"
+        )
+        assert NOT_SEEDED.format(why=why) in _lines(caplog, logging.WARNING)
