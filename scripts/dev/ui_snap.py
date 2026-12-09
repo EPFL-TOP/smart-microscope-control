@@ -7,14 +7,17 @@ simulator stand in dry run, drives it with a headless Chromium through the state
 that matter, and writes a PNG of each, plus ``summary.txt`` with the texts a
 canvas hides. A session reads the PNGs with its Read tool (``/ui-check``).
 
-    python scripts/dev/ui_snap.py [--stand {demo-sample,demo}] [--out DIR]
+    python scripts/dev/ui_snap.py [--stand {demo-sample,demo,demo-zeiss}] [--out DIR]
                                   [--width 1280] [--height 800]
                                   [--no-results] [--keep-work]
 
 The page can move a stage, so the script takes no profile: ``--stand`` is one of
-the two demo stands, checked again against the repository's own file, which is
+the three demo stands, checked again against the repository's own file, which is
 passed by absolute path (a name is looked up in the working directory and in
-``$SMC_PROFILES``, and an operator's directory can shadow it). The page is always
+``$SMC_PROFILES``, and an operator's directory can shadow it). ``demo-zeiss`` is the Zeiss-like
+one (m1 §8, #867): the Zeiss's Python devices over a fake MTB, a one-shot autofocus, and a 24-well
+plate where ``demo-sample`` has 96 wells, so the states register and scan that plate (``SAMPLES``)
+and the few it cannot give are named (``STAND_CANNOT``, and the tool's ended screen). The page is always
 served with ``--dry-run``. The chain of tools that fills the run document runs
 *without* it, on the demo's simulated stage: in dry run the stage does not move,
 every frame is plastic, and no state past the first three could be reached. The four
@@ -78,7 +81,7 @@ PROFILES_DIR = ROOT / "profiles"
 DEFAULT_OUT = ROOT / ".claude" / "ui-check"
 
 #: The two stands the script may serve, a constant and not a parameter (#268).
-ALLOWED_STANDS = ("demo-sample", "demo")
+ALLOWED_STANDS = ("demo-sample", "demo", "demo-zeiss")
 
 SERVING_LINE = "serving the plate page"
 #: The page redraws on a 1 s tick (m5 §3): one pause after each action.
@@ -177,6 +180,20 @@ NO_RECIPE_OBJECTIVES = (
     "the demo profile names no [recipe] objectives: the recipe stops at its first step; "
     "use --stand demo-sample"
 )
+#: Why ``wells-timed`` is not taken on ``demo-zeiss`` (measured, #893): its autofocus holds focus
+#: one shot at a time and is never locked (m4 §11.9), so ``timing`` has no lock time to measure
+#: (``refocus_ms`` is null) and the plan's two figures are equal: the Time line reads the same under
+#: the scan's three autofocus modes (``guide.time_line``), and the state, which waits for the line
+#: to change after each typed mode, timed out ten seconds after the first one.
+ONE_SHOT_NO_TIME_LINE = (
+    "the stand's autofocus holds focus one shot at a time and is never locked: timing has no lock "
+    "time to measure, so the Time line reads the same under the three autofocus modes (measured: "
+    "it did not change within 10 s of typing off)"
+)
+#: The states a stand cannot give, by stand and state (never silent: ``plan_states`` names them).
+#: The tool's states that go on past the focus question are not here: the page says why itself, on
+#: its ended screen (``_wait_dry``, ``_act_tool_going_scan``).
+STAND_CANNOT = {"demo-zeiss": {"wells-timed": ONE_SHOT_NO_TIME_LINE}}
 
 #: The viewport the page is designed for (m5 §17.3): the strip, the step bar, both
 #: figures and the drive bar are on screen at 1280 x 800, the floor of a stand PC.
@@ -298,12 +315,13 @@ TOOL_BUTTON_LABELS = (
 TOOL_LOCK = "Lock the autofocus"
 TOOL_Z_UP_1 = "Z +1"
 TOOL_NO_FRAME_YET = "Press Live to see the cells"
-TOOL_PLATE = "96-well"
-#: The label of the tool's plate list (``tool_page``'s ``plate_select``): the control is found by it.
+#: The label of the tool's plate list (``tool_page``'s ``plate_select``): the control is found by
+#: it, and the option chosen is the stand's own plate (``StandSample.plate``).
 TOOL_PLATE_LABEL = "Plate"
+#: The two wells the tool states tap, wells of every stand's plate (a 24-well plate has rows A to D
+#: and columns 1 to 6, ``SAMPLES``): B2 and B3, and for ``tool-wells`` (m5 §30.2 D11) B5 and C5,
+#: two wells of two rows, as an operator's two wells.
 TOOL_WELLS = ("B2", "B3")
-#: The wells ``tool-wells`` taps (m5 §30.2 D11): B5 and C5, two wells of two rows, as an
-#: operator's two wells; the scan states keep ``TOOL_WELLS``.
 TOOL_DRY_WELLS = ("B5", "C5")
 #: What the done screen of a dry run starts with: the recipe's own words, ``guide.RECIPE_DRY_RUN_END``
 #: with its first letter a capital (the tool's ``_sentence``), which a test pins.
@@ -374,19 +392,71 @@ class Step:
     params: tuple[tuple[str, str], ...] = ()
 
 
-# The plate from its two corners (A1 and H12 of the centred 96-well plate of the
-# demo-sample stand): `plate-finding` would take 7 minutes of demo-stage travel.
-_REFS = [
-    {"well": "A1", "x_um": -49500, "y_um": 31500},
-    {"well": "H12", "x_um": 49500, "y_um": -31500},
-]
-CHAIN = (
-    Step("plate-registration", (("refs", json.dumps(_REFS, separators=(",", ":"))),)),
-    Step("scan-plan", (("wells", "B2,B11"), ("coverage", "0.4"))),
-    Step("scan"),
-    Step("cells", (("detector", "blobs"),)),
-    Step("density"),
+@dataclass(frozen=True)
+class StandSample:
+    """The plate a stand's camera images, as the states that register it and choose its wells need it.
+
+    The plate from its two corners, and two wells of it for the chain's scan and the guided
+    screens: ``plate-finding`` would take 7 minutes of demo-stage travel, and a well that the
+    plate has no column for (B11 on a 24-well plate) is a plan that fails. The refs are the
+    centres of A1 and of the far corner, in um, on the plate centred on the stage origin
+    (``smc.testing.sample_stand.centred_a1_um``).
+    """
+
+    plate: str
+    refs: tuple[tuple[str, int, int], ...]
+    wells: tuple[str, str]
+
+    @property
+    def wells_text(self) -> str:
+        """The two wells as the Wells box takes them: ``B2,B11``."""
+        return ",".join(self.wells)
+
+    @property
+    def scan_title(self) -> str:
+        """The Scan screen's title for the two wells (``guide.scan_title``): ``Scan B2 and B11``."""
+        return f"Scan {self.wells[0]} and {self.wells[1]}"
+
+    def refs_json(self) -> str:
+        """The refs as ``plate-registration``'s ``refs`` takes them."""
+        return json.dumps(
+            [{"well": w, "x_um": x, "y_um": y} for w, x, y in self.refs],
+            separators=(",", ":"),
+        )
+
+
+#: The 96-well plate of ``demo-sample``: A1 and H12 of the centred plate (9 mm pitch).
+DEMO_SAMPLE = StandSample(
+    "96-well",
+    (("A1", -49500, 31500), ("H12", 49500, -31500)),
+    ("B2", "B11"),
 )
+#: The 24-well plate of ``demo-zeiss``: A1 and D6 of the centred plate (19 mm pitch, 4 rows by 6
+#: columns), two wells of columns the plate has.
+DEMO_ZEISS_SAMPLE = StandSample(
+    "24-well",
+    (("A1", -47500, 28500), ("D6", 47500, -28500)),
+    ("B2", "B5"),
+)
+#: The stands whose camera images a sample: the others (``demo``) have none to register from.
+SAMPLES = {"demo-sample": DEMO_SAMPLE, "demo-zeiss": DEMO_ZEISS_SAMPLE}
+
+
+def chain_steps(sample: StandSample) -> tuple[Step, ...]:
+    """The documented workflow's steps on a stand's own plate: registered from its corners, two wells scanned."""
+    return (
+        Step(
+            "plate-registration",
+            (("plate", sample.plate), ("refs", sample.refs_json())),
+        ),
+        Step("scan-plan", (("wells", sample.wells_text), ("coverage", "0.4"))),
+        Step("scan"),
+        Step("cells", (("detector", "blobs"),)),
+        Step("density"),
+    )
+
+
+CHAIN = chain_steps(DEMO_SAMPLE)
 ROUTE_STEP = Step("route", (("labels", json.dumps(["single", "doublet"])),))
 #: The one ``timing`` run of ``wells-timed`` (m5 §17.12.12 D42): one repeat, a real run on the
 #: demo's simulated stage like the chain's steps, since ``timing`` refuses a dry run (its calls
@@ -549,12 +619,34 @@ def stand_profile(name: str, profiles_dir: Path = PROFILES_DIR) -> Path:
             f"{path.name} names itself {profile.microscope.name!r}, not {name!r}"
         )
     if profile.micromanager.config != "":
-        raise RefusedStandError(
-            f"{path.name} names a Micro-Manager configuration "
-            f"({profile.micromanager.config!r}); only the simulator's "
-            '(config = "") may be served here'
-        )
+        _refuse_unless_the_fake_stand(profile, path)
     return path.resolve()
+
+
+def _refuse_unless_the_fake_stand(profile: Any, path: Path) -> None:
+    """Let a ``.cfg`` through only where every device it loads is a fake.
+
+    A ``.cfg`` is the one thing the demo stands' ``config = ""`` never had: it can name a
+    vendor adapter, and the page can then move a real stage. The Zeiss-like demo stand (m1
+    §8, #867) has one, whose Python devices run over ``FakeMTB`` (``[fake_mtb]``, which the
+    loader refuses beside a ``[zeiss]`` DLL) and whose camera the loader holds to the demo's
+    whenever ``[sample]`` is there. So both tables are required, and the file is the one
+    beside the profile: a ``config`` that climbs out of the directory or is absolute names a
+    file the checkout does not own.
+    """
+    config = profile.micromanager.config
+    if profile.fake_mtb is None or profile.sample is None:
+        raise RefusedStandError(
+            f"{path.name} names a Micro-Manager configuration ('{config}'); only the "
+            'simulator\'s (config = "") or a fake Zeiss stand ([fake_mtb] with [sample] '
+            "over its .cfg) may be served here"
+        )
+    cfg = profile.config_path()
+    if cfg is None or cfg.resolve().parent != path.resolve().parent:
+        raise RefusedStandError(
+            f"{path.name} names a configuration ('{config}') that is not a file beside "
+            "the profile: only the repository's own .cfg may be served here"
+        )
 
 
 def child_env(base: Mapping[str, str], stand_data: Path) -> dict[str, str]:
@@ -620,12 +712,26 @@ def run_command(python: str, step: Step, profile: Path, run_doc: Path) -> list[s
 def plan_states(
     stand: str, *, results: bool, chain_failure: str | None = None
 ) -> list[StatePlan]:
-    """Which states can be reached, and why not for the others (never silent).
+    """Which states can be reached on a stand, and why not for the others (never silent): ``_plan_states``, less what the stand cannot give (``STAND_CANNOT``)."""
+    cannot = STAND_CANNOT.get(stand, {})
+    return [
+        StatePlan(plan.name, False, cannot[plan.name])
+        if plan.reachable and plan.name in cannot
+        else plan
+        for plan in _plan_states(stand, results=results, chain_failure=chain_failure)
+    ]
+
+
+def _plan_states(
+    stand: str, *, results: bool, chain_failure: str | None = None
+) -> list[StatePlan]:
+    """Which states can be reached, and why not for the others, whatever the stand's autofocus.
 
     The four of ``CHAIN_STATES`` need the results of a real run of the workflow: the demo
     camera images no sample, ``--no-results`` skips the chain, and a chain step that failed
     leaves them without their input. The two short-page states of D12 need none, and are
-    reached on both stands, and so is the failed-calibration state, which comes last.
+    reached on every stand, and so is the failed-calibration state, which comes last. A stand
+    whose camera images a sample (``SAMPLES``) reaches the guided states and the tool's.
     """
     plans = [StatePlan(name, True) for name in ALONE_STATES]
     short = [StatePlan(name, True) for name in SHORT_STATES]
@@ -636,8 +742,8 @@ def plan_states(
     guided = [
         StatePlan(
             name,
-            stand == "demo-sample",
-            None if stand == "demo-sample" else NO_SAMPLE_TO_REGISTER,
+            stand in SAMPLES,
+            None if stand in SAMPLES else NO_SAMPLE_TO_REGISTER,
         )
         for name in GUIDED_STATES
     ]
@@ -652,23 +758,23 @@ def plan_states(
         *(
             StatePlan(
                 name,
-                stand == "demo-sample",
-                None if stand == "demo-sample" else NO_SAMPLE_TO_REGISTER,
+                stand in SAMPLES,
+                None if stand in SAMPLES else NO_SAMPLE_TO_REGISTER,
             )
             for name in TOOL_SCAN_STATES
         ),
         *(
             StatePlan(
                 name,
-                stand == "demo-sample" or name in TOOL_CLOSED_STATES,
+                stand in SAMPLES or name in TOOL_CLOSED_STATES,
                 None
-                if stand == "demo-sample" or name in TOOL_CLOSED_STATES
+                if stand in SAMPLES or name in TOOL_CLOSED_STATES
                 else NO_RECIPE_OBJECTIVES,
             )
             for name in TOOL_DRY_STATES
         ),
     ]
-    if stand != "demo-sample":
+    if stand not in SAMPLES:
         reason: str | None = (
             "the demo camera images no sample: no cells, no density; "
             "use --stand demo-sample"
@@ -1017,6 +1123,8 @@ class Stand:
     #: Whether the stand's camera images a sample: the calibration ``stand-620`` seeds can be
     #: measured only on ``demo-sample`` (the plain demo's frames hold no texture, #658).
     images_sample: bool = True
+    #: The plate that camera images, for the states that register it and choose its wells.
+    sample: StandSample = DEMO_SAMPLE
     #: The image figure's box before *Enlarge*, which ``enlarged`` gives back after *Reduce*
     #: (m5 §24.6); ``None`` when the browser gave none.
     image_box: dict[str, float] | None = None
@@ -1235,7 +1343,7 @@ def _after_expert(page: Any, stand: Stand) -> None:
 
 
 def _act_after_density(page: Any, stand: Stand) -> None:
-    stand.run_chain(CHAIN)
+    stand.run_chain(chain_steps(stand.sample))
     # The page reads the file again at the end of a snap: a redraw of the map with
     # no Refresh, the case of #297 (a redraw made while the figure is out of view is
     # no longer possible, since neither figure is ever hidden, but the picture is still
@@ -1419,7 +1527,7 @@ def _act_wells_laid_out(page: Any, stand: Stand) -> None:
     page.locator("pre").filter(has_text="Registration done").first.wait_for()
     _step_button(page, 3, "Wells").click()
     box = page.get_by_label("Wells", exact=True)
-    box.fill("B2,B11")
+    box.fill(stand.sample.wells_text)
     box.press("Enter")
     page.get_by_role("button", name="Lay out the fields").click()
     page.locator("pre").filter(has_text="Field layout done").first.wait_for()
@@ -1874,7 +1982,9 @@ def _short_parts(page: Any, state: str) -> list[tuple[str, Any]]:
     return parts
 
 
-def _guided_parts(page: Any, state: str) -> list[tuple[str, Any]]:
+def _guided_parts(
+    page: Any, state: str, sample: StandSample = DEMO_SAMPLE
+) -> list[tuple[str, Any]]:
     """The frame's parts and the guided screen's own: its title and its first action (m5 §17.10.4), by name.
 
     The page is at the run's 1280 x 800: the Wells screen is taller than the Stand's, so the
@@ -1885,9 +1995,10 @@ def _guided_parts(page: Any, state: str) -> list[tuple[str, Any]]:
     # the two states on the Scan screen name *Start the scan*, which the focus block now sits above.
     on_scan = state in ("scanned", "scan-focus-map")
     action = "Start the scan" if on_scan else "Lay out the fields"
+    title = sample.scan_title if on_scan else SCREEN_TITLE_OF[state]
     return [
         *_frame_parts(page),
-        ("title", page.locator("pre").filter(has_text=SCREEN_TITLE_OF[state])),
+        ("title", page.locator("pre").filter(has_text=title)),
         ("first action", page.get_by_role("button", name=action)),
     ]
 
@@ -2024,7 +2135,9 @@ def _offsets_block_line(page: Any) -> str:
         return "offsets block: ?"
 
 
-def _on_screen(page: Any, state: str | None = None) -> list[str]:
+def _on_screen(
+    page: Any, state: str | None = None, sample: StandSample = DEMO_SAMPLE
+) -> list[str]:
     """One line for each part of ``_frame_parts`` (``_short_parts`` for a short-page state, ``_guided_parts`` for a guided one, ``_results_parts`` for ``results-all``): whether it is wholly in the viewport, and where; then the header's height and whether the offsets block is shown.
 
     A part that is not drawn, or whose box the browser does not give, says so and is
@@ -2036,7 +2149,7 @@ def _on_screen(page: Any, state: str | None = None) -> list[str]:
     if state in SHORT_PAGE_STATES:
         parts = _short_parts(page, state)
     elif state in GUIDED_STATES:
-        parts = _guided_parts(page, state)
+        parts = _guided_parts(page, state, sample)
     elif state == "results-all":
         parts = _results_parts(page)
     elif state == "enlarged":
@@ -2091,7 +2204,7 @@ def _part_lines(page: Any, parts: Sequence[tuple[str, Any]]) -> list[str]:
 
 
 def _read_page(
-    page: Any, state: str | None = None
+    page: Any, state: str | None = None, sample: StandSample = DEMO_SAMPLE
 ) -> tuple[str | None, str | None, list[str], list[str]]:
     """The step shown, the Wells box, the text panes and what is on screen, as the page shows them.
 
@@ -2112,7 +2225,7 @@ def _read_page(
     box = page.get_by_label("Wells", exact=True)
     wells = box.input_value() if box.count() == 1 else None
     texts = [t.strip() for t in page.locator("pre").all_inner_texts() if t.strip()]
-    return step, wells, texts, _on_screen(page, state)
+    return step, wells, texts, _on_screen(page, state, sample)
 
 
 def scan_facts(
@@ -2307,7 +2420,7 @@ def drive(
             page.wait_for_timeout(SETTLE_MS)
             page.screenshot(path=str(out / f"{plan.name}.png"))
             page.screenshot(path=str(out / f"{plan.name}-full.png"), full_page=True)
-            step, wells, texts, on_screen = _read_page(page, plan.name)
+            step, wells, texts, on_screen = _read_page(page, plan.name, stand.sample)
             after = AFTER_ACTIONS.get(plan.name)
             if after is not None:
                 # An after-action may hand back what it read once the page is put back
@@ -2560,7 +2673,9 @@ def _act_tool_focus_enlarged(page: Any, stand: Stand) -> list[tuple[str, str]]:
     """
     _tool_button(page, TOOL_CONNECT).click()
     _tool_button(page, TOOL_PLATE_ON).wait_for(timeout=_tool_timeout_ms())
-    page.get_by_label(TOOL_PLATE_LABEL, exact=True).select_option(label=TOOL_PLATE)
+    page.get_by_label(TOOL_PLATE_LABEL, exact=True).select_option(
+        label=stand.sample.plate
+    )
     page.wait_for_timeout(SETTLE_MS)
     _tool_tap_wells(page)
     _tool_button(page, TOOL_PLATE_ON).click()
@@ -2636,6 +2751,13 @@ def _act_tool_going_scan(page: Any, stand: Stand) -> list[tuple[str, str]]:
             and title.startswith("scan")
         ):
             break
+        if _is_visible(page, TOOL_TRY_AGAIN):
+            # The recipe ended before the scan went (``demo-zeiss``: the focus map's lock is
+            # refused): its ended screen says why, and nothing more will be drawn.
+            raise ChainFailedError(
+                "the tool's recipe ended on its ended screen while the page waited for the "
+                "map's scan: " + _ended_words(_panes(page))
+            )
         if time.monotonic() >= deadline:
             raise ChainFailedError(
                 f"the map's scan did not reach {TOOL_MIN_FIELDS} fields with a frame "
@@ -2704,6 +2826,11 @@ def _is_visible(page: Any, label: str) -> bool:
     return bool(_tool_button(page, label).first.is_visible())
 
 
+def _ended_words(panes: Sequence[str]) -> str:
+    """What the page's panes say once the recipe ended, after the header's strip: each pane's lines joined by `` / ``, the panes by `` | ``."""
+    return " | ".join(" / ".join(t.splitlines()) for t in panes[1:])
+
+
 def _wait_dry(page: Any, what: str, found: Callable[[list[str]], bool]) -> list[str]:
     """Poll the page until ``found(panes)``, within ``TOOL_DRY_TIMEOUT_S``; return the panes that satisfied it (#859).
 
@@ -2720,12 +2847,12 @@ def _wait_dry(page: Any, what: str, found: Callable[[list[str]], bool]) -> list[
         if _is_visible(page, TOOL_TRY_AGAIN):
             raise ChainFailedError(
                 f"the tool's recipe ended on its ended screen while the page waited for {what}: "
-                + " | ".join(" / ".join(t.splitlines()) for t in panes[1:])
+                + _ended_words(panes)
             )
         if time.monotonic() >= deadline:
             raise ChainFailedError(
                 f"{what} did not appear within {TOOL_DRY_TIMEOUT_S} s (the panes: "
-                + " | ".join(" / ".join(t.splitlines()) for t in panes[1:])
+                + _ended_words(panes)
                 + ")"
             )
         page.wait_for_timeout(TOOL_DRY_POLL_MS)
@@ -2779,7 +2906,9 @@ def _act_tool_wells(page: Any, stand: Stand) -> None:
     """
     _tool_button(page, TOOL_CONNECT).click()
     _tool_button(page, TOOL_PLATE_ON).wait_for(timeout=_dry_timeout_ms())
-    page.get_by_label(TOOL_PLATE_LABEL, exact=True).select_option(label=TOOL_PLATE)
+    page.get_by_label(TOOL_PLATE_LABEL, exact=True).select_option(
+        label=stand.sample.plate
+    )
     page.wait_for_timeout(SETTLE_MS)
     _tool_tap_wells(page, TOOL_DRY_WELLS)
     _mouse_away(page)
@@ -2993,7 +3122,7 @@ def drive_tool(
             page.wait_for_timeout(SETTLE_MS)
             page.screenshot(path=str(out / f"{plan.name}.png"))
             page.screenshot(path=str(out / f"{plan.name}-full.png"), full_page=True)
-            step, wells, texts, on_screen = _read_page(page, plan.name)
+            step, wells, texts, on_screen = _read_page(page, plan.name, stand.sample)
             after = TOOL_AFTER_ACTIONS.get(plan.name)
             if after is not None:
                 readings += list(after(page, stand) or [])
@@ -3056,7 +3185,8 @@ def build_parser() -> argparse.ArgumentParser:
         choices=ALLOWED_STANDS,
         default="demo-sample",
         help="the demo stand to serve (default: demo-sample, whose camera images a "
-        "synthetic plate; demo's camera images no sample)",
+        "synthetic 96-well plate; demo-zeiss images a 24-well one over the Zeiss's own "
+        "devices; demo's camera images no sample)",
     )
     parser.add_argument(
         "--out",
@@ -3143,7 +3273,8 @@ def _serve_and_drive(
         out / "chain.log",
         env,
         (args.width, args.height),
-        images_sample=args.stand == "demo-sample",
+        images_sample=args.stand in SAMPLES,
+        sample=SAMPLES.get(args.stand, DEMO_SAMPLE),
     )
     all_plans = plan_states(args.stand, results=not args.no_results)
     # The bench's states on the dry-run server; the tool's on servers of their own after it: the
@@ -3298,7 +3429,7 @@ def _serve_tool(
     tool_work = work / ("tool-dry" if dry_run else "tool")
     tool_work.mkdir(parents=True, exist_ok=True)
     env = child_env(os.environ, tool_work / "stand-data")
-    sample = args.stand == "demo-sample"
+    sample = args.stand in SAMPLES
     stand = Stand(
         sys.executable,
         profile,
@@ -3307,6 +3438,7 @@ def _serve_tool(
         env,
         (args.width, args.height),
         images_sample=sample,
+        sample=SAMPLES.get(args.stand, DEMO_SAMPLE),
     )
     if sample:
         try:
