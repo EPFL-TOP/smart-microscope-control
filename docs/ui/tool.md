@@ -92,7 +92,10 @@ to the next. Focus with the Z buttons, lock the autofocus if the screen asks for
    cleared and the page asks for the next plate at once, as it did after *Connect the stand*:
    put the plate on the stage, tap its wells and press *The plate is on: go on*. The last
    plate's run document is left as it was, in its folder. The button is disabled while another
-   activity goes (`scan is running`), and nothing is made then.
+   activity goes (`scan is running`), and nothing is made then. The new plate's folder starts
+   with no `calibrations/`, and the last plate's are not read for it: the recipe's calibration
+   steps take the stand's kept camera calibrations into the new folder and check them on the
+   plate (two small probes of the stage and a return), so nothing is measured again.
 
 This is the recipe's version 5 (sixteen steps, m5 §28.12): on a stand with nothing lower than
 the map objective, the registration is at the map objective and nothing more is turned.
@@ -135,8 +138,8 @@ is disabled and its hint names it (`snap is running`).
 
 A restart of the service serves the run document the service was given (`--run-doc`), and not
 the newest plate: a restart in the middle of the second plate shows the first plate's screen.
-Start the service on the run document of the plate in hand (`docs/ui/service.md`), or open the
-newest plate's folder from the bench.
+Start the service on the run document of the plate in hand (`docs/ui/service.md`): the bench
+shows the run document the service serves and has no control that opens another.
 
 A tab that fell behind (a second tab went on, or the browser slept) is not allowed to answer a
 question it never drew: its press says `The question changed while this page was open: read the

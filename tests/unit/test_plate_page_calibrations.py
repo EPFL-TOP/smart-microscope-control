@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Any, ClassVar, cast
@@ -2481,3 +2481,40 @@ def test_a_run_into_another_document_leaves_the_plate_follow_up_and_the_drives_t
 
     assert sorted(RunDocument.load(other).stages) == ["stub-plate"]
     assert sorted(RunDocument.load(run_doc).stages) == ["stub-plate"]
+
+
+def test_a_new_plate_holds_the_calibrations_of_its_own_folder_and_never_the_last_plates(
+    fake_microscope: Microscope, run_doc: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #910 (FM-322): a calibration document lies beside its run document, so the next plate's
+    # folder starts with none. The decision is that it stays so: a document is a plate's own
+    # record, the stand's kept calibrations are the stand's, and the recipe's calibration steps
+    # take them into the new plate's folder, checked on that plate (``from_kept``). A page that
+    # read the last plate's folder for the new one would offer, and let the offsets block
+    # measure with, a document that was never checked on this plate.
+    monkeypatch.setattr(controller_module, "_today", lambda: date(2026, 12, 9))
+    _seed_plate(run_doc)
+    last = _folder(run_doc)
+    _seed_calibration(last / "position-1.json", FORTY)
+    page = _page(fake_microscope, run_doc)
+    try:
+        assert [h.position for h in page.view().calibrations] == [1]
+        kept = (last / "position-1.json").read_bytes()
+
+        new = page.new_plate()
+        # The new plate is registered from its walls too, so the block is offered and reads
+        # the documents of the folder the page holds now.
+        _seed_plate(new)
+        view = page.view()
+        assert view.offsets is not None
+        assert view.calibrations == ()
+        assert page.calibrations_folder == new.parent / "calibrations"
+        assert not page.calibrations_folder.exists()
+        # What a calibration of the new plate is made into is its own folder, and the last
+        # plate's document is left as it was.
+        _seed_calibration(page.calibrations_folder / "position-4.json", TWENTY)
+        assert [h.position for h in page.view().calibrations] == [4]
+        assert (last / "position-1.json").read_bytes() == kept
+        assert sorted(p.name for p in last.iterdir()) == ["position-1.json"]
+    finally:
+        page.close()
