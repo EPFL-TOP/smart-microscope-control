@@ -1804,9 +1804,10 @@ Rules:
    first one logs in, while the `.cfg` loads. `_hand_over_mtb_settings`
    returns at once for a `[fake_mtb]` profile: it names no DLL, and the
    defaults it would set back would be logged as a refused change of the DLL
-   that a failed real login had loaded (#902). The facade keeps the block and `close()` exits it after the
-   unload and `detach_callbacks`, in the same `finally`, so that a failed
-   unload or a second Ctrl-C still logs the fake out (FM-49, FM-179). An
+   that a failed real login had loaded (#902). The facade keeps the block and
+   `close()` exits it after the unload and `detach_callbacks`, in the same
+   `finally`, so that a failed unload or a second Ctrl-C still logs the fake
+   out (FM-49, FM-179). An
    open that fails exits it once the core is closed. `from_core` never enters
    one: a test that builds a facade on a core it loaded enters
    `use_api_factory` itself, as `zeiss_fake_microscope` does. Each open gets
