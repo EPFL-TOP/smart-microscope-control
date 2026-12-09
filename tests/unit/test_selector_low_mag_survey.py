@@ -45,6 +45,7 @@ from smc.selection.low_mag_survey import (
     _held,
     _inner_size_px,
     _merged,
+    _recorded_objects,
     candidates_of,
     frame_scale_um_per_px,
     rank_candidates,
@@ -1359,6 +1360,29 @@ def test_a_record_cell_outside_the_well_is_not_counted(tmp_path: Path) -> None:
     survey = survey_well(_with_record(data, cells), "A1", LowMagSurveyParams())
     assert _near(survey, *outside, within_um=5.0) == 0
     assert len(survey.x_um) == 1
+
+
+def test_a_record_cell_of_another_well_is_not_read_even_where_it_would_fit(
+    tmp_path: Path,
+) -> None:
+    data = _input(_seed(tmp_path, []))
+    beyond = len(data.scan.result.frames)
+    own = _record_cell(data, 0, A1[0] + 10.0, A1[1])
+    # Another well's cells, placed inside A1 so that only their well leaves them out:
+    # one on a frame A1's scan has, one on a frame it has not (no SelectionError for A1).
+    other = own.model_copy(update={"well": "B2", "x_um": A1[0] - 10.0})
+    other_beyond = own.model_copy(update={"well": "B2", "frame": beyond})
+    record = _with_record(data, [own, other, other_beyond])
+    survey = survey_well(record, "A1", LowMagSurveyParams())
+    assert survey.x_um.tolist() == [own.x_um]
+
+
+def test_a_recorded_object_keeps_its_frame(tmp_path: Path) -> None:
+    data = _input(_seed(tmp_path, _alone_in_their_frames(tmp_path)))
+    record = _detected(data)
+    assert len({c.frame for c in record}) > 1
+    rows = _recorded_objects(_with_record(data, record), "A1", PIXEL_UM)
+    assert rows[:, 4].tolist() == [float(c.frame) for c in record]
 
 
 def test_a_record_naming_a_frame_the_scan_does_not_have_is_a_selection_error(
