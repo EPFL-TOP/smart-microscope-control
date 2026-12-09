@@ -34,6 +34,7 @@ from smc.hardware.capabilities import (
     ZStage,
 )
 from smc.hardware.errors import (
+    AutofocusUnsupportedError,
     HardwareError,
     MicroscopeHaltedError,
     MotionStoppedError,
@@ -47,6 +48,8 @@ if TYPE_CHECKING:
     from smc.plugins.objectives import TurnCeiling
 
 __all__ = [
+    "ENGAGE_ONE_SHOT",
+    "ONE_SHOT_AUTOFOCUS",
     "AutofocusReading",
     "DriveResult",
     "disengage_autofocus",
@@ -68,6 +71,23 @@ __all__ = [
 ]
 
 logger = logging.getLogger("smc.drive")
+
+#: Why there is nothing to switch on, on an autofocus that holds focus one shot at
+#: a time (DF2, ``Autofocus.can_engage()`` ``False``, m4 §11.9 D4): the reason the
+#: page gives for its disabled *Autofocus on*, and the first words of the CLI's.
+ONE_SHOT_AUTOFOCUS = (
+    "the autofocus holds focus one shot at a time, so there is nothing to switch on"
+)
+
+#: What ``smc autofocus engage`` says on such a stand, and what the page's outcome
+#: carries after ``autofocus engage: `` when a click gets past the disabled button.
+#: At most 200 characters: the recipe's timeline cuts a long text (FM-205), and a
+#: test holds it. It says what to use instead, since smc has no command for the
+#: one shot yet (#559).
+ENGAGE_ONE_SHOT = (
+    f"{ONE_SHOT_AUTOFOCUS}; nothing was sent. smc has no command for its one shot "
+    f"yet: focus with smc z move, or by hand"
+)
 
 #: What a switch-off says in dry run: the facade sends it all the same (design §13),
 #: and the operator must not believe the stand was left as it was.
@@ -723,8 +743,15 @@ def engage_autofocus(
     and a dry run, where ``True`` is the commanded outcome and not a lock, logs
     nothing.
 
+    An autofocus that cannot engage (``can_engage()`` ``False``: DF2 holds focus
+    one shot at a time) is refused first, before ``timeout_s`` is looked at and in
+    a dry run too: it is a constant of the autofocus, and what it would answer to
+    ``engage()`` is never worth a call that drives Z on the other kind (m4 §11.9).
+
     Raises:
         CapabilityMissingError: The stand has no autofocus.
+        AutofocusUnsupportedError: The autofocus holds focus one shot at a time
+            (``ENGAGE_ONE_SHOT``); nothing was sent.
         ValueError: ``timeout_s`` is out of the capability's bounds (finite, in
             (0, 600] s, above ``settle_s``); nothing was sent.
         SafetyRefusedError: The stand engages only at an offset seen locked with
@@ -732,6 +759,8 @@ def engage_autofocus(
         MicroscopeHaltedError: The stand is halted.
     """
     autofocus = microscope.require(Autofocus)
+    if not autofocus.can_engage():
+        raise AutofocusUnsupportedError(ENGAGE_ONE_SHOT)
     started = time.monotonic()
     locked = autofocus.engage(timeout_s=timeout_s)
     if microscope.dry_run:

@@ -1043,6 +1043,71 @@ def test_an_engage_that_did_not_lock_logs_no_lock_time(
     assert [r for r in caplog.records if r.name == "smc.drive"] == []
 
 
+class OneShot(NeverLocks):
+    """An autofocus that holds focus one shot at a time (DF2): ``engage`` is only recorded."""
+
+    def __init__(self, *, can_engage: bool) -> None:
+        self._can_engage = can_engage
+        self.calls: list[str] = []
+
+    def can_engage(self) -> bool:
+        return self._can_engage
+
+    def engage(self, timeout_s: float | None = None) -> bool:
+        self.calls.append("engage")
+        if not self._can_engage:
+            raise AutofocusUnsupportedError("engage() on the stub: one shot at a time")
+        return True
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry-run"])
+@pytest.mark.parametrize(
+    "timeout_s", [None, 60.0, 0.0, float("nan")], ids=["default", "ok", "zero", "nan"]
+)
+def test_engage_on_a_one_shot_autofocus_is_refused_before_anything_is_sent(
+    dry_run: bool, timeout_s: float | None
+) -> None:
+    # m4 §11.9 D3: the refusal comes before ``timeout_s`` is looked at, and a dry
+    # run makes it too: ``can_engage()`` is a constant of the autofocus.
+    autofocus = OneShot(can_engage=False)
+    microscope = _open(dry_run=dry_run)
+    try:
+        microscope.override(Autofocus, autofocus)
+        with pytest.raises(AutofocusUnsupportedError) as refused:
+            drive.engage_autofocus(microscope, timeout_s=timeout_s)
+    finally:
+        microscope.close()
+
+    assert autofocus.calls == []
+    assert str(refused.value) == drive.ENGAGE_ONE_SHOT
+
+
+def test_the_texts_of_a_one_shot_autofocus_say_what_to_use_instead() -> None:
+    # Pinned by their words, not by their length, except the 200 characters of the
+    # CLI's text, which the recipe's timeline would cut (FM-205).
+    assert drive.ONE_SHOT_AUTOFOCUS == (
+        "the autofocus holds focus one shot at a time, so there is nothing to switch on"
+    )
+    assert drive.ENGAGE_ONE_SHOT.startswith(drive.ONE_SHOT_AUTOFOCUS)
+    for words in ("nothing was sent", "no command for its one shot", "smc z move"):
+        assert words in drive.ENGAGE_ONE_SHOT
+    assert len(drive.ENGAGE_ONE_SHOT) <= 200
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry-run"])
+def test_engage_on_an_autofocus_that_can_engage_still_engages(dry_run: bool) -> None:
+    # The control of the refusal above: only ``can_engage() is False`` is refused.
+    autofocus = OneShot(can_engage=True)
+    microscope = _open(dry_run=dry_run)
+    try:
+        microscope.override(Autofocus, autofocus)
+        drive.engage_autofocus(microscope)
+    finally:
+        microscope.close()
+
+    assert autofocus.calls == ["engage"]
+
+
 class InRange(NeverLocks):
     """An autofocus whose reference reads in range, or not, as it is told."""
 
