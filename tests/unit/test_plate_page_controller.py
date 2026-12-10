@@ -5608,6 +5608,8 @@ def test_cells_offers_the_detector_as_a_key_parameter(
         "low_percentile",
         "high_percentile",
         "checked_um_per_px",
+        # The dark-objects detector's own parameters, as JSON (#931).
+        "detector_params",
     }
     detector = cells.key[0]
     assert "blobs" in " ".join(str(part) for part in detector)

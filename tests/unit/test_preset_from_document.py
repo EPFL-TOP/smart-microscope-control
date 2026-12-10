@@ -422,9 +422,11 @@ def test_a_document_that_saves_nothing_but_refused_a_plugin_says_so() -> None:
 # -- the round trip of every built-in plugin ---------------------------------------
 
 #: Per plugin, recorded values that differ from every default (a field per case at
-#: least), and that its ``Params`` accepts. ``cells`` has two cases because
+#: least), and that its ``Params`` accepts. ``cells`` has three cases because
 #: ``detector="blobs"`` refuses a ``model_path``, a ``device`` and the model's
-#: pre-processing (``model_um_per_px``, the percentiles, ``checked_um_per_px``).
+#: pre-processing (``model_um_per_px``, the percentiles, ``checked_um_per_px``), and
+#: ``detector="dark-objects"`` refuses those too, with a ``score_threshold`` and a
+#: ``max_overlap`` it does not read, and is the only one that takes ``detector_params``.
 CASES: dict[str, list[dict[str, Any]]] = {
     # Three cases: `from_kept` refuses a `from_run_doc` beside it (FM-128), and a search
     # refuses both (m3 §32.5).
@@ -454,6 +456,11 @@ CASES: dict[str, list[dict[str, Any]]] = {
             "low_percentile": 1.0,
             "high_percentile": 99.0,
             "checked_um_per_px": 0.2756,
+        },
+        {
+            "detector": "dark-objects",
+            "detector_params": {"k_noise": 4.0, "min_contrast": 0.07},
+            "merge_radius_um": 3.0,
         },
     ],
     "density": [{"area_grid_um": 12.5}],

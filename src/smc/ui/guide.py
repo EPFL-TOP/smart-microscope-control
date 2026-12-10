@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ast
 import html
+import json
 import math
 import re
 import shlex
@@ -125,6 +126,7 @@ __all__ = [
     "NOT_CONNECTED",
     "NO_CALIBRATION_FOR_SIDES",
     "NO_FILES_YET",
+    "OBJECTS_HINT",
     "OFFSETS_DRY_RUN",
     "OFFSETS_MEASURE_LABEL",
     "OFFSETS_NOTHING_ARMED",
@@ -173,6 +175,7 @@ __all__ = [
     "SCREEN_LEADS",
     "SCREEN_TITLES",
     "SELECTION_KEPT_ITS_NAMES",
+    "SELECTOR_OBJECTS",
     "SELECT_WELLS",
     "SET_CONDENSER",
     "SIDES_ON_OTHER_AXES",
@@ -261,6 +264,8 @@ __all__ = [
     "objective_in_place_line",
     "objective_line",
     "objective_turn_confirmation",
+    "objects_hint",
+    "objects_labels",
     "offsets_card_lines",
     "offsets_changed",
     "offsets_confirm_text",
@@ -2504,6 +2509,27 @@ def count_cells_note(pairs: Sequence[str]) -> str:
     return f"With the cells settings of the Results screen: {given}."
 
 
+def objects_hint(selector: str, detector: str) -> str:
+    """The hint under the cells row's detector, or ``""``: the route's selector reads another detector's objects than the one typed.
+
+    Both are as typed on the page, the empty text being the tool's default (``most-cells``,
+    which reads no detector's objects, and ``model``): so a selector that is not a key of
+    ``SELECTOR_OBJECTS`` gives none, and a detector that is the one the selector reads gives
+    none. The default detector is never the one a selector wants, so no default is looked up.
+    Plain text (FM-139): the names come from the page's own fields.
+    """
+    wanted = SELECTOR_OBJECTS.get(selector)
+    if wanted is None or wanted[0] == detector:
+        return ""
+    return OBJECTS_HINT.format(selector=selector, detector=wanted[0])
+
+
+def objects_labels(selector: str) -> str:
+    """The ``labels`` the route reads the selector's objects with, as the JSON ``route`` parses, or ``""`` for a selector that reads none."""
+    wanted = SELECTOR_OBJECTS.get(selector)
+    return "" if wanted is None else json.dumps([wanted[1]])
+
+
 def _flat_line(text: str) -> str:
     """``text`` on one line, without a closing full stop: a model's message is data (FM-139)."""
     return " ".join(text.split()).rstrip(".")
@@ -2846,6 +2872,22 @@ RESULT_CHOICES: Mapping[str, tuple[str, ...]] = {
     # holds each with its summary and the chosen algorithm's fields.
     "route": ("labels", "fields_per_well", "selector", "orderer"),
 }
+
+#: The detector whose objects a selector reads from the cells record, and the class they have
+#: (m5 §21; #931): ``smc.selection.dark_objects``' ``DETECTOR`` and ``OBJECT_LABEL`` for
+#: ``low-mag-survey``, copied here because the guide stays pure and does not import the
+#: algorithms (a test pins them equal). A selector that is not a key reads no detector's objects.
+SELECTOR_OBJECTS: Mapping[str, tuple[str, str]] = {
+    "low-mag-survey": ("dark-objects", "dark-object"),
+}
+
+#: The line under the cells row's detector when the route's selector reads another detector's
+#: objects than the one chosen: the record would hold no object it can read, and the route
+#: would be refused with the record's class named (m5 §21, #931). Plain text (FM-139).
+OBJECTS_HINT = (
+    "The route selects with {selector}, which reads the objects that the detector "
+    "{detector} finds: set detector to {detector} here before counting the cells."
+)
 
 #: What a row says while the scan it reads has not run: its step is the screen before.
 SCAN_FIRST = "scan first: step 4, Scan"

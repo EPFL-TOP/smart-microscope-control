@@ -215,16 +215,17 @@ smc run cells -p <profile> --run-doc run.json --resume
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `detector` | `model` | `model` is the trained network. `blobs` counts bright round spots and is for the synthetic plate of the `demo-sample` profile only ([below](#the-blob-detector-for-the-synthetic-plate-only)). |
-| `model` | unset: `cell-classes-v2` | The model, by the name of its card ([above](#models-names-and-cards)): its weights, classes and pre-processing. An unknown name is refused when the stage runs, with the names there are. Refused with `detector=blobs`. |
-| `model_path` | unset: the card's file in `$SMC_MODELS`, or in `local/models/` of the smc folder | The weights, in place of the card's file. Its SHA-256 must still be the card's. Refused with `detector=blobs`. |
-| `device` | `auto` | `auto` is `cuda` when the PC has one and `cpu` otherwise: never `mps` unless asked. `cuda` or `mps` asked for and not there is refused (`device cuda is not available on this PC; use device=auto or cpu`), not replaced by the CPU. With `detector=blobs` only `auto` and `cpu` are accepted. With `SMC_MODEL_SERVER` set the model runs on the server, which chooses its own device: only `auto` is accepted ([above](#running-the-model-on-a-server)). |
-| `score_threshold` | 0.5 | Detections below it are dropped (0.05 to 1). The blob detector scores every detection 1.0, so it has no effect there. |
-| `max_overlap` | 0.7 | Two boxes of one frame sharing more than this fraction of the smaller one are one object; the more confident label stays. |
+| `detector` | `model` | `model` is the trained network. `blobs` counts bright round spots and is for the synthetic plate of the `demo-sample` profile only ([below](#the-blob-detector-for-the-synthetic-plate-only)). `dark-objects` finds the dark round objects of a 10x frame by contrast, for `low-mag-survey` ([below](#the-dark-objects-detector-for-the-10x-map)); its objects are not classified cells. |
+| `detector_params` | `{}` | The `dark-objects` detector's own parameters, as JSON (`--param 'detector_params={"k_noise": 4.0}'`), validated against the detector's seven (`background_sigma_um`, `smooth_sigma_um`, `k_noise`, `min_contrast`, `extent_fraction`, `diameter_depth_fraction`, `min_area_um2`: [`low-mag-survey`](../algorithms/low-mag-survey.md)); an unknown key or a value out of its bounds is refused with the key named. Refused with `detector=model` and `detector=blobs`. |
+| `model` | unset: `cell-classes-v2` | The model, by the name of its card ([above](#models-names-and-cards)): its weights, classes and pre-processing. An unknown name is refused when the stage runs, with the names there are. Refused with `detector=blobs` and `detector=dark-objects`. |
+| `model_path` | unset: the card's file in `$SMC_MODELS`, or in `local/models/` of the smc folder | The weights, in place of the card's file. Its SHA-256 must still be the card's. Refused with `detector=blobs` and `detector=dark-objects`. |
+| `device` | `auto` | `auto` is `cuda` when the PC has one and `cpu` otherwise: never `mps` unless asked. `cuda` or `mps` asked for and not there is refused (`device cuda is not available on this PC; use device=auto or cpu`), not replaced by the CPU. With `detector=blobs` or `detector=dark-objects` only `auto` and `cpu` are accepted. With `SMC_MODEL_SERVER` set the model runs on the server, which chooses its own device: only `auto` is accepted ([above](#running-the-model-on-a-server)). |
+| `score_threshold` | 0.5 | Detections below it are dropped (0.05 to 1). The blob detector scores every detection 1.0, so it has no effect there; with `detector=dark-objects` any value but 0.5 is refused (that detector keeps the objects at least `min_contrast` deep: set that in `detector_params`). |
+| `max_overlap` | 0.7 | Two boxes of one frame sharing more than this fraction of the smaller one are one object; the more confident label stays. With `detector=dark-objects` any value but 0.7 is refused: the objects of one frame are separate regions, so none overlaps another. |
 | `merge_radius_um` | 5 | Cells of two fields within this distance are one cell. 0 merges nothing. |
-| `model_um_per_px` | unset: the card's | The pixel size the model sees, in µm (above 0, up to 10): each frame is resized by the scan's pixel size over this one. Unset is the card's, which for `cell-classes-v2` keeps the model's own resize to 800 px. A size the model is not given (a short side under 256 px or a long side over 4096 px) is refused before the weights are read, with the size it would have been. Refused with `detector=blobs`. |
-| `low_percentile`, `high_percentile` | unset: the card's (0.5, 99.5) | The percentiles of a frame's intensities that are black and white for the model (`low` under 50, `high` over 50). Each one that is set replaces **its own part** of the card's pre-processing. Refused with `detector=blobs` unless they are 0.5 and 99.5. |
-| `checked_um_per_px` | unset | The frames' pixel size at which this model and these parameters were measured on annotated frames ([below](#checking-the-model-on-a-stands-frames)). It changes **nothing** in the detection: it is what `assumed` compares the scan's pixel size with. Refused with `detector=blobs`. |
+| `model_um_per_px` | unset: the card's | The pixel size the model sees, in µm (above 0, up to 10): each frame is resized by the scan's pixel size over this one. Unset is the card's, which for `cell-classes-v2` keeps the model's own resize to 800 px. A size the model is not given (a short side under 256 px or a long side over 4096 px) is refused before the weights are read, with the size it would have been. Refused with `detector=blobs` and `detector=dark-objects`. |
+| `low_percentile`, `high_percentile` | unset: the card's (0.5, 99.5) | The percentiles of a frame's intensities that are black and white for the model (`low` under 50, `high` over 50). Each one that is set replaces **its own part** of the card's pre-processing. Refused with `detector=blobs` unless they are 0.5 and 99.5, and with `detector=dark-objects` whatever they are. |
+| `checked_um_per_px` | unset | The frames' pixel size at which this model and these parameters were measured on annotated frames ([below](#checking-the-model-on-a-stands-frames)). It changes **nothing** in the detection: it is what `assumed` compares the scan's pixel size with. Refused with `detector=blobs` and `detector=dark-objects`. |
 
 It needs a scan with frames: a dry-run scan, or one whose every field failed, has
 none and is refused (`the scan has no frame ...; run scan again`). `--dry-run`
@@ -276,6 +277,72 @@ no pre-processing, `model_runs_on` is `local:cpu`, `classes` are `single` and
 parameter, next to `score_threshold`. Measured on the synthetic plate, it finds exactly
 the 5 single and 3 paired spots of a frame at 0.1625, 0.25, 0.5, 1 and 2 µm per
 pixel, and nothing on a frame that crosses a well wall.
+
+## The dark-objects detector, for the 10x map
+
+```text
+smc run cells --run-doc run.json --param detector=dark-objects
+smc run cells --run-doc run.json --param detector=dark-objects --param 'detector_params={"k_noise": 4.0}'
+smc run route --run-doc run.json --param selector=low-mag-survey --param 'labels=["dark-object"]' --param objective=<the 40x label>
+```
+
+`detector_params` is a JSON object and `labels` a JSON list; the single quotes above are
+a POSIX shell's. In `cmd.exe` and PowerShell 5.1 the quotes need the escaping of the
+[`smc run`](README.md#running-a-plugin-smc-run) page, or the run is refused with
+`'detector_params' takes JSON`.
+
+The trained model was made for 40x frames and misses almost every cell of a 10x
+frame, where a cell is a dark round blob of 12 to 15 µm on a bright background that the
+illumination vignettes. `dark-objects` finds those blobs **by contrast**: the frame
+divided by a wide blur of itself, then a threshold on the frame's own noise
+(`smc.selection.dark_objects`, the analysis track's, with its seven parameters and the
+measures behind their defaults in
+[`low-mag-survey`](../algorithms/low-mag-survey.md)). The stage writes each object as
+a cell of the one class `dark-object`, so that `low-mag-survey` reads the objects from
+the record instead of finding them again, and `route` counts them as it counts any
+class. It needs neither torch nor the weights and runs on the CPU, one frame after the
+other (about half a second for a frame of 1412 x 1412 pixels on one core of a laptop;
+the stand's PC is not measured, and the time is in `seconds_per_frame`).
+
+**What these objects are not.** They are not classified cells. They are the dark round
+things of any size, and the counts include debris, bubbles and the droplets of a well's
+wall, which the result says in `assumed`. `route` counts every object of the record
+with `labels=["dark-object"]`, those outside the wells' shape and in the wall band
+included, while `low-mag-survey`'s own count of cells (its `n_cells` measure) keeps the
+objects of 8 to 25 µm: the two numbers differ (on well B4 of the 10x scan of
+2026-11-24, 4 253 of 7 772 objects are of that size), and `route` says so in its own
+`assumed`. `density` divides the same objects by the imaged area and says what they are.
+
+**Frames the autofocus did not lock on are not read** (FM-154). `low-mag-survey` drops
+the record's objects of an `unlocked` frame, and a sighting of one that won the merge
+over a locked neighbour's would lose the object in their overlap, so this detector
+never reads such a frame. `frames` in the result stays the scan's, and `assumed` says
+`1 of 4 frames were not read: ...`; the area of such a frame is still in the area
+`density` divides by, so the density of a well with one is a lower bound (said there).
+
+**The place of an object** comes from the scan's readback position of its frame and
+the scan's camera matrix, never from the plan, and the object's `frame` is the frame's
+position in the scan's frames; the merge across fields is the stage's own, at
+`merge_radius_um`, as for every detector (the object whose centre is farthest from its
+own frame's edge is the one kept).
+
+**Not while the scan goes.** The detector needs each frame's place, which the worker
+beside the scan ([below](#detection-while-the-scan-goes)) does not give a model:
+*Count the cells as the scan goes* with `detector=dark-objects` ends its worker
+`failed` with `dark-objects is found by the stage on the frames of the scan, not beside
+the scan: cells runs it after the scan`, and the stage detects every frame itself after
+the scan.
+
+**In the result**, `model` is `dark-objects`, `model_sha256` is the SHA-256 of the
+detector's name, version and parameters (the order of the keys in `detector_params`
+does not matter), `model_runs_on` is `local:cpu`, `classes` is `["dark-object"]`, and
+`score_threshold` is the detector's `min_contrast`: the objects less deep than that are
+not recorded. A stop and a `--resume` work as for the other detectors, a well being the
+unit of work; a resume with other `detector_params` is refused by the runner naming
+them, and one after the detector's own rules changed with `the detector's rules changed
+since the run being resumed; run cells without --resume`. A record made with this
+detector is read by `route` (`labels` among its classes, so `["dark-object"]`: the
+Results page fills it when `low-mag-survey` is chosen), by `density` and by `report`.
 
 ## Checking the model on a stand's frames
 
@@ -414,7 +481,11 @@ Three refusals and one repair:
   percentiles were edited, or a version of the code that changed what the model is
   shown): cells of two models are not one result. With `detector=blobs` the same
   check hashes the detector's identity string, so a resume after a release that
-  changed its rules is refused too.
+  changed its rules is refused too. With `detector=dark-objects` the identity is a
+  digest of the detector's name, version and parameters: a change of the parameters
+  is refused earlier, by the parameters' check (it names `detector_params`), and a
+  change of its version is `the detector's rules changed since the run being
+  resumed; run cells without --resume`.
 - **A run started before the models had names** (#684): its checkpoint holds the
   weights' SHA-256 and no identity, and its parameters were not these, so a
   resume across this change is refused: run `cells` again without `--resume`.
@@ -530,15 +601,15 @@ The slot `cells` holds a `CellsResult` (`smc.plugins.slots`):
 | Field | Meaning |
 |---|---|
 | `file` | `cells/<token>.json`, relative to the run folder, with forward slashes. |
-| `model`, `model_sha256` | The model's **name**, the one of its card (`cell-classes-v2`; never a path: run documents are attached to issues), or `blobs`, and the weights' SHA-256 (of the blob detector's identity string for `blobs`). The parameter `model_path` is recorded as you typed it, in the stage's `params`, like every parameter: when the path names your account, give the folder through `SMC_MODELS`, which is recorded nowhere. |
+| `model`, `model_sha256` | The model's **name**, the one of its card (`cell-classes-v2`; never a path: run documents are attached to issues), `blobs` or `dark-objects`, and the weights' SHA-256 (of the blob detector's identity string for `blobs`, of the name, version and parameters of the detector for `dark-objects`). The parameter `model_path` is recorded as you typed it, in the stage's `params`, like every parameter: when the path names your account, give the folder through `SMC_MODELS`, which is recorded nowhere. |
 | `model_identity`, `model_runs_on` | The model as it was run: the weights' SHA-256 and the digest of the pre-processing, joined by `+`, so that the same weights under another rule are told apart; and where it ran, `local:<device>` (`local:cpu`), or `served` for a model that ran on the model server ([above](#running-the-model-on-a-server); the address is never recorded). Both are `null` in a result recorded before #684, which still loads. |
-| `classes`, `device` | The detector's labels (`single`, `doublet`, `debris`) and the device it ran on, never `auto`: for a served model the server's, as it said it (`unknown` when it never answered). |
-| `score_threshold`, `merge_radius_um` | The parameters. |
+| `classes`, `device` | The detector's labels (`single`, `doublet`, `debris`; the one `dark-object` for `dark-objects`) and the device it ran on, never `auto`: for a served model the server's, as it said it (`unknown` when it never answered). |
+| `score_threshold`, `merge_radius_um` | The parameters; for `detector=dark-objects`, `score_threshold` is the detector's `min_contrast`, the depth below which an object is not recorded. |
 | `frames` | The number of frames of the scan. |
 | `counts` | Well to label to count, every well of the scan and every label, **zeros included**. A well whose every field failed is absent, as in the scan. |
 | `merged` | How many views were removed as the second sight of a cell, over every well, a resumed run's included. |
 | `seconds_per_frame` | The mean time of `detect` in this attempt, over the stage's own calls and the lines it used from the scan's worker ([above](#detection-while-the-scan-goes)); `null` when it detected no frame and used none. |
-| `assumed` | What the counts rest on without a measurement, one line each, in this order. With `detector=model`, first a line when the model was not measured at this scan's pixel size: `the model's detections were not measured on frames of this stand: checked_um_per_px is not set (docs/plugins/cells.md)` when it is unset, or `the frames are at 0.2756 µm per pixel and the model was checked at 0.49 µm per pixel: its counts at this pixel size are not measured` when the scan's pixel size is more than 5 % from it (relative to the checked one, on either side); within 5 % there is no such line. With `detector=blobs`, instead, the line that says its counts are of bright round spots and not cells. Then `cells within 5 µm seen by two fields are counted once: a chosen radius, not measured`, absent when `merge_radius_um` is 0. For a served run with a frame timed in this attempt: `the model ran on the server: the first frame took 2.31 s and the next 11 frames 0.12 s on average, network included (the first can carry the server's start-up work); the server's device was cuda` (only the first part for one frame). For a resume that found some frames detected on another place than the rest: `2 of 4 frames were detected by an earlier attempt that ran on served; the others ran on local:cpu`. Neither line is there for a run that stayed on this PC. When some frames came from the store of the scan's worker: `2 of 4 frames were detected during the scan, as they were written (local:cpu: 0.20 s a frame on average, the first 0.30 s); this stage detected the other 2` ([above](#detection-while-the-scan-goes)). |
+| `assumed` | What the counts rest on without a measurement, one line each, in this order. With `detector=model`, first a line when the model was not measured at this scan's pixel size: `the model's detections were not measured on frames of this stand: checked_um_per_px is not set (docs/plugins/cells.md)` when it is unset, or `the frames are at 0.2756 µm per pixel and the model was checked at 0.49 µm per pixel: its counts at this pixel size are not measured` when the scan's pixel size is more than 5 % from it (relative to the checked one, on either side); within 5 % there is no such line. With `detector=blobs`, instead, the line that says its counts are of bright round spots and not cells. With `detector=dark-objects`, instead, the line that says what its objects are (`objects were found by the dark-objects detector (detector=dark-objects): the dark round things of a 10x frame, of any size, ...; they are not classified cells, and the counts include debris, bubbles and the droplets of a well's wall`), then, when frames were not read, `1 of 4 frames were not read: the autofocus was not locked on them (FM-154), so the objects only they imaged are not in this record`. Then `cells within 5 µm seen by two fields are counted once: a chosen radius, not measured`, absent when `merge_radius_um` is 0. For a served run with a frame timed in this attempt: `the model ran on the server: the first frame took 2.31 s and the next 11 frames 0.12 s on average, network included (the first can carry the server's start-up work); the server's device was cuda` (only the first part for one frame). For a resume that found some frames detected on another place than the rest: `2 of 4 frames were detected by an earlier attempt that ran on served; the others ran on local:cpu`. Neither line is there for a run that stayed on this PC. When some frames came from the store of the scan's worker: `2 of 4 frames were detected during the scan, as they were written (local:cpu: 0.20 s a frame on average, the first 0.30 s); this stage detected the other 2` ([above](#detection-while-the-scan-goes)). |
 
 The cells are in the file, not in the run document: a 96-well plate at 40× is
 about 300 frames per well and thousands of cells per well. `load_cells` reads the

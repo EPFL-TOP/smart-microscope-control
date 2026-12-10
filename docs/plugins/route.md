@@ -21,11 +21,19 @@ smc run route -p <profile> --run-doc run.json --param 'labels=["single","doublet
 smc run route -p <profile> --run-doc run.json --param fields_per_well=4 --param min_cells=3
 smc run route -p <profile> --run-doc run.json --param wall_margin_um=300 --param exclude_centre_um=500
 smc run route -p <profile> --run-doc run.json --param objective="Nikon 40X Plan Fluor ELWD"
+smc run route -p <profile> --run-doc run.json --param selector=low-mag-survey --param 'labels=["dark-object"]' --param objective="Nikon 40X Plan Fluor ELWD" --param wall_margin_um=800
 ```
+
+The last line is the 10x map's flow: `smc run cells --param detector=dark-objects` writes
+the dark objects of the 10x frames as cells of the class `dark-object`
+([`cells`](cells.md#the-dark-objects-detector-for-the-10x-map)), and `low-mag-survey` reads
+them from the record. The record's class is not `single`, so `labels` is given (a `labels`
+that names none of the record's classes is refused with the record's classes listed); the
+Results page fills it when `low-mag-survey` is chosen.
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `labels` | `["single"]` | The cell classes that count; JSON for more than one. Each must be one of the cells stage's classes, and none may repeat. |
+| `labels` | `["single"]` | The cell classes that count; JSON for more than one. Each must be one of the cells stage's classes (`["dark-object"]` for a record of `detector=dark-objects`), and none may repeat. |
 | `fields_per_well` | 10 | The most fields to choose in a well (1 to 2000: a whole well at the 40×, for `scan-plan`'s `fields_from`). |
 | `min_cells` | 1 | A field must hold at least this many cells that no earlier field holds. |
 | `exclude_centre_um` | 0 | The **radius** of the disc at each well's centre that no field may touch. |
@@ -110,6 +118,12 @@ list: in `cmd.exe` and PowerShell 5.1 the quotes need the escaping of the
   its measures are its own; with an orderer other than `nearest`, the line about the
   Euclidean distance is replaced by one that says the order is the orderer's and that
   `distance_um` is the length of that order's path.
+- **A record of `detector=dark-objects` is counted as it is.** `counts` and `uncovered` of
+  such a record are every dark object, of any size, those outside the wells' shape and in
+  the wall band included: a selector's own count of cells (`low-mag-survey`'s `n_cells`
+  measure) keeps only the sizes it takes for cells, so the two numbers differ (on well B2
+  of 2026-11-24, 5 196 of 11 788 objects are of 8 to 25 µm). One more line of `assumed`,
+  after the selector's, says so.
 - **`score` and `measures`** of a choice are written on its stop when the selector gave
   them, and left out of the JSON when it did not (the default route's is written as it
   always was). `nis-export` ignores them.

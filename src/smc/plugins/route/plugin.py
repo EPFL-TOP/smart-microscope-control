@@ -136,6 +136,20 @@ __all__ = [
 ]
 
 _NAME = "route"
+#: The name the cells stage records for the dark-objects detector (``smc.selection.dark_objects``'
+#: ``DETECTOR``, which a test pins): held here because importing that module loads scipy and
+#: skimage, which ``smc run route`` has no other use for.
+_DARK_OBJECTS_DETECTOR = "dark-objects"
+#: What the counts of a record of the ``dark-objects`` detector are (#931), said after the
+#: selector's line: the selector's own count of cells keeps the sizes it takes for cells, so
+#: the two numbers differ (B4 of 2026-11-24: 4 253 of 7 772 objects are 8 to 25 um).
+_DARK_OBJECTS_COUNTS = (
+    "the counts and what is uncovered are the cells record's dark objects, of any "
+    "size, those outside the wells' shape and in the wall band included "
+    "(detector=dark-objects); a selector's own count of cells (low-mag-survey's "
+    "n_cells measure) keeps only the sizes it takes for cells, so the two numbers "
+    "differ"
+)
 #: The names of the built-ins that ``route``'s own parameters and lines of ``assumed`` speak of.
 _MOST_CELLS = "most-cells"
 _NEAREST = "nearest"
@@ -639,6 +653,11 @@ class RoutePlugin:
                     ()
                     if selector.name == _MOST_CELLS
                     else (_selector_line(selector.name),)
+                ),
+                *(
+                    (_DARK_OBJECTS_COUNTS,)
+                    if cells_result.model == _DARK_OBJECTS_DETECTOR
+                    else ()
                 ),
                 *(
                     (

@@ -51,6 +51,16 @@ if TYPE_CHECKING:
 __all__ = ["DensityParams", "DensityPlugin"]
 
 _NAME = "density"
+#: The name the cells stage records for the dark-objects detector (``smc.selection.dark_objects``'
+#: ``DETECTOR``, which a test pins): held here because importing that module loads scipy and
+#: skimage, which ``smc run density`` has no other use for.
+_DARK_OBJECTS_DETECTOR = "dark-objects"
+#: What a record of the ``dark-objects`` detector counts (#931): the cells stage's words say
+#: it too, but ``density`` does not copy them, so its own result says what its numbers are.
+_DARK_OBJECTS_DENSITY = (
+    "the counts are the dark objects of any size that detector=dark-objects found, "
+    "not classified cells"
+)
 
 
 class DensityParams(PluginParams):
@@ -182,8 +192,32 @@ class DensityPlugin:
                 "the wells' shapes and positions are the plate registration's and "
                 "the plate's nominal sizes: the wall was not measured, so the area "
                 "and the cells near it are only as exact as the registration",
+                *(
+                    (_dark_objects_line(scan),)
+                    if cells_result.model == _DARK_OBJECTS_DETECTOR
+                    else ()
+                ),
             ),
         )
+
+
+def _dark_objects_line(scan: ScanResult) -> str:
+    """What the counts of a ``dark-objects`` record are, and what the frames it did not read do to the density.
+
+    The record's objects are the dark things of any size, not classified cells
+    (``density`` divides what the record holds, whatever it is). The cells stage
+    reads no ``unlocked`` frame (FM-154), but the area of such a frame is in the
+    imaged area, which is the scan's: a well with one has a density that is a
+    lower bound.
+    """
+    unlocked = sum(frame.focus == "unlocked" for frame in scan.frames)
+    return _DARK_OBJECTS_DENSITY + (
+        f"; {unlocked} of {len(scan.frames)} frames were not read because the "
+        f"autofocus was not locked on them, but their area is in the imaged "
+        f"area, so the density of a well with one is a lower bound"
+        if unlocked
+        else ""
+    )
 
 
 def _require_invertible(matrix: Matrix2, shape: tuple[int, int]) -> None:

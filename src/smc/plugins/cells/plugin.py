@@ -34,6 +34,16 @@ or faking its work:
   here. The result is the one the stage would have computed, and says how many frames
   came from the worker. A name is not the key: a scan resumed in a well writes new
   pixels under the same names (FM-278).
+* **``detector=dark-objects`` (#931) is the stage's, on the frames of the scan.** It
+  is the collaborator's image algorithm (``smc.selection.dark_objects``, #930): the
+  dark round objects of a 10x frame, written as cells of one class so that
+  ``low-mag-survey`` reads them from the record. It needs the frame's place on the
+  stage, which a detector of ``smc.inference`` is not given, so the stage calls it
+  by its own name and the worker beside the scan refuses it (``resolve_model``):
+  nothing is detected while the scan goes. A frame whose autofocus was ``unlocked``
+  is not read (FM-154): the selector drops the record's cells of such a frame, and a
+  sighting of one must not win the merge over a locked neighbour's. The result says
+  how many, and what these objects are not (classified cells).
 * **A frame is checked before it is detected on.** The matrix of the scan is
   only right on the scan's own frame shape (FM-73), and a missing, corrupt or
   foreign frame is told by its file name with what to do.
@@ -54,16 +64,18 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 import numpy as np
 import numpy.typing as npt
 import tifffile
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, JsonValue, ValidationError, model_validator
 
 from smc.inference import (
     DEFAULT_MODEL_NAME,
+    Detection,
     ModelCard,
     ModelError,
     ModelPreprocessing,
     ResolvedModel,
     load_model,
     model_card,
+    model_identity,
 )
 from smc.inference.blobs import blob_model
 from smc.inference.preprocessing import DEFAULT_PREPROCESSING
@@ -74,7 +86,7 @@ from smc.plugins.cells.algorithm import (
     suppress_in_frame,
     to_cells,
 )
-from smc.plugins.cells.store import LiveHit, frame_digest, read_live
+from smc.plugins.cells.store import LiveHit, LiveIndex, frame_digest, read_live
 from smc.plugins.errors import PluginRunError
 from smc.plugins.slots import (
     Cell,
@@ -91,6 +103,13 @@ from smc.run.files import (
     retry_on_permission_error,
     write_atomically,
 )
+from smc.selection.dark_objects import (
+    DETECTOR,
+    OBJECT_LABEL,
+    DarkObjectParams,
+    detect_dark_objects,
+    detector_sha256,
+)
 
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
@@ -105,6 +124,23 @@ _BLOB_ASSUMED = (
     "round spots for the synthetic plate of the demo-sample profile; on a real "
     "sample its counts are not cells",
 )
+#: What the result says of a run of the dark-objects detector (#931): its objects are
+#: not classified cells, and a report that quotes the counts must say what they are.
+_DARK_OBJECTS_ASSUMED = (
+    "objects were found by the dark-objects detector (detector=dark-objects): the "
+    "dark round things of a 10x frame, of any size, found by contrast with a blur "
+    "of the frame itself, with thresholds measured on one session's scan "
+    "(docs/algorithms/low-mag-survey.md); they are not classified cells, and the "
+    "counts include debris, bubbles and the droplets of a well's wall"
+)
+#: The refusal of ``detector_params`` beside a detector that takes none.
+_DETECTOR_PARAMS_ARE_DARK_OBJECTS = (
+    "detector_params is for detector=dark-objects: remove detector_params, or use "
+    "detector=dark-objects"
+)
+#: A message that comes from the detector's own parameters is cut here: a third party's
+#: error may carry a whole table (as ``route``'s ``_MAX_MESSAGE`` is).
+_MAX_MESSAGE = 1000
 #: What the model was trained with (``normalize_plane``'s defaults): the one pair of
 #: percentiles a run of the blob detector may write out, since it has none of its own
 #: and a run document recorded before #684 holds them for every run.
@@ -118,12 +154,23 @@ _CHECKED_TOLERANCE = 0.05
 class CellsParams(PluginParams):
     """Which detector, which weights, on which device, and how sure and how alike a detection must be."""
 
-    detector: Literal["model", "blobs"] = Field(
+    detector: Literal["model", "blobs", "dark-objects"] = Field(
         "model",
         description=(
             "model is the trained network. blobs counts bright round spots and is "
             "for the synthetic plate of the demo-sample profile only: on a real "
-            "sample its counts are not cells."
+            "sample its counts are not cells. dark-objects finds the dark round "
+            "objects of a 10x frame by contrast, for low-mag-survey "
+            "(docs/plugins/cells.md); its objects are not classified cells."
+        ),
+    )
+    detector_params: dict[str, JsonValue] = Field(
+        default_factory=dict,
+        description=(
+            "The dark-objects detector's own parameters, as JSON "
+            '(detector_params={"k_noise": 4.0}), validated against its model '
+            "(docs/algorithms/low-mag-survey.md). Refused with detector=model and "
+            "detector=blobs."
         ),
     )
     model: str | None = Field(
@@ -214,61 +261,121 @@ class CellsParams(PluginParams):
     )
 
     @model_validator(mode="after")
-    def _blobs_take_no_weights_and_no_gpu(self) -> CellsParams:
-        # The blob detector is numpy: a path or a GPU asked for next to it would
-        # be silently ignored, and the run would not be the one that was asked for.
-        # The same goes for what only the model has: a resize, percentiles that
-        # scale its input, and a pixel size it was checked at.
-        if self.detector == "blobs":
-            if self.model is not None:
-                raise ValueError(
-                    "model is for detector=model: the blob detector is not a named "
-                    "model; remove model, or use detector=model"
-                )
-            if self.model_path is not None:
-                raise ValueError(
-                    "model_path is for detector=model: the blob detector has no "
-                    "weights; remove model_path, or use detector=model"
-                )
-            if self.device not in ("auto", "cpu"):
-                raise ValueError(
-                    f"the blob detector runs on the cpu, not on {self.device}: "
-                    "remove device, or use detector=model"
-                )
-            if self.model_um_per_px is not None:
-                raise ValueError(
-                    "model_um_per_px is for detector=model: the blob detector does "
-                    "not resize the frame; remove model_um_per_px, or use "
-                    "detector=model"
-                )
-            if self.checked_um_per_px is not None:
-                raise ValueError(
-                    "checked_um_per_px is for detector=model: the blob detector is "
-                    "not a trained model that was checked; remove "
-                    "checked_um_per_px, or use detector=model"
-                )
-            # A percentile written out as the trained one passes: a run document
-            # recorded before #684 holds 0.5 and 99.5 for a blobs run, and a page
-            # that re-validates it must not fail.
-            if (
-                self.low_percentile is not None
-                and self.low_percentile != _TRAINED_LOW_PERCENTILE
-            ):
-                raise ValueError(
-                    "low_percentile is for detector=model: the blob detector does "
-                    "not scale its input by percentiles; remove low_percentile, or "
-                    "use detector=model"
-                )
-            if (
-                self.high_percentile is not None
-                and self.high_percentile != _TRAINED_HIGH_PERCENTILE
-            ):
-                raise ValueError(
-                    "high_percentile is for detector=model: the blob detector does "
-                    "not scale its input by percentiles; remove high_percentile, "
-                    "or use detector=model"
-                )
+    def _the_numpy_detectors_take_no_weights_and_no_gpu(self) -> CellsParams:
+        # The blob detector and the dark-objects detector are numpy: a path or a GPU
+        # asked for next to them would be silently ignored, and the run would not be
+        # the one that was asked for. The same goes for what only the model has: a
+        # resize, percentiles that scale its input, and a pixel size it was checked
+        # at; and, for dark-objects, a score threshold and an overlap that the stage
+        # would never read (its objects are separate regions scored by their depth).
+        if self.detector == "model":
+            if self.detector_params:
+                raise ValueError(_DETECTOR_PARAMS_ARE_DARK_OBJECTS)
+            return self
+        blobs = self.detector == "blobs"
+        who = "the blob detector" if blobs else "the dark-objects detector"
+        if self.model is not None:
+            raise ValueError(
+                f"model is for detector=model: {who} is not a named "
+                "model; remove model, or use detector=model"
+            )
+        if self.model_path is not None:
+            raise ValueError(
+                f"model_path is for detector=model: {who} has no "
+                "weights; remove model_path, or use detector=model"
+            )
+        if self.device not in ("auto", "cpu"):
+            raise ValueError(
+                f"{who} runs on the cpu, not on {self.device}: "
+                "remove device, or use detector=model"
+            )
+        if self.model_um_per_px is not None:
+            raise ValueError(
+                f"model_um_per_px is for detector=model: {who} does "
+                "not resize the frame; remove model_um_per_px, or use "
+                "detector=model"
+            )
+        if self.checked_um_per_px is not None:
+            raise ValueError(
+                f"checked_um_per_px is for detector=model: {who} is "
+                "not a trained model that was checked; remove "
+                "checked_um_per_px, or use detector=model"
+            )
+        # A percentile written out as the trained one passes for blobs: a run
+        # document recorded before #684 holds 0.5 and 99.5 for a blobs run, and a
+        # page that re-validates it must not fail. Nothing recorded needs the
+        # exemption for dark-objects, which is newer than that.
+        if self.low_percentile is not None and (
+            not blobs or self.low_percentile != _TRAINED_LOW_PERCENTILE
+        ):
+            raise ValueError(
+                f"low_percentile is for detector=model: {who} does "
+                "not scale its input by percentiles; remove low_percentile, or "
+                "use detector=model"
+            )
+        if self.high_percentile is not None and (
+            not blobs or self.high_percentile != _TRAINED_HIGH_PERCENTILE
+        ):
+            raise ValueError(
+                f"high_percentile is for detector=model: {who} does "
+                "not scale its input by percentiles; remove high_percentile, "
+                "or use detector=model"
+            )
+        if blobs:
+            if self.detector_params:
+                raise ValueError(_DETECTOR_PARAMS_ARE_DARK_OBJECTS)
+            return self
+        # A value at its default is always accepted: a page that sends every field
+        # of the tool reads right, and only a value the stage would ignore is refused.
+        defaults = type(self).model_fields
+        if self.score_threshold != defaults["score_threshold"].default:
+            raise ValueError(
+                "score_threshold is for detector=model: the dark-objects detector "
+                "scores an object by its depth and keeps those at least min_contrast "
+                "deep; set min_contrast in detector_params, or use detector=model"
+            )
+        if self.max_overlap != defaults["max_overlap"].default:
+            raise ValueError(
+                "max_overlap is for detector=model: the objects of one frame are "
+                "separate regions, so none overlaps another; remove max_overlap, or "
+                "use detector=model"
+            )
+        _dark_object_params(self.detector_params)
         return self
+
+
+def _dark_object_params(raw: dict[str, JsonValue]) -> DarkObjectParams:
+    """The dark-objects detector's parameters from ``detector_params``, or a ``ValueError`` that starts ``detector_params:`` and names the first problem.
+
+    Whatever the model raises is the same refusal (FM-128): a ``mode="before"``
+    validator that raises ``TypeError`` is not wrapped by pydantic, and would
+    otherwise end ``CellsParams()`` with a traceback. The text is built in the
+    handlers and raised outside them (FM-98). Copied from ``route``, not imported:
+    one plugin does not import another.
+    """
+    problem = ""
+    try:
+        return DarkObjectParams.model_validate(raw)
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        where = ".".join(str(part) for part in first["loc"])
+        problem = f"detector_params: {where + ': ' if where else ''}{first['msg']}"
+    except Exception as exc:
+        problem = f"detector_params: {type(exc).__name__}: {_one_line(exc)}"
+    raise ValueError(problem)
+
+
+def _one_line(error: BaseException) -> str:
+    """An error's message on one line, cut short; one whose ``__str__`` raises is said so (FM-113)."""
+    try:
+        text = " ".join(str(error).split())
+    except Exception:
+        return "(the message cannot be printed)"
+    return (
+        text
+        if len(text) <= _MAX_MESSAGE
+        else text[: _MAX_MESSAGE - 1] + "\N{HORIZONTAL ELLIPSIS}"
+    )
 
 
 class CellsCheckpoint(BaseModel):
@@ -300,7 +407,8 @@ class CellsPlugin:
     name = _NAME
     summary = (
         "Detect single and doublet cells on a scan's frames, in stage µm, each "
-        "counted once."
+        "counted once; or, with detector=dark-objects, the dark objects of 10x "
+        "frames for low-mag-survey."
     )
     Params = CellsParams
     Result = CellsResult
@@ -337,10 +445,21 @@ class CellsPlugin:
                 "failed); run scan again without --dry-run",
             )
 
-        resolved = resolve_model(
-            params,
-            frame_shape_px=scan.image_shape_px,
-            frame_um_per_px=scan.pixel_size_um,
+        # The dark-objects detector is the stage's own: it needs each frame's place,
+        # so it is built here from its parameters and never resolved by name.
+        dark = (
+            _dark_object_params(params.detector_params)
+            if params.detector == DETECTOR
+            else None
+        )
+        resolved = (
+            _dark_objects_model(dark)
+            if dark is not None
+            else resolve_model(
+                params,
+                frame_shape_px=scan.image_shape_px,
+                frame_um_per_px=scan.pixel_size_um,
+            )
         )
         detector = resolved.detector
         if isinstance(detector, ServedDetector):
@@ -348,16 +467,21 @@ class CellsPlugin:
 
         index = scan.frame_index()
         token, cells, wells_done, merged, earlier = _resume(
-            ctx, scan, resolved, detector.classes
+            ctx, scan, resolved, detector.classes, detector=params.detector
         )
         partial = ctx.run_dir / "cells" / f"{token}.partial.json"
         done = sum(len(index[well]) for well in wells_done)
         resumed = done
-        live = read_live(
-            ctx.run_dir,
-            identity=resolved.identity,
-            score_threshold=params.score_threshold,
-            classes=detector.classes,
+        # Nothing is looked up for dark-objects: the worker beside the scan refuses it.
+        live = (
+            LiveIndex({}, ())
+            if dark is not None
+            else read_live(
+                ctx.run_dir,
+                identity=resolved.identity,
+                score_threshold=params.score_threshold,
+                classes=detector.classes,
+            )
         )
         for unreadable in live.unreadable:
             ctx.logger.warning(
@@ -377,6 +501,15 @@ class CellsPlugin:
             for position in positions:
                 ctx.raise_if_stopped()
                 frame = scan.frames[position]
+                if dark is not None:
+                    found, took = _dark_objects_in(ctx.run_dir, scan, position, dark)
+                    if took is not None:
+                        well_cells += found
+                        seconds.append(took)
+                        places = _places(places, resolved.runs_on)
+                    done += 1
+                    ctx.progress(done, len(scan.frames), f"{well} {frame.name}")
+                    continue
                 pixels = _read_frame(ctx.run_dir, frame, scan.image_shape_px)
                 # No store, no digest: a stage with nothing to look up pays nothing.
                 hit = live.hits.get(frame_digest(pixels)) if live.hits else None
@@ -454,18 +587,18 @@ class CellsPlugin:
             model_runs_on=model_runs_on,
             classes=detector.classes,
             device=detector.device if seconds or not used else used[-1].device,
-            score_threshold=params.score_threshold,
+            # The objects less deep than min_contrast are not recorded: that is this
+            # detector's score threshold, and the stage's own would be a setting it ignores.
+            score_threshold=params.score_threshold
+            if dark is None
+            else dark.min_contrast,
             merge_radius_um=radius,
             frames=len(scan.frames),
             counts=counts,
             merged=merged,
             seconds_per_frame=sum(detected) / len(detected) if detected else None,
             assumed=(
-                *(
-                    _BLOB_ASSUMED
-                    if params.detector == "blobs"
-                    else _unchecked(params, scan)
-                ),
+                *_found_by(params, scan),
                 *(
                     (
                         f"cells within {radius:g} µm seen by two fields are counted "
@@ -479,6 +612,44 @@ class CellsPlugin:
                 *_other_place(earlier, model_runs_on, resumed, len(scan.frames)),
             ),
         )
+
+
+class _ObjectsDetector:
+    """The dark-objects detector as the stage's ``Detector``: its classes and its device, and no ``detect``.
+
+    ``smc.inference``'s detectors see a frame and nothing else; this one needs the
+    frame's place on the stage and the scan's matrix, so the stage calls
+    ``detect_dark_objects`` itself and this only carries the two facts the result
+    records of every detector.
+    """
+
+    classes: tuple[str, ...] = (OBJECT_LABEL,)
+    device: str = "cpu"
+
+    def detect(self, frame: npt.NDArray[Any]) -> list[Detection]:
+        """Not called: the stage calls ``detect_dark_objects`` with the frame's place."""
+        raise NotImplementedError(
+            "the dark-objects detector needs the frame's place on the stage: it is "
+            "called through detect_dark_objects"
+        )
+
+
+def _dark_objects_model(dark: DarkObjectParams) -> ResolvedModel:
+    """The dark-objects detector as a resolved model: no file, so a digest of its name, version and parameters stands for the weights.
+
+    As ``blob_model`` does for its rules: a resume across a change of the
+    parameters or of the detector's version is refused (FM-111), and the result's
+    ``model_sha256`` is what ``low-mag-survey`` compares with its own parameters.
+    """
+    digest = detector_sha256(dark)
+    detector = _ObjectsDetector()
+    return ResolvedModel(
+        name=DETECTOR,
+        identity=model_identity(digest, None),
+        weights_sha256=digest,
+        runs_on=f"local:{detector.device}",
+        detector=detector,
+    )
 
 
 def resolve_model(
@@ -497,8 +668,17 @@ def resolve_model(
     Raises:
         PluginRunError: The model name is unknown, its card or its weights are
             refused, or torch cannot be used: ``smc.inference``'s message, as it
-            is, since it already says what to do.
+            is, since it already says what to do; or the detector is
+            ``dark-objects``, which the stage runs on the frames of the scan
+            (it needs each frame's place) and never beside the scan: the worker
+            turns this into its state ``failed`` with the same sentence.
     """
+    if params.detector == DETECTOR:
+        raise PluginRunError(
+            _NAME,
+            "dark-objects is found by the stage on the frames of the scan, not "
+            "beside the scan: cells runs it after the scan",
+        )
     if params.detector == "blobs":
         # No file to look for or to hash: the identity string stands for the
         # detector, so a resume across a change of its rules is refused like
@@ -564,14 +744,88 @@ def _unchecked(params: CellsParams, scan: ScanResult) -> tuple[str, ...]:
     return ()
 
 
-def _identity_changed(was: str, now: str) -> str:
+def _found_by(params: CellsParams, scan: ScanResult) -> tuple[str, ...]:
+    """The lines of ``assumed`` about what the detector is: what the blobs or the dark objects are not, or what the model was not checked at.
+
+    For dark-objects the lines also say how many frames were not read: the count is
+    from the scan, so that a resumed attempt, which reads only the wells left, says
+    what the whole record rests on (the checkpoint cannot name them by well).
+    """
+    if params.detector == "blobs":
+        return _BLOB_ASSUMED
+    if params.detector != DETECTOR:
+        return _unchecked(params, scan)
+    unlocked = sum(frame.focus == "unlocked" for frame in scan.frames)
+    return (
+        _DARK_OBJECTS_ASSUMED,
+        *(
+            (
+                f"{unlocked} of {len(scan.frames)} frames were not read: the "
+                f"autofocus was not locked on them (FM-154), so the objects only "
+                f"they imaged are not in this record",
+            )
+            if unlocked
+            else ()
+        ),
+    )
+
+
+def _dark_objects_in(
+    run_dir: Path, scan: ScanResult, position: int, dark: DarkObjectParams
+) -> tuple[list[Cell], float | None]:
+    """The dark objects of the frame at ``position`` of the scan, and the seconds the detector took.
+
+    An ``unlocked`` frame is neither read nor detected, and the seconds are ``None``
+    (FM-154): ``low-mag-survey`` drops the record's cells of such a frame, and a
+    sighting of one that won the merge over a locked neighbour's would lose the
+    object in their overlap. The detector is given the scan's readback position and
+    matrix and the frame's place in ``ScanResult.frames``, never the plan's field
+    (FM-73, FM-124).
+
+    Raises:
+        PluginRunError: The frame cannot be read, or the detector refuses it
+            (named by its file).
+    """
+    frame = scan.frames[position]
+    if frame.focus == "unlocked":
+        return [], None
+    pixels = _read_frame(run_dir, frame, scan.image_shape_px)
+    problem = ""
+    started = time.perf_counter()
+    try:
+        found = detect_dark_objects(
+            pixels,
+            well=frame.well,
+            frame_index=position,
+            frame_x_um=frame.x_um,
+            frame_y_um=frame.y_um,
+            matrix_um_per_px=scan.matrix_um_per_px,
+            params=dark,
+        )
+    except ValueError as exc:
+        problem = f"frame file {frame.file}: {_why(exc)}"
+    if problem:
+        # Raised outside the handler: nothing here keeps the detector's error (FM-98).
+        raise PluginRunError(_NAME, problem)
+    return found, time.perf_counter() - started
+
+
+def _identity_changed(was: str, now: str, *, detector: str) -> str:
     """What a resume says when the model is not the one that made the run: which half changed.
 
     An identity is the weights' SHA-256 and the pre-processing's digest joined by
     ``+``, so the weights are told apart from the rule the frames were shown
     through: another file is one cure (put the weights back), another rule the
-    other (set the parameters as they were).
+    other (set the parameters as they were). The dark-objects detector has neither:
+    its "weights" are a digest of its name, version and parameters, so a change of
+    parameters is refused earlier, by the run's parameters (naming
+    ``detector_params``), and what is left here is its version.
     """
+    if detector == DETECTOR:
+        return (
+            "the detector's rules changed since the run being resumed; run cells "
+            "without --resume"
+        )
     if was.partition("+")[0] != now.partition("+")[0]:
         return (
             "the weights changed since the run being resumed; run cells "
@@ -588,6 +842,8 @@ def _resume(
     scan: ScanResult,
     resolved: ResolvedModel,
     classes: tuple[str, ...],
+    *,
+    detector: str,
 ) -> tuple[str, list[Cell], list[str], int, str | None]:
     """The token, the cells of the wells done, those wells, their ``merged`` and where they were detected; or a fresh start.
 
@@ -611,7 +867,9 @@ def _resume(
     if checkpoint is None:
         return new_token(), [], [], 0, None
     if checkpoint.identity != identity:
-        raise PluginRunError(_NAME, _identity_changed(checkpoint.identity, identity))
+        raise PluginRunError(
+            _NAME, _identity_changed(checkpoint.identity, identity, detector=detector)
+        )
     partial = ctx.run_dir / "cells" / f"{checkpoint.token}.partial.json"
     where = relative_to_run(ctx.run_dir, partial)
     try:

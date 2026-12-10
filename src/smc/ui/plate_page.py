@@ -111,6 +111,7 @@ from smc.ui.guide import (
     SCAN_START_AGAIN,
     SCREEN_LEADS,
     SCREEN_TITLES,
+    SELECTOR_OBJECTS,
     SET_CONDENSER,
     STEPS,
     STOP_SEGMENT_AXES,
@@ -167,6 +168,8 @@ from smc.ui.guide import (
     needs_calibration,
     objective_in_place_line,
     objective_turn_confirmation,
+    objects_hint,
+    objects_labels,
     offsets_confirm_text,
     offsets_lead,
     offsets_lead_unread,
@@ -982,8 +985,10 @@ class _ResultRow:
     """One of the Results screen's five rows: built once, rewritten by the redraws (m5 §17.4.5, §17.11.2).
 
     ``state`` is the state line, ``button`` is *Run* or *Again* (its label follows the
-    tool), ``wait`` what it waits for and ``replaces`` what *Again* makes out of date, each
-    hidden while empty. ``from_lines`` say where each choice's value comes from, by key;
+    tool), ``wait`` what it waits for, ``hint`` what the choices of another row ask of this
+    one (the cells row's: the detector the route's selector reads, #931) and ``replaces``
+    what *Again* makes out of date, each hidden while empty. ``from_lines`` say where each
+    choice's value comes from, by key;
     ``command`` and ``command_note`` are the tool's call and the Windows note under it, in
     the closed ``card``, which also holds the tool's own fields for ``RESULT_CHOICES``
     (the same instances as the accordion's, D5). ``box`` is the column the screen lists.
@@ -992,6 +997,7 @@ class _ResultRow:
     state: Any
     button: Any
     wait: Any
+    hint: Any
     replaces: Any
     from_lines: dict[str, Any]
     command: Any
@@ -2104,6 +2110,8 @@ class PlatePageView:
             button = pn.widgets.Button(label="Run")
             wait = _wrapped_text()
             wait.visible = False
+            hint = _wrapped_text()
+            hint.visible = False
             replaces = _wrapped_text()
             replaces.visible = False
             button.on_click(self._handler(self._runner(tool)))
@@ -2112,6 +2120,7 @@ class PlatePageView:
                 state,
                 button,
                 wait,
+                hint,
                 replaces,
                 card,
             )
@@ -2119,6 +2128,7 @@ class PlatePageView:
                 state,
                 button,
                 wait,
+                hint,
                 replaces,
                 from_lines,
                 command,
@@ -2280,9 +2290,33 @@ class PlatePageView:
             if not self._is_own(widgets.kind, name):
                 for widget in widgets.fields.get(name, {}).values():
                     widget.value = ""
+            if widgets.kind == "selector":
+                self._fill_labels_of(name)
         finally:
             self._syncing_algorithms = False
         self._say(widgets.note, "")
+
+    def _fill_labels_of(self, selector: str) -> None:
+        """The route's ``labels`` follow a selector that reads the objects of a detector: the class they have, a typed value kept (m5 §21, #931).
+
+        ``route`` is refused with the record's class named when its ``labels`` are not among
+        the record's classes, and the default ``single`` is not a class of the dark objects:
+        choosing ``low-mag-survey`` fills the field with the class the detector gives (the
+        JSON ``route`` parses), and choosing another selector takes back exactly what this
+        filled. A value the operator typed is neither replaced nor emptied, so only a field
+        that is empty or holds a selector's own text is touched. Only a choice comes here:
+        loading a preset assigns the fields as the preset holds them (``_filling``), and a
+        selector that the profile suggests at the build fills nothing (the hint says what to
+        do).
+        """
+        labels = self.tool_fields["route"].get("labels")
+        if labels is None:
+            return
+        held = str(labels.value)
+        filled = {objects_labels(key) for key in SELECTOR_OBJECTS}
+        if held != "" and held not in filled:
+            return
+        labels.value = objects_labels(selector)
 
     def _write_algorithm_text(self, widgets: _AlgorithmWidgets, name: str) -> None:
         """A group's field changed: the JSON text is written again, whole, from every field of the group (D4).
@@ -5985,6 +6019,27 @@ class PlatePageView:
         for tool, widgets in self.result_rows.items():
             for key, line in widgets.from_lines.items():
                 line.object = self._field_line((tool, key))
+        self._draw_objects_hint()
+
+    def _draw_objects_hint(self) -> None:
+        """The hint under the cells row, when the route's selector reads the objects of a detector that is not the one typed there (m5 §21, #931).
+
+        Read from the two fields as typed (``str(value).strip()``, the empty text being
+        the tool's default, which ``objects_hint`` never takes for the detector a selector
+        wants), so that a preset, a profile's suggestion and a typed value are told the same.
+        A tool that did not load has no field, and the row says nothing.
+        """
+        row = self.result_rows.get("cells")
+        if row is None:
+            return
+        selector = self.tool_fields.get("route", {}).get("selector")
+        detector = self.tool_fields.get("cells", {}).get("detector")
+        text = (
+            ""
+            if selector is None or detector is None
+            else objects_hint(str(selector.value).strip(), str(detector.value).strip())
+        )
+        self._say(row.hint, text)
 
     def _draw_result_commands(self) -> None:
         """The command of each row, with the page's pairs and the tool's typed fields, and the Windows note under it (m5 §17.2 D8, FM-175).
