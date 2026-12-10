@@ -24,6 +24,10 @@ step 1 says so first: its *Definition of done* carries the `Refs #N` line and no
 line of it writes `Closes #N` (#742's plan, written in a `/feature` session,
 did, and the *closing references* check failed on #811).
 
+A test that failed on CI only is run where it failed before the PR is called done
+(`repeat-test.yml`: the paragraph *A test that failed on CI only* of `/develop`
+step 10, which your plan's *Definition of done* carries as `/plan` says).
+
 You write the plan and you build it, so nobody reads the plan between the two.
 Hold it to the rules of `/plan` that exist for that: a step two issues need has
 one owner (never "whichever merges second"), a docs issue's closing, a dry

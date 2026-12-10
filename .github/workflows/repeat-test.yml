@@ -1,0 +1,90 @@
+name: repeat a test
+
+# #974: a fix for a test that failed on a loaded runner is proved on that runner, not on
+# the machine it was written on (#898 and #954 were not, and both tests failed again on
+# 2026-12-10). Dispatch this on the branch of the fix:
+#
+#   gh workflow run repeat-test.yml --ref <branch> -f test=<node id as the failure names
+#   it> -f count=50 -f os=windows-latest -f python=3.14 -f mode=parallel
+#
+# It runs ONE test `count` times on the runner and the Python of the failing job, in the
+# suite's parallel mode (`-n auto`, copies of the test on every worker at once) or in
+# order (`serial`, the wall-clock step's mode), and writes `<F> failed of <N>` in the
+# job's summary (scripts/ci/repeat_test.py). The develop skill says when to use it.
+#
+# A pull request that changes this file or its script runs it once, three times over, on
+# the default test: the smoke that proves the workflow on the PR that changes it.
+#
+# No input is ever written into a `run:` line: they reach the script through `env:`, so
+# nothing of them is read by a shell (and PowerShell and bash quote differently).
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('repeat {0} x{1} ({2}, py{3}, {4})', inputs.test, inputs.count, inputs.os, inputs.python, inputs.mode) || 'repeat-test smoke' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "One test, as a failure names it: path::name or path::name[param] (never a file)"
+        type: string
+        required: true
+      count:
+        description: "How many times (1 to 500)"
+        type: number
+        default: 50
+      os:
+        description: "The runner of the failing job"
+        type: choice
+        options: [windows-latest, ubuntu-latest, macos-latest]
+        default: windows-latest
+      python:
+        description: "The Python of the failing job"
+        type: choice
+        options: ["3.14", "3.13", "3.12", "3.11", "3.10"]
+        default: "3.14"
+      mode:
+        description: "parallel: the suite's `-n auto` step; serial: in order (a wallclock test)"
+        type: choice
+        options: [parallel, serial]
+        default: parallel
+  pull_request:
+    paths:
+      - .github/workflows/repeat-test.yml
+      - scripts/ci/repeat_test.py
+
+permissions:
+  contents: read
+
+jobs:
+  repeat:
+    name: repeat (${{ inputs.os || 'windows-latest' }}, py${{ inputs.python || '3.14' }})
+    runs-on: ${{ inputs.os || 'windows-latest' }}
+    # 50 runs of the tool's walk (about 6 min each, four workers) take over an hour.
+    timeout-minutes: 300
+    env:
+      # As the test job of ci.yml: a missing install must fail, not skip.
+      SMC_REQUIRE_MM: "1"
+      SMC_REQUIRE_UI: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python || '3.14' }}
+          cache: pip
+      # pytest-repeat is pinned here and listed nowhere else: no test of the suite uses it.
+      - run: python -m pip install -e ".[dev,ui]" "pytest-repeat==0.9.4"
+      - name: Install Micro-Manager demo device adapters
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/ci/install_mm_test_adapters.py
+      - name: Repeat the test
+        env:
+          REPEAT_TEST: ${{ inputs.test || 'tests/test_ci_repeat_test.py::test_a_plain_test_is_repeated_under_its_count_ids' }}
+          REPEAT_COUNT: ${{ inputs.count || 3 }}
+          REPEAT_MODE: ${{ inputs.mode || 'parallel' }}
+        run: python scripts/ci/repeat_test.py
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: junit-repeat
+          path: junit-repeat.xml
+          if-no-files-found: ignore
+          retention-days: 7

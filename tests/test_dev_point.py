@@ -454,6 +454,98 @@ def test_the_nightly_issue_title_is_the_one_the_report_writes(point) -> None:
     assert point.nightly_issues([_nightly(1, report.issue_title("chore/x"))])
 
 
+# --- a nightly whose job no runner took (#974) ---------------------------------
+
+STARVED_RUN_ID = 48598047960
+MACOS = "tests (macos-latest, py3.13)"
+
+
+def _job(name: str, conclusion: str | None, runner_id: int, steps: int) -> dict:
+    return {
+        "name": name,
+        "conclusion": conclusion,
+        "runner_id": runner_id,
+        "steps": [{"name": f"step {n}", "number": n} for n in range(1, steps + 1)],
+    }
+
+
+def _starved_jobs() -> list[dict]:
+    # The records of run 48598047960, attempt 1: the macOS job cancelled with no runner.
+    return [
+        _job("lint & types", "success", 1000006592, 11),
+        _job("tests (ubuntu-latest, py3.13)", "success", 1000006596, 13),
+        _job(MACOS, "cancelled", 0, 0),
+        _job("tests (windows-latest, py3.14)", "success", 1000006597, 13),
+        _job("nightly report", "success", 1000006605, 6),
+    ]
+
+
+def _starved_nightly(event: str = "schedule") -> dict:
+    run = _run("2026-12-10T16:51:35Z", "failure", "feat: c", event=event)
+    return {**run, "databaseId": STARVED_RUN_ID}
+
+
+@pytest.mark.parametrize(
+    ("event", "label"), [("schedule", "nightly"), ("workflow_dispatch", "manual")]
+)
+def test_a_nightly_whose_only_unfinished_job_had_no_runner_is_no_verdict_not_a_stopper(
+    point, event, label
+) -> None:
+    lines = point.merge_stoppers([_starved_nightly(event)], [], _starved_jobs())
+    assert len(lines) == 1
+    line = lines[0]
+    assert line.startswith(
+        f"- no verdict: the {label} run of 2026-12-10T16:51 feat: c "
+    )
+    assert f"`{MACOS}` cancelled before a runner took it" in line
+    assert "not a stopper" in line
+    assert "rerun-starved" in line
+    assert f"gh run rerun {STARVED_RUN_ID} --failed" in line
+    assert "u/2026-12-10T16:51:35Z" in line
+    assert "FAILED" not in line
+    assert line.isascii()
+    # without the records the run is what it was: a failed nightly that stops the merges
+    (stopper,) = point.merge_stoppers([_starved_nightly(event)], [])
+    assert "FAILED" in stopper
+    assert "no verdict" not in stopper
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "timed_out", "startup_failure"])
+def test_a_nightly_with_a_starved_job_and_a_failed_one_still_stops_the_merges(
+    point, conclusion
+) -> None:
+    # A job that ran and did not succeed is a verdict: the starved one beside it does not
+    # make the run a no-verdict, and a re-run would hide a flake (FM-318).
+    jobs = _starved_jobs()
+    jobs[1] = _job("tests (ubuntu-latest, py3.13)", conclusion, 1000006596, 13)
+    (line,) = point.merge_stoppers([_starved_nightly()], [], jobs)
+    assert "the nightly run FAILED" in line
+    assert "no verdict" not in line
+
+
+def test_a_failed_nightly_whose_jobs_could_not_be_read_still_stops_the_merges(
+    point,
+) -> None:
+    # Unknown beats guessed: no records (the call failed), none that were starved, or a
+    # cancelled job that had a runner each leave the line that stops the merges.
+    running = [_job("lint & types", "success", 1000006592, 11)]
+    cancelled_while_running = [*running, _job(MACOS, "cancelled", 1000006606, 12)]
+    for jobs in (None, [], running, cancelled_while_running):
+        (line,) = point.merge_stoppers([_starved_nightly()], [], jobs)
+        assert "the nightly run FAILED" in line
+    # a starved job of a nightly that has its issue is listed through the issue, once
+    lines = point.merge_stoppers([_starved_nightly()], [_nightly(77)], _starved_jobs())
+    assert len(lines) == 1
+    assert lines[0].startswith("- #77 ")
+
+
+def test_the_point_reads_the_report_s_predicate_not_a_copy(point) -> None:
+    assert point.report.__spec__.origin == str(
+        ROOT / "scripts" / "ci" / "nightly_report.py"
+    )
+    assert point.report.starved_only(_starved_jobs()) == [MACOS]
+
+
 def _issue(number: int, title: str, labels: list[str]) -> dict:
     return {
         "number": number,
@@ -487,15 +579,25 @@ def _canned(
     merged=(),
     closed=(),
     refs: dict | None = None,
+    jobs: list | None = None,
+    jobs_down: bool = False,
 ):
     """A stand-in for ``gh_json``: the listings, and the state of a referenced issue.
 
     ``refs`` maps an issue number to what ``gh api repos/<repo>/issues/<n>`` answers
-    (open by default); any other ``api`` call answers ``[]`` (the milestones).
+    (open by default); ``jobs`` is what the jobs of a run are (``gh api
+    repos/<repo>/actions/runs/<id>/jobs``), and ``jobs_down`` makes that call end the
+    process, as ``gh`` does; any other ``api`` call answers ``[]`` (the milestones).
     """
 
     def fake(*args: str):
         seen.append(args)
+        if args[0] == "api" and re.fullmatch(
+            r"repos/[^/]+/[^/]+/actions/runs/\d+/jobs(\?per_page=\d+)?", args[1]
+        ):
+            if jobs_down:
+                raise SystemExit("gh api failed (1)")
+            return {"total_count": len(jobs or []), "jobs": jobs or []}
         if args[:2] == ("repo", "view"):
             return {"nameWithOwner": "EPFL-TOP/smart-microscope-control"}
         if args[:2] == ("issue", "list"):
@@ -563,6 +665,107 @@ def test_the_report_lists_a_failed_nightly_with_no_issue_among_the_stoppers(
     assert "u/2026-11-05T09:00:00Z" in first
     run_call = next(a for a in seen if a[0] == "run")
     assert int(run_call[run_call.index("--limit") + 1]) >= 100
+
+
+def test_the_report_reads_the_jobs_of_a_failed_nightly_once_and_says_no_verdict(
+    point, monkeypatch, capsys
+) -> None:
+    seen: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+        point,
+        "gh_json",
+        _canned([_starved_nightly()], [], seen, jobs=_starved_jobs()),
+    )
+    monkeypatch.setattr(sys, "argv", ["point.py", "--since", "2026-11-01"])
+
+    assert point.main() == 0
+
+    out = capsys.readouterr().out
+    first = out.split("## Open pull requests")[0]
+    assert "- no verdict: the nightly run of 2026-12-10T16:51" in first
+    assert "FAILED" not in first
+    # the run list asks for the id that the jobs are read by, and the jobs once
+    run_call = next(a for a in seen if a[0] == "run")
+    assert "databaseId" in run_call[run_call.index("--json") + 1].split(",")
+    jobs_calls = [a for a in seen if a[0] == "api" and "/actions/runs/" in a[1]]
+    assert len(jobs_calls) == 1
+    assert jobs_calls[0][1].startswith(
+        f"repos/EPFL-TOP/smart-microscope-control/actions/runs/{STARVED_RUN_ID}/jobs"
+    )
+
+
+def test_a_nightly_that_is_not_failed_or_has_its_issue_reads_no_jobs(
+    point, monkeypatch, capsys
+) -> None:
+    # One call only when a failed nightly has no issue: the other Points do not pay for it.
+    for runs, issues in (
+        ([_run("2026-12-10T16:51:35Z", "success", event="schedule")], []),
+        ([_starved_nightly()], [_nightly(77)]),
+        ([_run("2026-12-10T16:51:35Z", "failure", event="push")], []),
+    ):
+        seen: list[tuple[str, ...]] = []
+        monkeypatch.setattr(
+            point, "gh_json", _canned(runs, issues, seen, jobs=_starved_jobs())
+        )
+        monkeypatch.setattr(sys, "argv", ["point.py", "--since", "2026-11-01"])
+        assert point.main() == 0
+        capsys.readouterr()
+        assert not [a for a in seen if a[0] == "api" and "/actions/runs/" in a[1]]
+
+
+def test_a_jobs_call_that_fails_leaves_the_failed_nightly_a_stopper(
+    point, monkeypatch, capsys
+) -> None:
+    # `gh` ends the process on a failed call: that must not end the Point for a detail.
+    seen: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+        point,
+        "gh_json",
+        _canned([_starved_nightly()], [], seen, jobs=_starved_jobs(), jobs_down=True),
+    )
+    monkeypatch.setattr(sys, "argv", ["point.py", "--since", "2026-11-01"])
+
+    assert point.main() == 0
+
+    first = capsys.readouterr().out.split("## Open pull requests")[0]
+    assert "the nightly run FAILED" in first
+    assert "no verdict" not in first
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        ValueError("not json"),
+        None,
+        [],
+        {"message": "Not Found"},
+        {"jobs": "a string"},
+        {"jobs": [None, "x"]},
+    ],
+)
+def test_a_jobs_answer_that_is_not_the_apis_leaves_the_failed_nightly_a_stopper(
+    point, monkeypatch, capsys, answer
+) -> None:
+    # The call returned, but not the document the API documents (an error object, null, a
+    # body that is not JSON): the records are unknown, so the line that stops the merges
+    # stays, and the Point is still written.
+    canned = _canned([_starved_nightly()], [], [], jobs=_starved_jobs())
+
+    def fake(*args: str):
+        if args[0] == "api" and "/actions/runs/" in args[1]:
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return canned(*args)
+
+    monkeypatch.setattr(point, "gh_json", fake)
+    monkeypatch.setattr(sys, "argv", ["point.py", "--since", "2026-11-01"])
+
+    assert point.main() == 0
+
+    first = capsys.readouterr().out.split("## Open pull requests")[0]
+    assert "the nightly run FAILED" in first
+    assert "no verdict" not in first
 
 
 def test_the_report_says_none_when_the_ci_is_clear(point, monkeypatch, capsys) -> None:

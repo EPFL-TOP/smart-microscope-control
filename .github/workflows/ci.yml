@@ -125,6 +125,7 @@ jobs:
   # ADR-0009: the nightly and a dispatch report themselves in one issue
   # (`CI nightly red`): opened on a red run, one line on the next red run,
   # closed on a green one. A pull request or a push never runs this job.
+  # A job that no runner took is run again once by rerun-starved.yml (#974).
   nightly-report:
     name: nightly report
     needs: [lint, test]
