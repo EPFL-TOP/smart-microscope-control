@@ -135,6 +135,15 @@ def _shift(
             f"the positions were found at {TEN}, the objective they are imaged at: no "
             "shift between objectives applies",
         ),
+        # Two rules false at once (FM-43): rule 1 comes before rule 3, as at version 6
+        # with the shift skipped (route and scan at the 40x, no record).
+        (
+            _route(FORTY),
+            _scan(FORTY),
+            None,
+            f"the positions were found at {FORTY}, the objective they are imaged at: no "
+            "shift between objectives applies",
+        ),
         (
             _route(None),
             _scan(TEN),
@@ -180,6 +189,14 @@ def _shift(
             f"objective-shift measured the shift between {TEN} and {TWENTY}, not "
             f"between {TEN} and {FORTY}: the list is not corrected for it",
         ),
+        # Rule 4 before rule 5: between two other objectives, and no shift either.
+        (
+            _route(),
+            _scan(),
+            _shift(origin=TWENTY, shift=None, problem="no well gave a shift"),
+            f"objective-shift measured the shift between {TWENTY} and {FORTY}, not "
+            f"between {TEN} and {FORTY}: the list is not corrected for it",
+        ),
         # 5. Measured and not given.
         (
             _route(),
@@ -207,6 +224,17 @@ def test_offset_for_gives_the_measured_shift_and_names_it() -> None:
         f"{TEN}, where the cells were found, and {FORTY}, measured by objective-shift "
         "on B2, C3",
     )
+
+
+def test_the_shifts_line_names_only_the_wells_that_gave_it() -> None:
+    one_lost = _shift().model_copy(
+        update={"wells": (_well("B2", None), _well("C3", SHIFT))}
+    )
+
+    offset, line = offset_for(_route(), _scan(), one_lost)
+
+    assert offset == SHIFT
+    assert line.endswith("measured by objective-shift on C3")
 
 
 # -- through the runner, offline -----------------------------------------------------

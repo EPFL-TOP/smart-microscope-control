@@ -109,6 +109,12 @@ class OrientationParams(BaseModel):
     orientation: str = ""
 
 
+class ShiftParams(BaseModel):
+    origin: str = ""
+    target: str = ""
+    confirm_turns: bool = False
+
+
 MODELS: dict[str, type[BaseModel]] = {
     "scan-plan": ScanPlanParams,
     "cells": CellsParams,
@@ -116,6 +122,7 @@ MODELS: dict[str, type[BaseModel]] = {
     "plate-finding": FindingParams,
     "plate-walls": WallsParams,
     "objective-offsets": OffsetsParams,
+    "objective-shift": ShiftParams,
     "plate-orientation": OrientationParams,
 }
 

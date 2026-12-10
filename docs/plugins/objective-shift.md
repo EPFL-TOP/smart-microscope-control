@@ -71,11 +71,13 @@ No Z is set and no light is touched. On success the target is in place at the en
 | `save_frames` | `true` | each wall's frames under `objective-shift/<token>/origin/` and `.../target/` |
 
 ```text
-smc run objective-shift -p nikon-ti2 --run-doc run.json \
-  --param origin="2-Plan Fluor 10x" --param target="4-Plan Fluor 40x" \
-  --param 'wells=["B2","C3"]' --param 'calibrations=["calibrations/position-4.json"]' \
-  --param confirm_turns=true
+smc run objective-shift -p nikon-ti2 --run-doc run.json --param origin="2-Plan Fluor 10x" --param target="3-Plan Apo LmbdD0.25 40x" --param 'wells=["B2","C3"]' --param 'calibrations=["calibrations/position-3.json"]' --param confirm_turns=true
 ```
+
+The command is written for a POSIX shell. In `cmd.exe` and PowerShell 5.1, escape each
+inner double quote with a backslash, as the [`smc run`](README.md#running-a-plugin-smc-run)
+page says; a Windows path's backslashes are doubled inside the JSON. That form was **not
+tried on a Windows shell**.
 
 ## The profile's value
 
@@ -90,3 +92,9 @@ At the Ti2-E (m3 §34.6): what a wall's edge looks like at the 40× on a wet wel
 turn leaves; that two wells agree within 5 µm and a cell chosen on a 10× frame lands within
 20 µm of its 40× field's centre; that Z comes back within 5 µm over four turns. The frames
 are saved for that visit.
+
+**What no gate sees**: the fit takes both objectives' `find_wall` as reading the same
+physical edge. A wall that the 40× reads a few micrometres away from where the 10× reads it
+(a meniscus shadow, a threshold that differs with the magnification) moves the shift by as
+much in every well alike: the wells agree, the rms stays small, and the run ends `done`.
+Only the stand's check above, a cell chosen at the 10× and found at the 40×, shows it.

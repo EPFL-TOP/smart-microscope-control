@@ -35,6 +35,7 @@ import pytest
 from smc.hardware import Microscope
 from smc.hardware.capabilities import (
     XY,
+    Autofocus,
     Camera,
     Limits,
     ObjectiveOffset,
@@ -53,13 +54,15 @@ from smc.plugins.camera_calibration.plugin import (
     CameraCalibrationParams,
     CameraCalibrationPlugin,
 )
+from smc.plugins.objective_shift import plugin as shift_module
 from smc.plugins.objective_shift.plugin import (
     RUN_DOCUMENT,
     ObjectiveShiftParams,
     ObjectiveShiftPlugin,
 )
+from smc.plugins.plate_walls import loop as loop_module
 from smc.plugins.plate_walls.algorithm import STEP_FRACTION, walk_offsets_um
-from smc.plugins.plate_walls.loop import WallWalk, wall_here
+from smc.plugins.plate_walls.loop import AUTOFOCUS_OFF_LINE, WallWalk, wall_here
 from smc.plugins.plate_walls.plugin import PlateWallsParams, PlateWallsPlugin
 from smc.plugins.slots import (
     CameraCalibration,
@@ -74,6 +77,8 @@ pytestmark = [pytest.mark.demo, pytest.mark.filterwarnings("error::RuntimeWarnin
 DEMO_SAMPLE = Path(__file__).resolve().parents[1] / "profiles" / "demo-sample.toml"
 TEN = "Nikon 10X S Fluor"
 FORTY = "Nikon 40X Plan Fluor ELWD"
+#: The demo turret's third label: neither objective of the run.
+THIRD = "Objective-2"
 PLATE_DEG = 1.2
 CAMERA_DEG = -0.93
 TEN_SHIFT = (5.0, -2.5)
@@ -669,6 +674,256 @@ def test_a_stop_mid_run_leaves_the_turret_and_the_stage_where_they_are(
         warnings[1]
         == f"objective-shift: the turret is left at {FORTY}, not turned back"
     )
+
+
+def test_a_stop_during_the_first_objectives_wall_turns_nothing(
+    open_stand: Callable[..., Microscope],
+    run_doc: Path,
+    documents: Documents,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The adversarial review of #924: a STOP pressed during the last move, snap or save of
+    # the walk is seen before the turn that follows it, not after (FM-14).
+    stop = threading.Event()
+    real = shift_module.measure_side
+
+    def stopped_at_its_end(*args: Any, **kwargs: Any) -> Any:
+        found = real(*args, **kwargs)
+        stop.set()
+        return found
+
+    monkeypatch.setattr(shift_module, "measure_side", stopped_at_its_end)
+    rig = _rig(open_stand())
+
+    record = _run(rig.stand, run_doc, documents, stop=stop)
+
+    assert record.status is StageStatus.stopped
+    assert rig.turret.turns == []
+    assert rig.turret.current() == TEN
+
+
+def test_a_run_started_at_the_origin_turns_to_the_target_at_its_end(
+    open_stand: Callable[..., Microscope], run_doc: Path, documents: Documents
+) -> None:
+    # m3 §34 D2: the objectives alternate edge by edge from the one in place, and the
+    # target is in place at the end, turned to if needed.
+    rig = _rig(open_stand(at=TEN))
+
+    result = _result(_run(rig.stand, run_doc, documents))
+
+    assert rig.turret.turns == [FORTY, TEN, FORTY, TEN, FORTY]
+    assert rig.turret.current() == FORTY
+    assert result.shift_xy_um == pytest.approx(EXPECTED, abs=2.0)
+
+
+def test_a_run_started_at_a_third_objective_turns_to_the_target_before_any_frame(
+    open_stand: Callable[..., Microscope], run_doc: Path, documents: Documents
+) -> None:
+    snaps_at_turn: list[int] = []
+    rig_holder: list[_Rig] = []
+    rig = _rig(
+        open_stand(at=THIRD),
+        on_turn=lambda n: snaps_at_turn.append(rig_holder[0].camera.snaps),
+    )
+    rig_holder.append(rig)
+
+    result = _result(_run(rig.stand, run_doc, documents))
+
+    assert rig.turret.turns[0] == FORTY
+    assert snaps_at_turn[0] == 0
+    assert result.wells[0].edges[0].first == "target"
+    assert rig.turret.current() == FORTY
+    assert result.shift_xy_um == pytest.approx(EXPECTED, abs=2.0)
+
+
+def test_an_engaged_autofocus_is_switched_off_once_before_anything_moves(
+    open_stand: Callable[..., Microscope], run_doc: Path, documents: Documents
+) -> None:
+    # m3 §34 D6, FM-223: no lock crosses a well's wall or a turn, and nothing engages it
+    # again.
+    stand = open_stand()
+    autofocus = stand.require(Autofocus)
+    autofocus.engage()
+    assert autofocus.is_engaged()
+
+    result = _result(_run(stand, run_doc, documents))
+
+    assert result.assumed[0] == AUTOFOCUS_OFF_LINE
+    assert autofocus.is_engaged() is False
+
+
+@pytest.mark.parametrize(
+    ("given", "said"),
+    [
+        ({"target": TEN}, f"origin and target are both {TEN}"),
+        ({"target": "Nikon 100X"}, "objective Nikon 100X is not on the turret"),
+        ({"wells": ("Z99",)}, "Z99"),
+    ],
+    ids=["same-objective", "not-on-the-turret", "well-not-on-the-plate"],
+)
+def test_the_objectives_and_the_wells_are_checked_before_anything_turns(
+    open_stand: Callable[..., Microscope],
+    run_doc: Path,
+    documents: Documents,
+    given: dict[str, Any],
+    said: str,
+) -> None:
+    rig = _rig(open_stand())
+
+    refused = _refused(rig.stand, run_doc, documents, **given)
+
+    assert said in refused.reason
+    assert rig.turret.turns == []
+    assert rig.stage.moves == 0
+    assert rig.camera.snaps == 0
+
+
+def test_a_walk_past_the_soft_limits_is_refused_before_anything_turns(
+    open_stand: Callable[..., Microscope], run_doc: Path, documents: Documents
+) -> None:
+    # C3 lies near x = -31 500 µm: a limit at -35 000 keeps it out of reach.
+    base = _profile()
+    limited = base.model_copy(
+        update={
+            "safety": base.safety.model_copy(
+                update={
+                    "xy_soft_limits_um": ((-60_000.0, -35_000.0), (-40_000.0, 40_000.0))
+                }
+            )
+        }
+    )
+    rig = _rig(open_stand(limited))
+
+    refused = _refused(rig.stand, run_doc, documents)
+
+    assert "C3" in refused.reason
+    assert rig.turret.turns == []
+    assert rig.stage.moves == 0
+
+
+def test_a_run_folder_too_long_for_the_frames_is_refused_before_anything_turns(
+    open_stand: Callable[..., Microscope],
+    run_doc: Path,
+    documents: Documents,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # FM-24: on Windows a path past MAX_PATH is not written; the check runs on every runner.
+    monkeypatch.setattr(loop_module, "ON_WINDOWS", True)
+    monkeypatch.setattr(loop_module, "MAX_PATH", 10)
+    rig = _rig(open_stand())
+
+    refused = _refused(rig.stand, run_doc, documents)
+
+    assert "save_frames=false" in refused.reason
+    assert rig.turret.turns == []
+    assert rig.stage.moves == 0
+
+
+@pytest.mark.parametrize(
+    ("constant", "value", "said"),
+    [
+        ("DIAMETER_TOLERANCE", 1.0e-9, "radius"),
+        ("RMS_PIXELS", 1.0e-9, "pixels"),
+    ],
+    ids=["radius", "rms"],
+)
+def test_a_fit_past_its_bounds_is_the_wells_finding_and_gives_no_shift(
+    open_stand: Callable[..., Microscope],
+    run_doc: Path,
+    documents: Documents,
+    monkeypatch: pytest.MonkeyPatch,
+    constant: str,
+    value: float,
+    said: str,
+) -> None:
+    # m3 §34 D3: a fit whose radius or rms is past its bound is refused for the well, and
+    # the run ends done with no shift (D5). The bounds are narrowed so that the demo's
+    # clean walls trip them.
+    monkeypatch.setattr(shift_module, constant, value)
+    rig = _rig(open_stand(at=FORTY))
+
+    result = _result(_run(rig.stand, run_doc, documents))
+
+    assert result.shift_xy_um is None
+    for well in result.wells:
+        assert well.shift_xy_um is None
+        assert well.problem is not None
+        assert said in well.problem, well.problem
+
+
+def test_a_frame_whose_wall_is_outside_the_search_is_not_taken(
+    open_stand: Callable[..., Microscope], run_doc: Path, documents: Documents
+) -> None:
+    # m3 §34 D2: the second objective's frame counts only when its wall is inside the
+    # search window. Under the 40X the wall lies about 40 µm off the nominal place the
+    # 10X found: a 10 µm search puts it outside.
+    rig = _rig(open_stand(at=FORTY))
+    plate = PlateResult.model_validate(
+        RunDocument.load(run_doc).stages["plate-walls"].result
+    )
+    calibration = CameraCalibration.model_validate(
+        RunDocument.load(documents.forty).stages["camera-calibration"].result
+    )
+    assert calibration.objective == FORTY
+    centre = plate.well_center_um("B2")
+    shape = rig.camera.image_shape()
+    walk = WallWalk(
+        stage=NAME,
+        plate="96-well",
+        radius_um=3200.0,
+        search_um=10.0,
+        step_um=STEP_FRACTION * min(shape) * calibration.pixel_size_um,
+        matrix=calibration.matrix_um_per_px,
+        shape=(int(shape[0]), int(shape[1])),
+        pixel_size_um=calibration.pixel_size_um,
+        settle_s=0.0,
+        folder=None,
+        folder_text=None,
+        no_wall_hint="",
+        z=None,
+        pass_over=True,
+    )
+    rig.stage.move_to_um(centre[0], centre[1] + 3200.0)
+    ctx = cast(RunContext, _Context())
+
+    said = wall_here(
+        rig.stage, rig.camera, ctx, walk, "B2", centre, "+Y", save_errors=[]
+    )
+
+    assert isinstance(said, str)
+    assert "outside the search" in said, said
+
+
+def test_a_profile_within_the_bound_of_the_plate_adds_no_line(
+    open_stand: Callable[..., Microscope], run_doc: Path, documents: Documents
+) -> None:
+    # m3 §34 D8: 3 µm from the simulated (16.0, -40.0), under the 10 µm bound.
+    objectives = ObjectivesSection(
+        reference=TEN,
+        offsets={
+            FORTY: ObjectiveOffsetEntry(xy_offset_um=(19.0, -40.0), measured="test")
+        },
+    )
+    stand = open_stand(_profile(objectives=objectives))
+
+    result = _result(_run(stand, run_doc, documents))
+
+    assert result.profile_xy_um == pytest.approx((19.0, -40.0))
+    assert not any("differs from the profile's" in line for line in result.assumed)
+    assert not any("profile holds no shift" in line for line in result.assumed)
+
+
+def test_the_sides_given_are_the_sides_measured(
+    open_stand: Callable[..., Microscope], run_doc: Path, documents: Documents
+) -> None:
+    # FM-189: stage directions, as given; any two not opposite fix both axes.
+    stand = open_stand()
+
+    result = _result(_run(stand, run_doc, documents, sides=("-Y", "+X")))
+
+    for well in result.wells:
+        assert [e.side for e in well.edges] == ["-Y", "+X"]
+    assert result.shift_xy_um == pytest.approx(EXPECTED, abs=2.0)
 
 
 def test_a_dry_run_and_no_confirm_turns_are_refused_before_anything_turns(

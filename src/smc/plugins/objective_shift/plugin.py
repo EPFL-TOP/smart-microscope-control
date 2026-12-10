@@ -654,6 +654,10 @@ def _turn(
     """Turn to ``to`` (``turn_checked``), then hold Z to that objective's first Z in the run (m3 §34 D6)."""
     label = objectives[to].label
     where.text = f"the turn to {label}"
+    # A STOP pressed during the last move, snap or save of the walk before it is seen
+    # here, before the turret turns over the loaded plate (FM-14; the adversarial review
+    # of #924 turned the turret after a STOP set inside a centred frame's snap).
+    ctx.raise_if_stopped()
     z_um = turn_checked(_NAME, turret, z_stage, label, ctx)
     state.turns += 1
     state.now = to

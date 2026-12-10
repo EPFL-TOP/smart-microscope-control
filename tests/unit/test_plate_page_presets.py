@@ -281,6 +281,10 @@ def test_what_a_preset_does_not_keep_under_params_is_what_the_page_fills() -> No
     # `PAGE_PARAMS` does not hold it, so the pop stays and says that.
     assert kept_elsewhere.pop("objective-offsets") == {"confirm_turns"}
     assert "objective-offsets" not in filled
+    # objective-shift (#924) likewise: the recipe sends `confirm_turns=true` after its first
+    # ask named the turns, and the page never fills it for a form.
+    assert kept_elsewhere.pop("objective-shift") == {"confirm_turns"}
+    assert "objective-shift" not in filled
     assert kept_elsewhere == filled
 
 

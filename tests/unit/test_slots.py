@@ -45,6 +45,7 @@ from smc.plugins.slots import (
     MeasuredOffset,
     NisExportResult,
     ObjectiveOffsetsResult,
+    ObjectiveShiftResult,
     OffsetFromFocus,
     OffsetWell,
     OperatorFocus,
@@ -59,6 +60,8 @@ from smc.plugins.slots import (
     ScanFrame,
     ScanPlanResult,
     ScanResult,
+    ShiftEdge,
+    ShiftWell,
     SlotValue,
     TargetMeasure,
     TimingsResult,
@@ -550,6 +553,41 @@ _OBJECTIVE_OFFSETS: dict[str, Any] = {
     "objective_in_place": "Nikon 10X Plan Fluor",
     "elapsed_s": 61.5,
 }
+# One edge of B3 imaged at the 10x and then at the 40x where the stage was (m3 §34.3).
+_SHIFT_EDGE: dict[str, Any] = {
+    "side": "+Y",
+    "first": "origin",
+    "origin": {**_WALL_FRAME, "side": "+Y", "y_um": -2337.6, "frames": 2},
+    "target": {**_WALL_FRAME, "side": "+Y", "y_um": -2337.6, "frames": 1},
+    "moved_um": 0.0,
+    "problem": "the wall's frame at the target was taken again",
+}
+_SHIFT_WELL: dict[str, Any] = {
+    "well": "B3",
+    "edges": [_SHIFT_EDGE, {**_SHIFT_EDGE, "side": "-X", "first": "target"}],
+    "origin_centre_xy_um": [10182.0, -10087.9],
+    "target_centre_xy_um": [10198.0, -10127.9],
+    "radius_um": 3199.95,
+    "rms_um": 0.18,
+    "shift_xy_um": [16.0, -40.0],
+    "problem": "one edge was walked at the target",
+}
+_OBJECTIVE_SHIFT: dict[str, Any] = {
+    "assumed": ["only B3 gave a shift: no second well checked it"],
+    "origin": "Nikon 10X S Fluor",
+    "target": "Nikon 40X Plan Fluor ELWD",
+    "wells": [_SHIFT_WELL],
+    "shift_xy_um": [16.0, -40.0],
+    "spread_um": 0.4,
+    "max_spread_um": 5.0,
+    "problem": "C3's edge +Y was not found at the target",
+    "profile_xy_um": [15.0, -38.5],
+    "calibration_origin": "the run document",
+    "calibration_target": "calibrations/position-3.json",
+    "frames": 8,
+    "folder": "objective-shift/0123456789ab",
+    "elapsed_s": 42.0,
+}
 
 #: Every model of ``smc.plugins.slots`` with a full and a sparse sample. A module
 #: that lands later adds its rows here (the first test fails until it does).
@@ -725,6 +763,40 @@ SAMPLES: dict[type[BaseModel], Sample] = {
     ObjectiveOffsetsResult: (
         _OBJECTIVE_OFFSETS,
         {**_OBJECTIVE_OFFSETS, "assumed": [], "measures": [], "offsets": []},
+    ),
+    ShiftEdge: (
+        _SHIFT_EDGE,
+        {
+            **_SHIFT_EDGE,
+            "target": None,
+            "moved_um": None,
+            "problem": "no wall at the target",
+        },
+    ),
+    ShiftWell: (
+        _SHIFT_WELL,
+        {
+            **_SHIFT_WELL,
+            "edges": [],
+            "origin_centre_xy_um": None,
+            "target_centre_xy_um": None,
+            "radius_um": None,
+            "rms_um": None,
+            "shift_xy_um": None,
+        },
+    ),
+    ObjectiveShiftResult: (
+        _OBJECTIVE_SHIFT,
+        {
+            **_OBJECTIVE_SHIFT,
+            "assumed": [],
+            "wells": [],
+            "shift_xy_um": None,
+            "spread_um": None,
+            "problem": None,
+            "profile_xy_um": None,
+            "folder": None,
+        },
     ),
     CheckedWell: (
         _CHECKED_WELL,
@@ -2136,6 +2208,7 @@ SLOTS_MAP = {
     "MeasuredOffset",
     "NisExportResult",
     "ObjectiveOffsetsResult",
+    "ObjectiveShiftResult",
     "OffsetFromFocus",
     "OffsetWell",
     "OperatorFocus",
@@ -2150,6 +2223,8 @@ SLOTS_MAP = {
     "ScanFrame",
     "ScanPlanResult",
     "ScanResult",
+    "ShiftEdge",
+    "ShiftWell",
     "SlotValue",
     "TargetMeasure",
     "TimingsResult",
