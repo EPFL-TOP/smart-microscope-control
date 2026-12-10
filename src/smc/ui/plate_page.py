@@ -85,6 +85,7 @@ from smc.ui.guide import (
     CALIBRATE_LEAD,
     CALIBRATION_HOW_WINDOWS_NOTE,
     CELL_FOCUS_WORDS,
+    CONDENSER_TITLE,
     COUNT_CELLS_DRY,
     COUNT_CELLS_LABEL,
     COVERAGE_WORDS,
@@ -110,9 +111,11 @@ from smc.ui.guide import (
     SCAN_START_AGAIN,
     SCREEN_LEADS,
     SCREEN_TITLES,
+    SET_CONDENSER,
     STEPS,
     STOP_SEGMENT_AXES,
     CentreRow,
+    CondenserFollow,
     KeptMap,
     NextStep,
     ResultRow,
@@ -163,6 +166,7 @@ from smc.ui.guide import (
     map_title,
     needs_calibration,
     objective_in_place_line,
+    objective_turn_confirmation,
     offsets_confirm_text,
     offsets_lead,
     offsets_lead_unread,
@@ -1539,6 +1543,25 @@ class PlatePageView:
         self.objective_button = pn.widgets.Button(
             label="Change objective", margin=_DRIVE_MARGIN, align="end"
         )
+        # The condenser's row (m5 §31 D8): drawn when the stand has one. Pick, then press,
+        # no confirmation (D2): the select follows the stand's reading when it changes and
+        # never the operator's pick (D3), and a stand without a condenser shows nothing (D4).
+        self._condenser_labels = page.condenser_labels()
+        self._condenser_follow = CondenserFollow()
+        self.condenser_select = pn.widgets.Select(
+            label=CONDENSER_TITLE,
+            options={label or NO_LABEL: label for label in self._condenser_labels},
+            width=220,
+            margin=_DRIVE_MARGIN,
+        )
+        self.condenser_button = pn.widgets.Button(
+            label=SET_CONDENSER, margin=_DRIVE_MARGIN, align="end"
+        )
+        self.condenser_row = pn.Row(
+            self.condenser_select,
+            self.condenser_button,
+            visible=bool(self._condenser_labels),
+        )
         self.objective_confirm_text = TextPane(
             "", styles={"color": _WARNING, "white-space": "pre-wrap"}, width=380
         )
@@ -1580,6 +1603,7 @@ class PlatePageView:
             self._handler(lambda event: self.on_autofocus(False))
         )
         self.objective_button.on_click(self._handler(lambda event: self.on_objective()))
+        self.condenser_button.on_click(self._handler(lambda event: self.on_condenser()))
         self.objective_confirm_button.on_click(
             self._handler(lambda event: self.on_objective_confirm())
         )
@@ -2370,6 +2394,7 @@ class PlatePageView:
             pn.Row(pad_column, focus_column),
             pn.Row(self.objective_select, self.objective_button),
             self.objective_confirm,
+            self.condenser_row,
             pn.Row(self.side_select, self.drive_toggle),
             self.goto_text,
             self.drive_image_note,
@@ -3525,10 +3550,11 @@ class PlatePageView:
             if label is None:
                 raise ValueError("choose an objective first")
             self._armed = (str(label),)
-            self.objective_confirm_text.object = (
-                f"Turn the turret to {str(label)!r}? A turn can drive an objective "
-                f"into a loaded plate: check that the stage is clear. The autofocus "
-                f"is switched off and not engaged again."
+            # The position the profile names for this objective, when it names one: the
+            # turn sets it after the turret (m2 §14.2 D3), and the operator is told before
+            # the click (m5 §31 D9). Today's text when none follows.
+            self.objective_confirm_text.object = objective_turn_confirmation(
+                str(label), self.page.condenser_for_objective(str(label))
             )
             self.objective_confirm.visible = True
 
@@ -3552,6 +3578,23 @@ class PlatePageView:
     def on_objective_cancel(self) -> None:
         """*Cancel*: disarm; nothing turns."""
         self._disarm()
+
+    def on_condenser(self) -> None:
+        """*Set condenser*: the select's label, sent as it is; the press is the choice, there is no confirmation (m5 §31 D2).
+
+        Whether it runs is the session's to say, whatever the button shows (FM-169): a press
+        while a run goes is refused with the run's name, and a stand without a condenser says
+        so in the outcome.
+        """
+
+        def press() -> None:
+            label = self.condenser_select.value
+            if label is None:
+                raise ValueError("choose a condenser position first")
+            self.page.condenser(str(label))
+
+        self._try(press)
+        self.tick()
 
     def on_light(self, on: bool) -> None:
         """Switch the light on or off."""
@@ -3911,8 +3954,11 @@ class PlatePageView:
             self._draw_cards()
         if status.connected != self._seen_connected:
             self._follow_connection(status.connected)
-        elif status.connected and not self.objective_select.options:
-            self._read_objectives_again()
+        else:
+            if status.connected and not self.objective_select.options:
+                self._read_objectives_again()
+            if status.connected and not self._condenser_labels:
+                self._read_condenser_again()
         self._draw_connection(status)
         self._draw_stand(status)
         # The Wells and Scan screens, from this status and the last view: text only, the
@@ -3960,6 +4006,13 @@ class PlatePageView:
             # that one and not to the objective in place (#295).
             self._objective_shown = True
             self.objective_select.value = status.objective
+        # The condenser's select, unlike the objective's, follows every *change* of the
+        # reading (an objective turn sets the condenser, a hand turn, another tab's press)
+        # and never the operator's pick (m5 §31 D3): a pick the stand did not honour stays
+        # while the strip says where the condenser is.
+        target = self._condenser_follow.follow(status.condenser, self._condenser_labels)
+        if target is not None:
+            self.condenser_select.value = target
         self._draw_problems()
         self._follow_frame(self._draw_frame())
         self._draw_buttons()
@@ -4027,6 +4080,31 @@ class PlatePageView:
         """
         self._seen_connected = connected
         self._offer_objectives(self.page.objective_labels())
+        self._offer_condenser(self.page.condenser_labels())
+
+    def _read_condenser_again(self) -> None:
+        """Read the condenser's labels again on a connected stand that offered none (m5 §31 D4).
+
+        As the turret's (#295): a failed ``labels()`` at the build or at Connect left the row
+        hidden for the life of the tab. The read is repeated while the choices are empty and
+        offers them when it gives some; a stand with no condenser answers ``()`` with no
+        device read and no log line, and a read that keeps failing is logged once by the
+        session.
+        """
+        labels = self.page.condenser_labels()
+        if labels:
+            self._offer_condenser(labels)
+
+    def _offer_condenser(self, labels: tuple[str, ...]) -> None:
+        """Offer ``labels`` as the condenser select's choices, and draw the row only when there are some (m5 §31 D4).
+
+        A new list of choices starts the follow again: the select was rebuilt and shows none of
+        the reading yet (D3).
+        """
+        self._condenser_labels = labels
+        self.condenser_select.options = {label or NO_LABEL: label for label in labels}
+        self.condenser_row.visible = bool(labels)
+        self._condenser_follow.reset()
 
     def _read_objectives_again(self) -> None:
         """Read the turret's labels again on a connected stand that offered none (#295).
@@ -6028,6 +6106,13 @@ class PlatePageView:
         if not page.connected and self.drive_toggle.value:
             self.drive_toggle.value = False
         self.objective_select.disabled = reasons["objective"] is not None
+        # The condenser's row is drawn only when the stand has one, so a stand without a
+        # condenser has no reason to give: it is not in ``reasons`` and adds no line to
+        # ``drive_note`` (m5 §31 D4). Disabled while an activity but Live goes or the stand
+        # is closed (D5); the session's refusal is the guard (FM-169).
+        condenser_off = busy or not page.connected
+        self.condenser_select.disabled = condenser_off
+        self.condenser_button.disabled = condenser_off
         if busy or reasons["objective"] is not None:
             self._disarm()
         if NOT_CONNECTED in reasons.values():
