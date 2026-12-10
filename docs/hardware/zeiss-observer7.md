@@ -49,10 +49,11 @@ MTB no longer holds.
   Framework (MTB 2.12). zrpc's logger writes those `info:` lines to stdout
   (the console), which is harmless but noisy: a follow-up if it gets in the
   way.
-- **Not measured yet**: how MTB 3.14 behaves at `Login` and `GetRoot` (which
-  initialises the stand) under coreclr, and the contract suite on it.
-  `smc -v doctor -p zeiss-observer7` logs the DLL and the runtime it loaded
-  (`MTB API: <path>`, `MTB .NET runtime: coreclr, <path>`).
+- **Measured at session 2** (2026-12-10, #966): `Login` and `GetRoot` under
+  coreclr work, and every device initialises (below). The contract suite is
+  still to run. `smc -v doctor -p zeiss-observer7` logs the DLL and the
+  runtime it loaded (`MTB API: <path>`, `MTB .NET runtime: coreclr, <path>`).
+  zrpc's `info:` lines go to stdout in every command (#971).
 
 ### Session 1 (2026-12-08): the reinstalled PC and the stand as MTB describes it
 
@@ -86,8 +87,9 @@ that day: nothing below was read through smc's devices.
   Desktop from the same room. A file pasted that way arrives with CRLF line
   endings, so its sha256 differs from the laptop's copy.
 - **OpenSSH Server** has been installed since 2026-12-08 (`sshd` stopped, its
-  firewall rule disabled outside a session). That day's temporary key is
-  still in `administrators_authorized_keys`, until the next visit removes it.
+  firewall rule disabled outside a session). Session 2 removed session 1's
+  key, so `administrators_authorized_keys` holds none: each visit adds a
+  temporary key and removes it at its end.
 
 The stand per MTB 3.14's `Active Configuration.xml`. These are **MTB's
 configured names, not what smc reads**. MTB's configuration names an objective
@@ -107,14 +109,67 @@ like, at the stand.
 | Colibri | LED 385/30, 423/44, 469/38, 508/20, G/Y behind a 2× filter changer (555/30, 590/27), 631/33 |
 | Also | Definite Focus 2, piezo WSB 500 µm, PeCon incubation, RL/TL switch |
 
-Two questions are left for the next visit:
+Session 2 settled the two questions this left: the TL shutter initialises,
+and the blue LED's key is `475nm` (below).
 
-- **The TL shutter's names.** The TL shutter finds *open* by an element whose
-  name is `open` (m4 §7.5). If smc reads `Shutter.Open` there, the device does
-  not initialise and the profile does not open. The guide then has a profile
-  without the TL shutter.
-- **The LED keys.** smc keys the LEDs by the wavelength that MTB reports.
-  Whether that is 469 or 475 for the blue LED is read at the stand.
+### Session 2 (2026-12-10): the stand through smc
+
+From the report #966, on `7f3aec6`. The stand's folder and the guide's notes
+stay in `local/surveys/zeiss-observer7/session2*/`.
+
+**Power-on order: the camera, then the PC, then the stand.** The owner says
+it does not work otherwise.
+
+`smc -v doctor` exits 0 in 31 s, and every role is filled:
+- `focus Focus (also: Piezo)`, `autofocus DefiniteFocus` (`Definite Focus 2,
+  operation mode Balanced`), `shutter Colibri (also: TLShutter)`;
+- `condenser Condenser [heuristic]`, the rest `[profile]`.
+
+Labels, as smc reads them:
+
+| Device | Labels (current first) |
+|---|---|
+| Objective | `Fluar 5x/0.25 M27`, `none (2)`, `Fluar 10x/0.50 M27`, `none (4)`, `Plan-Apochromat 40x/0.95 Korr M27`, `none (6)` |
+| Condenser | `Bright Field`, `PH1`, `PH2`, `PH3`, `none (5)`, `none (6)` |
+| Sideport | `100% VIS` (eyepieces), `100% L` (the camera), `100% R` |
+| Reflector | `none`, `38 HE Green Fluorescent Prot`, `64 HE mPlum`, `46 HE Yellow Fluoresc. Prot`, `96 HE BFP`, `91 HE CFP / YFP / mCherry` |
+| Colibri `LED` | `None`, `385nm`, `430nm`, `475nm`, `511nm`, `567nm`, `630nm` (MTB's configuration says 423/469/508) |
+| DefiniteFocus | `OperationMode` Balanced, `PiezoFocusUsage` Off, `Periodic` Off |
+
+Measured, at the 5× unless named:
+
+| | |
+|---|---|
+| Z sense | **increasing = toward the sample**; away is `decreasing` |
+| Turn | 21.5–21.7 s, the process's start included; 5×↔10× parfocal step ±14.99 µm |
+| Jog | lands on target (±20 µm, 0.00 µm off) |
+| Pixel size | **2.066 µm/px** (11 µm camera pixels: 5.32× overall); field 2479 µm |
+| Camera angle | about **1.9°** from the stage's X; a +X step moves the image toward −columns |
+| TL shutter | opens in 0.15 s |
+| Colibri | `smc light on` refused while no LED is chosen (P1); a snap does not light it (P2); an open takes 10.22 s (#969) |
+| Grid | 0.62 s a field at 20 ms (an 8×8 grid in 40 s) |
+| DF2 | learn 0.36 s; stabilize residuals −2.0, −1.0, −0.6 µm (#970) |
+| Opening the stand | about 12 s per process |
+
+Three behaviours to know before driving the stand:
+- **Every process makes MTB start and stop the whole stand.** smc is MTB's
+  only client, so each command pays about 12 s. Each start logs two ERRORs
+  for the PeCon incubation's temperature and CO2 modules, which are not
+  connected; they are harmless.
+- **MTB can hang in a client's logout** (#967): once in 46 processes. The
+  process does not exit, and MTB accepts no new client (`Not possible to
+  connect to MTB server`). The recovery, in an administrator PowerShell:
+  1. stop `ZISProtocolServerx64`;
+  2. wait until `MTBService_3.14.10.0` reads `Stopped` and the pipe
+     `zrpc_1.7.4.0\MTBServer_3.14.10` is gone;
+  3. `Start-Service MTBService_3.14.10.0`.
+
+  `Restart-Service` crashes the new instance on the old pipe (exit 1067).
+- **smc's Z and the touch screen differ by 6284.31 µm after the first turn
+  after power-on** (#968). They agreed before the turn, and every delta
+  agrees to 0.01 µm after it. MTB logs at every start `Cannot create stage
+  load/work handler with this Main firmware version: 2.696`. Until #968 is
+  understood, no absolute Z is stored or used at this stand.
 
 ## System
 
