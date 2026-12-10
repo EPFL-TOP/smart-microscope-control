@@ -22,13 +22,16 @@ from smc.run import (
     RECIPE_TEXT_CHARS,
     RECIPE_TEXT_TAIL_CHARS,
     SCHEMA_VERSION,
+    MosaicField,
     ReadRecord,
     RecipeEvent,
     RunDocument,
     RunDocumentError,
     StageRecord,
     StageStatus,
+    WellMosaicRecord,
     append_recipe_event,
+    write_mosaic,
     write_stage,
 )
 from smc.run import files as files_mod
@@ -1214,3 +1217,124 @@ def test_a_naive_recipe_stamp_is_refused(tmp_path: Path) -> None:
         ),
     )
     assert _error_of(path).reason.startswith("recipe.events.0.utc: ")
+
+
+# --- the wells' mosaics (m5 §30.11 D44) --------------------------------------------------
+
+
+def _mosaic(well: str = "B2", **fields: Any) -> WellMosaicRecord:
+    values: dict[str, Any] = {
+        "well": well,
+        "objective": "2-Plan Fluor 10x",
+        "file": f"scan/t1/mosaic/{well}.png",
+        "x_min_um": -4000.0,
+        "y_max_um": 4000.0,
+        "um_per_px": 8.0,
+        "width_px": 1000,
+        "height_px": 1000,
+        "reduction": 7,
+        "matrix_um_per_px": ((1.1, 0.0), (0.0, 1.1)),
+        "image_shape_px": (1412, 1412),
+        "fields": (
+            MosaicField(
+                name=f"{well}_0000", x_um=0.0, y_um=0.0, file=f"scan/t1/{well}/f0.tif"
+            ),
+            MosaicField(name=f"{well}_0001", x_um=900.0, y_um=0.0, file=""),
+        ),
+        "missing": (f"{well}_0002",),
+        "made_utc": T0,
+    }
+    values.update(fields)
+    return WellMosaicRecord(**values)
+
+
+def test_a_document_with_no_mosaic_is_dumped_without_the_field(tmp_path: Path) -> None:
+    # Byte for byte what a document was before the field existed (§30.11 D44): the keys the
+    # older smc knows, and a document that holds a mosaic is the one it refuses (FM-107).
+    path = tmp_path / "run.json"
+    write_stage(path, _record("a"))
+    assert list(json.loads(path.read_text(encoding="ascii"))) == [
+        "schema_version",
+        "created_utc",
+        "stages",
+    ]
+    assert RunDocument.load(path).mosaics == ()
+
+    write_mosaic(path, _mosaic())
+    stored = json.loads(path.read_text(encoding="ascii"))
+    assert list(stored) == ["schema_version", "created_utc", "stages", "mosaics"]
+    assert stored["schema_version"] == SCHEMA_VERSION == 1
+    assert stored["mosaics"][0]["fields"][0]["file"] == "scan/t1/B2/f0.tif"
+
+
+def test_write_mosaic_replaces_the_wells_record_and_keeps_the_stages_and_timeline(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "run.json"
+    write_stage(path, _record("a"))
+    append_recipe_event(path, recipe="plate-to-nis", version=1, event=_event("started"))
+    write_mosaic(path, _mosaic("B2"))
+    write_mosaic(path, _mosaic("B3"))
+    # B2 drawn again (a resumed scan): its record is replaced in place, B3's is not moved.
+    again = _mosaic("B2", missing=(), made_utc=T0 + timedelta(minutes=5))
+    written = write_mosaic(path, again)
+
+    loaded = RunDocument.load(path)
+    assert loaded == written
+    assert [m.well for m in loaded.mosaics] == ["B2", "B3"]
+    assert loaded.mosaics[0] == again
+    assert loaded.mosaics[0].made_utc == T0 + timedelta(minutes=5)
+    assert set(loaded.stages) == {"a"}
+    assert loaded.recipe is not None
+    assert [e.kind for e in loaded.recipe.events] == ["started"]
+    # A record written round-trips whole: the matrix, the shape and the fields in order.
+    assert loaded.mosaics[1].matrix_um_per_px == ((1.1, 0.0), (0.0, 1.1))
+    assert loaded.mosaics[1].image_shape_px == (1412, 1412)
+    assert [f.name for f in loaded.mosaics[1].fields] == ["B3_0000", "B3_0001"]
+
+
+def test_write_mosaic_reads_the_document_fresh(tmp_path: Path) -> None:
+    # FM-38: a stage another writer added after the caller last looked survives.
+    path = tmp_path / "run.json"
+    write_mosaic(path, _mosaic("B2"))
+    write_stage(path, _record("late"))
+    write_mosaic(path, _mosaic("B3"))
+    loaded = RunDocument.load(path)
+    assert set(loaded.stages) == {"late"}
+    assert [m.well for m in loaded.mosaics] == ["B2", "B3"]
+
+
+def test_write_stage_keeps_the_mosaics(tmp_path: Path) -> None:
+    path = tmp_path / "run.json"
+    write_stage(path, _record("a"))
+    write_mosaic(path, _mosaic("B2"))
+    write_stage(path, _record("b", minute=1))
+    append_recipe_event(path, recipe="plate-to-nis", version=1, event=_event("started"))
+
+    loaded = RunDocument.load(path)
+    assert set(loaded.stages) == {"a", "b"}
+    assert [m.well for m in loaded.mosaics] == ["B2"]
+    assert loaded.recipe is not None
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")])
+def test_a_mosaic_with_a_number_that_is_not_finite_is_refused_before_it_is_written(
+    bad: float,
+) -> None:
+    # model_dump(mode="json") writes nan as null, which the document then refuses on
+    # load: the bad number must not reach the file (FM-38's rule: never a file smc cannot read).
+    with pytest.raises(ValidationError):
+        _mosaic(x_min_um=bad)
+    with pytest.raises(ValidationError):
+        _mosaic(matrix_um_per_px=((1.1, bad), (0.0, 1.1)))
+    with pytest.raises(ValidationError):
+        MosaicField(name="B2_0000", x_um=bad, y_um=0.0, file="")
+
+
+def test_a_mosaic_refused_by_the_document_leaves_it_as_it_was(tmp_path: Path) -> None:
+    path = tmp_path / "run.json"
+    path.write_bytes(b"{not json")
+    before = path.read_bytes()
+    with pytest.raises(RunDocumentError):
+        write_mosaic(path, _mosaic())
+    assert path.read_bytes() == before

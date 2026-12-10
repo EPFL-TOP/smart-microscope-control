@@ -155,6 +155,9 @@ class ShownFrame:
     no longer writes to it, and whoever keeps it copies it when, and only if, it
     shows it (§25.2 D2). ``xy_um`` is where the frame was taken, as read back,
     ``None`` when the plugin does not say; ``label`` names it (a field's name).
+    ``file`` is the frame's file relative to the run folder, POSIX, ``""`` when
+    the plugin wrote none or did not say: a view that opens a frame by a click
+    (m5 §30.11 D38) cannot open one that has no file.
     """
 
     plugin: str
@@ -162,6 +165,7 @@ class ShownFrame:
     xy_um: tuple[float, float] | None
     label: str
     taken_utc: datetime
+    file: str = ""
 
 
 class StopRequested(Exception):  # noqa: N818 (a signal, like StopIteration; the name is fixed by m3 §1.3)
@@ -293,6 +297,7 @@ class RunContext:
         *,
         xy_um: tuple[float, float] | None = None,
         label: str = "",
+        file: str = "",
     ) -> None:
         """Hand a frame taken, and no longer written to, to the runner's callback (m3 §25.3).
 
@@ -308,7 +313,14 @@ class RunContext:
             return
         try:
             callback(
-                ShownFrame(self.plugin, image, xy_um, label, datetime.now(timezone.utc))
+                ShownFrame(
+                    self.plugin,
+                    image,
+                    xy_um,
+                    label,
+                    datetime.now(timezone.utc),
+                    file,
+                )
             )
         except Exception as exc:
             self._on_frame = None

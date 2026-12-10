@@ -301,6 +301,16 @@ class Mosaic:
         """The canvas stretched to 8 bits, a pixel no frame reached dark grey (``stretch_to_uint8``)."""
         return stretch_to_uint8(self._pixels)
 
+    def pixels(self) -> npt.NDArray[np.float32]:
+        """A copy of the float canvas, ``nan`` where no frame reached.
+
+        For a caller that must not stretch it while another thread adds frames (the
+        tool's mosaic, m5 §30.11): it copies under its own lock and stretches the copy
+        outside it. Also what a test reads to judge the placement before the 8-bit
+        stretch rounds it.
+        """
+        return self._pixels.copy()
+
 
 def _outline_of(well: WellGeometry) -> list[tuple[float, float]]:
     """The well's wall as a closed polyline in stage um: a disc as 128 segments, a square well as its turned rectangle."""

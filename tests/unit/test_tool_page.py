@@ -25,6 +25,7 @@ from typing import Any, ClassVar, cast
 
 import numpy as np
 import pytest
+import tifffile
 
 if os.environ.get("SMC_REQUIRE_UI"):
     import panel as pn  # CI must fail, not skip, when the extra is missing
@@ -32,11 +33,16 @@ else:
     pn = pytest.importorskip("panel")
 
 from bokeh.events import Tap
+from test_well_mosaic import SHAPE as MOSAIC_SHAPE
+from test_well_mosaic import TOKEN as MOSAIC_TOKEN
+from test_well_mosaic import _plan as _mosaic_plan
+from test_well_mosaic import _shown as _mosaic_shown
 
 from smc.hardware import Microscope
 from smc.hardware.profile import HolderSection, Profile, RecipeSection
 from smc.plugins.api import PluginParams, PluginResult, Progress, RunContext
 from smc.plugins.registry import GROUP
+from smc.plugins.slots import ScanPlanResult
 from smc.recipes import PLATE_TO_NIS
 from smc.recipes.plate_to_nis import ASK_PLATE_ON, NO_RECIPE_OBJECTIVES
 from smc.recipes.shape import action_name
@@ -46,6 +52,8 @@ from smc.ui import tool_page
 from smc.ui.controller import ImagedFrame, MapPose, PlanLayer, PlatePage, RecipeLine
 from smc.ui.frames import Frame
 from smc.ui.guide import RUN_THE_RECIPE, SCAN_HALTED
+from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX
+from smc.ui.plate_drawing import MapFlips
 from smc.ui.plate_map import WHOLE_PLATE_LABEL
 from smc.ui.plate_page import PlatePageView, plate_drawing
 from smc.ui.tool import (
@@ -68,18 +76,23 @@ from smc.ui.tool_page import (
     FOCUS_HINT,
     FRAME_BELOW_PX,
     FRAME_MIN_PX,
+    FRAMES_VIEW,
     GOING_NO_FRAME,
     LEFT_ABOVE_MAPS_PX,
+    MOSAIC_NO_FIELD,
     NO_FRAME_YET,
     NO_WELLS_YET,
     PLATE_MAP_PX,
     PLATE_NOT_NAMED,
     PROFILE_INCOMPLETE,
     QUESTION_CHANGED,
+    RIGHT_VIEWS,
     SHORT_WINDOW_PX,
     WELL_MAP_PX,
+    WELL_VIEW,
     ToolView,
 )
+from smc.ui.well_mosaic import MISSING_COLOUR, WellMosaics, missing_boxes
 
 pytestmark = [
     pytest.mark.filterwarnings(
@@ -2205,6 +2218,7 @@ def test_every_handler_the_tool_registers_is_guarded(page: PlatePage) -> None:
         for watcher in watchers
     ]
     registered += view.big_map._tap_callbacks
+    registered += view.image_view._tap_callbacks
     # Panel registers watchers of its own on the same widgets: ours are this module's,
     # which ``functools.wraps`` leaves a ``__wrapped__`` on.
     ours = [
@@ -2212,9 +2226,10 @@ def test_every_handler_the_tool_registers_is_guarded(page: PlatePage) -> None:
     ]
 
     # STOP, the image's STOP, Resume, the one button, Start a new plate, Live, End Live, the
-    # four Z steps, Lock, Clear, the plate list, Whole plate and the tap: a handler lost from the
-    # walk (a container, a screen) goes under it.
-    assert len(ours) == 16
+    # four Z steps, Lock, Clear, the plate list, Whole plate, the large map's tap, and the
+    # well's: the two views, the well list, Back to the well and the click on the picture. A
+    # handler lost from the walk (a container, a screen) goes under it.
+    assert len(ours) == 20
     assert [
         getattr(fn, "__qualname__", repr(fn))
         for fn in ours
@@ -3004,3 +3019,933 @@ def test_a_stand_that_failed_to_connect_on_a_profile_with_no_recipe_still_offers
     assert view.button.visible
     assert view.button.label == LABEL_CONNECT
     assert view.lead.object == "This step did not finish."
+
+
+# --- the wells' mosaics on the right half (m5 §30.11 D43 to D48, #927) --------------------------
+#
+# The builder is the unit tests' (``test_well_mosaic.py``): two wells of four overlapping fields,
+# the camera turned 30 degrees and mirrored. The page's ``mosaics()`` is a spy over a holder the
+# test changes (the session builds it in ``test_stand_session_mosaics.py``).
+
+
+class _Held:
+    """What ``page.mosaics()`` answers; a test replaces ``builder`` to change it."""
+
+    builder: WellMosaics | None = None
+
+
+def hold_mosaics(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> _Held:
+    held = _Held()
+    monkeypatch.setattr(page, "mosaics", lambda: held.builder)
+    return held
+
+
+def _scan(
+    page: PlatePage,
+    wells: tuple[str, ...] = ("B2", "B3"),
+    rows_um: tuple[float, ...] = (0.0,),
+) -> tuple[WellMosaics, ScanPlanResult]:
+    """A builder over the plan, with no frame yet, writing into the page's own run folder (never the working directory)."""
+    plan = _mosaic_plan(wells=wells, rows_um=rows_um)
+    return WellMosaics(page.run_doc.parent, plan, max_px=400), plan
+
+
+def _fields_of(plan: ScanPlanResult, well: str) -> list[str]:
+    return [f.name for f in plan.fields if f.well == well]
+
+
+def _put(builder: WellMosaics, plan: ScanPlanResult, *names: str) -> None:
+    for name in names:
+        builder.put(_mosaic_shown(plan, name))
+
+
+def _write_frames(page: PlatePage, plan: ScanPlanResult) -> None:
+    """The files the frames name, under the page's run folder, each a 60 x 80 uint16 gradient."""
+    gradient = np.arange(MOSAIC_SHAPE[0] * MOSAIC_SHAPE[1], dtype=np.uint16).reshape(
+        MOSAIC_SHAPE
+    )
+    for field in plan.fields:
+        path = (
+            page.run_doc.parent
+            / "scan"
+            / MOSAIC_TOKEN
+            / field.well
+            / f"{field.name}.tif"
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tifffile.imwrite(path, gradient)
+
+
+def _drawn(view: ToolView) -> np.ndarray:
+    """The picture the image view holds now."""
+    return np.asarray(view.image_view.source.data["image"][0])
+
+
+def _title(view: ToolView) -> str:
+    return str(view.image_view.figure.title.text)
+
+
+def _show_calls(
+    view: ToolView, monkeypatch: pytest.MonkeyPatch
+) -> list[dict[str, Any]]:
+    """Every call of the image view's ``show``, with its keywords, as the real one goes on."""
+    calls: list[dict[str, Any]] = []
+    real = view.image_view.show
+
+    def spy(image: Any, **kwargs: Any) -> None:
+        calls.append({"shape": image.shape, **kwargs})
+        real(image, **kwargs)
+
+    monkeypatch.setattr(view.image_view, "show", spy)
+    return calls
+
+
+def _focus_view(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> tuple[ToolView, _Held]:
+    """The focus screen of a connected stand, with the page's mosaics held (none yet)."""
+    connect(page)
+    held = hold_mosaics(page, monkeypatch)
+    ask(page, "focus-map", "focus-map")
+    return shown(page), held
+
+
+def _choose_well_view(view: ToolView) -> None:
+    """The operator presses *Well* on the radio."""
+    view.right_view.value = WELL_VIEW
+
+
+def test_the_right_view_and_the_well_select_show_on_focus_and_going_only_with_a_mosaic(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, held = _focus_view(page, monkeypatch)
+    # With no mosaic the bar is as it was: nothing of the well is offered.
+    assert (view.right_view.visible, view.mosaic_well.visible) == (False, False)
+    assert view.mosaic_back.visible is False
+    assert view.right_view.options == list(RIGHT_VIEWS)
+    assert RIGHT_VIEWS == ("Frames", "Well")
+
+    # The scan builds one: the two views are offered, on *Frames*, with no list of wells yet.
+    builder, plan = _scan(page)
+    held.builder = builder
+    _put(builder, plan, "B2_0000")
+    view.tick()
+    assert view.right_view.visible
+    assert view.right_view.value == FRAMES_VIEW
+    assert view.mosaic_well.visible is False
+
+    # *Well* with one well: no list. With a second well imaged the list offers both, the one
+    # imaged says so, and the view stays on the well it follows.
+    _choose_well_view(view)
+    assert view.mosaic_well.visible is False
+    _put(builder, plan, *_fields_of(plan, "B2")[1:], "B3_0000")
+    view.tick()
+    assert view.mosaic_well.visible
+    assert view.mosaic_well.options == {"B2": "B2", "B3 (imaging)": "B3"}
+    assert view.mosaic_well.value == "B3"
+    assert view.mosaic_back.visible is False
+
+
+def test_the_right_view_is_hidden_on_the_plate_screen_even_with_a_mosaic(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    held = hold_mosaics(page, monkeypatch)
+    builder, plan = _scan(page)
+    _put(builder, plan, "B2_0000")
+    held.builder = builder
+
+    view = shown(page)
+
+    assert view.state is not None
+    assert view.state.screen == "plate"
+    assert (view.right_view.visible, view.mosaic_well.visible) == (False, False)
+
+
+def test_the_going_screen_offers_the_two_views_too(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    held = hold_mosaics(page, monkeypatch)
+    builder, plan = _scan(page)
+    _put(builder, plan, "B2_0000")
+    held.builder = builder
+    going(page, monkeypatch)
+
+    view = shown(page)
+
+    assert view.state is not None
+    assert view.state.screen == "going"
+    assert view.right_view.visible
+
+
+@pytest.mark.parametrize(
+    "flips",
+    [MapFlips(), MapFlips(x=True), MapFlips(y=True), MapFlips(True, True)],
+    ids=["none", "x", "y", "both"],
+)
+def test_the_well_view_draws_the_picture_flipped_as_the_maps_with_its_red_boxes(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, flips: MapFlips
+) -> None:
+    connect(page)
+    held = hold_mosaics(page, monkeypatch)
+    real_view = page.view
+    monkeypatch.setattr(
+        page, "view", lambda: dataclasses.replace(real_view(), facing=flips)
+    )
+    ask(page, "focus-map", "focus-map")
+    builder, plan = _scan(page)
+    # B2 lacks its third field (a failed one); B3 has all four.
+    _put(builder, plan, "B2_0000", "B2_0001", "B2_0003", *_fields_of(plan, "B3"))
+    assert builder.finish("done", page.run_doc) == ()
+    held.builder = builder
+    view = shown(page)
+
+    _choose_well_view(view)
+
+    picture = builder.picture("B2")
+    assert picture is not None
+    expected = picture.grey
+    if flips.x:
+        expected = expected[:, ::-1]
+    if flips.y:
+        expected = expected[::-1, :]
+    assert np.array_equal(_drawn(view), expected)
+    assert view.image_view.source.data["dw"] == [
+        picture.canvas.width_px * picture.canvas.um_per_px
+    ]
+    assert _title(view) == (
+        "B2: 3 of 4 fields; 1 missing, outlined in red; click a field to open its frame"
+    )
+    data = view.image_view.boxes_source.data
+    assert data["colour"] == [MISSING_COLOUR]
+    assert data["text"] == ["2"]
+    # The box is the missing field's footprint on the drawn picture, in micrometres.
+    (box,) = missing_boxes(picture, flips)
+    scale = picture.canvas.um_per_px
+    assert (data["left"], data["right"]) == ([box.col0 * scale], [box.col1 * scale])
+    assert (data["top"], data["bottom"]) == ([box.row0 * scale], [box.row1 * scale])
+    assert box.col1 > box.col0
+    assert box.row1 > box.row0
+
+
+def test_a_well_read_back_from_its_record_says_how_many_fields_are_missing_and_outlines_none(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A service restarted after the map has no plan: the record knows how many fields are
+    # missing and not where, so the title says the count and does not claim an outline.
+    view, held = _focus_view(page, monkeypatch)
+    builder, plan = _scan(page)
+    _put(builder, plan, "B2_0000", "B2_0001", "B2_0003")
+    builder.finish("done", page.run_doc)
+    restored = WellMosaics.from_records(
+        page.run_doc.parent, RunDocument.load(page.run_doc).mosaics
+    )
+    held.builder = restored
+    view.tick()
+
+    _choose_well_view(view)
+
+    assert _title(view) == (
+        "B2: 3 of 4 fields; 1 missing; click a field to open its frame"
+    )
+    assert view.image_view.boxes_source.data["colour"] == []
+
+
+def test_a_well_with_no_missing_field_is_drawn_with_no_red_box_and_none_in_its_title(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, held = _focus_view(page, monkeypatch)
+    builder, plan = _scan(page)
+    _put(builder, plan, *_fields_of(plan, "B2"))
+    builder.finish("done", page.run_doc)
+    held.builder = builder
+    view.tick()
+
+    _choose_well_view(view)
+
+    assert view.image_view.boxes_source.data["colour"] == []
+    assert _title(view) == "B2: 4 of 4 fields; click a field to open its frame"
+
+
+def test_the_view_switches_to_the_well_once_when_the_maps_scan_ends_on_the_zooms_well(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    page.choose_plate("96-well")
+    page.select_text("B2, B3")
+    held = hold_mosaics(page, monkeypatch)
+    _placed(page, monkeypatch)
+    ask(page, "focus-map", "focus-map")
+    # The stage is over B3 when the scan ends: the zoom is on B3.
+    real_status = page.status
+    monkeypatch.setattr(
+        page,
+        "status",
+        lambda: dataclasses.replace(real_status(), xy_um=_centre(page, "B3")),
+    )
+    view = shown(page)
+    assert view._zoom_well == "B3"
+    builder, plan = _scan(page)
+    held.builder = builder
+    _put(builder, plan, *_fields_of(plan, "B2"), "B3_0000")
+    view.tick()
+
+    # During the scan the view stays on what the operator chose: the frames.
+    assert view.right_view.value == FRAMES_VIEW
+    builder.finish("done", page.run_doc)
+    view.tick()
+
+    assert view.right_view.value == WELL_VIEW
+    assert _title(view).startswith("B3: 1 of 4 fields; 3 missing, outlined in red")
+    assert view.mosaic_well.value == "B3"
+
+    # Once: the operator goes back to the frames, and the next ticks leave them there.
+    view.right_view.value = FRAMES_VIEW
+    view.tick()
+    view.tick()
+    assert view.right_view.value == FRAMES_VIEW
+    # A scan of its own (a resume after a STOP) is another run of the builder: it switches again.
+    again, plan = _scan(page)
+    held.builder = again
+    _put(again, plan, "B2_0000")
+    view.tick()
+    assert view.right_view.value == FRAMES_VIEW
+    again.finish("done", page.run_doc)
+    view.tick()
+    assert view.right_view.value == WELL_VIEW
+
+
+def test_the_switch_goes_to_the_first_scanned_well_when_the_zoom_has_no_picture(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, held = _focus_view(page, monkeypatch)
+    assert view._zoom_well is None
+    builder, plan = _scan(page)
+    held.builder = builder
+    _put(builder, plan, "B3_0000")
+    view.tick()
+    _put(builder, plan, "B2_0000")
+    view.tick()
+    builder.finish("done", page.run_doc)
+    view.tick()
+
+    assert builder.wells() == ("B3", "B2")
+    assert view.right_view.value == WELL_VIEW
+    assert view.mosaic_well.value == "B3"
+
+
+def test_a_view_opened_after_the_scan_ended_shows_the_frames_and_offers_the_well(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    held = hold_mosaics(page, monkeypatch)
+    builder, plan = _scan(page)
+    _put(builder, plan, *_fields_of(plan, "B2"))
+    builder.finish("done", page.run_doc)
+    held.builder = builder
+    ask(page, "focus-map", "focus-map")
+
+    view = shown(page)
+    view.tick()
+
+    assert view.right_view.visible
+    assert view.right_view.value == FRAMES_VIEW
+    assert _title(view) == NO_FRAME_YET
+
+
+def test_a_scan_that_ended_stopped_or_with_no_frame_does_not_switch(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, held = _focus_view(page, monkeypatch)
+    builder, plan = _scan(page)
+    held.builder = builder
+    view.tick()
+    # Running with no frame yet: the views are offered, the well has no picture to show.
+    assert view.right_view.visible
+    builder.finish("done", page.run_doc)
+    view.tick()
+    assert view.right_view.visible is False
+    assert view.right_view.value == FRAMES_VIEW
+
+    stopped, plan = _scan(page)
+    held.builder = stopped
+    _put(stopped, plan, "B2_0000")
+    view.tick()
+    stopped.finish("stopped", page.run_doc)
+    view.tick()
+    assert view.right_view.value == FRAMES_VIEW
+    assert view.right_view.visible
+
+
+def test_live_switches_back_to_the_frames(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, held = _focus_view(page, monkeypatch)
+    lives: list[bool] = []
+    monkeypatch.setattr(page, "live", lives.append)
+    builder, plan = _scan(page)
+    held.builder = builder
+    _put(builder, plan, "B2_0000")
+    view.tick()
+    _choose_well_view(view)
+    assert view._right == "well"
+
+    view.live_button.clicks += 1
+
+    assert lives == [True]
+    assert view._right == "frames"
+    assert view.right_view.value == FRAMES_VIEW
+    # No frame was drawn yet: the screen's words, not the well.
+    assert _title(view) == NO_FRAME_YET
+
+
+def test_a_refused_live_leaves_the_view_where_it_was(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, held = _focus_view(page, monkeypatch)
+    builder, plan = _scan(page)
+    held.builder = builder
+    _put(builder, plan, "B2_0000")
+    view.tick()
+    _choose_well_view(view)
+
+    def refuse(on: bool) -> None:
+        raise RuntimeError("scan is running")
+
+    monkeypatch.setattr(page, "live", refuse)
+    view.live_button.clicks += 1
+
+    assert view.message.object == "scan is running"
+    assert view._right == "well"
+    assert view.right_view.value == WELL_VIEW
+
+
+def test_the_well_is_drawn_again_only_when_its_count_changed(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, held = _focus_view(page, monkeypatch)
+    builder, plan = _scan(page)
+    held.builder = builder
+    _put(builder, plan, "B2_0000", "B2_0001")
+    view.tick()
+    _choose_well_view(view)
+    calls = _show_calls(view, monkeypatch)
+
+    # Nothing changed: no picture is sent, at any number of ticks.
+    view.tick()
+    view.tick()
+    assert calls == []
+
+    # A frame arrives: one picture, at the live stride while the well is imaged.
+    _put(builder, plan, "B2_0002")
+    view.tick()
+    view.tick()
+    assert len(calls) == 1
+    assert calls[0]["max_side_px"] == LIVE_MAX_SIDE_PX
+    assert calls[0]["bit_depth"] == 8
+    assert _title(view).startswith("B2 (imaging): 3 of 4 fields")
+
+    # The scan ends: the well is finished, sent whole, once.
+    _put(builder, plan, "B2_0003")
+    builder.finish("done", page.run_doc)
+    view.tick()
+    view.tick()
+    assert len(calls) == 2
+    assert calls[1]["max_side_px"] == STILL_MAX_SIDE_PX
+    assert _title(view).startswith("B2: 4 of 4 fields")
+
+
+def test_a_second_builder_with_the_same_count_is_drawn_again(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, held = _focus_view(page, monkeypatch)
+    first, plan = _scan(page)
+    held.builder = first
+    _put(first, plan, "B2_0000")
+    view.tick()
+    _choose_well_view(view)
+    calls = _show_calls(view, monkeypatch)
+
+    # The resume's builder holds one field of B2 too: the picture is another run's, so it is drawn.
+    second, plan = _scan(page)
+    held.builder = second
+    _put(second, plan, "B2_0000")
+    view.tick()
+
+    assert len(calls) == 1
+
+
+def test_the_well_follows_the_well_imaged_until_the_operator_chooses_one_and_holds_it(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, held = _focus_view(page, monkeypatch)
+    builder, plan = _scan(page)
+    held.builder = builder
+    _put(builder, plan, *_fields_of(plan, "B2")[:2])
+    view.tick()
+    _choose_well_view(view)
+    assert view.mosaic_well.value == "B2"
+
+    # The scan goes on to B3: the view follows it, as it has not been told otherwise.
+    _put(builder, plan, *_fields_of(plan, "B2")[2:], "B3_0000")
+    view.tick()
+    assert view.mosaic_well.value == "B3"
+    assert _title(view).startswith("B3 (imaging): 1 of 4 fields")
+
+    # The operator chooses B2: the choice holds while B3 goes on.
+    view.mosaic_well.value = "B2"
+    assert _title(view).startswith("B2: 4 of 4 fields")
+    _put(builder, plan, "B3_0001")
+    view.tick()
+    assert view.mosaic_well.value == "B2"
+    assert _title(view).startswith("B2: 4 of 4 fields")
+
+    # The next scan is another run of the builder: the choice is over, the imaged well is followed.
+    again, plan = _scan(page)
+    held.builder = again
+    _put(again, plan, "B2_0000")
+    view.tick()
+    assert view.mosaic_well.value == "B2"
+    _put(again, plan, *_fields_of(plan, "B2")[1:], "B3_0000")
+    view.tick()
+    assert view.mosaic_well.value == "B3"
+
+
+def test_the_select_is_written_only_when_its_wells_changed(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, held = _focus_view(page, monkeypatch)
+    builder, plan = _scan(page)
+    held.builder = builder
+    _put(builder, plan, "B2_0000", "B3_0000")
+    view.tick()
+    _choose_well_view(view)
+    written: list[dict[str, str]] = []
+    view.mosaic_well.param.watch(lambda event: written.append(event.new), "options")
+
+    view.tick()
+    view.tick()
+    assert written == []
+
+    _put(builder, plan, "B2_0001")
+    view.tick()
+    # The imaged well is B2 again (a frame of B2 after B3's: the scan returned, a resume's order).
+    builder.finish("done", page.run_doc)
+    view.tick()
+    assert written[-1] == {"B2": "B2", "B3": "B3"}
+
+
+def test_the_frame_tick_draws_no_frame_over_the_well_and_the_frames_come_back_by_the_same_rule(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    number = hold_frames(page, monkeypatch)
+    held = hold_mosaics(page, monkeypatch)
+    going(page, monkeypatch)
+    view = shown(page)
+    number[0] = 8
+    view.frame_tick()
+    assert _title(view).startswith("frame 8")
+    builder, plan = _scan(page)
+    held.builder = builder
+    _put(builder, plan, "B2_0000")
+    view.tick()
+    _choose_well_view(view)
+    well_title = _title(view)
+    seen = view._seen_frame
+
+    # A frame taken while the operator looks at the well is not drawn over it, and not forgotten.
+    number[0] = 9
+    view.frame_tick()
+    assert _title(view) == well_title
+    assert view._seen_frame == seen
+
+    # Back on the frames: the one that was drawn is there, and the newer one comes at the tick.
+    view.right_view.value = FRAMES_VIEW
+    assert _title(view).startswith("frame 8")
+    view.frame_tick()
+    assert _title(view).startswith("frame 9")
+
+
+def test_the_well_stays_on_the_right_across_the_recipes_next_screens(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # D46: the switch does not move the screen. After the map the recipe turns to the 40x
+    # objective (going) and asks for its focus (focus): the well is still what the right half shows
+    # until the operator chooses the frames, which then say what the question says.
+    connect(page)
+    held = hold_mosaics(page, monkeypatch)
+    reach(page, "map")
+    stamp(page, "started", "map")
+    real_status = page.status
+    running: list[str | None] = [RUN_THE_RECIPE]
+    monkeypatch.setattr(
+        page,
+        "status",
+        lambda: dataclasses.replace(real_status(), running=running[0]),
+    )
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "going"
+    builder, plan = _scan(page)
+    held.builder = builder
+    _put(builder, plan, *_fields_of(plan, "B2"))
+    view.tick()
+    builder.finish("done", page.run_doc)
+    view.tick()
+    assert view.right_view.value == WELL_VIEW
+    well_title = _title(view)
+
+    # The map ends, the recipe turns to the scan objective, and asks for its focus.
+    stamp(page, "ended", "map", how="done")
+    stamp(page, "started", "scan-objective")
+    stamp(page, "ended", "scan-objective", how="done")
+    _asks_at(page, "focus-scan", "focus-scan", "Do it.")
+    view.tick()
+    assert view.state.screen == "going"
+    assert _title(view) == well_title
+    running[0] = None
+    update(view)
+    assert (view.state.screen, view.state.ask) == ("focus", "focus-scan")
+    assert _title(view) == well_title
+    assert view.right_view.value == WELL_VIEW
+
+    view.right_view.value = FRAMES_VIEW
+    assert _title(view) == NO_FRAME_YET
+
+
+@pytest.mark.parametrize(
+    "flips",
+    [MapFlips(), MapFlips(x=True), MapFlips(y=True), MapFlips(True, True)],
+    ids=["none", "x", "y", "both"],
+)
+def test_a_click_on_a_field_opens_its_frame_whole_and_back_draws_the_well(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, flips: MapFlips
+) -> None:
+    connect(page)
+    held = hold_mosaics(page, monkeypatch)
+    real_view = page.view
+    monkeypatch.setattr(
+        page, "view", lambda: dataclasses.replace(real_view(), facing=flips)
+    )
+    ask(page, "focus-map", "focus-map")
+    view = shown(page)
+    # Two rows of fields, one each side of the well's middle line: a click that forgot the
+    # vertical flip lands on the other row's field, where a field on the line would not tell.
+    builder, plan = _scan(page, rows_um=(-500.0, 500.0))
+    _write_frames(page, plan)
+    _put(builder, plan, *_fields_of(plan, "B2"))
+    builder.finish("done", page.run_doc)
+    held.builder = builder
+    view.tick()
+    _choose_well_view(view)
+    well_title = _title(view)
+    picture = builder.picture("B2")
+    assert picture is not None
+    well_shape = _drawn(view).shape
+    field = next(f for f in plan.fields if f.name == "B2_0005")
+    # The click's data point on the picture as drawn: the canvas's pixel times its scale, from
+    # the top left of the picture, flipped as the maps are (the field is not at the centre of the
+    # well, so that a click that forgot the flips lands on another field or on none).
+    canvas = picture.canvas
+    x = field.x_um - canvas.x_min_um
+    y = canvas.y_max_um - field.y_um
+    if flips.x:
+        x = canvas.width_px * canvas.um_per_px - x
+    if flips.y:
+        y = canvas.height_px * canvas.um_per_px - y
+
+    view.image_view.figure._trigger_event(
+        Tap(view.image_view.figure, x=x, y=y, sx=0, sy=0)
+    )
+
+    assert _title(view) == (
+        "B2_0005 at full resolution: 80 x 60 uint16; Back to the well returns"
+    )
+    assert _drawn(view).shape == MOSAIC_SHAPE
+    assert view.image_view.boxes_source.data["colour"] == []
+    # A frame of the camera, in its pixels (5 um from the matrix), not the picture's scale.
+    assert view.image_view.source.data["dw"] == [MOSAIC_SHAPE[1] * 5.0]
+    assert view._right == "field"
+    assert view.mosaic_back.visible
+    # The tick does not draw the well over the field while it is open.
+    view.tick()
+    assert _title(view).startswith("B2_0005 at full resolution")
+
+    view.mosaic_back.clicks += 1
+
+    assert _title(view) == well_title
+    assert _drawn(view).shape == well_shape
+    assert view._right == "well"
+    assert not view.mosaic_back.visible
+
+
+@pytest.mark.parametrize(
+    ("rows", "columns", "sent"),
+    [
+        # Above the live stride (1024) and below the still one (2048): sent whole, as the title says.
+        (1100, 1300, (1100, 1300)),
+        # Above the still stride: strided by 2, and the title still names the frame's own size.
+        (2200, 2300, (1100, 1150)),
+    ],
+    ids=["a-1412-px-class-frame", "a-frame-over-2048"],
+)
+def test_a_field_opened_at_full_resolution_is_sent_at_the_stills_stride_not_the_lives(
+    page: PlatePage,
+    monkeypatch: pytest.MonkeyPatch,
+    rows: int,
+    columns: int,
+    sent: tuple[int, int],
+) -> None:
+    # D43: a real camera's frame (a Prime 95B's is 1412 px) is sent whole to a zoom that reaches
+    # the camera's own pixels; the tests above use 60 x 80 frames, which no stride touches.
+    view, held = _focus_view(page, monkeypatch)
+    builder, plan = _scan(page)
+    _write_frames(page, plan)
+    big = np.zeros((rows, columns), dtype=np.uint16)
+    path = page.run_doc.parent / "scan" / MOSAIC_TOKEN / "B2" / "B2_0001.tif"
+    tifffile.imwrite(path, big)
+    _put(builder, plan, *_fields_of(plan, "B2"))
+    builder.finish("done", page.run_doc)
+    held.builder = builder
+    view.tick()
+    _choose_well_view(view)
+    picture = builder.picture("B2")
+    assert picture is not None
+    field = next(f for f in plan.fields if f.name == "B2_0001")
+    x = field.x_um - picture.canvas.x_min_um
+    y = picture.canvas.y_max_um - field.y_um
+
+    view.image_view.figure._trigger_event(
+        Tap(view.image_view.figure, x=x, y=y, sx=0, sy=0)
+    )
+
+    assert _title(view).startswith(
+        f"B2_0001 at full resolution: {columns} x {rows} uint16"
+    )
+    assert _drawn(view).shape == sent
+
+
+def test_choosing_a_well_from_a_field_is_the_way_back_too(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, held = _focus_view(page, monkeypatch)
+    builder, plan = _scan(page)
+    _write_frames(page, plan)
+    _put(builder, plan, *_fields_of(plan, "B2"), *_fields_of(plan, "B3"))
+    builder.finish("done", page.run_doc)
+    held.builder = builder
+    view.tick()
+    _choose_well_view(view)
+    picture = builder.picture("B2")
+    assert picture is not None
+    field = next(f for f in plan.fields if f.name == "B2_0002")
+    view.on_mosaic_tap(
+        field.x_um - picture.canvas.x_min_um, picture.canvas.y_max_um - field.y_um
+    )
+    assert view._right == "field"
+
+    view.mosaic_well.value = "B3"
+
+    assert view._right == "well"
+    assert _title(view).startswith("B3: 4 of 4 fields")
+    assert not view.mosaic_back.visible
+
+
+def test_a_click_off_every_field_or_on_an_unreadable_file_changes_no_picture(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, held = _focus_view(page, monkeypatch)
+    builder, plan = _scan(page)
+    _write_frames(page, plan)
+    _put(builder, plan, *_fields_of(plan, "B2"))
+    builder.finish("done", page.run_doc)
+    held.builder = builder
+    view.tick()
+    _choose_well_view(view)
+    picture = builder.picture("B2")
+    assert picture is not None
+    before = _drawn(view).copy()
+    well_title = _title(view)
+
+    # A corner of the canvas: no field there.
+    view.on_mosaic_tap(1.0, 1.0)
+    assert _title(view) == f"{well_title}; {MOSAIC_NO_FIELD}"
+    assert np.array_equal(_drawn(view), before)
+    assert view._right == "well"
+    assert not view.mosaic_back.visible
+
+    # A field whose file is gone: the system's words, with no path of this PC (FM-50).
+    field = next(f for f in plan.fields if f.name == "B2_0001")
+    x = field.x_um - picture.canvas.x_min_um
+    y = picture.canvas.y_max_um - field.y_um
+    gone = page.run_doc.parent / "scan" / MOSAIC_TOKEN / "B2" / "B2_0001.tif"
+    gone.unlink()
+    view.on_mosaic_tap(x, y)
+    assert _title(view).startswith(f"{well_title}; B2_0001: ")
+    assert str(page.run_doc.parent) not in _title(view)
+    assert np.array_equal(_drawn(view), before)
+    assert view._right == "well"
+    assert not view.mosaic_back.visible
+
+    # A file that is not an image: the words are tifffile's, with no path either.
+    gone.write_bytes(b"not a tiff at all")
+    view.on_mosaic_tap(x, y)
+    assert _title(view).startswith(f"{well_title}; B2_0001: ")
+    assert str(page.run_doc.parent) not in _title(view)
+    assert np.array_equal(_drawn(view), before)
+    assert view._right == "well"
+
+
+def test_a_click_on_a_field_the_scan_gave_no_file_or_a_file_outside_the_run_folder_says_so(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, held = _focus_view(page, monkeypatch)
+    builder, plan = _scan(page)
+    names = _fields_of(plan, "B2")
+    builder.put(_mosaic_shown(plan, names[0], file=""))
+    builder.put(_mosaic_shown(plan, names[1], file="../outside.tif"))
+    held.builder = builder
+    view.tick()
+    _choose_well_view(view)
+    picture = builder.picture("B2")
+    assert picture is not None
+
+    def click(name: str) -> None:
+        field = next(f for f in plan.fields if f.name == name)
+        view.on_mosaic_tap(
+            field.x_um - picture.canvas.x_min_um, picture.canvas.y_max_um - field.y_um
+        )
+
+    click(names[0])
+    assert "the scan did not say which file holds this frame" in _title(view)
+    click(names[1])
+    assert _title(view) == (
+        "B2 (imaging): 2 of 4 fields; B2_0001: '../outside.tif' has a '..' part; "
+        "run-folder paths stay inside the run folder"
+    )
+    assert str(page.run_doc.parent) not in _title(view)
+    assert view._right == "well"
+
+
+def test_a_click_takes_effect_only_in_the_well_view_on_a_screen_with_an_image(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, held = _focus_view(page, monkeypatch)
+    builder, plan = _scan(page)
+    _write_frames(page, plan)
+    _put(builder, plan, *_fields_of(plan, "B2"))
+    held.builder = builder
+    view.tick()
+    picture = builder.picture("B2")
+    assert picture is not None
+    field = next(f for f in plan.fields if f.name == "B2_0001")
+    x = field.x_um - picture.canvas.x_min_um
+    y = picture.canvas.y_max_um - field.y_um
+
+    # In *Frames* a click does nothing (it is the frames' picture that is there).
+    frames_title = _title(view)
+    view.on_mosaic_tap(x, y)
+    assert (view._right, _title(view)) == ("frames", frames_title)
+
+    # A tab whose screen moved to the plate question (a stale click) does nothing either.
+    _choose_well_view(view)
+    well_title = _title(view)
+    monkeypatch.setattr(
+        view,
+        "_read",
+        lambda: (
+            view.page.status(),
+            None,
+            dataclasses.replace(view.state, screen="plate"),  # type: ignore[type-var]
+        ),
+    )
+    view.on_mosaic_tap(x, y)
+    assert (view._right, _title(view)) == ("well", well_title)
+
+
+def test_a_failure_of_the_wells_drawing_is_a_line_and_one_log_and_costs_the_tick_nothing_else(
+    page: PlatePage,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    view, held = _focus_view(page, monkeypatch)
+    builder, plan = _scan(page)
+    held.builder = builder
+    _put(builder, plan, "B2_0000")
+    view.tick()
+    _choose_well_view(view)
+
+    def broken(self: WellMosaics, well: str) -> None:
+        raise RuntimeError("the picture could not be made")
+
+    monkeypatch.setattr(WellMosaics, "picture", broken)
+    _put(builder, plan, "B2_0001")
+    with caplog.at_level(logging.ERROR, logger="smc.ui.tool_page"):
+        view.tick()
+        view.tick()
+        view.tick()
+
+    failed = [r for r in caplog.records if "well view" in r.getMessage()]
+    assert len(failed) == 1
+    assert view.message.object == (
+        "the well view failed: RuntimeError (see the server's log)"
+    )
+    # The rest of the tick drew: the strip is the page's.
+    assert view.strip.object
+
+
+def test_a_view_forgets_its_mosaic_state_when_the_document_changes(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, fixed_day: date
+) -> None:
+    connect(page)
+    held = hold_mosaics(page, monkeypatch)
+    finish(page)
+    view = shown(page)
+    # What a view keeps of the last plate's wells, set as the last scan left it.
+    builder, plan = _scan(page)
+    _put(builder, plan, "B2_0000")
+    held.builder = builder
+    view._right = "field"
+    view._mosaic_well = "B2"
+    view._mosaic_chosen = True
+    view._mosaic_drawn = (builder.run_id, "B2", 1, True)
+    view._mosaic_run = builder.run_id
+    view._mosaic_switched = builder.run_id
+    view._mosaic_options = (("B2", "B2"),)
+    view._last_frame = Frame(
+        number=3,
+        image=np.zeros((2, 2), dtype=np.uint8),
+        bit_depth=8,
+        exposure_ms=None,
+        pixel_size_um=None,
+        xy_um=None,
+        taken_utc=datetime.now(timezone.utc),
+        summary="the last plate's",
+    )
+    view.right_view.value = WELL_VIEW
+    view.right_view.visible = True
+    view.mosaic_back.visible = True
+    old = page.run_doc
+
+    page.new_plate()
+    held.builder = None
+    # The refresh alone, not a tick: a tick would draw again what the view forgot.
+    view.refresh()
+
+    assert view._run_doc == page.run_doc != old
+    assert view._right == "frames"
+    assert view.right_view.value == FRAMES_VIEW
+    assert (view._mosaic_well, view._mosaic_chosen, view._mosaic_drawn) == (
+        None,
+        False,
+        None,
+    )
+    assert (view._mosaic_run, view._mosaic_switched) == (None, None)
+    assert view._mosaic_options == ()
+    assert view._last_frame is None
+    assert view.mosaic_well.options == {}
+    assert not (view.right_view.visible)
+    assert not (view.mosaic_well.visible)
+    assert not view.mosaic_back.visible

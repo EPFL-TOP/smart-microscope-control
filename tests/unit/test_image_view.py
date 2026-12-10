@@ -27,6 +27,7 @@ if os.environ.get("SMC_REQUIRE_UI"):
 else:
     pn = pytest.importorskip("panel")
 
+from bokeh.events import Tap
 from bokeh.models import LabelSet, MetricLength
 from bokeh.palettes import Greys256
 
@@ -88,6 +89,21 @@ def test_a_known_pixel_size_draws_micrometres_and_shows_the_scale_bar() -> None:
     assert list(view.source.data["dw"]) == [200.0]
     assert list(view.source.data["dh"]) == [150.0]
     assert view.scale_bar.visible
+
+
+def test_a_picture_shown_without_a_stretch_keeps_its_greys_and_its_extent() -> None:
+    # A well's mosaic (m5 §30.11): its dark grey is the pixels no frame reached, and the view must
+    # not stretch it again; its extent is still the picture's, whatever the stride.
+    picture = np.full((60, 80), 40, dtype=np.uint8)
+    picture[20:30, 30:50] = 200
+    view = ImageView()
+
+    view.show(picture, bit_depth=8, pixel_size_um=2.0, stretch=False, max_side_px=40)
+
+    drawn = np.asarray(view.source.data["image"][0])
+    assert np.array_equal(drawn, picture[::2, ::2])
+    assert list(view.source.data["dw"]) == [160.0]
+    assert list(view.source.data["dh"]) == [120.0]
 
 
 @pytest.mark.parametrize("unknown", [0.0, float("nan"), -0.5, float("inf")])
@@ -271,6 +287,70 @@ def test_clear_empties_the_frame_and_the_boxes() -> None:
     assert view.figure.title.text == "no frame yet"
 
 
+def _reframe(view: ImageView) -> list[int]:
+    return [int(flag) for flag in view.source.data["reframe"]]
+
+
+def test_a_picture_of_another_extent_reframes_the_figure_and_one_of_the_same_does_not() -> (
+    None
+):
+    # m5 §30.11 (#927): an operator's wheel zoom on a 512 px frame is kept across new frames, and
+    # the well's picture of several millimetres must not be shown through it (its top left corner,
+    # dark grey, was all `/ui-check` saw): a picture of another extent frames the figure again.
+    view = ImageView()
+    assert _reframe(_shown(view)) == [
+        0
+    ]  # the first picture: the automatic frame is right
+    assert _reframe(_shown(view)) == [
+        0
+    ]  # a new frame of the same extent keeps the zoom
+    big = np.full((200, 200), 90, dtype=np.uint8)
+    view.show(big, bit_depth=8, pixel_size_um=3.0, stretch=False)
+    assert _reframe(view) == [1]
+    view.show(big, bit_depth=8, pixel_size_um=3.0, stretch=False)
+    assert _reframe(view) == [0]  # a well being imaged is drawn again at its extent
+    view.clear("no picture")
+    view.show(big, bit_depth=8, pixel_size_um=3.0, stretch=False)
+    assert _reframe(view) == [
+        0
+    ]  # a clear between two pictures of one extent keeps the zoom
+    _shown(view)
+    assert _reframe(view) == [1]  # back to the frame
+    # Pixels are an extent too: a frame whose size became unknown is another picture.
+    _shown(view, pixel_size_um=0.0)
+    assert _reframe(view) == [1]
+
+
+def test_a_frame_that_is_refused_does_not_move_the_extent() -> None:
+    view = _shown(ImageView())
+    with pytest.raises(ValueError, match="float32"):
+        view.show(np.zeros((5, 5), dtype=np.float32), bit_depth=8, pixel_size_um=1.0)  # type: ignore[arg-type]
+    assert _reframe(_shown(view)) == [0]
+
+
+def test_the_reframe_is_a_reset_of_the_plot_on_the_pictures_data() -> None:
+    view = ImageView()
+    callbacks = view.source.js_property_callbacks["change:data"]
+    assert len(callbacks) == 1
+    assert callbacks[0].args == {"plot": view.figure}
+    assert "plot.reset.emit()" in callbacks[0].code
+    assert "reframe" in callbacks[0].code
+
+
+def test_the_boxes_are_written_before_the_picture_that_reframes_the_figure() -> None:
+    # The reframe reads the figure's bounds when the picture's data changes: the boxes of the
+    # last picture, still in them, would widen the frame of the new one (a well's boxes in
+    # millimetres over a frame of a few hundred micrometres).
+    view = ImageView()
+    order: list[str] = []
+    view.boxes_source.on_change("data", lambda attr, old, new: order.append("boxes"))
+    view.source.on_change("data", lambda attr, old, new: order.append("picture"))
+
+    _shown(view, boxes=[Box(10, 10, 20, 20, GOLD, "cell")])
+
+    assert order == ["boxes", "picture"]
+
+
 def test_the_title_given_at_construction_is_the_figures() -> None:
     assert ImageView(title="no frame yet").figure.title.text == "no frame yet"
 
@@ -309,6 +389,20 @@ def test_every_callback_of_the_view_is_called_in_the_order_it_was_given() -> Non
     view.panel()
     view.enlarge_toggle.value = True
     assert order == ["first", "second"]
+
+
+def test_a_tap_hands_its_data_point_to_each_callback() -> None:
+    # The mosaic's tool turns the point back into a picture pixel (m5 §30.11 D43): it gets the
+    # data coordinates the view drew, as floats, in the order the callbacks were given.
+    view = _shown(ImageView())
+    seen: list[tuple[str, float, float]] = []
+    view.on_tap(lambda x, y: seen.append(("first", x, y)))
+    view.on_tap(lambda x, y: seen.append(("second", x, y)))
+
+    view.figure._trigger_event(Tap(view.figure, x=12, y=34.5, sx=0, sy=0))
+
+    assert seen == [("first", 12.0, 34.5), ("second", 12.0, 34.5)]
+    assert all(isinstance(v, float) for _, x, y in seen for v in (x, y))
 
 
 def test_the_enlarge_toggle_is_hidden_unless_enlargeable() -> None:

@@ -637,6 +637,8 @@ def test_every_written_frame_is_shown_once_with_its_readback_and_name(
         assert shown.plugin == "scan"
         assert shown.label == frame.name
         assert shown.xy_um == (frame.x_um, frame.y_um)
+        # The file the frame was written to, so a click can open it (§30.11 D38).
+        assert shown.file == frame.file != ""
         np.testing.assert_array_equal(shown.image, load_frame(rig.run_dir, frame))
 
 

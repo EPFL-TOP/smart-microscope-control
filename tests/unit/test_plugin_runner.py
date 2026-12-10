@@ -307,6 +307,18 @@ class Waits(Base):
         return Result(value=1)
 
 
+class ShowingFiles(Base):
+    """Hands a frame with its file, one without, as a plugin that writes some of them does."""
+
+    name = provides = "showing-files"
+
+    def body(self, microscope: Any, params: Params, ctx: RunContext) -> Result:
+        image = np.zeros((4, 6), dtype=np.uint16)
+        ctx.show_frame(image, label="F0", file="scan/t/A1/F0.tif")
+        ctx.show_frame(image, label="F1")
+        return Result(value=2)
+
+
 class AsksFor(Base):
     """Asks the context for slots it did not declare."""
 
@@ -1502,6 +1514,20 @@ def test_a_shown_frame_reaches_the_callback_as_the_same_array(
         assert shown.taken_utc.tzinfo is timezone.utc
         assert before <= shown.taken_utc <= after
     assert [r.getMessage() for r in caplog.records if r.name.startswith("smc")] == []
+
+
+def test_a_shown_frame_carries_the_file_it_was_given_and_none_by_default(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    # The mosaic's click opens a field by its file (m5 §30.11 D38): the file is
+    # the plugin's own word, "" when it gave none, never guessed by the layer.
+    seen: list[ShownFrame] = []
+    record = _run(ShowingFiles(), fake_microscope, tmp_path, on_frame=seen.append)
+    assert record.status is StageStatus.done
+    assert [(shown.label, shown.file) for shown in seen] == [
+        ("F0", "scan/t/A1/F0.tif"),
+        ("F1", ""),
+    ]
 
 
 def test_show_frame_without_a_callback_does_nothing(

@@ -32,8 +32,10 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 import panel as pn
+from bokeh.events import Tap
 from bokeh.models import (
     ColumnDataSource,
+    CustomJS,
     LabelSet,
     LinearColorMapper,
     MetricLength,
@@ -134,7 +136,18 @@ def _fit_css(below_px: int, min_px: int) -> str:
     )
 
 
-_EMPTY_FRAME: dict[str, list[Any]] = {"image": [], "dw": [], "dh": []}
+#: Reframe the figure when what ``show`` drew is a picture of another extent than the last one
+#: (``reframe`` is 1 for that write, 0 for the others). A wheel zoom made on a 512 px frame is
+#: kept across new frames of the same extent (D20), and left on a well's picture of several
+#: millimetres it showed that picture's top left corner, which no frame reaches and is dark grey
+#: (measured by ``/ui-check``'s ``tool-well-mosaic``, #927: the 10x frames' zoom, x 179 to 350,
+#: over the well's picture). The same call as the plate map's frame makes (``plate_map``, D16).
+_RESET_ON_REFRAME = (
+    "const r = cb_obj.data.reframe;"
+    " if (r && r.length > 0 && r[0] > 0) { plot.reset.emit() }"
+)
+
+_EMPTY_FRAME: dict[str, list[Any]] = {"image": [], "dw": [], "dh": [], "reframe": []}
 _EMPTY_BOXES: dict[str, list[Any]] = {
     "left": [],
     "right": [],
@@ -188,6 +201,9 @@ class ImageView:
             self._stylesheets.append(_fit_css(fit_window_below_px, height_px))
         self._root: pn.viewable.Viewable | None = None
         self._callbacks: list[Callable[[bool], None]] = []
+        self._tap_callbacks: list[Callable[[float, float], None]] = []
+        #: The extent (width, height in the figure's units) of the last picture drawn.
+        self._extent: tuple[float, float] | None = None
         self.source = ColumnDataSource(dict(_EMPTY_FRAME))
         self.boxes_source = ColumnDataSource(dict(_EMPTY_BOXES))
         self.figure = figure(
@@ -214,6 +230,9 @@ class ImageView:
             dh="dh",
             source=self.source,
             color_mapper=LinearColorMapper(palette=Greys256, low=0, high=255),
+        )
+        self.source.js_on_change(
+            "data", CustomJS(args={"plot": self.figure}, code=_RESET_ON_REFRAME)
         )
         # A box is an outline and its text at its top left, both in its own colour: over the
         # same source, so that they follow the zoom and the enlarged view together.
@@ -248,6 +267,7 @@ class ImageView:
             visible=False,
         )
         self.figure.add_layout(self.scale_bar)
+        self.figure.on_event(Tap, self._tapped)
         self.enlarge_toggle = pn.widgets.Toggle(
             label=ENLARGE_LABEL,
             value=False,
@@ -265,21 +285,30 @@ class ImageView:
         boxes: Sequence[Box] = (),
         title: str = "",
         max_side_px: int = STILL_MAX_SIDE_PX,
+        stretch: bool = True,
     ) -> None:
         """Draw ``image`` and ``boxes`` over it, and say in the title what the view could not.
 
         The extent drawn is the frame's own: ``width x pixel_size_um`` micrometres when
         the pixel size is known, the frame's pixels when it is not, whatever ``max_side_px``
         strides the picture to (FM-136). ``bit_depth`` ``0`` is "unknown", as ``Frame``
-        says, and the picture is stretched as ``display_image`` does. The title is
-        ``title``, then ``NO_SCALE_TEXT`` when there is no scale, then how many boxes were
-        not drawn, each after a ``"; "``. The view is left as it was when the frame is
-        refused.
+        says, and the picture is stretched as ``display_image`` does, unless ``stretch`` is
+        ``False``: an 8-bit picture whose greys are its own (a well's mosaic, m5 §30.11) is
+        drawn as it is. The title is ``title``, then ``NO_SCALE_TEXT`` when there is no
+        scale, then how many boxes were not drawn, each after a ``"; "``. The view is left
+        as it was when the frame is refused.
+
+        An operator's zoom stays across pictures of the same extent (new frames, a well being
+        imaged) and is undone by one of another extent (a frame, a well, a field's frame):
+        the figure is framed on it again, ``_RESET_ON_REFRAME``.
 
         Raises:
-            ValueError: The frame is not 2-D ``uint8`` or ``uint16`` (from ``display_image``).
+            ValueError: The frame is not 2-D ``uint8`` or ``uint16`` (``uint8`` with
+                ``stretch=False``), from ``display_image``.
         """
-        shown = display_image(image, bit_depth=bit_depth, max_side_px=max_side_px)
+        shown = display_image(
+            image, bit_depth=bit_depth, max_side_px=max_side_px, stretch=stretch
+        )
         height, width = image.shape
         known = math.isfinite(pixel_size_um) and pixel_size_um > 0.0
         scale = pixel_size_um if known else 1.0
@@ -290,11 +319,11 @@ class ImageView:
         skipped = len(boxes) - len(drawn)
         if skipped:
             notes.append(f"{skipped} box{'' if skipped == 1 else 'es'} not drawn")
-        self.source.data = {
-            "image": [np.ascontiguousarray(shown)],
-            "dw": [width * scale],
-            "dh": [height * scale],
-        }
+        extent = (width * scale, height * scale)
+        reframe = self._extent is not None and extent != self._extent
+        self._extent = extent
+        # The boxes first, the picture last: the reframe (a ``CustomJS`` on the picture's data)
+        # then reads the bounds of the boxes as they are now, not of the last picture's.
         self.boxes_source.data = {
             "left": [box.col0 * scale for box in drawn],
             "right": [box.col1 * scale for box in drawn],
@@ -302,6 +331,12 @@ class ImageView:
             "bottom": [box.row1 * scale for box in drawn],
             "colour": [box.colour for box in drawn],
             "text": [box.text[:BOX_TEXT_CHARS] for box in drawn],
+        }
+        self.source.data = {
+            "image": [np.ascontiguousarray(shown)],
+            "dw": [extent[0]],
+            "dh": [extent[1]],
+            "reframe": [1 if reframe else 0],
         }
         self.scale_bar.visible = known
         self.figure.title.text = "; ".join(notes)
@@ -320,6 +355,24 @@ class ImageView:
         page wraps its own in the guard that makes a failure a line of the page.
         """
         self._callbacks.append(callback)
+
+    def on_tap(self, callback: Callable[[float, float], None]) -> None:
+        """Call ``callback(x, y)`` on each click on the figure, with the click's data coordinates (m5 §30.11 D43).
+
+        The coordinates are the ones ``show`` drew: the frame's pixels times the
+        ``pixel_size_um`` it was given (pixels when the size is unknown), row 0 on top. The
+        mosaic's tool turns one back into a picture pixel. A callback is called as it is, in
+        the order they were given: the page wraps its own in the guard that makes a failure a
+        line of the page (FM-169), and a Tap that raises would reach no one else here. A click
+        on an empty figure still delivers its point: what is under it is the page's to know.
+        """
+        self._tap_callbacks.append(callback)
+
+    def _tapped(self, event: Any) -> None:
+        """Bokeh's ``Tap``: its data point, as floats, to each callback."""
+        x, y = float(event.x), float(event.y)
+        for callback in self._tap_callbacks:
+            callback(x, y)
 
     def panel(
         self,

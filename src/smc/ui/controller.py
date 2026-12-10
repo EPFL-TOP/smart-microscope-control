@@ -242,6 +242,7 @@ from smc.ui.session import (
     assumed_lines,
     jog_crossing,
 )
+from smc.ui.well_mosaic import WellMosaics
 
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
@@ -1752,6 +1753,13 @@ class PlatePage:
         readers by their calls still finds the page's view alone.
         """
         return StandSession.frame(self._session)
+
+    def mosaics(self) -> WellMosaics | None:
+        """The wells' mosaics of the map scan, for the tool to draw; ``None`` when there are none (``StandSession.mosaics``, m5 §30.11).
+
+        One ``stat`` while the run document is as it was, so a view may ask at every tick.
+        """
+        return self._session.mosaics()
 
     def jog_xy(self, dx_um: float, dy_um: float) -> None:
         """``smc stage jog dx dy``: one activity per click, or between two frames of live.

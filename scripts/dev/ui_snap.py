@@ -38,8 +38,9 @@ so the server and every step of the chain keep it in ``<work>/stand-data`` (``SM
 whatever the caller's environment says): the developer's own store is never written (FM-293).
 
 The operator's tool, served at ``/`` beside the bench, is walked on two servers of its own after
-the bench's (#859, #888): its two scan states on one that is **not** in dry run (a dry run's scan
-takes no frame), and its five states of the design (``tool-closed``, ``tool-closed-short``,
+the bench's (#859, #888, #927): its three scan states (``tool-focus-enlarged``, ``tool-going-scan``
+and ``tool-well-mosaic``, the well on the right half once the map's scan ended) on one that is
+**not** in dry run (a dry run's scan takes no frame), and its five states of the design (``tool-closed``, ``tool-closed-short``,
 ``tool-wells``, ``tool-focus``, ``tool-dry-end``) on one in dry run, each with its run document,
 stand data and log (``tool-server.log``, ``tool-dry-server.log``) and, on ``demo-sample``, a real
 calibration seeded beside it, since the recipe reads the stand's kept one.
@@ -125,8 +126,10 @@ FAILED_STATES = ("stand-failed-620",)
 #: The operator's tool at ``/`` (m5 §30.8 D22, #888), after the bench's seventeen, on a server
 #: of its own that is **not** in dry run (a dry run's scan takes no frame and reports nothing):
 #: the focus screen with the frame enlarged and zoomed by the wheel, then the going screen in
-#: the middle of the map's scan. ``demo-sample`` only (the plain demo has nothing to register).
-TOOL_SCAN_STATES = ("tool-focus-enlarged", "tool-going-scan")
+#: the middle of the map's scan, then the well's mosaic on the right half once the scan the first
+#: STOP interrupted has been resumed and has ended (m5 §30.11 D49, #927). ``demo-sample`` only
+#: (the plain demo has nothing to register).
+TOOL_SCAN_STATES = ("tool-focus-enlarged", "tool-going-scan", "tool-well-mosaic")
 #: The tool's five states of m5 §30.2 D11 (#859) and the focus screen at the stand's height
 #: (§30.9 D27, #911), on a third server, in dry run like the bench's, with a fresh run document of
 #: its own: the closed stand at 1280 x 800 and at 1280 x 620 (the page as it opens, so before
@@ -154,6 +157,7 @@ TOOL_CLOSED_STATES = ("tool-closed", "tool-closed-short")
 #: blocks nothing, since ``tool-wells`` connects by itself.
 TOOL_NEEDS = {
     "tool-going-scan": "tool-focus-enlarged",
+    "tool-well-mosaic": "tool-going-scan",
     "tool-focus": "tool-wells",
     "tool-focus-short": "tool-focus",
     "tool-dry-end": "tool-focus",
@@ -292,6 +296,36 @@ TOOL_BEGIN = "Begin"
 TOOL_PLATE_ON = "The plate is on: go on"
 TOOL_FOCUSED = "In focus: go on"
 TOOL_TRY_AGAIN = "Try again"
+#: The header's button that clears the halt a STOP leaves (``tool_page``'s ``resume_button``): *Try
+#: again* is refused until it is pressed (``guide.SCAN_HALTED``).
+TOOL_RESUME = "Resume"
+#: The right half's controls on the focus and going screens once the map's scan builds the wells'
+#: mosaics (``tool_page``: ``RIGHT_VIEW_NAME``, ``MOSAIC_WELL_NAME``, ``MOSAIC_BACK_NAME`` and
+#: ``MOSAIC_BACK_LABEL``, which a test pins these to, m5 §30.11 D45): the *Frames* / *Well* radio
+#: and the well select are found by their class names, the way back by its label. The radio
+#: reads ``TOOL_WELL_VIEW`` when the well is drawn.
+TOOL_RIGHT_VIEW_CLASS = "smc-tool-right-view"
+TOOL_MOSAIC_WELL_CLASS = "smc-tool-mosaic-well"
+TOOL_MOSAIC_BACK = "Back to the well"
+TOOL_WELL_VIEW = "Well"
+#: Where the click on the well's picture lands, as fractions of the image's canvas from its
+#: middle (``tool-well-mosaic``): the middle first, then a cross of points around it, until a
+#: click opens a field's frame (a field is not under every point: the map's coverage is 40 %).
+TOOL_TAP_OFFSETS = (
+    (0.0, 0.0),
+    (0.1, 0.0),
+    (-0.1, 0.0),
+    (0.0, 0.1),
+    (0.0, -0.1),
+    (0.2, 0.0),
+    (-0.2, 0.0),
+    (0.0, 0.2),
+    (0.0, -0.2),
+)
+#: What the image's title says once a click opened a field's frame whole (``tool_page``'s
+#: ``MOSAIC_FIELD_TITLE``, which a test pins this to), and when no field was under the click.
+TOOL_FIELD_TITLE_PART = "at full resolution"
+TOOL_NO_FIELD_PART = "no field under the click"
 #: The done screen's own button (``smc.ui.tool.LABEL_NEW_PLATE``, which a test pins this to): a
 #: dry run's end offers it as the real done screen does (#911). It is no recipe button: its press
 #: makes the next plate's run document and runs nothing of the recipe's timeline, so the summary
@@ -680,7 +714,7 @@ def server_command(
     """``smc ui plate`` on the guarded profile, in dry run unless told otherwise.
 
     The bench's states are served in dry run, and so are the tool's five of m5 §30.2 D11
-    (#859). The tool's two scan states are not (§30.8 D22): a dry run's scan takes no frame
+    (#859). The tool's three scan states are not (§30.8 D22): a dry run's scan takes no frame
     and reports nothing, so nothing of a scan in progress could be photographed. The profile
     is the guarded one in every case (``stand_profile``), so the stage that moves is the
     simulator's.
@@ -747,7 +781,7 @@ def _plan_states(
         )
         for name in GUIDED_STATES
     ]
-    # The tool's two scan states run on their own server after the bench's, and register the plate
+    # The tool's three scan states run on their own server after the bench's, and register the plate
     # through the recipe from the sample: ``demo-sample`` only, and nothing of the chain. Its five
     # dry-run states (#859) follow on a third: the two closed screens need no recipe and are
     # reached on both stands; the three that go on from Connect need the profile's ``[recipe]``
@@ -2536,6 +2570,8 @@ _TOOL_IMAGE_JS = """([imageName]) => {
       const frame = frames[0];
       if (frame && frame.shape) out.sent_width = frame.shape[frame.shape.length - 1];
       out.dw = dws[0];
+      const dhs = source.get_column("dh");
+      if (dhs && dhs.length) out.dh = dhs[0];
       break;
     }
     return out;
@@ -2572,6 +2608,34 @@ def screen_px_per_camera_px(found: Mapping[str, Any]) -> float | None:
     if span <= 0.0 or sent <= 0.0 or dw <= 0.0 or inner <= 0.0:
         return None
     return inner / (span * sent / dw)
+
+
+def picture_in_view(found: Mapping[str, Any]) -> str:
+    """Whether the image's ranges hold the whole picture sent, from ``_TOOL_IMAGE_JS``'s answer (m5 §30.11 D45, #927).
+
+    ``yes (x 0 to 6528 of 6528, y 0 to 6528 of 6528)`` when both ranges hold ``0`` to ``dw`` and
+    ``0`` to ``dh`` (the figure keeps its aspect, so one of them is wider than the picture),
+    ``NO (...)`` with what was read when not, ``?`` when a part is missing. A zoom of the frames
+    kept over the well's picture is the ``NO`` it exists for: the figure showed that picture's
+    top left corner, dark grey.
+    """
+    x0, x1 = _number(found.get("x0")), _number(found.get("x1"))
+    y0, y1 = _number(found.get("y0")), _number(found.get("y1"))
+    dw, dh = _number(found.get("dw")), _number(found.get("dh"))
+    if x0 is None or x1 is None or y0 is None or y1 is None or dw is None or dh is None:
+        return "?"
+    low_x, high_x = min(x0, x1), max(x0, x1)
+    low_y, high_y = min(y0, y1), max(y0, y1)
+    holds = (
+        low_x <= SAME_RANGES_UM
+        and high_x >= dw - SAME_RANGES_UM
+        and low_y <= SAME_RANGES_UM
+        and high_y >= dh - SAME_RANGES_UM
+    )
+    return (
+        f"{'yes' if holds else 'NO'} "
+        f"(x {low_x:.0f} to {high_x:.0f} of {dw:.0f}, y {low_y:.0f} to {high_y:.0f} of {dh:.0f})"
+    )
 
 
 def _ppc_text(found: Mapping[str, Any]) -> str:
@@ -2816,6 +2880,130 @@ def _after_tool_going_scan(page: Any, stand: Stand) -> list[tuple[str, str]]:
     return readings
 
 
+def _right_view(page: Any) -> str:
+    """What the *Frames* / *Well* radio has chosen now: its active button's text, or ``""`` when the page draws none or the browser refuses the read."""
+    active = page.locator(f".{TOOL_RIGHT_VIEW_CLASS} button.bk-active")
+    try:
+        if active.count() == 0:
+            return ""
+        return str(active.first.inner_text()).strip()
+    except Exception:
+        return ""
+
+
+def _well_options(page: Any) -> str:
+    """The well select's options as the page draws them, joined by ``, ``; ``none`` when it draws none, ``?`` when the browser refuses the read."""
+    try:
+        options = page.locator(f".{TOOL_MOSAIC_WELL_CLASS} option").all_inner_texts()
+    except Exception:
+        return "?"
+    names = [text.strip() for text in options if text.strip()]
+    return ", ".join(names) if names else "none"
+
+
+def _act_tool_well_mosaic(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """*Resume* and *Try again* on the ended screen the first STOP left, then a poll until *In focus: go on* is drawn and the radio reads ``Well`` (m5 §30.11 D49, #927).
+
+    The map's scan that ``tool-going-scan`` stopped is continued from its checkpoint and ends
+    ``done``: the page then switches its right half to the well once, and the recipe asks the
+    40x's focus. The wait is a poll of what the page draws, bounded by ``TOOL_SCAN_TIMEOUT_S``
+    (never a fixed delay, FM-162); the ended screen again is a failure said with its words.
+    Returns what the right half says before the photograph: the radio, the well select's options,
+    the image's title, the width of the picture sent and whether the figure's ranges hold the
+    whole picture (the zoom of ``tool-focus-enlarged`` is still on the figure: it must not stay).
+    """
+    _tool_button(page, TOOL_RESUME).click()
+    _tool_button(page, TOOL_RESUME).wait_for(state="hidden", timeout=_tool_timeout_ms())
+    _tool_button(page, TOOL_TRY_AGAIN).click()
+    _tool_button(page, TOOL_TRY_AGAIN).wait_for(
+        state="hidden", timeout=_tool_timeout_ms()
+    )
+    deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
+    while True:
+        view = _right_view(page)
+        if _is_visible(page, TOOL_FOCUSED) and view == TOOL_WELL_VIEW:
+            break
+        if _is_visible(page, TOOL_TRY_AGAIN):
+            raise ChainFailedError(
+                "the tool's recipe ended on its ended screen while the page waited for the "
+                "resumed map scan's well: " + _ended_words(_panes(page))
+            )
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                f"the well did not appear on the right half within {TOOL_SCAN_TIMEOUT_S} s "
+                f"(the radio reads {view!r}, {TOOL_FOCUSED!r} is "
+                f"{'drawn' if _is_visible(page, TOOL_FOCUSED) else 'not drawn'})"
+            )
+        page.wait_for_timeout(500)
+    # The picture is drawn by the same tick that switched the radio, and the browser applies it
+    # after: the readings are taken once it has settled.
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    found = _tool_image(page)
+    title = found.get("title")
+    sent = _number(found.get("sent_width"))
+    return [
+        ("right view", view),
+        ("well select", _well_options(page)),
+        ("image title", title if isinstance(title, str) else "?"),
+        ("picture sent", "?" if sent is None else f"{sent:.0f} px wide"),
+        ("picture in view", picture_in_view(found)),
+    ]
+
+
+def _after_tool_well_mosaic(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """A click on the well's picture until one opens a field's frame whole, *Back to the well*, then the tool's STOP (m5 §30.11 D49).
+
+    The clicks are ``TOOL_TAP_OFFSETS`` from the image's middle, a settle apart (two quick
+    clicks are a double tap to Bokeh), and each answer is the image's title: a field's frame
+    whole (``TOOL_FIELD_TITLE_PART``) or ``TOOL_NO_FIELD_PART``. A click that opened nothing is
+    said, and *Back to the well* is pressed only when a frame is open. The STOP is pressed in
+    any case, so that the server is stopped on a halted stand, as ``tool-going-scan`` does.
+    """
+    readings: list[tuple[str, str]] = []
+    try:
+        found = _tool_image(page)
+        left, top = _number(found.get("left")), _number(found.get("top"))
+        width, height = _number(found.get("width")), _number(found.get("height"))
+        if left is None or top is None or width is None or height is None:
+            raise ChainFailedError("the tool's image was not found through BokehJS")
+        opened = ""
+        last = ""
+        clicks = 0
+        for dx, dy in TOOL_TAP_OFFSETS:
+            page.mouse.click(left + width * (0.5 + dx), top + height * (0.5 + dy))
+            clicks += 1
+            page.wait_for_timeout(SETTLE_MS)
+            title = _tool_image(page).get("title")
+            last = title if isinstance(title, str) else "?"
+            if TOOL_FIELD_TITLE_PART in last:
+                opened = last
+                break
+        if opened:
+            readings.append((f"click {clicks} opened", opened))
+            page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+            readings.append(
+                ("the field's frame in view", picture_in_view(_tool_image(page)))
+            )
+            _tool_button(page, TOOL_MOSAIC_BACK).click()
+            back = _wait_new_frame(page, opened, _tool_timeout_ms())
+            readings.append((f"after {TOOL_MOSAIC_BACK}", back))
+            page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+            readings.append(
+                (
+                    f"the well in view after {TOOL_MOSAIC_BACK}",
+                    picture_in_view(_tool_image(page)),
+                )
+            )
+        else:
+            readings.append(
+                (f"no field opened by {clicks} clicks", f"the last title was {last!r}")
+            )
+    finally:
+        page.get_by_role("button", name="STOP").first.click()
+        page.wait_for_timeout(SETTLE_MS)
+    return readings
+
+
 def _panes(page: Any) -> list[str]:
     """The page's text panes that say something, as the page draws them (the tool's lines are ``pre`` elements)."""
     return [t.strip() for t in page.locator("pre").all_inner_texts() if t.strip()]
@@ -2992,6 +3180,7 @@ def _after_tool_closed_short(page: Any, stand: Stand) -> list[tuple[str, str]]:
 TOOL_ACTIONS = {
     "tool-focus-enlarged": _act_tool_focus_enlarged,
     "tool-going-scan": _act_tool_going_scan,
+    "tool-well-mosaic": _act_tool_well_mosaic,
     "tool-closed": _act_tool_closed,
     "tool-closed-short": _act_tool_closed_short,
     "tool-wells": _act_tool_wells,
@@ -3006,6 +3195,7 @@ TOOL_ACTIONS = {
 TOOL_AFTER_ACTIONS = {
     "tool-focus-enlarged": _after_tool_focus_enlarged,
     "tool-going-scan": _after_tool_going_scan,
+    "tool-well-mosaic": _after_tool_well_mosaic,
     "tool-closed": _after_tool_dry,
     "tool-closed-short": _after_tool_closed_short,
     "tool-wells": _after_tool_dry,
@@ -3037,6 +3227,16 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
             stop,
             ("Whole plate button", _tool_button(page, WHOLE_PLATE_LABEL)),
             (ENLARGE_LABEL, _tool_button(page, ENLARGE_LABEL)),
+            ("whole plate", figures.nth(0)),
+            ("zoom", figures.nth(1)),
+            ("image", figures.nth(2)),
+        ]
+    if state == "tool-well-mosaic":
+        return [
+            stop,
+            (TOOL_FOCUSED, _tool_button(page, TOOL_FOCUSED)),
+            ("Frames / Well", page.locator(f".{TOOL_RIGHT_VIEW_CLASS}")),
+            ("well select", page.locator(f".{TOOL_MOSAIC_WELL_CLASS}")),
             ("whole plate", figures.nth(0)),
             ("zoom", figures.nth(1)),
             ("image", figures.nth(2)),

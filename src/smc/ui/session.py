@@ -150,6 +150,7 @@ from smc.run import (
     RunDocumentError,
     StageRecord,
     StageStatus,
+    WellMosaicRecord,
     append_recipe_event,
 )
 from smc.run.document import RecipeEventKind
@@ -168,6 +169,7 @@ from smc.ui.guide import (
     FOCUS_MAP_NONE,
     MAP_NO_LOCKED_FRAME,
     MAP_NOT_COPIED,
+    MOSAIC_NO_PLAN,
     NOT_CONNECTED,
     RECIPE_DRY_RUN_END,
     RUN_ALL_LABEL,
@@ -195,6 +197,7 @@ from smc.ui.guide import (
     turret_position,
     usual_orientation,
 )
+from smc.ui.well_mosaic import WellMosaics
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -484,6 +487,21 @@ class _Counting(NamedTuple):
     params: CellsParams
     pairs: tuple[str, ...]
     plan: ScanPlanResult
+
+
+class _Restored(NamedTuple):
+    """The mosaics ``StandSession.mosaics`` read back from a run document's records, and what they were read from (m5 §30.11 D48).
+
+    ``stamp`` is the file's ``(mtime_ns, size)``: a tick that finds it unchanged reads nothing.
+    ``key`` is the records' ``(well, made_utc)``: a document that changed in other ways (a stamp
+    of the timeline) keeps the pictures already read. ``builder`` is ``None`` when the document
+    holds no mosaic, which is cached as well.
+    """
+
+    path: Path
+    stamp: tuple[int, int]
+    key: tuple[tuple[str, datetime], ...]
+    builder: WellMosaics | None
 
 
 class _Ended(NamedTuple):
@@ -1110,6 +1128,33 @@ def _scan_plan_of(record: StageRecord) -> ScanPlanResult | None:
         return None
 
 
+def _recorded_by_the_checkpoint(doc: RunDocument) -> tuple[WellMosaicRecord, ...]:
+    """The mosaics the stopped ``scan`` finished: the records of the wells its checkpoint says are done, made under its token (m5 §30.11 D48).
+
+    A document holds one record a well, and an older scan's record of a well is still there
+    until a newer one replaces it: the resume scans every well the checkpoint does not list
+    again, so only the listed ones are pictures to start from. The record's ``file`` is under
+    the scan's folder, ``scan/<token>/``: a record made by another scan (another token) is
+    not this one's. A checkpoint this module does not read the way it is written (the scan's
+    own model is not imported here) gives nothing, and the resumed scan then draws only what it
+    images.
+    """
+    record = doc.stages.get("scan")
+    checkpoint = None if record is None else record.checkpoint
+    if checkpoint is None:
+        return ()
+    token = checkpoint.get("token")
+    done = checkpoint.get("wells_done")
+    if not isinstance(token, str) or not isinstance(done, list | tuple):
+        return ()
+    finished = {str(well) for well in done}
+    return tuple(
+        m
+        for m in doc.mosaics
+        if m.well in finished and m.file.startswith(f"scan/{token}/")
+    )
+
+
 def _holds_a_locked_frame(record: StageRecord) -> bool:
     """Whether the ``scan`` record's result holds a frame whose ``focus`` is the word ``locked`` and that took no focus step of its own: the only frame that names the plate's bottom (m5 §25 D1, FM-154).
 
@@ -1691,6 +1736,12 @@ class StandSession:
         self._live_worker: _LiveWorker | None = None
         self._live_generation = 0
         self._live_off = ""
+        # The well mosaics of the recipe's map scan (m5 §30.11 D37, D48), under ``_lock``: the
+        # builder of the latest map scan, kept after it ends for the tool to draw; else, for a
+        # document whose map scan an earlier process made, the mosaics read back from its records,
+        # kept with what they were read from so that a tick finds them again for a ``stat``.
+        self._mosaics: WellMosaics | None = None
+        self._restored: _Restored | None = None
         # Where the recipe stands (m5 §28.3), under ``_lock``: replaced whole by the recipe's
         # worker at each event and kept after its activity, ``None`` before the first click.
         self._recipe_line: RecipeLine | None = None
@@ -4691,6 +4742,9 @@ class StandSession:
             self._goto_answer = None
             self._live_worker = None
             self._live_off = ""
+            # The last plate's wells are not this one's (m5 §30.11 D48).
+            self._mosaics = None
+            self._restored = None
             self._recipe_line = None
         log.info("new plate: the run document is now %s", run_doc)
 
@@ -5271,14 +5325,8 @@ class StandSession:
                 # counted (FM-244), and ``live_off`` says why this one counts nothing, as ``run``.
                 self._live_worker = None
                 self._live_off = "" if counting is None else counting
-            ended = self._run_plugin(
-                "scan",
-                prepared.entry,
-                prepared.parsed,
-                event,
-                preset,
-                resume=resume,
-                planned=prepared.planned,
+            ended = self._run_scan_with_mosaic(
+                action, prepared, event, preset, resume, doc
             )
             if ended.status != "done" or ended.stopped_by_stop:
                 return _ended_how(ended), ended.outcome
@@ -5297,6 +5345,137 @@ class StandSession:
             if ended.status != "done" or ended.stopped_by_stop:
                 return _ended_how(ended), "; ".join(said)
         return "done", "; ".join(said)
+
+    def _run_scan_with_mosaic(
+        self,
+        action: Run,
+        prepared: _Prepared,
+        event: threading.Event,
+        preset: str | None,
+        resume: bool,
+        doc: RunDocument,
+    ) -> _Ended:
+        """The scan that does not count, with the wells' mosaics built as it goes when the recipe asks for them (m5 §30.11 D37, D42).
+
+        The builder is the second listener of the scan's frames, beside the page's holder, and
+        ``finish`` runs in a ``finally`` on the worker after the scan returned, whatever the
+        scan did (an exception counts as ``failed``): it writes the pictures and their records,
+        and what could not be written is a sentence of the outcome, never a failure of the scan.
+        A dry run takes no frame and draws nothing; a plan that cannot be read draws nothing and
+        says so, since the scan itself was checked a moment ago and only a document changed
+        between the check and the click can have broken it.
+        """
+        mosaics, note = self._mosaic_builder(action, doc, resume)
+        if mosaics is None:
+            ended = self._run_plugin(
+                "scan",
+                prepared.entry,
+                prepared.parsed,
+                event,
+                preset,
+                resume=resume,
+                planned=prepared.planned,
+            )
+            return ended._replace(outcome=f"{ended.outcome}; {note}") if note else ended
+        ended = _Ended("Scan failed: it did not start", "failed")
+        try:
+            ended = self._run_plugin(
+                "scan",
+                prepared.entry,
+                prepared.parsed,
+                event,
+                preset,
+                resume=resume,
+                planned=prepared.planned,
+                on_frame=_FrameListeners(self._shown.put, mosaics.put).put,
+            )
+        finally:
+            said = self._finish_mosaics(mosaics, ended.status)
+        if not said:
+            return ended
+        return ended._replace(outcome="; ".join([ended.outcome, *said]))
+
+    def _mosaic_builder(
+        self, action: Run, doc: RunDocument, resume: bool
+    ) -> tuple[WellMosaics | None, str]:
+        """The builder this scan draws into, kept as the session's, or why there is none (m5 §30.11 D37, D48).
+
+        Read as ``_counting`` reads the plan: the document's ``scan-plan`` record. A resumed scan
+        seeds it with the wells the stopped run recorded **and the checkpoint says it finished**
+        (``_recorded_by_the_checkpoint``): the resume scans the others again from their first
+        field, and a record of an older scan for such a well is not a picture of this one.
+        """
+        if not action.mosaic or self._dry_run:
+            return None, ""
+        record = doc.provider("scan-plan")
+        plan = None if record is None else _scan_plan_of(record)
+        if plan is None:
+            with self._lock:
+                self._mosaics = None
+            return None, MOSAIC_NO_PLAN
+        built = WellMosaics(self.run_doc.parent, plan)
+        if resume:
+            built.seed(_recorded_by_the_checkpoint(doc))
+        with self._lock:
+            self._mosaics = built
+        return built, ""
+
+    def _finish_mosaics(
+        self, mosaics: WellMosaics, ended: Literal["done", "stopped", "failed"]
+    ) -> tuple[str, ...]:
+        """Write the pictures and their records after a scan; the sentences of what could not be written, and never an exception (D42).
+
+        A bug of the builder's own is logged by its text (FM-98) and costs the scan nothing: the
+        frames are the data, the mosaic is a view of them.
+        """
+        try:
+            return mosaics.finish(ended, self.run_doc)
+        except Exception as exc:
+            log.warning(
+                "the well mosaics were not finished (%s: %s)",
+                type(exc).__name__,
+                _one_line(exc),
+            )
+            return ()
+
+    def mosaics(self) -> WellMosaics | None:
+        """The wells' mosaics a tool draws: the builder of the latest map scan, else the run document's records read back, else ``None`` (m5 §30.11 D48).
+
+        A service restarted after the map has no builder: the pictures are read back from the
+        document's ``mosaics`` (their PNGs), once per document state. Called at every tick of
+        a view that shows the image, so it costs one ``stat`` while nothing changed (FM-145);
+        the records' ``(well, made_utc)`` decide whether a changed document needs its pictures
+        read again, and a document that cannot be read keeps what was read last.
+        """
+        with self._lock:
+            held = self._mosaics
+            path = self._run_doc
+            cached = self._restored
+        if held is not None:
+            return held
+        if cached is not None and cached.path != path:
+            cached = None
+        try:
+            status = path.stat()
+        except OSError:
+            return None if cached is None else cached.builder
+        stamp = (status.st_mtime_ns, status.st_size)
+        if cached is not None and cached.stamp == stamp:
+            return cached.builder
+        doc, unreadable = self.document()
+        if unreadable is not None:
+            return None if cached is None else cached.builder
+        key = tuple((m.well, m.made_utc) for m in doc.mosaics)
+        if cached is not None and cached.key == key:
+            builder = cached.builder
+        elif doc.mosaics:
+            builder = WellMosaics.from_records(path.parent, doc.mosaics)
+        else:
+            builder = None
+        with self._lock:
+            if self._mosaics is None and self._run_doc == path:
+                self._restored = _Restored(path, stamp, key, builder)
+        return builder
 
     def _counted_scan_end(self, outcome: str, event: threading.Event) -> RecipeEnd:
         """How a counting scan ended, from its records: its body returns a line, and ran ``cells`` itself (FM-236)."""
