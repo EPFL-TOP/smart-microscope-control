@@ -22,7 +22,9 @@
   the camera calibration that finds a field it can calibrate on, §32, for issue
   #774 (2026-12-04); the plate registered from the holder's estimate, the wells
   chosen by smc, §33, for issue #775 (2026-12-04); the gaps in what `plate-walls`
-  checks before the first move, §17.11, for issue #352 (2026-12-09).
+  checks before the first move, §17.11, for issue #352 (2026-12-09); the plate's
+  shift between the map and the scan objectives from two wall edges, §34, for issue
+  #924 (2026-12-10).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 and M2, this document is the contract between issues
   that are built in parallel. Names, module paths and signatures below are
@@ -14923,3 +14925,389 @@ type's (the test of #809 that covers 1 measured changes with D16); in
 wells) still says `no other well keeps its walls inside the stage's soft limits`.
 
 **Failure modes**: FM-106, FM-124, FM-205, FM-240.
+
+## 34. The plate's shift between the map and the scan objectives, from two wall edges (#924)
+
+Fixed by #924's plan (design session, 2026-12-10). Idea #912 decided that the shift
+between the objective the cells are found with (the map's, the 10x) and the one they
+are imaged with (the scan's, the 40x) is measured **on each plate**, by a step of the
+recipe, from a well wall's edge at the top and one at the side, each imaged at both
+objectives; that the value lives in the plate's run document, not the profile; and that
+the profile's value only warns. m5 §30.12 D55 gave #924 the slot, the step, `nis-export`
+applying the shift and `NisExportResult.offset_um`. The Ti2-E visit of 2026-12-10 that
+was to show the edges at the 40x on wet wells did not take place: what only the stand
+can say is in §34.6.
+
+### 34.1 What is known (2026-12-10, `main` `bd148c5`)
+
+- **No shift between the 10x and the 40x is applied anywhere today.** The Ti2-E's
+  profile holds no `[objectives]` offset; `objective-offsets` (§20, four walls and a
+  circle per well under each objective) never gave a usable one there (#548: a spread of
+  10.9 µm against a bound of 2.25 µm). `route` at another objective than its scan's
+  applies none and says so; `nis-export` writes the route's positions unconverted.
+- **One number from the stand**: in Ti2-E session 7's scans, the same objects lay at
+  40x = 10x + (+64.9, +167.3) µm (`docs/algorithms/low-mag-survey.md`, *What it is not*),
+  which mixes the objectives' shift with a plate that may have moved between the two
+  scans (FM-207). The Ti2-E's 40x field is 1412 px x 0.2776 µm = 392 µm (half 196 µm,
+  `docs/hardware/nikon-ti2.md`): an edge centred at the 10x with that shift's 167 µm
+  across it would lie 29 µm inside the 40x frame's edge, and a larger shift or a 10x
+  centring off by as much puts it outside.
+- **`plate-walls`' wall finder works at both demo objectives.** Measured with throwaway
+  scripts (not committed) on `demo-sample` with `[sample] rotation_deg = 1.2`,
+  `camera_rotation_deg = -0.93` and `objective_shift_um` set on the 40x, after
+  `camera-calibration` under each objective (0.99988 µm/px at the 10x and 0.24997 at the
+  40x, 512 x 512: the demo renders at the core's pixel size, not the profile's
+  `[camera]`; the 40x field is 128 µm, half 64 µm): `find_wall` found 64 points in each
+  of B2's `+Y` and `-X` frames at both objectives, the stage at the well's nominal wall.
+  With the 40x's shift at (+16, -90), the 40x frame at the nominal `+Y` wall was all
+  plastic (`why_no_wall`: "reads 717 to 885 counts ... its dark part is 0.90 of its
+  bright part") and one step of 96 µm (0.75 of the frame) inwards found it.
+- **The wall is a circle, and the two fields are of two widths.** A wall's position read
+  as the median projection of its points on the outward direction carries the arc's
+  sagitta at the median distance from the centre line, which grows with the frame's
+  width: at a 96-well's radius (3200 µm), `(w / 4)^2 / 2R` is about 24 µm over the
+  Ti2-E's 10x frame (1553 µm wide) and 1.5 µm over its 40x frame (computed), and the shift's
+  component along the wall moves the point the frame's centre line meets. Fitted instead,
+  both objectives' points of one well as two circles of **one** radius (two centres, one
+  radius, least squares), the shift is the difference of the centres: on the runs above,
+  (+15.94, -39.95) for a simulated (+16, -40), (+15.93, -89.95) for (+16, -90) and
+  (+0.005, -0.005) for none; the radius came out at 3199.95 µm whatever it started from
+  (3200 + 300 included), the fit's rms 0.16 to 0.22 µm. With the radius held at the
+  plate's nominal +-50 µm instead, the shift moved by 0.5 to 1.4 µm: the radius is
+  fitted, not taken from the plate.
+- **A turn on the Ti2-E moves Z by itself** (-47.3 to -47.6 µm 10x to 40x, +47.0 to
+  +47.35 back, sessions 5 to 8; the profile's `[safety.turn_z_step_um]`), and switches PFS
+  off. The layer's `select` follows the condenser and lowers Z where the profile asks
+  (m2 §14.5, §15.5); the page's ceiling (m2 §15.7) is the drive's, not the layer's.
+- **The recipe's dry run ends after `map`** (`dry_run_ends_after`), so a step placed
+  after it never runs in a dry run.
+
+### 34.2 Decisions
+
+- **D1. A plugin of its own, `objective-shift`**, provides the slot `objective-shift`.
+  Not a method of `objective-offsets`: that tool writes the profile from the wells
+  `plate-walls` measured, under targets it turns to with documents the expert names, and
+  refuses wells that disagree so that no `done` record exists to write from (§20). This
+  one measures two objectives on the wells the operator clicked, keeps its value in the
+  run document, and ends `done` on what it could not measure (D5). It reuses
+  `plate-walls`' loop (`measure_side`, D2) and `objective-offsets`' turn (`turn_checked`,
+  D6), which move to shared functions.
+- **D2. Two edges per well, each imaged at both objectives at one stage position.** The
+  sides are `sides`, stage directions (FM-189), default `("+Y", "-X")`: any two that are
+  not opposite give both axes. For each edge, the objective in place goes first: its
+  frame is found by `plate-walls`' walk and centred on the wall (`measure_side`, the
+  wall's nominal position from the plate, D7); then the turret turns and the other
+  objective takes **one frame where the stage is** (`wall_here`), with no move between
+  (the owner's method). Only when that frame shows no wall inside the search does the
+  second objective walk and centre from the well's centre as the first did, and the edge
+  records how far its two frames lie apart (`moved_um`) and an `assumed` line says that
+  the stage's repeatability enters that well's shift. So the turret turns once per edge
+  and the objectives alternate: the run starts with the objective in place (the target,
+  in the recipe) and, with an even number of edges, ends at the target. When neither
+  objective is in place, the first turn is to the target. On success the target is in
+  place at the end, turned to if needed; the stage is left at the last frame.
+- **D3. The well's shift is fitted** (`fit_two_centres`, pure): the wall points of both
+  edges under the origin and under the target, in stage µm (`wall_points_um` of each
+  frame at its own readback, with that objective's calibration matrix), fitted as two
+  circles of one radius by Gauss-Newton from the well's centre and the plate's nominal
+  radius; the well's shift is `target centre - origin centre`, the convention of
+  `objective_shift_um` (m2 §13.2: what to add to a position found with the origin to
+  have it with the target). A fit is refused for the well (a finding, D5) when it does
+  not converge in `MAX_ITERATIONS = 50`, when the radius is more than
+  `DIAMETER_TOLERANCE` (0.10, `plate_registration.algorithm`'s) from the plate's
+  nominal, or when its rms exceeds `RMS_PIXELS = 3` pixels of the coarser objective
+  (chosen: 0.16 to 0.22 µm measured on the demo at 1 µm/px). No matrix product (FM-131).
+- **D4. The plate's shift is the wells' mean only when they agree.** `wells`, 1 to
+  `MAX_WELLS = 4` (the recipe gives the first two wells clicked). Each well measured
+  gives a shift; the spread is the largest distance between two of them
+  (`objective_offsets.algorithm.spread_um`). With two or more and a spread within
+  `max_spread_um` (default 5.0, the issue's), `shift_xy_um` is their mean
+  (`mean_shift_um`). Over it, `shift_xy_um` is `None` and `problem` names every well's
+  shift and the spread: the wells are never averaged past the bound. With one well
+  measured (one clicked, or the others lost), `shift_xy_um` is that well's and an
+  `assumed` line says no second well checked it.
+- **D5. What the plate shows is a finding; what the stand does is a failure.** An edge
+  not found by the walk, a wall lost in its centred frame, a frame at the second
+  objective with no wall and a walk that finds none, a fit refused: the well's
+  `problem` (the loop's `WellRefused` text, `pass_over=True`), and the run goes on to the
+  next well and ends `done`, `shift_xy_um` `None` with `problem` when no well was
+  measured. The frames of a side that was not found are kept as `plate-walls` keeps them
+  (§17.8). The run **fails** (`PluginRunError`, nothing put back, FM-88) on: a dry run;
+  no `confirm_turns`; a plate that is not usable; `origin` or `target` not on the turret,
+  or the same; a well not on the plate; a calibration missing, doubled or unfit (D7); a
+  walk too long or leaving the soft limits; on Windows, a run folder too long for the
+  frames (all before anything turns or moves); then a turn the layer refused, a turret
+  that reads another label after it, a Z still moving after it, a Z that does not come
+  back (D6), a move the layer refused, a frame of another shape. A stop or a halt ends it
+  where it is (`stopped`, the turret and the stage named in a WARNING).
+- **D6. The turns.** `confirm_turns=true` is required on every stand (FM-14), as
+  `objective-offsets` requires it; the recipe gives it, its first ask having named the
+  turns (D9). Every turn is `turn_checked`: `select(label, confirm=True)`, the readback
+  must be the label (FM-167, FM-188), Z read twice `Z_STILL_S` apart must not move more
+  than `Z_STILL_UM` (FM-195); it returns Z after the turn. **Z must come back**: the Z
+  after a turn to an objective may differ from that objective's first Z in this run (read
+  before the first turn for the objective in place, after the first turn to it for the
+  other) by at most `Z_RETURN_UM = 5.0` (chosen: the Ti2-E's turn steps differ by 0.6 µm a
+  round trip at most), else the run fails before anything more moves: a stand that does
+  not put the 40x back where it was brings it nearer the plate at every round trip. An
+  engaged autofocus is switched off once, before anything moves (`plate-walls`'
+  `switch_off_autofocus`, FM-223); nothing engages it again. No Z is set, no light
+  touched. The page's turn ceiling (m2 §15.7) is not applied: the turns go between two
+  objectives the recipe already turned to, and D6's return bound is the guard.
+- **D7. The positions and the calibrations.** The wells' centres are the plate's
+  (`ctx.upstream("plate")`, any method), moved into the origin's frame by
+  `plate_for_objective` (§18), with its `assumed` line; the edge's nominal position is
+  the centre plus the nominal radius along the side. Each objective's calibration is the
+  one in `calibrations` (paths of run documents, matched by the objective they record,
+  as `objective-offsets`' `_checked_calibrations`), else the run document's own
+  `camera-calibration` when it is of that objective (`reads_optional`), else the run is
+  refused before anything moves with what to run. Each is checked with `check_calibration`
+  and `check_frame` (the frame's shape, the camera's turn). The search is `search_um`
+  (default 300 µm: the stand's one number, 167 µm, and a margin) along the side, in steps
+  of `STEP_FRACTION` of that objective's frame (`walk_offsets_um`).
+- **D8. The profile's value warns only** (ADR-0012: the objective offsets stay in the
+  profile). `profile_xy_um` is `shift_between(origin, target, turret)` (§28.4) when the
+  profile has both offsets, else `None` and a line saying the profile holds none to
+  compare with. When the plate's shift differs from it by more than `PROFILE_BOUND_UM =
+  10.0` (chosen: twice the wells' bound), an `assumed` line says by how much and that
+  the plate's is used (a plate that moved, a turret knocked, or a wall misread). Nothing
+  writes the profile.
+- **D9. The recipe's step, version 6 of `plate-to-nis`.** One step, `shift`, titled
+  `The shift between {map} and {scan}`, after `calibrate-scan` and before `lay-out`, at
+  the scan objective: `Run("objective-shift", _shift_pairs,
+  skip_when=_shift_not_measured)`, closed when skipped or when `f.unusable("objective-
+  shift")` is `None` (a `done` record whose `shift_xy_um` is `None` closes it: the list is
+  written uncorrected and says so, m5 §30.12 D57). Its pairs: `origin=<map>`,
+  `target=<scan>`, `wells=<the first SHIFT_WELLS = 2 wells clicked>`, `confirm_turns=true`
+  and `calibrations=[<the scan objective's position document>]`, with the map objective's
+  position document before it when the plate is not registered at the map objective
+  (else the map's calibration is the run document's, `calibrate-register`'s). The
+  documents come from two new `RecipeFacts` fields the session fills
+  (`calibrations/position-<n>.json` of the label's position, `None` when the position is
+  not known). **The explicit skip** is the profile's `[recipe] measure_objective_shift =
+  false` (default `true`), read into `RecipeFacts.measure_objective_shift`: the action ends
+  `done` with `not needed: <SKIP_SHIFT>`, no record is written, and the export says the
+  list is not corrected. **The first ask names the turns** (FM-14): `_turns` ends `and
+  later to {scan}, turning between {map} and {scan} to measure the shift between them`
+  unless the step is skipped. The step reads what `scan-objective` (the turn) and
+  `calibrate-scan` (the scan objective's document) make, not `focus-scan`'s answer: for
+  #946's D50, `focus-scan` is not read by this step. `version` is 6; #946's is the live
+  one plus one (D50), so 7.
+- **D10. `nis-export` applies the shift**, and only it (m5 §30.12 D55). `reads_optional
+  = ("objective-shift", "scan")`. `offset_for(route, scan, shift)` (pure) decides, in
+  this order, each `None` with one `assumed` line:
+  1. `route.objective` is `None` or is the scan's objective (`scan.objective`): the
+     positions were found at the objective they are imaged with; nothing applies;
+  2. no usable `scan` record, or it records no objective: not known where the positions
+     were found;
+  3. no usable `objective-shift` record: the shift between the scan's objective and the
+     route's was not measured on this plate;
+  4. its `origin` is not the scan's objective or its `target` not the route's: measured
+     between two other objectives;
+  5. its `shift_xy_um` is `None`: not measured, with its `problem`;
+  6. otherwise `offset_um` is `shift_xy_um`, added to every stop's `x_um` and `y_um`,
+     with a line naming the shift, the two objectives and the wells it came from.
+
+  The route's record is not changed; the list's positions are. `NisExportResult.offset_um:
+  tuple[float, float] | None = None`, left out of the written result when `None` (an
+  older smc reads it, FM-107). The profile's `[objectives]` is not read here (no stand
+  is needed: `nis-export` runs offline).
+- **D11. Frames.** `save_frames` (default true): the frames centred on each wall, and the
+  second objective's, under `objective-shift/<token>/origin/` and `.../target/`, named as
+  `plate-walls` names them (`found_name`), the path checked before anything moves
+  (`check_frame_paths`, FM-24). No label is in a path.
+- **D12. A STOP** ends the run `stopped` where it is (no checkpoint: a run is a few
+  frames); the next run measures afresh. In the recipe, the step ends `stopped` and *Try
+  again* runs it from its action; `lay-out` is not reached.
+
+### 34.3 Interface
+
+```python
+# smc/plugins/slots/objective_shift.py (slot "objective-shift")
+class ShiftEdge(SlotValue):
+    side: WallSide
+    first: Literal["origin", "target"]  # the objective that walked and centred
+    origin: WallFrame | None  # None: not found under the origin
+    target: WallFrame | None
+    moved_um: float | None  # between the two frames' readbacks; None unless both
+    problem: str | None
+```
+
+```python
+class ShiftWell(SlotValue):
+    well: str
+    edges: tuple[ShiftEdge, ...]  # in the order taken
+    origin_centre_xy_um: tuple[float, float] | None
+    target_centre_xy_um: tuple[float, float] | None
+    radius_um: float | None
+    rms_um: float | None
+    shift_xy_um: tuple[float, float] | None  # target centre - origin centre
+    problem: str | None  # None when shift_xy_um is set
+```
+
+```python
+class ObjectiveShiftResult(PluginResult):
+    origin: str
+    target: str
+    wells: tuple[ShiftWell, ...]
+    shift_xy_um: tuple[float, float] | None  # the plate's; None: problem says why
+    spread_um: float | None  # None with fewer than two wells measured
+    max_spread_um: float = Field(gt=0.0)
+    problem: str | None
+    profile_xy_um: tuple[float, float] | None  # the profile's, compared only (D8)
+    calibration_origin: str  # the document as typed, or "the run document"
+    calibration_target: str
+    frames: int = Field(ge=0)
+    folder: str | None  # objective-shift/<token>, None when frames are not saved
+    elapsed_s: float = Field(ge=0.0)
+```
+
+```python
+# smc/plugins/objective_shift/plugin.py
+class ObjectiveShiftParams(PluginParams):
+    origin: str  # the objective the positions are found with (the map's)
+    target: str  # the objective they are imaged with (the scan's)
+    wells: tuple[str, ...] = Field(min_length=1, max_length=MAX_WELLS)
+    sides: tuple[WallSide, WallSide] = DEFAULT_SIDES  # not opposite
+    calibrations: tuple[Path, ...] = Field((), max_length=2)
+    confirm_turns: bool = False
+    search_um: float = Field(DEFAULT_SEARCH_UM, gt=0.0, le=MAX_XY_OFFSET_UM)
+    max_spread_um: float = Field(DEFAULT_MAX_SPREAD_UM, gt=0.0, le=100.0)
+    settle_ms: float = Field(0.0, ge=0.0, le=10_000.0)
+    save_frames: bool = True
+```
+
+`ObjectiveShiftPlugin`: `name = provides = "objective-shift"`, `requires = (XYStage,
+Camera, ObjectiveTurret)`, `reads = ("plate",)`, `reads_optional =
+("camera-calibration",)`.
+
+```python
+# smc/plugins/objective_shift/algorithm.py (pure)
+MAX_WELLS: Final = 4
+DEFAULT_SIDES: Final[tuple[WallSide, WallSide]] = ("+Y", "-X")
+DEFAULT_SEARCH_UM: Final = 300.0
+DEFAULT_MAX_SPREAD_UM: Final = 5.0
+PROFILE_BOUND_UM: Final = 10.0
+RMS_PIXELS: Final = 3.0
+MAX_ITERATIONS: Final = 50
+Z_RETURN_UM: Final = 5.0
+
+
+@dataclass(frozen=True, slots=True)
+class TwoCentres:
+    origin_xy_um: tuple[float, float]
+    target_xy_um: tuple[float, float]
+    radius_um: float
+    rms_um: float
+
+
+def fit_two_centres(
+    origin_points_um: npt.NDArray[np.float64],
+    target_points_um: npt.NDArray[np.float64],
+    *,
+    start_xy_um: tuple[float, float],
+    start_radius_um: float,
+) -> TwoCentres: ...  # ValueError: too few points, no convergence
+
+
+def edge_order(
+    wells: Sequence[str],
+    sides: tuple[WallSide, WallSide],
+    first: Literal["origin", "target"],
+) -> tuple[tuple[str, WallSide, Literal["origin", "target"]], ...]: ...
+
+
+def plate_shift(
+    shifts: Sequence[tuple[float, float]], max_spread_um: float
+) -> tuple[tuple[float, float] | None, float | None]: ...
+```
+
+```python
+# smc/plugins/plate_walls/loop.py: measure_side is today's _measure_side, made public
+def wall_here(
+    xy: XYStage,
+    camera: Camera,
+    ctx: RunContext,
+    walk: WallWalk,
+    well: str,
+    centre_xy_um: tuple[float, float],
+    side: WallSide,
+    save_errors: list[str],
+) -> tuple[WallFrame, npt.NDArray[np.float64]] | str: ...  # str: why no wall here
+```
+
+```python
+# smc/plugins/objective_offsets/turns.py (new; objective-offsets' _turn, its texts named by stage)
+def turn_checked(
+    stage: str,
+    turret: ObjectiveTurret,
+    z_stage: ZStage | None,
+    target: str,
+    ctx: RunContext,
+) -> float | None: ...
+
+
+def warn_turret_left(stage: str, ctx: RunContext, turret: ObjectiveTurret) -> None: ...
+```
+
+```python
+# smc/plugins/nis_export/plugin.py
+def offset_for(
+    route: RouteResult, scan: ScanResult | None, shift: ObjectiveShiftResult | None
+) -> tuple[tuple[float, float] | None, str]: ...
+```
+
+`NisExportResult` gains `offset_um: tuple[float, float] | None = None` (D10).
+`RecipeFacts` gains `map_calibration_document: Path | None = None`,
+`scan_calibration_document: Path | None = None` and `measure_objective_shift: bool =
+True`; `RecipeSection` gains `measure_objective_shift: bool = True`. `plate_to_nis.py`
+gains `SHIFT_WELLS: Final = 2`, `SKIP_SHIFT: Final[str]`, `_shift_pairs`,
+`_shift_not_measured` and `_shift_closed`.
+
+### 34.4 Tests
+
+- `tests/unit/test_objective_shift_algorithm.py`: `fit_two_centres` on points drawn on
+  two circles of one radius, a known shift with both components non-zero (FM-203) and
+  arcs of two widths, recovers the shift within 0.01 µm and the radius from a start 300
+  µm off; the projection's bias that D3 avoids, shown on the same points; refusals (too
+  few points, a single arc); `plate_shift` (agree, disagree, one); `edge_order`
+  alternates and ends at the target with an even count.
+- `tests/test_objective_shift_demo.py` (`demo-sample`, the camera turned -0.93°, the
+  plate 1.2°, shifts on both objectives so that the expected one is written out as the
+  difference, FM-124): within 2 µm for a shift inside half the 40x field and for one
+  beyond it (the walk); the turns counted (one per edge) and the target in place at the
+  end; the profile's value compared (D8); an edge lost at the target (a camera double
+  with no wall) and two wells that disagree (a double that shifts one well) end `done`
+  with `shift_xy_um` `None` and the problem; Z that does not come back fails before the
+  next move; a stop mid-run leaves the turret and the stage where they are.
+- `tests/unit/test_nis_export_offset.py`: `offset_for`'s six rules; the written list's
+  positions moved by `offset_um` exactly (`format.decode`), the route record unchanged; a
+  record without `offset_um` loads.
+- `tests/unit/test_recipe_plate_to_nis.py`, `tests/test_recipe_demo.py`: version 6's keys,
+  the step's pairs (with and without the map's document), the skip, `_turns`; the recipe
+  to the NIS file on `demo-sample` with a shift, the list moved by the measured shift; a
+  STOP in `shift` and *Try again*.
+- The registries: a case in `tests/test_tool_contracts_demo.py` (both stands), a
+  round-trip case in `tests/unit/test_preset_from_document.py`, `TOOL_TITLES`.
+
+### 34.5 Failure modes
+
+FM-14, FM-24, FM-50 (the documents' paths, as `scan-plan`'s `calibration`), FM-74,
+FM-88, FM-98, FM-104, FM-107, FM-124, FM-125, FM-131, FM-142, FM-167, FM-188, FM-189,
+FM-195, FM-203, FM-207, FM-223, FM-236. A new entry: a position read off a curved
+edge by projection, from frames of two widths (D3).
+
+### 34.6 Not verified (the stand's check, Ti2-E)
+
+- What a wall's edge looks like at the 40x on a wet well, at the Z a turn leaves (the
+  meniscus's shadow and a dim inside beside the wall, §17.9, were seen at the 4x and the
+  10x only): whether `find_wall` finds it at all. The frames are saved for that visit.
+- That the two wells' shifts agree within 5 µm, and a cell chosen on a 10x frame lands
+  within 20 µm of its 40x field's centre (#924's last criterion).
+- That Z comes back within 5 µm over four turns, and the time of a turn there.
+
+### 34.7 What this does not do
+
+- No shift in the bench's 40x scan by smc (`scan-plan` at the 40x keeps the profile's
+  offsets, §18); in the recipe after #946 the 40x fields reach the stand only through the
+  list. No Z or autofocus offset (m5 §30.12 D56). Nothing writes the profile.
