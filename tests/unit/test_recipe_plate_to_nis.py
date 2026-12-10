@@ -44,6 +44,7 @@ from smc.recipes.plate_to_nis import (
     NO_RECIPE_OBJECTIVES,
     NO_WELLS,
     SKIP_CALIBRATE_MAP,
+    SKIP_SHIFT,
     asked_well,
 )
 from smc.run import RECIPE_TEXT_CHARS, RunDocument, StageRecord, StageStatus
@@ -56,6 +57,10 @@ LABELS = (FOUR_X, TEN_X, FORTY_X, "4-", "5-", "6-")
 T0 = datetime(2026, 12, 4, 9, 0, tzinfo=timezone.utc)
 #: The prefix the strip puts before an ask (m5 §28.3's outcomes).
 STRIP = "Run the recipe: "
+#: The first ask's clause for the shift step's turns (m3 §34 D9).
+SHIFT_TURNS = (
+    f", turning between {TEN_X} and {FORTY_X} to measure the shift between them"
+)
 
 
 def _facts(**overrides: Any) -> RecipeFacts:
@@ -130,7 +135,7 @@ def _step(key: str) -> Any:
     return next(step for step in PLATE_TO_NIS.steps if step.key == key)
 
 
-#: Version 5's sixteen keys, in order (m5 §28.12 D31; #846's plan, "Decided here").
+#: Version 6's seventeen keys, in order (m5 §28.12 D31; m3 §34 D9).
 KEYS = [
     "stand",
     "plate-on",
@@ -144,6 +149,7 @@ KEYS = [
     "scan-objective",
     "focus-scan",
     "calibrate-scan",
+    "shift",
     "lay-out",
     "scan",
     "results",
@@ -151,12 +157,13 @@ KEYS = [
 ]
 
 
-def test_version_five_has_sixteen_steps_in_order() -> None:
+def test_version_six_has_seventeen_steps_in_order() -> None:
     # Session 7's chain, with the focus map after the registration (m5 §28.8); version 3 asks
     # for a well the 40x scan could not anchor (m5 §28.9 D16); version 4 locks at the head of
     # the map's own step, so that a restart of it locks again (m5 §28.10 D20); version 5
-    # registers at the rule's objective and maps at the map objective (m5 §28.12 D31).
-    assert (PLATE_TO_NIS.name, PLATE_TO_NIS.version) == ("plate-to-nis", 5)
+    # registers at the rule's objective and maps at the map objective (m5 §28.12 D31);
+    # version 6 measures the shift between the map and the scan objectives (m3 §34 D9).
+    assert (PLATE_TO_NIS.name, PLATE_TO_NIS.version) == ("plate-to-nis", 6)
     assert PLATE_TO_NIS.title == "From the plate to the NIS list"
     # A dry-run scan writes no frame, so no map is kept (D14).
     assert PLATE_TO_NIS.dry_run_ends_after == "map"
@@ -175,6 +182,7 @@ def test_version_five_has_sixteen_steps_in_order() -> None:
         ("scan-objective", f"{FORTY_X} in place"),
         ("focus-scan", f"The focus at {FORTY_X}"),
         ("calibrate-scan", f"The camera at {FORTY_X}"),
+        ("shift", f"The shift between {TEN_X} and {FORTY_X}"),
         ("lay-out", "The fields"),
         ("scan", "The scan, the cells counted as it goes"),
         ("results", "The density, the route and the report"),
@@ -199,6 +207,7 @@ def test_version_five_has_sixteen_steps_in_order() -> None:
         ("Turn",),
         ("GoTo", "Ask"),
         ("camera-calibration",),
+        ("objective-shift", "GoTo"),
         ("scan-plan",),
         ("scan",),
         ("density", "route", "report"),
@@ -227,7 +236,7 @@ def test_version_five_has_sixteen_steps_in_order() -> None:
     assert runs["lay-out"].pairs(facts) == ("wells=B2,B3", f"objective={FORTY_X}")
     assert [type(a) for a in _step("stand").actions] == [Connect]
     assert [type(a) for a in _step("focus-scan").actions] == [GoTo, Ask]
-    assert len(PLATE_TO_NIS.steps) == 16
+    assert len(PLATE_TO_NIS.steps) == 17
 
 
 def test_on_a_stand_registered_at_the_map_the_titles_are_version_fours() -> None:
@@ -239,14 +248,17 @@ def test_on_a_stand_registered_at_the_map_the_titles_are_version_fours() -> None
     assert titles["map"] == f"The focus map at {TEN_X}"
 
 
-def test_only_calibrate_map_has_a_skip() -> None:
+def test_only_calibrate_map_and_the_shift_have_a_skip() -> None:
     skipping = [
         (step.key, action.plugin)
         for step in PLATE_TO_NIS.steps
         for action in step.actions
         if isinstance(action, Run) and action.skip_when is not None
     ]
-    assert skipping == [("calibrate-map", "camera-calibration")]
+    assert skipping == [
+        ("calibrate-map", "camera-calibration"),
+        ("shift", "objective-shift"),
+    ]
 
 
 def test_calibrate_map_is_skipped_when_register_is_the_map() -> None:
@@ -281,6 +293,96 @@ def test_calibrate_map_runs_and_closes_on_the_maps_document_when_they_differ() -
     )
     # The scan objective's problem is not the map's.
     assert step.closed(replace(lower, scan_calibration_problem="other")) is None
+
+
+MAP_DOC = Path("calibrations") / "position-2.json"
+SCAN_DOC = Path("calibrations") / "position-3.json"
+
+
+def test_version_6_measures_the_shift_after_calibrate_scan_and_before_lay_out() -> None:
+    # m3 §34 D9: both objectives' calibrations are known by then, and the fields are laid
+    # out (and the list written) after it.
+    keys = [step.key for step in PLATE_TO_NIS.steps]
+    assert keys.index("calibrate-scan") + 1 == keys.index("shift")
+    assert keys.index("shift") + 1 == keys.index("lay-out")
+    step = _step("shift")
+    run, back = step.actions
+    assert isinstance(run, Run)
+    assert run.plugin == "objective-shift"
+    # The record goes into the run document, where nis-export reads it.
+    assert run.into == "run-doc"
+    # The plugin leaves the stage at its last wall frame (D2): the step drives back to the
+    # first well clicked, where the operator focused and the scan starts.
+    assert isinstance(back, GoTo)
+    assert step.title(_facts()) == f"The shift between {TEN_X} and {FORTY_X}"
+
+
+def test_the_shift_pairs_give_both_documents_unless_the_plate_is_registered_at_the_map() -> (
+    None
+):
+    run = _step("shift").actions[0]
+    assert isinstance(run, Run)
+    documents = {
+        "map_calibration_document": MAP_DOC,
+        "scan_calibration_document": SCAN_DOC,
+    }
+    head = (f"origin={TEN_X}", f"target={FORTY_X}")
+    # Registered at the map: its calibration is the run document's own (D9).
+    at_map = _facts(wells=("B2", "B3", "C4"), **documents)
+    assert run.pairs(at_map) == (
+        *head,
+        'wells=["B2", "B3"]',
+        "confirm_turns=true",
+        f"calibrations={json.dumps([str(SCAN_DOC)])}",
+    )
+    # Registered lower: the map objective's position document comes first.
+    lower = _facts(register_objective=FOUR_X, wells=("B2",), **documents)
+    assert run.pairs(lower) == (
+        *head,
+        'wells=["B2"]',
+        "confirm_turns=true",
+        f"calibrations={json.dumps([str(MAP_DOC), str(SCAN_DOC)])}",
+    )
+    # A document whose position is unknown refuses the run, with the problem when known.
+    assert run.pairs(_facts(scan_calibration_document=None)) == (
+        f"the turret position of {FORTY_X} is not known, so its calibration document "
+        "cannot be named: an expert checks the turret's labels"
+    )
+    assert (
+        run.pairs(_facts(scan_calibration_problem="no scan document"))
+        == "no scan document"
+    )
+    assert run.pairs(
+        _facts(register_objective=FOUR_X, scan_calibration_document=SCAN_DOC)
+    ) == (
+        f"the turret position of {TEN_X} is not known, so its calibration document "
+        "cannot be named: an expert checks the turret's labels"
+    )
+    assert run.pairs(_facts(scan_objective=None, **documents)) == NO_RECIPE_OBJECTIVES
+    assert run.pairs(_facts(wells=(), **documents)) == NO_WELLS
+
+
+def test_the_shift_is_skipped_when_the_profile_says_so_and_the_step_closes_without_a_record() -> (
+    None
+):
+    step = _step("shift")
+    run = step.actions[0]
+    assert isinstance(run, Run)
+    assert run.skip_when is not None
+    skipped = _facts(measure_objective_shift=False)
+    assert SKIP_SHIFT == (
+        "the profile's [recipe] measure_objective_shift is false, so the list is not "
+        "corrected for the shift between {map} and {scan}"
+    )
+    assert run.skip_when(skipped) == SKIP_SHIFT.format(map=TEN_X, scan=FORTY_X)
+    assert step.closed(skipped) is None
+    # Measured: the step runs, and is closed only by a usable record.
+    assert run.skip_when(_facts()) is None
+    assert step.closed(_facts()) is not None
+    measured = _document(_record("objective-shift", result={}))
+    assert step.closed(_facts(document=measured)) is None
+    failed = _document(_record("objective-shift", status=StageStatus.failed))
+    assert step.closed(_facts(document=failed)) is not None
 
 
 def test_map_turns_back_to_the_map_objective_first() -> None:
@@ -836,14 +938,15 @@ def test_the_asks_fit_under_200_characters_with_the_ti2_labels() -> None:
 
     assert asks == {
         "plate-on": ASK_PLATE_ON.format(
-            turns=f"turns to {TEN_X} and later to {FORTY_X}"
+            turns=f"turns to {TEN_X} and later to {FORTY_X}{SHIFT_TURNS}"
         ),
         "focus-map": ASK_FOCUS_MAP.format(well="B12", map=TEN_X),
         "focus-scan": ASK_FOCUS_SCAN.format(well="B12", scan=FORTY_X),
     }
     assert asks["plate-on"] == (
         "Choose the plate, put it on the stage with A1 at the back left and click the "
-        f"wells to scan; the recipe then turns to {TEN_X} and later to {FORTY_X}."
+        f"wells to scan; the recipe then turns to {TEN_X} and later to {FORTY_X}"
+        f"{SHIFT_TURNS}."
     )
     # m5 §28.8.2 D12 with m5 §30 D7's words: the lock at the 10x, the 40x's focus in one
     # well, and the tool's one button ends Live itself, so no ask tells the operator to.
@@ -857,7 +960,11 @@ def test_the_asks_fit_under_200_characters_with_the_ti2_labels() -> None:
     )
     for text in asks.values():
         assert "\n" not in text
-        assert len(STRIP + text) < 200, (len(STRIP + text), text)
+        # The first ask names every turn (FM-14), so at the Ti2-E's labels it is longer
+        # than one line under the button (D31's words, m3 §34 D9's clause); the others
+        # are one line.
+        bound = RECIPE_TEXT_CHARS if text is asks["plate-on"] else 200
+        assert len(STRIP + text) < bound, (len(STRIP + text), text)
         # The bench has no button of that name any more (m5 §30 D7).
         assert "Run the recipe" not in text
         assert "end Live" not in text
@@ -873,16 +980,35 @@ def test_the_first_ask_names_every_turn() -> None:
         "Choose the plate, put it on the stage with A1 at the back left and click the "
         "wells to scan; the recipe then "
     )
-    assert ask.text(_facts()) == f"{head}turns to {TEN_X} and later to {FORTY_X}."
+    assert (
+        ask.text(_facts())
+        == f"{head}turns to {TEN_X} and later to {FORTY_X}{SHIFT_TURNS}."
+    )
     lower = ask.text(_facts(register_objective=FOUR_X))
     assert lower == (
         f"{head}turns to {TEN_X}, to {FOUR_X} to register the plate, back to {TEN_X} "
-        f"and later to {FORTY_X}."
+        f"and later to {FORTY_X}{SHIFT_TURNS}."
     )
     # One line; with the Ti2-E's labels it is longer than the other asks (D31's words).
     assert "\n" not in lower
-    assert len(STRIP + lower) == 256
+    assert len(STRIP + lower) == 353
     assert len(STRIP + lower) <= RECIPE_TEXT_CHARS
+
+
+def test_the_first_ask_names_the_turns_between_the_map_and_the_scan_objectives() -> (
+    None
+):
+    # m3 §34 D9, FM-14: the shift step turns over the loaded plate, so the operator's first
+    # answer confirms those turns too; a profile that skips the step does not name them.
+    ask = _step("plate-on").actions[0]
+    assert isinstance(ask, Ask)
+    named = ask.text(_facts())
+    assert named.endswith(
+        f", turning between {TEN_X} and {FORTY_X} to measure the shift between them."
+    )
+    skipped = ask.text(_facts(measure_objective_shift=False))
+    assert "shift" not in skipped
+    assert skipped.endswith(f"turns to {TEN_X} and later to {FORTY_X}.")
 
 
 def test_the_recipe_modules_import_no_ui_and_no_backend() -> None:
@@ -894,6 +1020,7 @@ def test_the_recipe_modules_import_no_ui_and_no_backend() -> None:
         "datetime",
         "json",
         "math",
+        "pathlib",
         "typing",
         "pydantic",
         "smc.plugins.slots",

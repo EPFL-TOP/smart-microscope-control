@@ -67,6 +67,7 @@ from smc.recipes.plate_to_nis import (
     ASK_FOCUS_LEFT_OUT,
     ASK_PLATE_ON,
     PLATE_TO_NIS,
+    SKIP_SHIFT,
 )
 from smc.run import (
     RECIPE_TEXT_CHARS,
@@ -87,7 +88,9 @@ from smc.ui.guide import (
     RECIPE_DRY_RUN_END,
     SCAN_HALTED,
     KeptMap,
+    calibration_file,
     tool_title,
+    turret_position,
 )
 
 WAIT_S = 10.0
@@ -2581,6 +2584,70 @@ def test_the_map_problem_reads_the_map_objective(
     )
     assert page.join(WAIT_S)
     assert _probed(page).map_calibration_problem is None
+
+
+def _shift_only() -> Recipe:
+    """The stand, then ``PLATE_TO_NIS``'s ``shift`` Run alone, closed by the step's own check."""
+    shift = next(step for step in PLATE_TO_NIS.steps if step.key == "shift")
+    return Recipe(
+        name="test-shift",
+        version=1,
+        title="The shift alone",
+        steps=(
+            RECIPE.steps[0],
+            Step("shift", shift.title, (shift.actions[0],), shift.closed),
+        ),
+    )
+
+
+def test_the_facts_carry_the_profiles_measure_objective_shift_and_the_two_documents(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+) -> None:
+    # m3 §34 D9: the session reads the profile's [recipe] measure_objective_shift into the
+    # facts, and names each objective's calibration document by its turret position.
+    page = make_page(profile=_three_roles())
+    facts = _probed(page)
+    assert facts.measure_objective_shift is True
+    labels = page.session.turret_reading()[1]
+    ten = turret_position(labels, TEN)
+    forty = turret_position(labels, FORTY)
+    assert ten is not None
+    assert forty is not None
+    assert facts.map_calibration_document == (
+        page.calibrations_folder / calibration_file(ten)
+    )
+    assert facts.scan_calibration_document == (
+        page.calibrations_folder / calibration_file(forty)
+    )
+
+
+def test_the_profiles_measure_objective_shift_false_ends_the_step_not_needed(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+) -> None:
+    # m3 §34 D9's explicit skip, from the profile to the facts to the step: done, nothing
+    # run, no record written.
+    base = _three_roles()
+    skipping = base.model_copy(
+        update={
+            "recipe": base.recipe.model_copy(update={"measure_objective_shift": False})
+        }
+    )
+    page = make_page(profile=skipping)
+    assert page.session._recipe_facts(page._hooks).measure_objective_shift is False
+    assert _click(page, _shift_only()).startswith("Run the recipe: done in ")
+    [ended] = [
+        e
+        for e in _events(run_doc)
+        if e.action == "objective-shift" and e.kind == "ended"
+    ]
+    assert (ended.how, ended.text) == (
+        "done",
+        f"{tool_title('objective-shift')}: not needed: "
+        + SKIP_SHIFT.format(map=TEN, scan=FORTY),
+    )
+    assert "objective-shift" not in RunDocument.load(run_doc).stages
 
 
 # --- the first ask names every turn the recipe makes (FM-14, the adversarial review of #846) --

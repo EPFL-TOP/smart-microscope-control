@@ -1802,6 +1802,11 @@ class RecipeSection(_Section):
     register_objective: str | None = None
     map_objective: str | None = None
     scan_objective: str | None = None
+    #: Whether the recipe measures the plate's shift between the map and the scan objectives
+    #: (``objective-shift``, m3 §34 D9); ``false`` skips the step, and the list then says it
+    #: is not corrected for the shift. The explicit skip of a stand where the walls cannot
+    #: be imaged at the scan objective.
+    measure_objective_shift: bool = True
 
     @property
     def map_label(self) -> str | None:

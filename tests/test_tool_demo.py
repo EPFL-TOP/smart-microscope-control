@@ -497,7 +497,8 @@ def test_the_tool_walks_the_recipe_with_four_presses_and_a_link_to_the_nis_list(
     assert page.connected
     assert view.button.label == LABEL_PLATE_ON
     assert view.lead.object == ASK_PLATE_ON.format(
-        turns=f"turns to {TEN} and later to {FORTY}"
+        turns=f"turns to {TEN} and later to {FORTY}, turning between {TEN} and "
+        f"{FORTY} to measure the shift between them"
     )
     # No well is chosen: the press says so and runs nothing.
     assert view.button.disabled
@@ -584,7 +585,8 @@ def test_the_tool_walks_the_recipe_with_four_presses_and_a_link_to_the_nis_list(
     assert view.state is not None
     assert (view.state.screen, view.state.ask) == ("plate", "plate-on")
     assert view.lead.object == ASK_PLATE_ON.format(
-        turns=f"turns to {TEN} and later to {FORTY}"
+        turns=f"turns to {TEN} and later to {FORTY}, turning between {TEN} and "
+        f"{FORTY} to measure the shift between them"
     )
     assert view.wells_line.object == "No well chosen yet."
     # The last plate's list is not served for this one, and its map is not this plate's.
@@ -767,7 +769,8 @@ def test_two_plates_in_a_row_through_the_tool_each_have_their_own_run_document_a
         assert view.message.object == ""
         # The question is on the screen after one press, with the turns it names (FM-14).
         assert view.lead.object == ASK_PLATE_ON.format(
-            turns=f"turns to {TEN} and later to {FORTY}"
+            turns=f"turns to {TEN} and later to {FORTY}, turning between {TEN} and "
+            f"{FORTY} to measure the shift between them"
         )
         _plate_to_done(view)
         plates.append(page.run_doc)

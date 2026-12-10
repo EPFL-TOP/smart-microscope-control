@@ -5700,7 +5700,28 @@ class StandSession:
             map_calibration_problem=self._objective_calibration_problem(
                 map_label, labels
             ),
+            map_calibration_document=self._objective_document(map_label, labels),
+            scan_calibration_document=self._objective_document(
+                section.scan_objective, labels
+            ),
+            measure_objective_shift=section.measure_objective_shift,
         )
+
+    def _objective_document(
+        self, objective: str | None, labels: Sequence[str]
+    ) -> Path | None:
+        """``objective``'s own calibration document, ``calibrations/position-<n>.json`` of its turret position; ``None`` when not known (m3 §34 D9).
+
+        The path as the page has it, never resolved (FM-24, FM-50): ``objective-shift`` reads
+        it as the tool reads a path it is given. Whether it is usable is
+        ``_objective_calibration_problem``'s to say.
+        """
+        if objective is None:
+            return None
+        position = turret_position(labels, objective)
+        if position is None:
+            return None
+        return self.calibrations_folder / calibration_file(position)
 
     def _register_choice(
         self,

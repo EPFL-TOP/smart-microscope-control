@@ -127,18 +127,25 @@ def test_engage_is_an_action_and_the_new_facts_default_to_unknown() -> None:
     assert action_name(Engage()) == "engage"
     assert Engage in get_args(Action)
     names = [f.name for f in fields(RecipeFacts)]
-    # m5 §28.12.3: version 5's two facts with defaults follow them.
-    assert names[-4:] == [
+    # m5 §28.12.3: version 5's two facts with defaults follow them; m3 §34 D9: version 6's
+    # three after those.
+    assert names[-7:] == [
         "autofocus_locked",
         "focus_map_problem",
         "register_why",
         "map_calibration_problem",
+        "map_calibration_document",
+        "scan_calibration_document",
+        "measure_objective_shift",
     ]
     defaults = {f.name: f.default for f in fields(RecipeFacts)}
     assert defaults["autofocus_locked"] is False
     assert defaults["focus_map_problem"] is None
     assert defaults["register_why"] == ""
     assert defaults["map_calibration_problem"] is None
+    assert defaults["map_calibration_document"] is None
+    assert defaults["scan_calibration_document"] is None
+    assert defaults["measure_objective_shift"] is True
     # The map objective is a required fact, beside the two others.
     assert names.index("map_objective") < names.index("register_objective")
 

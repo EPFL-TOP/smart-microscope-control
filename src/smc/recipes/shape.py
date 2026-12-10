@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Literal, TypeAlias
 
 from smc.plugins.slots.plate import PlateOrientation
@@ -101,6 +102,14 @@ class RecipeFacts:
     #: Why the map objective's own calibration document is not usable, ``None`` when it is,
     #: as ``scan_calibration_problem`` for the scan objective (m5 §28.12 D32).
     map_calibration_problem: str | None = None
+    #: The map and the scan objectives' own calibration documents
+    #: (``calibrations/position-<n>.json`` of the label's turret position), as the session
+    #: has them and never resolved (FM-24, FM-50); ``None`` when the position is not known.
+    #: ``objective-shift`` is given them (m3 §34 D9).
+    map_calibration_document: Path | None = None
+    scan_calibration_document: Path | None = None
+    #: The profile's ``[recipe] measure_objective_shift``: ``False`` skips the ``shift`` step.
+    measure_objective_shift: bool = True
 
     def unusable(self, slot: str) -> str | None:
         """Why ``slot`` of the document cannot be read on this stand now, with the fix; ``None``: usable."""

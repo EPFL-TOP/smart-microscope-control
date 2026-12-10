@@ -19,6 +19,7 @@ its own calibration would place its fields wrong), register at ``Objective-2``.
 from __future__ import annotations
 
 import importlib.util
+import math
 import re
 import sys
 from collections.abc import Callable, Iterator
@@ -45,11 +46,13 @@ from smc.plugins import load, parse_params, run_plugin
 from smc.plugins.cell_focus.focus_map import FocusMap, MapPoint
 from smc.plugins.kept import kept_path, stand_data_root
 from smc.plugins.nis_export.format import decode
+from smc.plugins.objective_shift import plugin as shift_plugin
 from smc.plugins.scan import plugin as scan_plugin
 from smc.plugins.slots import (
     FocusAnchor,
     FocusMapUse,
     NisExportResult,
+    ObjectiveShiftResult,
     PlateResult,
     RouteResult,
     ScanPlanResult,
@@ -91,7 +94,9 @@ def _asks(map_objective: str, scan_objective: str) -> dict[str, str]:
     """What the recipe's three asks say, for a stand whose recipe turns to these two objectives."""
     return {
         "plate-on": ASK_PLATE_ON.format(
-            turns=f"turns to {map_objective} and later to {scan_objective}"
+            turns=f"turns to {map_objective} and later to {scan_objective}, "
+            f"turning between {map_objective} and {scan_objective} to measure the "
+            "shift between them"
         ),
         "focus-map": ASK_FOCUS_MAP.format(well="B2", map=map_objective),
         "focus-scan": ASK_FOCUS_SCAN.format(well="B2", scan=scan_objective),
@@ -162,7 +167,7 @@ SAMPLE_WALK = Walk.of(DEMO_SAMPLE, ("A1", "H12", "A9"))
 #: The first ask when the plate is registered at the lower objective: every turn named (D31).
 PLATE_ON_LOWER = ASK_PLATE_ON.format(
     turns=f"turns to {TEN}, to {LOWER} to register the plate, back to {TEN} and later "
-    f"to {FORTY}"
+    f"to {FORTY}, turning between {TEN} and {FORTY} to measure the shift between them"
 )
 
 
@@ -400,13 +405,13 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
     ten_position = turret_position(labels, ten)
     assert ten_position is not None
     assert not (page.calibrations_folder / calibration_file(ten_position)).exists()
-    # The sixteen steps, each ended done once; the three answers are the operator's actions.
+    # The seventeen steps, each ended done once; the three answers are the operator's actions.
     timeline = doc.recipe
     assert timeline is not None
-    assert (timeline.recipe, timeline.version) == ("plate-to-nis", 5)
+    assert (timeline.recipe, timeline.version) == ("plate-to-nis", 6)
     summary = timeline_summary(timeline)
     assert [step.step for step in summary.steps] == [s.key for s in PLATE_TO_NIS.steps]
-    assert len(summary.steps) == 16
+    assert len(summary.steps) == 17
     assert all(step.ends == ("done",) for step in summary.steps), summary.steps
     assert summary.operator_actions == 3
     assert summary.total_minutes is not None
@@ -474,11 +479,11 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
         f"xy{place:03d}_{stop.name}" for place, stop in enumerate(stops, start=1)
     ]
     assert {stop.well for stop in stops} == {"B2", "B3"}
-    # What the hardware session reports: the sixteen steps and the three actions.
+    # What the hardware session reports: the seventeen steps and the three actions.
     script = _recipe_times()
     assert script.main([str(page.run_doc)]) == 0
     printed = capsys.readouterr().out.splitlines()
-    assert printed[0] == "recipe plate-to-nis v5"
+    assert printed[0] == "recipe plate-to-nis v6"
     rows = [line for line in printed[2:-2] if not line.startswith(" ")]
     assert [line.split()[0] for line in rows] == [s.key for s in PLATE_TO_NIS.steps]
     assert " min, asks answered: 3 (" in printed[-2]
@@ -629,14 +634,15 @@ def test_a_missing_kept_calibration_stops_at_calibrate_scan_and_the_next_click_r
     walls_attempt = RunDocument.load(page.run_doc).stages["plate-walls"].attempt
 
     # Put back, the next click resumes at that step: no ask, no registration again. The wells
-    # emptied after it stop the recipe at the fields, which is all this test needs.
+    # emptied after it stop the recipe at the next step, the shift's (m3 §34 D9), which is
+    # all this test needs.
     retry_on_permission_error(lambda: aside.rename(kept))
     page.select_text("")
     outcome = _click(page)
 
     assert outcome == (
-        "Run the recipe stopped at The fields: Field layout: click the wells to scan on "
-        "the map"
+        f"Run the recipe stopped at The shift between {TEN} and {FORTY}: Objective shift: "
+        "click the wells to scan on the map"
     )
     events = _events(page)
     calibrated = [e for e in events if e.step == "calibrate-scan" and e.action is None]
@@ -1190,3 +1196,124 @@ def test_a_map_restart_with_the_lower_objective_in_place_turns_back_first(
     # A turn, not "already in place": the layer's line, the condenser following.
     assert second[0][2].startswith(f"objective set: objective {TEN!r}"), second[0][2]
     assert page.focus_map_path.is_file()
+
+
+# --- the shift between the map and the scan objectives (m3 §34, #924) -----------------------
+
+TEN_SHIFT_UM = (5.0, -2.5)
+FORTY_SHIFT_UM = (21.0, -42.5)
+#: The 40x's shift from the 10x, written out: (21.0 - 5.0, -42.5 + 2.5).
+EXPECTED_SHIFT_UM = (16.0, -40.0)
+
+
+def _shifted_profile(folder: Path) -> Path:
+    """A copy of ``demo-sample`` whose 10x and 40x image the plate shifted (``[sample] objective_shift_um``)."""
+    text = DEMO_SAMPLE.read_text(encoding="utf-8")
+    line = next(
+        line for line in text.splitlines() if line.startswith("# objective_shift_um")
+    )
+    shifted = text.replace(
+        line,
+        f'objective_shift_um = {{ "{TEN}" = [{TEN_SHIFT_UM[0]}, {TEN_SHIFT_UM[1]}], '
+        f'"{FORTY}" = [{FORTY_SHIFT_UM[0]}, {FORTY_SHIFT_UM[1]}] }}',
+    )
+    path = folder / "demo-sample-shifted.toml"
+    path.write_text(shifted, encoding="utf-8")
+    loaded = Profile.load(path)
+    assert loaded.sample is not None
+    assert loaded.sample.objective_shift_um == {
+        TEN: TEN_SHIFT_UM,
+        FORTY: FORTY_SHIFT_UM,
+    }
+    return path
+
+
+def test_the_recipe_measures_the_shift_and_the_list_of_a_forty_scan_is_not_moved_by_it(
+    make_page: Callable[..., PlatePage], tmp_path: Path
+) -> None:
+    # m3 §34 D9, D10: the step measures the plate's shift between the 10x and the 40x on B2
+    # and B3, and keeps it in the run document. The positions of version 6's list are found
+    # by the 40x scan, the objective they are imaged at, so nis-export applies nothing and
+    # says so (D10's first rule); the list moves by the shift once the positions are found
+    # at the 10x (#946), which tests/unit/test_nis_export_offset.py proves on the file.
+    page = make_page(profile=_shifted_profile(tmp_path))
+    _to_the_focus_at_the_forty(page)
+
+    outcome = _click(page)
+
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    doc = RunDocument.load(page.run_doc)
+    record = doc.stages["objective-shift"]
+    assert record.status is StageStatus.done, record.error
+    assert record.params["origin"] == TEN
+    assert record.params["target"] == FORTY
+    assert record.params["wells"] == ["B2", "B3"]
+    shift = ObjectiveShiftResult.model_validate(record.result)
+    assert shift.problem is None, shift.problem
+    assert shift.shift_xy_um is not None
+    assert math.dist(shift.shift_xy_um, EXPECTED_SHIFT_UM) < 2.0, shift.shift_xy_um
+    assert [well.well for well in shift.wells] == ["B2", "B3"]
+    # The scan objective in place at the end, and the scan started in the first well clicked
+    # (the step's GoTo), where the operator focused.
+    gone = _ended_text(page, "shift", "goto-well")
+    assert len(gone) == 1
+    exported = NisExportResult.model_validate(doc.stages["nis-export"].result)
+    assert exported.offset_um is None
+    assert (
+        f"the positions were found at {FORTY}, the objective they are imaged at: no "
+        "shift between objectives applies"
+    ) in exported.assumed
+    routed = RouteResult.model_validate(doc.stages["route"].result)
+    points: Any = decode((page.run_doc.parent / exported.file).read_bytes())
+    stops = sorted(routed.positions, key=lambda stop: stop.order)
+    assert len(points) == len(stops)
+    for point, stop in zip(points, stops, strict=True):
+        assert point.x_um == pytest.approx(stop.x_um)
+        assert point.y_um == pytest.approx(stop.y_um)
+
+
+def test_a_stop_in_the_shift_step_is_measured_again_by_the_next_click_and_lay_out_is_not_reached(
+    make_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m3 §34 D12: a STOP ends the run where it is, with no checkpoint; the step ends stopped,
+    # the fields are not laid out, and the next click after Resume measures afresh (a new
+    # attempt) and the recipe goes on to the list.
+    real = shift_plugin.wall_here
+    pressed: dict[str, PlatePage] = {}
+
+    def stop_at_the_first_frame_here(*args: Any, **kwargs: Any) -> Any:
+        page = pressed.pop("page", None)
+        if page is not None:
+            page.stop()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(shift_plugin, "wall_here", stop_at_the_first_frame_here)
+    page = make_page()
+    _to_the_focus_at_the_forty(page)
+    pressed["page"] = page
+
+    outcome = _click(page)
+
+    title = f"The shift between {TEN} and {FORTY}"
+    assert outcome.startswith(f"Run the recipe stopped at {title}: "), outcome
+    assert "page" not in pressed  # the STOP was pressed, once
+    doc = RunDocument.load(page.run_doc)
+    stopped = doc.stages["objective-shift"]
+    assert stopped.status is StageStatus.stopped
+    assert "scan-plan" in doc.stages  # the map's, not the fields'
+    assert not any(e.step == "lay-out" for e in _events(page))
+
+    page.resume()
+    outcome = _click(page)
+
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    doc = RunDocument.load(page.run_doc)
+    measured = doc.stages["objective-shift"]
+    assert measured.status is StageStatus.done
+    assert measured.attempt != stopped.attempt
+    runs = [
+        e.how
+        for e in _events(page)
+        if e.step == "shift" and e.action == "objective-shift" and e.kind == "ended"
+    ]
+    assert runs == ["stopped", "done"]

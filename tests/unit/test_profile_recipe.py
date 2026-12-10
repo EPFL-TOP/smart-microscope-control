@@ -45,6 +45,18 @@ def test_recipe_objectives_load(tmp_path: Path) -> None:
     assert loaded.map_objective == TEN_X
     assert loaded.map_label == TEN_X
     assert loaded.scan_objective == FORTY_X
+    # m3 §34 D9: the shift between the map and the scan objectives is measured unless the
+    # profile says otherwise.
+    assert loaded.measure_objective_shift is True
+
+
+def test_measure_objective_shift_false_loads(tmp_path: Path) -> None:
+    body = (
+        f'[recipe]\nmap_objective = "{TEN_X}"\nscan_objective = "{FORTY_X}"\n'
+        "measure_objective_shift = false\n"
+    )
+    loaded = Profile.load(_write(tmp_path / "p.toml", body)).recipe
+    assert loaded.measure_objective_shift is False
 
 
 def test_a_profile_before_version_five_maps_at_its_register_objective(
