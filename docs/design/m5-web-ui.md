@@ -38,7 +38,9 @@
   `smc/ui/session.py`, what it holds and what the page keeps, the hooks a page lends a run, what a test
   may change) fixed by #780's plan (§29, 2026-12-04); the condenser on the page (the strip names it, a select and
   a button set it on the bench and on the tool's focus screen, the turn's confirmation names the position that
-  follows) fixed by #745's plan (§31, 2026-12-10).
+  follows) fixed by #745's plan (§31, 2026-12-10); the tool started by a double-click on the stand's PC (the stand
+  file, `smc tool`, one `.bat` that a desktop shortcut points to, the page's identity route) fixed by #949's plan
+  (§32, 2026-12-10).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 to M3, this document is the contract between issues.
   Names, module paths and signatures below are fixed; an executor who needs to
@@ -13192,3 +13194,332 @@ follows the pick or never follows a reading.
 the seven positions: how long the turn takes, whether the strip reads the new label at the next tick or one tick later
 (m2 §14.10), and that the row and the maps lie in the stand PC's 1280 × 620 window with its fonts and the recipe's real
 question (`/ui-check` photographs the demo stands only).
+
+## 32. The operator's tool started by a double-click (#949)
+
+Fixed by #949's plan (design session, 2026-12-10). The owner asked on 2026-12-09 (translated): "We also need an
+executable file that launches the UI with a double-click." Today the tool is started by `smc ui -p <profile>
+--run-doc <file> --port 5006` typed in a console, or it runs as the NSSM service of `docs/ui/service.md`; the
+repository has no launcher. This section adds **one command (`smc tool`), one small file per PC (the stand file),
+one `.bat` that a desktop shortcut points to, and one read-only route of the server**. It changes no layer, no plugin,
+no recipe and no screen. **Merging this section decides it.**
+
+### 32.1 What is known (2026-12-10, planning #949)
+
+On `main` `05b791d`, in the worktree's `.venv` (Python 3.13, Panel 1.11.2, Tornado 6.6.2, Typer 0.28.0) on macOS,
+with a throwaway prototype outside the repository. **Nothing of Windows was measured** (no Windows here): what
+only a PC shows is under *Not verified*.
+
+- **The server answers 5.6 s after the process starts** (`smc ui -p demo`, a cold start, first `GET /` answered
+  after 5.6 s). The page is built after the imports of Panel and of the stand's modules, so the operator waits
+  several seconds with nothing on screen, and a second click comes before the first server is up. On a PC that
+  imports slower, longer.
+- **`GET /` is no identity**: the page's title is `Panel Application`, and a path no route names answers 404 (`GET
+  /smc-ui.json` today: `404: Not Found`, as `GET /run-files/x`). A second `smc ui` on a held port prints `port 5071
+  is in use; choose another with --port` and exits 2: the advice names an option the launcher does not have.
+- **A bind that fails after the port check** (two starts a moment apart) shows a thread traceback on stderr and then
+  `PageServerError: the plate page's server stopped on its own (is port 5071 taken?)`, 0.03 s after `serve` was
+  called (`plate_page.serve` on a held port). Nothing was opened: the stand is closed at start (§7).
+- **`cli.ui_command(ctx, None, "demo", <run document>, <port>, False)` can be called from another command's
+  body.** In the prototype an interrupt of the main thread ended it with a normal return (the `smc ui` that exits 0),
+  the port was free afterwards, and a route added through `extra_patterns` (`GET /smc-ui.json`, with the page
+  as `initialize` argument, as `RunFileHandler` has it) answered `{"app": "smc-ui", "stand": "demo", "version": ...}`
+  from the first moment the server answered. `Profile.load(name).microscope.name` is what `PlatePage.stand_name`
+  returns (§17.6): the stand's name does not depend on how the profile was spelt.
+- **A path in a TOML string**: `runs = "C:\smc\runs"` is `Unescaped '\' in a string (at line 2, column 13)`;
+  `'C:\smc\runs'` (single quotes, a literal string) reads as written (tomllib, Python 3.13).
+- **A QuickEdit selection freezes a Windows console's output until Esc** (the Ti2-E, `docs/hardware/nikon-ti2.md`;
+  FM-62, FM-148). The page's own lines (`connect: ...`, STOP's note) are written to the console of the process, on the
+  loop that also handles the click on STOP. As a service nobody clicks in that console; in a window an operator
+  opened, somebody will.
+
+### 32.2 Decisions
+
+- **D1. The file on the desktop is a shortcut to `scripts\windows\smc-tool.bat`, in the checkout.** The shortcut is
+  made in Explorer (*Send to, Desktop (create shortcut)*), so there is no second copy of the script to go stale
+  after a `git pull`. A `.bat` and not a `.ps1`: a double-click on a `.ps1` opens an editor and its execution policy
+  refuses a script by default. Not an installed entry point (`smc-tool.exe`): its working directory is whatever the shortcut says (by
+  default the `Scripts` folder), and the checkout's `profiles\` is on the profile search path only through the
+  working directory (`smc.hardware.profile.search_paths`), which `AppDirectory` fixes for the service
+  (`docs/ui/service.md`) and the `.bat` fixes here.
+  The `.bat` is ASCII, with CRLF line ends (`.gitattributes`), and holds no logic beyond finding Python and holding
+  the window: everything the operator reads is said by `smc tool`.
+- **D2. The command is `smc tool [--file PATH] [--no-browser]`.** It is `smc ui` with the PC's own arguments, never a
+  copy of it: the start path calls `ui_command` (32.1). `--file` names the stand file (D3); `--no-browser` starts or
+  finds the tool and opens nothing (a console started from a remote desktop, and the tests). The logic is in
+  `smc/launcher.py`, which imports no Panel (`smc` still starts without it).
+- **D3. What the PC's installation says is one small TOML file, the stand file.** Where: `--file`, else the
+  variable `SMC_STAND_FILE`, else `%PROGRAMDATA%\smc\stand.toml` on Windows (machine-wide, so that the service's
+  account, the expert's and the operator's read the same file: the reason `SMC_STAND_DATA` is machine-wide too) and
+  `~/.smc/stand.toml` elsewhere. What:
+
+  ```toml
+  profile = "nikon-ti2"   # what `smc ui -p` takes: a name on the search paths, or the path of a .toml
+  runs = 'C:\smc\runs'    # an absolute folder: the run document is <runs>\run.json, as the service's --run-doc
+  port = 5006             # optional, 5006
+  ```
+
+  `profile` and `runs` are required, an unknown key is refused by name (a misspelt `prot` is not silently the
+  default), `port` is 1 to 65535, `runs` is an absolute path once `~` is expanded (FM-78: a relative one is another
+  folder for every process) and **is read, not checked**: that the folder exists is checked by the start (D6), so
+  that another reader of the file (#950's default folder for a plate) needs no folder. The profiles and the stand's
+  kept measurements come from the machine environment as for a console: `SMC_PROFILES` and `SMC_STAND_DATA`, set
+  machine-wide with `setx ... /M` (the PC's setup, "The stand's kept measurements"); a profile that is a file is
+  named by its path. **The launcher never defaults the profile to `demo`**: a PC with no stand file says so.
+- **D4. The tool names itself: `GET /smc-ui.json`.** A route of `smc.ui.plate_page.serve` through `extra_patterns`,
+  beside `/run-files/`: `200`, `application/json`, `Cache-Control: no-store`, the body `{"app": "smc-ui", "stand":
+  <the profile's microscope name>, "version": <smc.__version__>}`, nothing else (no path, no account, no host: it
+  is read by whoever reaches the port, as the page is). The probe finds the tool by this body and by nothing on `/`:
+  a page of another program on the port, or a title that changes, is never taken for it, and the stand it names is
+  what is compared with the PC's.
+- **D5. A start looks before it starts.** The probe is one `GET /smc-ui.json` on `localhost:<port>`
+  (`http.client`, which never reads a proxy setting; 3 s) and has four answers. The action for each:
+
+  | The probe says | The launcher |
+  |---|---|
+  | **tool**, the stand is the PC's | opens its page (`http://localhost:<port>/`), says it was already running and which stand and version, exits 0. It starts nothing: this is the service's set-up, and the second double-click of the tool's own window. |
+  | **tool**, another stand | refuses (exit 2): the port serves another stand, and it names both. |
+  | **silent**: a program accepts the connection and does not answer (a server starting, a server whose loop is busy: a tick that takes 6 s has been measured to hold the loop 12 s, `serve`'s docstring) | waits up to 30 s for the answer, then acts on it as above; still silent, it refuses (exit 2) and says that the port is held by a program that does not answer, which can be the tool busy. |
+  | **other**: an HTTP answer that is not the tool's, or no HTTP | refuses (exit 2): another program holds the port; the sentence names `port` of the stand file. |
+  | **free**: the connection is refused | starts (D6). |
+
+  A second double-click while the first start is still importing is **free** at its probe and then meets the held port
+  at `ui_command`'s own check, or, in the one moment between that check and the bind, a server that dies with the
+  traceback of 32.1. Both ends are handled the same way: **a start that fails is followed by one more probe**, and when
+  the tool of this PC's stand answers now (waiting as for silent) the launcher opens its page and exits 0 instead of
+  the failure. The traceback of the second case can stand above that line: it is the tool's own, and the narrow case.
+- **D6. The start.** In this order: the stand file is read; `Profile.load(profile)`; the probe (D5); then, on the
+  start path only (a PC whose service runs needs no runs folder of its own), `runs` exists as a folder; the banner
+  (a few lines), printed **before** the imports of Panel so that the window is not blank for 6 s; QuickEdit off (D8); a thread that polls the probe every 0.25 s for 120 s and opens the page in the
+  browser at the first answer of **this PC's stand**, saying so, or, when no browser opens, saying the address (a
+  thread of its own, a daemon, told to stop when `ui_command` ends); then `ui_command(ctx, None, profile,
+  <runs>\run.json, port, False)`. The stand is **not** connected: the tool starts with it closed, and *Connect the
+  stand* on the page opens it (§7, §30). So a vendor's software that still holds the stand does not fail the start: it
+  fails the Connect, with the layer's words, on the page. The banner says to close it first; detecting its
+  processes would be a guess per stand and is not done.
+- **D7. Exit codes: 0, 1, 2 as every command, and 3 for "the tool this window started has ended".** `0`: the page
+  was opened for a tool that was already running (nothing left to read). `3`: `ui_command` returned (the operator's
+  Ctrl-C: the run stopped, the stand released); the last line says so. `1`: a failure (a start that did not work,
+  an unexpected exception: `_Reported`, so that a crash is never the exit code of a verdict, FM-82). `2`: a refusal
+  the operator or the installer can fix (D3, D5, the folder). The `.bat` holds its window on **every non-zero
+  code**, and `smc tool` itself never waits for a key: nothing in the Python process can hang a test or a script
+  on a console read.
+- **D8. A console the operator can click in must not freeze the page.** While the tool this window started runs,
+  `smc tool` clears `ENABLE_QUICK_EDIT_MODE` of the console's input mode (and sets `ENABLE_EXTENDED_FLAGS`, which
+  Windows requires for the clear to hold) and puts the mode back when the command ends, whatever ends it. It does
+  nothing without a console, off Windows, and when the call fails (`quick_edit_off` yields `False`, and the log
+  says so once). Selecting text in that window is then done with *Mark* in the window's menu, which does not freeze
+  the output; the failures are printed after the mode is back.
+- **D9. How the operator stops it, and what says the stand is released.** *Set-up 2* (no service): press **Ctrl+C**
+  in the window. The command stops a run that is going, stops the server, then releases the stand (`ui_command`,
+  §7.1), and `smc tool` then prints `The operator's tool has stopped and the stand is released.` and exits 3, and the
+  window stays until a key is pressed. Closing the window with its X ends the process at the system's own pace and
+  is **not** a stop: the banner and `docs/ui/service.md` say so; a handler of the console's close event is not built
+  here (*What this does not do*). *Set-up 1* (the service runs): there is nothing to stop; the window of the second
+  double-click closes by itself; the service is stopped with `nssm stop smc-ui`, and *Disconnect* on the page releases the
+  stand for NIS-Elements or ZEN in both set-ups. Closing the browser tab stops nothing and releases nothing.
+- **D10. A window that must stay, stays.** The `.bat` prints a first line before anything else is loaded; finds
+  Python at `<checkout>\.venv\Scripts\python.exe`, or at `SMC_PYTHON` when that variable is set (a PC with another
+  venv, and the Windows jobs of CI, whose Python is the runner's); and says in two lines, then holds the window,
+  when it finds none. It runs `smc tool` with the arguments it was given. On a non-zero code it holds the window
+  (`pause`) and ends with the same code.
+- **D11. What the launcher inherits and does not decide.** It serves `<runs>\run.json`, the document the service's
+  parameters name, so a restart or a second morning meets what #920 decides (the pointer to the newest plate), for
+  both set-ups at once: this section adds nothing to that question. The folder a plate is written to stays the run
+  document's folder; #950 starts from `runs`. The page, its screens and `/ui-check` are unchanged.
+
+### 32.3 Interface
+
+```python
+# smc/launcher.py (new: stdlib and pydantic; no Panel, no Micro-Manager)
+STAND_FILE_ENV: Final = "SMC_STAND_FILE"
+DEFAULT_PORT: Final = 5006
+RUN_DOCUMENT_NAME: Final = "run.json"
+IDENTITY_PATH: Final = "/smc-ui.json"  # plate_page.serve routes it, the probe reads it
+IDENTITY_APP: Final = "smc-ui"
+PROBE_TIMEOUT_S: Final = 3.0
+SILENT_WAIT_S: Final = 30.0
+OPEN_WAIT_S: Final = 120.0
+
+
+class StandFileError(Exception):
+    """What is wrong with the stand file, as one sentence; ``todo`` is what to do about it."""
+
+    todo: str
+
+
+class StandFile(BaseModel):  # frozen, extra="forbid"
+    profile: str
+    runs: Path
+    port: int = DEFAULT_PORT
+
+    @property
+    def run_document(self) -> Path: ...  # runs / RUN_DOCUMENT_NAME
+
+
+def stand_file_path(*, environ: Mapping[str, str], platform: str, home: Path) -> Path:
+    """D3's place: SMC_STAND_FILE, else PROGRAMDATA/smc/stand.toml when ``platform`` is "win32" and it is set, else home/.smc/stand.toml."""
+
+
+def read_stand_file(path: Path) -> StandFile:
+    """Raises StandFileError: a file that is not there, not UTF-8, not TOML (a Windows path in double quotes gets its hint), unknown keys, a bad value."""
+
+
+class ToolProbe(NamedTuple):
+    # "tool" needs a 200 whose JSON body has app == IDENTITY_APP and a str "stand"; any other answer is "other"
+    kind: Literal["free", "tool", "silent", "other"]
+    stand: str | None  # the identity's, when kind == "tool"
+    version: str | None
+    detail: str  # a few words for the refusal: the status, the exception's class
+
+
+def probe_tool(port: int, *, timeout_s: float = PROBE_TIMEOUT_S) -> ToolProbe: ...
+
+
+def wait_for_tool(
+    port: int,
+    *,
+    wait_s: float,
+    wait_while: Collection[str] = ("silent",),
+    interval_s: float = 0.25,
+    probe: Callable[[int], ToolProbe] | None = None,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], None] | None = None,
+) -> ToolProbe:
+    """Probe until the tool answers, the answer is a kind not in ``wait_while``, or ``wait_s`` has passed; the last probe.
+
+    D5's wait and the wait after a failed start are for ``silent`` only (nobody there, or another program, is an answer);
+    the thread that opens the page waits while ``free`` or ``silent``. The defaults are looked up at the call
+    (``probe_tool``, ``time.monotonic``, ``time.sleep``), so that a test can replace either the argument or the name.
+    """
+
+
+def tool_url(port: int) -> str: ...  # http://localhost:<port>/
+
+
+def open_page(url: str, *, opener: Callable[[str], bool] | None = None) -> bool:
+    """``(opener or webbrowser.open)(url)``, looked up at the call; False when no browser took it or it raised (the caller says the address instead)."""
+
+
+@contextlib.contextmanager
+def quick_edit_off(*, kernel32: Any | None = None) -> Iterator[bool]:
+    """D8. ``kernel32`` is a test's stand-in for ctypes.windll.kernel32."""
+```
+
+```python
+# smc/ui/plate_page.py
+class ToolIdentityHandler(RequestHandler):
+    """GET /smc-ui.json (D4): the body of 32.2 D4, and nothing else."""
+
+    def initialize(self, page: PlatePage) -> None: ...
+    def get(self) -> None: ...
+
+
+# serve(): extra_patterns=[(r"/run-files/(.*)", RunFileHandler, {"page": page}),
+#                          (re.escape(IDENTITY_PATH), ToolIdentityHandler, {"page": page})]
+```
+
+```python
+# smc/cli.py
+_EXIT_STOPPED = 3  # D7
+
+
+@app.command("tool")
+def tool_command(ctx: typer.Context, file: ..., no_browser: ...) -> None: ...
+```
+
+```bat
+@echo off
+rem The operator's tool on a double-click (m5 section 32, #949). ASCII only, CRLF line ends.
+setlocal
+title SMC - the operator's tool
+pushd "%~dp0..\.."
+set "PY=%CD%\.venv\Scripts\python.exe"
+if defined SMC_PYTHON set "PY=%SMC_PYTHON%"
+if not exist "%PY%" goto :no_python
+set "PYTHONUTF8=1"
+echo Starting the operator's tool. This takes a few seconds.
+"%PY%" -m smc.cli tool %*
+set "CODE=%ERRORLEVEL%"
+popd
+if "%CODE%"=="0" exit /b 0
+goto :hold
+
+:no_python
+echo.
+echo The operator's tool cannot start: there is no Python environment at
+echo %PY%
+echo Ask whoever installed smc on this PC (docs\hardware\microscope-pc-setup.md, section 1).
+set "CODE=1"
+popd
+
+:hold
+echo.
+pause
+exit /b %CODE%
+```
+
+The rules behind it, so that nobody "tidies" them: no `if ( ... )` block holds a variable that can hold a `)` (a path
+under `Program Files (x86)` ends the block early); `%ERRORLEVEL%` is read on the line after the command, outside
+any block; the file is ASCII with CRLF (a label with LF-only line ends is not found by `goto`); `exit /b` and not
+`exit`, which closes the window of a console it did not open. It was **not run** on Windows when this section was
+written: its first run is the Windows jobs of CI (32.4) and then the owner's double-click.
+
+### 32.4 Tests
+
+- `tests/unit/test_launcher.py` (new): the stand file (each place, valid, defaults, each refusal with its sentence
+  and `todo`, the Windows-path hint, an unknown key named), `probe_tool` against real listeners on a free port (the
+  tool's body, another program's HTTP, a listener that never answers, nothing listening), `wait_for_tool` with a fake
+  clock, `open_page`, `quick_edit_off` against a fake `kernel32` (the flags set and put back, a failed call, no
+  console).
+- `tests/unit/test_plate_page_identity.py` (new, Tornado's `AsyncHTTPTestCase` as `test_plate_page_run_files.py`):
+  the route answers the body of D4 for the page it was given, `no-store`, and `tests/unit/test_plate_page.py`'s pin of
+  `serve`'s `extra_patterns` gains it.
+- `tests/test_cli_tool.py` (new, the `smc.ui.plate_page` stand-in of `test_cli_ui.py`, a real listener for the probe):
+  every row of D5, the start's order (D6), each hop of the stand file to `ui_command`'s arguments with a value that
+  differs at every layer, the exit codes (D7), the failure that is followed by one more probe, the browser's opener
+  called once with the tool's URL and not at all with `--no-browser`.
+- `tests/test_tool_launcher_demo.py` (new, a subprocess on the `demo` stand, output to a file): a start answers its
+  identity on its port; a second start exits 0 at once, says it found the first, and the first is still the only
+  server; the stop (SIGINT; on Windows `taskkill`, which does not exercise the Ctrl-C path, and the test says so)
+  ends with the stopped line and exit 3 where SIGINT was delivered.
+- `tests/test_tool_bat.py` (new): the file is ASCII with CRLF everywhere; on Windows, run through `cmd /c` with
+  `SMC_PYTHON` and a stand file: a missing stand file ends non-zero with the sentence and the `pause`'s prompt
+  (the window stays); a `SMC_PYTHON` that does not exist, the same; the start and the second start of the demo
+  test run through the `.bat` there.
+
+### 32.5 Docs
+
+`docs/ui/service.md` (the double-click beside the service: the two set-ups, the stand file, how it stops, what
+the window says, the *Not verified* items), `docs/hardware/microscope-pc-setup.md` (the stand file and the step that
+puts the shortcut on the desktop, with the check), `docs/ui/tool.md` (one paragraph: how the tool is started),
+`.gitattributes` (`*.bat text eol=crlf`).
+
+### 32.6 Failure modes
+
+FM-62 and FM-148 (a blocked console on the loop that handles STOP: D8), FM-144 and FM-150 (the port: the probe
+reads the tool, not the bind, and `ui_command`'s own check stays), FM-186 (the venv's `python.exe` is a launcher
+with a child: the Ctrl-C of the window reaches the child, as `smc.exe`'s does; to be seen at a PC), FM-82 (a crash
+is not a verdict: exit 1, never 0 or 3), FM-04 (the tests' child output goes to a file), FM-160 (a child that
+inherited SIGINT as ignored: the test sets the default for itself), FM-307 (the banner is flushed: `_say`), FM-37
+and FM-20 (no wrapping, ASCII sentences), FM-24 and FM-78 (paths: a Windows path in TOML, a relative `runs`).
+New ones, named by their text and written by the build when the adversarial review confirms them: *a port taken
+by a program that is not ours, taken for ours*, and *a second start that fails on the first's port, reported as
+the failure it only seems*.
+
+### 32.7 What this does not do
+
+- It does not connect the stand, and it does not install, start or stop the service.
+- It does not stop on the console's close event: a handler would have to end a shutdown that takes 28 s in the worst
+  case inside the 5 s Windows allows (`docs/ui/service.md`), and cannot be seen on a runner. The X is documented as not
+  a stop; whether to build it is the owner's, after the first double-click at a PC.
+- It does not detect the vendor's software, choose a plate's folder (#950) or decide which plate a restart serves (#920).
+- It adds no screen and no widget; `/ui-check` has nothing to photograph for it.
+
+**Not verified (for the owner)**: at the Ti2-E's PC and the Observer 7's, from the desktop: the double-click opens the
+tool within the time the banner promises; the second double-click opens the same page and its window closes; the
+window's text and the order of the banner against the first lines of `smc ui`; the browser the PC calls its
+default opens the page; a click in the window and then STOP on the page while the page writes a line (D8: Windows
+Terminal and the console host differ); Ctrl+C in the window while a run goes, and the stand free afterwards for
+NIS-Elements or ZEN; closing the window with its X while the stand is connected (what is left held, and for how long);
+the `.bat` on a path with a space; the service and the launcher on one PC, in both orders.
