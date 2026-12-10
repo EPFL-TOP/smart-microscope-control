@@ -1,0 +1,35 @@
+name: re-run a starved nightly job
+
+# #974: on 2026-12-10 the macOS job of the nightly was cancelled with no runner taking it
+# (`runner_id` 0, no steps) and made the run `failure` while none of its tests had run.
+# After `CI` completes, this runs the nightly (or a dispatch) again once when every job
+# that did not succeed is of that kind (scripts/ci/rerun_starved.py, which reads the
+# same predicate as the nightly's report and as the Point). A job that ran and failed is
+# never run again: that would hide a flake (FM-318).
+#
+# `workflow_run` runs from the default branch, and the checkout is `main`: no code of a
+# pull request runs here. `actions: write` is what `gh run rerun` needs, and it is the
+# only write permission.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  rerun:
+    name: re-run the jobs no runner took
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: ${{ github.event.workflow_run.conclusion == 'failure' && (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch') }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run the nightly again when no runner took one of its jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python3 scripts/ci/rerun_starved.py
