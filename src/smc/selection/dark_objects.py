@@ -10,13 +10,21 @@ the glass carries dried droplets and the meniscus, which look like many small
 dark spots: ``tile_texture`` measures that roughness so that a field on it can be
 banned.
 
-Pure: arrays in, arrays out, no ``smc.data``, no stage, no I/O (ADR-0004,
-algorithms design §5). The thresholds were measured on the 10x scan of
+The detector (#930): ``detect_dark_objects`` turns one frame into its dark
+objects as the cells record's ``Cell``, so that the cells stage can write them
+(``detector=dark-objects``, #931) and ``low-mag-survey`` and ``route`` read the
+same objects. Its parameters are ``DarkObjectParams``, which ``low-mag-survey``'s
+parameters inherit.
+
+Pure: arrays in, arrays out, no ``smc.data``, no I/O (ADR-0004, algorithms
+design §5); a pixel is placed on the stage only through the scan's matrix
+(``smc.plugins.geometry``). The thresholds were measured on the 10x scan of
 2026-11-24 (``docs/algorithms/low-mag-survey.md``).
 """
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -24,14 +32,32 @@ from typing import Any
 
 import numpy as np
 import numpy.typing as npt
+from pydantic import BaseModel, ConfigDict, Field
 from skimage import filters, measure, morphology
 
+from smc.plugins.geometry import Matrix2, stage_of_pixel
+from smc.plugins.slots import Cell
+
 __all__ = [
+    "DETECTOR",
+    "OBJECT_LABEL",
+    "DarkObjectParams",
     "DarkObjects",
+    "contrast_and_objects",
+    "detect_dark_objects",
+    "detector_sha256",
     "find_dark_objects",
+    "pixel_scale_um",
     "relative_contrast",
     "tile_texture",
 ]
+
+#: The cells stage's ``detector`` value for this detector, and its result's ``model``.
+DETECTOR = "dark-objects"
+#: The one class of the detector: a dark object, of any size (the selector sorts them by size).
+OBJECT_LABEL = "dark-object"
+#: Raised when the detection changes in a way its parameters do not show.
+_IDENTITY_VERSION = 1
 
 #: The robust standard deviation of a normal sample is its median absolute deviation times this.
 _MAD_TO_SIGMA = 1.4826
@@ -44,6 +70,189 @@ _label: Callable[..., npt.NDArray[np.int_]] = measure.label
 _regions: Callable[..., dict[str, npt.NDArray[Any]]] = measure.regionprops_table
 _dilate: Callable[..., npt.NDArray[np.bool_]] = morphology.dilation
 _diamond: Callable[[int], npt.NDArray[np.uint8]] = morphology.diamond
+
+
+def _chosen(default: Any, description: str, **constraints: Any) -> Any:
+    """A parameter whose default was **chosen**, not measured: said in its description and its schema."""
+    return Field(
+        default,
+        description=f"Chosen, not measured: {description}",
+        json_schema_extra={"basis": "chosen"},
+        **constraints,
+    )
+
+
+class DarkObjectParams(BaseModel):
+    """The detection of steps 1-3 of ``docs/algorithms/low-mag-survey.md``: contrast, threshold, diameter at half depth.
+
+    Shared by the cells stage's ``dark-objects`` detector (#931) and
+    ``low-mag-survey``, whose parameters inherit these seven fields (its fallback
+    finds the objects with them, and on both of its paths they make the mask
+    that the tiles' texture leaves out). It is not a selector's model, but it
+    follows ``SelectorParams``' rules: an unknown key, a nan or an infinity is
+    refused, and the values never change after validation.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    background_sigma_um: float = _chosen(
+        34.0,
+        "the blur that estimates a frame's background (30 px at 10x): well above a "
+        "cell (~10 um), well below the vignetting's slope (hundreds of um).",
+        gt=0.0,
+        le=500.0,
+    )
+    smooth_sigma_um: float = _chosen(
+        1.7,
+        "the blur against the shot noise (1.5 px at 10x): small next to a cell.",
+        gt=0.0,
+        le=20.0,
+    )
+    k_noise: float = _chosen(
+        5.0,
+        "how many noise levels (the frame's robust spread) dark an object's pixel is.",
+        gt=0.0,
+    )
+    min_contrast: float = _chosen(
+        0.06,
+        "how much darker than its background an object's darkest point is; "
+        "checked only through the per-field match with the 40x counts.",
+        gt=0.0,
+        lt=1.0,
+    )
+    extent_fraction: float = _chosen(
+        0.5,
+        "an object's pixels are at least this fraction of min_contrast dark, so "
+        "its extent reaches past its darkest core.",
+        gt=0.0,
+        le=1.0,
+    )
+    diameter_depth_fraction: float = _chosen(
+        0.5,
+        "the diameter is that of the pixels at least this fraction of the object's "
+        "own darkest contrast (0.5: the width at half depth).",
+        gt=0.0,
+        lt=1.0,
+    )
+    min_area_um2: float = _chosen(
+        15.0, "the smallest object, in um2 (12 px at 10x): below is noise.", gt=0.0
+    )
+
+
+def pixel_scale_um(matrix: Matrix2) -> float:
+    """The side of a pixel in um, ``sqrt(|det|)`` of the matrix that placed it on the stage.
+
+    Raises:
+        ValueError: The scale is not finite and positive.
+    """
+    (a, b), (c, d) = matrix
+    determinant = a * d - b * c
+    if not (math.isfinite(determinant) and determinant != 0.0):
+        raise ValueError(
+            f"the scan's camera matrix {matrix!r} cannot place a pixel on the stage "
+            f"(its determinant is {determinant!r}): run camera-calibration again"
+        )
+    return math.sqrt(abs(determinant))
+
+
+def contrast_and_objects(
+    image: npt.NDArray[Any], *, scale_um_per_px: float, params: DarkObjectParams
+) -> tuple[npt.NDArray[np.float32], DarkObjects, npt.NDArray[np.bool_]]:
+    """A frame's relative contrast, its dark objects and their mask, with the parameters turned into pixels.
+
+    The one place the detection runs, so that the detector and ``low-mag-survey``
+    find the same objects in a frame and the tiles' mask is theirs.
+    """
+    contrast = relative_contrast(
+        image, background_sigma_px=params.background_sigma_um / scale_um_per_px
+    )
+    found, mask = find_dark_objects(
+        contrast,
+        smooth_sigma_px=params.smooth_sigma_um / scale_um_per_px,
+        k_noise=params.k_noise,
+        min_contrast=params.min_contrast,
+        min_area_px=max(1, math.ceil(params.min_area_um2 / scale_um_per_px**2)),
+        extent_fraction=params.extent_fraction,
+        diameter_depth_fraction=params.diameter_depth_fraction,
+    )
+    return contrast, found, mask
+
+
+def detector_sha256(params: DarkObjectParams) -> str:
+    """The identity of the detection run with ``params``: what the cells stage records as ``model_sha256``.
+
+    The detector has no weights, so its identity is that of its name, its
+    version and its parameters; ``low-mag-survey`` compares it with its own to
+    say when a record was found with other detection parameters.
+    """
+    text = f"{DETECTOR}/{_IDENTITY_VERSION}:{params.model_dump_json()}"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def detect_dark_objects(
+    image: npt.NDArray[Any],
+    *,
+    well: str,
+    frame_index: int,
+    frame_x_um: float,
+    frame_y_um: float,
+    matrix_um_per_px: Matrix2,
+    params: DarkObjectParams,
+) -> list[Cell]:
+    """The dark objects of one frame, as cells on the stage, in label order.
+
+    How an object fits ``Cell`` with no change to the record: ``x_um``,
+    ``y_um`` are its centroid placed on the stage through the scan's matrix;
+    ``box_px`` the square whose side is its diameter at half depth, centred on
+    the centroid (so the box's centre is the centroid, as ``merge_across_fields``
+    and the report read it, and ``(box_px[3] - box_px[1]) * pixel_scale_um``
+    gives the diameter back); ``score`` its depth ``-min_contrast`` clipped to
+    [0, 1] (the contrast is ``image / background - 1`` with a background of at
+    least 1, so a non-negative frame gives a depth in (min_contrast, 1]);
+    ``label`` ``OBJECT_LABEL``, the one class; ``frame`` ``frame_index``, the
+    frame's position in ``ScanResult.frames``.
+
+    One frame only: the caller merges the sightings of overlapping frames and
+    skips a frame whose autofocus was ``unlocked`` (FM-154).
+
+    Raises:
+        ValueError: The frame is not two-dimensional, or the matrix cannot
+            place a pixel on the stage.
+    """
+    scale = pixel_scale_um(matrix_um_per_px)
+    if np.ndim(image) != 2:
+        raise ValueError(f"a frame is two-dimensional, got shape {np.shape(image)}")
+    shape = (int(image.shape[0]), int(image.shape[1]))
+    _, found, _ = contrast_and_objects(image, scale_um_per_px=scale, params=params)
+    cells: list[Cell] = []
+    for row, col, diameter, darkest in zip(
+        found.row_px.tolist(),
+        found.col_px.tolist(),
+        found.diameter_px.tolist(),
+        found.min_contrast.tolist(),
+        strict=True,
+    ):
+        x, y = stage_of_pixel(
+            frame_x_um,
+            frame_y_um,
+            col,
+            row,
+            matrix=matrix_um_per_px,
+            image_shape_px=shape,
+        )
+        half = diameter / 2.0
+        cells.append(
+            Cell(
+                well=well,
+                x_um=x,
+                y_um=y,
+                label=OBJECT_LABEL,
+                score=min(1.0, max(0.0, -darkest)),
+                frame=frame_index,
+                box_px=(row - half, col - half, row + half, col + half),
+            )
+        )
+    return cells
 
 
 def _blur(

@@ -10,6 +10,7 @@ checks (FM-124).
 from __future__ import annotations
 
 import dataclasses
+import logging
 import math
 from collections.abc import Sequence
 from pathlib import Path
@@ -23,11 +24,19 @@ import pytest
 
 from select_fields_seed import CENTRES, matrix_of, seed_run
 from smc.data import load_scan
+from smc.plugins.cells.algorithm import merge_across_fields
 from smc.plugins.geometry import Matrix2, pixel_of_stage, stage_of_pixel
 from smc.plugins.route.algorithm import _inverse_of
 from smc.plugins.route.plugin import RouteParams, selector_params_of
-from smc.plugins.slots import ScanFrame
+from smc.plugins.slots import Cell, ScanFrame
 from smc.selection import SelectionError, SelectionInput, check_choices, low_mag_survey
+from smc.selection.dark_objects import (
+    DETECTOR,
+    OBJECT_LABEL,
+    DarkObjectParams,
+    detect_dark_objects,
+    detector_sha256,
+)
 from smc.selection.low_mag_survey import (
     Candidate,
     LowMagSurvey,
@@ -36,6 +45,7 @@ from smc.selection.low_mag_survey import (
     _held,
     _inner_size_px,
     _merged,
+    _recorded_objects,
     candidates_of,
     frame_scale_um_per_px,
     rank_candidates,
@@ -1180,6 +1190,7 @@ def test_measures_carry_their_units_and_are_finite(tmp_path: Path) -> None:
         "coverage",
         "wall_distance_um",
         "recentred_um",
+        "objects_from_cells_record",
     }
     for choice in chosen:
         assert set(choice.measures) == expected
@@ -1191,3 +1202,287 @@ def test_the_same_input_gives_the_same_choices(tmp_path: Path) -> None:
     data, chosen = _seeded_selection(tmp_path)
     again = list(LowMagSurvey().select(data, LowMagSurveyParams()))
     assert again == chosen
+
+
+# --- the objects from a dark-objects cells record (#930) ---------------------------
+
+_LOGGER = "smc.selection.low_mag_survey"
+
+
+def _with_record(
+    data: SelectionInput,
+    cells: Sequence[Cell] | None,
+    *,
+    model: str = DETECTOR,
+    sha256: str | None = None,
+) -> SelectionInput:
+    """``data`` with its scan's cells record replaced, as the cells stage of #931 will write it.
+
+    ``cells=None`` is a scan with no record at all.
+    """
+    scan = data.scan
+    if cells is None:
+        scan = dataclasses.replace(
+            scan, cells=None, cells_result=None, cells_absent="no cells record"
+        )
+    else:
+        assert scan.cells_result is not None
+        result = scan.cells_result.model_copy(
+            update={
+                "model": model,
+                "model_sha256": sha256
+                if sha256 is not None
+                else detector_sha256(DarkObjectParams()),
+                "classes": (OBJECT_LABEL,),
+            }
+        )
+        scan = dataclasses.replace(
+            scan, cells=tuple(cells), cells_result=result, cells_absent=None
+        )
+    return dataclasses.replace(data, scan=scan)
+
+
+def _detected(
+    data: SelectionInput, params: DarkObjectParams | None = None
+) -> list[Cell]:
+    """The record #931 writes: the detector on every frame in the scan's order, merged at 5 um."""
+    scan = data.scan
+    found: list[Cell] = []
+    for index, frame in enumerate(scan.result.frames):
+        found.extend(
+            detect_dark_objects(
+                scan.image(frame),
+                well=frame.well,
+                frame_index=index,
+                frame_x_um=frame.x_um,
+                frame_y_um=frame.y_um,
+                matrix_um_per_px=scan.matrix_um_per_px,
+                params=params or DarkObjectParams(),
+            )
+        )
+    merged, _ = merge_across_fields(
+        found, image_shape_px=scan.image_shape_px, radius_um=5.0
+    )
+    return list(merged)
+
+
+def _frame_centres(tmp_path: Path) -> list[tuple[float, float]]:
+    """Where ``_seed``'s four frames of A1 stand: a disc at a frame's centre is in that frame only."""
+    frames = load_scan(_seed(tmp_path / "plan", [])).frames("A1")
+    return [(f.x_um, f.y_um) for f in frames]
+
+
+def _alone_in_their_frames(tmp_path: Path) -> list[tuple[float, float, float]]:
+    """Discs of 13 um near each frame's centre, none of them in two frames."""
+    offsets = [(-40.0, 25.0), (35.0, -30.0), (0.0, 0.0)]
+    return [
+        (x + dx, y + dy, 13.0)
+        for x, y in _frame_centres(tmp_path)
+        for dx, dy in offsets
+    ]
+
+
+def _record_cell(
+    data: SelectionInput, frame: int, x_um: float, y_um: float, score: float = 0.2
+) -> Cell:
+    side_px = 13.0 / PIXEL_UM
+    return Cell(
+        well="A1",
+        x_um=x_um,
+        y_um=y_um,
+        label=OBJECT_LABEL,
+        score=score,
+        frame=frame,
+        box_px=(100.0, 100.0, 100.0 + side_px, 100.0 + side_px),
+    )
+
+
+def test_a_dark_objects_record_gives_the_survey_its_objects(tmp_path: Path) -> None:
+    data = _input(_seed(tmp_path, _alone_in_their_frames(tmp_path)))
+    record = _detected(data)
+    assert len(record) == 12
+    params = LowMagSurveyParams()
+    survey = survey_well(_with_record(data, record), "A1", params)
+    assert survey.x_um.tolist() == [c.x_um for c in record]
+    assert survey.y_um.tolist() == [c.y_um for c in record]
+    assert survey.diameter_um.tolist() == [
+        (c.box_px[3] - c.box_px[1]) * PIXEL_UM for c in record
+    ]
+    assert survey.min_contrast.tolist() == [-c.score for c in record]
+    fallback = survey_well(_with_record(data, None), "A1", params)
+    np.testing.assert_array_equal(survey.tile_x_um, fallback.tile_x_um)
+    np.testing.assert_array_equal(survey.tile_y_um, fallback.tile_y_um)
+    np.testing.assert_array_equal(survey.tile_texture, fallback.tile_texture)
+    # The detector and the fallback find the same objects where no frame overlaps.
+    np.testing.assert_allclose(survey.x_um, fallback.x_um, atol=1e-9)
+    np.testing.assert_allclose(survey.diameter_um, fallback.diameter_um, atol=1e-9)
+
+
+def test_a_dark_objects_record_is_not_merged_again(tmp_path: Path) -> None:
+    data = _input(_seed(tmp_path, []))
+    a = _record_cell(data, 0, A1[0], A1[1])
+    b = _record_cell(data, 1, A1[0] + 3.0, A1[1])
+    survey = survey_well(_with_record(data, [a, b]), "A1", LowMagSurveyParams())
+    assert _near(survey, *A1, within_um=5.0) == 2
+    # The same two sightings, merged as the fallback merges a frame's: one object.
+    sightings = np.array(
+        [[a.x_um, a.y_um, 13.0, -0.2, 0.0, 1.0], [b.x_um, b.y_um, 13.0, -0.2, 1.0, 2.0]]
+    )
+    assert len(_merged(sightings, 5.0)) == 1
+
+
+def test_a_record_cell_of_an_unlocked_frame_is_not_read(tmp_path: Path) -> None:
+    frames = load_scan(_seed(tmp_path / "plan", [])).frames("A1")
+    lost = frames[0]
+    path = _seed(tmp_path, [], focus_of={("A1", lost.index): "unlocked"})
+    data = _input(path)
+    position = {f: k for k, f in enumerate(data.scan.result.frames)}
+    assert len(position) == len(data.scan.result.frames)
+    unlocked = data.scan.frames("A1")[0]
+    assert unlocked.focus == "unlocked"
+    kept = data.scan.frames("A1")[1]
+    cells = [
+        _record_cell(data, position[unlocked], unlocked.x_um, unlocked.y_um),
+        _record_cell(data, position[kept], kept.x_um, kept.y_um),
+    ]
+    survey = survey_well(_with_record(data, cells), "A1", LowMagSurveyParams())
+    assert _near(survey, unlocked.x_um, unlocked.y_um, within_um=5.0) == 0
+    assert _near(survey, kept.x_um, kept.y_um, within_um=5.0) == 1
+
+
+def test_a_record_cell_outside_the_well_is_not_counted(tmp_path: Path) -> None:
+    data = _input(_seed(tmp_path, []))
+    outside = (A1[0] + 3300.0, A1[1])
+    cells = [
+        _record_cell(data, 0, *outside),
+        _record_cell(data, 0, A1[0] + 10.0, A1[1]),
+    ]
+    survey = survey_well(_with_record(data, cells), "A1", LowMagSurveyParams())
+    assert _near(survey, *outside, within_um=5.0) == 0
+    assert len(survey.x_um) == 1
+
+
+def test_a_record_cell_of_another_well_is_not_read_even_where_it_would_fit(
+    tmp_path: Path,
+) -> None:
+    data = _input(_seed(tmp_path, []))
+    beyond = len(data.scan.result.frames)
+    own = _record_cell(data, 0, A1[0] + 10.0, A1[1])
+    # Another well's cells, placed inside A1 so that only their well leaves them out:
+    # one on a frame A1's scan has, one on a frame it has not (no SelectionError for A1).
+    other = own.model_copy(update={"well": "B2", "x_um": A1[0] - 10.0})
+    other_beyond = own.model_copy(update={"well": "B2", "frame": beyond})
+    record = _with_record(data, [own, other, other_beyond])
+    survey = survey_well(record, "A1", LowMagSurveyParams())
+    assert survey.x_um.tolist() == [own.x_um]
+
+
+def test_a_recorded_object_keeps_its_frame(tmp_path: Path) -> None:
+    data = _input(_seed(tmp_path, _alone_in_their_frames(tmp_path)))
+    record = _detected(data)
+    assert len({c.frame for c in record}) > 1
+    rows = _recorded_objects(_with_record(data, record), "A1", PIXEL_UM)
+    assert rows[:, 4].tolist() == [float(c.frame) for c in record]
+
+
+def test_a_record_naming_a_frame_the_scan_does_not_have_is_a_selection_error(
+    tmp_path: Path,
+) -> None:
+    data = _input(_seed(tmp_path, []))
+    beyond = len(data.scan.result.frames)
+    record = _with_record(data, [_record_cell(data, beyond, *A1)])
+    with pytest.raises(SelectionError, match="run cells again"):
+        survey_well(record, "A1", LowMagSurveyParams())
+
+
+def test_a_record_of_another_detector_is_not_read_and_the_frames_are(
+    tmp_path: Path,
+) -> None:
+    data = _input(_seed(tmp_path, _alone_in_their_frames(tmp_path)))
+    nowhere = (A1[0] + 1500.0, A1[1] + 1500.0)
+    other = _with_record(data, [_record_cell(data, 0, *nowhere)], model="m.pth")
+    params = LowMagSurveyParams()
+    survey = survey_well(other, "A1", params)
+    fallback = survey_well(_with_record(data, None), "A1", params)
+    for name in ("x_um", "y_um", "diameter_um", "min_contrast", "tile_texture"):
+        np.testing.assert_array_equal(getattr(survey, name), getattr(fallback, name))
+    assert _near(survey, *nowhere, within_um=5.0) == 0
+
+
+@pytest.mark.parametrize("placement", ["greedy", "lattice"])
+def test_the_record_and_the_frames_give_the_same_choices_on_a_painted_scan(
+    tmp_path: Path, placement: Literal["greedy", "lattice"]
+) -> None:
+    data = _input(_seed(tmp_path, _alone_in_their_frames(tmp_path)), fields_per_well=8)
+    # The whole field counts and no tile is rough: on this small scan the touching
+    # lattice keeps no field whose cells are 13.5 um inside its edges, and the
+    # painted discs make their own tiles read as rough.
+    params = LowMagSurveyParams(
+        placement=placement, count_margin_um=0.0, max_texture=None
+    )
+    from_record = LowMagSurvey().select(_with_record(data, _detected(data)), params)
+    from_frames = LowMagSurvey().select(_with_record(data, None), params)
+    assert sum(c.score for c in from_record) >= 4
+    np.testing.assert_allclose(
+        [(c.x_um, c.y_um, c.score) for c in from_record],
+        [(c.x_um, c.y_um, c.score) for c in from_frames],
+        rtol=0.0,
+        atol=1e-9,
+    )
+    assert {c.measures["objects_from_cells_record"] for c in from_record} == {1.0}
+    assert {c.measures["objects_from_cells_record"] for c in from_frames} == {0.0}
+
+
+def test_every_choice_says_whether_its_objects_came_from_the_record(
+    tmp_path: Path,
+) -> None:
+    data, chosen = _seeded_selection(tmp_path)
+    assert chosen
+    assert all(c.measures["objects_from_cells_record"] == 0.0 for c in chosen)
+    recorded = LowMagSurvey().select(
+        _with_record(data, _detected(data)), LowMagSurveyParams()
+    )
+    assert recorded
+    assert all(c.measures["objects_from_cells_record"] == 1.0 for c in recorded)
+
+
+def test_the_fallback_is_logged_with_its_reason(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    data = _input(_seed(tmp_path, []), fields_per_well=2)
+    params = LowMagSurveyParams(min_cells=0)
+    cases = [
+        (_with_record(data, None), "has no cells record"),
+        (data, "made by 'm.pth'"),
+    ]
+    for case, reason in cases:
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger=_LOGGER):
+            LowMagSurvey().select(case, params)
+        messages = [r.getMessage() for r in caplog.records if r.name == _LOGGER]
+        assert len(messages) == 1
+        assert "found the objects in the frames itself" in messages[0]
+        assert reason in messages[0]
+    caplog.clear()
+    same = _with_record(data, [], sha256=detector_sha256(params.detection))
+    with caplog.at_level(logging.WARNING, logger=_LOGGER):
+        LowMagSurvey().select(same, params)
+    assert not [r for r in caplog.records if r.name == _LOGGER]
+
+
+def test_a_record_made_with_other_detection_parameters_is_read_and_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    data = _input(_seed(tmp_path, []), fields_per_well=2)
+    cell = _record_cell(data, 0, A1[0] + 10.0, A1[1])
+    other = _with_record(
+        data, [cell], sha256=detector_sha256(DarkObjectParams(k_noise=4.0))
+    )
+    params = LowMagSurveyParams()
+    survey = survey_well(other, "A1", params)
+    assert survey.x_um.tolist() == [cell.x_um]
+    with caplog.at_level(logging.WARNING, logger=_LOGGER):
+        LowMagSurvey().select(other, params)
+    messages = [r.getMessage() for r in caplog.records if r.name == _LOGGER]
+    assert len(messages) == 1
+    assert "other detection parameters" in messages[0]

@@ -1,10 +1,10 @@
 # `low-mag-survey`: the 40x fields worth scanning, from the 10x scan
 
 A selector (#636). A whole well at 40x is about 1500 fields and a quarter of an hour; at 10x
-it is 109 fields and under a minute. This selector reads the fast 10x scan's **frames**
-and returns, per well, the 40x fields that are worth scanning: away from the
-rough band at the wall, away from bubbles and clumps, where the 10x scan looked, and
-where there are cells. The most cells come first.
+it is 109 fields and under a minute. This selector reads the fast 10x scan's **dark
+objects** and **frames** and returns, per well, the 40x fields that are worth scanning:
+away from the rough band at the wall, away from bubbles and clumps, where the 10x scan
+looked, and where there are cells. The most cells come first.
 
 ```sh
 smc run route --offline --run-doc <10x run.json> --param selector=low-mag-survey \
@@ -13,23 +13,66 @@ smc run route --offline --run-doc <10x run.json> --param selector=low-mag-survey
 smc dataset draw <10x run.json>
 ```
 
-## Why the frames, and not the cells
+Once #931 is merged, the cells stage writes the dark objects first, and `route` and the
+selector then read the same objects:
+
+```sh
+smc run cells --offline --run-doc <10x run.json> --param detector=dark-objects
+smc run route --offline --run-doc <10x run.json> --param selector=low-mag-survey ...
+```
+
+## Two halves: the detector and the selector
 
 The cell model was trained on 40x frames. On the 10x scan of 2026-11-24 it found 2 to
 10 single cells a well, where the 40x tilings of the same wells hold thousands. At 10x
 a cell is a **dark round blob of about 9 um** (its width at half its depth) with a
-bright phase halo, on a bright, vignetted, grainy background, and contrast finds it:
+bright phase halo, on a bright, vignetted, grainy background, and contrast finds it.
+That is the first half, **the detector** (#930):
+`smc.selection.dark_objects.detect_dark_objects`, one frame in, its dark objects out:
 
 1. the frame divided by a wide blur of itself (sigma 34 um, the blur taken on the frame
    extended by an odd reflection, so that the vignetted edges are not read as dark);
 2. smoothed (sigma 1.7 um), and thresholded at 5 times the frame's own robust noise and
    at least 6 % darker than the background;
-3. each object measured (its diameter at half its own depth), placed on the stage
-   through the scan's matrix, and counted once where the frames overlap (two sightings
-   from two frames within 5 um are one object).
+3. each object measured (its diameter at half its own depth) and placed on the stage
+   through the scan's matrix.
 
-`route`'s `labels` do not matter to this selector, and `data.cells` is not read; `route`
-still requires a `cells` stage in the run document (the 10x scans have one).
+Its seven parameters are `DarkObjectParams` (the table below marks them). It returns the
+cells record's own `Cell`, with no change to the record:
+
+| `Cell` field | What it holds for a dark object |
+| --- | --- |
+| `x_um`, `y_um` | the object's centroid on the stage |
+| `box_px` | the square whose side is the diameter at half depth, centred on the centroid: `(box_px[3] - box_px[1])` times the scan's pixel gives the diameter back |
+| `score` | the depth, `-min_contrast`, in [0, 1] (the contrast is `image / background - 1` with a background of at least 1 count) |
+| `label` | `dark-object`, the one class, of any size: the selector sorts the objects by size |
+| `frame` | the frame's position in the scan's frames |
+
+The round trip was measured through a cells file's JSON on 12 622 sightings of B2 of
+2026-12-09 and 30 964 of 2026-11-24: the diameter back within 2.6e-13 um, the contrast
+exact, no object changing band (8, 25, 30 um), the smallest score 0.06. The detector does
+not merge the sightings of overlapping frames, nor skip a frame: both are the caller's.
+The cells stage (`detector=dark-objects`, #931) merges them with its own
+`merge_across_fields` at 5 um, and records the detector's identity (`detector_sha256`,
+of its name, version and parameters) as its `model_sha256`.
+
+The second half, **the selector**, reads the objects from the scan's cells record **when
+the cells stage made it with `dark-objects`** (`cells_result.model`), as they are: the
+record was merged already, and a second merge would be another rule than the one `route`
+counts. A cell of a frame whose autofocus was `unlocked` is left out (FM-154), and so is
+one outside the well. Without such a record (none, or one of the cell model, `blobs` or
+`make_input`) the selector **finds the objects in the frames itself**, as before #930,
+and merges two sightings from two frames within `merge_radius_um` (5 um) into one
+object. That fallback says so: a WARNING with its reason, and the measure
+`objects_from_cells_record` (0.0; 1.0 on the record) in every choice. It is removed once
+#931 is in. A record made with other detection parameters than the selector's is still
+read (the cells stage decided the objects, and `route` counts them), with a WARNING.
+
+The selector reads the frames on **both** paths: a tile's texture needs the frame's
+contrast and the mask of its objects, which a record does not hold, so the record path
+saves no time (90 to 98 s a well of 109 frames). Its gain is that `route`'s counts and
+the selector read the same objects. `route`'s `labels` do not matter to this selector;
+`route` still requires a `cells` stage in the run document (the 10x scans have one).
 
 ## What it decides
 
@@ -47,6 +90,7 @@ overlap). Each candidate gets:
 | `coverage` | the share of the field that a read 10x frame covers |
 | `wall_distance_um` | from the field's farthest corner to the wall (the plate's nominal circle) |
 | `recentred_um` | the length of the slide of the field toward its cells (below, #932); 0 when the field stayed, and in every `Choice` whatever `recentre` is. The other measures are those of the final centre |
+| `objects_from_cells_record` | 1.0 when the objects came from a `dark-objects` cells record, 0.0 when the selector found them in the frames (#930); in every `Choice` |
 
 A field is banned when `n_large > max_large` (0), `rough_fraction > max_rough_fraction`
 (0.1), `coverage < min_coverage` (0.9), `n_cells < min_cells` (1), or its density is above
@@ -84,16 +128,20 @@ its description and its JSON schema (`basis`) what its default rests on:
 
 A test fails when a parameter says neither.
 
+The first seven are **the detector's** (`DarkObjectParams`, marked *detector*): the
+selector still accepts them, with the same names and schema, for its fallback and, on
+both paths, for the mask its tiles' texture leaves out.
+
 | Parameter | Default | Basis | What, and why this default |
 | --- | --- | --- | --- |
-| `background_sigma_um` | 34.0 | **chosen** | the blur that estimates a frame's background (30 px at 10x): well above a cell (~10 um), well below the vignetting's slope (hundreds of um). |
-| `smooth_sigma_um` | 1.7 | **chosen** | the blur against the shot noise (1.5 px at 10x): small next to a cell. |
-| `k_noise` | 5.0 | **chosen** | how many noise levels (the frame's robust spread) dark an object's pixel is. |
-| `min_contrast` | 0.06 | **chosen** | how much darker than its background an object's darkest point is; checked only through the per-field match with the 40x counts. |
-| `extent_fraction` | 0.5 | **chosen** | an object's pixels are at least this fraction of min_contrast dark, so its extent reaches past its darkest core. |
-| `diameter_depth_fraction` | 0.5 | **chosen** | the diameter is that of the pixels at least this fraction of the object's own darkest contrast (0.5: the width at half depth). |
-| `min_area_um2` | 15.0 | **chosen** | the smallest object, in um2 (12 px at 10x): below is noise. |
-| `merge_radius_um` | 5.0 | **chosen** | two sightings of one object by two overlapping frames are this close or closer; two touching cells are ~10 um apart, and the cells stage merges at 5. |
+| `background_sigma_um` (*detector*) | 34.0 | **chosen** | the blur that estimates a frame's background (30 px at 10x): well above a cell (~10 um), well below the vignetting's slope (hundreds of um). |
+| `smooth_sigma_um` (*detector*) | 1.7 | **chosen** | the blur against the shot noise (1.5 px at 10x): small next to a cell. |
+| `k_noise` (*detector*) | 5.0 | **chosen** | how many noise levels (the frame's robust spread) dark an object's pixel is. |
+| `min_contrast` (*detector*) | 0.06 | **chosen** | how much darker than its background an object's darkest point is; checked only through the per-field match with the 40x counts. |
+| `extent_fraction` (*detector*) | 0.5 | **chosen** | an object's pixels are at least this fraction of min_contrast dark, so its extent reaches past its darkest core. |
+| `diameter_depth_fraction` (*detector*) | 0.5 | **chosen** | the diameter is that of the pixels at least this fraction of the object's own darkest contrast (0.5: the width at half depth). |
+| `min_area_um2` (*detector*) | 15.0 | **chosen** | the smallest object, in um2 (12 px at 10x): below is noise. |
+| `merge_radius_um` | 5.0 | **chosen** | two sightings of one object by two overlapping frames are this close or closer; two touching cells are ~10 um apart, and the cells stage merges at 5. Read only when the objects are found in the frames; a dark-objects record was merged by the cells stage at its own merge_radius_um. |
 | `cell_min_diameter_um` | 8.0 | **measured** | the smallest object counted as a cell; 6 um read 1.18 of the 40x count in C3, 8 um read 0.96 (and 0.89 in C4). |
 | `cell_max_diameter_um` | 25.0 | **chosen** | the largest object counted as a cell (a doublet still counts). |
 | `large_min_diameter_um` | 30.0 | **chosen** | an object this large or larger is a clump, a bubble or debris. |
@@ -363,6 +411,46 @@ does not count. Through `route` itself on a copy of the 10x run folder (the comm
 default, so `recentre` left out is `bbox`) the stops are B4 485, B3 307, C3 266 and C4
 478 (1536): the same as without the step, and a slide never changes how many fields a
 well has, as the page's 1536 before #932.
+
+### The record and the frames
+
+The objects the selector reads from a `dark-objects` record (the detector on every frame,
+merged by the cells stage's `merge_across_fields` at 5 um, as #931 will write it) against
+the ones it finds in the frames itself (the fallback, `main` before #930). Both merges
+join two sightings from two frames within 5 um, but not the same way: the fallback walks
+the sightings by their distance to their frame's centre and removes **every** sighting of
+another frame within 5 um; the cells stage walks them by their box centre's distance to
+the nearest frame edge, then the score, and removes the **nearest** sighting of each
+other frame. The objects are the same (none farther than 5 um from one of the other
+side's, in any well); for 17 to 124 objects a well another frame's sighting is kept, 1
+to 3 um away and with a diameter 0.5 to 1.3 um different (medians). That moves a field's
+`n_cells` by one now and then, and greedy then places the next fields differently. The
+difference is stated, not corrected: the record must stay the one `route`, `density` and
+`report` read.
+
+Measured with #930 on `main` after #932 (the recentring), through `select` end to end,
+every default (2026-11-24: 500 fields a well; B2 of 2026-12-09: 190). A field of `main`
+the record path places within 2 um of where `main` does is the same field, recentred on
+cells the merge put 1 to 3 um elsewhere; "moved" counts the other ones, each paired with
+the nearest field of the other side, and in brackets those that moved 20 um or more (the
+rest moved 2 to 15 um). "First rank in another position" is the first rank whose field is
+not at `main`'s position to 0.001 um, so a field recentred by less than 1 um counts:
+
+| Well | objects `main` / record | cells 8-25 um `main` / record | greedy: fields, moved (>= 20 um), first rank in another position | lattice: same |
+| --- | --- | --- | --- | --- |
+| B2 (2026-12-09) | 11 786 / 11 788 | 5 194 / 5 196 | 190, 2 (1), 19 | 190, 0, 41 |
+| B4 | 7 773 / 7 772 | 4 253 / 4 253 | 489, 2 (2), 1 | 500, 1 (1), 152 |
+| B3 | 4 472 / 4 472 | 1 477 / 1 477 | 306, 2 (2), 34 | 322, 0, 46 |
+| C3 | 4 062 / 4 062 | 1 458 / 1 459 | 262, 2 (2), 24 | 279, 0, identical |
+| C4 | 9 694 / 9 694 | 6 613 / 6 610 | 497, 5 (4), 0 | 500, 1 (1), 81 |
+
+The fallback gave `main`'s choices exactly (positions, order, scores and every measure but
+`objects_from_cells_record`, which is 0) for both placements on both days: 1 554 greedy and
+1 601 lattice fields on 2026-11-24, 190 and 190 on B2. Every count of the record path is
+within 0.02 % of `main`'s (the bound was 1 %). A greedy field that moved 20 um or more is
+41 to 191 um away and counts at most two cells more or fewer; the lattice's two are another
+tile of the well, with one cell fewer (B4) or the same number (C4). The detector took 1.73 s a frame on B2 (one
+core of the machine that holds the scans; the prototype took 0.60 s on a laptop).
 
 ## What it is not
 
