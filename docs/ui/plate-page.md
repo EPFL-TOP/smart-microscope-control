@@ -1071,6 +1071,21 @@ all that are left.` From the top:
     -e .`) is there after the page is restarted, and one that does not import is no entry and
     a line of the problems under the header; with no selector at all the field stays the
     generic text field and the problems line says to run `pip install -e .`;
+  - **a selector that reads the objects of a detector** (`low-mag-survey` reads the dark
+    objects that `detector=dark-objects` writes, `SELECTOR_OBJECTS` in `smc/ui/guide.py`, #931)
+    has two things said on the page, because the two choices are on two rows. **Choosing it
+    fills the route's `labels`** with the class the objects have, `["dark-object"]` (the
+    JSON `route` parses; the line under the field reads `typed on this page`): only when the
+    field is empty or holds a selector's own text, so a value you typed is kept, and
+    choosing another selector takes back exactly what the choice filled. A selector that
+    the profile suggests, and a preset that holds it, fill nothing (**loading a preset is not a
+    choice**); `route` is then refused with the record's class named. And **under the *Count
+    the cells* row's button**, outside the closed card, one line shows while the route's
+    selector reads a detector that is not the one typed in that row's `detector` field (empty
+    is the default `model`): `The route selects with low-mag-survey, which reads the objects
+    that the detector dark-objects finds: set detector to dark-objects here before counting
+    the cells.` It is gone once `dark-objects` is typed, and for the default selector, which
+    reads no detector's objects. The line takes no height while it says nothing;
 - **Where the files are**: one line for each file a step wrote, `<the step's name>: <path>`
   (`Scan frames`, *Count the cells*, *Report*, *Export for NIS-Elements*), `No step has written a
   file yet.` before any; a stopped or failed step names none. **A file inside the run document's

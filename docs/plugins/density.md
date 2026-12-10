@@ -85,6 +85,14 @@ The slot `density` holds a `DensityResult` (`smc.plugins.slots`):
   measured**, so the area and the cells near it are only as exact as the registration.
   A well off by a few tens of µm moves cells across its edge into `outside_well`.
 
+For a record of `detector=dark-objects` (the 10x map, [`cells`](cells.md#the-dark-objects-detector-for-the-10x-map))
+`assumed` adds a third line: `the counts are the dark objects of any size that
+detector=dark-objects found, not classified cells`. When frames of the scan were
+`unlocked` the same line goes on: `; 1 of 8 frames were not read because the autofocus was
+not locked on them, but their area is in the imaged area, so the density of a well with
+one is a lower bound`, since the cells stage reads no such frame and the area it would have
+imaged is still the scan's.
+
 ## When it refuses
 
 The stage ends `failed` (its record has no result) with a reason that says what to
