@@ -260,6 +260,23 @@ def test_choosing_another_selector_takes_back_the_labels_the_page_filled_and_kee
     assert labels.value == ""
 
 
+def test_choosing_an_orderer_leaves_the_labels_the_selector_filled(
+    make_page: Callable[..., PlatePage],
+) -> None:
+    """The orderer's choice goes through the same handler: it is not the selector's, so it fills and takes back nothing."""
+    view = PlatePageView(make_page())
+    orderer = view.tool_fields["route"]["orderer"]
+    _selector(view).value = "low-mag-survey"
+    assert _labels(view).value == LABELS
+
+    orderer.value = "as-chosen"
+    assert _labels(view).value == LABELS
+    orderer.value = "nearest"
+    assert _labels(view).value == LABELS
+    orderer.value = ""
+    assert _labels(view).value == LABELS
+
+
 def test_loading_a_preset_is_not_a_choice_and_leaves_the_labels_as_it_holds_them(
     make_page: Callable[..., PlatePage], tmp_path: Path
 ) -> None:

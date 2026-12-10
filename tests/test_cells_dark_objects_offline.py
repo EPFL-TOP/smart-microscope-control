@@ -18,6 +18,7 @@ import logging
 import math
 import re
 import threading
+import time
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
@@ -41,9 +42,10 @@ from select_fields_seed import (
 from smc.cli import app
 from smc.hardware import Microscope
 from smc.hardware.profile import Profile
-from smc.plugins import run_plugin
+from smc.plugins import Progress, run_plugin
 from smc.plugins.cells import plugin as plugin_mod
 from smc.plugins.cells.plugin import _DARK_OBJECTS_ASSUMED, CellsParams, CellsPlugin
+from smc.plugins.density import plugin as density_mod
 from smc.plugins.density.plugin import (
     _DARK_OBJECTS_DENSITY,
     DensityParams,
@@ -52,6 +54,7 @@ from smc.plugins.density.plugin import (
 from smc.plugins.errors import PluginRunError, ResumeError
 from smc.plugins.geometry import pixel_of_stage
 from smc.plugins.report.plugin import ReportParams, ReportPlugin
+from smc.plugins.route import plugin as route_mod
 from smc.plugins.route.plugin import _DARK_OBJECTS_COUNTS, RouteParams, RoutePlugin
 from smc.plugins.slots import (
     Cell,
@@ -256,7 +259,9 @@ def test_the_stage_writes_the_dark_objects_of_each_frame_on_the_stage_with_their
 ) -> None:
     seed = _seed(tmp_path)
 
+    started = time.perf_counter()
     result = _result(_cells(offline, tmp_path))
+    wall_s = time.perf_counter() - started
 
     cells = load_cells(tmp_path, result)
     assert len(cells) == len(DISCS)
@@ -286,8 +291,10 @@ def test_the_stage_writes_the_dark_objects_of_each_frame_on_the_stage_with_their
     assert result.frames == len(seed.scan.frames) == 8
     # Each disc at a well's centre was sighted by four frames: three sightings removed a well.
     assert result.merged == 6
+    # The mean of the detector's own time over the frames, so within the stage's whole time:
+    # not a clock's reading read as a duration.
     assert result.seconds_per_frame is not None
-    assert result.seconds_per_frame > 0.0
+    assert 0.0 < result.seconds_per_frame <= wall_s
     # The partial file does not outlive the stage.
     assert sorted(p.name for p in (tmp_path / "cells").glob("*.partial.json")) == []
 
@@ -495,6 +502,44 @@ def test_a_stop_in_the_second_well_keeps_the_first_and_a_resume_does_not_redo_it
     assert straight.scan.frames  # the uninterrupted run was on the same scan
 
 
+def test_progress_counts_every_frame_once_the_unlocked_one_included_and_a_resume_starts_after_the_wells_done(
+    offline: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A well takes a minute at the stand: the bar moves for each frame, one that is not read too."""
+    seed = _seed(tmp_path, focus_of={("A1", 3): "unlocked"})
+    first: list[Progress] = []
+    second: list[Progress] = []
+    stop = threading.Event()
+    _recorded(monkeypatch, before=_stop_in_second_well(stop))
+
+    stopped = run_plugin(
+        CellsPlugin(),
+        offline,
+        CellsParams(detector=DETECTOR),
+        tmp_path / "run.json",
+        stop=stop,
+        on_progress=first.append,
+    )
+    assert stopped.status is StageStatus.stopped
+    _recorded(monkeypatch)
+    run_plugin(
+        CellsPlugin(),
+        offline,
+        CellsParams(detector=DETECTOR),
+        tmp_path / "run.json",
+        resume=True,
+        on_progress=second.append,
+    )
+
+    # A1's four frames, the unlocked one among them, then the first frame of A2, in which the
+    # stop was asked for and which is finished before it is looked at.
+    assert [p.done for p in first] == [1, 2, 3, 4, 5]
+    assert [p.done for p in second] == [5, 6, 7, 8]  # A1's four were done already
+    assert {p.total for p in first + second} == {len(seed.scan.frames)} == {8}
+    assert first[2].message == f"A1 {seed.scan.frames[2].name}"
+    assert second[0].message == f"A2 {seed.scan.frames[4].name}"
+
+
 def test_a_resume_with_other_detection_parameters_is_refused_naming_them(
     offline: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -550,6 +595,10 @@ def test_a_frame_the_detector_refuses_ends_the_stage_failed_naming_the_frame_and
     assert caught.value.reason == (
         f"frame file {refused.file}: the scan's camera matrix cannot place a pixel"
     )
+    # Raised outside the handler (FM-98): the detector's error, and the frame it holds, are
+    # not kept by the stage's.
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
     record = _stored(tmp_path)
     assert record.status is StageStatus.failed
     assert record.checkpoint is not None
@@ -667,6 +716,33 @@ def test_density_and_report_read_a_dark_objects_record_as_objects(
         f"{DETECTOR} (sha256 {detector_sha256(DarkObjectParams())[:12]}), "
         f"score ≥ {DarkObjectParams().min_contrast:g}, merge radius 5 µm, cpu"
     ) in page
+
+
+def test_density_of_a_record_whose_every_frame_was_read_says_only_what_the_objects_are(
+    offline: Microscope, tmp_path: Path
+) -> None:
+    _seed(tmp_path)
+    _result(_cells(offline, tmp_path))
+
+    density = run_plugin(
+        DensityPlugin(), offline, DensityParams(), tmp_path / "run.json"
+    )
+
+    assert density.result is not None
+    said = [
+        line
+        for line in DensityResult.model_validate(density.result).assumed
+        if "dark objects" in line
+    ]
+    assert said == [_DARK_OBJECTS_DENSITY]
+
+
+def test_the_name_density_and_route_hold_for_the_detector_is_the_detectors_own() -> (
+    None
+):
+    """They hold a copy, so as not to load the detector's imports to read a string: this pins it."""
+    assert density_mod._DARK_OBJECTS_DETECTOR == DETECTOR
+    assert route_mod._DARK_OBJECTS_DETECTOR == DETECTOR
 
 
 def test_density_says_nothing_about_dark_objects_for_another_detector(

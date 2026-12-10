@@ -100,26 +100,56 @@ def test_dark_objects_take_the_cpu_and_auto() -> None:
     assert CellsParams(detector=DARK, device="cpu").device == "cpu"
 
 
-def test_dark_objects_refuse_a_score_threshold_and_an_overlap_it_does_not_read() -> (
+@pytest.mark.parametrize(
+    ("key", "value", "said"),
+    [
+        # Each value on each side of the default (0.5 and 0.7): a lower threshold is a more
+        # sensitive run the detector would not give, a higher overlap a setting it never reads.
+        (
+            "score_threshold",
+            0.3,
+            "score_threshold is for detector=model: the dark-objects "
+            "detector scores an object by its depth and keeps those at least min_contrast "
+            "deep; set min_contrast in detector_params, or use detector=model",
+        ),
+        (
+            "score_threshold",
+            0.6,
+            "score_threshold is for detector=model: the dark-objects "
+            "detector scores an object by its depth and keeps those at least min_contrast "
+            "deep; set min_contrast in detector_params, or use detector=model",
+        ),
+        (
+            "max_overlap",
+            0.4,
+            "max_overlap is for detector=model: the objects of one frame "
+            "are separate regions, so none overlaps another; remove max_overlap, or use "
+            "detector=model",
+        ),
+        (
+            "max_overlap",
+            0.9,
+            "max_overlap is for detector=model: the objects of one frame "
+            "are separate regions, so none overlaps another; remove max_overlap, or use "
+            "detector=model",
+        ),
+    ],
+)
+def test_dark_objects_refuse_a_score_threshold_and_an_overlap_it_does_not_read(
+    key: str, value: float, said: str
+) -> None:
+    given: dict[str, Any] = {key: value}
+    assert _problem(detector=DARK, **given) == f"Value error, {said}"
+    # The model keeps both.
+    assert getattr(CellsParams(**given), key) == value
+
+
+def test_dark_objects_accept_a_score_threshold_and_an_overlap_at_their_defaults() -> (
     None
 ):
-    assert _problem(detector=DARK, score_threshold=0.6) == (
-        "Value error, score_threshold is for detector=model: the dark-objects "
-        "detector scores an object by its depth and keeps those at least "
-        "min_contrast deep; set min_contrast in detector_params, or use "
-        "detector=model"
-    )
-    assert _problem(detector=DARK, max_overlap=0.4) == (
-        "Value error, max_overlap is for detector=model: the objects of one frame "
-        "are separate regions, so none overlaps another; remove max_overlap, or use "
-        "detector=model"
-    )
-    # A value at its default is accepted, however it is written: a page that sends every
-    # field of the tool must read right.
+    """A value at its default is accepted, however it is written: a page that sends every field must read right."""
     given = CellsParams(detector=DARK, score_threshold=0.5, max_overlap=0.7)
     assert (given.score_threshold, given.max_overlap) == (0.5, 0.7)
-    # The model keeps both.
-    assert CellsParams(score_threshold=0.6, max_overlap=0.4).max_overlap == 0.4
 
 
 def test_detector_params_are_validated_with_the_detectors_own_model() -> None:
@@ -154,6 +184,76 @@ def test_a_detector_params_validator_that_raises_a_type_error_is_a_refusal(
     assert caught.value.problems == (
         "parameters: Value error, detector_params: TypeError: expected a str, got a list",
     )
+
+
+class _UnprintableError(Exception):
+    """An error whose own ``__str__`` raises: a third party's, and the refusal must still be said (FM-113)."""
+
+    def __str__(self) -> str:
+        raise RuntimeError("no text")
+
+
+@pytest.mark.parametrize(
+    ("raised", "said"),
+    [
+        (RuntimeError("boom"), "detector_params: RuntimeError: boom"),
+        (KeyError("k"), "detector_params: KeyError: 'k'"),
+        (
+            _UnprintableError(),
+            "detector_params: _UnprintableError: (the message cannot be printed)",
+        ),
+        (
+            RuntimeError("two\n   lines"),
+            "detector_params: RuntimeError: two lines",
+        ),
+    ],
+)
+def test_whatever_the_detectors_parameters_model_raises_is_the_same_refusal_and_keeps_nothing(
+    monkeypatch: pytest.MonkeyPatch, raised: Exception, said: str
+) -> None:
+    """FM-128 and FM-98: the text is built in the handler and raised outside it, so no traceback holds the model's error."""
+
+    def fall_over(raw: object) -> DarkObjectParams:
+        raise raised
+
+    monkeypatch.setattr(plugin_mod.DarkObjectParams, "model_validate", fall_over)
+
+    with pytest.raises(ValueError, match=r"^detector_params: ") as caught:
+        plugin_mod._dark_object_params({"k_noise": 4.0})
+
+    assert str(caught.value) == said
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+    # And through the parameters' door, whatever the type.
+    assert (
+        _problem(detector=DARK, detector_params={"k_noise": 4.0})
+        == f"Value error, {said}"
+    )
+
+
+def test_a_value_the_detectors_model_refuses_is_a_refusal_that_keeps_no_traceback() -> (
+    None
+):
+    with pytest.raises(ValueError, match=r"^detector_params: k_noise: ") as caught:
+        plugin_mod._dark_object_params({"k_noise": -1})
+
+    assert str(caught.value).startswith("detector_params: k_noise: ")
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+
+
+def test_a_message_longer_than_a_line_is_cut_and_one_line() -> None:
+    """A third party's error may carry a whole table: the refusal keeps the first thousand characters (FM-113)."""
+    long = RuntimeError("word " * 2000)
+
+    text = plugin_mod._one_line(long)
+
+    assert len(text) == plugin_mod._MAX_MESSAGE == 1000
+    assert text.endswith("\N{HORIZONTAL ELLIPSIS}")
+    assert text.startswith("word word word")
+    assert "\n" not in text
+    # One that fits is returned whole, whitespace folded.
+    assert plugin_mod._one_line(RuntimeError("a\n  b")) == "a b"
 
 
 def test_detector_params_are_refused_with_the_model_and_with_blobs() -> None:

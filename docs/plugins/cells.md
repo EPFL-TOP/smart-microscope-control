@@ -286,6 +286,11 @@ smc run cells --run-doc run.json --param detector=dark-objects --param 'detector
 smc run route --run-doc run.json --param selector=low-mag-survey --param 'labels=["dark-object"]' --param objective=<the 40x label>
 ```
 
+`detector_params` is a JSON object and `labels` a JSON list; the single quotes above are
+a POSIX shell's. In `cmd.exe` and PowerShell 5.1 the quotes need the escaping of the
+[`smc run`](README.md#running-a-plugin-smc-run) page, or the run is refused with
+`'detector_params' takes JSON`.
+
 The trained model was made for 40x frames and misses almost every cell of a 10x
 frame, where a cell is a dark round blob of 12 to 15 µm on a bright background that the
 illumination vignettes. `dark-objects` finds those blobs **by contrast**: the frame

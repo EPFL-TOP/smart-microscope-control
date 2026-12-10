@@ -44,7 +44,6 @@ from smc.plugins.slots import (
     load_cells,
     well_geometry,
 )
-from smc.selection.dark_objects import DETECTOR
 
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
@@ -52,6 +51,10 @@ if TYPE_CHECKING:
 __all__ = ["DensityParams", "DensityPlugin"]
 
 _NAME = "density"
+#: The name the cells stage records for the dark-objects detector (``smc.selection.dark_objects``'
+#: ``DETECTOR``, which a test pins): held here because importing that module loads scipy and
+#: skimage, which ``smc run density`` has no other use for.
+_DARK_OBJECTS_DETECTOR = "dark-objects"
 #: What a record of the ``dark-objects`` detector counts (#931): the cells stage's words say
 #: it too, but ``density`` does not copy them, so its own result says what its numbers are.
 _DARK_OBJECTS_DENSITY = (
@@ -191,7 +194,7 @@ class DensityPlugin:
                 "and the cells near it are only as exact as the registration",
                 *(
                     (_dark_objects_line(scan),)
-                    if cells_result.model == DETECTOR
+                    if cells_result.model == _DARK_OBJECTS_DETECTOR
                     else ()
                 ),
             ),

@@ -124,7 +124,6 @@ from smc.selection import (
 from smc.selection import orderer as load_orderer
 from smc.selection import selector as load_selector
 from smc.selection.builtin import MostCellsParams
-from smc.selection.dark_objects import DETECTOR as DARK_OBJECTS_DETECTOR
 
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
@@ -137,9 +136,13 @@ __all__ = [
 ]
 
 _NAME = "route"
+#: The name the cells stage records for the dark-objects detector (``smc.selection.dark_objects``'
+#: ``DETECTOR``, which a test pins): held here because importing that module loads scipy and
+#: skimage, which ``smc run route`` has no other use for.
+_DARK_OBJECTS_DETECTOR = "dark-objects"
 #: What the counts of a record of the ``dark-objects`` detector are (#931), said after the
 #: selector's line: the selector's own count of cells keeps the sizes it takes for cells, so
-#: the two numbers differ (B2 of 2026-11-24: 5 196 of 11 788 objects are 8 to 25 um).
+#: the two numbers differ (B4 of 2026-11-24: 4 253 of 7 772 objects are 8 to 25 um).
 _DARK_OBJECTS_COUNTS = (
     "the counts and what is uncovered are the cells record's dark objects, of any "
     "size, those outside the wells' shape and in the wall band included "
@@ -653,7 +656,7 @@ class RoutePlugin:
                 ),
                 *(
                     (_DARK_OBJECTS_COUNTS,)
-                    if cells_result.model == DARK_OBJECTS_DETECTOR
+                    if cells_result.model == _DARK_OBJECTS_DETECTOR
                     else ()
                 ),
                 *(
