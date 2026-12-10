@@ -52,7 +52,29 @@ def _load_tracks() -> Any:
     return module
 
 
+def _load_report() -> Any:
+    """``scripts/ci/nightly_report.py`` loaded once: the one definition of a starved job.
+
+    The nightly's report, ``rerun_starved.py`` and this file must agree on whether a
+    nightly is red (FM-193): the predicate ``starved_only`` is the report's, never a copy.
+    The report is stdlib only and loads nothing at import.
+    """
+    name = "smc_dev_nightly_report"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(
+        name, ROOT / "scripts" / "ci" / "nightly_report.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 tracks = _load_tracks()
+report = _load_report()
 # The stand's tracking issue: the other's title is `tracks.TRACKING_TITLES[tracks.ANALYSIS]`.
 TRACKING_TITLE = tracks.TRACKING_TITLES[tracks.STAND]
 STATUS = "status: "
@@ -427,7 +449,9 @@ def unreported_nightly(
 
 
 def merge_stoppers(
-    runs: list[dict[str, Any]], issues: list[dict[str, Any]]
+    runs: list[dict[str, Any]],
+    issues: list[dict[str, Any]],
+    nightly_jobs: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     """The lines of *CI that stops the merges*: a red ``main``, a failed nightly, an issue.
 
@@ -435,6 +459,13 @@ def merge_stoppers(
     red has chosen to revert or to fix forward (ADR-0009, ADR-0010), so they come
     before anything else. A
     failed nightly whose issue is open is listed through its issue, once.
+
+    ``nightly_jobs`` are the job records of the failed nightly that has no issue, read by
+    ``main()`` (``None``: not read, or the call failed). When every job of it that did not
+    succeed was starved (``nightly_report.starved_only``: cancelled, no runner, no step),
+    no test of it ran: it is no verdict and not a stopper (FM-193), the same reading as
+    the report's, and a line says so. Any other job that did not succeed, or no records,
+    leaves the line as it was.
     """
     out: list[str] = []
     red = red_main(runs)
@@ -445,11 +476,23 @@ def merge_stoppers(
         )
     failed = unreported_nightly(runs, issues)
     if failed is not None:
-        out.append(
-            f"- the {event_label(failed)} run FAILED {str(failed.get('createdAt', ''))[:16]}"
+        when = (
+            f"{str(failed.get('createdAt', ''))[:16]}"
             f" {clip(str(failed.get('displayTitle', '')), 70)} {failed.get('url', '')}"
-            f' (no open "{NIGHTLY_TITLE}" issue: the report job opened none, read the run)'
         )
+        starved = report.starved_only(nightly_jobs) if nightly_jobs else []
+        if starved:
+            names = ", ".join(f"`{name}`" for name in starved)
+            out.append(
+                f"- no verdict: the {event_label(failed)} run of {when}: {names} cancelled"
+                " before a runner took it (not a stopper; rerun-starved runs it again once,"
+                f" else `gh run rerun {failed.get('databaseId', '<run id>')} --failed`)"
+            )
+        else:
+            out.append(
+                f"- the {event_label(failed)} run FAILED {when}"
+                f' (no open "{NIGHTLY_TITLE}" issue: the report job opened none, read the run)'
+            )
     out += [
         f"- #{i['number']} {clip(str(i['title']), 90)} (open: the full matrix is red)"
         for i in nightly_issues(issues)
@@ -610,6 +653,32 @@ def gh(*args: str) -> str:
 
 def gh_json(*args: str) -> Any:
     return json.loads(gh(*args) or "null")
+
+
+def failed_nightly_jobs(
+    repo: str, runs: list[dict[str, Any]], issues: list[dict[str, Any]]
+) -> list[dict[str, Any]] | None:
+    """The job records of the failed nightly that has no issue, or ``None``.
+
+    One call, and only when there is such a run: ``merge_stoppers`` needs them to tell a
+    nightly whose job no runner took (no verdict) from one that failed. ``None`` when
+    there is no such run, when the call fails (``gh`` ends the process with
+    ``SystemExit``, which must not end the Point for a detail), or when the answer is not
+    the API's: the line is then the one that stops the merges, unknown beats guessed.
+    """
+    failed = unreported_nightly(runs, issues)
+    if failed is None or not failed.get("databaseId"):
+        return None
+    try:
+        # per_page: a run has a handful of jobs, and the default page is 30.
+        answer = gh_json(
+            "api", f"repos/{repo}/actions/runs/{failed['databaseId']}/jobs?per_page=100"
+        )
+    except (SystemExit, ValueError):
+        return None
+    if not isinstance(answer, dict) or not isinstance(answer.get("jobs"), list):
+        return None
+    return [job for job in answer["jobs"] if isinstance(job, dict)]
 
 
 # `gh issue list` and `gh pr list` return at most this many comments (and reviews) of
@@ -783,8 +852,9 @@ def main(argv: list[str] | None = None) -> int:
         # stops the merges until a later one is green, so it must not scroll out.
         "100",
         "--json",
-        "conclusion,status,displayTitle,createdAt,workflowName,url,event",
+        "conclusion,status,displayTitle,createdAt,workflowName,url,event,databaseId",
     )
+    nightly_jobs = failed_nightly_jobs(repo, runs, issues)
 
     out = [
         f"# Point facts ({track} track, {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC,"
@@ -796,7 +866,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # First, above everything: a red main and a red nightly stop the merges (ADR-0009).
     out.append("## CI that stops the merges")
-    out.extend(merge_stoppers(runs, issues))
+    out.extend(merge_stoppers(runs, issues, nightly_jobs))
     out.append("")
 
     out.append("## Open pull requests")
