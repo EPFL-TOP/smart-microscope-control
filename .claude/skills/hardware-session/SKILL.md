@@ -28,8 +28,9 @@ Produce a one-page checklist for the operator:
      checklist written for September's PC lost the day to the install and to
      two fixes (#881, F1–F3, #873, #878).
 2. Power-on order and vendor-software state (NIS-Elements / ZEN / Ti2
-   Control closed; Ti2: stand before controller; Observer 7: restart PC,
-   camera, then stand).
+   Control closed; Ti2: stand before controller; Observer 7: camera, then
+   PC, then stand, which the owner says is the only order that works; Zeiss
+   sessions 1 and 2 had PC first, #966, F2).
 3. `smc doctor --config <cfg>` (or `--profile`), expected output. Load a
    `.cfg` only if both checks print nothing: a `System`/`Startup` preset
    runs on every load, `--dry-run` included (#78), and so does a device
@@ -205,6 +206,11 @@ Produce a one-page checklist for the operator:
     - A key added for one session is removed in the checklist's last step,
       on the line that stops `sshd`. Zeiss session 1 left a temporary key in
       `administrators_authorized_keys` (#881, F12).
+    - The checklist reads each key by its **last** 60 characters, the key's
+      end and its comment. Every `ssh-ed25519` key starts with the same ~50
+      characters, so session 2's read of the first 48 could not tell keys
+      apart. An "expires" in a comment is not an `expiry-time` option, so
+      such a key still works (#966, F1).
     - Where the operator's console is a **Remote Desktop** session (the
       Observer 7, #881, F4), a file pasted through it arrives with CRLF line
       endings. Its sha256 then differs from the guide's copy (F8). The
@@ -225,6 +231,28 @@ Produce a one-page checklist for the operator:
     - A lock is made at the recipe's ask, not before it: the recipe's drive
       to the well switches a lock off (m2 §12.2 D2), and session 8 lost 2 min
       of knob that way.
+14. **A stand driven through MTB 3.14** (the Observer 7):
+    - Every smc process logs in and out, and MTB starts and stops the whole
+      stand for it: about 12 s per command (#966, F7). The time plan counts
+      it.
+    - A logout can hang MTB (#966, F8, #967). The Python process then does
+      not exit, and Ctrl-C does not reach it. MTB accepts no new client.
+    - **A console that has not come back 2 min after its last line** goes
+      to the checklist's recovery block, in an administrator PowerShell. The
+      guide reads each result over SSH:
+      1. `Get-Process ZISProtocolServerx64`, then `Stop-Process -Id <pid>
+         -Force`, with the pid the guide reads.
+      2. `Get-Service MTBService_3.14.10.0` until it reads `Stopped`, and
+         `[System.IO.Directory]::GetFiles('\\.\pipe\') | Select-String
+         MTBServer` until it prints nothing.
+      3. Only then `Start-Service MTBService_3.14.10.0`, never
+         `Restart-Service`. In session 2 the new instance crashed on the old
+         pipe (`Pipename … already exists`, exit 1067), and the recovery took
+         15 min.
+    - The touch screen shows Z. The operator reads it beside `smc z get` at
+      the start and after every turn. In session 2, smc read 6284.31 µm away
+      from it after the first turn (#966, F6, #968). Until #968 is
+      understood, no step stores an absolute Z.
 
 ## During
 
@@ -297,7 +325,14 @@ shell on that PC can reach the stand, so these guards hold:
      from the run documents' UTC stamps where they exist. Otherwise the
      time of each line is read from the laptop's clock (`date +%H:%M`),
      never estimated: the `~` times ran 30 min ahead in session 5 and up to
-     30 min late in session 6 (#620).
+     30 min late in session 6 (#620). Zeiss session 2's notes put at "~11:10"
+     steps that MTB's server log puts at 14:36–14:51 (#966). Where a vendor
+     server logs each client (MTB's `MTB2011.log.xml`), the write-up takes
+     each process's time from it.
+   - A Z that differs from the last read, with no command known in between,
+     is not written down as a drift until the operator has scrolled back in
+     the **same** console. Zeiss session 2's 20 µm "drift" across a hang was
+     a third `smc z jog -20` that the notes had missed (#966, F9).
    - A run document keeps only the last attempt of each tool: a refusal met
      several times is pasted into the log each time. Session 6's
      calibration refusals on cells survive only in the notes (#625).
