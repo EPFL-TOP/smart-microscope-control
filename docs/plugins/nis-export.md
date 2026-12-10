@@ -101,6 +101,9 @@ not read back.
   counts X or Y in the other direction, or from another origin, the export sends it to the
   wrong place with no error anywhere, until someone compares one stop with the stage
   (`smc stage get`).
+- Second, the shift between objectives (see *The plate's shift* below): either *every
+  position is moved by the plate's shift (…) µm between …, measured by objective-shift on
+  …*, or why the list is **not corrected** for it.
 - In `pfs-offset` mode: *`bIncludeZ` and `bPFSEnabled` are both set, which the NIS-Elements
   sample did not show.* The sample had `bPFSEnabled` false.
 - In `pfs-offset` mode, when the route derived at least one stop's offset (its
@@ -111,6 +114,26 @@ not read back.
   line is the only place that says it is not a reading.
 - In `z` mode: *N of M positions have no `pfs_offset`…*
 - In `none` mode: *N of M positions have no `z_um`…*
+
+## The plate's shift between objectives
+
+The route's positions are where the cells were found, at the scan's objective (the map's 10×);
+the list is imaged at the route's own (the 40×), and the two objectives do not centre the same
+feature at the same stage position. When the run document holds an
+[`objective-shift`](objective-shift.md) record measured between exactly those two objectives
+with a shift, that shift is added to every X and Y of the list, the route's record is left as it
+is, and the result records it as `offset_um`. In this order, nothing is added and the second line
+of `assumed` says why:
+
+1. the route names no objective, or it is the scan's own: nothing to correct;
+2. no usable `scan` record, or it names no objective: where the positions were found is not known;
+3. no usable `objective-shift` record: the shift was not measured on this plate;
+4. it was measured between two other objectives;
+5. it gave no shift (its wells disagreed, or no edge was found): its `problem` is quoted.
+
+An unknown is never a shift of zero: the list is written uncorrected and says so. The profile's
+`[objectives]` is not read here (`nis-export` runs with no stand). `offset_um` is left out of
+the result when no shift was added, so an older smc reads it.
 
 ## What a derived offset is
 
