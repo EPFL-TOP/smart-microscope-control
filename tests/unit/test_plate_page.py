@@ -1509,6 +1509,10 @@ def test_the_widgets_that_ask_and_explain_are_on_the_page(page: PlatePage) -> No
         "capture_wall_button",
         "capture_side_select",
         "forget_button",
+        # The condenser's row sits in the Drive bar, under the objective's (#745).
+        "condenser_row",
+        "condenser_select",
+        "condenser_button",
     ):
         assert id(getattr(view, name)) in placed, f"{name} is not in the layout"
 

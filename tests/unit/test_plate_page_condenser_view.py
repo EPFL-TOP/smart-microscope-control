@@ -27,6 +27,7 @@ else:
     pytest.importorskip("panel")
 
 import numpy as np
+import panel as pn
 from pymmcore_plus import CMMCorePlus
 
 from smc.hardware import Microscope
@@ -236,6 +237,30 @@ def test_a_stand_without_a_condenser_draws_no_row_and_no_drive_note_line(
     finally:
         page.close()
         microscope.close()
+
+
+def test_the_row_is_on_the_page_in_the_drive_bar_right_after_the_objectives_confirmation(
+    page: PlatePage,
+) -> None:
+    # Every other test of the row reads a widget through its attribute (`.visible`,
+    # `.options`, `clicks += 1`), which a layout that does not hold the row answers all
+    # the same: the operator would see no condenser control at all (FM-161, #332).
+    view = PlatePageView(page)
+    bars = [
+        column
+        for column in view.layout.select(pn.Column)
+        if any(item is view.objective_confirm for item in column.objects)
+    ]
+    assert len(bars) == 1
+    objects = list(bars[0].objects)
+    at = next(i for i, item in enumerate(objects) if item is view.objective_confirm)
+    assert objects[at + 1] is view.condenser_row
+    assert [item for item in objects if item is view.condenser_row] == [
+        view.condenser_row
+    ]
+    row = list(view.condenser_row.objects)
+    assert row[0] is view.condenser_select
+    assert row[1] is view.condenser_button
 
 
 # --- the row and the strip -----------------------------------------------------------------

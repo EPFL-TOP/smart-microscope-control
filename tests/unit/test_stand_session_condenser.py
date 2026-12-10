@@ -59,12 +59,13 @@ class StubCondenser:
         self.selected: list[str] = []
         self.current_fails = False
         self.labels_fail = False
+        self.labels_error = "the condenser did not answer"
         self.labels_calls = 0
 
     def labels(self) -> list[str]:
         self.labels_calls += 1
         if self.labels_fail:
-            raise RuntimeError("the condenser did not answer")
+            raise RuntimeError(self.labels_error)
         return list(self._labels)
 
     def current(self) -> str:
@@ -448,6 +449,7 @@ def test_the_labels_are_the_condensers_and_empty_without_one_or_closed(
     stub: StubCondenser,
     fake_microscope: Microscope,
     run_doc: Path,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     assert session.condenser_labels() == LABELS
     bare = Microscope.from_core(
@@ -456,7 +458,11 @@ def test_the_labels_are_the_condensers_and_empty_without_one_or_closed(
     try:
         held = StandSession(bare, run_doc.with_name("bare.json"), entry_points=[])
         try:
-            assert held.condenser_labels() == ()
+            with caplog.at_level(logging.WARNING, logger="smc.ui"):
+                assert held.condenser_labels() == ()
+            # No condenser is no fault: nothing is read and nothing is logged, or every
+            # Connect of every stand but the Ti2-E would write a warning (FM-62).
+            assert _failed_reads(caplog) == []
         finally:
             held.close()
     finally:
@@ -470,14 +476,41 @@ def test_the_labels_are_the_condensers_and_empty_without_one_or_closed(
         closed.close()
 
 
+def test_the_labels_keep_the_order_the_condenser_gives_them(
+    fake_microscope: Microscope, run_doc: Path
+) -> None:
+    # The select's order is the operator's map of the turret: neither sorted nor reversed
+    # (a lexicographic sort would put '10-X' before '2-Ph1'); an empty label is kept.
+    given = ("2-Ph1", "10-X", "", "1-OPEN")
+    fake_microscope.override(Condenser, StubCondenser(labels=given))
+    held = StandSession(fake_microscope, run_doc, entry_points=[])
+    try:
+        assert held.condenser_labels() == given
+    finally:
+        held.close()
+
+
 def test_a_facade_that_answers_none_for_the_capability_is_no_condenser(
-    session: StandSession, fake_microscope: Microscope
+    session: StandSession,
+    fake_microscope: Microscope,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     # ``get`` is the one question: a stand where ``has`` was stubbed to say yes for a
     # capability the list does not name must not draw a row for a condenser it has not.
     fake_microscope.get = lambda capability: None  # type: ignore[method-assign,assignment]
-    assert session.condenser_labels() == ()
+    with caplog.at_level(logging.WARNING, logger="smc.ui"):
+        assert session.condenser_labels() == ()
+    assert _failed_reads(caplog) == []
     assert session.condenser_for_objective(FORTY_X) is None
+
+
+def _failed_reads(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The warnings of a failing read of the condenser's positions, as they were written."""
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if "condenser: its positions could not be read" in r.getMessage()
+    ]
 
 
 def test_a_failing_read_of_the_labels_logs_once_per_streak(
@@ -505,6 +538,21 @@ def test_a_failing_read_of_the_labels_logs_once_per_streak(
         stub.labels_fail = True
         assert session.condenser_labels() == ()
         assert len(lines()) == 2
+
+
+def test_a_failing_read_logs_its_message_on_one_line(
+    session: StandSession, stub: StubCondenser, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A vendor error can carry a stack text: a record of several lines breaks every
+    # reader of the log that takes one line for one event (FM-98).
+    stub.labels_fail = True
+    stub.labels_error = "first line\n  second line\r\nthird"
+    with caplog.at_level(logging.WARNING, logger="smc.ui"):
+        assert session.condenser_labels() == ()
+    assert _failed_reads(caplog) == [
+        "condenser: its positions could not be read: RuntimeError: "
+        "first line second line third"
+    ]
 
 
 def test_a_new_connect_starts_a_new_streak_of_a_failing_read(

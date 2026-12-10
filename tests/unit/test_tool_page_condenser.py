@@ -47,7 +47,12 @@ from smc.run.document import RunDocument
 from smc.testing import FakeCore, FakeDevice, FakeProperty
 from smc.ui.controller import PlatePage
 from smc.ui.plate_page import NO_LABEL
-from smc.ui.tool_page import CONDENSER_ROW_PX, CONDENSER_SELECT_NAME, ToolView
+from smc.ui.tool_page import (
+    CONDENSER_ROW_PX,
+    CONDENSER_SELECT_NAME,
+    LEFT_ABOVE_MAPS_PX,
+    ToolView,
+)
 
 pytestmark = [
     pytest.mark.filterwarnings(
@@ -349,6 +354,36 @@ def test_the_row_is_built_as_the_design_says(page: PlatePage) -> None:
     assert left.index(view.condenser_row) + 1 == left.index(view.condenser_line)
     assert left.index(view.condenser_line) < left.index(view.maps)
     assert CONDENSER_ROW_PX == 85
+    # The row is part of what the focus screen's left column holds above the maps (the
+    # 245 px of the lead, the button, the hint, the note and the button under the maps):
+    # a constant that leaves it out still passes the window's upper bound in
+    # `test_tool_page.py`, so the maps would be given the 85 px the row takes (#745).
+    assert LEFT_ABOVE_MAPS_PX == 245 + CONDENSER_ROW_PX
+
+
+def test_an_empty_position_is_offered_as_no_label_and_sent_as_it_is(
+    tmp_path: Path,
+) -> None:
+    # A position of the turret without a name is a choice like another (FM-125): the
+    # select would show a blank option, and the operator could not tell it from none.
+    # The order is the condenser's own, not sorted.
+    stub = StubCondenser(("2-Ph1", "", "1-OPEN"), at="2-Ph1")
+    controller, opened = _closed_page(tmp_path, stub=stub)
+    try:
+        view = at_focus(controller)
+        assert view.condenser_select.options == {
+            "2-Ph1": "2-Ph1",
+            NO_LABEL: "",
+            "1-OPEN": "1-OPEN",
+        }
+        view.condenser_select.value = ""
+        pressed(controller, view)
+        assert stub.selected == [""]
+    finally:
+        controller.close()
+        controller.release()
+        for microscope in opened:
+            microscope.close()
 
 
 # --- the press ---------------------------------------------------------------------------------
