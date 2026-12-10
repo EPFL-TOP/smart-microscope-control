@@ -29,6 +29,11 @@ from smc.plugins.slots.objective_offsets import (
     OffsetWell,
     TargetMeasure,
 )
+from smc.plugins.slots.objective_shift import (
+    ObjectiveShiftResult,
+    ShiftEdge,
+    ShiftWell,
+)
 from smc.plugins.slots.plate import (
     IMAGE_SIDES,
     ImageSide,
@@ -90,6 +95,7 @@ __all__ = [
     "MeasuredOffset",
     "NisExportResult",
     "ObjectiveOffsetsResult",
+    "ObjectiveShiftResult",
     "OffsetFromFocus",
     "OffsetWell",
     "OperatorFocus",
@@ -104,6 +110,8 @@ __all__ = [
     "ScanFrame",
     "ScanPlanResult",
     "ScanResult",
+    "ShiftEdge",
+    "ShiftWell",
     "SlotValue",
     "TargetMeasure",
     "TimingsResult",
