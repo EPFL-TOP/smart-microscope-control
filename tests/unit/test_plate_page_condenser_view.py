@@ -317,6 +317,9 @@ def test_a_pick_stays_until_the_reading_changes_and_a_press_sends_the_pick(
 
     _click(view.condenser_button)
     assert page.join(10.0)
+    # The click's own tick may have drawn the strip before the press ran (the press is an
+    # activity on its own thread): the next tick is the one that reads where it ended.
+    view.tick()
 
     # Exactly the label picked reached the condenser, once.
     assert stub.selected == ["6-Shutter"]
