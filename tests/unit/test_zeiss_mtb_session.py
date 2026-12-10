@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,9 @@ from smc.hardware import Microscope
 from smc.hardware.backends.zeiss_mtb import session
 from smc.hardware.backends.zeiss_mtb.api import MTBError, MTBSessionError
 from smc.hardware.core import close_core, open_core
-from smc.testing.fake_mtb import FakeMTB, fake_stand_config
+from smc.hardware.errors import CoreError
+from smc.hardware.profile import Profile
+from smc.testing.fake_mtb import UNREACHABLE_TEXT, FakeMTB, fake_stand_config
 
 CFG = Path(__file__).resolve().parents[2] / "profiles" / "zeiss-observer7.cfg"
 
@@ -783,9 +786,15 @@ assert fake.changers["MTBTLShutter"].position() == 1  # "Open"
 )
 
 
-def test_process_exit_darkens_the_light_then_logs_out(tmp_path: Path) -> None:
+def _run_exit_child(tmp_path: Path, source: str) -> tuple[int, str, Path]:
+    """Run ``source`` as a child process on the Zeiss profile; its exit code, its stderr, and the calls file it was given.
+
+    The child is given the calls file's path and the profile's. It is killed at
+    the parent's bound, and a hang then fails the test with the child's own
+    ``faulthandler`` dump of every thread (#538).
+    """
     script = tmp_path / "child.py"
-    script.write_text(_CHILD, encoding="utf-8")
+    script.write_text(source, encoding="utf-8")
     calls_file = tmp_path / "calls.json"
     profile = Path(__file__).resolve().parents[2] / "profiles" / "zeiss-observer7.toml"
     stdout, stderr = tmp_path / "stdout.txt", tmp_path / "stderr.txt"
@@ -801,7 +810,11 @@ def test_process_exit_darkens_the_light_then_logs_out(tmp_path: Path) -> None:
             child.kill()
             child.wait(timeout=10)
             raise
-    assert code == 0, stderr.read_text(encoding="utf-8", errors="replace")
+    return code, stderr.read_text(encoding="utf-8", errors="replace"), calls_file
+
+
+def _assert_dark_before_the_logout(calls_file: Path) -> None:
+    """Every LED was switched off, and the TL shutter closed, after they were lit and before the logout."""
     import json
 
     calls = [tuple(c) for c in json.loads(calls_file.read_text(encoding="utf-8"))]
@@ -819,7 +832,473 @@ def test_process_exit_darkens_the_light_then_logs_out(tmp_path: Path) -> None:
     assert any(opened < i < logout for i in closed), (
         "TL shutter not closed before logout"
     )
+
+
+def test_process_exit_darkens_the_light_then_logs_out(tmp_path: Path) -> None:
+    code, stderr, calls_file = _run_exit_child(tmp_path, _CHILD)
+    assert code == 0, stderr
+    _assert_dark_before_the_logout(calls_file)
     # The darkeners worked: nothing says the light may still be on.
-    assert "LIGHT MAY STILL BE ON" not in stderr.read_text(
-        encoding="utf-8", errors="replace"
+    assert "LIGHT MAY STILL BE ON" not in stderr
+
+
+#: A child whose MTB logout never returns, as the stand's did (#967, F8). Its
+#: logout writes the calls file itself, since ``os._exit`` skips the ``atexit``
+#: handler that ``_CHILD`` writes it from; the bound is 0.5 s, not 20.
+_CHILD_HANGING_LOGOUT = (
+    f"""
+import faulthandler
+
+faulthandler.dump_traceback_later({_CHILD_DUMP_AFTER_S}, exit=True)
+"""
+    + """
+import json
+import sys
+import threading
+from pathlib import Path
+
+from smc.hardware import Microscope
+from smc.hardware.backends.zeiss_mtb import session
+from smc.hardware.profile import Profile
+from smc.testing.fake_mtb import FakeMTB, fake_stand_config
+
+out = Path(sys.argv[1])
+
+
+class HangingLogout(FakeMTB):
+    def logout(self):
+        super().logout()
+        out.write_text(
+            json.dumps([list(map(str, c)) for c in self.calls]), encoding="utf-8"
+        )
+        threading.Event().wait()  # MTB's never returned
+
+
+fake = HangingLogout()
+swap = session.use_api_factory(lambda: fake)
+swap.__enter__()  # never left: the process exits with the session open
+session.LOGOUT_TIMEOUT_S = 0.5
+profile = Profile.load(Path(sys.argv[2]))
+cfg = fake_stand_config(profile.config_path(), out.parent)
+mm = profile.micromanager.model_copy(update={"config": str(cfg)})
+stand = Microscope.open(profile.model_copy(update={"micromanager": mm}))
+stand.core.setProperty("Colibri", "LED", "475nm")
+stand.core.setShutterOpen("Colibri", True)
+stand.core.setShutterOpen("TLShutter", True)
+assert fake.colibri.lit() == [475], fake.colibri.lit()
+assert fake.changers["MTBTLShutter"].position() == 1  # "Open"
+"""
+)
+
+
+def test_process_whose_logout_hangs_ends_with_an_error_after_the_light_is_cut(
+    tmp_path: Path,
+) -> None:
+    code, stderr, calls_file = _run_exit_child(tmp_path, _CHILD_HANGING_LOGOUT)
+    assert code == 1, stderr
+    assert "MTB's logout did not return within 0.5 s" in stderr
+    assert "Stop-Process -Name ZISProtocolServerx64" in stderr
+    assert "ending the process without MTB's logout" in stderr
+    assert "LIGHT MAY STILL BE ON" not in stderr
+    _assert_dark_before_the_logout(calls_file)
+
+
+class _FailingLogout(FakeMTB):
+    def logout(self) -> None:
+        super().logout()
+        raise MTBError("the logout was refused (fake)")
+
+
+@pytest.fixture
+def process_end(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """What the exit handler did to end the process, in order, instead of ending pytest (#967).
+
+    A test that reaches ``MTBSession._at_interpreter_exit`` with a logout that
+    does not return would end the pytest process with ``os._exit``, so every
+    such test takes this fixture. It also cuts the bound to 0.2 s and keeps
+    ``logging.shutdown`` from closing pytest's own handlers.
+    """
+    events: list[str] = []
+    monkeypatch.setattr(
+        session, "_hard_exit", lambda code: events.append(f"exit {code}")
     )
+    monkeypatch.setattr(
+        session.logging, "shutdown", lambda: events.append("logging.shutdown")
+    )
+    monkeypatch.setattr(session, "LOGOUT_TIMEOUT_S", 0.2)
+    return events
+
+
+def _errors(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+
+
+def _switched_off_before_the_logout(fake: FakeMTB) -> bool:
+    calls = fake.calls
+    logout = calls.index(("FakeMTB", "logout"))
+    off = [i for i, c in enumerate(calls) if c[1] == "set_on" and c[2] is False]
+    return len(off) == 6 and max(off) < logout
+
+
+def _the_exit_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[Callable[[], None]]:
+    """What ``shared()`` registers with ``atexit``, kept instead of registered: the test calls it."""
+    registered: list[Callable[[], None]] = []
+    monkeypatch.setattr(session.atexit, "register", registered.append)
+    monkeypatch.setattr(session.atexit, "unregister", registered.remove)
+    return registered
+
+
+def test_a_logout_that_does_not_return_ends_the_process_after_the_darkeners(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    process_end: list[str],
+) -> None:
+    fake = FakeMTB()
+    fake.logout_hangs = True
+    registered = _the_exit_handler(monkeypatch)
+    try:
+        with session.use_api_factory(lambda: fake):
+            mtb = session.shared()
+            mtb.led_controller("MTBFLLEDController")
+            fake.colibri.led_list[2].on = True
+            with caplog.at_level(logging.ERROR, logger="smc.hardware.zeiss_mtb"):
+                registered[0]()
+    finally:
+        fake.logout_released.set()
+    assert process_end == ["logging.shutdown", "exit 1"]
+    assert _switched_off_before_the_logout(fake)
+    hung, ending = _errors(caplog)
+    assert "MTB's logout did not return within 0.2 s" in hung
+    assert session.MTB_RECOVERY in hung
+    assert "The light was switched off before the logout" in hung
+    assert "ending the process without MTB's logout (exit code 1)" in ending
+
+
+def test_a_logout_that_hangs_after_a_failed_switch_off_does_not_say_the_light_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    process_end: list[str],
+) -> None:
+    fake = FakeMTB()
+    fake.logout_hangs = True
+    registered = _the_exit_handler(monkeypatch)
+    try:
+        with session.use_api_factory(lambda: fake):
+            mtb = session.shared()
+            mtb.led_controller("MTBFLLEDController")
+            fake.colibri.led_list[2].on = True
+            fake.colibri.led_list[2].fail_off = True
+            with caplog.at_level(logging.ERROR, logger="smc.hardware.zeiss_mtb"):
+                registered[0]()
+    finally:
+        fake.logout_released.set()
+    assert process_end == ["logging.shutdown", "exit 1"]
+    errors = _errors(caplog)
+    assert any("LIGHT MAY STILL BE ON" in e for e in errors)
+    hung = next(e for e in errors if "did not return" in e)
+    assert "The light was switched off" not in hung
+    assert "LIGHT MAY STILL BE ON" in hung
+
+
+def test_a_logout_that_returns_does_not_end_the_process(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    process_end: list[str],
+) -> None:
+    fake = FakeMTB()
+    registered = _the_exit_handler(monkeypatch)
+    with session.use_api_factory(lambda: fake):
+        session.shared()
+        with caplog.at_level(logging.INFO, logger="smc.hardware.zeiss_mtb"):
+            registered[0]()
+    assert process_end == []
+    assert fake.logouts == 1
+    assert _errors(caplog) == []
+    assert any(
+        r.levelno == logging.INFO and r.getMessage() == "MTB logged out"
+        for r in caplog.records
+    )
+
+
+def test_a_logout_that_fails_is_an_error_and_does_not_end_the_process(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    process_end: list[str],
+) -> None:
+    fake = _FailingLogout()
+    registered = _the_exit_handler(monkeypatch)
+    with session.use_api_factory(lambda: fake):
+        session.shared()
+        with caplog.at_level(logging.ERROR, logger="smc.hardware.zeiss_mtb"):
+            registered[0]()
+    assert process_end == []
+    assert _errors(caplog) == [
+        "MTB logout failed at exit: the logout was refused (fake)"
+    ]
+
+
+def test_closing_a_fake_stand_whose_logout_hangs_does_not_end_the_process(
+    caplog: pytest.LogCaptureFixture, process_end: list[str]
+) -> None:
+    fake = FakeMTB()
+    fake.logout_hangs = True
+    try:
+        with caplog.at_level(logging.ERROR, logger="smc.hardware.zeiss_mtb"):  # noqa: SIM117 - the block's exit logs
+            with session.use_api_factory(lambda: fake):
+                session.shared()
+    finally:
+        fake.logout_released.set()
+    assert process_end == []
+    (hung,) = _errors(caplog)
+    assert "MTB's logout did not return within 0.2 s" in hung
+    # The block forgot the session: the next one starts clean.
+    second = FakeMTB()
+    with session.use_api_factory(lambda: second):
+        session.shared()
+        assert second.logins == 1
+
+
+def test_a_ctrl_c_during_the_logout_wait_is_raised_after_the_error_and_still_ends_the_process(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    process_end: list[str],
+) -> None:
+    fake = FakeMTB()
+    fake.logout_hangs = True
+    registered = _the_exit_handler(monkeypatch)
+
+    def interrupted(done: threading.Event, timeout_s: float) -> bool:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(session, "_wait_for_logout", interrupted)
+    try:
+        with session.use_api_factory(lambda: fake):
+            session.shared().led_controller("MTBFLLEDController")
+            fake.colibri.led_list[0].on = True
+            with (
+                caplog.at_level(logging.ERROR, logger="smc.hardware.zeiss_mtb"),
+                pytest.raises(KeyboardInterrupt),
+            ):
+                registered[0]()
+    finally:
+        fake.logout_released.set()
+    assert process_end == ["logging.shutdown", "exit 1"]
+    assert _switched_off_before_the_logout(fake)
+    hung = _errors(caplog)[0]
+    assert "MTB's logout was interrupted after" in hung
+    assert session.MTB_RECOVERY in hung
+
+
+def test_a_logout_thread_the_interpreter_refuses_runs_the_logout_inline(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    process_end: list[str],
+) -> None:
+    fake = FakeMTB()
+    registered = _the_exit_handler(monkeypatch)
+
+    def refused(self: threading.Thread) -> None:
+        raise RuntimeError("can't create new thread at interpreter shutdown")
+
+    with session.use_api_factory(lambda: fake):
+        session.shared()
+        with monkeypatch.context() as patch:
+            patch.setattr(session.threading.Thread, "start", refused)
+            with caplog.at_level(logging.WARNING, logger="smc.hardware.zeiss_mtb"):
+                registered[0]()
+    assert fake.logouts == 1
+    assert process_end == []
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "could not start a thread for MTB's logout" in warnings[0]
+    assert "can't create new thread at interpreter shutdown" in warnings[0]
+    assert "it runs without a bound" in warnings[0]
+
+
+def test_a_login_mtb_server_refuses_is_one_line_without_the_dotnet_trace(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = FakeMTB()
+    fake.unreachable = True
+    with (
+        session.use_api_factory(lambda: fake),
+        caplog.at_level(logging.DEBUG, logger="smc.hardware.zeiss_mtb"),
+        pytest.raises(MTBError) as caught,
+    ):
+        session.shared()
+    text = str(caught.value)
+    assert "\n" not in text
+    assert "--->" not in text
+    assert "Not possible to connect to MTB server" in text
+    assert caught.value.__cause__ is None
+    assert caught.value.__suppress_context__
+    assert fake.logins == 0
+    assert any(
+        r.levelno == logging.DEBUG and UNREACHABLE_TEXT in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_a_login_refused_for_another_reason_is_raised_as_it_is() -> None:
+    fake = FakeMTB()
+    fake.fail_next_login = True
+    with session.use_api_factory(lambda: fake):
+        with pytest.raises(MTBError, match="the stand is off"):
+            session.shared()
+        assert session.take_unreachable_diagnosis() is None
+
+
+def _fake_zeiss_profile(tmp_path: Path) -> Profile:
+    """The ``zeiss-observer7`` profile on its own ``.cfg`` without the PVCAM camera, as ``zeiss_fake_microscope`` builds it."""
+    profile = Profile.load("zeiss-observer7")
+    cfg = profile.config_path()
+    assert cfg is not None
+    stand_cfg = fake_stand_config(cfg, tmp_path)
+    return profile.model_copy(
+        update={
+            "micromanager": profile.micromanager.model_copy(
+                update={"config": str(stand_cfg)}
+            )
+        }
+    )
+
+
+def test_a_load_where_mtb_accepts_no_client_names_the_cause_and_the_recovery_once(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    profile = _fake_zeiss_profile(tmp_path)
+    fake = FakeMTB()
+    fake.unreachable = True
+    with (
+        session.use_api_factory(lambda: fake),
+        caplog.at_level(logging.ERROR, logger="smc.hardware.zeiss_mtb"),
+        pytest.raises(CoreError) as caught,
+    ):
+        Microscope.open(profile)
+    message = str(caught.value)
+    for label in (
+        "XYStage",
+        "Focus",
+        "Piezo",
+        "Objective",
+        "Reflector",
+        "Sideport",
+        "Condenser",
+        "TLShutter",
+        "Colibri",
+        "DefiniteFocus",
+    ):
+        assert label in message
+    assert message.count("ZISProtocolServerx64") == 1
+    assert "Not possible to connect to MTB server" in message
+    assert "\n" not in message
+    refused = [e for e in _errors(caplog) if "did not initialise" in e]
+    assert len(refused) == 10
+    for line in refused:
+        assert "\n" not in line
+        assert "--->" not in line
+        assert "Not possible to connect to MTB server" in line
+    assert fake.logins == 0
+
+
+def test_a_load_that_fails_for_another_reason_carries_no_mtb_diagnosis(
+    tmp_path: Path,
+) -> None:
+    profile = _fake_zeiss_profile(tmp_path)
+    fake = FakeMTB()
+    fake.absent = {"MTBStageAxisX"}
+    with (
+        session.use_api_factory(lambda: fake),
+        pytest.raises(CoreError) as caught,
+    ):
+        Microscope.open(profile)
+    assert "XYStage" in str(caught.value)
+    assert "ZISProtocolServerx64" not in str(caught.value)
+
+
+def test_a_diagnosis_of_an_earlier_unreachable_login_does_not_reach_a_later_failed_load(
+    tmp_path: Path,
+) -> None:
+    profile = _fake_zeiss_profile(tmp_path)
+    # The second open fails before any device logs in: nothing resets the state
+    # but the first failed open's read of it.
+    missing = profile.model_copy(
+        update={
+            "micromanager": profile.micromanager.model_copy(
+                update={"config": str(tmp_path / "missing.cfg")}
+            )
+        }
+    )
+    fake = FakeMTB()
+    fake.unreachable = True
+    with session.use_api_factory(lambda: fake):
+        with pytest.raises(CoreError, match="ZISProtocolServerx64"):
+            Microscope.open(profile)
+        with pytest.raises(CoreError) as caught:
+            Microscope.open(missing)
+    assert "configuration not found" in str(caught.value)
+    assert "ZISProtocolServerx64" not in str(caught.value)
+
+
+def test_the_unreachable_diagnosis_is_taken_once_and_forgotten_by_a_login() -> None:
+    fake = FakeMTB()
+    fake.unreachable = True
+    with session.use_api_factory(lambda: fake):
+        with pytest.raises(MTBError):
+            session.shared()
+        diagnosis = session.take_unreachable_diagnosis()
+        assert diagnosis is not None
+        assert "ZISProtocolServerx64" in diagnosis
+        assert session.take_unreachable_diagnosis() is None
+        with pytest.raises(MTBError):
+            session.shared()
+        fake.unreachable = False
+        session.shared()
+        assert session.take_unreachable_diagnosis() is None
+
+
+def test_the_text_an_operator_reads_at_a_stuck_mtb_is_ascii() -> None:
+    # A redirected command on Windows prints cp1252 with strict errors (FM-20).
+    fake = FakeMTB()
+    fake.unreachable = True
+    with session.use_api_factory(lambda: fake):
+        with pytest.raises(MTBError) as caught:
+            session.shared()
+        diagnosis = session.take_unreachable_diagnosis()
+    assert diagnosis is not None
+    assert session.MTB_RECOVERY.isascii()
+    assert diagnosis.isascii()
+    assert str(caught.value).isascii()
+    assert "\n" not in session.MTB_RECOVERY
+    assert "\n" not in diagnosis
+
+
+def test_the_one_line_error_keeps_mtb_s_words_when_dotnet_wraps_them() -> None:
+    # pythonnet may put a wrapper exception first: MTB's own words are then
+    # on the line after ` ---> `, which the one-line error drops.
+    wrapped = (
+        "MTB: MTBConnection() failed: TargetInvocationException: the call failed\r\n"
+        " ---> MTBException: Not possible to connect to MTB server\r\n"
+        "   at ZEISS.MTB.Api.MTBConnection..ctor()"
+    )
+
+    def refuses() -> FakeMTB:
+        fake = FakeMTB()
+
+        def login() -> None:
+            raise MTBError(wrapped)
+
+        fake.login = login  # type: ignore[method-assign]
+        return fake
+
+    with session.use_api_factory(refuses):
+        with pytest.raises(MTBError) as caught:
+            session.shared()
+        # The block's exit forgets the state: read it inside.
+        diagnosis = session.take_unreachable_diagnosis()
+    assert "\n" not in str(caught.value)
+    assert "--->" not in str(caught.value)
+    assert "Not possible to connect to MTB server" in str(caught.value)
+    assert diagnosis is not None

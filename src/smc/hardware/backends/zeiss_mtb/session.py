@@ -14,13 +14,26 @@ controller the session handed out, then the logout. Each step is tried
 whatever the others do, and a failure is an ERROR saying ``LIGHT MAY STILL BE
 ON``: a real overnight run once killed its embryos with light left on
 outside the exposure.
+
+The logout is bounded (``LOGOUT_TIMEOUT_S``). On 2026-12-10 one of 46 processes
+of a day at the stand sat in MTB's ``Logout`` for good: the call stopped in
+``DisconnectFromRtSystem``, Ctrl-C did nothing, and after the process was killed
+MTB accepted no client until its server process was stopped by hand (#967, F8 of
+#966). So the logout runs on a daemon thread that the exit handler waits for,
+no longer than the bound; a logout that has not returned is an ERROR naming the
+recovery, and at interpreter exit the process then ends through ``os._exit``,
+after the light was cut, instead of hanging in the interpreter's finalisation
+behind a .NET thread that never returns.
 """
 
 from __future__ import annotations
 
 import atexit
 import logging
+import os
+import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
@@ -42,10 +55,13 @@ from smc.hardware.backends.zeiss_mtb.api import (
 
 __all__ = [
     "LIGHT_MAY_STILL_BE_ON",
+    "LOGOUT_TIMEOUT_S",
+    "MTB_RECOVERY",
     "MTBSession",
     "set_api_dll",
     "set_runtime_config",
     "shared",
+    "take_unreachable_diagnosis",
     "use_api_factory",
 ]
 
@@ -53,6 +69,44 @@ log = logging.getLogger("smc.hardware.zeiss_mtb")
 
 #: The words an operator looks for in the log when a switch-off failed.
 LIGHT_MAY_STILL_BE_ON = "LIGHT MAY STILL BE ON"
+
+#: Seconds the exit waits for MTB's ``Logout`` before it calls it stuck (#967). A
+#: normal one takes about 2 s (its ``DisconnectFromRtSystem`` 1.83 s in MTB's log;
+#: a whole process, open included, about 15 s), so this is several times that,
+#: and short enough that the operator does not reach for ``taskkill`` first:
+#: Ctrl-C does nothing in a stuck logout. Read at call time, so that a test
+#: can set it.
+LOGOUT_TIMEOUT_S = 20.0
+
+#: What to do at the stand's PC once MTB's logout is stuck (#967, #966 F8): stop
+#: MTB's server process, wait for its pipe to go, start the service. The service
+#: and the pipe carry MTB's version in their names, hence the wildcards.
+#: ``Restart-Service`` is the trap: the new instance crashes on the old pipe.
+MTB_RECOVERY = (
+    "To recover, in an administrator PowerShell on the stand's PC: "
+    "1. Stop-Process -Name ZISProtocolServerx64 -Force; "
+    "2. wait until Get-Service MTBService* reads Stopped and "
+    r"[System.IO.Directory]::GetFiles('\\.\pipe\') | Select-String MTBServer "
+    "prints nothing; "
+    "3. Start-Service that service. "
+    "Never Restart-Service: the new instance crashes on the old pipe "
+    "(docs/hardware/zeiss-observer7.md)."
+)
+
+#: The exit code of a process whose logout was stuck and that ended without it:
+#: a failure, whatever the command had to say (a script that reads the code must
+#: see that the stand needs the recovery).
+_LOGOUT_HUNG_EXIT_CODE = 1
+
+#: How the process ends when MTB's logout never returned: ``os._exit``, which
+#: skips the ``atexit`` handlers and the interpreter's finalisation, the one
+#: thing that waits for a .NET thread that will not return. A name of this
+#: module so that a test replaces it: a test that reaches it unpatched ends pytest.
+_hard_exit: Callable[[int], object] = os._exit
+
+#: MTB's own words when its server accepts no client (Zeiss session 2, F8): the
+#: service is down, or an earlier client is stuck in its logout.
+_SERVER_UNREACHABLE = "Not possible to connect to MTB server"
 
 T = TypeVar("T")
 
@@ -76,6 +130,55 @@ _runtime_config: Path | None = None
 #: even when the login that followed failed (the stand was off), and .NET
 #: does not unload an assembly. The runtime pythonnet loaded for it stays too.
 _dll_loaded = False
+#: The last login attempt failed because MTB's server accepts no client (D8 of
+#: #967): ``take_unreachable_diagnosis`` reads and clears it, a login resets it.
+_last_login_unreachable = False
+
+
+def _first_line(text: str) -> str:
+    """The first line of a .NET exception's text, without its ``---> inner exception``, that still names MTB's own words.
+
+    .NET's ``ToString()`` puts the exception, then each inner one after `` ---> ``,
+    then the stack: about 100 lines for one refused login, and ten devices tried
+    it (#966, F8).
+    """
+    lines = text.splitlines()
+    line = lines[0].split(" ---> ")[0].strip() if lines else ""
+    if _SERVER_UNREACHABLE in line:
+        return line
+    # A wrapper exception before MTB's own: the cause must still be in the line.
+    return f"{line}: {_SERVER_UNREACHABLE}" if line else _SERVER_UNREACHABLE
+
+
+def take_unreachable_diagnosis() -> str | None:
+    """One diagnosis, once, when the last login failed because MTB's server accepts no client; else ``None`` (#967).
+
+    ``Microscope.open`` appends it to the ``CoreError`` of a load that failed,
+    so that the operator reads one line with the cause and the recovery, where
+    the ten devices each logged their own refusal. The state is cleared by
+    reading it, and by the next login, whatever that login does: a later load
+    that fails for another reason never carries an old diagnosis.
+    """
+    global _last_login_unreachable
+    with _lock:
+        unreachable, _last_login_unreachable = _last_login_unreachable, False
+    if not unreachable:
+        return None
+    return (
+        f"MTB's server accepted no client ({_SERVER_UNREACHABLE}): its service is "
+        "not running, or an earlier client is stuck in its logout (#967). "
+        "If Get-Service MTBService* reads Stopped, Start-Service it; "
+        f"otherwise: {MTB_RECOVERY}"
+    )
+
+
+def _wait_for_logout(done: threading.Event, timeout_s: float) -> bool:
+    """Whether the logout thread ended within ``timeout_s``.
+
+    A function of the module so that a test replaces it: a Ctrl-C met in the wait
+    is the case that matters, and no test can send one at the right moment.
+    """
+    return done.wait(timeout_s)
 
 
 def set_api_dll(path: Path | None) -> None:
@@ -169,6 +272,12 @@ class MTBSession:
         self._darkeners: dict[str, Callable[[], None]] = {}
         self._closed = False
         self._closing = False
+        #: ``True`` from just before the logout is started until it returns:
+        #: still ``True`` at the end of the exit handler means MTB is stuck in it.
+        self._logout_hung = False
+        #: ``False`` once a darkener or an LED-off failed at exit (LIGHT MAY
+        #: STILL BE ON was logged): the stuck-logout ERROR must not say otherwise.
+        self._light_cut = True
 
     def _check(self) -> None:
         if self._closed:
@@ -236,8 +345,10 @@ class MTBSession:
             try:
                 darken()
             except Exception as exc:
+                self._light_cut = False
                 log.error("%s: %s: %s", LIGHT_MAY_STILL_BE_ON, label, exc)
             except BaseException as exc:
+                self._light_cut = False
                 log.error("%s: %s: interrupted (%r)", LIGHT_MAY_STILL_BE_ON, label, exc)
                 interrupted = interrupted or exc
         return interrupted
@@ -254,13 +365,16 @@ class MTBSession:
             raise interrupted
 
     def _close_at_exit(self) -> None:
-        """Darken, switch every LED off, then log out; each step tried, no failure raised.
+        """Darken, switch every LED off, then log out, for no longer than ``LOGOUT_TIMEOUT_S``; each step tried, no failure raised.
 
         The darkeners run while the session still serves: they go through the
         components it handed out, which refuse every call once it is closed.
-        Only then is it closed and logged out. A ``KeyboardInterrupt`` met on
-        the way is raised after the logout, so the light is still cut and the
-        operator's stop is not lost (FM-49, FM-71).
+        Only then is it closed and logged out, and the logout is bounded
+        (:meth:`_logout_bounded`): MTB's did not return once, and an exit that
+        waits for it has no end (#967, F8). A ``KeyboardInterrupt`` met on the
+        way, the wait for the logout included, is raised after the logout, so
+        the light is still cut and the operator's stop is not lost (FM-49,
+        FM-71).
 
         Idempotent: ``use_api_factory`` runs it and unregisters it from
         ``atexit``, and a second run finds it already run.
@@ -271,39 +385,161 @@ class MTBSession:
                 return
             self._closing = True
             controllers = list(self._raw_controllers.items())
+        self._light_cut = True
         interrupted = self._run_darkeners()
         for mtb_id, controller in controllers:
             try:
-                _all_off(controller, mtb_id)
+                if not _all_off(controller, mtb_id):
+                    self._light_cut = False
             except BaseException as exc:
+                self._light_cut = False
                 interrupted = interrupted or exc
         with self._lock:
             self._closed = True
             self._darkeners.clear()
         _logged_out = True
         try:
-            self._api.logout()
-        except Exception as exc:
-            log.error("MTB logout failed at exit: %s", exc)
-        else:
-            log.info("MTB logged out")
+            self._logout_bounded()
+        except BaseException as exc:
+            interrupted = interrupted or exc
         if interrupted is not None:
             raise interrupted
 
+    def _logout_bounded(self) -> bool:
+        """Log out on a thread of its own and wait for it no longer than ``LOGOUT_TIMEOUT_S``; whether it returned in time.
 
-def _all_off(controller: MTBLEDController, mtb_id: str) -> None:
-    """Every LED of ``controller`` off, each tried; a failure is an ERROR (FM-49)."""
+        A logout that returned, or raised, is reported as the exit always did
+        (INFO, or the ERROR ``MTB logout failed at exit``). One that has not
+        returned is one ERROR: what happened, that MTB accepts no client until
+        it is restarted, whether the light was cut, and the recovery
+        (``MTB_RECOVERY``). The thread is a daemon: it may stay in .NET for good
+        and must not keep the interpreter alive. The wait only ends on time if
+        pythonnet releases the GIL while the .NET call blocks, which it does
+        across a call, and which only a stand can show (#967, not verified).
+
+        An interpreter that refuses a new thread (some do at shutdown) logs a
+        WARNING and logs out on the calling thread, without a bound.
+
+        Raises:
+            BaseException: What interrupted the wait (a ``KeyboardInterrupt``),
+                after the ERROR above was logged.
+        """
+        done = threading.Event()
+        failures: list[BaseException] = []
+
+        def run() -> None:
+            # Kept for the caller: a failure raised in the thread would be lost there.
+            try:
+                self._api.logout()
+            except BaseException as exc:
+                failures.append(exc)
+            finally:
+                self._logout_hung = False
+                done.set()
+
+        started = time.monotonic()
+        self._logout_hung = True
+        thread = threading.Thread(target=run, name="mtb-logout", daemon=True)
+        try:
+            thread.start()
+        except RuntimeError as exc:
+            log.warning(
+                "could not start a thread for MTB's logout (%s); it runs without a bound",
+                exc,
+            )
+            run()
+        interrupt: BaseException | None = None
+        try:
+            returned = _wait_for_logout(done, LOGOUT_TIMEOUT_S)
+        except BaseException as exc:
+            # A Ctrl-C: reported below, raised once the ERROR is logged.
+            interrupt = exc
+            returned = done.is_set()
+        if returned:
+            failure = failures[0] if failures else None
+            if failure is None:
+                log.info("MTB logged out")
+            elif isinstance(failure, Exception):
+                log.error("MTB logout failed at exit: %s", failure)
+            else:
+                # Only the inline logout can raise this (no other thread gets a Ctrl-C).
+                interrupt = interrupt or failure
+        else:
+            waited_s = time.monotonic() - started
+            what = (
+                f"MTB's logout did not return within {LOGOUT_TIMEOUT_S:g} s"
+                if interrupt is None
+                else f"MTB's logout was interrupted after {waited_s:.1f} s without returning"
+            )
+            light = (
+                "The light was switched off before the logout."
+                if self._light_cut
+                else f"The light may NOT be off: see the {LIGHT_MAY_STILL_BE_ON} lines above."
+            )
+            log.error(
+                "%s (a normal one takes about 2 s): MTB is stuck in it (#967) and "
+                "accepts no client until it is restarted. %s %s",
+                what,
+                light,
+                MTB_RECOVERY,
+            )
+        if interrupt is not None:
+            raise interrupt
+        return returned
+
+    def _at_interpreter_exit(self) -> None:
+        """What ``atexit`` runs: :meth:`_close_at_exit`, then the process ends if MTB's logout is stuck.
+
+        A process whose logout never returned would otherwise hang in the
+        interpreter's finalisation, behind the .NET thread that is still in it
+        (F8: Ctrl-C did nothing, for four minutes). Only this wrapper ends the
+        process: ``use_api_factory`` closes a fake stand through
+        :meth:`_close_at_exit`, which never does.
+        """
+        try:
+            self._close_at_exit()
+        finally:
+            if self._logout_hung:
+                _end_process()
+
+
+def _end_process() -> None:
+    """End the process now, without MTB's logout, after the ERROR that says so (exit code 1).
+
+    ``os._exit`` skips the ``atexit`` handlers registered before the login
+    (the core's detach, pythonnet's unload, ``logging.shutdown``), so the log and
+    the standard streams are flushed first. The command's own exit code is lost:
+    the stand needs the recovery whatever the command had to say.
+    """
+    log.error(
+        "ending the process without MTB's logout (exit code %d)",
+        _LOGOUT_HUNG_EXIT_CODE,
+    )
+    logging.shutdown()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is not None and not stream.closed:
+                stream.flush()
+        except Exception:  # a closed or broken pipe: nothing more can be said
+            pass
+    _hard_exit(_LOGOUT_HUNG_EXIT_CODE)
+
+
+def _all_off(controller: MTBLEDController, mtb_id: str) -> bool:
+    """Every LED of ``controller`` off, each tried; a failure is an ERROR (FM-49). Whether all went off."""
     try:
         leds = controller.leds()
     except Exception as exc:
         log.error(
             "%s: %s: could not list the LEDs: %s", LIGHT_MAY_STILL_BE_ON, mtb_id, exc
         )
-        return
+        return False
+    all_off = True
     for led in leds:
         try:
             led.set_on(False, LED_TIMEOUT_MS)
         except Exception as exc:
+            all_off = False
             log.error(
                 "%s: %s LED %s nm: %s",
                 LIGHT_MAY_STILL_BE_ON,
@@ -311,6 +547,7 @@ def _all_off(controller: MTBLEDController, mtb_id: str) -> None:
                 getattr(led, "wavelength_nm", "?"),
                 exc,
             )
+    return all_off
 
 
 def _wrapped(lookup: Callable[[str], T], mtb_id: str) -> T:
@@ -475,27 +712,48 @@ def shared() -> MTBSession:
     A login that fails leaves no session, so the next call tries again (the
     stand was off; it is now on). Only a logout is final.
 
+    A login that MTB refuses with ``Not possible to connect to MTB server`` (its
+    service is down, or an earlier client is stuck in its logout, #967) is
+    raised as one line: .NET's text is about 100 lines per attempt, once per
+    device, and goes to DEBUG. The error is not chained for the same reason:
+    unicore logs a device's failure with its traceback.
+    :func:`take_unreachable_diagnosis` then hands the diagnosis to whoever
+    reports the failed load.
+
     Raises:
         MTBSessionError: MTB was logged out in this process, or the
             connection could not be made (pythonnet or the DLL missing).
         MTBError: MTB refused the login.
     """
-    global _session
+    global _session, _last_login_unreachable
     with _lock:
         if _logged_out:
             raise MTBSessionError(_LOGGED_OUT)
         if _session is not None:
             return _session
+        _last_login_unreachable = False
         factory = _factory if _factory is not None else _default_factory
         try:
             api = factory()
-            api.login()
         except MTBError:
             raise
         except Exception as exc:
             raise MTBSessionError(f"MTB login failed: {exc}") from exc
+        try:
+            api.login()
+        except MTBSessionError:
+            raise
+        except MTBError as exc:
+            text = str(exc)
+            if _SERVER_UNREACHABLE not in text:
+                raise
+            _last_login_unreachable = True
+            log.debug("MTB's login was refused: %s", text)
+            raise MTBError(_first_line(text)) from None
+        except Exception as exc:
+            raise MTBSessionError(f"MTB login failed: {exc}") from exc
         session = MTBSession(api, factory)
-        atexit.register(session._close_at_exit)
+        atexit.register(session._at_interpreter_exit)
         _session = session
         log.info("MTB logged in")
         return session
@@ -526,6 +784,7 @@ def use_api_factory(factory: Callable[[], MTBApi]) -> AbstractContextManager[Non
 @contextmanager
 def _using(factory: Callable[[], MTBApi]) -> Iterator[None]:
     global _factory, _session, _logged_out, _api_dll, _runtime_config, _dll_loaded
+    global _last_login_unreachable
     with _lock:
         if _factory is not None or (
             _session is not None and _session._factory is not factory
@@ -543,13 +802,14 @@ def _using(factory: Callable[[], MTBApi]) -> Iterator[None]:
             session = _session
         try:
             if session is not None:
-                atexit.unregister(session._close_at_exit)
+                atexit.unregister(session._at_interpreter_exit)
                 session._close_at_exit()
         finally:
             with _lock:
                 _session = None
                 _logged_out = False
                 _factory = None
+                _last_login_unreachable = False
                 # Given back as found, not reset: a profile's DLL and runtime set
                 # in the block must not reach the next test, but a failed real
                 # login's `_dll_loaded` is not the block's to erase.

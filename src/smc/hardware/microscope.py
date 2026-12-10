@@ -247,6 +247,21 @@ def _hand_over_mtb_settings(profile: Profile) -> None:
     mtb_session.set_runtime_config(runtime_config)
 
 
+def _mtb_unreachable_diagnosis() -> str | None:
+    """The one line that names why every MTB device failed to log in, when MTB's server accepted no client; else ``None`` (#967).
+
+    Read after a load failed, from the session module only if this process
+    imported it: a Nikon stand's failed load must not import the Zeiss backend.
+    The session clears it by the read, so a later failed load of another cause
+    never carries it.
+    """
+    module = sys.modules.get(_MTB_SESSION)
+    if module is None:
+        return None
+    diagnosis: str | None = module.take_unreachable_diagnosis()
+    return diagnosis
+
+
 def _refuse_a_fake_served_as_a_real_mtb(profile: Profile) -> None:
     """Refuse, before anything is loaded, a profile that names an MTB while a ``[fake_mtb]`` stand holds the session (#902).
 
@@ -580,9 +595,16 @@ class Microscope:
         _hand_over_mtb_settings(loaded)
         stand_in = _enter_stand_in(loaded)
         try:
-            core = open_core(
-                loaded.config_path(), adapter_search_paths=loaded.adapter_search_dirs()
-            )
+            try:
+                core = open_core(
+                    loaded.config_path(),
+                    adapter_search_paths=loaded.adapter_search_dirs(),
+                )
+            except CoreError as exc:
+                diagnosis = _mtb_unreachable_diagnosis()
+                if diagnosis is None:
+                    raise
+                raise CoreError(f"{exc}; {diagnosis}") from exc
             try:
                 microscope = cls.from_core(core, loaded, dry_run=dry_run)
             except BaseException:
