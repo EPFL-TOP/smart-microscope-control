@@ -968,6 +968,10 @@ def test_a_job_cancelled_before_a_runner_took_it_is_starved(rep) -> None:
 def test_a_job_cancelled_after_a_runner_took_it_is_not_starved(rep) -> None:
     # Cancelled by a person or by `concurrency` while it ran: it has a runner and its steps.
     assert not rep.is_starved(_job(MACOS, "cancelled", 1000006606, 12))
+    # Either sign of a taken job is enough: a runner with no step recorded yet, or steps
+    # with no runner named. The two extremes alone would not tell `and` from `or`.
+    assert not rep.is_starved(_job(MACOS, "cancelled", 1000006606, 0))
+    assert not rep.is_starved(_job(MACOS, "cancelled", 0, 12))
     # and one that ran and failed is a verdict, whatever its runner
     assert not rep.is_starved(_job(MACOS, "failure", 0, 0))
 

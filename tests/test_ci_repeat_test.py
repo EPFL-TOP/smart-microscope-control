@@ -7,6 +7,7 @@ parametrized case ``test_p[a-1-N]``, and ``test_p[a]`` alone selects nothing.
 """
 
 import importlib.util
+import io
 import subprocess
 import sys
 from pathlib import Path
@@ -308,6 +309,44 @@ def test_main_fails_a_pytest_that_did_not_run_and_says_its_code(
     out = capsys.readouterr().out
     assert "matched no test" in out
     assert "exited with code 4" in out
+
+
+@pytest.mark.parametrize("code", [1, 2, 3, 4])
+def test_main_fails_a_pytest_that_ended_badly_whatever_a_clean_file_says(
+    rt, workdir, capsys, code
+) -> None:
+    # A crash, an interrupted session or a worker that died after the file looks complete:
+    # all N ran and none failed, and the run is still not a count (code 1 with no failed
+    # test in the file is "something failed that the count does not show").
+    fake = FakePytest(_suite(PASS, PASS, PASS), returncode=code)
+    assert rt.main(["--test", NODE, "--count", "3"], run=fake) == 1
+    out = capsys.readouterr().out
+    assert "0 failed of 3" in out
+    assert f"exited with code {code}" in out
+    # the control: the same file with a pytest that exited 0 is a clean count
+    clean = FakePytest(_suite(PASS, PASS, PASS), returncode=0)
+    assert rt.main(["--test", NODE, "--count", "3"], run=clean) == 0
+
+
+def test_main_prints_and_summarises_a_test_id_that_stdout_cannot_encode(
+    rt, workdir, monkeypatch
+) -> None:
+    # The id is typed by whoever dispatches the run. A redirected stdout of a Windows
+    # runner is cp1252 and strict (FM-20): the print must not end the step before the
+    # summary is written, and the summary is UTF-8 whatever the locale.
+    node = "tests/test_x.py::test_y[\N{GREEK SMALL LETTER ALPHA}]"
+    summary = workdir / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    raw = io.BytesIO()
+    monkeypatch.setattr(
+        sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252", errors="strict")
+    )
+
+    assert rt.main(["--test", node, "--count", "2"], run=FakePytest(_suite())) == 1
+
+    sys.stdout.flush()
+    assert b"?" in raw.getvalue()
+    assert "\N{GREEK SMALL LETTER ALPHA}" in summary.read_bytes().decode("utf-8")
 
 
 def test_main_never_reads_a_file_an_earlier_run_left(rt, workdir, capsys) -> None:

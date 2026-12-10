@@ -274,9 +274,13 @@ def test_the_workflow_runs_after_ci_with_actions_write_only() -> None:
     condition = next(
         line for line in text.splitlines() if line.strip().startswith("if:")
     )
-    assert "workflow_run.conclusion == 'failure'" in condition
-    assert "workflow_run.event == 'schedule'" in condition
-    assert "workflow_run.event == 'workflow_dispatch'" in condition
+    # The whole line: how the three are joined matters (`&&` between the two events would
+    # start the job on no run at all, `||` before the parenthesis on every failed one).
+    assert condition == (
+        "    if: ${{ github.event.workflow_run.conclusion == 'failure'"
+        " && (github.event.workflow_run.event == 'schedule'"
+        " || github.event.workflow_run.event == 'workflow_dispatch') }}"
+    )
     assert "pull_request" not in condition
     assert "run: python3 scripts/ci/rerun_starved.py\n" in text
     assert "RUN_ID: ${{ github.event.workflow_run.id }}\n" in text

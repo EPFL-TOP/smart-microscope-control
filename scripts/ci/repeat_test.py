@@ -182,6 +182,13 @@ def main(
     JUnit file says.
     """
     args = _arguments(argv)
+    # The test id is typed by whoever dispatches the run and is printed back in the
+    # verdict: a redirected stdout on Windows is cp1252 and strict (FM-20), and an
+    # UnicodeEncodeError there would end the step before the summary is written.
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(errors="replace")
     try:
         count = int(args.count)
         cmd = command(args.test, count, args.mode, JUNIT)

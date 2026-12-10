@@ -732,6 +732,42 @@ def test_a_jobs_call_that_fails_leaves_the_failed_nightly_a_stopper(
     assert "no verdict" not in first
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        ValueError("not json"),
+        None,
+        [],
+        {"message": "Not Found"},
+        {"jobs": "a string"},
+        {"jobs": [None, "x"]},
+    ],
+)
+def test_a_jobs_answer_that_is_not_the_apis_leaves_the_failed_nightly_a_stopper(
+    point, monkeypatch, capsys, answer
+) -> None:
+    # The call returned, but not the document the API documents (an error object, null, a
+    # body that is not JSON): the records are unknown, so the line that stops the merges
+    # stays, and the Point is still written.
+    canned = _canned([_starved_nightly()], [], [], jobs=_starved_jobs())
+
+    def fake(*args: str):
+        if args[0] == "api" and "/actions/runs/" in args[1]:
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return canned(*args)
+
+    monkeypatch.setattr(point, "gh_json", fake)
+    monkeypatch.setattr(sys, "argv", ["point.py", "--since", "2026-11-01"])
+
+    assert point.main() == 0
+
+    first = capsys.readouterr().out.split("## Open pull requests")[0]
+    assert "the nightly run FAILED" in first
+    assert "no verdict" not in first
+
+
 def test_the_report_says_none_when_the_ci_is_clear(point, monkeypatch, capsys) -> None:
     monkeypatch.setattr(
         point, "gh_json", _canned([_run("2026-11-05T09:00:00Z", "success")], [], [])
