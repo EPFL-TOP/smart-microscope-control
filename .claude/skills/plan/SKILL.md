@@ -203,6 +203,14 @@ the plan, do what it unlocks (labels, dependents), and end the session.
   installed in it, so no entry point exists and the run ends `no plugin named
   'cells'` (#741). A script that imports the modules directly, like
   `scripts/dev/cells_check.py`, needs no entry point and keeps its own recipe.
+- **A plan for a test that failed on CI only puts the repeat run in its
+  *Definition of done*** (#974): a line `the fix is run where the test failed:
+  repeat-test.yml, os <the job's>, python <its>, mode <parallel, or serial for a
+  wallclock test>, count 50, <F> failed of <N> and the run's URL in the Report`,
+  and, when the failure rate is not known, `the same run on main first (the
+  baseline)`. A fix proved on the dev machine proves the dev machine (#898, #954).
+  The paragraph *A test that failed on CI only* of `/develop` step 10 says how the
+  run is started.
 - **A new checklist entry is named by its text, never by a number.** The
   develop session takes the next free id when it writes the entry
   (`scripts/dev/next_fm_id.py`): #131's plan named FM-85, which #130 had

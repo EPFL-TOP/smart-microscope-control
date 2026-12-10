@@ -167,6 +167,22 @@ them if it is not the one you run on.
     through `--also-file`.
     Never restore a mutant with `git checkout`: it discards uncommitted work
     (#93).
+    **A test that failed on CI only** (on a runner, not on the dev machine) is run
+    where it failed before the PR is called done: a fix proved on the dev machine
+    proves the dev machine (#898 and #954 each said so under *Not verified*, and both
+    tests failed again on Windows on 2026-12-10, #974). `gh workflow run
+    repeat-test.yml --ref <branch> -f test=<node id as the failure names it> -f
+    count=50 -f os=<the job's os> -f python=<its python> -f mode=<parallel; serial
+    for a wallclock test>`, the run found with `gh run list --workflow
+    repeat-test.yml --branch <branch> --event workflow_dispatch --limit 1 --json
+    databaseId,url`, waited for with `python scripts/dev/wait_for_run.py <id> --timeout
+    18000` in the background (not in a lane: a subagent is not woken by it, so start
+    the run, put its URL in the Report under *Not verified* and stop there). The
+    Report carries `<F> failed of <N>` with the run's URL. When the failure rate is
+    not known, the same run on `main` first (`--ref main`, the baseline): 0 of 50
+    after a fix says little when `main` also gives 0 of 50, and the Report says so.
+    A count that is not 0 is not a fix: `## Plan deviation`. The workflow runs only
+    once its file is on `main`.
 11. **An `area: ui` issue only**: look at the page you changed, with
     **`/ui-check`** (`scripts/dev/ui_snap.py`, from the worktree's `.venv`,
     `--out` your scratchpad) **on both demo stands**, `demo-sample` and then
