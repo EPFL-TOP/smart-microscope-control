@@ -11,7 +11,8 @@ The decisions that keep the check from lying:
 * **Everything is checked before anything moves** (FM-30): ``prepare_check``
   moves nothing and refuses a plate nobody measured the walls of, a well the
   registration did not measure, a frame or walk ``plate-walls`` would refuse,
-  and a walk that leaves the soft limits.
+  and a walk that leaves the soft limits; ``check_setup_paths``, called right
+  after it, refuses on Windows a run folder too long for the frames (FM-24).
 * **Measured against measured.** The reference is the registration's measured
   centres, never the plate fit's prediction, which carried a residual of
   90.7 µm at session 5 (F8, §27.1).
@@ -52,6 +53,7 @@ from smc.plugins.plate_walls.loop import (
     WallWalk,
     Where,
     check_frame,
+    check_frame_paths,
     check_soft_limits,
     check_walk_size,
     checked_search,
@@ -70,6 +72,7 @@ from smc.plugins.slots import (
 __all__ = [
     "CheckSetup",
     "PlateMovedError",
+    "check_setup_paths",
     "checked_line",
     "objective_text",
     "prepare_check",
@@ -225,6 +228,30 @@ def prepare_check(
         max_shift_um=max_shift_um,
         again=again,
         assumed=tuple(assumed),
+    )
+
+
+def check_setup_paths(setup: CheckSetup, run_dir: Path, remedy: str) -> None:
+    """On Windows, refuse a check whose longest frame path reaches ``MAX_PATH``, before anything moves (m3 §17.11 D4, FM-24).
+
+    It is a function of its own and not a line of ``prepare_check``: that one's
+    signature is fixed (m3 §27.4) and holds no run folder, and the wells whose names
+    make the longest path are known only once it has chosen them (the pair farthest
+    apart, or the ones given), which ``setup.refs`` keeps. The callers call it right
+    after ``prepare_check``, before the first thing that touches the stand, with
+    ``remedy`` the sentence that ends the refusal: it differs between the tool (which
+    can give ``save_frames=false``) and the scan (which can give ``check_plate=false``
+    and says so itself). A check that saves no frame has no path to measure.
+
+    Raises:
+        PluginRunError: Of ``setup.walk.stage``: ``check_frame_paths``'s refusals, a path
+            of ``MAX_PATH`` characters or more, or a run folder that cannot be read.
+    """
+    folder = setup.walk.folder_text
+    if folder is None:
+        return
+    check_frame_paths(
+        setup.walk.stage, run_dir, folder, [ref.well for ref in setup.refs], remedy
     )
 
 

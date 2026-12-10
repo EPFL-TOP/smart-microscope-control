@@ -75,9 +75,11 @@ from smc.plugins.plate_registration.plugin import (
     PlateRegistrationParams,
     PlateRegistrationPlugin,
 )
+from smc.plugins.plate_walls import loop as walls_loop
 from smc.plugins.plate_walls.plugin import PlateWallsParams, PlateWallsPlugin
 from smc.plugins.slots import ObjectiveOffsetsResult, WellRef
 from smc.run import RunDocument, StageRecord, StageStatus, write_stage
+from smc.run.files import temporary_path
 from smc.testing.sample_stand import sample_refs
 
 pytestmark = [pytest.mark.demo, pytest.mark.filterwarnings("error::RuntimeWarning")]
@@ -1736,6 +1738,80 @@ def test_no_frame_is_written_without_save_frames(
 
     assert result.measures[0].folder is None
     assert not (run_doc.parent / "objective-offsets").exists()
+
+
+def _temporary_length(run_dir: Path, target: int, name: str) -> int:
+    """The length of the temporary file's path that ``write_atomically`` makes for ``name`` in the folder of the ``target``-th target (a token of 12 characters): written out from the path, never read from the tool."""
+    return len(
+        str(temporary_path(run_dir.resolve() / NAME / ("0" * 12) / str(target) / name))
+    )
+
+
+def test_a_run_folder_too_long_for_windows_is_refused_before_the_turret_turns(
+    open_stand: Callable[..., Microscope],
+    run_doc: Path,
+    documents: Documents,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The longest file is the seventh frame of a three-character well's +X walk, in the last target's folder, written through its temporary name (FM-24, #922); the refusal comes before the autofocus is touched, as the soft limits' does (#478)."""
+    rig = _rig(open_stand())
+    af = RecordingAutofocus(engaged=True)
+    rig.stand.override(Autofocus, af)
+    longest = _temporary_length(run_doc.parent, 2, "H12_+X_walk7.tif")
+    monkeypatch.setattr(walls_loop, "ON_WINDOWS", True)
+    monkeypatch.setattr(walls_loop, "MAX_PATH", longest)
+
+    refused = _refused(
+        rig.stand, run_doc, (FORTY, TWENTY), (documents.forty, documents.twenty)
+    )
+
+    assert refused.reason == (
+        f"a frame's path would reach {longest} characters while it is written, and "
+        f"Windows takes {longest - 1} at most unless long paths are enabled (not "
+        "assumed): move the run document to a shorter folder, or give "
+        "save_frames=false, then run objective-offsets again"
+    )
+    _nothing_moved(rig)
+    assert not (run_doc.parent / NAME).exists()
+    assert "disengage" not in af.calls
+    assert af.engaged is True
+
+
+def test_a_frame_path_one_character_under_the_limit_is_written_by_objective_offsets(
+    open_stand: Callable[..., Microscope],
+    run_doc: Path,
+    documents: Documents,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stand = open_stand()
+    longest = _temporary_length(run_doc.parent, 2, "H12_+X_walk7.tif")
+    monkeypatch.setattr(walls_loop, "ON_WINDOWS", True)
+    monkeypatch.setattr(walls_loop, "MAX_PATH", longest + 1)
+
+    result = _result(
+        _run(stand, run_doc, (FORTY, TWENTY), (documents.forty, documents.twenty))
+    )
+
+    assert len(sorted((run_doc.parent / NAME).rglob("*.tif"))) == 24
+    assert all(m.folder is not None for m in result.measures)
+
+
+def test_a_long_path_is_not_refused_when_objective_offsets_saves_no_frame(
+    open_stand: Callable[..., Microscope],
+    run_doc: Path,
+    documents: Documents,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stand = open_stand()
+    monkeypatch.setattr(walls_loop, "ON_WINDOWS", True)
+    monkeypatch.setattr(walls_loop, "MAX_PATH", 10)
+
+    result = _result(
+        _run(stand, run_doc, (TWENTY,), (documents.twenty,), save_frames=False)
+    )
+
+    assert result.measures[0].folder is None
+    assert not (run_doc.parent / NAME).exists()
 
 
 def test_progress_counts_every_side_of_every_well_under_every_target(

@@ -106,7 +106,12 @@ register (a plate registered by eye or fitted has positions nobody measured); a 
 registration did not measure, one given twice, fewer than two; a walk that is too long
 or whose search leaves the stage's soft limits at either end (the check's own search is
 1 000 µm unless `search_um` is given: the far end is the nominal wall's distance plus
-it, where the frame centred on a wall found near its end would lie).
+it, where the frame centred on a wall found near its end would lie); and, on Windows with
+`save_frames`, a run folder too long for the check's frames (`a frame's path would reach
+<n> characters while it is written, and Windows takes <m> at most unless long paths are
+enabled (not assumed): move the run document to a shorter folder, or give
+save_frames=false, then run plate-check again`, the text of
+[`plate-walls`](plate-walls.md#what-each-refusal-means)).
 
 **The autofocus.** An engaged PFS is switched off once, before the first move, and read
 back off: a lock in one well follows its reference over the wall into the next. The

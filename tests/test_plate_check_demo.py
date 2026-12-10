@@ -60,9 +60,11 @@ from smc.plugins.plate_registration.plugin import (
     PlateRegistrationParams,
     PlateRegistrationPlugin,
 )
+from smc.plugins.plate_walls import loop as loop_module
 from smc.plugins.plate_walls.loop import AUTOFOCUS_LEFT_OFF, AUTOFOCUS_OFF_LINE
 from smc.plugins.slots import PlateCheckResult
 from smc.run import RunDocument, StageRecord, StageStatus, write_stage
+from smc.run.files import temporary_path
 from smc.testing.sample_stand import sample_refs
 
 pytestmark = [pytest.mark.demo, pytest.mark.filterwarnings("error::RuntimeWarning")]
@@ -721,6 +723,67 @@ def test_the_far_end_of_the_checks_search_is_what_the_soft_limits_are_checked_ag
     _nothing_moved(rig)
     assert "disengage" not in af.calls
     assert af.engaged is True
+
+
+def _temporary_length(run_dir: Path, name: str) -> int:
+    """The length of the temporary file's path that ``write_atomically`` makes for ``name`` in a check's folder (a token of 12 characters): written out from the path, never read from the check."""
+    return len(str(temporary_path(run_dir.resolve() / NAME / ("0" * 12) / name)))
+
+
+def _too_long_text(length: int, limit: int) -> str:
+    """The refusal of a path that reaches the limit (m3 §17.11.5), with the check's own remedy, whole."""
+    return (
+        f"a frame's path would reach {length} characters while it is written, and "
+        f"Windows takes {limit - 1} at most unless long paths are enabled (not "
+        "assumed): move the run document to a shorter folder, or give "
+        "save_frames=false, then run plate-check again"
+    )
+
+
+def test_a_run_folder_too_long_for_windows_is_refused_before_anything_moves(
+    stands: list[Microscope], run_doc: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The longest file is the seventh frame of H12's +X walk, written through its temporary name (FM-24); the check is refused before the autofocus is touched, as the soft limits are (#922)."""
+    af = RecordingAutofocus(engaged=True)
+    rig = _rig(stands, autofocus=af)
+    longest = _temporary_length(run_doc.parent, "H12_+X_walk7.tif")
+    monkeypatch.setattr(loop_module, "ON_WINDOWS", True)
+    monkeypatch.setattr(loop_module, "MAX_PATH", longest)
+
+    refused = _refused(rig, run_doc)
+
+    assert refused.reason == _too_long_text(longest, longest)
+    _nothing_moved(rig)
+    assert not (run_doc.parent / NAME).exists()
+    assert "disengage" not in af.calls
+    assert af.engaged is True
+
+
+def test_a_frame_path_one_character_under_the_limit_is_written_by_the_check(
+    stands: list[Microscope], run_doc: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = _rig(stands)
+    longest = _temporary_length(run_doc.parent, "H12_+X_walk7.tif")
+    monkeypatch.setattr(loop_module, "ON_WINDOWS", True)
+    monkeypatch.setattr(loop_module, "MAX_PATH", longest + 1)
+
+    result = _result(_run(rig, run_doc))
+
+    assert result.check.folder is not None
+    assert len(list((run_doc.parent / result.check.folder).iterdir())) == 8
+
+
+def test_a_long_path_is_not_refused_when_the_check_saves_no_frame(
+    stands: list[Microscope], run_doc: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = _rig(stands)
+    monkeypatch.setattr(loop_module, "ON_WINDOWS", True)
+    monkeypatch.setattr(loop_module, "MAX_PATH", 10)
+
+    result = _result(_run(rig, run_doc, save_frames=False))
+
+    assert result.check.folder is None
+    assert not (run_doc.parent / NAME).exists()
 
 
 def test_an_unmeasured_offset_is_refused_before_anything_moves(

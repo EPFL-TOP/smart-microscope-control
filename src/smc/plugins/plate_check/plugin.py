@@ -49,6 +49,7 @@ from smc.plugins.errors import PluginRunError
 from smc.plugins.objectives import objective_for, plate_for_objective
 from smc.plugins.plate_check.algorithm import DEFAULT_MAX_SHIFT_UM
 from smc.plugins.plate_check.loop import (
+    check_setup_paths,
     checked_line,
     objective_text,
     prepare_check,
@@ -159,8 +160,9 @@ class PlateCheckPlugin:
                 measured, no calibration of the objective in place or one of
                 another objective or frame, a plate ``plate-walls`` did not
                 register, a well it did not measure, a walk that is too long or
-                leaves the soft limits, an engaged autofocus that could not be
-                switched off (nothing moved); or, the stage then where it was
+                leaves the soft limits, on Windows a run folder too long for the
+                frames, an engaged autofocus that could not be switched off
+                (nothing moved); or, the stage then where it was
                 left: a wall that is not found, a well whose walls do not fit,
                 a well that moved more than ``max_shift_um``.
             MicroscopeHaltedError, MotionStoppedError: The stand was stopped;
@@ -217,6 +219,14 @@ class PlateCheckPlugin:
             folder_text=f"plate-check/{token}" if params.save_frames else None,
             again=AGAIN,
             z=microscope.get(ZStage),
+        )
+        # The longest path of a frame this check can write, before anything moves
+        # (m3 §17.11 D4, FM-24); a check that saves no frame has none to measure.
+        check_setup_paths(
+            setup,
+            ctx.run_dir,
+            "move the run document to a shorter folder, or give save_frames=false, "
+            f"then run {_NAME} again",
         )
         assumed = list(setup.assumed)
 
