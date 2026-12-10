@@ -145,6 +145,7 @@ from smc.ui.guide import (
     centres_text,
     chain_line,
     colour_bar_title,
+    condenser_strip_part,
     continue_label,
     count_cells_note,
     drive_image_note,
@@ -457,13 +458,16 @@ def _um(value: float, digits: int) -> str:
 
 
 def status_line(status: PageStatus) -> str:
-    """The stand on one line: ``<stand> | XY (x, y) µm | Z z µm | objective | autofocus | light | ...``.
+    """The stand on one line: ``<stand> | XY (x, y) µm | Z z µm | objective | condenser <label> | autofocus | light | ...``.
 
     The stand's name comes first, where ADR-0006 puts it. ``?`` is an unknown,
     never a zero; ``DRY RUN``, ``HALTED`` and ``moving`` are added only when they
-    apply, and so is what STOP does not stop (FM-117). With the stand closed it is
-    ``<stand> | not connected``, then ``DRY RUN`` when it applies, and nothing
-    else: a row of ``?`` would read as a stand that does not answer.
+    apply, and so is what STOP does not stop (FM-117). The condenser's part follows
+    the objective's when the stand reads a condenser and is absent otherwise (m5
+    §31 D1): a stand with none shows nothing, and a read that failed is a line of
+    ``problems``. With the stand closed it is ``<stand> | not connected``, then
+    ``DRY RUN`` when it applies, and nothing else: a row of ``?`` would read as a
+    stand that does not answer.
     """
     if not status.connected:
         closed = [status.stand, "not connected"]
@@ -477,11 +481,16 @@ def status_line(status: PageStatus) -> str:
         else f"XY ({_um(status.xy_um[0], 1)}, {_um(status.xy_um[1], 1)}) µm",
         "Z ?" if status.z_um is None else f"Z {_um(status.z_um, 2)} µm",
         status.objective or "objective ?",
-        status.autofocus,
+    ]
+    condenser = condenser_strip_part(status.condenser)
+    if condenser is not None:
+        parts.append(condenser)
+    parts.append(status.autofocus)
+    parts.append(
         "light ?"
         if status.light_on is None
-        else ("light on" if status.light_on else "light off"),
-    ]
+        else ("light on" if status.light_on else "light off")
+    )
     if status.dry_run:
         parts.append("DRY RUN")
     if status.moving:
