@@ -60,9 +60,12 @@ class CellsResult(PluginResult):
     maps well to label to count with every label of ``classes`` present, zeros
     included. ``model`` is the model's name, the one of its card in
     ``smc.inference`` (never a path: run documents are attached to issues,
-    FM-50), or ``blobs`` for the blob detector of the synthetic plate (m3 §9.1);
-    ``model_sha256`` its weights' SHA-256 (of the detector's identity string for
-    ``blobs``) and ``classes`` the detector's, background excluded.
+    FM-50), ``blobs`` for the blob detector of the synthetic plate (m3 §9.1), or
+    ``dark-objects`` for the detector of the 10x map's dark objects (#931: one
+    class, ``dark-object``, of any size, and ``score_threshold`` is its
+    ``min_contrast``); ``model_sha256`` its weights' SHA-256 (of the detector's
+    identity string for ``blobs``, of its name, version and parameters for
+    ``dark-objects``) and ``classes`` the detector's, background excluded.
 
     ``model_identity`` is the weights' SHA-256 and the digest of the
     pre-processing the run applied, joined by ``+``: the model as it was run, so

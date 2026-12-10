@@ -124,6 +124,7 @@ from smc.selection import (
 from smc.selection import orderer as load_orderer
 from smc.selection import selector as load_selector
 from smc.selection.builtin import MostCellsParams
+from smc.selection.dark_objects import DETECTOR as DARK_OBJECTS_DETECTOR
 
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
@@ -136,6 +137,16 @@ __all__ = [
 ]
 
 _NAME = "route"
+#: What the counts of a record of the ``dark-objects`` detector are (#931), said after the
+#: selector's line: the selector's own count of cells keeps the sizes it takes for cells, so
+#: the two numbers differ (B2 of 2026-11-24: 5 196 of 11 788 objects are 8 to 25 um).
+_DARK_OBJECTS_COUNTS = (
+    "the counts and what is uncovered are the cells record's dark objects, of any "
+    "size, those outside the wells' shape and in the wall band included "
+    "(detector=dark-objects); a selector's own count of cells (low-mag-survey's "
+    "n_cells measure) keeps only the sizes it takes for cells, so the two numbers "
+    "differ"
+)
 #: The names of the built-ins that ``route``'s own parameters and lines of ``assumed`` speak of.
 _MOST_CELLS = "most-cells"
 _NEAREST = "nearest"
@@ -639,6 +650,11 @@ class RoutePlugin:
                     ()
                     if selector.name == _MOST_CELLS
                     else (_selector_line(selector.name),)
+                ),
+                *(
+                    (_DARK_OBJECTS_COUNTS,)
+                    if cells_result.model == DARK_OBJECTS_DETECTOR
+                    else ()
                 ),
                 *(
                     (
