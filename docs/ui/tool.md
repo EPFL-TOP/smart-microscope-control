@@ -28,7 +28,7 @@ own next *Run*; the tool adds no step.
 | Screen | When | You see | The button |
 |---|---|---|---|
 | **Plate** | the stand is closed, or the recipe asks for the plate | the plate (a *Plate* select), the large map: **tap the wells to scan**, *Clear the wells* | *Connect the stand* (the stand is closed) or *Begin* (the stand is open and nothing was asked yet), then *The plate is on: go on* (waits for the plate and a well) |
-| **Focus** | the recipe asks for a focus | two halves: on the left the question, how to see single pixels, then under one *Whole plate* the whole plate and a zoom on the well being imaged, side by side; on the right the live frame, as large as the window allows, with *Enlarge*, and under it *Live*, *End Live* and *Z +10 +1 -1 -10*; at the first focus also *Lock the autofocus* | *In focus: go on* |
+| **Focus** | the recipe asks for a focus | two halves: on the left the question, how to see single pixels, on a stand with a condenser its row (*Condenser*, a select and *Set condenser*, and under it the line of the last press), then under one *Whole plate* the whole plate and a zoom on the well being imaged, side by side; on the right the live frame, as large as the window allows, with *Enlarge*, and under it *Live*, *End Live* and *Z +10 +1 -1 -10*; at the first focus also *Lock the autofocus* | *In focus: go on* |
 | **Going** | the recipe runs | the same two halves: on the left the step it is on (`Step 9 of 16, ...`), *Whole plate*, the whole plate and the zoom, the fields already imaged turning green as the scan goes; on the right each frame the stand takes | none |
 | **Ended** | a step stopped, failed or was refused | the step's title and the words it ended with, *Open the bench* | *Try again* |
 | **Done** | the recipe has no step left, or a dry run ended after the focus map | how long it took and how many actions were yours, the list for NIS-Elements as a link (a dry run: its one sentence, with a full stop, and no link) | none; under the link, *Start a new plate* (a dry run's too) |
@@ -38,7 +38,8 @@ stand is halted, and the one button is refused (`Press Resume (top right) first:
 halted.`) until it is pressed. A press that was waiting for Live to end is dropped by a STOP.
 
 The two maps and every button of the focus and going screens fit the stand's 1280 x 620 window
-and 1280 x 800: the maps sit side by side, so the left half is the words, the button, *Whole plate*
+and 1280 x 800: the maps sit side by side, so the left half is the words, the button, the
+condenser row and its line (`CONDENSER_ROW_PX`, 85 px), *Whole plate*
 and 270 px of maps, and the image's box takes what the window leaves (`FRAME_BELOW_PX`, measured on
 the page). *Whole plate* is drawn once for the two maps and frames both on the whole plate; the
 zoom stays there until the well changes.
@@ -97,6 +98,28 @@ buttons and the lock under it. Turn the mouse wheel over the cells until single 
 while the frame is enlarged, Live sends every camera pixel, and the zoom is kept from one frame
 to the next. Focus with the Z buttons, lock the autofocus if the screen asks for it, then press
 **Reduce** and go on. A new screen always shows the frame reduced.
+
+### The condenser
+
+On a stand with a condenser the focus screen has a row of its own under the question: the text
+*Condenser*, a select of the condenser's positions and *Set condenser* (m5 §31). **Pick, then
+press**: the select sets nothing by itself, so a wheel or a stray click on it never turns the
+condenser under the frame you are focusing, and there is no confirmation (a condenser turn drives
+nothing towards the sample). The select shows where the condenser is, and follows it when it
+moves (the turn to an objective set it, another tab or a hand turn moved it); your pick stays
+until then. The strip names the condenser after the objective (`... | Nikon 10X S Fluor |
+condenser 2-Ph1 | ...`).
+
+The line under the row is what the press said (`condenser set: condenser '7-N2'`, or in a dry run
+`condenser set: [dry-run] would set the condenser to '7-N2'; it is at '1-OPEN'`, which turns
+nothing and leaves the strip as it was). It goes when another action replaces it, such as a Z
+jog, or when the screen changes. The press works while Live goes (it runs between two frames and
+Live goes on) and is refused while the recipe or another tool runs. A stand with no condenser
+shows no row and no line, and the row is on the focus screen only: the **enlarged** frame covers
+it, so reduce the frame first, set the condenser and enlarge it again. The recipe sets the
+condenser the profile names for each objective when it turns the turret (`[condenser]
+for_objective`); the row is for a hand correction at the focus, and the tool remembers nothing of
+it.
 
 ## What a session looks like
 
@@ -239,12 +262,14 @@ profile and restarts the service, or works on the bench with *Open the bench*.
   (m5 §30.11 D37 to D49). `StandSession.mosaics()` serves the builder in hand, or one made of the
   document's records. `ToolView` keeps `_right` (*frames*, *well* or *field*), the well chosen and
   what it drew last, and draws the well again only when its count of placed fields changed (FM-145).
-- `/ui-check` photographs nine states of the tool: `tool-focus-enlarged`, `tool-going-scan` and
+- `/ui-check` photographs ten states of the tool: `tool-focus-enlarged`, `tool-going-scan` and
   `tool-well-mosaic` (the scan that `tool-going-scan`'s STOP interrupted, resumed and ended: the
   well on the right half, a click on a field, *Back to the well*) on a server of the demo-sample stand without dry run (m5
   §30.8 D22, §30.11 D49), and, on a server in dry run,
   `tool-closed`, `tool-closed-short` (1280 x 620), `tool-wells`, `tool-focus`, `tool-focus-short`
-  (the focus screen at 1280 x 620) and `tool-dry-end` (m5 §30.2 D11, §30.9 D27; a dry run's frame is
+  (the focus screen at 1280 x 620), `tool-focus-condenser` (the same screen after a pick and a
+  press of *Set condenser*, at 1280 x 620: the row, the button, the line and the two maps all
+  lie in the window, m5 §31 D12) and `tool-dry-end` (m5 §30.2 D11, §30.9 D27; a dry run's frame is
   noise and its recipe ends after the focus map). The going screen at 1280 x 620 is read, not
   photographed, in `tool-going-scan` (the scan lasts about seven seconds on the demo).
 - The sizes are constants of `smc.ui.tool_page` (`PLATE_MAP_PX`, `WELL_MAP_PX`, `FRAME_BELOW_PX`,

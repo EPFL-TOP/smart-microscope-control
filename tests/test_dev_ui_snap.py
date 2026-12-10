@@ -503,12 +503,13 @@ def test_the_tools_server_is_served_without_dry_run_on_the_guarded_profile(
     assert "--dry-run" in snap.server_command("py", profile, Path("/r.json"), 1)
 
 
-def test_the_tool_states_are_the_nine_in_the_order_of_their_servers(snap) -> None:
+def test_the_tool_states_are_the_ten_in_the_order_of_their_servers(snap) -> None:
     # m5 §30.8 D22 (#888): the scan states, on a server that is not in dry run, and §30.11 D49
     # (#927): the well's mosaic after the going screen, which the STOP of the going screen
     # interrupted; §30.2 D11 (#859): the five of the dry-run server, `tool-closed-short` second
     # (the stand is open after the next state's Connect); §30.9 D27 (#911): `tool-focus-short`
-    # after `tool-focus`.
+    # after `tool-focus`; §31 D12 (#745): `tool-focus-condenser` after `tool-focus-short` and
+    # before the dry run's end, which presses the screen's button.
     assert snap.TOOL_SCAN_STATES == (
         "tool-focus-enlarged",
         "tool-going-scan",
@@ -520,21 +521,30 @@ def test_the_tool_states_are_the_nine_in_the_order_of_their_servers(snap) -> Non
         "tool-wells",
         "tool-focus",
         "tool-focus-short",
+        "tool-focus-condenser",
         "tool-dry-end",
     )
     assert (*snap.TOOL_SCAN_STATES, *snap.TOOL_DRY_STATES) == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-9:] == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-10] == "stand-failed-620"
-    assert len(snap.STATE_NAMES) == 26
-    assert snap.TOOL_SHORT_STATES == ("tool-closed-short", "tool-focus-short")
+    assert snap.STATE_NAMES[-10:] == snap.TOOL_STATES
+    assert snap.STATE_NAMES[-11] == "stand-failed-620"
+    assert len(snap.STATE_NAMES) == 27
+    # The short ones put the viewport back: the condenser's state photographs the focus screen
+    # at the stand's height, where the row, the line and the maps must all lie (§31 D6, D12).
+    assert snap.TOOL_SHORT_STATES == (
+        "tool-closed-short",
+        "tool-focus-short",
+        "tool-focus-condenser",
+    )
     assert snap.TOOL_CLOSED_STATES == ("tool-closed", "tool-closed-short")
     # A state goes on from the one it names; the closed ones and `tool-wells` start from the
-    # page as it opens, so a failure of `tool-closed-short` blocks nothing.
+    # page as it opens, so a failure of `tool-closed-short` blocks nothing, and a failed
+    # `tool-focus-condenser` blocks nothing either: the dry run's end goes on from the focus.
     assert snap.TOOL_NEEDS == {
         "tool-going-scan": "tool-focus-enlarged",
         "tool-well-mosaic": "tool-going-scan",
         "tool-focus": "tool-wells",
         "tool-focus-short": "tool-focus",
+        "tool-focus-condenser": "tool-focus",
         "tool-dry-end": "tool-focus",
     }
 
@@ -543,14 +553,15 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
     snap,
 ) -> None:
     sample = snap.plan_states("demo-sample", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in sample[-9:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in sample[-10:]] == [
         (name, True, None) for name in snap.TOOL_STATES
     ]
     # The plain demo has no sample to register the plate from, and its profile names no
     # `[recipe]` objectives (measured in a dry run: the recipe's first step fails): the two
-    # closed screens need neither, the three that go on from Connect are named, never skipped.
+    # closed screens need neither, the four that go on from Connect are named, never skipped,
+    # the condenser's among them (§31 D12: "not reached" with the reason, by itself).
     demo = snap.plan_states("demo", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in demo[-9:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in demo[-10:]] == [
         ("tool-focus-enlarged", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-going-scan", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-well-mosaic", False, snap.NO_SAMPLE_TO_REGISTER),
@@ -559,6 +570,7 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
         ("tool-wells", False, snap.NO_RECIPE_OBJECTIVES),
         ("tool-focus", False, snap.NO_RECIPE_OBJECTIVES),
         ("tool-focus-short", False, snap.NO_RECIPE_OBJECTIVES),
+        ("tool-focus-condenser", False, snap.NO_RECIPE_OBJECTIVES),
         ("tool-dry-end", False, snap.NO_RECIPE_OBJECTIVES),
     ]
     assert "[recipe] objectives" in snap.NO_RECIPE_OBJECTIVES
@@ -569,14 +581,15 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
     )
     skipped = snap.plan_states("demo-sample", results=False)
     for plans in (failed, skipped):
-        assert [p.reachable for p in plans[-9:]] == [True] * 9
+        assert [p.reachable for p in plans[-10:]] == [True] * 10
     skipped_demo = snap.plan_states("demo", results=False)
-    assert [p.reachable for p in skipped_demo[-9:]] == [
+    assert [p.reachable for p in skipped_demo[-10:]] == [
         False,
         False,
         False,
         True,
         True,
+        False,
         False,
         False,
         False,
@@ -632,6 +645,13 @@ def test_the_tools_names_are_the_pages_own(snap) -> None:
     )
     assert snap.TOOL_SERVER_LOG == "tool-server.log"
     assert snap.TOOL_DRY_SERVER_LOG == "tool-dry-server.log"
+    # The condenser row (m5 §31 D12): the tool's select by its class, the bench's by its label,
+    # the button by its words, and the line by what every outcome of the action begins with.
+    assert snap.TOOL_CONDENSER_CLASS == tool_page.CONDENSER_SELECT_NAME
+    assert snap.TOOL_SET_CONDENSER == guide.SET_CONDENSER
+    assert snap.BENCH_CONDENSER_LABEL == guide.CONDENSER_TITLE
+    assert f"{guide.CONDENSER_ACTIVITY}: " == snap.TOOL_CONDENSER_OUTCOME
+    assert guide.condenser_outcome(f"{snap.TOOL_CONDENSER_OUTCOME}x") != ""
     # The done line of a dry run is the recipe's own words with a capital (`_sentence`).
     assert guide.RECIPE_DRY_RUN_END.startswith(
         snap.TOOL_DRY_END[0].lower() + snap.TOOL_DRY_END[1:]
@@ -962,6 +982,8 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         "tool-wells",
         "tool-focus",
         "tool-focus-short",
+        # The condenser's select picked and pressed at the stand's height (m5 §31 D12, #745).
+        "tool-focus-condenser",
         "tool-dry-end",
     ]
     assert list(snap.STATE_NAMES) == names
@@ -998,14 +1020,15 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     # The failed calibration is seeded by a step that fails on both stands and reads no result
     # of the chain: reached on both, with the chain, without it and after one that failed.
     # The tool's three scan states register the plate through the recipe: `demo-sample` only. Its
-    # five dry-run states (#859): the two closed screens need no recipe, so both stands reach
-    # them; the three that go on from Connect need a recipe's objectives, `demo-sample` only.
-    failed_seed = [True] * 10
+    # dry-run states (#859): the two closed screens need no recipe, so both stands reach them; the
+    # five that go on from Connect (the condenser's among them, #745) need a recipe's objectives,
+    # `demo-sample` only.
+    failed_seed = [True] * 11
     failed_seed_demo = [
         *[True],
         *[False] * 3,
         *[True, True],
-        *[False] * 4,
+        *[False] * 5,
     ]
 
     full = snap.plan_states("demo-sample", results=True)
@@ -1045,7 +1068,7 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         *failed_seed,
     ]
     assert {p.reason for p in skipped[5:10]} == {"skipped by --no-results"}
-    assert [p.reason for p in skipped[12:]] == [None] * 14
+    assert [p.reason for p in skipped[12:]] == [None] * 15
 
     failed = snap.plan_states(
         "demo-sample", results=True, chain_failure="cells exited 1: no detector"
@@ -2049,6 +2072,7 @@ def test_expert_waits_for_the_pressed_class_and_the_switch_goes_off_after_the_ph
         state="detached"
     )
     assert {
+        "snap": snap._after_snap,
         "enlarged": snap._after_enlarged,
         "expert": snap._after_expert,
         "well-framed": snap._after_well_framed,
@@ -3532,6 +3556,7 @@ def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
                 ("tool-wells", True, None),
                 ("tool-focus", True, None),
                 ("tool-focus-short", True, None),
+                ("tool-focus-condenser", True, None),
                 ("tool-dry-end", True, None),
             ],
         ),
@@ -3543,6 +3568,7 @@ def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
                 ("tool-wells", False, "boom"),
                 ("tool-focus", False, "needs tool-wells"),
                 ("tool-focus-short", False, "needs tool-focus"),
+                ("tool-focus-condenser", False, "needs tool-focus"),
                 ("tool-dry-end", False, "needs tool-focus"),
             ],
         ),
@@ -3554,10 +3580,12 @@ def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
                 ("tool-wells", True, None),
                 ("tool-focus", False, "boom"),
                 ("tool-focus-short", False, "needs tool-focus"),
+                ("tool-focus-condenser", False, "needs tool-focus"),
                 ("tool-dry-end", False, "needs tool-focus"),
             ],
         ),
-        # The focus screen at 620 px is a look: the end of the dry run goes on from `tool-focus`.
+        # The focus screen at 620 px is a look: the condenser's press and the end of the dry run
+        # go on from `tool-focus`, not from it.
         (
             "tool-focus-short",
             [
@@ -3566,6 +3594,21 @@ def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
                 ("tool-wells", True, None),
                 ("tool-focus", True, None),
                 ("tool-focus-short", False, "boom"),
+                ("tool-focus-condenser", True, None),
+                ("tool-dry-end", True, None),
+            ],
+        ),
+        # The condenser's press changes nothing the dry run's end reads: it goes on from the
+        # focus screen too (§31 D12).
+        (
+            "tool-focus-condenser",
+            [
+                ("tool-closed", True, None),
+                ("tool-closed-short", True, None),
+                ("tool-wells", True, None),
+                ("tool-focus", True, None),
+                ("tool-focus-short", True, None),
+                ("tool-focus-condenser", False, "boom"),
                 ("tool-dry-end", True, None),
             ],
         ),
@@ -3792,6 +3835,230 @@ def test_the_tool_dry_end_state_waits_for_the_recipes_own_done_line_and_says_it(
     ]
 
 
+class _CondenserToolPage(_ToolPage):
+    """The focus screen of the tool with a condenser select: the options it offers and the one it shows (``picked``), which a ``select_option`` changes as the browser does.
+
+    ``options=()`` is a screen that draws no select. The panes are ``_ToolPage``'s: the strip
+    first, as the real page's first ``pre`` is.
+    """
+
+    def __init__(
+        self,
+        *,
+        options: tuple[str, ...] = ("1-OPEN", "2-Ph1", "7-N2"),
+        picked: str = "1-OPEN",
+        hidden: bool = False,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
+        self.options = options
+        self.picked = picked
+        self.hidden = hidden
+
+    def locator(self, selector: str) -> MagicMock:
+        if selector != "." + "smc-tool-condenser" + " select":
+            return super().locator(selector)
+        found = MagicMock()
+        found.count.return_value = 1 if self.options else 0
+        found.first.is_visible.side_effect = lambda: not self.hidden
+        found.first.locator.return_value.all_inner_texts.side_effect = lambda: list(
+            self.options
+        )
+        found.first.evaluate.side_effect = lambda script: self.picked
+
+        def select_option(*, label: str) -> None:
+            self.order.append(f"select:{label}")
+            self.picked = label
+
+        found.first.select_option.side_effect = select_option
+        return found
+
+
+_BEFORE = "demo-sample | XY (0.0, 0.0) µm | Nikon 10X S Fluor | condenser 1-OPEN | autofocus off"
+
+
+def test_the_tool_focus_condenser_state_picks_another_position_presses_and_waits_for_the_lines_own_words(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    line = (
+        "condenser set: [dry-run] would set the condenser to '2-Ph1'; it is at '1-OPEN'"
+    )
+    page = _CondenserToolPage(
+        clock=clock,
+        panes=[
+            [_BEFORE],
+            [_BEFORE],
+            [_BEFORE, line],
+        ],
+    )
+    readings = snap._act_tool_focus_condenser(page, _fake_stand())
+    # The viewport is the stand's height before anything is drawn, the pick is the first position
+    # other than the one shown, and the press is the button's own (FM-162: it waits for the words
+    # the line is to hold, polled a quarter of a second at a time, never a fixed delay).
+    assert page.order == [
+        "viewport:1280x620",
+        "select:2-Ph1",
+        f"click:{snap.TOOL_SET_CONDENSER}",
+    ]
+    assert page.waits == [250]
+    assert readings == [
+        (
+            "condenser pick",
+            "'2-Ph1' over '1-OPEN'; the select shows '2-Ph1' after",
+        ),
+        ("condenser line", line),
+        (
+            "strip condenser",
+            "condenser 1-OPEN before, condenser 1-OPEN after; unchanged: yes",
+        ),
+    ]
+
+
+def test_the_tool_focus_condenser_state_picks_the_first_position_when_the_select_shows_the_second(
+    snap,
+) -> None:
+    # `others[0]` is the first position other than the shown one, whichever it is: a state that
+    # always picked the second would press the shown one here and wait for another's words.
+    line = (
+        "condenser set: [dry-run] would set the condenser to '1-OPEN'; it is at '2-Ph1'"
+    )
+    strip = _BEFORE.replace("condenser 1-OPEN", "condenser 2-Ph1")
+    page = _CondenserToolPage(picked="2-Ph1", panes=[[strip], [strip, line]])
+    readings = snap._act_tool_focus_condenser(page, _fake_stand())
+    assert "select:1-OPEN" in page.order
+    assert dict(readings)["condenser pick"].startswith("'1-OPEN' over '2-Ph1'")
+
+
+def test_the_tool_focus_condenser_state_says_a_strip_that_changed_in_a_dry_run(
+    snap,
+) -> None:
+    # The fact exists to show a dry run that set something: the strip's part differs.
+    line = (
+        "condenser set: [dry-run] would set the condenser to '2-Ph1'; it is at '1-OPEN'"
+    )
+    after = _BEFORE.replace("condenser 1-OPEN", "condenser 2-Ph1")
+    page = _CondenserToolPage(panes=[[_BEFORE], [after, line]])
+    readings = dict(snap._act_tool_focus_condenser(page, _fake_stand()))
+    assert readings["strip condenser"] == (
+        "condenser 1-OPEN before, condenser 2-Ph1 after; unchanged: no"
+    )
+
+
+def test_the_tool_focus_condenser_state_is_not_reached_on_a_screen_with_no_select_or_one_choice(
+    snap,
+) -> None:
+    for page in (
+        _CondenserToolPage(options=()),
+        _CondenserToolPage(hidden=True),
+    ):
+        with pytest.raises(snap.ChainFailedError, match="draws no condenser select"):
+            snap._act_tool_focus_condenser(page, _fake_stand())
+        # Nothing was pressed: a select that is not there is no press on a wrong control.
+        assert not [item for item in page.order if item.startswith("click:")]
+    only = _CondenserToolPage(options=("1-OPEN",))
+    with pytest.raises(
+        snap.ChainFailedError, match=r"no position but the one it shows"
+    ):
+        snap._act_tool_focus_condenser(only, _fake_stand())
+    assert not [item for item in only.order if item.startswith("click:")]
+
+
+def test_the_tool_focus_condenser_state_says_the_ended_screen_instead_of_waiting_for_the_line(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _CondenserToolPage(
+        shown={snap.TOOL_TRY_AGAIN}, clock=clock, panes=[[_BEFORE]]
+    )
+    with pytest.raises(snap.ChainFailedError, match="ended on its ended screen"):
+        snap._act_tool_focus_condenser(page, _fake_stand())
+
+
+def test_the_strips_condenser_part_is_read_between_the_strips_own_bars_and_never_from_the_outcome_line(
+    snap,
+) -> None:
+    assert snap.strip_condenser_part([_BEFORE]) == "condenser 1-OPEN"
+    # The outcome's line begins with the words and has no bar before them; a label with a space
+    # in it is read whole.
+    outcome = "condenser set: condenser '2-Ph1' | not a strip"
+    assert snap.strip_condenser_part([outcome]) is None
+    spaced = "demo | Nikon 10X | condenser 3- dark field | autofocus off"
+    assert snap.strip_condenser_part([outcome, spaced]) == "condenser 3- dark field"
+    # A stand with no condenser has no part, which is not a part that failed to read.
+    assert snap.strip_condenser_part(["demo | Nikon 10X | autofocus off"]) is None
+    assert snap.strip_condenser_part([]) is None
+
+
+def test_the_strips_condenser_fact_says_yes_or_no_only_when_both_were_read(
+    snap,
+) -> None:
+    same = snap.strip_condenser_fact("condenser 1-OPEN", "condenser 1-OPEN")
+    assert same == "condenser 1-OPEN before, condenser 1-OPEN after; unchanged: yes"
+    moved = snap.strip_condenser_fact("condenser 1-OPEN", "condenser 7-N2")
+    assert moved == "condenser 1-OPEN before, condenser 7-N2 after; unchanged: no"
+    # A part that was not drawn is `none`, and the comparison is not guessed.
+    assert snap.strip_condenser_fact(None, "condenser 7-N2") == (
+        "none before, condenser 7-N2 after; unchanged: ?"
+    )
+    assert snap.strip_condenser_fact("condenser 1-OPEN", None) == (
+        "condenser 1-OPEN before, none after; unchanged: ?"
+    )
+    assert snap.strip_condenser_fact(None, None) == (
+        "none before, none after; unchanged: ?"
+    )
+
+
+def test_a_select_is_said_by_what_it_shows_and_offers_and_never_guessed(snap) -> None:
+    select = MagicMock()
+    select.count.return_value = 1
+    select.first.is_visible.return_value = True
+    select.first.locator.return_value.all_inner_texts.return_value = [
+        " 1-OPEN ",
+        "",
+        "2-Ph1",
+    ]
+    select.first.evaluate.return_value = " 2-Ph1 "
+    assert snap._select_state(select) == "shows '2-Ph1' of 1-OPEN, 2-Ph1"
+    select.first.locator.assert_called_once_with("option")
+    assert select.first.evaluate.call_args.args == (snap._SELECTED_OPTION_JS,)
+
+    select.first.is_visible.return_value = False
+    assert snap._select_state(select) == "not drawn"
+    select.count.return_value = 0
+    assert snap._select_state(select) == "not on the page"
+    select.count.return_value = 1
+    select.first.is_visible.side_effect = RuntimeError("the browser refused")
+    assert snap._select_state(select) == "?"
+
+
+def test_the_bench_snap_state_says_the_condenser_row_found_by_its_label(snap) -> None:
+    page = MagicMock()
+    page.get_by_label.return_value.count.return_value = 1
+    page.get_by_label.return_value.first.is_visible.return_value = True
+    page.get_by_label.return_value.first.locator.return_value.all_inner_texts.return_value = [
+        "1-OPEN",
+        "7-N2",
+    ]
+    page.get_by_label.return_value.first.evaluate.return_value = "1-OPEN"
+    assert snap._after_snap(page, _fake_stand()) == [
+        ("condenser row", "shows '1-OPEN' of 1-OPEN, 7-N2")
+    ]
+    page.get_by_label.assert_called_once_with("Condenser", exact=True)
+    # The summary says it as a fact of the state.
+    assert snap.state_facts(
+        "snap", [], [("condenser row", "shows '1-OPEN' of 1-OPEN")]
+    ) == ["condenser row: shows '1-OPEN' of 1-OPEN"]
+    # A stand with no condenser: the select is not on the page, and the fact says that.
+    bare = MagicMock()
+    bare.get_by_label.return_value.count.return_value = 0
+    assert snap._after_snap(bare, _fake_stand()) == [
+        ("condenser row", "not on the page")
+    ]
+
+
 def test_the_dry_wait_says_the_words_of_an_ended_screen_at_once(
     snap, monkeypatch
 ) -> None:
@@ -3904,11 +4171,14 @@ def _parts_page() -> MagicMock:
 
 
 #: The focus screen's parts, in the order of the screen: the one *Whole plate* above the two
-#: maps and the image's *Enlarge* are in the window too (#911).
+#: maps and the image's *Enlarge* are in the window too (#911), and the condenser's select and
+#: button between them (m5 §31 D12, #745).
 FOCUS_PARTS = [
     "STOP",
     "In focus: go on",
     "Whole plate button",
+    "condenser select",
+    "Set condenser",
     "Enlarge",
     "whole plate",
     "zoom",
@@ -3930,6 +4200,16 @@ def test_the_dry_run_states_name_the_parts_that_must_be_in_the_window_on_the_fig
         "tool-wells": ["STOP", "The plate is on: go on", "map"],
         "tool-focus": FOCUS_PARTS,
         "tool-focus-short": FOCUS_PARTS,
+        # The row, the button, the line a press makes and the left column's two maps: they must
+        # lie in the stand's window together (m5 §31 D6, D12).
+        "tool-focus-condenser": [
+            "STOP",
+            "condenser select",
+            "Set condenser",
+            "condenser line",
+            "whole plate",
+            "zoom",
+        ],
         "tool-dry-end": ["STOP", "done line", "Start a new plate"],
     }
     # The page holds the plate screen's big map hidden on the focus screen: the figures that
@@ -3981,6 +4261,23 @@ def test_the_dry_run_states_name_the_parts_that_must_be_in_the_window_on_the_fig
         "filter",
         snap.TOOL_DRY_END,
     )
+    # The condenser's select is found by the page's class, its button by the page's words (and
+    # exactly, so that no other button is it), and its line by what every outcome begins with.
+    for state in ("tool-focus", "tool-focus-short", "tool-focus-condenser"):
+        select = by_name[state]["condenser select"]
+        assert (select.selector, select.which) == (
+            f".{snap.TOOL_CONDENSER_CLASS}",
+            "first",
+        )
+        button = by_name[state]["Set condenser"]
+        assert (button.name, button.exact) == ("Set condenser", True)
+    line = by_name["tool-focus-condenser"]["condenser line"]
+    assert (line.selector, line.which) == ("pre", "filter")
+    assert line.has_text.pattern == "^condenser\\ set:\\ "
+    assert line.has_text.search("condenser set: condenser '2-Ph1'")
+    # Not the strip's own condenser part, nor a text that only holds the words.
+    assert not line.has_text.search("demo | Nikon 10X | condenser 1-OPEN | light ?")
+    assert not line.has_text.search("the condenser set: x")
 
 
 def test_the_scan_states_name_their_parts_as_before_the_dry_run_states(snap) -> None:
@@ -4629,6 +4926,8 @@ def test_every_dry_run_state_says_the_button_the_page_drew_as_a_fact_of_the_summ
         ("tool-wells", [button]),
         ("tool-focus", [button, "Whole plate buttons: 1"]),
         ("tool-focus-short", [button, "Whole plate buttons: 1"]),
+        # The condenser's state reads the same two after its press, then the viewport is back.
+        ("tool-focus-condenser", [button, "Whole plate buttons: 1"]),
         ("tool-dry-end", [button]),
     ]
 
@@ -5478,7 +5777,11 @@ def test_only_the_scanned_wells_timed_and_results_all_states_carry_facts(
         "image title after the click: B2 B2_0000; 3 cells",
         f"map after Whole plate: {ranges}; same ranges as before: yes",
     ]
+    # `snap` says whether the Drive bar draws the condenser's select (m5 §31 D12): the fake page
+    # has none by that label, and says so.
+    assert by_name["snap"].facts == ["condenser row: not on the page"]
     assert [n for n, r in by_name.items() if r.facts] == [
+        "snap",
         "enlarged",
         "results-all",
         "well-framed",

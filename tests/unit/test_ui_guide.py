@@ -88,6 +88,8 @@ from smc.ui.guide import (
     CELL_FOCUS_WORDS,
     CENTRES_CUT_NOTE,
     CENTRES_UNREACHABLE_NOTE,
+    CONDENSER_ACTIVITY,
+    CONDENSER_TITLE,
     COUNT_CELLS_LABEL,
     COVERAGE_WORDS,
     DISCONNECT_RELEASES,
@@ -140,6 +142,7 @@ from smc.ui.guide import (
     SCREEN_LEADS,
     SCREEN_TITLES,
     SELECT_WELLS,
+    SET_CONDENSER,
     SIDES_ON_OTHER_AXES,
     STAND_HALTED,
     STEP_OF_SLOT,
@@ -153,6 +156,7 @@ from smc.ui.guide import (
     WALLS_MIN_CENTRES,
     WALLS_NEED_CALIBRATION,
     CalibrationNote,
+    CondenserFollow,
     GotoAnswer,
     KeptMap,
     NextStep,
@@ -195,6 +199,8 @@ from smc.ui.guide import (
     checkpoint_note,
     colour_bar_title,
     command_line,
+    condenser_outcome,
+    condenser_strip_part,
     continue_label,
     count_cells_note,
     drive_image_note,
@@ -219,6 +225,7 @@ from smc.ui.guide import (
     next_slot,
     objective_in_place_line,
     objective_line,
+    objective_turn_confirmation,
     offsets_card_lines,
     offsets_changed,
     offsets_confirm_text,
@@ -6071,3 +6078,129 @@ def test_a_finished_worker_says_its_message_only_after_a_stop_of_its_own(
     # A worker that stopped, had no model or could not write its store says why; a miss of
     # any other kind leaves the message (a served model's check) unsaid.
     assert said is (kind in ("stopped", "no-model", "store")), lines
+
+
+# -- the condenser on the page (m5 §31, #745) ----------------------------------------------
+
+
+def test_the_condenser_words_are_the_designs() -> None:
+    assert CONDENSER_ACTIVITY == "condenser set"
+    assert CONDENSER_TITLE == "Condenser"
+    assert SET_CONDENSER == "Set condenser"
+
+
+def test_the_strip_part_names_the_condenser_and_nothing_for_none() -> None:
+    assert condenser_strip_part("2-Ph1") == "condenser 2-Ph1"
+    assert condenser_strip_part("none (1)") == "condenser none (1)"
+    # The label as read: an empty position is an empty label, not a made-up word (FM-125).
+    assert condenser_strip_part("") == "condenser "
+    assert condenser_strip_part(None) is None
+
+
+#: What the bench's *Change objective* said before the condenser, copied from the code it
+#: replaces (m5 §6.4, FM-14): the whole text, so that a reword of it fails here.
+_TODAYS_CONFIRMATION = (
+    "Turn the turret to {label}? A turn can drive an objective into a loaded plate: "
+    "check that the stage is clear. The autofocus is switched off and not engaged again."
+)
+
+
+def test_the_confirmation_is_todays_text_byte_for_byte_when_no_position_follows() -> (
+    None
+):
+    assert objective_turn_confirmation("Nikon 40X Plan Fluor ELWD", None) == (
+        _TODAYS_CONFIRMATION.format(label="'Nikon 40X Plan Fluor ELWD'")
+    )
+    # A label with a quote in it is quoted as ``repr`` quotes it, as the text always was.
+    assert objective_turn_confirmation("it's", None) == (
+        _TODAYS_CONFIRMATION.format(label='"it\'s"')
+    )
+    assert objective_turn_confirmation("", None) == _TODAYS_CONFIRMATION.format(
+        label="''"
+    )
+
+
+def test_the_confirmation_names_the_condenser_position_that_follows() -> None:
+    assert objective_turn_confirmation("Nikon 40X Plan Fluor ELWD", "7-N2") == (
+        "Turn the turret to 'Nikon 40X Plan Fluor ELWD'? A turn can drive an objective "
+        "into a loaded plate: check that the stage is clear. The autofocus is switched "
+        "off and not engaged again. The condenser is then set to '7-N2'."
+    )
+    assert objective_turn_confirmation("10X", "Ph'1") == (
+        "Turn the turret to '10X'? A turn can drive an objective into a loaded plate: "
+        "check that the stage is clear. The autofocus is switched off and not engaged "
+        'again. The condenser is then set to "Ph\'1".'
+    )
+
+
+def test_the_condenser_outcome_is_routed_by_the_activitys_own_prefix_only() -> None:
+    said = (
+        "condenser set: [dry-run] would set the condenser to '2-Ph1'; it is at '1-OPEN'"
+    )
+    assert condenser_outcome(said) == said
+    assert condenser_outcome(f"{CONDENSER_ACTIVITY}: condenser '7-N2'") == (
+        "condenser set: condenser '7-N2'"
+    )
+    for other in (
+        "objective set: objective 'Nikon 10X S Fluor'; the condenser is at '2-Ph1'",
+        "condenser setting: nothing",
+        "condenser set:no space",
+        "z jog: Z 12.0 um",
+        "the condenser set: not at the start",
+        "",
+    ):
+        assert condenser_outcome(other) == "", other
+    assert condenser_outcome(None) == ""
+
+
+def test_the_select_follows_a_changed_reading_and_keeps_a_pick_otherwise() -> None:
+    options = ("1-OPEN", "2-Ph1", "7-N2")
+    follow = CondenserFollow()
+    # The first reading is followed: the select starts where the condenser is.
+    assert follow.follow("1-OPEN", options) == "1-OPEN"
+    # The same reading again is not: the operator's pick stays on the select.
+    assert follow.follow("1-OPEN", options) is None
+    assert follow.follow("1-OPEN", options) is None
+    # A different one is (a turn of the objective, a hand turn, another tab's press).
+    assert follow.follow("7-N2", options) == "7-N2"
+    assert follow.follow("7-N2", options) is None
+    # A read that failed gives None: nothing to put, and the last one followed is kept, so
+    # the same reading after it is still no change.
+    assert follow.follow(None, options) is None
+    assert follow.follow("7-N2", options) is None
+    # And a change after it is still one.
+    assert follow.follow("2-Ph1", options) == "2-Ph1"
+
+
+def test_a_reading_that_is_not_among_the_options_is_remembered_and_never_put() -> None:
+    follow = CondenserFollow()
+    assert follow.follow("1-OPEN", ("1-OPEN", "2-Ph1")) == "1-OPEN"
+    # A label the choices lack is never put on the select (it would be no option) ...
+    assert follow.follow("9-NEW", ("1-OPEN", "2-Ph1")) is None
+    # ... and it is the last one followed: it does not come back as a change, even once the
+    # choices hold it, and a reading that goes back to the one before is a change.
+    assert follow.follow("9-NEW", ("1-OPEN", "2-Ph1", "9-NEW")) is None
+    assert follow.follow("1-OPEN", ("1-OPEN", "2-Ph1", "9-NEW")) == "1-OPEN"
+
+
+def test_a_new_list_of_choices_follows_the_next_reading_again() -> None:
+    options = ("1-OPEN", "2-Ph1")
+    follow = CondenserFollow()
+    assert follow.follow("2-Ph1", options) == "2-Ph1"
+    assert follow.follow("2-Ph1", options) is None
+    follow.reset()
+    # The same reading as before the reset: the select has new options and shows none of it.
+    assert follow.follow("2-Ph1", options) == "2-Ph1"
+    # A reset before any reading, and twice, changes nothing.
+    again = CondenserFollow()
+    again.reset()
+    again.reset()
+    assert again.follow(None, options) is None
+    assert again.follow("1-OPEN", options) == "1-OPEN"
+
+
+def test_an_empty_label_is_a_reading_like_another() -> None:
+    follow = CondenserFollow()
+    assert follow.follow("", ("", "2-Ph1")) == ""
+    assert follow.follow("", ("", "2-Ph1")) is None
+    assert follow.follow("2-Ph1", ("", "2-Ph1")) == "2-Ph1"

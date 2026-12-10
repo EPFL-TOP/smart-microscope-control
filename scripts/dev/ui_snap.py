@@ -40,10 +40,13 @@ whatever the caller's environment says): the developer's own store is never writ
 The operator's tool, served at ``/`` beside the bench, is walked on two servers of its own after
 the bench's (#859, #888, #927): its three scan states (``tool-focus-enlarged``, ``tool-going-scan``
 and ``tool-well-mosaic``, the well on the right half once the map's scan ended) on one that is
-**not** in dry run (a dry run's scan takes no frame), and its five states of the design (``tool-closed``, ``tool-closed-short``,
-``tool-wells``, ``tool-focus``, ``tool-dry-end``) on one in dry run, each with its run document,
+**not** in dry run (a dry run's scan takes no frame), and its states of the design (``tool-closed``, ``tool-closed-short``,
+``tool-wells``, ``tool-focus``, ``tool-focus-short``, ``tool-focus-condenser``, ``tool-dry-end``) on one in dry run, each with its run document,
 stand data and log (``tool-server.log``, ``tool-dry-server.log``) and, on ``demo-sample``, a real
-calibration seeded beside it, since the recipe reads the stand's kept one.
+calibration seeded beside it, since the recipe reads the stand's kept one. ``tool-focus-condenser``
+picks another position of the focus screen's condenser select at 1280 x 620 and presses *Set
+condenser*; the bench's ``snap`` says whether the Drive bar draws the condenser's select (m5 §31 D12,
+#745).
 
 Exit codes: 0 every state reached, the server logged no error and stopped by
 Ctrl-C; 1 the job could not be done (no playwright, no browser, the server never
@@ -138,18 +141,21 @@ TOOL_SCAN_STATES = ("tool-focus-enlarged", "tool-going-scan", "tool-well-mosaic"
 #: the last as D11 lists it: the stand is open after the next state's Connect, and a closed screen
 #: cannot be photographed again on the same server. ``tool-focus-short`` follows ``tool-focus`` and
 #: puts the viewport back, so that ``tool-dry-end`` presses its button where the others did.
+#: ``tool-focus-condenser`` (m5 §31 D12, #745) follows ``tool-focus-short``: at the short height again
+#: it picks another position of the condenser's select, presses *Set condenser* and waits for the line.
 TOOL_DRY_STATES = (
     "tool-closed",
     "tool-closed-short",
     "tool-wells",
     "tool-focus",
     "tool-focus-short",
+    "tool-focus-condenser",
     "tool-dry-end",
 )
 #: Every state of the tool, in the order of the servers that take them.
 TOOL_STATES = (*TOOL_SCAN_STATES, *TOOL_DRY_STATES)
 #: The tool states photographed at ``SHORT_VIEWPORT_HEIGHT_PX``: the viewport goes back after each.
-TOOL_SHORT_STATES = ("tool-closed-short", "tool-focus-short")
+TOOL_SHORT_STATES = ("tool-closed-short", "tool-focus-short", "tool-focus-condenser")
 #: The dry-run states that need no recipe step: the stand is closed (reached on both stands).
 TOOL_CLOSED_STATES = ("tool-closed", "tool-closed-short")
 #: The state a tool state goes on from: it is not reached when that one was not (it starts where
@@ -160,6 +166,7 @@ TOOL_NEEDS = {
     "tool-well-mosaic": "tool-going-scan",
     "tool-focus": "tool-wells",
     "tool-focus-short": "tool-focus",
+    "tool-focus-condenser": "tool-focus",
     "tool-dry-end": "tool-focus",
 }
 STATE_NAMES = (
@@ -308,6 +315,15 @@ TOOL_RIGHT_VIEW_CLASS = "smc-tool-right-view"
 TOOL_MOSAIC_WELL_CLASS = "smc-tool-mosaic-well"
 TOOL_MOSAIC_BACK = "Back to the well"
 TOOL_WELL_VIEW = "Well"
+#: The condenser row (m5 §31 D12, #745). On the tool's focus screen the select is found by its class
+#: name (``tool_page``'s ``CONDENSER_SELECT_NAME``), the button by ``guide.SET_CONDENSER`` and the
+#: line by what every outcome of the condenser's action begins with (``guide.CONDENSER_ACTIVITY`` and
+#: ``: ``); on the bench the select is found by its label (``guide.CONDENSER_TITLE``). A test pins
+#: each to the page's own constant.
+TOOL_CONDENSER_CLASS = "smc-tool-condenser"
+TOOL_SET_CONDENSER = "Set condenser"
+TOOL_CONDENSER_OUTCOME = "condenser set: "
+BENCH_CONDENSER_LABEL = "Condenser"
 #: Where the click on the well's picture lands, as fractions of the image's canvas from its
 #: middle (``tool-well-mosaic``): the middle first, then a cross of points around it, until a
 #: click opens a field's frame (a field is not under every point: the map's coverage is 40 %).
@@ -1935,6 +1951,42 @@ def well_framed_facts(readings: Sequence[tuple[str, str]]) -> list[str]:
     return [f"{label}: {text}" for label, text in readings]
 
 
+#: How the browser's select is read: the text of the option it shows (Panel keeps the options'
+#: values apart from their texts, and the texts are what the operator reads).
+_SELECTED_OPTION_JS = (
+    "el => el.selectedOptions.length ? el.selectedOptions[0].textContent : ''"
+)
+
+
+def _select_state(select: Any) -> str:
+    """What a native ``<select>`` shows and offers, as ``shows 'a' of a, b, c``; ``not on the page``, ``not drawn`` (hidden) or ``?`` (the browser refuses the read), never a guess."""
+    try:
+        if select.count() == 0:
+            return "not on the page"
+        found = select.first
+        if not found.is_visible():
+            return "not drawn"
+        options = [
+            text.strip()
+            for text in found.locator("option").all_inner_texts()
+            if text.strip()
+        ]
+        shown = str(found.evaluate(_SELECTED_OPTION_JS)).strip()
+    except Exception:
+        return "?"
+    return f"shows {shown!r} of {', '.join(options)}"
+
+
+def _after_snap(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """What the bench's condenser select shows and offers (m5 §31 D12): the row in the Drive bar, found by its label, drawn on a stand that has a condenser and not on one that has none."""
+    return [
+        (
+            "condenser row",
+            _select_state(page.get_by_label(BENCH_CONDENSER_LABEL, exact=True)),
+        )
+    ]
+
+
 ACTIONS = {
     "empty": _act_empty,
     "wells-selected": _act_wells_selected,
@@ -1955,11 +2007,13 @@ ACTIONS = {
     "stand-failed-620": _act_stand_failed_620,
 }
 
-#: What a state does after its photograph: ``enlarged`` reads the enlarged canvas and presses
+#: What a state does after its photograph: ``snap`` reads the bench's condenser select (it hands
+#: back what it read, m5 §31 D12), ``enlarged`` reads the enlarged canvas and presses
 #: *Reduce* (it hands back what it read), ``expert`` puts its switch off, ``well-framed`` clicks
 #: the frame and presses *Whole plate* (it hands back what it read), and the short-page states
 #: put the viewport back.
 AFTER_ACTIONS = {
+    "snap": _after_snap,
     "enlarged": _after_enlarged,
     "expert": _after_expert,
     "well-framed": _after_well_framed,
@@ -2371,6 +2425,8 @@ def state_facts(
         return enlarged_facts(readings)
     if name == "well-framed":
         return well_framed_facts(readings)
+    if name == "snap":
+        return [f"{label}: {text}" for label, text in readings]
     if name in TOOL_STATES:
         return tool_facts(readings)
     return []
@@ -3177,6 +3233,79 @@ def _after_tool_closed_short(page: Any, stand: Stand) -> list[tuple[str, str]]:
     return readings
 
 
+#: The strip's condenser part (m5 §31 D1): between two of the strip's own ``|``, so that the
+#: line of the condenser's outcome (``condenser set: ...``), which has none before it, is not it.
+_STRIP_CONDENSER = re.compile(r" \| (condenser [^|]+?) \| ")
+
+
+def strip_condenser_part(panes: Sequence[str]) -> str | None:
+    """The strip's ``condenser <label>`` part, from the first pane that holds one; ``None`` when no pane does (a stand with no condenser, or a read that failed)."""
+    for pane in panes:
+        found = _STRIP_CONDENSER.search(pane)
+        if found is not None:
+            return found.group(1)
+    return None
+
+
+def strip_condenser_fact(before: str | None, after: str | None) -> str:
+    """The strip's condenser part before and after a press, and whether it is the same: ``yes`` or ``no`` only when both were read, else ``?``, and a part not drawn is ``none``, never a guess."""
+    same = (
+        "?" if before is None or after is None else ("yes" if before == after else "no")
+    )
+    return f"{before or 'none'} before, {after or 'none'} after; unchanged: {same}"
+
+
+def _act_tool_focus_condenser(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """At 1280 x 620: pick a position other than the one the condenser select shows, press *Set condenser* and wait for the line a dry run gives (m5 §31 D12).
+
+    The row, the button, the line and the two maps must lie in the stand's window together: the
+    line takes its 20 px only once it holds a text, so the photograph is the state's point. A dry
+    run sets nothing, so the strip's condenser part must not change and the select keeps the pick
+    (the reading did not change, m5 §31 D3). The wait is for the line's own words (FM-162),
+    bounded by ``TOOL_DRY_TIMEOUT_S``; the ended screen is a failure said with its words.
+    """
+    _short_page(page)
+    select = page.locator(f".{TOOL_CONDENSER_CLASS} select")
+    if select.count() == 0 or not select.first.is_visible():
+        raise ChainFailedError(
+            "the focus screen draws no condenser select: the stand reads no condenser, "
+            "or the row is not shown"
+        )
+    options = [
+        text.strip()
+        for text in select.first.locator("option").all_inner_texts()
+        if text.strip()
+    ]
+    shown = str(select.first.evaluate(_SELECTED_OPTION_JS)).strip()
+    others = [option for option in options if option != shown]
+    if not others:
+        raise ChainFailedError(
+            f"the condenser select offers no position but the one it shows ({shown!r})"
+        )
+    chosen = others[0]
+    before = strip_condenser_part(_panes(page))
+    select.first.select_option(label=chosen)
+    _tool_button(page, TOOL_SET_CONDENSER).click()
+    expected = (
+        f"{TOOL_CONDENSER_OUTCOME}[dry-run] would set the condenser to {chosen!r}"
+    )
+    panes = _wait_dry(
+        page,
+        f"the line {expected!r}",
+        lambda found: any(pane.startswith(expected) for pane in found),
+    )
+    line = next(pane for pane in panes if pane.startswith(expected))
+    still = str(select.first.evaluate(_SELECTED_OPTION_JS)).strip()
+    return [
+        (
+            "condenser pick",
+            f"{chosen!r} over {shown!r}; the select shows {still!r} after",
+        ),
+        ("condenser line", " | ".join(line.splitlines())),
+        ("strip condenser", strip_condenser_fact(before, strip_condenser_part(panes))),
+    ]
+
+
 TOOL_ACTIONS = {
     "tool-focus-enlarged": _act_tool_focus_enlarged,
     "tool-going-scan": _act_tool_going_scan,
@@ -3186,6 +3315,7 @@ TOOL_ACTIONS = {
     "tool-wells": _act_tool_wells,
     "tool-focus": _act_tool_focus,
     "tool-focus-short": _act_tool_focus_short,
+    "tool-focus-condenser": _act_tool_focus_condenser,
     "tool-dry-end": _act_tool_dry_end,
 }
 #: What a tool state does after its photograph. ``tool-focus-enlarged`` and ``tool-going-scan`` end
@@ -3201,6 +3331,7 @@ TOOL_AFTER_ACTIONS = {
     "tool-wells": _after_tool_dry,
     "tool-focus": _after_tool_focus,
     "tool-focus-short": _after_tool_focus_short,
+    "tool-focus-condenser": _after_tool_focus_short,
     "tool-dry-end": _after_tool_dry,
 }
 
@@ -3253,11 +3384,29 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
             (TOOL_PLATE_ON, _tool_button(page, TOOL_PLATE_ON)),
             ("map", figures.first),
         ]
+    if state == "tool-focus-condenser":
+        # The row, the button, the line a press makes and the left column's two maps: the
+        # line takes its height only once it holds a text (m5 §31 D6).
+        return [
+            stop,
+            ("condenser select", page.locator(f".{TOOL_CONDENSER_CLASS}").first),
+            (TOOL_SET_CONDENSER, _tool_button(page, TOOL_SET_CONDENSER)),
+            (
+                "condenser line",
+                page.locator("pre").filter(
+                    has_text=re.compile(rf"^{re.escape(TOOL_CONDENSER_OUTCOME)}")
+                ),
+            ),
+            ("whole plate", figures.nth(0)),
+            ("zoom", figures.nth(1)),
+        ]
     if state in ("tool-focus", "tool-focus-short"):
         return [
             stop,
             (TOOL_FOCUSED, _tool_button(page, TOOL_FOCUSED)),
             ("Whole plate button", _tool_button(page, WHOLE_PLATE_LABEL)),
+            ("condenser select", page.locator(f".{TOOL_CONDENSER_CLASS}").first),
+            (TOOL_SET_CONDENSER, _tool_button(page, TOOL_SET_CONDENSER)),
             (ENLARGE_LABEL, _tool_button(page, ENLARGE_LABEL)),
             ("whole plate", figures.nth(0)),
             ("zoom", figures.nth(1)),

@@ -1509,6 +1509,10 @@ def test_the_widgets_that_ask_and_explain_are_on_the_page(page: PlatePage) -> No
         "capture_wall_button",
         "capture_side_select",
         "forget_button",
+        # The condenser's row sits in the Drive bar, under the objective's (#745).
+        "condenser_row",
+        "condenser_select",
+        "condenser_button",
     ):
         assert id(getattr(view, name)) in placed, f"{name} is not in the layout"
 
@@ -2178,6 +2182,29 @@ def test_the_stand_is_one_line_and_unknown_is_a_question_mark() -> None:
         "demo | XY ? | Z ? | objective ? | autofocus off | light on | DRY RUN | "
         "moving: xy_stage | HALTED | STOP is refused by xy_stage, focus on this "
         "stand: a move under way runs to its target"
+    )
+
+
+def test_the_strip_names_the_condenser_right_after_the_objective() -> None:
+    # m5 §31 D1: the part is there when the stand reads a condenser, after the objective and
+    # before the autofocus; an empty label is a label (FM-125).
+    assert plate_page.status_line(_status(condenser="2-Ph1")) == (
+        "demo | XY (1000.0, -500.0) µm | Z 12.50 µm | Nikon 10X S Fluor | "
+        "condenser 2-Ph1 | autofocus off | light ?"
+    )
+    assert plate_page.status_line(_status(condenser="", objective=None)) == (
+        "demo | XY (1000.0, -500.0) µm | Z 12.50 µm | objective ? | condenser  | "
+        "autofocus off | light ?"
+    )
+    # A stand with no condenser, or whose read failed, shows nothing: today's line.
+    assert plate_page.status_line(_status(condenser=None)) == (
+        "demo | XY (1000.0, -500.0) µm | Z 12.50 µm | Nikon 10X S Fluor | "
+        "autofocus off | light ?"
+    )
+    # With the stand closed the line is the closed stand's, whatever the status holds.
+    assert (
+        plate_page.status_line(_status(connected=False, condenser="2-Ph1"))
+        == "demo | not connected"
     )
 
 
