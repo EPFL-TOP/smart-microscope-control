@@ -36,7 +36,9 @@
   screen, the worker beside the scan, its counts, `cells` after it, the cells on the map) fixed by
   #716's plan (§27, 2026-12-02); the stand session out of the page's controller (the session in
   `smc/ui/session.py`, what it holds and what the page keeps, the hooks a page lends a run, what a test
-  may change) fixed by #780's plan (§29, 2026-12-04).
+  may change) fixed by #780's plan (§29, 2026-12-04); the condenser on the page (the strip names it, a select and
+  a button set it on the bench and on the tool's focus screen, the turn's confirmation names the position that
+  follows) fixed by #745's plan (§31, 2026-12-10).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 to M3, this document is the contract between issues.
   Names, module paths and signatures below are fixed; an executor who needs to
@@ -12917,3 +12919,276 @@ class AlgorithmUse(BaseModel):
   `wall_margin_um`, `objective` and `labels`.
 - No Z or autofocus offset in the list (D56); no 40x scan by smc on the tool.
 - No offset measured here (#924), no point names (#919), no choice on the well's mosaic (#947).
+
+## 31. The condenser on the page (#745)
+
+Fixed by #745's plan (design session, 2026-12-10). The owner asked on 2026-12-02 for the condenser to be
+controlled from the page and, after the Ti2-E walks of 2026-12-08 and 2026-12-09, said (translated): "we need a
+button in the UI to change the condenser, because we cannot really control it otherwise." m2 §14 put the
+condenser under the layer (#628): the role, the capability, the objective turn that sets it, `smc condenser` and
+`smc.drive.set_condenser`. Its §14.8 fixed what the page does and left the layout and the words to this section.
+This section changes no layer, no plugin and no recipe step. **Merging this section decides it.**
+
+### 31.1 What is known (2026-12-10, planning #745)
+
+On `main` `b0ba3df`, read in the code and measured with the worktree's `.venv` (Panel 1.11.2, Bokeh 3.10.2) and
+Playwright's Chromium on macOS. The tool was served on `demo-sample` in dry run from a copy of `src/` that carried
+a throwaway prototype of each placement; none of it is committed.
+
+- **The layer on `demo-sample`** (`Microscope.open(profile, dry_run=...)`). After a Connect the objective reads
+  `Nikon 10X S Fluor` and the condenser `1-OPEN`, position 0, not the 10×'s `2-Ph1`: only a turn sets the
+  condenser (m2 §14.2 D3). `labels()` gives the seven of m2 §14.1; `for_objective` gives `2-Ph1` for the 10×,
+  `7-N2` for the 40× and `None` for the 20×.
+  - `drive.set_condenser(m, "7-N2")` answers `condenser '7-N2'; the profile's position for objective 'Nikon 10X S
+    Fluor' is '2-Ph1'`, `reached`, in 0.1 ms.
+  - In dry run it answers `[dry-run] would set the condenser to '7-N2'; it is at '1-OPEN'; the profile's
+    position for objective 'Nikon 10X S Fluor' is '2-Ph1'`, and `state().condenser` still reads `1-OPEN`.
+  - An unknown label raises `ValueError: condenser 'Condenser' has no position 'nope'; its labels are: ...`.
+  - `set_objective(m, <40×>, confirm=True)` answers `objective '<40×>'; the condenser is at '7-N2'`; in dry run
+    `[dry-run] would turn to '<40×>' and set the condenser to '7-N2'; the turret is at '<10×>', the condenser at
+    '1-OPEN'`.
+- **Which demo stands have a condenser** (`Microscope.open(profile, dry_run=True)`): `demo` none; `demo-sample` the
+  seven of m2 §14.1, at `1-OPEN`; `demo-zeiss` the fake MTB's own, `none (1)`, `PH1`, `PH2`, `PH3`, `DIC`, `none
+  (6)`, at `none (1)`. A test or a state therefore never names a position: it takes one other than the one shown.
+- **A stub on the fake stand.** `Microscope.override(Condenser, stub)` on `FakeCore.demo_like()` makes `has` true,
+  `state().condenser` the stub's `current()` and `drive.set_condenser` call the stub. A stub whose `current()`
+  raises gives `state().condenser` `None` and the `errors` entry `condenser: RuntimeError: did not answer`. The
+  demo profile's map is empty, so `set_objective` says nothing of the condenser on it: a test of the turn's words
+  needs `demo-sample`.
+- **The page carries no condenser.** `StandStatus` and `_StandRead` (`smc/ui/session.py`) have no field for it, and
+  `status_line`, the strip that the bench and the tool share, names the objective and not the condenser. A drive
+  action's outcome is `<name>: <text>` (§6.3), and it is `status().outcome` also while Live goes (the loop stores
+  it after each action).
+- **The tool has no objective control**: the recipe turns, and the strip carries the objective. The screens that
+  show an image are `focus` (the frame, Live, the Z row) and `going` (the frames as the scan takes them); `plate`
+  shows no image and no Live.
+- **Where a picker fits on the focus screen** (Live going; boxes in window pixels):
+
+  | Placement | 1280 × 800 | 1280 × 620 |
+  |---|---|---|
+  | None (today) | maps 234 to 504; Z row 737 to 768 | maps 234 to 504; Z row 557 to 588 |
+  | Image's bar, before *Enlarge* (text, select, button) | the bar holds in 31 px; Z row unmoved | the same |
+  | The same, with the *Frames / Well* radio and the well select that the map's scan brings (two stand-ins) | the row wraps and grows 26 px, the page scrolls 105 px, the Z row leaves the window | the same |
+  | The Z row | no room: it ends at x = 1226 of 1280 with *Lock the autofocus* (the first focus question) and 1079 without it, and a picker is 254 px (the select 150, the button 104) | the same |
+  | Left column under the hint, label above the select | maps 292 to 562; Z row unmoved | the same |
+  | Left column under the hint, label inline, a two-line outcome under it | maps 319 to 589; *Whole plate* 283 to 314; Z row unmoved | the same: the maps end 31 px above the window's end |
+
+  The left column's row is 31 px with a 10 px margin; the outcome's two lines (a dry run's 150 characters) are
+  34 px and a margin. Together 85 px over today's maps (234 to 319).
+
+### 31.2 Decisions
+
+- **D1. The strip names the condenser, after the objective.** `<stand> | XY ... | Z ... | <objective> | condenser
+  <label> | <autofocus> | ...`, on the bench and on every screen of the tool (the header is always on screen). The
+  part is there when `StandStatus.condenser` is not `None` and absent otherwise: a stand with no `Condenser` shows
+  nothing (m2 §14.8), and a read that failed is a line of `problems`, as every read is. The CLI's status line
+  (`cli._status_line`) is not changed (m2 §14.6).
+- **D2. A select of the condenser's labels and a button *Set condenser*: pick, then press.** Not a select that sets
+  on a change. The operator focuses with the mouse wheel over the frame, and a wheel or a stray click on a select
+  must not turn the condenser under the frame being focused; a press is deliberate, and a select that sets nothing
+  needs no guard against its own programmatic changes. No confirmation (m2 §14.2 D4: a condenser turn drives
+  nothing towards the sample). The press is `page.condenser(label)`, the page's `smc condenser set`: one drive
+  action named `condenser set` (§6.3), `smc.drive.set_condenser` on the worker, the outcome `condenser set: <the
+  drive's text>`.
+- **D3. The select follows the stand's reading when the reading changes, never otherwise.** The first reading
+  puts the select on the position the condenser is at, and so does every later reading that differs from the last
+  one the select followed: an objective turn that set the condenser, a hand turn, another tab's press. The
+  operator's pick stays until then. A pick the stand did not honour stays in the select while the strip says where
+  the condenser is, as the objective's select does (§6.4); the outcome says why. Because the pick is not a reading
+  the select does not snap back to a read that still shows the old label right after a set (FM-188; not measured
+  for the Ti2-E's condenser, m2 §14.1). A new list of choices starts the following again. The rule is pure
+  (`CondenserFollow`, 31.3).
+- **D4. A stand with no condenser shows nothing**: no row, and no line of the bench's `drive_note` (a missing
+  `Condenser` is no fault, unlike a missing turret). The choices are `page.condenser_labels()`, `()` with the stand
+  closed, without a condenser and when the read fails (logged once per failing streak, §6.3). The bench reads them
+  at the build, at a change of connection and again on each tick while there are none on a connected stand, as the
+  objective's (§6.4); the tool, at each tick of the focus screen that finds a connected stand with none. The row is
+  drawn when there are choices.
+- **D5. Disabled, and refused.** Every condenser control is disabled while the stand is closed or while an activity
+  other than this page's Live goes (the drive bar's rule) and enabled while Live goes: the action runs on the live
+  worker between two frames (§6.3), and one still waiting at STOP or at the end of Live is dropped, never sent. The
+  button is a courtesy: a press that gets through is refused by the session with `<name> is running` (FM-169), and
+  every handler reads the state again on the server.
+- **D6. In the tool: the focus screen only, in the left column.** Under `FOCUS_HINT` and above *Whole plate*: a row
+  of the text `Condenser`, the select and *Set condenser*, then one line for the outcome (D7). Not on `plate` (no
+  image, no Live), not on `going` (the stand moves and the layer refuses), not on `ended` and `done`. Not in the
+  image's bar and not in the Z row: 31.1 measured that the bar wraps once the map's scan brings the well's views,
+  which pushes the Z row out of the window, and that the Z row has no room. The enlarged view covers the left
+  column: the operator reduces the frame, sets the condenser and enlarges it again; this is said in `docs/ui/tool.md`.
+  `CONDENSER_ROW_PX = 85` is the height the row and its line add, and `LEFT_ABOVE_MAPS_PX` becomes `245 +
+  CONDENSER_ROW_PX`, 330: the test that pins `LEFT_ABOVE_MAPS_PX + 270` under the stand's 620 px still holds (600).
+- **D7. The tool's outcome line.** A line of the page's font under the row (`_say`, no height while empty), plain
+  text (FM-139), no colour: the page's `status().outcome` when it begins with `condenser set:` and a space, empty otherwise. It
+  is there for what the strip cannot say: a dry run (`[dry-run] would set the condenser to 'X'; it is at 'Y'`), a
+  position the stand did not reach and a refusal. It goes when another action's outcome replaces it (a Z jog, the
+  end of Live) or when the screen changes. Routing by the documented `<name>: ` prefix is display only; nothing
+  about the stand is decided from the text (FM-155): the select follows readings and the strip says where the
+  condenser is. A test pins that the session's outcome begins with `CONDENSER_ACTIVITY`, so that renaming either
+  fails it.
+- **D8. On the bench: a row in the Drive bar, under the objective's confirmation.** `condenser_select` (label
+  `Condenser`, 220 px wide, an empty label shown as `(no label)`, FM-125) and `condenser_button` (*Set condenser*,
+  aligned to the select's end). The outcome is the strip's `run_text`, as every drive action's.
+- **D9. The objective's confirmation names the condenser that follows.** The bench's text (§6.4) is, as today,
+  `Turn the turret to '<label>'? A turn can drive an objective into a loaded plate: check that the stage is clear.
+  The autofocus is switched off and not engaged again.` and, when `page.condenser_for_objective(label)` names a
+  position, the sentence `The condenser is then set to '<position>'.` appended after a space. When it names none (no condenser, an empty map,
+  no entry for that objective, a closed stand, a read that fails) the text is today's, byte for byte. The tool has
+  no turn button: the recipe's first ask (`_turns`) stays as it is, and each turn's outcome carries the drive's
+  condenser clause already (m2 §14.8).
+- **D10. A dry-run page sets nothing and says so.** The press is the same call; the layer sends nothing and the
+  outcome says `[dry-run] would set the condenser to 'X'; it is at 'Y'`. The select keeps the pick and the strip
+  keeps the reading.
+- **D11. What the page does not do.** It names no position for any objective (the profile's `[condenser]
+  for_objective` does), keeps no preference of the operator, sets no condenser on its own (not at a Connect, not at
+  a screen), and adds no control for the channel or the light path (#633).
+- **D12. `/ui-check`.** The two demo stands with a condenser (31.1) are photographed with the control: the summary
+  reads, in `snap`, whether the bench's condenser row is drawn and its positions (none is expected on `demo`), and
+  `tool-focus` and `tool-focus-short` gain
+  the select and the button among the parts that must lie in the window. One state is added, **`tool-focus-condenser`**,
+  on the tool's dry-run server after `tool-focus-short`, at 1280 × 620: a position other than the one shown is
+  chosen, *Set condenser* is pressed, the outcome line is waited for (`condenser set: [dry-run] would set the
+  condenser to '<chosen>'`), and the photograph is taken with the strip reading the unchanged condenser. Its facts
+  say the select, the button and the line lie in the window and the maps end in it. The count is
+  `len(ui_snap.STATE_NAMES)` and is not repeated here.
+
+### 31.3 Interface
+
+```python
+# smc/ui/guide.py (pure)
+# the drive action's name and its outcome's prefix
+CONDENSER_ACTIVITY: Final = "condenser set"
+CONDENSER_TITLE: Final = "Condenser"
+SET_CONDENSER: Final = "Set condenser"
+
+
+def condenser_strip_part(condenser: str | None) -> str | None:
+    """``condenser <label>``; ``None`` for ``None``. The label as read: an empty one stays empty."""
+
+
+def objective_turn_confirmation(label: str, condenser_position: str | None) -> str:
+    """D9's text; today's, byte for byte, for ``None``."""
+
+
+def condenser_outcome(outcome: str | None) -> str:
+    """``outcome`` when the condenser action wrote it (it begins with its name and a colon), else ``""`` (D7)."""
+```
+
+```python
+# smc/ui/guide.py (pure)
+class CondenserFollow:
+    """D3: the label to put on the select now."""
+
+    def follow(self, reading: str | None, options: Collection[str]) -> str | None:
+        """``None``: leave the select. A reading is followed when it differs from the last one followed."""
+
+    def reset(self) -> None:
+        """A new list of choices: the next reading is followed again."""
+```
+
+`follow` returns `None` for a `None` reading and for a reading equal to the last one followed. Otherwise it records
+the reading as followed and returns it when it is one of `options`, `None` when it is not (a label the choices lack
+is never put on the select, and the next reading is compared with this one).
+
+```python
+# smc/ui/session.py
+@dataclass(frozen=True, slots=True)
+class StandStatus:
+    ...
+    # the last field: Microscope.state().condenser; None: no condenser, or a failed read
+    condenser: str | None = None
+
+
+class StandSession:
+    def condenser(self, label: str) -> None:
+        """smc condenser set: _drive(CONDENSER_ACTIVITY, Condenser, lambda: drive.set_condenser(...))."""
+
+    def condenser_labels(self) -> tuple[str, ...]:
+        """The condenser's labels in position order; () closed, without one, or on a failed read (logged once)."""
+
+    def condenser_for_objective(self, label: str) -> str | None:
+        """Condenser.for_objective(label): the profile only; None closed, without one, or on a failure."""
+```
+
+`_StandRead` gains `condenser: str | None = None` (the last field), read from the `state()` the read already makes:
+no device call is added to a tick. `PlatePage` gains the same three members, each one line over the session's
+(`StandSession.condenser`, `condenser_labels`, `condenser_for_objective`), and keeps its other members as they are.
+`status_line` puts `condenser_strip_part(status.condenser)` after the objective when it is not `None`.
+
+```python
+# smc/ui/plate_page.py
+class PlatePageView:
+    condenser_select: pn.widgets.Select
+    condenser_button: pn.widgets.Button
+    # visible while there are choices
+    condenser_row: pn.Row
+
+    # page.condenser(<the select's value>), then tick()
+    def on_condenser(self) -> None: ...
+```
+
+```python
+# smc/ui/tool_page.py
+# the select's class, by which /ui-check finds it
+CONDENSER_SELECT_NAME = "smc-tool-condenser"
+CONDENSER_ROW_PX = 85
+LEFT_ABOVE_MAPS_PX = 245 + CONDENSER_ROW_PX
+
+
+class ToolView:
+    condenser_select: pn.widgets.Select
+    condenser_button: pn.widgets.Button
+    condenser_line: TextPane
+    # visible on the focus screen while there are choices
+    condenser_row: pn.Row
+
+    # read the state again (FM-169), then page.condenser(<the select's value>)
+    def on_condenser(self) -> None: ...
+```
+
+### 31.4 Tests
+
+- `tests/unit/test_ui_guide.py`: the strip part, the confirmation (today's text for `None`, the sentence for a
+  position), the outcome's routing, and `CondenserFollow` over sequences of readings and options.
+- `tests/unit/test_stand_session_condenser.py` (new, `FakeCore` and a stub condenser by `override`, no Panel): the
+  status field, a failed read, the drive action's name and outcome prefix, a refusal while another activity goes,
+  a press during Live (between two frames, Live goes on), a press waiting at STOP (dropped, never sent), an unknown
+  label, no condenser, dry run, a halted stand, the labels and their once-logged failure, `condenser_for_objective`
+  on a closed stand.
+- `tests/unit/test_plate_page_condenser_view.py` (new) and `tests/unit/test_tool_page_condenser.py` (new): each view
+  through the page and the session, as the buttons are clicked; the label picked is the label the stub condenser
+  receives, per view. `tests/unit/test_plate_page.py` (`status_line`) and `tests/unit/test_tool_page.py` (the
+  layout pin) change where they must.
+- `tests/test_condenser_page_demo.py` (new, `demo-sample`): the page sets the condenser, a confirmed turn to the 40×
+  leaves it at `7-N2` with the turn's text, a dry-run page sets nothing and says what it would set, and the tool does
+  the same on its focus screen.
+- `tests/test_dev_ui_snap.py`: the new state's plan, its order, its short height and the facts it reads.
+
+### 31.5 Docs
+
+`docs/ui/tool.md` (the focus screen's row, the enlarged view that covers it), `docs/ui/plate-page.md` (the strip's
+parts, the Drive bar's row, the confirmation's added sentence), `.claude/skills/ui-check/SKILL.md` (the new state and
+the count). m2 §14.8's last bullet points here.
+
+### 31.6 Failure modes
+
+FM-14 (the turn's confirmation stays, with one sentence more), FM-145 (a tick reads no device but its status; the
+labels are read again only while there are none), FM-146 and FM-151 (the session and the page are the server's; each
+view follows the readings itself), FM-155 (decisions from fields: the select follows readings; the outcome's prefix is
+display only), FM-169 (a disabled control's handler still runs; the state is read again), FM-98 and FM-139 (an
+exception is its text only; labels and outcomes are words, never markup), FM-125 (an empty label), FM-62 and FM-148
+(one log line per failing streak), FM-171 (widgets are written under the lock), FM-188 (a read right after a set), FM-286
+(the follower is shown, so that a condenser left behind is seen), FM-161 (the views are tested through a session, not by
+calling the controller). A new one, named by its text: *a select that shows the operator's pick as if it were the
+stand's reading*: D3 keeps the strip as the stand's word and the pick as the operator's, and a test fails a rule that
+follows the pick or never follows a reading.
+
+### 31.7 What this does not do
+
+- No condenser on the tool's `plate`, `going`, `ended` or `done` screens, and none in the enlarged view.
+- No change of the layer, of `smc condenser`, of the recipe's asks or of any plugin; no position for the 4×.
+- No channel or light-path control (#633), and no memory of the operator's choice.
+
+**Not verified (for the owner)**: at the Ti2-E, from the tool's focus screen and from the bench, a press on each of
+the seven positions: how long the turn takes, whether the strip reads the new label at the next tick or one tick later
+(m2 §14.10), and that the row and the maps lie in the stand PC's 1280 × 620 window with its fonts and the recipe's real
+question (`/ui-check` photographs the demo stands only).

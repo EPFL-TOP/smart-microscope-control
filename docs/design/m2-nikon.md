@@ -5975,7 +5975,7 @@ DeviceType.State, ...)` through `FakeCore.demo_like(extra_devices=...)` or uses 
 - **The page (#745)**, fixed here so that issue needs no layer change: the condenser's position beside
   the objective, from `state().condenser`; a select of its labels that calls `set_condenser`; the
   turn's confirmation names `for_objective(label)` when there is one; outcomes are the drive texts. Its
-  layout and words go into m5 with its plan.
+  layout and words are m5 §31's.
 
 ### 14.9 Tests
 
