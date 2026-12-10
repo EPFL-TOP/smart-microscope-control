@@ -3257,6 +3257,7 @@ TOOL_TITLES: Mapping[str, str] = {
     # the repository ships.
     "focus-on-cells": "Focus on cells",
     "objective-offsets": "Objective offsets",
+    "objective-shift": "Objective shift",
     "plate-check": "Plate check",
 }
 

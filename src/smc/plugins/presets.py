@@ -100,6 +100,11 @@ NOT_IN_PARAMS: dict[str, dict[str, str]] = {
         "confirm_turns": "the stage is clear only for the run that confirmed it: "
         "every run confirms it again"
     },
+    # The same turns over a loaded plate, once per edge (m3 §34 D6).
+    "objective-shift": {
+        "confirm_turns": "the stage is clear only for the run that confirmed it: "
+        "every run confirms it again"
+    },
     "plate-finding": {
         "centre_x_um": "a preset holds no positions",
         "centre_y_um": "a preset holds no positions",

@@ -27,6 +27,10 @@ fits each well's centre and size, then the plate; it needs the camera's calibrat
 plate: it turns the turret to each objective you name, with your confirmation, finds again the
 wells `plate-walls` measured, and `smc objective offset --write` puts the result into the
 profile; it needs one camera calibration per objective),
+[`objective-shift`](objective-shift.md) (the plate's shift between the map's objective and the
+scan's, from two edges of each well's wall imaged at both without a move between: it turns the
+turret once per edge, with your confirmation, keeps the value in the run document for
+`nis-export`, and never writes the profile),
 [`plate-check`](plate-check.md) (whether the registered plate still lies where
 `plate-walls` registered it: it measures again two wells the registration measured and
 refuses a plate that moved; the scan makes the same check before its first field),
