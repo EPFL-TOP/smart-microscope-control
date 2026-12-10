@@ -16,12 +16,12 @@ import math
 import re
 import shlex
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timezone
 from pathlib import Path, PurePath
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 from urllib.parse import quote
 
 import numpy.typing as npt
@@ -90,6 +90,8 @@ __all__ = [
     "CHAIN_ASSUMED",
     "CHECKPOINT_NOTE",
     "CHECKPOINT_NOTE_SCAN",
+    "CONDENSER_ACTIVITY",
+    "CONDENSER_TITLE",
     "COUNT_CELLS_DRY",
     "COUNT_CELLS_LABEL",
     "COUNT_CELLS_UNPARSED",
@@ -175,6 +177,7 @@ __all__ = [
     "SELECTION_KEPT_ITS_NAMES",
     "SELECTOR_OBJECTS",
     "SELECT_WELLS",
+    "SET_CONDENSER",
     "SIDES_ON_OTHER_AXES",
     "STAND_HALTED",
     "STEPS",
@@ -191,6 +194,7 @@ __all__ = [
     "CalibrationNote",
     "CalibrationNumbers",
     "CentreRow",
+    "CondenserFollow",
     "GotoAnswer",
     "KeptMap",
     "NextStep",
@@ -233,6 +237,8 @@ __all__ = [
     "checkpoint_note",
     "colour_bar_title",
     "command_line",
+    "condenser_outcome",
+    "condenser_strip_part",
     "continue_label",
     "count_cells_note",
     "drive_image_note",
@@ -257,6 +263,7 @@ __all__ = [
     "next_slot",
     "objective_in_place_line",
     "objective_line",
+    "objective_turn_confirmation",
     "objects_hint",
     "objects_labels",
     "offsets_card_lines",
@@ -549,6 +556,14 @@ NOT_CONNECTED = "the stand is not connected"
 #: What a halted stand is, in the page's words: the clause every STOP note starts from, so
 #: that the accepted stop and the refused one say the same thing about the halt (#544).
 STAND_HALTED = "the stand is halted (Resume clears the halt)"
+
+#: The condenser's control on the page (m5 §31, #745): the drive action's name, which is also
+#: the prefix of its outcome (``<name>: <text>``, m5 §6.3) and what the tool routes its line
+#: by, the row's title and its button. One place, so that renaming the action fails the test
+#: that reads the session's outcome and the one that reads the routing.
+CONDENSER_ACTIVITY: Final = "condenser set"
+CONDENSER_TITLE: Final = "Condenser"
+SET_CONDENSER: Final = "Set condenser"
 
 #: The Scan screen after a scan that did not end ``done`` (m5 §17.12 D17, part B). The two
 #: ``UNCOUNTED`` variants are for a page that kept no progress of that scan (it was opened
@@ -3623,6 +3638,91 @@ def objective_in_place_line(objective: str | None, *, running: bool) -> str:
         turning = " (the turret may be turning)" if running else ""
         return f"Objective in place: not known{turning}"
     return _flat(f"Objective in place: {objective}")
+
+
+def condenser_strip_part(condenser: str | None) -> str | None:
+    """The strip's ``condenser <label>``, right after the objective; ``None`` when the stand reads none (m5 §31 D1).
+
+    ``None`` is a stand with no condenser or a read that failed (the failure is a line of
+    ``problems``, as every read's is): nothing is drawn for it, never ``condenser ?``. The label
+    is the stand's as read, an empty one included (FM-125): the strip says what the condenser
+    says. Plain text (FM-139): the strip is a text pane.
+    """
+    if condenser is None:
+        return None
+    return f"condenser {condenser}"
+
+
+def objective_turn_confirmation(label: str, condenser_position: str | None) -> str:
+    """The bench's *Change objective* confirmation, with the condenser's position when the profile names one (m5 §31 D9, FM-14).
+
+    The text the bench always showed, byte for byte, when ``condenser_position`` is ``None``: a
+    stand with no condenser, a profile that maps none for ``label``, a stand that is closed or
+    whose read failed all say nothing of it. A position is the profile's answer for ``label``
+    (``Condenser.for_objective``); naming it before the click is what lets the operator see that
+    the turn also turns the condenser, which the layer does after the turret (m2 §14.2 D3).
+    Both labels are quoted as ``repr`` quotes them, and are plain text (FM-139).
+    """
+    text = (
+        f"Turn the turret to {label!r}? A turn can drive an objective into a loaded "
+        "plate: check that the stage is clear. The autofocus is switched off and not "
+        "engaged again."
+    )
+    if condenser_position is None:
+        return text
+    return f"{text} The condenser is then set to {condenser_position!r}."
+
+
+def condenser_outcome(outcome: str | None) -> str:
+    """``outcome`` when the condenser's drive action wrote it, else ``""`` (m5 §31 D7).
+
+    A drive action's outcome is ``<name>: <text>`` (m5 §6.3) and the page keeps the latest one
+    only, whichever action wrote it. The tool's line under the condenser row shows the
+    condenser's own and nothing else, so a Z jog's outcome or the end of Live empties it. The
+    routing is by the documented prefix and is display only: no decision about the stand reads
+    this text (FM-155), the select follows readings and the strip says where the condenser is.
+    """
+    if outcome is None or not outcome.startswith(f"{CONDENSER_ACTIVITY}: "):
+        return ""
+    return outcome
+
+
+class CondenserFollow:
+    """Which label the condenser select shows next: the stand's reading when it changes, never the operator's pick (m5 §31 D3).
+
+    The first reading puts the select where the condenser is, and so does every later one that
+    differs from the last it followed: an objective turn that set the condenser, a hand turn,
+    another tab's press. Until then the operator's pick stays, and a pick the stand did not
+    honour stays too while the strip says where the condenser is. The pick is not a reading, so
+    the select does not snap back to a read that still shows the old label right after a set
+    (FM-188). The select shows the operator's pick as the operator's and never as the stand's
+    word.
+
+    Each view keeps its own: two tabs follow the same readings and keep their own picks
+    (FM-151). A reading that is not among the choices is never put on the select (it would be no
+    option) and is the last one followed all the same, so that it does not come back as a change.
+    """
+
+    def __init__(self) -> None:
+        # ``None`` is "no reading followed yet": a reading is never ``None`` here, ``follow``
+        # returns before it records one, and an empty label is a reading (FM-125).
+        self._last: str | None = None
+
+    def follow(self, reading: str | None, options: Collection[str]) -> str | None:
+        """The label to put on the select now, or ``None`` to leave it as it is.
+
+        A ``None`` reading (no condenser, or a read that failed) and a reading equal to the last
+        one followed are left; otherwise the reading is recorded as followed, and it is returned
+        when it is one of ``options``.
+        """
+        if reading is None or reading == self._last:
+            return None
+        self._last = reading
+        return reading if reading in options else None
+
+    def reset(self) -> None:
+        """A new list of choices: the next reading is followed again, the select having been rebuilt."""
+        self._last = None
 
 
 def offsets_run_line(progress: Progress | None) -> str:

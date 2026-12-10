@@ -64,12 +64,22 @@ from smc.recipes import PLATE_TO_NIS, timeline_summary
 from smc.run.document import RecipeEvent, RecipeTimeline
 from smc.ui.controller import PageStatus, PlatePage, PlateView, RecipeLine
 from smc.ui.frames import Frame
-from smc.ui.guide import SCAN_HALTED, files_html, well_label, well_under
+from smc.ui.guide import (
+    CONDENSER_TITLE,
+    SCAN_HALTED,
+    SET_CONDENSER,
+    CondenserFollow,
+    condenser_outcome,
+    files_html,
+    well_label,
+    well_under,
+)
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX, ImageView
 from smc.ui.plate_drawing import MapField, MapFlips
 from smc.ui.plate_map import WHOLE_PLATE_LABEL, PlateMap
 from smc.ui.plate_page import (
     FRAME_TICK_MS,
+    NO_LABEL,
     TICK_MS,
     TextPane,
     plate_drawing,
@@ -133,9 +143,13 @@ FRAME_MIN_PX = 360
 #: What the left column holds above the maps on the focus screen, the tallest, at the stand's
 #: window width (measured, #911): the header row 46, a two-line question 39 + 10, the button
 #: 48 + 10, a two-line focus line 34 + 10 and the *Whole plate* row 31 + 10 make 238; room for
-#: one more line of the question. With the maps it must fit the stand's window, which a test
-#: pins; ``/ui-check`` reads the real boxes.
-LEFT_ABOVE_MAPS_PX = 245
+#: one more line of the question; and the condenser's row, 31 with its 10 margin, and its
+#: outcome line, two lines of 34 and a margin (a dry run's 150 characters), which
+#: ``CONDENSER_ROW_PX`` adds (m5 §31.1, measured at 1280 x 800 and 1280 x 620: the maps end
+#: at 319 + 270 = 589, 31 px above the stand's window). With the maps it must fit the stand's
+#: window, which a test pins; ``/ui-check`` reads the real boxes.
+CONDENSER_ROW_PX = 85
+LEFT_ABOVE_MAPS_PX = 245 + CONDENSER_ROW_PX
 #: The window of the stand PC: a 1280 x 800 window gave a page 620 high (m5 §17.2 D12).
 SHORT_WINDOW_PX = 620
 
@@ -190,6 +204,12 @@ RIGHT_VIEW_NAME = "smc-tool-right-view"
 MOSAIC_WELL_NAME = "smc-tool-mosaic-well"
 MOSAIC_BACK_NAME = "smc-tool-mosaic-back"
 MOSAIC_BACK_LABEL = "Back to the well"
+#: The condenser's select, by which ``/ui-check`` finds it (m5 §31 D12).
+CONDENSER_SELECT_NAME = "smc-tool-condenser"
+#: The fixed width of the condenser row's text: ``_prose`` stretches to the width, and a stretched
+#: text pushed the select to the far end of the row (the prototype of m5 §31.1).
+CONDENSER_LABEL_PX = 90
+CONDENSER_SELECT_PX = 150
 #: The well's title (D45): how many of its planned fields are on it, while it is imaged and once
 #: it is finished; a finished well says how many are missing, and whether the red boxes show them.
 MOSAIC_TITLE = "{well}: {placed} of {planned} fields"
@@ -430,6 +450,33 @@ class ToolView:
         self.note.visible = False
         self.focus_line = _prose()
         self.focus_line.visible = False
+        # The condenser's row on the focus screen (m5 §31 D6): the text, the select of its
+        # positions and *Set condenser*, then one line for the outcome (D7). Hidden until the
+        # focus screen finds a stand with a condenser. The text has a width of its own: a
+        # ``_prose`` stretches and would push the select to the far end of the row.
+        self._condenser_labels: tuple[str, ...] = ()
+        self._condenser_follow = CondenserFollow()
+        self.condenser_label = TextPane(
+            CONDENSER_TITLE,
+            width=CONDENSER_LABEL_PX,
+            align="center",
+            styles=_WRAP_STYLES,
+            stylesheets=[_PROSE_SHEET],
+        )
+        self.condenser_select = pn.widgets.Select(
+            options={},
+            width=CONDENSER_SELECT_PX,
+            css_classes=[CONDENSER_SELECT_NAME],
+        )
+        self.condenser_button = pn.widgets.Button(label=SET_CONDENSER)
+        self.condenser_row = pn.Row(
+            self.condenser_label,
+            self.condenser_select,
+            self.condenser_button,
+            visible=False,
+        )
+        self.condenser_line = _prose()
+        self.condenser_line.visible = False
 
         # The page's plate is a placeholder until something names it: the list says so, and
         # choosing the plate it already shows is a change from the placeholder entry.
@@ -536,6 +583,7 @@ class ToolView:
         self.whole_plate_button.on_click(
             self._guarded(lambda event: self.on_whole_plate())
         )
+        self.condenser_button.on_click(self._guarded(lambda event: self.on_condenser()))
         self.stop_button.on_click(self._guarded(lambda event: self.page.stop()))
         self.image_stop_button.on_click(self._guarded(lambda event: self.page.stop()))
         self.image_view.on_enlarge(self._on_image_enlarged)
@@ -608,6 +656,8 @@ class ToolView:
             self.lead,
             self.button,
             self.focus_line,
+            self.condenser_row,
+            self.condenser_line,
             self.note,
             self.plate_screen,
             self.ended_screen,
@@ -842,6 +892,28 @@ class ToolView:
             self.tick()
             return
         self.page.autofocus(True)
+
+    def on_condenser(self) -> None:
+        """*Set condenser*: the select's label, sent as it is, on the focus screen only (m5 §31 D2, D6, FM-169).
+
+        The state is read again here, on the server: the button the browser draws belongs to
+        the screen it was drawn for, and a tab that fell behind may press it on another. Pick,
+        then press, with no confirmation: a condenser turn drives nothing towards the sample
+        (m2 §14.2 D4). Whether it runs is the page's to say: a press while another activity
+        goes is refused with that activity's name, and one during Live runs between two frames
+        and does not end Live. The outcome is the line under the row, from the tick that follows.
+
+        Raises:
+            ValueError: Nothing is chosen on the select.
+        """
+        _status, _timeline, state = self._read()
+        if state.screen != "focus":
+            return
+        label = self.condenser_select.value
+        if label is None:
+            raise ValueError("choose a condenser position first")
+        self.page.condenser(str(label))
+        self.tick()
 
     def on_tap(self, event: Any) -> None:
         """A tap on the large map: the well under it is chosen, or not, while the plate screen is drawn.
@@ -1399,6 +1471,7 @@ class ToolView:
         self._draw_lead(status, state)
         self._draw_button(status, state)
         self._draw_controls(status, state)
+        self._draw_condenser(status, state)
         if screen == "ended":
             self._draw_ended(status, state)
         elif screen == "done":
@@ -1473,6 +1546,45 @@ class ToolView:
         self.lock_button.visible = state.ask == _ASK_KEY_LOCK
         self.lock_button.disabled = not connected or not (idle or live)
         self.clear_button.disabled = state.screen != "plate"
+
+    def _draw_condenser(self, status: PageStatus, state: ToolState) -> None:
+        """The condenser's row, on the focus screen with a stand that has one and nowhere else (m5 §31 D4 to D7).
+
+        The choices are read on a tick of the focus screen that finds a connected stand with
+        none, as the bench reads its own again (#295), and dropped with the stand: a closed
+        stand shows no row, and the next one is offered afresh (the select follows the stand's
+        reading from the start, D3). The select follows a *changed* reading and never the
+        operator's pick, so a pick the stand did not honour stays while the strip says where
+        the condenser is. Both widgets are disabled as the Z buttons are (the stand is closed,
+        or an activity other than Live goes); the page's refusal is the guard (FM-169). The
+        line is the page's outcome when the condenser's own action wrote it (``condenser_outcome``)
+        and empty on every other screen: display only, nothing is decided from its words (FM-155).
+        """
+        focus = state.screen == "focus"
+        connected = status.connected
+        if not connected and self._condenser_labels:
+            self._offer_condenser(())
+        elif focus and connected and not self._condenser_labels:
+            labels = self.page.condenser_labels()
+            if labels:
+                self._offer_condenser(labels)
+        self.condenser_row.visible = focus and bool(self._condenser_labels)
+        if focus:
+            target = self._condenser_follow.follow(
+                status.condenser, self._condenser_labels
+            )
+            if target is not None:
+                self.condenser_select.value = target
+        usable = connected and status.running in (None, LIVE_ACTIVITY)
+        self.condenser_select.disabled = not usable
+        self.condenser_button.disabled = not usable
+        _say(self.condenser_line, condenser_outcome(status.outcome) if focus else "")
+
+    def _offer_condenser(self, labels: tuple[str, ...]) -> None:
+        """Offer ``labels`` as the select's choices; a new list starts the follow again (m5 §31 D3)."""
+        self._condenser_labels = labels
+        self.condenser_select.options = {label or NO_LABEL: label for label in labels}
+        self._condenser_follow.reset()
 
     def _draw_ended(self, status: PageStatus, state: ToolState) -> None:
         """The step that did not finish: its title, the words it ended with and the way to the bench."""

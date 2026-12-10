@@ -61,6 +61,7 @@ from smc.drive import DriveResult
 from smc.hardware.capabilities import (
     Autofocus,
     Camera,
+    Condenser,
     LightSource,
     ObjectiveTurret,
     Shutter,
@@ -164,6 +165,7 @@ from smc.ui.guide import (
     ASSUMED_LINE_CHARS,
     CALIBRATE_NOT_KNOWN,
     CALIBRATIONS_FOLDER,
+    CONDENSER_ACTIVITY,
     COUNT_CELLS_DRY,
     COUNT_CELLS_UNPARSED,
     FOCUS_MAP_NONE,
@@ -798,7 +800,10 @@ class StandStatus:
     any, after a plain run of ``scan`` and after *Refresh*; ``live_off`` is why the latest run of
     ``scan`` counted nothing (a dry run, cells settings that do not parse), ``""`` when it
     counted or before any. ``recipe`` is where the recipe stands (m5 §28.3), ``None`` until this
-    process's first *Run the recipe*, and kept after its activity ends.
+    process's first *Run the recipe*, and kept after its activity ends. ``condenser`` is the
+    condenser's position label from the same read as the objective (m5 §31 D1): ``None`` with the
+    stand closed, without a condenser, and when its read failed (the failure is a line of
+    ``problems``); an empty label is a label, not ``None`` (FM-125).
     """
 
     stand: str
@@ -827,6 +832,7 @@ class StandStatus:
     live: LiveCount | None = None
     live_off: str = ""
     recipe: RecipeLine | None = None
+    condenser: str | None = None
 
 
 def _stop_segments_um(safety: SafetySection) -> tuple[tuple[str, float], ...]:
@@ -867,6 +873,7 @@ class _StandRead:
     problems: tuple[str, ...]
     autofocus_locked: bool | None = None
     auto_shutter: bool | None = None
+    condenser: str | None = None
 
 
 def jog_crossing(
@@ -1765,6 +1772,8 @@ class StandSession:
         self._light_read_raised: weakref.ref[Microscope] | None = None
         # Whether ``objective_labels()`` has logged the failure of its streak.
         self._labels_failure_logged = False
+        # The same for ``condenser_labels()``, a streak of its own (m5 §31 D4).
+        self._condenser_labels_failure_logged = False
         # Whether the recipe's read of the autofocus's lock has logged the failure of its
         # streak (m5 §28.8.3).
         self._lock_read_failure_logged = False
@@ -3222,6 +3231,7 @@ class StandSession:
                 self._light_lacks_found = None
                 self._light_read_raised = None
                 self._labels_failure_logged = False
+                self._condenser_labels_failure_logged = False
                 self._lock_read_failure_logged = False
         if closed:
             try:
@@ -3276,6 +3286,7 @@ class StandSession:
             self._light_lacks_found = None
             self._light_read_raised = None
             self._labels_failure_logged = False
+            self._condenser_labels_failure_logged = False
             self._lock_read_failure_logged = False
         if microscope is None:  # unreachable: only an activity drops it
             return f"disconnect: {NOT_CONNECTED}"
@@ -3992,6 +4003,74 @@ class StandSession:
         self._labels_failure_logged = False
         return labels
 
+    def condenser(self, label: str) -> None:
+        """``smc condenser set label``: the condenser's turret turns to ``label`` (m5 §31 D2, m2 §14.8).
+
+        No confirmation, no ``lacks=`` and no ``switch_off``: a condenser turn drives nothing
+        towards the sample (m2 §14.2 D4), and a stand without a condenser answers the one
+        sentence of ``lacks(Condenser)`` as the other actions do. Refused while another activity
+        than this page's Live goes (FM-169: the button's disabled state is a courtesy); during
+        Live it runs between two frames. The outcome begins ``CONDENSER_ACTIVITY`` and a colon,
+        which the tool's line routes by (display only).
+
+        Raises:
+            RuntimeError: As ``jog_xy``.
+        """
+        self._drive(
+            CONDENSER_ACTIVITY,
+            Condenser,
+            lambda: drive.set_condenser(self._stand(), label),
+        )
+
+    def condenser_labels(self) -> tuple[str, ...]:
+        """The condenser's labels in position order; ``()`` with the stand closed, without a condenser or when the read fails (m5 §31 D4).
+
+        A failure is logged at WARNING **once** per failing streak, as ``objective_labels``
+        logs its own (FM-62, FM-148): the bench reads again on each tick while the choices are
+        empty. A read that succeeds ends the streak, and so do Connect and Disconnect. A
+        stand with no condenser answers ``()`` with no device read and no log line.
+        """
+        with self.reading() as microscope:
+            if microscope is None:
+                return ()
+            condenser = microscope.get(Condenser)
+            if condenser is None:
+                return ()
+            try:
+                labels = tuple(condenser.labels())
+            except Exception as exc:
+                if not self._condenser_labels_failure_logged:
+                    self._condenser_labels_failure_logged = True
+                    log.warning(
+                        "condenser: its positions could not be read: %s: %s",
+                        type(exc).__name__,
+                        _one_line(exc),
+                    )
+                return ()
+            self._condenser_labels_failure_logged = False
+            return labels
+
+    def condenser_for_objective(self, label: str) -> str | None:
+        """The profile's condenser position for objective ``label``, or ``None`` (m5 §31 D9).
+
+        ``Condenser.for_objective`` reads the profile only: no lock, no core call, so it
+        answers while the stand is halted, in a dry run and while it moves. ``None`` for a
+        closed stand, a stand with no condenser, a profile that names no position for
+        ``label`` and a stand whose answer raises: the confirmation it feeds then says
+        nothing of the condenser, which is today's text. Taken inside ``reading()`` so that a
+        Disconnect that dropped the facade waits for it (FM-92).
+        """
+        with self.reading() as microscope:
+            if microscope is None:
+                return None
+            condenser = microscope.get(Condenser)
+            if condenser is None:
+                return None
+            try:
+                return condenser.for_objective(label)
+            except Exception:
+                return None
+
     def light_lacks(self) -> str | None:
         """Why the light cannot be switched on from the page, or ``None``.
 
@@ -4283,6 +4362,7 @@ class StandSession:
             live=live,
             live_off=live_off,
             recipe=recipe,
+            condenser=read.condenser,
         )
 
     def live_cells_since(
@@ -4380,6 +4460,8 @@ class StandSession:
                         problems=tuple(problems),
                         autofocus_locked=autofocus_locked,
                         auto_shutter=auto_shutter,
+                        # From the ``state()`` above: no device call is added to a tick.
+                        condenser=state.condenser,
                     )
         return _StandRead(
             began_s=began_s,

@@ -1799,9 +1799,21 @@ class PlatePage:
         """``smc light on`` or ``off`` (``StandSession.light``)."""
         self._session.light(on)
 
+    def condenser(self, label: str) -> None:
+        """``smc condenser set label``: no confirmation, refused while a run goes (``StandSession.condenser``, m5 §31)."""
+        self._session.condenser(label)
+
     def objective_labels(self) -> tuple[str, ...]:
         """The turret's labels in position order (``StandSession.objective_labels``)."""
         return self._session.objective_labels()
+
+    def condenser_labels(self) -> tuple[str, ...]:
+        """The condenser's labels in position order, ``()`` without one (``StandSession.condenser_labels``, m5 §31 D4)."""
+        return self._session.condenser_labels()
+
+    def condenser_for_objective(self, label: str) -> str | None:
+        """The profile's condenser position for objective ``label``, or ``None`` (``StandSession.condenser_for_objective``, m5 §31 D9)."""
+        return self._session.condenser_for_objective(label)
 
     def light_lacks(self) -> str | None:
         """Why the light cannot be switched on from the page, or ``None`` (``StandSession.light_lacks``)."""
