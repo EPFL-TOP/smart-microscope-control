@@ -151,7 +151,10 @@ and the captures: a tab draws what another tab changed within a second.
 ## What is on the page
 
 **The strip, at the top.** The stand's name (the profile's `microscope.name`), then
-the stage `XY (x, y) µm`, `Z`, the objective, the autofocus
+the stage `XY (x, y) µm`, `Z`, the objective, on a stand with a condenser its position
+(`condenser 2-Ph1`, as the condenser names it, an empty label included; nothing at all on a
+stand with none or when the read failed, which is a line of problems and never `condenser ?`,
+m5 §31 D1), the autofocus
 (`autofocus locked`, `autofocus on, not locked`, `autofocus off`, `autofocus ?` when a
 read failed), the light, `DRY RUN` when it is one, and `HALTED` with **Resume** when the
 stand is halted. `?` is an unknown, never a zero. With the stand closed it is
@@ -246,8 +249,8 @@ the outcome line (always its height); the connection, message and problems lines
   and went), and the connection, message and problems lines only while they have a text.
   The **drive bar** is two columns and two rows: the pad and *XY step* on the left; *Z +*,
   *Z −*, *Z step*, the autofocus pair and the light pair on the right; then *Objective* with
-  *Change objective*, and *Drive to* with the *Drive* toggle, each on one row; its notes are
-  under them. At 1280 x 800 its controls, down to the *Drive* toggle, are in view
+  *Change objective*, then on a stand with a condenser *Condenser* with *Set condenser*, and
+  *Drive to* with the *Drive* toggle, each on one row; its notes are under them. At 1280 x 800 its controls, down to the *Drive* toggle, are in view
   (`ui-check`'s `wells-selected` says `drive bar: yes`); the notes may be a scroll down. The
   figures are **360 px** high, the floor the layout allows: at 400 the toggle was 20 px below
   the fold. The header is 154 px tall with its one outcome line and its drive line (it was
@@ -1681,6 +1684,7 @@ command, so each has its command-line twin:
 | `Z +`, `Z −` | `smc z jog DZ` |
 | **Autofocus on**, **Autofocus off** | `smc autofocus engage`, `smc autofocus disengage` |
 | **Change objective**, then **Turn the turret** | `smc objective set LABEL --confirm` |
+| **Set condenser** (a stand with a condenser) | `smc condenser set LABEL` |
 | **Light on**, **Light off** | `smc light on`, `smc light off` |
 
 **On a stand whose autofocus holds focus one shot at a time** (Definite Focus 2 on the Zeiss
@@ -1743,6 +1747,26 @@ page never changes it again, and the strip says which objective is in place. A t
 whose positions could not be read at first (`objective: its positions could not be
 read`) is read again on every tick until they are offered, and the failure is logged
 once, not once a tick.
+
+**On a stand whose profile names a condenser position for the objective** (`[condenser]
+for_objective`), the confirmation adds a sentence after a space, `The condenser is then set to
+'<position>'.`, because the turn also turns the condenser, after the turret (m2 §14.2 D3, m5
+§31 D9). A stand with no condenser, a profile that names no position for that objective and a
+stand that is closed give today's text, unchanged.
+
+**The condenser has a row of its own** in the drive bar, under the objective's question: a
+select of the condenser's positions (`Condenser`; an empty position is `(no label)`) and
+**Set condenser** (m5 §31 D2, D8). **Pick, then press**: the select sets nothing by itself, and
+there is no confirmation, since a condenser turn drives nothing towards the sample. The select
+shows where the condenser is and **follows it only when the reading changes** (an objective turn
+that set it, a hand turn, another tab's press); your pick stays until then, and a pick the stand
+did not honour stays while the strip says where the condenser is and the outcome says why. The
+outcome is the strip's, `condenser set: condenser '7-N2'` (in a dry run `condenser set:
+[dry-run] would set the condenser to '7-N2'; it is at '1-OPEN'`, and the strip keeps its
+reading). A stand with no condenser has no row and no note about it. Both controls are disabled
+while the stand is closed or a run goes, and stay enabled while Live goes: the press runs
+between two frames and Live goes on. A press that reaches the page all the same is refused with
+the run's name.
 
 **Z goes down before the turret turns** where the profile sets `[safety]
 turret_turn_z_um` (the Ti2-E: 3700 µm, chosen, m2 §15) and Z stands nearer the sample
