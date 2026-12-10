@@ -16,7 +16,10 @@ Two sources, because each misses something: the JUnit files name the failing
 tests, and a job whose process aborted (FM-179: a macOS abort inside the
 MMCore) leaves no file at all, so the jobs' own conclusions, from the API,
 name every failed job. A run that was cancelled or skipped says nothing about
-the code and touches no issue.
+the code and touches no issue. A job that no runner ever took (``cancelled``,
+``runner_id`` 0, no steps) is named as such (``is_starved``): ``rerun_starved.py``
+runs it again once, and ``scripts/dev/point.py`` reads the same predicate, so the
+report and the Point agree on whether the nightly is red.
 
 Every call to GitHub goes through one injected ``gh`` callable, so the tests
 run without a network.
@@ -30,7 +33,7 @@ import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -181,11 +184,49 @@ def _failed_jobs(jobs: list[tuple[str, str | None]]) -> list[tuple[str, str]]:
     ]
 
 
+def is_starved(job: Mapping[str, object]) -> bool:
+    """Whether a job was cancelled before any runner took it: its tests never ran.
+
+    The API says so by ``conclusion`` ``cancelled`` with ``runner_id`` 0 and no steps
+    (the macOS job of the nightly of 2026-12-10, queued 15 minutes and given up). A job
+    that a person or ``concurrency`` cancelled while it ran has a runner and steps, and
+    one that failed or timed out is a verdict. Both keys must be **present**: a record
+    that carries neither (a hand-made one, a trimmed listing) is unknown, and unknown
+    beats guessed (FM-193).
+    """
+    if job.get("conclusion") != "cancelled":
+        return False
+    if "runner_id" not in job or "steps" not in job:
+        return False
+    return not job["runner_id"] and not job["steps"]
+
+
+def starved_only(jobs: Sequence[Mapping[str, object]]) -> list[str]:
+    """The starved jobs' names when they are the *only* thing that went wrong, else ``[]``.
+
+    A run is worth running again only when every job that did not succeed never ran
+    (the report's own job left out: it has no conclusion while it runs). One job that
+    failed, timed out or ended ``startup_failure`` makes the run a verdict on the code, and
+    a retry of its neighbour would only hide a flake (FM-318): the answer is then ``[]``,
+    as it is when no job is starved.
+    """
+    odd = [
+        job
+        for job in jobs
+        if job.get("conclusion") not in _NOT_FAILED
+        and job.get("name") != "nightly report"
+    ]
+    if not odd or not all(is_starved(job) for job in odd):
+        return []
+    return [str(job.get("name", "")) for job in odd]
+
+
 def unknown_warning(
     run_url: str,
     lint: str,
     test: str,
     jobs: list[tuple[str, str | None]] | None,
+    starved: Sequence[str] = (),
 ) -> str:
     """The ``::warning::`` line of a run that has no verdict and touches no issue.
 
@@ -195,7 +236,8 @@ def unknown_warning(
     ``failure`` or ``timed_out`` (a job that ended ``startup_failure`` or
     ``action_required`` never ran its tests). The log must say which run it was and
     what the report saw, or the report ends exit 0 and silent. One line, because a
-    workflow command ends where its line does.
+    workflow command ends where its line does. A job in ``starved`` never had a runner,
+    and says so: ``rerun-starved.yml`` runs it again once.
     """
     seen = f"lint={lint or 'unset'}, tests={test or 'unset'}"
     if jobs is None:
@@ -204,7 +246,13 @@ def unknown_warning(
         odd = _failed_jobs(jobs)
         what = (
             "jobs that did not succeed: "
-            + ", ".join(f"`{name}`: {conclusion}" for name, conclusion in odd)
+            + ", ".join(
+                f"`{name}`: cancelled before a runner took it"
+                " (rerun-starved runs it again once)"
+                if name in starved
+                else f"`{name}`: {conclusion}"
+                for name, conclusion in odd
+            )
             if odd
             else "no job failed"
         )
@@ -222,8 +270,14 @@ def body(
     run_url: str,
     jobs: list[tuple[str, str | None]] | None,
     junit: JunitFailures,
+    starved: Sequence[str] = (),
 ) -> str:
-    """The text of the issue: the run, the failed jobs, the failing tests."""
+    """The text of the issue: the run, the failed jobs, the failing tests.
+
+    A job in ``starved`` never had a runner: it is no verdict on the code, and its
+    missing JUnit file is not a sign that a process aborted (FM-179), so it never
+    carries that note.
+    """
     lines = [
         HEADER.format(date=today),
         "",
@@ -238,6 +292,11 @@ def body(
     else:
         failed = _failed_jobs(jobs)
         for name, conclusion in failed:
+            if name in starved:
+                lines.append(
+                    f"- `{name}`: cancelled before a runner took it (no verdict on the code)"
+                )
+                continue
             note = ""
             artifact = _artifact_of(name)
             if artifact is not None and artifact not in junit.read:
@@ -359,16 +418,37 @@ def _json_documents(text: str) -> list[object]:
     return documents
 
 
-def list_jobs(gh: Gh, repo: str, run_id: str) -> list[tuple[str, str | None]]:
-    """``(name, conclusion)`` of every job of the run, from the API."""
+def fetch_jobs(gh: Gh, repo: str, run_id: str) -> list[dict[str, object]]:
+    """The job records of the run, from the API (every page).
+
+    The whole record, not a pair: ``is_starved`` reads ``runner_id`` and ``steps``,
+    which no conclusion shows.
+    """
     out = gh(["api", f"repos/{repo}/actions/runs/{run_id}/jobs", "--paginate"], None)
-    jobs: list[tuple[str, str | None]] = []
+    records: list[dict[str, object]] = []
     for page in _json_documents(out):
         if not isinstance(page, dict):
             continue
         for job in page.get("jobs", []):
-            jobs.append((str(job.get("name", "")), job.get("conclusion")))
-    return jobs
+            if isinstance(job, dict):
+                records.append(job)
+    return records
+
+
+def job_pairs(records: Iterable[Mapping[str, object]]) -> list[tuple[str, str | None]]:
+    """``(name, conclusion)`` of each record; a job still running has ``None``."""
+    return [
+        (
+            str(job.get("name", "")),
+            str(job["conclusion"]) if job.get("conclusion") else None,
+        )
+        for job in records
+    ]
+
+
+def list_jobs(gh: Gh, repo: str, run_id: str) -> list[tuple[str, str | None]]:
+    """``(name, conclusion)`` of every job of the run, from the API."""
+    return job_pairs(fetch_jobs(gh, repo, run_id))
 
 
 def main(gh: Gh | None = None, today: str | None = None) -> int:
@@ -391,11 +471,15 @@ def main(gh: Gh | None = None, today: str | None = None) -> int:
         existing = find_issue(raw, title)
         text = ""
         jobs: list[tuple[str, str | None]] | None = None
+        starved: list[str] = []
         if status != "green":
             try:
-                jobs = list_jobs(gh, repo, run_id)
+                records = fetch_jobs(gh, repo, run_id)
             except GhError as error:
                 print(f"::warning::{error}")
+            else:
+                jobs = job_pairs(records)
+                starved = [str(r.get("name", "")) for r in records if is_starved(r)]
         # The matrix's own result is `abandoned` when one entry never got a runner (a
         # starved macOS job, measured on the demo run of #353), whatever the other
         # entries did: four failed jobs and one abandoned made `unknown`. A job that
@@ -403,10 +487,10 @@ def main(gh: Gh | None = None, today: str | None = None) -> int:
         if status == "unknown" and jobs is not None and has_failed_job(jobs):
             status = "red"
         if status == "unknown":
-            print(unknown_warning(run_url, lint, test, jobs))
+            print(unknown_warning(run_url, lint, test, jobs, starved))
         if status == "red":
             junit = failed_tests(Path(os.environ.get("JUNIT_DIR", "junit")))
-            text = body(today, ref, sha, run_url, jobs, junit)
+            text = body(today, ref, sha, run_url, jobs, junit, starved)
         done = act(status, title, existing, text, run_url, gh, today=today)
     except GhError as error:
         print(f"::error::{error}")

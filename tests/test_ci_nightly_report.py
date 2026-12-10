@@ -913,6 +913,173 @@ def test_main_survives_a_jobs_listing_that_fails_and_still_reports(
     assert "could not be listed" in body
 
 
+# --- a job that no runner took ------------------------------------------------
+
+MACOS = "tests (macos-latest, py3.13)"
+
+
+def _steps(count: int) -> list[dict[str, object]]:
+    return [
+        {
+            "name": f"step {n}",
+            "status": "completed",
+            "conclusion": "success",
+            "number": n,
+        }
+        for n in range(1, count + 1)
+    ]
+
+
+def _job(
+    name: str, conclusion: str | None, runner_id: int, steps: int
+) -> dict[str, object]:
+    return {
+        "name": name,
+        "conclusion": conclusion,
+        "status": "completed" if conclusion else "in_progress",
+        "runner_id": runner_id,
+        "runner_name": f"GitHub Actions {runner_id}" if runner_id else "",
+        "steps": _steps(steps),
+    }
+
+
+def _starved_nightly() -> list[dict[str, object]]:
+    # The seven job records of run 48598047960, attempt 1 (the nightly of 2026-12-10), as
+    # the API gave them: the macOS job cancelled with runner_id 0 and no steps after 15
+    # minutes in the queue, the report job still running when it listed them.
+    return [
+        _job("lint & types", "success", 1000006592, 11),
+        _job("tests (ubuntu-latest, py3.10)", "success", 1000006594, 13),
+        _job("tests (windows-latest, py3.11)", "success", 1000006595, 13),
+        _job("tests (ubuntu-latest, py3.13)", "success", 1000006596, 13),
+        _job(MACOS, "cancelled", 0, 0),
+        _job("tests (windows-latest, py3.14)", "success", 1000006597, 13),
+        _job("nightly report", None, 1000006605, 3),
+    ]
+
+
+def test_a_job_cancelled_before_a_runner_took_it_is_starved(rep) -> None:
+    jobs = _starved_nightly()
+    assert [j["name"] for j in jobs if rep.is_starved(j)] == [MACOS]
+    # a runner that is not named and no step: the same
+    assert rep.is_starved({"conclusion": "cancelled", "runner_id": None, "steps": None})
+
+
+def test_a_job_cancelled_after_a_runner_took_it_is_not_starved(rep) -> None:
+    # Cancelled by a person or by `concurrency` while it ran: it has a runner and its steps.
+    assert not rep.is_starved(_job(MACOS, "cancelled", 1000006606, 12))
+    # and one that ran and failed is a verdict, whatever its runner
+    assert not rep.is_starved(_job(MACOS, "failure", 0, 0))
+
+
+def test_a_cancelled_job_without_runner_fields_is_not_starved(rep) -> None:
+    # Unknown beats guessed (FM-193): the fakes of the tests above carry no such keys, and
+    # a trimmed listing must not be read as "no runner took it".
+    assert not rep.is_starved({"name": MACOS, "conclusion": "cancelled"})
+    assert not rep.is_starved({"conclusion": "cancelled", "runner_id": 0})
+    assert not rep.is_starved({"conclusion": "cancelled", "steps": []})
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "timed_out", "startup_failure"])
+def test_starved_only_names_nothing_when_another_job_failed(rep, conclusion) -> None:
+    jobs = _starved_nightly()
+    # positive control: as it stands, the starved job is the only thing that went wrong
+    assert rep.starved_only(jobs) == [MACOS]
+    jobs[1] = _job("tests (ubuntu-latest, py3.10)", conclusion, 1000006594, 13)
+    assert rep.starved_only(jobs) == []
+
+
+def test_starved_only_names_nothing_when_no_job_is_starved(rep) -> None:
+    jobs = [j for j in _starved_nightly() if j["name"] != MACOS]
+    assert rep.starved_only(jobs) == []
+    # a job cancelled after a runner took it is not starved either
+    jobs.append(_job(MACOS, "cancelled", 1000006606, 12))
+    assert rep.starved_only(jobs) == []
+    assert rep.starved_only([]) == []
+
+
+def test_starved_only_leaves_the_report_job_out(rep) -> None:
+    # The report job runs while the jobs are listed: no conclusion, then perhaps a
+    # failure of its own. Neither makes the starved job anything but the only odd one.
+    jobs = _starved_nightly()
+    assert rep.starved_only(jobs) == [MACOS]
+    jobs[-1] = _job("nightly report", "failure", 1000006605, 6)
+    assert rep.starved_only(jobs) == [MACOS]
+
+
+def test_the_warning_of_a_run_with_a_starved_job_names_it_and_the_rerun(rep) -> None:
+    pairs = rep.job_pairs(_starved_nightly())
+    text = rep.unknown_warning(RUN_URL, "success", "cancelled", pairs, [MACOS])
+    assert (
+        f"`{MACOS}`: cancelled before a runner took it"
+        " (rerun-starved runs it again once)" in text
+    )
+    assert text.count(f"`{MACOS}`") == 1
+    assert "\n" not in text
+    # a job that is only listed as cancelled keeps today's wording
+    plain = rep.unknown_warning(RUN_URL, "success", "cancelled", pairs, [])
+    assert f"`{MACOS}`: cancelled" in plain
+    assert "before a runner" not in plain
+
+
+def test_the_body_says_a_starved_job_had_no_runner_not_that_its_process_aborted(
+    rep, tmp_path
+) -> None:
+    found = rep.failed_tests(tmp_path)
+    pairs = rep.job_pairs(_starved_nightly())
+    text = rep.body(TODAY, "main", "abcdef1234567", RUN_URL, pairs, found, [MACOS])
+    assert (
+        f"- `{MACOS}`: cancelled before a runner took it (no verdict on the code)"
+        in text
+    )
+    assert "no JUnit file" not in text
+    # positive control: the same job not known to be starved is a possible abort (FM-179)
+    unknown = rep.body(TODAY, "main", "abcdef1234567", RUN_URL, pairs, found)
+    assert f"`{MACOS}`: cancelled (no JUnit file" in unknown
+
+
+def test_main_on_the_starved_nightly_of_2026_12_10_touches_no_issue_and_warns(
+    rep, monkeypatch, ci_env, capsys
+) -> None:
+    # `needs.test.result` of that run was `cancelled`: no verdict, so no issue opens, and
+    # an open one is not closed by it. The log names the job and the re-run.
+    monkeypatch.setenv("LINT_RESULT", "success")
+    monkeypatch.setenv("TEST_RESULT", "cancelled")
+    gh = FakeGh(
+        issues=[{"number": 42, "title": "CI nightly red"}], jobs=_starved_nightly()
+    )
+
+    assert rep.main(gh=gh, today=TODAY) == 0
+
+    assert gh.verbs() == []
+    (text,) = _warnings(capsys.readouterr().out)
+    assert "/actions/runs/123" in text
+    assert f"`{MACOS}`: cancelled before a runner took it" in text
+    assert "rerun-starved" in text
+    assert "no issue was touched" in text
+
+
+def test_a_red_run_with_a_starved_job_lists_it_as_no_verdict(
+    rep, monkeypatch, ci_env
+) -> None:
+    # A job that failed makes the run red; the starved one beside it is still named for
+    # what it is, and carries no "process aborted" note.
+    monkeypatch.setenv("LINT_RESULT", "success")
+    monkeypatch.setenv("TEST_RESULT", "abandoned")
+    jobs = _starved_nightly()
+    jobs[1] = _job("tests (ubuntu-latest, py3.10)", "failure", 1000006594, 13)
+    gh = FakeGh(jobs=jobs)
+
+    assert rep.main(gh=gh, today=TODAY) == 0
+
+    assert gh.verbs() == ["issue create"]
+    _, text = next((a, s) for a, s in gh.calls if a[:2] == ["issue", "create"])
+    assert text is not None
+    assert "`tests (ubuntu-latest, py3.10)`: failure" in text
+    assert f"`{MACOS}`: cancelled before a runner took it" in text
+    assert "no JUnit file: the process may have aborted" not in text.split(MACOS)[1]
+
+
 # --- the job in ci.yml ----------------------------------------------------
 
 
