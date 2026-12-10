@@ -398,8 +398,13 @@ class MTBSession:
     def unregister_darkener(self, label: str) -> None: ...
 
 
+LOGOUT_TIMEOUT_S: float  # 20.0
+MTB_RECOVERY: str  # one line: what to do at the stand's PC
+
+
 def shared() -> MTBSession: ...
 def use_api_factory(factory: Callable[[], MTBApi]) -> AbstractContextManager[None]: ...
+def take_unreachable_diagnosis() -> str | None: ...
 ```
 
 - **One session per process (ADR-0007 point 3).** `shared()` returns the
@@ -414,8 +419,39 @@ def use_api_factory(factory: Callable[[], MTBApi]) -> AbstractContextManager[Non
   `shutdown()`, not *Disconnect*. After the logout, `shared()` and every
   component call raise `MTBSessionError("MTB was logged out; it cannot log
   in twice in one process")`.
+- **The logout is bounded (#967).** On 2026-12-10 one process of 46 never came
+  back from MTB's `Logout` (its `DisconnectFromRtSystem`, 1.83 s when it
+  returns): Ctrl-C did nothing for 4 min, and once the process was killed MTB
+  accepted no client until its server process was stopped by hand (F8 of #966).
+  So the logout runs on a daemon thread that the exit handler waits for, for
+  `LOGOUT_TIMEOUT_S` (20 s: a whole process takes about 15 s, its open 12 s, so
+  a normal logout takes no more than about 3 s). A logout that has not returned
+  is one ERROR, which says that MTB is stuck in it and accepts no client until
+  it is restarted, whether the light was cut, and the recovery
+  (`MTB_RECOVERY`: stop `ZISProtocolServerx64`, wait for the service to stop and
+  its pipe to go, `Start-Service`, never `Restart-Service`). Every path that logs
+  out is bounded, a fake stand's close included; only the handler registered for
+  the interpreter's exit (`_at_interpreter_exit`) ends the process, through
+  `os._exit(1)`, after the log and the streams are flushed. It does skip the
+  other `atexit` handlers (the core's detach, pythonnet's unload), which would
+  wait behind the stuck .NET thread: the camera's driver is released by the OS,
+  and the light was cut first. The command's own exit code is lost on that
+  path, and 1 says why. A Ctrl-C met in the wait is raised after the ERROR, and
+  the process still ends. An interpreter that refuses a new thread at shutdown
+  gets a WARNING and the logout on the calling thread, without a bound. A
+  **login** that hangs is not bounded here.
 - A login that fails leaves no session: the next `shared()` tries again (the
   stand was off; it is now on). Only a logout is final.
+- **A login MTB refuses with `Not possible to connect to MTB server`** (its
+  service is not running, or an earlier client is stuck in its logout) is one
+  line: .NET's text is about 100 lines per attempt and ten devices try, so the
+  full text goes to DEBUG and the `MTBError` is the first line, not chained.
+  `take_unreachable_diagnosis()` returns, once, the diagnosis of the last login
+  when it failed that way (cause, `MTB_RECOVERY`), and `None` otherwise or after a
+  later login; `Microscope.open` appends it to the `CoreError` of the failed
+  load, so that the CLI's one `✗` line and the page carry it once. Each device's
+  own `did not initialise` line stays, and each still tries the login, so a
+  stand that comes back during the load is reached.
 - **For tests, and the `[fake_mtb]` stand**: `use_api_factory(factory)` makes
   `shared()` build its session from `factory` inside the block. It refuses to
   enter (`MTBSessionError`) while a session made by another factory exists. On
@@ -582,7 +618,11 @@ switching a light off can only ever be safe.
    still registered, then switches off every LED of every controller it
    handed out, then logs out (§6). Each step is tried whatever the others
    do; each failure is logged at ERROR with the same `LIGHT MAY STILL BE
-   ON` text.
+   ON` text. The logout is bounded and the light is cut before it, never
+   behind it: a logout that does not return (#967) ends the process after the
+   ERROR of §6, with the light already off. That ERROR says so only when every
+   darkener and every LED went off; otherwise it points at the `LIGHT MAY STILL
+   BE ON` lines above it.
 4. **During imaging**, the Colibri is the core's shutter (`[roles.assign]
    shutter`, and the `.cfg`'s `Core,Shutter` line): Micro-Manager's
    auto-shutter lights it only for the exposure. Nothing new in the layer.
@@ -620,6 +660,16 @@ def fake_stand_config(profile_cfg: Path, out_dir: Path) -> Path: ...
   `MTBError`), `deviation_um` (the readback's offset), `absent` (on
   `FakeMTB`: ids that `axis`/`changer` refuse), and on an LED `fail_off`.
   Every call is recorded in order (`calls`).
+- Three knobs on `FakeMTB` reproduce what the stand did on 2026-12-10 (#967):
+  `unreachable` (every `login` raises `MTBError(UNREACHABLE_TEXT)`, MTB's
+  `Not possible to connect to MTB server` in .NET's `ToString()` layout: not
+  one-shot, since every device of a load tries the login, and it counts no
+  login), and `logout_hangs` with its `logout_released`, a `threading.Event`
+  (`logout` records its call, then blocks until the event is set; it counts a
+  logout only when it returns). A test that sets `logout_hangs` sets
+  `logout_released` in a `finally`, so that no thread outlives it, and patches
+  `session._hard_exit` and `session.LOGOUT_TIMEOUT_S` before it reaches the
+  exit handler: unpatched, the handler ends pytest with `os._exit`.
 - `fake_stand_config` writes the profile's `.cfg` with every line that is
   not a `#py` line or a `Property,Core,Initialize` line dropped: the
   contract stand runs **the profile's own device lines**, without the PVCAM
