@@ -1115,10 +1115,10 @@ files and the run document's path are a scroll of the panel down.
 ### Run the recipe
 
 **The recipe from the plate to the NIS list** (ADR-0012, m5 §28): session 7's chain at the Ti2-E,
-in sixteen steps (version 5, m5 §28.8, §28.9, §28.10 and §28.12), with today's tools. It runs from
+in seventeen steps (version 6, m5 §28.8, §28.9, §28.10 and §28.12, m3 §34), with today's tools. It runs from
 **the operator's tool** at `/` ([the operator's tool](tool.md)), whose one button is its *Run*:
 the bench no longer has a button for it (m5 §30 D7). **The bench keeps the line**: under the
-strip, above the step bar, it says where the recipe is (`Step 4 of 16, The focus at 2-Plan Fluor
+strip, above the step bar, it says where the recipe is (`Step 4 of 17, The focus at 2-Plan Fluor
 10x: ...`), on every screen and in every tab, whichever page pressed. In what follows, **the
 button** is the tool's: *Connect the stand* at first, then *The plate is on: go on* and *In focus:
 go on* at the three stops, and *Try again* after a step that did not finish.
@@ -1153,7 +1153,9 @@ at the 10× made seen; then the wells clicked scanned at the 10× under the lock
 by the 10×'s own calibration, which the page keeps as the map, as it keeps any such scan, with no
 cells counted); the turn to the scan objective and a drive to
 the first well; the scan objective's kept calibration, into its own
-`calibrations/position-<n>.json`; the fields of the wells clicked at the scan objective; **one
+`calibrations/position-<n>.json`; **the plate's shift between the map and the scan
+objectives** (*The shift between <the 10x> and <the 40x>*, below); the fields of the wells
+clicked at the scan objective; **one
 scan of all of them** with the cells counted as it goes, each well at its own plane: the map's Z
 plus that well's anchor, which smc measures by sweeps near the well's centre
 ([`cell_focus=map`](../plugins/scan.md#the-focus-from-the-10-lock-map-cell_focusmap), with the
@@ -1168,9 +1170,10 @@ Live, the Z buttons and the map are yours:
    the tool's *Plate* screen's plate, the plate on the stage, the wells tapped on the map (all are
    scanned; in a real run they are **not** the registration's wells, which smc chooses). Pressing
    *The plate is on: go on* is also your confirmation of every turn it names: `the recipe then
-   turns to <the 10x> and later to <the 40x>`, or, with a lower registration objective, `the
-   recipe then turns to <the 10x>, to <the 4x> to register the plate, back to <the 10x> and later
-   to <the 40x>`. The choice depends on the plate (a field that holds a whole well is passed
+   turns to <the 10x> and later to <the 40x>, turning between <the 10x> and <the 40x> to measure
+   the shift between them`, or, with a lower registration objective, `the recipe then turns to
+   <the 10x>, to <the 4x> to register the plate, back to <the 10x> and later to <the 40x>,
+   turning between ...` (without the last clause when the profile skips the shift). The choice depends on the plate (a field that holds a whole well is passed
    over): when the plate you choose after this ask would make it an objective the ask did not
    name, the recipe registers at the map objective instead and the turn's line says so (`… is not
    among the turns the first ask named; a new run document asks again`). The turret never turns
@@ -1193,6 +1196,21 @@ Live, the Z buttons and the map are yours:
 After the third it runs to the list: the strip ends `Run the recipe: done in <m> min, <n>
 operator actions: <the list's file>` and the tool's *Done* screen says the same minutes and
 actions, with the list as a link.
+
+**The shift between <the 10x> and <the 40x>** (version 6, m3 §34): after your focus at the
+40×, `objective-shift` images two wall edges (`+Y` and `-X`) of the first two wells clicked
+(one when you clicked one) at both objectives, the turret turning once per edge, and fits
+each well's points as two circles of one radius: the shift is the difference of the centres,
+kept in the run document with each well's value and the frames. Then the step drives back to
+the first well clicked, where you focused, with the 40× in place. Wells that disagree by more
+than 5 µm, or an edge not found, give **no shift**: the step still ends done, and the list says
+it is not corrected (`nis-export`'s `assumed`). The list moves by the shift only when its
+positions were found at the 10× and are imaged at the 40× (today's recipe finds them at the
+40×, so the list says that no shift applies). A profile with `[recipe]
+measure_objective_shift = false` skips it: the step says `not needed: the profile's [recipe]
+measure_objective_shift is false, so the list is not corrected for the shift between <the
+10x> and <the 40x>`. STOP during it ends the step `stopped`, nothing is laid out, and *Try
+again* (after *Resume*) measures afresh.
 
 **A well whose anchor found no plane near its centre is asked of you** (version 3, m5 §28.9): the
 scan measures every well's anchor before its first field, so this comes minutes after the third
@@ -1285,8 +1303,8 @@ map's scan walks the fields and takes no frame, so no map is kept. It ends there
 a dry run ends after the focus map: it takes no frame, so the map, the <the 40x> scan, the cells,
 the route and the list need the stand`.
 
-**A run document of an older version** (a recipe started before version 5) is refused: `this run
-document holds the timeline of plate-to-nis v4`. Finish it on the bench, or start the recipe on a
+**A run document of an older version** (a recipe started before version 6) is refused: `this run
+document holds the timeline of plate-to-nis v5`. Finish it on the bench, or start the recipe on a
 new run document.
 
 **Its timeline** is in the run document (`recipe`: each step's and action's start and end, each
