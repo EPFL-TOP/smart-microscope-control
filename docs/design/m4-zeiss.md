@@ -436,10 +436,13 @@ def take_unreachable_diagnosis() -> str | None: ...
   other `atexit` handlers (the core's detach, pythonnet's unload), which would
   wait behind the stuck .NET thread: the camera's driver is released by the OS,
   and the light was cut first. The command's own exit code is lost on that
-  path, and 1 says why. A Ctrl-C met in the wait is raised after the ERROR, and
-  the process still ends. An interpreter that refuses a new thread at shutdown
-  gets a WARNING and the logout on the calling thread, without a bound. A
-  **login** that hangs is not bounded here.
+  path, and 1 says why. The wait is made of slices of 0.5 s, so that a Ctrl-C
+  is heard on Windows (FM-83). A Ctrl-C met in the wait is raised after the
+  ERROR (which then says "may be stuck": a healthy logout can be interrupted
+  too), and the process still ends. An interpreter that refuses a new thread at
+  shutdown gets a WARNING and the logout on the calling thread, without a bound.
+  A **login** that hangs is not bounded here, and neither are the darkeners and
+  the LED switch-offs that run before the logout.
 - A login that fails leaves no session: the next `shared()` tries again (the
   stand was off; it is now on). Only a logout is final.
 - **A login MTB refuses with `Not possible to connect to MTB server`** (its

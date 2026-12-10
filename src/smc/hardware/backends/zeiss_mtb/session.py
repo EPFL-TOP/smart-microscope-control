@@ -172,13 +172,26 @@ def take_unreachable_diagnosis() -> str | None:
     )
 
 
+#: The longest single blocking wait of ``_wait_for_logout``. On Windows a
+#: Ctrl-C is not delivered during one long ``Event.wait`` (FM-83): the terminal
+#: looks frozen until it ends, which is what the operator saw in F8. Slices let
+#: Python run its signal handler between two of them.
+_WAIT_SLICE_S = 0.5
+
+
 def _wait_for_logout(done: threading.Event, timeout_s: float) -> bool:
-    """Whether the logout thread ended within ``timeout_s``.
+    """Whether the logout thread ended within ``timeout_s``, waiting in slices of ``_WAIT_SLICE_S``.
 
     A function of the module so that a test replaces it: a Ctrl-C met in the wait
     is the case that matters, and no test can send one at the right moment.
     """
-    return done.wait(timeout_s)
+    deadline = time.monotonic() + timeout_s
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return done.is_set()
+        if done.wait(min(_WAIT_SLICE_S, remaining)):
+            return True
 
 
 def set_api_dll(path: Path | None) -> None:
@@ -466,23 +479,25 @@ class MTBSession:
                 interrupt = interrupt or failure
         else:
             waited_s = time.monotonic() - started
-            what = (
-                f"MTB's logout did not return within {LOGOUT_TIMEOUT_S:g} s"
-                if interrupt is None
-                else f"MTB's logout was interrupted after {waited_s:.1f} s without returning"
-            )
+            if interrupt is None:
+                what = (
+                    f"MTB's logout did not return within {LOGOUT_TIMEOUT_S:g} s "
+                    "(a normal one takes about 2 s): MTB is stuck in it (#967) and "
+                    "accepts no client until it is restarted."
+                )
+            else:
+                # Ctrl-C into a logout that may only be slow: not asserted as a fault.
+                what = (
+                    f"MTB's logout was interrupted after {waited_s:.1f} s without "
+                    "returning (a normal one takes about 2 s): MTB may be stuck in it "
+                    "(#967), and a stuck one accepts no client until it is restarted."
+                )
             light = (
                 "The light was switched off before the logout."
                 if self._light_cut
                 else f"The light may NOT be off: see the {LIGHT_MAY_STILL_BE_ON} lines above."
             )
-            log.error(
-                "%s (a normal one takes about 2 s): MTB is stuck in it (#967) and "
-                "accepts no client until it is restarted. %s %s",
-                what,
-                light,
-                MTB_RECOVERY,
-            )
+            log.error("%s %s %s", what, light, MTB_RECOVERY)
         if interrupt is not None:
             raise interrupt
         return returned
@@ -511,18 +526,33 @@ def _end_process() -> None:
     the standard streams are flushed first. The command's own exit code is lost:
     the stand needs the recovery whatever the command had to say.
     """
-    log.error(
-        "ending the process without MTB's logout (exit code %d)",
-        _LOGOUT_HUNG_EXIT_CODE,
-    )
-    logging.shutdown()
+    # Each step is tried whatever the one before raises (a handler whose flush
+    # fails, a second Ctrl-C), and the exit comes last in every case: an error
+    # that got out before it would leave the process in the finalisation that
+    # hangs behind the stuck .NET thread.
+    try:
+        try:
+            log.error(
+                "ending the process without MTB's logout (exit code %d)",
+                _LOGOUT_HUNG_EXIT_CODE,
+            )
+        finally:
+            try:
+                logging.shutdown()
+            finally:
+                _flush_standard_streams()
+    finally:
+        _hard_exit(_LOGOUT_HUNG_EXIT_CODE)
+
+
+def _flush_standard_streams() -> None:
+    """Flush ``sys.stdout`` and ``sys.stderr``, each tried; a closed or broken one is skipped."""
     for stream in (sys.stdout, sys.stderr):
         try:
             if stream is not None and not stream.closed:
                 stream.flush()
         except Exception:  # a closed or broken pipe: nothing more can be said
             pass
-    _hard_exit(_LOGOUT_HUNG_EXIT_CODE)
 
 
 def _all_off(controller: MTBLEDController, mtb_id: str) -> bool:

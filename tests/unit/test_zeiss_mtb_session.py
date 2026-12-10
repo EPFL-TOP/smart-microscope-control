@@ -18,7 +18,12 @@ from smc.hardware.backends.zeiss_mtb.api import MTBError, MTBSessionError
 from smc.hardware.core import close_core, open_core
 from smc.hardware.errors import CoreError
 from smc.hardware.profile import Profile
-from smc.testing.fake_mtb import UNREACHABLE_TEXT, FakeMTB, fake_stand_config
+from smc.testing.fake_mtb import (
+    UNREACHABLE_TEXT,
+    FakeLED,
+    FakeMTB,
+    fake_stand_config,
+)
 
 CFG = Path(__file__).resolve().parents[2] / "profiles" / "zeiss-observer7.cfg"
 
@@ -433,12 +438,15 @@ def test_a_profile_without_zeiss_imports_nothing_of_the_zeiss_backend(
     script.write_text(
         "import sys\n"
         "import smc.hardware.microscope as m\n"
+        "from smc.hardware.errors import CoreError\n"
         "def stop(*args, **kwargs):\n"
-        "    raise RuntimeError('stopped before the core')\n"
+        # A CoreError: the failed load reads the MTB diagnosis (#967), and a
+        # Nikon stand's must not import the Zeiss backend to look for one.
+        "    raise CoreError('stopped before the core')\n"
         "m.open_core = stop\n"
         "try:\n"
         f"    m.Microscope.open({str(PROFILES / 'nikon-ti2.toml')!r})\n"
-        "except RuntimeError:\n"
+        "except CoreError:\n"
         "    pass\n"
         "loaded = [n for n in sys.modules if n.startswith('smc.hardware.backends.zeiss_mtb')]\n"
         "print(loaded)\n",
@@ -890,6 +898,18 @@ assert fake.changers["MTBTLShutter"].position() == 1  # "Open"
 """
 )
 
+#: A child that has printed its result to a redirected stdout (block-buffered)
+#: and ends through ``_end_process``: ``os._exit`` skips the flush that the
+#: interpreter's own exit makes. Called directly, not from ``atexit``: CPython
+#: 3.13 already flushed the streams by the time its ``atexit`` handlers ran
+#: (measured), and the older ones do not.
+_CHILD_END_PROCESS = """
+from smc.hardware.backends.zeiss_mtb import session
+
+print("the command's result line")
+session._end_process()
+"""
+
 
 def test_process_whose_logout_hangs_ends_with_an_error_after_the_light_is_cut(
     tmp_path: Path,
@@ -901,6 +921,16 @@ def test_process_whose_logout_hangs_ends_with_an_error_after_the_light_is_cut(
     assert "ending the process without MTB's logout" in stderr
     assert "LIGHT MAY STILL BE ON" not in stderr
     _assert_dark_before_the_logout(calls_file)
+
+
+def test_the_process_that_ends_without_the_logout_does_not_lose_what_it_printed(
+    tmp_path: Path,
+) -> None:
+    code, stderr, _ = _run_exit_child(tmp_path, _CHILD_END_PROCESS)
+    assert code == 1, stderr
+    assert "ending the process without MTB's logout (exit code 1)" in stderr
+    stdout = (tmp_path / "stdout.txt").read_text(encoding="utf-8", errors="replace")
+    assert stdout == "the command's result line\n"
 
 
 class _FailingLogout(FakeMTB):
@@ -915,8 +945,10 @@ def process_end(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     A test that reaches ``MTBSession._at_interpreter_exit`` with a logout that
     does not return would end the pytest process with ``os._exit``, so every
-    such test takes this fixture. It also cuts the bound to 0.2 s and keeps
-    ``logging.shutdown`` from closing pytest's own handlers.
+    such test takes this fixture. It also cuts the bound to 0.2 s, for the tests
+    whose logout hangs on purpose (a test whose logout returns sets a long one:
+    a thread late by 0.2 s on a loaded runner would read as stuck, FM-44), and
+    keeps ``logging.shutdown`` from closing pytest's own handlers.
     """
     events: list[str] = []
     monkeypatch.setattr(
@@ -976,10 +1008,56 @@ def test_a_logout_that_does_not_return_ends_the_process_after_the_darkeners(
     assert "ending the process without MTB's logout (exit code 1)" in ending
 
 
+def _led_that_will_not_switch_off(fake: FakeMTB, mtb: session.MTBSession) -> None:
+    fake.colibri.led_list[2].fail_off = True
+
+
+def _darkener_that_fails(fake: FakeMTB, mtb: session.MTBSession) -> None:
+    def fails() -> None:
+        raise MTBError("the shutter did not move")
+
+    mtb.register_darkener("TLShutter", fails)
+
+
+def _darkener_that_is_interrupted(fake: FakeMTB, mtb: session.MTBSession) -> None:
+    def interrupted() -> None:
+        raise KeyboardInterrupt
+
+    mtb.register_darkener("TLShutter", interrupted)
+
+
+def _controller_that_cannot_list_its_leds(
+    fake: FakeMTB, mtb: session.MTBSession
+) -> None:
+    def cannot() -> tuple[FakeLED, ...]:
+        raise MTBError("the controller does not answer (fake)")
+
+    fake.colibri.leds = cannot  # type: ignore[method-assign]
+
+
+def _led_switch_off_that_is_interrupted(fake: FakeMTB, mtb: session.MTBSession) -> None:
+    def interrupted(on: bool, timeout_ms: int) -> None:
+        raise KeyboardInterrupt
+
+    fake.colibri.led_list[2].set_on = interrupted  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize(
+    ("break_the_light", "interrupted"),
+    [
+        (_led_that_will_not_switch_off, False),
+        (_darkener_that_fails, False),
+        (_darkener_that_is_interrupted, True),
+        (_led_switch_off_that_is_interrupted, True),
+        (_controller_that_cannot_list_its_leds, False),
+    ],
+)
 def test_a_logout_that_hangs_after_a_failed_switch_off_does_not_say_the_light_is_off(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     process_end: list[str],
+    break_the_light: Callable[[FakeMTB, session.MTBSession], None],
+    interrupted: bool,
 ) -> None:
     fake = FakeMTB()
     fake.logout_hangs = True
@@ -989,16 +1067,20 @@ def test_a_logout_that_hangs_after_a_failed_switch_off_does_not_say_the_light_is
             mtb = session.shared()
             mtb.led_controller("MTBFLLEDController")
             fake.colibri.led_list[2].on = True
-            fake.colibri.led_list[2].fail_off = True
+            break_the_light(fake, mtb)
             with caplog.at_level(logging.ERROR, logger="smc.hardware.zeiss_mtb"):
-                registered[0]()
+                if interrupted:
+                    # The stop is raised after the logout; the process still ends.
+                    with pytest.raises(KeyboardInterrupt):
+                        registered[0]()
+                else:
+                    registered[0]()
     finally:
         fake.logout_released.set()
     assert process_end == ["logging.shutdown", "exit 1"]
-    errors = _errors(caplog)
-    assert any("LIGHT MAY STILL BE ON" in e for e in errors)
-    hung = next(e for e in errors if "did not return" in e)
+    hung = next(e for e in _errors(caplog) if "did not return" in e)
     assert "The light was switched off" not in hung
+    assert "The light may NOT be off" in hung
     assert "LIGHT MAY STILL BE ON" in hung
 
 
@@ -1009,6 +1091,9 @@ def test_a_logout_that_returns_does_not_end_the_process(
 ) -> None:
     fake = FakeMTB()
     registered = _the_exit_handler(monkeypatch)
+    # A logout that returns ends the wait at once: a long bound costs nothing,
+    # and a thread late by 0.2 s on a loaded runner must not read as stuck.
+    monkeypatch.setattr(session, "LOGOUT_TIMEOUT_S", 30.0)
     with session.use_api_factory(lambda: fake):
         session.shared()
         with caplog.at_level(logging.INFO, logger="smc.hardware.zeiss_mtb"):
@@ -1029,6 +1114,7 @@ def test_a_logout_that_fails_is_an_error_and_does_not_end_the_process(
 ) -> None:
     fake = _FailingLogout()
     registered = _the_exit_handler(monkeypatch)
+    monkeypatch.setattr(session, "LOGOUT_TIMEOUT_S", 30.0)  # it returns at once
     with session.use_api_factory(lambda: fake):
         session.shared()
         with caplog.at_level(logging.ERROR, logger="smc.hardware.zeiss_mtb"):
@@ -1088,6 +1174,9 @@ def test_a_ctrl_c_during_the_logout_wait_is_raised_after_the_error_and_still_end
     assert _switched_off_before_the_logout(fake)
     hung = _errors(caplog)[0]
     assert "MTB's logout was interrupted after" in hung
+    # A healthy logout can be interrupted too: no fault is asserted.
+    assert "may be stuck" in hung
+    assert "is stuck" not in hung
     assert session.MTB_RECOVERY in hung
 
 
@@ -1302,3 +1391,154 @@ def test_the_one_line_error_keeps_mtb_s_words_when_dotnet_wraps_them() -> None:
     assert "--->" not in str(caught.value)
     assert "Not possible to connect to MTB server" in str(caught.value)
     assert diagnosis is not None
+
+
+def test_the_logout_is_bounded_by_default_at_20_seconds() -> None:
+    # Every other test patches the bound: this one holds the value an exit runs with (D1).
+    assert session.LOGOUT_TIMEOUT_S == 20.0
+
+
+class _RecordingEvent(threading.Event):
+    """An ``Event`` that keeps the ``timeout`` of every ``wait``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.timeouts: list[float | None] = []
+
+    def wait(self, timeout: float | None = None) -> bool:
+        self.timeouts.append(timeout)
+        return super().wait(timeout)
+
+
+def test_the_wait_for_the_logout_is_made_of_short_slices_so_that_ctrl_c_is_heard_on_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # FM-83: one long Event.wait is not interrupted by a Ctrl-C on Windows.
+    assert 0 < session._WAIT_SLICE_S <= 1.0
+    monkeypatch.setattr(session, "_WAIT_SLICE_S", 0.05)
+    done = _RecordingEvent()
+    assert session._wait_for_logout(done, 0.3) is False
+    assert len(done.timeouts) >= 4
+    assert all(t is not None and t <= 0.05 + 1e-9 for t in done.timeouts)
+
+
+def test_the_wait_for_the_logout_ends_when_the_logout_does() -> None:
+    done = _RecordingEvent()
+    done.set()
+    assert session._wait_for_logout(done, 30.0) is True
+    assert len(done.timeouts) == 1
+
+
+def test_the_bounded_logout_says_whether_it_returned(
+    monkeypatch: pytest.MonkeyPatch, process_end: list[str]
+) -> None:
+    returning, hanging = FakeMTB(), FakeMTB()
+    hanging.logout_hangs = True
+    monkeypatch.setattr(session, "LOGOUT_TIMEOUT_S", 30.0)  # it returns at once
+    with session.use_api_factory(lambda: returning):
+        assert session.shared()._logout_bounded() is True
+    monkeypatch.setattr(session, "LOGOUT_TIMEOUT_S", 0.2)
+    try:
+        with session.use_api_factory(lambda: hanging):
+            assert session.shared()._logout_bounded() is False
+            hanging.logout_released.set()  # the block's own exit logs out again
+    finally:
+        hanging.logout_released.set()
+    assert process_end == []
+
+
+def test_a_ctrl_c_after_the_logout_returned_is_raised_without_a_stuck_error(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    process_end: list[str],
+) -> None:
+    fake = FakeMTB()
+    registered = _the_exit_handler(monkeypatch)
+
+    def interrupted_late(done: threading.Event, timeout_s: float) -> bool:
+        assert done.wait(10)  # the logout has returned; the Ctrl-C comes after
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(session, "_wait_for_logout", interrupted_late)
+    with session.use_api_factory(lambda: fake):
+        session.shared()
+        with (
+            caplog.at_level(logging.INFO, logger="smc.hardware.zeiss_mtb"),
+            pytest.raises(KeyboardInterrupt),
+        ):
+            registered[0]()
+    assert fake.logouts == 1
+    assert _errors(caplog) == []
+    assert process_end == []
+    assert any(r.getMessage() == "MTB logged out" for r in caplog.records)
+
+
+class _InterruptedLogout(FakeMTB):
+    def logout(self) -> None:
+        super().logout()
+        raise KeyboardInterrupt
+
+
+def test_a_ctrl_c_in_a_logout_run_inline_is_raised_and_not_logged_as_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    process_end: list[str],
+) -> None:
+    fake = _InterruptedLogout()
+    registered = _the_exit_handler(monkeypatch)
+
+    def refused(self: threading.Thread) -> None:
+        raise RuntimeError("can't create new thread at interpreter shutdown")
+
+    with session.use_api_factory(lambda: fake):
+        session.shared()
+        with monkeypatch.context() as patch:
+            patch.setattr(session.threading.Thread, "start", refused)
+            with (
+                caplog.at_level(logging.ERROR, logger="smc.hardware.zeiss_mtb"),
+                pytest.raises(KeyboardInterrupt),
+            ):
+                registered[0]()
+    assert _errors(caplog) == []
+    assert process_end == []
+
+
+class _Stream:
+    """A standard stream that keeps what was flushed."""
+
+    closed = False
+
+    def __init__(self, name: str, events: list[str], *, fails: bool = False) -> None:
+        self._name = name
+        self._events = events
+        self._fails = fails
+
+    def flush(self) -> None:
+        self._events.append(f"{self._name}.flush")
+        if self._fails:
+            raise ValueError("I/O operation on closed file (fake)")
+
+
+def test_the_process_still_ends_when_a_step_before_the_exit_fails(
+    monkeypatch: pytest.MonkeyPatch, process_end: list[str]
+) -> None:
+    # A handler whose flush fails (or a second Ctrl-C) must not leave the process
+    # in the finalisation that hangs behind the stuck .NET thread.
+    def broken() -> None:
+        process_end.append("logging.shutdown")
+        raise RuntimeError("a handler's flush failed (fake)")
+
+    monkeypatch.setattr(session.logging, "shutdown", broken)
+    monkeypatch.setattr(session.sys, "stdout", _Stream("stdout", process_end))
+    monkeypatch.setattr(
+        session.sys, "stderr", _Stream("stderr", process_end, fails=True)
+    )
+    with pytest.raises(RuntimeError, match="a handler's flush failed"):
+        session._end_process()
+    # Every step ran, a failing stream included, and the exit came last.
+    assert process_end == [
+        "logging.shutdown",
+        "stdout.flush",
+        "stderr.flush",
+        "exit 1",
+    ]
