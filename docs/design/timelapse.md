@@ -1,0 +1,717 @@
+# The time-lapse: the plugin, the marks and the recipe from the plate to a tracked time-lapse
+
+Fixed by #861's plan (design session with the owner, 2026-12-11). ADR-0013 decided that smc owns the time-lapse
+loop, that it is a plugin over the layer, and that a stateful `Tracker` sits behind a protocol in `smc.inference`.
+The brief of #848 asked for the skeleton first: the whole chain thin, from a plate on the stage to a tracked
+time-lapse, on the demo stand. The owner's words of 2026-12-10 (on #861): "scan wells at low magnification, find
+the embryos, make candidate positions of them; the user edits the positions; then the tracking follows the
+embryo's tail as it grows", in "one common UI tool" for both stands.
+
+This document fixes the interfaces of the three issues that build the skeleton:
+
+| § | Issue | What | Paths |
+|---|---|---|---|
+| 2 | #989 | the `timelapse` plugin: its plan, the pure schedule and correction, the stack call, the loop, LiLiTTool's layout, the `Tracker` protocol, the synthetic tracker, the drifting demo sample | `src/smc/plugins/timelapse/`, `src/smc/hardware/stack.py`, `src/smc/inference/tracker.py`, `src/smc/testing/` |
+| 3 | #990 | the marks: a click on a well's mosaic marks an object, Drive armed goes to it (`goto-point`), every well's marks on the plate map | `src/smc/run/document.py`, `src/smc/plugins/goto_point.py`, `src/smc/ui/` |
+| 4 | #861 | the recipe `plate-to-timelapse` and the choice of recipe on the tool | `src/smc/recipes/`, `src/smc/ui/` |
+
+#989 and #990 run in parallel: no module of `src/` in common; each appends one entry point to `pyproject.toml`
+and one `ToolCase` to `tests/test_tool_contracts_demo.py`, and the second to merge takes the first's line in.
+#861 is built after both. **Merging this document decides
+it.** It amends m5 §30.7 on one line ("no second recipe"), see §4.
+
+## 0. Scope and the owner's decisions (2026-12-11)
+
+- **D1. Three issues** (the owner): the plugin (#989), the marks (#990), the recipe and its choice (#861), so
+  that two develop sessions run at once on disjoint modules and the third ties them.
+- **D2. The recipe is chosen on the tool's first screen** (the owner). Both recipes are offered on every stand,
+  preselected by the profile's `[recipe] default`; the choice is fixed in the run document by the first stamp;
+  #868 later says what a stand lacks for the recipe chosen.
+- **D3. A click marks, a click on a mark removes it; Drive armed goes to a mark** (the owner). Drive off: a click
+  on an imaged part of the mosaic adds a mark, a click on a mark removes it. Drive armed: a click on a mark drives
+  the stage to it, then Drive disarms, as on the bench (m5 §6). The marks of the well shown are listed under it.
+- **D4. The skeleton's time-lapse runs at the map objective** (the owner): no turn, the baselines are the marks'
+  positions, and the Z is the one of the map's field each mark lies in. The turn to the 10x with the offset
+  between objectives comes after the Zeiss's profile and plate (#862, #863) and the walk at the Zeiss.
+
+What every part leaves thin (ADR-0013, #861's *Every part may be thin*): no detector (marks by hand, #864 later),
+no real tracker (#32), no overrun handling beyond its record, no autofocus per position (the stage owns Z;
+DF2 is #556 and #559), no worker for the tracker (#32), no budget before START (#869).
+
+## 1. What was measured (2026-12-11, `main` `5694dd5`, the worktree's `.venv`, Python 3.13)
+
+- **The demo-sample stand** opened with `Microscope.open(Profile.load("profiles/demo-sample.toml"))`:
+  - the camera is `StandSampleCamera`, frames 512 × 512 `uint16`, `pixel_size_um()` **1.0** at `Nikon 10X S
+    Fluor` (not the profile's `[camera]` 0.65: the camera reports the demo core's pixel size);
+  - `Channels.names()` is `('Cy5', 'DAPI', 'FITC', 'Rhodamine')`, current `DAPI`; `select("FITC")` makes it
+    current; a channel changes no pixel of the sample (`synthetic.py`: the render reads no channel);
+  - `LightSource` is the demo `LED`, a State device: `set_on(False)` raises `HardwareError: light_source 'LED'
+    (a State device) has no on/off that smc knows; switch the light with its shutter (Shutter)`. A `Shutter` is
+    present;
+  - a snap costs 17 to 22 ms, a Z move 0.1 ms; a stack of 5 planes in 2 channels at 2 positions over 3 time
+    points (60 snaps) costs about 1.3 s.
+- **In a dry run** (`dry_run=True`): an XY move returns its target and the stage reads where it was; a Z move
+  returns 5.0 and Z reads 0.0; `Channels.select("FITC")` returns `FITC` and the current stays `DAPI`; a snap
+  returns a frame at the unmoved position.
+- **The sign of a tracker's step.** On `demo-sample` with `[sample] camera_rotation_deg = 30` and `mirrored =
+  true`, `camera-calibration` measured `rotation 29.99°, mirrored, 0.9993 µm`, `M = ((-0.8652, 0.4993), (-0.4993,
+  -0.866))`. A frame `a`, then the stage moved by `-d` with `d = (12, -7)` µm (which shows the sample as if it had
+  drifted by `+d`), a frame `b`: `phase_cross_correlation(a, b)` returned the shift that registers `b` onto `a`;
+  its negative, the object's displacement in `b`, was `(d_col, d_row) = (-6.95, 12.0)` px, and `M @ (d_col,
+  d_row) = (12.01, -6.92)` µm: **the stage correction is `+M @ (d_col, d_row)`** (m3 §3.1's convention, rotation
+  and mirror included).
+- **`useq-schema` 0.9.2**: `list(useq.ZRangeAround(range=4, step=1))` is `[-2.0, -1.0, 0.0, 1.0, 2.0]`;
+  `range=0` gives `[-0.0]`; `list(useq.TIntervalLoops(interval=timedelta(seconds=60), loops=3))` is `[0.0, 60.0,
+  120.0]`, and with `interval=0` `[0.0, 0.0, 0.0]`.
+- **LiLiTTool's layout reads back** (the `zeiss` branch, `f476600`: `mtb_backend.py` `_save` and
+  `_tiff_kwargs`, `ome_companion/companion.py`). Stacks written as `tifffile.imwrite(path, zyx, imagej=True,
+  metadata={"axes": "ZYX", "spacing": 2.0, "unit": "um"}, resolution=(1/0.65, 1/0.65))` under
+  `<root>/<position>/t{t:04d}_{channel}.tif`, two positions, 3 time points, 2 channels, 5 planes, then the
+  branch's `write_companion(root, metadata=...)`: `tifffile.TiffFile(<position>/t0000_DAPI.tif, omexml=<that
+  position's companion>, is_ome=True).series[0]` is `TCZYX (3, 2, 5, 32, 40)` with every file at its (T, C), on
+  tifffile **2026.11.26** and **2025.5.10** (the newest a py3.10 job resolves). The **root** companion's paths are
+  relative to the root, so tifffile, which resolves them from the member's folder, fills zeros and warns: it is
+  for Bio-Formats, which reads from the root, and a test reads it as XML only.
+- **The test mechanism of the clock**: `monkeypatch.setattr(RunContext, "wait_s", fake)` replaces the wait of a
+  context the runner builds (`RunContext` is a plain class, `plugins/api.py:194`); run once on `stage-report`.
+- **What exists to reuse**: `Channels.select`, `ZStage.move_to_um(..., keep_autofocus=False)`, `Camera.snap`,
+  `Shutter.set_open(False)` and `LightSource.set_on(False)` (through `Executor.safe`: never refused, also while
+  halted), `ctx.wait_s`, `ctx.raise_if_stopped`, `ctx.save_checkpoint`/`ctx.checkpoint`, `ctx.show_frame(...,
+  file=)`, `write_atomically` (`smc/run/files.py`), `new_token` (`smc/run/files.py`), `stage_of_pixel`/`pixel_of_stage`
+  (`plugins/geometry.py`), `WellMosaics.field_at` (`ui/well_mosaic.py:409`), `drive.move_xy` (CLI only). There is
+  no stack call, no marks, no recipe registry: `PLATE_TO_NIS` is wired by name in `session.py`, `controller.py`
+  and `tool_page.py`.
+- **The session resumes a recipe's tool from its checkpoint** whenever `reachable_checkpoint` finds one
+  (`StandSession._recipe_run`): a `timelapse` that saves a checkpoint is resumed by the next *Try again*, so it
+  must accept a resume.
+- **The tools' contract** (`tests/test_tool_contracts_demo.py:305`) fails for a registered plugin with no
+  `ToolCase`, and runs each case on `demo-sample` and `demo-zeiss`. `demo-zeiss` has no `Channels` (no
+  `ConfigGroup`, m4 §10).
+
+## 2. The `timelapse` plugin (#989)
+
+### 2.1 Module map
+
+| Module | Holds | Imports |
+|---|---|---|
+| `smc/plugins/timelapse/__init__.py` | nothing (as `scan`'s) | |
+| `smc/plugins/timelapse/plan.py` | the params' models, the plan, the schedule (pure) | `useq`, pydantic |
+| `smc/plugins/timelapse/correction.py` | the conversion and the clamp (pure) | `smc.plugins.geometry`, `smc.inference.tracker` |
+| `smc/plugins/timelapse/companion.py` | the OME-XML companion (pure: text from records) | stdlib `xml.etree` |
+| `smc/plugins/timelapse/writer.py` | `FrameWriter`, `LiLiTToolLayout` | tifffile, `smc.run.files` |
+| `smc/plugins/timelapse/plugin.py` | `TimelapsePlugin`, the loop | the above, capabilities |
+| `smc/plugins/slots/timelapse.py` | `TimelapseResult`, `TimelapseCheckpoint`, `Visit` | `slots.base` |
+| `smc/hardware/stack.py` | `acquire_stack` (ADR-0013: a stack is one call of the layer) | capabilities |
+| `smc/inference/tracker.py` | `Tracker`, `Track`, `TrackStep`, `RoiPx`, the registry | stdlib, numpy |
+| `smc/testing/trackers.py` | `SyntheticTracker` | scikit-image |
+| `smc/testing/sample_stand.py`, `smc/hardware/profile.py` | the drifting sample (`[sample] drift_um_per_s`) | |
+
+`pyproject.toml`: `timelapse = "smc.plugins.timelapse.plugin:TimelapsePlugin"` under `smc.plugins`, and a new
+group `[project.entry-points."smc.trackers"]` with `synthetic = "smc.testing.trackers:SyntheticTracker"`.
+
+### 2.2 The parameters and the plan — `plan.py`
+
+```python
+# a folder name on every OS (FM-24)
+NAME_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+NO_CHANNEL: Final = "current"  # the files' channel name when the plan names no channel
+
+
+class TimelapsePosition(BaseModel):  # frozen, extra="forbid", allow_inf_nan=False
+    name: str = Field(pattern=NAME_PATTERN)
+    x_um: float
+    y_um: float
+    z_um: float  # the baseline: the stack's centre, never read back from the stage
+    z_owner: Literal["stage"] = "stage"  # "autofocus" is #556's
+    # pixel boxes in the tracking channel's frame; () = the whole frame
+    rois: tuple[RoiPx, ...] = ()
+
+
+class TimelapseParams(PluginParams):
+    # JSON
+    positions: tuple[TimelapsePosition, ...] = Field(min_length=1, max_length=48)
+    # Channels preset names, in order; JSON
+    channels: tuple[str, ...] = Field(default=(), max_length=8)
+    time_points: int = Field(default=3, ge=1, le=10_000)
+    interval_s: float = Field(default=0.0, ge=0.0, le=86_400.0)
+    z_planes: int = Field(default=1, ge=1, le=201)
+    z_step_um: float = Field(default=1.0, gt=0.0, le=50.0)
+    tracker: str = ""  # a name of `smc.trackers`; "" tracks nothing
+    # one of `channels`; "" = the first (NO_CHANNEL when none)
+    tracking_channel: str = ""
+    clamp_xy_um: float = Field(default=50.0, gt=0.0, le=1000.0)
+    clamp_z_um: float = Field(default=20.0, ge=0.0, le=500.0)
+
+
+@dataclass(frozen=True, slots=True)
+class TimelapsePlan:
+    positions: tuple[TimelapsePosition, ...]
+    channels: tuple[str, ...]  # never empty: (NO_CHANNEL,) when the params name none
+    z_plan: useq.ZRangeAround  # range=(z_planes - 1) * z_step_um, step=z_step_um
+    time_plan: useq.TIntervalLoops  # interval=interval_s, loops=time_points
+    tracking_channel: str | None  # None when `tracker` is ""
+    clamp_xy_um: float
+    clamp_z_um: float
+
+
+# raises ValueError with the field's words
+def plan_of(params: TimelapseParams) -> TimelapsePlan: ...
+# tuple(plan.z_plan), measured: ascending
+def plane_offsets_um(plan: TimelapsePlan) -> tuple[float, ...]:
+# tuple(plan.time_plan)[t], seconds from the run's origin
+def start_of(plan: TimelapsePlan, t: int) -> float:
+def wait_before(plan: TimelapsePlan, t: int, *, origin_s: float, now_s: float) -> tuple[float, float]: ...
+```
+
+- **D5. Validators** (each a `ValueError`, FM-128): position names unique; channel names unique, none equal to
+  `NO_CHANNEL`; `tracking_channel` set only with `tracker` and one of `channels` (or `""`); an ROI with `col0_px
+  < col1_px` and `row0_px < row1_px`.
+- **D6. The schedule** is pure (ADR-0013). `wait_before(plan, t, origin_s=..., now_s=...)` returns `(wait_s,
+  late_s)`: the nominal start is `origin_s + start_of(plan, t)`; `wait_s = max(0, nominal - now_s)`, `late_s =
+  max(0, now_s - nominal)` for `t >= 1`, `0.0` for `t == 0`. A `late_s > 0` is an **overrun**: recorded in the
+  result (`overruns`), and the time point starts at once; **no time point is skipped**. The visits go in the
+  plan's order at every time point. #556 makes it good (the order, the budget).
+
+### 2.3 The tracker protocol — `smc/inference/tracker.py`
+
+```python
+TrackState = Literal["tracking", "waiting", "lost"]
+
+
+@dataclass(frozen=True, slots=True)
+class RoiPx:
+    col0_px: float
+    row0_px: float
+    col1_px: float
+    row1_px: float
+
+
+@dataclass(frozen=True, slots=True)
+class TrackStep:
+    """The object's displacement from its reference, in the frame's own axes (ADR-0013)."""
+
+    dx_px: float  # along columns
+    dy_px: float  # along rows
+    dz_planes: float  # along the stack's planes, in the order acquired
+    state: TrackState
+    rois: tuple[RoiPx, ...]  # as they now stand
+    took_s: float
+
+
+@runtime_checkable
+class Track(Protocol):
+    def update(self, stack: npt.NDArray[Any], t: int) -> TrackStep: ...
+
+
+@runtime_checkable
+class Tracker(Protocol):
+    name: str
+    # what makes two runs comparable: name, version, weights' SHA-256, parameters
+    identity: str
+
+    def start(
+        self,
+        position: str,
+        stack: npt.NDArray[Any],  # the tracking channel's ZYX array, as acquired
+        rois: Sequence[RoiPx],
+        voxel_um: tuple[float, float],  # (pixel size, Z step)
+    ) -> Track: ...
+
+
+TRACKER_GROUP: Final = "smc.trackers"
+
+
+class TrackerError(ModelError): ...  # smc.inference.errors.ModelError
+
+
+# the group's names, sorted; reads no module
+def tracker_names() -> tuple[str, ...]: ...
+# TrackerError: unknown, failed to import, not a Tracker
+def load_tracker(name: str) -> Tracker: ...
+```
+
+- **D7. Resolved by name through an entry-point group**, as `smc.selection.registry` resolves selectors: one
+  read of `importlib.metadata.entry_points(group=TRACKER_GROUP)`, a name given by two distributions with
+  different targets refused, a target that fails to import or to build named in the `TrackerError` (its text
+  only, FM-98), the class built with no argument. ADR-0013's rejected alternative was LiLiTTool registering
+  itself in smc's group; smc's own `pyproject.toml` registers its adapters here, and #32 adds LiLiTTool's
+  (`lilittool = "smc.inference.lilittool:..."`, behind the `track` extra) and the served dispatch.
+  `smc.inference` imports nothing of `smc.testing` (`tests/test_kit_imports.py`): the synthetic tracker is
+  reached through the entry point only.
+- **D8. `start` measures nothing**: it keeps the reference. The first step is the first `update`'s, at the
+  position's next time point.
+
+### 2.4 The synthetic tracker — `smc/testing/trackers.py`
+
+```python
+class SyntheticTracker:
+    name = "synthetic"
+    identity = "synthetic:phase-correlation:v1"
+
+    def start(self, position, stack, rois, voxel_um) -> SyntheticTrack: ...
+
+
+class SyntheticTrack:
+    def update(self, stack: npt.NDArray[Any], t: int) -> TrackStep: ...
+```
+
+- **D9.** The reference is the maximum projection over Z of the stack given to `start` (`float64`), cut to the
+  first ROI's box when there is one. `update` takes the same projection and cut, `shift, _, _ =
+  phase_cross_correlation(reference, projection, upsample_factor=10)`, and returns `dx_px = -shift[1]`, `dy_px =
+  -shift[0]` (the object's displacement, the negative of the registering shift, measured §1), `dz_planes = 0.0`
+  (a 2-D tracker: the demo sample is flat, `synthetic.py`), `state="tracking"`, the ROIs unchanged, `took_s` from
+  `time.perf_counter`. A stack that is not 3-D, or not of the reference's shape, raises `ValueError` naming both
+  shapes. It is a tool for the demo stand, named so; it is no model of an embryo.
+
+### 2.5 The drifting demo sample
+
+- **D10.** `SampleSection.drift_um_per_s: tuple[float, float] = (0.0, 0.0)`, each in `[-100, 100]` (a `ValueError`
+  outside, FM-128). `StandSampleCamera(..., drift_um_per_s=(0.0, 0.0))` and a public attribute `clock:
+  Callable[[], float]`, by default the seconds since the camera was built (`time.monotonic()` minus its value at
+  `__init__`). At each snap the sample has drifted by `drift = v * clock()`: the render takes the stage at `(x -
+  drift_x, y - drift_y)`, applied after the objective's shift, so **an object of the plate is imaged at its
+  position plus the drift** (the sign the correction undoes). `(0, 0)` changes nothing of any frame. A test
+  sets `camera.clock` to its own clock. `install_sample` passes the section's value; `demo-sample.toml` keeps
+  `(0, 0)` and says the key in a comment.
+
+### 2.6 The stack — `smc/hardware/stack.py`
+
+```python
+@dataclass(frozen=True, slots=True)
+class Stack:
+    # (Z, Y, X), the camera's dtype, in the order of `targets_um`
+    planes: npt.NDArray[Any]
+    z_um: tuple[float, ...]  # each plane's Z read back after its move
+    targets_um: tuple[float, ...]
+
+
+def acquire_stack(
+    microscope: Microscope,
+    targets_um: Sequence[float],
+    *,
+    before_plane: Callable[[], None] = _nothing,
+) -> Stack: ...
+```
+
+- **D11.** One call of the layer (ADR-0013), plane by plane today: for each target, `before_plane()` (the loop
+  passes `ctx.raise_if_stopped`), `ZStage.move_to_um(z, keep_autofocus=False)` (its readback kept), then
+  `Camera.snap()`. **Z is not moved back** at the end (FM-88): the next visit moves anyway. A frame of another
+  shape than the first raises `HardwareError`; an empty `targets_um` raises `ValueError`. It requires a `ZStage`
+  (`microscope.require`, a `CapabilityMissingError` otherwise), as the plugin does. Errors are the layer's and
+  pass through. A sequenced stack (a piezo, #135; the camera's sequence) later replaces the body, never the
+  signature.
+
+### 2.7 The correction — `correction.py`
+
+```python
+@dataclass(frozen=True, slots=True)
+class Correction:
+    step_um: tuple[float, float, float]  # the step in stage axes, before the clamp
+    # after the clamp; Z 0.0 where the autofocus owns Z
+    applied_um: tuple[float, float, float]
+    clamped: bool
+
+
+def stage_step_um(step: TrackStep, matrix: Matrix2, z_step_um: float) -> tuple[float, float, float]:
+    # (m00*dx + m01*dy, m10*dx + m11*dy, dz_planes * z_step_um): +M @ (d_col, d_row), measured §1
+
+
+def correct(
+    drift_um: tuple[float, float, float],
+    step: TrackStep,
+    *,
+    matrix: Matrix2,
+    z_step_um: float,
+    clamp_xy_um: float,
+    clamp_z_um: float,
+    z_owner: Literal["stage"],
+# the new drift, and what was done
+) -> tuple[tuple[float, float, float], Correction]: ...
+```
+
+- **D12.** Pure, one place (ADR-0013). Each axis is clamped to `[-clamp, clamp]` per step (LiLiTTool's rule: the
+  drift itself is unbounded); `clamped` is true when any axis was. A step whose state is not `"tracking"` changes
+  nothing (`applied_um = (0, 0, 0)`). The new drift is the old plus `applied_um`. The target of a visit is
+  `baseline + drift`; the baseline is the position's, never a readback (LiLiTTool's invariant). The layer's jog
+  and soft limits apply on top: an absolute move outside them is the layer's refusal, recorded as that visit's
+  failure.
+- **D13. The matrix is the calibration's.** `TimelapsePlugin.reads_optional = ("camera-calibration",)`. The
+  calibration is used when its `objective` is the turret's current label (both `None` on a stand with no turret)
+  and its `image_shape_px` is the camera's. Otherwise, with a tracker named, **nothing is tracked** in this run
+  and the result's first `assumed` line says why (ADR-0013: nothing assumed); the frames are still taken. The
+  files' pixel size is the calibration's when used, else the camera's when above 0, else none is written
+  ("unknown beats guessed").
+
+### 2.8 The writer — `writer.py`, `companion.py`
+
+```python
+class FrameWriter(Protocol):
+    # run-relative POSIX
+    def write(
+        self, position: str, t: int, channel: str, stack: npt.NDArray[Any]
+    ) -> str: ...
+    def end_time_point(self, t: int) -> None: ...  # the companions written again
+    def close(self) -> None: ...  # the companions once more, on every path
+
+
+class LiLiTToolLayout:  # implements FrameWriter
+    def __init__(
+        self,
+        run_dir: Path,
+        folder: str,  # "timelapse/<token>"
+        *,
+        channels: Sequence[str],
+        pixel_size_um: float | None,
+        z_step_um: float,
+        interval_s: float,
+        baselines_um: Mapping[str, tuple[float, float, float]],
+    ) -> None: ...
+```
+
+- **D14. The files** are `<run folder>/timelapse/<token>/<position>/t{t:04d}_{channel}.tif` (`t` from 0, four
+  digits, LiLiTTool's), one ZYX stack per position, time point and channel. Each is encoded as
+  `tifffile.imwrite(BytesIO, stack, imagej=True, metadata={"axes": "ZYX", "spacing": z_step_um, "unit": "um"},
+  resolution=(1/ps, 1/ps))` (no `resolution` when the pixel size is unknown; `spacing` only with more than one
+  plane) and written by `write_atomically` (FM-115). The token is `smc.run.files.new_token()`, as `scan`'s. A channel name that does
+  not match `NAME_PATTERN` is refused by `plan_of` (it becomes part of a file name).
+- **D15. The companions**: `ome-tiff.companion.ome` in each position's folder (bare file names) and one at the
+  root (`<position>/` prefixes), written atomically after each time point and on `close()`. The XML is
+  LiLiTTool's `build_ome`, ported with its tests' checks (§5): OME 2016-06 namespace, a `urn:uuid:` UUID,
+  `Creator="smc <version>"`; one `Image` per position whose files share a shape (another shape splits it as
+  LiLiTTool does); `StageLabel` (the baseline) before `Pixels`; `Pixels DimensionOrder="XYZCT"`, the `Type` from
+  the dtype (`uint16` and the like, `float32` as `float`, 64-bit refused), `PhysicalSizeX/Y` with unit `µm` only
+  when known, `PhysicalSizeZ` only with more than one plane, `TimeIncrement` (unit `s`) only with more than one
+  time point; one `Channel` per channel in the plan's order; one `TiffData FirstT FirstC FirstZ=0 IFD=0
+  PlaneCount=<planes>` per file with a `UUID FileName=<relative, forward slashes>` child; no `Plane` element.
+  **Only complete time points are listed**: a position's companion lists the time points for which every
+  channel's file of that position was written, so a stopped visit adds no hole that Bio-Formats would fill.
+  The companion is built from the writer's own records, never by listing the folder.
+- **D16. The visit records** go beside the frames, appended, never rewritten (ADR-0013):
+  `timelapse/<token>/visits.jsonl`, one line per visit (`Visit.model_dump_json()`), opened in append mode with
+  `encoding="utf-8"` and flushed after each line; and per position `<position>/embryo_tracking/steps.jsonl`,
+  one line per `update` (the `TrackStep`, `t`, the `Correction`). LiLiTTool's `logs.json` and `tracking_RoIs.json`
+  are not written: #32 decides what its tracker needs.
+
+### 2.9 The records — `slots/timelapse.py`
+
+```python
+class Visit(SlotValue):
+    t: int
+    position: str
+    target_um: tuple[float, float, float]
+    # XY after the move, Z of the middle plane
+    readback_um: tuple[float | None, float | None, float | None]
+    drift_um: tuple[float, float, float]  # the drift the target carried
+    files: tuple[str, ...]  # one per channel, run-relative POSIX
+    started_s: float  # from the run's origin
+    took_s: float
+    late_s: float  # the time point's overrun, on its first visit; else 0
+    step: TrackStepRecord | None  # the tracker's, None when not tracked at this visit
+    correction: CorrectionRecord | None
+    problem: str = ""  # a failed move, snap or tracker call, in one line
+
+
+class TimelapseCheckpoint(SlotValue):
+    token: str = Field(pattern=r"^[0-9a-f]{12}$")
+    time_points_done: int
+    drift_um: dict[str, tuple[float, float, float]]
+    epochs: dict[str, int]  # how many times each position's track was started
+    # (t, position) of a STOP; None at a time point's end
+    stopped_at: tuple[int, str] | None = None
+
+
+class TimelapseResult(PluginResult):
+    folder: str  # "timelapse/<token>", run-relative POSIX
+    positions: tuple[str, ...]
+    channels: tuple[str, ...]
+    time_points_planned: int
+    time_points_done: int
+    overruns: tuple[tuple[int, float], ...]  # (t, late_s)
+    drift_um: dict[str, tuple[float, float, float]]  # at the end
+    tracker: str  # "" none
+    tracker_identity: str
+    tracked: dict[str, TrackState | Literal["off"]]  # per position at the end
+    pixel_size_um: float | None
+    calibration_objective: str | None
+```
+
+`TrackStepRecord` and `CorrectionRecord` are the two dataclasses as pydantic models (finite floats).
+`TimelapsePlugin`: `name = "timelapse"`, `provides = "timelapse"`, `requires = (XYStage, ZStage, Camera)`,
+`reads = ()`, `reads_optional = ("camera-calibration",)`.
+
+### 2.10 The loop — `plugin.py`
+
+In order, in `run`:
+
+1. `plan_of(params)`; channels named on a stand with no `Channels`, or a name `Channels.names()` lacks, refused
+   before anything moves (`PluginRunError` naming the stand's names). The tracker resolved (`load_tracker`,
+   its `TrackerError` a `PluginRunError` with its words). The calibration chosen (D13).
+2. **The autofocus.** An `Autofocus` that reads locked is switched off and read back before the first move; a
+   switch-off that fails or does not hold fails the run before anything moves (FM-19, FM-223, goto-well's rule).
+   The record says so first. This version owns Z at every position (D4); #556 hands Z to the autofocus.
+3. A fresh run takes a new token; a resume takes the checkpoint's token, time point and drift (2.11).
+4. For each time point `t`: `wait_before` (through `ctx.wait_s`, never `time.sleep`, FM-83); then for each
+   position: `ctx.raise_if_stopped()`; the XY move to the target's x, y (`XYStage.move_to_um`, its readback kept,
+   FM-85); for each channel, `Channels.select(name)` (none with `NO_CHANNEL`), then `acquire_stack(microscope,
+   [target_z + o for o in plane_offsets_um(plan)], before_plane=ctx.raise_if_stopped)`, then `writer.write`, then
+   `ctx.show_frame(middle plane, xy_um=readback, label=f"{position} t{t:04d} {channel}", file=<the file>)`; the
+   tracking channel's stack goes to the position's `Track` (started at the position's first stack of the run
+   or after a resume; `update` after). The tracker is called **in the loop's thread** in this version (D17).
+   `ctx.progress(visits done, visits planned, "time point t+1 of N, <position>")`. The visit line is appended.
+5. At each time point's end: `writer.end_time_point(t)`, then `ctx.save_checkpoint(TimelapseCheckpoint(...,
+   stopped_at=None))`.
+6. **On every path out** (done, stop, failure), in a `finally`: `writer.close()`, then **the light off**: a
+   `Shutter` closed and a `LightSource` switched off where it can be; a light source with no switch
+   (`HardwareError`, measured §1) is a line of `assumed`, not a failure. Both are `Executor.safe` calls, which
+   run while halted.
+
+- **D17. The tracker in the loop's thread, with no timeout.** The synthetic tracker answers in milliseconds.
+  The worker beside the loop, one stack waiting per position, the timeout and the step applied at the visit after
+  (ADR-0013 *The tracker never blocks the loop*) are **#32's**, which brings the first tracker that can be slow.
+- **D18. A tracker's failure is that visit's** (ADR-0013): an exception from `start` or `update` is caught
+  (`Exception`, never `BaseException`), its text kept in `Visit.problem` (FM-98), the visit goes on
+  uncorrected; after `TRACKER_GIVE_UP = 3` failures in a row for a position, its tracking stops (`tracked` is
+  `"off"`) and the result says so in one `assumed` line. The acquisition never stops for a tracker.
+- **D19. A visit's own failure** (a move or a snap refused, a `HardwareError` that is not a halt) is recorded on
+  its line (`problem`), and the loop goes on with the next position: LiLiTTool's invariant, the cycle always
+  advances. `MicroscopeHaltedError` and `MotionStoppedError` are not a visit's failure (2.11).
+- **D20. A dry run** walks the first time point's visits (the moves, the channel selections, no stack, no file,
+  no tracker), and the result's last `assumed` line says `dry run: <n> visits of the first time point walked, no
+  frame taken`. `time_points_done` is 0.
+
+### 2.11 STOP and resume
+
+- **D21. A STOP** is `StopRequested`, or `MicroscopeHaltedError` / `MotionStoppedError` while `ctx.should_stop()`
+  (the page sets its event before it halts the stand, m5 §5). The loop saves the checkpoint once more with
+  `stopped_at = (t, position)` and the time points done, turns the light off (2.10 step 6), and raises
+  `StopRequested`: the record is `stopped` and says where. A halt with no stop asked is a failure, raised as it
+  came, after the same checkpoint and light off.
+- **D22. A resume** (`ctx.checkpoint(TimelapseCheckpoint)`, the runner's own checks: same params, profile, not
+  done, not a dry run) continues in the checkpoint's folder at time point `time_points_done`, with the
+  checkpoint's drift. Its schedule's origin is the resume's start, so its first time point starts at once. Every
+  position's track is started again from its first stack after the resume (`epochs` + 1, recorded on the
+  steps' lines): a tracker's state is not kept across a resume. The files of a time point the STOP cut short are
+  written again over theirs (atomically).
+
+## 3. The marks (#990)
+
+### 3.1 The record — `smc/run/document.py`
+
+```python
+class Mark(BaseModel):  # extra="forbid", frozen, allow_inf_nan=False
+    name: str  # "<well>_<n>", n from 1, never reused in a document
+    well: str
+    x_um: float
+    y_um: float
+    z_um: float  # the Z read back with the map's field the mark lies in
+    field: str  # that field's name
+
+
+class RunDocument(BaseModel):
+    ...
+    # left out of the file when empty (as `mosaics`): SCHEMA_VERSION stays 1
+    marks: tuple[Mark, ...] = ()
+
+
+# a fresh read, then an atomic write
+def write_marks(path: Path, marks: Sequence[Mark]) -> None: ...
+```
+
+- **D23. The name** is `<well>_<n>` with `n` one more than the largest `n` the document ever gave in that well
+  (kept by `RunDocument.marks_given: dict[str, int] = {}`, left out when empty), so a name never designates
+  two places in one run (it names the time-lapse's folders).
+- **D24. A mark lies on an imaged field.** Its Z is the `z_um` of the map's `ScanFrame` of the field the point
+  lies in (the field a click opens today, `WellMosaics.field_at`; for a mosaic read from the document after a
+  restart, the same rule over `WellMosaicRecord.fields` and its matrix, a pure `field_of(record, x_um, y_um)` in
+  `well_mosaic.py` that `field_at` calls). Off every field, or on a frame whose `z_um` is `None`, nothing is
+  marked and the line says `No frame of the scan here: mark on an imaged part of the well`.
+
+### 3.2 `goto-point` — `smc/plugins/goto_point.py`
+
+```python
+class GotoPointParams(PluginParams):
+    x_um: float
+    y_um: float
+    z_um: float | None = None
+
+
+class GotoPointResult(PluginResult):
+    target_um: tuple[float, float, float | None]
+    x_um: float  # readback after arrival, read once (FM-85)
+    y_um: float
+    z_um: float | None
+```
+
+- **D25.** goto-well's rules for a point (m3 §5): one absolute XY move, not jog-guarded, the soft limits the
+  layer's; an engaged autofocus switched off and read back before the move (FM-223, m3 §5.6 D1), with goto-well's
+  helper made public in `goto_well.py` as `switch_off_before_move(microscope, ctx, where: str)` (goto-well passes
+  its well; its words and tests unchanged); then, with `z_um`, `ZStage.move_to_um(z_um, keep_autofocus=False)`.
+  Nothing caught: a refusal, a halt and a fault reach the runner (FM-64). A dry run says `dry run: the stage did
+  not move; x_um and y_um are the target`. `requires = (XYStage,)`, `provides = "goto-point"`, `reads = ()`.
+
+### 3.3 The page and the session
+
+```python
+# smc/ui/marks.py (pure: no Panel)
+# a click this close to a mark, in screen pixels of the drawn picture, is on it
+MARK_RADIUS_PX: Final = 12
+
+
+def next_mark_name(well: str, given: Mapping[str, int]) -> str: ...
+def mark_near(
+    marks: Sequence[Mark], well: str, x_um: float, y_um: float, radius_um: float
+) -> Mark | None: ...
+
+
+# StandSession
+# the line: added or why not
+def place_mark(self, well: str, x_um: float, y_um: float) -> str: ...
+def remove_mark(self, name: str) -> str: ...
+# an activity, like goto
+def goto_point(self, x_um: float, y_um: float, z_um: float | None) -> None: ...
+
+
+# PlatePage
+def marks(self) -> tuple[Mark, ...]: ...
+# add or remove (D3)
+def click_mark(
+    self, well: str, x_um: float, y_um: float, *, radius_um: float
+) -> str: ...
+def goto_mark(self, name: str) -> None: ...
+```
+
+- **D26. One writer.** Marks are written by the session, under its document lock, with a fresh read (as the
+  recipe's events). A mark is refused while an activity other than `live` runs (`<activity> is running: mark when
+  it ends`): a plugin writes its stage records then (FM-169: the handler reads the state again on the server).
+- **D27. The `marks` screen of the tool**, `ToolScreen` gains `"marks"`: `tool_state` gives it when the pending
+  ask's key is `ASK_MARKS = "marks"` (a constant of `smc.ui.tool`, which #861's recipe uses). Its one button is
+  `LABEL_MARKED = "Marked: go on"`, blocked with `Mark at least one object on a well's mosaic` while the document
+  holds no mark. Left half: the ask; the button; the whole plate with **every well's marks** (dots, D28) and the
+  stage's cross; the Drive toggle `Drive (a click on a mark moves the stage there)`; the list of the shown well's
+  marks (`B4_1  B4_2 ...`). Right half: the mosaic of the well chosen (the `Select` of §30.11's wells), each mark
+  a circle with its name; *Live* and *End Live* under it, the live frame replacing the mosaic while Live goes.
+  A tap on the mosaic, Drive off: `click_mark` (a mark within `MARK_RADIUS_PX` of the tap, converted with the
+  picture's scale, is removed; else one is placed). Drive armed: a tap on a mark calls `goto_mark` and Drive is
+  disarmed; a tap elsewhere moves nothing and says `Drive is on: click a mark to go to it`.
+- **D28. Every well's marks on the plate map.** `PlateDrawing.marks: tuple[MapMark, ...] = ()` (`MapMark(name,
+  x_um, y_um)`), drawn by `PlateMap` as a layer of dots over the wells (both pages: one model, m5 §30 D2). The
+  map's flips apply as to every layer (m5 §26).
+
+## 4. The recipe `plate-to-timelapse` and the choice of recipe (#861)
+
+### 4.1 The recipe — `smc/recipes/plate_to_timelapse.py`
+
+```python
+PLATE_TO_TIMELAPSE = Recipe(
+    name="plate-to-timelapse",
+    version=1,
+    title="From the plate to a tracked time-lapse",
+    steps=(...),
+    dry_run_ends_after="map",
+)
+```
+
+| # | Key | Title | Actions | Closed when |
+|---|---|---|---|---|
+| 1 | `stand` | `The stand` | `Connect()` | connected, `[recipe] map_objective` named and on the turret (no scan objective needed) |
+| 2 | `plate-on` | `The plate and the wells` | `Ask("plate-on", ASK_PLATE_ON)` | a plate chosen, a well clicked |
+| 3 to 9 | `map-objective`, `focus-map`, `calibrate-map`, `register-objective`, `calibrate-register`, `register`, `map` | `PLATE_TO_NIS`'s | the same `Step` objects | theirs |
+| 10 | `marks` | `The objects marked` | `Ask(ASK_MARKS, ...)` | the document holds a mark |
+| 11 | `timelapse` | `The time-lapse at {map}` | `Run("camera-calibration", from_kept=true, skip_when=<the run document holds {map}'s usable calibration>)`, `Run("timelapse", _timelapse_pairs)` | `f.unusable("timelapse")` is `None` |
+
+- **D29. The shared steps are `PLATE_TO_NIS`'s own objects**, taken by key, and a test pins
+  `PLATE_TO_NIS.version == 7` with the message `plate-to-nis changed: check the steps plate-to-timelapse shares,
+  and raise its version`. Its own `stand` and `plate-on` exist because `PLATE_TO_NIS`'s require a scan objective
+  and name the turn to it (FM-14): this recipe's first ask names only the turns it makes (to the map objective,
+  and to the registration objective and back when it is another).
+- **D30. The words.** `ASK_PLATE_ON = "Choose the plate, put it on the stage with A1 at the back left and click
+  the wells to scan; the recipe then {turns}."`; `ASK_MARKS = "Click each object to follow on its well's
+  mosaic; with Drive on, a click on a mark takes the stage to it. Then go on."`
+- **D31. The time-lapse's pairs**: the recipe gives `positions` only, as JSON, one per mark in the document's
+  order (`name`, `x_um`, `y_um`, `z_um`). The channels, the stack, the time points, the interval and the tracker
+  are the stand's: the profile's `[suggest.timelapse]` (merged by `merge_pairs`, m5 §30.12). `demo-sample.toml`
+  gets `params = ["channels=[\"DAPI\", \"FITC\"]", "time_points=3", "interval_s=0", "z_planes=5",
+  "z_step_um=2", "tracker=synthetic"]` with its `why`. A stand with none runs the plugin's defaults (3 time
+  points, one plane, the light as it stands, no tracker).
+- **D32. The calibration for the steps.** The map objective's camera calibration is taken into the run
+  document by the step's own `camera-calibration` (`from_kept=true`, checked on the plate), skipped when the run
+  document already holds a usable one of the map objective (the plate registered at it, the demo's case); the
+  `timelapse` reads it (D13).
+- **D33. The done screen** says `The time-lapse is in timelapse/<token>` and links the root companion through
+  `/run-files/` (the NIS file's rule, `files_html`). The `going` screen is m5 §30's: the recipe's line, the
+  progress line, the frames as the stand takes them.
+
+### 4.2 The choice of recipe
+
+```python
+# smc/recipes/__init__.py
+RECIPES: tuple[Recipe, ...] = (PLATE_TO_NIS, PLATE_TO_TIMELAPSE)
+
+
+def recipe_named(name: str) -> Recipe | None: ...
+
+
+# smc/hardware/profile.py, [recipe]
+# a recipe's name; checked where the recipes are known, never in the layer
+default: str | None = None
+
+
+# PlatePage
+# the document's timeline's, else the page's choice, else the default
+def recipe(self) -> Recipe: ...
+# "" when chosen; the reason when refused
+def choose_recipe(self, name: str) -> str: ...
+```
+
+- **D34.** The recipe of a run document is its timeline's (`RecipeTimeline.recipe`, `version`) once the first
+  stamp is written; before, it is the page's choice, which starts as the profile's `[recipe] default` and else
+  `PLATE_TO_NIS`. A `default` that names no recipe is said once in the page's problems and the first is
+  offered. `choose_recipe` is refused once the document has a timeline (`This plate's run document follows
+  <title>: start a new plate to choose another`) and while the recipe runs. A new plate (m5 §30 D10) keeps the
+  page's choice, as it keeps the plate. A timeline whose recipe `recipe_named` does not know ends on the `ended`
+  screen with no button and its name. `StandSession.run_recipe(recipe)` and `PlatePage.run_recipe()` run
+  `page.recipe()`; `tool_page.py`'s three `PLATE_TO_NIS` become `page.recipe()`.
+- **D35. On the tool**, the `plate` screen shows, while the document has no timeline, a `Select` *Recipe* of
+  `RECIPES`' titles above the plate, and once it has one, a line `Recipe: <title>`. Nothing else of the screens
+  changes; the `marks` screen is #990's.
+- **D36. `/ui-check`**: #861 adds `tool-recipe` (the choice on the plate screen) and `tool-marks` (two wells'
+  marks, on `demo-sample`; on `demo-zeiss` named with its reason while `PLATE_TO_NIS`'s walk stops there, #868).
+
+## 5. Tests (by issue)
+
+- **#989** `tests/unit/test_timelapse_plan.py` (validators, `plane_offsets_um`, `wait_before` with an overrun,
+  none skipped), `tests/unit/test_timelapse_correction.py` (the sign on the matrix of §1, the clamp per axis,
+  `clamped`, a step not `tracking` applies nothing), `tests/unit/test_timelapse_companion.py` (the ported checks
+  of LiLiTTool's `tests/test_ome_companion.py`: the name, element order, `StageLabel` before `Pixels`, a real UUID,
+  relative forward-slash names, no `Plane`, no Z spacing for one plane, read back as TCZYX with every file at its
+  index, an incomplete time point left out), `tests/unit/test_tracker_registry.py`,
+  `tests/unit/test_synthetic_tracker.py`, `tests/unit/test_stack.py` (on `fake_microscope`),
+  `tests/test_timelapse_demo.py` (the files on `demo-sample`; the drift recovered with a fake clock; STOP and
+  resume; the light off; a dry run), `tests/test_sample_drift_demo.py`, the `ToolCase` in
+  `tests/test_tool_contracts_demo.py`.
+- **#990** `tests/unit/test_run_document.py` (marks, the names), `tests/unit/test_ui_marks.py`,
+  `tests/test_goto_point_demo.py`, `tests/unit/test_tool_state.py` (`marks`), `tests/unit/test_tool_page.py`
+  (the screen, a tap that marks, removes, drives), `tests/unit/test_plate_map.py` (the marks' layer), the
+  `ToolCase` of `goto-point`.
+- **#861** `tests/unit/test_recipe_plate_to_timelapse.py`, `tests/unit/test_recipe_choice.py`,
+  `tests/test_recipe_timelapse_demo.py` (the walk from Connect to the files, a STOP in the time-lapse and *Try
+  again*), `tests/test_tool_demo.py` (the choice, the marks screen in the walk).
+
+## 6. Failure modes
+
+FM-12 and FM-223 (an engaged autofocus switched off before the moves), FM-19 (a switch-off read back), FM-24
+(paths: names held to `NAME_PATTERN`, run-relative POSIX), FM-64 (the layer's refusals reach the runner),
+FM-83 (`ctx.wait_s`, never `time.sleep`), FM-85 (a readback read once), FM-88 (Z not moved back after the stack),
+FM-98 (an exception's text kept, never the exception), FM-115 (atomic writes), FM-128 (validators raise
+`ValueError`), FM-14 (the first ask names every turn), FM-145 (no file read in a tick), FM-151 and FM-169 (one
+page model; handlers read the state again), FM-197 (the schedule's tests on a fake clock, not on Windows'
+coarse one), FM-236 (a resume from the checkpoint the session reaches), FM-242 (each test value differs from its
+tolerance), FM-310 (nothing deferred outlives STOP).
+
+## 7. What this does not do
+
+- No turn to the scan objective, no offset between objectives (D4); no autofocus per position (#556, #559); no
+  worker or timeout for the tracker (#32); no detector of embryos (#864); no budget before START (#869); no
+  editing of a mark's position (remove and place again); no ROIs drawn by the operator (the synthetic tracker uses
+  the whole frame; LiLiTTool's ROIs are #32's); no needs of a stand declared by a recipe (#868).
+- No change of `PLATE_TO_NIS` or of its steps.
