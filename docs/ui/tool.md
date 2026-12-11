@@ -92,13 +92,23 @@ folder (the picture as the stage has it, +X to the right and +Y up, not faced li
 and **recorded in the run document** (`mosaics`: the file, where its pixels are on the plate, the
 fields placed and the ones missing), which the FOV tool and a notebook read. A **STOP** in the
 middle of the map's scan keeps the wells it had finished (recorded); the well it interrupted is
-scanned again after *Resume* and *Try again*, and the resumed scan's wells are whole. A service
-**restarted** after the map's scan reads the wells back from their files: the well is offered there
-too (its title says how many fields are missing, and does not outline them).
+scanned again after *Resume* and *Try again*, and the resumed scan's wells are whole. "Finished"
+is the scan's own word: a well the scan's checkpoint lists is written, whatever its count of
+placed fields, so a well whose last field failed keeps its picture (the failed field is a red box)
+and is not scanned again. A service **restarted** after the map's scan reads the wells back from
+their files: the well is offered there too (its title says how many fields are missing, and does
+not outline them). Only the wells of the **current scan** are offered: the records of another
+scan (a scan of the same token is the current one; a resumed scan keeps its token), or of a well
+the current plan no longer has, are not. A picture whose file was **locked** at that first read
+(an antivirus, a copy under way) is read again at the next tick, once and without waiting, and
+joins the others when it opens; the first read is one attempt too (the server's loop never waits
+on a file), and a picture of another size is refused from its header, not its pixels.
 
 Only the focus map's scan builds a picture: not a scan of the bench, or a dry run (which takes
 no frame). A picture that could not be written is a sentence at the end of the step's
-outcome; it never fails the step.
+outcome; it never fails the step. So is **a frame the well mosaic left out** (its pictures lack
+those fields, the frames themselves are saved: the sentence gives the count and the first reason)
+and a **mosaic that stopped receiving the scan's frames** part way (the log says why).
 
 ### Focusing by eye
 
@@ -298,7 +308,10 @@ profile and restarts the service, or works on the bench with *Open the bench*.
   the scan's thread under one lock and writes the PNGs and their records in `finish`;
   `picture_point`, `drawn_grey` and `missing_boxes` are the three helpers the view draws with
   (m5 §30.11 D37 to D49). `StandSession.mosaics()` serves the builder in hand, or one made of the
-  document's records. `ToolView` keeps `_right` (*frames*, *well* or *field*), the well chosen and
+  document's records of the current scan and plan, and asks it at each call to read again (one
+  attempt, no wait, no log) a picture that was locked (`WellMosaics.read_again`, #960);
+  `WellMosaics.mark_checkpointed` finishes the wells the scan's checkpoint lists before `finish`
+  writes them. `ToolView` keeps `_right` (*frames*, *well* or *field*), the well chosen and
   what it drew last, and draws the well again only when its count of placed fields changed (FM-145).
 - `/ui-check` photographs ten states of the tool: `tool-focus-enlarged`, `tool-going-scan` and
   `tool-well-mosaic` (the scan that `tool-going-scan`'s STOP interrupted, resumed and ended: the

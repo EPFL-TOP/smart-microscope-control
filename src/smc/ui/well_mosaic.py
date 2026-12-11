@@ -31,7 +31,7 @@ import logging
 import math
 import re
 import threading
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -221,7 +221,11 @@ class WellMosaics:
         self._current: str | None = None
         self._ended: Literal["running", "done", "stopped", "failed"] = "running"
         self._dropped = 0
-        self._seed_problems: list[str] = []
+        self._first_drop = ""
+        # By well: a record whose PNG could not be read is tried again (``read_again``) and
+        # takes its sentence away when it reads.
+        self._seed_problems: dict[str, str] = {}
+        self._unread: dict[str, WellMosaicRecord] = {}
 
     @classmethod
     def from_records(
@@ -230,10 +234,13 @@ class WellMosaics:
         """The mosaics a run document recorded, read back from their PNGs, with no plan and no frame to come (D48).
 
         What a service restarted after the map's scan shows: ``ended`` is ``done`` and nothing
-        is imaged. A record whose PNG cannot be read is left out and logged, never raised.
+        is imaged. A record whose PNG cannot be read is left out and logged, never raised. Only
+        the server's loop calls it, so each PNG is tried **once, with no wait** (a file that is
+        locked costs 0.224 s a try, measured, and 96 wells would freeze every tab for seconds):
+        the ones refused are read again, at each tick, by ``read_again``.
         """
         built = cls(run_dir, None)
-        built.seed(records)
+        built.seed(records, wait=False)
         built._ended = "done"
         return built
 
@@ -243,47 +250,96 @@ class WellMosaics:
         with self._lock:
             return self._dropped
 
-    def seed(self, records: Sequence[WellMosaicRecord]) -> None:
+    def seed(self, records: Sequence[WellMosaicRecord], *, wait: bool = True) -> None:
         """Take the wells a stopped run recorded as pictures from the start, their PNGs read back (D48).
 
         A resumed scan images the wells the checkpoint did not finish, so these are never put
         again; a frame that comes for one is dropped as a finished well's. A PNG that is
         missing, unreadable or not the size its record says leaves the well out, and one
         sentence of the next ``finish`` says so: the wells it did not seed are a gap the
-        operator should hear of.
+        operator should hear of. The record is kept (``unread``): a file an indexer or a copy
+        holds for a moment is read again by ``read_again``, and the well takes its sentence
+        away when it reads. ``wait`` is the patience of the scan's thread (a resume); the
+        server's loop passes ``False``.
         """
         for record in records:
             try:
-                grey = _read_png(self._run_dir, record)
+                grey = _read_png(self._run_dir, record, wait=wait)
             except Exception as exc:
                 # The text only: a kept exception keeps its traceback's frames (FM-98).
                 problem = (
                     f"the recorded mosaic of {record.well} could not be read back: "
                     f"{words_of(exc, self._run_dir)}"
                 )
-                self._seed_problems.append(problem)
+                with self._lock:
+                    self._seed_problems[record.well] = problem
+                    self._unread[record.well] = record
                 log.warning("%s", problem)
                 continue
-            state = _Well(
-                record.well,
-                Canvas(
-                    x_min_um=record.x_min_um,
-                    y_max_um=record.y_max_um,
-                    um_per_px=record.um_per_px,
-                    width_px=record.width_px,
-                    height_px=record.height_px,
-                ),
-                record.reduction,
-                record.matrix_um_per_px,
-                record.image_shape_px,
-                (*(f.name for f in record.fields), *record.missing),
-            )
-            state.grey = grey
-            state.complete = True
-            state.recorded = record
-            state.placed = {f.name: f for f in record.fields}
-            with self._lock:
-                self._states[record.well] = state
+            self._take(record, grey, keep_existing=False)
+
+    def unread(self) -> tuple[str, ...]:
+        """The wells whose recorded PNG could not be read back yet, in the records' order."""
+        with self._lock:
+            return tuple(self._unread)
+
+    def read_again(self) -> tuple[str, ...]:
+        """Read once more the recorded PNGs that were refused; the wells that read now (FM-24).
+
+        What a view's tick calls through ``StandSession.mosaics``: a PNG that antivirus, an
+        indexer or a copy in progress held at the restart's first read is a gap until the
+        document changes otherwise. One attempt each, **no wait** (``retry_on_permission_error``
+        sleeps 0.224 s on a file that stays locked, measured, and this runs on the server's
+        loop), and **no log line**: the first failure was said once (FM-178). A well that
+        reads joins ``wells()`` at the end and takes its sentence out of ``finish``'s; a well
+        that has a state by now (a frame opened it) is only dropped from the list.
+        """
+        with self._lock:
+            pending = tuple(self._unread.values())
+        got: list[str] = []
+        for record in pending:
+            try:
+                grey = _read_png(self._run_dir, record, wait=False)
+            except Exception:
+                # A record is data (FM-125): any failure leaves it for the next tick.
+                continue
+            if self._take(record, grey, keep_existing=True):
+                got.append(record.well)
+        return tuple(got)
+
+    def _take(
+        self,
+        record: WellMosaicRecord,
+        grey: npt.NDArray[np.uint8],
+        *,
+        keep_existing: bool,
+    ) -> bool:
+        """The recorded well as a finished picture; whether it was added (a state that already exists is kept when ``keep_existing``)."""
+        state = _Well(
+            record.well,
+            Canvas(
+                x_min_um=record.x_min_um,
+                y_max_um=record.y_max_um,
+                um_per_px=record.um_per_px,
+                width_px=record.width_px,
+                height_px=record.height_px,
+            ),
+            record.reduction,
+            record.matrix_um_per_px,
+            record.image_shape_px,
+            (*(f.name for f in record.fields), *record.missing),
+        )
+        state.grey = grey
+        state.complete = True
+        state.recorded = record
+        state.placed = {f.name: f for f in record.fields}
+        with self._lock:
+            self._unread.pop(record.well, None)
+            self._seed_problems.pop(record.well, None)
+            if keep_existing and record.well in self._states:
+                return False
+            self._states[record.well] = state
+            return True
 
     def put(self, shown: ShownFrame) -> None:
         """Reduce a frame and place it at its readback in its well's canvas; the ``on_frame`` listener, on the scan's thread (D37).
@@ -437,22 +493,44 @@ class WellMosaics:
                 return field
         return None
 
+    def mark_checkpointed(self, wells: Iterable[str]) -> None:
+        """Take the wells the scan's checkpoint lists as finished, whatever their placed count (D42, D48).
+
+        The scan saves its checkpoint at the end of each well, **failed fields included**, and
+        a resume never scans a listed well again: a well whose last field failed is whole for
+        the scan and has fewer fields than planned for this builder, and a STOP or a failure
+        before the next well's first frame would leave it a float canvas that ``finish`` does
+        not write, its picture and its record lost for good. Called after the scan returned,
+        before ``finish``, with the wells of the document's checkpoint (the session reads it).
+        A name with no state is ignored: a well none of whose fields arrived has nothing to
+        draw. Does nothing once the run has ended.
+        """
+        named = set(wells)
+        with self._lock:
+            if self._ended != "running":
+                return
+            for name, state in self._states.items():
+                if name in named:
+                    state.finish(complete=True)
+
     def finish(
         self, ended: Literal["done", "stopped", "failed"], doc_path: Path
     ) -> tuple[str, ...]:
-        """End the run, then write the wells' PNGs and their records; the sentences of what could not be written (D42).
+        """End the run, then write the wells' PNGs and their records; the sentences of what could not be written or drawn (D42).
 
         The state is final before anything is written, so a view finds the run ended at its next
         tick and the writes are not waited for (D46). A run that ended ``done`` writes every
         well that received a frame; one stopped or failed writes the finished wells only, the
         interrupted one being scanned again by the resume (the interrupted well is kept as a
         picture for a view, and not written). A well whose every planned field is on it counts
-        as finished even when no frame of another well followed: the scan saves its checkpoint
-        at the end of each well, so a STOP between two wells leaves this one done, and the
-        resume would not scan it again. A well already recorded (seeded) is not written
-        again. Each failure is one sentence of the system's words, scrubbed of the run folder
-        (FM-50), and the others are still written: nothing here raises, and nothing fails the
-        step (a note about a scan's end never costs it its outcome).
+        as finished even when no frame of another well followed (the scan's checkpoint says so
+        too: ``mark_checkpointed`` is what finishes a well that lacks a field). A well already
+        recorded (seeded) is not written again. Each failure is one sentence of the system's
+        words, scrubbed of the run folder (FM-50), and the others are still written: nothing
+        here raises, and nothing fails the step (a note about a scan's end never costs it its
+        outcome). The frames ``put`` dropped are one more sentence, with their count and the
+        first reason: with every frame dropped no well opens, and the operator would otherwise
+        find no picture and no word.
         """
         with self._lock:
             if self._ended != "running":
@@ -469,7 +547,15 @@ class WellMosaics:
                 for state in self._states.values()
                 if state.complete and state.recorded is None
             ]
-            said = list(self._seed_problems)
+            said = list(self._seed_problems.values())
+            dropped, first_drop = self._dropped, self._first_drop
+        if dropped:
+            frames = "1 frame" if dropped == 1 else f"{dropped} frames"
+            said.append(
+                f"the well mosaic left out {frames} of the scan (the first: "
+                f"{first_drop}); its pictures lack those fields, the frames themselves "
+                "are saved"
+            )
         for state in to_write:
             sentence = self._write(state, doc_path)
             if sentence is not None:
@@ -519,6 +605,7 @@ class WellMosaics:
         """Count a dropped frame, and say the first one: nothing per frame is logged (FM-62, FM-178)."""
         self._dropped += 1
         if self._dropped == 1:
+            self._first_drop = " ".join(reason.split())
             log.warning(
                 "the well mosaic dropped a frame (%s); the others of this run are "
                 "counted, not logged",
@@ -674,20 +761,30 @@ def _png_bytes(grey: npt.NDArray[np.uint8]) -> bytes:
     return buffer.getvalue()
 
 
-def _read_png(run_dir: Path, record: WellMosaicRecord) -> npt.NDArray[np.uint8]:
-    """A recorded well's PNG as its picture, read-only; a file that is not the record's size is refused (FM-24, FM-125)."""
+def _read_png(
+    run_dir: Path, record: WellMosaicRecord, *, wait: bool = True
+) -> npt.NDArray[np.uint8]:
+    """A recorded well's PNG as its picture, read-only; a file that is not the record's size is refused (FM-24, FM-125).
+
+    ``wait`` is the scan's own patience with a file that is held for a moment (five tries,
+    0.05 s apart); a read that the server's loop makes, or that a tick repeats
+    (``read_again``), makes one attempt. The size is read from the header and compared before
+    the pixels are decoded: a PNG of another canvas costs 0.1 ms, not its decode (about 10 ms
+    at 2000 x 2000), on every tick it is tried again.
+    """
     path = resolve_in_run(run_dir, record.file)
 
     def read() -> npt.NDArray[np.uint8]:
         with Image.open(path) as opened:
+            width, height = opened.size
+            if (height, width) != (record.height_px, record.width_px):
+                raise ValueError(
+                    f"it is {width} x {height} pixels and the record says "
+                    f"{record.width_px} x {record.height_px}"
+                )
             return np.array(opened.convert("L"), dtype=np.uint8)
 
-    grey = retry_on_permission_error(read)
-    if grey.shape != (record.height_px, record.width_px):
-        raise ValueError(
-            f"it is {grey.shape[1]} x {grey.shape[0]} pixels and the record says "
-            f"{record.width_px} x {record.height_px}"
-        )
+    grey = retry_on_permission_error(read) if wait else read()
     grey.flags.writeable = False
     return grey
 

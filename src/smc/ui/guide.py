@@ -121,6 +121,7 @@ __all__ = [
     "MEASURE_AFTER_THE_SCAN",
     "MEASURE_NOT_IN_A_DRY_RUN",
     "MEASURE_THE_TIME",
+    "MOSAIC_LISTENER_DROPPED",
     "MOSAIC_NO_PLAN",
     "NOTHING_LEFT",
     "NOT_CONNECTED",
@@ -544,6 +545,12 @@ MAP_NOT_COPIED = (
 #: be read at the click (m5 §30.11 D37): a document changed between the check and the scan, never
 #: a refusal of the scan.
 MOSAIC_NO_PLAN = "the well's mosaic is not drawn: the scan plan could not be read"
+#: The runner's guard dropped the mosaic's listener part way (a bug of the builder's own, in the
+#: log): the wells it was drawing are half fed and recorded with the fields they lack (#960).
+MOSAIC_LISTENER_DROPPED = (
+    "the well mosaic stopped receiving the scan's frames part way (the log says why): "
+    "its pictures lack the fields taken after that, the frames themselves are saved"
+)
 SCAN_MAP_RESUME_NOTE = (
     "Continue the scan keeps the focus this scan started with: focusing again now "
     "changes nothing. Start again takes the focus as it is now."
