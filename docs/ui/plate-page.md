@@ -40,7 +40,11 @@ serving the plate page on http://localhost:5006/bench and the operator's tool on
 
 This page is the **bench**, at `/bench`; the operator's tool, one button for the recipe from
 the plate to the NIS list, is at `/` ([the operator's tool](tool.md)). Both are views of the
-same page: one plate, one selection, one run document. Open the address **as printed**
+same page: one plate, one selection, one run document. The bench's own *Run document* line shows
+the folder in use, as of its last read of the run document (*Refresh* reads it again): when the
+operator chooses another folder for the plate on the tool's plate screen, or starts a new plate
+there, the line is that plate's `run.json` (*Where the plate's files go* in
+[the tool](tool.md)); the bench has no control that picks the folder. Open the address **as printed**
 (`localhost`, not `127.0.0.1`: the page's websocket accepts the origin it was served from). The page listens on `localhost` only and
 has no login: whoever reaches the port can move the stage, so it is not offered on
 the network. To use it from another desk, use the PC's remote desktop (RDP). An SSH

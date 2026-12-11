@@ -50,6 +50,7 @@ from smc.ui.plate_page import NO_LABEL
 from smc.ui.tool_page import (
     CONDENSER_ROW_PX,
     CONDENSER_SELECT_NAME,
+    FILES_LINE_PX,
     LEFT_ABOVE_MAPS_PX,
     ToolView,
 )
@@ -357,8 +358,9 @@ def test_the_row_is_built_as_the_design_says(page: PlatePage) -> None:
     # The row is part of what the focus screen's left column holds above the maps (the
     # 245 px of the lead, the button, the hint, the note and the button under the maps):
     # a constant that leaves it out still passes the window's upper bound in
-    # `test_tool_page.py`, so the maps would be given the 85 px the row takes (#745).
-    assert LEFT_ABOVE_MAPS_PX == 245 + CONDENSER_ROW_PX
+    # `test_tool_page.py`, so the maps would be given the 85 px the row takes (#745). The
+    # Files line (#950) is one more line above them, which `ui-check` measured at 16 px.
+    assert LEFT_ABOVE_MAPS_PX == 245 + CONDENSER_ROW_PX + FILES_LINE_PX
 
 
 def test_an_empty_position_is_offered_as_no_label_and_sent_as_it_is(

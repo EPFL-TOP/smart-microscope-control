@@ -1670,10 +1670,12 @@ def test_the_focus_and_going_screens_are_two_halves_and_the_others_one_column(
     assert row.objects == [view.left, view.right]
     assert view.left.sizing_mode == view.right.sizing_mode == "stretch_width"
     # The lead, the button and the note are the left column's first rows on every screen, the
-    # condenser's row and its line between the focus line and the note (m5 §31 D6).
-    assert view.left.objects[:6] == [
+    # condenser's row and its line between the focus line and the note (m5 §31 D6), and the
+    # plate's folder line right under the button (m5 §33 D3).
+    assert view.left.objects[:7] == [
         view.lead,
         view.button,
+        view.files_line,
         view.focus_line,
         view.condenser_row,
         view.condenser_line,
@@ -2339,8 +2341,9 @@ def test_every_handler_the_tool_registers_is_guarded(page: PlatePage) -> None:
     # STOP, the image's STOP, Resume, the one button, Start a new plate, Live, End Live, the
     # four Z steps, Lock, Set condenser, Clear, the plate list, Whole plate, the large map's
     # tap, and the well's: the two views, the well list, Back to the well and the click on the
-    # picture. A handler lost from the walk (a container, a screen) goes under it.
-    assert len(ours) == 21
+    # picture, then the plate's folder (m5 §33): *Use this folder* and the typed text's watcher.
+    # A handler lost from the walk (a container, a screen) goes under it.
+    assert len(ours) == 23
     assert [
         getattr(fn, "__qualname__", repr(fn))
         for fn in ours

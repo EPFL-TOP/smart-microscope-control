@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import pytest
@@ -25,6 +26,8 @@ from smc.ui.tool import (
     LABEL_PLATE_ON,
     LABEL_TRY_AGAIN,
     ToolState,
+    folder_is_open,
+    short_folder,
     tool_state,
 )
 
@@ -438,6 +441,68 @@ def test_the_texts_that_name_the_next_click_name_the_ended_screens_button() -> N
     # two constants: this keeps them one (m5 §30 D7).
     assert f"press {LABEL_TRY_AGAIN} " in MAP_AGAIN
     assert TRY_AGAIN == LABEL_TRY_AGAIN
+
+
+def test_the_folder_is_open_until_the_plate_question_is_answered() -> None:
+    # m5 §33 D3: the folder of the plate can be changed while the recipe's next step is one of
+    # the plate screen's, and only then.
+    assert folder_is_open(PLATE_TO_NIS, None)  # a document with no stamp
+    assert folder_is_open(PLATE_TO_NIS, Stamps().timeline())
+    stand_failed = (
+        Stamps()
+        .add("started", "stand")
+        .add("ended", "stand", how="failed", text="why")
+        .timeline()
+    )
+    assert folder_is_open(
+        PLATE_TO_NIS, stand_failed
+    )  # an ended stand step is the plate screen
+    stand_done = Stamps().done("stand").timeline()
+    assert folder_is_open(PLATE_TO_NIS, stand_done)
+    posted = asking("plate-on", "plate-on")
+    assert folder_is_open(PLATE_TO_NIS, posted)  # the question is posted, not answered
+    answered = Stamps().done("stand", "plate-on").timeline()
+    assert not folder_is_open(PLATE_TO_NIS, answered)  # its answer is the next stamp
+    later = asking("focus-map", "focus-map", ("goto-well", None))
+    assert not folder_is_open(PLATE_TO_NIS, later)
+    finished = Stamps().done(*KEYS).timeline()
+    assert not folder_is_open(PLATE_TO_NIS, finished)
+
+
+@pytest.mark.parametrize(
+    ("path", "flavour", "expected"),
+    [
+        (
+            "C:/smc/runs/plate-2026-12-11-2",
+            PureWindowsPath,
+            "...\\runs\\plate-2026-12-11-2",
+        ),
+        (
+            "/srv/smc/runs/plate-2026-12-11-2",
+            PurePosixPath,
+            ".../runs/plate-2026-12-11-2",
+        ),
+        ("//server/share/lab/data/plate-1", PureWindowsPath, "...\\data\\plate-1"),
+        ("C:/runs/plate-1", PureWindowsPath, "C:\\runs\\plate-1"),
+        ("/runs/plate-1", PurePosixPath, "/runs/plate-1"),
+        ("C:/plate-1", PureWindowsPath, "C:\\plate-1"),
+        ("/", PurePosixPath, "/"),
+    ],
+)
+def test_a_folder_is_shortened_to_its_last_two_components_on_either_flavour(
+    path: str, flavour: type[PurePath], expected: str
+) -> None:
+    # The separator is the folder's own, so that a Windows value is tested on any platform;
+    # ``...`` is ASCII (the line is drawn on a PC whose console may not be UTF-8).
+    assert short_folder(flavour(path)) == expected
+    assert short_folder(flavour(path)).isascii()
+
+
+def test_a_folder_is_shortened_to_the_parts_asked_for() -> None:
+    folder = PurePosixPath("/a/b/c/d")
+    assert short_folder(folder, parts=1) == ".../d"
+    assert short_folder(folder, parts=3) == ".../b/c/d"
+    assert short_folder(folder, parts=4) == "/a/b/c/d"
 
 
 def test_the_tool_state_imports_without_panel() -> None:

@@ -158,6 +158,49 @@ def test_next_run_doc_skips_a_file_named_like_the_folder(tmp_path: Path) -> None
     )
 
 
+def test_the_operators_plates_folder_is_the_runs_folder_whatever_the_current_document_is_called(
+    tmp_path: Path,
+) -> None:
+    # #950 D4: the operator typed a folder for one plate; the next plate goes beside it, in its
+    # parent, and never inside it, whatever the folder is called (a lab's "run-A" is not a
+    # ``plate-<date>-<n>`` folder, which today's rule would take as a runs folder).
+    plates = tmp_path / "plates"
+    (plates / "run-A").mkdir(parents=True)
+    current = plates / "run-A" / "run.json"
+    assert next_run_doc(current, DAY, plates_folder=plates) == (
+        plates / "plate-2026-12-09-1" / "run.json"
+    )
+    # Without it, today's rule nests the next plate in the odd folder: the difference is the point.
+    assert (
+        next_run_doc(current, DAY)
+        == plates / "run-A" / "plate-2026-12-09-1" / "run.json"
+    )
+    # A plate folder of the day in the operator's folder is skipped by number.
+    (plates / "plate-2026-12-09-1").mkdir()
+    assert next_run_doc(current, DAY, plates_folder=plates) == (
+        plates / "plate-2026-12-09-2" / "run.json"
+    )
+
+
+def test_no_plates_folder_is_todays_rule_and_the_oserror_sentence_is_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    assert next_run_doc(runs / "run.json", DAY, plates_folder=None) == (
+        next_run_doc(runs / "run.json", DAY)
+    )
+
+    def exists(self: Path, *args: object, **kwargs: object) -> bool:
+        raise PermissionError(13, "Access is denied", str(self))
+
+    monkeypatch.setattr(Path, "exists", exists)
+    with pytest.raises(RuntimeError, match="could not look into the folder") as error:
+        next_run_doc(runs / "run.json", DAY, plates_folder=tmp_path / "elsewhere")
+    assert str(tmp_path / "elsewhere") in str(error.value)
+    assert "Access is denied" in str(error.value)
+
+
 def test_next_run_doc_of_a_relative_path_is_absolute_and_makes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
