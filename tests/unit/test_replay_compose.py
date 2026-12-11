@@ -12,7 +12,6 @@ the wrong place shows.
 from __future__ import annotations
 
 import functools
-import math
 from typing import Any
 
 import numpy as np
@@ -20,7 +19,8 @@ import numpy.typing as npt
 import pytest
 
 from smc.plugins.camera_calibration.algorithm import Shift, fit
-from smc.plugins.geometry import Matrix2, pixel_of_stage, stage_of_pixel
+from smc.plugins.geometry import Matrix2, pixel_of_stage
+from smc.testing.fixtures import SURVEY_B4_UM, render_survey_frame
 from smc.testing.replay_stand import (
     ReplayFrame,
     ReplayGap,
@@ -358,55 +358,14 @@ def test_survey_matrix_is_read_back_by_camera_calibrations_fit(
     assert fitted.mirrored is mirrored
 
 
-def scene(x_um: float, y_um: float) -> float:
-    """A smooth plate with one landmark that is neither symmetric nor round, in grey levels.
-
-    The background varies slowly (about 25 grey levels per µm at most), so that placing a
-    frame to the nearest whole pixel costs little; the landmark is a long blob with a
-    smaller one to its lower right, so that a mirror, a turn or a transposition of the
-    camera puts it somewhere else.
-    """
-    background = 20000.0 + 2500.0 * math.sin(x_um / 95.0 + 0.3) * math.cos(
-        y_um / 80.0 - 0.2
-    )
-    main = 3000.0 * math.exp(
-        -(((x_um - LANDMARK[0]) / 45.0) ** 2 + ((y_um - LANDMARK[1]) / 28.0) ** 2)
-    )
-    satellite = 2000.0 * math.exp(
-        -(
-            ((x_um - LANDMARK[0] - 50.0) / 22.0) ** 2
-            + ((y_um - LANDMARK[1] + 30.0) / 22.0) ** 2
-        )
-    )
-    return background + main + satellite
-
-
-#: Where the grid of the scene test is: B4 of a plate far from the stage origin, not (0, 0).
-GRID_CENTRE = (-7080.0, 3336.0)
-LANDMARK = (GRID_CENTRE[0] + 31.0, GRID_CENTRE[1] + 22.0)
-
-
-def render(matrix: Matrix2, x_um: float, y_um: float) -> npt.NDArray[np.uint16]:
-    """The scene as a camera of ``matrix`` at ``(x_um, y_um)`` images it, pixel by pixel, through ``stage_of_pixel``."""
-    height, width = 30, 44
-    frame = np.zeros((height, width), dtype=np.uint16)
-    for row in range(height):
-        for col in range(width):
-            x, y = stage_of_pixel(
-                x_um, y_um, col, row, matrix=matrix, image_shape_px=(height, width)
-            )
-            frame[row, col] = round(scene(x, y))
-    return frame
-
-
 def recorded_grid(typed: Matrix2, truth: Matrix2) -> ReplayObjective:
     """16 frames, 60 µm apart, imaged by a camera of ``truth`` and replayed as a camera of ``typed``."""
     frames = []
     for i in range(4):
         for j in range(4):
-            x_um = GRID_CENTRE[0] - 90.0 + 60.0 * i
-            y_um = GRID_CENTRE[1] - 90.0 + 60.0 * j
-            image = render(truth, x_um, y_um)
+            x_um = SURVEY_B4_UM[0] - 90.0 + 60.0 * i
+            y_um = SURVEY_B4_UM[1] - 90.0 + 60.0 * j
+            image = render_survey_frame(truth, x_um, y_um)
             frames.append(
                 ReplayFrame(
                     "s", "B4", x_um, y_um, None, functools.partial(np.copy, image)
@@ -427,7 +386,7 @@ def test_a_mirrored_turned_survey_composes_the_scene_where_it_was() -> None:
         base, x_um, y_um, match_um=1.0, read=lambda frame: frame.image()
     )
 
-    wanted = render(truth, x_um, y_um)
+    wanted = render_survey_frame(truth, x_um, y_um)
     off = np.abs(composed.astype(np.int64) - wanted.astype(np.int64))
     assert nearest is near
     # Whole-pixel placement and the nearest frame's own sampling: within 150 grey levels
