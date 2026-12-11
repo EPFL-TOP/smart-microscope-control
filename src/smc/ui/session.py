@@ -115,7 +115,9 @@ from smc.plugins.slots import (
     Cell,
     FocusMapUse,
     PlateResult,
+    ScanFrame,
     ScanPlanResult,
+    ScanResult,
     WellGeometry,
 )
 from smc.plugins.slots.plate import (
@@ -146,6 +148,8 @@ from smc.recipes import (
 from smc.recipes.plate_to_nis import wells_left_out
 from smc.recipes.register_objective import NOTHING_KEPT as REGISTER_NOTHING_KEPT
 from smc.run import (
+    Mark,
+    MosaicField,
     RecipeEvent,
     RecipeTimeline,
     RunDocument,
@@ -154,6 +158,7 @@ from smc.run import (
     StageStatus,
     WellMosaicRecord,
     append_recipe_event,
+    write_marks,
 )
 from smc.run.document import RecipeEventKind
 from smc.run.files import (
@@ -201,8 +206,9 @@ from smc.ui.guide import (
     turret_position,
     usual_orientation,
 )
+from smc.ui.marks import NO_FRAME_HERE, new_mark
 from smc.ui.plate_folder import FrameBasis
-from smc.ui.well_mosaic import WellMosaics
+from smc.ui.well_mosaic import WellMosaics, field_of
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -1224,6 +1230,21 @@ def _records_of_the_current_scan(doc: RunDocument) -> tuple[WellMosaicRecord, ..
     )
 
 
+def _map_frames(doc: RunDocument) -> tuple[ScanFrame, ...]:
+    """The frames of the document's ``scan`` record, the map's, whose Z a mark takes (timelapse D24).
+
+    A record that is missing, has no result or does not validate gives none, never an
+    exception (FM-125): a mark is then placed nowhere, and the line says why.
+    """
+    record = doc.stages.get("scan")
+    if record is None or record.result is None:
+        return ()
+    try:
+        return ScanResult.model_validate(record.result).frames
+    except ValidationError:
+        return ()
+
+
 def _holds_a_locked_frame(record: StageRecord) -> bool:
     """Whether the ``scan`` record's result holds a frame whose ``focus`` is the word ``locked`` and that took no focus step of its own: the only frame that names the plate's bottom (m5 §25 D1, FM-154).
 
@@ -1815,6 +1836,9 @@ class StandSession:
         # kept with what they were read from so that a tick finds them again for a ``stat``.
         self._mosaics: WellMosaics | None = None
         self._restored: _Restored | None = None
+        # The run document's marks as last read (timelapse D26), under ``_lock``: its path, the
+        # file's ``(mtime_ns, size)`` then, and the marks, so that a tick pays one ``stat``.
+        self._marks_read: tuple[Path, tuple[int, int], tuple[Mark, ...]] | None = None
         # Where the recipe stands (m5 §28.3), under ``_lock``: replaced whole by the recipe's
         # worker at each event and kept after its activity, ``None`` before the first click.
         self._recipe_line: RecipeLine | None = None
@@ -5749,6 +5773,152 @@ class StandSession:
             if self._mosaics is None and self._run_doc == path:
                 self._restored = _Restored(path, stamp, key, builder)
         return builder
+
+    def marks(self) -> tuple[Mark, ...]:
+        """The run document's marks, in the order they were placed (timelapse §3.3, D26).
+
+        Called at every tick of a view that draws them, so it costs one ``stat`` while the file
+        did not change (FM-145), as ``mosaics`` does: the marks are read again when its
+        ``(mtime, size)`` changed. A document that cannot be read keeps the marks read last
+        (the view's problems say why); a document that does not exist yet has none.
+        """
+        with self._lock:
+            path = self._run_doc
+            cached = self._marks_read
+        if cached is not None and cached[0] != path:
+            cached = None
+        try:
+            status = path.stat()
+        except OSError:
+            return ()
+        stamp = (status.st_mtime_ns, status.st_size)
+        if cached is not None and cached[1] == stamp:
+            return cached[2]
+        # The stat first: the read is then at least as new as the stamp it is kept under.
+        doc, unreadable = self.document()
+        if unreadable is not None:
+            return () if cached is None else cached[2]
+        with self._lock:
+            if self._run_doc == path:
+                self._marks_read = (path, stamp, doc.marks)
+        return doc.marks
+
+    def place_mark(self, well: str, x_um: float, y_um: float) -> str:
+        """Mark the object at the stage point of ``well``'s mosaic; the line: what was marked, or why not (timelapse D23, D24, D26).
+
+        The mark lies on the field of the well's mosaic under the point and takes the Z the map's
+        scan read with that field's frame: off every field, or on a frame with no Z, nothing is
+        marked (``NO_FRAME_HERE``). Refused while an activity other than ``live`` goes, whose
+        plugin writes the document then (``_write_marks``).
+        """
+
+        def change(doc: RunDocument) -> tuple[tuple[Mark, ...], str] | str:
+            field = self._field_under(doc, well, x_um, y_um)
+            mark = new_mark(
+                well,
+                x_um,
+                y_um,
+                field=field,
+                frames=_map_frames(doc),
+                given=doc.marks_given,
+            )
+            if mark is None:
+                return NO_FRAME_HERE
+            return (
+                (*doc.marks, mark),
+                f"{mark.name} marked at ({mark.x_um:.0f}, {mark.y_um:.0f}) µm, "
+                f"Z {mark.z_um:.1f} µm",
+            )
+
+        return self._write_marks(change)
+
+    def remove_mark(self, name: str) -> str:
+        """Remove the mark ``name``; the line: what was removed, or why not (timelapse D3, D26).
+
+        Its number stays given (``RunDocument.marks_given``): the name is never given again in
+        this run. Refused as ``place_mark`` is.
+        """
+
+        def change(doc: RunDocument) -> tuple[tuple[Mark, ...], str] | str:
+            kept = tuple(m for m in doc.marks if m.name != name)
+            if len(kept) == len(doc.marks):
+                return f"{name} is not a mark of this plate"
+            return kept, f"{name} removed"
+
+        return self._write_marks(change)
+
+    def goto_point(self, x_um: float, y_um: float, z_um: float | None) -> None:
+        """Drive the stage to the point and its Z with ``goto-point``, an activity like *Go to* (timelapse D25).
+
+        A run with the strings ``smc run`` takes, so the record, the refusals and STOP are a
+        run's: a STOP pressed after the click ends it before its move (FM-310). ``repr`` keeps
+        each number as the mark holds it.
+
+        Raises:
+            RuntimeError: As ``run``: an activity goes (``<name> is running``, Live included),
+                or the page is closed.
+        """
+        pairs = [f"x_um={x_um!r}", f"y_um={y_um!r}"]
+        if z_um is not None:
+            pairs.append(f"z_um={z_um!r}")
+        self.run("goto-point", pairs)
+
+    def _write_marks(
+        self, change: Callable[[RunDocument], tuple[tuple[Mark, ...], str] | str]
+    ) -> str:
+        """Apply ``change`` to the run document's marks, read fresh, and write them; the line (D26, FM-115, FM-169).
+
+        One writer: ``_lock`` is held from the check that no activity but ``live`` goes to the
+        end of the write, so that no plugin starts between the two and writes its record from a
+        document read before the marks (``write_stage`` reads fresh, but two writers that both
+        read before either writes lose one). The write is one small file; ``stop()`` never
+        takes ``_lock`` (FM-70). ``change`` returns the new marks and the line, or the line of a
+        refusal, which writes nothing.
+        """
+        with self._lock:
+            current = self._current_run
+            if current is not None and current[1] is not self._live_event:
+                return f"{current[0]} is running: mark when it ends"
+            path = self._run_doc
+            doc, unreadable = self.document()
+            if unreadable is not None:
+                return f"the marks were not changed: run document: {unreadable}"
+            changed = change(doc)
+            if isinstance(changed, str):
+                return changed
+            marks, line = changed
+            try:
+                written = write_marks(path, marks)
+            except RunDocumentError as exc:
+                # The text, never the error (FM-98).
+                return f"the marks were not changed: {' '.join(exc.reason.split())}"
+            try:
+                status = path.stat()
+            except OSError:
+                self._marks_read = None
+            else:
+                self._marks_read = (
+                    path,
+                    (status.st_mtime_ns, status.st_size),
+                    written.marks,
+                )
+        log.info("%s", line)
+        return line
+
+    def _field_under(
+        self, doc: RunDocument, well: str, x_um: float, y_um: float
+    ) -> MosaicField | None:
+        """The field of ``well``'s mosaic under the stage point: the document's record's, else the builder's in hand (D24); the caller holds ``_lock``.
+
+        The record is the one the tool draws after the map's scan (``_records_of_the_current_scan``),
+        and ``field_of`` keeps ``field_at``'s rule, so a mark lies on the same field whichever of
+        the two it was placed with. ``field_at`` takes the builder's own lock, never ``_lock``.
+        """
+        for record in _records_of_the_current_scan(doc):
+            if record.well == well:
+                return field_of(record, x_um, y_um)
+        builder = self._mosaics
+        return None if builder is None else builder.field_at(well, x_um, y_um)
 
     def _counted_scan_end(self, outcome: str, event: threading.Event) -> RecipeEnd:
         """How a counting scan ended, from its records: its body returns a line, and ran ``cells`` itself (FM-236)."""

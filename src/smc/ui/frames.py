@@ -19,9 +19,11 @@ import numpy.typing as npt
 __all__ = [
     "MAX_MEAN_FRAMES",
     "SMOOTHING_FRAMES",
+    "SPOT_RADIUS_PX",
     "Box",
     "Frame",
     "FrameMean",
+    "Spot",
     "display_image",
 ]
 
@@ -91,6 +93,27 @@ class Box:
     col0: float
     row1: float
     col1: float
+    colour: str
+    text: str = ""
+
+
+#: A spot's circle, in screen pixels whatever the zoom: the operator's tool takes a click within
+#: it for a click on the mark it draws (timelapse D27, ``smc.ui.marks.MARK_RADIUS_PX``).
+SPOT_RADIUS_PX = 12
+
+
+@dataclass(frozen=True, slots=True)
+class Spot:
+    """A point over a frame, in the frame's own pixels, drawn as a circle of a fixed size on the screen (timelapse D27).
+
+    A mark on a well's mosaic: its circle stays the size a click reaches whatever the zoom,
+    so the operator sees where a click removes it. ``(row, col)`` is a point, not a pixel's
+    corner (pixel ``(r, c)`` covers ``[c, c + 1) x [r, r + 1)``); a point that is not finite
+    is not drawn. ``text`` is drawn beside it as canvas text, never as markup (FM-139).
+    """
+
+    row: float
+    col: float
     colour: str
     text: str = ""
 

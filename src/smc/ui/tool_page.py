@@ -63,12 +63,12 @@ from pydantic import ValidationError
 
 from smc.plugins.geometry import Matrix2
 from smc.plugins.slots import NisExportResult
-from smc.recipes import PLATE_TO_NIS, timeline_summary
+from smc.recipes import timeline_summary
 from smc.recipes.plate_to_nis import done_notes
-from smc.run import RunDocument, StageStatus
+from smc.run import Mark, RunDocument, StageStatus
 from smc.run.document import RecipeEvent, RecipeTimeline
 from smc.ui.controller import PageStatus, PlatePage, PlateView, RecipeLine
-from smc.ui.frames import Frame
+from smc.ui.frames import Frame, Spot
 from smc.ui.guide import (
     CONDENSER_TITLE,
     SCAN_HALTED,
@@ -80,6 +80,7 @@ from smc.ui.guide import (
     well_under,
 )
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX, ImageView
+from smc.ui.marks import MARK_RADIUS_PX, mark_near
 from smc.ui.plate_drawing import MapField, MapFlips
 from smc.ui.plate_folder import (
     FOLDER_SAME,
@@ -107,6 +108,7 @@ from smc.ui.tool import (
     ENDING_LIVE,
     LABEL_BEGIN,
     LABEL_CONNECT,
+    LABEL_END_LIVE,
     LABEL_NEW_PLATE,
     LABEL_PLATE_ON,
     LIVE_ACTIVITY,
@@ -121,6 +123,7 @@ from smc.ui.well_mosaic import (
     WellMosaics,
     WellPicture,
     drawn_grey,
+    drawn_point,
     missing_boxes,
     picture_point,
     read_field,
@@ -129,6 +132,9 @@ from smc.ui.well_mosaic import (
 
 __all__ = [
     "BENCH_URL",
+    "DRIVE_LABEL",
+    "DRIVE_ON",
+    "MARKS_HINT",
     "MOSAIC_TITLE",
     "RIGHT_VIEWS",
     "ToolView",
@@ -276,6 +282,19 @@ MOSAIC_FIELD_TITLE = (
     "{name} at full resolution: {width} x {height} {dtype}; Back to the well returns"
 )
 MOSAIC_NO_FIELD = "no field under the click"
+
+#: The marks screen (timelapse D27): the hint under the button, the Drive toggle, what a tap
+#: off every mark says while Drive is armed, the list of the shown well's marks, and the
+#: colour of a mark's circle on the mosaic (light on the mosaic's greys).
+MARKS_HINT = (
+    "Click each object to follow on the well's mosaic: a click on a mark removes it."
+)
+DRIVE_LABEL = "Drive (a click on a mark moves the stage there)"
+DRIVE_ON = "Drive is on: click a mark to go to it"
+MARKS_LIST = "{well}: {names}"
+MARKS_NONE = "{well}: no mark yet"
+GOING_TO_MARK = "Going to {name}"
+MARK_SPOT_COLOUR = "#00c8ff"
 
 #: A line wraps at the window's width, with an unbroken path folded too (the bench's rule).
 _WRAP_STYLES = {"white-space": "pre-wrap", "overflow-wrap": "anywhere"}
@@ -522,6 +541,9 @@ class ToolView:
         self._mosaic_error = ""
         self._syncing_right = False
         self._syncing_well = False
+        #: The marks drawn on the well's picture: the picture is drawn again when they change
+        #: (timelapse D27), as when its count of placed fields does.
+        self._spots_drawn: tuple[Spot, ...] = ()
 
         self.strip = TextPane("", styles=_WRAP_STYLES, stylesheets=[_WRAP_SHEET])
         self.strip.sizing_mode = "stretch_width"
@@ -568,6 +590,18 @@ class ToolView:
         )
         self.condenser_line = _prose()
         self.condenser_line.visible = False
+        # The marks screen's rows (timelapse D27): Drive, per tab (FM-151) and disarmed after
+        # each drive; the shown well's marks; the last click's outcome.
+        self.drive_toggle = pn.widgets.Toggle(label=DRIVE_LABEL, value=False)
+        self.marks_line = _prose()
+        self.mark_note = _prose()
+        self.marks_screen = pn.Column(
+            self.drive_toggle,
+            self.marks_line,
+            self.mark_note,
+            sizing_mode="stretch_width",
+            visible=False,
+        )
 
         # The page's plate is a placeholder until something names it: the list says so, and
         # choosing the plate it already shows is a change from the placeholder entry.
@@ -670,7 +704,7 @@ class ToolView:
             css_classes=[MOSAIC_BACK_NAME],
         )
         self.live_button = pn.widgets.Button(label="Live")
-        self.end_live_button = pn.widgets.Button(label="End Live")
+        self.end_live_button = pn.widgets.Button(label=LABEL_END_LIVE)
         self.z_buttons = {
             step: pn.widgets.Button(label=f"Z {step:+d}") for step in JOG_STEPS_UM
         }
@@ -818,6 +852,9 @@ class ToolView:
             self.plate_screen,
             self.ended_screen,
             self.done_screen,
+            # Above the maps, which stay last (D24): Drive and the list stay in the stand's
+            # 620 px window, where the maps take what is left under them.
+            self.marks_screen,
             self.maps,
             sizing_mode="stretch_width",
         )
@@ -911,13 +948,14 @@ class ToolView:
     ) -> ToolState:
         """The state the status and the timeline make, with the two facts only the view holds: whether this process ran the recipe and whether the profile names it (D30, D32)."""
         return tool_state(
-            PLATE_TO_NIS,
+            self.page.recipe(),
             timeline,
             connected=status.connected,
             dry_run=status.dry_run,
             running=status.running,
             recipe_pressed=status.recipe is not None,
             recipe_named=self._recipe_named,
+            marked=bool(self.page.marks()),
         )
 
     def on_button(self) -> None:
@@ -935,7 +973,7 @@ class ToolView:
         * a closed stand in the middle of the recipe: the page's *Connect*. The recipe's own
           ``Connect`` is its first step, done long ago, and *Run* would answer the question that
           waits with no focus behind it before failing on the closed stand;
-        * Live going at the focus question: Live is told to end and the recipe goes on at the
+        * Live going at the focus question or the marks': Live is told to end and the recipe goes on at the
           first tick that finds nothing going (``tick``), never by a wait here (D6);
         * *Begin*, a held stand and a document with no stamp: the plate's question is posted
           and nothing is answered (``_post_the_question``, D29);
@@ -955,13 +993,16 @@ class ToolView:
             self.refresh()
             self.tick()
             return
-        if state.label == LABEL_CONNECT and state.step != PLATE_TO_NIS.steps[0].key:
+        if (
+            state.label == LABEL_CONNECT
+            and state.step != self.page.recipe().steps[0].key
+        ):
             self.page.connect()
         elif state.label == LABEL_BEGIN:
             # A held stand and a document with no stamp: only the question is posted, and
             # nothing is answered; the helper holds its own guards (D29, #858).
             self._post_the_question()
-        elif state.screen == "focus" and self.page.is_live:
+        elif state.screen in ("focus", "marks") and self.page.is_live:
             self.page.live(False)
             self._go_on_after_live = True
         else:
@@ -1185,7 +1226,7 @@ class ToolView:
         nothing.
         """
         _status, _timeline, state = self._read()
-        if state.screen not in ("focus", "going"):
+        if state.screen not in ("focus", "going", "marks"):
             return
         self.plate_map.frame_well(None)
         self.well_map.frame_well(None)
@@ -1267,7 +1308,7 @@ class ToolView:
         _status, _timeline, state = self._read()
         mosaics = self.page.mosaics()
         if (
-            state.screen not in ("focus", "going")
+            state.screen not in ("focus", "going", "marks")
             or mosaics is None
             or value not in mosaics.wells()
         ):
@@ -1300,7 +1341,7 @@ class ToolView:
         without a path of this PC (FM-50, FM-125).
         """
         _status, _timeline, state = self._read()
-        if state.screen not in ("focus", "going") or self._right != "well":
+        if state.screen not in ("focus", "going", "marks") or self._right != "well":
             return
         mosaics = self.page.mosaics()
         well = self._mosaic_well
@@ -1309,6 +1350,9 @@ class ToolView:
             return
         title = _mosaic_title(picture)
         stage_x, stage_y = picture_point(picture.canvas, self._flips(), x, y)
+        if state.screen == "marks":
+            self._on_mark_tap(well, stage_x, stage_y, self._radius_um(picture))
+            return
         field = mosaics.field_at(well, stage_x, stage_y)
         if field is None:
             self.image_view.figure.title.text = f"{title}; {MOSAIC_NO_FIELD}"
@@ -1336,6 +1380,78 @@ class ToolView:
             return
         self._right = "field"
         self.mosaic_back.visible = True
+
+    def _on_mark_tap(
+        self, well: str, x_um: float, y_um: float, radius_um: float
+    ) -> None:
+        """A tap on the mosaic of the marks screen (timelapse D27): mark or unmark, or with Drive armed go to the mark.
+
+        Drive off, the page adds or removes a mark and says which (``click_mark``). Drive
+        armed, a tap on a mark drives the stage there and disarms Drive; a tap off every mark
+        moves nothing and says so. A drive that is refused (Live goes, another activity) raises
+        its words to the guard and leaves Drive armed: the operator clicks the mark again.
+        The marks are read again on the server for both (FM-169).
+        """
+        if not self.drive_toggle.value:
+            _say(
+                self.mark_note,
+                self.page.click_mark(well, x_um, y_um, radius_um=radius_um),
+            )
+            self.tick()
+            return
+        mark = mark_near(self.page.marks(), well, x_um, y_um, radius_um)
+        if mark is None:
+            _say(self.mark_note, DRIVE_ON)
+            return
+        self.page.goto_mark(mark.name)
+        self.drive_toggle.value = False
+        _say(self.mark_note, GOING_TO_MARK.format(name=mark.name))
+        self.tick()
+
+    def _radius_um(self, picture: WellPicture) -> float:
+        """``MARK_RADIUS_PX`` screen pixels in the picture's micrometres, at the zoom the browser shows (timelapse D27).
+
+        The figure's width in screen pixels and its x range are the browser's, synchronised
+        with the server. Before the browser has sent them (no layout yet, a test), the picture
+        fitted into the view's least height stands for the zoom: a radius at least as large as
+        the one drawn, never a click that cannot reach a mark.
+        """
+        figure = self.image_view.figure
+        try:
+            # Bokeh raises on a read-only property the browser never set (``UnsetValueError``,
+            # a ``ValueError``): no layout yet.
+            width_px = figure.inner_width
+            start, end = figure.x_range.start, figure.x_range.end
+        except ValueError:
+            width_px = start = end = None
+        if (
+            isinstance(width_px, (int, float))
+            and width_px > 0
+            and isinstance(start, (int, float))
+            and isinstance(end, (int, float))
+            and math.isfinite(start)
+            and math.isfinite(end)
+            and end > start
+        ):
+            return MARK_RADIUS_PX * (end - start) / width_px
+        canvas = picture.canvas
+        extent_um = max(canvas.width_px, canvas.height_px) * canvas.um_per_px
+        return MARK_RADIUS_PX * extent_um / FRAME_MIN_PX
+
+    def _spots_of(
+        self, picture: WellPicture, marks: tuple[Mark, ...]
+    ) -> tuple[Spot, ...]:
+        """The well's marks as circles on its drawn picture, each with its name (timelapse D27)."""
+        flips = self._flips()
+        spots: list[Spot] = []
+        for mark in marks:
+            if mark.well != picture.well:
+                continue
+            row, col = drawn_point(picture.canvas, flips, mark.x_um, mark.y_um)
+            spots.append(
+                Spot(row=row, col=col, colour=MARK_SPOT_COLOUR, text=mark.name)
+            )
+        return tuple(spots)
 
     def _flips(self) -> MapFlips:
         """How the maps face the operator, which the well's picture is drawn as (D39); none when the profile cannot say."""
@@ -1410,12 +1526,24 @@ class ToolView:
                 self._zoom_well if self._zoom_well in wells else wells[0]
             )
             self._show_right("well")
-        halves = state.screen in ("focus", "going")
+        if state.screen == "marks":
+            # The marks screen's right half is the well's mosaic, and Live's frames while Live
+            # goes (timelapse D27): it follows Live, and offers no radio.
+            wanted: Literal["frames", "well"] = (
+                "frames" if self.page.is_live else "well"
+            )
+            if self._right != wanted:
+                self._show_right(wanted)
+        halves = state.screen in ("focus", "going", "marks")
         offered = halves and ended is not None and (ended == "running" or bool(wells))
-        self.right_view.visible = offered
+        self.right_view.visible = offered and state.screen != "marks"
         self._sync_well_select(wells, imaging)
         in_well = self._right in ("well", "field")
-        self.mosaic_well.visible = offered and in_well and len(wells) >= 2
+        self.mosaic_well.visible = (
+            (offered or (state.screen == "marks" and bool(wells)))
+            and in_well
+            and len(wells) >= 2
+        )
         self.mosaic_back.visible = offered and self._right == "field"
         if halves and self._right == "well":
             self._draw_well(mosaics)
@@ -1459,15 +1587,23 @@ class ToolView:
         if mosaics is None or well is None or counted is None:
             if self._mosaic_drawn != _NO_WELL:
                 self._mosaic_drawn = _NO_WELL
+                self._spots_drawn = ()
                 self.image_view.clear(MOSAIC_NO_PICTURE)
             return
-        if self._mosaic_drawn == (mosaics.run_id, well, *counted):
+        # The marks are the view's, read with the document at a refresh (``_shared`` holds them),
+        # never a read of the file here (FM-145).
+        marks = tuple(m for m in self._view_marks() if m.well == well)
+        if self._mosaic_drawn == (mosaics.run_id, well, *counted) and tuple(
+            m.name for m in marks
+        ) == tuple(spot.text for spot in self._spots_drawn):
             return
         picture = mosaics.picture(well)
         if picture is None:
             return
         self._mosaic_drawn = (mosaics.run_id, well, picture.placed, picture.imaging)
         flips = self._flips()
+        spots = self._spots_of(picture, marks)
+        self._spots_drawn = spots
         self.image_view.show(
             drawn_grey(picture, flips),
             bit_depth=8,
@@ -1478,7 +1614,13 @@ class ToolView:
             # The picture is the 8 bits the builder stretched, its dark grey the pixels no frame
             # reached: a second stretch by the view would turn that grey white (D39).
             stretch=False,
+            spots=spots,
         )
+
+    def _view_marks(self) -> tuple[Mark, ...]:
+        """The marks of the document the last refresh read, every well's (timelapse D27, D28)."""
+        view = self._view
+        return () if view is None else view.marks
 
     # --- drawing ------------------------------------------------------------------------
 
@@ -1501,6 +1643,9 @@ class ToolView:
             status.connected,
             # Any tab's new plate (#858): every tab draws the new document and forgets the last.
             page.run_doc,
+            # A mark placed or removed, by any tab (timelapse D27, D28): one ``stat`` of the
+            # document, the marks read again only when it changed (``StandSession.marks``).
+            page.marks(),
         )
 
     def _forget_the_document(self) -> None:
@@ -1542,6 +1687,10 @@ class ToolView:
         self._mosaic_switched = None
         self._mosaic_options = ()
         self._mosaic_error = ""
+        self._spots_drawn = ()
+        # Drive is a choice made on one plate's marks (timelapse D27).
+        self.drive_toggle.value = False
+        _say(self.mark_note, "")
         self._syncing_well = True
         try:
             self.mosaic_well.options = {}
@@ -1600,6 +1749,7 @@ class ToolView:
         self._draw_marks(status)
         self._draw_cross(status)
         self._draw_mosaics(state)
+        self._draw_mark_list(state)
         if not ran:
             # The status above is from before the recipe this tick ran: its line would be an
             # earlier press's, said as this one's, and the press forgotten. The next tick reads
@@ -1618,7 +1768,7 @@ class ToolView:
             return False
         if (
             status.halted
-            or state.screen != "focus"
+            or state.screen not in ("focus", "marks")
             or status.running not in (None, LIVE_ACTIVITY)
         ):
             self._go_on_after_live = False
@@ -1627,7 +1777,11 @@ class ToolView:
             return False
         self._go_on_after_live = False
         _status, timeline, fresh = self._read()
-        if fresh.screen == "focus" and fresh.label is not None and not fresh.blocked:
+        if (
+            fresh.screen in ("focus", "marks")
+            and fresh.label is not None
+            and not fresh.blocked
+        ):
             self._guarded(lambda: self._run_recipe(timeline))()
             return True
         return False
@@ -1672,14 +1826,22 @@ class ToolView:
             # A new screen is never drawn under the enlarged frame (D21): an ended screen
             # after a STOP, or one another tab moved to, is drawn in the page.
             self.image_view.enlarge_toggle.value = False
-        halves = screen in ("focus", "going")
+        halves = screen in ("focus", "going", "marks")
         self.plate_screen.visible = screen == "plate"
         self.ended_screen.visible = screen == "ended"
         self.done_screen.visible = screen == "done"
         self.right.visible = halves
-        self.controls.visible = screen == "focus"
+        self.controls.visible = screen in ("focus", "marks")
         self.maps.visible = halves
-        _say(self.focus_line, FOCUS_HINT if screen == "focus" else "")
+        self.marks_screen.visible = screen == "marks"
+        _say(
+            self.focus_line,
+            FOCUS_HINT
+            if screen == "focus"
+            else MARKS_HINT
+            if screen == "marks"
+            else "",
+        )
         if asked_anew:
             # The frame the page holds when the question appears is the last field's, or the
             # last question's (the 10x Live frame at the 40x question), not the cells: it is not
@@ -1741,9 +1903,9 @@ class ToolView:
 
     def _draw_lead(self, status: PageStatus, state: ToolState) -> None:
         """The line above the button: what the operator does, or what is going on."""
-        if self._go_on_after_live and state.screen == "focus":
+        if self._go_on_after_live and state.screen in ("focus", "marks"):
             text = ENDING_LIVE
-        elif state.screen in ("plate", "focus"):
+        elif state.screen in ("plate", "focus", "marks"):
             if not status.connected:
                 text = CONNECT_FIRST
             elif state.label == LABEL_BEGIN:
@@ -1795,6 +1957,8 @@ class ToolView:
         self.end_live_button.disabled = not live
         for button in self.z_buttons.values():
             button.disabled = not connected or not (idle or live)
+            # The marks screen's row is *Live* and *End Live* only: Z is the field's (D27).
+            button.visible = state.screen == "focus"
         self.lock_button.visible = state.ask == _ASK_KEY_LOCK
         self.lock_button.disabled = not connected or not (idle or live)
         self.clear_button.disabled = state.screen != "plate"
@@ -1859,7 +2023,7 @@ class ToolView:
                 self.folder_input.value = shown
                 self.folder_input.value_input = shown
             self._draw_folder_button()
-        if state.screen in ("focus", "going"):
+        if state.screen in ("focus", "going", "marks"):
             text = FILES_LINE.format(folder=short_folder(folder))
         elif state.screen == "ended":
             text = FILES_LINE.format(folder=folder)
@@ -1940,7 +2104,7 @@ class ToolView:
         """The maps a screen shows: the large one on the plate screen, the whole plate and the zoom on the focus and going screens."""
         if screen == "plate":
             return (self.big_map,)
-        if screen in ("focus", "going"):
+        if screen in ("focus", "going", "marks"):
             return (self.plate_map, self.well_map)
         return ()
 
@@ -2045,10 +2209,11 @@ class ToolView:
         a frame is sent whole while the view is enlarged or Live is not going, so that a wheel
         zoom reaches one camera pixel a screen pixel; Live in the reduced view keeps its stride.
         """
-        if self._shown == "focus":
+        if self._shown in ("focus", "marks"):
             whole = bool(self.image_view.enlarge_toggle.value) or not self.page.is_live
             max_side_px = STILL_MAX_SIDE_PX if whole else LIVE_MAX_SIDE_PX
-            self._focus_frame = frame
+            if self._shown == "focus":
+                self._focus_frame = frame
         else:
             max_side_px = LIVE_MAX_SIDE_PX
             self._going_drew = True
@@ -2071,6 +2236,20 @@ class ToolView:
         self._last_frame = None
         if self._right == "frames":
             self.image_view.clear(words)
+
+    def _draw_mark_list(self, state: ToolState) -> None:
+        """The marks screen's list: the shown well's marks by name, in the order placed (timelapse D27)."""
+        well = self._mosaic_well
+        if state.screen != "marks" or well is None:
+            _say(self.marks_line, "")
+            return
+        names = [m.name for m in self._view_marks() if m.well == well]
+        _say(
+            self.marks_line,
+            MARKS_LIST.format(well=well, names="  ".join(names))
+            if names
+            else MARKS_NONE.format(well=well),
+        )
 
     def _draw_mosaics(self, state: ToolState) -> None:
         """``_follow_mosaics`` for a tick: a failure of the well's drawing is a line and a log, said once, and costs the tick nothing else (FM-98).
@@ -2099,7 +2278,7 @@ class ToolView:
         (or a field's frame) it returns before it reads one and leaves the number seen alone:
         coming back to *Frames* draws a frame taken meanwhile, by the same rule (D46).
         """
-        if self._shown not in ("focus", "going") or self._right != "frames":
+        if self._shown not in ("focus", "going", "marks") or self._right != "frames":
             return
         frame = self.page.frame()
         if frame is None or frame.number == self._seen_frame:

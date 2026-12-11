@@ -42,15 +42,15 @@ from smc.hardware import Microscope
 from smc.hardware.profile import HolderSection, Profile, RecipeSection
 from smc.plugins.api import PluginParams, PluginResult, Progress, RunContext
 from smc.plugins.registry import GROUP
-from smc.plugins.slots import NisExportResult, ScanPlanResult
-from smc.recipes import PLATE_TO_NIS, Ask, GoTo, Step
+from smc.plugins.slots import NisExportResult, ScanFrame, ScanPlanResult
+from smc.recipes import PLATE_TO_NIS, Ask, GoTo, Recipe, Step
 from smc.recipes.plate_to_nis import (
     ASK_PLATE_ON,
     NO_RECIPE_OBJECTIVES,
     NO_Z,
     OFFSET_NOT_MEASURED,
 )
-from smc.recipes.shape import action_name
+from smc.recipes.shape import MARKS_ASK, action_name
 from smc.run import StageRecord, StageStatus, write_stage
 from smc.run.document import RecipeEvent, RunDocument, append_recipe_event
 from smc.testing import FakeCore
@@ -59,6 +59,7 @@ from smc.ui.controller import ImagedFrame, MapPose, PlanLayer, PlatePage, Recipe
 from smc.ui.frames import Frame
 from smc.ui.guide import RUN_THE_RECIPE, SCAN_HALTED
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX
+from smc.ui.marks import NO_FRAME_HERE
 from smc.ui.plate_drawing import MapFlips
 from smc.ui.plate_map import WHOLE_PLATE_LABEL
 from smc.ui.plate_page import PlatePageView, plate_drawing
@@ -69,9 +70,11 @@ from smc.ui.tool import (
     LABEL_BEGIN,
     LABEL_CONNECT,
     LABEL_FOCUSED,
+    LABEL_MARKED,
     LABEL_NEW_PLATE,
     LABEL_PLATE_ON,
     LABEL_TRY_AGAIN,
+    NO_MARK_YET,
 )
 from smc.ui.tool_page import (
     BEGIN_FIRST,
@@ -79,12 +82,15 @@ from smc.ui.tool_page import (
     CHOOSE_THE_PLATE,
     DONE_DRY_RUN,
     DONE_FALLBACK,
+    DRIVE_LABEL,
+    DRIVE_ON,
     FOCUS_HINT,
     FRAME_BELOW_PX,
     FRAME_MIN_PX,
     FRAMES_VIEW,
     GOING_NO_FRAME,
     LEFT_ABOVE_MAPS_PX,
+    MARKS_HINT,
     MOSAIC_NO_FIELD,
     NO_FRAME_YET,
     NO_WELLS_YET,
@@ -113,13 +119,13 @@ KEYS = [step.key for step in PLATE_TO_NIS.steps]
 
 
 @pytest.fixture
-def a_second_focus_question(monkeypatch: pytest.MonkeyPatch) -> None:
+def a_second_focus_question(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> None:
     """The recipe with version 6's second focus question, ``focus-scan``, after ``scan-objective``.
 
     Version 7 asks for one focus (m5 §30.12 D50), but the tool reads any recipe's questions:
     what it does at a new question (the picture cleared, the lock offered at the map's only, a
-    tab that fell behind) is kept proven on a recipe that asks two. The tool's module and this
-    one read the same recipe.
+    tab that fell behind) is kept proven on a recipe that asks two. The page's recipe (the
+    tool reads it through ``PlatePage.recipe()``, timelapse D34a) and this module's are the same.
     """
     steps = PLATE_TO_NIS.steps
     at = next(k for k, step in enumerate(steps) if step.key == "scan-objective") + 1
@@ -132,7 +138,7 @@ def a_second_focus_question(monkeypatch: pytest.MonkeyPatch) -> None:
     recipe = dataclasses.replace(
         PLATE_TO_NIS, steps=(*steps[:at], focus_scan, *steps[at:])
     )
-    monkeypatch.setattr(tool_page, "PLATE_TO_NIS", recipe)
+    monkeypatch.setattr(page, "_recipe", recipe)
     monkeypatch.setitem(globals(), "PLATE_TO_NIS", recipe)
     monkeypatch.setitem(globals(), "KEYS", [step.key for step in recipe.steps])
 
@@ -4342,3 +4348,305 @@ def test_the_well_select_is_not_offered_with_a_single_well(
     # One well: nothing to choose from, so no list; the radio is still there.
     assert view.right_view.visible is True
     assert view.mosaic_well.visible is False
+
+
+# --- the marks screen (timelapse D27, #990) ----------------------------------------------------
+#
+# A toy recipe, ``PLATE_TO_NIS``'s steps through ``map`` and a step that asks ``MARKS_ASK``, set as
+# the page's recipe (D34a). The map's scan is the mosaic builder of the section above, finished
+# into the run document; the Z the scan read with each frame is given by hand (``_map_frames``).
+
+
+def _marks_recipe() -> Recipe:
+    steps = PLATE_TO_NIS.steps
+    at = next(k for k, step in enumerate(steps) if step.key == "map") + 1
+    marks = Step(
+        "marks",
+        lambda f: "The marks",
+        (Ask(MARKS_ASK, lambda f: "Mark each embryo."),),
+        lambda f: None,
+    )
+    return dataclasses.replace(
+        PLATE_TO_NIS, name="toy-marks", steps=(*steps[:at], marks)
+    )
+
+
+@pytest.fixture
+def a_marks_question(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> Recipe:
+    """The page's recipe is the toy one; this module's stamps are written for it."""
+    recipe = _marks_recipe()
+    monkeypatch.setattr(page, "_recipe", recipe)
+    monkeypatch.setitem(globals(), "PLATE_TO_NIS", recipe)
+    monkeypatch.setitem(globals(), "KEYS", [step.key for step in recipe.steps])
+    return recipe
+
+
+NO_FLIPS = MapFlips()
+
+
+def _z_of(plan: ScanPlanResult) -> dict[str, float]:
+    """The Z the map's scan read with each field's frame: one per field, so a mark's Z names its field."""
+    return {field.name: 100.0 + k for k, field in enumerate(plan.fields)}
+
+
+def _marks_view(
+    page: PlatePage,
+    monkeypatch: pytest.MonkeyPatch,
+    flips: MapFlips = NO_FLIPS,
+) -> tuple[ToolView, ScanPlanResult]:
+    """The marks screen on a connected stand, after a map scan of B2 and B3 that ended done."""
+    connect(page)
+    held = hold_mosaics(page, monkeypatch)
+    real_view = page.view
+    monkeypatch.setattr(
+        page, "view", lambda: dataclasses.replace(real_view(), facing=flips)
+    )
+    builder, plan = _scan(page, rows_um=(-500.0, 500.0))
+    _put(builder, plan, *(f.name for f in plan.fields))
+    builder.finish("done", page.run_doc)
+    held.builder = builder
+    frames = tuple(
+        ScanFrame(
+            well=f.well,
+            index=k,
+            name=f.name,
+            file=f"scan/{MOSAIC_TOKEN}/{f.well}/{f.name}.tif",
+            x_um=f.x_um,
+            y_um=f.y_um,
+            z_um=z,
+            focus="none",
+            pfs_offset=None,
+            t_s=0.0,
+        )
+        for k, (f, z) in enumerate(zip(plan.fields, _z_of(plan).values(), strict=True))
+    )
+    monkeypatch.setattr("smc.ui.session._map_frames", lambda doc: frames)
+    ask(page, "marks", MARKS_ASK, "Mark each embryo.")
+    view = shown(page)
+    view.tick()
+    return view, plan
+
+
+def _tap_mosaic(
+    view: ToolView, x_um: float, y_um: float, flips: MapFlips = NO_FLIPS
+) -> tuple[float, float]:
+    """A tap on the drawn well's picture over the stage point; the data point it was at."""
+    well = view._mosaic_well
+    mosaics = view.page.mosaics()
+    assert well is not None
+    assert mosaics is not None
+    picture = mosaics.picture(well)
+    assert picture is not None
+    canvas = picture.canvas
+    x = x_um - canvas.x_min_um
+    y = canvas.y_max_um - y_um
+    if flips.x:
+        x = canvas.width_px * canvas.um_per_px - x
+    if flips.y:
+        y = canvas.height_px * canvas.um_per_px - y
+    view.image_view.figure._trigger_event(
+        Tap(view.image_view.figure, x=x, y=y, sx=0, sy=0)
+    )
+    return x, y
+
+
+def _field(plan: ScanPlanResult, name: str) -> Any:
+    return next(f for f in plan.fields if f.name == name)
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_the_marks_screen_shows_the_well_drive_and_live_and_waits_for_a_mark(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _plan = _marks_view(page, monkeypatch)
+
+    assert view.state is not None
+    assert (view.state.screen, view.state.label) == ("marks", LABEL_MARKED)
+    assert halves(view)
+    assert view._right == "well"
+    assert view.marks_screen.visible
+    assert view.drive_toggle.label == DRIVE_LABEL
+    assert view.drive_toggle.value is False
+    assert view.focus_line.object == MARKS_HINT
+    assert view.lead.object == "Mark each embryo."
+    assert view.marks_line.object == "B2: no mark yet"
+    # Live and End Live under the mosaic, no Z: the Z is the field's.
+    assert view.controls.visible
+    assert view.live_button.visible
+    assert view.end_live_button.visible
+    assert not any(button.visible for button in view.z_buttons.values())
+    # No radio: the right half follows Live by itself.
+    assert not view.right_view.visible
+    assert view.button.disabled
+    assert view.button.description == NO_MARK_YET
+
+
+@pytest.mark.parametrize(
+    "flips",
+    [MapFlips(), MapFlips(x=True), MapFlips(y=True), MapFlips(True, True)],
+    ids=["none", "x", "y", "both"],
+)
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_tap_on_the_mosaic_places_a_mark_and_a_tap_on_it_removes_it(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, flips: MapFlips
+) -> None:
+    view, plan = _marks_view(page, monkeypatch, flips)
+    # A field off the well's middle line, so that a tap that forgot a flip lands elsewhere.
+    field = _field(plan, "B2_0005")
+    z = _z_of(plan)["B2_0005"]
+
+    x, y = _tap_mosaic(view, field.x_um + 3.0, field.y_um - 2.0, flips)
+
+    (mark,) = page.marks()
+    assert (mark.name, mark.well, mark.field) == ("B2_1", "B2", "B2_0005")
+    assert mark.x_um == pytest.approx(field.x_um + 3.0)
+    assert mark.y_um == pytest.approx(field.y_um - 2.0)
+    assert mark.z_um == z
+    assert view.mark_note.object.startswith("B2_1 marked at")
+    # Drawn where the tap was, with its name; listed; and the button goes on.
+    spots = view.image_view.spots_source.data
+    assert spots["text"] == ["B2_1"]
+    assert spots["x"][0] == pytest.approx(x)
+    assert spots["y"][0] == pytest.approx(y)
+    assert view.marks_line.object == "B2: B2_1"
+    assert not view.button.disabled
+    assert [
+        m.name for m in plate_drawing(page.view(), label=None, frame_wells=()).marks
+    ] == ["B2_1"]
+
+    # A tap a few micrometres off the mark is on it: removed, and its number is never given again.
+    _tap_mosaic(view, field.x_um + 5.0, field.y_um, flips)
+
+    assert page.marks() == ()
+    assert view.mark_note.object == "B2_1 removed"
+    assert view.image_view.spots_source.data["text"] == []
+    assert view.marks_line.object == "B2: no mark yet"
+    assert view.button.disabled
+
+    _tap_mosaic(view, field.x_um, field.y_um, flips)
+    assert [m.name for m in page.marks()] == ["B2_2"]
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_with_drive_a_tap_on_a_mark_drives_once_and_disarms(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, plan = _marks_view(page, monkeypatch)
+    field = _field(plan, "B2_0001")
+    _tap_mosaic(view, field.x_um, field.y_um)
+    driven: list[str] = []
+    monkeypatch.setattr(page, "goto_mark", driven.append)
+    view.drive_toggle.value = True
+
+    _tap_mosaic(view, field.x_um + 4.0, field.y_um)
+
+    assert driven == ["B2_1"]
+    assert view.drive_toggle.value is False
+    assert view.mark_note.object == "Going to B2_1"
+    # Drive is off: the mark is still there, nothing was removed by the drive's tap.
+    assert [m.name for m in page.marks()] == ["B2_1"]
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_with_drive_a_tap_off_every_mark_moves_nothing_and_says_so(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, plan = _marks_view(page, monkeypatch)
+    field = _field(plan, "B2_0001")
+    _tap_mosaic(view, field.x_um, field.y_um)
+    driven: list[str] = []
+    monkeypatch.setattr(page, "goto_mark", driven.append)
+    view.drive_toggle.value = True
+    other = _field(plan, "B2_0005")
+
+    _tap_mosaic(view, other.x_um, other.y_um)
+
+    assert driven == []
+    assert view.mark_note.object == DRIVE_ON
+    assert view.drive_toggle.value is True
+    assert [m.name for m in page.marks()] == ["B2_1"]
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_drive_refused_during_live_says_what_to_press_and_stays_armed(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, plan = _marks_view(page, monkeypatch)
+    field = _field(plan, "B2_0001")
+    _tap_mosaic(view, field.x_um, field.y_um)
+    view.drive_toggle.value = True
+    monkeypatch.setattr(type(page), "is_live", property(lambda self: True))
+
+    # The real one: Live refuses it with what to press.
+    with pytest.raises(RuntimeError, match="End Live"):
+        page.goto_mark("B2_1")
+    _tap_mosaic(view, field.x_um, field.y_um)
+
+    assert view.drive_toggle.value is True
+    assert "End Live" in view.message.object
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_mark_is_refused_while_another_activity_runs(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, plan = _marks_view(page, monkeypatch)
+    page.run("slow", [])
+    assert Slow.started.wait(WAIT_S)
+    field = _field(plan, "B2_0001")
+
+    _tap_mosaic(view, field.x_um, field.y_um)
+
+    assert view.mark_note.object == "slow is running: mark when it ends"
+    assert page.marks() == ()
+    assert RunDocument.load(page.run_doc).marks == ()
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_tap_off_every_frame_marks_nothing_and_says_why(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _plan = _marks_view(page, monkeypatch)
+    picture = page.mosaics().picture("B2")  # type: ignore[union-attr]
+    assert picture is not None
+    canvas = picture.canvas
+
+    # The canvas's top left corner: no field's frame reaches it.
+    _tap_mosaic(view, canvas.x_min_um + 1.0, canvas.y_max_um - 1.0)
+
+    assert view.mark_note.object == NO_FRAME_HERE
+    assert page.marks() == ()
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_the_marks_screen_shows_live_frames_while_live_goes_and_the_well_after(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _plan = _marks_view(page, monkeypatch)
+    live = {"on": True}
+    monkeypatch.setattr(type(page), "is_live", property(lambda self: live["on"]))
+
+    view.tick()
+    assert view._right == "frames"
+    live["on"] = False
+    view.tick()
+    assert view._right == "well"
+    assert _title(view).startswith("B2")
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_the_tool_runs_the_pages_recipe(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, a_marks_question: Recipe
+) -> None:
+    # D34a: the button runs ``page.recipe()``, never ``PLATE_TO_NIS`` by name.
+    view, plan = _marks_view(page, monkeypatch)
+    field = _field(plan, "B2_0001")
+    _tap_mosaic(view, field.x_um, field.y_um)
+    ran: list[Recipe] = []
+    monkeypatch.setattr(
+        page.session, "run_recipe", lambda recipe, **kwargs: ran.append(recipe)
+    )
+
+    view.button.clicks += 1
+
+    assert ran == [a_marks_question]

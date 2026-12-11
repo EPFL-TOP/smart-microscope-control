@@ -67,6 +67,7 @@ __all__ = [
     "WellMosaics",
     "WellPicture",
     "drawn_grey",
+    "drawn_point",
     "field_of",
     "missing_boxes",
     "picture_point",
@@ -706,6 +707,24 @@ def picture_point(
     if flips.y:
         row = canvas.height_px - row
     return (canvas.x_min_um + col * scale, canvas.y_max_um - row * scale)
+
+
+def drawn_point(
+    canvas: Canvas, flips: MapFlips, x_um: float, y_um: float
+) -> tuple[float, float]:
+    """Where a stage point falls on the drawn picture, as ``(row, col)`` in its pixels: ``picture_point``'s inverse (timelapse D27).
+
+    A mark is drawn where a click placed it: the stage point is turned into the canvas's pixel
+    by ``Canvas``'s rule, then flipped as ``drawn_grey`` flips the picture.
+    """
+    scale = canvas.um_per_px
+    col = (x_um - canvas.x_min_um) / scale
+    row = (canvas.y_max_um - y_um) / scale
+    if flips.x:
+        col = canvas.width_px - col
+    if flips.y:
+        row = canvas.height_px - row
+    return (row, col)
 
 
 def drawn_grey(picture: WellPicture, flips: MapFlips) -> npt.NDArray[np.uint8]:

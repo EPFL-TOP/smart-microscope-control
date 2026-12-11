@@ -118,6 +118,7 @@ from smc.recipes import (
     Recipe,
 )
 from smc.run import (
+    Mark,
     RunDocument,
     StageRecord,
     StageStatus,
@@ -199,6 +200,7 @@ from smc.ui.guide import (
     walls_centres_problem,
     walls_square_wells,
 )
+from smc.ui.marks import GOTO_MARK_DURING_LIVE, mark_near
 from smc.ui.plate_drawing import (
     MAP_CELLS_UP_TO,
     FieldShape,
@@ -797,6 +799,8 @@ class PlateView:
     calibration_failed: str | None = None
     facing: MapFlips | None = None
     unreadable: str | None = None
+    #: The run document's marks, every well's (timelapse D28): both pages' maps draw them.
+    marks: tuple[Mark, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1604,6 +1608,9 @@ class PlatePage:
             tuple[str, tuple[float, float], float], tuple[WellGeometry, ...]
         ] = {}
         self._names: dict[str, frozenset[str]] = {}
+        # The recipe the tool runs (timelapse D34a): ``PLATE_TO_NIS`` until #861 adds the
+        # choice; a test sets another here. Read through ``recipe()``, never by name.
+        self._recipe: Recipe = PLATE_TO_NIS
         self._read_document(keep_plate=False)
 
     def _read_document(self, *, keep_plate: bool) -> None:
@@ -1906,13 +1913,63 @@ class PlatePage:
             plugins, params, label=label, preset=self.preset, page=self._hooks
         )
 
-    def run_recipe(self, recipe: Recipe = PLATE_TO_NIS) -> None:
+    def recipe(self) -> Recipe:
+        """The recipe this page's tool runs and reads (timelapse D34a): ``PLATE_TO_NIS`` until a choice exists (#861)."""
+        return self._recipe
+
+    def run_recipe(self, recipe: Recipe | None = None) -> None:
         """*Run the recipe* with this page's plate and wells (``StandSession.run_recipe``, m5 §28.3).
+
+        ``recipe`` is ``recipe()`` when not given: the tool's button runs the page's recipe
+        (D34a); a test or a notebook may name another.
 
         Raises:
             RuntimeError: As ``StandSession.run_recipe``.
         """
-        self._session.run_recipe(recipe, preset=self.preset, page=self._hooks)
+        self._session.run_recipe(
+            self.recipe() if recipe is None else recipe,
+            preset=self.preset,
+            page=self._hooks,
+        )
+
+    # --- the marks (timelapse §3.3, #990) --------------------------------------------------
+
+    def marks(self) -> tuple[Mark, ...]:
+        """The run document's marks, every well's, in the order they were placed: one ``stat`` a tick (``StandSession.marks``)."""
+        return self._session.marks()
+
+    def click_mark(
+        self, well: str, x_um: float, y_um: float, *, radius_um: float
+    ) -> str:
+        """A click on ``well``'s mosaic at the stage point, Drive off: remove the mark it is on, else place one (D3, D27); the line.
+
+        ``radius_um`` is ``MARK_RADIUS_PX`` in the drawn picture's micrometres, which the view
+        converts with the picture's scale. The marks are read again here, at the click, and not
+        taken from what a tab drew (FM-169): a mark another tab removed is not removed twice.
+        """
+        near = mark_near(self._session.marks(), well, x_um, y_um, radius_um)
+        if near is not None:
+            return self._session.remove_mark(near.name)
+        return self._session.place_mark(well, x_um, y_um)
+
+    def goto_mark(self, name: str) -> None:
+        """Drive the stage to the mark ``name``, its X, Y and Z, with ``goto-point`` (D3, D25).
+
+        The mark is read again at the click (FM-169). Live is refused with what to press, as a
+        click on the map's well is (m5 §23.2 D6): the stand is the operator's until they end it.
+
+        Raises:
+            ValueError: No mark of that name (another tab removed it).
+            RuntimeError: Live goes (``GOTO_MARK_DURING_LIVE``), another activity goes
+                (``<name> is running``), or the page is closed.
+        """
+        if not self._session.is_closed and self.is_live:
+            raise RuntimeError(GOTO_MARK_DURING_LIVE)
+        self._session.refuse_if_busy()
+        mark = next((m for m in self._session.marks() if m.name == name), None)
+        if mark is None:
+            raise ValueError(f"{name} is not a mark of this plate any more")
+        self._session.goto_point(mark.x_um, mark.y_um, mark.z_um)
 
     def new_plate(self) -> Path:
         """Start the next plate: a new run document in a dated folder beside the last one, the stand held (m5 §30 D10, #858).
@@ -1961,7 +2018,7 @@ class PlatePage:
         press is checked again against the document it finds (``choose_plate_folder``).
         """
         doc, unreadable = self._session.document()
-        return unreadable is not None or folder_is_open(PLATE_TO_NIS, doc.recipe)
+        return unreadable is not None or folder_is_open(self.recipe(), doc.recipe)
 
     @property
     def last_folder_check(self) -> PlateFolder | None:
@@ -3428,6 +3485,7 @@ class PlatePage:
                 self._session.profile.holder.back, self._session.profile.holder.right
             ),
             unreadable=unreadable,
+            marks=doc.marks,
         )
 
     @staticmethod

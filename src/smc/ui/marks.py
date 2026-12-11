@@ -26,8 +26,11 @@ from typing import Final
 
 from smc.plugins.slots import ScanFrame
 from smc.run import Mark, MosaicField
+from smc.ui.frames import SPOT_RADIUS_PX
+from smc.ui.tool import LABEL_END_LIVE
 
 __all__ = [
+    "GOTO_MARK_DURING_LIVE",
     "MARK_RADIUS_PX",
     "NO_FRAME_HERE",
     "field_z_um",
@@ -37,11 +40,19 @@ __all__ = [
 ]
 
 #: A click this close to a mark, in screen pixels of the drawn picture, is on it (D27): about
-#: a fingertip on a touch screen and the circle drawn around the mark.
-MARK_RADIUS_PX: Final = 12
+#: a fingertip on a touch screen, and the circle the image view draws around the mark is that one.
+MARK_RADIUS_PX: Final = SPOT_RADIUS_PX
 
 #: What the line says of a click that marks nothing (D24).
 NO_FRAME_HERE: Final = "No frame of the scan here: mark on an imaged part of the well"
+
+#: A click on a mark with Drive on while Live goes: the stand is the operator's until they end
+#: it (m5 §5.2), so the drive is refused with what to press, as a click on the map's well is
+#: (``GOTO_REFUSED_DURING_LIVE``, m5 §23.2 D6).
+GOTO_MARK_DURING_LIVE: Final = (
+    f"live is running, so the stage did not move: press {LABEL_END_LIVE}, then click "
+    "the mark again"
+)
 
 
 def next_mark_name(well: str, given: Mapping[str, int]) -> str:
