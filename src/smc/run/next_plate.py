@@ -24,18 +24,26 @@ __all__ = ["PLATE_FOLDER", "next_run_doc"]
 PLATE_FOLDER = re.compile(r"plate-\d{4}-\d{2}-\d{2}-\d+", re.IGNORECASE)
 
 
-def next_run_doc(current: Path, today: date) -> Path:
+def next_run_doc(
+    current: Path, today: date, *, plates_folder: Path | None = None
+) -> Path:
     """The run document of the plate after ``current``'s, in the runs folder, for the day ``today``.
 
     ``<runs>`` is the folder of ``current``, or that folder's parent when it is itself a plate
-    folder, so that a second and a third plate stay beside the first and never nest. The number
-    is the smallest from 1 whose folder does not exist (a file of that name counts too): a
-    folder removed by hand is reused, and a count would name one that is taken. The path is
-    made absolute and never resolved (FM-24): a symbolic link in it is the operator's.
+    folder, so that a second and a third plate stay beside the first and never nest. When the
+    operator chose a folder for a plate in the tool (m5 §33 D4, #950) ``<runs>`` is that choice's
+    parent, ``plates_folder``, whatever the chosen folder is called: a folder typed as
+    ``D:/Data/run-A`` is not a ``plate-<date>-<n>`` folder, and today's rule would nest the next
+    plate in it. The number is the smallest from 1 whose folder does not exist (a file of that
+    name counts too): a folder removed by hand is reused, and a count would name one that is
+    taken. The path is made absolute and never resolved (FM-24): a symbolic link in it is the
+    operator's.
 
     Args:
         current: The run document the session holds now, as it was given.
         today: The PC's local date, an argument so that a test does not depend on the clock.
+        plates_folder: The parent of the folder the operator last chose, or ``None`` for the
+            rule above (an operator who changes nothing gets the folders of today).
 
     Returns:
         ``<runs>/plate-<today>-<n>/run.json``; nothing is made.
@@ -46,8 +54,11 @@ def next_run_doc(current: Path, today: date) -> Path:
             3.13, and the operator is told the folder and the system's reason, as for a folder
             that cannot be made (FM-98).
     """
-    folder = current.absolute().parent
-    runs = folder.parent if PLATE_FOLDER.fullmatch(folder.name) else folder
+    if plates_folder is not None:
+        runs = plates_folder.absolute()
+    else:
+        folder = current.absolute().parent
+        runs = folder.parent if PLATE_FOLDER.fullmatch(folder.name) else folder
     number = 1
     try:
         while (runs / f"plate-{today.isoformat()}-{number}").exists():
