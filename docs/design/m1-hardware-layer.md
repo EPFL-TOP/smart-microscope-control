@@ -1167,6 +1167,9 @@ class SampleCamera:   # implements Camera; snap() renders at the stage's current
 Well geometry comes from `useq.WellPlatePlan` (never re-derived: the pitch
 and size are read from it, converted from mm to µm). The sample is **flat**:
 one plane at z = 0, plate coordinates equal stage coordinates.
+*Amended by #926* (m5 §30.13 D66, D67): a stand's `[sample]` may give a well's cells
+their own plane (`well_plane_um`) and make its autofocus hold Z at the offset's plane
+(`lock_follows_offset`); with neither, the sample is as above.
 
 **Frame axes** (what the camera↔stage calibration will later measure):
 - The stage position is the plate point imaged at the **centre of the

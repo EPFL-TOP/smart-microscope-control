@@ -12922,6 +12922,321 @@ class AlgorithmUse(BaseModel):
 - No Z or autofocus offset in the list (D56); no 40x scan by smc on the tool.
 - No offset measured here (#924), no point names (#919), no choice on the well's mosaic (#947).
 
+### 30.13 Several wells at their own planes in one 10x map (#926)
+
+Fixed by #926's plan (design session, 2026-12-11; the lead's two choices of that day are D61 and D66). Idea
+#912 decided with the owner (2026-12-09): the first well is focused by hand (the two passes, the first lock
+seeded as #925 made it), each next well is focused by a sweep of `focus-on-cells`' kind at the map objective
+around the first well's plane, the operator sees the result and confirms it or focuses by hand, and each well
+is mapped at its own autofocus offset. Today one lock offset maps every well, while under one offset the
+cells' Z spans 13.6 µm over C5 alone (#839), and two wells can differ more.
+
+#### 30.13.1 What is known (2026-12-11, `main` `5b37cf8`)
+
+- **The map step** (version 6, #946 makes version 7 and keeps it) is `Turn("map")`, `GoTo()` (the first well
+  clicked), `Engage()` (the layer's engage at the offset in place, which the operator's lock at `focus-map` made
+  seen), `Run("scan-plan")` over every well clicked, `Run("scan", autofocus=required, mosaic=True)`. The scan
+  switches the autofocus off at each well's wall and engages it again at the offset in place (`scan/plugin.py`,
+  the wall engage), so every well is mapped at the operator's one offset. Each `ScanFrame` already records its
+  `z_um` (the drive's read before the snap), `focus` and `pfs_offset`.
+- **The `_seen` gate** (m2 §12.2 D1) refuses `engage()` at an offset not read locked, with the same objective,
+  since this `Microscope` was opened; it is active only on a stand that declares
+  `engage_drives_z_to_offset` (the Ti2-E). **A locked `focus_by_um(dz)`** moves the offset by `dz ×
+  offset_per_um[<objective>]` and relocks; the relock reads the lock at the new offset, which records it seen
+  (m2 §3.5, `mm.py` `_focus_by`). `set_offset_native` with the autofocus off is free and moves no Z. The
+  Ti2-E's 10x factor is 5.9 units/µm, measured between 5.9 and 10.8 (`nikon-ti2.toml`): a correction can fall
+  short by up to 45 %.
+- **`focus-on-cells`** (m3 §21) sweeps the drive with the autofocus off around the Z read first, finds the
+  peak (`find_peak`: `peak`, `flat`, `at-edge`, `two-peaks`), and relocks at the **unchanged** offset: it never
+  turns a sweep into an offset. It takes no well, and its record, keyed by its name, holds one sweep. Its rule
+  was measured at the 40x only (session 6); nothing at the 10x.
+- **Measured on `demo-sample`'s frames** (512 × 512 at 0.65 µm/px, B3's centre, `find_peak` on Brenner): a
+  sweep of ±30 µm at 2 µm (31 planes) finds the plane within 0.1 µm when it lies up to 25 µm from the centre,
+  and says `at-edge` at 28 µm and beyond; ±10 µm at 1 µm (the plugin's default) finds it up to 5 µm and says
+  `at-edge` from 10 µm. The demo's blur is `|z| / 10` px whatever the objective: these say that the rule runs,
+  not what the 10x at the Ti2-E needs.
+- **`demo-sample`'s autofocus holds nothing**: `DAutoFocus` locks at once and leaves Z where it is; its offset is
+  a stored number; across wells under the lock Z does not change (a two-well map: both wells' frames at the
+  one Z). Its cells lie on one plane at Z 0 in every well (`synthetic.py`, `blur_px = min(|z| / 10, 32)`).
+- **Measured, a lock that follows the offset on `demo-sample`** (a prototype of D67, `Microscope.override(
+  Autofocus, ...)` with a wrapper that is also a `ZInterlock`, the profile given `offset_per_um = 10` for both
+  objectives): the facade's `_interlock()` returns the wrapper; `drive.engage_autofocus` at Z 7 with offset 0
+  ends at Z 0.0; a locked `focus_by_um(15)` sets the offset to 150 and Z to 15.0; an XY move of 9 mm under the
+  lock leaves Z at 15.0; a Z move under the lock is undone by the relock (Z 15.0 again); an engage at offset 50
+  from Z −20 ends at Z 5.0.
+- **The recipe asks for a well** only through `Run.asks` (`AskFor`, m5 §28.9 D17): a `Run` that ends `failed`
+  waiting for one well makes the session drive there (`goto-well`, which switches the autofocus off) and ask
+  `ask <key> <well>`; the next click answers and runs the `Run` again. Only `scan` is run again with
+  `resume=True` (`_recipe_scan`); the generic `_recipe_run` refuses a plugin whose record holds a reachable
+  checkpoint (`_prepare`, FM-172). The answers stand: a run that waits again for a well already answered in
+  the step ends the step on the plugin's own words (`ask_after`).
+- **The tool** (§30) shows one button per screen; at a question it is `In focus: go on`. *Lock the autofocus*
+  shows only when the question is `focus-map` (`_ASK_KEY_LOCK`). Its Z buttons are `drive.jog_z`: under the
+  lock on the Ti2-E the relock undoes them, so a focus under the lock is made with the stand's knob.
+- **The operator's actions** are the `answered` events (`timeline_summary`). Version 7 asks `plate-on` and
+  `focus-map`: two actions for any number of wells.
+
+#### 30.13.2 Decisions
+
+- **D59. One new tool, `well-planes`**, `smc.plugins.well_planes`, slot `well-planes`, `reads=("plate",)`,
+  `requires=(XYStage, ZStage, Camera, Autofocus)`. It is not `focus-on-cells` with a well: it moves between
+  wells, turns a sweep into an offset, asks, and resumes; `focus-on-cells` stays the tool that sweeps where the
+  stage is. It reuses `focus-on-cells`' algorithm and loop (`plan_planes`, `score_frame`, `find_peak`,
+  `check_sweep_bounds`, `switch_off_for_sweep`, `sweep`, `move_checked`), never copies them. Its pure part
+  (ADR-0004) is `smc/plugins/well_planes/algorithm.py`: `asked_for_peak`, `next_correction` and `source_of`
+  (30.13.3). Usable from the bench too, with `wells` typed.
+- **D60. What it does, fresh.** Before anything moves it refuses, with what to do: no `wells`; a usable `plate`
+  missing; no autofocus, or one that cannot engage (`can_engage()` false, the Definite Focus); the autofocus not
+  locked (`lock the autofocus on the cells in {first} first`); the stage not inside the first well (the XY read,
+  the plate at the objective in place, `plate_for_objective`); the sweep beyond the jog limit. Then:
+  1. **The reference**: the first well's offset and Z, read under the lock where the stage stands (the map
+     step's `GoTo` and `Engage` put it there), as a `WellPlane` of source `reference`.
+  2. **Each next well**, in the order given: STOP looked at; the autofocus switched off and read back
+     (`switch_off_for_sweep`); one XY move to the well's centre in the frame of the objective in place; the
+     offset set to the reference's (autofocus off: no Z moves); `engage()` (the `_seen` gate applies; a
+     refusal propagates, FM-64). An engage that does not lock is asked by hand (`no-lock`).
+  3. **The sweep** around the Z read under that lock, `range_um` and `step_um` (D62), the autofocus off, with
+     `focus-on-cells`' bounds and landing checks. The frame at the best plane (a peak) or at the centre
+     (otherwise) is written to the run's folder as `<well>.tif` (FM-285).
+  4. **A peak**: `engage()` again at the reference's offset (Z back to the centre's plane), then corrections:
+     while `next_correction(best_z_um, z_now_um)` is a number and fewer than `MAX_CORRECTIONS` (3) were made,
+     a locked `focus_by_um(dz)`, and Z read again under the lock. Within `PLANE_TOLERANCE_UM` (1.0 µm) of the
+     peak: asked `confirm`. Still outside after three: asked `off-target`. The 10x factor's spread (45 %) is why
+     there is a loop and not one move; each relock records its offset seen (D1 of m2 §12.2).
+  5. **No peak** (`flat`, `at-edge`, `two-peaks`): `engage()` again at the reference's offset, so that Live shows
+     the well at the first well's plane, then asked by hand with that outcome.
+  6. **Asked**: the checkpoint (`WellPlanesCheckpoint`, the planes so far, the asked well, why, the sweep, the
+     offset read after the corrections, the Z left) is saved, and the run ends `failed` with
+     `waiting for the operator in {well}: {why}`: the recipe's `AskFor` asks (D63).
+
+  Each well is finished before the next is swept (D61). One well given: the reference only, no move, no ask.
+- **D61. One confirmation per well, in the well** (the lead, 2026-12-11, chosen over one confirmation of every
+  well at the end on a new screen). The stage stays in the well swept and Live shows it at the plane found, so
+  the operator judges the cells themselves; the next well is swept after the answer. Two wells cost one focus
+  and one confirmation; *n* wells, one focus and *n* − 1 confirmations, each after a sweep of about 31 planes
+  (not timed at the stand).
+- **D62. The sweep: ±30 µm at 2 µm** (`WellPlanesParams.range_um = 30.0`, `step_um = 2.0`, 31 planes; the
+  bounds are `focus-on-cells`' own, `MAX_RANGE_UM` 50 and `sweep_size_problem`). **Assumed**, not measured at the
+  10x: 2 µm is about a third of the 10x's depth of field (NA 0.3: about 6 µm), ±30 µm is twice C5's span under
+  one offset (13.6 µm) plus margin, and the demo's frames find a plane up to 25 µm off (30.13.1). The plugin's
+  defaults are these; a stand changes them by `[suggest.well-planes]` once a visit has measured them. The recipe
+  passes only `wells`. The run's `assumed` says the range and step are not measured at the 10x.
+- **D63. The question, by why** (`AskFor("well-plane", ...)`, the key `ask well-plane <well>`). The subject is
+  `asked_plane(document)`'s well: the `well-planes` record `failed` with a checkpoint that validates. The text:
+  - `confirm`: `CONFIRM_PLANE`;
+  - `flat`, `at-edge`, `two-peaks`, `no-lock`, `off-target`: `FOCUS_PLANE_BY_HAND` with the reason's words.
+
+  Each text with the `Run the recipe: ` prefix, the Ti2-E's labels and the worst numbers (`-30.0 µm`) is at most
+  200 characters (FM-205). *Lock the autofocus* shows at these questions too (`shows_the_lock(ask)`: `focus-map`,
+  or a key that starts `well-plane `).
+- **D64. The answer, on resume** (`resume=True`, D65). For the asked well:
+  1. the stage not inside it (a *Try again* that went through the step's `GoTo` to the first well): switched
+     off, moved to its centre, and `engage()` at the offset in place;
+  2. inside it with the autofocus off: Z read; more than `PLANE_TOLERANCE_UM` from the Z the run left is
+     refused with `Z_MOVED_UNLOCKED`, nothing engaged, the checkpoint kept (FM-118: a lock now would drive Z to
+     the offset's plane, not to where the operator focused); otherwise `engage()` at the offset in place;
+  3. inside it and locked: nothing sent.
+
+  Then the offset and Z are read under the lock: the well's plane. Its source is `source_of(asked, offset,
+  sweep_offset)`: `sweep` when asked `confirm` and the offset is within `SAME_OFFSET_NATIVE` (0.5 units: the
+  Ti2-E's offset holds whole units, FM-119) of the one the corrections left, else `operator`. An engage that
+  does not lock: `PluginRunError` with `lock the autofocus on the cells in {well}, then press Try again`, the
+  checkpoint kept. The next wells then go on as in D60.
+- **D65. The session resumes a `Run` with `asks`**, not only the scan. In `_recipe_run`, for an action with
+  `asks`, `resume` is `reachable_checkpoint(plugin, doc, ...) is not None`, passed to `_prepare` and
+  `_run_plugin` as `_recipe_scan` does (FM-172: a click never discards a checkpoint). `_keeps_what_it_made`
+  still comes first: a `done` record this step made is kept, so a restart of the map after its scan failed or
+  was stopped asks nothing again (FM-236).
+- **D66. `demo-sample` can place each well's cells at its own Z, and its lock can follow the offset**, both off
+  in the shipped profile (the lead, 2026-12-11: commented, with an example; a later issue turns them on). Two
+  `[sample]` keys:
+  - `well_plane_um: dict[str, float] = {}`: the Z of a well's cells, µm; a well not named is at 0. Keys are wells
+    of the sample's plate (normalised, `normalise_well`), values finite and within ±`MAX_WELL_PLANE_UM` (200).
+    `StandSampleCamera.snap` renders at `z − plane(well_at(x, y))` (plastic: 0).
+  - `lock_follows_offset: bool = False`: D67's lock. True with no `[autofocus] offset_per_um` is a
+    `ProfileError` naming both keys.
+
+  `sample_lines` (`smc doctor`) names the planes and the lock when set; m1 §9's "one flat plane at z = 0" holds
+  for a profile that sets neither.
+- **D67. `SampleLock`** (`smc/testing/sample_stand.py`), installed by `install_sample` when
+  `lock_follows_offset` is true, through `Microscope.override(Autofocus, ...)`. It implements `Autofocus` and
+  `ZInterlock` by delegating every call to the stand's own autofocus (so the layer's guards and the `_seen` gate
+  run as they do), and after each call that ends locked (`engage()` true, `relock`, a locked `focus_by_um`,
+  `set_offset_native` or `offset_by_native` while locked) it sets the focus drive through the core to
+  `offset_native() / offset_per_um[<objective>]`: every well's bottom at Z 0, as PFS follows the bottom. A locked
+  `focus_by_um` returns the Z read after that. No factor for the objective in place: Z is left where it is, with
+  a WARNING. A dry run follows nothing. It is the demo's simulation of FM-118's lock, not a model of PFS's
+  search, its range or its delay.
+- **D68. `ScanParams.well_offsets: dict[str, float] | None = None`**: each well's autofocus offset, native
+  units. Refused unless `autofocus` is `required` or `if-engaged`; refused before anything moves when a well of
+  the plan has none or a key is no well of the plan. In a well with an offset, every engage the scan makes (the
+  wall's, a relock after a lost lock, the first field after a resume) is made at that offset: with the
+  autofocus off, the offset read is set to the well's when it differs by more than `SAME_OFFSET_NATIVE`; a lock
+  found engaged at another offset at the well's first field is switched off, set, and engaged again. The `_seen`
+  gate decides; a refusal ends the scan in the layer's words, as any refused engage does: a well is never
+  mapped at an offset the lock has not seen. The frames' `pfs_offset` records it.
+- **D69. Version 8 of `plate-to-nis`** (the live version plus one: #946's is 7). The map step becomes `Turn("map")`,
+  `GoTo()`, `Engage()`, **`Run("well-planes", _planes_pairs, asks=AskFor("well-plane", ...), skip_when=
+  _no_planes_in_a_dry_run)`**, `Run("scan-plan")`, `Run("scan", _map_scan_pairs, ...)`. `_planes_pairs` is
+  `wells=<the wells clicked, in click order, as JSON>`. `_map_scan_pairs` adds `well_offsets=<JSON>` from the
+  `well-planes` record when it is usable (`done`), and refuses with `PLANES_MISSING` otherwise. A dry run skips
+  the step (`not needed: a dry run measures nothing, so the wells are mapped at {first}'s offset`) and passes no
+  offsets. The first ask (`ASK_PLATE_ON`) and `_turns` are unchanged: the step turns nothing. The module
+  docstring gets a **Version 8** paragraph. A timeline of version 7 is another recipe's (§28.12 D36).
+- **D70. What the run records.** The `well-planes` record: each well's `WellPlane` (its source, Z, offset, the
+  sweep's curve and difference, why it was asked). The map's frames: each frame's `z_um` and `pfs_offset`. The
+  scan's stage record: `well_offsets` in its `params`. Nothing is kept beyond the run document: an offset is
+  never carried to another opening of the stand (m2 §12.2 D1, *not chosen*).
+
+The texts (`{well}` the well, `{map}` the map objective's label, `{first}` the first well clicked, `{dz}` the
+difference signed with one decimal, `{range}` the half-range):
+
+- `CONFIRM_PLANE`: `smc focused {well} at {map}, {dz} µm from {first}'s plane: check the cells with Live; if they
+  are not sharp, lock the autofocus and turn the focus knob, then go on.`
+- `FOCUS_PLANE_BY_HAND`: `smc found no sharp plane of cells in {well} at {map} ({why}): lock the autofocus, focus
+  on the cells with the focus knob, then go on.`
+- `why`: `flat`: `no peak within {range} µm of {first}'s plane`; `at-edge`: `the sharpest plane at the sweep's
+  edge`; `two-peaks`: `two planes of cells`; `no-lock`: `the autofocus did not lock there`; `off-target`: `the
+  lock did not reach the plane it found`.
+- `Z_MOVED_UNLOCKED`: `Z was moved in {well} with the autofocus off, and a lock would leave that plane: lock the
+  autofocus there, focus with the focus knob, then press Try again`.
+- `PLANES_MISSING`: `the wells' planes were not measured: press Try again`.
+
+#### 30.13.3 Interface
+
+```python
+# smc/plugins/slots/well_planes.py
+PlaneSource = Literal["reference", "sweep", "operator"]
+AskedWhy = Literal["confirm", "flat", "at-edge", "two-peaks", "no-lock", "off-target"]
+
+
+class WellPlane(BaseModel):
+    well: str
+    source: PlaneSource
+    z_um: float  # read under the lock, after the plane was taken
+    pfs_offset: float  # read back, native units
+    dz_um: float | None = None  # the sweep's peak minus its centre; None without a peak
+    sweep: FocusSweep | None = None
+    asked: AskedWhy | None = None
+
+
+class WellPlanesResult(PluginResult):
+    objective: str | None
+    reference: str
+    planes: tuple[WellPlane, ...]  # in the order of `wells`
+
+
+class WellPlanesCheckpoint(BaseModel):
+    planes: tuple[WellPlane, ...]
+    asked_well: str
+    asked: AskedWhy
+    sweep: FocusSweep | None
+    dz_um: float | None
+    # the offset the corrections left; None when asked by hand
+    sweep_offset: float | None
+    left_z_um: float
+    range_um: float
+```
+
+```python
+# smc/plugins/well_planes/algorithm.py (pure)
+PLANE_TOLERANCE_UM: Final = 1.0
+MAX_CORRECTIONS: Final = 3
+SAME_OFFSET_NATIVE: Final = 0.5
+
+
+# "confirm" for a peak, else its outcome
+def asked_for_peak(peak: Peak) -> AskedWhy: ...
+
+
+# None within the tolerance
+def next_correction(best_z_um: float, z_now_um: float) -> float | None: ...
+
+
+def source_of(
+    asked: AskedWhy, offset: float, sweep_offset: float | None
+) -> PlaneSource: ...
+```
+
+```python
+# smc/plugins/well_planes/plugin.py
+class WellPlanesParams(PluginParams):
+    wells: list[str]  # at least one, unique, normalised; the first is the reference
+    range_um: float = 30.0
+    step_um: float = 2.0
+    score: ScoreName = "brenner"
+```
+
+```python
+# smc/recipes/plate_to_nis.py
+CONFIRM_PLANE: Final[str]
+FOCUS_PLANE_BY_HAND: Final[str]
+Z_MOVED_UNLOCKED: Final[str]
+PLANES_MISSING: Final[str]
+
+
+# the asked well, as asked_well reads the scan's
+def asked_plane(document: RunDocument) -> str | None: ...
+```
+
+```python
+# smc/plugins/scan/plugin.py
+class ScanParams(PluginParams):
+    well_offsets: dict[str, float] | None = None  # D68
+```
+
+```python
+# smc/hardware/profile.py, SampleSection
+well_plane_um: dict[str, float] = Field(default_factory=dict)  # D66
+lock_follows_offset: bool = False
+```
+
+`smc/testing/sample_stand.py`: `class SampleLock` (D67); `StandSampleCamera(..., well_plane_um=...)`.
+`smc/ui/tool_page.py`: `shows_the_lock(ask: str | None) -> bool` replaces the comparison with `_ASK_KEY_LOCK`.
+
+#### 30.13.4 Tests
+
+- Pure: `asked_for_peak` for each outcome; `next_correction` at, inside and outside the tolerance, both signs;
+  `source_of` for a confirmation kept, a knob turned, a hand focus.
+- `SampleLock` and the planes: a well's cells sharp at its own plane and blurred at the others'; the lock at
+  the offset's plane; a locked `focus_by_um` followed; an XY move under the lock keeps Z; a Z move under the lock
+  undone; the demo's autofocus unchanged without the key; the two profile refusals.
+- A declared `FakeCore` stand (the Ti2-E layout): each well's offset seen by its correction's relock; the scan
+  refuses an offset not seen with nothing switched on.
+- `well-planes` on `demo-sample` with B2 at 0 and B3 at +15 µm (a written variant of the profile): B3 found within
+  `PLANE_TOLERANCE_UM` of +15 and asked `confirm`; the answer kept as `sweep`; a knob turn (a locked
+  `focus_by_um`) before the answer kept as `operator`; a well at +45 µm asked by hand (`at-edge`); Z moved with
+  the autofocus off refused on resume; a STOP during the second well's sweep resumed without the first measured
+  again; a dry run skipped.
+- The recipe through the tool on that variant: every map frame of each well within 2 µm of its plane; two
+  wells, three answers (`plate-on`, `focus-map`, one `well-plane`); one well, two; the record's planes and
+  offsets equal the frames'; a STOP in the map scan and *Try again*: no new question, the planes kept, the scan
+  continued at each well's offset; a well focused by hand mapped at the operator's plane.
+- `ScanParams.well_offsets`: its refusals; a line in `test_preset_from_document.py` (#731).
+
+#### 30.13.5 Failure modes
+
+FM-12 and FM-223 (the autofocus off before every move between wells), FM-14 (no turn added: the first ask is
+unchanged), FM-19 (a lock state that cannot be read is not locked), FM-64 (a halt or a refusal passes), FM-70
+(the checkpoint and the planes replaced whole), FM-90 (a correction through the offset keeps Z's guards:
+`focus_by_um`'s jog guard and the offset's own), FM-98 (texts, no exception kept), FM-118 (D64's refusal, D67),
+FM-119 (`SAME_OFFSET_NATIVE`), FM-154 (only locked frames make the map, unchanged), FM-172 and FM-236 (D65),
+FM-205 (D63's bound), FM-207 (each well's plane is measured in that well, never carried from another), FM-285
+(the frame of each decision kept).
+
+#### 30.13.6 What this does not do
+
+- No well focused with no operator (#840): every well but the first is confirmed.
+- The sweep's range and step are not measured at the 10x (D62); the Ti2-E's visit does that, and the profile
+  holds the result.
+- No offset carried across an opening of the stand: after a reconnect between `well-planes` and the map's scan,
+  the scan refuses the next well's offset (unseen since the opening) in the layer's words, and the plate is
+  started again (§30 D10).
+- No Z or autofocus offset in the NIS list (§30.12 D56 holds); no 40x focus.
+- The tool's Z buttons under the lock still move the drive, which the Ti2-E's relock undoes (#839): the
+  questions say *focus knob*.
+- `demo-sample`'s planes and lock are off as shipped (D66).
+
 ## 31. The condenser on the page (#745)
 
 Fixed by #745's plan (design session, 2026-12-10). The owner asked on 2026-12-02 for the condenser to be
