@@ -6,6 +6,7 @@ reads at the stand; the timelines are written by hand, stamp by stamp, as the wo
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import subprocess
 import sys
@@ -15,16 +16,20 @@ from typing import Any
 
 import pytest
 
-from smc.recipes import PLATE_TO_NIS
+from smc.recipes import PLATE_TO_NIS, Ask, Recipe, Step
 from smc.recipes.plate_to_nis import MAP_AGAIN
+from smc.recipes.shape import MARKS_ASK
 from smc.run.document import RecipeEvent, RecipeTimeline
 from smc.ui.guide import RUN_THE_RECIPE, TRY_AGAIN
 from smc.ui.tool import (
     LABEL_BEGIN,
     LABEL_CONNECT,
     LABEL_FOCUSED,
+    LABEL_MARKED,
     LABEL_PLATE_ON,
     LABEL_TRY_AGAIN,
+    LIVE_ACTIVITY,
+    NO_MARK_YET,
     ToolState,
     folder_is_open,
     short_folder,
@@ -503,6 +508,62 @@ def test_a_folder_is_shortened_to_the_parts_asked_for() -> None:
     assert short_folder(folder, parts=1) == ".../d"
     assert short_folder(folder, parts=3) == ".../b/c/d"
     assert short_folder(folder, parts=4) == "/a/b/c/d"
+
+
+def _marks_recipe() -> Recipe:
+    """``PLATE_TO_NIS``'s steps through ``map``, then a step that asks ``MARKS_ASK`` (timelapse D27)."""
+    steps = PLATE_TO_NIS.steps
+    at = KEYS.index("map") + 1
+    marks = Step(
+        "marks",
+        lambda f: "The marks",
+        (Ask(MARKS_ASK, lambda f: "Mark each embryo."),),
+        lambda f: None,
+    )
+    return dataclasses.replace(
+        PLATE_TO_NIS, name="toy-marks", steps=(*steps[:at], marks)
+    )
+
+
+def _at_the_marks(
+    *, marked: bool, running: str | None = None, connected: bool = True
+) -> ToolState:
+    recipe = _marks_recipe()
+    keys = [step.key for step in recipe.steps]
+    stamps = Stamps().done(*keys[: keys.index("marks")]).add("started", "marks")
+    stamps.add("asked", "marks", f"ask {MARKS_ASK}", text="Mark each embryo.")
+    timeline = RecipeTimeline(
+        recipe=recipe.name, version=recipe.version, events=tuple(stamps.events)
+    )
+    return tool_state(
+        recipe,
+        timeline,
+        connected=connected,
+        dry_run=False,
+        running=running,
+        marked=marked,
+    )
+
+
+def test_the_marks_ask_is_the_marks_screen() -> None:
+    # Timelapse D27: the question whose key is MARKS_ASK is the marks screen, with its own
+    # label; any other question stays the focus screen.
+    assert _at_the_marks(marked=True) == ToolState(
+        "marks", "marks", MARKS_ASK, LABEL_MARKED
+    )
+    focus = asking("focus-map", "focus-map", ("goto-well", None))
+    assert state(focus).screen == "focus"
+
+
+def test_the_marks_button_is_blocked_with_no_mark() -> None:
+    assert _at_the_marks(marked=False).blocked == NO_MARK_YET
+    assert _at_the_marks(marked=True).blocked == ""
+    # Live does not block it, as on the focus screen: the tool ends Live for the operator.
+    assert _at_the_marks(marked=True, running=LIVE_ACTIVITY).blocked == ""
+    # Another activity does, by its name, before the missing mark is said.
+    assert _at_the_marks(marked=False, running="scan").blocked == "scan is running"
+    # A closed stand connects first, whatever the marks.
+    assert _at_the_marks(marked=False, connected=False).label == LABEL_CONNECT
 
 
 def test_the_tool_state_imports_without_panel() -> None:

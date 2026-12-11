@@ -23,12 +23,13 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, TypeAlias
+from typing import Final, Literal, TypeAlias
 
 from smc.plugins.slots.plate import PlateOrientation
 from smc.run import RecipeEvent, RecipeTimeline, RunDocument
 
 __all__ = [
+    "MARKS_ASK",
     "Action",
     "Ask",
     "AskFor",
@@ -54,6 +55,12 @@ __all__ = [
     "pending_ask",
     "timeline_summary",
 ]
+
+#: The key of the ask at which the operator marks the objects to follow on the wells' mosaics
+#: (timelapse §3.3, D27): the tool draws its ``marks`` screen for it. Here and not in a recipe
+#: module, so that ``smc.ui.tool`` names it without importing a recipe and a recipe names it
+#: without importing ``smc.ui``.
+MARKS_ASK: Final = "marks"
 
 ObjectiveRole = Literal["register", "map", "scan"]
 RecipeEnd = Literal["done", "failed", "stopped", "refused"]

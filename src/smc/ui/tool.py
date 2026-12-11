@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import PurePath, PureWindowsPath
 from typing import Final, Literal
 
-from smc.recipes.shape import Recipe, next_position, pending_ask
+from smc.recipes.shape import MARKS_ASK, Recipe, next_position, pending_ask
 from smc.run.document import RecipeEvent, RecipeTimeline
 from smc.ui.guide import RUN_THE_RECIPE, TRY_AGAIN
 
@@ -25,11 +25,14 @@ __all__ = [
     "ENDING_LIVE",
     "LABEL_BEGIN",
     "LABEL_CONNECT",
+    "LABEL_END_LIVE",
     "LABEL_FOCUSED",
+    "LABEL_MARKED",
     "LABEL_NEW_PLATE",
     "LABEL_PLATE_ON",
     "LABEL_TRY_AGAIN",
     "LIVE_ACTIVITY",
+    "NO_MARK_YET",
     "OPEN_THE_BENCH",
     "PLATE_STEPS",
     "STAND_STEP",
@@ -40,7 +43,7 @@ __all__ = [
     "tool_state",
 ]
 
-ToolScreen = Literal["plate", "focus", "going", "ended", "done"]
+ToolScreen = Literal["plate", "focus", "marks", "going", "ended", "done"]
 
 LABEL_CONNECT: Final = "Connect the stand"
 #: A held stand and a document that holds no stamp: the press posts the plate's question and
@@ -48,7 +51,14 @@ LABEL_CONNECT: Final = "Connect the stand"
 LABEL_BEGIN: Final = "Begin"
 LABEL_PLATE_ON: Final = "The plate is on: go on"
 LABEL_FOCUSED: Final = "In focus: go on"
+#: The ``marks`` screen's button, and why it waits while the document holds no mark
+#: (timelapse D27).
+LABEL_MARKED: Final = "Marked: go on"
+NO_MARK_YET: Final = "Mark at least one object on a well's mosaic"
 LABEL_TRY_AGAIN: Final = TRY_AGAIN
+#: The tool's own *End Live*, under the image (the bench's says ``END_LIVE_LABEL``): a line that
+#: tells the operator to press it names it as the tool draws it.
+LABEL_END_LIVE: Final = "End Live"
 #: The done screen's own button (#858): not the one button, so not in ``ToolState`` (D7).
 LABEL_NEW_PLATE: Final = "Start a new plate"
 ENDING_LIVE: Final = "Ending Live, then going on"
@@ -57,7 +67,8 @@ BENCH_LINK: Final = "Bench (experts)"
 OPEN_THE_BENCH: Final = "Open the bench"
 
 #: The activity's name while Live goes (``StandSession.live``): the one activity that does not
-#: disable the button on the focus screen, since the tool ends it for the operator (D6).
+#: disable the button on the focus and marks screens, since the tool ends it for the operator
+#: (D6).
 LIVE_ACTIVITY: Final = "live"
 
 #: The recipe's steps that belong to the plate screen: the stand, then the plate and the wells.
@@ -92,6 +103,7 @@ def tool_state(
     running: str | None,
     recipe_pressed: bool = True,
     recipe_named: bool = True,
+    marked: bool = False,
 ) -> ToolState:
     """The screen the recipe's position draws and its button, from facts read once (D4, D5).
 
@@ -101,7 +113,8 @@ def tool_state(
     ``focus`` at a question; any other position is ``ended``, because a step after a question
     that did not start yet is seen only between a click and the worker's first stamp, and
     ``going`` holds then. The tool never offers a step that is not next: its one button is the
-    recipe's own *Run*, whatever the screen.
+    recipe's own *Run*, whatever the screen. The question whose key is ``MARKS_ASK`` is the
+    ``marks`` screen and not ``focus`` (timelapse D27): its button waits for a first mark.
 
     A closed stand takes the button's label whatever the screen: the recipe's own ``Connect``
     opens it at the first press, and after a restart of the process (the service's, a PC's) the
@@ -122,6 +135,9 @@ def tool_state(
         recipe_named: Whether the profile names the recipe's objectives. With none, the
             ``stand`` step ends the same way at every press, and its ended screen has no
             button (D32).
+        marked: Whether the run document holds a mark (``StandSession.marks``): on the
+            ``marks`` screen the button waits with ``NO_MARK_YET`` until it does
+            (timelapse D27).
     """
     position = next_position(recipe, timeline)
     step = None if position is None else recipe.steps[position.step].key
@@ -140,14 +156,21 @@ def tool_state(
         running,
         recipe_pressed,
     )
+    if screen == "focus" and ask is not None and ask.key == MARKS_ASK:
+        screen = "marks"
     labels: dict[ToolScreen, str] = {
         "plate": LABEL_PLATE_ON,
         "focus": LABEL_FOCUSED,
+        "marks": LABEL_MARKED,
         "ended": LABEL_TRY_AGAIN,
     }
     blocked = ""
-    if running is not None and not (running == LIVE_ACTIVITY and screen == "focus"):
+    if running is not None and not (
+        running == LIVE_ACTIVITY and screen in ("focus", "marks")
+    ):
         blocked = f"{running} is running"
+    elif screen == "marks" and not marked:
+        blocked = NO_MARK_YET
     label: str | None = labels[screen] if connected else LABEL_CONNECT
     if connected and screen == "plate" and ask is None and _no_stamp(timeline):
         label = LABEL_BEGIN

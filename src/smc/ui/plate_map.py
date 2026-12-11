@@ -77,6 +77,9 @@ _ROUTE_RED = "#d62728"
 #: The cells' dots (m5 §27.2 D7): a pink that differs from Viridis (the wells' fill), the plan's
 #: orange, the scan's green, the route's red and the cross's black, and reads over the green.
 CELLS_COLOR = "#e377c2"
+#: The marks' dots (timelapse D28): a dark blue ringed in white, which differs from the cells'
+#: pink, the plan's orange, the scan's green and the route's red, and reads over Viridis.
+MARKS_COLOR = "#1f3a93"
 
 #: Reset the plot when the frame was asked for (D12): ``ask`` is 0 for a frame that follows
 #: the screen, which leaves an operator's zoom as D16 does, and grows with each ask, so that
@@ -116,6 +119,8 @@ class PlateMap:
     imaged_source: Any
     cells_source: Any
     cells_renderer: Any
+    marks_source: Any
+    marks_renderer: Any
     route_source: Any
     route_points: Any
     stage_source: Any
@@ -350,6 +355,20 @@ class PlateMap:
             color=CELLS_COLOR,
             alpha=0.8,
         )
+        # Every well's marks (timelapse D28): one dot each, over the fields and the cells, in
+        # stage µm as every layer, so that the drawing's flips turn them with the wells. The
+        # name goes with the dot for a hover-less map (``x``, ``y`` and ``name`` set together).
+        self.marks_source = ColumnDataSource({"x": [], "y": [], "name": []})
+        self.marks_renderer = self.figure.scatter(
+            "x",
+            "y",
+            source=self.marks_source,
+            marker="circle",
+            size=8,
+            fill_color=MARKS_COLOR,
+            line_color="#ffffff",
+            line_width=1.5,
+        )
         self.figure.line(
             "x", "y", source=self.route_source, line_width=2, color=_ROUTE_RED
         )
@@ -462,6 +481,11 @@ class PlateMap:
             "tip": [stop.tip for stop in drawing.route],
         }
         self.fields_source.data = _field_columns(drawing.fields, sign)
+        self.marks_source.data = {
+            "x": [mark.x_um for mark in drawing.marks],
+            "y": [mark.y_um for mark in drawing.marks],
+            "name": [mark.name for mark in drawing.marks],
+        }
         self.draw_imaged(drawing.imaged)
         self.figure.title.text = drawing.title
         self._frame_wells = drawing.frame_wells

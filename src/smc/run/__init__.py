@@ -4,6 +4,7 @@ from smc.run.document import (
     RECIPE_TEXT_CHARS,
     RECIPE_TEXT_TAIL_CHARS,
     SCHEMA_VERSION,
+    Mark,
     MosaicField,
     ReadRecord,
     RecipeEvent,
@@ -14,6 +15,8 @@ from smc.run.document import (
     StageStatus,
     WellMosaicRecord,
     append_recipe_event,
+    mark_number,
+    write_marks,
     write_mosaic,
     write_stage,
 )
@@ -22,6 +25,7 @@ __all__ = [
     "RECIPE_TEXT_CHARS",
     "RECIPE_TEXT_TAIL_CHARS",
     "SCHEMA_VERSION",
+    "Mark",
     "MosaicField",
     "ReadRecord",
     "RecipeEvent",
@@ -32,6 +36,8 @@ __all__ = [
     "StageStatus",
     "WellMosaicRecord",
     "append_recipe_event",
+    "mark_number",
+    "write_marks",
     "write_mosaic",
     "write_stage",
 ]

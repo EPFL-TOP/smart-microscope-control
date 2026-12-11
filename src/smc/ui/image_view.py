@@ -44,7 +44,7 @@ from bokeh.models import (
 from bokeh.palettes import Greys256
 from bokeh.plotting import figure
 
-from smc.ui.frames import Box, display_image
+from smc.ui.frames import SPOT_RADIUS_PX, Box, Spot, display_image
 
 __all__ = [
     "BOX_TEXT_CHARS",
@@ -54,9 +54,11 @@ __all__ = [
     "NO_SCALE_TEXT",
     "REDUCE_LABEL",
     "SCALE_BAR_BACKGROUND_ALPHA",
+    "SPOT_RADIUS_PX",
     "STILL_MAX_SIDE_PX",
     "Box",
     "ImageView",
+    "Spot",
 ]
 
 #: How many pixels of a frame's longer side reach the browser: Live's frames are strided to
@@ -156,6 +158,7 @@ _EMPTY_BOXES: dict[str, list[Any]] = {
     "colour": [],
     "text": [],
 }
+_EMPTY_SPOTS: dict[str, list[Any]] = {"x": [], "y": [], "colour": [], "text": []}
 
 
 class ImageView:
@@ -170,6 +173,7 @@ class ImageView:
     figure: Any
     source: Any
     boxes_source: Any
+    spots_source: Any
     scale_bar: Any
     enlarge_toggle: pn.widgets.Toggle
 
@@ -206,6 +210,7 @@ class ImageView:
         self._extent: tuple[float, float] | None = None
         self.source = ColumnDataSource(dict(_EMPTY_FRAME))
         self.boxes_source = ColumnDataSource(dict(_EMPTY_BOXES))
+        self.spots_source = ColumnDataSource(dict(_EMPTY_SPOTS))
         self.figure = figure(
             name=IMAGE_FIGURE_NAME,
             match_aspect=True,
@@ -257,6 +262,30 @@ class ImageView:
                 text_font_size="11px",
             )
         )
+        # A spot is a ring of a fixed size on the screen and its text beside it: the ring is the
+        # reach of a click on it at every zoom (timelapse D27).
+        self.figure.scatter(
+            x="x",
+            y="y",
+            source=self.spots_source,
+            marker="circle",
+            size=2 * SPOT_RADIUS_PX,
+            fill_alpha=0,
+            line_color="colour",
+            line_width=2,
+        )
+        self.figure.add_layout(
+            LabelSet(
+                x="x",
+                y="y",
+                text="text",
+                source=self.spots_source,
+                text_color="colour",
+                text_baseline="middle",
+                text_font_size="11px",
+                x_offset=SPOT_RADIUS_PX + 2,
+            )
+        )
         self.scale_bar = ScaleBar(
             range=self.figure.x_range,
             unit="µm",
@@ -286,8 +315,9 @@ class ImageView:
         title: str = "",
         max_side_px: int = STILL_MAX_SIDE_PX,
         stretch: bool = True,
+        spots: Sequence[Spot] = (),
     ) -> None:
-        """Draw ``image`` and ``boxes`` over it, and say in the title what the view could not.
+        """Draw ``image`` and ``boxes`` and ``spots`` over it, and say in the title what the view could not.
 
         The extent drawn is the frame's own: ``width x pixel_size_um`` micrometres when
         the pixel size is known, the frame's pixels when it is not, whatever ``max_side_px``
@@ -296,7 +326,8 @@ class ImageView:
         ``False``: an 8-bit picture whose greys are its own (a well's mosaic, m5 §30.11) is
         drawn as it is. The title is ``title``, then ``NO_SCALE_TEXT`` when there is no
         scale, then how many boxes were not drawn, each after a ``"; "``. The view is left
-        as it was when the frame is refused.
+        as it was when the frame is refused. A spot that is not finite is left out, and
+        each ``show`` draws only the spots it is given: a frame shown after a mosaic has none.
 
         An operator's zoom stays across pictures of the same extent (new frames, a well being
         imaged) and is undone by one of another extent (a frame, a well, a field's frame):
@@ -332,6 +363,17 @@ class ImageView:
             "colour": [box.colour for box in drawn],
             "text": [box.text[:BOX_TEXT_CHARS] for box in drawn],
         }
+        placed = [
+            spot
+            for spot in spots
+            if math.isfinite(spot.row) and math.isfinite(spot.col)
+        ]
+        self.spots_source.data = {
+            "x": [spot.col * scale for spot in placed],
+            "y": [spot.row * scale for spot in placed],
+            "colour": [spot.colour for spot in placed],
+            "text": [spot.text[:BOX_TEXT_CHARS] for spot in placed],
+        }
         self.source.data = {
             "image": [np.ascontiguousarray(shown)],
             "dw": [extent[0]],
@@ -342,9 +384,10 @@ class ImageView:
         self.figure.title.text = "; ".join(notes)
 
     def clear(self, title: str) -> None:
-        """Show no frame and no box, with ``title`` saying why."""
+        """Show no frame, no box and no spot, with ``title`` saying why."""
         self.source.data = dict(_EMPTY_FRAME)
         self.boxes_source.data = dict(_EMPTY_BOXES)
+        self.spots_source.data = dict(_EMPTY_SPOTS)
         self.scale_bar.visible = False
         self.figure.title.text = title
 

@@ -472,6 +472,7 @@ CASES: dict[str, list[dict[str, Any]]] = {
             "relock": False,
         }
     ],
+    "goto-point": [{"x_um": 1500.5, "y_um": -2500.25, "z_um": 12.5}],
     "goto-well": [
         {"well": "B2", "side": "-X"},
         # An estimated drive's (#462): whether a preset should keep these is open.

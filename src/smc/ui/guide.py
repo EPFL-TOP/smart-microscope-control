@@ -3250,6 +3250,7 @@ TOOL_TITLES: Mapping[str, str] = {
     "camera-calibration": "Camera calibration",
     "timing": "Timing",
     "goto-well": "Go to",
+    "goto-point": "Go to a mark",
     "plate-registration": "Registration",
     "plate-walls": "Registration from the walls",
     "plate-finding": "Plate finding",

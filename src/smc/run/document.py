@@ -27,6 +27,7 @@ document, not the reverse.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
@@ -50,6 +51,7 @@ __all__ = [
     "RECIPE_TEXT_CHARS",
     "RECIPE_TEXT_TAIL_CHARS",
     "SCHEMA_VERSION",
+    "Mark",
     "MosaicField",
     "ReadRecord",
     "RecipeEvent",
@@ -60,6 +62,8 @@ __all__ = [
     "StageStatus",
     "WellMosaicRecord",
     "append_recipe_event",
+    "mark_number",
+    "write_marks",
     "write_mosaic",
     "write_stage",
 ]
@@ -278,6 +282,49 @@ class WellMosaicRecord(BaseModel):
     made_utc: AwareDatetime
 
 
+class Mark(BaseModel):
+    """An object the operator marked on a well's mosaic (timelapse §3.1, D23, D24).
+
+    ``name`` is ``<well>_<n>``, ``n`` from 1 and never given twice in one document
+    (``RunDocument.marks_given``): it names the time-lapse's folders, so a name that once
+    designated a place never designates another. ``z_um`` is the Z read back with the map's
+    field the mark lies in, ``field`` that field's name: the stage owns Z in the
+    time-lapse's skeleton (D4), so the map's focus is the mark's.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    name: str
+    well: str = Field(min_length=1)
+    x_um: float
+    y_um: float
+    z_um: float
+    field: str
+
+    @model_validator(mode="after")
+    def _the_name_is_the_wells_and_a_number(self) -> Mark:
+        # The writer reads the number back from the name to keep marks_given; a name that is
+        # not "<well>_<n>" would be a number it cannot read, so it is refused here.
+        mark_number(self)
+        return self
+
+
+def mark_number(mark: Mark) -> int:
+    """The ``n`` of a mark's name ``<well>_<n>``.
+
+    Raises:
+        ValueError: The name is not its well's followed by ``_`` and a number from 1.
+    """
+    prefix = f"{mark.well}_"
+    digits = mark.name[len(prefix) :] if mark.name.startswith(prefix) else ""
+    if not (digits.isascii() and digits.isdigit()) or int(digits) < 1:
+        raise ValueError(
+            f"a mark's name is its well and a number from 1 ({mark.well}_1), "
+            f"got {mark.name!r}"
+        )
+    return int(digits)
+
+
 class RunDocumentError(Exception):
     """The run document could not be read or written; ``reason`` says what to do.
 
@@ -320,6 +367,12 @@ class RunDocument(BaseModel):
     #: The mosaic of each well the recipe's map scan drew (m5 §30.11 D44), one record a well,
     #: written only by ``write_mosaic``; empty for a document no map scan drew into.
     mosaics: tuple[WellMosaicRecord, ...] = ()
+    #: The objects the operator marked (timelapse §3.1), in the order they were placed,
+    #: written only by ``write_marks``.
+    marks: tuple[Mark, ...] = ()
+    #: The largest number each well's marks were ever given (D23), so that a removed mark's
+    #: name is never given again: ``write_marks`` keeps it.
+    marks_given: dict[str, int] = {}
 
     @model_serializer(mode="wrap")
     def _leave_out_what_is_not_set(
@@ -328,13 +381,17 @@ class RunDocument(BaseModel):
         # A document no recipe ran into and no mosaic was drawn for is written exactly as
         # before the fields existed, so that an older smc still reads it and SCHEMA_VERSION
         # stays 1 (m5 §28.2 D10, ``StageRecord.preset``'s rule). An older smc refuses one
-        # that holds a timeline or a mosaic (FM-107), which is what the version is for. Each
-        # key is left out on its own.
+        # that holds a timeline, a mosaic or a mark (FM-107), which is what the version is
+        # for. Each key is left out on its own.
         data: dict[str, Any] = handler(self)
         if self.recipe is None:
             data.pop("recipe", None)
         if not self.mosaics:
             data.pop("mosaics", None)
+        if not self.marks:
+            data.pop("marks", None)
+        if not self.marks_given:
+            data.pop("marks_given", None)
         return data
 
     @classmethod
@@ -593,6 +650,36 @@ def write_mosaic(path: Path, record: WellMosaicRecord) -> RunDocument:
         else (*current.mosaics, record)
     )
     written = current.model_copy(update={"mosaics": mosaics})
+    _write_document(path, written)
+    return written
+
+
+def write_marks(path: Path, marks: Sequence[Mark]) -> RunDocument:
+    """Make ``marks`` the document's marks and replace the file atomically (timelapse §3.1, D23).
+
+    Read fresh and written as ``write_stage`` writes (FM-38, FM-115), so the stages and the
+    timeline another writer added meanwhile survive. ``marks_given`` keeps, for each well, the
+    largest number any of its marks was ever given, the ones written before included: a mark
+    removed here leaves its number taken, so its name never designates another place.
+
+    Returns:
+        The document that was written.
+
+    Raises:
+        RunDocumentError: The document cannot be read (it is left as it is, and never
+            replaced), two marks share a name, or the file cannot be written.
+    """
+    current = RunDocument.load_or_new(path)
+    names = [mark.name for mark in marks]
+    twice = sorted({name for name in names if names.count(name) > 1})
+    if twice:
+        raise RunDocumentError(
+            path, f"two marks are named {', '.join(twice)}; a name designates one place"
+        )
+    given = dict(current.marks_given)
+    for mark in marks:
+        given[mark.well] = max(given.get(mark.well, 0), mark_number(mark))
+    written = current.model_copy(update={"marks": tuple(marks), "marks_given": given})
     _write_document(path, written)
     return written
 
