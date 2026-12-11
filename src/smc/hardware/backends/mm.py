@@ -82,6 +82,7 @@ from smc.hardware.channels import (
     check_preset_name,
     check_value,
     forbidden_settings,
+    python_shutter_setting,
     replace_preset,
     setting_matches,
 )
@@ -3327,10 +3328,16 @@ class MMCamera:
         objective_label: Callable[[], str | None],
     ) -> None:
         self._core = as_hardware_errors(core, Role.camera.value)
+        # The gate's own proxy: a fault of the shutter reads ``shutter: ...``,
+        # not ``camera: ...`` (m4 §13.2 D2).
+        self._shutter_core = as_hardware_errors(core, Role.shutter.value)
         self._label = label
         self._executor = executor
         self._pixel_sizes_um = pixel_sizes_um
         self._objective_label = objective_label
+        #: Whether the gate has said once what it costs (FM-178: later snaps
+        #: log at DEBUG, since a live view snaps every frame).
+        self._gate_announced = False
 
     def _check_current(self) -> None:
         current = self._core.getCameraDevice()
@@ -3349,6 +3356,19 @@ class MMCamera:
         moved is still moving, because a frame taken mid-move is a wrong
         result.
 
+        **A Python shutter is opened here, not by MMCore** (m4 §13.2). The
+        core's auto-shutter lives in the C++ ``snapImage`` and reaches C++
+        devices only: with the Zeiss stand's Colibri or TL shutter (Python
+        devices of a ``UniMMCore``) in the shutter slot it opened nothing, and
+        a snap with an LED chosen was as dark as with none (session 2, P2:
+        mean 105.8 against 105.8). So when auto-shutter is on and the slot's
+        device is a Python one, the snap opens it, exposes, and closes it in
+        a ``finally``; a failure of any of the three is reported and hides
+        none of the others (FM-49). A close that failed returns no frame: the
+        caller was told the light may be on. The slot is read at each snap,
+        since a channel changes it. Any other stand (a C++ shutter, auto-shutter
+        off, a core that has no ``isPyDevice``) is sent nothing, as before.
+
         Unbounded (FM-15): ``snapImage`` has no timeout of its own, and a thread
         inside a driver call cannot be cancelled. It runs under the microscope
         lock, so a hung camera driver holds it; other actions then fail after
@@ -3359,10 +3379,87 @@ class MMCamera:
 
         def action() -> np.ndarray:
             self._check_current()
-            self._core.snapImage()
-            return self._core.getImage()
+            label = self._python_shutter()
+            if label is None:
+                return self._expose()
+            if self._executor.dry_run:
+                self._say_gate(f"[dry-run] would open {label} for the exposure")
+                return self._expose()
+            self._say_gate(
+                f"camera: snaps open {label} for each exposure: MMCore's "
+                f"auto-shutter cannot reach a Python device"
+            )
+            return self._expose_lit(label)
 
         return self._executor.acquire("camera: snap", action)
+
+    def _expose(self) -> np.ndarray:
+        self._core.snapImage()
+        return self._core.getImage()
+
+    def _python_shutter(self) -> str | None:
+        """The label the snap must open: the slot's, when it is a Python device and the core is to open it.
+
+        Read at each snap (FM-180): a channel moves the slot. ``isPyDevice``
+        exists on ``UniMMCore`` only, so a core without it gates nothing.
+        """
+        core = self._shutter_core
+        is_python = getattr(core, "isPyDevice", None)
+        if is_python is None or not core.getAutoShutter():
+            return None
+        label = str(core.getShutterDevice())
+        if label and is_python(label):
+            return label
+        return None
+
+    def _say_gate(self, text: str) -> None:
+        """Once at INFO per camera object, then DEBUG: a live view snaps every frame (FM-178)."""
+        level = logging.DEBUG if self._gate_announced else logging.INFO
+        self._gate_announced = True
+        logger.log(level, text)
+
+    def _expose_lit(self, label: str) -> np.ndarray:
+        """Open ``label``, expose, close it; no failure hides another (m4 §13.2 D3)."""
+        try:
+            self._shutter_core.setShutterOpen(label, True)
+            frame = self._expose()
+        except BaseException as exc:
+            # A failed open of the Colibri has darkened it already and the TL
+            # shutter's close is idempotent, so the close is always tried. An
+            # interrupt (Ctrl-C during an LED's 10 s open) is no failure to
+            # report on, but it must not leave the light on either.
+            unclosed = self._close_python_shutter(label)
+            if unclosed is not None and isinstance(exc, Exception):
+                raise HardwareError(
+                    f"{_named(exc)}; and closing {label} after it failed too "
+                    f"({unclosed}): the light may still be on"
+                ) from exc
+            raise
+        unclosed = self._close_python_shutter(label)
+        if unclosed is not None:
+            raise HardwareError(
+                f"shutter: closing {label!r} after the exposure failed "
+                f"({unclosed}); the light may still be on, and the frame is "
+                f"not returned. Look at the stand: if it is lit, switch it off "
+                f"with `smc light off` or from the stand's own software"
+            )
+        return frame
+
+    def _close_python_shutter(self, label: str) -> str | None:
+        """Close ``label``; the failure's text, after an ERROR line, or ``None`` when it closed.
+
+        Returns text, not the exception, so that no traceback outlives the
+        call in a local of the caller (a cycle through the core, FM-92). The
+        words are those of the Zeiss session's exit darkeners (m4 §8), spelled
+        here: a Nikon stand must not import that module.
+        """
+        try:
+            self._shutter_core.setShutterOpen(label, False)
+        except Exception as exc:
+            cause = _named(exc)
+            logger.error("LIGHT MAY STILL BE ON: %s: %s", label, cause)
+            return cause
+        return None
 
     def exposure_ms(self) -> float:
         """The current exposure time."""
@@ -5070,6 +5167,11 @@ class MMChannels:
         the WARNING. In dry-run it returns ``name``, sends nothing and reads
         nothing back.
 
+        A preset whose ``Core,Shutter`` names a Python device (the Zeiss
+        stand's Colibri or TL shutter) is applied setting by setting, since
+        ``setConfig`` refuses it (``_apply_each``, m4 §13.3); every other
+        preset is one ``setConfig``.
+
         Raises:
             ValueError: ``name`` is not one of ``names()``; nothing was sent.
             SafetyRefusedError: The preset would move a stage, an autofocus
@@ -5114,9 +5216,20 @@ class MMChannels:
                 otherwise[:] = result.value
                 return name if not otherwise else self._current()
 
+            def send() -> None:
+                # ``isPyDevice`` is a ``UniMMCore`` call: any other core sends
+                # the preset whole, as it always did (m4 §13.3 D7).
+                is_python = getattr(core, "isPyDevice", None)
+                if is_python is not None and python_shutter_setting(
+                    settings, lambda label: bool(is_python(label))
+                ):
+                    self._apply_each(settings)
+                else:
+                    core.setConfig(group, name)
+
             return Step(
                 log=description,
-                send=lambda: core.setConfig(group, name),
+                send=send,
                 readback=readback,
                 dry_result=name,
             )
@@ -5147,6 +5260,58 @@ class MMChannels:
                 "no preset" if landed is None else repr(landed),
             )
         return landed
+
+    def _apply_each(self, settings: Sequence[tuple[str, str, str]]) -> None:
+        """Apply a preset setting by setting, in its order, as ``setConfig`` cannot (m4 §13.3 D7).
+
+        ``UniMMCore.setConfig`` raises on a ``Core,Shutter`` that names a
+        Python device, and leaves the preset's Python-device settings (the
+        Colibri's LED, its cube) unapplied with it (§13.1 fact 2). The slot
+        goes through ``setShutterDevice`` (``setProperty("Core", "Shutter")``
+        works on pymmcore-plus 0.19 only), ``Core,AutoShutter`` through
+        ``setAutoShutter``, every other setting through ``setProperty``. A
+        setting that raises is tried once more after the others, as
+        unicore's own loop does: a state device's label may need a property
+        that a later setting sets. Those that still fail are named in one
+        error with the ones that were applied (FM-49), so a half-applied
+        channel is said to be one.
+
+        Raises:
+            HardwareError: One or more settings still failed after the second try.
+        """
+        core = self._core
+        applied: list[str] = []
+        pending = list(settings)
+        failures: list[tuple[tuple[str, str, str], str]] = []
+        for _attempt in range(2):
+            failures = []
+            for setting in pending:
+                device, prop, value = setting
+                try:
+                    if (device, prop) == ("Core", "Shutter"):
+                        core.setShutterDevice(value)
+                    elif (device, prop) == ("Core", "AutoShutter"):
+                        core.setAutoShutter(value not in ("0", ""))
+                    else:
+                        core.setProperty(device, prop, value)
+                except Exception as exc:
+                    failures.append((setting, _named(exc)))
+                else:
+                    applied.append(f"{device},{prop}")
+            pending = [setting for setting, _ in failures]
+            if not pending:
+                return
+        raise HardwareError(
+            f"channels: {self._group}: {len(failures)} setting(s) of the preset "
+            f"could not be applied one by one (it names a Python shutter, which "
+            f"setConfig cannot apply): "
+            + "; ".join(
+                f"{device},{prop}={value!r}: {cause}"
+                for (device, prop, value), cause in failures
+            )
+            + f". Applied: {', '.join(applied) or 'none'}. The stand holds part "
+            f"of the preset: select a channel again once the cause is cleared"
+        )
 
     # --- capture ----------------------------------------------------------------
 
