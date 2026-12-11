@@ -183,6 +183,16 @@ logger = logging.getLogger("smc.hardware.backends.mm")
 #: What a device fault advises, unless a known answer names its cause better.
 _DEVICE_HINT = "check the device: power, cable, another program holding it"
 
+#: What the operator does when the gate could not close the shutter it opened
+#: (m4 §13.2 D3). ``smc light off`` is named for what it reaches: the
+#: light-source role, which is the Colibri and not the TL shutter the slot may
+#: hold, so it is no answer for a lit transmitted lamp.
+_STILL_LIT_ADVICE = (
+    "Look at the stand: if it is lit, close the shutter from the stand's own "
+    "software (`smc light off` reaches the light-source role only); this "
+    "process's exit handler, where the stand has one, tries to darken it once more"
+)
+
 #: The Ti2-E nosepiece's answer with an objective not seated (session 3, #406).
 _BETWEEN_POSITIONS = "Cannot get current position label"
 
@@ -3432,7 +3442,7 @@ class MMCamera:
             if unclosed is not None and isinstance(exc, Exception):
                 raise HardwareError(
                     f"{_named(exc)}; and closing {label} after it failed too "
-                    f"({unclosed}): the light may still be on"
+                    f"({unclosed}): the light may still be on. {_STILL_LIT_ADVICE}"
                 ) from exc
             raise
         unclosed = self._close_python_shutter(label)
@@ -3440,8 +3450,7 @@ class MMCamera:
             raise HardwareError(
                 f"shutter: closing {label!r} after the exposure failed "
                 f"({unclosed}); the light may still be on, and the frame is "
-                f"not returned. Look at the stand: if it is lit, switch it off "
-                f"with `smc light off` or from the stand's own software"
+                f"not returned. {_STILL_LIT_ADVICE}"
             )
         return frame
 
@@ -3451,13 +3460,18 @@ class MMCamera:
         Returns text, not the exception, so that no traceback outlives the
         call in a local of the caller (a cycle through the core, FM-92). The
         words are those of the Zeiss session's exit darkeners (m4 §8), spelled
-        here: a Nikon stand must not import that module.
+        here: a Nikon stand must not import that module. A second Ctrl-C
+        during the close is logged the same way, then raised: the operator's
+        interrupt is not turned into a failure to report, and the line that
+        says the light may be on is written first (FM-49).
         """
         try:
             self._shutter_core.setShutterOpen(label, False)
-        except Exception as exc:
+        except BaseException as exc:
             cause = _named(exc)
             logger.error("LIGHT MAY STILL BE ON: %s: %s", label, cause)
+            if not isinstance(exc, Exception):
+                raise
             return cause
         return None
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from smc.hardware import Microscope
@@ -211,6 +212,21 @@ def _comments(path: Path) -> list[str]:
     ]
 
 
+def _comment_block(path: Path, key: str) -> str:
+    """The comment that says why ``key`` is unset: its ``# <key>:`` line and the ``#   `` lines after it."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    for index, line in enumerate(lines):
+        # ``# <key>:`` or ``# <key> and <other key>:``, a colon after the name.
+        if line.startswith("#") and re.search(rf"\b{key}\b[^:]*:", line):
+            block = [line]
+            for follow in lines[index + 1 :]:
+                if not follow.startswith("#   "):
+                    break
+                block.append(follow)
+            return "\n".join(block)
+    raise AssertionError(f"{path.name} has no comment block for {key}")
+
+
 def test_the_labels_the_tests_trust_are_the_ones_the_hardware_page_lists() -> None:
     page = HARDWARE_PAGE.read_text(encoding="utf-8")
     for label in (
@@ -220,6 +236,28 @@ def test_the_labels_the_tests_trust_are_the_ones_the_hardware_page_lists() -> No
         *OBJECTIVE_LABELS,
     ):
         assert f"`{label}`" in page, label
+
+
+def test_the_stands_channels_are_the_ones_the_design_decided() -> None:
+    # m4 §13.4's table, decided at /plan 862: every cell of it, since a cube or a
+    # port that is a label session 2 read but the wrong one would pass the
+    # membership checks below and send a wrong frame at the stand. A change of
+    # a cell is the owner's, with the table.
+    assert _channel_presets() == {
+        "BF": [
+            ("Core", "Shutter", "TLShutter"),
+            ("Colibri", "LED", "None"),
+            ("Reflector", "Label", "none"),
+            ("Sideport", "Label", "100% L"),
+        ],
+        "GFP": [
+            ("Core", "Shutter", "Colibri"),
+            ("Colibri", "LED", "475nm"),
+            ("Colibri", "Intensity", "10"),
+            ("Reflector", "Label", "38 HE Green Fluorescent Prot"),
+            ("Sideport", "Label", "100% L"),
+        ],
+    }
 
 
 def test_the_stands_channel_lines_name_labels_session_2_read() -> None:
@@ -296,8 +334,8 @@ def test_the_profile_keeps_the_unmeasured_safety_keys_unset() -> None:
         ("turn_z_step_um", "clearance"),
     ):
         assert unset not in code, unset
-        assert unset in comments, unset
-        assert reason in comments, (unset, reason)
+        # The reason is in the key's own comment, not in a neighbour's.
+        assert reason in _comment_block(TOML, unset), (unset, reason)
     for table in ("[holder", "[condenser", "[focus_plane", "[kept"):
         assert table not in code, table
         assert f"{table}]" in comments, table

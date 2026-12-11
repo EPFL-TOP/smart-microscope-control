@@ -147,7 +147,7 @@ see their lines):
 | Z sense | **increasing = toward the sample**; away is `decreasing` |
 | Turn | 21.5–21.7 s, the process's start included; 5×↔10× parfocal step ±14.99 µm |
 | Jog | lands on target (±20 µm, 0.00 µm off) |
-| Pixel size | about **2.066 µm/px**, field about 2479 µm: **estimated**, not a calibration. From one pair of fields, by template matching on crops of one larva cut by hand; smc's `camera_calibration` refused that pair (`peak_ratio` 1.11 < 1.5, #966 F12). The profile (#862) does not take it as measured |
+| Pixel size | about **2.066 µm/px**, field about 2479 µm: **estimated**, not a calibration. From one pair of fields, by template matching on crops of one larva cut by hand; smc's `camera_calibration` refused that pair (`peak_ratio` 1.11 < 1.5, #966 F12). The profile (#862) holds it as an estimate: written under `[camera.pixel_size_um]`, labelled **ESTIMATED** in its comment, and the layer uses it like a measured one (mosaics, µm to px) until #863's calibration replaces it |
 | Camera angle | about **1.9°** from the stage's X, **estimated** from the same crops; a +X step moves the image toward −columns |
 | TL shutter | opens in 0.15 s |
 | Colibri | `smc light on` refused while no LED is chosen (P1); a snap did not light it (P2; the layer opens it for the exposure since #862, not yet seen at the stand); an open takes 10.22 s (#969) |

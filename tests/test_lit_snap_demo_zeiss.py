@@ -26,6 +26,7 @@ from smc.testing.fake_mtb import FakeMTB
 pytestmark = pytest.mark.demo
 
 T = TypeVar("T")
+STAND_CFG = Path(__file__).resolve().parents[1] / "profiles" / "zeiss-observer7.cfg"
 
 
 @pytest.fixture
@@ -174,3 +175,32 @@ def test_going_from_gfp_back_to_bf_leaves_no_led_chosen_and_the_tl_shutter_in_th
     assert seen == [(True, False)]
     assert core.getShutterOpen("TLShutter") is False
     assert fake.colibri.lit() == []
+
+
+def test_the_stands_own_channel_lines_load_on_the_real_core_with_their_values_intact(
+    mm_available: bool, tmp_path: Path
+) -> None:
+    # The values of ``zeiss-observer7.cfg`` carry spaces and a percent sign
+    # ("100% L", "38 HE Green Fluorescent Prot"): the loader of pymmcore-plus
+    # must keep them whole, or a channel would name a label the stand lacks and
+    # fail only there. ``FakeMTB`` lacks these labels, so they are read, not
+    # applied (a select needs the stand's own devices).
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    stand_lines = [
+        line
+        for line in STAND_CFG.read_text(encoding="utf-8").splitlines()
+        if line.startswith("#py ConfigGroup,")
+    ]
+    expected: dict[str, list[tuple[str, str, str]]] = {}
+    for line in stand_lines:
+        _, _group, preset, device, prop, value = line.removeprefix("#py ").split(",")
+        expected.setdefault(preset, []).append((device, prop, value))
+    assert set(expected) == {"BF", "GFP"}
+
+    toml = channel_stand(tmp_path, lines=stand_lines)
+    with Microscope.open(toml) as stand:
+        channels = stand.require(Channels)
+        assert channels.names() == ["BF", "GFP"]
+        for name, settings in expected.items():
+            assert list(channels.preset(name).settings) == settings

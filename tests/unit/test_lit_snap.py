@@ -113,6 +113,9 @@ def test_a_snap_sends_no_shutter_command_with_auto_shutter_off() -> None:
 def test_a_snap_sends_no_shutter_command_with_an_empty_slot() -> None:
     core = _core(slot="")
     assert core.getShutterDevice() == ""
+    # A core that called the empty label a Python device would be sent a
+    # shutter command for it: only the gate's own check keeps it shut.
+    core.isPyDevice = lambda _label: True  # type: ignore[method-assign]
     _camera(core).snap()
     assert core.log == [SNAP]
 
@@ -235,6 +238,60 @@ def test_an_interrupt_during_the_exposure_still_closes_the_shutter() -> None:
     with pytest.raises(KeyboardInterrupt):
         _camera(core).snap()
     assert core.log == [OPEN, SNAP, CLOSE]
+
+
+def test_an_interrupt_during_the_open_still_closes_the_shutter() -> None:
+    core = _core()
+    core.open_fault = KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt):
+        _camera(core).snap()
+    assert core.log == [OPEN, CLOSE]
+
+
+def test_an_interrupt_is_not_turned_into_a_failure_by_a_close_that_fails(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The operator's stop is kept, and the line that says the light may be on
+    # is still written (FM-49, FM-71).
+    core = _core()
+    core.exposure_fault = KeyboardInterrupt()
+    core.close_fault = RuntimeError("the shutter did not move")
+    with pytest.raises(KeyboardInterrupt):
+        _camera(core).snap()
+    assert core.log == [OPEN, SNAP, CLOSE]
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1
+    assert errors[0].startswith("LIGHT MAY STILL BE ON: Colibri: ")
+
+
+def test_a_second_interrupt_during_the_close_says_the_light_may_be_on_and_is_raised(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    core = _core()
+    core.exposure_fault = KeyboardInterrupt()
+    core.close_fault = KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt):
+        _camera(core).snap()
+    assert core.log == [OPEN, SNAP, CLOSE]
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1
+    assert errors[0].startswith("LIGHT MAY STILL BE ON: Colibri: ")
+
+
+def test_the_advice_for_a_light_that_may_be_on_says_what_smc_light_off_reaches() -> (
+    None
+):
+    # With the TL shutter in the slot and the roles on the Colibri, `smc light
+    # off` does not close the device the gate opened: the text must not send
+    # the operator to it as the whole answer.
+    core = _core(slot="TLShutter", python=("TLShutter",))
+    core.close_fault = RuntimeError("the shutter did not move")
+    with pytest.raises(HardwareError) as info:
+        _camera(core).snap()
+    text = str(info.value)
+    assert "TLShutter" in text
+    assert "light-source role only" in text
+    assert "stand's own software" in text
 
 
 def test_a_dry_run_snap_sends_no_shutter_command_and_logs_what_it_would_do(

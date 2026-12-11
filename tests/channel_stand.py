@@ -86,15 +86,23 @@ def channel_lines(
     ]
 
 
-def channel_stand(folder: Path, *, gfp_exposure_ms: float | None = None) -> Path:
+def channel_stand(
+    folder: Path,
+    *,
+    gfp_exposure_ms: float | None = None,
+    lines: list[str] | None = None,
+) -> Path:
     """A copy of ``demo-zeiss`` in ``folder`` with the channels appended; the copy's ``.toml``.
 
     The copy opens as ``demo-zeiss`` does (its ``[fake_mtb]`` table serves the
     Python devices, its ``.cfg`` sits beside it), with the slot on the Colibri
     and the LED the demo's own startup line chooses; a test that needs the
     stand as the real one opens, with none chosen, sets ``LED`` to ``None``.
+    ``lines`` replaces the channels built from ``FakeMTB``'s labels (a test of
+    how the stand's own lines load).
     """
-    lines = channel_lines(fake_labels(), gfp_exposure_ms=gfp_exposure_ms)
+    if lines is None:
+        lines = channel_lines(fake_labels(), gfp_exposure_ms=gfp_exposure_ms)
     cfg = DEMO_ZEISS_CFG.read_text(encoding="utf-8")
     (folder / "demo-zeiss.cfg").write_text(
         cfg + "\n".join(lines) + "\n", encoding="utf-8"
