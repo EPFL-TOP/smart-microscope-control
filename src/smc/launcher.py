@@ -14,10 +14,16 @@ that a console would eat, so that a test pins the words and the command only pri
 
 from __future__ import annotations
 
+import http.client
+import json
+import logging
 import sys
-from collections.abc import Mapping
+import threading
+import time
+import webbrowser
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, Literal, NamedTuple
 
 from pydantic import (
     BaseModel,
@@ -37,16 +43,38 @@ __all__ = [
     "DEFAULT_PORT",
     "IDENTITY_APP",
     "IDENTITY_PATH",
+    "NOT_STARTED_LINES",
     "OPEN_WAIT_S",
     "PROBE_TIMEOUT_S",
     "RUN_DOCUMENT_NAME",
     "SILENT_WAIT_S",
     "STAND_FILE_ENV",
+    "STAND_FILE_TODO",
+    "STOPPED_LINE",
+    "PageOpener",
+    "Refusal",
     "StandFile",
     "StandFileError",
+    "ToolProbe",
+    "another_stand_refusal",
+    "banner_lines",
+    "found_line",
+    "no_browser_took_it_line",
+    "open_page",
+    "opened_line",
+    "other_refusal",
+    "page_timeout_line",
+    "probe_tool",
+    "profile_refusal",
     "read_stand_file",
+    "runs_refusal",
+    "silent_refusal",
     "stand_file_path",
+    "tool_url",
+    "wait_for_tool",
 ]
+
+log = logging.getLogger(__name__)
 
 STAND_FILE_ENV: Final = "SMC_STAND_FILE"
 DEFAULT_PORT: Final = 5006
@@ -218,3 +246,322 @@ def _validation_sentence(path: Path, exc: ValidationError) -> str:
         else:
             problems.append(f"'{key}' is not valid: {error['msg']}")
     return f"The stand file {path}: " + "; ".join(problems) + "."
+
+
+# --- the probe: what is on the port -----------------------------------------------------------
+
+ProbeKind = Literal["free", "tool", "silent", "other"]
+
+#: How much of an answer the probe reads: the tool's body is a line, and a program that
+#: streams an endless page on the port must not make the probe read it.
+_MAX_ANSWER_BYTES: Final = 65536
+
+
+class ToolProbe(NamedTuple):
+    """What one ``GET /smc-ui.json`` on the port found (m5 section 32 D5).
+
+    ``tool`` needs a 200 whose JSON body has ``app == IDENTITY_APP`` and a text ``stand``; any
+    other answer is ``other``, so that a page of another program, or a title that changes, is
+    never taken for the tool. ``silent`` is a program that holds the port and does not answer
+    (a server still starting, one whose loop is busy); ``free`` is nothing listening.
+    """
+
+    kind: ProbeKind
+    stand: str | None = None  # the identity's, when kind == "tool"
+    version: str | None = None
+    detail: str = ""  # a few words for the refusal: the status, the exception's class
+
+
+def probe_tool(port: int, *, timeout_s: float = PROBE_TIMEOUT_S) -> ToolProbe:
+    """Ask ``localhost:<port>`` who it is, with ``http.client`` (no proxy setting is ever read).
+
+    ``localhost``, as the server binds it and the docs name it. The refused connection is the
+    one answer that means "free"; a timeout means a program is there and says nothing; every
+    other failure and every answer that is not the tool's is ``other`` with what it was in
+    ``detail``, as text and never the exception (FM-98).
+    """
+    connection = http.client.HTTPConnection("localhost", port, timeout=timeout_s)
+    try:
+        connection.request("GET", IDENTITY_PATH)
+        response = connection.getresponse()
+        status = response.status
+        body = response.read(_MAX_ANSWER_BYTES)
+    except ConnectionRefusedError:
+        return ToolProbe("free")
+    except TimeoutError:
+        return ToolProbe("silent")
+    except (OSError, http.client.HTTPException) as exc:
+        return ToolProbe("other", detail=type(exc).__name__)
+    finally:
+        connection.close()
+    if status != 200:
+        return ToolProbe("other", detail=f"HTTP {status}")
+    try:
+        identity = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return ToolProbe("other", detail="HTTP 200 that is not the tool's JSON")
+    if (
+        not isinstance(identity, dict)
+        or identity.get("app") != IDENTITY_APP
+        or not isinstance(identity.get("stand"), str)
+    ):
+        return ToolProbe("other", detail="HTTP 200 whose JSON is not the tool's")
+    version = identity.get("version")
+    return ToolProbe(
+        "tool", identity["stand"], version if isinstance(version, str) else None
+    )
+
+
+def wait_for_tool(
+    port: int,
+    *,
+    wait_s: float,
+    wait_while: Collection[str] = ("silent",),
+    interval_s: float = 0.25,
+    probe: Callable[[int], ToolProbe] | None = None,
+    clock: Callable[[], float] | None = None,
+    sleep: Callable[[float], object] | None = None,  # an Event's wait returns a bool
+) -> ToolProbe:
+    """Probe until the answer is a kind not in ``wait_while``, or ``wait_s`` has passed; the last probe.
+
+    D5's wait and the wait after a failed start are for ``silent`` only (nobody there, or
+    another program, is an answer); the thread that opens the page waits while ``free`` or
+    ``silent``. The wait is in slices of ``interval_s``, never one long sleep, so that a Ctrl-C
+    reaches it on Windows (FM-83) and an Event's ``wait`` ends it at once. The defaults are
+    looked up at the call (``probe_tool``, ``time.monotonic``, ``time.sleep``), so that a test
+    can replace either the argument or the name.
+    """
+    ask = probe if probe is not None else probe_tool
+    now = clock if clock is not None else time.monotonic
+    pause = sleep if sleep is not None else time.sleep
+    deadline = now() + wait_s
+    while True:
+        found = ask(port)
+        if found.kind not in wait_while:
+            return found
+        remaining = deadline - now()
+        if remaining <= 0:
+            return found
+        pause(min(interval_s, remaining))
+
+
+def tool_url(port: int) -> str:
+    """The page's address, as the docs and the server's own line name it."""
+    return f"http://localhost:{port}/"
+
+
+def open_page(url: str, *, opener: Callable[[str], bool] | None = None) -> bool:
+    """Open ``url`` in the PC's browser; False when none took it or the attempt raised.
+
+    The caller then says the address instead. ``webbrowser.open`` answers True when the system
+    accepted the request, not when a page showed: the window always prints the address. Looked
+    up at the call, so that a test replaces the argument or the module's function.
+    """
+    take = opener if opener is not None else webbrowser.open
+    try:
+        return bool(take(url))
+    except Exception:
+        # A browser that cannot be found (``webbrowser.Error``), a launcher that fails (OSError):
+        # the operator is told the address, which is what matters. Text only (FM-98).
+        log.warning("no browser could be asked to open %s", url)
+        return False
+
+
+# --- what the window says ---------------------------------------------------------------------
+# Pure functions, in ASCII, one sentence a line, so that a test pins the words and the command
+# only prints them (with `_say`: no markup, no wrapping; FM-36, FM-37). A path is `str(path)`,
+# never `repr`: every backslash would be doubled (FM-288).
+
+STOPPED_LINE: Final = "The operator's tool has stopped and the stand is released."
+NOT_STARTED_LINES: Final = (
+    "The operator's tool did not start. The line above says why.",
+    "If it does not, copy this window's text to whoever maintains smc on this PC.",
+)
+
+
+class Refusal(NamedTuple):
+    """A refusal the operator or the installer can fix: the sentence, then what to do."""
+
+    sentence: str
+    todo: str
+
+
+def banner_lines(stand: str, port: int, *, no_browser: bool) -> list[str]:
+    """What the window says before anything heavy is imported, so that it is not blank for seconds."""
+    url = tool_url(port)
+    return [
+        f"The operator's tool for {stand} is starting. This takes a few seconds.",
+        f"Open it in a browser: {url}"
+        if no_browser
+        else f"Its page opens in your browser by itself: {url}",
+        "Keep this window open: the tool runs in it.",
+        'The stand stays closed until you press "Connect the stand" on the page. '
+        "Close NIS-Elements or ZEN first.",
+        "To stop the tool, press Ctrl+C in this window and wait for the line "
+        f'"{STOPPED_LINE}" Do not close the window with its X before that.',
+    ]
+
+
+def opened_line(port: int) -> str:
+    """The page was handed to the browser."""
+    return f"Opened {tool_url(port)} in your browser."
+
+
+def no_browser_took_it_line(port: int) -> str:
+    """No browser took the address: the operator opens it."""
+    return f"No browser opened by itself: open {tool_url(port)} in a browser."
+
+
+def page_timeout_line(port: int, wait_s: float) -> str:
+    """The server did not answer in time: the operator is told when to try the address."""
+    return (
+        f"The page did not answer within {wait_s:.0f} s. Open {tool_url(port)} when "
+        'this window shows "serving the plate page".'
+    )
+
+
+def found_line(
+    stand: str, version: str | None, port: int, *, no_browser: bool, opened: bool
+) -> str:
+    """The tool of this PC's stand already answers: nothing is started (exit 0)."""
+    who = f"{stand}, smc {version}" if version else stand
+    head = f"The operator's tool ({who}) is already running"
+    if no_browser:
+        return f"{head} at {tool_url(port)}."
+    if opened:
+        return f"{head}: opened {tool_url(port)} in your browser."
+    return f"{head} at {tool_url(port)} - open it in a browser."
+
+
+def another_stand_refusal(
+    port: int, other: str, stand: str, stand_file: Path
+) -> Refusal:
+    """The port serves the tool of another stand."""
+    return Refusal(
+        f"Port {port} already serves the operator's tool for {other}, and this PC's "
+        f"stand is {stand}.",
+        f"Stop that tool, or give the right port as 'port' in {stand_file}.",
+    )
+
+
+def silent_refusal(port: int, stand_file: Path) -> Refusal:
+    """A program holds the port and does not answer, even after the wait."""
+    return Refusal(
+        f"Port {port} is held by a program that does not answer.",
+        "If the operator's tool is running and busy, wait a minute and double-click "
+        f"again. Otherwise give a free port as 'port' in {stand_file}.",
+    )
+
+
+def other_refusal(port: int, detail: str, stand_file: Path) -> Refusal:
+    """Another program answers on the port."""
+    return Refusal(
+        f"Port {port} is used by a program that is not the operator's tool ({detail}).",
+        f"Close that program, or give a free port as 'port' in {stand_file}; if a "
+        "service runs the tool, give the same port in its parameters.",
+    )
+
+
+def profile_refusal(profile: str, stand_file: Path) -> Refusal:
+    """The sentence ends with a colon: the profile loader's own text follows it."""
+    return Refusal(
+        f'The stand file names the profile "{profile}", which does not load:',
+        f"Correct 'profile' in {stand_file}, or ask whoever installed smc on this PC.",
+    )
+
+
+def runs_refusal(runs: Path, stand_file: Path) -> Refusal:
+    """The folder the stand file names for the runs is not there."""
+    return Refusal(
+        f"The runs folder {runs} does not exist.",
+        f"Create it, or correct 'runs' in {stand_file}.",
+    )
+
+
+# --- the thread that opens the page -----------------------------------------------------------
+
+#: What a stopped opener's probe answers, so that the wait ends at once (not in ``wait_while``).
+_STOPPED: Final = ToolProbe("other", detail="stopped")
+
+
+class PageOpener:
+    """Open the page once, when the tool of this PC's stand answers; say so, or say the address.
+
+    A daemon thread that polls the probe while nothing answers (``free``: the server is still
+    importing; ``silent``: it is starting) and opens the page at the first answer of **this
+    PC's stand**, so that the operator is not left with a blank window and a page that is not
+    there yet. ``stop()`` ends it: the waits are an ``Event``'s, so it ends at once, and
+    the thread never outlives the command by more than the probe in flight (FM-83). It never
+    raises into the console: what it cannot do is logged.
+
+    Args:
+        port: The tool's port.
+        stand: This PC's stand (the profile's ``microscope.name``): another stand's tool that
+            answers is not this window's page, and nothing is opened for it.
+        say: Prints one line (the command's ``_say``).
+        opener: Opens an address, True when a browser took it; ``webbrowser.open`` when None.
+        no_browser: Open nothing: the banner gave the address.
+    """
+
+    def __init__(
+        self,
+        port: int,
+        stand: str,
+        *,
+        say: Callable[[str], None],
+        opener: Callable[[str], bool] | None = None,
+        no_browser: bool = False,
+    ) -> None:
+        self._port = port
+        self._stand = stand
+        self._say = say
+        self._opener = opener
+        self._no_browser = no_browser
+        self._stopping = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run, name="smc-page-opener", daemon=True
+        )
+
+    def start(self) -> None:
+        """Start polling."""
+        self._thread.start()
+
+    def stop(self) -> None:
+        """End the thread: the waits end at once, and the join is for at most a second."""
+        self._stopping.set()
+        if self._thread.is_alive():
+            self._thread.join(1.0)
+
+    def is_alive(self) -> bool:
+        """Whether the thread still runs."""
+        return self._thread.is_alive()
+
+    def _probe(self, port: int) -> ToolProbe:
+        return _STOPPED if self._stopping.is_set() else probe_tool(port)
+
+    def _run(self) -> None:
+        try:
+            found = wait_for_tool(
+                self._port,
+                wait_s=OPEN_WAIT_S,
+                wait_while=("free", "silent"),
+                probe=self._probe,
+                sleep=self._stopping.wait,
+            )
+            if self._stopping.is_set():
+                return
+            if found.kind in ("free", "silent"):
+                self._say(page_timeout_line(self._port, OPEN_WAIT_S))
+            elif (
+                found.kind == "tool"
+                and found.stand == self._stand
+                and not self._no_browser
+            ):
+                took = open_page(tool_url(self._port), opener=self._opener)
+                self._say(
+                    opened_line(self._port)
+                    if took
+                    else no_browser_took_it_line(self._port)
+                )
+        except Exception as exc:
+            log.warning("the page opener stopped: %s: %s", type(exc).__name__, exc)

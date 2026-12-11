@@ -10,6 +10,8 @@ route behind a real ``pn.serve``: ``tests/test_tool_launcher_demo.py`` starts th
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import json
 import os
 import re
@@ -23,11 +25,11 @@ else:
     pytest.importorskip("panel")
 
 import tornado.web
-from tornado.testing import AsyncHTTPTestCase
+from tornado.testing import AsyncHTTPTestCase, gen_test
 
 import smc
 from smc.hardware.profile import Profile
-from smc.launcher import IDENTITY_APP, IDENTITY_PATH
+from smc.launcher import IDENTITY_APP, IDENTITY_PATH, ToolProbe, probe_tool
 from smc.ui.controller import PlatePage
 from smc.ui.plate_page import ToolIdentityHandler
 
@@ -88,3 +90,14 @@ class IdentityTest(AsyncHTTPTestCase):
     def test_a_post_is_not_answered(self) -> None:
         response = self.fetch(IDENTITY_PATH, method="POST", body=b"")
         assert response.code == 405
+
+    @gen_test
+    async def test_the_probe_reads_what_the_route_serves(self) -> None:
+        # The one test that crosses the two halves: the real handler behind the real probe, so
+        # that a body the route writes and a body the probe accepts cannot drift apart. The
+        # probe blocks, so it runs off the loop that serves it.
+        loop = asyncio.get_running_loop()
+        found = await loop.run_in_executor(
+            None, functools.partial(probe_tool, self.get_http_port(), timeout_s=5.0)
+        )
+        assert found == ToolProbe("tool", STAND, smc.__version__)
