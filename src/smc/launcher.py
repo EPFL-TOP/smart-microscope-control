@@ -72,6 +72,7 @@ __all__ = [
     "read_stand_file",
     "runs_refusal",
     "silent_refusal",
+    "silent_wait_line",
     "stand_file_path",
     "tool_url",
     "wait_for_tool",
@@ -423,6 +424,14 @@ def page_timeout_line(port: int, wait_s: float) -> str:
     )
 
 
+def silent_wait_line(port: int, wait_s: float) -> str:
+    """A program holds the port and has not answered yet: the window says it waits, not that it hangs."""
+    return (
+        f"Port {port} holds a program that does not answer yet: waiting up to "
+        f"{wait_s:.0f} s for it."
+    )
+
+
 def found_line(
     stand: str, version: str | None, port: int, *, no_browser: bool, opened: bool
 ) -> str:
@@ -520,10 +529,20 @@ class PageOpener:
         self._say = say
         self._opener = opener
         self._no_browser = no_browser
+        self._took: bool | None = None
         self._stopping = threading.Event()
         self._thread = threading.Thread(
             target=self._run, name="smc-page-opener", daemon=True
         )
+
+    @property
+    def took(self) -> bool | None:
+        """None until the page was handed to a browser; then whether one took it.
+
+        A start that fails after this thread opened the page (a second double-click that lost
+        the race: the winner answered while it still imported) must not open it again.
+        """
+        return self._took
 
     def start(self) -> None:
         """Start polling."""
@@ -561,6 +580,7 @@ class PageOpener:
                 and not self._no_browser
             ):
                 took = open_page(tool_url(self._port), opener=self._opener)
+                self._took = took
                 self._say(
                     opened_line(self._port)
                     if took

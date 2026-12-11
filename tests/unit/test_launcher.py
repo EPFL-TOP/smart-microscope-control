@@ -9,21 +9,22 @@ port can really do.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import socket
 import sys
-import threading
 import time
 import webbrowser
-from collections.abc import Callable, Iterator
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from launcher_listeners import free_port as _free_port
+from launcher_listeners import http_server as _http
+from launcher_listeners import identity_body as _identity
+from launcher_listeners import raw_listener as _raw
 from smc import launcher
 from smc.launcher import (
     DEFAULT_PORT,
@@ -297,101 +298,6 @@ def test_the_stand_file_model_is_frozen_and_refuses_what_it_does_not_know(
 
 #: Short, so that a listener that never answers costs a fraction of a second, not the 3 s of the command.
 FAST_S = 0.4
-
-
-def _free_port() -> int:
-    """A port nothing listens on, as the OS has just offered it."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
-
-
-class _Answers(BaseHTTPRequestHandler):
-    """One canned HTTP answer for every GET; ``status``, ``body`` and ``kind`` are the test's."""
-
-    status = 200
-    body = b""
-    kind = "application/json"
-
-    def do_GET(self) -> None:
-        self.send_response(self.status)
-        self.send_header("Content-Type", self.kind)
-        self.send_header("Content-Length", str(len(self.body)))
-        self.end_headers()
-        self.wfile.write(self.body)
-
-    def log_message(self, format: str, *args: object) -> None:
-        return None
-
-
-@contextlib.contextmanager
-def _http(
-    status: int = 200,
-    body: bytes = b"",
-    kind: str = "application/json",
-    port: int = 0,
-) -> Iterator[int]:
-    """A real HTTP server that answers every GET with this; yields its port (a free one, or ``port``)."""
-    handler = type(
-        "Canned", (_Answers,), {"status": status, "body": body, "kind": kind}
-    )
-    server = ThreadingHTTPServer(("127.0.0.1", port), handler)
-    server.daemon_threads = True
-    # The default poll of 0.5 s is what ``shutdown`` waits for, at the end of every test.
-    thread = threading.Thread(
-        target=lambda: server.serve_forever(poll_interval=0.02), daemon=True
-    )
-    thread.start()
-    try:
-        yield int(server.server_address[1])
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(5)
-
-
-def _identity(
-    stand: object = "demo-stand", version: object = "1.2.3", app: object = "smc-ui"
-) -> bytes:
-    return json.dumps({"app": app, "stand": stand, "version": version}).encode("utf-8")
-
-
-@contextlib.contextmanager
-def _raw(behaviour: Callable[[socket.socket], None] | None) -> Iterator[int]:
-    """A listener that is not an HTTP server: ``behaviour`` is run on each connection it accepts.
-
-    ``None`` accepts nothing at all: the connection completes in the kernel's queue and nobody
-    ever reads it, which is a program that holds the port and does not answer.
-    """
-    listener = socket.create_server(("127.0.0.1", 0))
-    stop = threading.Event()
-    accepted: list[socket.socket] = []
-
-    def loop() -> None:
-        listener.settimeout(0.1)
-        while not stop.is_set():
-            try:
-                conn, _ = listener.accept()
-            except TimeoutError:
-                continue
-            except OSError:
-                return
-            accepted.append(conn)
-            assert behaviour is not None
-            behaviour(conn)
-
-    thread = threading.Thread(target=loop, daemon=True)
-    if behaviour is not None:
-        thread.start()
-    try:
-        yield int(listener.getsockname()[1])
-    finally:
-        stop.set()
-        if behaviour is not None:
-            thread.join(5)
-        for conn in accepted:
-            conn.close()
-        listener.close()
 
 
 def test_the_tools_identity_is_the_tool() -> None:
@@ -851,6 +757,9 @@ def test_the_refusals_are_pinned(tmp_path: Path) -> None:
         "The page did not answer within 120 s. Open http://localhost:5006/ when this "
         'window shows "serving the plate page".'
     )
+    assert launcher.silent_wait_line(5006, 30.0) == (
+        "Port 5006 holds a program that does not answer yet: waiting up to 30 s for it."
+    )
 
 
 def test_every_text_is_ascii_and_has_no_brackets() -> None:
@@ -864,6 +773,7 @@ def test_every_text_is_ascii_and_has_no_brackets() -> None:
         launcher.opened_line(5006),
         launcher.no_browser_took_it_line(5006),
         launcher.page_timeout_line(5006, 120.0),
+        launcher.silent_wait_line(5006, 30.0),
         found_line("a", "1", 5006, no_browser=False, opened=True),
         found_line("a", "1", 5006, no_browser=True, opened=False),
         found_line("a", None, 5006, no_browser=False, opened=False),

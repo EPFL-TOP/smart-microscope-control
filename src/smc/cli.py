@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from types import MappingProxyType, TracebackType
-from typing import TYPE_CHECKING, Annotated, Any, Literal, TextIO
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, TextIO
 
 import typer
 from rich.console import Console
@@ -37,7 +37,7 @@ from rich.table import Table
 from rich.text import Text
 from typing_extensions import assert_never
 
-from smc import __version__
+from smc import __version__, launcher
 from smc.data.cli import dataset_app
 from smc.drive import (
     DriveResult,
@@ -319,6 +319,9 @@ def _aligned(rows: Sequence[Sequence[str]]) -> list[str]:
 #: Ctrl-C, as a shell reports a process ended by SIGINT.
 _EXIT_ERROR = 1
 _EXIT_REFUSED = 2
+#: ``smc tool`` only: the tool this window started has ended (m5 §32 D7). Neither a success
+#: (0 is "the page of a tool that already ran was opened") nor a failure.
+_EXIT_STOPPED = 3
 _EXIT_INTERRUPTED = 130
 
 
@@ -3191,6 +3194,174 @@ def ui_command(
             (_say if ended else _fail)(closing[-1])
         if not ended:
             raise typer.Exit(code=_EXIT_ERROR)
+
+
+@app.command("tool")
+def tool_command(
+    ctx: typer.Context,
+    file: Annotated[
+        Path | None,
+        typer.Option(
+            "--file",
+            envvar=launcher.STAND_FILE_ENV,
+            help="This PC's stand file: the profile, the runs folder and the port, "
+            "as the PC's installation wrote them. Else the variable SMC_STAND_FILE, "
+            "else the machine-wide place (%PROGRAMDATA%\\smc\\stand.toml on Windows, "
+            "~/.smc/stand.toml elsewhere).",
+        ),
+    ] = None,
+    no_browser: Annotated[
+        bool,
+        typer.Option(
+            "--no-browser",
+            help="Start or find the tool and open nothing: the address is printed.",
+        ),
+    ] = False,
+) -> None:
+    """Start the operator's tool on this PC's stand, or open the one that already runs, with nothing typed.
+
+    What a double-click on scripts/windows/smc-tool.bat runs: smc ui with the arguments
+    this PC's stand file holds (profile, runs folder, port), after a look at the port.
+    The tool of this stand that already answers is opened in the browser and nothing is
+    started; a port held by anything else is refused, with what to do. The stand stays
+    closed until Connect on the page. Ctrl-C stops the tool, releases the stand, and exits 3.
+    """
+    place = (
+        file
+        if file is not None
+        else launcher.stand_file_path(
+            environ=os.environ, platform=sys.platform, home=Path.home()
+        )
+    )
+    with _Reported(ctx):
+        _run_tool(ctx, place, no_browser=no_browser)
+
+
+def _refuse_tool(refusal: launcher.Refusal, *, between: str | None = None) -> NoReturn:
+    """Print a refusal of the launcher itself: the sentence, any text the loader added, what to do; exit 2."""
+    _fail(refusal.sentence)
+    if between is not None:
+        _say(between)
+    _say(refusal.todo)
+    raise typer.Exit(code=_EXIT_REFUSED)
+
+
+def _run_tool(ctx: typer.Context, place: Path, *, no_browser: bool) -> None:
+    """The body of ``smc tool``: m5 §32 D6's order, and D5's table."""
+    # What is wrong with the stand file or the profile is text, never the error (FM-98).
+    stand: launcher.StandFile | None = None
+    stand_problem = launcher.Refusal("", "")
+    try:
+        stand = launcher.read_stand_file(place)
+    except launcher.StandFileError as exc:
+        stand_problem = launcher.Refusal(str(exc), exc.todo)
+    if stand is None:
+        _refuse_tool(stand_problem)
+    loaded: Profile | None = None
+    loader_text = ""
+    try:
+        loaded = Profile.load(stand.profile)
+    except ProfileError as exc:
+        loader_text = str(exc)
+    if loaded is None:
+        _refuse_tool(
+            launcher.profile_refusal(stand.profile, place), between=loader_text
+        )
+    name = loaded.microscope.name
+
+    waited = False
+
+    def probe(port: int) -> launcher.ToolProbe:
+        """One probe of the port, and a line the first time what is there does not answer."""
+        nonlocal waited
+        answer = launcher.probe_tool(port)
+        if answer.kind == "silent" and not waited:
+            waited = True
+            _say(launcher.silent_wait_line(port, launcher.SILENT_WAIT_S))
+        return answer
+
+    found = launcher.wait_for_tool(
+        stand.port, wait_s=launcher.SILENT_WAIT_S, probe=probe
+    )
+    if found.kind == "tool" and found.stand == name:
+        _open_the_running_tool(found, stand.port, no_browser=no_browser, already=None)
+        return
+    if found.kind == "tool":
+        _refuse_tool(
+            launcher.another_stand_refusal(stand.port, found.stand or "", name, place)
+        )
+    if found.kind == "silent":
+        _refuse_tool(launcher.silent_refusal(stand.port, place))
+    if found.kind == "other":
+        _refuse_tool(launcher.other_refusal(stand.port, found.detail, place))
+
+    # Free: the start. Its folder is checked here and not at the read, so that a PC whose
+    # service runs the tool needs none (D3).
+    if not stand.runs.is_dir():
+        _refuse_tool(launcher.runs_refusal(stand.runs, place))
+    # Before the imports of Panel (inside ``ui_command``): the window is not blank for seconds.
+    for line in launcher.banner_lines(name, stand.port, no_browser=no_browser):
+        _say(line)
+    opener = launcher.PageOpener(stand.port, name, say=_say, no_browser=no_browser)
+    code: int | None = None
+    try:
+        with launcher.quick_edit_off():
+            opener.start()
+            try:
+                ui_command(
+                    ctx, None, stand.profile, str(stand.run_document), stand.port, False
+                )
+            finally:
+                opener.stop()
+    except typer.Exit as exc:
+        code = exc.exit_code
+    except typer.BadParameter as exc:
+        # What ``ui_command`` refuses before anything is opened: Click would print it as a usage
+        # error, and a window that must say what to do prints it itself.
+        _fail(exc.format_message())
+        code = _EXIT_REFUSED
+    # From here the console has its own mode back: nothing printed can be held by a selection.
+    if code is None:
+        _say(launcher.STOPPED_LINE)
+        raise typer.Exit(code=_EXIT_STOPPED)
+    # A start that fails is followed by one more probe (D5): a second double-click that lost the
+    # race for the port, or the bind, meets the first one's tool, which is what it wanted.
+    again = launcher.wait_for_tool(
+        stand.port, wait_s=launcher.SILENT_WAIT_S, probe=probe
+    )
+    if again.kind == "tool" and again.stand == name:
+        _open_the_running_tool(
+            again, stand.port, no_browser=no_browser, already=opener.took
+        )
+        return
+    for line in launcher.NOT_STARTED_LINES:
+        _say(line)
+    raise typer.Exit(code=code)
+
+
+def _open_the_running_tool(
+    found: launcher.ToolProbe,
+    port: int,
+    *,
+    no_browser: bool,
+    already: bool | None,
+) -> None:
+    """The tool of this PC's stand answers: open its page once, say what was done, exit 0.
+
+    ``already`` is what the thread that waits for the page did before the start failed (None:
+    it did nothing): a page that was handed to the browser is not handed twice.
+    """
+    if no_browser:
+        opened = False
+    elif already is not None:
+        opened = already
+    else:
+        opened = launcher.open_page(launcher.tool_url(port))
+    _say(
+        launcher.found_line(
+            found.stand or "", found.version, port, no_browser=no_browser, opened=opened
+        )
+    )
 
 
 #: What the operator types to get the model server's dependencies (FM-36).
