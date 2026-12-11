@@ -4064,3 +4064,281 @@ def test_a_view_forgets_its_mosaic_state_when_the_document_changes(
     assert not (view.right_view.visible)
     assert not (view.mosaic_well.visible)
     assert not view.mosaic_back.visible
+
+
+# --- the stale tab's guards and the well select's visibility (FM-169, #960) --------------------
+#
+# The handlers of the right half read the state again on the server: a tab that still draws the
+# focus screen while the recipe moved on (another tab, the worker) must change nothing. Each test
+# below fails on the mutant of the guard it names.
+
+
+def _drawn_calls(view: ToolView, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """What the image view was told to draw from now on: ``show`` and ``clear``, by name."""
+    calls: list[str] = []
+    show, clear = view.image_view.show, view.image_view.clear
+
+    def spy_show(image: Any, **kwargs: Any) -> None:
+        calls.append("show")
+        show(image, **kwargs)
+
+    def spy_clear(text: str) -> None:
+        calls.append("clear")
+        clear(text)
+
+    monkeypatch.setattr(view.image_view, "show", spy_show)
+    monkeypatch.setattr(view.image_view, "clear", spy_clear)
+    return calls
+
+
+def _two_wells_in(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, *, well_view: bool
+) -> tuple[ToolView, _Held, WellMosaics]:
+    """The focus screen with B2 whole and B3 being imaged, on *Frames* or, when ``well_view``, on *Well* (following B3)."""
+    view, held = _focus_view(page, monkeypatch)
+    builder, plan = _scan(page)
+    held.builder = builder
+    _put(builder, plan, *_fields_of(plan, "B2"), "B3_0000")
+    view.tick()
+    if well_view:
+        _choose_well_view(view)
+    return view, held, builder
+
+
+def _recipe_ended_under_the_tab(page: PlatePage, view: ToolView) -> None:
+    """The step ended as failed while this tab still draws the focus screen: what the server reads now is the ``ended`` screen."""
+    assert view.state is not None
+    assert view.state.screen == "focus"
+    stamp(page, "ended", "focus-map", how="failed", text="it did not work")
+    assert view._read()[2].screen == "ended"
+    assert view.state.screen == "focus"
+
+
+@pytest.mark.parametrize(
+    ("well_view", "press", "shown_now"),
+    [(False, WELL_VIEW, FRAMES_VIEW), (True, FRAMES_VIEW, WELL_VIEW)],
+    ids=["well-pressed-on-the-frames", "frames-pressed-on-the-well"],
+)
+def test_a_right_view_press_on_a_screen_with_no_image_changes_nothing_and_the_radio_goes_back(
+    page: PlatePage,
+    monkeypatch: pytest.MonkeyPatch,
+    well_view: bool,
+    press: str,
+    shown_now: str,
+) -> None:
+    view, _held, _builder = _two_wells_in(page, monkeypatch, well_view=well_view)
+    calls = _drawn_calls(view, monkeypatch)
+    before = view._right
+    _recipe_ended_under_the_tab(page, view)
+
+    # The radio moved on a stale tab: a browser that did not draw the change yet, or a script.
+    view.right_view.value = press
+
+    assert view._right == before
+    assert view.right_view.value == shown_now
+    assert calls == []
+
+
+@pytest.mark.parametrize("shown_now", [FRAMES_VIEW, WELL_VIEW])
+def test_pressing_the_view_the_tab_already_shows_draws_nothing_again(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, shown_now: str
+) -> None:
+    view, _held, _builder = _two_wells_in(
+        page, monkeypatch, well_view=shown_now == WELL_VIEW
+    )
+    calls = _drawn_calls(view, monkeypatch)
+
+    # A second tab or a script sends the press the radio already shows.
+    view.on_right_view(shown_now)
+
+    assert calls == []
+    assert view.right_view.value == shown_now
+
+
+def test_a_well_chosen_on_a_stale_screen_or_one_the_scan_does_not_have_changes_nothing(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, held, builder = _two_wells_in(page, monkeypatch, well_view=True)
+    calls = _drawn_calls(view, monkeypatch)
+    assert (view._mosaic_well, view._mosaic_chosen) == ("B3", False)
+
+    # Not a well of the scan, or no well at all: the choice is refused on the server.
+    for refused in ("C9", None, ""):
+        view.on_mosaic_well(refused)
+        assert (view._mosaic_well, view._mosaic_chosen) == ("B3", False)
+
+    # The page holds no mosaic now (the document was forgotten under this tab).
+    held.builder = None
+    view.on_mosaic_well("B2")
+    assert (view._mosaic_well, view._mosaic_chosen) == ("B3", False)
+    held.builder = builder
+
+    # The recipe moved on under the tab: a well of the scan is refused too.
+    _recipe_ended_under_the_tab(page, view)
+    view.on_mosaic_well("B2")
+    assert (view._mosaic_well, view._mosaic_chosen) == ("B3", False)
+    assert calls == []
+
+
+def _the_well_of_a_finished_scan(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> tuple[ToolView, WellMosaics, ScanPlanResult]:
+    """The focus screen, the map's scan finished (B2 and B3, the frames on disk) and the right half on *Well* (B2, the first scanned), the maps facing as the stage (no flips)."""
+    connect(page)
+    held = hold_mosaics(page, monkeypatch)
+    real_view = page.view
+    monkeypatch.setattr(
+        page, "view", lambda: dataclasses.replace(real_view(), facing=MapFlips())
+    )
+    ask(page, "focus-map", "focus-map")
+    view = shown(page)
+    builder, plan = _scan(page)
+    _write_frames(page, plan)
+    _put(builder, plan, *_fields_of(plan, "B2"), "B3_0000")
+    builder.finish("done", page.run_doc)
+    held.builder = builder
+    view.tick()
+    _choose_well_view(view)
+    assert (view._right, view.mosaic_back.visible) == ("well", False)
+    return view, builder, plan
+
+
+def _tap_the_field(
+    view: ToolView, builder: WellMosaics, plan: ScanPlanResult, name: str
+) -> None:
+    """A click on the field ``name`` of B2's picture (the one drawn): its frame opens whole."""
+    picture = builder.picture("B2")
+    assert picture is not None
+    field = next(f for f in plan.fields if f.name == name)
+    x = field.x_um - picture.canvas.x_min_um
+    y = picture.canvas.y_max_um - field.y_um
+    view.image_view.figure._trigger_event(
+        Tap(view.image_view.figure, x=x, y=y, sx=0, sy=0)
+    )
+    assert (view._right, view.mosaic_back.visible) == ("field", True)
+
+
+def test_back_to_the_well_on_a_screen_with_no_image_or_outside_a_field_draws_nothing(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, builder, plan = _the_well_of_a_finished_scan(page, monkeypatch)
+    calls = _drawn_calls(view, monkeypatch)
+
+    # On the well, not on a field: there is no frame to come back from.
+    view.on_mosaic_back()
+    assert calls == []
+
+    # A click opens B2_0001's frame (the picture is B2's: the first scanned well).
+    _tap_the_field(view, builder, plan, "B2_0001")
+    # With two wells the list stays on the field's frame, as on the well, and the next tick
+    # (which reads the state again) keeps both the list and the way back.
+    assert view.mosaic_well.visible
+    view.tick()
+    assert (view._right, view.mosaic_back.visible, view.mosaic_well.visible) == (
+        "field",
+        True,
+        True,
+    )
+    calls.clear()
+
+    # The recipe moved on under the tab: the way back is refused, the frame stays.
+    _recipe_ended_under_the_tab(page, view)
+    view.on_mosaic_back()
+    assert (view._right, view.mosaic_back.visible) == ("field", True)
+    assert calls == []
+
+
+def test_the_radio_leaves_a_fields_frame_for_the_frames_and_comes_back_from_it_to_the_well(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, builder, plan = _the_well_of_a_finished_scan(page, monkeypatch)
+    _tap_the_field(view, builder, plan, "B2_0001")
+    # The radio keeps *Well* on a field's frame: the view it came from.
+    assert view.right_view.value == WELL_VIEW
+
+    # *Frames* leaves the field's frame; it is not swallowed as "the view the tab shows".
+    view.right_view.value = FRAMES_VIEW
+    assert (view._right, view.right_view.value) == ("frames", FRAMES_VIEW)
+    assert view.mosaic_back.visible is False
+
+    # *Well* sent while a field's frame is open (a second tab, a script: the radio shows *Well*
+    # already) is the way back to the well, as *Back to the well*.
+    _choose_well_view(view)
+    _tap_the_field(view, builder, plan, "B2_0001")
+    view.on_right_view(WELL_VIEW)
+    assert (view._right, view.right_view.value) == ("well", WELL_VIEW)
+    assert view.mosaic_back.visible is False
+
+
+def test_the_going_screen_takes_the_radio_and_the_well_chosen_in_the_list(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The list is on the screen while the map's scan goes: a choice there must be taken (the
+    # guards of the handlers name both image screens, and a stale tab is only refused on the others).
+    connect(page)
+    held = hold_mosaics(page, monkeypatch)
+    builder, plan = _scan(page)
+    _put(builder, plan, *_fields_of(plan, "B2"), "B3_0000")
+    held.builder = builder
+    going(page, monkeypatch)
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "going"
+
+    _choose_well_view(view)
+    assert (view._right, view._mosaic_well, view._mosaic_chosen) == (
+        "well",
+        "B3",
+        False,
+    )
+
+    view.on_mosaic_well("B2")
+    assert (view._mosaic_well, view._mosaic_chosen) == ("B2", True)
+
+
+def test_the_well_select_is_shown_with_two_wells_in_the_well_views_on_the_image_screens_only(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _held, builder = _two_wells_in(page, monkeypatch, well_view=False)
+    assert len(builder.wells()) == 2
+
+    # *Frames*: two wells and no list.
+    assert view.right_view.value == FRAMES_VIEW
+    assert view.mosaic_well.visible is False
+
+    # *Well*: the list.
+    _choose_well_view(view)
+    assert view.mosaic_well.visible is True
+
+    # Back to the *Frames*: the list goes, the radio stays.
+    view.right_view.value = FRAMES_VIEW
+    assert view.mosaic_well.visible is False
+    assert view.right_view.visible is True
+
+    # *Well* on a screen that shows no image (the step ended; this tab has now read it): the
+    # view keeps the well it was on and offers neither the radio nor the list.
+    _choose_well_view(view)
+    assert view.mosaic_well.visible is True
+    _recipe_ended_under_the_tab(page, view)
+    update(view)
+    assert view._right == "well"
+    assert view.state is not None
+    assert view.state.screen == "ended"
+    assert (view.right_view.visible, view.mosaic_well.visible) == (False, False)
+
+
+def test_the_well_select_is_not_offered_with_a_single_well(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, held = _focus_view(page, monkeypatch)
+    builder, plan = _scan(page)
+    held.builder = builder
+    _put(builder, plan, *_fields_of(plan, "B2"))
+    view.tick()
+    _choose_well_view(view)
+
+    assert builder.wells() == ("B2",)
+    assert view._right == "well"
+    # One well: nothing to choose from, so no list; the radio is still there.
+    assert view.right_view.visible is True
+    assert view.mosaic_well.visible is False

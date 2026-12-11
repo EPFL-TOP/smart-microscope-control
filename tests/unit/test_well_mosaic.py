@@ -12,6 +12,7 @@ import logging
 import math
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -25,6 +26,7 @@ from smc.plugins.geometry import Matrix2, footprint
 from smc.plugins.scan_plan.algorithm import plan_fields
 from smc.plugins.slots import PlannedField, PlateResult, ScanPlanResult, well_geometry
 from smc.run import MosaicField, RunDocument, RunDocumentError, WellMosaicRecord
+from smc.run import files as run_files
 from smc.run.files import AtomicWriteError
 from smc.ui.plate_drawing import MapFlips
 from smc.ui.well_mosaic import (
@@ -641,6 +643,68 @@ def test_a_stop_between_two_wells_writes_the_well_whose_every_field_is_on_it(
     assert (mosaics.wells(), mosaics.dropped) == (("B2",), 1)
 
 
+def test_a_well_the_checkpoint_lists_is_written_whatever_its_placed_count(
+    tmp_path: Path,
+) -> None:
+    # The scan saves B2 in its checkpoint although its last field failed, and the resume never
+    # scans B2 again: a STOP or a failure before B3's first frame must not cost B2 its picture
+    # and its record (#960). Only the wells the checkpoint lists are written: B3, interrupted,
+    # is scanned again by the resume.
+    plan = _plan()
+    control_dir, marked_dir, other_dir, late_dir = (
+        tmp_path / "control",
+        tmp_path / "marked",
+        tmp_path / "other",
+        tmp_path / "late",
+    )
+    for folder in (control_dir, marked_dir, other_dir, late_dir):
+        folder.mkdir()
+
+    # The control: the same frames and no checkpoint's wells, as before the fix: nothing is written.
+    control, _ = _builder(control_dir, plan)
+    _feed(control, plan, ("B2",), skip=("B2_0003",))
+    assert control.finish("failed", _doc(control_dir)) == ()
+    assert not (control_dir / "scan").exists()
+    assert not _doc(control_dir).exists()
+
+    # The STOP comes before B3's first frame: B2 is still the well being imaged.
+    marked, _ = _builder(marked_dir, plan)
+    _feed(marked, plan, ("B2",), skip=("B2_0003",))
+    # B9 has no frame at all: a well none of whose fields arrived has nothing to draw.
+    marked.mark_checkpointed(("B2", "B9"))
+    assert marked.finish("stopped", _doc(marked_dir)) == ()
+    (record,) = RunDocument.load(_doc(marked_dir)).mosaics
+    assert record.well == "B2"
+    assert record.missing == ("B2_0003",)
+    assert [f.name for f in record.fields] == ["B2_0000", "B2_0001", "B2_0002"]
+    assert (marked_dir / record.file).is_file()
+    # The picture a view draws is the finished well with its hole said.
+    picture = marked.picture("B2")
+    assert picture is not None
+    assert (picture.imaging, picture.placed, picture.planned) == (False, 3, 4)
+    assert [f.name for f in picture.missing] == ["B2_0003"]
+    assert marked.picture("B9") is None
+
+    # A well the checkpoint does not list is not written: B3 was interrupted, and the resume
+    # scans it again from its first field.
+    other, _ = _builder(other_dir, plan)
+    _feed(other, plan, ("B2",), skip=("B2_0003",))
+    other.put(_shown(plan, "B3_0000"))
+    other.mark_checkpointed(("B2",))
+    assert other.finish("failed", _doc(other_dir)) == ()
+    assert [m.well for m in RunDocument.load(_doc(other_dir)).mosaics] == ["B2"]
+    assert not (other_dir / "scan" / TOKEN / "mosaic" / "B3.png").exists()
+
+    # Asked after the run ended, it changes nothing: the state is final (D46).
+    late, _ = _builder(late_dir, plan)
+    _feed(late, plan, ("B2",), skip=("B2_0003",))
+    assert late.finish("stopped", _doc(late_dir)) == ()
+    late.mark_checkpointed(("B2",))
+    assert late._states["B2"].complete is False
+    assert late.finish("done", _doc(late_dir)) == ()
+    assert not (late_dir / "scan").exists()
+
+
 def test_a_well_whose_frames_named_no_file_is_written_beside_the_run_document(
     tmp_path: Path,
 ) -> None:
@@ -741,7 +805,11 @@ def test_seed_and_from_records_give_the_recorded_wells_back(tmp_path: Path) -> N
     assert resumed.dropped == 1
     assert resumed.wells() == ("B2", "B3")
     assert resumed.imaging() == "B3"
-    assert resumed.finish("done", _doc(tmp_path)) == ()
+    # The frame that came for the finished well is said (#960): one frame, its reason.
+    assert resumed.finish("done", _doc(tmp_path)) == (
+        "the well mosaic left out 1 frame of the scan (the first: B2_0003: its well is "
+        "already finished); its pictures lack those fields, the frames themselves are saved",
+    )
     # B2 is not written again; B3 is, and replaces the stopped run's record of nothing.
     assert [m.well for m in RunDocument.load(_doc(tmp_path)).mosaics] == ["B2", "B3"]
 
@@ -784,6 +852,251 @@ def test_a_record_with_a_path_that_leaves_the_run_folder_is_not_read(
     outside = record.model_copy(update={"file": "../secret.png"})
     restored = WellMosaics.from_records(tmp_path, [outside])
     assert restored.wells() == ()
+
+
+def _recorded_two_wells(folder: Path) -> tuple[WellMosaicRecord, ...]:
+    """The records of a finished scan of B2 and B3, their PNGs in ``folder``."""
+    plan = _plan()
+    first, _ = _builder(folder, plan)
+    _feed(first, plan, ("B2", "B3"))
+    assert first.finish("done", _doc(folder)) == ()
+    return RunDocument.load(_doc(folder)).mosaics
+
+
+def _hold_png(
+    monkeypatch: pytest.MonkeyPatch, held: set[str]
+) -> tuple[list[str], list[float]]:
+    """``Image.open`` refuses (``PermissionError``) the PNGs named in ``held``; what was opened, and every wait asked.
+
+    The waits are recorded and not slept: the scan's own patience with a locked file is five
+    tries 0.05 s apart (FM-24), and a read that a tick repeats must ask for none.
+    """
+    real_open = Image.open
+    opened: list[str] = []
+    waits: list[float] = []
+
+    def open_png(fp: Any, *args: Any, **kwargs: Any) -> Any:
+        opened.append(Path(fp).name)
+        if Path(fp).name in held:
+            raise PermissionError(13, "Permission denied", str(fp))
+        return real_open(fp, *args, **kwargs)
+
+    monkeypatch.setattr(well_mosaic_mod.Image, "open", open_png)
+    # Only the retry's own clock is replaced, never the process's ``time.sleep``.
+    monkeypatch.setattr(run_files, "time", SimpleNamespace(sleep=waits.append))
+    return opened, waits
+
+
+def test_a_recorded_png_refused_at_the_first_read_is_read_again_and_its_well_joins_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # An indexer or a copy holds B3's PNG at the restart's first read (Windows): the well was a
+    # gap for as long as the document did not change (#960). A tick reads it again.
+    records = _recorded_two_wells(tmp_path)
+    held = {"B3.png"}
+    opened, waits = _hold_png(monkeypatch, held)
+
+    with caplog.at_level(logging.WARNING, logger="smc.ui.well_mosaic"):
+        restored = WellMosaics.from_records(tmp_path, records)
+        assert (restored.wells(), restored.unread()) == (("B2",), ("B3",))
+        # The restart's first read is the server's loop's: one attempt, no wait (a locked file
+        # costs 0.224 s a try there, and 96 wells would freeze every tab).
+        assert opened.count("B3.png") == 1
+        assert waits == []
+
+        # Still held: one attempt each time, no wait, no new line, and the gap stays a gap.
+        for _ in range(3):
+            assert restored.read_again() == ()
+        assert opened.count("B3.png") == 4
+        assert waits == []
+        assert restored.unread() == ("B3",)
+        assert len(caplog.records) == 1
+
+        # Released: the well is read, joins the others and stops being unread.
+        held.clear()
+        assert restored.read_again() == ("B3",)
+    assert (restored.wells(), restored.unread()) == (("B2", "B3"), ())
+    picture = restored.picture("B3")
+    assert picture is not None
+    assert picture.placed == 4
+    assert restored.read_again() == ()
+    assert opened.count("B3.png") == 5
+    assert len(caplog.records) == 1
+
+
+def test_a_resume_seeds_its_wells_with_the_patient_read_of_the_scans_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ``seed`` runs on the scan's thread (a resume): there the five tries, 0.05 s apart, are
+    # right (FM-24). Only the server's loop (``from_records``) makes one attempt.
+    records = _recorded_two_wells(tmp_path)
+    opened, waits = _hold_png(monkeypatch, {"B3.png"})
+
+    resumed = WellMosaics(tmp_path, _plan(), max_px=400)
+    resumed.seed(records)
+
+    tries = opened.count("B3.png")
+    assert tries > 1
+    assert len(waits) == tries - 1
+    assert (resumed.wells(), resumed.unread()) == (("B2",), ("B3",))
+
+
+def test_a_recorded_png_of_another_size_is_refused_before_its_pixels_are_decoded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Tried again at every tick for as long as the view is on the image: a PNG of another
+    # canvas costs its header (0.1 ms), not its decode (about 10 ms at 2000 x 2000, FM-145).
+    records = _recorded_two_wells(tmp_path)
+    Image.fromarray(np.zeros((5, 7), dtype=np.uint8)).save(tmp_path / records[1].file)
+    decoded: list[bool] = []
+    real_convert = Image.Image.convert
+
+    def convert(self: Any, *args: Any, **kwargs: Any) -> Any:
+        decoded.append(True)
+        return real_convert(self, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "convert", convert)
+
+    restored = WellMosaics.from_records(tmp_path, records)
+
+    assert (restored.wells(), restored.unread()) == (("B2",), ("B3",))
+    assert restored.read_again() == ()
+    # B2's only: B3's size was read from its header and refused.
+    assert decoded == [True]
+
+
+def test_a_png_gone_or_replaced_since_the_first_read_stays_unread_and_never_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ``read_again`` runs inside ``StandSession.mosaics()`` on the server's loop at each tick: any
+    # failure of a re-read (a file deleted, replaced by another picture, garbled) leaves the
+    # record for the next tick and raises nothing (FM-125).
+    records = _recorded_two_wells(tmp_path)
+    held = {"B3.png"}
+    _hold_png(monkeypatch, held)
+    restored = WellMosaics.from_records(tmp_path, records)
+    assert restored.unread() == ("B3",)
+    held.clear()
+    target = tmp_path / records[1].file
+
+    target.unlink()
+    assert restored.read_again() == ()
+    assert restored.unread() == ("B3",)
+
+    Image.fromarray(np.zeros((3, 3), dtype=np.uint8)).save(target)
+    assert restored.read_again() == ()
+    assert restored.unread() == ("B3",)
+
+    target.write_bytes(b"not a png")
+    assert restored.read_again() == ()
+    assert restored.unread() == ("B3",)
+
+
+def test_a_well_read_again_takes_its_sentence_out_of_finish_and_one_still_unread_keeps_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    records = _recorded_two_wells(tmp_path)
+    plan = _plan()
+    held = {"B3.png"}
+    _hold_png(monkeypatch, held)
+
+    still_held = WellMosaics(tmp_path, plan, max_px=400)
+    still_held.seed(records)
+    assert still_held.read_again() == ()
+    (sentence,) = still_held.finish("stopped", _doc(tmp_path))
+    assert sentence == (
+        "the recorded mosaic of B3 could not be read back: Permission denied"
+    )
+
+    read = WellMosaics(tmp_path, plan, max_px=400)
+    read.seed(records)
+    held.clear()
+    assert read.read_again() == ("B3",)
+    assert read.finish("stopped", _doc(tmp_path)) == ()
+    assert read.wells() == ("B2", "B3")
+
+
+def test_a_well_a_frame_opened_since_is_not_replaced_by_the_record_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The record that could not be read is dropped from the list when the well has a state by
+    # now: the picture being built is never replaced by an older one from a file.
+    records = _recorded_two_wells(tmp_path)
+    held = {"B3.png"}
+    _hold_png(monkeypatch, held)
+    plan = _plan()
+    resumed = WellMosaics(tmp_path, plan, max_px=400)
+    resumed.seed(records)
+    resumed.put(_shown(plan, "B3_0000"))
+    held.clear()
+
+    assert resumed.read_again() == ()
+    assert resumed.unread() == ()
+    picture = resumed.picture("B3")
+    assert picture is not None
+    assert (picture.placed, picture.imaging) == (1, True)
+
+
+def test_every_frame_dropped_is_said_by_finish_with_the_count_and_the_first_reason(
+    tmp_path: Path,
+) -> None:
+    # A plan whose image_shape_px is not the camera's: every frame is dropped, no well opens,
+    # the radio never appears and, before #960, nothing said why.
+    mosaics, plan = _builder(tmp_path)
+    for k in range(3):
+        mosaics.put(
+            _shown(
+                plan,
+                f"B2_{k:04d}",
+                image=np.zeros((SHAPE[0] + 1, SHAPE[1]), dtype=np.uint16),
+            )
+        )
+    assert (mosaics.wells(), mosaics.dropped) == ((), 3)
+
+    sentences = mosaics.finish("done", _doc(tmp_path))
+
+    assert sentences == (
+        "the well mosaic left out 3 frames of the scan (the first: B2_0000 is not a "
+        "frame of the plan: uint16 (61, 80), the plan's is (60, 80)); its pictures lack "
+        "those fields, the frames themselves are saved",
+    )
+    assert not _doc(tmp_path).exists()
+
+
+def test_a_frame_dropped_in_a_scan_that_placed_the_others_is_said_and_the_wells_are_still_written(
+    tmp_path: Path,
+) -> None:
+    mosaics, plan = _builder(tmp_path)
+    _feed(mosaics, plan, ("B2",))
+    mosaics.put(_shown(plan, "B2_0000", label="X9"))
+    assert mosaics.dropped == 1
+
+    sentences = mosaics.finish("done", _doc(tmp_path))
+
+    assert sentences == (
+        "the well mosaic left out 1 frame of the scan (the first: 'X9' is not a field "
+        "of the scan plan); its pictures lack those fields, the frames themselves are saved",
+    )
+    assert [m.well for m in RunDocument.load(_doc(tmp_path)).mosaics] == ["B2"]
+
+
+def test_the_sentence_of_the_dropped_frames_comes_after_those_of_the_wells_not_read_back(
+    tmp_path: Path,
+) -> None:
+    # A gap in the wells the resume seeded is said before the fields that were left out: the
+    # operator reads what is missing from the picture first, then why the others are short.
+    records = _recorded_two_wells(tmp_path)
+    (tmp_path / records[0].file).unlink()
+    plan = _plan()
+    resumed = WellMosaics(tmp_path, plan, max_px=400)
+    resumed.seed(records)
+    resumed.put(_shown(plan, "B2_0000", label="X9"))
+
+    sentences = resumed.finish("stopped", _doc(tmp_path))
+
+    assert len(sentences) == 2, sentences
+    assert sentences[0].startswith("the recorded mosaic of B2 could not be read back")
+    assert sentences[1].startswith("the well mosaic left out 1 frame of the scan")
 
 
 def test_the_picture_of_a_well_imaged_is_stretched_from_a_copy_outside_the_lock(

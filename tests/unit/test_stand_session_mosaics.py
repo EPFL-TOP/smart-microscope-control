@@ -22,7 +22,9 @@ from typing import Any, ClassVar, cast
 
 import numpy as np
 import pytest
+from PIL import Image
 from pydantic import BaseModel
+from test_well_mosaic import _hold_png
 
 from smc.hardware import Microscope
 from smc.hardware.profile import Profile
@@ -42,8 +44,13 @@ from smc.run import (
     write_stage,
 )
 from smc.testing import FakeCore
-from smc.ui.guide import MOSAIC_NO_PLAN
-from smc.ui.session import StandSession, _recorded_by_the_checkpoint
+from smc.ui.guide import MOSAIC_LISTENER_DROPPED, MOSAIC_NO_PLAN
+from smc.ui.session import (
+    StandSession,
+    _checkpoint_of,
+    _recorded_by_the_checkpoint,
+    _scan_token_of,
+)
 from smc.ui.well_mosaic import WellMosaics
 
 #: Bounded waits (FM-44): long enough for a slow CI runner, never forever.
@@ -126,7 +133,8 @@ class ShowingScan:
     started, waits for the test's STOP and ends stopped, as the real scan ends at a STOP between
     two wells) or ``stop_inside_second_well`` (the same after the first frame of the second well,
     whose checkpoint is not saved yet). A resumed run shows only the wells its checkpoint does
-    not list.
+    not list. ``skipped`` are fields whose frame never arrives (a field that failed: the scan
+    reports it and shows nothing), and the well is saved in the checkpoint all the same.
     """
 
     name = provides = "scan"
@@ -139,6 +147,7 @@ class ShowingScan:
 
     plan: ClassVar[ScanPlanResult]
     how: ClassVar[str] = "done"
+    skipped: ClassVar[tuple[str, ...]] = ()
     resumed: ClassVar[list[bool]] = []
     started: ClassVar[threading.Event] = threading.Event()
     release: ClassVar[threading.Event] = threading.Event()
@@ -151,6 +160,8 @@ class ShowingScan:
             if well in finished:
                 continue
             for field in (f for f in ShowingScan.plan.fields if f.well == well):
+                if field.name in ShowingScan.skipped:
+                    continue
                 ctx.show_frame(
                     np.full(SHAPE, 1000, dtype=np.uint16),
                     xy_um=(field.x_um, field.y_um),
@@ -178,6 +189,7 @@ class ShowingScan:
 def _fresh_scan() -> Iterator[None]:
     ShowingScan.plan = _mosaic_plan()
     ShowingScan.how = "done"
+    ShowingScan.skipped = ()
     ShowingScan.resumed = []
     ShowingScan.started = threading.Event()
     ShowingScan.release = threading.Event()
@@ -309,6 +321,8 @@ def test_the_maps_scan_builds_the_wells_mosaics_and_the_run_document_records_the
         assert record.missing == ()
     # The page's own frame holder went on getting the frames beside the builder.
     assert session.frame() is not None
+    # A scan the builder took in whole has nothing to say of its mosaic (#960).
+    assert not [t for t in _scan_texts(run_doc) if "well mosaic" in t]
 
 
 def test_a_scan_that_is_not_the_maps_builds_no_mosaic(
@@ -405,6 +419,75 @@ def test_a_builder_that_cannot_finish_costs_the_scan_nothing_and_the_log_has_its
     assert failed[0].exc_info is None
 
 
+def test_a_builder_that_cannot_take_the_checkpoint_costs_the_scan_nothing_and_the_log_has_its_text_only(
+    session: StandSession,
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The checkpoint's wells are an addition to what ``finish`` writes (#960): a bug there costs
+    # only the extra wells, never the scan's outcome nor the wells that are whole.
+    _write_the_plan(run_doc)
+
+    def broken(self: WellMosaics, wells: object) -> None:
+        raise RuntimeError("the checkpoint's wells could not be taken")
+
+    monkeypatch.setattr(WellMosaics, "mark_checkpointed", broken)
+    with caplog.at_level(logging.WARNING, logger="smc.ui.session"):
+        outcome = _click(session)
+
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    assert RunDocument.load(run_doc).stages["scan"].status is StageStatus.done
+    assert [r.well for r in RunDocument.load(run_doc).mosaics] == ["B2", "B3"]
+    failed = [
+        r for r in caplog.records if "could not take the checkpoint" in r.getMessage()
+    ]
+    assert len(failed) == 1
+    assert "RuntimeError: the checkpoint's wells could not be taken" in (
+        failed[0].getMessage()
+    )
+    assert failed[0].exc_info is None
+
+
+def test_a_checkpoint_that_cannot_be_read_is_said_in_the_log_and_marks_no_well(
+    session: StandSession, run_doc: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # An unreadable document at the scan's end (a sweep holds it) loses the well whose last
+    # field failed: nothing else says so, so the log does (FM-98, FM-125).
+    run_doc.write_text("{not a run document\nat all", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="smc.ui.session"):
+        assert session._checkpointed_wells() == ()
+
+    (line,) = [
+        r
+        for r in caplog.records
+        if "could not read the scan's checkpoint" in r.getMessage()
+    ]
+    assert "\n" not in line.getMessage()
+    assert "a well whose last field failed is not drawn" in line.getMessage()
+    assert line.exc_info is None
+
+
+def test_the_listener_sentence_comes_first_in_what_the_end_of_the_scan_says(
+    session: StandSession, run_doc: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The dropped listener explains the other sentences (half-fed wells): it is said first.
+    monkeypatch.setattr(
+        WellMosaics,
+        "finish",
+        lambda self, ended, doc_path: ("the mosaic of B3 was not written",),
+    )
+    builder = WellMosaics(run_doc.parent, ShowingScan.plan)
+
+    said = session._finish_mosaics(builder, "done", listener_dropped=True)
+
+    assert said == (MOSAIC_LISTENER_DROPPED, "the mosaic of B3 was not written")
+    assert session._finish_mosaics(builder, "done") == (
+        "the mosaic of B3 was not written",
+    )
+
+
 def test_what_the_builder_could_not_write_is_said_in_the_scans_outcome_and_the_step_is_done(
     session: StandSession, run_doc: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -471,6 +554,116 @@ def test_a_stopped_map_scan_keeps_the_wells_it_finished_and_the_resume_goes_on_f
     after = RunDocument.load(run_doc).mosaics
     assert [r.well for r in after] == ["B2", "B3"]
     assert after[0].made_utc == first[0].made_utc
+
+
+def test_a_stop_after_a_well_whose_last_field_failed_keeps_its_picture_and_its_record_and_the_resume_does_not_redo_it(
+    session: StandSession, run_doc: Path
+) -> None:
+    # B2's last field failed: the scan reports it and saves B2 in its checkpoint all the same, so
+    # the resume never scans B2 again. The STOP comes before B3's first frame, when no later
+    # frame would finish B2 and the builder's own count says it is not whole (#960).
+    _write_the_plan(run_doc)
+    ShowingScan.how = "stop_after_first_well"
+    ShowingScan.skipped = ("B2_0002",)
+
+    session.run_recipe(_map())
+    assert ShowingScan.started.wait(WAIT_S)
+    session.stop()
+    ShowingScan.release.set()
+    assert session.join(WAIT_S)
+
+    (first,) = RunDocument.load(run_doc).mosaics
+    assert (first.well, first.missing) == ("B2", ("B2_0002",))
+    assert [f.name for f in first.fields] == ["B2_0000", "B2_0001"]
+    assert (run_doc.parent / first.file).is_file()
+    stopped = session.mosaics()
+    assert stopped is not None
+    assert (stopped.wells(), stopped.ended()) == (("B2",), "stopped")
+
+    session.resume()
+    ShowingScan.how = "done"
+    outcome = _click(session)
+
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    # The scan went on from its checkpoint (B2 was not shown again): only B3 was imaged.
+    assert ShowingScan.resumed == [False, True]
+    resumed = session.mosaics()
+    assert resumed is not None
+    assert (resumed.wells(), resumed.ended()) == (("B2", "B3"), "done")
+    seeded = resumed.picture("B2")
+    assert seeded is not None
+    assert (seeded.placed, seeded.planned, seeded.imaging) == (2, 3, False)
+    assert [f.name for f in seeded.missing] == ["B2_0002"]
+    after = RunDocument.load(run_doc).mosaics
+    assert [r.well for r in after] == ["B2", "B3"]
+    # The recorded well is the stopped run's own, not written again.
+    assert after[0].made_utc == first.made_utc
+    assert after[1].missing == ()
+
+
+def test_a_plan_whose_frame_shape_is_not_the_cameras_says_so_in_the_outcome_and_the_step_is_done(
+    session: StandSession, run_doc: Path
+) -> None:
+    # Every frame is dropped, no well opens and the radio never appears: before #960 the step's
+    # outcome said nothing, and the operator looked for a picture that was never going to come.
+    ShowingScan.plan = ShowingScan.plan.model_copy(
+        update={"image_shape_px": (SHAPE[0] + 1, SHAPE[1])}
+    )
+    _write_the_plan(run_doc)
+
+    outcome = _click(session)
+
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    assert RunDocument.load(run_doc).stages["scan"].status is StageStatus.done
+    sentence = (
+        "the well mosaic left out 6 frames of the scan (the first: B2_0000 is not a "
+        "frame of the plan: uint16 (60, 80), the plan's is (61, 80)); its pictures lack "
+        "those fields, the frames themselves are saved"
+    )
+    assert [t for t in _scan_texts(run_doc) if sentence in t], _scan_texts(run_doc)
+    built = session.mosaics()
+    assert built is not None
+    assert (built.wells(), built.dropped) == ((), 6)
+    assert RunDocument.load(run_doc).mosaics == ()
+
+
+def test_a_mosaic_listener_dropped_part_way_is_said_in_the_outcome_and_its_half_fed_well_lists_what_is_missing(
+    session: StandSession,
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The runner's guard drops a listener that raises for the rest of the run: B2 got its first
+    # frame and none after, and the scan ended done, so B2 was recorded with its fields missing
+    # and no word said why (#960).
+    _write_the_plan(run_doc)
+    calls: list[str] = []
+    real_put = WellMosaics.put
+
+    def raising_at_the_second(self: WellMosaics, shown: ShownFrame) -> None:
+        calls.append(shown.label)
+        if len(calls) == 2:
+            raise RuntimeError("the builder broke")
+        real_put(self, shown)
+
+    monkeypatch.setattr(WellMosaics, "put", raising_at_the_second)
+    with caplog.at_level(logging.WARNING, logger="smc.ui.session"):
+        outcome = _click(session)
+
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    assert calls == ["B2_0000", "B2_0001"]
+    assert RunDocument.load(run_doc).stages["scan"].status is StageStatus.done
+    (record,) = RunDocument.load(run_doc).mosaics
+    assert [f.name for f in record.fields] == ["B2_0000"]
+    assert record.missing == ("B2_0001", "B2_0002")
+    assert [t for t in _scan_texts(run_doc) if MOSAIC_LISTENER_DROPPED in t], (
+        _scan_texts(run_doc)
+    )
+    assert MOSAIC_LISTENER_DROPPED.startswith("the well mosaic stopped receiving")
+    assert (
+        len([r for r in caplog.records if "a frame listener failed" in r.getMessage()])
+        == 1
+    )
 
 
 def _record(well: str, file: str) -> WellMosaicRecord:
@@ -558,6 +751,201 @@ def test_a_checkpoint_not_read_the_way_it_is_written_seeds_nothing(
     doc = _document((_record("B2", f"scan/{TOKEN}/mosaic/B2.png"),), checkpoint)
 
     assert _recorded_by_the_checkpoint(doc) == ()
+    assert _checkpoint_of(doc) is None
+
+
+def test_a_checkpoint_is_read_as_its_token_and_the_wells_it_lists() -> None:
+    doc = _document((), {"token": TOKEN, "wells_done": ["B2", "C2"], "frames": []})
+
+    assert _checkpoint_of(doc) == (TOKEN, ("B2", "C2"))
+    assert _scan_token_of(doc) == TOKEN
+    # A document with no scan record has no checkpoint and no token.
+    empty = RunDocument(created_utc=datetime(2026, 12, 9, 9, 0, tzinfo=timezone.utc))
+    assert (_checkpoint_of(empty), _scan_token_of(empty)) == (None, None)
+
+
+def _done_scan(result: dict[str, Any] | None) -> StageRecord:
+    """A scan that ended ``done``: no checkpoint (the runner keeps it for a stopped or failed stage only), a result."""
+    return _stopped_scan(None).model_copy(
+        update={"status": StageStatus.done, "result": result}
+    )
+
+
+@pytest.mark.parametrize(
+    ("result", "token"),
+    [
+        ({"folder": f"scan/{TOKEN}", "frames": []}, TOKEN),
+        ({"folder": "somewhere/else"}, None),
+        ({"folder": f"scan/{TOKEN}/deeper"}, None),
+        ({"folder": 12}, None),
+        ({}, None),
+        (None, None),
+    ],
+    ids=["folder", "not-scan", "too-deep", "not-text", "no-folder", "no-result"],
+)
+def test_the_token_of_a_done_scan_is_its_results_folder_and_nothing_else(
+    result: dict[str, Any] | None, token: str | None
+) -> None:
+    doc = RunDocument(
+        created_utc=datetime(2026, 12, 9, 9, 0, tzinfo=timezone.utc),
+        stages={"scan": _done_scan(result)},
+    )
+
+    assert _scan_token_of(doc) == token
+
+
+def _restart_with(
+    run_doc: Path,
+    *,
+    scan: StageRecord | None,
+    wells: tuple[tuple[str, str], ...],
+    plan: bool = True,
+) -> None:
+    """A run document as a service finds it after a restart: the plan, the ``scan`` record, and one mosaic record (with its PNG) for each ``(well, file)``."""
+    if plan:
+        _write_the_plan(run_doc)
+    if scan is not None:
+        write_stage(run_doc, scan)
+    for well, file in wells:
+        path = run_doc.parent / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.fromarray(np.zeros((4, 4), dtype=np.uint8)).save(path)
+        write_mosaic(run_doc, _record(well, file))
+
+
+OLD = "ffffffffffff"
+
+
+@pytest.mark.parametrize(
+    ("scan", "plan", "records", "offered"),
+    [
+        pytest.param(
+            _done_scan({"folder": f"scan/{TOKEN}"}),
+            True,
+            (("B2", TOKEN), ("B3", TOKEN), ("C4", TOKEN)),
+            ("B2", "B3"),
+            id="a-well-of-an-older-plan-is-left-out",
+        ),
+        pytest.param(
+            _done_scan({"folder": f"scan/{TOKEN}"}),
+            True,
+            (("B2", TOKEN), ("B3", OLD)),
+            ("B2",),
+            id="a-record-of-another-scan-is-left-out-by-the-done-scans-folder",
+        ),
+        pytest.param(
+            _stopped_scan({"token": TOKEN, "wells_done": ["B2"]}),
+            True,
+            (("B2", TOKEN), ("B3", OLD)),
+            ("B2",),
+            id="a-record-of-another-scan-is-left-out-by-the-checkpoints-token",
+        ),
+        pytest.param(
+            _stopped_scan(None),
+            True,
+            (("B2", TOKEN), ("C4", TOKEN)),
+            ("B2",),
+            id="with-no-token-the-plan-alone-decides",
+        ),
+        pytest.param(
+            _stopped_scan(None),
+            False,
+            (("B2", TOKEN), ("B3", OLD), ("C4", TOKEN)),
+            ("B2", "B3", "C4"),
+            id="with-no-token-and-no-plan-every-record-is-offered-as-before",
+        ),
+    ],
+)
+def test_a_restarted_service_offers_only_the_wells_of_the_current_plan_and_scan(
+    run_doc: Path,
+    scan: StageRecord,
+    plan: bool,
+    records: tuple[tuple[str, str], ...],
+    offered: tuple[str, ...],
+) -> None:
+    # One record a well stays in the document until a newer scan replaces it: a map planned again
+    # leaves the old wells beside the new ones (#960). Each case holds a record that only one of
+    # the two rules leaves out, and the last two a rule whose input cannot be read.
+    _restart_with(
+        run_doc,
+        scan=scan,
+        plan=plan,
+        wells=tuple(
+            (well, f"scan/{token}/mosaic/{well}.png") for well, token in records
+        ),
+    )
+    restarted = _session(run_doc)
+    try:
+        read = restarted.mosaics()
+        assert read is not None
+        assert (read.wells(), read.ended()) == (offered, "done")
+    finally:
+        restarted.close()
+
+
+def test_a_plan_made_again_under_a_running_service_changes_the_wells_it_offers(
+    run_doc: Path,
+) -> None:
+    # No mosaic record changes when the map is planned again: the kept records do (#960), and the
+    # builder cached for the document's earlier state must not be served for the new plan.
+    _restart_with(
+        run_doc,
+        scan=_done_scan({"folder": f"scan/{TOKEN}"}),
+        wells=tuple((w, f"scan/{TOKEN}/mosaic/{w}.png") for w in ("B2", "B3")),
+    )
+    restarted = _session(run_doc)
+    try:
+        first = restarted.mosaics()
+        assert first is not None
+        assert first.wells() == ("B2", "B3")
+
+        ShowingScan.plan = ShowingScan.plan.model_copy(
+            update={
+                "wells": ("B2",),
+                "fields": tuple(f for f in ShowingScan.plan.fields if f.well == "B2"),
+            }
+        )
+        _write_the_plan(run_doc)
+        _later(run_doc)
+
+        second = restarted.mosaics()
+        assert second is not None
+        assert second.wells() == ("B2",)
+    finally:
+        restarted.close()
+
+
+def test_a_png_locked_at_the_restarts_first_read_is_read_again_at_the_next_tick(
+    run_doc: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An indexer holds B3's PNG at the first read: the builder is cached with the document's
+    # stamp, and the well stayed a gap until the document changed (#960).
+    _restart_with(
+        run_doc,
+        scan=_done_scan({"folder": f"scan/{TOKEN}"}),
+        wells=tuple((w, f"scan/{TOKEN}/mosaic/{w}.png") for w in ("B2", "B3")),
+    )
+    held = {"B3.png"}
+    _hold_png(monkeypatch, held)
+    restarted = _session(run_doc)
+    try:
+        read = restarted.mosaics()
+        assert read is not None
+        assert (read.wells(), read.unread()) == (("B2",), ("B3",))
+        # The next tick, the document unchanged and the file still held: the same builder, still a gap.
+        assert restarted.mosaics() is read
+        assert read.wells() == ("B2",)
+
+        held.clear()
+        # The next tick, the document still unchanged: the same builder has the well.
+        again = restarted.mosaics()
+        assert again is read
+        assert (read.wells(), read.unread()) == (("B2", "B3"), ())
+        picture = read.picture("B3")
+        assert picture is not None
+        assert picture.placed == 1
+    finally:
+        restarted.close()
 
 
 def test_a_restarted_service_reads_the_mosaics_back_once_per_document_state(
