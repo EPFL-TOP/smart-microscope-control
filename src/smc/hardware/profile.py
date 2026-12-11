@@ -114,6 +114,9 @@ _MAX_CELL_RADIUS_UM = 50.0
 _MAX_REPLAY_MATCH_UM = 100.0
 _MAX_REPLAY_Z_TOLERANCE_UM = 1000.0
 _MAX_REPLAY_Z_ORIGIN_UM = 1e6
+#: The largest pixel size a ``[[replay.surveys]]`` may declare, in µm per pixel: a
+#: camera of a microscope never gets near it, so a larger value is a unit mistake.
+_MAX_SURVEY_PIXEL_SIZE_UM = 100.0
 #: The fake MTB's focus travel in µm (``FakeMTB``'s ``MTBFocus`` axis, m4 §1.1): a
 #: ``[fake_mtb] focus_um`` outside it is a unit mistake, not a start. This pure
 #: module cannot import ``smc.testing``, so a test pins that the two agree.
@@ -1605,20 +1608,130 @@ class FakeMtbSection(_Section):
         return value
 
 
-class ReplaySection(_Section):
-    """The recorded runs a replay stand serves frames from (m1 §8, "The replay stand").
+class ReplaySurveySection(_Section):
+    """A survey a replay stand serves frames from: a probe's folder of frames and its ``index.json`` (m1 §8, "A survey as a source of frames", #865).
 
-    Present only on a replay profile (``profiles/replay-2026-12-01.toml``):
-    ``Microscope.from_core`` then replaces the demo camera's pixels with the
-    frames of the scans these run documents hold, at the stage positions they
-    were taken at. The paths are checked when the stand opens, not when the
-    profile loads, so that a replay profile in ``profiles/`` loads (and is
-    listed) on a machine that does not hold the recording.
+    A survey is not a run document: its frames carry a position and a file and no
+    camera, so the camera is written here, as the profile's own numbers, with
+    ``measured`` saying when and how they were got (as ``[holder] measured`` does).
+    ``camera_rotation_deg`` and ``mirrored`` follow ``camera-calibration``'s
+    convention (m3 §3.1): ``M = pixel_size_um * R(rotation) * diag(-1 if mirrored
+    else 1, -1)``. The numbers are estimates until a stand's own calibration
+    replaces them, and the replay says so.
+    """
+
+    #: The probe's ``index.json``, as typed: a relative one follows the profile
+    #: file (``Profile.replay_surveys``). A file, never a folder.
+    index: str
+    #: The label of the survey's frames, as ``B4``: normalised as a person types a
+    #: well, never blank.
+    well: str
+    #: In ``(0, 100]`` µm per pixel. A survey's frames carry no camera, so this
+    #: is the profile's; the replay serves it as the camera's.
+    pixel_size_um: float
+    #: In ``[-180, 180]``: ``camera-calibration``'s ``rotation_deg``.
+    camera_rotation_deg: float = 0.0
+    mirrored: bool = False
+    #: Required, on one line: when and how the three numbers above were got, an
+    #: estimate said to be one.
+    measured: str
+
+    @field_validator("pixel_size_um", "camera_rotation_deg", mode="before")
+    @classmethod
+    def _not_boolean(cls, value: Any, info: ValidationInfo) -> Any:
+        # pydantic reads `true` as 1.0: `pixel_size_um = true` would load as 1 µm.
+        return _no_boolean(str(info.field_name), value)
+
+    @field_validator("mirrored", mode="before")
+    @classmethod
+    def _mirrored_is_a_boolean(cls, value: Any) -> Any:
+        # pydantic reads 1 and "true" as a boolean: a camera that is mirrored or
+        # not is a TOML `true` or `false`, and a number here is a typo.
+        if not isinstance(value, bool):
+            raise ValueError(
+                f"mirrored must be true or false, got {value!r}: it says whether "
+                "the camera image is mirrored (camera-calibration's convention)"
+            )
+        return value
+
+    @field_validator("index", "well")
+    @classmethod
+    def _not_blank(cls, value: str, info: ValidationInfo) -> str:
+        if not value.strip():
+            what = (
+                "the probe's index.json, a path that follows this file when it is "
+                "relative"
+                if info.field_name == "index"
+                else 'the well its frames are of, such as "B4"'
+            )
+            raise ValueError(f"{info.field_name} is blank: name {what}")
+        return value
+
+    @field_validator("well")
+    @classmethod
+    def _well_as_a_person_types_it(cls, value: str) -> str:
+        # `b4`, `B 4` and `B04` are B4, as every well the layer names. The
+        # profile is pure data and cannot import the plugins at module level, so
+        # the rule of the plate slot is imported here, where a survey is read.
+        from smc.plugins.slots import normalise_well
+
+        return normalise_well(value)
+
+    @field_validator("pixel_size_um")
+    @classmethod
+    def _pixel_size_bounded(cls, value: float) -> float:
+        if not (math.isfinite(value) and 0.0 < value <= _MAX_SURVEY_PIXEL_SIZE_UM):
+            raise ValueError(
+                f"pixel_size_um must be a finite number of µm per pixel in (0, "
+                f"{_MAX_SURVEY_PIXEL_SIZE_UM:g}], got {value}"
+            )
+        return value
+
+    @field_validator("camera_rotation_deg")
+    @classmethod
+    def _rotation_bounded(cls, value: float) -> float:
+        if not (math.isfinite(value) and -180.0 <= value <= 180.0):
+            raise ValueError(
+                f"camera_rotation_deg must be a finite number of degrees in "
+                f"[-180, 180], got {value}"
+            )
+        return value
+
+    @field_validator("measured")
+    @classmethod
+    def _measured_is_one_line(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError(
+                "measured must say when and how pixel_size_um, camera_rotation_deg "
+                "and mirrored were got (a session, an issue, an estimate said to "
+                "be one); it is blank"
+            )
+        if "\n" in value or "\r" in value:
+            raise ValueError(
+                "measured must be one line: the replay prints it in a line of its own"
+            )
+        return value
+
+
+class ReplaySection(_Section):
+    """The recordings a replay stand serves frames from: run documents and surveys (m1 §8, "The replay stand" and "A survey as a source of frames").
+
+    Present only on a replay profile (``profiles/replay-2026-12-01.toml``,
+    ``profiles/replay-zeiss-2026-12-10.toml``): ``Microscope.from_core`` then
+    replaces the demo camera's pixels with the frames of the scans these run
+    documents hold and of the surveys it names, at the stage positions they were
+    taken at. The paths are checked when the stand opens, not when the profile
+    loads, so that a replay profile in ``profiles/`` loads (and is listed) on a
+    machine that does not hold the recording.
     """
 
     #: Run documents whose ``scan`` frames are replayed, as typed; a relative
-    #: one follows the profile file (``Profile.replay_runs``). At least one.
-    runs: tuple[str, ...]
+    #: one follows the profile file (``Profile.replay_runs``). With no survey,
+    #: at least one.
+    runs: tuple[str, ...] = ()
+    #: ``[[replay.surveys]]``: folders of frames a probe took, each with its
+    #: ``index.json`` and the camera typed beside it. With no run, at least one.
+    surveys: tuple[ReplaySurveySection, ...] = ()
     #: In ``(0, 100]``: a position this close to a recorded frame's gets that
     #: frame as recorded. The default is three times the largest distance from
     #: a frame's readback to its target that was measured (0.33 µm).
@@ -1639,11 +1752,6 @@ class ReplaySection(_Section):
     @field_validator("runs")
     @classmethod
     def _runs_are_named(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        if not value:
-            raise ValueError(
-                "runs needs at least one run document to replay the frames of, "
-                'such as runs = ["../local/scans/run.json"]'
-            )
         for position, entry in enumerate(value):
             if not entry.strip():
                 raise ValueError(
@@ -1651,6 +1759,20 @@ class ReplaySection(_Section):
                     "that follows this file when it is relative"
                 )
         return value
+
+    @model_validator(mode="after")
+    def _a_recording_is_named(self) -> ReplaySection:
+        # `runs` is no longer required (a survey is a recording too), so the rule
+        # that a replay has something to replay is the section's: one message that
+        # names both keys, whichever the operator meant to write.
+        if not self.runs and not self.surveys:
+            raise ValueError(
+                "a replay needs a recording: runs = [...] names run documents "
+                '(such as runs = ["../local/scans/run.json"]), and '
+                "[[replay.surveys]] names a probe's index.json; give at least one "
+                "of them"
+            )
+        return self
 
     @field_validator("match_um")
     @classmethod
@@ -2132,6 +2254,20 @@ class Profile(_Section):
             for position, entry in enumerate(self.replay.runs)
         )
 
+    def replay_surveys(self) -> tuple[Path, ...]:
+        """The ``index.json`` of each ``[[replay.surveys]]``, resolved like :meth:`config_path`; ``()`` with none.
+
+        Resolved, never checked, for the reason :meth:`replay_runs` gives: the
+        recording is private and a replay profile loads on a machine that does
+        not hold it.
+        """
+        if self.replay is None:
+            return ()
+        return tuple(
+            self._resolve_entry(f"replay.surveys[{position}].index", survey.index)
+            for position, survey in enumerate(self.replay.surveys)
+        )
+
     def _resolve_entry(self, key: str, entry: str) -> Path:
         # One rule for every path in the profile: ``~`` expands, and a
         # relative path follows the file, not the working directory. ``key`` is
@@ -2356,6 +2492,14 @@ def _allowed_keys(section: tuple[str, ...]) -> str:
     # `[objectives.offsets."<label>"]`: the label is the third part.
     if model is None and len(section) == 3 and section[:2] == ("objectives", "offsets"):
         model = ObjectiveOffsetEntry
+    # `[[replay.surveys]]`: the third part is the entry's position in the list.
+    if (
+        model is None
+        and len(section) == 3
+        and section[:2] == ("replay", "surveys")
+        and section[2].isdigit()
+    ):
+        model = ReplaySurveySection
     if model is None:
         return ""
     keys = [k for k, f in model.model_fields.items() if not f.exclude]
