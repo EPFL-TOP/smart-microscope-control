@@ -1,8 +1,8 @@
 """The recipe from the plate to the NIS list, end to end on the demo-sample stand (m5 §28.5, #772).
 
 What the Ti2-E's next visit times as the baseline (ADR-0012 *The time budget*), with the
-operator's three answers supplied by the test: the plate chosen and B2, B3 clicked, then a press
-of *Run the recipe* at each of the three asks. The stand is ``demo-sample`` with the demo stage's
+operator's two answers supplied by the test: the plate chosen and B2, B3 clicked, then a press
+of *Run the recipe* at each of the two asks. The stand is ``demo-sample`` with the demo stage's
 ``Velocity`` raised, as ``test_plate_page_forty_walk_demo.py``'s ``Rig`` has it; it is opened by
 the page's own Connect, the recipe's first step. The kept calibrations come first, from a
 measurement of ``camera-calibration`` at each objective into a scratch run document (a
@@ -14,6 +14,11 @@ calibration. ``demo-sample`` as it is has nothing lower than the 10x with a pixe
 walk is version 4's; the walks of a copy that gives the demo turret's ``Objective-2`` a pixel size
 of 2.5 µm, with a calibration kept there and the camera turned 30° (so that a map planned without
 its own calibration would place its fields wrong), register at ``Objective-2``.
+
+Version 7 (m5 §30.12, #946) ends at the 10x: after the map and the shift, the objects are read
+on the map's own frames and the 40x fields chosen among them, with no ask. Stand-ins run under
+the collaborator's names here (``recipe_stand_ins``): these walks are about the stand's steps;
+``tests/test_recipe_ten_x_end_demo.py`` runs the algorithms themselves.
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ from typing import Any
 
 import pytest
 
+from recipe_stand_ins import put_the_stand_ins
 from smc.hardware import Microscope
 from smc.hardware.capabilities import (
     Autofocus,
@@ -37,20 +43,15 @@ from smc.hardware.capabilities import (
     FocusStabilized,
     FocusStep,
     ObjectiveTurret,
-    XYStage,
-    ZStage,
 )
 from smc.hardware.errors import SafetyRefusedError
 from smc.hardware.profile import Profile
 from smc.plugins import load, parse_params, run_plugin
-from smc.plugins.cell_focus.focus_map import FocusMap, MapPoint
 from smc.plugins.kept import kept_path, stand_data_root
 from smc.plugins.nis_export.format import decode
 from smc.plugins.objective_shift import plugin as shift_plugin
 from smc.plugins.scan import plugin as scan_plugin
 from smc.plugins.slots import (
-    FocusAnchor,
-    FocusMapUse,
     NisExportResult,
     ObjectiveShiftResult,
     PlateResult,
@@ -60,9 +61,7 @@ from smc.plugins.slots import (
 )
 from smc.recipes import PLATE_TO_NIS, timeline_summary
 from smc.recipes.plate_to_nis import (
-    ASK_FOCUS_LEFT_OUT,
     ASK_FOCUS_MAP,
-    ASK_FOCUS_SCAN,
     ASK_PLATE_ON,
     MAP_AGAIN,
 )
@@ -86,12 +85,20 @@ TEN = "Nikon 10X S Fluor"
 FORTY = "Nikon 40X Plan Fluor ELWD"
 #: The demo turret's third label, given 2.5 µm in the copy of the profile (#846's plan).
 LOWER = "Objective-2"
-#: Bounded waits (FM-44): a 40x scan of two wells at the profile's coverage is about a minute.
+#: Bounded waits (FM-44): the click after the lock maps two wells and writes the list, under a minute.
 WAIT_S = 600.0
+#: How the outcome of the click that reaches the end starts.
+DONE = "Run the recipe: done in "
+
+
+@pytest.fixture(autouse=True)
+def _the_stand_ins(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The objects and the fields after the map, by stand-ins under the algorithms' names (#946)."""
+    put_the_stand_ins(monkeypatch)
 
 
 def _asks(map_objective: str, scan_objective: str) -> dict[str, str]:
-    """What the recipe's three asks say, for a stand whose recipe turns to these two objectives."""
+    """What the recipe's two asks say, for a stand whose recipe turns to these two objectives."""
     return {
         "plate-on": ASK_PLATE_ON.format(
             turns=f"turns to {map_objective} and later to {scan_objective}, "
@@ -99,7 +106,6 @@ def _asks(map_objective: str, scan_objective: str) -> dict[str, str]:
             "shift between them"
         ),
         "focus-map": ASK_FOCUS_MAP.format(well="B2", map=map_objective),
-        "focus-scan": ASK_FOCUS_SCAN.format(well="B2", scan=scan_objective),
     }
 
 
@@ -301,8 +307,8 @@ def _lock_by_hand(page: PlatePage) -> None:
     assert page.join(WAIT_S), "the engage did not end"
 
 
-def _to_the_focus_at_the_forty(page: PlatePage, walk: Walk = SAMPLE_WALK) -> None:
-    """The first three clicks: the stand, the plate and B2, B3 clicked, the focus and the lock at the 10x."""
+def _to_the_list(page: PlatePage, walk: Walk = SAMPLE_WALK) -> str:
+    """The three clicks: the stand, the plate and B2, B3 clicked, the focus and the lock at the 10x, then the rest; the last outcome."""
     asks = walk.asks
     assert _click(page) == f"Run the recipe: {asks['plate-on']}"
     assert page.connected
@@ -313,7 +319,7 @@ def _to_the_focus_at_the_forty(page: PlatePage, walk: Walk = SAMPLE_WALK) -> Non
     outcome = _click(page)
     if walk.stops_at_the_map and walk.stop in outcome:
         raise WalkStopped(outcome)
-    assert outcome == f"Run the recipe: {asks['focus-scan']}"
+    return outcome
 
 
 def _turns(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -367,7 +373,7 @@ def walk(request: pytest.FixtureRequest) -> Walk:
     return walk
 
 
-def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
+def test_the_recipe_runs_from_connect_to_the_nis_file_with_two_answers(
     walk: Walk,
     make_page: Callable[..., PlatePage],
     capsys: pytest.CaptureFixture[str],
@@ -379,15 +385,14 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
     ten, forty = walk.map_objective, walk.scan_objective
     turned = _turns(monkeypatch)
     page = make_page(profile=walk.profile)
-    _to_the_focus_at_the_forty(page, walk)
 
-    outcome = _click(page)
+    outcome = _to_the_list(page, walk)
 
     doc = RunDocument.load(page.run_doc)
     exported = NisExportResult.model_validate(doc.stages["nis-export"].result)
     file = page.run_doc.parent / exported.file
-    assert outcome.startswith("Run the recipe: done in "), outcome
-    assert outcome.endswith(f" min, 3 operator actions: {file}"), outcome
+    assert outcome.startswith(DONE), outcome
+    assert outcome.endswith(f" min, 2 operator actions: {file}"), outcome
     # The turret turned only to the 40x, after the 10x: the 10x was in place for the map,
     # the registration and the map's return.
     assert turned in ([forty], [ten, forty]), turned
@@ -405,15 +410,15 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
     ten_position = turret_position(labels, ten)
     assert ten_position is not None
     assert not (page.calibrations_folder / calibration_file(ten_position)).exists()
-    # The seventeen steps, each ended done once; the three answers are the operator's actions.
+    # The fifteen steps, each ended done once; the two answers are the operator's actions.
     timeline = doc.recipe
     assert timeline is not None
-    assert (timeline.recipe, timeline.version) == ("plate-to-nis", 6)
+    assert (timeline.recipe, timeline.version) == ("plate-to-nis", 7)
     summary = timeline_summary(timeline)
     assert [step.step for step in summary.steps] == [s.key for s in PLATE_TO_NIS.steps]
-    assert len(summary.steps) == 17
+    assert len(summary.steps) == 15
     assert all(step.ends == ("done",) for step in summary.steps), summary.steps
-    assert summary.operator_actions == 3
+    assert summary.operator_actions == 2
     assert summary.total_minutes is not None
     assert all(step.minutes >= step.operator_minutes >= 0 for step in summary.steps)
     # The registration's wells are smc's (m5 §28.2 D3, m3 §33): no reference was given, and
@@ -431,11 +436,11 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
     assert plate.walls.chosen is True
     assert plate.walls.passed_over == ()
     assert [ref.well for ref in plate.refs] == list(walk.chosen)
-    # The scan is the 40x's, of the wells clicked, its plan from the 40x's own calibration.
+    # The one scan is the map's, of the wells clicked, at the 10x: smc scans nothing at the
+    # 40x (m5 §30.12 D50).
     plan = doc.stages["scan-plan"]
-    assert plan.params["objective"] == forty
+    assert plan.params["objective"] == ten
     assert plan.params["wells"] == "B2,B3"
-    assert plan.params["calibration"] is not None
     assert doc.stages["camera-calibration"].result is not None
     assert doc.stages["camera-calibration"].result["objective"] == ten
     assert doc.stages["cells"].status is StageStatus.done
@@ -451,24 +456,11 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
     assert map_scan.objective == ten
     assert {frame.well for frame in map_scan.frames} == {"B2", "B3"}
     assert all(frame.focus == "locked" for frame in map_scan.frames)
-    # The 40x scan takes each well's Z from that map plus the well's own anchor: one scan
-    # over both wells, with the operator's focus in B2 only (criterion 1).
+    # The run document's scan is that map's, and the objects were read on its frames.
     scan = doc.stages["scan"]
-    assert scan.params["cell_focus"] == "map"
-    assert scan.params["autofocus"] == "off"
-    assert scan.params["focus_map"] == str(kept)
-    scanned = ScanResult.model_validate(scan.result)
-    assert scanned.objective == forty
-    assert scanned.focus_map is not None
-    assert scanned.focus_map.start_well == "B2"
-    anchors = {anchor.well: anchor for anchor in scanned.focus_map.anchors}
-    assert sorted(anchors) == ["B2", "B3"]
-    assert all(anchor.anchor_um is not None for anchor in anchors.values())
-    assert {frame.well for frame in scanned.frames} == {"B2", "B3"}
-    for frame in scanned.frames:
-        assert frame.cell_focus is not None
-        assert frame.cell_focus.source == "map"
-        assert frame.cell_focus.anchor_um == anchors[frame.well].anchor_um
+    assert scan.params["autofocus"] == "required"
+    assert scan.attempt == mapped.stages["scan"].attempt
+    assert doc.stages["cells"].params["detector"] == "dark-objects"
     # The list decodes, one point per stop of the route, in the route's order, and holds
     # stops in both wells (criterion 2).
     routed = RouteResult.model_validate(doc.stages["route"].result)
@@ -479,125 +471,27 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
         f"xy{place:03d}_{stop.name}" for place, stop in enumerate(stops, start=1)
     ]
     assert {stop.well for stop in stops} == {"B2", "B3"}
-    # What the hardware session reports: the seventeen steps and the three actions.
+    # What the hardware session reports: the fifteen steps and the two actions.
     script = _recipe_times()
     assert script.main([str(page.run_doc)]) == 0
     printed = capsys.readouterr().out.splitlines()
-    assert printed[0] == "recipe plate-to-nis v6"
+    assert printed[0] == "recipe plate-to-nis v7"
     rows = [line for line in printed[2:-2] if not line.startswith(" ")]
     assert [line.split()[0] for line in rows] == [s.key for s in PLATE_TO_NIS.steps]
-    assert " min, asks answered: 3 (" in printed[-2]
+    assert " min, asks answered: 2 (" in printed[-2]
     # A run with no failure has no recovery: the wall time is the steps' and what lies between them.
     assert printed[-1].startswith("wall: ")
     assert " + 0.0 recovering from a failure + " in printed[-1]
-    # Where each scan's time went, under its own step (m3 §31.5, #815): the 10x map's from the
-    # copy the page kept, the 40x scan's from the run document, which replaced the map's.
+    # Where the scan's time went, under its step (m3 §31.5, #815): the 10x map's, the one scan.
     map_line = map_scan.timing_line()
-    scan_line = scanned.timing_line()
     assert map_line is not None
-    assert scan_line is not None
-    assert map_line != scan_line
     under = {
         row.split()[0]: printed[printed.index(row) + 1]
         for row in rows
-        if row.split()[0] in ("map", "scan")
+        if row.split()[0] == "map"
     }
-    assert under == {"map": f"  {map_line}", "scan": f"  {scan_line}"}
-    assert sum(1 for line in printed if "own time" in line) == 2
-
-
-def test_a_well_the_forty_scan_did_not_anchor_is_asked_and_scanned_at_the_operators_focus(
-    make_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # At the Ti2-E the likely case (#777's review): the anchors' sweeps of B3 find no plane.
-    # Version 3 leaves no well out (m5 §28.9): the scan ends asking for B3, the recipe drives
-    # there and asks, and after the operator's focus and a click B3 is scanned at that focus.
-    real = scan_plugin.anchor_well
-    calls: list[str] = []
-
-    def flat_in_b3_once(well: str, *args: Any, **kwargs: Any) -> FocusAnchor:
-        calls.append(well)
-        if well != "B3" or calls.count("B3") > 1:
-            return real(well, *args, **kwargs)
-        state = kwargs["state"]
-        anchor = FocusAnchor(
-            well=well, source="none", anchor_um=None, tries=(), duration_s=0.0
-        )
-        state.anchors[well] = anchor
-        return anchor
-
-    monkeypatch.setattr(scan_plugin, "anchor_well", flat_in_b3_once)
-    page = make_page()
-    _to_the_focus_at_the_forty(page)
-
-    outcome = _click(page)
-
-    # m5 §28.9 D18's question, after the drive to B3 (D17).
-    assert outcome == (
-        f"Run the recipe: {ASK_FOCUS_LEFT_OUT.format(well='B3', scan=FORTY)}"
-    )
-    doc = RunDocument.load(page.run_doc)
-    assert doc.stages["scan"].status is StageStatus.failed
-    assert doc.stages["goto-well"].params["well"] == "B3"
-    events = _events(page)
-    assert events[-1].kind == "asked"
-    assert events[-1].action == "ask focus-well B3"
-    drives = [e for e in events if e.action == "goto-well" and e.kind == "ended"]
-    assert drives[-1].step == "scan"
-    assert drives[-1].how == "done"
-    # No field was scanned before the question: the anchors came first (m3 §21.12.8 D24).
-    assert "B3" in calls
-    assert doc.stages["scan"].checkpoint is not None
-    assert doc.stages["scan"].checkpoint["frames"] == []
-
-    # The operator focuses in B3, where the drive left the stage: at the map's Z there plus
-    # B2's anchor, the plane the sample's cells lie on in every well of the demo.
-    stand = page.session._stand()
-    here = stand.require(XYStage).position_um()
-    use = FocusMapUse.model_validate(doc.stages["scan"].checkpoint["focus_map"])
-    b2 = next(a for a in use.anchors if a.well == "B2")
-    assert b2.anchor_um is not None
-    mapped = ScanResult.model_validate(
-        RunDocument.load(page.focus_map_path).stages["scan"].result
-    )
-    focus_map = FocusMap(
-        [
-            MapPoint(f.well, f.x_um, f.y_um, f.z_um)
-            for f in mapped.frames
-            if f.focus == "locked" and f.z_um is not None
-        ]
-    )
-    operator_z = focus_map.z_at("B3", here.x_um, here.y_um) + b2.anchor_um
-    stand.require(ZStage).move_to_um(operator_z)
-
-    outcome = _click(page)
-
-    doc = RunDocument.load(page.run_doc)
-    exported = NisExportResult.model_validate(doc.stages["nis-export"].result)
-    file = page.run_doc.parent / exported.file
-    assert outcome.startswith("Run the recipe: done in "), outcome
-    assert outcome.endswith(f" min, 4 operator actions: {file}"), outcome
-    assert "left out of the list" not in outcome
-    scanned = ScanResult.model_validate(doc.stages["scan"].result)
-    assert scanned.focus_map is not None
-    anchors = {anchor.well: anchor for anchor in scanned.focus_map.anchors}
-    assert anchors["B3"].source == "operator"
-    assert anchors["B3"].anchor_um is not None
-    for frame in scanned.frames:
-        assert frame.cell_focus is not None
-        assert frame.cell_focus.anchor_um == anchors[frame.well].anchor_um
-    assert {frame.well for frame in scanned.frames} == {"B2", "B3"}
-    routed = RouteResult.model_validate(doc.stages["route"].result)
-    assert {stop.well for stop in routed.positions} == {"B2", "B3"}
-    points: Any = decode(file.read_bytes())
-    # The point's name is the list's position, then the route's name (#919): one point per
-    # stop in the route's order, unique across the two wells, the well the second part.
-    stops = sorted(routed.positions, key=lambda stop: stop.order)
-    assert [point.name for point in points] == [
-        f"xy{place:03d}_{stop.name}" for place, stop in enumerate(stops, start=1)
-    ]
-    assert {point.name.split("_")[1] for point in points} == {"B2", "B3"}
-    assert len({point.name for point in points}) == len(points)
+    assert under == {"map": f"  {map_line}"}
+    assert sum(1 for line in printed if "own time" in line) == 1
 
 
 def _recipe_times() -> ModuleType:
@@ -620,7 +514,7 @@ def test_a_missing_kept_calibration_stops_at_calibrate_scan_and_the_next_click_r
     # Retried as the writers retry a replace: the file was written a moment ago (FM-24).
     retry_on_permission_error(lambda: kept.rename(aside))
     page = make_page()
-    _to_the_focus_at_the_forty(page)
+    _to_the_lock_at_the_ten(page)
 
     outcome = _click(page)
 
@@ -652,7 +546,7 @@ def test_a_missing_kept_calibration_stops_at_calibrate_scan_and_the_next_click_r
         ("started", None),
         ("ended", "done"),
     ]
-    assert sum(1 for e in events if e.kind == "asked") == 3
+    assert sum(1 for e in events if e.kind == "asked") == 2
     assert [e.action for e in events if e.action == "plate-walls"] == [
         "plate-walls",
         "plate-walls",
@@ -674,13 +568,14 @@ def test_a_dry_run_recipe_ends_after_the_map_and_says_why(
     page.select_text("B2,B3")
     assert _click(page) == f"Run the recipe: {ASKS['focus-map']}"
 
-    # A dry run takes no frame, so it keeps no map and the 40x scan's map would refuse:
-    # it ends after the map, with D14's line naming the scan objective (m5 §28.8).
+    # A dry run takes no frame, so it keeps no map and no object can be read on it: it ends
+    # after the map, with D14's line naming what needs the stand (m5 §28.8, §30.12).
     outcome = _click(page)
 
     assert outcome == (
         "Run the recipe: a dry run ends after the focus map: it takes no frame, so the "
-        f"map, the {FORTY} scan, the cells, the route and the list need the stand"
+        f"map, the shift to {FORTY}, the objects, the {FORTY} fields and the list need the "
+        "stand"
     )
     assert outcome == f"Run the recipe: {RECIPE_DRY_RUN_END.format(scan=FORTY)}"
     doc = RunDocument.load(page.run_doc)
@@ -802,9 +697,9 @@ def test_a_recipe_whose_operator_did_not_lock_stops_at_the_map_and_goes_on_once_
     assert not page.focus_map_path.exists()
 
     # Locked by hand, the next click runs the step again from its GoTo and goes on past it,
-    # to the focus at the 40x: no ask again, no registration again.
+    # to the list: no ask again, no registration again.
     autofocus.lock_by_hand()
-    assert _click(page) == f"Run the recipe: {ASKS['focus-scan']}"
+    assert _click(page).startswith(DONE)
 
     events = _events(page)
     mapped = [e for e in events if e.step == "map" and e.action is None]
@@ -832,7 +727,7 @@ def test_a_recipe_whose_operator_did_not_lock_stops_at_the_map_and_goes_on_once_
     ]
     # One run of plate-walls, started and ended.
     assert [e.kind for e in events if e.action == "plate-walls"] == ["started", "ended"]
-    assert sum(1 for e in events if e.kind == "asked") == 3
+    assert sum(1 for e in events if e.kind == "asked") == 2
     assert page.focus_map_path.is_file()
 
 
@@ -876,7 +771,7 @@ def test_a_map_scan_whose_copy_was_not_kept_is_scanned_again_by_the_next_click(
 
     # The cause gone, the next click locks again in B2 and scans again: a new attempt.
     monkeypatch.setattr(session_module, "write_atomically", real)
-    assert _click(page) == f"Run the recipe: {ASKS['focus-scan']}"
+    assert _click(page).startswith(DONE)
 
     record = RunDocument.load(page.run_doc).stages["scan"]
     assert record.attempt != first.attempt
@@ -964,7 +859,7 @@ def test_a_map_stopped_in_its_scan_locks_again_and_continues_after_resume(
 
     # After Resume, with no lock by hand: the step locks again in B2 and continues the scan.
     page.resume()
-    assert _click(page) == f"Run the recipe: {ASKS['focus-scan']}"
+    assert _click(page).startswith(DONE)
 
     mapped = ScanResult.model_validate(
         RunDocument.load(page.focus_map_path).stages["scan"].result
@@ -1008,27 +903,25 @@ def test_the_recipe_registers_at_the_lowest_calibrated_objective_and_maps_at_the
     lower: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # #846's AC3: registered at the lower objective, then mapped at the 10x and scanned at
-    # the 40x; the plate's record names the objective and its measured pixel size.
+    # #846's AC3: registered at the lower objective, then mapped at the 10x and the fields
+    # chosen for the 40x; the plate's record names the objective and its measured pixel size.
     turned = _turns(monkeypatch)
     page = make_page(profile=lower)
     _to_the_lock_at_the_ten_from_the_lower(page)
-    assert _click(page) == f"Run the recipe: {ASKS['focus-scan']}"
 
     outcome = _click(page)
 
-    assert outcome.startswith("Run the recipe: done in "), outcome
+    assert outcome.startswith(DONE), outcome
     doc = RunDocument.load(page.run_doc)
     timeline = doc.recipe
     assert timeline is not None
     summary = timeline_summary(timeline)
     assert all(step.ends == ("done",) for step in summary.steps), summary.steps
-    # The operator answered exactly three asks: the plate, the 10x's focus, the 40x's.
-    assert summary.operator_actions == 3
+    # The operator answered exactly two asks: the plate and the 10x's focus.
+    assert summary.operator_actions == 2
     assert [e.action for e in _events(page) if e.kind == "asked"] == [
         "ask plate-on",
         "ask focus-map",
-        "ask focus-scan",
     ]
     # The turns: to the lower objective, back to the 10x, then the 40x.
     assert turned[-3:] == [LOWER, TEN, FORTY], turned
@@ -1073,10 +966,9 @@ def test_the_recipe_registers_at_the_lowest_calibrated_objective_and_maps_at_the
     map_scan = ScanResult.model_validate(mapped.stages["scan"].result)
     assert map_scan.objective == TEN
     assert all(frame.focus == "locked" for frame in map_scan.frames)
-    # The 40x scan's focus map is that map.
-    scan = doc.stages["scan"]
-    assert scan.params["focus_map"] == str(kept)
-    assert ScanResult.model_validate(scan.result).objective == FORTY
+    # The run document's one scan is that map, and the fields are the 40x's.
+    assert doc.stages["scan"].attempt == mapped.stages["scan"].attempt
+    assert RouteResult.model_validate(doc.stages["route"].result).objective == FORTY
 
 
 def test_a_stop_in_the_map_scan_after_a_registration_at_the_lower_objective_resumes_under_the_lock(
@@ -1124,7 +1016,7 @@ def test_a_stop_in_the_map_scan_after_a_registration_at_the_lower_objective_resu
     turned = _turns(monkeypatch)
 
     page.resume()
-    assert _click(page) == f"Run the recipe: {ASKS['focus-scan']}"
+    assert _click(page).startswith(DONE)
 
     # Nothing turned before the 40x: the map's turn found the 10x in place.
     assert turned == [FORTY], turned
@@ -1177,7 +1069,7 @@ def test_a_map_restart_with_the_lower_objective_in_place_turns_back_first(
     monkeypatch.setattr(session_module, "write_atomically", real)
     turned = _turns(monkeypatch)
 
-    assert _click(page) == f"Run the recipe: {ASKS['focus-scan']}"
+    assert _click(page).startswith(DONE)
 
     assert turned[:1] == [TEN], turned
     restart = [
@@ -1228,20 +1120,17 @@ def _shifted_profile(folder: Path) -> Path:
     return path
 
 
-def test_the_recipe_measures_the_shift_and_the_list_of_a_forty_scan_is_not_moved_by_it(
+def test_the_recipe_measures_the_shift_and_the_list_is_moved_by_it(
     make_page: Callable[..., PlatePage], tmp_path: Path
 ) -> None:
     # m3 §34 D9, D10: the step measures the plate's shift between the 10x and the 40x on B2
-    # and B3, and keeps it in the run document. The positions of version 6's list are found
-    # by the 40x scan, the objective they are imaged at, so nis-export applies nothing and
-    # says so (D10's first rule); the list moves by the shift once the positions are found
-    # at the 10x (#946), which tests/unit/test_nis_export_offset.py proves on the file.
+    # and B3, and keeps it in the run document. Version 7's positions are found at the 10x
+    # (m5 §30.12 D55), so nis-export adds the shift to every one of them.
     page = make_page(profile=_shifted_profile(tmp_path))
-    _to_the_focus_at_the_forty(page)
 
-    outcome = _click(page)
+    outcome = _to_the_list(page)
 
-    assert outcome.startswith("Run the recipe: done in "), outcome
+    assert outcome.startswith(DONE), outcome
     doc = RunDocument.load(page.run_doc)
     record = doc.stages["objective-shift"]
     assert record.status is StageStatus.done, record.error
@@ -1253,30 +1142,27 @@ def test_the_recipe_measures_the_shift_and_the_list_of_a_forty_scan_is_not_moved
     assert shift.shift_xy_um is not None
     assert math.dist(shift.shift_xy_um, EXPECTED_SHIFT_UM) < 2.0, shift.shift_xy_um
     assert [well.well for well in shift.wells] == ["B2", "B3"]
-    # The scan objective in place at the end, and the scan started in the first well clicked
+    # The scan objective in place at the end, and the stage back in the first well clicked
     # (the step's GoTo), where the operator focused.
     gone = _ended_text(page, "shift", "goto-well")
     assert len(gone) == 1
     exported = NisExportResult.model_validate(doc.stages["nis-export"].result)
-    assert exported.offset_um is None
-    assert (
-        f"the positions were found at {FORTY}, the objective they are imaged at: no "
-        "shift between objectives applies"
-    ) in exported.assumed
+    assert exported.offset_um == pytest.approx(shift.shift_xy_um)
     routed = RouteResult.model_validate(doc.stages["route"].result)
+    assert routed.objective == FORTY
     points: Any = decode((page.run_doc.parent / exported.file).read_bytes())
     stops = sorted(routed.positions, key=lambda stop: stop.order)
     assert len(points) == len(stops)
     for point, stop in zip(points, stops, strict=True):
-        assert point.x_um == pytest.approx(stop.x_um)
-        assert point.y_um == pytest.approx(stop.y_um)
+        assert point.x_um == pytest.approx(stop.x_um + shift.shift_xy_um[0])
+        assert point.y_um == pytest.approx(stop.y_um + shift.shift_xy_um[1])
 
 
-def test_a_stop_in_the_shift_step_is_measured_again_by_the_next_click_and_lay_out_is_not_reached(
+def test_a_stop_in_the_shift_step_is_measured_again_by_the_next_click_and_the_objects_are_not_reached(
     make_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # m3 §34 D12: a STOP ends the run where it is, with no checkpoint; the step ends stopped,
-    # the fields are not laid out, and the next click after Resume measures afresh (a new
+    # the objects are not read, and the next click after Resume measures afresh (a new
     # attempt) and the recipe goes on to the list.
     real = shift_plugin.wall_here
     pressed: dict[str, PlatePage] = {}
@@ -1289,7 +1175,7 @@ def test_a_stop_in_the_shift_step_is_measured_again_by_the_next_click_and_lay_ou
 
     monkeypatch.setattr(shift_plugin, "wall_here", stop_at_the_first_frame_here)
     page = make_page()
-    _to_the_focus_at_the_forty(page)
+    _to_the_lock_at_the_ten(page)
     pressed["page"] = page
 
     outcome = _click(page)
@@ -1300,13 +1186,14 @@ def test_a_stop_in_the_shift_step_is_measured_again_by_the_next_click_and_lay_ou
     doc = RunDocument.load(page.run_doc)
     stopped = doc.stages["objective-shift"]
     assert stopped.status is StageStatus.stopped
-    assert "scan-plan" in doc.stages  # the map's, not the fields'
-    assert not any(e.step == "lay-out" for e in _events(page))
+    assert "scan-plan" in doc.stages  # the map's
+    assert "cells" not in doc.stages
+    assert not any(e.step == "objects" for e in _events(page))
 
     page.resume()
     outcome = _click(page)
 
-    assert outcome.startswith("Run the recipe: done in "), outcome
+    assert outcome.startswith(DONE), outcome
     doc = RunDocument.load(page.run_doc)
     measured = doc.stages["objective-shift"]
     assert measured.status is StageStatus.done

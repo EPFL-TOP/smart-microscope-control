@@ -2905,11 +2905,12 @@ RUN_THE_RECIPE = "Run the recipe"
 #: name (``MAP_AGAIN``, the engage's refusals; a test pins them to ``smc.ui.tool``'s label).
 TRY_AGAIN = "Try again"
 #: Where a dry run of that recipe ends, and why (m5 §28.8 D14): its 10x scan takes no frame,
-#: so no focus map is kept and the scan objective's scan would refuse. ``{scan}`` is the
-#: profile's ``[recipe] scan_objective``.
+#: so no focus map is kept and no object can be read on the map. ``{scan}`` is the profile's
+#: ``[recipe] scan_objective``. Version 7's words (m5 §30.12): the steps after the map are the
+#: shift, the objects, the scan objective's fields and the list.
 RECIPE_DRY_RUN_END = (
-    "a dry run ends after the focus map: it takes no frame, so the map, the {scan} scan, "
-    "the cells, the route and the list need the stand"
+    "a dry run ends after the focus map: it takes no frame, so the map, the shift to "
+    "{scan}, the objects, the {scan} fields and the list need the stand"
 )
 #: What a chain that ended ``done`` adds to its line: the first assumption any of its tools
 #: made (m5 §17.12.11 D32, FM-165). The strip says the same line, cut at the same length, with

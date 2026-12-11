@@ -121,33 +121,14 @@ def test_the_plate_ask_is_the_plate_screen_with_the_plate_is_on() -> None:
     assert state(timeline) == ToolState("plate", "plate-on", "plate-on", LABEL_PLATE_ON)
 
 
-@pytest.mark.parametrize(
-    ("step", "ask", "key"),
-    [
-        ("focus-map", "focus-map", "focus-map"),
-        ("focus-scan", "focus-scan", "focus-scan"),
-        # The scan's question names the well it waits for (m5 §28.9): the key says which.
-        ("scan", "focus-well B3", "focus-well B3"),
-    ],
-)
-def test_a_focus_ask_is_the_focus_screen_and_names_its_ask(
-    step: str, ask: str, key: str
-) -> None:
-    if step == "scan":
-        timeline = (
-            before(step)
-            .add("started", step)
-            .add("started", step, "scan")
-            .add("ended", step, "scan", how="failed", text="waits for B3")
-            .add("started", step, "goto-well")
-            .add("ended", step, "goto-well", how="done")
-            .add("asked", step, f"ask {ask}", text="Focus in B3.")
-            .timeline()
-        )
-    else:
-        timeline = asking(step, ask, ("goto-well", None))
+def test_a_focus_ask_is_the_focus_screen_and_names_its_ask() -> None:
+    # Version 7 asks for one focus, at the map objective (m5 §30.12 D50): the 40x's focus
+    # and the scan's question for a well (m5 §28.9) went with smc's 40x scan.
+    timeline = asking("focus-map", "focus-map", ("goto-well", None))
 
-    assert state(timeline) == ToolState("focus", step, key, LABEL_FOCUSED)
+    assert state(timeline) == ToolState(
+        "focus", "focus-map", "focus-map", LABEL_FOCUSED
+    )
 
 
 def test_the_recipe_running_is_going_with_no_button() -> None:
@@ -303,10 +284,10 @@ def test_the_actions_the_worker_runs_are_going_though_they_name_the_activity() -
     answered = RecipeEvent(
         utc=T0 + timedelta(hours=1),
         kind="answered",
-        step="focus-scan",
-        action="ask focus-scan",
+        step="focus-map",
+        action="ask focus-map",
     )
-    asked = asking("focus-scan", "focus-scan", ("goto-well", None))
+    asked = asking("focus-map", "focus-map", ("goto-well", None))
     timeline = RecipeTimeline(
         recipe="plate-to-nis", version=4, events=(*asked.events, answered)
     )
@@ -372,12 +353,12 @@ def test_an_activity_is_the_operators_when_the_process_never_ran_the_recipe(
 
 def test_an_answer_stamped_before_a_restart_is_not_the_workers_either() -> None:
     # The last stamp is the answer the worker wrote just before the process ended.
-    asked = asking("focus-scan", "focus-scan", ("goto-well", None))
+    asked = asking("focus-map", "focus-map", ("goto-well", None))
     answered = RecipeEvent(
         utc=T0 + timedelta(hours=1),
         kind="answered",
-        step="focus-scan",
-        action="ask focus-scan",
+        step="focus-map",
+        action="ask focus-map",
     )
     timeline = RecipeTimeline(
         recipe="plate-to-nis", version=4, events=(*asked.events, answered)

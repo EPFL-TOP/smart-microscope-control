@@ -143,6 +143,7 @@ from smc.recipes import (
     pending_ask,
     timeline_summary,
 )
+from smc.recipes.plate_to_nis import wells_left_out
 from smc.recipes.register_objective import NOTHING_KEPT as REGISTER_NOTHING_KEPT
 from smc.run import (
     RecipeEvent,
@@ -4916,7 +4917,7 @@ class StandSession:
             return self._recipe_end(
                 recipe,
                 at,
-                f"done: {self._export_file(doc)}{_left_out_of_the_list(doc)}; start a "
+                f"done: {self._export_file(doc)}{self._left_out(doc)}; start a "
                 "new plate on the operator's tool",
             )
         dropped = self._recipe_drops_a_checkpoint(recipe, start, doc)
@@ -5271,6 +5272,15 @@ class StandSession:
         A ``Run`` the facts skip (``skip_when``, m5 §28.12 D32) ends ``done`` first, with
         ``<tool title>: not needed: <text>``: no tool is begun, nothing prepared or run, and
         so no record is written (FM-236).
+
+        A ``Run`` flagged ``own_pairs_only`` (m5 §30.12 D52) runs with the recipe's pairs
+        alone: neither the profile's suggestion nor the preset's pairs are read for it.
+
+        A tool left ``stopped`` or ``failed`` with a checkpoint the runner can still reach is
+        continued (``resume=True``), as the scan is (D6, FM-172): the cells stage stopped in
+        the ``objects`` step goes on from its partial file and does not detect the wells it
+        had done again (m5 §30.12 D58). Without it, the next click was refused for the very
+        checkpoint it was meant to continue.
         """
         if action.skip_when is not None:
             skipped = action.skip_when(facts)
@@ -5284,7 +5294,11 @@ class StandSession:
         own = action.pairs(facts)
         if isinstance(own, str):
             return "refused", f"{tool_title(plugin)}: {own}"
-        pairs = merge_pairs(self._layered_pairs(plugin, loaded), own)
+        pairs = (
+            list(own)
+            if action.own_pairs_only
+            else merge_pairs(self._layered_pairs(plugin, loaded), own)
+        )
         preset = None if loaded is None else loaded.file.name
         if action.into == "objective-doc":
             return self._recipe_calibrate_into(plugin, pairs, facts, preset, event)
@@ -5294,11 +5308,22 @@ class StandSession:
             )
         if self._keeps_what_it_made(plugin, step, action, facts, timeline):
             return "done", f"{tool_title(plugin)}: already done"
+        resume = (
+            reachable_checkpoint(
+                plugin,
+                facts.document,
+                profile=self._profile.microscope.name,
+                dry_run=self._dry_run,
+            )
+            is not None
+        )
         self._begin_tool(plugin, event)
-        prepared = self._prepare(plugin, pairs)
+        prepared = self._prepare(plugin, pairs, resume=resume)
         if isinstance(prepared, str):
             return "refused", prepared
-        ended = self._run_plugin(plugin, prepared.entry, prepared.parsed, event, preset)
+        ended = self._run_plugin(
+            plugin, prepared.entry, prepared.parsed, event, preset, resume=resume
+        )
         return _ended_how(ended), ended.outcome
 
     def _recipe_calibrate_into(
@@ -6121,8 +6146,30 @@ class StandSession:
             recipe,
             at,
             f"done in {minutes:.1f} min, {actions} operator actions: {file}"
-            f"{_left_out_of_the_list(doc)}",
+            f"{self._left_out(doc)}",
         )
+
+    def _left_out(self, doc: RunDocument) -> str:
+        """What the recipe's last line adds for the wells left out of the list, or ``""``.
+
+        A version 6 scan's wells (``_left_out_of_the_list``, which says nothing of a map's
+        scan), then each well of the map that the route has no stop in, with its cause (m5
+        §30.12 D57's ``wells_left_out``). The other lines of the run's end (the shift, the Z)
+        are the tool's done screen's, not this line's.
+        """
+        section = self._profile.recipe
+        notes = wells_left_out(
+            doc,
+            map_objective=section.map_label,
+            scan_objective=section.scan_objective,
+        )
+        scanned = _left_out_of_the_list(doc)
+        if not notes:
+            return scanned
+        joined = "; ".join(notes)
+        if scanned:
+            return f"{scanned}; {joined}"
+        return f"; left out of the list: {joined}"
 
     def _recipe_end(self, recipe: Recipe, at: _RecipeAt, text: str) -> str:
         """An outcome with no event of its own: said on the line and the strip, ``Run the recipe: <text>``."""

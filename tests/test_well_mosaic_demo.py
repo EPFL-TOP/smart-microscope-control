@@ -27,6 +27,7 @@ import numpy.typing as npt
 import pytest
 from PIL import Image
 
+from recipe_stand_ins import put_the_stand_ins
 from smc.data.draw import Canvas
 from smc.hardware import Microscope
 from smc.hardware.profile import Profile
@@ -38,6 +39,7 @@ from smc.ui.controller import PlatePage
 from test_recipe_demo import (
     ASKS,
     DEMO_SAMPLE,
+    DONE,
     WAIT_S,
     _click,
     _keep_calibrations,
@@ -168,6 +170,8 @@ def test_the_simulated_cells_are_within_two_canvas_pixels_of_their_true_position
         real_finish(self, complete=complete)
 
     monkeypatch.setattr(well_mosaic_mod._Well, "finish", copy_then_finish)
+    # After the map, version 7 reads the objects and chooses the fields (#946): stand-ins.
+    put_the_stand_ins(monkeypatch)
 
     page = make_page(turned)
     assert _click(page) == f"Run the recipe: {ASKS['plate-on']}"
@@ -175,7 +179,7 @@ def test_the_simulated_cells_are_within_two_canvas_pixels_of_their_true_position
     page.select_text("B2,B3")
     assert _click(page) == f"Run the recipe: {ASKS['focus-map']}"
     _lock_by_hand(page)
-    assert _click(page) == f"Run the recipe: {ASKS['focus-scan']}"
+    assert _click(page).startswith(DONE)
     assert page.join(WAIT_S)
 
     doc = RunDocument.load(page.run_doc)

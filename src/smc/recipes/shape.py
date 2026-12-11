@@ -208,6 +208,12 @@ class Run:
 
     ``mosaic`` (m5 §30.11 D37): a scan that builds each well's mosaic as its frames arrive, shown
     large on the tool's right half and recorded in the run document. Only the map's scan sets it.
+
+    ``own_pairs_only`` (m5 §30.12 D52): the recipe's pairs alone, with neither the profile's
+    ``[suggest.<plugin>]`` nor the loaded preset's. The steps that run the collaborator's
+    algorithm set it, so that it runs at its own defaults whatever the bench saved: a preset's
+    ``model_path`` or ``selector_params`` made for another detector or selector would otherwise
+    meet an algorithm that refuses them, or change it without the recipe saying so.
     """
 
     plugin: str
@@ -219,6 +225,7 @@ class Run:
     rerun_unless_closed: bool = False
     skip_when: Callable[[RecipeFacts], str | None] | None = None
     mosaic: bool = False
+    own_pairs_only: bool = False
 
 
 Action: TypeAlias = Connect | Ask | GoTo | Turn | Engage | Run

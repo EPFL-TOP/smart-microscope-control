@@ -378,16 +378,16 @@ def test_asked_for_names_the_question_by_its_key_and_its_well() -> None:
     assert action_name(ask) == "ask focus-well B3"
     assert ask.text(None) == "Focus in B3."  # type: ignore[arg-type]
     # The Run's own field, before the restart flag (m5 §28.10.3), with no question by default:
-    # every Run of version 2 asks nothing. Two fields were added after them (`skip_when`, then
-    # `mosaic`), each at the end with its default.
-    assert [f.name for f in fields(Run)][-4:-2] == ["asks", "rerun_unless_closed"]
+    # every Run of version 2 asks nothing. Three fields were added after them (`skip_when`,
+    # `mosaic`, then `own_pairs_only`), each at the end with its default.
+    assert [f.name for f in fields(Run)][-5:-3] == ["asks", "rerun_unless_closed"]
     assert Run("scan").asks is None
 
 
 def test_run_reruns_nothing_by_default() -> None:
     # m5 §28.10 D21: a record the step made is taken as it is unless the Run says otherwise,
     # so that every Run of version 3 restarts as it did.
-    assert [f.name for f in fields(Run)][-3] == "rerun_unless_closed"
+    assert [f.name for f in fields(Run)][-4] == "rerun_unless_closed"
     assert Run("scan").rerun_unless_closed is False
     assert Run("scan", rerun_unless_closed=True).rerun_unless_closed is True
 
@@ -396,19 +396,27 @@ def test_skip_when_is_a_field_of_run_after_the_restart_flag_and_none_by_default(
     None
 ):
     # m5 §28.12 D32: every Run of version 4 runs as it did.
-    assert [f.name for f in fields(Run)][-2] == "skip_when"
+    assert [f.name for f in fields(Run)][-3] == "skip_when"
     assert Run("scan").skip_when is None
     skipping = Run("camera-calibration", skip_when=lambda facts: "not now")
     assert skipping.skip_when is not None
     assert skipping.skip_when(None) == "not now"  # type: ignore[arg-type]
 
 
-def test_mosaic_is_runs_last_field_and_false_by_default() -> None:
+def test_mosaic_is_a_field_of_run_after_skip_when_and_false_by_default() -> None:
     # m5 §30.11 D37 (#927): a scan draws no mosaic unless its step says so, so that every Run of
     # the recipes before it runs as it did; the recipe tests say which one does.
-    assert [f.name for f in fields(Run)][-1] == "mosaic"
+    assert [f.name for f in fields(Run)][-2] == "mosaic"
     assert Run("scan").mosaic is False
     assert Run("scan", mosaic=True).mosaic is True
+
+
+def test_own_pairs_only_is_runs_last_field_and_false_by_default() -> None:
+    # m5 §30.12 D52: a Run takes the profile's suggestion and a preset's pairs under its own
+    # unless it says otherwise, so that every Run of the recipes before it runs as it did.
+    assert [f.name for f in fields(Run)][-1] == "own_pairs_only"
+    assert Run("cells").own_pairs_only is False
+    assert Run("cells", own_pairs_only=True).own_pairs_only is True
 
 
 def test_objective_role_has_three_values() -> None:

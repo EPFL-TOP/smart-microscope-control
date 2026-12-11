@@ -42,10 +42,16 @@ from smc.hardware import Microscope
 from smc.hardware.profile import HolderSection, Profile, RecipeSection
 from smc.plugins.api import PluginParams, PluginResult, Progress, RunContext
 from smc.plugins.registry import GROUP
-from smc.plugins.slots import ScanPlanResult
-from smc.recipes import PLATE_TO_NIS
-from smc.recipes.plate_to_nis import ASK_PLATE_ON, NO_RECIPE_OBJECTIVES
+from smc.plugins.slots import NisExportResult, ScanPlanResult
+from smc.recipes import PLATE_TO_NIS, Ask, GoTo, Step
+from smc.recipes.plate_to_nis import (
+    ASK_PLATE_ON,
+    NO_RECIPE_OBJECTIVES,
+    NO_Z,
+    OFFSET_NOT_MEASURED,
+)
 from smc.recipes.shape import action_name
+from smc.run import StageRecord, StageStatus, write_stage
 from smc.run.document import RecipeEvent, RunDocument, append_recipe_event
 from smc.testing import FakeCore
 from smc.ui import tool_page
@@ -104,6 +110,31 @@ pytestmark = [
 
 WAIT_S = 10.0
 KEYS = [step.key for step in PLATE_TO_NIS.steps]
+
+
+@pytest.fixture
+def a_second_focus_question(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The recipe with version 6's second focus question, ``focus-scan``, after ``scan-objective``.
+
+    Version 7 asks for one focus (m5 §30.12 D50), but the tool reads any recipe's questions:
+    what it does at a new question (the picture cleared, the lock offered at the map's only, a
+    tab that fell behind) is kept proven on a recipe that asks two. The tool's module and this
+    one read the same recipe.
+    """
+    steps = PLATE_TO_NIS.steps
+    at = next(k for k, step in enumerate(steps) if step.key == "scan-objective") + 1
+    focus_scan = Step(
+        "focus-scan",
+        lambda f: "The focus at the scan objective",
+        (GoTo(), Ask("focus-scan", lambda f: "Focus at the 40x.")),
+        lambda f: None,
+    )
+    recipe = dataclasses.replace(
+        PLATE_TO_NIS, steps=(*steps[:at], focus_scan, *steps[at:])
+    )
+    monkeypatch.setattr(tool_page, "PLATE_TO_NIS", recipe)
+    monkeypatch.setitem(globals(), "PLATE_TO_NIS", recipe)
+    monkeypatch.setitem(globals(), "KEYS", [step.key for step in recipe.steps])
 
 
 class NoParams(PluginParams):
@@ -521,6 +552,7 @@ def test_the_plate_select_chooses_the_plate_and_goes_back_on_a_screen_that_has_n
     assert view.plate_select.value == "384-well"
 
 
+@pytest.mark.usefixtures("a_second_focus_question")
 def test_the_focus_screen_asks_the_question_and_offers_the_lock_at_its_first_question_only(
     page: PlatePage,
 ) -> None:
@@ -681,6 +713,55 @@ def test_a_finished_recipe_is_the_done_screen_with_no_button(page: PlatePage) ->
     assert view.done_line.object.startswith("Done in ")
     assert view.done_line.object.endswith(" min, 0 operator actions.")
     assert view.done_link.object == ""
+    # No list was exported: nothing to say of it, and the line takes no height.
+    assert view.done_notes.object == ""
+    assert not view.done_notes.visible
+
+
+def test_the_done_screen_draws_the_notes_under_the_done_line(page: PlatePage) -> None:
+    # m5 §30.12 D57: what the list does not carry, one line each, under the time and above
+    # the link, read from the run document's records (here an export with no shift and no Z).
+    connect(page)
+    for key in KEYS:
+        stamp(page, "started", key)
+        stamp(page, "ended", key, how="done")
+    then = datetime.now(timezone.utc)
+    exported = NisExportResult(
+        assumed=(), file="nis-export/0123456789ab.xml", positions=3, z_mode="none"
+    )
+    write_stage(
+        page.run_doc,
+        StageRecord(
+            plugin="nis-export",
+            provides="nis-export",
+            attempt="e1",
+            status=StageStatus.done,
+            started_utc=then,
+            finished_utc=then,
+            profile=Profile.demo().microscope.name,
+            dry_run=False,
+            smc_version="0",
+            params={},
+            result=exported.model_dump(mode="json"),
+        ),
+    )
+    view = shown(page)
+
+    assert view.state is not None
+    assert view.state.screen == "done"
+    # The demo's profile names no [recipe] objectives: the notes say them in words.
+    names = {"map": "the map objective", "scan": "the scan objective"}
+    assert view.done_notes.object.split("\n") == [
+        OFFSET_NOT_MEASURED.format(**names),
+        NO_Z.format(**names),
+    ]
+    assert view.done_notes.visible
+    order = list(view.done_screen.objects)
+    assert (
+        order.index(view.done_line)
+        < order.index(view.done_notes)
+        < order.index(view.done_link)
+    )
 
 
 def test_a_dry_run_that_ended_after_the_map_says_what_the_recipe_says_and_offers_no_link(
@@ -799,6 +880,7 @@ def test_the_line_above_the_button_is_words_whatever_the_stand_or_a_tool_wrote(
         view.ended_title,
         view.ended_outcome,
         view.done_line,
+        view.done_notes,
         view.wells_line,
     ):
         pane.object = hostile
@@ -1027,6 +1109,7 @@ def test_a_frame_taken_before_the_focus_screen_appeared_is_not_drawn(
     assert view.image_view.figure.title.text == "cleared"
 
 
+@pytest.mark.usefixtures("a_second_focus_question")
 def test_a_second_focus_question_does_not_show_the_first_ones_picture(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1066,6 +1149,7 @@ def test_a_second_focus_question_does_not_show_the_first_ones_picture(
     assert view.image_view.figure.title.text.startswith("frame 9")
 
 
+@pytest.mark.usefixtures("a_second_focus_question")
 def test_a_question_that_follows_the_last_one_between_two_ticks_clears_the_picture_too(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2115,6 +2199,7 @@ def test_a_run_document_held_for_a_moment_keeps_the_screen_drawn_and_is_read_aga
     assert view.note.object == ""
 
 
+@pytest.mark.usefixtures("a_second_focus_question")
 def test_a_tab_that_fell_behind_answers_no_question_it_did_not_draw(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3571,6 +3656,7 @@ def test_the_frame_tick_draws_no_frame_over_the_well_and_the_frames_come_back_by
     assert _title(view).startswith("frame 9")
 
 
+@pytest.mark.usefixtures("a_second_focus_question")
 def test_the_well_stays_on_the_right_across_the_recipes_next_screens(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:

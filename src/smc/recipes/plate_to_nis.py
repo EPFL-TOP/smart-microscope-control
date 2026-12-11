@@ -63,6 +63,22 @@ and the list says it is not corrected. The first ask names these turns too (FM-1
 profile's ``[recipe] measure_objective_shift = false`` skips the step (``SKIP_SHIFT``) and drops
 the turns from the ask. Seventeen steps. A timeline of version 5 is another recipe's.
 
+**Version 7** (#946, m5 §30.12) goes from the map to the list with no 40x scan (the owner,
+2026-12-09: D50). The dark objects are found on the map's own frames (``objects``: ``cells``
+with ``detector=dark-objects``), the 40x fields are chosen among them and ordered
+(``fields``: ``route`` with ``selector=low-mag-survey`` at the scan objective, ``labels`` the
+cells record's own classes and ``wall_margin_um=WALL_MARGIN_UM``), and ``nis-export`` writes
+them with the plate's shift added. Both steps run the recipe's pairs alone
+(``Run.own_pairs_only``, D52), so that the algorithm runs at its own defaults whatever the
+bench saved; the algorithm is named by its registered names and nothing of it is imported
+here (D53), so the collaborator's next release, or a stand-in in a test, runs with no change
+of this module. ``focus-scan``, ``lay-out``, ``scan`` and ``results`` are gone; the turn to
+the scan objective and its calibration stay, since ``shift`` reads them. The 40x scan by smc
+is the bench's. The list carries no Z and no autofocus offset (D56), and ``done_notes`` says
+what the run's end leaves to the operator: the wells left out of the list and why, the shift
+not measured, the focus to make in NIS-Elements (D57). Fifteen steps, two operator answers.
+A timeline of version 6 is another recipe's.
+
 The objectives are the profile's ``[recipe]`` (D5) and the rule's (D27); the calibrations are the stand's kept ones
 (``from_kept``, m3 §30.6, D4). **The registration's wells are smc's** in a real run (m5 §28.2
 D3, m3 §33): ``plate-walls`` gets the plate and its orientation and chooses the wells from the
@@ -75,13 +91,18 @@ from __future__ import annotations
 
 import json
 import math
-from typing import Final
+from typing import Final, TypeVar
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from smc.plugins.slots import (
     CameraCalibration,
+    CellsResult,
     FocusMapUse,
+    NisExportResult,
+    RouteResult,
+    ScanPlanResult,
+    ScanResult,
     WellRef,
     holder_estimate,
     normalise_well,
@@ -89,7 +110,6 @@ from smc.plugins.slots import (
 )
 from smc.recipes.shape import (
     Ask,
-    AskFor,
     Connect,
     Engage,
     GoTo,
@@ -104,20 +124,30 @@ from smc.run import RunDocument, StageStatus
 __all__ = [
     "ASK_FOCUS_LEFT_OUT",
     "ASK_FOCUS_MAP",
-    "ASK_FOCUS_SCAN",
     "ASK_PLATE_ON",
+    "DETECTOR",
     "MAP_AGAIN",
     "MAX_REFS",
+    "NOT_LOCKED",
+    "NO_FIELD",
     "NO_HOLDER",
+    "NO_OBJECT",
+    "NO_OBJECTS_FOUND",
     "NO_PLATE",
     "NO_RECIPE_OBJECTIVES",
     "NO_WELLS",
+    "NO_Z",
+    "OFFSET_NOT_MEASURED",
     "PLATE_TO_NIS",
+    "SELECTOR",
     "SHIFT_WELLS",
     "SKIP_CALIBRATE_MAP",
     "SKIP_SHIFT",
+    "WALL_MARGIN_UM",
     "asked_well",
+    "done_notes",
     "registration_refs",
+    "wells_left_out",
 ]
 
 #: The first stop (D2): the plate, the wells and every turn it confirms (D5, FM-14); ``turns``
@@ -140,17 +170,12 @@ ASK_FOCUS_MAP = (
 SKIP_CALIBRATE_MAP = (
     "the plate is registered at {map}, whose calibration the registration measures"
 )
-#: The third stop: the 40x's plane of cells lies 23 to 130 µm under the 10x's focus and the
-#: turn lands about 47 µm under it (m3 §29.1, m2 §15), so the operator focuses **up**, in the
-#: first well only: the map and each well's anchor focus the others (#760 removes this stop).
-ASK_FOCUS_SCAN = (
-    "At {scan}, focus up from below to the first sharp plane of cells in {well}, then "
-    "go on; smc focuses the other wells."
-)
-#: The question after a scan that waits for the operator in a well no anchor sweep found a
+#: The question after a 40x scan that waits for the operator in a well no anchor sweep found a
 #: peak in (m5 §28.9 D18): the recipe drives to the well's centre first, so Live shows it;
 #: the operator may move within the well to find cells (the scan takes the well of the map's
-#: nearest locked frame, m3 §21.12.8 D25).
+#: nearest locked frame, m3 §21.12.8 D25). Version 7 runs no 40x scan and asks it no more;
+#: the words and ``asked_well`` stay, as the reading of a version 6 scan's checkpoint and the
+#: words the session's walk of ``AskFor`` is tested with.
 ASK_FOCUS_LEFT_OUT = (
     "smc did not find the cells in {well}: at {scan}, focus up from below to the first "
     "sharp plane of cells in {well}, then go on."
@@ -174,6 +199,8 @@ NO_HOLDER = (
     "the bench"
 )
 
+_M = TypeVar("_M", bound=BaseModel)
+
 #: ``plate-walls`` takes 2 to 6 references (m3 §17.4): the first six wells clicked.
 MAX_REFS = 6
 #: ``objective-shift`` measures the shift on the first two wells clicked: two give the
@@ -183,6 +210,44 @@ SHIFT_WELLS: Final = 2
 SKIP_SHIFT: Final[str] = (
     "the profile's [recipe] measure_objective_shift is false, so the list is not "
     "corrected for the shift between {map} and {scan}"
+)
+
+#: The collaborator's algorithm, by its registered names (m5 §30.12 D53): the cells stage's
+#: detector and ``route``'s selector. Strings, never an import: whatever is registered under
+#: these names runs, with no change here. The orderer is ``route``'s default.
+DETECTOR: Final = "dark-objects"
+SELECTOR: Final = "low-mag-survey"
+#: The wall's exclusion measured on the Ti2-E's 10x frames (``docs/algorithms/low-mag-survey.md``,
+#: *The wall band*): a stand's number, on ``route``, and the one parameter of the algorithm's
+#: the recipe sets (D51).
+WALL_MARGIN_UM: Final = 800.0
+#: Why ``fields`` does not run: no usable ``cells`` record for its labels (D51).
+NO_OBJECTS_FOUND: Final = "the objects were not found on this plate: press Try again"
+
+#: What the run's end says of a well of the map left out of the list, by the first cause that
+#: holds (m5 §30.12 D57): ``{well}`` the well, ``{map}`` and ``{scan}`` the objectives' labels,
+#: ``{n}`` the well's count of objects, ``{selector}`` ``SELECTOR``.
+NOT_LOCKED: Final = (
+    "{well}: the autofocus was not locked on its {map} frames, so its objects were not "
+    "read and it is not in the list; scan it again on a new plate"
+)
+NO_OBJECT: Final = (
+    "{well}: no object was found on its {map} frames, so it is not in the list; check on "
+    "the bench that the well holds cells and that the map is in focus"
+)
+NO_FIELD: Final = (
+    "{well}: {n} objects were found on its {map} frames, but {selector} kept no {scan} "
+    "field there, so it is not in the list"
+)
+#: What the run's end says of the list as a whole (D57): the shift not added, and no Z (D56).
+OFFSET_NOT_MEASURED: Final = (
+    "The list is not corrected for the shift between {map} and {scan}, which was not "
+    "measured on this plate: in NIS-Elements the cells may lie off the centre of their "
+    "fields."
+)
+NO_Z: Final = (
+    "The list carries no Z and no autofocus offset: in NIS-Elements, focus at {scan} and "
+    "switch the Perfect Focus on before you start the acquisition."
 )
 
 
@@ -312,14 +377,6 @@ def _calibrated_at_register(facts: RecipeFacts) -> str | None:
     return None
 
 
-def _scanned(facts: RecipeFacts) -> str | None:
-    """The scan is usable, and the cells counted as it went unless a dry run (step 12)."""
-    problem = facts.unusable("scan")
-    if problem is not None or facts.dry_run:
-        return problem
-    return facts.unusable("cells")
-
-
 def registration_refs(facts: RecipeFacts) -> tuple[WellRef, ...] | str:
     """The references a **dry run's** ``plate-registration`` gets: the wells clicked, at the holder's estimates (m5 §28.2 D3).
 
@@ -394,15 +451,6 @@ def _walls_pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
     )
 
 
-def _layout_pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
-    """The wells clicked and the scan objective, as the Wells screen's *Lay out the fields* names them."""
-    if facts.scan_objective is None:
-        return NO_RECIPE_OBJECTIVES
-    if not facts.wells:
-        return NO_WELLS
-    return (f"wells={','.join(facts.wells)}", f"objective={facts.scan_objective}")
-
-
 def _map_pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
     """The map's fields: the wells clicked at the map objective (m5 §28.8 D12, §28.12 D26).
 
@@ -470,19 +518,8 @@ def _map_scan_pairs(facts: RecipeFacts) -> tuple[str, ...]:
     return ("autofocus=required",)
 
 
-def _scan_pairs(facts: RecipeFacts) -> tuple[str, ...]:
-    """The 40x scan's focus from the kept map; the page gives it ``focus_map`` (m5 §25 D3).
-
-    ``autofocus=off``: a turn switches the autofocus off (FM-12), and one left on is refused
-    in the scan's own words rather than by ``map``'s D21 after its checks. ``unanchored=ask``:
-    a well no anchor sweep found a peak in is asked of the operator, not left out (m5 §28.9
-    D16).
-    """
-    return ("cell_focus=map", "autofocus=off", "unanchored=ask")
-
-
 def asked_well(document: RunDocument) -> str | None:
-    """The well the scan waits for the operator's focus in, or ``None`` (m5 §28.9.3).
+    """The well a version 6 scan waits for the operator's focus in, or ``None`` (m5 §28.9.3).
 
     The ``scan`` record's ``focus_map.asked_well`` when the record is ``failed`` and holds a
     checkpoint whose ``focus_map`` validates as a ``FocusMapUse``. A checkpoint this smc does
@@ -500,10 +537,6 @@ def asked_well(document: RunDocument) -> str | None:
     except ValidationError:
         return None
     return use.asked_well
-
-
-def _ask_left_out(facts: RecipeFacts, well: str) -> str:
-    return ASK_FOCUS_LEFT_OUT.format(well=well, scan=_scan(facts))
 
 
 def _from_kept(facts: RecipeFacts) -> tuple[str, ...]:
@@ -566,9 +599,127 @@ def _shift_closed(facts: RecipeFacts) -> str | None:
     return facts.unusable("objective-shift")
 
 
+def _objects_pairs(facts: RecipeFacts) -> tuple[str, ...]:
+    """The ``objects`` step's one pair: the detector by its registered name (m5 §30.12 D51, D53)."""
+    return (f"detector={DETECTOR}",)
+
+
+def _fields_pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
+    """What ``route`` runs with in the ``fields`` step (m5 §30.12 D51).
+
+    The selector by its name, the scan objective's field, the stand's wall margin, and the
+    labels: the ``cells`` record's own classes, read from the document at the action and
+    never named here, so that a detector registered under ``DETECTOR`` with another class
+    needs no change. The record is data (FM-125): one that does not validate is refused in
+    words, never raised.
+    """
+    if facts.scan_objective is None:
+        return NO_RECIPE_OBJECTIVES
+    if facts.unusable("cells") is not None:
+        return NO_OBJECTS_FOUND
+    record = facts.document.provider("cells")
+    if record is None:  # unreachable once the slot is usable
+        return NO_OBJECTS_FOUND
+    try:
+        found = CellsResult.model_validate(record.result)
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        where = ".".join(str(part) for part in first["loc"]) or "result"
+        return f"cells: result does not validate: {where}: {first['msg']}"
+    if not found.classes:
+        return NO_OBJECTS_FOUND
+    return (
+        f"selector={SELECTOR}",
+        f"objective={facts.scan_objective}",
+        f"wall_margin_um={WALL_MARGIN_UM:g}",
+        f"labels={json.dumps(list(found.classes))}",
+    )
+
+
+def _result_of(document: RunDocument, slot: str, model: type[_M]) -> _M | None:
+    """The ``done`` record of ``slot`` read as ``model``, or ``None``: missing, not done, or not valid (FM-125)."""
+    record = document.provider(slot)
+    if record is None or record.status is not StageStatus.done:
+        return None
+    try:
+        return model.model_validate(record.result)
+    except ValidationError:
+        return None
+
+
+def wells_left_out(
+    document: RunDocument, *, map_objective: str | None, scan_objective: str | None
+) -> tuple[str, ...]:
+    """What the run's end says of each well of the map with no stop in the route, in the plan's order (m5 §30.12 D57).
+
+    The first cause that holds: none of its frames was ``locked`` (``NOT_LOCKED``: the
+    cells stage did not read them, FM-154), the cells record holds no object in it
+    (``NO_OBJECT``), else the selector kept no field among its objects (``NO_FIELD``). The
+    records are read as data: a missing or invalid ``scan-plan``, ``scan``, ``cells`` or
+    ``route`` record says nothing, as the session's line for a version 6 scan did.
+    """
+    # The route first: until it is written (every refresh of the tool before the run's end)
+    # nothing else is read, and the map's scan of thousands of frames is not validated.
+    route = _result_of(document, "route", RouteResult)
+    if route is None:
+        return ()
+    plan = _result_of(document, "scan-plan", ScanPlanResult)
+    cells = _result_of(document, "cells", CellsResult)
+    scan = _result_of(document, "scan", ScanResult)
+    if plan is None or cells is None or scan is None:
+        return ()
+    names = {
+        "map": map_objective or "the map objective",
+        "scan": scan_objective or "the scan objective",
+        "selector": SELECTOR,
+    }
+    stopped = {stop.well for stop in route.positions}
+    locked = {frame.well for frame in scan.frames if frame.focus == "locked"}
+    notes: list[str] = []
+    for well in plan.wells:
+        if well in stopped:
+            continue
+        if well not in locked:
+            notes.append(NOT_LOCKED.format(well=well, **names))
+            continue
+        count = sum(cells.counts.get(well, {}).values())
+        if count == 0:
+            notes.append(NO_OBJECT.format(well=well, **names))
+        else:
+            notes.append(NO_FIELD.format(well=well, n=count, **names))
+    return tuple(notes)
+
+
+def done_notes(
+    document: RunDocument, *, map_objective: str | None, scan_objective: str | None
+) -> tuple[str, ...]:
+    """Every line the run's end says beyond its time: the wells left out, then the list's own (m5 §30.12 D57).
+
+    ``wells_left_out``, then ``OFFSET_NOT_MEASURED`` when the ``nis-export`` record added no
+    shift (``offset_um`` ``None``, #924's D10) and ``NO_Z`` when it carries no Z (D56). A
+    ``nis-export`` record that is missing or does not validate adds neither line.
+    """
+    names = {
+        "map": map_objective or "the map objective",
+        "scan": scan_objective or "the scan objective",
+    }
+    notes = list(
+        wells_left_out(
+            document, map_objective=map_objective, scan_objective=scan_objective
+        )
+    )
+    exported = _result_of(document, "nis-export", NisExportResult)
+    if exported is not None:
+        if exported.offset_um is None:
+            notes.append(OFFSET_NOT_MEASURED.format(**names))
+        if exported.z_mode == "none":
+            notes.append(NO_Z.format(**names))
+    return tuple(notes)
+
+
 PLATE_TO_NIS = Recipe(
     name="plate-to-nis",
-    version=6,
+    version=7,
     title="From the plate to the NIS list",
     steps=(
         Step("stand", lambda f: "The stand", (Connect(),), _stand_closed),
@@ -669,18 +820,6 @@ PLATE_TO_NIS = Recipe(
             lambda f: _in_place(f.scan_objective, f),
         ),
         Step(
-            "focus-scan",
-            lambda f: f"The focus at {_scan(f)}",
-            (
-                GoTo(),
-                Ask(
-                    "focus-scan",
-                    lambda f: ASK_FOCUS_SCAN.format(well=_well(f), scan=_scan(f)),
-                ),
-            ),
-            lambda f: None,
-        ),
-        Step(
             "calibrate-scan",
             lambda f: f"The camera at {_scan(f)}",
             (Run("camera-calibration", _from_kept, into="objective-doc"),),
@@ -691,10 +830,9 @@ PLATE_TO_NIS = Recipe(
         # from two wall edges of the first two wells clicked, at the scan objective that
         # scan-objective turned to and with calibrate-scan's document. A `done` record with no
         # shift closes it: the list says it is not corrected. Skipped when the profile says so.
-        # The plugin leaves the stage at its last wall frame (D2), millimetres from any frame
-        # the map locked, where the scan refuses to start: the GoTo brings it back to the first
-        # well clicked, where the operator focused at the scan objective (focus-scan's GoTo),
-        # after a restart from a STOP too (#924's Plan deviation).
+        # The plugin leaves the stage at its last wall frame (D2), over a wall: the GoTo brings
+        # it back to the first well clicked, after a restart from a STOP too (#924's Plan
+        # deviation), so that the run ends with a well under the objective.
         Step(
             "shift",
             lambda f: f"The shift between {_map(f)} and {_scan(f)}",
@@ -708,33 +846,23 @@ PLATE_TO_NIS = Recipe(
             ),
             _shift_closed,
         ),
+        # Version 7 (m5 §30.12 D50, D51): the map's own frames read by the collaborator's
+        # detector, then the scan objective's fields chosen among the objects and ordered by
+        # the collaborator's selector, each with the recipe's pairs alone (D52) and by its
+        # registered name (D53). Offline, nothing moves. A STOP ends the step `stopped`; the
+        # next click continues the cells from their checkpoint and keeps a route that ended
+        # `done` (D58, FM-236).
         Step(
-            "lay-out",
-            lambda f: "The fields",
-            (Run("scan-plan", _layout_pairs),),
-            lambda f: f.unusable("scan-plan"),
+            "objects",
+            lambda f: f"The objects on the {_map(f)} frames",
+            (Run("cells", _objects_pairs, own_pairs_only=True),),
+            lambda f: f.unusable("cells"),
         ),
         Step(
-            "scan",
-            lambda f: "The scan, the cells counted as it goes",
-            (
-                Run(
-                    "scan",
-                    _scan_pairs,
-                    count_cells=True,
-                    # m5 §28.9 D17: a scan that ends waiting for the operator in a well.
-                    asks=AskFor(
-                        "focus-well", lambda f: asked_well(f.document), _ask_left_out
-                    ),
-                ),
-            ),
-            _scanned,
-        ),
-        Step(
-            "results",
-            lambda f: "The density, the route and the report",
-            (Run("density"), Run("route"), Run("report")),
-            lambda f: f.unusable("report"),
+            "fields",
+            lambda f: f"The {_scan(f)} fields and their route",
+            (Run("route", _fields_pairs, own_pairs_only=True),),
+            lambda f: f.unusable("route"),
         ),
         Step(
             "export",
@@ -743,7 +871,6 @@ PLATE_TO_NIS = Recipe(
             lambda f: f.unusable("nis-export"),
         ),
     ),
-    # A dry-run scan writes no frame, so no map is kept and the 40x scan's map would refuse
-    # (D14).
+    # A dry-run scan writes no frame, so no map is kept and no object can be read on it (D14).
     dry_run_ends_after="map",
 )
