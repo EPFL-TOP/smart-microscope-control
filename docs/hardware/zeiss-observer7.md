@@ -87,9 +87,10 @@ that day: nothing below was read through smc's devices.
   Desktop from the same room. A file pasted that way arrives with CRLF line
   endings, so its sha256 differs from the laptop's copy.
 - **OpenSSH Server** has been installed since 2026-12-08 (`sshd` stopped, its
-  firewall rule disabled outside a session). Session 2 removed session 1's
-  key, so `administrators_authorized_keys` holds none: each visit adds a
-  temporary key and removes it at its end.
+  firewall rule disabled outside a session). Session 2 removed its
+  temporary key at the end; the file was not read after that, so the next
+  visit reads it first (each key by its last 60 characters). Each visit adds
+  a temporary key and removes it at its end.
 
 The stand per MTB 3.14's `Active Configuration.xml`. These are **MTB's
 configured names, not what smc reads**. MTB's configuration names an objective
@@ -117,10 +118,12 @@ and the blue LED's key is `475nm` (below).
 From the report #966, on `7f3aec6`. The stand's folder and the guide's notes
 stay in `local/surveys/zeiss-observer7/session2*/`.
 
-**Power-on order: the camera, then the PC, then the stand.** The owner says
-it does not work otherwise.
+**Power-on order: the camera, then the PC, then the stand.** The camera
+must be on before the PC (the owner's word at the stand); session 2 used
+this order, where the checklist had said PC first.
 
-`smc -v doctor` exits 0 in 31 s, and every role is filled:
+`smc -v doctor` exits 0 in 31 s, and every role is filled but `autofocus
+offset`:
 - `focus Focus (also: Piezo)`, `autofocus DefiniteFocus` (`Definite Focus 2,
   operation mode Balanced`), `shutter Colibri (also: TLShutter)`;
 - `condenser Condenser [heuristic]`, the rest `[profile]`.
@@ -136,18 +139,19 @@ Labels, as smc reads them:
 | Colibri `LED` | `None`, `385nm`, `430nm`, `475nm`, `511nm`, `567nm`, `630nm` (MTB's configuration says 423/469/508) |
 | DefiniteFocus | `OperationMode` Balanced, `PiezoFocusUsage` Off, `Periodic` Off |
 
-Measured, at the 5× unless named:
+Measured, at the 5× unless named (the pixel size and the angle are estimates,
+see their lines):
 
 | | |
 |---|---|
 | Z sense | **increasing = toward the sample**; away is `decreasing` |
 | Turn | 21.5–21.7 s, the process's start included; 5×↔10× parfocal step ±14.99 µm |
 | Jog | lands on target (±20 µm, 0.00 µm off) |
-| Pixel size | **2.066 µm/px** (11 µm camera pixels: 5.32× overall); field 2479 µm |
-| Camera angle | about **1.9°** from the stage's X; a +X step moves the image toward −columns |
+| Pixel size | about **2.066 µm/px**, field about 2479 µm: **estimated**, not a calibration. From one pair of fields, by template matching on crops of one larva cut by hand; smc's `camera_calibration` refused that pair (`peak_ratio` 1.11 < 1.5, #966 F12). The profile (#862) does not take it as measured |
+| Camera angle | about **1.9°** from the stage's X, **estimated** from the same crops; a +X step moves the image toward −columns |
 | TL shutter | opens in 0.15 s |
 | Colibri | `smc light on` refused while no LED is chosen (P1); a snap does not light it (P2); an open takes 10.22 s (#969) |
-| Grid | 0.62 s a field at 20 ms (an 8×8 grid in 40 s) |
+| Grid | 0.62 s a field (an 8×8 grid in 40 s) |
 | DF2 | learn 0.36 s; stabilize residuals −2.0, −1.0, −0.6 µm (#970) |
 | Opening the stand | about 12 s per process |
 
@@ -155,7 +159,7 @@ Three behaviours to know before driving the stand:
 - **Every process makes MTB start and stop the whole stand.** smc is MTB's
   only client, so each command pays about 12 s. Each start logs two ERRORs
   for the PeCon incubation's temperature and CO2 modules, which are not
-  connected; they are harmless.
+  connected; session 2 saw no effect of them.
 - **MTB can hang in a client's logout** (#967): once in 46 processes. The
   process does not exit, and MTB accepts no new client (`Not possible to
   connect to MTB server`). The recovery, in an administrator PowerShell:
@@ -170,6 +174,10 @@ Three behaviours to know before driving the stand:
   agrees to 0.01 µm after it. MTB logs at every start `Cannot create stage
   load/work handler with this Main firmware version: 2.696`. Until #968 is
   understood, no absolute Z is stored or used at this stand.
+- **Open (F5):** the doctor read Z 0.01 µm right after power-on, and the
+  next `smc z get`, a minute later with no command in between, read
+  −4.21 µm (the touch screen −0.00421 mm). The next visit asks whether the
+  knob was touched.
 
 ## System
 

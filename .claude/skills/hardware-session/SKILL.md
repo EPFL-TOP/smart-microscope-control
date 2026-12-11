@@ -29,8 +29,8 @@ Produce a one-page checklist for the operator:
      two fixes (#881, F1–F3, #873, #878).
 2. Power-on order and vendor-software state (NIS-Elements / ZEN / Ti2
    Control closed; Ti2: stand before controller; Observer 7: camera, then
-   PC, then stand, which the owner says is the only order that works; Zeiss
-   sessions 1 and 2 had PC first, #966, F2).
+   PC, then stand: the camera must be on before the PC, the owner's word;
+   the checklist had said PC first, #966, F2).
 3. `smc doctor --config <cfg>` (or `--profile`), expected output. Load a
    `.cfg` only if both checks print nothing: a `System`/`Startup` preset
    runs on every load, `--dry-run` included (#78), and so does a device
@@ -207,9 +207,9 @@ Produce a one-page checklist for the operator:
       on the line that stops `sshd`. Zeiss session 1 left a temporary key in
       `administrators_authorized_keys` (#881, F12).
     - The checklist reads each key by its **last** 60 characters, the key's
-      end and its comment. Every `ssh-ed25519` key starts with the same ~50
-      characters, so session 2's read of the first 48 could not tell keys
-      apart. An "expires" in a comment is not an `expiry-time` option, so
+      end and its comment. Every `ssh-ed25519` key starts with the same 37
+      characters, so session 2's read of the first 48 showed too little of
+      each key to tell them apart. An "expires" in a comment is not an `expiry-time` option, so
       such a key still works (#966, F1).
     - Where the operator's console is a **Remote Desktop** session (the
       Observer 7, #881, F4), a file pasted through it arrives with CRLF line
