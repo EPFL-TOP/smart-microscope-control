@@ -4,7 +4,7 @@
 - **Status**: design for issues #5, #6, #7, #8, #9, #10, #11, #30 and #54
   (§13, added 2026-09-23, revised 2026-09-24; §9 revised 2026-09-30;
   §8 revised 2026-10-01 and 2026-10-07; §8's replay stand added
-  2026-12-03, #741)
+  2026-12-03, #741; its survey source added 2026-12-11, #865)
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: this document is the contract between issues that are built in
   parallel. Names, module paths and signatures below are fixed; an executor
@@ -59,6 +59,7 @@ src/smc/
     synthetic.py       PlateSample renderer + SampleCamera               #10
     sample_stand.py    [sample] of a profile: the demo-sample stand      #260
     replay_stand.py    [replay] of a profile: a recorded run's frames    #741
+    replay_survey.py   a probe's grid of TIFFs and its index.json        #865
   cli.py               (exists) + profiles/devices/stage/z/snap/discover  #11 #30
 tests/
   conftest.py          loads smc.testing.fixtures (which adds --profile) and pytester
@@ -1716,6 +1717,262 @@ well, on the same frames; `smc doctor` prints the replay lines, and a
 profile whose recording is missing is refused at open naming the run as
 typed.
 
+### A survey as a source of frames (`smc/testing/replay_survey.py`, #865)
+
+The replay of #741 replays run documents. The Zeiss's first recording of
+embryos is not one: Zeiss session 2 (#966) took an 8 × 8 grid of well B4 with
+the probe `zeiss_probe.py tile`, which files one TIFF per field and an
+`index.json` of the fields, and writes no `scan-plan`, no `scan` and no
+calibration. A **survey** is a recording of that kind. Turning one into a run
+document would write a scan that no `scan` ran (a plate plan, focus states
+and timings made up, a profile name given), which `load_scan` would trust and
+every consumer of the document would read as measured. So `[replay]` takes a
+survey as it is, as a second kind of source beside `runs`, over the demo
+configuration as the runs are. The Zeiss-shaped stand (`demo-zeiss`) is not
+its base: `[replay]` stays refused beside a `.cfg`, and the fake's turret
+has the 10× and the 40× only (the Zeiss-like demo stand, below); a replay over
+it is a decision of its own, not made here.
+
+**Measured 2026-12-11** (Python 3.13.0, numpy 2.5.3, tifffile 2026.9.20,
+scipy 1.18.1, scikit-image 0.26.0), on throwaway scripts that are not
+committed, over `local/surveys/zeiss-observer7/session2/well1/` (private,
+176 MB, not in git) and the existing `compose`, unchanged:
+- The index is a JSON **list** of 64 records: `file`, `row`, `col`,
+  `target_um`, `xy_um`, `z_before_um`, `z_um`, `exposure_ms`, `objective`,
+  `move_s`, `field_s`, `mean`. Each file is one 1 200 × 1 200 `uint16` TIFF
+  (2 880 000 bytes) whose `ImageDescription` repeats its record. `xy_um` is
+  the stage's readback and lies on `target_um` to the nm; the 8 × 8 centres
+  run X from −15 683.69 to −1 683.69 (a column is +X) and Y from 11 179.27 to
+  −2 820.73 (a row is −Y), 2 000 µm apart; one objective (`Fluar 5x/0.25
+  M27`), one Z (6 256.68 µm) and one exposure (20 ms) everywhere.
+- A frame as recorded reads in 2 ms; `compose` at the well's centre (four
+  frames) takes 8 ms. A position as recorded returns the file's pixels
+  exactly.
+- **The camera is mirrored** in the layer's convention (m3 §3.1), which the
+  session's report did not say. The pair it measured (500 µm along X only)
+  gave −241.65 and −242.00 columns, +6.89 and +8.91 rows, so 2.066 µm per
+  pixel and "about 1.9°". It could not show the handedness: that needs the
+  second axis. The grid's own neighbours give it. A +X step of 2 000 µm moves
+  the content by −938 to −956 columns and +38 to +45 rows (seven matches of a
+  feature, template score 0.96 to 0.999). A −Y step of 2 000 µm moves it by
+  **+937 to +965 rows** and +21 to +37 columns (two matches, 0.92 and 0.97):
+  the content goes *down* as the stage goes towards −Y, where an upright
+  camera sends it up. A circle fitted to the bright and dark boundary of the
+  64 frames (4 930 points) through the matrix has an rms residual of 265 µm
+  mirrored and 953 µm upright, whatever the angle tried from −2.3° to 2.3°
+  and the size from 2.066 to 2.10 µm. A composite of the four frames around
+  a larva shows it continuous across their seams.
+- In `camera-calibration`'s terms (`fit`, m3 §4.4): `pixel_size_um` 2.066,
+  `rotation_deg` **−177.6**, `mirrored` true, that is `M = ((2.0642, −0.0865),
+  (0.0865, 2.0642))` µm per pixel: the camera is turned **+2.4°**, not about
+  1.9° (the seven +X matches give 2.3° to 2.7° and the four central features
+  of the 500 µm pair 1.9° to 2.8°, 2.4° on average of each; the report's crops
+  were one larva, 1.6° to 2.1°). `fit` reads that triple back from the shifts
+  the matrix makes (round trip measured on four cases, mirrored or not).
+  Under it a +X step of 2 000 µm moves the content by (−967, +40) px and a −Y
+  step by (+40, +967) px; the grid's neighbours gave (−938 to −956, +38 to
+  +45) and (+21 to +37, +937 to +965).
+- **The apparent shift is not one rigid camera's.** Inside the 500 µm pair it
+  is 243 to 247 columns and 8 to 27 rows, depending on where in the field the
+  feature is; the 2 000 µm neighbours give 938 to 956 columns where 2.066 µm
+  per pixel gives 967. One matrix is right at the centre to a few pixels and
+  wrong by up to about 25 px (50 µm) between two frames' content at a seam.
+  The cause is not isolated (the lens's distortion, or the depth of features
+  under a non-telecentric optic). Each frame also has its own illumination
+  fall-off, so a composite has steps of brightness at its seams.
+- **The well**: the same circle gives the centre **(−7 080, 3 336) µm** to
+  ±10 µm over the matrices tried, and a radius of 7 470 µm (the maker's 7 830
+  µm at the bottom; the wall's soft edge reads smaller). The grid covers the
+  well but its right edge (X above about −450 µm) and a 70 µm sliver at the
+  bottom. A frame needs every pixel recorded: of a lattice of 1 800 µm over
+  the well and half a field around it, 52 field centres of 69 are served
+  whole and 17, at the right and the bottom of the well, are refused with a
+  `ReplayGap`.
+
+```python
+# smc/hardware/profile.py (the profile cannot import smc.testing)
+class ReplaySurveySection(_Section):
+    # The probe's index.json, as typed: a relative path follows the profile file
+    # (Profile.replay_surveys()). A file, never a folder.
+    index: str
+    well: str  # the label of its frames, as "B4": normalise_well'd, not blank
+    # (0, 100] µm per pixel. A survey's frames carry no camera: this is the
+    # profile's, and the replay serves it as the camera's.
+    pixel_size_um: float
+    # [-180, 180]: camera-calibration's convention (the `rotation_deg` of its
+    # result and `[sample] camera_rotation_deg`): M = ps * R(rotation) *
+    # diag(-1 if mirrored else 1, -1), m3 §3.1.
+    camera_rotation_deg: float = 0.0
+    mirrored: bool = False
+    # Required, one line: when and how the three numbers above were got, an
+    # estimate said to be one (as `[holder] measured`).
+    measured: str
+
+
+class ReplaySection(_Section):
+    runs: tuple[str, ...] = ()  # was required
+    surveys: tuple[ReplaySurveySection, ...] = ()  # [[replay.surveys]]
+    # ... match_um, z_origin_um, z_tolerance_um as before
+    # A model validator: at least one run or one survey.
+
+
+class Profile:
+    def replay_surveys(self) -> tuple[Path, ...]: ...  # the indexes, `_resolve_entry`'d
+
+
+# smc/testing/replay_survey.py: the file format, no camera, no profile
+@dataclass(frozen=True, slots=True)
+class SurveyFrame:
+    file: str  # relative to the index's folder, POSIX
+    x_um: float  # the readback (`xy_um`), never `target_um`
+    y_um: float
+    z_um: float | None  # `z_um` (after the move), None when the record has none
+
+
+@dataclass(frozen=True, slots=True)
+class Survey:
+    folder: Path
+    objective: str
+    image_shape_px: tuple[int, int]  # (height, width), from the first file's header
+    frames: tuple[SurveyFrame, ...]  # the index's order
+
+    def image(self, frame: SurveyFrame) -> npt.NDArray[Any]: ...
+
+
+def load_survey(index: Path) -> Survey: ...  # DatasetError, naming the file
+
+
+# smc/testing/replay_stand.py
+@dataclass(frozen=True, slots=True)
+class ReplayFrame:  # narrowed: a run's frame and a survey's are the same thing
+    run: str  # the source as [replay] names it, never resolved (FM-50)
+    well: str
+    x_um: float  # the stage's readback
+    y_um: float
+    z_um: float | None  # None: not recorded, never blurred
+    image: Callable[[], npt.NDArray[Any]]  # the pixels; raises DatasetError
+
+
+@dataclass(frozen=True, slots=True)
+class ReplaySurvey:  # what replay_lines says of a survey
+    index: str  # as typed
+    well: str
+    objective: str
+    frames: int
+    pixel_size_um: float
+    camera_rotation_deg: float
+    mirrored: bool
+    measured: str
+
+
+class ReplaySet:
+    surveys: tuple[ReplaySurvey, ...] = ()  # after the existing fields
+
+
+def survey_matrix(pixel_size_um: float, rotation_deg: float, mirrored: bool) -> Matrix2:
+    """ps * R(rotation) * diag(-1 if mirrored else 1, -1): what camera-calibration's fit reads back as (pixel_size_um, rotation_deg, mirrored)."""
+```
+
+**Rules.**
+
+1. **Why a section of the profile and not the frames' own numbers.** A
+   survey's frames carry no camera: the index has a position and a file, and
+   the pixel size and the camera's turn are what someone measured
+   afterwards. They are written in the profile with `measured` (as
+   `[holder]`'s), labelled an estimate when they are one, and the replay
+   serves them as the camera's: `pixel_size_um()`, the matrix of the
+   objective, what `camera-calibration` finds on the replay. `smc doctor`
+   says they are typed and not measured from the frames. `[camera]
+   pixel_size_um` for the objective, when it has an entry, must be the
+   survey's to 0.1 %, as for a run (`_require_pixel_size`).
+2. **The index** is read with `encoding="utf-8"` and refused, as a
+   `DatasetError` that names the file first, when it cannot be read, is not
+   JSON, is not a non-empty list of objects, or when a record has no `file`,
+   no `xy_um` of two finite numbers (a position that is not a number never
+   gets in, FM-32), a `z_um` that is present and not a finite number, or no
+   `objective` (the objective tells frames apart, as for a scan). Every
+   record names **one** objective; two are two surveys. Other keys are
+   ignored: the probe may add some. A path that is a folder is refused with
+   the hint of `load_scan` (name the file).
+3. **The files** are the index's folder's: `file` goes through
+   `resolve_in_run`, so that a record cannot read a file elsewhere on the PC.
+   Every file named must exist **at load**: a folder copied from the stand
+   with a file lost is refused, naming the first three missing and how many,
+   before a scan reaches a field that is not there (a scan's frames are
+   checked when read; a survey is a hand copy). The shape is the first file's
+   header (two dimensions, `(height, width)`, read with `tifffile.TiffFile`,
+   the retry of `retry_on_permission_error`); a file read later whose shape
+   differs is a `DatasetError` naming the frame, which the camera makes a
+   `HardwareError` (FM-73).
+4. **One camera per objective, whatever the source.** A survey and a run that
+   hold the same objective must have one frame shape and a matrix that
+   agrees to `_MATRIX_AGREEMENT`, or the set is refused naming both, as two
+   runs are. The frames of a survey come after the runs', each in its own
+   order; `ReplaySet.runs` lists the runs and then the indexes, as typed.
+5. **Nothing else of `compose`'s rules changes.** A position within
+   `match_um` of a recorded one gets the file's pixels as recorded; elsewhere
+   the frame is cut from the nearest frames in whole pixels and refused where
+   any pixel was never recorded; Z only blurs, by the rule of `[replay]`.
+   What a survey adds to the limits of §8 is said by `replay_lines` and in
+   the profile: the camera is typed, a composite has seams (brightness steps
+   and a misfit of up to about 25 px, measured above), and a field on a
+   recorded position is exact.
+6. **The Zeiss's profile** `profiles/replay-zeiss-2026-12-10.toml`: the demo
+   devices as `replay-2026-12-01.toml` has them (`config = ""`,
+   `z_soft_limits_um = [-250.0, 250.0]`, no `[autofocus]` key, no `[recipe]`:
+   the tool of #848 adds what it needs), `[camera] pixel_size_um =
+   { "Fluar 5x/0.25 M27" = 2.066 }` and one `[[replay.surveys]]`:
+   `index = "../local/surveys/zeiss-observer7/session2/well1/index.json"`,
+   `well = "B4"`, `pixel_size_um = 2.066` (the report's estimate, the one
+   `zeiss-observer7.toml` holds), `camera_rotation_deg = -177.6`, `mirrored =
+   true`, and a `measured` that says: the pixel size is the session's estimate
+   from one pair along X; the angle (+2.4°) and the mirror are read from the
+   grid's own neighbours along both axes (2026-12-11, #865), and all three are
+   estimates. `[holder]` is **by construction**, as
+   `demo-sample`'s: `plate_centre_xy_um = [-16830.0, -6414.0]`, which
+   `holder_estimate("greiner-662892-24-well", centre, "not-turned")` turns
+   into B4 at (−7 080, 3 336) µm, the well the wall fit found; `back` and
+   `right` unset (the Zeiss's sides were not recorded), `measured` saying
+   so. A page whose plate is turned 180° names the same place C3. The
+   recording is private and lives in `local/surveys/zeiss-observer7/
+   session2/well1/` of a checkout that holds it, as session 7's does in
+   `local/scans/2026-12-01/`; elsewhere the profile loads and is listed, and
+   the open is refused naming the index as typed.
+7. **What a scan of B4 on this replay gives.** `camera-calibration` run on
+   the replay reads the declared matrix back (the frames are composed with
+   it, so it cannot disagree). A `scan` whose fields fall on the recorded
+   ones gets whole frames; its other fields are composites with seams, and a
+   field in the part of the well that was not recorded (the right of the
+   well, the bottom sliver) fails with the replay's refusal, as a failed field
+   of the scan's own record, naming B4 as the well the set holds. The walls
+   on the right and at the bottom were not recorded, so a wall registration
+   of B4 reads the left and the top only.
+
+**Tests** (FM-289, FM-73: the synthetic survey's numbers are none of the
+defaults, its frames are not square, its camera is mirrored and turned). The
+section's bounds and refusals, and its absence of `runs`; `load_survey` on a
+folder built in a temporary directory (the readback and not the target, the
+order, a record with no Z, a missing file named, a path out of the folder, an
+index that is not a list or has a position that is not a number, two
+objectives, a file cut short, a shape that is not the first's);
+`survey_matrix` read back by `camera_calibration.algorithm.fit` for the four
+combinations of a rotation's sign and a mirror, from shifts that
+`pixel_of_stage` gives; a scene rendered through a mirrored, turned,
+non-square camera and composed back at a position that is not on a recorded
+one, against the scene rendered there directly, which a camera typed upright
+fails; `load_replay_set` on a survey, on a survey and a run of one objective
+(one camera, or refused), with a pixel size that disagrees with `[camera]`;
+the demo stand on the synthetic survey: every recorded position snaps the
+file's pixels, a snap off the survey names the well, a missing index is
+refused at open naming it as typed and leaves no core, `camera-calibration`
+reads the declared camera, a chain (`camera-calibration`, `plate-registration`,
+`scan-plan`, `scan`) serves recorded fields whole and fails the others, a
+stopped scan resumes from its checkpoint; `smc doctor` says the camera is
+typed; the shipped profile loads without its recording, names the grid, and
+its holder puts B4 on (−7 080, 3 336) µm. What no test reaches (the owner
+or the develop session walks it, once, with the recording): the real grid
+through the chain and its mosaic.
+
 ### The Zeiss-like demo stand (`profiles/demo-zeiss.toml`, #867)
 
 `demo` and `demo-sample` behave like the Ti2-E: an autofocus that engages
@@ -1801,7 +2058,8 @@ Rules:
    `.cfg` is accepted when `[fake_mtb]` is present, and refused otherwise as
    before; the camera check at install (`require_demo_camera`) is unchanged,
    so a `.cfg` whose camera is not the demo's is still refused at open.
-   `[replay]` keeps `config = ""` (a Zeiss replay is #865's).
+   `[replay]` keeps `config = ""` (a Zeiss replay is #865's, on the demo
+   configuration: "A survey as a source of frames", above).
 2. **The open.** `Microscope.open` enters `fake_mtb_session(profile.fake_mtb)`
    before `open_core`, since unicore initialises the Python devices, and the
    first one logs in, while the `.cfg` loads. `_hand_over_mtb_settings`
