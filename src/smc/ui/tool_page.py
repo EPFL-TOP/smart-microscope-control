@@ -54,14 +54,18 @@ import html
 import logging
 import math
 from collections.abc import Callable
-from typing import Any, Literal
+from pathlib import Path
+from typing import Any, Final, Literal
 
 import panel as pn
 import useq
+from pydantic import ValidationError
 
 from smc.plugins.geometry import Matrix2
+from smc.plugins.slots import NisExportResult
 from smc.recipes import PLATE_TO_NIS, timeline_summary
 from smc.recipes.plate_to_nis import done_notes
+from smc.run import RunDocument, StageStatus
 from smc.run.document import RecipeEvent, RecipeTimeline
 from smc.ui.controller import PageStatus, PlatePage, PlateView, RecipeLine
 from smc.ui.frames import Frame
@@ -77,6 +81,13 @@ from smc.ui.guide import (
 )
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX, ImageView
 from smc.ui.plate_drawing import MapField, MapFlips
+from smc.ui.plate_folder import (
+    FOLDER_SAME,
+    FOLDER_USED,
+    FOLDER_USED_BARE,
+    PlateFolderError,
+    human_bytes,
+)
 from smc.ui.plate_map import WHOLE_PLATE_LABEL, PlateMap
 from smc.ui.plate_page import (
     FRAME_TICK_MS,
@@ -89,6 +100,7 @@ from smc.ui.plate_page import (
     run_text,
     status_line,
 )
+from smc.ui.session import _file_path
 from smc.ui.tool import (
     BENCH_LINK,
     CONNECT_FIRST,
@@ -102,6 +114,7 @@ from smc.ui.tool import (
     STAND_STEP,
     ToolScreen,
     ToolState,
+    short_folder,
     tool_state,
 )
 from smc.ui.well_mosaic import (
@@ -194,6 +207,39 @@ FOCUS_HINT = (
 )
 DONE_FALLBACK = "The recipe is done."
 DONE_DRY_RUN = "A dry run ends after the focus map: it takes no frame, so the rest needs the stand."
+
+#: The plate's folder (m5 §33): the row on the plate screen, the line that says where the plate
+#: is written on the others, and the done screen's list path with *Copy*.
+LABEL_USE_FOLDER: Final = "Use this folder"
+LABEL_COPY: Final = "Copy"
+FOLDER_LABEL: Final = "Folder for this plate's files, on this PC"
+FILES_LINE: Final = "Files: {folder}"
+WRITTEN_TO: Final = "Written to {folder}"
+#: The widgets' class names, by which ``/ui-check`` finds them (m5 §33 D13).
+FOLDER_INPUT_NAME = "smc-tool-folder"
+FOLDER_BUTTON_NAME = "smc-tool-use-folder"
+FOLDER_LINE_NAME = "smc-tool-folder-line"
+LIST_PATH_NAME = "smc-tool-list-path"
+COPY_BUTTON_NAME = "smc-tool-copy"
+#: *Copy*'s code, run in the browser with the disabled input as ``path``: the clipboard's API
+#: where the page is a secure context (``localhost``, measured in headless Chromium), and
+#: ``execCommand`` on a hidden text area where it is not (a page served on a PC's address),
+#: which was written and not run (m5 §33.1). One constant, so that a test reads both.
+COPY_CODE: Final = (
+    "const text = path.value;\n"
+    "if (navigator.clipboard && window.isSecureContext) {\n"
+    "  navigator.clipboard.writeText(text);\n"
+    "} else {\n"
+    "  const area = document.createElement('textarea');\n"
+    "  area.value = text;\n"
+    "  area.style.position = 'fixed';\n"
+    "  area.style.opacity = '0';\n"
+    "  document.body.appendChild(area);\n"
+    "  area.select();\n"
+    "  document.execCommand('copy');\n"
+    "  document.body.removeChild(area);\n"
+    "}\n"
+)
 
 #: The image's two views on the focus and going screens, offered once the map's scan builds
 #: the wells' mosaics (m5 §30.11 D45): the frames as they come, or the well being scanned.
@@ -351,6 +397,30 @@ def _last_own_event(
     return None
 
 
+def _list_path(doc: RunDocument, folder: Path) -> str:
+    """The NIS list's full path, as NIS-Elements's file dialog takes it, or nothing (m5 §33 D9).
+
+    The folder of the plate joined with the ``nis-export`` record's ``file`` (relative, as
+    recorded), or that file as written when it is absolute (an ``out`` the expert typed on the
+    bench). Nothing when there is no record, when it did not end ``done``, when it is a dry
+    run's (no list is written) or when its result does not validate: the path of a file that
+    may not be there is not offered.
+    """
+    record = doc.stages.get("nis-export")
+    if (
+        record is None
+        or record.status is not StageStatus.done
+        or record.dry_run
+        or record.result is None
+    ):
+        return ""
+    try:
+        result = NisExportResult.model_validate(record.result)
+    except ValidationError:
+        return ""
+    return _file_path(result.file, folder)
+
+
 class ToolView:
     """One browser session's view of the operator's tool over the server's one page (D2).
 
@@ -398,6 +468,13 @@ class ToolView:
         #: The run's end's notes (m5 §30.12 D57), read from the document the last refresh read:
         #: the done screen draws them at every tick and the document is not read again for them.
         self._done_notes: tuple[str, ...] = ()
+        #: The NIS list's full path, read from the same document (m5 §33 D9): empty without a
+        #: list (a dry run, a record that did not end done).
+        self._list_path = ""
+        #: The folder in use as the input last showed it (m5 §33 D3): the tick sets the input's
+        #: value only when the folder in use differs from it, so that a tick never overwrites
+        #: what is being typed (FM-145, FM-151).
+        self._folder_drawn: str | None = None
         #: The marks of a running scan (D17): the count drawn, ``None`` while no scan runs
         #: (the next refresh draws the record), and the fields, which a redraw keeps.
         self._imaged_drawn: int | None = None
@@ -496,6 +573,28 @@ class ToolView:
         self.clear_button = pn.widgets.Button(
             label="Clear the wells", align="end", width=140
         )
+        # The plate's folder (m5 §33 D3): the first row of the plate screen, the folder in use in
+        # a text input (its ``value_input`` is what a press reads: ``value`` only follows when
+        # the field loses focus), and one line under it of its own, red on a refusal. Never the
+        # page's warning line: a handler that returns normally clears that one (FM-311).
+        self.folder_input = pn.widgets.TextInput(
+            label=FOLDER_LABEL,
+            value=str(page.plate_folder),
+            sizing_mode="stretch_width",
+            css_classes=[FOLDER_INPUT_NAME],
+        )
+        self.folder_button = pn.widgets.Button(
+            label=LABEL_USE_FOLDER,
+            align="end",
+            disabled=True,
+            css_classes=[FOLDER_BUTTON_NAME],
+        )
+        self.folder_line = _prose(css_classes=[FOLDER_LINE_NAME])
+        self.folder_line.visible = False
+        #: On the focus, going and ended screens the plate's folder in one line, short on the
+        #: first two (m5 §33 D3); the done screen has its own (``written_line``).
+        self.files_line = _prose()
+        self.files_line.visible = False
         self.wells_line = _prose()
         # No toolbar, no colour bar and no axes on the tool's maps (D9, D19): the operator taps
         # wells and follows the stage, in the wells' names, not in stage micrometres.
@@ -575,6 +674,30 @@ class ToolView:
         #: sent as the characters it holds (FM-139).
         self.done_notes = _prose()
         self.done_link = pn.pane.HTML("", margin=(5, 10))
+        #: Where the plate was written, and the list's full path in a disabled input with *Copy*
+        #: (m5 §33 D9): NIS-Elements's file dialog takes the pasted path. The link stays what it
+        #: is, a copy to the browser's download folder.
+        self.written_line = _prose()
+        self.written_line.visible = False
+        self.list_path_input = pn.widgets.TextInput(
+            label="The list for NIS-Elements",
+            value="",
+            disabled=True,
+            sizing_mode="stretch_width",
+            css_classes=[LIST_PATH_NAME],
+        )
+        self.copy_button = pn.widgets.Button(
+            label=LABEL_COPY, align="end", css_classes=[COPY_BUTTON_NAME]
+        )
+        self.copy_button.js_on_click(
+            args={"path": self.list_path_input}, code=COPY_CODE
+        )
+        self.list_row = pn.Row(
+            self.list_path_input,
+            self.copy_button,
+            sizing_mode="stretch_width",
+            visible=False,
+        )
         #: The done screen's own button (D7, #858): not the one button, which stays hidden on
         #: ``done``, and not in ``ToolState``; its state is drawn from ``status.running``.
         self.new_plate_button = pn.widgets.Button(
@@ -599,6 +722,13 @@ class ToolView:
         self.resume_button.on_click(self._guarded(lambda event: self.on_resume()))
         self.button.on_click(self._guarded(lambda event: self.on_button()))
         self.new_plate_button.on_click(self._guarded(lambda event: self.on_new_plate()))
+        self.folder_button.on_click(self._guarded(lambda event: self.on_use_folder()))
+        # The button follows the text as it is typed, not at the next tick: the browser sends
+        # ``value_input`` at each keystroke, and a press that comes before the tick would find a
+        # button still drawn disabled (the press is read on the server anyway, FM-169).
+        self.folder_input.param.watch(
+            self._guarded(lambda event: self._on_folder_typed(event)), "value_input"
+        )
         self.live_button.on_click(self._guarded(lambda event: self.on_live()))
         self.image_view.on_tap(self._guarded(self.on_mosaic_tap))
         self.right_view.param.watch(
@@ -618,6 +748,8 @@ class ToolView:
         )
 
         self.plate_screen = pn.Column(
+            pn.Row(self.folder_input, self.folder_button, sizing_mode="stretch_width"),
+            self.folder_line,
             pn.Row(self.plate_select, self.clear_button),
             self.big_map.panel(),
             self.wells_line,
@@ -642,6 +774,8 @@ class ToolView:
         self.done_screen = pn.Column(
             self.done_line,
             self.done_notes,
+            self.written_line,
+            self.list_row,
             self.done_link,
             self.new_plate_button,
             sizing_mode="stretch_width",
@@ -665,6 +799,7 @@ class ToolView:
         self.left = pn.Column(
             self.lead,
             self.button,
+            self.files_line,
             self.focus_line,
             self.condenser_row,
             self.condenser_line,
@@ -826,6 +961,17 @@ class ToolView:
                 if not self.page.selection:
                     self._warn(NO_WELLS_YET)
                     return
+                # The folder is checked again with the wells now chosen, before the answer is
+                # stamped (m5 §33 D8): it may have dropped, filled or become read-only since it
+                # was chosen. The sentence is said outside the handler that caught it (FM-98).
+                refused = ""
+                try:
+                    self.page.check_folder_for_the_wells()
+                except PlateFolderError as exc:
+                    refused = str(exc)
+                if refused:
+                    self._warn(refused)
+                    return
             self._run_recipe(timeline)
         self.tick()
 
@@ -859,6 +1005,76 @@ class ToolView:
         self.refresh()
         self._post_the_question()
         self.tick()
+
+    def on_use_folder(self) -> None:
+        """*Use this folder*: the plate in hand is written to the folder typed in the row (m5 §33 D5).
+
+        The state is read again here, on the server (FM-169): a press that finds another screen
+        (a stale tab, a second tab behind the one that pressed) does nothing but draw where the
+        page is. The text is the input's ``value_input`` as typed, since ``value`` only follows
+        when the field loses focus. The page's check refuses a folder in one sentence, which is
+        the row's own red line and never the page's warning line (FM-311); the page's other
+        refusals (an activity goes, the recipe has begun, the switch itself) are that line, as
+        every handler's (``_guarded``). The sentence is said after the handler that caught it
+        (FM-98). A success reads the new document, says where the plate goes and the free
+        space, and posts the plate's question on it for a held stand with nothing going: the
+        document is a new, empty one (``_post_the_question``, as *Start a new plate*).
+        """
+        _status, _timeline, state = self._read()
+        if state.screen != "plate":
+            self.refresh()
+            self.tick()
+            return
+        before = self.page.run_doc
+        refused = ""
+        try:
+            self.page.choose_plate_folder(self.folder_input.value_input)
+        except PlateFolderError as exc:
+            refused = str(exc)
+        if refused:
+            self._say_folder(refused, refused=True)
+            return
+        self.refresh()
+        found = self.page.last_folder_check
+        if self.page.run_doc == before:
+            self._say_folder(FOLDER_SAME)
+        elif found is None or found.free_bytes is None:
+            self._say_folder(FOLDER_USED_BARE.format(folder=self.page.plate_folder))
+        else:
+            said = FOLDER_USED.format(
+                folder=found.path, free=human_bytes(found.free_bytes)
+            )
+            self._say_folder(f"{said} {found.note}" if found.note else said)
+        self._post_the_question()
+        self.tick()
+
+    def _say_folder(self, text: str, *, refused: bool = False) -> None:
+        """The row's own line: red for a refusal, in the page's colour for the words of a success."""
+        self.folder_line.styles = {
+            **_WRAP_STYLES,
+            **({"color": _WARNING} if refused else {}),
+        }
+        _say(self.folder_line, text)
+
+    def _on_folder_typed(self, event: Any) -> None:
+        """Enable *Use this folder* as soon as the text differs from the folder in use (``_draw_folder`` does it at each tick too).
+
+        Guarded like every handler (FM-171). A keystroke also takes the page's warning line
+        away, as a press that works does: the operator is correcting what it said.
+        """
+        self._draw_folder_button()
+
+    def _draw_folder_button(self) -> None:
+        """*Use this folder*: waiting while the text is the folder in use or an activity goes, with the words a press would be refused with (FM-169: it still calls)."""
+        status = self._status
+        if status is not None and status.running is not None:
+            why = f"{status.running} is running"
+        elif self.folder_input.value_input.strip() == str(self.page.plate_folder):
+            why = FOLDER_SAME
+        else:
+            why = ""
+        self.folder_button.disabled = bool(why)
+        self.folder_button.description = why or None
 
     def _post_the_question(self) -> None:
         """Run the recipe's own *Run* once on the fresh document: its first question is then on the screen, as after *Connect the stand* (D6).
@@ -1290,6 +1506,11 @@ class ToolView:
         self._press = None
         # The last plate's notes are not the next one's, even if its document cannot be read.
         self._done_notes = ()
+        self._list_path = ""
+        # The row shows the new document's folder at the next draw, whatever was typed, and its
+        # line says nothing of the last plate's choice (m5 §33 D3, FM-151).
+        self._folder_drawn = None
+        self._say_folder("")
         self._drawn = None
         self._focus_question = None
         self._focus_frame = None
@@ -1336,6 +1557,7 @@ class ToolView:
                 map_objective=section.map_label,
                 scan_objective=section.scan_objective,
             )
+            self._list_path = _list_path(doc, self.page.plate_folder)
         else:
             # A document a sync client or a virus scanner holds reads as an empty one, whose
             # timeline is the first screen: the screen already drawn stays, the words say why,
@@ -1490,6 +1712,7 @@ class ToolView:
         self._draw_button(status, state)
         self._draw_controls(status, state)
         self._draw_condenser(status, state)
+        self._draw_folder(state)
         if screen == "ended":
             self._draw_ended(status, state)
         elif screen == "done":
@@ -1604,6 +1827,31 @@ class ToolView:
         self.condenser_select.options = {label or NO_LABEL: label for label in labels}
         self._condenser_follow.reset()
 
+    def _draw_folder(self, state: ToolState) -> None:
+        """The plate's folder where the screen says it (m5 §33 D3): the row on the plate screen, a line on the others.
+
+        On the plate screen the input shows the folder in use **only when it changed** (another
+        tab's switch, the first draw): a tick never overwrites what is being typed (FM-145,
+        FM-151), and the button follows the text. On ``focus`` and ``going`` the line is one
+        short line, because the tallest left column has one line to spare at 620 px (§30.8 D14);
+        on ``ended`` it is the whole path, wrapped. The done screen's own ``written_line`` says it
+        there (``_draw_done``).
+        """
+        folder = self.page.plate_folder
+        if state.screen == "plate":
+            shown = str(folder)
+            if shown != self._folder_drawn:
+                self._folder_drawn = shown
+                self.folder_input.value = shown
+            self._draw_folder_button()
+        if state.screen in ("focus", "going"):
+            text = FILES_LINE.format(folder=short_folder(folder))
+        elif state.screen == "ended":
+            text = FILES_LINE.format(folder=folder)
+        else:
+            text = ""
+        _say(self.files_line, text)
+
     def _draw_ended(self, status: PageStatus, state: ToolState) -> None:
         """The step that did not finish: its title, the words it ended with and the way to the bench."""
         recipe = status.recipe
@@ -1643,6 +1891,14 @@ class ToolView:
         # Under the line and above the link (m5 §30.12 D57): the wells left out, the shift not
         # measured, the focus to make in NIS-Elements; none in a dry run, which writes no list.
         _say(self.done_notes, "" if status.dry_run else "\n".join(self._done_notes))
+        # Where the plate was written, and the list's full path to paste into NIS-Elements's
+        # open dialog (m5 §33 D9); a dry run writes the run document and the focus map but no
+        # list, so it offers no path.
+        _say(self.written_line, WRITTEN_TO.format(folder=self.page.plate_folder))
+        path = "" if status.dry_run else self._list_path
+        if self.list_path_input.value != path:
+            self.list_path_input.value = path
+        self.list_row.visible = bool(path)
         self.done_link.object = self._nis_link()
         # The words a press would be refused with, as the button's own (FM-169: it still calls).
         running = status.running

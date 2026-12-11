@@ -45,6 +45,7 @@ __all__ = [
     "FOLDER_TOO_SMALL",
     "FOLDER_UNREADABLE",
     "FOLDER_USED",
+    "FOLDER_USED_BARE",
     "ITEMSIZE_ASSUMED",
     "JSON_BYTES_PER_FIELD",
     "OTHER_FRAMES",
@@ -134,7 +135,10 @@ FOLDER_FIXED: Final = (
     "The recipe has begun: this plate's files are written to {folder}."
 )
 FOLDER_SAME: Final = "That is the folder in use."
-FOLDER_USED: Final = "This plate's files go to {folder}. {free} free."
+#: What a success says; ``FOLDER_USED_BARE`` is the same sentence without the free space, for a
+#: folder whose check a caller did not keep (a page that was handed the folder, not asked).
+FOLDER_USED_BARE: Final = "This plate's files go to {folder}."
+FOLDER_USED: Final = FOLDER_USED_BARE + " {free} free."
 
 #: What ``{objective}`` says when the estimate has none: the calibration is the objective's.
 _THE_MAP_OBJECTIVE = "the map objective"
