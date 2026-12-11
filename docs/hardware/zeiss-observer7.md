@@ -148,12 +148,18 @@ see their lines):
 | Turn | 21.5–21.7 s, the process's start included; 5×↔10× parfocal step ±14.99 µm |
 | Jog | lands on target (±20 µm, 0.00 µm off) |
 | Pixel size | about **2.066 µm/px**, field about 2479 µm: **estimated**, not a calibration. From one pair of fields, by template matching on crops of one larva cut by hand; smc's `camera_calibration` refused that pair (`peak_ratio` 1.11 < 1.5, #966 F12). The profile (#862) holds it as an estimate: written under `[camera.pixel_size_um]`, labelled **ESTIMATED** in its comment, and the layer uses it like a measured one (mosaics, µm to px) until #863's calibration replaces it |
-| Camera angle | about **1.9°** from the stage's X, **estimated** from the same crops; a +X step moves the image toward −columns |
+| Camera angle | about **1.9°** from the stage's X, **estimated** from the same crops; a +X step moves the image toward −columns. Read again on the grid's own neighbours along both axes (2026-12-11, #865, `docs/design/m1-hardware-layer.md` §8): the camera is **mirrored** and turned about **2.4°**, which is `rotation_deg` −177.6 in `camera-calibration`'s convention; still an estimate, typed in `profiles/replay-zeiss-2026-12-10.toml` and replaced by #863's calibration |
 | TL shutter | opens in 0.15 s |
 | Colibri | `smc light on` refused while no LED is chosen (P1); a snap did not light it (P2; the layer opens it for the exposure since #862, not yet seen at the stand); an open takes 10.22 s (#969) |
 | Grid | 0.62 s a field (an 8×8 grid in 40 s) |
 | DF2 | learn 0.36 s; stabilize residuals −2.0, −1.0, −0.6 µm (#970) |
 | Opening the stand | about 12 s per process |
+
+Session 2's grid of well B4 is kept as `local/surveys/zeiss-observer7/session2/well1/`
+(64 TIFFs and an `index.json`; private, 176 MB, not in git). `profiles/replay-zeiss-2026-12-10.toml`
+replays it on the demo devices with no microscope (#865): a survey and not a run, with the
+camera above typed in the profile (2.066 µm per pixel, rotation −177.6°, mirrored), and
+`smc doctor -p replay-zeiss-2026-12-10` says so.
 
 Three behaviours to know before driving the stand:
 - **Every process makes MTB start and stop the whole stand.** smc is MTB's

@@ -130,6 +130,13 @@ reference = ""                 # "" = no offsets: the objective every offset is 
 # match_um = 1.0               # in (0, 100]: this close to a recorded frame's position, the frame is served as recorded
 # z_origin_um = 4204.28        # the recording's Z that the demo's Z calls 0 (it reaches ±300 µm only); omitted: the median recorded Z
 # z_tolerance_um = 10.0        # in [0, 1000]: this close to a frame's recorded Z it is sharp; beyond, blurred (assumed)
+# [[replay.surveys]]           # a probe's grid of frames (its index.json), replayed beside the runs or alone (`runs = []`); its camera is typed, not measured (m1 §8)
+# index = "../local/surveys/zeiss-observer7/session2/well1/index.json"   # relative ones follow this file; checked when the stand opens
+# well = "B4"                  # the well the grid lies over
+# pixel_size_um = 2.066        # in (0, 100]: um per pixel, and the [camera] entry of its objective to 0.1 %
+# camera_rotation_deg = -177.6 # in [-180, 180], camera-calibration's convention (m3 §3.1); omitted: 0.0
+# mirrored = true              # a TOML boolean; omitted: false
+# measured = "..."             # one line: where the three camera numbers come from
 
 [quirks]                       # free-form, consumed by backends; documented per key in M2
 
@@ -386,6 +393,7 @@ directions_measured = "2026-11-17, session 5 (#198, #540), at the stand: the joy
 | `demo-sample` | The demo devices, with a camera that images a synthetic 96-well plate | the one shipped with the adapters | for trying the plate tools without a microscope; the pixels are drawn, see [`[sample]`](#sample-the-synthetic-plate-of-demo-sample) |
 | `demo-zeiss` | The Zeiss's Python devices (MTB, Definite Focus 2, Colibri) over a fake MTB, with the demo camera imaging a synthetic 24-well plate | `demo-zeiss.cfg`, the ten `#py` devices of `zeiss-observer7.cfg` | for trying a tool on a Zeiss-shaped stand, a one-shot autofocus and a one-LED light source, with no Zeiss software; the optics are not the Zeiss's and its pixel sizes are assumed, see [`[fake_mtb]`](#fake_mtb-the-fake-mtb-under-the-zeiss-devices) |
 | `replay-2026-12-01` | The demo devices, with a camera that serves session 7's plate 1 as it was recorded | the one shipped with the adapters | for walking the page with no microscope; the frames are recorded, not imaged, and only a checkout that holds `local/scans/2026-12-01/` opens it, see [`[replay]`](#replay-a-recorded-runs-frames-on-the-demo-stand) |
+| `replay-zeiss-2026-12-10` | The demo devices, with a camera that serves the 64 brightfield frames of Zeiss session 2's grid of well B4 (Fluar 5x/0.25 M27) | the one shipped with the adapters | for walking the page and a scan of B4 with no microscope; the recording is a survey, not a run, and private (`local/surveys/zeiss-observer7/session2/well1/`, 176 MB, not in git), and the camera (2.066 µm per pixel, -177.6 deg, mirrored) is **typed, an estimate**, see [`[replay]`](#replay-a-recorded-runs-frames-on-the-demo-stand) |
 | `nikon-ti2` | Nikon Ti2-E, Prime 95B on PVCAM | `nikon-ti2.cfg` | measured in session 0 (#126), with the owner's limits |
 | `nikon-tie` | Nikon Ti-E | `nikon-tie.cfg` | **assumed**: written from the adapter's fixed device list, never loaded on the stand |
 
@@ -454,9 +462,17 @@ with no microscope (`smc.testing.replay_stand`; design in
 labels, the first one in place; nothing else of a scan is replayed (the frames of
 `plate-walls`, `camera-calibration` and the cell-focus sweeps are not).
 
+A recording that is not a run document is a **survey**: a probe's folder of TIFFs and its
+`index.json` (a JSON list, one record per field: `file`, `target_um`, `xy_um`, `z_um`,
+`objective`, ...). It is a second kind of source, `[[replay.surveys]]`, beside `runs` or
+instead of them (`profiles/replay-zeiss-2026-12-10.toml`). Its frames carry no camera, so the
+profile types it, with a `measured` line that says where the numbers come from, and `smc
+doctor` says the camera is typed and not measured from the frames.
+
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `runs` | required | The run documents whose `scan` frames are replayed, as typed: a relative path follows this file, `~` expands. At least one, none empty. They are read where they lie and never copied; the paths are checked when the stand opens, not when the profile loads, so the profile loads (and is listed) on a machine that does not hold the recording. |
+| `runs` | `[]` | The run documents whose `scan` frames are replayed, as typed: a relative path follows this file, `~` expands. None empty; at least one run or one survey is required. They are read where they lie and never copied; the paths are checked when the stand opens, not when the profile loads, so the profile loads (and is listed) on a machine that does not hold the recording. |
+| `surveys` | `[]` | An array of tables, `[[replay.surveys]]`, one per survey; its keys are below. Read where it lies, like a run, and each frame's pixels when a snap asks for them. |
 | `match_um` | `1.0` | In (0, 100]. A position this close to a recorded frame's gets that frame as recorded. Farther, the frame is cut from the recorded ones in whole pixels, and refused where any pixel was not recorded. |
 | `z_origin_um` | omitted | The recording's stage Z that the demo's Z calls 0 (the demo's Z stops at ±300 µm), finite within ±1e6. Omitted: the median recorded Z, so the stand opens in focus. |
 | `z_tolerance_um` | `10.0` | In [0, 1000]. This close to a frame's recorded Z the frame is served sharp; beyond it, blurred by the synthetic sample's rule (labelled *assumed*). |
@@ -467,6 +483,24 @@ pixels), and with a number out of its bounds or a TOML boolean. The `[camera] pi
 of a recorded objective must be the recording's to 0.1 %; an absent entry is unknown. Two
 scans of one objective must share a frame shape and a camera matrix. `smc doctor -p
 replay-2026-12-01` says what the frames are and what they are not.
+
+Each `[[replay.surveys]]` table has these keys, and no other:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `index` | required | The probe's `index.json`, a file and not its folder, as typed: a relative path follows this file, `~` expands. Not blank. Checked when the stand opens: a missing file, a record without its file, a position or an objective, two objectives in one index, or a TIFF the index names and the folder lacks refuses the open, naming the index as typed. |
+| `well` | required | The well the grid lies over, as the replay's refusals name it (`b4` is read as `B4`). Not blank. |
+| `pixel_size_um` | required | In (0, 100], µm per pixel. A survey's frames carry no camera, so this is typed; it must be the `[camera]` entry of the survey's objective to 0.1 %. A TOML boolean or a number that is not finite is refused. |
+| `camera_rotation_deg` | `0.0` | In [−180, 180]: `camera-calibration`'s convention, `ps * R(rotation) * diag(-1 if mirrored else 1, -1)` (m3 §3.1), so that the calibration run on the replay reads these three numbers back. |
+| `mirrored` | `false` | A TOML boolean; a number is refused. |
+| `measured` | required | One line, not blank: where the three numbers come from. The doctor prints it. |
+
+A survey and a run that hold one objective must share a frame shape and a camera matrix,
+like two runs. A field on a recorded position gets the file's pixels as they are; a field
+between frames is a composite, with the seams of frames that were not blended (brightness
+steps and a misfit of up to about 25 pixels on the Zeiss's grid), and a field in a part
+that was not recorded is refused, naming the well and the objective. The camera numbers of
+`replay-zeiss-2026-12-10` are estimates: #863's calibration at the stand will replace them.
 
 ## `[suggest]`: what the stand suggests for a run
 

@@ -19,6 +19,7 @@ from smc.hardware.profile import (
     ReplaySurveySection,
     list_profiles,
 )
+from smc.plugins.slots.plate import holder_estimate
 
 HEAD = '[microscope]\nname = "t"\n'
 
@@ -442,6 +443,66 @@ def test_the_session_7_profile_carries_the_recorded_pixel_sizes_and_the_ti2_hold
     )
     assert profile.holder.measured.startswith(ti2.holder.measured)
     assert profile.holder.measured.endswith("(the recording's stand)")
+
+
+# -- profiles/replay-zeiss-2026-12-10.toml: Zeiss session 2's grid of B4 (#865) ------------
+
+REPLAY_ZEISS = REPO_ROOT / "profiles" / "replay-zeiss-2026-12-10.toml"
+
+
+def test_the_zeiss_replay_profile_names_the_session_2_grid_and_its_camera() -> None:
+    profile = Profile.load(REPLAY_ZEISS)
+
+    grid = (
+        REPO_ROOT / "local" / "surveys" / "zeiss-observer7" / "session2" / "well1"
+    ).resolve()
+    assert profile.replay_runs() == ()
+    assert profile.replay_surveys() == (grid / "index.json",)
+    assert profile.replay is not None
+    (survey,) = profile.replay.surveys
+    assert survey.well == "B4"
+    assert (survey.pixel_size_um, survey.camera_rotation_deg, survey.mirrored) == (
+        2.066,
+        -177.6,
+        True,
+    )
+    # Estimates, and the line that a doctor prints says so.
+    assert "estimates" in survey.measured
+    # The one camera of the objective: the [camera] entry is the survey's size, as it must be.
+    assert profile.camera.pixel_size_um == {"Fluar 5x/0.25 M27": 2.066}
+    assert profile.micromanager.config == ""
+    assert profile.sample is None
+    assert profile.safety.z_soft_limits_um == (-250.0, 250.0)
+
+
+def test_the_zeiss_replay_holder_puts_b4_on_the_well_the_wall_fit_found() -> None:
+    profile = Profile.load(REPLAY_ZEISS)
+    centre = profile.holder.plate_centre_xy_um
+    assert centre is not None
+
+    plan = holder_estimate("greiner-662892-24-well", centre, "not-turned")
+
+    positions = {p.name: (p.x, p.y) for p in plan.all_well_positions}
+    assert positions["B4"] == pytest.approx((-7080.0, 3336.0), abs=1.0)
+    # By construction: nothing of the Zeiss's holder is measured, so no side is claimed.
+    assert (profile.holder.back, profile.holder.right) == (None, None)
+    assert profile.holder.directions_measured == ""
+    assert "not measured" in profile.holder.measured
+
+
+def test_the_zeiss_replay_profile_is_listed_without_its_recording(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `local/surveys/` is private and not in git: the profile loads and is listed on a machine
+    # that does not hold it, and the stand's open names the index as typed.
+    monkeypatch.delenv("SMC_PROFILES", raising=False)
+    monkeypatch.chdir(REPO_ROOT)
+
+    profile = Profile.load("replay-zeiss-2026-12-10")
+
+    assert profile.source == REPLAY_ZEISS.resolve()
+    assert profile.microscope.name == "replay-zeiss-2026-12-10"
+    assert "replay-zeiss-2026-12-10" in [name for name, _ in list_profiles()]
 
 
 def test_nothing_outside_hardware_and_testing_learns_the_stand_is_a_replay() -> None:
