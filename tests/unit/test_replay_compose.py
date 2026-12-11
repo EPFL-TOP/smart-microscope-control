@@ -12,14 +12,22 @@ the wrong place shows.
 from __future__ import annotations
 
 import functools
+import math
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 import pytest
 
-from smc.plugins.geometry import Matrix2
-from smc.testing.replay_stand import ReplayFrame, ReplayGap, ReplayObjective, compose
+from smc.plugins.camera_calibration.algorithm import Shift, fit
+from smc.plugins.geometry import Matrix2, pixel_of_stage, stage_of_pixel
+from smc.testing.replay_stand import (
+    ReplayFrame,
+    ReplayGap,
+    ReplayObjective,
+    compose,
+    survey_matrix,
+)
 
 HEIGHT, WIDTH = 30, 40
 #: Pixels to stage µm, ``(dx, dy) = M @ (d_col, d_row)``: turned, mirrored in Y, not symmetric.
@@ -310,3 +318,133 @@ def test_a_diagonal_shift_with_fractions_on_both_axes_is_rounded_on_each(
         recording.compose(x_um, y_um)
 
     assert f"{missing} of {HEIGHT * WIDTH} pixels" in str(info.value)
+
+
+# -- a survey's camera is typed: survey_matrix, and a scene composed back where it was (#865) ----
+
+
+@pytest.mark.parametrize(
+    ("pixel_size_um", "rotation_deg", "mirrored"),
+    [
+        (2.066, -177.6, True),  # the Zeiss's survey (m1 §8)
+        (2.066, 2.4, False),  # the same turn, not mirrored
+        (3.7, 33.3, True),
+        (0.9, -41.0, False),
+    ],
+)
+def test_survey_matrix_is_read_back_by_camera_calibrations_fit(
+    pixel_size_um: float, rotation_deg: float, mirrored: bool
+) -> None:
+    # The shifts a +X and a +Y probe would show on a camera of this matrix: the content
+    # moves against the stage, by `pixel_of_stage`'s offset of the moved position.
+    shape = (30, 44)
+    matrix = survey_matrix(pixel_size_um, rotation_deg, mirrored)
+    step_um = 400.0
+
+    def shift(dx_um: float, dy_um: float) -> Shift:
+        here = pixel_of_stage(0.0, 0.0, 0.0, 0.0, matrix=matrix, image_shape_px=shape)
+        there = pixel_of_stage(
+            0.0, 0.0, dx_um, dy_um, matrix=matrix, image_shape_px=shape
+        )
+        return Shift(here[0] - there[0], here[1] - there[1], 1.0)
+
+    fitted = fit(
+        shift(step_um, 0.0), shift(0.0, step_um), step_um=step_um, image_shape_px=shape
+    )
+
+    assert fitted.trustworthy
+    assert fitted.pixel_size_um == pytest.approx(pixel_size_um, abs=1e-3)
+    assert fitted.rotation_deg == pytest.approx(rotation_deg, abs=1e-3)
+    assert fitted.mirrored is mirrored
+
+
+def scene(x_um: float, y_um: float) -> float:
+    """A smooth plate with one landmark that is neither symmetric nor round, in grey levels.
+
+    The background varies slowly (about 25 grey levels per µm at most), so that placing a
+    frame to the nearest whole pixel costs little; the landmark is a long blob with a
+    smaller one to its lower right, so that a mirror, a turn or a transposition of the
+    camera puts it somewhere else.
+    """
+    background = 20000.0 + 2500.0 * math.sin(x_um / 95.0 + 0.3) * math.cos(
+        y_um / 80.0 - 0.2
+    )
+    main = 3000.0 * math.exp(
+        -(((x_um - LANDMARK[0]) / 45.0) ** 2 + ((y_um - LANDMARK[1]) / 28.0) ** 2)
+    )
+    satellite = 2000.0 * math.exp(
+        -(
+            ((x_um - LANDMARK[0] - 50.0) / 22.0) ** 2
+            + ((y_um - LANDMARK[1] + 30.0) / 22.0) ** 2
+        )
+    )
+    return background + main + satellite
+
+
+#: Where the grid of the scene test is: B4 of a plate far from the stage origin, not (0, 0).
+GRID_CENTRE = (-7080.0, 3336.0)
+LANDMARK = (GRID_CENTRE[0] + 31.0, GRID_CENTRE[1] + 22.0)
+
+
+def render(matrix: Matrix2, x_um: float, y_um: float) -> npt.NDArray[np.uint16]:
+    """The scene as a camera of ``matrix`` at ``(x_um, y_um)`` images it, pixel by pixel, through ``stage_of_pixel``."""
+    height, width = 30, 44
+    frame = np.zeros((height, width), dtype=np.uint16)
+    for row in range(height):
+        for col in range(width):
+            x, y = stage_of_pixel(
+                x_um, y_um, col, row, matrix=matrix, image_shape_px=(height, width)
+            )
+            frame[row, col] = round(scene(x, y))
+    return frame
+
+
+def recorded_grid(typed: Matrix2, truth: Matrix2) -> ReplayObjective:
+    """16 frames, 60 µm apart, imaged by a camera of ``truth`` and replayed as a camera of ``typed``."""
+    frames = []
+    for i in range(4):
+        for j in range(4):
+            x_um = GRID_CENTRE[0] - 90.0 + 60.0 * i
+            y_um = GRID_CENTRE[1] - 90.0 + 60.0 * j
+            image = render(truth, x_um, y_um)
+            frames.append(
+                ReplayFrame(
+                    "s", "B4", x_um, y_um, None, functools.partial(np.copy, image)
+                )
+            )
+    return ReplayObjective("5x", 3.7, typed, (30, 44), ("B4",), tuple(frames))
+
+
+def test_a_mirrored_turned_survey_composes_the_scene_where_it_was() -> None:
+    truth = survey_matrix(3.7, 33.3, True)
+    # 23.3 µm right and 11.1 µm up of the frame at (1, 1): a shift of -6.91 columns and
+    # +0.95 rows of that frame, with a fraction of a pixel on both axes.
+    base = recorded_grid(truth, truth)
+    near = base.frames[5]
+    x_um, y_um = near.x_um + 23.3, near.y_um + 11.1
+
+    composed, nearest = compose(
+        base, x_um, y_um, match_um=1.0, read=lambda frame: frame.image()
+    )
+
+    wanted = render(truth, x_um, y_um)
+    off = np.abs(composed.astype(np.int64) - wanted.astype(np.int64))
+    assert nearest is near
+    # Whole-pixel placement and the nearest frame's own sampling: within 150 grey levels
+    # of the scene rendered there, on a scene that spans 17 500 to 25 500 (measured: 122).
+    assert off.max() < 150
+    # The landmark's brightest pixel is the same pixel, not a mirrored or turned one.
+    assert np.unravel_index(composed.argmax(), composed.shape) == np.unravel_index(
+        wanted.argmax(), wanted.shape
+    )
+
+    # The same frames served by a camera typed upright (what the profile would say with
+    # no angle and no mirror): the content lands elsewhere (measured: 2 420).
+    upright = recorded_grid(survey_matrix(3.7, 0.0, False), truth)
+    wrong, _ = compose(
+        upright, x_um, y_um, match_um=1.0, read=lambda frame: frame.image()
+    )
+    assert np.abs(wrong.astype(np.int64) - wanted.astype(np.int64)).max() > 400
+    assert np.unravel_index(wrong.argmax(), wrong.shape) != np.unravel_index(
+        wanted.argmax(), wanted.shape
+    )
