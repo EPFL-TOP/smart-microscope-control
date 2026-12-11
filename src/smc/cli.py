@@ -3226,14 +3226,15 @@ def tool_command(
     started; a port held by anything else is refused, with what to do. The stand stays
     closed until Connect on the page. Ctrl-C stops the tool, releases the stand, and exits 3.
     """
-    place = (
-        file
-        if file is not None
-        else launcher.stand_file_path(
-            environ=os.environ, platform=sys.platform, home=Path.home()
-        )
-    )
     with _Reported(ctx):
+        # Inside, so that a PC with no home folder is a reported failure and not a traceback.
+        place = (
+            file
+            if file is not None
+            else launcher.stand_file_path(
+                environ=os.environ, platform=sys.platform, home=Path.home()
+            )
+        )
         _run_tool(ctx, place, no_browser=no_browser)
 
 
