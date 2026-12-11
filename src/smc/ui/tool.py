@@ -12,6 +12,7 @@ Pure: it imports ``smc.recipes.shape``, ``smc.run.document`` and the activity's 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import PurePath, PureWindowsPath
 from typing import Final, Literal
 
 from smc.recipes.shape import Recipe, next_position, pending_ask
@@ -34,6 +35,8 @@ __all__ = [
     "STAND_STEP",
     "ToolScreen",
     "ToolState",
+    "folder_is_open",
+    "short_folder",
     "tool_state",
 ]
 
@@ -159,6 +162,34 @@ def tool_state(
         label,
         blocked,
     )
+
+
+def folder_is_open(recipe: Recipe, timeline: RecipeTimeline | None) -> bool:
+    """Whether the plate's folder can still be changed: the recipe's next step is one of the plate screen's (m5 §33 D3).
+
+    ``stand`` and ``plate-on`` are ``PLATE_STEPS``: a document that holds no stamp, one whose
+    stand step ended without being done, and one that holds only the plate's question are all
+    plates that have not begun. The question's answer is the recipe's next stamp and the next
+    step is then a later one, from which the folder is fixed: the recipe has begun to write in it,
+    and the run document names its files relative to it (FM-24).
+    """
+    position = next_position(recipe, timeline)
+    return position is not None and recipe.steps[position.step].key in PLATE_STEPS
+
+
+def short_folder(folder: PurePath, *, parts: int = 2) -> str:
+    """The folder as the ``focus`` and ``going`` screens say it: ``...`` and the last ``parts`` components (m5 §33 D3).
+
+    The tallest left column has one line to spare at 620 px, so the line must be one line: the
+    end of the path is what tells one plate from another. ``...`` is ASCII (a console that is not
+    UTF-8 draws it too), the separator is the folder's own flavour so that a Windows value is
+    tested on any platform, and a path with no more components than ``parts`` is given whole.
+    """
+    sep = "\\" if isinstance(folder, PureWindowsPath) else "/"
+    names = folder.parts[1:] if folder.anchor else folder.parts
+    if len(names) <= parts:
+        return str(folder)
+    return "..." + sep + sep.join(names[-parts:])
 
 
 def _no_stamp(timeline: RecipeTimeline | None) -> bool:
