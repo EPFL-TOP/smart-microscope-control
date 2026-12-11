@@ -14135,8 +14135,8 @@ FOLDER_TOO_SMALL: Final = (
     "registration's and the list's files. Free some space or choose another disk."
 )
 FOLDER_SPACE_UNKNOWN: Final = (
-    "The free space is checked against the scan when you press {button}: no camera "
-    "calibration is kept for {objective} yet."
+    "The free space is checked against the scan when you press {button}: no usable "
+    "camera calibration is kept for {objective} yet."
 )
 FOLDER_FIXED: Final = (
     "The recipe has begun: this plate's files are written to {folder}."
@@ -14159,8 +14159,8 @@ def folder_is_open(recipe: Recipe, timeline: RecipeTimeline | None) -> bool:
     """D3: the recipe's next step is `stand` or `plate-on`."""
 
 
-def short_folder(folder: Path, *, parts: int = 2) -> str:
-    """D3's `focus` and `going` form: the last ``parts`` components behind an ellipsis, the whole path when it is no longer."""
+def short_folder(folder: PurePath, *, parts: int = 2) -> str:
+    """D3's `focus` and `going` form: the last ``parts`` components behind ``...`` (ASCII), the whole path when it is no longer."""
 ```
 
 ```python
