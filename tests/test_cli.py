@@ -28,6 +28,7 @@ import tifffile
 from typer.testing import CliRunner, Result
 
 import smc.cli as cli
+from channel_stand import channel_stand
 from smc import __version__
 from smc.cli import app
 from smc.discovery import dll_probe
@@ -570,6 +571,7 @@ def test_doctor_on_the_demo_says_speed_and_tolerance_not_reported() -> None:
 
 
 DEMO_SAMPLE_TOML = Path(__file__).resolve().parents[1] / "profiles" / "demo-sample.toml"
+DEMO_ZEISS_TOML = Path(__file__).resolve().parents[1] / "profiles" / "demo-zeiss.toml"
 
 
 @pytest.mark.demo
@@ -1935,7 +1937,86 @@ def test_snap_writes_a_16_bit_tiff_with_its_metadata(tmp_path: Path) -> None:
     assert meta["profile"] == "demo"
     assert meta["camera"] == "Camera"
     assert meta["xy_um"] == [0.0, 0.0]
+    # No --channel: the key is there, null (m4 §13.5).
+    assert "channel" in meta
+    assert meta["channel"] is None
     assert "512x512 uint16, exposure 25 ms" in result.output
+    assert "channel" not in result.output
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
+def test_snap_channel_selects_the_channel_before_the_exposure_and_records_it_in_the_tiff(
+    tmp_path: Path,
+) -> None:
+    # ``demo-zeiss`` with a Channel group of the test's own: GFP also sets the
+    # camera's exposure to 50 ms (the stand's own presets set none), BF sets none.
+    stand = tmp_path / "stand"
+    stand.mkdir()
+    toml = channel_stand(stand, gfp_exposure_ms=50.0)
+    chosen, wins, other = (tmp_path / f"{n}.tif" for n in ("gfp", "wins", "bf"))
+
+    # A channel A and a channel B, each recorded as typed and each selected on
+    # the stand: only GFP's preset changes the exposure.
+    for name, out in (("GFP", chosen), ("BF", other)):
+        result = runner.invoke(
+            app, ["snap", "-p", str(toml), "--channel", name, "--out", str(out)]
+        )
+        assert result.exit_code == 0, result.output
+        assert f"channel {name}, exposure" in result.output
+    # The preset's exposure is set first, then --exposure-ms: the option wins.
+    given = ["--channel", "GFP", "--exposure-ms", "25", "--out", str(wins)]
+    result = runner.invoke(app, ["snap", "-p", str(toml), *given])
+    assert result.exit_code == 0, result.output
+
+    metadata = {}
+    for name, out in (("GFP", chosen), ("BF", other), ("wins", wins)):
+        with tifffile.TiffFile(out) as tif:
+            assert tif.asarray().shape == (1200, 1200)
+            metadata[name] = tif.shaped_metadata[0]
+    assert metadata["GFP"]["channel"] == "GFP"
+    assert metadata["GFP"]["exposure_ms"] == 50.0
+    assert metadata["BF"]["channel"] == "BF"
+    assert metadata["BF"]["exposure_ms"] != 50.0
+    assert metadata["wins"]["channel"] == "GFP"
+    assert metadata["wins"]["exposure_ms"] == 25.0
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
+def test_snap_channel_unknown_exits_2_and_lists_the_stands_channels(
+    tmp_path: Path,
+) -> None:
+    stand = tmp_path / "stand"
+    stand.mkdir()
+    toml = channel_stand(stand)
+    out = tmp_path / "frame.tif"
+
+    result = runner.invoke(
+        app, ["snap", "-p", str(toml), "--channel", "DAPI", "--out", str(out)]
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "'DAPI' is not a channel of this stand" in result.output
+    assert "'BF', 'GFP'" in result.output
+    assert not out.exists()
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
+def test_snap_channel_on_a_stand_without_channels_is_refused_like_a_missing_capability(
+    tmp_path: Path,
+) -> None:
+    out = tmp_path / "frame.tif"
+
+    # demo-zeiss has no Channel group (the timelapse contract is written for that).
+    result = runner.invoke(
+        app, ["snap", "-p", str(DEMO_ZEISS_TOML), "--channel", "BF", "--out", str(out)]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "channels" in result.output.lower()
+    assert not out.exists()
 
 
 @pytest.mark.demo

@@ -642,11 +642,23 @@ def fake_stand_config(profile_cfg: Path, out_dir: Path) -> Path:
     PVCAM camera, so it needs no Micro-Manager adapter and runs on every CI
     job (m4 §9.1). The profile's ``.cfg`` is ASCII (m4 §10); the copy is
     written as UTF-8.
+
+    The ``#py ConfigGroup,`` lines (the stand's ``Channel`` presets, m4 §13.4)
+    are dropped as the camera is: their labels are the stand's own, read at
+    session 2, and ``FakeMTB`` has its own. Kept, ``zeiss-fake`` would gain a
+    ``Channels`` capability whose presets name labels it lacks, and three
+    ``Channels`` contracts and the facade's teardown contract fail on it. The
+    presets are checked as text (``tests/unit/test_zeiss_profile.py``), and
+    the lit-frame sequence runs on ``demo-zeiss`` with presets built from
+    ``FakeMTB``'s labels.
     """
     kept = [
         line
         for line in profile_cfg.read_text(encoding="utf-8").splitlines()
-        if line.lstrip(" \t").startswith("#py ")
+        if (
+            line.lstrip(" \t").startswith("#py ")
+            and not line.lstrip(" \t").startswith("#py ConfigGroup,")
+        )
         or line.strip().startswith("Property,Core,Initialize,")
     ]
     out = out_dir / f"{profile_cfg.stem}-fake.cfg"

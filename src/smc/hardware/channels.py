@@ -27,7 +27,7 @@ Hardware behaviour encoded here (measured on the demo, 2026-10-19, m2 §8.1):
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from smc.hardware.errors import HardwareError
 
@@ -41,6 +41,7 @@ __all__ = [
     "choose_group",
     "forbidden_settings",
     "named_for_channels",
+    "python_shutter_setting",
     "replace_preset",
     "setting_matches",
 ]
@@ -154,6 +155,24 @@ def forbidden_settings(
                 f"{setting}: {device!r} is a {kind} device (use {_CAPABILITY_OF[kind]})"
             )
     return reasons
+
+
+def python_shutter_setting(
+    settings: Iterable[tuple[str, str, str]], is_python: Callable[[str], bool]
+) -> str | None:
+    """The label a preset's ``Core,Shutter`` names, when that device is a Python one; else ``None``.
+
+    ``UniMMCore.setConfig`` raises on such a preset (``Cannot set Core property
+    Shutter to invalid value "Colibri"``) and, having applied the C++ part
+    first, leaves the Python devices' part unapplied too (m4 §13.1 fact 2). So
+    the backend applies a preset that names one setting by setting; this is
+    what tells it to. ``is_python`` is the core's ``isPyDevice``, passed in so
+    that this module reads no Micro-Manager code (ADR-0004).
+    """
+    for device, prop, value in settings:
+        if device == _CORE and prop == "Shutter" and value and is_python(value):
+            return value
+    return None
 
 
 def check_value(device: str, prop: str, value: str) -> None:

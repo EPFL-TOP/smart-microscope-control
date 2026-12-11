@@ -44,6 +44,47 @@ turret_requires_confirm = true
 stop_refused_by = ["xy_stage", "focus"]
 max_segment_um = 5000.0  # chosen as m2 §11.12 D1: equal to max_jog_um; not measured
 max_z_segment_um = 100.0 # chosen as m2 §11.12 D1: equal to max_z_jog_um; not measured
-# z_soft_limits_um, xy_soft_limits_um and z_away_from_sample: measured at #27,
-# before any move beyond the jog limit. max_engage_excursion_um too: how far
-# one DF2 stabilize moves Z is not measured, so no bound is set (m4 §12).
+# Z increasing moves the objective up, toward the plate: seen by the owner at the stand, Zeiss
+# session 2 (2026-12-10, #966) step 2c, against a knob turn of +3.84 mm. So a falling Z moves
+# the objective away from the sample.
+z_away_from_sample = "decreasing"
+# What follows is UNSET on purpose: unknown, not assumed (m4 §13.6). A soft limit that is
+# guessed either protects nothing or refuses valid moves.
+# z_soft_limits_um: not before #968. After the day's first turn smc's Z read 6284.31 µm above
+#   the stand's display and kept that offset, so a limit written in today's numbers could be
+#   6.3 mm wrong after the next power-on.
+# xy_soft_limits_um: the stage's travel was not measured (MTB's axis range, +-350000 µm, is
+#   no limit).
+# max_engage_excursion_um: three stabilizes moved Z 0.0, 3.0 and 2.4 µm for 2 µm steps
+#   (#970): too few, and not understood. How far one DF2 stabilize moves Z is not measured,
+#   so no bound is set (m4 §12). Unlocked by #970's measurements.
+# turret_turn_z_um and turn_z_step_um: one turn each way read +-14.99 µm between the 5x and
+#   the 10x, and nothing was learnt about the clearance under the 10x or the 40x with a plate
+#   on. Unlocked by a measured turn at each objective, and #968 for the frame.
+
+[camera]
+# Pixel sizes, for binning 1 and a magnification factor of 1.0. An objective with no entry
+# has an UNKNOWN size, never a guessed one: the 10x and the 40x are not measured (the 5x's
+# nominal ratio would have been 6 % off), so they get no entry until #863's calibration
+# measures them.
+
+[camera.pixel_size_um]
+# ESTIMATED, not measured (Zeiss session 2, 2026-12-10, #966, step 4a): template matching on
+# crops of one larva in one pair of fields 500 µm apart. smc's own camera_calibration refused
+# that pair (peak_ratio 1.11, #863), so the value is an estimate from one pair, and it is
+# used like a measured one (mosaics, µm to px). 11 µm / 2.066 = 5.32x overall; the field is
+# 2479 µm. A kept calibration (#863) replaces it.
+"Fluar 5x/0.25 M27" = 2.066
+
+# [holder], [condenser], [focus_plane] and [kept] are UNSET: nothing was measured. The plate
+# on the stage was a Greiner SensoPlate 662892 (greiner-662892-24-well), but its centre, the
+# sides of the stand and its walls were not recorded (the walls, step 4b, were dropped), and
+# no condenser or focus-plane position was measured. Unlocked by the next visit's report.
+
+[recipe]
+# The objectives the recipe from the plate to the NIS list turns to (m5 section 28), by the
+# labels `smc objective list` reads (Zeiss session 2).
+# map_objective: the lowest magnification, where embryos are found (#848).
+map_objective = "Fluar 5x/0.25 M27"
+# scan_objective: the time-lapse's objective, the one a clicked embryo is centred under (#848).
+scan_objective = "Fluar 10x/0.50 M27"

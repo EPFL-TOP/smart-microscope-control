@@ -182,6 +182,14 @@ class FakeCore:
       switch-on from off (run 1: locked read True, then Z jumped).
     * ``config_groups``: group -> preset -> its settings, which the
       config-group calls read and write; a test may fill it directly.
+    * ``python_devices``: labels that read as Python devices
+      (``isPyDevice``), as the Zeiss stand's Colibri and TL shutter do on a
+      ``UniMMCore`` (m4 §13.1). Empty, which is the default, the fake reads
+      no device as a Python one and behaves as it always did. ``setConfig``
+      applies a preset's settings of the other devices first, as
+      ``UniMMCore`` does; a ``Core,Shutter`` that names one of them is
+      refused as it refuses it (fact 2), after the call is logged, and the
+      settings of the Python devices are then never applied.
 
     Knobs a test sets through a method, because it validates the label:
 
@@ -244,6 +252,7 @@ class FakeCore:
         #: Locked reads since the last switch-on from off.
         self._locked_reads = 0
         self.config_groups: dict[str, dict[str, Settings]] = {}
+        self.python_devices: set[str] = set()
         self._channel_group = ""
         #: Labels of the devices that hold whole units (``hold_whole_units``).
         self._whole_units: set[str] = set()
@@ -1077,6 +1086,10 @@ class FakeCore:
         self._typed(label, DeviceType.Shutter)
         self._open[label] = bool(open_)
 
+    def isPyDevice(self, label: str) -> bool:
+        """Whether ``label`` is in ``python_devices``; ``UniMMCore`` only has this call (m4 §13.1 fact 3)."""
+        return label in self.python_devices
+
     def getAutoShutter(self) -> bool:
         return self._auto_shutter
 
@@ -1323,8 +1336,18 @@ class FakeCore:
             raise ValueError(
                 f'Preset "{name}" of configuration group "{group}" does not exist'
             )
-        for device, prop, value in list(settings):
+        # UniMMCore applies the C++ part of a preset first and the Python
+        # devices' part after it (m4 §13.1 fact 2); with no Python device
+        # that is the preset's own order.
+        cpp = [s for s in settings if s[0] not in self.python_devices]
+        python = [s for s in settings if s[0] in self.python_devices]
+        for device, prop, value in [*cpp, *python]:
             if device == _CORE_LABEL:
+                if prop == "Shutter" and value in self.python_devices:
+                    # The refusal also keeps the Python part from being applied.
+                    raise ValueError(
+                        f'Cannot set Core property Shutter to invalid value "{value}"'
+                    )
                 self._set_core_property(prop, value)
             else:
                 self._set_property(device, prop, value)

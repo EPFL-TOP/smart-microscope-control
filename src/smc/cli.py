@@ -63,6 +63,7 @@ from smc.hardware.backends.mm import as_hardware_errors
 from smc.hardware.capabilities import (
     Autofocus,
     Camera,
+    Channels,
     Condenser,
     LightSource,
     ObjectiveOffset,
@@ -2311,6 +2312,26 @@ def _check_exposure(value_ms: float | None) -> float | None:
     return value_ms
 
 
+def _select_channel(microscope: Microscope, name: str) -> None:
+    """Select channel ``name`` of the open stand, or refuse it as a usage error.
+
+    A name can be checked only against the stand's own presets (m4 §13.5), so
+    this runs once the stand is open, and nothing has been sent when it
+    refuses. A stand with no ``Channels`` is refused as any capability it
+    lacks is. A channel that the stand then reads otherwise is the layer's own
+    WARNING, from ``select``.
+    """
+    channels = microscope.require(Channels)
+    known = channels.names()
+    if name not in known:
+        listed = ", ".join(repr(known_name) for known_name in known) or "none"
+        raise typer.BadParameter(
+            f"{name!r} is not a channel of this stand; its channels are: {listed}",
+            param_hint="--channel",
+        )
+    channels.select(name)
+
+
 @app.command()
 def snap(
     ctx: typer.Context,
@@ -2332,13 +2353,27 @@ def snap(
             "60000). Default: the camera's current exposure.",
         ),
     ] = None,
+    channel: Annotated[
+        str | None,
+        typer.Option(
+            "--channel",
+            help="A channel of the stand (its Channel preset: the light, the "
+            "cube, the camera's port) to select before the exposure. It is "
+            "checked once the stand is open; the usage error lists the stand's "
+            "channels. A channel does not outlive the command.",
+        ),
+    ] = None,
     profile: ProfileOption = DEMO_NAME,
 ) -> None:
     """Snap one frame and write it as a TIFF, with its exposure in ms.
 
     The frame keeps the camera's own dtype (uint8 or uint16) and is never
-    rescaled. The TIFF's metadata holds the profile, the camera, the
-    exposure, the pixel size in µm (0.0 when unknown) and the stage position.
+    rescaled. The TIFF's metadata holds the profile, the camera, the channel
+    (null without --channel), the exposure, the pixel size in µm (0.0 when
+    unknown) and the stage position. With --channel the channel is selected
+    first, so a preset's exposure is set before --exposure-ms, which wins.
+    On a stand whose shutter is a Python device (the Zeiss's), the snap opens
+    and closes it for the exposure: that is how a frame is lit.
     """
     write_error: OSError | None = None
     with _Reported(ctx):
@@ -2346,6 +2381,8 @@ def snap(
 
         with Microscope.open(profile) as microscope:
             camera = microscope.require(Camera)
+            if channel is not None:
+                _select_channel(microscope, channel)
             if exposure_ms is not None:
                 camera.set_exposure_ms(exposure_ms)
             frame_exposure_ms = camera.exposure_ms()
@@ -2364,6 +2401,7 @@ def snap(
                 "smc_version": __version__,
                 "profile": microscope.profile.microscope.name,
                 "camera": microscope.roles.get(Role.camera),
+                "channel": channel,
                 "exposure_ms": float(frame_exposure_ms),
                 # 0.0 is the camera saying "unknown"; it is written as such.
                 "pixel_size_um": state.pixel_size_um,
@@ -2375,7 +2413,9 @@ def snap(
             # Everything printed later is computed here: nobody measured
             # whether the frame's buffer survives the devices being unloaded.
             summary = (
-                f"{height}x{width} {frame.dtype}, exposure {frame_exposure_ms:g} ms, "
+                f"{height}x{width} {frame.dtype}, "
+                + ("" if channel is None else f"channel {channel}, ")
+                + f"exposure {frame_exposure_ms:g} ms, "
                 f"min {int(frame.min())}, max {int(frame.max())}"
             )
             try:
