@@ -590,6 +590,7 @@ class ToolView:
         self.folder_input = pn.widgets.TextInput(
             label=FOLDER_LABEL,
             value=str(page.plate_folder),
+            value_input=str(page.plate_folder),
             sizing_mode="stretch_width",
             css_classes=[FOLDER_INPUT_NAME],
         )
@@ -1852,7 +1853,11 @@ class ToolView:
             shown = str(folder)
             if shown != self._folder_drawn:
                 self._folder_drawn = shown
+                # Both: Panel 1.9 (what Python 3.10 and 3.11 resolve) does not carry a ``value``
+                # set by the server into ``value_input``, which the button and a press read; 1.10
+                # and later do (FM-341).
                 self.folder_input.value = shown
+                self.folder_input.value_input = shown
             self._draw_folder_button()
         if state.screen in ("focus", "going"):
             text = FILES_LINE.format(folder=short_folder(folder))
