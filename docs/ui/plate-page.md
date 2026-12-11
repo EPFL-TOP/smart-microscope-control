@@ -1420,6 +1420,12 @@ outline; the cells' **density** colours the wells (grey where unknown, a well wi
 frame is unknown, not zero), for the label chosen under *Density of*. The **route** is
 a red line with its stops.
 
+**The marks.** The objects marked on the operator's tool (*The marks* of
+[the tool's page](tool.md#the-marks), a recipe that asks for marks) are **dark blue dots ringed
+in white**, every well's at once, at their stage positions: the map's flips turn them with the
+wells. They are the run document's `marks`, so the bench draws the ones any tab placed, at its
+next tick. The bench places, removes and drives to none: that is the tool's marks screen.
+
 **The cross.** The stage is a black cross, with the well it is over written beside it, on a
 white ground, and **on the side away from the frame's nearer edge** (left of the cross beside the
 right edge, below it beside the top), so that `over A12` is not cut:
