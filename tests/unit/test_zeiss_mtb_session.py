@@ -9,6 +9,7 @@ import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1410,16 +1411,39 @@ class _RecordingEvent(threading.Event):
         return super().wait(timeout)
 
 
+class _ClockedEvent(_RecordingEvent):
+    """An unset ``Event`` whose ``wait`` advances a fake clock instead of sleeping.
+
+    The count of slices then follows from the arithmetic alone: a real
+    ``wait(0.05)`` on a loaded CI runner sleeps twice as long, and fewer slices
+    fit in the bound (macOS py3.13 on #980 counted 3 where 6 were due).
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.now_s = 0.0
+
+    def monotonic(self) -> float:
+        return self.now_s
+
+    def wait(self, timeout: float | None = None) -> bool:
+        assert timeout is not None, "an unbounded wait cannot be interrupted"
+        self.timeouts.append(timeout)
+        self.now_s += timeout
+        return False
+
+
 def test_the_wait_for_the_logout_is_made_of_short_slices_so_that_ctrl_c_is_heard_on_windows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # FM-83: one long Event.wait is not interrupted by a Ctrl-C on Windows.
     assert 0 < session._WAIT_SLICE_S <= 1.0
-    monkeypatch.setattr(session, "_WAIT_SLICE_S", 0.05)
-    done = _RecordingEvent()
-    assert session._wait_for_logout(done, 0.3) is False
-    assert len(done.timeouts) >= 4
-    assert all(t is not None and t <= 0.05 + 1e-9 for t in done.timeouts)
+    # Binary-exact durations: 0.875 s is three slices of 0.25 s and one of 0.125 s.
+    monkeypatch.setattr(session, "_WAIT_SLICE_S", 0.25)
+    done = _ClockedEvent()
+    monkeypatch.setattr(session, "time", SimpleNamespace(monotonic=done.monotonic))
+    assert session._wait_for_logout(done, 0.875) is False
+    assert done.timeouts == [0.25, 0.25, 0.25, 0.125]
 
 
 def test_the_wait_for_the_logout_ends_when_the_logout_does() -> None:
