@@ -40,7 +40,8 @@
   a button set it on the bench and on the tool's focus screen, the turn's confirmation names the position that
   follows) fixed by #745's plan (§31, 2026-12-10); the tool started by a double-click on the stand's PC (the stand
   file, `smc tool`, one `.bat` that a desktop shortcut points to, the page's identity route) fixed by #949's plan
-  (§32, 2026-12-10).
+  (§32, 2026-12-10); where a plate is written, chosen from the tool (a row on the plate screen, one check before
+  anything moves, the paths shown and the list's copyable) fixed by #950's plan (§33, 2026-12-11).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 to M3, this document is the contract between issues.
   Names, module paths and signatures below are fixed; an executor who needs to
@@ -13838,3 +13839,459 @@ default opens the page; a click in the window and then STOP on the page while th
 Terminal and the console host differ); Ctrl+C in the window while a run goes, and the stand free afterwards for
 NIS-Elements or ZEN; closing the window with its X while the stand is connected (what is left held, and for how long);
 the `.bat` on a path with a space; the service and the launcher on one PC, in both orders.
+
+## 33. Where a plate is written, chosen from the tool (#950)
+
+Fixed by #950's plan (design session, 2026-12-11). The owner asked on 2026-12-09 (translated): "...and also to be
+able to choose the output folder of the scan, of the NIS list, etc." Today the installer's choice decides it:
+the service is given one run document (`--run-doc`, or `<runs>\run.json` for `smc tool`, §32), *Start a new plate*
+(§30 D10) makes `plate-<date>-<n>` beside it, and everything the recipe writes goes under the run document's
+folder. The operator never sees that folder before the done screen, and cannot change it. This section adds **one
+row on the plate screen** (the folder in use, a typed path, one button), **one pure check** that refuses a folder
+before anything moves, and **the paths shown** on every screen and, copyable, for the list on the done screen. It
+changes no plugin, no recipe step and no stand setting. **Merging this section decides it.**
+
+### 33.1 What is known (2026-12-11, planning #950)
+
+On `main` `67948e8`, in the worktree's `.venv` (Python 3.13.0, Panel 1.11.2, Bokeh 3.10.2) on macOS, with
+throwaway scripts outside the repository. **Nothing of Windows was measured** (no Windows here): what only a PC
+shows is under *Not verified*.
+
+- **A plate writes under one folder.** The only plugin with an output parameter is `nis-export` (`out`, a file
+  that must end in `.xml`, in a folder that exists, never created); every other tool writes under `ctx.run_dir`,
+  the folder of the run document, and the run document names its files relative to that folder (FM-24). Measured
+  on the demo-sample walk of version 7 to the list (`tests/test_recipe_ten_x_end_demo.py`, its first test, 12 s):
+  107 files, **54 221 258 bytes** under one folder: `scan/` 39.3 MB (72 frames of 512 x 512 x 2 bytes and two
+  mosaic PNGs of 0.76 MB), `plate-walls/` 6.3 MB, `plate-check/` 4.2 MB, `objective-shift/` 4.2 MB, the run
+  document and its focus map 0.22 MB, `cells/`, `calibrations/` and `nis-export/` (the list) a few KB. The longest
+  relative path is 45 characters (`objective-shift/<12 hex>/target/B3_-X.tif`), 63 with the temporary name that
+  `write_atomically` writes first (`temporary_path`, 18 characters longer).
+- **What switches a plate's folder.** `StandSession.new_run(run_doc)` (#909) refuses while an activity goes
+  (before it looks at any file, FM-238), when the document exists, and when its folder holds anything, and makes the
+  folder **one level deep**. `PlatePage.new_plate` names the document (`next_run_doc`), switches, and reads its own
+  state again with `_read_document(keep_plate=True)`, which **empties the wells tapped** (`page.selection == ()`
+  after it, pinned by `test_new_plate_starts_a_fresh_document_and_keeps_the_stand_the_plate_and_the_orientation`).
+  A folder chosen before the recipe's first answer therefore needs the wells kept, which *Start a new plate* does
+  not. `next_run_doc` takes `<runs>` from the folder of the current document, or its parent when that is a
+  `plate-<date>-<n>` folder: for a folder named otherwise, the next plate would nest **inside** it.
+- **Where a plate's question is posted.** The plate screen is the recipe's next step being `stand` or `plate-on`
+  (`smc.ui.tool.PLATE_STEPS`); the question is posted by *Connect the stand*, *Begin* or *Start a new plate*, so a
+  document that holds only that question is a plate that has not begun. The plate-on question's answer is the
+  recipe's next stamp, and from it the next step is `map-objective`.
+- **The scan's own disk check** (`_check_disk`: `bytes_needed(n_fields, shape, itemsize)`, 1.1 x the frames'
+  pixels, against `shutil.disk_usage(run_dir).free`) runs at the start of the scan, after the registration's turns
+  and walls, minutes into the recipe: it is the authority and stays. The recipe's map passes `wells` and
+  `objective` to `scan-plan` only, so the grid is the plugin's (`coverage` 1.0, `overlap` 0.1) unless the profile's
+  `[suggest.scan-plan]` lowers it (`demo-sample`: 0.4, 6 x 6 = 36 fields a well; the Ti2-E's profile has none).
+  `grid_size(fov_um, well_size_um, coverage=, overlap=)` is pure and ignores the clip to the circle, so it is an
+  **upper bound** on a round well's fields.
+- **What the estimate can be made from without the stand.** The stand's kept camera calibration
+  (`read_kept("camera-calibration", profile=, objective=)`, §28.12) holds `image_shape_px` and `pixel_size_um`
+  and is read from a file; it holds no bit depth. `useq.WellPlate.from_str(name).well_size` is the well in mm
+  (96-well 6.4 x 6.4, 24-well 15.6 x 15.6, 384-well 3.4 x 3.4). Worked with `grid_size`, 2 bytes a pixel, one byte
+  a pixel for the mosaic PNG, 4 000 bytes of JSON a field and 40 more frames for the registration, the plate check,
+  the shift and the calibrations, times 1.1: the demo's two wells at `coverage` 0.4 give **85.7 MB** against the
+  54.2 MB written (1.58 times); at the default 1.0, 364 MB; four wells of a 96-well plate at the Ti2-E's 10x
+  (1.12447 µm per pixel, an **assumed** 1200 x 1200 frame: the camera's frame is not in the profile) give 6 x 6
+  fields a well and **0.81 GB**; one well of a 24-well plate, 13 x 13 fields, 0.93 GB. A plate is below a gigabyte:
+  the check matters on a disk that is nearly full, and its numbers need not be tight.
+- **The server listens on `localhost` only** (`serve`, `address="localhost"`): a path typed in the page names the
+  disk of the PC the page is served from, and whoever types it is at that PC. A service **does not see mapped
+  drive letters** and writes as its own account (`docs/ui/service.md`).
+- **The file system** (probe, macOS, Python 3.13.0): `shutil.disk_usage` of a folder that does not exist raises
+  `FileNotFoundError`, so the nearest ancestor that exists is asked (FM-260); `Path.mkdir()` with no `parents`
+  whose parent is missing raises `FileNotFoundError`, under a file `NotADirectoryError`;
+  `tempfile.TemporaryFile(dir=)` leaves nothing behind and raises `PermissionError` in a read-only folder, where
+  `os.access(W_OK)` also says `False`; `os.path.samefile` equates a folder with its `.` spelling; the volume folds
+  case. On Windows `os.access` does not read an ACL, so the write is the only check that does.
+- **Panel 1.11.2**: a `TextInput` has `disabled` and no `readonly`; `Button.js_on_click(args={"path": text_input},
+  code=...)` ran in headless Chromium (Playwright 1.64) on `localhost` and put `text_input.value` on the clipboard
+  (`navigator.clipboard.readText()` returned the path, `isSecureContext` true). The `document.execCommand("copy")`
+  fallback, for a page served on an address that is not secure, was written and not run.
+- **The tool shows no folder today**: its done screen links the list through `/run-files/`, which serves a copy to
+  the browser's download folder, not a path NIS-Elements can open; the bench shows `Run document <path>`.
+
+### 33.2 Decisions
+
+- **D1. One folder for a plate: the run document's folder, with every file of the plate under it.** The tool offers
+  no separate folder for the scan's frames, the mosaics or the list. The run document names every file relative to
+  its folder, so a plate is copied to the lab's share whole and read there (FM-24); the scan's checkpoint, a
+  resume, `/run-files/` and the kept calibrations' copies all read from it; and no tool but `nis-export` has an
+  output parameter. `nis-export`'s `out` stays an expert's parameter on the bench, which the tool never sends. The
+  owner's "the scan, the NIS list, etc." is this one folder.
+- **D2. A typed path, and no list of roots.** (1) The default is already the installation's (D4): a list adds a
+  setting to keep on each PC. (2) The check (D6) refuses what a list would prevent: a drive that is not there, a
+  folder that cannot be written, a path too long, a full disk. (3) A data disk is a fact of the PC, not of the
+  stand: the profile is the repository's, so the place for roots, if the lab asks, is the stand file (§32 D3,
+  `roots = [...]`, shortcuts that fill the same field: no change of this section's interface). (4) A browser cannot
+  open a folder dialog on the server's disk. (5) The path is no security boundary: the page listens on `localhost`
+  and the typist is at the PC.
+- **D3. Where, and until when.** The plate screen's first row, above the plate's list: the text *Folder for this
+  plate's files, on this PC*, a text input holding the folder in use and the button *Use this folder*, enabled
+  only when the text is not the folder in use; under it one line, red when a press was refused. The row is
+  **editable while the recipe has not been answered**: `folder_is_open(recipe, timeline)` is true when
+  `next_position` names the step `stand` or `plate-on` (the plate screen's own rule, `PLATE_STEPS`), which a
+  document with no stamp does too, and false when a later step is next or the recipe is done. From the plate's
+  answer on the folder is fixed and shown on every screen: on the plate screen the row itself (the full path, while
+  open); on `focus` and `going` the line `Files: ...\plate-2026-12-11-2`, **short** (the last two components),
+  because the tallest left column has one line to spare at 620 px (§30.8 D14, §31.1) and two would cost the maps;
+  on `ended` and `done` the full path, wrapped. *Start a new plate* is unchanged (§30 D10): one press, the dated
+  folder made at once, the plate screen where the row names it and can change it. The choice is not at that press:
+  the first plate has none, and one place is one control.
+- **D4. The default is the folder the page holds.** For the first plate of a process, the folder of the run
+  document the service was given (`--run-doc`, or `smc tool`'s `<runs>`, §32 D3); for the next plates,
+  `next_run_doc` in the **plates folder**: the parent of the last folder the operator used
+  (`StandSession.plates_folder`, set by *Use this folder*, kept for the process), else today's rule from the current
+  document. The operator who changes nothing gets what they get today, and the PC's installation (NSSM's
+  `--run-doc`, the stand file's `runs`) stays the one place a PC says where plates go: **no new setting**.
+- **D5. What *Use this folder* does**, in this order: `PlatePage.choose_plate_folder(text)` asks the session
+  whether an activity goes (refused first, nothing looked at, FM-238) and whether the folder is still open (else
+  `FOLDER_FIXED`, FM-169); runs the check (D6); treats a folder that is the one in use (`os.path.samefile` when
+  both exist, else the normalised absolute text) as `FOLDER_SAME`, which changes nothing; switches with
+  **`StandSession.new_run(<folder>/run.json)`**, the one switch of #909 with its refusals and its clearing, made one
+  level deep; reads the page's state again (`_read_document(keep_plate=True)`) and **keeps the wells tapped** (they
+  were chosen for this plate, unlike *Start a new plate*'s); sets the plates folder to the parent of the folder;
+  and the view posts the plate's question on the new document for a held stand with nothing going
+  (`_post_the_question`, as *Start a new plate*; a closed stand posts it with *Connect the stand*). The folder left
+  is left as it is: **the tool deletes nothing**, and a folder that *Start a new plate* made, or that holds only the
+  plate's question, stays. `new_run` is the only call that changes the session's document, so that whatever #920
+  decides (a pointer to the plate in hand) is written in one place.
+- **D6. The check, in this order, each refusal one sentence in the operator's words** (`check_plate_folder`, pure
+  but for the file system calls named; nothing is made, and the only file it writes is the probe, gone at close):
+  1. the text is not empty, and is cut of its spaces and **one pair of quotes** (Explorer's *Copy as path* puts
+     them around a path); `~` is expanded; it is **absolute** (FM-78: a relative path is another folder for each
+     process);
+  2. no part of it, taken before its first dot and in upper case, is a name Windows keeps for a device
+     (`RESERVED_NAMES`, FM-24), on every platform, so that the answer is the same everywhere;
+  3. **Windows only** (`max_path` is `None` elsewhere): `len(str(folder)) + 1 + RECIPE_LONGEST_PATH_CHARS` reaches
+     `MAX_PATH` (#352's rule, #922's check: the longest path a write makes, with its temporary name, measured as
+     written and not resolved);
+  4. the folder exists as a folder, or it does not exist and **its parent does** (one level is made, never a tree:
+     a typo is refused and not made twice), else `FOLDER_NO_PARENT`, which names the service's blindness to mapped
+     letters when the path's drive is not there; a file in its place is `FOLDER_IS_A_FILE`;
+  5. it **holds nothing**: any entry is refused (`FOLDER_HOLDS_FILES`), and a `run.json` is named another plate's
+     (`FOLDER_HOLDS_A_RUN`), each with a suggestion the operator can type, the dated folder inside it
+     (`next_run_doc` of `<folder>/run.json`: a lab's `D:\Data` that holds plates is answered by
+     `D:\Data\plate-2026-12-11-1`);
+  6. **it is writable**: a `tempfile.TemporaryFile(dir=<folder, or its parent when it does not exist>)`, since
+     `os.access` does not read an ACL (`FOLDER_NOT_WRITABLE`, with the system's reason, `strerror`, FM-288);
+  7. **free space**: `shutil.disk_usage` of the nearest ancestor that exists (FM-260) against the estimate (D7);
+     when no estimate can be made the check passes with the note `FOLDER_SPACE_UNKNOWN`, and D8 makes it.
+
+  Every `OSError` of these calls is a sentence with the folder and the system's reason, never a traceback; the
+  sentences are built in the handler and raised after it (FM-98). The calls run on the server's loop, only when
+  nothing goes (FM-238); a share that does not answer holds the page for the system's timeout, as `new_run`'s
+  `mkdir` does today.
+- **D7. The estimate is an upper bound, and says so.** `estimate_bytes(plate, wells, basis)` is
+  `1.1 x (fields x (h x w x 2 + h x w + 4000) + 40 x h x w x 2)`, with `fields = rows x columns x wells` from
+  `grid_size` at coverage 1.0 and overlap 0.1 (the plugin's defaults; a profile's smaller coverage and the clip to
+  the circle only need less), **two bytes a pixel assumed** (the kept calibration holds no bit depth), one byte a
+  pixel of mosaic PNG at worst, 4 000 bytes of JSON a field (the demo's run document and focus map weigh 3 000 a
+  field), **40 frames** for the registration's walls, the plate check, the shift and the calibration probes (the
+  demo wrote 28), and the scan's own 1.1. The basis is the kept calibration of the **map objective**: its pixel size
+  and `image_shape_px`. The wells are the ones tapped, else **one well**, an under-estimate that D8 corrects. The
+  refusal says what it counted (`FOLDER_TOO_SMALL`), and the number is never presented as the scan's own.
+- **D8. The answer checks again.** *The plate is on: go on* re-runs steps 4, 6 and 7 of D6 on the folder in use with
+  the wells now chosen, before the recipe's *Run* and so before the answer is stamped: the folder may have dropped
+  (a share), filled or become read-only since it was chosen, and the wells are known only now. A refusal is the
+  warning line, nothing is written and nothing moves. `_check_disk` of the scan stays the authority at its start.
+- **D9. The list's path.** The done screen draws, under the line of notes and above the link, `Written to <folder>`
+  and, when the list is a file of the run folder or an `out` the expert typed, **the list's full path** in a
+  disabled text input with the button *Copy* (`js_on_click`, `navigator.clipboard.writeText` with the
+  `execCommand` fallback). The path is the folder joined with the record's `file` (relative, as recorded) or the
+  absolute `out`; the link to the list stays what it is (a copy to the browser). NIS-Elements's file dialog takes the
+  pasted path. A dry run writes no list and shows no path of it.
+- **D10. No second copy of the list**, to the folder NIS-Elements opens by default. (1) Where that folder is has not
+  been seen, and it can differ from one PC's account to the next; (2) a second copy is a second file that the next
+  run of `nis-export` (a new file each time, m3 §14) leaves stale, and a write that fails after the list was made
+  needs a place in a step that is `done`; (3) the full path, shown and copyable, reaches the file from
+  NIS-Elements's dialog in one paste. If a walk at the stand finds the paste too slow, the follow-up is an issue of
+  its own: the stand file's `nis_folder` and a copy made by the done screen's own button, with this section's check
+  for the second folder.
+- **D11. The run document records nothing new.** The folder is the document's own place and every path in it is
+  relative to it (FM-24); a second, absolute copy would be stale the day the plate is copied to the share, and may
+  name an account (FM-50). A restart finds the plate again when the service is made to serve that document, which
+  is **#920's** (the criterion of #950 says "with #920's decision"). What #950 changes for it is that **a plate's
+  folder is anywhere the operator typed**, so among #920's options a pointer written in `<runs>` finds it and the
+  newest folder beside `--run-doc` does not: the note on #920 says so, for the owner's choice.
+- **D12. A refusal touches nothing** (FM-88, FM-30): a refused check made no folder, left no file and did not
+  switch the session; a refused switch (`new_run`'s own: an activity began meanwhile, the folder gained a file) is
+  the warning line with the system's words.
+- **D13. `/ui-check`** photographs the row: `tool-folder-refused` (a folder that holds files typed and used on the
+  plate screen: the red line, the suggestion, the folder in use unchanged) and `tool-folder-used` (a new folder
+  inside the run folder typed and used: the line with the free space), both at 1280 x 800 on the dry-run server,
+  and `tool-dry-end` reads the full path on the done screen. The two states go before `tool-dry-end` in
+  `STATE_NAMES`; the pins of `tests/test_dev_ui_snap.py` and the skill's counts move with them.
+
+### 33.3 Interface
+
+```python
+# smc/ui/plate_folder.py (new: pure but for the file system calls of D6; no Panel)
+RECIPE_LONGEST_PATH_CHARS: Final = (
+    90  # measured 63 on the demo, 27 spare: a test walks the recipe
+)
+ESTIMATE_MARGIN: Final = 1.1
+OTHER_FRAMES: Final = 40
+JSON_BYTES_PER_FIELD: Final = 4_000
+ITEMSIZE_ASSUMED: Final = 2
+COVERAGE: Final = 1.0  # the plugin's defaults, pinned against ScanPlanParams by a test
+OVERLAP: Final = 0.1
+```
+
+```python
+class FrameBasis(NamedTuple):
+    """What the estimate rests on: the map objective's kept calibration."""
+
+    objective: str
+    pixel_size_um: float
+    shape_px: tuple[int, int]  # (height, width)
+```
+
+```python
+class Estimate(NamedTuple):
+    need_bytes: int
+    fields: int
+    wells: tuple[str, ...]
+    basis: FrameBasis
+
+
+def estimate_bytes(
+    plate: str, wells: Sequence[str], basis: FrameBasis, *, coverage: float = COVERAGE
+) -> Estimate:
+    """D7's number for ``wells`` of ``plate`` (a ``useq`` name); ValueError for a plate ``useq`` does not know."""
+```
+
+```python
+class PlateFolder(NamedTuple):
+    path: Path  # absolute, as typed (never resolved: a link in it is the operator's)
+    free_bytes: int | None
+    note: str  # "" or FOLDER_SPACE_UNKNOWN
+
+
+class PlateFolderError(Exception):
+    """One sentence in the operator's words; ``str(exc)`` is the line."""
+
+
+def check_plate_folder(
+    text: str,
+    *,
+    max_path: int | None,
+    estimate: Estimate | None,
+    suggestion: Path,
+) -> PlateFolder:
+    """D6's steps 1 to 7.
+
+    ``max_path`` is the platform's limit, ``None`` where there is none (the caller reads it from
+    ``smc.plugins.plate_walls.loop`` at the call); ``suggestion`` is the dated folder offered when
+    the typed one holds files. Raises PlateFolderError.
+    """
+
+
+def check_open_folder(
+    folder: Path, *, max_path: int | None, estimate: Estimate | None
+) -> int | None:
+    """D8: steps 4, 6 and 7 for the folder in use. Returns the free bytes; raises PlateFolderError."""
+```
+
+The sentences, as constants of that module (the tests pin them; `{...}` are filled):
+
+```python
+FOLDER_EMPTY: Final = "Type the folder this plate is written to."
+FOLDER_NOT_FULL: Final = (
+    "{text} is not a full path: type it from the drive, for example D:\\Data\\plate-1."
+)
+FOLDER_RESERVED: Final = (
+    "{part} is a name Windows keeps for a device: choose another name."
+)
+FOLDER_TOO_LONG: Final = (
+    "{folder} is {n} characters long and the recipe writes paths of up to {m} "
+    "characters inside it: Windows takes {limit} at most. Choose a shorter folder."
+)
+FOLDER_NO_PARENT: Final = (
+    "{parent} does not exist. The tool makes one folder, inside a folder that "
+    "exists: check the name{drive}."
+)
+FOLDER_DRIVE: Final = (
+    " (the service does not see mapped drive letters such as Z: use a local drive "
+    "or a \\\\server\\share path)"
+)
+FOLDER_IS_A_FILE: Final = "{folder} is a file, not a folder."
+FOLDER_HOLDS_A_RUN: Final = (
+    "{folder} holds another plate's run document: a plate is written in a folder "
+    "of its own. Type a new folder, for example {suggestion}."
+)
+FOLDER_HOLDS_FILES: Final = (
+    "{folder} already holds files: a plate is written in a folder of its own. "
+    "Type a new folder, for example {suggestion}."
+)
+FOLDER_NOT_WRITABLE: Final = (
+    "{folder} cannot be written to ({why}): choose a folder that the service's "
+    "account may write."
+)
+FOLDER_UNREADABLE: Final = "could not look into {folder}: {why}"
+FOLDER_TOO_SMALL: Final = (
+    "{where} has {free} free and this plate needs up to {need}: an upper bound for "
+    "{wells}, {fields} fields of {width} x {height} pixels at {objective}, with the "
+    "registration's and the list's files. Free some space or choose another disk."
+)
+FOLDER_SPACE_UNKNOWN: Final = (
+    "The free space is checked against the scan when you press {button}: no camera "
+    "calibration is kept for {objective} yet."
+)
+FOLDER_FIXED: Final = (
+    "The recipe has begun: this plate's files are written to {folder}."
+)
+FOLDER_SAME: Final = "That is the folder in use."
+FOLDER_USED: Final = "This plate's files go to {folder}. {free} free."
+```
+
+```python
+# smc/run/next_plate.py
+def next_run_doc(
+    current: Path, today: date, *, plates_folder: Path | None = None
+) -> Path:
+    """... ``<runs>`` is ``plates_folder`` when it is given (the operator's, D4), else as before."""
+```
+
+```python
+# smc/ui/tool.py
+def folder_is_open(recipe: Recipe, timeline: RecipeTimeline | None) -> bool:
+    """D3: the recipe's next step is `stand` or `plate-on`."""
+
+
+def short_folder(folder: Path, *, parts: int = 2) -> str:
+    """D3's `focus` and `going` form: the last ``parts`` components behind an ellipsis, the whole path when it is no longer."""
+```
+
+```python
+# smc/ui/session.py
+class StandSession:
+    @property
+    def plates_folder(self) -> Path | None: ...
+
+    def set_plates_folder(self, folder: Path | None) -> None: ...
+
+    def map_frame_basis(self) -> FrameBasis | None:
+        """The map objective's kept camera calibration as D7's basis; ``None`` when none is kept or it cannot be read (the store's reason is a note, never an error)."""
+```
+
+```python
+# smc/ui/controller.py
+class PlatePage:
+    @property
+    def plate_folder(self) -> Path:
+        """The folder in use: ``run_doc.parent``."""
+
+    @property
+    def plate_folder_open(self) -> bool:
+        """D3, from the session's document (an unreadable one reads as open: nothing was answered on it)."""
+
+    def check_plate_folder(self, text: str) -> PlateFolder:
+        """D6 without a switch (`/ui-check`, a notebook). Raises RuntimeError while an activity goes."""
+
+    def choose_plate_folder(self, text: str) -> Path:
+        """D5. Returns the new run document. Raises RuntimeError (busy, closed, fixed) or PlateFolderError."""
+
+    def check_folder_for_the_wells(self) -> None:
+        """D8. Raises PlateFolderError."""
+```
+
+```python
+# smc/ui/tool_page.py (the view)
+LABEL_USE_FOLDER: Final = "Use this folder"
+LABEL_COPY: Final = "Copy"
+FILES_LINE: Final = "Files: {folder}"
+WRITTEN_TO: Final = "Written to {folder}"
+FOLDER_LABEL: Final = "Folder for this plate's files, on this PC"
+```
+
+`ToolView` gains `folder_input`, `folder_button`, `folder_line`, `files_line`, `list_path_input` (disabled) and
+`copy_button` (`js_on_click`), `on_use_folder()` (guarded like every handler: it reads the state on the server,
+FM-169), and `_forget_the_document` resets the input to the folder of the new document. A tick draws the input's
+value only when the folder in use changed: **a tick never overwrites what is being typed** (FM-145, FM-151).
+
+### 33.4 Tests
+
+- `tests/unit/test_plate_folder.py` (new): each step of D6 and its sentence; the quotes and the `~`; a relative
+  path; a device name in any case and with an extension (`nul.txt`); `max_path` with a folder one character under
+  and at the limit (a test value that is not the limit itself) and `None` never refusing; a missing parent,
+  with and without a drive that exists; a file; a folder that holds a file, one that holds a `run.json`, and the
+  suggestion each names; the probe (a patched `TemporaryFile` that raises `PermissionError`) and that it leaves
+  nothing; every `OSError` of `exists`, `iterdir`, the parent look, `disk_usage` and the probe patched one at a time
+  (`Path.<name>` raising for one path only, FM-116) is a sentence with the system's reason; `disk_usage` is asked of
+  the **nearest ancestor** and the test asserts the argument (FM-260); free space below and above the estimate; no
+  estimate is the note and not a refusal; `estimate_bytes` for the demo's numbers (85.7 MB at 0.4, the Ti2-E's
+  0.81 GB, a 24-well plate), its refusal of an unknown plate, and the mutants that drop the mosaic, the other
+  frames or the margin are killed; `COVERAGE` and `OVERLAP` equal `ScanPlanParams`' defaults.
+- `tests/unit/test_next_plate.py` gains `plates_folder`: the operator's folder is `<runs>` whatever the current
+  document's name, a plate folder inside it is skipped by number, `None` is today's rule.
+- `tests/unit/test_tool_state.py` gains `folder_is_open` (no stamp, the question posted, the answer stamped, a
+  later step, a done recipe, an `ended` stand step) and `short_folder`.
+- `tests/unit/test_plate_page_plate_folder.py` (new, the fake stand as `test_plate_page_new_plate.py`): a use
+  switches the document to `<folder>/run.json`, keeps the plate, the orientation **and the wells**, sets the
+  plates folder (the next `new_plate` is `<parent>/plate-<day>-1`, not nested in the chosen folder) and posts
+  nothing itself; it is refused while an activity goes **and stats nothing** (spies on `Path.exists`, `iterdir`,
+  `mkdir`, `disk_usage` and `TemporaryFile`), when the recipe has been answered (`FOLDER_FIXED`), on a closed page,
+  and for the folder in use (`FOLDER_SAME`, also spelt with a trailing separator); a refusal leaves the session on
+  its document, the folder unmade and no file; the layers of one value, each with a different one: the text, the
+  `max_path` the page reads from `plate_walls.loop` at the call (patched `ON_WINDOWS` and `MAX_PATH`, as #922's
+  tests), the estimate's basis from the kept calibration (a stand-data root with one, none, and a corrupt one),
+  the wells from the selection; `check_folder_for_the_wells` at the answer with a folder that became read-only or
+  full since the first check passed.
+- `tests/unit/test_tool_page_folder.py` (new): the row on the plate screen with the folder in use, and not on the
+  others; the line `Files:` short on `focus` and `going`, full on `ended` and `done`; a press of *Use this folder*
+  reads the state again on the server and does nothing on a screen that is not `plate` (FM-169); the button is
+  disabled when the text is the folder in use; a tick does not overwrite typed text and does when another tab
+  changed the document (`_forget_the_document`); a refusal is the red line and the next success clears it; a press
+  of *The plate is on: go on* refused by D8 writes no stamp; the done screen's list path, its input and its *Copy*
+  (the button's `js_on_click` holds the input as an argument), and no path in a dry run.
+- `tests/test_tool_plate_folder_demo.py` (new, `demo-sample`, as `tests/test_tool_demo.py`): the folder is changed
+  on the plate screen with the stand held, the recipe is walked to the list, and **every file of the plate** is in
+  the chosen folder (a walk of the default folder finds none), the mosaics and the list included, whose path is the
+  done screen's; the longest path the walk wrote plus the temporary name is within `RECIPE_LONGEST_PATH_CHARS` (the
+  constant fails when a plugin writes a longer one) and the folder's bytes within `estimate_bytes` for the same
+  wells at the profile's coverage; **a STOP during the map's scan** shows `ended`, *Try again* continues the scan
+  from its checkpoint **in the chosen folder** (the first attempt's frames are there, no frame is in the default
+  folder) and reaches the list; *Start a new plate* then makes `plate-<day>-1` beside the chosen folder, and its
+  row says so.
+- `tests/test_dev_ui_snap.py` pins the two states (27 to 29 in `STATE_NAMES`, the tool's block, the Zeiss count).
+
+### 33.5 Docs
+
+`docs/ui/tool.md` (the row, the rule of when it is open, what each refusal says, the paths shown, the list's path and
+*Copy*, that the tool deletes nothing and what a changed folder leaves, "What a session looks like" steps 1 and 5),
+`docs/ui/service.md` (`--run-doc` is the first plate's default; a typed folder must be writable by the service's
+account and local or UNC; the *Restarts* paragraph keeps #920's open question and says that a plate in a typed folder
+is found by the service only if it is made to serve it), `docs/ui/plate-page.md` (the bench's *Run document* line
+shows the folder in use), the `/ui-check` skill (two states, the counts).
+
+### 33.6 Failure modes
+
+FM-24 (paths: the device names, the length, the quotes, a link left unresolved), FM-30 (the check before anything
+moves), FM-78 (a relative path), FM-88 (a refusal touches nothing), FM-98 (a sentence raised outside the handler),
+FM-116 (each `OSError` handler has its test), FM-139 (a typed text drawn as the characters it holds), FM-145 and
+FM-151 (a tick that does not overwrite typing; every tab draws the document's folder), FM-169 (a handler reads the
+state on the server), FM-238 (the busy check first, nothing looked at while an activity goes), FM-260 (the nearest
+ancestor), FM-288 (`strerror` after the plain path), FM-322 (a switch of the document: the wells are the one thing
+this switch keeps, and says why). New ones, named by their text and written by the build when the adversarial
+review confirms them: *a typed folder that is a lab's data folder, refused for holding other plates when the
+operator meant it to hold this one*, *a check made at one press and a disk that changed before the write*, and
+*a folder left behind by a plate that never began*.
+
+### 33.7 What this does not do
+
+- It does not offer roots, a folder dialog, a folder per kind of file or a second copy of the list (D10), and it
+  does not change the folder once the recipe was answered: a plate's folder is fixed by its first answer.
+- It does not delete: the folder a plate leaves when its folder is changed stays, with the question's document in
+  it when one was posted (an empty or question-only `plate-<date>-<n>` per change of mind).
+- It decides nothing of which plate a restart serves (#920) and writes no pointer.
+- It does not change `nis-export`, the scan's own disk check, the stand file or the recipe.
+- It does not bound the time a share takes to answer: the check runs on the server's loop with nothing going, and a
+  share that is down holds the page for the system's timeout.
+
+**Not verified (for the owner)**: on the Ti2-E's PC, as the service's account: a folder typed on the lab's data disk
+and on a `\\server\share` path is used, written and read back; the refusal for `Z:` says what to do; Explorer's *Copy
+as path* (with its quotes) pasted into the row; a path near 259 characters refused by the Windows jobs' patched
+limit and by the real one; the probe leaves no file on NTFS and does not fail on a folder the account may create in
+and not list; the list's path pasted into NIS-Elements's open dialog; the *Copy* button on the PC's browser, and the
+fallback on an address that is not `localhost`.
