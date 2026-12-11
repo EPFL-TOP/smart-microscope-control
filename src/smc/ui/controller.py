@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import struct
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -69,6 +70,7 @@ from smc.plugins.objective_offsets.profile_offsets import (
 from smc.plugins.objective_offsets.profile_offsets import (
     write_offsets as write_offsets_block,
 )
+from smc.plugins.plate_walls import loop as plate_walls_loop
 from smc.plugins.presets import (
     NOT_IN_PARAMS,
     Preset,
@@ -206,6 +208,16 @@ from smc.ui.plate_drawing import (
     operator_flips,
     thin_cells,
 )
+from smc.ui.plate_folder import (
+    FOLDER_FIXED,
+    RUN_DOCUMENT_NAME,
+    Estimate,
+    PlateFolder,
+    check_open_folder,
+    check_plate_folder,
+    estimate_bytes,
+    typed_folder,
+)
 from smc.ui.scan_drawing import cell_boxes
 from smc.ui.selection import AlgorithmChoice
 from smc.ui.session import (
@@ -242,6 +254,7 @@ from smc.ui.session import (
     assumed_lines,
     jog_crossing,
 )
+from smc.ui.tool import folder_is_open
 from smc.ui.well_mosaic import WellMosaics
 
 if TYPE_CHECKING:
@@ -1607,6 +1620,9 @@ class PlatePage:
         (FM-151).
         """
         session = self._session
+        # What the last *Use this folder* found, for the line that says it: it is of the press
+        # that made it, so a new document forgets it (``choose_plate_folder`` sets it after).
+        self._folder_checked: PlateFolder | None = None
         # What this page wrote into a profile's file, under ``_lock``: the ``finished_utc`` of the
         # ``objective-offsets`` result and the file (m5 §18.2 D7). The block says *Written* while
         # the usable result is that one, and no longer once the tool has run again.
@@ -1920,10 +1936,148 @@ class PlatePage:
                 press that raced another).
         """
         self._session.refuse_if_busy()
-        path = next_run_doc(self._session.run_doc_as_given, _today())
+        path = next_run_doc(
+            self._session.run_doc_as_given,
+            _today(),
+            plates_folder=self._session.plates_folder,
+        )
         self._session.new_run(path)
         self._read_document(keep_plate=True)
         return path
+
+    # --- the plate's folder (m5 §33, #950) ------------------------------------------------
+
+    @property
+    def plate_folder(self) -> Path:
+        """The folder the plate in hand is written to: the run document's, with every file of the plate under it (m5 §33 D1)."""
+        return self._session.run_doc.parent
+
+    @property
+    def plate_folder_open(self) -> bool:
+        """Whether the folder can still be changed: the recipe has not been answered at the plate (m5 §33 D3).
+
+        Read from the session's document. One that cannot be read (held by a sync client for a
+        moment) reads as open: nothing was answered on a document nobody could read, and a
+        press is checked again against the document it finds (``choose_plate_folder``).
+        """
+        doc, unreadable = self._session.document()
+        return unreadable is not None or folder_is_open(PLATE_TO_NIS, doc.recipe)
+
+    @property
+    def last_folder_check(self) -> PlateFolder | None:
+        """What the last successful ``choose_plate_folder`` found (the free space and the note), for the line that says it; ``None`` before one, and after a use of the folder already in use."""
+        return self._folder_checked
+
+    def check_plate_folder(self, text: str) -> PlateFolder:
+        """D6 for ``text`` without a switch: what ``/ui-check`` and a notebook ask (m5 §33.3).
+
+        Raises:
+            RuntimeError: An activity goes (nothing is looked at, FM-238) or the page is closed.
+            PlateFolderError: The folder is refused, in one sentence.
+        """
+        self._session.refuse_if_busy()
+        return self._check_typed(text)
+
+    def choose_plate_folder(self, text: str) -> Path:
+        """*Use this folder*: the plate in hand is written to ``text``, the wells tapped kept (m5 §33 D5).
+
+        The order is the point (FM-238, FM-169). The busy check comes first: the checks stat and
+        write a probe, and a press while a scan goes must look at nothing. Then whether the
+        recipe has already been answered (a stale tab: the folder is fixed from the plate's
+        answer on), then whether the text is the folder in use (its own question is in it, which
+        the check would call another plate's), then the check (D6), then the switch:
+        ``StandSession.new_run``, the one switch of the session's document, so that whatever
+        #920 decides about a pointer to the plate in hand is written in one place. The page's
+        state is read again whole from the new, empty document and the wells are given back in
+        one assignment: unlike *Start a new plate*'s, they were chosen for this plate. The plates
+        folder becomes the parent of the folder, so that the next plate is made beside it and
+        never inside it. The folder left is left as it is: the tool deletes nothing.
+
+        Returns:
+            The run document the session holds now: the new one, or the same one when ``text``
+            is the folder in use (nothing changed).
+
+        Raises:
+            RuntimeError: An activity goes, the page is closed, the recipe has begun
+                (``FOLDER_FIXED``), or the switch was refused (``StandSession.new_run``).
+            ValueError: The switch was refused: the folder gained a file between the check and it.
+            PlateFolderError: The folder is refused by the check, in one sentence.
+        """
+        self._session.refuse_if_busy()
+        if not self.plate_folder_open:
+            raise RuntimeError(FOLDER_FIXED.format(folder=self.plate_folder))
+        folder = typed_folder(text)
+        if self._is_the_folder_in_use(folder):
+            self._folder_checked = None
+            return self._session.run_doc
+        found = self._check_typed(text)
+        run_doc = found.path / RUN_DOCUMENT_NAME
+        kept = self.selection
+        self._session.new_run(run_doc)
+        self._read_document(keep_plate=True)
+        self.selection = kept
+        self._session.set_plates_folder(found.path.parent)
+        self._folder_checked = found
+        return self._session.run_doc
+
+    def check_folder_for_the_wells(self) -> None:
+        """D8: the folder in use is checked again with the wells now chosen, before the answer is stamped (m5 §33 D8).
+
+        The folder may have dropped (a share), filled or become read-only since it was chosen,
+        and the wells are known only now: the estimate is made for them, and a disk with less
+        room than it is refused with the numbers. ``_check_disk`` of the scan stays the
+        authority at the scan's start.
+
+        Raises:
+            PlateFolderError: The folder cannot be used for the wells, in one sentence.
+        """
+        check_open_folder(
+            self.plate_folder, max_path=self._max_path(), estimate=self._estimate()
+        )
+
+    def _check_typed(self, text: str) -> PlateFolder:
+        """D6 for ``text`` with the estimate for the wells tapped, the platform's limit and the folder to suggest."""
+        folder = typed_folder(text)
+        today = _today()
+        try:
+            suggestion = next_run_doc(folder / RUN_DOCUMENT_NAME, today).parent
+        except RuntimeError:
+            # The folder cannot be looked into: the check says so with its own words, and the
+            # suggestion is only the name a plate would take there.
+            suggestion = folder / f"plate-{today.isoformat()}-1"
+        return check_plate_folder(
+            text,
+            max_path=self._max_path(),
+            estimate=self._estimate(),
+            suggestion=suggestion,
+        )
+
+    def _max_path(self) -> int | None:
+        """Windows' ``MAX_PATH``, or ``None`` where there is none: read from the plate-walls loop at each call, as #922's check does (m3 §17.11 D4)."""
+        loop = plate_walls_loop
+        return loop.MAX_PATH if loop.ON_WINDOWS else None
+
+    def _estimate(self) -> Estimate | None:
+        """D7's number for the wells tapped, or one well when none is, from the map objective's kept calibration; ``None`` when there is no basis for one."""
+        basis = self._session.map_frame_basis()
+        if basis is None:
+            return None
+        try:
+            return estimate_bytes(self._plate, self.selection or ("A1",), basis)
+        except ValueError:
+            # A plate ``useq`` does not know: no number is better than a guessed one, and the
+            # scan's own check still runs.
+            return None
+
+    def _is_the_folder_in_use(self, folder: Path) -> bool:
+        """Whether ``folder`` is the plate's folder: the same file system object when both exist, else the same normalised text."""
+        in_use = self.plate_folder
+        try:
+            return os.path.samefile(folder, in_use)
+        except OSError:
+            return os.path.normcase(os.path.normpath(folder)) == os.path.normcase(
+                os.path.normpath(in_use)
+            )
 
     @property
     def focus_map_path(self) -> Path:

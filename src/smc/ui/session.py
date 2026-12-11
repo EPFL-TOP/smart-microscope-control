@@ -200,6 +200,7 @@ from smc.ui.guide import (
     turret_position,
     usual_orientation,
 )
+from smc.ui.plate_folder import FrameBasis
 from smc.ui.well_mosaic import WellMosaics
 
 if TYPE_CHECKING:
@@ -1666,6 +1667,10 @@ class StandSession:
             (lambda: _open_stand(profile, dry_run)) if opener is None else opener
         )
         self._run_doc = run_doc
+        # The folder the operator's plates go in, once they chose one for a plate in the tool
+        # (m5 §33 D4, #950): the process's and not a document's, so that ``new_run`` does not
+        # clear it, and under ``_lock``.
+        self._plates_folder: Path | None = None
         # A list, so that a generator handed in is not spent by the first use.
         self._entry_points = None if entry_points is None else list(entry_points)
         self._registry_found: Registry | None = None
@@ -1810,6 +1815,59 @@ class StandSession:
         it; ``run_doc`` is the same path made absolute, for the operator and a command.
         """
         return self._run_doc
+
+    @property
+    def plates_folder(self) -> Path | None:
+        """The folder the next plates are made in, as the operator last chose it, or ``None`` for today's rule (m5 §33 D4).
+
+        ``None`` until *Use this folder* is pressed once: the operator who changes nothing gets
+        the folders of ``next_run_doc``'s own rule, and the installation (``--run-doc``, the
+        stand file's ``runs``) stays the one place a PC says where plates go.
+        """
+        with self._lock:
+            return self._plates_folder
+
+    def set_plates_folder(self, folder: Path | None) -> None:
+        """Make ``folder`` the one the next plates go in: the parent of the folder the operator chose (m5 §33 D4, D5)."""
+        with self._lock:
+            self._plates_folder = folder
+
+    def map_frame_basis(self) -> FrameBasis | None:
+        """The map objective's kept camera calibration as the estimate's basis, or ``None`` (m5 §33 D7).
+
+        The pixel size and the frame's shape of the calibration the stand keeps for the recipe's
+        map objective, read from the store without the stand: ``None`` when the profile names no
+        recipe objectives, when nothing is kept, when the record cannot be read
+        (``KeptError``, a store that cannot be found) and when its result is not a
+        ``CameraCalibration`` of that objective. The store's reason is not an error here: the
+        estimate is a help, the scan's own disk check at its start is the authority, and a
+        missing basis only makes the check say so (``FOLDER_SPACE_UNKNOWN``). There is no age
+        rule: an old calibration's pixel size is still its size, and the number is an upper
+        bound labelled as assumed.
+        """
+        label = self._profile.recipe.map_label
+        if label is None:
+            return None
+        profile = self._profile.microscope.name
+        try:
+            record = read_kept(
+                "camera-calibration",
+                profile=profile,
+                objective=label,
+                root=stand_data_root(),
+            )
+        except (KeptError, RuntimeError) as exc:  # StandDataError is a RuntimeError
+            log.info("no basis for the plate folder's estimate: %s", _one_line(exc))
+            return None
+        if record is None:
+            return None
+        try:
+            kept = CameraCalibration.model_validate(record.result)
+        except ValidationError:
+            return None
+        if kept.objective != label:
+            return None
+        return FrameBasis(label, kept.pixel_size_um, kept.image_shape_px)
 
     @property
     def is_closed(self) -> bool:
