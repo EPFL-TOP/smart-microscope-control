@@ -1115,13 +1115,13 @@ files and the run document's path are a scroll of the panel down.
 ### Run the recipe
 
 **The recipe from the plate to the NIS list** (ADR-0012, m5 §28): session 7's chain at the Ti2-E,
-in seventeen steps (version 6, m5 §28.8, §28.9, §28.10 and §28.12, m3 §34), with today's tools. It runs from
+in fifteen steps (version 7, m5 §28.8, §28.10, §28.12 and §30.12, m3 §34), with today's tools. It runs from
 **the operator's tool** at `/` ([the operator's tool](tool.md)), whose one button is its *Run*:
 the bench no longer has a button for it (m5 §30 D7). **The bench keeps the line**: under the
-strip, above the step bar, it says where the recipe is (`Step 4 of 17, The focus at 2-Plan Fluor
+strip, above the step bar, it says where the recipe is (`Step 4 of 15, The focus at 2-Plan Fluor
 10x: ...`), on every screen and in every tab, whichever page pressed. In what follows, **the
 button** is the tool's: *Connect the stand* at first, then *The plate is on: go on* and *In focus:
-go on* at the three stops, and *Try again* after a step that did not finish.
+go on* at the two stops, and *Try again* after a step that did not finish.
 
 **Three objectives** (version 5, m5 §28.12): the **map objective** (`[recipe] map_objective`, the
 10× on the Ti2-E), where you focus and lock and where the focus map is scanned; the **registration
@@ -1154,16 +1154,18 @@ by the 10×'s own calibration, which the page keeps as the map, as it keeps any 
 cells counted); the turn to the scan objective and a drive to
 the first well; the scan objective's kept calibration, into its own
 `calibrations/position-<n>.json`; **the plate's shift between the map and the scan
-objectives** (*The shift between <the 10x> and <the 40x>*, below); the fields of the wells
-clicked at the scan objective; **one
-scan of all of them** with the cells counted as it goes, each well at its own plane: the map's Z
-plus that well's anchor, which smc measures by sweeps near the well's centre
-([`cell_focus=map`](../plugins/scan.md#the-focus-from-the-10-lock-map-cell_focusmap), with the
-autofocus off); the density, the route and the report; **one list** for NIS-Elements over every
-well. Each tool gets the profile's suggested values, then the loaded preset's, then the recipe's
-own, the later winning.
+objectives** (*The shift between <the 10x> and <the 40x>*, below); **the objects** on the focus
+map's own frames (`cells` with the detector `dark-objects`); **the scan objective's fields and
+their route** (`route` with the selector `low-mag-survey` at the scan objective, its wall margin
+800 µm, the objects' classes as its labels); **one list** for NIS-Elements over every well, each
+position moved by the shift. Nothing is scanned at the scan objective: that is NIS-Elements'
+acquisition (m5 §30.12). The steps before the objects give each tool the profile's suggested
+values, then the loaded preset's, then the recipe's own, the later winning; the objects and the
+fields run with the recipe's pairs only (`own_pairs_only`), so neither a `[suggest]` line nor a
+preset changes the detector, the selector or their parameters there. The bench keeps the scan
+at the scan objective, with its own buttons, for an expert.
 
-**Its three stops**, each one line on the strip and under it; the activity ends at each, so that
+**Its two stops**, each one line on the strip and under it; the activity ends at each, so that
 Live, the Z buttons and the map are yours:
 
 1. *Choose the plate, put it on the stage with A1 at the back left and click the wells to scan*:
@@ -1184,50 +1186,34 @@ Live, the Z buttons and the map are yours:
    only at an offset it has seen locked at that objective, so this lock is what the recipe relocks
    at after the registration, and what the focus map is taken under. Live may be going when you
    press *In focus: go on*: the tool ends it and goes on.
-3. *At the 40×, focus up from below to the first sharp plane of cells in B2, then go on; smc
-   focuses the other wells*: the 40×'s cells lie under the 10×'s focus, and
-   the turn lands below them. **One focus, in the first well only**: every other well is brought
-   to its own plane by the map and its anchor
-   ([#760](https://github.com/EPFL-TOP/smart-microscope-control/issues/760) will remove this last
-   stop). Your start is checked against the map's Z in B2: a start above it is refused before
-   anything moves, as the plane above the glass
-   ([`scan`](../plugins/scan.md#against-the-focus-map-in-a-map-scan)).
 
-After the third it runs to the list: the strip ends `Run the recipe: done in <m> min, <n>
+After the second it runs to the list: the strip ends `Run the recipe: done in <m> min, <n>
 operator actions: <the list's file>` and the tool's *Done* screen says the same minutes and
-actions, with the list as a link.
+actions, then what the list does not carry, with the list as a link: the wells left out of it
+and why, the shift when it was not measured, and that it carries no Z (focus at the 40× and
+switch the Perfect Focus on in NIS-Elements; [the tool](tool.md#what-the-done-screen-says)).
 
-**The shift between <the 10x> and <the 40x>** (version 6, m3 §34): after your focus at the
-40×, `objective-shift` images two wall edges (`+Y` and `-X`) of the first two wells clicked
+**The shift between <the 10x> and <the 40x>** (versions 6 and 7, m3 §34): after the focus map and
+the 40×'s calibration, `objective-shift` images two wall edges (`+Y` and `-X`) of the first two wells clicked
 (one when you clicked one) at both objectives, the turret turning once per edge, and fits
 each well's points as two circles of one radius: the shift is the difference of the centres,
 kept in the run document with each well's value and the frames. Then the step drives back to
 the first well clicked, where you focused, with the 40× in place. Wells that disagree by more
 than 5 µm, or an edge not found, give **no shift**: the step still ends done, and the list says
-it is not corrected (`nis-export`'s `assumed`). The list moves by the shift only when its
-positions were found at the 10× and are imaged at the 40× (today's recipe finds them at the
-40×, so the list says that no shift applies). A profile with `[recipe]
+it is not corrected (`nis-export`'s `assumed`). The list's positions are found at the 10×
+and imaged at the 40×, so each is moved by the shift. A profile with `[recipe]
 measure_objective_shift = false` skips it: the step says `not needed: the profile's [recipe]
 measure_objective_shift is false, so the list is not corrected for the shift between <the
-10x> and <the 40x>`. STOP during it ends the step `stopped`, nothing is laid out, and *Try
+10x> and <the 40x>`. STOP during it ends the step `stopped`, no object is found, and *Try
 again* (after *Resume*) measures afresh.
 
-**A well whose anchor found no plane near its centre is asked of you** (version 3, m5 §28.9): the
-scan measures every well's anchor before its first field, so this comes minutes after the third
-stop, not hours into the scan. The recipe drives to that well's centre and stops with *smc did
-not find the cells in B3: at <the 40x>, focus up from below to the first sharp plane of cells in
-B3, then go on.* Focus there (you may move within the well to find
-cells) and press *In focus: go on*: the scan continues, takes your focus as that well's anchor
-([`unanchored=ask`](../plugins/scan.md#a-well-no-sweep-anchored-unanchoredask)), asks the next
-such well the same way, or scans. Each answer is one more operator action. When the scan refuses
-your answer (the stage in another well, or a plane above the glass), the recipe stops with the
-scan's words, the thing to do first; do it and press again: the well is not asked a second time.
-There is no answer that leaves the well out. The profile's `[suggest.scan] focus_range_um` widens
-how far the anchors look.
-
-A run document whose scan was taken by **version 2** left such a well out instead: the strip's
-last line ends `; left out of the list: B3: no sweep near its centre found a peak (3 tried), and
-the operator focused in B2: the well was not scanned`, the scan's own words for each such well.
+**A well is left out of the list, never asked of you** (version 7, m5 §30.12 D57): a well whose
+map frames were not taken with the autofocus locked, where no object was found, or where the
+selector kept no field among its objects. The other wells' list is written, the strip's last line
+ends `; left out of the list: B3: no object was found on its <the 10x> frames, so it is not in
+the list; check on the bench ...`, and the tool's done screen says the same, one line per well.
+*The fields* with no usable record of the objects is refused (`the objects were not found on
+this plate: press Try again`), and so is a profile with no `scan_objective`.
 
 **When *The focus map at <the 10x>* fails at its lock** (`autofocus engage: lock the autofocus on
 the cells in B2 at <the 10x> by hand, then press Try again; the stand said: the autofocus
@@ -1300,11 +1286,11 @@ objective (`a dry run registers at the map's objective: it turns no turret`), th
 the kept ones, unchecked, the registration is computed from the wells clicked at the holder's estimates (`plate-registration`: a
 dry run measures no wall, so it chooses nothing), the lock is the commanded one, and the focus
 map's scan walks the fields and takes no frame, so no map is kept. It ends there: `Run the recipe:
-a dry run ends after the focus map: it takes no frame, so the map, the <the 40x> scan, the cells,
-the route and the list need the stand`.
+a dry run ends after the focus map: it takes no frame, so the map, the shift to <the 40x>, the
+objects, the <the 40x> fields and the list need the stand`.
 
-**A run document of an older version** (a recipe started before version 6) is refused: `this run
-document holds the timeline of plate-to-nis v5`. Finish it on the bench, or start the recipe on a
+**A run document of an older version** (a recipe started before version 7) is refused: `this run
+document holds the timeline of plate-to-nis v6`. Finish it on the bench, or start the recipe on a
 new run document.
 
 **Its timeline** is in the run document (`recipe`: each step's and action's start and end, each
@@ -1324,8 +1310,9 @@ line is the run from its first stamp to its last and adds up: the steps' minutes
 recoveries, and what is in neither (the seconds between two steps, a pass that never ended).
 The count is of the asks answered, the only operator action the run document holds: the page's
 own jogs, Live starts and *Autofocus on* are in its console log, which has no time on any
-line, and the line says so. Under the rows of the focus map (`map`, the 10×
-scan) and of the scan (the 40×) it also prints where that scan's time went, one line: the
+line, and the line says so. Under the row of the focus map (`map`, the 10×
+scan), and of the scan (the 40×) in a document of version 6 or older, it also prints where that
+scan's time went, one line: the
 time of a field and its four parts ([`scan`](../plugins/scan.md#where-each-fields-time-goes)),
 read from the run document and from the focus map the page kept beside it. A scan that recorded
 no timing (a dry run, an older run document) has no line, and what cannot be read is said on
