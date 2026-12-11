@@ -30,6 +30,14 @@ piezo), ``fail_next`` (raises ``MTBError``), ``deviation_um`` (the offset of
 where a move lands), ``absent`` on ``FakeMTB`` (ids it refuses), and on an LED
 ``fail_off`` and ``fail_on``. Every call is recorded in order in ``calls``.
 
+Three knobs on ``FakeMTB`` reproduce what the stand did on 2026-12-10 (#967):
+``fail_next_login`` (one login refused: the stand is off), ``unreachable``
+(every login refused as MTB's server accepts no client, with the text .NET
+gave: ``UNREACHABLE_TEXT``), and ``logout_hangs`` (``logout`` blocks until
+``logout_released`` is set, as MTB's did in ``DisconnectFromRtSystem``). A test
+that sets ``logout_hangs`` sets ``logout_released`` in a ``finally``, so that
+no thread outlives it.
+
 A profile with a ``[fake_mtb]`` table (``profiles/demo-zeiss.toml``, m1 §8) is
 the stand of these devices over the demo camera: ``Microscope.open`` enters
 ``fake_mtb_session`` for it and ``smc doctor`` prints ``fake_mtb_lines``.
@@ -56,6 +64,7 @@ from smc.hardware.backends.zeiss_mtb.api import (
 from smc.hardware.profile import FakeMtbSection
 
 __all__ = [
+    "UNREACHABLE_TEXT",
     "FakeAxis",
     "FakeChanger",
     "FakeFocusStabilizer",
@@ -69,6 +78,19 @@ __all__ = [
 
 #: The Colibri's six LEDs, in MTB's order (m4 §1.1).
 COLIBRI_NM = (385, 430, 475, 511, 567, 630)
+
+#: What a login says when MTB's server accepts no client, in .NET's ``ToString()``
+#: layout (the start of the text of Zeiss session 2, F8, #967: one such text per
+#: device, about 1100 lines in all). ``\r\n`` is .NET's, which ``splitlines`` reads.
+UNREACHABLE_TEXT = (
+    "MTB: MTBConnection() failed: MTBException: Not possible to connect to MTB "
+    "server (which is possibly not running).\r\n"
+    " ---> zrpc.Exceptions.ZrpcException: Connection(0) cannot connect messenger "
+    "as client within 500ms timeout.\r\n"
+    "   at zrpc.Link.Connection.Connect()\r\n"
+    "   --- End of inner exception stack trace ---\r\n"
+    "   at ZEISS.MTB.Api.MTBConnection..ctor()"
+)
 
 
 @dataclass
@@ -445,6 +467,12 @@ class FakeMTB:
         self.logouts = 0
         self.absent: set[str] = set()
         self.fail_next_login = False
+        #: While set, every ``login`` raises ``UNREACHABLE_TEXT``: not one-shot,
+        #: since every device of a load tries the login (#967).
+        self.unreachable = False
+        #: While set, ``logout`` blocks until ``logout_released`` is set.
+        self.logout_hangs = False
+        self.logout_released = threading.Event()
         self._logged_out = False
         xy = AxisInfo(-350_000.0, 350_000.0, 0.25, 1.0, 2.0)
         self.axes: dict[str, FakeAxis] = {
@@ -514,6 +542,8 @@ class FakeMTB:
 
     def login(self) -> None:
         self._calls.add("FakeMTB", "login")
+        if self.unreachable:
+            raise MTBError(UNREACHABLE_TEXT)
         if self._logged_out:
             raise MTBSessionError(
                 "MTB could not be initialized (fake: logged out before)"
@@ -527,8 +557,11 @@ class FakeMTB:
 
     def logout(self) -> None:
         self._calls.add("FakeMTB", "logout")
-        self.logouts += 1
         self._logged_out = True
+        if self.logout_hangs:
+            # No timeout: MTB's own never returned (#967). The test releases it.
+            self.logout_released.wait()
+        self.logouts += 1
 
     def _present(self, mtb_id: str) -> None:
         if mtb_id in self.absent:
