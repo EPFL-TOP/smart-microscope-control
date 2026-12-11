@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import contextlib
 import re
+import socket
 import sys
+import threading
 import time
 import types
 import webbrowser
@@ -331,7 +333,8 @@ def test_a_listener_that_does_not_answer_is_waited_for_then_refused(
         result = world.invoke()
     assert result.exit_code == 2, result.output
     lines = _lines(result)
-    assert any("does not answer yet: waiting up to " in line for line in lines)
+    # Said once however many probes the wait makes (there are two here): the operator reads it once.
+    assert sum("does not answer yet: waiting up to " in line for line in lines) == 1
     assert f"✗ Port {port} is held by a program that does not answer." in lines
     assert any(
         line.startswith("If the operator's tool is running and busy") for line in lines
@@ -385,6 +388,8 @@ def test_the_stand_file_reaches_serve_and_the_page(
     assert page.stand_name == "layered-stand"
     assert page.run_doc == other_runs / "run.json"
     assert page.profile_argument == str(world.profile)
+    # `ui_command` is called with its arguments by position: the operator's tool is never a dry run.
+    assert page.status().dry_run is False
     # The banner names the same stand and the same address.
     lines = _lines(result)
     assert (
@@ -644,6 +649,72 @@ def test_a_start_that_loses_the_race_opens_the_winners_page(
     assert "is already running" in _plain(result)
     assert "✗ the plate page's server stopped on its own" in _plain(result)
     assert not any(line in NOT_STARTED_LINES for line in _lines(result))
+
+
+def _answers_after(silent: int, body: bytes) -> Callable[[socket.socket], None]:
+    """The first double-click's server while it still imports: it holds the port, says nothing to
+    the first ``silent`` connections, then answers the identity. Counted in connections, not in
+    seconds, so that a stalled runner cannot decide the outcome (FM-44)."""
+    seen = 0
+
+    def behaviour(conn: socket.socket) -> None:
+        nonlocal seen
+        seen += 1
+        if seen <= silent:
+            return  # accepted and never read: the probe's timeout is its answer
+        conn.recv(4096)
+        conn.sendall(
+            b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n"
+            + f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
+            + body
+        )
+        conn.close()
+
+    return behaviour
+
+
+def test_a_start_that_loses_the_race_to_a_winner_still_starting_waits_for_it(
+    world: World, browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The second double-click's `ui_command` meets the first one's server when it holds the port
+    # but has not answered yet. The look that follows a failed start waits for it as the first
+    # look does, and says so once: it is the same wait, not a second one.
+    _fast_probe(monkeypatch)
+    monkeypatch.setattr(launcher, "SILENT_WAIT_S", 30.0)
+    winner = contextlib.ExitStack()
+    body = identity_body(world.name, "1.0")
+
+    def serve(page: PlatePage, *, port: int) -> None:
+        winner.enter_context(raw_listener(_answers_after(4, body), port=port))
+        raise PageServerError(
+            f"the plate page's server stopped on its own (is port {port} taken?)"
+        )
+
+    _stand_in(monkeypatch, serve)
+    try:
+        result = world.invoke()
+    finally:
+        winner.close()
+    assert result.exit_code == 0, result.output
+    lines = _lines(result)
+    assert sum("does not answer yet" in line for line in lines) == 1, lines
+    assert "is already running" in _plain(result)
+    assert not any(line in NOT_STARTED_LINES for line in lines)
+    assert browser == [world.url]
+
+
+def test_the_page_opener_is_ended_when_the_start_returns(
+    world: World, served: list[tuple[PlatePage, int]]
+) -> None:
+    # The thread polls for 2 minutes if nobody ends it; a window that outlives its tool by that
+    # long would open a page for the next one. `stop` joins for a second, and a probe of a closed
+    # port can be in flight for longer on Windows: the thread is awaited against a deadline.
+    result = world.invoke("--no-browser")
+    assert result.exit_code == 3, result.output
+    _until(
+        lambda: not any(t.name == "smc-page-opener" for t in threading.enumerate()),
+        "the page opener to end",
+    )
 
 
 def test_a_page_the_waiting_thread_opened_is_not_opened_again_by_the_failed_start(

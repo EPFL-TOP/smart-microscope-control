@@ -191,6 +191,35 @@ def test_a_windows_path_in_double_quotes_gets_the_single_quote_hint(
     assert "single quotes" in sentence
 
 
+@pytest.mark.parametrize(
+    "written",
+    [
+        "D:\\runs",
+        "C:\\new\\runs",
+        "C:\\temp",
+        "C:\\bin",
+    ],  # \r, \n, \t and \b are escapes
+)
+def test_a_windows_path_in_double_quotes_that_parses_as_escapes_gets_the_hint(
+    tmp_path: Path, written: str
+) -> None:
+    # `runs = "D:\runs"` is valid TOML: the file parses, the backslash is read as a carriage
+    # return, and the value is a control character in the middle of a path. The refusal must
+    # still say that the backslash was the cause, and must not print the control character
+    # (a carriage return would overwrite the start of the line in the window).
+    file = _write(
+        tmp_path / "stand.toml", f'profile = "nikon-ti2"\nruns = "{written}"\n'
+    )
+    with pytest.raises(StandFileError) as caught:
+        read_stand_file(file)
+    sentence = str(caught.value)
+    assert str(file) in sentence
+    assert "'runs'" in sentence
+    assert "runs = 'C:\\smc\\runs'" in sentence
+    assert "single quotes" in sentence
+    assert all(ord(char) >= 0x20 for char in sentence), repr(sentence)
+
+
 def test_a_stand_file_that_does_not_parse_and_has_no_backslash_has_no_hint(
     tmp_path: Path,
 ) -> None:
@@ -296,20 +325,26 @@ def test_the_stand_file_model_is_frozen_and_refuses_what_it_does_not_know(
 
 # --- the probe: what is on the port ---------------------------------------------------------
 
-#: Short, so that a listener that never answers costs a fraction of a second, not the 3 s of the command.
+#: Short, so that a listener that never answers costs a fraction of a second, not the 3 s of the
+#: command. Only the test whose point is the deadline uses it (FM-44: a test that expects an
+#: answer gives the probe seconds, since a loaded runner stalls a connection for longer than 0.4 s).
 FAST_S = 0.4
+#: A probe that is expected to be answered: the timeout is a ceiling, not a duration waited.
+ANSWER_S = 5.0
+#: The ceiling for a probe whose answer is a refusal, which Windows takes seconds to give.
+REFUSED_CEILING_S = 15.0
 
 
 def test_the_tools_identity_is_the_tool() -> None:
     with _http(body=_identity("nikon-ti2", "0.9.1")) as port:
-        found = probe_tool(port, timeout_s=FAST_S)
+        found = probe_tool(port, timeout_s=ANSWER_S)
     assert found == ToolProbe("tool", "nikon-ti2", "0.9.1", "")
 
 
 def test_the_tools_identity_without_a_version_is_still_the_tool() -> None:
     body = json.dumps({"app": "smc-ui", "stand": "demo"}).encode("utf-8")
     with _http(body=body) as port:
-        found = probe_tool(port, timeout_s=FAST_S)
+        found = probe_tool(port, timeout_s=ANSWER_S)
     assert (found.kind, found.stand, found.version) == ("tool", "demo", None)
 
 
@@ -333,7 +368,7 @@ def test_another_programs_404_and_another_apps_json_are_other() -> None:
     ]
     for answer, detail in cases:
         with _http(**answer) as port:
-            found = probe_tool(port, timeout_s=FAST_S)
+            found = probe_tool(port, timeout_s=ANSWER_S)
         assert found.kind == "other", answer
         assert found.stand is None, answer
         assert detail in found.detail, (answer, found.detail)
@@ -347,7 +382,11 @@ def test_a_listener_that_never_answers_is_silent() -> None:
 
 
 def test_nothing_listening_is_free() -> None:
-    found = probe_tool(_free_port(), timeout_s=FAST_S)
+    # Not FAST_S: a refused connection is milliseconds on Linux and macOS, but Windows retries a
+    # refused loopback connection for about two seconds, once for each of the two addresses of
+    # `localhost`. A timeout shorter than that reads "refused" as "nobody answered" (the CI's
+    # Windows legs said `silent`). The timeout is a ceiling here, not a duration the test waits.
+    found = probe_tool(_free_port(), timeout_s=REFUSED_CEILING_S)
     assert found.kind == "free"
     assert (found.stand, found.version) == (None, None)
 
@@ -371,7 +410,7 @@ def test_a_listener_that_closes_or_speaks_another_protocol_is_other(
     behaviour: Callable[[socket.socket], None],
 ) -> None:
     with _raw(behaviour) as port:
-        found = probe_tool(port, timeout_s=FAST_S)
+        found = probe_tool(port, timeout_s=ANSWER_S)
     assert found.kind == "other"
     # The class of what went wrong, for the sentence that names it: never empty, never the bare word.
     assert found.detail
@@ -384,7 +423,7 @@ def test_the_probe_reads_no_proxy_setting(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.delenv("NO_PROXY", raising=False)
     monkeypatch.delenv("no_proxy", raising=False)
     with _http(body=_identity()) as port:
-        assert probe_tool(port, timeout_s=FAST_S).kind == "tool"
+        assert probe_tool(port, timeout_s=ANSWER_S).kind == "tool"
 
 
 def test_the_tool_url_is_localhost_and_the_port() -> None:
@@ -419,6 +458,9 @@ def _script(*kinds: str) -> Callable[[int], ToolProbe]:
 
     def probe(port: int) -> ToolProbe:
         calls.append(port)
+        # Bounded, so that a wait that stops sleeping (and so never moves this clock) fails
+        # here and does not freeze the whole `pytest -n auto` job (FM-44).
+        assert len(calls) < 500, "the wait probes for ever"
         return answers[min(len(calls), len(answers)) - 1]
 
     probe.calls = calls  # type: ignore[attr-defined]
@@ -628,7 +670,13 @@ def test_the_opener_says_the_address_when_no_browser_took_it() -> None:
     ]
 
 
-def test_stopping_the_opener_ends_its_thread() -> None:
+def test_stopping_the_opener_ends_its_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The probe answers `free` at once: what is tested is the wait between probes, which must be
+    # an Event's. With a real closed port the thread would sit inside its first connection
+    # attempt, which Windows takes seconds to refuse and which `stop` cannot interrupt.
+    monkeypatch.setattr(launcher, "probe_tool", lambda port: ToolProbe("free"))
     browser, said = _Browser(), []
     opener = _opener(_free_port(), browser=browser, said=said)
     opener.start()

@@ -137,6 +137,15 @@ class StandFile(BaseModel):
             value = str(value)
         if not isinstance(value, str) or not value.strip():
             raise ValueError("must be a folder, written as text between quotes")
+        if any(ord(char) < 0x20 for char in value):
+            # `"D:\runs"` is valid TOML: `\r`, `\n`, `\t` and `\b` are escapes, so the file parses
+            # and the value holds a control character. Printing it would overwrite the line in
+            # the window, so the sentence names the cause and not the value.
+            raise ValueError(
+                "holds a control character: a backslash between double quotes is read as an "
+                "escape. A Windows path goes between single quotes, as in "
+                "runs = 'C:\\smc\\runs'"
+            )
         try:
             folder = Path(value.strip()).expanduser()
         except RuntimeError:

@@ -76,13 +76,16 @@ def identity_body(
 
 
 @contextlib.contextmanager
-def raw_listener(behaviour: Callable[[socket.socket], None] | None) -> Iterator[int]:
+def raw_listener(
+    behaviour: Callable[[socket.socket], None] | None, port: int = 0
+) -> Iterator[int]:
     """A listener that is not an HTTP server: ``behaviour`` is run on each connection it accepts.
 
     ``None`` accepts nothing at all: the connection completes in the kernel's queue and nobody
-    ever reads it, which is a program that holds the port and does not answer.
+    ever reads it, which is a program that holds the port and does not answer. ``port`` is a
+    free one, or the one a test needs the listener to take over.
     """
-    listener = socket.create_server(("127.0.0.1", 0))
+    listener = socket.create_server(("127.0.0.1", port))
     stop = threading.Event()
     accepted: list[socket.socket] = []
 

@@ -272,18 +272,27 @@ or an Explorer shortcut. To check at the Ti2-E's PC and at the Observer 7's, fro
 
 - the double-click opens the tool within the time the banner promises, and the browser the PC
   calls its default opens the page; how long the first look at a **free** port takes (Windows is
-  said to retry a refused loopback connection for about a second, and `localhost` has two
-  addresses: not measured), since the window's first lines come after it;
-- the second double-click opens the same page, and its window closes by itself;
+  said to retry a refused loopback connection for about two seconds, and `localhost` has two
+  addresses: the CI's Windows runners show only that a refusal takes longer than 0.4 s, FM-335),
+  since the window's first lines come after it;
+- the second double-click opens the same page, and its window closes by itself; **when no browser
+  takes the address** (a PC with no handler for `http`) the window also closes by itself, exit 0,
+  and the sentence that gives the address is lost with it;
 - the window's text and the order of the banner against the first lines of `smc ui`;
 - a click in the window and then STOP on the page while the page writes a line: with QuickEdit
   cleared the output must not freeze (Windows Terminal and the console host differ);
 - **Ctrl+C in the window while a run goes**, and the stand free afterwards for NIS-Elements or
-  ZEN, and the venv launcher's child (`FM-186`) hearing it as the service's does;
+  ZEN, and the venv launcher's child (`FM-186`) hearing it as the service's does; and whether
+  `cmd` then asks `Terminate batch job (Y/N)?` under the stopped line, which would put a question
+  where this page promises *Press any key* (answering `Y` ends the batch and closes the window;
+  the stand is released by then, so only the promise would be wrong);
 - **closing the window with its X while the stand is connected**: what is left held, and for
   how long (a handler of the console's close event is not built: it would have to end a shutdown
   of up to 28 s inside the 5 s Windows allows);
-- the `.bat` under a path with a space;
+- the `.bat` under a path with a space (the CI runs a copy under `smc checkout`), under one
+  with `(x86)` (no variable is expanded inside a block, but the `.bat` has never run under such a
+  path), and under one with `!` or `&` in it, which the batch file does not guard against: a PC
+  whose registry turns delayed expansion on would read the first as a variable;
 - the service and the double-click on one PC, in both orders (the double-click first, then
   `nssm start smc-ui`: the service meets a held port; the service first: the double-click only
   opens the page).

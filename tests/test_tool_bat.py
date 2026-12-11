@@ -62,6 +62,13 @@ def test_the_rules_behind_the_script_hold() -> None:
     assert all(
         not re.match(r"\s*exit(?!\s+/b)\b", line, re.IGNORECASE) for line in lines
     )
+    # The checkout's Python is where every shortcut looks (D10): the script's own folder, two
+    # levels up, then the venv's. No other test reads this default: they all set SMC_PYTHON.
+    pushd = next(line for line in lines if line.startswith("pushd "))
+    assert pushd == 'pushd "%~dp0..\\.."'
+    assert pushd.count("..") == len(BAT.relative_to(ROOT).parent.parts)
+    assert 'set "PY=%CD%\\.venv\\Scripts\\python.exe"' in lines
+    assert 'if defined SMC_PYTHON set "PY=%SMC_PYTHON%"' in lines
     # The code is read on the line after the command, outside any block.
     command = next(i for i, line in enumerate(lines) if "-m smc.cli tool" in line)
     assert lines[command + 1] == 'set "CODE=%ERRORLEVEL%"'
@@ -82,14 +89,27 @@ def test_the_rules_behind_the_script_hold() -> None:
 PAUSE_PROMPT = "Press any key to continue"
 
 
-def _run_bat(tmp_path: Path, *args: str, python: str | None = None) -> tuple[int, str]:
-    """Run the batch file as a shortcut does, stdin closed, its output in a file (FM-04)."""
-    env = {k: v for k, v in os.environ.items() if k not in ("SMC_STAND_FILE",)}
-    env["SMC_PYTHON"] = python if python is not None else sys.executable
+def _run_bat(
+    tmp_path: Path,
+    *args: str,
+    python: str | None = None,
+    default_python: bool = False,
+    bat: Path = BAT,
+) -> tuple[int, str]:
+    """Run the batch file as a shortcut does, stdin closed, its output in a file (FM-04).
+
+    ``default_python`` leaves ``SMC_PYTHON`` out, so that the script looks where a desktop
+    shortcut makes it look: the checkout's own venv.
+    """
+    env = {
+        k: v for k, v in os.environ.items() if k not in ("SMC_STAND_FILE", "SMC_PYTHON")
+    }
+    if not default_python:
+        env["SMC_PYTHON"] = python if python is not None else sys.executable
     log = tmp_path / "bat-output.txt"
     with log.open("wb") as out:
         child = subprocess.Popen(
-            [str(BAT), *args],
+            [str(bat), *args],
             stdin=subprocess.DEVNULL,
             stdout=out,
             stderr=subprocess.STDOUT,
@@ -133,3 +153,27 @@ def test_a_missing_python_holds_the_window_and_says_where_it_looked(
     assert PAUSE_PROMPT in output
     # Python was never started.
     assert "is starting" not in output
+
+
+@WINDOWS_ONLY
+def test_without_smc_python_the_script_looks_in_its_checkouts_venv(
+    tmp_path: Path,
+) -> None:
+    # What every desktop shortcut does: no variable, the checkout's own `.venv`. A copy of the
+    # script in a checkout-shaped tree with no venv, under a folder with a space (a desktop
+    # shortcut's usual path: "Program Files", a user's "My Documents"), says where it looked,
+    # and that place is the copy's own root. No parenthesis in the name: `cmd /c` reads a quoted
+    # command with one by another rule, which is the harness's concern, not the script's.
+    checkout = tmp_path / "smc checkout"
+    script = checkout / "scripts" / "windows" / "smc-tool.bat"
+    script.parent.mkdir(parents=True)
+    script.write_bytes(BAT.read_bytes())
+    code, output = _run_bat(tmp_path, default_python=True, bat=script)
+    assert code == 1, output
+    where = checkout / ".venv" / "Scripts" / "python.exe"
+    # Windows paths are not case-sensitive, and `%CD%` may spell the drive differently.
+    assert str(where).lower() in output.lower(), output
+    assert (
+        "The operator's tool cannot start: there is no Python environment at" in output
+    )
+    assert PAUSE_PROMPT in output
