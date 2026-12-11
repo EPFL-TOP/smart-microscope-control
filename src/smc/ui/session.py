@@ -5780,7 +5780,11 @@ class StandSession:
         Called at every tick of a view that draws them, so it costs one ``stat`` while the file
         did not change (FM-145), as ``mosaics`` does: the marks are read again when its
         ``(mtime, size)`` changed. A document that cannot be read keeps the marks read last
-        (the view's problems say why); a document that does not exist yet has none.
+        (the view's problems say why), kept under its stamp too: the bench reads a document it
+        cannot read once a tick (m5 D35), and a second read here would double it. A file a
+        sync client held is often released with the same stamp: every read of ``document``
+        that succeeds files its marks under the stamp it read (``_file_marks``), so the next
+        tick after the release has them. A document that does not exist yet has none.
         """
         with self._lock:
             path = self._run_doc
@@ -5794,14 +5798,15 @@ class StandSession:
         stamp = (status.st_mtime_ns, status.st_size)
         if cached is not None and cached[1] == stamp:
             return cached[2]
-        # The stat first: the read is then at least as new as the stamp it is kept under.
+        # ``document`` files what it reads under the stamp it took first (``_file_marks``).
         doc, unreadable = self.document()
-        if unreadable is not None:
-            return () if cached is None else cached[2]
+        if unreadable is None:
+            return doc.marks
+        kept = () if cached is None else cached[2]
         with self._lock:
             if self._run_doc == path:
-                self._marks_read = (path, stamp, doc.marks)
-        return doc.marks
+                self._marks_read = (path, stamp, kept)
+        return kept
 
     def place_mark(self, well: str, x_um: float, y_um: float) -> str:
         """Mark the object at the stage point of ``well``'s mosaic; the line: what was marked, or why not (timelapse D23, D24, D26).
@@ -6881,12 +6886,37 @@ class StandSession:
         return self._registry_found
 
     def document(self) -> tuple[RunDocument, str | None]:
-        """The run document as it is now, or a new one and why the file could not be read."""
+        """The run document as it is now, or a new one and why the file could not be read.
+
+        A read that succeeds files its marks for ``marks`` (``_file_marks``).
+        """
+        path = self._run_doc
         try:
-            return RunDocument.load_or_new(self._run_doc), None
+            status = path.stat()
+        except OSError:
+            status = None
+        try:
+            doc = RunDocument.load_or_new(path)
         except RunDocumentError as exc:
             # The text, never the error: a kept error keeps its traceback (FM-98).
             return RunDocument.new(), str(exc)
+        if status is not None:
+            self._file_marks(path, (status.st_mtime_ns, status.st_size), doc.marks)
+        return doc, None
+
+    def _file_marks(
+        self, path: Path, stamp: tuple[int, int], marks: tuple[Mark, ...]
+    ) -> None:
+        """Keep ``marks``, read from ``path`` after its ``stat`` gave ``stamp``, for ``marks()`` (FM-145).
+
+        The ``stat`` comes before the read, so the marks are at least as new as their stamp: a
+        write between the two gives the next ``stat`` another stamp, and ``marks()`` reads
+        again. No lock: ``document`` is called with ``_lock`` held (``_write_marks``), and
+        the one assignment is atomic; a filing that loses a race to a newer one is undone
+        the same way, by the next ``stat``.
+        """
+        if self._run_doc == path:
+            self._marks_read = (path, stamp, marks)
 
     def unusable(
         self, doc: RunDocument, slot: str, reader: str | None = None

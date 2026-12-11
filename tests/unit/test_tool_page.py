@@ -51,8 +51,13 @@ from smc.recipes.plate_to_nis import (
     OFFSET_NOT_MEASURED,
 )
 from smc.recipes.shape import MARKS_ASK, action_name
-from smc.run import StageRecord, StageStatus, write_stage
-from smc.run.document import RecipeEvent, RunDocument, append_recipe_event
+from smc.run import Mark, StageRecord, StageStatus, write_marks, write_stage
+from smc.run.document import (
+    RecipeEvent,
+    RunDocument,
+    RunDocumentError,
+    append_recipe_event,
+)
 from smc.testing import FakeCore
 from smc.ui import tool_page
 from smc.ui.controller import ImagedFrame, MapPose, PlanLayer, PlatePage, RecipeLine
@@ -4650,3 +4655,31 @@ def test_the_tool_runs_the_pages_recipe(
     view.button.clicks += 1
 
     assert ran == [a_marks_question]
+
+
+def test_a_held_document_is_read_once_a_tick_for_its_marks_and_its_release_brings_them_back(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-145 and m5 D35: the bench reads a document it cannot read once a tick, and the marks'
+    # own check must not read it a second time. A sync client often releases the file with
+    # the same stamp: the next read that succeeds files its marks.
+    mark = Mark(name="B2_1", well="B2", x_um=1.0, y_um=2.0, z_um=3.0, field="B2_0000")
+    write_marks(page.run_doc, [mark])
+    assert page.marks() == (mark,)
+    real = RunDocument.load_or_new
+    loads: list[Path] = []
+
+    def held(path: Path) -> RunDocument:
+        loads.append(path)
+        raise RunDocumentError(path, "the file is held by another program")
+
+    monkeypatch.setattr(RunDocument, "load_or_new", staticmethod(held))
+    page.session._marks_read = None  # the stamp's first read finds the file held
+    assert page.marks() == ()
+    assert page.marks() == ()
+    assert len(loads) == 1
+
+    monkeypatch.setattr(RunDocument, "load_or_new", staticmethod(real))
+    _doc, unreadable = page.session.document()
+    assert unreadable is None
+    assert page.marks() == (mark,)
