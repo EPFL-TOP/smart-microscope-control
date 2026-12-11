@@ -86,6 +86,67 @@ setx SMC_STAND_DATA C:\smc\stand-data /M
 the folder itself ([the service](../ui/service.md)). Every account that runs smc must
 be able to write the folder. Unlike `PYTHONUTF8`, it touches no other tool.
 
+### The operator's tool on the desktop
+
+The operator starts the tool with a double-click on a shortcut: nothing to type, no console to
+open ([the service](../ui/service.md#the-double-click-beside-the-service) says what it does in
+each set-up). It needs two things on the PC, once: the **stand file**, and the **shortcut**.
+
+1. **Update the checkout** (the launcher is in the repository, so there is no second copy of
+   it to go stale):
+
+   ```bat
+   cd C:\Tools\smart-microscope-control
+   git pull
+   .venv\Scripts\activate
+   pip install -e ".[dev,ui]"
+   ```
+
+   `ui` is the extra that brings Panel, the page's library.
+
+2. **Write the stand file** `C:\ProgramData\smc\stand.toml` (the folder `%PROGRAMDATA%\smc`
+   is machine-wide: the service's account, the expert's and the operator's read the same
+   file). Create the folder and the file from an administrator's command prompt, or in
+   Notepad (*Save As*, encoding **UTF-8**), with this text, changed to this PC:
+
+   ```toml
+   profile = "nikon-ti2"   # this PC's folder name of section 0 (its profile)
+   runs = 'C:\smc\runs'    # an absolute folder; the run document is C:\smc\runs\run.json
+   port = 5006             # optional; the same port as the service's, when a service runs
+   ```
+
+   Single quotes around the path (a TOML literal string: a backslash between double quotes is
+   an escape, and the file is refused). Create the runs folder (`mkdir C:\smc\runs`): the tool
+   does not create it, and says so when it is missing. The profile is found as for a console:
+   `SMC_PROFILES` and `SMC_STAND_DATA` are the machine's variables
+   ([the stand's kept measurements](#the-stands-kept-measurements)), set with `setx ... /M`
+   before the first double-click. On a PC where the service already runs, `runs` and `port`
+   are the service's `--run-doc` folder and `--port`.
+
+3. **Make the shortcut.** In Explorer open `C:\Tools\smart-microscope-control\scripts\windows`,
+   right-click `smc-tool.bat`, *Send to*, *Desktop (create shortcut)*. Rename it
+   **Operator's tool** (right-click, *Rename*). A shortcut and not a copy: the file stays in
+   the checkout, so a `git pull` updates what the shortcut runs. Do not move the `.bat` out of
+   `scripts\windows`: it finds the venv and the checkout from where it is.
+
+4. **Check it, by two double-clicks.**
+   - The first: a window opens at once (*Starting the operator's tool...*), then the five
+     lines of the banner, and a few seconds later the browser opens the page. The stand is
+     **not** connected: it opens when someone presses *Connect the stand* on the page, so
+     NIS-Elements or ZEN can stay open until then.
+   - The second, while the first window is still open: its window says *The operator's tool
+     (...) is already running: opened ...* and closes by itself, and the browser shows the same
+     page. A second server was not started.
+   - A window that stays open with a sentence and *Press any key to continue* is a start that
+     did not work: the sentence says what, and what to do. A missing stand file, a runs folder
+     that does not exist, a port held by something else are the ones to expect.
+   - Stop the tool from its window: **Ctrl+C**, and wait for *The operator's tool has stopped
+     and the stand is released.* Not the X.
+
+If the PC has no `.venv` at `C:\Tools\smart-microscope-control\.venv`, the window says where it
+looked and holds. A venv elsewhere is named by the machine variable `SMC_PYTHON` (the path of
+its `python.exe`).
+
 ### If a Micro-Manager GUI (MMStudio) is already installed
 
 The Zeiss PC has one. Its **device-interface version (DIV)** must match
