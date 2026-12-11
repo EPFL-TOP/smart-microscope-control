@@ -66,7 +66,12 @@ from smc.plugins.slots.plate import PlateOrientation
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
 
-__all__ = ["GotoWellParams", "GotoWellPlugin", "GotoWellResult"]
+__all__ = [
+    "GotoWellParams",
+    "GotoWellPlugin",
+    "GotoWellResult",
+    "switch_off_before_move",
+]
 
 _NAME = "goto-well"
 
@@ -202,7 +207,7 @@ class GotoWellPlugin:
                 params.plate,
             )
             ctx.raise_if_stopped()
-            switched_off = _switch_off_before_move(microscope, ctx, estimate.well)
+            switched_off = switch_off_before_move(microscope, ctx, estimate.well)
             arrived = microscope.require(XYStage).move_to_um(*estimate.target)
             lines = [_switched_off_line(estimate.well)] if switched_off else []
             lines.extend(estimate.assumed)
@@ -253,7 +258,7 @@ class GotoWellPlugin:
             raise PluginRunError(_NAME, problem)
 
         ctx.raise_if_stopped()
-        switched_off = _switch_off_before_move(microscope, ctx, well)
+        switched_off = switch_off_before_move(microscope, ctx, well)
         landed = microscope.require(XYStage).move_to_um(*target)
 
         assumed = [_switched_off_line(well)] if switched_off else []
@@ -287,7 +292,7 @@ def _switched_off_line(well: str) -> str:
     )
 
 
-def _switch_off_before_move(microscope: Microscope, ctx: RunContext, well: str) -> bool:
+def switch_off_before_move(microscope: Microscope, ctx: RunContext, where: str) -> bool:
     """Switch an engaged autofocus off and read it back; whether this switched it off (m3 §5.6 D1).
 
     Called just before the one move, after the stop check, with nothing between:
@@ -297,6 +302,11 @@ def _switch_off_before_move(microscope: Microscope, ctx: RunContext, well: str) 
     No call at all without an autofocus or in a dry run, where nothing moves
     and a switch-off would act on the stand (m2 §3.2). One that is off is left
     off, and nothing is said.
+
+    ``where`` is the target in words (goto-well's well, goto-point's point,
+    timelapse D25), and ``ctx.plugin`` names the tool in its errors and its
+    warning: goto-well's words are the ones it always said, and another tool's
+    advice is to run it again rather than to go to a well.
 
     Raises:
         PluginRunError: A read or the switch-off raised, or it still reads on:
@@ -318,25 +328,26 @@ def _switch_off_before_move(microscope: Microscope, ctx: RunContext, well: str) 
         raise
     except HardwareError as exc:
         cause = _one_line(exc)
+    again = "go to the well again" if ctx.plugin == _NAME else f"run {ctx.plugin} again"
     if cause is not None:
         raise PluginRunError(
-            _NAME,
-            f"the autofocus could not be switched off before the move to {well} "
+            ctx.plugin,
+            f"the autofocus could not be switched off before the move to {where} "
             f"({cause}): the stage did not move, and PFS may still be on: switch it "
-            "off at the stand, then go to the well again",
+            f"off at the stand, then {again}",
         )
     if still_on:
         raise PluginRunError(
-            _NAME,
+            ctx.plugin,
             f"the autofocus still reads on after it was switched off before the move "
-            f"to {well}: the stage did not move: switch it off at the stand, then go "
-            "to the well again",
+            f"to {where}: the stage did not move: switch it off at the stand, then "
+            f"{again}",
         )
     ctx.logger.warning(
         "%s: the autofocus was switched off before the move to %s, so that no lock "
         "crosses a well's wall (m2 §12.2 D2): engage it again there",
-        _NAME,
-        well,
+        ctx.plugin,
+        where,
     )
     return True
 

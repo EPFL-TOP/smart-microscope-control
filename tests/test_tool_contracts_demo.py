@@ -203,6 +203,7 @@ CASES: dict[str, ToolCase] = {
     "report": ToolCase(_fixed(), in_chain=True),
     "nis-export": ToolCase(_fixed(), in_chain=True),
     "goto-well": ToolCase(_fixed("well=B3")),
+    "goto-point": ToolCase(_fixed("x_um=1500", "y_um=-2500", "z_um=12.5")),
     "timing": ToolCase(_fixed("repeats=1", "with_autofocus=true")),
     "stage-report": ToolCase(_fixed()),
     "focus-on-cells": ToolCase(_fixed("range_um=4", "step_um=1")),
