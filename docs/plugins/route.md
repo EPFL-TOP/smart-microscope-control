@@ -226,6 +226,7 @@ The slot `route` holds a `RouteResult` (`smc.plugins.slots`):
 | `travel_s` | The sum of `timings.move_ms` over the same legs; `null` when no `timing` stage ran. Unknown is not zero. |
 | `matrix_um_per_px`, `image_shape_px`, `fov_um` | The camera the fields were chosen for: the scan's (scaled for another objective), its frame, and the extent of its footprint in stage axes. |
 | `objective`, `labels` | The objective the route is for, and the labels as given. |
+| `selector`, `orderer` | Which algorithm chose the fields and which ordered them, each an `AlgorithmUse`: its registered `name` and the `params` it ran with, its defaults resolved (`{"name": "nearest", "params": {}}`). A record written before them has neither key, and is written back without them. |
 | `assumed` | What the result rests on that was not measured (below). |
 
 `RouteResult.to_useq()` gives the stops as `useq` positions, for the NIS-Elements

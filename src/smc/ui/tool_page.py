@@ -61,6 +61,7 @@ import useq
 
 from smc.plugins.geometry import Matrix2
 from smc.recipes import PLATE_TO_NIS, timeline_summary
+from smc.recipes.plate_to_nis import done_notes
 from smc.run.document import RecipeEvent, RecipeTimeline
 from smc.ui.controller import PageStatus, PlatePage, PlateView, RecipeLine
 from smc.ui.frames import Frame
@@ -394,6 +395,9 @@ class ToolView:
         self._warned = False
         #: Why the run document could not be read at the last refresh, or nothing.
         self._unreadable = ""
+        #: The run's end's notes (m5 §30.12 D57), read from the document the last refresh read:
+        #: the done screen draws them at every tick and the document is not read again for them.
+        self._done_notes: tuple[str, ...] = ()
         #: The marks of a running scan (D17): the count drawn, ``None`` while no scan runs
         #: (the next refresh draws the record), and the fields, which a redraw keeps.
         self._imaged_drawn: int | None = None
@@ -565,6 +569,11 @@ class ToolView:
         self.ended_outcome = _prose()
         self.ended_link = pn.pane.HTML(_link(OPEN_THE_BENCH), margin=(10, 10))
         self.done_line = _prose()
+        #: What the run's end leaves to the operator, one line each (m5 §30.12 D57): the wells
+        #: left out of the list and why, the shift not measured, the focus to make in
+        #: NIS-Elements. A ``_prose`` line, not Markdown: a well's or an objective's name is
+        #: sent as the characters it holds (FM-139).
+        self.done_notes = _prose()
         self.done_link = pn.pane.HTML("", margin=(5, 10))
         #: The done screen's own button (D7, #858): not the one button, which stays hidden on
         #: ``done``, and not in ``ToolState``; its state is drawn from ``status.running``.
@@ -632,6 +641,7 @@ class ToolView:
         )
         self.done_screen = pn.Column(
             self.done_line,
+            self.done_notes,
             self.done_link,
             self.new_plate_button,
             sizing_mode="stretch_width",
@@ -1278,6 +1288,8 @@ class ToolView:
         """
         self._run_doc = self.page.run_doc
         self._press = None
+        # The last plate's notes are not the next one's, even if its document cannot be read.
+        self._done_notes = ()
         self._drawn = None
         self._focus_question = None
         self._focus_frame = None
@@ -1318,6 +1330,12 @@ class ToolView:
             self._seen = self._shared(status)
             self._timeline = doc.recipe
             self._unreadable = ""
+            section = self.page.session.profile.recipe
+            self._done_notes = done_notes(
+                doc,
+                map_objective=section.map_label,
+                scan_objective=section.scan_objective,
+            )
         else:
             # A document a sync client or a virus scanner holds reads as an empty one, whose
             # timeline is the first screen: the screen already drawn stays, the words say why,
@@ -1622,6 +1640,9 @@ class ToolView:
         else:
             text = _sentence(recipe, DONE_FALLBACK)
         _say(self.done_line, text)
+        # Under the line and above the link (m5 §30.12 D57): the wells left out, the shift not
+        # measured, the focus to make in NIS-Elements; none in a dry run, which writes no list.
+        _say(self.done_notes, "" if status.dry_run else "\n".join(self._done_notes))
         self.done_link.object = self._nis_link()
         # The words a press would be refused with, as the button's own (FM-169: it still calls).
         running = status.running

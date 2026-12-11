@@ -97,6 +97,7 @@ from smc.plugins.geometry import Matrix2, fov_of, pixel_of_stage
 from smc.plugins.route.algorithm import held_counts, path_length_um
 from smc.plugins.route.focus import StopFocus, focus_assumed, stop_focus
 from smc.plugins.slots import (
+    AlgorithmUse,
     Cell,
     CellsResult,
     RoutePosition,
@@ -506,6 +507,18 @@ class RoutePlugin:
             image_shape_px=shape,
         )
         selector, orderer, selector_params, orderer_params = _algorithms_of(params)
+        # What the record says the route ran (m5 §30.12 D54), read before the selector is
+        # called: an algorithm that changes its own parameters while it runs is recorded as
+        # it was called.
+        used_selector = _guarded(
+            "selector",
+            selector.name,
+            selector,
+            lambda: _use(selector.name, selector_params),
+        )
+        used_orderer = _guarded(
+            "orderer", orderer.name, orderer, lambda: _use(orderer.name, orderer_params)
+        )
 
         ctx.raise_if_stopped()
         # No more than the plan can hold is read of a selector's answer: a lazy one
@@ -646,6 +659,8 @@ class RoutePlugin:
                 if timings is not None
                 else None
             ),
+            selector=used_selector,
+            orderer=used_orderer,
             assumed=(
                 _order_line(orderer.name),
                 *imaging.assumed,
@@ -792,6 +807,15 @@ def _algorithms_of(
         problem = str(exc)
     # Raised outside the handler: nothing here keeps the registry's error (FM-98).
     raise PluginRunError(_NAME, problem)
+
+
+def _use(name: str, params: BaseModel) -> AlgorithmUse:
+    """The algorithm's name and its parameters as it is called with them, every default resolved (m5 §30.12 D54).
+
+    The dump is the validated model's, ``mode="json"``: what the record holds is what two
+    lists are compared by, not the pairs as they were typed.
+    """
+    return AlgorithmUse(name=name, params=params.model_dump(mode="json"))
 
 
 def _guarded(kind: str, name: str, owner: object, call: Callable[[], T]) -> T:

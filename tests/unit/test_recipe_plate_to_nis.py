@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import json
 import math
+import os
 import subprocess
 import sys
 from dataclasses import replace
@@ -21,7 +22,12 @@ import pytest
 
 import smc.recipes.plate_to_nis as plate_to_nis_module
 import smc.recipes.shape as shape_module
-from smc.plugins.slots import CameraCalibration, holder_estimate, well_geometry
+from smc.plugins.slots import (
+    CameraCalibration,
+    CellsResult,
+    holder_estimate,
+    well_geometry,
+)
 from smc.recipes import (
     PLATE_TO_NIS,
     Ask,
@@ -36,15 +42,18 @@ from smc.recipes import (
 from smc.recipes.plate_to_nis import (
     ASK_FOCUS_LEFT_OUT,
     ASK_FOCUS_MAP,
-    ASK_FOCUS_SCAN,
     ASK_PLATE_ON,
+    DETECTOR,
     MAP_AGAIN,
     NO_HOLDER,
+    NO_OBJECTS_FOUND,
     NO_PLATE,
     NO_RECIPE_OBJECTIVES,
     NO_WELLS,
+    SELECTOR,
     SKIP_CALIBRATE_MAP,
     SKIP_SHIFT,
+    WALL_MARGIN_UM,
     asked_well,
 )
 from smc.run import RECIPE_TEXT_CHARS, RunDocument, StageRecord, StageStatus
@@ -135,7 +144,7 @@ def _step(key: str) -> Any:
     return next(step for step in PLATE_TO_NIS.steps if step.key == key)
 
 
-#: Version 6's seventeen keys, in order (m5 §28.12 D31; m3 §34 D9).
+#: Version 7's fifteen keys, in order (m5 §28.12 D31; m3 §34 D9; m5 §30.12 D50, D51).
 KEYS = [
     "stand",
     "plate-on",
@@ -147,27 +156,28 @@ KEYS = [
     "register",
     "map",
     "scan-objective",
-    "focus-scan",
     "calibrate-scan",
     "shift",
-    "lay-out",
-    "scan",
-    "results",
+    "objects",
+    "fields",
     "export",
 ]
 
 
-def test_version_six_has_seventeen_steps_in_order() -> None:
-    # Session 7's chain, with the focus map after the registration (m5 §28.8); version 3 asks
-    # for a well the 40x scan could not anchor (m5 §28.9 D16); version 4 locks at the head of
-    # the map's own step, so that a restart of it locks again (m5 §28.10 D20); version 5
-    # registers at the rule's objective and maps at the map objective (m5 §28.12 D31);
-    # version 6 measures the shift between the map and the scan objectives (m3 §34 D9).
-    assert (PLATE_TO_NIS.name, PLATE_TO_NIS.version) == ("plate-to-nis", 6)
+def test_version_7_runs_objects_and_fields_before_the_export_and_no_40x_scan() -> None:
+    # Session 7's chain, with the focus map after the registration (m5 §28.8); version 4
+    # locks at the head of the map's own step, so that a restart of it locks again (m5
+    # §28.10 D20); version 5 registers at the rule's objective and maps at the map objective
+    # (m5 §28.12 D31); version 6 measures the shift between the map and the scan objectives
+    # (m3 §34 D9); version 7 reads the objects on the map's frames and chooses the scan
+    # objective's fields among them, and smc scans nothing at the 40x (m5 §30.12 D50).
+    assert (PLATE_TO_NIS.name, PLATE_TO_NIS.version) == ("plate-to-nis", 7)
     assert PLATE_TO_NIS.title == "From the plate to the NIS list"
     # A dry-run scan writes no frame, so no map is kept (D14).
     assert PLATE_TO_NIS.dry_run_ends_after == "map"
     assert [step.key for step in PLATE_TO_NIS.steps] == KEYS
+    for gone in ("focus-scan", "lay-out", "scan", "results"):
+        assert gone not in KEYS
     facts = _facts(register_objective=FOUR_X)
     assert [(step.key, step.title(facts)) for step in PLATE_TO_NIS.steps] == [
         ("stand", "The stand"),
@@ -180,12 +190,10 @@ def test_version_six_has_seventeen_steps_in_order() -> None:
         ("register", f"The plate registered at {FOUR_X}"),
         ("map", f"The focus map at {TEN_X}"),
         ("scan-objective", f"{FORTY_X} in place"),
-        ("focus-scan", f"The focus at {FORTY_X}"),
         ("calibrate-scan", f"The camera at {FORTY_X}"),
         ("shift", f"The shift between {TEN_X} and {FORTY_X}"),
-        ("lay-out", "The fields"),
-        ("scan", "The scan, the cells counted as it goes"),
-        ("results", "The density, the route and the report"),
+        ("objects", f"The objects on the {TEN_X} frames"),
+        ("fields", f"The {FORTY_X} fields and their route"),
         ("export", "The list for NIS-Elements"),
     ]
     kinds = [
@@ -205,12 +213,10 @@ def test_version_six_has_seventeen_steps_in_order() -> None:
         ("plate-walls",),
         ("Turn", "GoTo", "Engage", "scan-plan", "scan"),
         ("Turn",),
-        ("GoTo", "Ask"),
         ("camera-calibration",),
         ("objective-shift", "GoTo"),
-        ("scan-plan",),
-        ("scan",),
-        ("density", "route", "report"),
+        ("cells",),
+        ("route",),
         ("nis-export",),
     ]
     turns = [
@@ -232,11 +238,109 @@ def test_version_six_has_seventeen_steps_in_order() -> None:
     assert runs["calibrate-scan"].pairs(facts) == ("from_kept=true",)
     assert runs["calibrate-scan"].into == "objective-doc"
     assert runs["register"].in_dry_run == "plate-registration"
-    assert runs["scan"].count_cells is True
-    assert runs["lay-out"].pairs(facts) == ("wells=B2,B3", f"objective={FORTY_X}")
     assert [type(a) for a in _step("stand").actions] == [Connect]
-    assert [type(a) for a in _step("focus-scan").actions] == [GoTo, Ask]
-    assert len(PLATE_TO_NIS.steps) == 17
+    # No Run counts cells as it scans: the map's scan does not, and no other scan is left.
+    assert not any(
+        action.count_cells
+        for step in PLATE_TO_NIS.steps
+        for action in step.actions
+        if isinstance(action, Run)
+    )
+    assert len(PLATE_TO_NIS.steps) == 15
+
+
+def _cells_document(classes: tuple[str, ...] = ("x", "y")) -> RunDocument:
+    found = CellsResult(
+        file="cells/0123456789ab.json",
+        model=DETECTOR,
+        model_sha256="0" * 64,
+        classes=classes,
+        device="cpu",
+        score_threshold=0.1,
+        merge_radius_um=5.0,
+        frames=4,
+        counts={"B2": dict.fromkeys(classes, 1)},
+        merged=0,
+        seconds_per_frame=None,
+    )
+    return _document(_record("cells", result=found.model_dump(mode="json")))
+
+
+def test_objects_runs_dark_objects_with_only_the_recipes_pairs() -> None:
+    # m5 §30.12 D51-D53: the detector by its registered name, and neither the profile's
+    # suggestion nor a preset's pairs.
+    step = _step("objects")
+    (run,) = step.actions
+    assert isinstance(run, Run)
+    assert run.plugin == "cells"
+    assert DETECTOR == "dark-objects"
+    assert run.pairs(_facts()) == ("detector=dark-objects",)
+    assert run.own_pairs_only is True
+    assert run.count_cells is False
+    # Closed on a usable cells record.
+    assert step.closed(_facts()) is not None
+    assert step.closed(_facts(document=_cells_document())) is None
+
+
+def test_fields_runs_low_mag_survey_at_the_scan_objective_with_the_wall_margin_and_the_records_classes() -> (
+    None
+):
+    step = _step("fields")
+    (run,) = step.actions
+    assert isinstance(run, Run)
+    assert run.plugin == "route"
+    assert run.own_pairs_only is True
+    assert (SELECTOR, WALL_MARGIN_UM) == ("low-mag-survey", 800.0)
+    # The labels are the record's classes, never a name the recipe knows (D51).
+    assert run.pairs(_facts(document=_cells_document(("x", "y")))) == (
+        "selector=low-mag-survey",
+        f"objective={FORTY_X}",
+        "wall_margin_um=800",
+        'labels=["x", "y"]',
+    )
+    assert run.pairs(_facts(document=_cells_document(("dark-object",))))[-1] == (  # type: ignore[index]
+        'labels=["dark-object"]'
+    )
+    # Closed on a usable route record.
+    assert step.closed(_facts()) is not None
+    assert step.closed(_facts(document=_document(_record("route")))) is None
+
+
+def test_fields_without_objects_is_refused_with_try_again() -> None:
+    run = _step("fields").actions[0]
+    assert isinstance(run, Run)
+    assert NO_OBJECTS_FOUND == (
+        "the objects were not found on this plate: press Try again"
+    )
+    # No cells record, a failed one, a record with no class.
+    assert run.pairs(_facts()) == NO_OBJECTS_FOUND
+    failed = _document(_record("cells", status=StageStatus.failed))
+    assert run.pairs(_facts(document=failed)) == NO_OBJECTS_FOUND
+    assert run.pairs(_facts(document=_cells_document(()))) == NO_OBJECTS_FOUND
+    # A record that does not validate is said, never raised (FM-125).
+    broken = _document(_record("cells", result={"classes": ["x"]}))
+    said = run.pairs(_facts(document=broken))
+    assert isinstance(said, str)
+    assert said.startswith("cells: result does not validate: ")
+
+
+def test_fields_without_a_scan_objective_is_refused() -> None:
+    run = _step("fields").actions[0]
+    assert isinstance(run, Run)
+    facts = _facts(document=_cells_document(), scan_objective=None)
+    assert run.pairs(facts) == NO_RECIPE_OBJECTIVES
+
+
+def test_only_the_two_new_runs_take_their_own_pairs_only() -> None:
+    # D52: nothing else in the recipe sets the flag.
+    own = [
+        (step.key, action.plugin)
+        for step in PLATE_TO_NIS.steps
+        for action in step.actions
+        if isinstance(action, Run) and action.own_pairs_only
+    ]
+    assert own == [("objects", "cells"), ("fields", "route")]
+    assert Run("cells").own_pairs_only is False
 
 
 def test_on_a_stand_registered_at_the_map_the_titles_are_version_fours() -> None:
@@ -299,12 +403,12 @@ MAP_DOC = Path("calibrations") / "position-2.json"
 SCAN_DOC = Path("calibrations") / "position-3.json"
 
 
-def test_version_6_measures_the_shift_after_calibrate_scan_and_before_lay_out() -> None:
-    # m3 §34 D9: both objectives' calibrations are known by then, and the fields are laid
-    # out (and the list written) after it.
+def test_the_shift_is_measured_after_calibrate_scan_and_before_the_objects() -> None:
+    # m3 §34 D9: both objectives' calibrations are known by then, and the fields are chosen
+    # (and the list written) after it.
     keys = [step.key for step in PLATE_TO_NIS.steps]
     assert keys.index("calibrate-scan") + 1 == keys.index("shift")
-    assert keys.index("shift") + 1 == keys.index("lay-out")
+    assert keys.index("shift") + 1 == keys.index("objects")
     step = _step("shift")
     run, back = step.actions
     assert isinstance(run, Run)
@@ -464,8 +568,8 @@ def test_map_locks_in_the_first_well_then_scans_at_the_map_objective() -> None:
 
 
 def test_only_the_map_scan_and_the_register_calibration_rerun_unless_closed() -> None:
-    # m5 §28.10 D21: exactly two Runs. The 40x scan is never flagged: its check fails on the
-    # cells, and a restart would scan the wells again for a count.
+    # m5 §28.10 D21: exactly two Runs. The objects and the fields are not flagged: a record
+    # that does not close its step is the operator's Try again, never a silent second run.
     flagged = [
         (step.key, action.plugin)
         for step in PLATE_TO_NIS.steps
@@ -479,9 +583,9 @@ def test_only_the_map_scan_and_the_register_calibration_rerun_unless_closed() ->
 
 
 def test_only_the_maps_scan_builds_the_mosaic() -> None:
-    # m5 §30.11 D37: the one Run with ``mosaic=True`` is the map's scan. The 40x scan
-    # (which counts cells) and every other Run draw none: a mosaic is a view of the
-    # 10x scan the operator picks the wells from, and a second one costs memory.
+    # m5 §30.11 D37: the one Run with ``mosaic=True`` is the map's scan. Every other Run
+    # draws none: a mosaic is a view of the 10x scan the operator picks the wells from, and
+    # a second one costs memory.
     drawing = [
         (step.key, action.plugin)
         for step in PLATE_TO_NIS.steps
@@ -557,17 +661,6 @@ def test_the_map_failure_fits_the_timelines_cut_with_the_ti2_labels() -> None:
     assert max(lengths) == 184, lengths
 
 
-def test_the_forty_scan_asks_for_the_map_with_the_autofocus_off() -> None:
-    scan = _step("scan").actions[0]
-    assert isinstance(scan, Run)
-    assert scan.plugin == "scan"
-    assert scan.pairs(_facts()) == ("cell_focus=map", "autofocus=off", "unanchored=ask")
-    assert scan.count_cells is True
-    # The 10x scan of the map comes first, the 40x scan after its own fields.
-    keys = [s.key for s in PLATE_TO_NIS.steps]
-    assert keys.index("map") < keys.index("lay-out") < keys.index("scan")
-
-
 def _focus_map(asked: str | None) -> dict[str, Any]:
     """A scan checkpoint's ``focus_map`` that names ``asked`` (m3 §21.12.8 D24)."""
     use: dict[str, Any] = {
@@ -590,30 +683,17 @@ def _scan_record(status: StageStatus, checkpoint: dict[str, Any] | None) -> RunD
     return _document(record)
 
 
-def test_version_3_scans_with_unanchored_ask_and_asks_for_the_waiting_well() -> None:
-    # m5 §28.9 D16, D17: the scan's Run asks, after a failure, for the well its checkpoint
-    # names, with D18's question for that well.
-    scan = _step("scan").actions[0]
-    assert isinstance(scan, Run)
-    assert "unanchored=ask" in scan.pairs(_facts())  # type: ignore[operator]
-    asks = scan.asks
-    assert asks is not None
-    assert asks.key == "focus-well"
-    waiting = _facts(document=_scan_record(StageStatus.failed, _checkpoint("B3")))
-    assert asks.subject(waiting) == "B3"
-    assert asks.subject(_facts()) is None
-    assert asks.text(_facts(), "B3") == ASK_FOCUS_LEFT_OUT.format(
-        well="B3", scan=FORTY_X
-    )
-    # Every other Run of the recipe asks nothing.
-    others = [
+def test_version_7_runs_ask_nothing_after_a_failure() -> None:
+    # m5 §28.9 D16: version 6's 40x scan asked for the well its checkpoint named; version 7
+    # scans nothing at the 40x, so no Run of the recipe asks (m5 §30.12 D50).
+    runs = [
         action
         for step in PLATE_TO_NIS.steps
         for action in step.actions
-        if isinstance(action, Run) and action is not scan
+        if isinstance(action, Run)
     ]
-    assert others
-    assert all(action.asks is None for action in others)
+    assert runs
+    assert all(action.asks is None for action in runs)
 
 
 def _checkpoint(asked: str | None) -> dict[str, Any]:
@@ -649,17 +729,14 @@ def test_the_left_out_question_is_under_200_characters_with_the_ti2_labels() -> 
         "smc did not find the cells in {well}: at {scan}, focus up from below to the "
         "first sharp plane of cells in {well}, then go on."
     )
-    scan = _step("scan").actions[0]
-    assert isinstance(scan, Run)
-    assert scan.asks is not None
     for well in ("C5", "C12"):
-        text = scan.asks.text(_facts(), well)
+        text = ASK_FOCUS_LEFT_OUT.format(well=well, scan=FORTY_X)
         assert "\n" not in text
         assert len(STRIP + text) < 200, (len(STRIP + text), text)
     # m5 §28.9.1 measured 176 and 178 characters with "end Live, then press Run the
     # recipe."; "then go on." (m5 §30 D7) is 25 shorter.
-    assert len(STRIP + scan.asks.text(_facts(), "C5")) == 151
-    assert len(STRIP + scan.asks.text(_facts(), "C12")) == 153
+    assert len(STRIP + ASK_FOCUS_LEFT_OUT.format(well="C5", scan=FORTY_X)) == 151
+    assert len(STRIP + ASK_FOCUS_LEFT_OUT.format(well="C12", scan=FORTY_X)) == 153
 
 
 def test_registration_refs_are_the_clicked_wells_at_the_holders_estimate() -> None:
@@ -786,9 +863,9 @@ def test_the_wells_keep_the_order_they_were_clicked_in() -> None:
 
     assert not isinstance(refs, str)
     assert [ref.well for ref in refs] == ["D5", "B3", "H12", "A1", "C7", "B2"]
-    assert _step("lay-out").actions[0].pairs(facts) == (
+    assert _step("map").actions[3].pairs(facts) == (
         "wells=D5,B3,H12,A1,C7,B2,E6",
-        f"objective={FORTY_X}",
+        f"objective={TEN_X}",
     )
     assert "in D5 at" in _step("focus-map").actions[1].text(facts)
 
@@ -851,7 +928,6 @@ def test_each_step_closes_on_its_check() -> None:
     )
     # The focus is the operator's: always closed.
     assert closed["focus-map"](ok) is None
-    assert closed["focus-scan"](ok) is None
     # 5. The run document's calibration, usable and of the registration objective.
     assert closed["calibrate-register"](ok) == (
         "the run document has no camera-calibration; smc run --list shows which plugin "
@@ -881,21 +957,15 @@ def test_each_step_closes_on_its_check() -> None:
     # 10. The scan objective's own document.
     assert closed["calibrate-scan"](ok) is None
     assert closed["calibrate-scan"](_facts(scan_calibration_problem="none")) == "none"
-    # 11, 13, 14. Their slots.
-    plan = _document(_record("scan-plan"))
-    assert closed["lay-out"](_facts(document=plan)) is None
-    assert closed["lay-out"](ok) is not None
-    assert closed["results"](_facts(document=_document(_record("report")))) is None
-    assert closed["results"](_facts(document=_document(_record("density")))) is not None
-    assert closed["export"](_facts(document=_document(_record("nis-export")))) is None
-    # 12. The scan and the cells, but the cells not in a dry run (it takes no frame).
-    scanned = _document(_record("scan"))
-    assert closed["scan"](_facts(document=scanned)) == (
+    # 13 to 15. Their slots.
+    assert closed["objects"](_facts(document=_document(_record("cells")))) is None
+    assert closed["objects"](ok) == (
         "the run document has no cells; smc run --list shows which plugin provides it"
     )
-    assert closed["scan"](_facts(document=scanned, dry_run=True)) is None
-    counted = _document(_record("scan"), _record("cells", minute=1))
-    assert closed["scan"](_facts(document=counted)) is None
+    assert closed["fields"](_facts(document=_document(_record("route")))) is None
+    assert closed["fields"](ok) is not None
+    assert closed["export"](_facts(document=_document(_record("nis-export")))) is None
+    assert closed["export"](ok) is not None
 
 
 def test_each_check_says_what_it_could_not_read() -> None:
@@ -920,10 +990,9 @@ def test_each_check_says_what_it_could_not_read() -> None:
     found = closed["calibrate-register"](_facts(document=broken))
     assert found is not None
     assert found.startswith("camera-calibration: result does not validate: ")
-    # The fields need the scan objective and a well.
-    lay_out = _step("lay-out").actions[0]
-    assert lay_out.pairs(_facts(scan_objective=None)) == NO_RECIPE_OBJECTIVES
-    assert lay_out.pairs(_facts(wells=())) == NO_WELLS
+    # The fields need the scan objective (the wells are the map's, in the record).
+    fields = _step("fields").actions[0]
+    assert fields.pairs(_facts(scan_objective=None)) == NO_RECIPE_OBJECTIVES
 
 
 def test_the_asks_fit_under_200_characters_with_the_ti2_labels() -> None:
@@ -941,22 +1010,18 @@ def test_the_asks_fit_under_200_characters_with_the_ti2_labels() -> None:
             turns=f"turns to {TEN_X} and later to {FORTY_X}{SHIFT_TURNS}"
         ),
         "focus-map": ASK_FOCUS_MAP.format(well="B12", map=TEN_X),
-        "focus-scan": ASK_FOCUS_SCAN.format(well="B12", scan=FORTY_X),
     }
     assert asks["plate-on"] == (
         "Choose the plate, put it on the stage with A1 at the back left and click the "
         f"wells to scan; the recipe then turns to {TEN_X} and later to {FORTY_X}"
         f"{SHIFT_TURNS}."
     )
-    # m5 §28.8.2 D12 with m5 §30 D7's words: the lock at the 10x, the 40x's focus in one
-    # well, and the tool's one button ends Live itself, so no ask tells the operator to.
+    # m5 §28.8.2 D12 with m5 §30 D7's words: the lock at the 10x, and the tool's one button
+    # ends Live itself, so no ask tells the operator to. Version 7 asks for no 40x focus: the
+    # operator focuses at the 40x in NIS-Elements (m5 §30.12 D56).
     assert asks["focus-map"] == (
         f"Focus on the cells in B12 at {TEN_X} with Live and the Z buttons, lock the "
         "autofocus there, then go on."
-    )
-    assert asks["focus-scan"] == (
-        f"At {FORTY_X}, focus up from below to the first sharp plane of cells in B12, "
-        "then go on; smc focuses the other wells."
     )
     for text in asks.values():
         assert "\n" not in text
@@ -1052,6 +1117,32 @@ def test_the_recipe_modules_import_no_ui_and_no_backend() -> None:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        check=False,
+        timeout=120,
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == "[]"
+
+
+def test_the_recipe_imports_nothing_of_the_algorithm() -> None:
+    # m5 §30.12 D53: the detector and the selector are named, never imported, so that the
+    # collaborator's code changes nothing of the recipe and a stand-in runs under its name.
+    # The child's traceback is UTF-8 whatever the console's code page, so that a path with an
+    # accent cannot hide the message (Windows), as in test_tool_state.
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-X",
+            "utf8",
+            "-c",
+            "import sys, smc.recipes.plate_to_nis; "
+            "print(sorted(m for m in sys.modules "
+            "if m.startswith(('smc.selection', 'smc.plugins.cells', 'smc.plugins.route'))))",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         check=False,
         timeout=120,
     )

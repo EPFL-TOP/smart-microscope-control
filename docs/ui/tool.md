@@ -29,9 +29,9 @@ own next *Run*; the tool adds no step.
 |---|---|---|---|
 | **Plate** | the stand is closed, or the recipe asks for the plate | the plate (a *Plate* select), the large map: **tap the wells to scan**, *Clear the wells* | *Connect the stand* (the stand is closed) or *Begin* (the stand is open and nothing was asked yet), then *The plate is on: go on* (waits for the plate and a well) |
 | **Focus** | the recipe asks for a focus | two halves: on the left the question, how to see single pixels, on a stand with a condenser its row (*Condenser*, a select and *Set condenser*, and under it the line of the last press), then under one *Whole plate* the whole plate and a zoom on the well being imaged, side by side; on the right the live frame, as large as the window allows, with *Enlarge*, and under it *Live*, *End Live* and *Z +10 +1 -1 -10*; at the first focus also *Lock the autofocus* | *In focus: go on* |
-| **Going** | the recipe runs | the same two halves: on the left the step it is on (`Step 9 of 16, ...`), *Whole plate*, the whole plate and the zoom, the fields already imaged turning green as the scan goes; on the right each frame the stand takes | none |
+| **Going** | the recipe runs | the same two halves: on the left the step it is on (`Step 9 of 15, ...`), *Whole plate*, the whole plate and the zoom, the fields already imaged turning green as the scan goes; on the right each frame the stand takes | none |
 | **Ended** | a step stopped, failed or was refused | the step's title and the words it ended with, *Open the bench* | *Try again* |
-| **Done** | the recipe has no step left, or a dry run ended after the focus map | how long it took and how many actions were yours, the list for NIS-Elements as a link (a dry run: its one sentence, with a full stop, and no link) | none; under the link, *Start a new plate* (a dry run's too) |
+| **Done** | the recipe has no step left, or a dry run ended after the focus map | how long it took and how many actions were yours, under it one line for each thing the list does not carry (*What the done screen says*), the list for NIS-Elements as a link (a dry run: its one sentence, with a full stop, and no link) | none; under the link, *Start a new plate* (a dry run's too) |
 
 **STOP** is always in the top row. It halts the stand; *Resume* appears beside it while the
 stand is halted, and the one button is refused (`Press Resume (top right) first: the stand is
@@ -71,8 +71,8 @@ frame:
 
 When the focus map's scan ends, the right half switches to **Well** once, on the well the zoom
 shows (the picture is in memory: a second or two after the last frame). The screen does not
-change with it: the recipe's next screens (the turn to the scan objective, the 40x focus) keep
-the well on the right until you choose **Frames** or press **Live**, which goes back to the
+change with it: the recipe's next steps (the turn to the scan objective, the shift, the objects)
+keep the well on the right until you choose **Frames** or press **Live**, which goes back to the
 frames. A second tab or a reload opens on **Frames** and offers **Well**.
 
 **Click a field** on the well to open its frame whole, at full resolution; **Back to the well**
@@ -87,8 +87,8 @@ scanned again after *Resume* and *Try again*, and the resumed scan's wells are w
 **restarted** after the map's scan reads the wells back from their files: the well is offered there
 too (its title says how many fields are missing, and does not outline them).
 
-Only the focus map's scan builds a picture: not the 40x scan, a scan of the bench, or a dry run
-(which takes no frame). A picture that could not be written is a sentence at the end of the step's
+Only the focus map's scan builds a picture: not a scan of the bench, or a dry run (which takes
+no frame). A picture that could not be written is a sentence at the end of the step's
 outcome; it never fails the step.
 
 ### Focusing by eye
@@ -142,17 +142,20 @@ it.
    the map objective when nothing lower is calibrated) and registers the plate from its walls
    there. It then turns back to the map objective, locks again in the first well and scans the
    **focus map** in the wells you chose: the frames and the green fields show it going, and at
-   its end the right half shows each well as one picture (*The well on the right half*). It turns
-   to the **scan objective** and asks for the focus there: focus **up from below** to the first
-   sharp plane of cells in the first well.
-4. **In focus: go on.** The recipe measures the plate's **shift between the map and the scan
-   objectives** on the first two wells you chose: two wall edges of each, imaged at both, the
-   turret turning once per edge (the plate's question named these turns). It then drives back to
-   the first well, where you focused, and the scan objective is in place. The fields are laid
-   out, the scan counts the cells as it goes, then the density, the route, the report and the
-   list for NIS-Elements follow. The tool then shows **Done**, with the list as a link. A shift
-   that could not be measured (an edge not found, two wells that disagree by more than 5 µm)
-   does not stop the recipe: the list is written uncorrected and says so.
+   its end the right half shows each well as one picture (*The well on the right half*). With no
+   other question it then turns to the **scan objective**, checks its camera calibration on the
+   plate, and measures the plate's **shift between the map and the scan objectives** on the first
+   two wells you chose: two wall edges of each, imaged at both, the turret turning once per edge
+   (the plate's question named these turns). It drives back to the first well. Then it finds the
+   **objects** (the cells, dark round things at the map objective) on the focus map's own frames,
+   chooses the **scan objective's fields** among them and orders them, and writes the **list for
+   NIS-Elements**, every position moved by the shift. Nothing is scanned at the scan objective by
+   smc: that is NIS-Elements' acquisition. The tool then shows **Done**, with the list as a link.
+   A shift that could not be measured (an edge not found, two wells that disagree by more than
+   5 µm) does not stop the recipe: the list is written uncorrected and the done screen says so.
+4. **In NIS-Elements.** Load the list, focus at the scan objective in the first well and switch
+   the Perfect Focus on, then start the acquisition: the list carries no Z and no autofocus offset
+   (the done screen says so too).
 5. **Start a new plate.** Load the list in NIS-Elements first: the link serves the plate that is
    shown, and once the next plate is started the page serves the next plate's folder only. Then
    press *Start a new plate* under the link. The page makes the next run document, in a folder
@@ -166,14 +169,32 @@ it.
    steps take the stand's kept camera calibrations into the new folder and check them on the
    plate (two small probes of the stage and a return), so nothing is measured again.
 
-This is the recipe's version 6 (seventeen steps, m5 §28.12, m3 §34): on a stand with nothing
-lower than the map objective, the registration is at the map objective and nothing more is
-turned there. A profile with `[recipe] measure_objective_shift = false` skips the shift: the
-plate's question does not name its turns, the step says `not needed`, and the list says it is
-not corrected for the shift.
+This is the recipe's version 7 (fifteen steps, two questions, m5 §28.12, m3 §34, m5 §30.12): on
+a stand with nothing lower than the map objective, the registration is at the map objective and
+nothing more is turned there. A profile with `[recipe] measure_objective_shift = false` skips the
+shift: the plate's question does not name its turns, the step says `not needed`, and the list
+says it is not corrected for the shift. The objects are found by the detector registered as
+`dark-objects` and the fields chosen by the selector registered as `low-mag-survey`, at their own
+defaults, with the stand's wall margin (800 µm): neither the profile's `[suggest]` nor a preset
+changes them in the recipe. The bench still runs a scan at the scan objective, with its own
+buttons, for an expert.
 
-An ask the scan raises in the middle (*smc did not find the cells in B3 ...*) is a focus screen
-like the others: focus there and go on.
+### What the done screen says
+
+Under the time, one line for each thing the list does not carry, which the operator acts on:
+
+- **A well left out of the list**, and why: its frames at the map objective were not taken with
+  the autofocus locked (`B3: the autofocus was not locked on its ... frames ...`: scan it again on
+  a new plate), no object was found on them (`B3: no object was found ...`: check on the bench
+  that the well holds cells and that the map is in focus), or objects were found but the selector
+  kept no field among them (`B3: 12 objects were found ..., but low-mag-survey kept no ... field
+  there`). The other wells' list is written in every case.
+- **The shift was not measured** (`The list is not corrected for the shift between ...`): in
+  NIS-Elements the cells may lie off the centre of their fields.
+- **No Z** (`The list carries no Z and no autofocus offset ...`): focus at the scan objective and
+  switch the Perfect Focus on in NIS-Elements before the acquisition.
+
+The recipe's line on the bench says the wells left out too (`...; left out of the list: ...`).
 
 ## When a step does not finish
 
@@ -280,11 +301,17 @@ profile and restarts the service, or works on the bench with *Open the bench*.
   lie in the window, m5 §31 D12) and `tool-dry-end` (m5 §30.2 D11, §30.9 D27; a dry run's frame is
   noise and its recipe ends after the focus map). The going screen at 1280 x 620 is read, not
   photographed, in `tool-going-scan` (the scan lasts about seven seconds on the demo).
+- The done screen's notes are `done_notes(document, map_objective=, scan_objective=)` of
+  `smc.recipes.plate_to_nis` (pure, m5 §30.12 D57), read when the view reads the document and
+  drawn by `ToolView._draw_done` in one `TextPane` line under the time (FM-139: a well's or an
+  objective's name is shown as the characters it holds). The walks of version 7's end are
+  `tests/test_recipe_ten_x_end_demo.py`; the other walks run stand-ins of the detector and the
+  selector under their names (`tests/recipe_stand_ins.py`).
 - The sizes are constants of `smc.ui.tool_page` (`PLATE_MAP_PX`, `WELL_MAP_PX`, `FRAME_BELOW_PX`,
   `LEFT_ABOVE_MAPS_PX`): a unit test pins that the left column's height and the image's box fit the
   620 px window, and `/ui-check` reads the real boxes. When the header grows, change them there.
-- Not in this version: *Back* (m5 §30), a picture of the 40x scan's wells, a zoomable
-  pyramid, a canvas turned by the plate's angle and seam blending (m5 §30.11).
+- Not in this version: *Back* (m5 §30), a zoomable pyramid, a canvas turned by the plate's
+  angle and seam blending (m5 §30.11), a choice of the detector or the selector (m5 §30.12).
 - *Start a new plate* is `PlatePage.new_plate()`: `next_run_doc` (`smc.run.next_plate`, pure) names
   the folder, `StandSession.new_run` switches the session to it and clears what described the last
   document, and the page reads its state again from the empty one. A view forgets its own state of

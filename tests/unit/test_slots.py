@@ -26,6 +26,7 @@ import smc
 from smc.plugins import slots
 from smc.plugins.slots import (
     IMAGE_SIDES,
+    AlgorithmUse,
     AnchorTry,
     CameraCalibration,
     Cell,
@@ -462,6 +463,11 @@ _STOP_DERIVED: dict[str, Any] = {
     "pfs_offset": 5050.0,
     "offset_from_focus": _OFFSET_FROM_FOCUS,
 }
+#: The selector a route ran, every default resolved (m5 §30.12 D54).
+_ALGORITHM_USE: dict[str, Any] = {
+    "name": "most-cells",
+    "params": {"min_cells": 1, "candidate_step_fraction": 0.5},
+}
 _ROUTE: dict[str, Any] = {
     "assumed": [],
     "objective": "Nikon 40X Plan Fluor ELWD",
@@ -473,6 +479,8 @@ _ROUTE: dict[str, Any] = {
     "uncovered": {"A1": 0},
     "distance_um": 9000.0,
     "travel_s": 1.5,
+    "selector": _ALGORITHM_USE,
+    "orderer": {"name": "nearest", "params": {}},
 }
 _TIMINGS: dict[str, Any] = {
     "assumed": ["refocus_ms assumed from the autofocus datasheet"],
@@ -737,9 +745,18 @@ SAMPLES: dict[type[BaseModel], Sample] = {
     # `pfs_offset` is refused, which the generic "unknown is None" test below
     # would try. The derived stop is in `_ROUTE`, so every generic check meets it.
     RoutePosition: (_STOP, {**_STOP, "z_um": None, "pfs_offset": None}),
+    AlgorithmUse: (_ALGORITHM_USE, {"name": "nearest", "params": {}}),
+    # The sparse one is also a route recorded before D54: no selector, no orderer.
     RouteResult: (
         _ROUTE,
-        {**_ROUTE, "objective": None, "positions": [], "travel_s": None},
+        {
+            **_ROUTE,
+            "objective": None,
+            "positions": [],
+            "travel_s": None,
+            "selector": None,
+            "orderer": None,
+        },
     ),
     TimingsResult: (
         _TIMINGS,
@@ -2186,6 +2203,7 @@ def test_the_foundation_imports_no_hardware_and_files_imports_no_plugins() -> No
 #: The names of design §3's map that ``smc.plugins.slots`` re-exports, and that eight
 #: parallel issues import: a rename or a drop is a plan deviation, not a quiet edit.
 SLOTS_MAP = {
+    "AlgorithmUse",
     "AnchorTry",
     "CameraCalibration",
     "Cell",

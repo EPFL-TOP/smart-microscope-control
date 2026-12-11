@@ -54,6 +54,7 @@ from smc.plugins.slots.plate import (
 from smc.plugins.slots.plate_check import CheckedWell, PlateCheck, PlateCheckResult
 from smc.plugins.slots.report import ReportResult
 from smc.plugins.slots.route import (
+    AlgorithmUse,
     OffsetFromFocus,
     RoutePosition,
     RouteResult,
@@ -74,6 +75,7 @@ from smc.plugins.slots.timings import TimingsResult
 
 __all__ = [
     "IMAGE_SIDES",
+    "AlgorithmUse",
     "AnchorTry",
     "CameraCalibration",
     "Cell",
