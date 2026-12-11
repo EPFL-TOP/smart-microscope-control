@@ -584,7 +584,8 @@ def goto_mark(self, name: str) -> None: ...
   recipe's events). A mark is refused while an activity other than `live` runs (`<activity> is running: mark when
   it ends`): a plugin writes its stage records then (FM-169: the handler reads the state again on the server).
 - **D27. The `marks` screen of the tool**, `ToolScreen` gains `"marks"`: `tool_state` gives it when the pending
-  ask's key is `ASK_MARKS = "marks"` (a constant of `smc.ui.tool`, which #861's recipe uses). Its one button is
+  ask's key is `MARKS_ASK = "marks"`, a constant #990 adds to `smc.recipes.shape` (the recipe modules import no
+  UI, `test_recipe_plate_to_nis.py`; `smc.ui.tool` imports it). Its one button is
   `LABEL_MARKED = "Marked: go on"`, blocked with `Mark at least one object on a well's mosaic` while the document
   holds no mark. Left half: the ask; the button; the whole plate with **every well's marks** (dots, D28) and the
   stage's cross; the Drive toggle `Drive (a click on a mark moves the stage there)`; the list of the shown well's
@@ -616,7 +617,7 @@ PLATE_TO_TIMELAPSE = Recipe(
 | 1 | `stand` | `The stand` | `Connect()` | connected, `[recipe] map_objective` named and on the turret (no scan objective needed) |
 | 2 | `plate-on` | `The plate and the wells` | `Ask("plate-on", ASK_PLATE_ON)` | a plate chosen, a well clicked |
 | 3 to 9 | `map-objective`, `focus-map`, `calibrate-map`, `register-objective`, `calibrate-register`, `register`, `map` | `PLATE_TO_NIS`'s | the same `Step` objects | theirs |
-| 10 | `marks` | `The objects marked` | `Ask(ASK_MARKS, ...)` | the document holds a mark |
+| 10 | `marks` | `The objects marked` | `Ask(MARKS_ASK, lambda f: ASK_MARKS)` | the document holds a mark |
 | 11 | `timelapse` | `The time-lapse at {map}` | `Run("camera-calibration", from_kept=true, skip_when=<the run document holds {map}'s usable calibration>)`, `Run("timelapse", _timelapse_pairs)` | `f.unusable("timelapse")` is `None` |
 
 - **D29. The shared steps are `PLATE_TO_NIS`'s own objects**, taken by key, and a test pins
@@ -669,8 +670,11 @@ def choose_recipe(self, name: str) -> str: ...
   offered. `choose_recipe` is refused once the document has a timeline (`This plate's run document follows
   <title>: start a new plate to choose another`) and while the recipe runs. A new plate (m5 §30 D10) keeps the
   page's choice, as it keeps the plate. A timeline whose recipe `recipe_named` does not know ends on the `ended`
-  screen with no button and its name. `StandSession.run_recipe(recipe)` and `PlatePage.run_recipe()` run
-  `page.recipe()`; `tool_page.py`'s three `PLATE_TO_NIS` become `page.recipe()`.
+  screen with no button and its name.
+- **D34a. The seam is #990's.** #990 adds `PlatePage.recipe() -> Recipe`, which returns the page's `_recipe`
+  (`PLATE_TO_NIS` until #861), makes `PlatePage.run_recipe()` run it, and turns `tool_page.py`'s three
+  `PLATE_TO_NIS` (its import, `_state_of`, the first step's key) into `page.recipe()`, so that its tests run the
+  `marks` screen with a toy recipe. #861 adds `choose_recipe`, the timeline's rule and the profile's default.
 - **D35. On the tool**, the `plate` screen shows, while the document has no timeline, a `Select` *Recipe* of
   `RECIPES`' titles above the plate, and once it has one, a line `Recipe: <title>`. Nothing else of the screens
   changes; the `marks` screen is #990's.
