@@ -62,8 +62,11 @@ nssm remove smc-ui confirm
 Another profile or port is a change of its parameters, then a restart. The next **plate** is
 not: *Start a new plate* on [the operator's tool](tool.md) makes the next run document
 (`plate-<date>-<n>/run.json`, beside the one the service was given) in the running service, with
-the stand held, so no `nssm set` and no restart sit between two plates. A different run document
-for the service itself (another folder of runs) is still a change of its parameters:
+the stand held, so no `nssm set` and no restart sit between two plates. `--run-doc` is the
+**default** of the first plate: the operator may type another folder for a plate on the tool's
+plate screen (*Where the plate's files go* in [the tool](tool.md)), and the next plates are then
+made beside that folder. A different run document for the service itself (another folder of runs,
+to be the default of every first plate) is still a change of its parameters:
 
 ```bat
 nssm set smc-ui AppParameters "-m smc.cli ui -p nikon-ti2 --run-doc C:\smc\runs\other.json --port 5006"
@@ -136,14 +139,19 @@ nssm restart smc-ui
   `localhost:5006` and can drive the stand. There is no login.
 - **It survives a logoff and a reboot**, and starts with the stand closed.
 - **Files**: the run document and what the tools write belong to the service's
-  account, so their folder must be writable by it. A service does not see mapped
-  drive letters (`Z:`): give local or UNC paths.
+  account, so their folder must be writable by it, and so must a folder an
+  operator types on the tool's plate screen: the page checks that by writing a
+  file there and says so when it cannot. A service does not see mapped
+  drive letters (`Z:`): give local or UNC paths, in `--run-doc` and in the box
+  alike (the page says so for a drive it does not find).
 - **Restarts**: a changed profile, or another runs folder, needs `nssm set smc-ui
   AppParameters ...` or `nssm restart smc-ui`. A restart ends a run that is going,
   as Ctrl-C does, and serves the run document in `--run-doc`, **not the newest
-  plate**: a restart in the middle of the second plate opens on the first plate's
-  document, whose screen is the one the first plate ended on (which document a
-  restart should serve is #920). The plate and the wells the operator chose are
+  plate** and **not a folder an operator typed**: a restart in the middle of the
+  second plate opens on the first plate's document, whose screen is the one the
+  first plate ended on, and a plate written in a typed folder is found again only
+  by a service started on its `run.json` (which document a
+  restart should serve is #920, still open). The plate and the wells the operator chose are
   kept in that run document with the answer to the plate's question, so a restart
   in the middle of a plate finds them again (`docs/ui/tool.md`); a document written
   before that holds none, and an older `smc` refuses one that does.

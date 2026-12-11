@@ -503,13 +503,15 @@ def test_the_tools_server_is_served_without_dry_run_on_the_guarded_profile(
     assert "--dry-run" in snap.server_command("py", profile, Path("/r.json"), 1)
 
 
-def test_the_tool_states_are_the_ten_in_the_order_of_their_servers(snap) -> None:
+def test_the_tool_states_are_the_twelve_in_the_order_of_their_servers(snap) -> None:
     # m5 §30.8 D22 (#888): the scan states, on a server that is not in dry run, and §30.11 D49
     # (#927): the well's mosaic after the going screen, which the STOP of the going screen
     # interrupted; §30.2 D11 (#859): the five of the dry-run server, `tool-closed-short` second
     # (the stand is open after the next state's Connect); §30.9 D27 (#911): `tool-focus-short`
     # after `tool-focus`; §31 D12 (#745): `tool-focus-condenser` after `tool-focus-short` and
-    # before the dry run's end, which presses the screen's button.
+    # before the dry run's end, which presses the screen's button; §33 D13 (#950): the two
+    # folder states on the plate screen, after `tool-wells` and before `tool-focus`, which
+    # answers the plate's question and so fixes the folder.
     assert snap.TOOL_SCAN_STATES == (
         "tool-focus-enlarged",
         "tool-going-scan",
@@ -519,15 +521,17 @@ def test_the_tool_states_are_the_ten_in_the_order_of_their_servers(snap) -> None
         "tool-closed",
         "tool-closed-short",
         "tool-wells",
+        "tool-folder-refused",
+        "tool-folder-used",
         "tool-focus",
         "tool-focus-short",
         "tool-focus-condenser",
         "tool-dry-end",
     )
     assert (*snap.TOOL_SCAN_STATES, *snap.TOOL_DRY_STATES) == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-10:] == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-11] == "stand-failed-620"
-    assert len(snap.STATE_NAMES) == 27
+    assert snap.STATE_NAMES[-12:] == snap.TOOL_STATES
+    assert snap.STATE_NAMES[-13] == "stand-failed-620"
+    assert len(snap.STATE_NAMES) == 29
     # The short ones put the viewport back: the condenser's state photographs the focus screen
     # at the stand's height, where the row, the line and the maps must all lie (§31 D6, D12).
     assert snap.TOOL_SHORT_STATES == (
@@ -539,9 +543,13 @@ def test_the_tool_states_are_the_ten_in_the_order_of_their_servers(snap) -> None
     # A state goes on from the one it names; the closed ones and `tool-wells` start from the
     # page as it opens, so a failure of `tool-closed-short` blocks nothing, and a failed
     # `tool-focus-condenser` blocks nothing either: the dry run's end goes on from the focus.
+    # The folder states are independent of each other (the refusal changes nothing, the use
+    # keeps the wells) and each needs only the plate screen `tool-wells` reaches.
     assert snap.TOOL_NEEDS == {
         "tool-going-scan": "tool-focus-enlarged",
         "tool-well-mosaic": "tool-going-scan",
+        "tool-folder-refused": "tool-wells",
+        "tool-folder-used": "tool-wells",
         "tool-focus": "tool-wells",
         "tool-focus-short": "tool-focus",
         "tool-focus-condenser": "tool-focus",
@@ -553,21 +561,24 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
     snap,
 ) -> None:
     sample = snap.plan_states("demo-sample", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in sample[-10:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in sample[-12:]] == [
         (name, True, None) for name in snap.TOOL_STATES
     ]
     # The plain demo has no sample to register the plate from, and its profile names no
     # `[recipe]` objectives (measured in a dry run: the recipe's first step fails): the two
-    # closed screens need neither, the four that go on from Connect are named, never skipped,
-    # the condenser's among them (§31 D12: "not reached" with the reason, by itself).
+    # closed screens need neither, the six that go on from Connect are named, never skipped,
+    # the condenser's and the two folder states (§33 D13) among them (§31 D12: "not reached"
+    # with the reason, by itself).
     demo = snap.plan_states("demo", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in demo[-10:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in demo[-12:]] == [
         ("tool-focus-enlarged", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-going-scan", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-well-mosaic", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-closed", True, None),
         ("tool-closed-short", True, None),
         ("tool-wells", False, snap.NO_RECIPE_OBJECTIVES),
+        ("tool-folder-refused", False, snap.NO_RECIPE_OBJECTIVES),
+        ("tool-folder-used", False, snap.NO_RECIPE_OBJECTIVES),
         ("tool-focus", False, snap.NO_RECIPE_OBJECTIVES),
         ("tool-focus-short", False, snap.NO_RECIPE_OBJECTIVES),
         ("tool-focus-condenser", False, snap.NO_RECIPE_OBJECTIVES),
@@ -581,14 +592,16 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
     )
     skipped = snap.plan_states("demo-sample", results=False)
     for plans in (failed, skipped):
-        assert [p.reachable for p in plans[-10:]] == [True] * 10
+        assert [p.reachable for p in plans[-12:]] == [True] * 12
     skipped_demo = snap.plan_states("demo", results=False)
-    assert [p.reachable for p in skipped_demo[-10:]] == [
+    assert [p.reachable for p in skipped_demo[-12:]] == [
         False,
         False,
         False,
         True,
         True,
+        False,
+        False,
         False,
         False,
         False,
@@ -645,6 +658,20 @@ def test_the_tools_names_are_the_pages_own(snap) -> None:
     )
     assert snap.TOOL_SERVER_LOG == "tool-server.log"
     assert snap.TOOL_DRY_SERVER_LOG == "tool-dry-server.log"
+    # The plate screen's folder row (m5 §33 D13, #950): the input and the line by their class
+    # names, the button by its label, and the words the states wait for by the sentences the
+    # page says (the refusal's phrase is in the one the check gives, the success begins with
+    # the sentence the row says, the done screen's line begins as the page's does).
+    from smc.ui import plate_folder
+
+    assert snap.TOOL_USE_FOLDER == tool_page.LABEL_USE_FOLDER
+    assert snap.TOOL_FOLDER_CLASS == tool_page.FOLDER_INPUT_NAME
+    assert snap.TOOL_FOLDER_LINE_CLASS == tool_page.FOLDER_LINE_NAME
+    assert snap.TOOL_FOLDER_REFUSED_PART in plate_folder.FOLDER_HOLDS_FILES
+    assert plate_folder.FOLDER_USED_BARE.startswith(snap.TOOL_FOLDER_USED_START)
+    assert snap.TOOL_FOLDER_USED_START.endswith(" ")
+    assert tool_page.WRITTEN_TO.startswith(snap.TOOL_WRITTEN_TO)
+    assert plate_folder.FOLDER_USED.startswith(plate_folder.FOLDER_USED_BARE)
     # The condenser row (m5 §31 D12): the tool's select by its class, the bench's by its label,
     # the button by its words, and the line by what every outcome of the action begins with.
     assert snap.TOOL_CONDENSER_CLASS == tool_page.CONDENSER_SELECT_NAME
@@ -980,6 +1007,10 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         "tool-closed",
         "tool-closed-short",
         "tool-wells",
+        # A folder typed in the plate screen's row and used: refused for holding files, then a
+        # new one (m5 §33 D13, #950); before `tool-focus`, which answers the plate's question.
+        "tool-folder-refused",
+        "tool-folder-used",
         "tool-focus",
         "tool-focus-short",
         # The condenser's select picked and pressed at the stand's height (m5 §31 D12, #745).
@@ -1021,14 +1052,14 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     # of the chain: reached on both, with the chain, without it and after one that failed.
     # The tool's three scan states register the plate through the recipe: `demo-sample` only. Its
     # dry-run states (#859): the two closed screens need no recipe, so both stands reach them; the
-    # five that go on from Connect (the condenser's among them, #745) need a recipe's objectives,
-    # `demo-sample` only.
-    failed_seed = [True] * 11
+    # seven that go on from Connect (the condenser's among them, #745, and the two folder states,
+    # #950) need a recipe's objectives, `demo-sample` only.
+    failed_seed = [True] * 13
     failed_seed_demo = [
         *[True],
         *[False] * 3,
         *[True, True],
-        *[False] * 5,
+        *[False] * 7,
     ]
 
     full = snap.plan_states("demo-sample", results=True)
@@ -1068,7 +1099,7 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         *failed_seed,
     ]
     assert {p.reason for p in skipped[5:10]} == {"skipped by --no-results"}
-    assert [p.reason for p in skipped[12:]] == [None] * 15
+    assert [p.reason for p in skipped[12:]] == [None] * 17
 
     failed = snap.plan_states(
         "demo-sample", results=True, chain_failure="cells exited 1: no detector"
@@ -3544,73 +3575,83 @@ def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
     ]
 
 
+_DRY_STATES_SPELLED_OUT = (
+    "tool-closed",
+    "tool-closed-short",
+    "tool-wells",
+    "tool-folder-refused",
+    "tool-folder-used",
+    "tool-focus",
+    "tool-focus-short",
+    "tool-focus-condenser",
+    "tool-dry-end",
+)
+
+
+def _dry_records(
+    changes: dict[str, tuple[bool, str | None]],
+) -> list[tuple[str, bool, str | None]]:
+    """What the dry-run server's nine states give back when each is reached except those named in ``changes`` (``(reached, reason)``)."""
+    return [
+        (name, *changes.get(name, (True, None))) for name in _DRY_STATES_SPELLED_OUT
+    ]
+
+
 @pytest.mark.parametrize(
     ("fails", "expected"),
     [
         # The short state is independent: `tool-wells` connects by itself.
         (
             "tool-closed-short",
-            [
-                ("tool-closed", True, None),
-                ("tool-closed-short", False, "boom"),
-                ("tool-wells", True, None),
-                ("tool-focus", True, None),
-                ("tool-focus-short", True, None),
-                ("tool-focus-condenser", True, None),
-                ("tool-dry-end", True, None),
-            ],
+            _dry_records({"tool-closed-short": (False, "boom")}),
         ),
         (
             "tool-wells",
-            [
-                ("tool-closed", True, None),
-                ("tool-closed-short", True, None),
-                ("tool-wells", False, "boom"),
-                ("tool-focus", False, "needs tool-wells"),
-                ("tool-focus-short", False, "needs tool-focus"),
-                ("tool-focus-condenser", False, "needs tool-focus"),
-                ("tool-dry-end", False, "needs tool-focus"),
-            ],
+            _dry_records(
+                {
+                    "tool-wells": (False, "boom"),
+                    "tool-folder-refused": (False, "needs tool-wells"),
+                    "tool-folder-used": (False, "needs tool-wells"),
+                    "tool-focus": (False, "needs tool-wells"),
+                    "tool-focus-short": (False, "needs tool-focus"),
+                    "tool-focus-condenser": (False, "needs tool-focus"),
+                    "tool-dry-end": (False, "needs tool-focus"),
+                }
+            ),
+        ),
+        # The two folder states go on from the plate screen and from nothing else (m5 §33 D13):
+        # the refusal changes nothing and the use keeps the wells, so a failed one of them
+        # blocks neither the other nor the focus screen.
+        (
+            "tool-folder-refused",
+            _dry_records({"tool-folder-refused": (False, "boom")}),
+        ),
+        (
+            "tool-folder-used",
+            _dry_records({"tool-folder-used": (False, "boom")}),
         ),
         (
             "tool-focus",
-            [
-                ("tool-closed", True, None),
-                ("tool-closed-short", True, None),
-                ("tool-wells", True, None),
-                ("tool-focus", False, "boom"),
-                ("tool-focus-short", False, "needs tool-focus"),
-                ("tool-focus-condenser", False, "needs tool-focus"),
-                ("tool-dry-end", False, "needs tool-focus"),
-            ],
+            _dry_records(
+                {
+                    "tool-focus": (False, "boom"),
+                    "tool-focus-short": (False, "needs tool-focus"),
+                    "tool-focus-condenser": (False, "needs tool-focus"),
+                    "tool-dry-end": (False, "needs tool-focus"),
+                }
+            ),
         ),
         # The focus screen at 620 px is a look: the condenser's press and the end of the dry run
         # go on from `tool-focus`, not from it.
         (
             "tool-focus-short",
-            [
-                ("tool-closed", True, None),
-                ("tool-closed-short", True, None),
-                ("tool-wells", True, None),
-                ("tool-focus", True, None),
-                ("tool-focus-short", False, "boom"),
-                ("tool-focus-condenser", True, None),
-                ("tool-dry-end", True, None),
-            ],
+            _dry_records({"tool-focus-short": (False, "boom")}),
         ),
         # The condenser's press changes nothing the dry run's end reads: it goes on from the
         # focus screen too (§31 D12).
         (
             "tool-focus-condenser",
-            [
-                ("tool-closed", True, None),
-                ("tool-closed-short", True, None),
-                ("tool-wells", True, None),
-                ("tool-focus", True, None),
-                ("tool-focus-short", True, None),
-                ("tool-focus-condenser", False, "boom"),
-                ("tool-dry-end", True, None),
-            ],
+            _dry_records({"tool-focus-condenser": (False, "boom")}),
         ),
     ],
 )
@@ -3718,6 +3759,10 @@ class _ToolPage:
 
         found.all_inner_texts.side_effect = texts
         found.filter.side_effect = filtered
+        # A text typed in a box: ``fill`` sends the input's own event and no Enter (m5 §33 D13).
+        found.first.fill.side_effect = lambda text, **kw: self.order.append(
+            f"fill:{selector}={text}"
+        )
         return found
 
     def evaluate(self, script: str, arg: list[Any]) -> dict[str, Any]:
@@ -3769,6 +3814,131 @@ def test_the_tool_wells_state_picks_the_plate_of_the_stand_it_serves(snap) -> No
     snap._act_tool_wells(page, _fake_stand(sample=snap.DEMO_ZEISS_SAMPLE))
     assert "select:Plate=24-well" in page.order
     assert "select:Plate=96-well" not in page.order
+
+
+FOLDER_BOX = f".{'smc-tool-folder'} input"
+
+
+def test_the_folder_refused_state_types_the_stands_data_folder_with_no_enter_and_waits_for_the_red_line(
+    snap, tmp_path
+) -> None:
+    # m5 §33 D13 (#950): the folder that holds the seed's kept calibration, typed with `fill`
+    # (the input's own event, no Enter) and then *Use this folder* pressed: what the server reads
+    # is the text as typed. The wait is for what every such refusal says, never a fixed delay.
+    kept = tmp_path / "stand-data"
+    kept.mkdir()
+    (kept / "camera-calibration.json").write_text("{}", encoding="utf-8")
+    line = (
+        f"{kept} already holds files: a plate is written in a folder of its own. "
+        f"Type a new folder, for example {kept / 'plate-2026-12-11-1'}."
+    )
+    page = _ToolPage(panes=[["strip"], ["strip", line]])
+    stand = _fake_stand(
+        env={"SMC_STAND_DATA": str(kept)}, run_doc=tmp_path / "run.json"
+    )
+
+    readings = snap._act_tool_folder_refused(page, stand)
+
+    assert page.order == [
+        f"fill:{FOLDER_BOX}={kept}",
+        "click:Use this folder",
+        "move:1270,790",
+    ]
+    assert readings == [
+        ("typed", str(kept)),
+        ("folder line", line),
+        ("run.json made in it", "no"),
+    ]
+
+
+def test_the_folder_refused_state_says_when_the_refused_folder_got_a_document_anyway(
+    snap, tmp_path
+) -> None:
+    # The reading is of the disk, not of the line: a refusal that wrote the plate's document in
+    # the folder it refused (the check must touch nothing) says `yes` and is read as a finding.
+    kept = tmp_path / "stand-data"
+    kept.mkdir()
+    (kept / "run.json").write_text("{}", encoding="utf-8")
+    page = _ToolPage(panes=[[f"{kept} already holds files: x"]])
+    stand = _fake_stand(
+        env={"SMC_STAND_DATA": str(kept)}, run_doc=tmp_path / "run.json"
+    )
+
+    readings = snap._act_tool_folder_refused(page, stand)
+
+    assert ("run.json made in it", "yes") in readings
+
+
+def test_the_folder_used_state_types_a_new_folder_in_the_run_folder_and_waits_for_the_line_and_the_document(
+    snap, tmp_path
+) -> None:
+    # The folder is new and inside the run folder, which exists: the tool makes it (one level).
+    # The line says where the files go and how much room there is; the plate's question is
+    # stamped on the new document by a worker a moment later, which the state waits for.
+    run_doc = tmp_path / "tool-dry" / "run.json"
+    folder = run_doc.parent / snap.TOOL_FOLDER_NEW
+    line = f"This plate's files go to {folder}. 412.0 GB free."
+    page = _ToolPage(panes=[["strip"], ["strip", line]])
+
+    def the_tool_makes_the_folder() -> None:
+        folder.mkdir(parents=True)
+        (folder / "run.json").write_text("{}", encoding="utf-8")
+
+    page.on_click["Use this folder"] = the_tool_makes_the_folder
+    stand = _fake_stand(env={"SMC_STAND_DATA": str(tmp_path)}, run_doc=run_doc)
+
+    readings = snap._act_tool_folder_used(page, stand)
+
+    assert page.order == [
+        f"fill:{FOLDER_BOX}={folder}",
+        "click:Use this folder",
+        "move:1270,790",
+    ]
+    assert readings == [
+        ("typed", str(folder)),
+        ("folder line", line),
+        ("run.json made in it", "yes"),
+    ]
+
+
+def test_the_folder_used_state_fails_when_the_new_document_never_appears(
+    snap, tmp_path, monkeypatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    run_doc = tmp_path / "tool-dry" / "run.json"
+    folder = run_doc.parent / snap.TOOL_FOLDER_NEW
+    page = _ToolPage(
+        panes=[[f"This plate's files go to {folder}. 1.0 GB free."]], clock=clock
+    )
+    stand = _fake_stand(env={"SMC_STAND_DATA": str(tmp_path)}, run_doc=run_doc)
+
+    with pytest.raises(snap.ChainFailedError, match="was not written within"):
+        snap._act_tool_folder_used(page, stand)
+
+    # Bounded by the dry run's own timeout, polled at its own pace (FM-44, FM-162).
+    assert sum(page.waits) / 1000.0 >= snap.TOOL_DRY_TIMEOUT_S
+
+
+def test_the_folder_states_read_the_row_and_the_button_after_their_photograph(
+    snap,
+) -> None:
+    # The row's text as the browser shows it, and whether *Use this folder* can be pressed:
+    # after a refusal the text typed is still in the row and the button is enabled again.
+    page = _ToolPage(shown={snap.TOOL_CONNECT, snap.TOOL_USE_FOLDER})
+    found = MagicMock()
+    found.count.return_value = 1
+    found.first.input_value.return_value = "/work/tool-dry/stand-data"
+    page.locator = lambda selector: found if selector == FOLDER_BOX else MagicMock()  # type: ignore[method-assign]
+    for state in ("tool-folder-refused", "tool-folder-used"):
+        readings = snap.TOOL_AFTER_ACTIONS[state](page, _fake_stand())
+        assert readings[-2:] == [
+            ("folder row", "/work/tool-dry/stand-data"),
+            ("Use this folder button", "enabled"),
+        ]
+    page.disabled.add(snap.TOOL_USE_FOLDER)
+    assert snap._tool_button_state(page, snap.TOOL_USE_FOLDER) == "disabled"
+    assert snap._tool_button_state(page, snap.TOOL_NEW_PLATE) == "not on the page"
 
 
 def test_the_tool_focus_enlarged_state_picks_the_plate_of_the_stand_it_serves(
@@ -4128,13 +4298,23 @@ def test_the_done_screens_own_button_is_read_and_said_not_to_be_the_recipes(
     # The recipe's buttons say nothing of the kind: the note is for this one only.
     for label in snap.TOOL_BUTTON_LABELS[:-1]:
         assert "own button" not in snap._tool_button_line(_ToolPage(shown={label}))
-    # The summary of the dry run's end is this line (the state's own reading, no other).
+    # The summary of the dry run's end is this line and the line of where the plate was
+    # written, whole (m5 §33 D13: "not on the page" when the page draws none).
     assert snap.TOOL_AFTER_ACTIONS["tool-dry-end"](page, _fake_stand()) == [
         (
             "button",
             "Start a new plate (disabled), the done screen's own button, not the recipe's",
-        )
+        ),
+        ("written line", "not on the page"),
     ]
+    written = _ToolPage(
+        shown={snap.TOOL_NEW_PLATE},
+        panes=[["strip", f"{snap.TOOL_WRITTEN_TO}/work/tool-dry/plate-folder-used"]],
+    )
+    assert snap.TOOL_AFTER_ACTIONS["tool-dry-end"](written, _fake_stand())[1] == (
+        "written line",
+        f"{snap.TOOL_WRITTEN_TO}/work/tool-dry/plate-folder-used",
+    )
 
 
 def test_the_mouse_rests_by_the_corner_of_the_pages_viewport_and_never_clicks(
@@ -4188,6 +4368,18 @@ FOCUS_PARTS = [
 ]
 
 
+#: The plate screen's parts when the folder row is in use, in the order of the screen: the row,
+#: its button and its line above the plate's own button and the map (m5 §33 D13, #950).
+FOLDER_PARTS = [
+    "STOP",
+    "folder row",
+    "Use this folder",
+    "folder line",
+    "The plate is on: go on",
+    "map",
+]
+
+
 def test_the_dry_run_states_name_the_parts_that_must_be_in_the_window_on_the_figures_drawn(
     snap,
 ) -> None:
@@ -4198,6 +4390,10 @@ def test_the_dry_run_states_name_the_parts_that_must_be_in_the_window_on_the_fig
         "tool-closed": ["STOP", "Connect the stand", "map"],
         "tool-closed-short": ["STOP", "Connect the stand", "map"],
         "tool-wells": ["STOP", "The plate is on: go on", "map"],
+        # The folder row, its button and its line over the plate screen's own button and map
+        # (m5 §33 D13): the row must not push the button or the map out of the window.
+        "tool-folder-refused": FOLDER_PARTS,
+        "tool-folder-used": FOLDER_PARTS,
         "tool-focus": FOCUS_PARTS,
         "tool-focus-short": FOCUS_PARTS,
         # The row, the button, the line a press makes and the left column's two maps: they must
@@ -4210,7 +4406,8 @@ def test_the_dry_run_states_name_the_parts_that_must_be_in_the_window_on_the_fig
             "whole plate",
             "zoom",
         ],
-        "tool-dry-end": ["STOP", "done line", "Start a new plate"],
+        # The line of where the plate was written, whole, between the done line and the button.
+        "tool-dry-end": ["STOP", "done line", "written line", "Start a new plate"],
     }
     # The page holds the plate screen's big map hidden on the focus screen: the figures that
     # count are the drawn ones, in the order of the screen (measured: four, three visible).
@@ -4920,15 +5117,26 @@ def test_every_dry_run_state_says_the_button_the_page_drew_as_a_fact_of_the_summ
     assert all(r.reached for r in records)
     button = "button: Connect the stand (enabled)"
     # The two focus states say how many *Whole plate* buttons the screen draws (#911).
+    folder = [
+        button,
+        # The fake page has no input (``count()`` is 0): the reading says so, never a guess.
+        "folder row: not on the page",
+        "Use this folder button: enabled",
+    ]
     assert [(r.name, r.facts) for r in records] == [
         ("tool-closed", [button]),
         ("tool-closed-short", [button]),
         ("tool-wells", [button]),
+        # The two folder states say the row's text and whether *Use this folder* can be pressed
+        # (m5 §33 D13).
+        ("tool-folder-refused", folder),
+        ("tool-folder-used", folder),
         ("tool-focus", [button, "Whole plate buttons: 1"]),
         ("tool-focus-short", [button, "Whole plate buttons: 1"]),
         # The condenser's state reads the same two after its press, then the viewport is back.
         ("tool-focus-condenser", [button, "Whole plate buttons: 1"]),
-        ("tool-dry-end", [button]),
+        # The done screen's line of where the plate was written, whole: the fake page draws none.
+        ("tool-dry-end", [button, "written line: not on the page"]),
     ]
 
 

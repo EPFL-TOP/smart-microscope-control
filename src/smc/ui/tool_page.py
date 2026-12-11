@@ -159,11 +159,16 @@ FRAME_MIN_PX = 360
 #: 48 + 10, a two-line focus line 34 + 10 and the *Whole plate* row 31 + 10 make 238; room for
 #: one more line of the question; and the condenser's row, 31 with its 10 margin, and its
 #: outcome line, two lines of 34 and a margin (a dry run's 150 characters), which
-#: ``CONDENSER_ROW_PX`` adds (m5 §31.1, measured at 1280 x 800 and 1280 x 620: the maps end
-#: at 319 + 270 = 589, 31 px above the stand's window). With the maps it must fit the stand's
+#: ``CONDENSER_ROW_PX`` adds (m5 §31.1, measured at 1280 x 800 and 1280 x 620: the maps ended
+#: at 319 + 270 = 589, 31 px above the stand's window), and the one line ``Files: <folder>``
+#: (short: the folder's last two parts) that ``FILES_LINE_PX`` adds (m5 §33 D3, #950: measured
+#: by ``/ui-check``'s ``tool-focus-condenser``, the maps start at 329 and end at 599, 21 px above
+#: the window; the line took 10 px of the 31, and a folder whose two parts are long wraps it to a
+#: second line, which the rest of the room takes). With the maps it must fit the stand's
 #: window, which a test pins; ``/ui-check`` reads the real boxes.
 CONDENSER_ROW_PX = 85
-LEFT_ABOVE_MAPS_PX = 245 + CONDENSER_ROW_PX
+FILES_LINE_PX = 16
+LEFT_ABOVE_MAPS_PX = 245 + CONDENSER_ROW_PX + FILES_LINE_PX
 #: The window of the stand PC: a 1280 x 800 window gave a page 620 high (m5 §17.2 D12).
 SHORT_WINDOW_PX = 620
 
@@ -281,6 +286,11 @@ _PROSE_SHEET = (
     "font-size: inherit; margin: 0; }"
 )
 _WARNING = "#b71c1c"
+#: The page's own text colour, said out: a line that is red at one moment and plain at the next
+#: must *set* its colour each time. A browser applies a changed ``styles`` dict key by key and
+#: keeps an inline colour whose key was dropped, so the success line that followed a refusal was
+#: drawn red (``/ui-check``, ``tool-folder-used`` after ``tool-folder-refused``; FM-161).
+_NEUTRAL = "inherit"
 
 #: A failure of a handler that is not an operator's mistake, cut so that it stays a line.
 _FAILURE_TEXT_CHARS = 300
@@ -1052,7 +1062,7 @@ class ToolView:
         """The row's own line: red for a refusal, in the page's colour for the words of a success."""
         self.folder_line.styles = {
             **_WRAP_STYLES,
-            **({"color": _WARNING} if refused else {}),
+            "color": _WARNING if refused else _NEUTRAL,
         }
         _say(self.folder_line, text)
 

@@ -399,7 +399,9 @@ def test_a_press_reaches_the_page_with_the_text_as_typed_and_a_success_says_wher
     assert said.startswith(
         FOLDER_USED.format(folder=chosen, free=human_bytes(found.free_bytes))
     )
-    assert view.folder_line.styles.get("color") is None  # a success is not red
+    # A success is not red: its colour is *set* to the page's own, not left out (a browser keeps
+    # an inline colour whose key is dropped from ``styles``, which /ui-check showed, FM-161).
+    assert view.folder_line.styles["color"] == "inherit"
     # The row shows the new folder and the button waits: the text is the folder in use.
     update(view)
     assert view.folder_input.value == str(chosen)
@@ -440,10 +442,14 @@ def test_the_view_relays_the_pages_refusal_to_its_line(
     assert page.run_doc == before
     assert not suggestion.exists()
 
-    # The next success takes the red line away.
+    # The next success takes the red away by setting the colour back, not by dropping the key:
+    # the browser applies ``styles`` key by key and keeps what the new dict no longer names.
     press(view, str(tmp_path / "fresh"))
-    assert view.folder_line.styles.get("color") is None
+    assert view.folder_line.styles["color"] == "inherit"
     assert "fresh" in view.folder_line.object
+    # And a refusal after a success is red again, whatever the line held before.
+    press(view, str(full))
+    assert view.folder_line.styles["color"] == "#b71c1c"
 
 
 def test_a_text_that_looks_like_markup_is_said_as_the_characters_it_holds(

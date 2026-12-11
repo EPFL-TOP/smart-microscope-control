@@ -41,12 +41,16 @@ The operator's tool, served at ``/`` beside the bench, is walked on two servers 
 the bench's (#859, #888, #927): its three scan states (``tool-focus-enlarged``, ``tool-going-scan``
 and ``tool-well-mosaic``, the well on the right half once the map's scan ended) on one that is
 **not** in dry run (a dry run's scan takes no frame), and its states of the design (``tool-closed``, ``tool-closed-short``,
-``tool-wells``, ``tool-focus``, ``tool-focus-short``, ``tool-focus-condenser``, ``tool-dry-end``) on one in dry run, each with its run document,
+``tool-wells``, ``tool-folder-refused``, ``tool-folder-used``, ``tool-focus``, ``tool-focus-short``,
+``tool-focus-condenser``, ``tool-dry-end``) on one in dry run, each with its run document,
 stand data and log (``tool-server.log``, ``tool-dry-server.log``) and, on ``demo-sample``, a real
 calibration seeded beside it, since the recipe reads the stand's kept one. ``tool-focus-condenser``
 picks another position of the focus screen's condenser select at 1280 x 620 and presses *Set
 condenser*; the bench's ``snap`` says whether the Drive bar draws the condenser's select (m5 §31 D12,
-#745).
+#745). The two folder states (m5 §33 D13, #950) type a folder in the plate screen's row **without
+Enter** and press *Use this folder*, as an operator does, so that the text that reaches the server
+is the input's ``value_input``: a folder that holds files (the red line, the suggestion, the folder
+in use unchanged) and a new one (the line with the free space, the row showing the new folder).
 
 Exit codes: 0 every state reached, the server logged no error and stopped by
 Ctrl-C; 1 the job could not be done (no playwright, no browser, the server never
@@ -143,10 +147,16 @@ TOOL_SCAN_STATES = ("tool-focus-enlarged", "tool-going-scan", "tool-well-mosaic"
 #: puts the viewport back, so that ``tool-dry-end`` presses its button where the others did.
 #: ``tool-focus-condenser`` (m5 §31 D12, #745) follows ``tool-focus-short``: at the short height again
 #: it picks another position of the condenser's select, presses *Set condenser* and waits for the line.
+#: The two folder states (m5 §33 D13, #950) follow ``tool-wells``, on the plate screen: the folder
+#: is open only until the plate's question is answered, which ``tool-focus`` does; the refusal is
+#: first because it changes nothing, and the use is second because it switches the document (the
+#: wells stay chosen, so ``tool-focus`` goes on in the new folder).
 TOOL_DRY_STATES = (
     "tool-closed",
     "tool-closed-short",
     "tool-wells",
+    "tool-folder-refused",
+    "tool-folder-used",
     "tool-focus",
     "tool-focus-short",
     "tool-focus-condenser",
@@ -164,6 +174,8 @@ TOOL_CLOSED_STATES = ("tool-closed", "tool-closed-short")
 TOOL_NEEDS = {
     "tool-going-scan": "tool-focus-enlarged",
     "tool-well-mosaic": "tool-going-scan",
+    "tool-folder-refused": "tool-wells",
+    "tool-folder-used": "tool-wells",
     "tool-focus": "tool-wells",
     "tool-focus-short": "tool-focus",
     "tool-focus-condenser": "tool-focus",
@@ -362,6 +374,21 @@ TOOL_BUTTON_LABELS = (
     TOOL_TRY_AGAIN,
     TOOL_NEW_PLATE,
 )
+#: The plate screen's folder row (m5 §33 D13, #950; ``tool_page``'s ``LABEL_USE_FOLDER``,
+#: ``FOLDER_INPUT_NAME``, ``FOLDER_LINE_NAME`` and ``WRITTEN_TO``, and ``plate_folder``'s
+#: ``FOLDER_HOLDS_FILES`` and ``FOLDER_USED_BARE``, which a test pins these to): the input and the
+#: line are found by their class names, the button by its label. The red line of a folder that
+#: holds files has ``TOOL_FOLDER_REFUSED_PART`` in it, the line of a folder used begins with
+#: ``TOOL_FOLDER_USED_START`` and the done screen's line with ``TOOL_WRITTEN_TO``.
+TOOL_USE_FOLDER = "Use this folder"
+TOOL_FOLDER_CLASS = "smc-tool-folder"
+TOOL_FOLDER_LINE_CLASS = "smc-tool-folder-line"
+TOOL_FOLDER_REFUSED_PART = "already holds files"
+TOOL_FOLDER_USED_START = "This plate's files go to "
+TOOL_WRITTEN_TO = "Written to "
+#: The folder ``tool-folder-used`` types: new, inside the run folder (which exists), so that the
+#: tool makes it (one level, D6) and the plate's next steps are written there.
+TOOL_FOLDER_NEW = "plate-folder-used"
 TOOL_LOCK = "Lock the autofocus"
 TOOL_Z_UP_1 = "Z +1"
 TOOL_NO_FRAME_YET = "Press Live to see the cells"
@@ -3158,6 +3185,76 @@ def _act_tool_wells(page: Any, stand: Stand) -> None:
     _mouse_away(page)
 
 
+def _type_the_folder(page: Any, folder: Path) -> None:
+    """Type ``folder`` in the plate screen's row and press *Use this folder*, with no Enter (m5 §33 D13).
+
+    ``fill`` sends the input's own event for the text and nothing else: no Enter, and the press
+    that follows is the first thing that takes the focus from the box. What the server reads is
+    then ``value_input`` (the text as typed), not ``value`` (which follows on blur or Enter): a
+    page that read the wrong one would say *Type the folder this plate is written to* here.
+    Playwright's click waits for the button to be enabled, which the server does on the typing.
+    """
+    page.locator(f".{TOOL_FOLDER_CLASS} input").first.fill(str(folder))
+    _tool_button(page, TOOL_USE_FOLDER).click()
+
+
+def _wait_for_file(page: Any, path: Path) -> None:
+    """Poll for ``path`` within ``TOOL_DRY_TIMEOUT_S``: the plate's question is stamped on the new document by a worker, a moment after the page says where the files go (FM-162)."""
+    deadline = time.monotonic() + TOOL_DRY_TIMEOUT_S
+    while not path.is_file():
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                f"{path} was not written within {TOOL_DRY_TIMEOUT_S} s of the folder being used"
+            )
+        page.wait_for_timeout(TOOL_DRY_POLL_MS)
+
+
+def _act_tool_folder_refused(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The folder of the stand's own data typed and used: the red line, the folder it suggests, and nothing made (m5 §33 D13).
+
+    That folder holds the calibration the seed kept, so the check refuses it for holding files;
+    the line is waited for by what every such refusal says. The document in use does not change:
+    no ``run.json`` appears in the folder typed, which the readings say.
+    """
+    kept = Path(stand.env[_STAND_DATA_ENV])
+    _type_the_folder(page, kept)
+    panes = _wait_dry(
+        page,
+        "the refusal of a folder that holds files",
+        lambda found: any(TOOL_FOLDER_REFUSED_PART in text for text in found),
+    )
+    line = next(text for text in panes if TOOL_FOLDER_REFUSED_PART in text)
+    _mouse_away(page)
+    return [
+        ("typed", str(kept)),
+        ("folder line", " | ".join(line.splitlines())),
+        ("run.json made in it", "yes" if (kept / "run.json").exists() else "no"),
+    ]
+
+
+def _act_tool_folder_used(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """A new folder inside the run folder typed and used: the line with the free space, the row showing the folder, the plate's question stamped there (m5 §33 D13).
+
+    The wells chosen by ``tool-wells`` stay chosen (D5), so ``tool-focus`` goes on from here in
+    the new folder.
+    """
+    folder = stand.run_doc.parent / TOOL_FOLDER_NEW
+    _type_the_folder(page, folder)
+    panes = _wait_dry(
+        page,
+        "the line of a folder used",
+        lambda found: any(text.startswith(TOOL_FOLDER_USED_START) for text in found),
+    )
+    line = next(text for text in panes if text.startswith(TOOL_FOLDER_USED_START))
+    _wait_for_file(page, folder / "run.json")
+    _mouse_away(page)
+    return [
+        ("typed", str(folder)),
+        ("folder line", " | ".join(line.splitlines())),
+        ("run.json made in it", "yes"),
+    ]
+
+
 def _act_tool_focus(page: Any, stand: Stand) -> list[tuple[str, str]]:
     """*The plate is on: go on*, the focus screen, *Live* and a frame (D11); the view stays reduced and Live goes.
 
@@ -3209,6 +3306,44 @@ def _whole_plate_drawn(page: Any) -> str:
 def _after_tool_dry(page: Any, stand: Stand) -> list[tuple[str, str]]:
     """After a dry-run state's photograph: which of the tool's buttons the page drew and whether it was enabled."""
     return [("button", _tool_button_line(page))]
+
+
+def _after_tool_folder(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The plate button read, and what the folder row holds after the press: the text, as the browser shows it (m5 §33 D13)."""
+    box = page.locator(f".{TOOL_FOLDER_CLASS} input")
+    shown = box.first.input_value() if box.count() else "not on the page"
+    return [
+        *_after_tool_dry(page, stand),
+        ("folder row", shown),
+        (
+            f"{TOOL_USE_FOLDER} button",
+            _tool_button_state(page, TOOL_USE_FOLDER),
+        ),
+    ]
+
+
+def _tool_button_state(page: Any, label: str) -> str:
+    """``enabled``, ``disabled`` or ``not on the page`` for the tool's button named ``label``."""
+    try:
+        button = _tool_button(page, label).first
+        if not button.is_visible():
+            return "not on the page"
+        return "enabled" if button.is_enabled() else "disabled"
+    except Exception:
+        return "?"
+
+
+def _after_tool_dry_end(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The button read, and the done screen's line of where the plate was written, whole (m5 §33 D13)."""
+    panes = _panes(page)
+    written = next((t for t in panes if t.startswith(TOOL_WRITTEN_TO)), None)
+    return [
+        *_after_tool_dry(page, stand),
+        (
+            "written line",
+            "not on the page" if written is None else " | ".join(written.splitlines()),
+        ),
+    ]
 
 
 def _after_tool_focus(page: Any, stand: Stand) -> list[tuple[str, str]]:
@@ -3313,6 +3448,8 @@ TOOL_ACTIONS = {
     "tool-closed": _act_tool_closed,
     "tool-closed-short": _act_tool_closed_short,
     "tool-wells": _act_tool_wells,
+    "tool-folder-refused": _act_tool_folder_refused,
+    "tool-folder-used": _act_tool_folder_used,
     "tool-focus": _act_tool_focus,
     "tool-focus-short": _act_tool_focus_short,
     "tool-focus-condenser": _act_tool_focus_condenser,
@@ -3329,10 +3466,12 @@ TOOL_AFTER_ACTIONS = {
     "tool-closed": _after_tool_dry,
     "tool-closed-short": _after_tool_closed_short,
     "tool-wells": _after_tool_dry,
+    "tool-folder-refused": _after_tool_folder,
+    "tool-folder-used": _after_tool_folder,
     "tool-focus": _after_tool_focus,
     "tool-focus-short": _after_tool_focus_short,
     "tool-focus-condenser": _after_tool_focus_short,
-    "tool-dry-end": _after_tool_dry,
+    "tool-dry-end": _after_tool_dry_end,
 }
 
 
@@ -3384,6 +3523,16 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
             (TOOL_PLATE_ON, _tool_button(page, TOOL_PLATE_ON)),
             ("map", figures.first),
         ]
+    if state in ("tool-folder-refused", "tool-folder-used"):
+        # The row, its button and its line over the plate screen's button and map (m5 §33 D13).
+        return [
+            stop,
+            ("folder row", page.locator(f".{TOOL_FOLDER_CLASS}").first),
+            (TOOL_USE_FOLDER, _tool_button(page, TOOL_USE_FOLDER)),
+            ("folder line", page.locator(f".{TOOL_FOLDER_LINE_CLASS}").first),
+            (TOOL_PLATE_ON, _tool_button(page, TOOL_PLATE_ON)),
+            ("map", figures.first),
+        ]
     if state == "tool-focus-condenser":
         # The row, the button, the line a press makes and the left column's two maps: the
         # line takes its height only once it holds a text (m5 §31 D6).
@@ -3417,6 +3566,7 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
     return [
         stop,
         ("done line", page.locator("pre").filter(has_text=TOOL_DRY_END)),
+        ("written line", page.locator("pre").filter(has_text=TOOL_WRITTEN_TO)),
         (TOOL_NEW_PLATE, _tool_button(page, TOOL_NEW_PLATE)),
     ]
 

@@ -27,11 +27,11 @@ own next *Run*; the tool adds no step.
 
 | Screen | When | You see | The button |
 |---|---|---|---|
-| **Plate** | the stand is closed, or the recipe asks for the plate | the plate (a *Plate* select), the large map: **tap the wells to scan**, *Clear the wells* | *Connect the stand* (the stand is closed) or *Begin* (the stand is open and nothing was asked yet), then *The plate is on: go on* (waits for the plate and a well) |
+| **Plate** | the stand is closed, or the recipe asks for the plate | first the **folder row** (*Where the plate's files go*, below), then the plate (a *Plate* select), the large map: **tap the wells to scan**, *Clear the wells* | *Connect the stand* (the stand is closed) or *Begin* (the stand is open and nothing was asked yet), then *The plate is on: go on* (waits for the plate and a well) |
 | **Focus** | the recipe asks for a focus | two halves: on the left the question, how to see single pixels, on a stand with a condenser its row (*Condenser*, a select and *Set condenser*, and under it the line of the last press), then under one *Whole plate* the whole plate and a zoom on the well being imaged, side by side; on the right the live frame, as large as the window allows, with *Enlarge*, and under it *Live*, *End Live* and *Z +10 +1 -1 -10*; at the first focus also *Lock the autofocus* | *In focus: go on* |
 | **Going** | the recipe runs | the same two halves: on the left the step it is on (`Step 9 of 15, ...`), *Whole plate*, the whole plate and the zoom, the fields already imaged turning green as the scan goes; on the right each frame the stand takes | none |
-| **Ended** | a step stopped, failed or was refused | the step's title and the words it ended with, *Open the bench* | *Try again* |
-| **Done** | the recipe has no step left, or a dry run ended after the focus map | how long it took and how many actions were yours, under it one line for each thing the list does not carry (*What the done screen says*), the list for NIS-Elements as a link (a dry run: its one sentence, with a full stop, and no link) | none; under the link, *Start a new plate* (a dry run's too) |
+| **Ended** | a step stopped, failed or was refused | the step's title and the words it ended with, the line `Files: <folder>` (whole), *Open the bench* | *Try again* |
+| **Done** | the recipe has no step left, or a dry run ended after the focus map | how long it took and how many actions were yours, under it one line for each thing the list does not carry (*What the done screen says*), `Written to <folder>`, the list for NIS-Elements as a **full path in a box with *Copy*** and as a link (a dry run: its one sentence, with a full stop, no path and no link) | none; under the link, *Start a new plate* (a dry run's too) |
 
 **STOP** is always in the top row. It halts the stand; *Resume* appears beside it while the
 stand is halted, and the one button is refused (`Press Resume (top right) first: the stand is
@@ -39,6 +39,7 @@ halted.`) until it is pressed. A press that was waiting for Live to end is dropp
 
 The two maps and every button of the focus and going screens fit the stand's 1280 x 620 window
 and 1280 x 800: the maps sit side by side, so the left half is the words, the button, the
+line `Files: <folder>` (one line, the folder shortened to its last two parts), the
 condenser row and its line (`CONDENSER_ROW_PX`, 85 px), *Whole plate*
 and 270 px of maps, and the image's box takes what the window leaves (`FRAME_BELOW_PX`, measured on
 the page). *Whole plate* is drawn once for the two maps and frames both on the whole plate; the
@@ -121,6 +122,68 @@ condenser the profile names for each objective when it turns the turret (`[conde
 for_objective`); the row is for a hand correction at the focus, and the tool remembers nothing of
 it.
 
+## Where the plate's files go
+
+A plate is written in **one folder**: the run document (`run.json`), the scan's frames, the wells'
+pictures, the focus map's copy, the calibrations made for it and the list for NIS-Elements
+(`nis-export/`). The plate screen opens with a row for it, above the *Plate* list: *Folder for this
+plate's files, on this PC*, the folder in use in a box, and **Use this folder**. An operator who
+changes nothing gets what they got before: the first plate goes where the service was started
+(`--run-doc`, [the service](service.md)), the next ones in a dated folder beside it.
+
+To write a plate elsewhere (a data disk, a folder of the lab's share), type its **full path** and
+press *Use this folder*; the text is read as typed, with no Enter. The path is a place on **this
+PC**, the one the page is served from: a local drive or a `\\server\share` path, never a mapped
+letter such as `Z:`, which a service does not see. Explorer's *Copy as path* works (its quotes are
+cut). The page makes **one** folder, inside a folder that exists (a typo is refused, never made
+twice), switches the plate to it and keeps the wells you tapped. A press looks at the folder in
+this order, and the first thing wrong is said in one red line under the row: the folder in use
+does not change and nothing is made.
+
+| Said | When |
+|---|---|
+| `Type the folder this plate is written to.` | the box is empty |
+| `<text> is not a full path: ...` | the text does not start at a drive or a root: a relative path is another folder for each program |
+| `<part> is a name Windows keeps for a device: ...` | `CON`, `NUL`, `COM1`... as any part of the path, on every system, so that the answer is the same everywhere |
+| `<folder> is <n> characters long and the recipe writes paths of up to 90 characters inside it: ...` | Windows only: the recipe's longest path would pass the 260 characters Windows takes |
+| `<parent> does not exist. ...` | neither the folder nor its parent is there (for a drive that is not there it adds that a service does not see mapped letters) |
+| `<folder> is a file, not a folder.` | |
+| `<folder> already holds files: a plate is written in a folder of its own. Type a new folder, for example <folder>\plate-<date>-1.` | the folder is not empty; one that holds a `run.json` is named *another plate's run document* |
+| `<folder> cannot be written to (<why>): ...` | a file is written and removed at once, since Windows' permissions are read no other way |
+| `<where> has <free> free and this plate needs up to <need>: ...` | the disk is too small for the estimate (below) |
+| `Could not look into <folder>: <why>.` | the disk answered with an error |
+| `That is the folder in use.` | nothing to change (also with a trailing separator); the button is disabled while the text is the folder in use |
+
+A press that works says `This plate's files go to <folder>. <free> free.`, and for a held stand
+the page asks the plate's question again on the new folder, as after *Connect the stand*: the
+button reads *The plate is on: go on*, and the wells you had tapped are still chosen.
+
+**The estimate** is an upper bound, never the scan's own number: 1.1 times (the fields of the
+wells you tapped, each a frame at two bytes a pixel, a byte of mosaic and 4 kB of JSON, plus 40
+other frames of the recipe), from the map objective's kept camera calibration (its pixel size and
+frame). Four wells of a 96-well plate at 10x come to about 0.8 GB. With no usable calibration kept
+yet, the line says that the space is checked against the scan when you press *The plate is on: go
+on*; the scan's own disk check stays the authority. The check is made **again at that press**, with
+the wells now chosen, because the disk may have filled or the share dropped since: a refusal there
+is the page's red line above the button, and nothing is stamped.
+
+**Until when the folder can be chosen.** While the recipe has not been answered: from the
+page's start to the press of *The plate is on: go on*. From then on the row is gone and every
+screen names the folder (`Files: <folder>` on the focus and going screens, shortened to its last
+two parts; whole on the ended screen; `Written to <folder>` on the done screen). A tab that
+presses *Use this folder* after that is told `The recipe has begun: this plate's files are
+written to <folder>.` and nothing changes.
+
+**The list's path.** The done screen shows the list for NIS-Elements as its **full path** in a
+box, with **Copy**: paste it into NIS-Elements' open dialog. The link under it still serves a copy
+to the browser's download folder, which is not a path NIS-Elements can open. A dry run writes no
+list and shows no path.
+
+**What a changed folder leaves.** The tool **deletes nothing**: the folder the page started on
+keeps its first stamps (`run.json`), and a folder made and not used stays. *Start a new plate*
+makes its dated folder **beside the folder you chose**, in its parent (`D:\Data\run-A` is followed
+by `D:\Data\plate-<date>-1`, never by a folder inside `run-A`), and the row shows it.
+
 ## What a session looks like
 
 1. **Connect the stand.** The recipe's first step opens it. The page then asks you to put the
@@ -132,7 +195,9 @@ it.
    open** (connected from the bench, or held for the next plate that a STOP kept from being
    asked) says **Begin** instead: one press that only asks the plate's question,
    which names every turn the recipe will make, and answers nothing, so you read it before the
-   button that confirms it.
+   button that confirms it. If the plate is to be written somewhere other than the folder the row
+   shows, type it and press *Use this folder* now (*Where the plate's files go*): after the next
+   press it is fixed.
 2. **The plate is on: go on.** The recipe turns to the **map objective** and drives to the
    first well. It stops and asks you to **focus on the cells** there with Live and the Z buttons
    (*Focusing by eye* above) and to **lock the autofocus** (*Lock the autofocus*).
@@ -153,16 +218,19 @@ it.
    smc: that is NIS-Elements' acquisition. The tool then shows **Done**, with the list as a link.
    A shift that could not be measured (an edge not found, two wells that disagree by more than
    5 µm) does not stop the recipe: the list is written uncorrected and the done screen says so.
-4. **In NIS-Elements.** Load the list, focus at the scan objective in the first well and switch
+4. **In NIS-Elements.** Load the list (copy its full path from the done screen with *Copy* and
+   paste it into the open dialog), focus at the scan objective in the first well and switch
    the Perfect Focus on, then start the acquisition: the list carries no Z and no autofocus offset
    (the done screen says so too).
 5. **Start a new plate.** Load the list in NIS-Elements first: the link serves the plate that is
    shown, and once the next plate is started the page serves the next plate's folder only. Then
    press *Start a new plate* under the link. The page makes the next run document, in a folder
-   `plate-<date>-<n>` beside the last one (`<n>` is the smallest number of the day that is free),
-   and keeps the stand connected, the plate you named and the way the plate lies. The wells are
+   `plate-<date>-<n>` beside the last one (`<n>` is the smallest number of the day that is free;
+   beside the folder you chose, when you chose one), and keeps the stand connected, the plate you
+   named and the way the plate lies. The wells are
    cleared and the page asks for the next plate at once, as it did after *Connect the stand*:
-   put the plate on the stage, tap its wells and press *The plate is on: go on*. The last
+   put the plate on the stage, tap its wells and press *The plate is on: go on* (the folder row
+   shows where this plate goes and can change it until then). The last
    plate's run document is left as it was, in its folder. The button is disabled while another
    activity goes (`scan is running`), and nothing is made then. The new plate's folder starts
    with no `calibrations/`, and the last plate's are not read for it: the recipe's calibration
@@ -230,9 +298,12 @@ While another activity of the bench goes (a snap, a scan of the bench, a calibra
 is disabled and its hint names it (`snap is running`).
 
 A restart of the service serves the run document the service was given (`--run-doc`), and not
-the newest plate: a restart in the middle of the second plate shows the first plate's screen.
+the newest plate nor the folder chosen in the row: a restart in the middle of the second plate
+shows the first plate's screen, and a plate written in a typed folder is found again only by a
+service started on its `run.json` (what a restart should serve is the open question of #920).
 Start the service on the run document of the plate in hand (`docs/ui/service.md`): the bench
-shows the run document the service serves and has no control that opens another.
+shows the run document the service serves (after a use of the row, the new folder's `run.json`) and
+has no control that opens another.
 
 A tab that fell behind (a second tab went on, or the browser slept) is not allowed to answer a
 question it never drew: its press says `The question changed while this page was open: read the
@@ -291,15 +362,19 @@ profile and restarts the service, or works on the bench with *Open the bench*.
   (m5 §30.11 D37 to D49). `StandSession.mosaics()` serves the builder in hand, or one made of the
   document's records. `ToolView` keeps `_right` (*frames*, *well* or *field*), the well chosen and
   what it drew last, and draws the well again only when its count of placed fields changed (FM-145).
-- `/ui-check` photographs ten states of the tool: `tool-focus-enlarged`, `tool-going-scan` and
+- `/ui-check` photographs twelve states of the tool: `tool-focus-enlarged`, `tool-going-scan` and
   `tool-well-mosaic` (the scan that `tool-going-scan`'s STOP interrupted, resumed and ended: the
   well on the right half, a click on a field, *Back to the well*) on a server of the demo-sample stand without dry run (m5
   §30.8 D22, §30.11 D49), and, on a server in dry run,
-  `tool-closed`, `tool-closed-short` (1280 x 620), `tool-wells`, `tool-focus`, `tool-focus-short`
+  `tool-closed`, `tool-closed-short` (1280 x 620), `tool-wells`, `tool-folder-refused` (the
+  stand's own data folder typed and used: the red line, the folder it suggests, the document in
+  use unchanged), `tool-folder-used` (a new folder in the run folder typed and used: the line with
+  the free space; m5 §33 D13), `tool-focus`, `tool-focus-short`
   (the focus screen at 1280 x 620), `tool-focus-condenser` (the same screen after a pick and a
   press of *Set condenser*, at 1280 x 620: the row, the button, the line and the two maps all
   lie in the window, m5 §31 D12) and `tool-dry-end` (m5 §30.2 D11, §30.9 D27; a dry run's frame is
-  noise and its recipe ends after the focus map). The going screen at 1280 x 620 is read, not
+  noise and its recipe ends after the focus map; it reads the done screen's `Written to <folder>`
+  whole). The going screen at 1280 x 620 is read, not
   photographed, in `tool-going-scan` (the scan lasts about seven seconds on the demo).
 - The done screen's notes are `done_notes(document, map_objective=, scan_objective=)` of
   `smc.recipes.plate_to_nis` (pure, m5 §30.12 D57), read when the view reads the document and
@@ -312,6 +387,19 @@ profile and restarts the service, or works on the bench with *Open the bench*.
   620 px window, and `/ui-check` reads the real boxes. When the header grows, change them there.
 - Not in this version: *Back* (m5 §30), a zoomable pyramid, a canvas turned by the plate's
   angle and seam blending (m5 §30.11), a choice of the detector or the selector (m5 §30.12).
+- The folder row is `smc.ui.plate_folder` (pure but for the file system calls of the check, no
+  Panel: `check_plate_folder`, `check_open_folder` for the answer's re-check, `estimate_bytes`,
+  every sentence a constant `FOLDER_*`), `PlatePage.choose_plate_folder(text)` (busy check first,
+  then whether the recipe is still unanswered, `folder_is_open` of `smc.ui.tool`, then the check,
+  then `StandSession.new_run`, the one switch of the session's document, keeping the wells) and
+  `ToolView.on_use_folder`. The view reads the box's `value_input`, the text as typed, since
+  `value` follows only on Enter or blur, and says a refusal in the row's own line, never in the
+  page's warning line. `StandSession.plates_folder` is the parent of the last folder used, so
+  that `next_run_doc(..., plates_folder=)` makes the next plate beside it. Tested without a
+  browser in `tests/unit/test_plate_folder.py`, `test_plate_page_plate_folder.py` and
+  `test_tool_page_folder.py`, and on the demo stand in `tests/test_tool_plate_folder_demo.py`
+  (every file of a plate is in the chosen folder, the longest path stays inside
+  `RECIPE_LONGEST_PATH_CHARS`, a STOP and *Try again* continue there).
 - *Start a new plate* is `PlatePage.new_plate()`: `next_run_doc` (`smc.run.next_plate`, pure) names
   the folder, `StandSession.new_run` switches the session to it and clears what described the last
   document, and the page reads its state again from the empty one. A view forgets its own state of
