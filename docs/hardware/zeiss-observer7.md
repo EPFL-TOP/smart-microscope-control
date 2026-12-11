@@ -150,7 +150,7 @@ see their lines):
 | Pixel size | about **2.066 µm/px**, field about 2479 µm: **estimated**, not a calibration. From one pair of fields, by template matching on crops of one larva cut by hand; smc's `camera_calibration` refused that pair (`peak_ratio` 1.11 < 1.5, #966 F12). The profile (#862) does not take it as measured |
 | Camera angle | about **1.9°** from the stage's X, **estimated** from the same crops; a +X step moves the image toward −columns |
 | TL shutter | opens in 0.15 s |
-| Colibri | `smc light on` refused while no LED is chosen (P1); a snap does not light it (P2); an open takes 10.22 s (#969) |
+| Colibri | `smc light on` refused while no LED is chosen (P1); a snap did not light it (P2; the layer opens it for the exposure since #862, not yet seen at the stand); an open takes 10.22 s (#969) |
 | Grid | 0.62 s a field (an 8×8 grid in 40 s) |
 | DF2 | learn 0.36 s; stabilize residuals −2.0, −1.0, −0.6 µm (#970) |
 | Opening the stand | about 12 s per process |
@@ -178,6 +178,67 @@ Three behaviours to know before driving the stand:
   next `smc z get`, a minute later with no command in between, read
   −4.21 µm (the touch screen −0.00421 mm). The next visit asks whether the
   knob was touched.
+
+### A lit frame, the channels and the profile (#862, m4 §13)
+
+What smc does with session 2's measurements. **None of it was run at the
+stand**: the offline tests stand in for it (list at the end).
+
+- **P2 and the gate.** A snap under the Colibri was dark because MMCore's
+  auto-shutter lives in the C++ `snapImage` and reaches C++ devices only; the
+  Colibri and the TL shutter are Python devices. It reproduces without the
+  stand (a spy on `FakeMTB`, pymmcore-plus 0.18.1 and 0.19.0). So `Camera.snap`
+  opens the core's shutter slot's device before the exposure and closes it
+  after, when auto-shutter is on and that device is a Python one (the slot is
+  read at each snap). A Ti2-E, whose shutter is a C++ device, is sent nothing.
+  A close that fails says `LIGHT MAY STILL BE ON`, returns no frame and raises.
+  The cost is one open and one close a snap: 0.15 s for the TL shutter, and
+  **10.22 s for an LED** until #969 is fixed, so a fluorescence snap, a stack
+  plane and a live frame each pay it.
+- **The slot at open is the TL shutter** (`#py Property,Core,Shutter,TLShutter`):
+  a snap of the stand as it opens is a brightfield frame lit by the lamp the
+  stand's screen sets (smc does not control the TL lamp's intensity). With the
+  Colibri in the slot and no LED chosen, the snap would be refused (`Colibri:
+  no LED is selected`). The `.cfg` chooses **no LED** at startup: a `#py
+  Property` line on a Python device hides the diagnosis of a load MTB refused
+  (FM-343). `smc light on` stays refused with no LED chosen (P1), and every
+  command is its own process, so a frame under an LED is taken with `smc snap
+  --channel`.
+- **The channels** (`Channel` group of `zeiss-observer7.cfg`), each preset a
+  complete state of what it touches, applied setting by setting because
+  `setConfig` refuses a preset that names a Python shutter:
+
+  | | `BF` | `GFP` |
+  |---|---|---|
+  | `Core,Shutter` | `TLShutter` | `Colibri` |
+  | `Colibri,LED` | `None` | `475nm` |
+  | `Colibri,Intensity` | not set | `10` (**chosen, not measured for a sample**) |
+  | `Reflector,Label` | `none` | `38 HE Green Fluorescent Prot` |
+  | `Sideport,Label` | `100% L` | `100% L` |
+
+  No exposure, no condenser and no other LED or cube is in a preset: none was
+  measured for a channel. `smc snap --channel GFP` writes the channel in the
+  TIFF's metadata.
+- **What the profile holds**: `[safety] z_away_from_sample = "decreasing"`,
+  `[recipe] map_objective` the 5× and `scan_objective` the 10× (the labels
+  above), and the 5×'s pixel size **2.066 µm, ESTIMATED** from one pair of
+  fields (#863 replaces it with a calibration).
+- **What stays unset, and why**: the Z soft limits (**#968**: smc's Z can read
+  6.3 mm off the display after the next power-on), the XY soft limits (the
+  travel was not measured), `max_engage_excursion_um` (**#970**), the turret's
+  Z keys (the clearance under the 10× and the 40× with a plate on), the 10× and
+  40× pixel sizes (unknown, never guessed: the nominal would have been 6 % off
+  at the 5×), and `[holder]`, `[condenser]`, `[focus_plane]` and `[kept]`.
+
+**Not verified, for the next visit** (the owner at the stand):
+- `smc snap --channel BF` gives a lit frame (a mean far above the
+  shutter-closed 102.6 at 20 ms; about 17 600 on the plate at TL 4.9 % in
+  session 2) and leaves the TL shutter closed.
+- `smc snap --channel GFP` lights the LED for the exposure only (the Colibri
+  reads off after; a mean at least 5 counts above the same frame with the LED
+  off: session 2 saw +10.1 with a white card), at #969's 10 s.
+- `smc doctor -p zeiss-observer7` still exits 0 with the new `.cfg`, and its
+  `Channel` group loads on the stand's pymmcore-plus.
 
 ## System
 
