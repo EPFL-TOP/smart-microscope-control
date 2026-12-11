@@ -1426,7 +1426,11 @@ decides between the two. With no group, `Channels` is not available (§8.6).
      Refused: a device of type `Stage`, `XYStage` or `AutoFocus`; the
      `objective_turret` role's device; a `Core` property other than
      `Shutter` and `AutoShutter`; a device that is not loaded.
-  3. The command is `setConfig(group, name)`. The motion is
+  3. The command is `setConfig(group, name)`, **except** for a preset whose
+     `Core,Shutter` names a Python device (a unicore stand): `setConfig`
+     cannot apply it (measured on pymmcore-plus 0.18.1 and 0.19.0), so the
+     settings are applied one by one, `Core,Shutter` through
+     `setShutterDevice` (m4 §13.3, #862). The motion is
      `Motion(device=f"config group {group}", name=f"channels {group}
      {name}", is_busy=<any of the preset's non-Core devices reads busy>,
      stop=None)`, with `timeout_s=_core_timeout(core)`. The readback is

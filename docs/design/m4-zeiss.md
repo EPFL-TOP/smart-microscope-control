@@ -2,7 +2,9 @@
 
 - **Status**: design for issue #25 (§0 to §10, 2026-11-16, with the owner);
   §11 is #26's (Definite Focus 2), fixed by `/plan 26` on 2026-11-18; §12
-  lists what the first session at the stand (#27) measures.
+  lists what the first session at the stand (#27) measures; §13 is #862's
+  (a lit frame, the stand's channels and its profile after session 2), fixed
+  by `/plan 862` on 2026-12-11.
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 and M2, this document is the contract between issues
   that are built in parallel. Names, module paths and signatures below are
@@ -528,7 +530,9 @@ shutter.
    device; every other exception from the seam is wrapped, chained.
 9. **Shutters are synchronous.** `set_open` of the TL shutter and of the
    Colibri runs in the call (a switch takes milliseconds to a fraction of a
-   second); only the shutter's own reads wait behind it.
+   second); only the shutter's own reads wait behind it. Micro-Manager's
+   auto-shutter does not reach them, since it acts on C++ devices only: the
+   layer's snap opens them for the exposure (§13.2, session 2's P2).
 
 ### 7.3 Axes
 
@@ -626,9 +630,13 @@ switching a light off can only ever be safe.
    ERROR of §6, with the light already off. That ERROR says so only when every
    darkener and every LED went off; otherwise it points at the `LIGHT MAY STILL
    BE ON` lines above it.
-4. **During imaging**, the Colibri is the core's shutter (`[roles.assign]
-   shutter`, and the `.cfg`'s `Core,Shutter` line): Micro-Manager's
-   auto-shutter lights it only for the exposure. Nothing new in the layer.
+4. **During imaging**, the core's shutter slot (the `.cfg`'s `Core,Shutter`
+   line, then each channel's) is the device that lights a frame, and the
+   layer's snap opens it for the exposure and closes it after (§13.2).
+   *Corrected 2026-12-11:* this item said that Micro-Manager's auto-shutter
+   lights it and that nothing was new in the layer. Session 2 measured that a
+   snap does not light the Colibri (P2): MMCore's auto-shutter acts on C++
+   devices only, and these are Python devices.
 
 Not covered, and said so in the PR: a process killed without its `atexit`
 (a hard crash, a kill from the task manager) leaves the light as it was;
@@ -731,8 +739,12 @@ Property,Core,Camera,Camera-1
 #py Property,Core,Shutter,Colibri
 ```
 
-No channel preset and no pixel-size preset: presets that switch the core's
-shutter wait for #635's release, and the pixel sizes are measured at #27.
+*Revised 2026-12-11 (#862, §13):* the listing above is the first version.
+The stand's `.cfg` now ends with `#py Property,Core,Shutter,TLShutter` (the
+slot a frame is lit by, in place of the Colibri) and a `Channel` group of two
+presets, `BF` and `GFP`, as `#py ConfigGroup,Channel,...` lines (§13.4). It
+has no `#py Property` line on a Python device other than the slots (§13.1,
+fact 4). The pixel sizes are in the profile (§13.6).
 
 `profiles/zeiss-observer7.toml` — no new key (ADR-0007 point 1):
 
@@ -771,6 +783,9 @@ max_z_segment_um = 100.0 # chosen as m2 §11.12 D1: equal to max_z_jog_um; not m
 # z_soft_limits_um, xy_soft_limits_um and z_away_from_sample: measured at #27,
 # before any move beyond the jog limit.
 ```
+
+*Revised 2026-12-11:* what #27's sessions 1 and 2 measured, and what the profile
+holds of it, is §13.6.
 
 ## 11. Definite Focus 2 (#26)
 
@@ -1230,3 +1245,260 @@ stand that never engages, and the "engage it again" texts of D2.
   stabilize runs unattended), whether a reference holds after an objective
   change, and the `piezo_focus_usage` reading. The stand check is the
   one-shot contracts on `hardware` (learn, a 2 µm move down, a stabilize).
+
+## 13. A lit frame, the stand's channels, and the profile after session 2 (#862)
+
+Fixed by `/plan 862` (2026-12-11) from what Zeiss session 2 measured (#966:
+P1 to P3 of the checklist, the labels, the pixel size, the Z sense). It
+corrects §7.2 rule 9 and §8 item 4 (which took Micro-Manager's auto-shutter
+for granted), extends §10, M1 §9 (`smc snap`) and M2 §8.5 (`Channels.select`),
+and says which keys of the profile are written and which stay unset. Its
+rules hold with §4 to §10's everywhere else.
+
+### 13.1 What is known
+
+At the stand, session 2 (#966), all through smc:
+
+- **P1**: `smc light on` is refused while the Colibri's `LED` reads `None`,
+  which is every process's start.
+- **P2**: a snap with `LED` `475nm`, the Colibri in the core's shutter slot
+  and auto-shutter on gave a frame with the mean of a frame with no LED
+  (105.8 against 105.8); the LED opened by hand gave 115.9 (a white card under
+  the GFP cube).
+- **P3**: the TL shutter opens through smc's device in 0.15 s; a 20 ms frame
+  under TL at 4.9 % on the plate has a mean of about 17 600, and 102.6 with
+  the shutter closed.
+- An LED takes 10.22 s to open (#969) and 0.21 s to close.
+
+Measured offline on 2026-12-11, in `demo-zeiss`'s `UniMMCore` over `FakeMTB`
+(`MTBColibri` and `MTBTLShutter` are the stand's own classes), on
+pymmcore-plus **0.19.0** and again on **0.18.1**, the oldest the project allows
+(`pyproject.toml`'s `>=0.18,<0.20`), where nothing differs but the one line said
+in fact 2:
+
+1. **P2 reproduces without the stand.** A spy on `MTBColibri.set_open` saw no
+   call during `Camera.snap()` with auto-shutter on and `Colibri` in the slot.
+   MMCore's auto-shutter lives in the C++ `snapImage` and reaches only C++
+   devices; the Colibri and the TL shutter are Python devices, and so it
+   reaches neither.
+2. **`setConfig` cannot apply a `Core,Shutter` that names a Python device.** A
+   preset with `Core,Shutter,Colibri` (or `,TLShutter`) fails on `setConfig`
+   with `ValueError: Cannot set Core property Shutter to invalid value
+   "Colibri"`, on both versions; the C++ part of a preset is applied first and
+   the Python devices' part only after it, so the Python settings of that
+   preset were not applied either (read back: `Intensity` and `Reflector`
+   unchanged). `core.setShutterDevice(label)` works on both.
+   `setProperty("Core", "Shutter", label)` works on 0.19.0 and raises the same
+   `ValueError` on 0.18.1, which also reads `getProperty("Core", "Shutter")` as
+   `''`: pymmcore-plus#635 is half there on 0.19.0. The layer therefore uses
+   `getShutterDevice()` and `setShutterDevice()`, as `MMChannels` already reads
+   the slot with the first.
+3. **`isPyDevice(label)`** exists on `UniMMCore` (`True` for `Colibri`, `False`
+   for the demo camera) and on neither `CMMCorePlus` nor `FakeCore`.
+4. **A `#py Property` line on a Python device masks the diagnosis of a load
+   that MTB refused.** With `#py Property,Colibri,LED,475nm` in the profile's
+   own `.cfg`, a load while MTB accepts no client (#967) fails inside
+   `loadSystemConfiguration`, at that line, before `core._require_initialized`
+   names the ten devices that did not initialise: the test of that diagnosis
+   fails (`test_a_load_where_mtb_accepts_no_client_names_the_cause_and_the_recovery_once`),
+   and so do the two that read the Colibri's default `LED`. A `#py
+   Property,Core,...` slot line does not do it. So the stand's `.cfg` carries
+   no startup line for a Python device's property.
+5. **Opening a Colibri whose `LED` is `None` raises** `MTBError: Colibri: no
+   LED is selected` (§7.6), so a gated snap with no LED chosen is refused
+   before the exposure.
+6. **A preset of `#py ConfigGroup,Channel,<preset>,<device>,<property>,<value>`
+   lines loads in a `UniMMCore`**, `Channels.names()` lists the presets, and
+   once each setting is applied one by one (`setShutterDevice` for
+   `Core,Shutter`, `setProperty` for the rest) `Channels.current()` names the
+   preset (`Intensity` `10` against `10.0` matches as numbers, FM-100).
+
+### 13.2 The gate: a snap opens a Python shutter for the exposure
+
+**D1.** `Camera.snap()` of `MMCamera` (`backends/mm.py`), inside its
+acquisition's lock section, brackets `snapImage()` with the open and the close
+of **the core's shutter slot's device**, exactly when all three hold:
+`core.getAutoShutter()` is true, `core.getShutterDevice()` is not `''`, and
+`isPyDevice(that label)` is true (read with `getattr(core, "isPyDevice",
+None)`: a core without it gates nothing). In every other case the layer sends
+nothing: a C++ shutter is MMCore's own to open (the Ti2-E is unchanged), and
+auto-shutter off leaves the light to the operator.
+
+**D2.** The order is: open, `snapImage()`, `getImage()`, close, the close in a
+`finally`. The slot is read at each snap, so a channel that changes it
+(§13.3) changes what the next snap lights. The calls go through a core proxy
+of role `shutter` (`as_hardware_errors(core, Role.shutter.value)`), so a fault
+reads `shutter: setShutterOpen('Colibri', True) failed (...)`, not
+`camera: ...`.
+
+**D3. Failures are findings, and none hides another (FM-49).**
+- The open fails (an LED not chosen, a device fault): the exposure does not
+  start; the close is still tried (a failed open of the Colibri darkens it
+  already, §7.6; the TL shutter's close is idempotent); the open's error is
+  raised.
+- The exposure fails: the close is tried; the exposure's error is raised, and
+  a failed close is added to its text.
+- The close fails: ERROR `LIGHT MAY STILL BE ON: <label>: <cause>` (the words of
+  §8, spelled in `mm.py`: the session module is the Zeiss backend's, and a
+  Nikon stand must not import it), and a `HardwareError` naming the device
+  and saying the light may still be on. **The frame is not returned**: a
+  caller that was told the light may be on must not carry on as if it were
+  off. §8's exit darkeners remain the last resort.
+
+**D4. A dry run sends no shutter command.** `snap` runs in a dry run (M1
+§13), and it must light nothing the layer was told not to send; the gate then
+only logs `[dry-run] would open <label> for the exposure` and the frame is
+taken as the stand stands.
+
+**D5.** As MMCore's own auto-shutter does, the close comes whether or not the
+shutter was open before the snap. The role's `Shutter.is_open()` reads the
+role's device, which is the slot's only when the profile says so; the gate
+does not change either.
+
+**D6. The cost is one open and one close a snap**, and it is the layer's to
+say: the first gate of a camera object logs one INFO line (`camera: snaps open
+<label> for each exposure: MMCore's auto-shutter cannot reach a Python
+device`), later ones DEBUG (FM-178). The TL shutter opens in 0.15 s (stand);
+an LED opens in 10.22 s until #969 is fixed, so a fluorescence snap, a stack
+plane and a live frame each pay it. This issue does not fix #969 and does not
+batch the opens of a stack: a plane-by-plane stack under an LED is not usable at
+the stand before #969, and §13.7 says so.
+
+### 13.3 `Channels.select` with a Python shutter
+
+**D7.** `MMChannels.select(name)` sends `core.setConfig(group, name)`, as
+before, unless the preset has a `Core,Shutter` setting that names a Python
+device (pure helper `python_shutter_setting(settings, is_python) -> str |
+None` in `smc/hardware/channels.py`, no `pymmcore_plus` import). Then it
+applies the settings **one by one, in the preset's order**: `Core,Shutter`
+through `core.setShutterDevice(value)`, `Core,AutoShutter` through
+`core.setAutoShutter(value not in ("0", ""))`, every other setting through
+`core.setProperty(device, prop, value)`. A setting that raises is kept and
+tried once more after the others (a state device's label may need the
+property another setting sets, as unicore's own loop does); the settings that
+still fail are named in **one** `HardwareError` after the last attempt
+(FM-49), with the ones that were applied.
+
+**D8.** Everything else of `select` stays: the preset is read and checked
+under the lock (`forbidden_settings`: a stage, an autofocus, the objective
+turret and every other `Core` setting stay refused), the motion is the busy
+poll of the preset's devices, the readback compares the slot with
+`getShutterDevice()`, numbers as numbers, and a dry run returns the name and
+sends nothing.
+
+### 13.4 The stand's `.cfg`: the slot at open and the channels
+
+The `.cfg` stays ASCII, and every value of it is a label or a key that smc
+read at a session (§13.6); none is typed from MTB's configuration.
+
+- **The slot at open is the TL shutter**: `#py Property,Core,Shutter,TLShutter`
+  replaces `...,Colibri`. A snap of the stand as it opens is then a
+  brightfield frame lit by the lamp the stand's screen set (the TL lamp's
+  intensity is not controlled by smc, §0), the use this stand is first put to
+  (#848); with the Colibri in the slot and no LED chosen, the gate would
+  refuse it (fact 5).
+- **No startup line chooses an LED** (fact 4). P1 is answered by the channels:
+  choosing a fluorescence channel chooses the LED, its intensity and the cube.
+  `smc light on` (the Colibri is the `light_source` role) stays refused as
+  long as no LED is chosen in the same process, and every command is its own
+  process: #971 gives that refusal the right hint, and a frame under an LED is
+  taken with `smc snap --channel` (§13.5), not with a light switched on by
+  hand.
+- **The `Channel` group has two presets**, written as one `#py
+  ConfigGroup,Channel,<preset>,<device>,<property>,<value>` line per setting,
+  `Core,Shutter` first, each preset a **complete** state of what it touches, so
+  that going from one to the other leaves nothing of the first behind:
+
+  | | `BF` | `GFP` |
+  |---|---|---|
+  | `Core,Shutter` | `TLShutter` | `Colibri` |
+  | `Colibri,LED` | `None` | `475nm` |
+  | `Colibri,Intensity` | (not set: no LED) | `10` |
+  | `Reflector,Label` | `none` | `38 HE Green Fluorescent Prot` |
+  | `Sideport,Label` | `100% L` | `100% L` |
+
+  The labels and the key are the ones session 2 read; `Sideport` `100% L` is
+  the camera's port (the stand was left on `100% VIS`, the eyepieces, at the
+  end of the session, and a frame needs the camera's). `475nm` with the
+  `38 HE` cube is the pair session 2 lit a card with. `10` is the intensity
+  it used, **chosen, not measured for a sample**: the dose is the
+  experiment's, and the owner changes the line. No exposure, no condenser
+  and no other LED is in a preset: none was measured for a channel, and a
+  channel that sets an exposure nobody measured would be a guess the next
+  channel inherits. The other five LEDs, the other four cubes and the
+  phase-contrast positions get a preset the day the owner names the pair and a
+  session lights it.
+- **`fake_stand_config` (`smc/testing/fake_mtb.py`) drops the `#py
+  ConfigGroup,` lines** of the profile's `.cfg`, as it drops the PVCAM
+  camera: `FakeMTB`'s labels are its own, and with the stand's presets
+  `zeiss-fake` would gain `Channels` whose labels it lacks (measured: three
+  `Channels` contracts and the facade's teardown contract fail on it). The
+  cfg's channel lines are checked as text instead (§13.7), and the lit-frame
+  sequence is tested on `demo-zeiss` with presets the test defines with
+  `FakeMTB`'s labels.
+- **`demo-zeiss.cfg` and `demo-zeiss.toml` are not changed.** The demo has no
+  `Channel` group (the `timelapse` contract is written for that) and keeps the
+  Colibri in its slot with LED `475nm`; with D1, each of its snaps opens and
+  closes the fake LED.
+
+### 13.5 `smc snap --channel NAME`
+
+`smc snap` gains `--channel NAME`: the channel is selected before the exposure
+is set (a preset may set one; `--exposure-ms` then wins), and the TIFF's
+metadata gains `channel` (`null` without the option). An unknown name is a
+usage error (exit 2) listing the stand's channels; a stand with no `Channels`
+is refused as any capability a stand lacks is. It is the way a frame is taken
+under an LED from the command line, since every command is its own process
+and a channel does not outlive it. A name can be checked only against the
+stand's own channels, so it is checked once the stand is open.
+
+### 13.6 The profile after session 2
+
+| Key of `profiles/zeiss-observer7.toml` | Value | Where it comes from |
+|---|---|---|
+| `[safety] z_away_from_sample` | `"decreasing"` | the owner, by eye, session 2 step 2c: Z increasing moved the objective up, toward the plate |
+| `[camera.pixel_size_um]` `"Fluar 5x/0.25 M27"` | `2.066` | **estimated, not measured** (session 2, step 4a): template matching on crops of one larva in one pair of fields 500 µm apart; smc's `camera_calibration` refused that pair (`peak_ratio` 1.11). The comment says so, and a kept calibration (#863) replaces it |
+| `[camera.pixel_size_um]` for the 10× and the 40× | not entered | not measured: unknown, never guessed (the nominal 11/5 would have been 6 % off the 5×) |
+| `[recipe] map_objective` | `"Fluar 5x/0.25 M27"` | the lowest magnification, where embryos are found (#848) |
+| `[recipe] scan_objective` | `"Fluar 10x/0.50 M27"` | the time-lapse's objective: the one a clicked embryo is centred under (#848); labels as `smc objective list` read them |
+| `[holder]` | not set | nothing measured: the plate's centre and the sides of the stand were not recorded (the walls, step 4b, were dropped) |
+| `[safety] z_soft_limits_um` | not set | **#968**: smc's Z read 6284.31 µm above the display after the first turn and kept it; a limit written in either frame can be 6.3 mm wrong after the next power-on |
+| `[safety] xy_soft_limits_um` | not set | the stage's travel was not measured (MTB's axis range, ±350 000 µm, is not a limit) |
+| `[safety] max_engage_excursion_um` | not set | three stabilizes moved Z 0.0, 3.0 and 2.4 µm for 2 µm steps (#970): too few, and not understood |
+| `[safety] turret_turn_z_um`, `turn_z_step_um` | not set | one turn each way read ±14.99 µm, and nothing was learnt about the clearance under the 10× or the 40× with a plate on |
+| `[condenser]`, `[focus_plane]`, `[kept]` | not set | not measured |
+
+A key left unset is **unknown, not assumed**: a soft limit "assumed" is a
+guess in a safety key, and it either protects nothing or refuses valid moves.
+The profile says so in a comment at each place, with what unlocks it. The
+profile's `[recipe]` labels, `[camera]` keys and the cfg's channel values are
+checked as text against the labels session 2 read (§13.7), so a label that
+smc never read cannot be written.
+
+### 13.7 Tests, and what is not verified
+
+- A pure test of the stand's `.cfg` and profile against the labels session 2 read
+  (constants in the test, each with its source): every channel setting names a
+  device the `.cfg` declares or `Core`; the `LED` values are `None` or one of the
+  six keys; the `Reflector` and `Sideport` labels are among the ones read;
+  `Core,Shutter` is `TLShutter` or `Colibri`; both presets set `Core,Shutter`,
+  `Colibri,LED`, `Reflector,Label` and `Sideport,Label`; no value has a comma
+  or a non-ASCII character; the `[recipe]` and `[camera]` labels are among the
+  objectives read.
+- A `FakeCore` test of the gate's sequence (a Python shutter in the slot, then
+  not; auto-shutter on, then off; the open, the exposure and the close failing;
+  a dry run) and of `Channels.select`'s per-setting path, with `FakeCore`
+  learning `isPyDevice` and the `setConfig` refusal of fact 2.
+- The same sequence on `demo-zeiss`'s real `UniMMCore` over `FakeMTB`: a snap
+  opens the Colibri before the exposure and closes it after (the order read in
+  `FakeMTB.calls` against a spy on `snapImage`), and a `BF` then a `GFP`
+  preset of the test's own change the slot and the LED.
+- **Not verified, for the next visit** (the owner at the stand; the develop
+  session never runs it): `smc snap --channel BF` gives a lit frame (a mean far
+  above the shutter-closed frame's 102.6 at 20 ms, about 17 600 on the plate at
+  TL 4.9 % in session 2) and leaves the TL shutter closed after it;
+  `smc snap --channel GFP` lights the LED for the exposure only (the Colibri
+  reads off after, and a frame under it has a mean at least 5 counts above the
+  same frame taken with the LED off: session 2 saw +10.1 with the cube in and a
+  white card), at the price of #969's 10 s; and `smc doctor -p zeiss-observer7`
+  still exits 0 with the new `.cfg`.
