@@ -1,2 +1,5 @@
 tests/data/nis/*.xml binary
 .github/CODEOWNERS text eol=lf
+# A batch file is read by cmd.exe with CRLF line ends: a label in an LF-only file is not found
+# by `goto` (m5 section 32 D10). Stored as LF, checked out as CRLF on every system.
+*.bat text eol=crlf
