@@ -1919,7 +1919,7 @@ negative number (`smc stage jog -100 0`) parses as an unknown option.
 | `smc devices [-p]` | one line per device (label, type, library/name, roles), then `RoleMap.describe()` and the warnings |
 | `smc stage get` / `stage move X Y` / `stage jog DX DY [--force]` | `XYStage` |
 | `smc z get` / `z move Z` / `z jog DZ [--force]` | `ZStage`; `z jog` is guarded by `safety.max_z_jog_um` (#84), and the soft limits apply |
-| `smc snap [--out frame.tif] [--exposure-ms MS]` | `Camera`; one TIFF via `tifffile` (new dependency) |
+| `smc snap [--out frame.tif] [--exposure-ms MS] [--channel NAME]` | `Camera` (and `Channels` with `--channel`, m4 §13.5); one TIFF via `tifffile` (new dependency) |
 | `smc discover …` | §10 |
 
 **Output.** Plain aligned text, never parsed as rich markup (FM-36) and
@@ -1951,7 +1951,15 @@ demo, 2026-09-30). Any other frame is refused. The TIFF's description holds
 tifffile's JSON metadata: profile, camera, `exposure_ms`, `pixel_size_um`
 (`0.0` means unknown, as the camera reports it), `xy_um`, `z_um`,
 `time_utc`, `smc_version`. A failed write still prints the frame summary
-(FM-34).
+(FM-34). `--channel NAME` (m4 §13.5, #862) selects a channel first and adds
+`channel` to the metadata.
+
+**`Camera.snap` and a Python shutter** (m4 §13.2, #862). MMCore's auto-shutter
+reaches C++ devices only, so on a stand whose core shutter is a Python device
+(the Zeiss's Colibri and TL shutter) `MMCamera.snap` itself opens that shutter
+for the exposure and closes it after, in a `finally`, inside the same
+acquisition; a C++ shutter, auto-shutter off, a core with no `isPyDevice` and a
+dry run send the layer's own nothing.
 
 **`smc profiles`** skips a TOML file without a `[microscope]` table without
 a word, since `./pyproject.toml` is on the search path. It prints the search
