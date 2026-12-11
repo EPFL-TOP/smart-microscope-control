@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import json
 import math
+import os
 import subprocess
 import sys
 from dataclasses import replace
@@ -1126,9 +1127,13 @@ def test_the_recipe_modules_import_no_ui_and_no_backend() -> None:
 def test_the_recipe_imports_nothing_of_the_algorithm() -> None:
     # m5 §30.12 D53: the detector and the selector are named, never imported, so that the
     # collaborator's code changes nothing of the recipe and a stand-in runs under its name.
+    # The child's traceback is UTF-8 whatever the console's code page, so that a path with an
+    # accent cannot hide the message (Windows), as in test_tool_state.
     run = subprocess.run(
         [
             sys.executable,
+            "-X",
+            "utf8",
             "-c",
             "import sys, smc.recipes.plate_to_nis; "
             "print(sorted(m for m in sys.modules "
@@ -1137,6 +1142,7 @@ def test_the_recipe_imports_nothing_of_the_algorithm() -> None:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         check=False,
         timeout=120,
     )

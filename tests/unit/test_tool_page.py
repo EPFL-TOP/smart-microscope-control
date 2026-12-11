@@ -718,9 +718,8 @@ def test_a_finished_recipe_is_the_done_screen_with_no_button(page: PlatePage) ->
     assert not view.done_notes.visible
 
 
-def test_the_done_screen_draws_the_notes_under_the_done_line(page: PlatePage) -> None:
-    # m5 §30.12 D57: what the list does not carry, one line each, under the time and above
-    # the link, read from the run document's records (here an export with no shift and no Z).
+def _done_with_an_export(page: PlatePage) -> None:
+    """Every step ended done, and an export with no shift and no Z: two notes to say."""
     connect(page)
     for key in KEYS:
         stamp(page, "started", key)
@@ -745,6 +744,12 @@ def test_the_done_screen_draws_the_notes_under_the_done_line(page: PlatePage) ->
             result=exported.model_dump(mode="json"),
         ),
     )
+
+
+def test_the_done_screen_draws_the_notes_under_the_done_line(page: PlatePage) -> None:
+    # m5 §30.12 D57: what the list does not carry, one line each, under the time and above
+    # the link, read from the run document's records (here an export with no shift and no Z).
+    _done_with_an_export(page)
     view = shown(page)
 
     assert view.state is not None
@@ -762,6 +767,24 @@ def test_the_done_screen_draws_the_notes_under_the_done_line(page: PlatePage) ->
         < order.index(view.done_notes)
         < order.index(view.done_link)
     )
+
+
+def test_a_dry_runs_done_screen_draws_no_notes(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A dry run makes no list: an export record left in its document by the bench is not one
+    # the operator loads, and its notes would speak of a list the dry run did not write.
+    _done_with_an_export(page)
+    status = page.status()
+    monkeypatch.setattr(
+        page, "status", lambda: dataclasses.replace(status, dry_run=True)
+    )
+    view = shown(page)
+
+    assert view.state is not None
+    assert view.state.screen == "done"
+    assert view.done_notes.object == ""
+    assert not view.done_notes.visible
 
 
 def test_a_dry_run_that_ended_after_the_map_says_what_the_recipe_says_and_offers_no_link(

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from select_fields_seed import UPRIGHT, cell_at, record, seed_run
 from smc.plugins.slots import NisExportResult, RoutePosition, RouteResult
 from smc.recipes.plate_to_nis import (
@@ -71,13 +73,20 @@ def _seeded(
     wells: tuple[str, ...] = ("A1", "A2", "B1", "B2"),
     cells: tuple[tuple[str, int], ...] = (("A1", 2), ("B2", 3)),
     unlocked: tuple[str, ...] = (),
+    partly_unlocked: tuple[str, ...] = (),
     stops: tuple[str, ...] = ("A1",),
     export: NisExportResult | None = None,
 ) -> RunDocument:
-    """The four records a version 7 run leaves after its map, ``cells`` per well, and a route."""
+    """The four records a version 7 run leaves after its map, ``cells`` per well, and a route.
+
+    ``partly_unlocked``: three of the well's four frames unlocked, its last one locked.
+    """
     tmp_path.mkdir(parents=True, exist_ok=True)
     placed = [cell_at(well, 10.0 * k, 0.0) for well, n in cells for k in range(n)]
     focus_of = {(well, index): "unlocked" for well in unlocked for index in range(4)}
+    focus_of |= {
+        (well, index): "unlocked" for well in partly_unlocked for index in range(3)
+    }
     seed = seed_run(
         tmp_path,
         cells=placed,
@@ -246,6 +255,97 @@ def _failed_route(tmp_path: Path) -> RunDocument:
         ),
     )
     return RunDocument.load(tmp_path / "run.json")
+
+
+def _replaced(
+    document: RunDocument,
+    path: Path,
+    slot: str,
+    *,
+    status: StageStatus,
+    result: dict[str, object] | None,
+) -> RunDocument:
+    """``document`` with a newer record of ``slot``'s provider: ``status`` and ``result``."""
+    old = document.provider(slot)
+    assert old is not None
+    then = old.started_utc
+    write_stage(
+        path,
+        old.model_copy(
+            update={
+                "attempt": "a9",
+                "status": status,
+                "started_utc": then.replace(day=then.day + 1),
+                "finished_utc": then.replace(day=then.day + 1),
+                "result": result,
+            }
+        ),
+    )
+    return RunDocument.load(path)
+
+
+@pytest.mark.parametrize("slot", ["scan-plan", "scan", "cells"])
+@pytest.mark.parametrize(
+    ("case", "status", "result"),
+    [
+        ("invalid", StageStatus.done, {"wells": "not a list", "frames": 3}),
+        ("failed", StageStatus.failed, None),
+        ("stopped", StageStatus.stopped, None),
+    ],
+)
+def test_a_route_beside_an_unusable_upstream_record_says_nothing(
+    tmp_path: Path,
+    slot: str,
+    case: str,
+    status: StageStatus,
+    result: dict[str, object] | None,
+) -> None:
+    # FM-125: a done route beside a scan-plan, scan or cells record that is not usable (a
+    # bench re-run after the end, a file edited by hand) is read as no answer, never as an
+    # error: the tool's every refresh and the session's done line read it.
+    document = _seeded(tmp_path, wells=("A1", "A2"))
+    broken = _replaced(
+        document, tmp_path / "run.json", slot, status=status, result=result
+    )
+    assert wells_left_out(broken, **NAMES) == ()
+    assert done_notes(broken, **NAMES) == ()
+
+
+@pytest.mark.parametrize("slot", ["scan-plan", "scan", "cells"])
+def test_a_route_with_an_upstream_record_missing_says_nothing(
+    tmp_path: Path, slot: str
+) -> None:
+    document = _seeded(tmp_path, wells=("A1", "A2"))
+    record = document.provider(slot)
+    assert record is not None
+    stages = {
+        name: kept for name, kept in document.stages.items() if kept is not record
+    }
+    missing = document.model_copy(update={"stages": stages})
+    assert missing.provider(slot) is None
+    assert wells_left_out(missing, **NAMES) == ()
+
+
+def test_a_failed_route_that_still_carries_a_result_is_no_route(tmp_path: Path) -> None:
+    # Only a done route is the list: a failed one is not read even when its result validates.
+    document = _seeded(tmp_path, wells=("A1", "A2"))
+    route = document.provider("route")
+    assert route is not None
+    failed = _replaced(
+        document,
+        tmp_path / "run.json",
+        "route",
+        status=StageStatus.failed,
+        result=route.result,
+    )
+    assert wells_left_out(failed, **NAMES) == ()
+
+
+def test_a_well_with_one_locked_frame_is_read_as_locked(tmp_path: Path) -> None:
+    # D57's first cause is a well none of whose frames was locked: the cells stage read the
+    # locked one, so a well with one is told what was found there, not to be scanned again.
+    document = _seeded(tmp_path, wells=("A1", "A2"), partly_unlocked=("A2",))
+    assert wells_left_out(document, **NAMES) == (NO_OBJECT.format(well="A2", map=TEN),)
 
 
 def test_the_objectives_unknown_are_said_in_words(tmp_path: Path) -> None:

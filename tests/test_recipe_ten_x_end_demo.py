@@ -393,6 +393,14 @@ def test_a_well_with_no_object_is_named_and_the_other_wells_list_is_written(
     assert status.outcome.endswith(f"; left out of the list: {left_out}"), (
         status.outcome
     )
+    # A click after the end (the bench's) says the same wells again, and runs nothing.
+    view.page.session.run_recipe(PLATE_TO_NIS)
+    assert view.page.join(WAIT_S), "the click after the end did not end"
+    again = view.page.status().outcome
+    assert again is not None
+    assert again.endswith(
+        f"; left out of the list: {left_out}; start a new plate on the operator's tool"
+    ), again
 
 
 # --- the algorithm itself ------------------------------------------------------------------

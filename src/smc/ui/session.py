@@ -5274,7 +5274,8 @@ class StandSession:
         so no record is written (FM-236).
 
         A ``Run`` flagged ``own_pairs_only`` (m5 §30.12 D52) runs with the recipe's pairs
-        alone: neither the profile's suggestion nor the preset's pairs are read for it.
+        alone: neither the profile's suggestion nor the preset's pairs are read for it, and
+        its record names no preset.
 
         A tool left ``stopped`` or ``failed`` with a checkpoint the runner can still reach is
         continued (``resume=True``), as the scan is (D6, FM-172): the cells stage stopped in
@@ -5299,7 +5300,9 @@ class StandSession:
             if action.own_pairs_only
             else merge_pairs(self._layered_pairs(plugin, loaded), own)
         )
-        preset = None if loaded is None else loaded.file.name
+        # The record names the preset only when its pairs were read: one that gave none would
+        # pass its values for the ones that ran (D54's comparison of two lists).
+        preset = None if loaded is None or action.own_pairs_only else loaded.file.name
         if action.into == "objective-doc":
             return self._recipe_calibrate_into(plugin, pairs, facts, preset, event)
         if plugin == "scan":
