@@ -101,7 +101,8 @@ not outline them). Only the wells of the **current scan** are offered: the recor
 scan (a scan of the same token is the current one; a resumed scan keeps its token), or of a well
 the current plan no longer has, are not. A picture whose file was **locked** at that first read
 (an antivirus, a copy under way) is read again at the next tick, once and without waiting, and
-joins the others when it opens.
+joins the others when it opens; the first read is one attempt too (the server's loop never waits
+on a file), and a picture of another size is refused from its header, not its pixels.
 
 Only the focus map's scan builds a picture: not a scan of the bench, or a dry run (which takes
 no frame). A picture that could not be written is a sentence at the end of the step's

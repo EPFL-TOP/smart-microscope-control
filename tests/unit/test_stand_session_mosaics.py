@@ -419,6 +419,75 @@ def test_a_builder_that_cannot_finish_costs_the_scan_nothing_and_the_log_has_its
     assert failed[0].exc_info is None
 
 
+def test_a_builder_that_cannot_take_the_checkpoint_costs_the_scan_nothing_and_the_log_has_its_text_only(
+    session: StandSession,
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The checkpoint's wells are an addition to what ``finish`` writes (#960): a bug there costs
+    # only the extra wells, never the scan's outcome nor the wells that are whole.
+    _write_the_plan(run_doc)
+
+    def broken(self: WellMosaics, wells: object) -> None:
+        raise RuntimeError("the checkpoint's wells could not be taken")
+
+    monkeypatch.setattr(WellMosaics, "mark_checkpointed", broken)
+    with caplog.at_level(logging.WARNING, logger="smc.ui.session"):
+        outcome = _click(session)
+
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    assert RunDocument.load(run_doc).stages["scan"].status is StageStatus.done
+    assert [r.well for r in RunDocument.load(run_doc).mosaics] == ["B2", "B3"]
+    failed = [
+        r for r in caplog.records if "could not take the checkpoint" in r.getMessage()
+    ]
+    assert len(failed) == 1
+    assert "RuntimeError: the checkpoint's wells could not be taken" in (
+        failed[0].getMessage()
+    )
+    assert failed[0].exc_info is None
+
+
+def test_a_checkpoint_that_cannot_be_read_is_said_in_the_log_and_marks_no_well(
+    session: StandSession, run_doc: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # An unreadable document at the scan's end (a sweep holds it) loses the well whose last
+    # field failed: nothing else says so, so the log does (FM-98, FM-125).
+    run_doc.write_text("{not a run document\nat all", encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="smc.ui.session"):
+        assert session._checkpointed_wells() == ()
+
+    (line,) = [
+        r
+        for r in caplog.records
+        if "could not read the scan's checkpoint" in r.getMessage()
+    ]
+    assert "\n" not in line.getMessage()
+    assert "a well whose last field failed is not drawn" in line.getMessage()
+    assert line.exc_info is None
+
+
+def test_the_listener_sentence_comes_first_in_what_the_end_of_the_scan_says(
+    session: StandSession, run_doc: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The dropped listener explains the other sentences (half-fed wells): it is said first.
+    monkeypatch.setattr(
+        WellMosaics,
+        "finish",
+        lambda self, ended, doc_path: ("the mosaic of B3 was not written",),
+    )
+    builder = WellMosaics(run_doc.parent, ShowingScan.plan)
+
+    said = session._finish_mosaics(builder, "done", listener_dropped=True)
+
+    assert said == (MOSAIC_LISTENER_DROPPED, "the mosaic of B3 was not written")
+    assert session._finish_mosaics(builder, "done") == (
+        "the mosaic of B3 was not written",
+    )
+
+
 def test_what_the_builder_could_not_write_is_said_in_the_scans_outcome_and_the_step_is_done(
     session: StandSession, run_doc: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -810,6 +879,38 @@ def test_a_restarted_service_offers_only_the_wells_of_the_current_plan_and_scan(
         read = restarted.mosaics()
         assert read is not None
         assert (read.wells(), read.ended()) == (offered, "done")
+    finally:
+        restarted.close()
+
+
+def test_a_plan_made_again_under_a_running_service_changes_the_wells_it_offers(
+    run_doc: Path,
+) -> None:
+    # No mosaic record changes when the map is planned again: the kept records do (#960), and the
+    # builder cached for the document's earlier state must not be served for the new plan.
+    _restart_with(
+        run_doc,
+        scan=_done_scan({"folder": f"scan/{TOKEN}"}),
+        wells=tuple((w, f"scan/{TOKEN}/mosaic/{w}.png") for w in ("B2", "B3")),
+    )
+    restarted = _session(run_doc)
+    try:
+        first = restarted.mosaics()
+        assert first is not None
+        assert first.wells() == ("B2", "B3")
+
+        ShowingScan.plan = ShowingScan.plan.model_copy(
+            update={
+                "wells": ("B2",),
+                "fields": tuple(f for f in ShowingScan.plan.fields if f.well == "B2"),
+            }
+        )
+        _write_the_plan(run_doc)
+        _later(run_doc)
+
+        second = restarted.mosaics()
+        assert second is not None
+        assert second.wells() == ("B2",)
     finally:
         restarted.close()
 

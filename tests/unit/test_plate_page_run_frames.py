@@ -605,8 +605,9 @@ def test_frame_listeners_say_which_of_them_they_dropped() -> None:
     # The session says a dropped well-mosaic listener in the step's outcome (#960): it asks
     # ``mosaics.put in listeners.dropped``, and a bound method equals a fresh one.
     breaks = _Breaks(fails=2)
+    late = _Breaks(fails=3)
     good = _Breaks(fails=0)
-    listeners = session_module._FrameListeners(good.put, breaks.put)
+    listeners = session_module._FrameListeners(good.put, breaks.put, late.put)
     assert listeners.dropped == ()
 
     listeners.put(_shown(0))
@@ -619,7 +620,14 @@ def test_frame_listeners_say_which_of_them_they_dropped() -> None:
 
     # Dropped once: the frames after it do not drop it again.
     listeners.put(_shown(2))
-    assert len(listeners.dropped) == 1
+    assert len(listeners.dropped) == 2
+
+    # A second drop adds to the first: the session asks about the mosaic's, whichever came first.
+    assert breaks.put in listeners.dropped
+    assert late.put in listeners.dropped
+    assert good.put not in listeners.dropped
+    listeners.put(_shown(3))
+    assert len(listeners.dropped) == 2
 
 
 def test_a_failing_frame_listener_is_logged_once(

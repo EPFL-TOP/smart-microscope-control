@@ -234,10 +234,13 @@ class WellMosaics:
         """The mosaics a run document recorded, read back from their PNGs, with no plan and no frame to come (D48).
 
         What a service restarted after the map's scan shows: ``ended`` is ``done`` and nothing
-        is imaged. A record whose PNG cannot be read is left out and logged, never raised.
+        is imaged. A record whose PNG cannot be read is left out and logged, never raised. Only
+        the server's loop calls it, so each PNG is tried **once, with no wait** (a file that is
+        locked costs 0.224 s a try, measured, and 96 wells would freeze every tab for seconds):
+        the ones refused are read again, at each tick, by ``read_again``.
         """
         built = cls(run_dir, None)
-        built.seed(records)
+        built.seed(records, wait=False)
         built._ended = "done"
         return built
 
@@ -247,7 +250,7 @@ class WellMosaics:
         with self._lock:
             return self._dropped
 
-    def seed(self, records: Sequence[WellMosaicRecord]) -> None:
+    def seed(self, records: Sequence[WellMosaicRecord], *, wait: bool = True) -> None:
         """Take the wells a stopped run recorded as pictures from the start, their PNGs read back (D48).
 
         A resumed scan images the wells the checkpoint did not finish, so these are never put
@@ -256,11 +259,12 @@ class WellMosaics:
         sentence of the next ``finish`` says so: the wells it did not seed are a gap the
         operator should hear of. The record is kept (``unread``): a file an indexer or a copy
         holds for a moment is read again by ``read_again``, and the well takes its sentence
-        away when it reads.
+        away when it reads. ``wait`` is the patience of the scan's thread (a resume); the
+        server's loop passes ``False``.
         """
         for record in records:
             try:
-                grey = _read_png(self._run_dir, record)
+                grey = _read_png(self._run_dir, record, wait=wait)
             except Exception as exc:
                 # The text only: a kept exception keeps its traceback's frames (FM-98).
                 problem = (
@@ -763,20 +767,24 @@ def _read_png(
     """A recorded well's PNG as its picture, read-only; a file that is not the record's size is refused (FM-24, FM-125).
 
     ``wait`` is the scan's own patience with a file that is held for a moment (five tries,
-    0.05 s apart); a read that a tick repeats makes one attempt (``read_again``).
+    0.05 s apart); a read that the server's loop makes, or that a tick repeats
+    (``read_again``), makes one attempt. The size is read from the header and compared before
+    the pixels are decoded: a PNG of another canvas costs 0.1 ms, not its decode (about 10 ms
+    at 2000 x 2000), on every tick it is tried again.
     """
     path = resolve_in_run(run_dir, record.file)
 
     def read() -> npt.NDArray[np.uint8]:
         with Image.open(path) as opened:
+            width, height = opened.size
+            if (height, width) != (record.height_px, record.width_px):
+                raise ValueError(
+                    f"it is {width} x {height} pixels and the record says "
+                    f"{record.width_px} x {record.height_px}"
+                )
             return np.array(opened.convert("L"), dtype=np.uint8)
 
     grey = retry_on_permission_error(read) if wait else read()
-    if grey.shape != (record.height_px, record.width_px):
-        raise ValueError(
-            f"it is {grey.shape[1]} x {grey.shape[0]} pixels and the record says "
-            f"{record.width_px} x {record.height_px}"
-        )
     grey.flags.writeable = False
     return grey
 

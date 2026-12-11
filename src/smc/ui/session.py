@@ -5629,9 +5629,14 @@ class StandSession:
         return tuple(said)
 
     def _checkpointed_wells(self) -> tuple[str, ...]:
-        """The wells the document's ``scan`` checkpoint lists as done, read after the scan returned; ``()`` for none or a document that cannot be read."""
+        """The wells the document's ``scan`` checkpoint lists as done, read after the scan returned; ``()`` for none or a document that cannot be read (said in the log: a well whose last field failed is then not drawn)."""
         doc, unreadable = self.document()
         if unreadable is not None:
+            log.warning(
+                "the well mosaics could not read the scan's checkpoint (%s): a well "
+                "whose last field failed is not drawn",
+                _flat(unreadable),
+            )
             return ()
         read = _checkpoint_of(doc)
         return () if read is None else read[1]
