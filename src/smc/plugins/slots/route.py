@@ -8,6 +8,7 @@ from typing import Any
 import useq
 from pydantic import (
     Field,
+    JsonValue,
     SerializerFunctionWrapHandler,
     model_serializer,
     model_validator,
@@ -18,6 +19,7 @@ from smc.plugins.geometry import Matrix2
 from smc.plugins.slots.base import SlotValue
 
 __all__ = [
+    "AlgorithmUse",
     "OffsetFromFocus",
     "RoutePosition",
     "RouteResult",
@@ -144,12 +146,31 @@ class RoutePosition(SlotValue):
         return data
 
 
+class AlgorithmUse(SlotValue):
+    """Which selection algorithm a route ran and with what, every default resolved (m5 §30.12 D54).
+
+    ``params`` is the algorithm's validated ``Params`` dumped as JSON, defaults
+    included: a route's stage record keeps the parameters as they were typed
+    (``selector_params={}`` for the defaults), and two records with ``{}`` made under
+    two releases of the algorithm could not be told apart. With this, and the cells
+    record's ``model_sha256`` for the detector, two lists can be compared.
+    """
+
+    name: str
+    params: dict[str, JsonValue]
+
+
 class RouteResult(PluginResult):
     """The ordered stops, with what the route does not cover and what it costs.
 
     ``uncovered`` counts, per well, the cells of the wanted labels that no
     chosen field holds. ``travel_s`` is ``None`` when no timing model was
     available: an unknown is not a zero.
+
+    ``selector`` and ``orderer`` name the two algorithms the route ran, with their
+    resolved parameters (m5 §30.12 D54); every run fills them. ``None`` is a record
+    written before they existed, which loads, and is left out of the written record,
+    so that a route without them reads in an older smc (FM-107).
     """
 
     objective: str | None
@@ -161,6 +182,19 @@ class RouteResult(PluginResult):
     uncovered: dict[str, int]
     distance_um: float = Field(ge=0.0)
     travel_s: float | None = Field(ge=0.0)
+    selector: AlgorithmUse | None = None
+    orderer: AlgorithmUse | None = None
+
+    @model_serializer(mode="wrap")
+    def _leave_out_the_algorithms_not_named(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.selector is None:
+            data.pop("selector", None)
+        if self.orderer is None:
+            data.pop("orderer", None)
+        return data
 
     def to_useq(self) -> tuple[useq.AbsolutePosition, ...]:
         """The stops as ``useq`` positions, in route order.
