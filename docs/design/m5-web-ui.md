@@ -41,7 +41,9 @@
   follows) fixed by #745's plan (§31, 2026-12-10); the tool started by a double-click on the stand's PC (the stand
   file, `smc tool`, one `.bat` that a desktop shortcut points to, the page's identity route) fixed by #949's plan
   (§32, 2026-12-10); where a plate is written, chosen from the tool (a row on the plate screen, one check before
-  anything moves, the paths shown and the list's copyable) fixed by #950's plan (§33, 2026-12-11).
+  anything moves, the paths shown and the list's copyable) fixed by #950's plan (§33, 2026-12-11); the survey's
+  choice shown on the well, large (a question before the list, the band along the wall and *Choose again*, the
+  mosaic's layers of objects, 40x fields, route and band) fixed by #947's plan (§34, 2026-12-11).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 to M3, this document is the contract between issues.
   Names, module paths and signatures below are fixed; an executor who needs to
@@ -11972,7 +11974,8 @@ class PlatePage:
 
 ### 30.7 What this does not do
 
-- No stitched wells (until §30.11: the map's scan only), cells by class, route controls or *Back*; no second recipe.
+- No stitched wells (until §30.11: the map's scan only), cells by class, route controls (until §34: the band along
+  the wall only) or *Back*; no second recipe.
   §30.12 keeps it so: the 10x end of the recipe is its version 6, which replaces the 40x end; the tool offers
   no choice of recipe, and the 40x scan by smc stays on the bench. `docs/design/timelapse.md` §4 (#861) changes
   this line: a second recipe, `plate-to-timelapse`, and the choice of recipe on the tool's first screen.
@@ -14296,3 +14299,385 @@ as path* (with its quotes) pasted into the row; a path near 259 characters refus
 limit and by the real one; the probe leaves no file on NTFS and does not fail on a folder the account may create in
 and not list; the list's path pasted into NIS-Elements's open dialog; the *Copy* button on the PC's browser, and the
 fallback on an address that is not `localhost`.
+
+## 34. The survey's choice shown on the well, large, and the band along the wall (#947)
+
+Fixed by #947's plan (design session, 2026-12-11). The owner asked on 2026-12-09 (translated): "The parameters we must
+expose to the user are, for example, the exclusion zone: a ring from the outer edge of the wells, some tens (a
+hundred?) of microns wide, so that the glue bubbles are not in the image. So it must be drawn on an enlarged image of
+the well (larger still than what we have now), and then the scan's image, the candidate cells, the FOVs and the route
+are put on it." Two decisions of the owner of 2026-12-11 (a note on #947) hold here: **the band defaults to 800 µm,
+labelled measured**, and **the well's mosaic keeps its canvas as the well's bounding box** (§30.11 D39). Until this
+section the recipe went from `fields` to `export` with no stop, and the tool showed neither the cells, the 40x fields
+nor the route (§30.7: "no route controls"). This section adds **one step with one question** to plate-to-nis, **one
+screen** to the tool, **one control** (the band's width) and **layers over the well's picture**. It changes no
+plugin and no algorithm. **Merging this section decides it.**
+
+### 34.1 What is known (2026-12-11, planning #947)
+
+On `main` `25ff94f`, in the worktree's `.venv` (Python 3.13, Panel 1.11.2, Bokeh 3.10.2) on an Apple M5 Pro laptop,
+with throwaway scripts outside the repository.
+
+- **The band is `route`'s, and the recipe already passes 800 µm.** `route`'s `wall_margin_um` (default 0) is the
+  distance from the wall that every corner of a field keeps (`route.algorithm.allowed`, through
+  `WellGeometry.contains(margin_um=)`: a disc of radius `width / 2 - margin`, a rectangle of half-sizes minus the
+  margin). `plate_to_nis._fields_pairs` passes `wall_margin_um=WALL_MARGIN_UM` (800, §30.12 D51), and `route`'s
+  stage record keeps the pairs as given (`own_pairs_only`, D52): the band of a list is in its run document already.
+  `low-mag-survey` places its fields with `SelectionInput.allowed`, so the band is a rule of the **placement**, not a
+  filter after it: a wider band moves fields, it does not only drop some.
+- **A new band is a new run of `route`, and it costs what the first did.** On the 10x scan of 2026-11-24
+  (`local/datasets/2026-11-24-10x-4wells`: B4, B3, C3, C4, **109 frames a well**, 1412 x 1412 `uint16`), copied:
+  `cells detector=dark-objects --offline` took **202.5 s** (0.46 s a frame; 28375 objects in its record); then `route
+  --offline` with the recipe's pairs (`selector=low-mag-survey`, `objective=3-Plan Apo LmbdD0.25 40x`, the record's
+  classes as `labels`) took **273.7 s at 800 µm** (40 fields, 10 a well, holding 326 objects) and **276.2 s at
+  400 µm** (40 fields holding 346 objects). That is **about 68 s a well of 109 frames**. Within a well,
+  `survey_well` (it reads every frame for the tiles' texture, on both of its paths) took 65.6 to 65.9 s (B3) and the choice
+  after it (`candidates_of`, `rank_candidates`, `recentre_fields`) 2.0 to 3.2 s, the same at 400, 800 and 2000 µm:
+  **`survey_well` does not read the band**, the choice does. `load_scan` of that run document with its cells file:
+  0.07 s. The Ti2-E's PC was not measured; the algorithm's page says "about 80 s a well for the survey" on a laptop.
+- **What a STOP reaches in `route`.** `route` checks the stop before the selector and between wells after it; the
+  selector is one call over every well and reads no stop: a STOP during a choice ends `route` `stopped` when the
+  selector returns, up to the whole choice's time later.
+- **One record per plugin.** A second run of `route` replaces the first's record (`write_stage`), `done` or not;
+  `nis-export` reads the latest `route`. `cells` and `scan` are not touched by a run of `route`.
+- **Where the 40x images.** `route`'s stops are in the **10x scan's stage frame** (the selector's rule, FM-207), and
+  `nis-export` adds the plate's shift between the two objectives to every position of the list
+  (`nis_export.plugin.offset_for(route, scan, shift)`, m3 §34 D10), or none with its line. A field drawn at its
+  stop on the 10x picture therefore covers the cells the 40x will image once the list's shift is added.
+- **The screen.** At 1280 x 800 the tool's right half is 640 px wide and its figure's box `calc(100vh -
+  FRAME_BELOW_PX)` = 650 px high (`FRAME_BELOW_PX = 150`); §30.11.1 measured the well drawn about 545 px there and
+  about 718 px enlarged. A round well drawn with its aspect is bound by the width in a 640 px half and by the height
+  in a column of 900 px. `ImageView` draws one grey picture and axis-aligned boxes; it has no polygon, point or
+  line layer. `smc.data.draw._outline_of(well)` is the wall as a closed polyline in stage µm.
+- **The served demo cannot reach this screen today.** `demo-sample`'s cells are bright (`sample_stand
+  .CELL_INTENSITY = +3000`), so `dark-objects` finds none and `fields` is refused; `tests/test_recipe_ten_x_end_demo.py`
+  makes them dark by a monkeypatch (`-2500`, with `[sample] cell_radius_um = 6`, §30.12.1), which a server started
+  as a subprocess by `/ui-check` cannot take.
+
+### 34.2 Decisions
+
+- **D1. A step with one question between `fields` and `export`.** plate-to-nis gains the step `choice`, titled
+  `The fields checked on each well`, whose one action is `Ask(CHOICE_ASK, ...)` with the text `ASK_CHOICE`, and
+  whose check is `f.unusable("route")`. `CHOICE_ASK = "choice"` is in `smc.recipes.shape`, beside `MARKS_ASK`
+  (#990). `version` is the live version plus one; a timeline of the version before is another recipe's, as before
+  (§28.12 D36). The tool's button at this question is `LABEL_SAVE_LIST = "Save the list for NIS-Elements"`: the
+  press answers the question, `export` runs `nis-export` on the latest `route` record, and the tool goes to `done`.
+  The list is therefore written for the choice the screen shows, by construction (D4).
+- **D2. The tool's screen `choice`.** `ToolScreen` gains `"choice"`, given by `tool_state` when the pending ask is
+  `CHOICE_ASK`, as `marks` is for `MARKS_ASK` (#990). Its button is blocked (`ToolState.blocked`) by the words of
+  `CHOICE_NOT_USABLE.format(why=...)` when the latest `route` record is not usable (a choice stopped or failed,
+  D5), and by `<activity> is running` while an activity goes, as on every screen.
+- **D3. The band: one number, its value in use read from the record.** The screen's left column holds a
+  `pn.widgets.FloatInput` (`BAND_INPUT_NAME = "smc-tool-band"`, label `BAND_LABEL`, `start=0`, `end=MAX_BAND_UM =
+  5000`, `step=BAND_STEP_UM = 50`) and the button *Choose again* (`CHOOSE_AGAIN_LABEL`, `smc-tool-choose-again`),
+  enabled only when the typed value differs from the value in use and nothing runs. The value in use is the latest
+  `route` record's `params["wall_margin_um"]` (the recipe's 800 when the key is missing or not a number), read on
+  the server at each draw: never a value the view remembers (FM-151). The line under the input says it:
+  `BAND_IN_USE_MEASURED` when it is `WALL_MARGIN_UM` (`In use: 800 um, measured on the Ti2-E's 10x frames of
+  2026-11-24 (docs/algorithms/low-mag-survey.md)`), else `BAND_IN_USE_CHANGED` (`In use: 600 um, changed from the
+  stand's 800 um`). The input is filled with the value in use when the screen appears and after each choice; a value
+  being typed is not overwritten by a tick (FM-145, §33's rule for the folder's row).
+- **D4. *Choose again* runs `route` again, alone.** `PlatePage.choose_again(wall_margin_um)` forwards to
+  `StandSession.choose_again(wall_margin_um, *, page)`, which reads the state on the server first (FM-169): it is
+  refused (`say`, nothing started) unless nothing runs and the recipe's pending ask is `CHOICE_ASK`, and for a value
+  that is not finite, negative or above `MAX_BAND_UM`. It reads the facts (`_recipe_facts`) and the pairs from
+  `plate_to_nis.fields_pairs(facts, wall_margin_um=...)` (today's `_fields_pairs`, made public with the keyword,
+  default `WALL_MARGIN_UM`: one function makes the step's pairs and the screen's, so the two differ by the band
+  only); a `str` is said and nothing starts. Then `self.run("route", pairs, page=page)`: the pairs alone, no profile
+  suggestion and no preset (D52's rule), one activity named `route`. Nothing is scanned or detected again: `scan`,
+  `scan-plan` and `cells` are read, not written.
+- **D5. What the operator sees while a choice is made.** The band's input and both buttons are disabled. The line
+  under the counts is `CHOOSING` (`Choosing the fields again with a band of {band} um: {elapsed} so far; the last
+  choice took {last}. STOP ends it once the selector has read the wells.`), `{elapsed}` the activity's time as
+  `m:ss`, `{last}` the previous `route` record's `finished_utc - started_utc` (`CHOOSING_FIRST` without it). The
+  picture keeps the last choice's layers, titled `{well}: the choice at {band} um, being made again at {new} um`.
+  On the Ti2-E's 10x, a choice is about 68 s a well on a laptop (34.1): four wells take minutes, and the
+  screen says so rather than a bar that it cannot fill (the selector reports nothing until it returns). A choice
+  that ends `stopped` or `failed` is the latest record: the picture shows the mosaic and the band with no fields,
+  the counts line says `CHOICE_NOT_USABLE` (`The fields could not be chosen: {why}. Choose again, with this band or
+  another.`), and Save is blocked until a choice ends `done`. A choice that keeps no field anywhere is `route`'s own
+  refusal (`_no_route`), said the same way.
+- **D6. One well at a time, every well reachable.** A `pn.widgets.Select` (`CHOICE_WELL_NAME =
+  "smc-tool-choice-well"`) of the map's `scan-plan` wells in their order, each option `WELL_OPTION` (`B3: 10 fields,
+  82 objects`, or `B4: no field`); the first well with a stop is chosen when the screen appears, and the operator's
+  choice holds until the document changes (FM-151). The counts line over all the wells is `CHOICE_COUNTS` (`At 800
+  um: 40 fields holding 326 objects in 4 wells`), from the `route` record: `fields` its stops, `objects` the sum of
+  their `counts`.
+- **D7. The layers.** Over the well's picture (§30.11: the mosaic, as the operator faces the plate, `MapFlips`
+  applied), in this order from below: **Band** (the region between the wall and the wall shrunk by the band, filled
+  `BAND_COLOUR = "#ff9800"` at `BAND_ALPHA = 0.3`, its inner edge outlined), **Cells** (each candidate object of the
+  well, the `cells` record's cells of the route's `labels`, a circle of 3 screen px in `CELL_COLOUR = "#00e5ff"`),
+  **Fields** (each stop's 40x footprint, `footprint(x, y, matrix=route.matrix_um_per_px,
+  image_shape_px=route.image_shape_px)`, a polygon of four corners outlined in `FIELD_COLOUR = "#76ff03"`, turned
+  as the camera is), **Route** (a line through the well's stops in the route's order, `ROUTE_COLOUR = "#ffd54f"`, and
+  each field's order in the whole list, 1-based, at its centre). The missing fields' red boxes of §30.11 D41 stay.
+  A `pn.widgets.CheckButtonGroup` (`CHOICE_LAYERS_NAME = "smc-tool-choice-layers"`, options `CHOICE_LAYERS = ("Cells",
+  "Fields", "Route", "Band")`, all on) shows or hides each; the picture is always shown. A legend line under the
+  figure names the colours (`LAYERS_LEGEND`). A well with no picture (a mosaic not written, §30.11 D42) is drawn on
+  an empty canvas of the well (`canvas_of(well_geometry(plan.plate_plan, well), MOSAIC_MAX_PX)`, `UNPLACED_GREY`),
+  titled `NO_MOSAIC`: the layers are the record's, the picture is only the background. No axis (§30.8).
+- **D8. The frame drawn in, said.** Everything is drawn in the 10x scan's stage frame, at the stops' positions: a
+  field covers, on the picture, the cells the 40x will image once the list's shift is added. One line says which
+  shift the list adds, from `offset_for(route, scan, shift)` (the list's own rule, so the screen and the list cannot
+  disagree): `SHIFT_ADDED` (`Drawn on the {map} frames, over the cells each field holds; the list adds the shift
+  measured on this plate, ({dx:+.1f}, {dy:+.1f}) um, so that {scan} images them there.`) or `SHIFT_NOT_ADDED`
+  (`Drawn on the {map} frames; the list adds no shift: {line}. In NIS-Elements the cells may lie off the centre of
+  their fields.`).
+- **D9. The sizes.** On `choice` the body is a narrow left column and a wide right one: the left is a column of its
+  own (`choice_column`, `width=CHOICE_LEFT_PX = 360`), shown in place of the screens' left column, so that the right
+  takes the rest (920 px at 1280), by the visibility switch §30.8.1 measured, never a width changed on a live
+  column. The figure's box keeps `calc(100vh - FRAME_BELOW_PX)`, so a round well is bound by the height: it
+  **fills the screen's free height**, about 620 px at 1280 x 800 (estimated: §30.8.1's 650 px box less the title),
+  against 545 px in the right half; *Enlarge* gives about 718 px. The picture is sent whole (2000 px <=
+  `STILL_MAX_SIDE_PX`), and the wheel zoom, which the figure has active, reaches one mosaic pixel a screen pixel
+  at about three times: the line `ZOOM_HINT` names it (`Wheel: zoom in to the mosaic's own pixels ({um:.1f} um
+  each); Enlarge: the whole window`). `/ui-check` measures the drawn size (D13).
+- **D10. The `done` screen keeps the choice in view.** After the save, `done` shows its left column as today (the
+  line, the notes, the folder, the list's path and link, *Start a new plate*) and the right half with the same
+  picture, well select and layers, **read only**: no input, no *Choose again*, the band said as `BAND_SAVED` (`The
+  list was saved with a band of {band} um`, with `, changed from the stand's 800 um` when it was). The list's link
+  and the choice it was written for are on one screen. In a dry run `done` is unchanged (no route).
+- **D11. What the run document keeps.** The band of the list is the `route` record's `params["wall_margin_um"]`,
+  the record `nis-export` read; the selector's resolved parameters are its `selector` (§30.12 D54). The choices
+  made before it are not kept (one record per plugin). Nothing is added to the schema.
+- **D12. Reads.** The layers of a well are built by the pure `well_choice(...)` (34.3) when the `route` record's
+  `(status, started_utc, finished_utc)`, the well chosen, the band or the flips differ from the drawn ones, never
+  at a tick that finds them equal (FM-145). The cells are read with `smc.data.load_scan(page.run_doc)` once per
+  `(cells record's finished_utc, route record's finished_utc)`, on the server's loop (0.07 s for the record's 28375 objects,
+  34.1); a document that does not load says its words in the title (paths scrubbed, FM-50) and draws the picture
+  and the band only.
+- **D13. `/ui-check`.** Two states at 1280 x 800, on the server of the scan states (not in dry run), after
+  `tool-well-mosaic`: `tool-choice` goes on to the question `choice` and photographs it; `tool-choice-band` types
+  a band of 1500 um, presses *Choose again*, waits for the choice to end (bound `TOOL_SCAN_TIMEOUT_S`) and
+  photographs it. `summary.txt` says, for each, the counts line, the band in use, the well select's options, the
+  figure's title, the figure's inner size and the picture's drawn size in screen pixels (the drawn side is the inner
+  height, within 2 px: D9's "fills the free height"), and the shift's line. The scan states' served profile gains
+  `[sample] cell_intensity = -2500` and `cell_radius_um = 6` (D14), so that `objects` finds the cells; the three
+  scan states before them are read again in the same run and their summaries say the same, the cells drawn dark.
+  On `demo-zeiss` the two states are named with their reason if its served sample does not reach `choice`.
+- **D14. The demo sample's cells, dark on demand.** `SampleSection` gains `cell_intensity: float = 3000.0` (counts
+  added to the background at a cell's centre; negative draws it dark; finite, `abs` at most 30000), read where
+  `sample_stand.CELL_INTENSITY` is read today, the constant becoming the default. `demo-sample.toml` keeps its
+  cells bright. The tests that monkeypatch `CELL_INTENSITY` keep doing so (no change of theirs is needed).
+
+The texts, ASCII (FM-20; `um` for µm as §33's lines do):
+
+- `ASK_CHOICE`: `Check the {scan} fields on each well, change the band along the wall if needed, then save the list`
+- `BAND_LABEL`: `Band left out along the wall (um)`
+- `CHOOSE_AGAIN_LABEL`: `Choose again`
+- `CHOOSING_FIRST`: `Choosing the fields again with a band of {band} um: {elapsed} so far. STOP ends it once the
+  selector has read the wells.`
+- `NO_MOSAIC`: `{well}: no mosaic of this well was kept; the fields are drawn on its outline`
+- `LAYERS_LEGEND`: `orange: the band left out; cyan: the objects found; green: the {scan} fields; yellow: the route
+  and its order`
+
+### 34.3 Interface
+
+```python
+# smc/recipes/shape.py (additive)
+CHOICE_ASK: Final = "choice"
+```
+
+```python
+# smc/recipes/plate_to_nis.py
+ASK_CHOICE: Final[str]
+
+
+# today's _fields_pairs, public; the step passes no keyword
+def fields_pairs(
+    facts: RecipeFacts, *, wall_margin_um: float = WALL_MARGIN_UM
+) -> tuple[str, ...] | str: ...
+```
+
+```python
+# smc/data/draw.py: today's _outline_of, public, with the band
+# the well shrunk by margin_um as a closed polyline in stage um; [] when nothing is left
+def outline_of(
+    well: WellGeometry, *, margin_um: float = 0.0
+) -> list[tuple[float, float]]: ...
+```
+
+```python
+# smc/ui/well_mosaic.py (additive): picture_point's inverse
+def drawn_point(
+    canvas: Canvas, flips: MapFlips, x_um: float, y_um: float
+) -> tuple[float, float]: ...
+```
+
+```python
+# smc/ui/well_choice.py (new); numpy, smc.data.draw, smc.plugins, smc.ui.well_mosaic; no Panel
+MAX_BAND_UM: Final = 5000.0
+BAND_STEP_UM: Final = 50.0
+CHOICE_LAYERS: Final = ("Cells", "Fields", "Route", "Band")
+BAND_COLOUR: Final = "#ff9800"
+CELL_COLOUR: Final = "#00e5ff"
+FIELD_COLOUR: Final = "#76ff03"
+ROUTE_COLOUR: Final = "#ffd54f"
+
+Point = tuple[float, float]
+
+
+@dataclass(frozen=True, slots=True)
+class WellChoice:
+    """One well's layers, in the drawn picture's pixels (col, row), row 0 on top, flips applied."""
+
+    well: str
+    band_um: float
+    cells: tuple[Point, ...]
+    fields: tuple[tuple[Point, ...], ...]
+    orders: tuple[int, ...]  # each field's 1-based order in the whole list
+    route: tuple[Point, ...]  # the well's stops' centres, in the route's order
+    band_outer: tuple[Point, ...]
+    band_inner: tuple[Point, ...]  # empty when the band leaves nothing
+    n_fields: int
+    n_objects: int
+
+
+def well_choice(
+    canvas: Canvas,
+    flips: MapFlips,
+    geometry: WellGeometry,
+    route: RouteResult,
+    cells: Sequence[Cell],
+    *,
+    well: str,
+    band_um: float,
+) -> WellChoice: ...
+
+
+# per well of the plan's order: (fields, objects)
+def choice_counts(
+    route: RouteResult, wells: Sequence[str]
+) -> dict[str, tuple[int, int]]: ...
+
+
+# the band of a route record's params, WALL_MARGIN_UM when missing or not a finite number >= 0
+def band_of(params: Mapping[str, object]) -> float: ...
+```
+
+```python
+# smc/ui/image_view.py (additive)
+OverlayKind = Literal["points", "outlines", "path", "ring"]
+
+
+@dataclass(frozen=True, slots=True)
+class Overlay:
+    """One layer over the picture, in the picture's pixels (col, row), row 0 on top."""
+
+    name: str
+    kind: OverlayKind
+    colour: str
+    # points: one ring of one point each; outlines: one closed ring a shape;
+    # path: one open ring; ring: (outer, inner)
+    rings: tuple[tuple[tuple[float, float], ...], ...]
+    # outlines only: one text a shape, at its centre; "" draws none
+    texts: tuple[str, ...] = ()
+```
+
+```python
+# smc/ui/image_view.py (additive)
+class ImageView:
+    # today's keywords, then overlays, last
+    def show(
+        self,
+        image: npt.NDArray[np.uint8] | npt.NDArray[np.uint16],
+        *,
+        bit_depth: int,
+        pixel_size_um: float,
+        boxes: Sequence[Box] = (),
+        title: str = "",
+        max_side_px: int = STILL_MAX_SIDE_PX,
+        stretch: bool = True,
+        overlays: Sequence[Overlay] = (),
+    ) -> None: ...
+
+    def set_overlays_visible(self, names: Collection[str]) -> None: ...
+```
+
+`show` scales an overlay's pixels by `pixel_size_um` as it scales the boxes, and **empties every overlay it is not
+given**: a frame or another well drawn after the choice carries no layer of it. Two overlays of one kind, a ring
+that is not two rings, or texts not one a shape is a `ValueError` before anything is drawn.
+
+```python
+# smc/ui/tool.py (additive)
+ToolScreen = Literal["plate", "focus", "going", "ended", "done", "marks", "choice"]
+LABEL_SAVE_LIST: Final = "Save the list for NIS-Elements"
+CHOICE_NOT_USABLE: Final[str]
+
+
+# today's arguments, then route_problem, last
+def tool_state(
+    recipe: Recipe,
+    timeline: RecipeTimeline | None,
+    *,
+    connected: bool,
+    dry_run: bool,
+    running: str | None,
+    recipe_pressed: bool = True,
+    recipe_named: bool = True,
+    route_problem: str | None = None,
+) -> ToolState: ...
+```
+
+The keyword #990 adds to `tool_state` (`marked`) stays before `route_problem`.
+
+`StandSession.choose_again(wall_margin_um: float, *, page: PageHooks = NO_PAGE) -> None` and
+`PlatePage.choose_again(wall_margin_um: float) -> None` (D4). `ToolView` gains `band_input`, `choose_again_button`,
+`choice_well`, `choice_layers`, `choice_column` and `on_choose_again()`, `on_choice_well(value)`,
+`on_choice_layers(value)`; the texts of 34.2 are its constants. `SampleSection.cell_intensity` (D14).
+
+### 34.4 Tests
+
+- `tests/unit/test_recipe_plate_to_nis.py`: the step `choice` between `fields` and `export`, its ask `CHOICE_ASK`
+  and its check; `fields_pairs` with a band differs from the step's pairs by `wall_margin_um` only.
+- `tests/unit/test_well_choice.py` (new): `well_choice`'s fields are the footprints of the stops of the well only,
+  under the four `MapFlips` and a turned camera, each corner drawn where `drawn_point` puts the stage point (and
+  `picture_point` brings it back); the route's order; the cells of the route's labels only; the band's inner ring
+  on `outline_of(margin_um=band)` and empty for a band at or beyond the radius; `choice_counts`; `band_of` on a
+  missing key, a string, a negative and `nan`.
+- `tests/unit/test_image_view.py`: overlays drawn scaled by the pixel size; a `show` with none empties them;
+  `set_overlays_visible`; the refusals.
+- `tests/unit/test_tool_state.py`: the pending `CHOICE_ASK` is `choice` with `LABEL_SAVE_LIST`; blocked by a route
+  problem and by an activity.
+- `tests/unit/test_tool_page.py`: the band's line measured / changed; *Choose again* enabled only for another value;
+  a typed value kept across ticks; the well select's options; the layer toggles; `done` read only; a document change
+  forgets the choice's state; a refusal of `choose_again` by the session said.
+- `tests/unit/test_choose_again.py` (new, over the session tests' fake stand): refused while an activity runs, off
+  the `choice` question, for a negative, `nan` or too large band; the pairs reach `route`'s record with the band
+  typed (one value at each layer: the view's 650, the page's, the session's, the record's); `scan` and `cells`
+  records unchanged after it.
+- `tests/test_tool_choice_demo.py` (new, `demo-sample`, dark cells as `tests/test_recipe_ten_x_end_demo.py`): the
+  tool reaches `choice`; *Choose again* at a band wider than the stand's keeps **no field with a corner in it**
+  (every corner of every stop's footprint `contains(margin_um=band)`) and fewer fields than before, which the test
+  asserts first so that it can fail; `scan` and `cells` records' `started_utc` unchanged; Save writes the list from
+  the new record (its stops are the list's points) and `done` says the band changed; a STOP during *Choose again*
+  leaves Save blocked and the next choice unblocks it; a restart of the page at the question shows `choice` again.
+- `tests/unit/test_profile.py`: `cell_intensity`'s default and bounds; `tests/test_dev_ui_snap.py`: the two states.
+
+### 34.5 Docs
+
+`docs/ui/tool.md`: the `choice` screen (the band, *Choose again* and its time, the wells, the layers, the shift's
+line, Save) and the `done` screen's right half. `.claude/skills/ui-check/SKILL.md`: the two states. `profiles/README.md`:
+`[sample] cell_intensity`. §30.7's "no route controls" reads "no route control but the band (§34)".
+
+### 34.6 Failure modes
+
+FM-14 (no turn here: the question names none), FM-20 (ASCII texts), FM-50 (no path in a title), FM-74 and FM-75 (a
+point's pixel bounded before it is drawn; a band bounded before it is a pair), FM-107 (nothing new in the document),
+FM-125 (the records read as data: a `route` or `cells` record that does not validate draws nothing of it and says
+so), FM-145 (no read at a tick that finds nothing changed), FM-151 and FM-169 (per view: the well and the layers;
+every handler reads the state on the server), FM-207 (the fields in the scan's frame, the shift said), FM-236 (a
+choice replaces only `route`'s record). New ones, named by their text and written by the build when the adversarial
+review confirms them: *a list saved from a choice other than the one shown*, *a typed band overwritten by a tick*.
+
+### 34.7 What this does not do
+
+- No other parameter of the algorithm on the tool (`exclude_centre_um`, `fields_per_well`, the selector's own),
+  no choice of a field by a click, no edit of the route by hand.
+- No faster re-choice: the survey of a well does not read the band (34.1), and keeping it across runs of `route`
+  is the selector's (#997, of the analysis track); nor a progress bar inside the selector, nor a STOP inside it.
+- No history of the choices made before the saved one; no mosaic of the 40x.
+- No layer on the `focus` and `going` screens' mosaic (§30.11 stays as it is).
+
+**Not verified (for the owner and the collaborator)**: at the Ti2-E, on a real well, whether the glue's bubbles are
+out of every field at 800 um; the time of a choice on the stand's PC; the layers' colours over a real 10x mosaic.
