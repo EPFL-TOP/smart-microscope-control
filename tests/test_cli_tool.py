@@ -680,12 +680,25 @@ def test_a_start_that_loses_the_race_to_a_winner_still_starting_waits_for_it(
     # but has not answered yet. The look that follows a failed start waits for it as the first
     # look does, and says so once: it is the same wait, not a second one.
     _fast_probe(monkeypatch)
+    # Before the winner holds the port, nothing listens and a look answers `free` (that answer is
+    # test_nothing_listening_is_free's). It is not asked of the 0.3 s probe: Windows retries a
+    # refused loopback connection for about two seconds, so that probe reads the free port as
+    # `silent`, and the first look then waits the whole SILENT_WAIT_S and refuses before the
+    # start (both Windows legs of #986's CI).
+    fast = launcher.probe_tool
+    holding = threading.Event()
+
+    def look(port: int, **kwargs: float) -> launcher.ToolProbe:
+        return fast(port, **kwargs) if holding.is_set() else launcher.ToolProbe("free")
+
+    monkeypatch.setattr(launcher, "probe_tool", look)
     monkeypatch.setattr(launcher, "SILENT_WAIT_S", 30.0)
     winner = contextlib.ExitStack()
     body = identity_body(world.name, "1.0")
 
     def serve(page: PlatePage, *, port: int) -> None:
         winner.enter_context(raw_listener(_answers_after(4, body), port=port))
+        holding.set()
         raise PageServerError(
             f"the plate page's server stopped on its own (is port {port} taken?)"
         )
