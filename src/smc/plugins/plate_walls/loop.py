@@ -83,6 +83,7 @@ __all__ = [
     "found_name",
     "frame_names",
     "lost_name",
+    "measure_side",
     "measure_well",
     "move",
     "run_saying_autofocus_left_off",
@@ -90,6 +91,7 @@ __all__ = [
     "stage_bounds",
     "switch_off_autofocus",
     "walk_name",
+    "wall_here",
     "warn_left",
 ]
 
@@ -671,7 +673,7 @@ def measure_well(
     taken = 0
     for side in SIDES:
         where.text = f"{well}'s {side} wall"
-        wall, wall_points = _measure_side(
+        wall, wall_points = measure_side(
             xy,
             camera,
             ctx,
@@ -737,7 +739,7 @@ def measure_well(
     )
 
 
-def _measure_side(
+def measure_side(
     xy: XYStage,
     camera: Camera,
     ctx: RunContext,
@@ -892,6 +894,77 @@ def _measure_side(
             z_um=z_um,
         ),
         kept_points,
+    )
+
+
+def wall_here(
+    xy: XYStage,
+    camera: Camera,
+    ctx: RunContext,
+    walk: WallWalk,
+    well: str,
+    centre_xy_um: tuple[float, float],
+    side: WallSide,
+    save_errors: list[str],
+) -> tuple[WallFrame, npt.NDArray[np.float64]] | str:
+    """One frame where the stage is, and its wall's points if it shows the wall inside the search; else why not (m3 §34 D2).
+
+    The owner's method for the shift between two objectives: the first objective centres
+    its frame on the wall (``measure_side``), the turret turns, and the second objective
+    takes one frame **without a move**, so that the stage's repeatability does not enter
+    the shift. Nothing here moves: the position is the stage's readback, read once, and
+    the frame is placed there (FM-142). The window is ``measure_side``'s: the wall's
+    distance out of ``centre_xy_um`` along the side lies within ``search_um`` of the
+    radius. A frame that shows the wall is saved as ``measure_side`` saves its centred
+    frame (``found_name``) in ``walk``'s folder.
+
+    A frame that shows no wall, or a wall outside the window, is no refusal: the caller
+    decides (``objective-shift`` walks with ``measure_side``), so the answer is the text of
+    what the frame showed (``why_no_wall``'s predicate, as a refusal names a frame). A
+    frame of another shape or with a pixel that is not a number, a readback that is not
+    finite, a stop and a halt raise as they do in ``measure_side``.
+    """
+    outward = OUTWARD[side]
+    what = f"{well}'s {side} wall"
+    ctx.raise_if_stopped()
+    here = xy.position_um()
+    if not (math.isfinite(here.x_um) and math.isfinite(here.y_um)):
+        raise PluginRunError(
+            walk.stage, "the stage's readback is not a finite position"
+        )
+    at = (here.x_um, here.y_um)
+    frame, z_um = _snap(camera, ctx, walk, what)
+    edge = find_wall(frame, outward_xy=outward, matrix=walk.matrix)
+    if edge is None:
+        return _showed(frame, outward, walk)
+    points = wall_points_um(
+        edge.points_px, *at, matrix=walk.matrix, image_shape_px=walk.shape
+    )
+    out = along_um(points, centre_xy_um, outward)
+    if abs(out - walk.radius_um) > walk.search_um:
+        return (
+            f"shows a wall {out + 0.0:.0f} µm out of the well's centre, outside the "
+            f"search of {walk.radius_um - walk.search_um:.0f} to "
+            f"{walk.radius_um + walk.search_um:.0f} µm"
+        )
+    file = _save(
+        walk,
+        frame,
+        found_name(well, side),
+        {"well": well, "side": side, "x_um": at[0], "y_um": at[1], "z_um": z_um},
+        save_errors,
+    )
+    return (
+        WallFrame(
+            side=side,
+            x_um=at[0],
+            y_um=at[1],
+            n_points=len(edge.points_px),
+            frames=1,
+            file=file,
+            z_um=z_um,
+        ),
+        points,
     )
 
 

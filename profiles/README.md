@@ -119,6 +119,12 @@ reference = ""                 # "" = no offsets: the objective every offset is 
 # right = "+X"                 # stage direction towards the operator's right; both or neither, on different axes
 # directions_measured = "..."  # required with back and right
 
+# [recipe]                     # the objectives the recipe from the plate to the NIS list turns to (m5 §28.12)
+# map_objective = "2-Plan Fluor 10x"            # where the operator focuses and locks, and the focus map is scanned
+# scan_objective = "3-Plan Apo LmbdD0.25 40x"   # where the cells are scanned
+# register_objective = "1-Plan Fluor 4x"        # omitted: the rule's, the lowest magnification with a usable kept calibration
+# measure_objective_shift = true                # false: the recipe does not measure the plate's shift between the map and scan objectives (m3 §34 D9)
+
 # [replay]                     # the demo stand whose camera serves a recorded run's frames at the positions they were taken at (m1 §8); never with a config or a [sample]
 # runs = ["../local/scans/2026-12-01/run-10x.json"]   # run documents whose `scan` frames are replayed; relative ones follow this file; checked when the stand opens
 # match_um = 1.0               # in (0, 100]: this close to a recorded frame's position, the frame is served as recorded
@@ -169,6 +175,7 @@ reference = ""                 # "" = no offsets: the objective every offset is 
 | `focus_plane.glass_under_focus_of` / `focus_plane.measured` | Objective label (as the objective turret names it) -> the label of the objective under whose focus its glass plane lies: a lower Z, as the focus drive reads it. `scan` at a key's objective refuses a start Z above the Z `plate-walls` ran at under the value's, before anything moves; at or under it, it runs and says that the plane is not proven to be the glass's. No key and no value is blank, a key is not its own value, and a map needs a `measured` that is not blank. The labels are not checked against the stand: a label that names no objective is never matched, and `scan` says so. Empty (the default): no objective is checked, and `scan` says nothing about it. See [`[focus_plane]`](#focus_plane-which-focus-the-glass-plane-lies-under). |
 | `holder.plate_centre_xy_um` / `holder.measured` | The stage XY, in µm, of the centre of a plate's grid of wells when the plate sits in its holder: exactly two numbers, finite, not booleans, each within ±150 000 µm (a stage is not longer: a larger value is a unit mistake). It needs a `measured` that is not blank. Omitted: the stand does not say where its plate lies. An **estimate**, never a registration: see [`[holder]`](#holder-where-the-holder-puts-a-plate). |
 | `holder.back` / `holder.right` / `holder.directions_measured` | The stage directions (`"+X"`, `"-X"`, `"+Y"`, `"-Y"`) towards the back of the stand and towards the operator's right, seen from the front. Both or neither, on different axes, with a `directions_measured` that is not blank. Omitted: the plate page speaks in stage terms. See [`back`, `right`](#back-right-the-sides-of-the-stand). |
+| `recipe.measure_objective_shift` | `true` (the default): the recipe's step `shift` (*The shift between* the two objectives) runs `objective-shift` on the first two wells clicked, turning between the two objectives over the loaded plate (its first ask names those turns), and `nis-export` corrects the list by the plate's shift when the positions were found at the map objective. `false`: the step is `not needed`, the first ask does not name those turns, and the list says it is not corrected. See [`objective-shift`](../docs/plugins/objective-shift.md). |
 | `suggest.<plugin>` | What this stand suggests for that plugin's run, shown by the plate page's next step: see [`[suggest]`](#suggest-what-the-stand-suggests-for-a-run). Allowed on every stand. |
 
 **A capture writes the configuration file.** `Channels.capture(name)` replaces

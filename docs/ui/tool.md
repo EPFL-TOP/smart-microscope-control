@@ -145,9 +145,14 @@ it.
    its end the right half shows each well as one picture (*The well on the right half*). It turns
    to the **scan objective** and asks for the focus there: focus **up from below** to the first
    sharp plane of cells in the first well.
-4. **In focus: go on.** The fields are laid out, the scan counts the cells as it goes, then the
-   density, the route, the report and the list for NIS-Elements follow. The tool then shows
-   **Done**, with the list as a link.
+4. **In focus: go on.** The recipe measures the plate's **shift between the map and the scan
+   objectives** on the first two wells you chose: two wall edges of each, imaged at both, the
+   turret turning once per edge (the plate's question named these turns). It then drives back to
+   the first well, where you focused, and the scan objective is in place. The fields are laid
+   out, the scan counts the cells as it goes, then the density, the route, the report and the
+   list for NIS-Elements follow. The tool then shows **Done**, with the list as a link. A shift
+   that could not be measured (an edge not found, two wells that disagree by more than 5 µm)
+   does not stop the recipe: the list is written uncorrected and says so.
 5. **Start a new plate.** Load the list in NIS-Elements first: the link serves the plate that is
    shown, and once the next plate is started the page serves the next plate's folder only. Then
    press *Start a new plate* under the link. The page makes the next run document, in a folder
@@ -161,8 +166,11 @@ it.
    steps take the stand's kept camera calibrations into the new folder and check them on the
    plate (two small probes of the stage and a return), so nothing is measured again.
 
-This is the recipe's version 5 (sixteen steps, m5 §28.12): on a stand with nothing lower than
-the map objective, the registration is at the map objective and nothing more is turned.
+This is the recipe's version 6 (seventeen steps, m5 §28.12, m3 §34): on a stand with nothing
+lower than the map objective, the registration is at the map objective and nothing more is
+turned there. A profile with `[recipe] measure_objective_shift = false` skips the shift: the
+plate's question does not name its turns, the step says `not needed`, and the list says it is
+not corrected for the shift.
 
 An ask the scan raises in the middle (*smc did not find the cells in B3 ...*) is a focus screen
 like the others: focus there and go on.

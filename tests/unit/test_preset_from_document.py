@@ -490,6 +490,20 @@ CASES: dict[str, list[dict[str, Any]]] = {
             "save_frames": False,
         }
     ],
+    "objective-shift": [
+        {
+            "origin": "Nikon 10X S Fluor",
+            "target": "Nikon 40X Plan Fluor ELWD",
+            "wells": ["B2", "C3"],
+            "sides": ["+X", "-Y"],
+            "calibrations": ["cal-40x.json", "C:\\runs\\a b\\cal-10x.json"],
+            "confirm_turns": True,
+            "search_um": 250.0,
+            "max_spread_um": 4.0,
+            "settle_ms": 30.0,
+            "save_frames": False,
+        }
+    ],
     "plate-finding": [
         {
             "plate": "24-well",

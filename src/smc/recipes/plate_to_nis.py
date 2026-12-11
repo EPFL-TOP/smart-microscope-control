@@ -51,6 +51,18 @@ another objective in place locks at the map's (D31). Sixteen steps. On a stand w
 lower than the map objective, version 5 runs version 4's plugins, turns and stops in the same
 order. A timeline of version 4 is another recipe's (D36).
 
+**Version 6** (#924, m3 §34 D9) measures the plate's shift between the map objective and the
+scan objective, which no profile held and nothing applied (the 40x positions were the 10x's,
+about 40 µm off at the Ti2-E). After ``calibrate-scan`` and before ``lay-out``, the step
+``shift`` runs ``objective-shift`` on the first ``SHIFT_WELLS`` wells clicked: two wall edges
+of each, imaged at both objectives, the turret turning once per edge, with the scan objective
+in place at the end, then drives back to the first well clicked, where the operator focused
+at the scan objective and the scan starts. The value is the plate's, in the run document, and ``nis-export`` adds it
+to the list; a run that measured none (an edge not found, wells that disagree) closes the step
+and the list says it is not corrected. The first ask names these turns too (FM-14). The
+profile's ``[recipe] measure_objective_shift = false`` skips the step (``SKIP_SHIFT``) and drops
+the turns from the ask. Seventeen steps. A timeline of version 5 is another recipe's.
+
 The objectives are the profile's ``[recipe]`` (D5) and the rule's (D27); the calibrations are the stand's kept ones
 (``from_kept``, m3 §30.6, D4). **The registration's wells are smc's** in a real run (m5 §28.2
 D3, m3 §33): ``plate-walls`` gets the plate and its orientation and chooses the wells from the
@@ -63,6 +75,7 @@ from __future__ import annotations
 
 import json
 import math
+from typing import Final
 
 from pydantic import ValidationError
 
@@ -100,7 +113,9 @@ __all__ = [
     "NO_RECIPE_OBJECTIVES",
     "NO_WELLS",
     "PLATE_TO_NIS",
+    "SHIFT_WELLS",
     "SKIP_CALIBRATE_MAP",
+    "SKIP_SHIFT",
     "asked_well",
     "registration_refs",
 ]
@@ -161,6 +176,14 @@ NO_HOLDER = (
 
 #: ``plate-walls`` takes 2 to 6 references (m3 §17.4): the first six wells clicked.
 MAX_REFS = 6
+#: ``objective-shift`` measures the shift on the first two wells clicked: two give the
+#: wells' agreement, four turns over the plate (m3 §34 D9).
+SHIFT_WELLS: Final = 2
+#: Why the ``shift`` step runs nothing (m3 §34 D9): the profile's explicit skip.
+SKIP_SHIFT: Final[str] = (
+    "the profile's [recipe] measure_objective_shift is false, so the list is not "
+    "corrected for the shift between {map} and {scan}"
+)
 
 
 def _register(facts: RecipeFacts) -> str:
@@ -191,11 +214,20 @@ def _turns(facts: RecipeFacts) -> str:
     to the registration objective and back are named too, so that the operator's answer
     confirms each turn the recipe makes.
     """
+    # Version 6 (m3 §34 D9): the shift step turns between the map and the scan objectives,
+    # once per edge, over the loaded plate; the first ask names those turns too, unless the
+    # profile skips the step.
+    shift = (
+        f", turning between {_map(facts)} and {_scan(facts)} to measure the shift "
+        "between them"
+        if facts.measure_objective_shift
+        else ""
+    )
     if _registers_at_the_map(facts):
-        return f"turns to {_map(facts)} and later to {_scan(facts)}"
+        return f"turns to {_map(facts)} and later to {_scan(facts)}{shift}"
     return (
         f"turns to {_map(facts)}, to {_register(facts)} to register the plate, back to "
-        f"{_map(facts)} and later to {_scan(facts)}"
+        f"{_map(facts)} and later to {_scan(facts)}{shift}"
     )
 
 
@@ -478,9 +510,65 @@ def _from_kept(facts: RecipeFacts) -> tuple[str, ...]:
     return ("from_kept=true",)
 
 
+def _shift_pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
+    """What ``objective-shift`` runs with in the ``shift`` step (m3 §34 D9).
+
+    The map objective is the origin and the scan objective the target, the first
+    ``SHIFT_WELLS`` wells clicked, the turns confirmed by the first ask (FM-14), and the
+    calibrations: the scan objective's position document (``calibrate-scan``'s), with the map
+    objective's (``calibrate-map``'s) before it when the plate is not registered at the map
+    objective; else the map's is the run document's own (``calibrate-register``'s). A
+    document whose turret position is not known refuses the run here, with what to do.
+    """
+    if facts.map_objective is None or facts.scan_objective is None:
+        return NO_RECIPE_OBJECTIVES
+    if not facts.wells:
+        return NO_WELLS
+    documents = []
+    if not _registers_at_the_map(facts):
+        if facts.map_calibration_document is None:
+            return facts.map_calibration_problem or _no_document(facts.map_objective)
+        documents.append(str(facts.map_calibration_document))
+    if facts.scan_calibration_document is None:
+        return facts.scan_calibration_problem or _no_document(facts.scan_objective)
+    documents.append(str(facts.scan_calibration_document))
+    return (
+        f"origin={facts.map_objective}",
+        f"target={facts.scan_objective}",
+        f"wells={json.dumps(list(facts.wells[:SHIFT_WELLS]))}",
+        "confirm_turns=true",
+        f"calibrations={json.dumps(documents)}",
+    )
+
+
+def _no_document(objective: str) -> str:
+    return (
+        f"the turret position of {objective} is not known, so its calibration document "
+        "cannot be named: an expert checks the turret's labels"
+    )
+
+
+def _shift_not_measured(facts: RecipeFacts) -> str | None:
+    """``shift``'s skip: the profile's ``[recipe] measure_objective_shift = false`` (m3 §34 D9)."""
+    if facts.measure_objective_shift:
+        return None
+    return SKIP_SHIFT.format(map=_map(facts), scan=_scan(facts))
+
+
+def _shift_closed(facts: RecipeFacts) -> str | None:
+    """``shift``'s check: nothing when skipped, else a usable ``objective-shift`` record.
+
+    A ``done`` record with no shift closes it (m5 §30.12 D57): the list is written
+    uncorrected and says so, and the operator is not stopped.
+    """
+    if not facts.measure_objective_shift:
+        return None
+    return facts.unusable("objective-shift")
+
+
 PLATE_TO_NIS = Recipe(
     name="plate-to-nis",
-    version=5,
+    version=6,
     title="From the plate to the NIS list",
     steps=(
         Step("stand", lambda f: "The stand", (Connect(),), _stand_closed),
@@ -598,6 +686,27 @@ PLATE_TO_NIS = Recipe(
             (Run("camera-calibration", _from_kept, into="objective-doc"),),
             lambda f: f.scan_calibration_problem,
             reuses="the stand's kept camera calibration, checked on the plate",
+        ),
+        # Version 6 (m3 §34 D9): the plate's shift between the map and the scan objectives,
+        # from two wall edges of the first two wells clicked, at the scan objective that
+        # scan-objective turned to and with calibrate-scan's document. A `done` record with no
+        # shift closes it: the list says it is not corrected. Skipped when the profile says so.
+        # The plugin leaves the stage at its last wall frame (D2), millimetres from any frame
+        # the map locked, where the scan refuses to start: the GoTo brings it back to the first
+        # well clicked, where the operator focused at the scan objective (focus-scan's GoTo),
+        # after a restart from a STOP too (#924's Plan deviation).
+        Step(
+            "shift",
+            lambda f: f"The shift between {_map(f)} and {_scan(f)}",
+            (
+                Run(
+                    "objective-shift",
+                    _shift_pairs,
+                    skip_when=_shift_not_measured,
+                ),
+                GoTo(),
+            ),
+            _shift_closed,
         ),
         Step(
             "lay-out",

@@ -44,7 +44,6 @@ The decisions that keep a number that the stage will move by from lying:
 
 from __future__ import annotations
 
-import math
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -60,7 +59,6 @@ from smc.hardware.capabilities import (
     XYStage,
     ZStage,
 )
-from smc.hardware.errors import SafetyRefusedError
 from smc.hardware.profile import MAX_XY_OFFSET_UM
 from smc.plugins.api import PluginParams, RunContext
 from smc.plugins.camera_calibration.plugin import calibration_dated
@@ -73,6 +71,7 @@ from smc.plugins.objective_offsets.algorithm import (
     offsets_from_reference,
     spread_um,
 )
+from smc.plugins.objective_offsets.turns import turn_checked, warn_turret_left
 from smc.plugins.plate_walls.algorithm import (
     SIDES,
     STEP_FRACTION,
@@ -116,12 +115,6 @@ __all__ = ["ObjectiveOffsetsParams", "ObjectiveOffsetsPlugin"]
 _NAME = "objective-offsets"
 _MAX_WELLS = 6
 _MIN_WELLS = 2
-#: After a turn, Z is read twice this many seconds apart and may not move more
-#: than ``Z_STILL_UM``: m2 §8.11 D2's ``TURN_Z_SETTLE_S`` and ``TURN_Z_STILL_UM``,
-#: copied with that reference because a plugin never imports a backend. Chosen,
-#: not measured.
-Z_STILL_S = 0.1
-Z_STILL_UM = 0.5
 _LEVER_LINE = (
     "the offsets are for the magnifier lever as it was during this run: the "
     "profile keys them by objective alone, for the lever at 1.0x (FM-103)"
@@ -405,7 +398,7 @@ class ObjectiveOffsetsPlugin:
             for n, item in enumerate(prepared, start=1):
                 ctx.raise_if_stopped()
                 where.text = f"the turn to {item.target}"
-                z_after_turn_um = _turn(turret, z_stage, item.target, ctx)
+                z_after_turn_um = turn_checked(_NAME, turret, z_stage, item.target, ctx)
 
                 walk = WallWalk(
                     stage=_NAME,
@@ -511,7 +504,7 @@ class ObjectiveOffsetsPlugin:
             # A stop, a halt, a fault or a refusal: neither the stage nor the turret
             # is put back, and the exception goes on (FM-88, FM-64).
             warn_left(_NAME, ctx, xy, start, where)
-            _warn_turret_left(ctx, turret)
+            warn_turret_left(_NAME, ctx, turret)
             raise
 
         assumed.append(_LEVER_LINE)
@@ -683,61 +676,6 @@ def _checked_calibrations(
     return ordered
 
 
-def _turn(
-    turret: ObjectiveTurret, z_stage: ZStage | None, target: str, ctx: RunContext
-) -> float | None:
-    """Turn to ``target``, check the turret says so and that Z is still; Z after the turn, ``None`` without a focus drive.
-
-    The layer's own confirmation of the turn is given (``confirm=True``, which
-    the tool has the operator's word for). Then the turret's readback must be
-    the target (FM-167, FM-188: a turret whose label lags, or that did not turn,
-    would give another objective's frames a target's name), and Z, which the
-    Ti2-E moves on a turn by itself, must be still: two reads ``Z_STILL_S``
-    apart may differ by ``Z_STILL_UM`` at most (m2 §8.11 D2). A Z read that
-    raises is not caught: it is not "still".
-    """
-    problem = ""
-    try:
-        turret.select(target, confirm=True)
-    except SafetyRefusedError as exc:
-        problem = f"the turn to {target} was refused: {exc}"
-    if problem:
-        # Raised outside the handler: nothing here keeps the layer's error (FM-98).
-        raise PluginRunError(_NAME, problem)
-
-    now = turret.current()
-    if now != target:
-        raise PluginRunError(
-            _NAME,
-            f"the turret reads {now} after the turn to {target}: it did not turn, "
-            "or its label lags (m2 §8.11 D3); nothing was measured with "
-            f"{target}",
-        )
-    if z_stage is None:
-        return None
-    first = z_stage.position_um()
-    ctx.wait_s(Z_STILL_S)
-    second = z_stage.position_um()
-    # A read that is not a number is refused first: a NaN compares false with
-    # everything, so `abs(nan) > bound` would call it still and start the walk at
-    # an unknown Z (FM-104, FM-195).
-    if not (math.isfinite(first) and math.isfinite(second)):
-        raise PluginRunError(
-            _NAME,
-            f"Z reads {first!r} and {second!r} µm after the turn to {target}: a Z "
-            f"that is not a number is not a still Z; nothing was measured with "
-            f"{target}",
-        )
-    if abs(second - first) > Z_STILL_UM:
-        raise PluginRunError(
-            _NAME,
-            f"Z moved from {first:.2f} to {second:.2f} µm within {Z_STILL_S:g} s "
-            f"after the turn to {target}: the stand was still moving it; nothing "
-            f"was measured with {target}",
-        )
-    return second
-
-
 def _refuse_wells_that_disagree(measures: list[TargetMeasure]) -> None:
     """One refusal for every target whose wells disagree beyond its bound, with all their numbers.
 
@@ -784,16 +722,3 @@ def _refuse_offsets_beyond_the_profile(
                 f"beyond the profile's ±{MAX_XY_OFFSET_UM:g} µm: a wrong well or "
                 "a wrong calibration, not two parcentric objectives",
             )
-
-
-def _warn_turret_left(ctx: RunContext, turret: ObjectiveTurret) -> None:
-    """Say which objective the turret was left at, reading it in a ``try`` of its own.
-
-    A read that fails must not hide the error already on its way: the caller
-    re-raises that one, whatever happens here.
-    """
-    try:
-        label = turret.current()
-    except Exception:
-        label = "unknown"
-    ctx.logger.warning("%s: the turret is left at %s, not turned back", _NAME, label)

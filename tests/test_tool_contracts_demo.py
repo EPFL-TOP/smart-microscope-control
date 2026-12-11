@@ -127,6 +127,23 @@ def _offsets(stand: Stand, folder: Path) -> list[str]:
     ]
 
 
+def _shift(stand: Stand, folder: Path) -> list[str]:
+    """The shift between the map's objective and the scan's on one well, the scan's calibrated into a document of its own.
+
+    The map's calibration is the run document's own: the plate was registered at the map's
+    objective, the one in place at open.
+    """
+    doc = folder / "calibration-scan.json"
+    _calibrate_at(stand, stand.scan_objective, doc)
+    return [
+        f"origin={stand.map_objective}",
+        f"target={stand.scan_objective}",
+        f"wells={json.dumps(['B2'])}",
+        f"calibrations={json.dumps([str(doc)])}",
+        "confirm_turns=true",
+    ]
+
+
 def _hurry(stand: Microscope) -> Microscope:
     """The demo's stage made fast: it moves at 10 mm/s, and a plate's walls would take minutes.
 
@@ -194,6 +211,7 @@ CASES: dict[str, ToolCase] = {
     # What the check and the offsets compare is what plate-walls measured.
     "plate-check": ToolCase(_fixed(), beside="plate-walls"),
     "objective-offsets": ToolCase(_offsets, beside="plate-walls"),
+    "objective-shift": ToolCase(_shift, beside="plate-walls"),
     "plate-finding": ToolCase(_survey),
 }
 

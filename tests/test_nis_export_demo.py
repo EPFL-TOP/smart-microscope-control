@@ -44,6 +44,12 @@ FRAME = (
 BOTH_FLAGS = (
     "bIncludeZ and bPFSEnabled are both set, which the NIS-Elements sample did not show"
 )
+#: The route here is at the 10X and the document holds no scan: the list is not corrected
+#: for a shift between objectives, and says so second (m3 §34 D10).
+NO_SCAN = (
+    "no scan record says which objective the positions were found at: the list is "
+    "not corrected for the shift to Nikon 10X S Fluor"
+)
 
 
 def _stop(
@@ -170,7 +176,7 @@ def test_the_entry_point_loads_nis_export() -> None:
     assert entry.plugin.provides == "nis-export"
     assert entry.plugin.requires == ()
     assert entry.plugin.reads == ("route",)
-    assert entry.plugin.reads_optional == ()
+    assert entry.plugin.reads_optional == ("objective-shift", "scan")
     assert entry.target == "smc.plugins.nis_export.plugin:NisExportPlugin"
 
 
@@ -256,7 +262,7 @@ def test_stops_that_all_have_z_and_an_offset_are_exported_in_pfs_offset_mode(
 
     result = _result(record)
     assert result.z_mode == "pfs-offset"
-    assert result.assumed == (FRAME, BOTH_FLAGS)
+    assert result.assumed == (FRAME, NO_SCAN, BOTH_FLAGS)
     text = (tmp_path / result.file).read_bytes().decode("utf-16")
     assert 'bIncludeZ runtype="bool" value="true"/>' in text
     assert 'bPFSEnabled runtype="bool" value="true"/>' in text
@@ -299,7 +305,7 @@ def test_derived_offsets_are_said_in_assumed_and_written_as_given(
     result = _result(record)
     assert result.z_mode == "pfs-offset"
     # After the frame's line and the two flags' line, once for all of them.
-    assert result.assumed == (FRAME, BOTH_FLAGS, _derived_line(2, 3))
+    assert result.assumed == (FRAME, NO_SCAN, BOTH_FLAGS, _derived_line(2, 3))
     # The offsets are written as they are in the route: nothing is added or taken off.
     assert [(p.z_um, p.pfs_offset) for p in _points_of(tmp_path, record)] == [
         (4089.12, 5050.0),
@@ -308,7 +314,11 @@ def test_derived_offsets_are_said_in_assumed_and_written_as_given(
     ]
     # And a route none of whose stops was derived says nothing of it.
     _seed(tmp_path)
-    assert _result(_run(demo_microscope, tmp_path)).assumed == (FRAME, BOTH_FLAGS)
+    assert _result(_run(demo_microscope, tmp_path)).assumed == (
+        FRAME,
+        NO_SCAN,
+        BOTH_FLAGS,
+    )
 
 
 def test_a_stop_that_lost_its_offset_makes_the_list_z_only_without_the_line(
@@ -328,6 +338,7 @@ def test_a_stop_that_lost_its_offset_makes_the_list_z_only_without_the_line(
     assert result.z_mode == "z"
     assert result.assumed == (
         FRAME,
+        NO_SCAN,
         "1 of 3 positions have no pfs_offset: the export carries Z without the "
         "autofocus (bPFSEnabled false, dPFSOffset written as 0)",
     )
@@ -354,6 +365,7 @@ def test_a_stop_without_an_offset_exports_z_only_and_says_how_many(
     assert result.z_mode == "z"
     assert result.assumed == (
         FRAME,
+        NO_SCAN,
         "1 of 3 positions have no pfs_offset: the export carries Z without the "
         "autofocus (bPFSEnabled false, dPFSOffset written as 0)",
     )
@@ -379,6 +391,7 @@ def test_a_stop_without_z_exports_no_focus_and_says_how_many(
     assert result.z_mode == "none"
     assert result.assumed == (
         FRAME,
+        NO_SCAN,
         "1 of 3 positions have no z_um: the export carries neither Z nor an autofocus "
         "offset (bIncludeZ and bPFSEnabled false, both written as 0); NIS-Elements "
         "keeps the focus it has",
@@ -405,7 +418,7 @@ def test_the_count_of_a_stop_without_z_is_not_the_count_without_an_offset(
     result = _result(_run(demo_microscope, tmp_path))
 
     assert result.z_mode == "none"
-    assert result.assumed[1].startswith("2 of 3 positions have no z_um:")
+    assert result.assumed[2].startswith("2 of 3 positions have no z_um:")
 
 
 def test_a_stop_with_an_offset_but_no_z_exports_no_focus(
@@ -420,7 +433,7 @@ def test_a_stop_with_an_offset_but_no_z_exports_no_focus(
 
     result = _result(record)
     assert result.z_mode == "none"
-    assert result.assumed[1].startswith("1 of 3 positions have no z_um:")
+    assert result.assumed[2].startswith("1 of 3 positions have no z_um:")
     assert all(
         p.z_um is None and p.pfs_offset is None for p in _points_of(tmp_path, record)
     )

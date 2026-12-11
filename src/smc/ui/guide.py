@@ -2862,7 +2862,8 @@ RESULT_OPTIONAL_READS: Mapping[str, tuple[str, ...]] = {
     "density": (),
     "route": ("timings",),
     "report": ("route",),
-    "nis-export": (),
+    # m3 §34 D10: the plate's shift and the scan's objective, read when they are there.
+    "nis-export": ("objective-shift", "scan"),
 }
 
 #: The parameters a row shows under *Choices and command*, which a profile or a preset fills.
@@ -3257,6 +3258,7 @@ TOOL_TITLES: Mapping[str, str] = {
     # the repository ships.
     "focus-on-cells": "Focus on cells",
     "objective-offsets": "Objective offsets",
+    "objective-shift": "Objective shift",
     "plate-check": "Plate check",
 }
 
