@@ -30,6 +30,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import html
+import json
 import logging
 import math
 import mimetypes
@@ -49,6 +50,7 @@ import useq
 from pydantic import BaseModel
 from tornado.web import HTTPError, RequestHandler
 
+from smc import __version__
 from smc.hardware.capabilities import (
     Autofocus,
     Camera,
@@ -56,6 +58,7 @@ from smc.hardware.capabilities import (
     XYStage,
     ZStage,
 )
+from smc.launcher import IDENTITY_APP, IDENTITY_PATH
 from smc.plugins.presets import PresetError, PresetExistsError
 from smc.plugins.slots import IMAGE_SIDES
 from smc.plugins.slots.plate import PlateOrientation
@@ -6232,6 +6235,40 @@ class RunFileHandler(RequestHandler):  # type: ignore[misc]
         self.write(body)
 
 
+class ToolIdentityHandler(RequestHandler):  # type: ignore[misc]
+    """``GET /smc-ui.json``: the tool names itself, and says nothing else (m5 §32 D4).
+
+    The page's own ``/`` is no identity (its title is ``Panel Application``) and a path no route
+    names answers 404, so a launcher that must tell the operator's tool from another program on
+    the same port reads this route and nothing else. The body is the three keys of D4 and holds no
+    path, no account and no host: it is read by whoever reaches the port, as the page is. The stand
+    is the profile's ``microscope.name`` through ``PlatePage.stand_name``, so it does not depend on
+    how the profile was spelt when the tool was started.
+    """
+
+    page: PlatePage
+
+    def initialize(self, page: PlatePage) -> None:
+        """Tornado's constructor hook: the page whose stand is named."""
+        self.page = page
+
+    def get(self) -> None:
+        """Answer with the body of D4; never cached, so that a stopped tool is not remembered."""
+        self.set_header("Cache-Control", "no-store")
+        # Serialised here, not by ``write(dict)``: the type is the plain ``application/json``, and
+        # ``json.dumps`` escapes what is not ASCII, so no charset is needed to read a stand's name.
+        self.set_header("Content-Type", "application/json")
+        self.write(
+            json.dumps(
+                {
+                    "app": IDENTITY_APP,
+                    "stand": self.page.stand_name,
+                    "version": __version__,
+                }
+            )
+        )
+
+
 def serve(page: PlatePage, *, port: int) -> None:
     """Serve the page on ``localhost`` until Ctrl-C; a server that ends alone is an error.
 
@@ -6280,7 +6317,12 @@ def serve(page: PlatePage, *, port: int) -> None:
             # The files of the run document open from the page (m5 §17.12 D21): one route, an
             # allowlist the controller computes at each request. ``static_dirs`` would refuse a
             # folder that does not exist yet and serve the whole run folder.
-            extra_patterns=[(r"/run-files/(.*)", RunFileHandler, {"page": page})],
+            extra_patterns=[
+                (r"/run-files/(.*)", RunFileHandler, {"page": page}),
+                # The tool names itself (m5 §32 D4): what ``smc tool``'s probe reads to tell it
+                # from another program on the port. Beside the files' route, over the same page.
+                (re.escape(IDENTITY_PATH), ToolIdentityHandler, {"page": page}),
+            ],
         )
         # Panel's thread is not a daemon: whatever ends this block, it is stopped, or
         # the process waits for it at exit.
