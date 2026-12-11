@@ -84,6 +84,7 @@ from smc.ui.plate_page import (
     PlatePageView,
     RunFileHandler,
     TextPane,
+    ToolIdentityHandler,
     build,
     card_text,
     serve,
@@ -3596,8 +3597,12 @@ def test_serve_returns_on_ctrl_c_and_stops_the_server(
             "show": False,
             "threaded": True,
             "verbose": False,
-            # The one route the page adds: the files of the run document (m5 §17.12 D21).
-            "extra_patterns": [(r"/run-files/(.*)", RunFileHandler, {"page": page})],
+            # The two routes the page adds: the files of the run document (m5 §17.12 D21) and
+            # the tool's identity, which the launcher's probe reads (m5 §32 D4).
+            "extra_patterns": [
+                (r"/run-files/(.*)", RunFileHandler, {"page": page}),
+                (r"/smc\-ui\.json", ToolIdentityHandler, {"page": page}),
+            ],
         }
     ]
     assert said == [

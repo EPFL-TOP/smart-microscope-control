@@ -14,6 +14,15 @@ serving the plate page on http://localhost:5006/bench and the operator's tool on
 | `http://localhost:5006/` | the operator's tool, this page |
 | `http://localhost:5006/bench` | the bench, the expert's page: every tool, every screen |
 
+**How it is started.** On a stand's PC the operator double-clicks the desktop shortcut
+*Operator's tool* (`scripts\windows\smc-tool.bat`, which runs `smc tool`): it opens the page of
+the tool that already runs, whether the service or the first double-click's, and starts the
+tool, with the stand closed, when none does. The PC's profile, runs folder and port come from
+its stand file, not from the operator. [The service page](service.md#the-double-click-beside-the-service)
+says what the window shows and how to stop it (**Ctrl+C** in the window, not its X), and
+[the PC's setup](../hardware/microscope-pc-setup.md#the-operators-tool-on-the-desktop) puts the
+shortcut on the desktop. An expert still starts it with `smc ui`, or as a service.
+
 Both are views of **one** page: the same plate, wells, stand and run document. A well clicked
 on the tool is chosen on the bench, and an expert who opens the bench after a failure finds the
 operator's plate and wells there, so nothing is clicked again. *Bench (experts)*, at the top
