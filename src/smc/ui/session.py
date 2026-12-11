@@ -5793,8 +5793,12 @@ class StandSession:
             cached = None
         try:
             status = path.stat()
-        except OSError:
+        except FileNotFoundError:
             return ()
+        except OSError:
+            # A share that dropped, a file being deleted: the marks read last, as a document
+            # that cannot be read keeps them (and ``mosaics`` its builder).
+            return () if cached is None else cached[2]
         stamp = (status.st_mtime_ns, status.st_size)
         if cached is not None and cached[1] == stamp:
             return cached[2]

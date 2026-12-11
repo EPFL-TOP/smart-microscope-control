@@ -544,6 +544,9 @@ class ToolView:
         #: The marks drawn on the well's picture: the picture is drawn again when they change
         #: (timelapse D27), as when its count of placed fields does.
         self._spots_drawn: tuple[Spot, ...] = ()
+        #: The mark a drive was started to, until a tick finds the drive over and says its
+        #: end (``_follow_drive``).
+        self._driving: str | None = None
 
         self.strip = TextPane("", styles=_WRAP_STYLES, stylesheets=[_WRAP_SHEET])
         self.strip.sizing_mode = "stretch_width"
@@ -1388,8 +1391,10 @@ class ToolView:
 
         Drive off, the page adds or removes a mark and says which (``click_mark``). Drive
         armed, a tap on a mark drives the stage there and disarms Drive; a tap off every mark
-        moves nothing and says so. A drive that is refused (Live goes, another activity) raises
-        its words to the guard and leaves Drive armed: the operator clicks the mark again.
+        moves nothing and says so. A drive that is refused (Live goes, another activity, a
+        closed stand: ``goto_mark`` raises the session's words) is the guard's line and leaves
+        Drive armed: the operator clicks the mark again. A drive that starts is followed to its
+        end, whose line (done, stopped, failed and why) replaces *Going to* (``_follow_drive``).
         The marks are read again on the server for both (FM-169).
         """
         if not self.drive_toggle.value:
@@ -1405,8 +1410,22 @@ class ToolView:
             return
         self.page.goto_mark(mark.name)
         self.drive_toggle.value = False
+        self._driving = mark.name
         _say(self.mark_note, GOING_TO_MARK.format(name=mark.name))
         self.tick()
+
+    def _follow_drive(self, status: PageStatus) -> None:
+        """Say how a drive to a mark ended, on the marks screen's line, at the first tick that finds it over (timelapse D27).
+
+        The marks screen draws no outcome of the strip's, and a drive that failed after it
+        started (a soft limit, an autofocus that stays on, a STOP) would leave *Going to* for
+        a stage that did not go there. The line is the run's own outcome, said once.
+        """
+        if self._driving is None or status.running is not None:
+            return
+        self._driving = None
+        if status.outcome:
+            _say(self.mark_note, status.outcome)
 
     def _radius_um(self, picture: WellPicture) -> float:
         """``MARK_RADIUS_PX`` screen pixels in the picture's micrometres, at the zoom the browser shows (timelapse D27).
@@ -1690,6 +1709,7 @@ class ToolView:
         self._spots_drawn = ()
         # Drive is a choice made on one plate's marks (timelapse D27).
         self.drive_toggle.value = False
+        self._driving = None
         _say(self.mark_note, "")
         self._syncing_well = True
         try:
@@ -1750,6 +1770,7 @@ class ToolView:
         self._draw_cross(status)
         self._draw_mosaics(state)
         self._draw_mark_list(state)
+        self._follow_drive(status)
         if not ran:
             # The status above is from before the recipe this tick ran: its line would be an
             # earlier press's, said as this one's, and the press forgotten. The next tick reads

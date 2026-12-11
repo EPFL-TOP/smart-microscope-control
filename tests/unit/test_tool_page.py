@@ -68,6 +68,7 @@ from smc.ui.marks import NO_FRAME_HERE
 from smc.ui.plate_drawing import MapFlips
 from smc.ui.plate_map import WHOLE_PLATE_LABEL
 from smc.ui.plate_page import PlatePageView, plate_drawing
+from smc.ui.session import _map_frames
 from smc.ui.tool import (
     BENCH_LINK,
     CONNECT_FIRST,
@@ -4540,7 +4541,13 @@ def test_with_drive_a_tap_on_a_mark_drives_once_and_disarms(
     field = _field(plan, "B2_0001")
     _tap_mosaic(view, field.x_um, field.y_um)
     driven: list[str] = []
-    monkeypatch.setattr(page, "goto_mark", driven.append)
+
+    def drive(name: str) -> None:
+        # ``goto_mark`` returns once the drive has started (or ended): an activity goes.
+        driven.append(name)
+        page.run("slow", [])
+
+    monkeypatch.setattr(page, "goto_mark", drive)
     view.drive_toggle.value = True
 
     _tap_mosaic(view, field.x_um + 4.0, field.y_um)
@@ -4655,6 +4662,175 @@ def test_the_tool_runs_the_pages_recipe(
     view.button.clicks += 1
 
     assert ran == [a_marks_question]
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_drive_the_session_refuses_says_why_and_stays_armed(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A refusal before the run starts is the session's outcome, never raised by ``run``: the
+    # marks screen draws no outcome, so without the raise the tap said *Going to* for a stage
+    # that never moved.
+    view, plan = _marks_view(page, monkeypatch)
+    field = _field(plan, "B2_0001")
+    _tap_mosaic(view, field.x_um, field.y_um)
+    view.drive_toggle.value = True
+    refusal = "goto-point: the stand is not connected"
+    monkeypatch.setattr(
+        page.session, "goto_point", lambda x_um, y_um, z_um: page.session.say(refusal)
+    )
+
+    _tap_mosaic(view, field.x_um, field.y_um)
+
+    assert view.drive_toggle.value is True
+    assert refusal in view.message.object
+    assert view.mark_note.object != "Going to B2_1"
+    assert view._driving is None
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_drive_that_ends_says_its_outcome_in_place_of_going_to(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, plan = _marks_view(page, monkeypatch)
+    field = _field(plan, "B2_0001")
+    _tap_mosaic(view, field.x_um, field.y_um)
+    monkeypatch.setattr(page, "goto_mark", lambda name: page.run("slow", []))
+    view.drive_toggle.value = True
+
+    _tap_mosaic(view, field.x_um, field.y_um)
+    assert Slow.started.wait(WAIT_S)
+    view.tick()
+    assert view.mark_note.object == "Going to B2_1"
+
+    Slow.release.set()
+    assert page.join(WAIT_S)
+    view.tick()
+
+    outcome = page.status().outcome
+    assert outcome
+    assert view.mark_note.object == outcome
+    # Said once: a later line of the screen is not overwritten by the same outcome again.
+    view.mark_note.object = "later"
+    view.tick()
+    assert view.mark_note.object == "later"
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_mark_is_found_within_its_drawn_circle_at_the_browsers_zoom(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 600 screen pixels over 600 µm: the circle's 12 px are 12 µm.
+    view, plan = _marks_view(page, monkeypatch)
+    figure = view.image_view.figure
+    field = _field(plan, "B2_0005")
+    _tap_mosaic(view, field.x_um, field.y_um)
+    figure.set_from_json("inner_width", 600)
+    figure.x_range.start = 0.0
+    figure.x_range.end = 600.0
+
+    _tap_mosaic(view, field.x_um - 13.0, field.y_um)
+    assert [m.name for m in page.marks()] == ["B2_1", "B2_2"]
+
+    _tap_mosaic(view, field.x_um + 11.0, field.y_um)
+    assert [m.name for m in page.marks()] == ["B2_2"]
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_a_new_plate_disarms_drive(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Drive is a choice made on one plate's marks: the next plate's first tap marks.
+    view, _plan = _marks_view(page, monkeypatch)
+    view.drive_toggle.value = True
+
+    page.new_plate()
+    view.tick()
+
+    assert view.drive_toggle.value is False
+
+
+@pytest.mark.usefixtures("a_marks_question")
+def test_marks_are_placed_while_live_goes_and_a_press_ends_live_then_goes_on(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Live is how the operator looks for the embryos (D27): it does not hold the marks back,
+    # and *Marked: go on* ends it and goes on at the first tick that finds nothing going.
+    view, plan = _marks_view(page, monkeypatch)
+    page.live(True)
+    view.tick()
+    assert page.is_live
+    field = _field(plan, "B2_0001")
+
+    line = page.click_mark("B2", field.x_um, field.y_um, radius_um=5.0)
+
+    assert line.startswith("B2_1 marked at")
+    assert [m.name for m in RunDocument.load(page.run_doc).marks] == ["B2_1"]
+    view.tick()
+    assert not view.button.disabled
+    before = events(page)
+
+    view.on_button()
+
+    assert view.lead.object == ENDING_LIVE
+    assert [e.kind for e in events(page)] == [e.kind for e in before]
+    deadline = time.monotonic() + WAIT_S
+    while time.monotonic() < deadline and not [
+        e for e in events(page) if e.kind == "answered"
+    ]:
+        view.tick()
+        time.sleep(0.05)
+    assert not page.is_live
+    assert [e for e in events(page) if e.kind == "answered"]
+
+
+def _scan_record(result: dict[str, Any] | None) -> StageRecord:
+    then = datetime(2026, 12, 11, tzinfo=timezone.utc)
+    return StageRecord(
+        plugin="scan",
+        provides="scan",
+        attempt="s1",
+        status=StageStatus.done,
+        started_utc=then,
+        finished_utc=then,
+        profile="demo",
+        dry_run=False,
+        smc_version="0",
+        params={},
+        result=result,
+    )
+
+
+@pytest.mark.parametrize(
+    "result", [None, {}, {"frames": "not frames"}], ids=["none", "empty", "wrong"]
+)
+def test_a_scan_record_that_holds_no_frames_gives_the_marks_no_frame(
+    tmp_path: Path, result: dict[str, Any] | None
+) -> None:
+    # FM-125: a record this smc cannot read is no frame, never an exception at a tap.
+    path = tmp_path / "run.json"
+    assert _map_frames(RunDocument.load_or_new(path)) == ()
+    write_stage(path, _scan_record(result))
+    assert _map_frames(RunDocument.load(path)) == ()
+
+
+def test_a_document_that_cannot_be_stated_keeps_the_marks_last_read(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A sync client or an antivirus holds the file for a moment (FM-145): the marks drawn stay.
+    mark = Mark(name="B2_1", well="B2", x_um=1.0, y_um=2.0, z_um=3.0, field="B2_0000")
+    write_marks(page.run_doc, [mark])
+    assert page.marks() == (mark,)
+    real_stat = Path.stat
+    run_doc = page.run_doc
+
+    def held(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self == run_doc:
+            raise PermissionError(13, "held by another program", str(self))
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", held)
+    assert page.marks() == (mark,)
 
 
 def test_a_held_document_is_read_once_a_tick_for_its_marks_and_its_release_brings_them_back(

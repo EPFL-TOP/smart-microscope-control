@@ -8,6 +8,7 @@ read from the result's own fields (FM-124).
 from __future__ import annotations
 
 import logging
+import threading
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,7 @@ from typer.testing import CliRunner
 from recording_autofocus import RecordingAutofocus
 from smc.cli import app
 from smc.hardware import Microscope
-from smc.hardware.capabilities import Autofocus, XYStage, ZStage
+from smc.hardware.capabilities import XY, Autofocus, XYStage, ZStage
 from smc.hardware.errors import SafetyRefusedError
 from smc.hardware.profile import Profile
 from smc.plugins import PluginRunError, run_plugin
@@ -35,12 +36,19 @@ DRY_LINE = "dry run: the stage did not move; x_um and y_um are the target"
 DEMO_SAMPLE = Path(__file__).resolve().parents[1] / "profiles" / "demo-sample.toml"
 
 
-def _run(microscope: Microscope, tmp_path: Path, **params: object) -> StageRecord:
+def _run(
+    microscope: Microscope,
+    tmp_path: Path,
+    *,
+    stop: threading.Event | None = None,
+    **params: object,
+) -> StageRecord:
     return run_plugin(
         GotoPointPlugin(),
         microscope,
         GotoPointParams(**params),  # type: ignore[arg-type]
         tmp_path / "run.json",
+        stop=stop,
     )
 
 
@@ -68,6 +76,74 @@ def test_the_stage_ends_at_the_point_and_its_z(
     )
     assert result.autofocus_switched_off is False
     assert result.assumed == ()
+
+
+def test_the_readback_is_where_the_stage_is_not_the_target(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stage that stops short shows: the result is the readback, the target beside it (FM-85)."""
+    stage = demo_microscope.require(XYStage)
+    focus = demo_microscope.require(ZStage)
+    real_xy = stage.move_to_um
+    real_z = focus.move_to_um
+
+    def short_xy(x_um: float, y_um: float) -> XY:
+        landed = real_xy(x_um - 5.0, y_um)
+        return XY(x_um=landed.x_um, y_um=landed.y_um)
+
+    def short_z(z_um: float, *, keep_autofocus: bool = True) -> float:
+        return real_z(z_um - 2.0, keep_autofocus=keep_autofocus)
+
+    monkeypatch.setattr(stage, "move_to_um", short_xy)
+    monkeypatch.setattr(focus, "move_to_um", short_z)
+    result = _result(_run(demo_microscope, tmp_path, x_um=400.0, y_um=300.0, z_um=20.0))
+    assert result.target_um == (400.0, 300.0, 20.0)
+    assert (result.x_um, result.y_um, result.z_um) == pytest.approx(
+        (395.0, 300.0, 18.0), abs=0.02
+    )
+
+
+def test_a_stop_before_the_move_keeps_the_autofocus_on_and_sends_nothing(
+    demo_microscope: Microscope, tmp_path: Path
+) -> None:
+    af = RecordingAutofocus(engaged=True)
+    demo_microscope.override(Autofocus, af)
+    before = _where(demo_microscope)
+    stop = threading.Event()
+    stop.set()
+
+    record = _run(
+        demo_microscope, tmp_path, stop=stop, x_um=100.0, y_um=200.0, z_um=5.0
+    )
+
+    assert record.status is StageStatus.stopped
+    assert record.result is None
+    assert "disengage" not in af.calls
+    assert af.engaged is True
+    assert _where(demo_microscope) == before
+
+
+def test_a_stop_during_the_xy_travel_does_not_send_z(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    focus = demo_microscope.require(ZStage)
+    focus.move_to_um(17.0)
+    stage = demo_microscope.require(XYStage)
+    real_move = stage.move_to_um
+    stop = threading.Event()
+
+    def move_then_stop(x_um: float, y_um: float) -> XY:
+        landed = real_move(x_um, y_um)
+        stop.set()
+        return landed
+
+    monkeypatch.setattr(stage, "move_to_um", move_then_stop)
+    record = _run(
+        demo_microscope, tmp_path, stop=stop, x_um=100.0, y_um=200.0, z_um=5.0
+    )
+
+    assert record.status is StageStatus.stopped
+    assert _where(demo_microscope) == pytest.approx((100.0, 200.0, 17.0), abs=0.02)
 
 
 def test_a_point_with_no_z_leaves_z_where_it_was(

@@ -144,8 +144,13 @@ A mark is refused while another activity than Live runs (`scan is running: mark 
 The marks are **in the run document** (`marks`, and `marks_given` for the numbers given), so a
 reload, a second tab and a restart of the service show them. A run document that holds marks is
 refused by an older smc (its models refuse a field they do not know, FM-107): read it with this
-version or a later one. From the console, `smc run goto-point x_um=... y_um=... z_um=...` is the
-same drive ([`goto-point`](../plugins/goto-point.md)).
+version or a later one. From the console the same drive is
+`smc run goto-point -p <profile> --run-doc run.json --param x_um=... --param y_um=... --param z_um=...`
+([`goto-point`](../plugins/goto-point.md)).
+
+A drive that is refused before it starts (the stand is closed, another activity runs) is the red
+line at the top, and Drive stays on; a drive that starts says `Going to B4_1`, and its end
+(done, stopped, or why it failed) replaces that line.
 
 ### Focusing by eye
 

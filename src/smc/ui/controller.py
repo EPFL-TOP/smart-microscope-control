@@ -1957,11 +1957,16 @@ class PlatePage:
 
         The mark is read again at the click (FM-169). Live is refused with what to press, as a
         click on the map's well is (m5 §23.2 D6): the stand is the operator's until they end it.
+        A run the session refuses before it starts (a closed stand, ``goto-point`` not
+        installed, a halted stand) is said by the session as its outcome and nothing else; on
+        the tool's marks screen, which draws no outcome, the drive would look started. It is
+        raised here with the session's words, so that the click says it and Drive stays armed.
 
         Raises:
             ValueError: No mark of that name (another tab removed it).
             RuntimeError: Live goes (``GOTO_MARK_DURING_LIVE``), another activity goes
-                (``<name> is running``), or the page is closed.
+                (``<name> is running``), the page is closed, or the run was refused before
+                it started (the session's outcome).
         """
         if not self._session.is_closed and self.is_live:
             raise RuntimeError(GOTO_MARK_DURING_LIVE)
@@ -1969,7 +1974,14 @@ class PlatePage:
         mark = next((m for m in self._session.marks() if m.name == name), None)
         if mark is None:
             raise ValueError(f"{name} is not a mark of this plate any more")
+        ended = self._session.activities_ended
         self._session.goto_point(mark.x_um, mark.y_um, mark.z_um)
+        # An activity holds its name from before its thread starts (``_start_activity``): no
+        # name and no activity ended since the click is a refusal (a quick run that ended has
+        # counted its end).
+        status = self._session.status()
+        if status.running is None and self._session.activities_ended == ended:
+            raise RuntimeError(status.outcome or "goto-point did not start")
 
     def new_plate(self) -> Path:
         """Start the next plate: a new run document in a dated folder beside the last one, the stand held (m5 §30 D10, #858).
