@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import json
 import socket
+import sys
 import threading
 import time
 import webbrowser
@@ -38,6 +39,7 @@ from smc.launcher import (
     other_refusal,
     probe_tool,
     profile_refusal,
+    quick_edit_off,
     read_stand_file,
     runs_refusal,
     silent_refusal,
@@ -879,3 +881,170 @@ def test_every_text_is_ascii_and_has_no_brackets() -> None:
         assert "[" not in text, text
         assert "]" not in text, text
         assert "\n" not in text, text
+
+
+# --- QuickEdit --------------------------------------------------------------------------------
+
+ENABLE_QUICK_EDIT_MODE = 0x0040
+ENABLE_EXTENDED_FLAGS = 0x0080
+#: A console's input mode as Windows gives a new window: processed input, line input, echo,
+#: mouse, insert and QuickEdit on, ``ENABLE_EXTENDED_FLAGS`` set.
+CONSOLE_MODE = 0x01F7 | ENABLE_QUICK_EDIT_MODE | ENABLE_EXTENDED_FLAGS
+
+
+class _FakeKernel32:
+    """The three functions of ``kernel32`` that ``quick_edit_off`` calls, recording each call.
+
+    ``get_ok``/``set_ok`` make a call fail as the real one does (a zero return);
+    ``fail_set_after`` lets that many ``SetConsoleMode`` calls through before they fail.
+    """
+
+    def __init__(
+        self,
+        mode: int = CONSOLE_MODE,
+        *,
+        get_ok: bool = True,
+        fail_set_after: int | None = None,
+        raises: bool = False,
+    ) -> None:
+        self.mode = mode
+        self.get_ok = get_ok
+        self.fail_set_after = fail_set_after
+        self.raises = raises
+        self.calls: list[tuple[Any, ...]] = []
+
+    def GetStdHandle(self, which: int) -> int:  # noqa: N802
+        self.calls.append(("GetStdHandle", which))
+        if self.raises:
+            raise OSError("no kernel32 here")
+        return 7
+
+    def GetConsoleMode(self, handle: int, out: Any) -> int:  # noqa: N802
+        self.calls.append(("GetConsoleMode", handle))
+        if not self.get_ok:
+            return 0
+        out.contents.value = self.mode
+        return 1
+
+    def SetConsoleMode(self, handle: int, mode: int) -> int:  # noqa: N802
+        self.calls.append(("SetConsoleMode", handle, mode))
+        sets = sum(1 for call in self.calls if call[0] == "SetConsoleMode")
+        if self.fail_set_after is not None and sets > self.fail_set_after:
+            return 0
+        self.mode = mode
+        return 1
+
+
+def _run_block(fake: _FakeKernel32, seen: list[int], how: BaseException | None) -> None:
+    """The tool's run: it notes the console's mode and ends as ``how`` says (None: it returns)."""
+    with quick_edit_off(kernel32=fake) as off:
+        assert off is True
+        seen.append(fake.mode)
+        if how is not None:
+            raise how
+
+
+def test_quick_edit_is_cleared_and_put_back_whatever_ends_the_block() -> None:
+    for how in (None, RuntimeError("the tool failed"), KeyboardInterrupt()):
+        fake = _FakeKernel32()
+        seen: list[int] = []
+        if how is None:
+            _run_block(fake, seen, how)
+        else:
+            with pytest.raises(type(how)):
+                _run_block(fake, seen, how)
+        # While the block runs: QuickEdit off, and the flag that Windows needs for the clear to hold.
+        (inside,) = seen
+        assert inside & ENABLE_QUICK_EDIT_MODE == 0, how
+        assert inside & ENABLE_EXTENDED_FLAGS == ENABLE_EXTENDED_FLAGS, how
+        # Every other bit of the mode is the console's own, untouched.
+        assert inside | ENABLE_QUICK_EDIT_MODE == CONSOLE_MODE, how
+        # After it: the mode the console had, whatever ended the block.
+        assert fake.mode == CONSOLE_MODE, how
+        assert fake.calls == [
+            ("GetStdHandle", -10),
+            ("GetConsoleMode", 7),
+            ("SetConsoleMode", 7, inside),
+            ("SetConsoleMode", 7, CONSOLE_MODE),
+        ], how
+
+
+def test_quick_edit_sets_extended_flags_when_the_console_lacked_them() -> None:
+    fake = _FakeKernel32(mode=0x0007 | ENABLE_QUICK_EDIT_MODE)
+    with quick_edit_off(kernel32=fake) as off:
+        assert off is True
+        assert fake.mode == 0x0007 | ENABLE_EXTENDED_FLAGS
+    # Put back as it was, extended flags unset again.
+    assert fake.mode == 0x0007 | ENABLE_QUICK_EDIT_MODE
+
+
+def test_quick_edit_is_left_alone_when_the_mode_cannot_be_read(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # No console behind the input (a redirected stdin): nothing to clear, nothing to restore.
+    fake = _FakeKernel32(get_ok=False)
+    with (
+        caplog.at_level("WARNING", logger="smc.launcher"),
+        quick_edit_off(kernel32=fake) as off,
+    ):
+        assert off is False
+    assert [call[0] for call in fake.calls] == ["GetStdHandle", "GetConsoleMode"]
+    assert fake.mode == CONSOLE_MODE
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+
+
+def test_quick_edit_is_left_as_it_is_when_the_clear_is_refused(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = _FakeKernel32(fail_set_after=0)
+    with (
+        caplog.at_level("WARNING", logger="smc.launcher"),
+        quick_edit_off(kernel32=fake) as off,
+    ):
+        assert off is False
+    # One attempt, and no "restore" of a mode that was never changed.
+    assert [call[0] for call in fake.calls].count("SetConsoleMode") == 1
+    assert fake.mode == CONSOLE_MODE
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+
+
+def test_a_restore_that_fails_is_a_warning_not_a_crash_of_the_command(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = _FakeKernel32(fail_set_after=1)
+    with (
+        caplog.at_level("WARNING", logger="smc.launcher"),
+        quick_edit_off(kernel32=fake) as off,
+    ):
+        assert off is True
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+
+
+def test_a_kernel32_that_raises_is_not_a_crash(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = _FakeKernel32(raises=True)
+    with (
+        caplog.at_level("WARNING", logger="smc.launcher"),
+        quick_edit_off(kernel32=fake) as off,
+    ):
+        assert off is False
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+    assert "OSError" in caplog.text
+
+
+def test_quick_edit_off_is_false_off_windows(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    with caplog.at_level("DEBUG", logger="smc.launcher"), quick_edit_off() as off:
+        assert off is False
+    # Not a failure: there is nothing to say on a PC that has no such console.
+    assert caplog.records == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the real kernel32 is Windows'")
+def test_quick_edit_off_without_a_console_does_not_raise() -> None:
+    # A runner's stdin is not a console: the real call fails, and the command goes on.
+    with quick_edit_off() as off:
+        assert isinstance(off, bool)

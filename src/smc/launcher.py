@@ -14,6 +14,8 @@ that a console would eat, so that a test pins the words and the command only pri
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import http.client
 import json
 import logging
@@ -21,7 +23,7 @@ import sys
 import threading
 import time
 import webbrowser
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal, NamedTuple
 
@@ -66,6 +68,7 @@ __all__ = [
     "page_timeout_line",
     "probe_tool",
     "profile_refusal",
+    "quick_edit_off",
     "read_stand_file",
     "runs_refusal",
     "silent_refusal",
@@ -565,3 +568,100 @@ class PageOpener:
                 )
         except Exception as exc:
             log.warning("the page opener stopped: %s: %s", type(exc).__name__, exc)
+
+
+# --- the console the operator can click in ----------------------------------------------------
+
+_STD_INPUT_HANDLE: Final = -10
+_ENABLE_QUICK_EDIT_MODE: Final = 0x0040
+_ENABLE_EXTENDED_FLAGS: Final = 0x0080
+
+
+def _windows_kernel32() -> Any | None:
+    """A private ``kernel32`` with the signatures of the three calls, or None off Windows.
+
+    A ``WinDLL`` of its own, not ``ctypes.windll.kernel32``: the argument types set here are for
+    these calls, and the shared object is every other library's. A handle is pointer-sized, so
+    ``GetStdHandle`` returns a ``c_void_p`` and not the default ``int``.
+    """
+    # The Windows branch is the `if` body, so that mypy on Linux and macOS (which has no
+    # ``ctypes.WinDLL``) skips it, as it skips every `sys.platform` branch it is not on.
+    if sys.platform == "win32":
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetStdHandle.restype = ctypes.c_void_p
+        kernel32.GetConsoleMode.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        kernel32.GetConsoleMode.restype = ctypes.c_int
+        kernel32.SetConsoleMode.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.SetConsoleMode.restype = ctypes.c_int
+        return kernel32
+    return None
+
+
+@contextlib.contextmanager
+def quick_edit_off(*, kernel32: Any | None = None) -> Iterator[bool]:
+    """Clear the console's QuickEdit while the tool this window started runs (m5 section 32 D8).
+
+    A click or a drag in a Windows console with QuickEdit on starts a selection that **freezes
+    the process's output until a key is pressed**, and the page's own lines (``connect: ...``,
+    STOP's note) are written to that console on the loop that also handles the click on STOP
+    (FM-62, FM-148, the Ti2-E). As a service nobody clicks in that console; in a window an
+    operator opened, somebody will. The mode is read, QuickEdit cleared (with
+    ``ENABLE_EXTENDED_FLAGS``, which Windows requires for the clear to hold), and the mode the
+    console had is put back in a ``finally``, whatever ends the block.
+
+    Yields whether the clear was done. It never raises: off Windows, with no console behind the
+    input, or when a call fails, it yields False, says so once in the log, and the tool runs
+    as it would have (a frozen window is a nuisance, not a reason to refuse to start).
+
+    Args:
+        kernel32: A test's stand-in for ``ctypes.windll.kernel32``.
+    """
+    api = kernel32 if kernel32 is not None else _windows_kernel32()
+    if api is None:
+        yield False
+        return
+    handle: Any = None
+    original: int | None = None
+    cleared = False
+    try:
+        handle = api.GetStdHandle(_STD_INPUT_HANDLE)
+        mode = ctypes.c_uint32()
+        if not api.GetConsoleMode(handle, ctypes.pointer(mode)):
+            log.warning(
+                "the console's input mode cannot be read (no console behind the input?): "
+                "a click in this window may freeze it until a key is pressed"
+            )
+        else:
+            original = mode.value
+            changed = (original & ~_ENABLE_QUICK_EDIT_MODE) | _ENABLE_EXTENDED_FLAGS
+            if api.SetConsoleMode(handle, changed):
+                cleared = True
+            else:
+                log.warning(
+                    "the console's QuickEdit cannot be cleared: a click in this window "
+                    "may freeze it until a key is pressed"
+                )
+    except Exception as exc:
+        # Text, never the error (FM-98).
+        log.warning(
+            "the console's QuickEdit cannot be cleared (%s: %s): a click in this window "
+            "may freeze it until a key is pressed",
+            type(exc).__name__,
+            exc,
+        )
+    try:
+        yield cleared
+    finally:
+        if cleared and original is not None:
+            try:
+                if not api.SetConsoleMode(handle, original):
+                    log.warning("the console's input mode could not be put back")
+            except Exception as exc:
+                log.warning(
+                    "the console's input mode could not be put back (%s: %s)",
+                    type(exc).__name__,
+                    exc,
+                )
