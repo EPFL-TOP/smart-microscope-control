@@ -49,9 +49,10 @@ from.
    positions as the list NIS-Elements loads. NIS-Elements runs the experiment
    from that list today.
 5. Not built yet: smc's own loop over a position list (#556), its output
-   format (#31) and decisions taken during an acquisition (#32). Its engine,
-   smc's own loop or pymmcore-plus's MDA (`useq.MDASequence`,
-   `CMMCorePlus.run_mda`) behind `smc.hardware`, is to be decided in an ADR.
+   format (#31) and decisions taken during an acquisition (#32). Its engine is
+   decided (ADR-0013): smc's own `timelapse` plugin over the layer, with no
+   `run_mda`, and a `Tracker` protocol in `smc.inference`; its skeleton is
+   `docs/design/timelapse.md` (#861, #989, #990).
    The steps by which these take over the experiment from NIS-Elements are in
    [`docs/roadmap.md`](roadmap.md#from-nis-elements-to-smc-for-the-experiment).
 

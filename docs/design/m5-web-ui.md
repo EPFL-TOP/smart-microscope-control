@@ -11973,7 +11973,8 @@ class PlatePage:
 
 - No stitched wells (until §30.11: the map's scan only), cells by class, route controls or *Back*; no second recipe.
   §30.12 keeps it so: the 10x end of the recipe is its version 6, which replaces the 40x end; the tool offers
-  no choice of recipe, and the 40x scan by smc stays on the bench.
+  no choice of recipe, and the 40x scan by smc stays on the bench. `docs/design/timelapse.md` §4 (#861) changes
+  this line: a second recipe, `plate-to-timelapse`, and the choice of recipe on the tool's first screen.
 - No second page model over one session (D2), and no `smc tool` process.
 - No change of a plugin or of the recipe's steps; the asks' words only (D6). §30.12 changes the steps.
 - The bench's guided screens stay until the tool has served at a hardware session (ADR-0012).

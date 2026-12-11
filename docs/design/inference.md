@@ -27,7 +27,7 @@ behind the same `load_model` (§8).
 Out of scope: the served client, the `serve` extra, `SMC_MODEL_SERVER`
 (#685, §8); detection during a scan (#635, §10); several models' detections side by
 side, the page's choice of a model, the evaluation (#600); the tracker's
-protocol (#32); a second architecture than Faster R-CNN (§9).
+protocol (fixed in `docs/design/timelapse.md` §2.3, #989; LiLiTTool's adapter and the served tracker are #32's); a second architecture than Faster R-CNN (§9).
 
 ## 1. Measured (2026-11-26, planning #684)
 

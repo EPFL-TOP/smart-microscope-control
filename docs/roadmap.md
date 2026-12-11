@@ -226,8 +226,9 @@ move, and only one program holds the stand at a time, so the page's
 - **Open.** The functions named so far:
   - **an acquisition loop over the positions**, which goes to each, focuses,
     acquires, writes and comes back for the next time point (#556). Its
-    engine, smc's own loop or pymmcore-plus's MDA behind `smc.hardware`, is
-    an architecture decision still to be taken in an ADR;
+    engine is smc's own loop over the layer (ADR-0013); the thin version
+    is built first, from the plate to a tracked time-lapse on the demo
+    stand (`docs/design/timelapse.md`, #861);
   - **its output**, where the frames and their records land and in what
     format (#31);
   - **decisions during the acquisition**, which a selection or a tracker
