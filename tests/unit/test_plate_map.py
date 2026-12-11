@@ -35,6 +35,7 @@ from smc.ui.plate_drawing import (
     MapCell,
     MapField,
     MapFlips,
+    MapMark,
     MapSide,
     MapStop,
     MapWell,
@@ -537,6 +538,32 @@ def test_the_cross_label_faces_the_middle_of_a_flipped_frame(
     label = plate_map.cross_label
     assert (label.text_align, label.x_offset) == (align, offset)
     assert (label.text_baseline, label.y_offset) == (baseline, y_offset)
+
+
+@pytest.mark.parametrize("name", list(_FLIPS))
+def test_two_wells_marks_are_drawn_together_with_the_maps_flips(name: str) -> None:
+    # Timelapse D28: every well's marks on one layer of dots, in stage micrometres as every
+    # layer, so that the drawing's flips turn them with the wells (m5 §26).
+    flips = _FLIPS[name]
+    marks = (
+        MapMark("A1_1", 100.0, -50.0),
+        MapMark("A1_2", -200.0, 300.0),
+        MapMark("A2_1", PITCH + 10.0, 20.0),
+    )
+    plate_map = PlateMap()
+
+    plate_map.draw(_drawing(flips=flips, marks=marks))
+
+    data = plate_map.marks_source.data
+    assert data["name"] == ["A1_1", "A1_2", "A2_1"]
+    assert data["x"] == [100.0, -200.0, PITCH + 10.0]
+    assert data["y"] == [-50.0, 300.0, 20.0]
+    assert _ranges(plate_map) == (flips.x, flips.y)
+    assert plate_map.marks_renderer in plate_map.figure.renderers
+    assert plate_map.marks_renderer.data_source is plate_map.marks_source
+    # A drawing with no marks takes the last ones away.
+    plate_map.draw(_drawing(flips=flips))
+    assert plate_map.marks_source.data["name"] == []
 
 
 def test_a_map_nothing_was_drawn_on_takes_progress_and_a_cross_in_the_stage_axes() -> (
