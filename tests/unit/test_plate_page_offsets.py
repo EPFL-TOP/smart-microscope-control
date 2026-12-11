@@ -1144,6 +1144,7 @@ def test_nothing_else_in_the_page_writes_confirm_turns() -> None:
         "guide.py": 0,
         "image_view.py": 0,
         "plate_drawing.py": 0,
+        "plate_folder.py": 0,
         "plate_map.py": 0,
         "plate_page.py": 0,
         "scan_drawing.py": 0,

@@ -391,6 +391,58 @@ def test_a_reason_with_backslashes_is_said_once_not_doubled(
     assert reason.replace("\\", "\\\\") not in said
 
 
+@pytest.mark.parametrize("call", ["iterdir", "probe", "free space"])
+def test_a_sentence_made_for_an_oserror_keeps_no_trace_of_it(
+    call: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-98: the sentence is built inside the handler and raised after it, so that the system's
+    # error (and the frames of its traceback) is not kept by the refusal that travels to a view.
+    folder = tmp_path / "plate-1"
+    folder.mkdir()
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise OSError(5, "Input/output error")
+
+    if call == "iterdir":
+        _fail_for(monkeypatch, "iterdir", folder, OSError(5, "Input/output error"))
+    elif call == "probe":
+        monkeypatch.setattr(module.tempfile, "TemporaryFile", refuse)
+    else:
+        monkeypatch.setattr(module.shutil, "disk_usage", refuse)
+
+    with pytest.raises(PlateFolderError) as error:
+        _check(tmp_path, folder if call == "iterdir" else tmp_path / "new")
+
+    assert error.value.__context__ is None
+    assert error.value.__cause__ is None
+
+
+def test_a_missing_parent_carries_the_drive_hint_the_anchor_check_decides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The wiring of ``_drive_hint`` into the sentence, on any platform: the drive-letter test
+    # above can only run on Windows, and the helper alone is tested through a wrapper.
+    monkeypatch.setattr(module, "_drive_hint", lambda folder, is_there: " (a hint)")
+    deep = tmp_path / "a" / "b"
+
+    assert _refused(tmp_path, deep) == FOLDER_NO_PARENT.format(
+        parent=deep.parent, drive=" (a hint)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("count", "said"),
+    [
+        (1, "A1"),
+        (5, "A1, A2, A3, A4, A5"),
+        (6, "A1, A2, A3, A4, A5 and 1 more"),
+    ],
+)
+def test_wells_are_named_up_to_five_and_the_rest_counted(count: int, said: str) -> None:
+    wells = tuple(f"A{n}" for n in range(1, count + 1))
+    assert module._wells_text(wells) == said
+
+
 # ---------------------------------------------------------------- the space
 
 

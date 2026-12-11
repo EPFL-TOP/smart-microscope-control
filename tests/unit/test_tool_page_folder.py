@@ -294,16 +294,17 @@ def test_the_row_is_on_the_plate_screen_only_and_files_lines_on_the_others(
 
     # Going: the same line.
     real_status = page.status
-    monkeypatch.setattr(
-        page,
-        "status",
-        lambda: dataclasses.replace(real_status(), running=RUN_THE_RECIPE),
-    )
-    view.tick()
-    assert view.state.screen == "going"
-    assert view.files_line.visible
-    assert view.files_line.object == FILES_LINE.format(folder=short_folder(folder))
-    monkeypatch.undo()
+    # A context, not ``monkeypatch.undo()``: that would undo the conftest's autouse patches too.
+    with monkeypatch.context() as during:
+        during.setattr(
+            page,
+            "status",
+            lambda: dataclasses.replace(real_status(), running=RUN_THE_RECIPE),
+        )
+        view.tick()
+        assert view.state.screen == "going"
+        assert view.files_line.visible
+        assert view.files_line.object == FILES_LINE.format(folder=short_folder(folder))
 
     # Ended: the whole path.
     stamp(page, "ended", "focus-map", how="stopped", text="Stopped.")
@@ -395,9 +396,13 @@ def test_a_press_reaches_the_page_with_the_text_as_typed_and_a_success_says_wher
     assert found is not None
     assert found.free_bytes is not None
     assert view.folder_line.visible
-    said = view.folder_line.object
-    assert said.startswith(
+    # The profile names no recipe objectives, so no estimate could be made: the free space is
+    # said and the note that it is checked against the scan only at the answer follows it.
+    assert found.note
+    assert view.folder_line.object == (
         FOLDER_USED.format(folder=chosen, free=human_bytes(found.free_bytes))
+        + " "
+        + found.note
     )
     # A success is not red: its colour is *set* to the page's own, not left out (a browser keeps
     # an inline colour whose key is dropped from ``styles``, which /ui-check showed, FM-161).
@@ -455,12 +460,33 @@ def test_the_view_relays_the_pages_refusal_to_its_line(
 def test_a_text_that_looks_like_markup_is_said_as_the_characters_it_holds(
     page: PlatePage, tmp_path: Path, browser_text: Any
 ) -> None:
-    # FM-139: the line holds a typed path, which may hold ``<`` and ``&``.
+    # FM-139: the line holds a typed path, which may hold ``<`` and ``&``. The refusal of a
+    # relative path says the text as typed and makes no folder, so this holds on a PC whose file
+    # system keeps ``<`` out of a name (Windows); the success takes an ``&`` that every one keeps.
     view = shown(page)
-    press(view, f"{tmp_path}/<b>&amp; plate")
+    press(view, "<b>&amp; plate")
     assert view.folder_line.visible
     assert "<b>&amp; plate" in view.folder_line.object
     assert "<b>&amp; plate" in browser_text(view.folder_line)
+
+    press(view, f"{tmp_path}/a &amp; plate")
+    assert "a &amp; plate" in view.folder_line.object
+    assert "a &amp; plate" in browser_text(view.folder_line)
+
+
+def test_pressing_the_folder_in_use_says_so_and_changes_nothing(
+    page: PlatePage,
+) -> None:
+    view = shown(page)
+    before = page.run_doc
+
+    press(view, str(page.plate_folder))
+
+    assert view.folder_line.visible
+    assert view.folder_line.object == FOLDER_SAME
+    assert view.folder_line.styles["color"] == "inherit"
+    assert page.run_doc == before
+    assert page.last_folder_check is None
 
 
 def test_a_press_while_an_activity_goes_is_the_pages_line_and_looks_at_nothing(
@@ -529,14 +555,20 @@ def test_a_tick_never_overwrites_what_is_typed_and_a_new_document_resets_it(
     assert view.folder_input.value == "D:/being/typed"
     assert view.folder_input.value_input == "D:/being/typed"
 
-    # Another tab chooses a folder: this tab draws the new document's folder, whatever it held.
+    # This tab said a line of its own (a refusal, in red); another tab then chooses a folder: this
+    # tab draws the new document's folder, whatever it held, and says nothing of the last choice.
     chosen = tmp_path / "data" / "plate-A"
     chosen.parent.mkdir()
+    (chosen.parent / "notes.txt").write_text("a lab's own file", encoding="utf-8")
+    press(view, str(chosen.parent))
+    assert view.folder_line.visible
+    assert view.folder_line.object
     press(other, str(chosen))
     view.tick()
     assert view.folder_input.value == str(chosen)
     assert view.folder_input.value_input == str(chosen)
-    assert not view.folder_line.visible  # the line of the last document is forgotten
+    assert not view.folder_line.visible
+    assert view.folder_line.object == ""
 
     # A new plate (any tab's) resets the row to the new document's folder.
     view.folder_input.value_input = "D:/typed/again"
@@ -544,6 +576,29 @@ def test_a_tick_never_overwrites_what_is_typed_and_a_new_document_resets_it(
     update(view)
     assert view.folder_input.value == str(page.plate_folder)
     assert view.folder_input.value_input == str(page.plate_folder)
+
+
+def test_a_new_plate_whose_document_cannot_be_read_shows_nothing_of_the_last_lists_path(
+    page: PlatePage,
+) -> None:
+    # The path is state of a document (FM-322): a new document that a sync client or a virus
+    # scanner holds reads as unreadable, so nothing recomputes the path, and only the reset
+    # keeps the last plate's list from being offered on the next one.
+    connect(page)
+    finish(page)
+    _export(page, file="nis-export/0123456789ab.xml")
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "done"
+    assert view.list_path_input.value
+
+    page.new_plate()
+    page.run_doc.write_text("{ not json", encoding="utf-8")
+    assert page.session.document()[1] is not None
+    update(view)
+
+    assert view.list_path_input.value == ""
+    assert not view.list_row.visible
 
 
 def test_a_use_posts_the_plates_question_for_a_held_stand_and_not_for_a_closed_one(
@@ -612,16 +667,17 @@ def test_a_refused_answer_writes_no_stamp(
     def refuse() -> None:
         raise PlateFolderError(said)
 
-    monkeypatch.setattr(page, "check_folder_for_the_wells", refuse)
-    view.button.clicks += 1
+    # A context, not ``monkeypatch.undo()``: that would undo the conftest's autouse patches too.
+    with monkeypatch.context() as refusing:
+        refusing.setattr(page, "check_folder_for_the_wells", refuse)
+        view.button.clicks += 1
 
-    assert view.message.visible
-    assert view.message.object == said
-    assert len(RunDocument.load(page.run_doc).recipe.events) == before  # type: ignore[union-attr]
-    assert page.status().running is None
+        assert view.message.visible
+        assert view.message.object == said
+        assert len(RunDocument.load(page.run_doc).recipe.events) == before  # type: ignore[union-attr]
+        assert page.status().running is None
 
     # Checked again at the next press: the folder is fine, and the answer is stamped.
-    monkeypatch.undo()
     view.button.clicks += 1
     assert page.join(WAIT_S)
     events = RunDocument.load(page.run_doc).recipe.events  # type: ignore[union-attr]

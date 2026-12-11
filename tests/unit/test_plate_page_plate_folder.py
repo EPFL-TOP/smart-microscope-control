@@ -249,6 +249,8 @@ def test_a_use_switches_the_document_keeps_the_wells_and_sets_the_plates_folder(
     assert (
         page.selection == ()
     )  # *Start a new plate* forgets the wells, as it always did
+    # And what the last use found is the last plate's: a new document says nothing of it (FM-322).
+    assert page.last_folder_check is None
 
 
 def test_a_use_is_refused_while_an_activity_goes_and_looks_at_nothing(
@@ -541,6 +543,54 @@ def test_no_basis_is_no_estimate_and_the_check_still_passes(
     assert found.free_bytes is not None
 
 
+def test_a_folder_that_cannot_be_searched_still_gets_the_checks_own_sentence(
+    page: PlatePage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The dated folder offered as a suggestion is found by looking into the typed one: an account
+    # that may read but not search it makes that look raise ``RuntimeError``, and the check goes
+    # on with the name a plate would take there, so that every refusal stays a sentence of the
+    # row's own line and no error reaches the page's warning line.
+    typed = _data(tmp_path) / "plate-A"
+    searched = typed / "plate-2026-12-11-1"
+    original = Path.exists
+
+    def exists(self: Path, *args: Any, **kwargs: Any) -> bool:
+        if self == searched:
+            raise PermissionError(13, "Permission denied")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", exists)
+
+    found = page.check_plate_folder(str(typed))
+
+    assert found.path == typed
+    # And a folder that holds files names the dated folder it would have suggested anyway.
+    typed.mkdir()
+    (typed / "notes.txt").write_text("a lab's own file", encoding="utf-8")
+    with pytest.raises(PlateFolderError) as held:
+        page.check_plate_folder(str(typed))
+    assert str(held.value) == FOLDER_HOLDS_FILES.format(
+        folder=typed, suggestion=searched
+    )
+
+
+def test_a_plate_the_estimate_does_not_know_is_no_estimate_and_not_an_error(
+    recipe_page: PlatePage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = recipe_page
+    _keep_at(TEN, profile=page.session.profile.microscope.name)
+
+    def unknown(*args: Any, **kwargs: Any) -> Estimate:
+        raise ValueError("useq does not know this plate")
+
+    monkeypatch.setattr(controller, "estimate_bytes", unknown)
+
+    found = page.check_plate_folder(str(_data(tmp_path) / "plate-A"))
+
+    assert found.note  # the answer's check is the one that says what is missing
+    assert found.free_bytes is not None
+
+
 def test_the_answer_checks_the_folder_again_with_the_wells(
     recipe_page: PlatePage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -558,14 +608,17 @@ def test_the_answer_checks_the_folder_again_with_the_wells(
     need = estimate_bytes(
         "96-well", page.selection, FrameBasis(TEN, 1.0, (512, 512))
     ).need_bytes
-    monkeypatch.setattr(
-        shutil, "disk_usage", lambda path: _Usage(10**12, 10**12 - need + 1, need - 1)
-    )
-    with pytest.raises(PlateFolderError) as full:
-        page.check_folder_for_the_wells()
+    # A context, not ``monkeypatch.undo()``: that would undo the conftest's autouse patches too.
+    with monkeypatch.context() as full_disk:
+        full_disk.setattr(
+            shutil,
+            "disk_usage",
+            lambda path: _Usage(10**12, 10**12 - need + 1, need - 1),
+        )
+        with pytest.raises(PlateFolderError) as full:
+            page.check_folder_for_the_wells()
     assert "needs up to" in str(full.value)
     assert str(full.value).startswith(str(chosen))  # the nearest folder that exists
-    monkeypatch.undo()
 
     def refuse(*args: Any, **kwargs: Any) -> Any:
         raise PermissionError(13, "Permission denied")
