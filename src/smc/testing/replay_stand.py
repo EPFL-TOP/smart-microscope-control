@@ -23,6 +23,7 @@ so to the operator.
 
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import statistics
@@ -39,7 +40,6 @@ from smc.hardware.capabilities import Camera, ObjectiveTurret, XYStage, ZStage
 from smc.hardware.errors import HardwareError, ProfileError
 from smc.hardware.profile import Profile
 from smc.plugins.geometry import Matrix2, pixel_of_stage
-from smc.plugins.slots import ScanFrame
 from smc.testing.fakes import FakeCore
 from smc.testing.sample_stand import require_demo_camera
 from smc.testing.synthetic import MAX_BLUR_PX, gaussian_blur
@@ -92,16 +92,22 @@ class ReplayGap(Exception):  # noqa: N818 (the name is fixed by m1 §8; it reads
 
 @dataclass(frozen=True, slots=True)
 class ReplayFrame:
-    """One recorded frame: its scan, its record and the run it came from.
+    """One recorded frame: where the stage was, and a way to read its pixels.
 
-    ``run`` is the run document as ``[replay]`` names it, never resolved (FM-50),
-    so that a message names the file the operator typed. ``scan.image(frame)``
-    reads and checks the file.
+    A run's frame and a survey's are the same thing here, so that ``compose`` does
+    not know which it serves. ``run`` is the source as ``[replay]`` names it (a run
+    document or a survey's index), never resolved (FM-50), so that a message names
+    the file the operator typed. ``x_um`` and ``y_um`` are the stage's readback;
+    ``z_um`` is ``None`` when it was not recorded. ``image()`` reads and checks the
+    file when asked, never before, and raises ``DatasetError`` when it cannot.
     """
 
     run: str
-    scan: Scan
-    frame: ScanFrame
+    well: str
+    x_um: float
+    y_um: float
+    z_um: float | None
+    image: Callable[[], npt.NDArray[Any]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,7 +196,16 @@ def load_replay_set(profile: Profile) -> ReplaySet:
         # A position or a Z that is not a finite number never gets here: `ScanFrame`'s
         # own model refuses it when the scan loads (a frame at infinity is nearer to nothing).
         for frame in scan.result.frames:
-            frames.setdefault(objective, []).append(ReplayFrame(typed, scan, frame))
+            frames.setdefault(objective, []).append(
+                ReplayFrame(
+                    typed,
+                    frame.well,
+                    frame.x_um,
+                    frame.y_um,
+                    frame.z_um,
+                    functools.partial(scan.image, frame),
+                )
+            )
     objectives: dict[str, ReplayObjective] = {}
     for name, recorded in frames.items():
         scan = firsts[name][1]
@@ -199,15 +214,15 @@ def load_replay_set(profile: Profile) -> ReplaySet:
             pixel_size_um=scan.pixel_size_um,
             matrix_um_per_px=scan.matrix_um_per_px,
             image_shape_px=scan.image_shape_px,
-            wells=tuple(dict.fromkeys(r.frame.well for r in recorded)),
+            wells=tuple(dict.fromkeys(r.well for r in recorded)),
             frames=tuple(recorded),
         )
         _require_pixel_size(where, profile, objectives[name])
     zs = [
-        r.frame.z_um
+        r.z_um
         for objective in objectives.values()
         for r in objective.frames
-        if r.frame.z_um is not None
+        if r.z_um is not None
     ]
     z_origin_um = replay.z_origin_um
     if z_origin_um is None:
@@ -305,7 +320,7 @@ def compose(
     """
     frames = objective.frames
     height, width = objective.image_shape_px
-    distances = [math.hypot(r.frame.x_um - x_um, r.frame.y_um - y_um) for r in frames]
+    distances = [math.hypot(r.x_um - x_um, r.y_um - y_um) for r in frames]
     order = sorted(range(len(frames)), key=lambda i: (distances[i], i))
     if order and distances[order[0]] <= match_um:
         return read(frames[order[0]]), frames[order[0]]
@@ -313,7 +328,7 @@ def compose(
     covered = np.zeros((height, width), dtype=bool)
     composed: npt.NDArray[Any] | None = None
     for i in order:
-        recorded = frames[i].frame
+        recorded = frames[i]
         centre = pixel_of_stage(
             recorded.x_um,
             recorded.y_um,
@@ -542,7 +557,7 @@ class ReplayCamera:
 
     def _read(self, frame: ReplayFrame) -> npt.NDArray[Any]:
         try:
-            return frame.scan.image(frame.frame)
+            return frame.image()
         except DatasetError as exc:
             raise HardwareError(
                 f"a recorded frame cannot be replayed (run {frame.run}): {exc}"
@@ -550,9 +565,9 @@ class ReplayCamera:
 
     def _blur_px(self, nearest: ReplayFrame, z_um: float) -> float:
         """Sigma in pixels for the Z beyond the tolerance of ``nearest``'s; 0.0 inside it or with no recorded Z."""
-        if nearest.frame.z_um is None:
+        if nearest.z_um is None:
             return 0.0
-        recorded_here = nearest.frame.z_um - self.replay.z_origin_um
+        recorded_here = nearest.z_um - self.replay.z_origin_um
         excess = abs(z_um - recorded_here) - self.replay.z_tolerance_um
         if not excess > 0.0:
             return 0.0

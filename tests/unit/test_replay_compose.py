@@ -11,15 +11,14 @@ the wrong place shows.
 
 from __future__ import annotations
 
-from typing import Any, cast
+import functools
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 import pytest
 
-from smc.data import Scan
 from smc.plugins.geometry import Matrix2
-from smc.plugins.slots import ScanFrame
 from smc.testing.replay_stand import ReplayFrame, ReplayGap, ReplayObjective, compose
 
 HEIGHT, WIDTH = 30, 40
@@ -45,22 +44,21 @@ class Recording:
     def __init__(self, positions: list[tuple[float, float]]) -> None:
         frames = []
         self.images: dict[int, npt.NDArray[np.uint16]] = {}
+        self.reads: list[int] = []
+        self.index_of: dict[ReplayFrame, int] = {}
         for index, (x_um, y_um) in enumerate(positions):
-            record = ScanFrame(
-                well="B5",
-                index=index,
-                name=f"B5_{index}",
-                file=f"frames/{index}.tif",
-                x_um=x_um,
-                y_um=y_um,
-                z_um=None,
-                focus="none",
-                pfs_offset=None,
-                t_s=0.0,
-            )
-            # `compose` never touches the scan: `read` below is the test's own.
-            frames.append(ReplayFrame("run.json", cast("Scan", None), record))
             self.images[index] = pattern(10_000 * (index + 1))
+            # A frame reads its own pixels, and the test counts which ones are read.
+            frame = ReplayFrame(
+                "run.json",
+                "B5",
+                x_um,
+                y_um,
+                None,
+                functools.partial(self._image, index),
+            )
+            frames.append(frame)
+            self.index_of[frame] = index
         self.objective = ReplayObjective(
             objective="10x",
             pixel_size_um=1.0,
@@ -69,11 +67,13 @@ class Recording:
             wells=("B5",),
             frames=tuple(frames),
         )
-        self.reads: list[int] = []
+
+    def _image(self, index: int) -> npt.NDArray[Any]:
+        self.reads.append(index)
+        return self.images[index]
 
     def read(self, frame: ReplayFrame) -> npt.NDArray[Any]:
-        self.reads.append(frame.frame.index)
-        return self.images[frame.frame.index]
+        return frame.image()
 
     def compose(
         self, x_um: float, y_um: float, match_um: float = 1.0
@@ -81,7 +81,7 @@ class Recording:
         pixels, nearest = compose(
             self.objective, x_um, y_um, match_um=match_um, read=self.read
         )
-        return pixels, nearest.frame.index
+        return pixels, self.index_of[nearest]
 
 
 def test_a_position_within_match_gets_the_recorded_frame_unchanged() -> None:
