@@ -442,6 +442,74 @@ def test_a_resumed_scan_resumes_its_detections(rig: Rig) -> None:
 
 # ------------------------------------------------------------------------ the bound
 
+#: The design's bound (§10.6): the listener may not slow the scan by more than 15 %.
+LIVE_SLOWDOWN_BOUND = 1.15
+
+
+def _paired_median(
+    without: list[float], with_live: list[float]
+) -> tuple[float, list[float]]:
+    """The median of the per-pair ratios (with / without) and the ratios, in the order of the pairs.
+
+    A function of its own so that the statistic is tested with no clock (FM-44): the
+    scan test below can only fail on a runner, which is where the statistic is wrong.
+    ``strict`` because a pair with a side missing must stop the test, not shift the pairs.
+    """
+    ratios = [w / wo for w, wo in zip(with_live, without, strict=True)]
+    return statistics.median(ratios), ratios
+
+
+#: Scan seconds of the two runs that broke the statistics before this one (the docstring
+#: of the scan test below): ``main`` of 2026-12-10 (the best of five read 1.173) and the
+#: nightly of 2026-12-08 (the median of three read 1.16), both Windows py3.14.
+_BROKE_THE_BEST = (
+    [5.36, 5.60, 5.43, 4.90, 4.04],
+    [5.98, 4.93, 5.28, 4.88, 4.74],
+    0.996,
+)
+_BROKE_THE_MEDIAN = ([4.51, 12.18, 4.13], [5.24, 5.50, 4.48], 1.085)
+
+
+@pytest.mark.parametrize(
+    ("without", "with_live", "median"),
+    [
+        pytest.param(*_BROKE_THE_BEST, id="the-best-of-five-broke-on-a-fast-outlier"),
+        pytest.param(*_BROKE_THE_MEDIAN, id="the-median-of-three-broke-on-a-stall"),
+    ],
+)
+def test_the_paired_median_passes_the_runs_that_broke_the_older_statistics(
+    without: list[float], with_live: list[float], median: float
+) -> None:
+    got, _ = _paired_median(without, with_live)
+    assert got == pytest.approx(median, abs=0.001)
+    assert got <= LIVE_SLOWDOWN_BOUND
+
+
+def test_the_paired_median_fails_a_listener_that_slows_every_scan() -> None:
+    got, _ = _paired_median([5.0] * 5, [6.5] * 5)  # 30 % slower, as a sleep in `put` is
+    assert got == pytest.approx(1.3)
+    assert got > LIVE_SLOWDOWN_BOUND
+
+
+def test_a_fast_outlier_does_not_hide_a_slowdown() -> None:
+    """The best of the ratios would read 0.45 here and pass a listener 30 % slower in four pairs of five."""
+    got, ratios = _paired_median([10.0, 5.0, 5.0, 5.0, 5.0], [4.5, 6.5, 6.5, 6.5, 6.5])
+    assert min(ratios) == pytest.approx(0.45)
+    assert got > LIVE_SLOWDOWN_BOUND
+
+
+def test_the_paired_median_cancels_a_drift_of_the_runner_across_the_test() -> None:
+    """A runner that slows from 4 to 8 s over the test, the listener changing nothing: every pair reads 1.0."""
+    drift = [4.0, 5.0, 6.0, 7.0, 8.0]
+    got, ratios = _paired_median(drift, drift)
+    assert ratios == [1.0] * 5
+    assert got <= LIVE_SLOWDOWN_BOUND
+
+
+def test_a_pair_with_a_side_missing_is_an_error_and_not_a_shifted_pairing() -> None:
+    with pytest.raises(ValueError, match="zip"):
+        _paired_median([5.0, 5.0, 5.0], [5.0, 5.0])
+
 
 @pytest.mark.wallclock
 def test_the_scan_takes_no_longer_with_live_cells(
@@ -464,8 +532,10 @@ def test_the_scan_takes_no_longer_with_live_cells(
     the best with it 4.74 s, so one fast outlier broke the best. The ratios of the five
     pairs of that run were 1.116, 0.880, 0.972, 0.996 and 1.173 (median 0.996), and the
     three pairs of the nightly 1.162, 0.452 and 1.085 (median 1.085): both pass this
-    statistic. Measured on a quiet dev machine over ten alternating pairs: 1.62 to 1.66 s
-    without, 1.55 to 1.59 s with (a ratio of 0.95).
+    statistic, and ``_paired_median``'s own tests run it on those two runs, on a fast
+    outlier beside a true slowdown and on a drift, with no clock. Measured on a quiet dev
+    machine over ten alternating pairs: 1.62 to 1.66 s without, 1.55 to 1.59 s with (a
+    ratio of 0.95).
     """
     without: list[float] = []
     with_live: list[float] = []
@@ -475,6 +545,7 @@ def test_the_scan_takes_no_longer_with_live_cells(
                 registered, tmp_path / f"{'with' if listened else 'without'}-{k}"
             )
             live = _live(rig, _blobs()) if listened else None
+            assert (live is not None) is listened  # the with side runs a listener
             record = _scan(rig, live)
             assert record.status is StageStatus.done, record.error
             seconds = (record.finished_utc - record.started_utc).total_seconds()
@@ -484,9 +555,10 @@ def test_the_scan_takes_no_longer_with_live_cells(
                 assert live.wait_ended(5.0)
             (with_live if listened else without).append(seconds)
 
-    ratios = [with_live[k] / without[k] for k in range(5)]
-    assert statistics.median(ratios) <= 1.15, (
+    median, ratios = _paired_median(without, with_live)
+    assert len(ratios) == 5
+    assert median <= LIVE_SLOWDOWN_BOUND, (
         f"scans without the listener took {[f'{s:.2f}' for s in without]} s, with it "
         f"{[f'{s:.2f}' for s in with_live]} s, ratios (with / without) "
-        f"{[f'{r:.2f}' for r in ratios]}, median {statistics.median(ratios):.2f}"
+        f"{[f'{r:.2f}' for r in ratios]}, median {median:.2f}"
     )
