@@ -370,14 +370,17 @@ def test_two_stops_in_two_wells_are_written_as_nis_wrote_the_reference(
     )
     differing = [path for path in reference if ours[path] != reference[path]]
     # Exactly the two allowed leaves of each of the two points, and no other.
-    assert {path.rsplit("/", 1)[1] for path in differing} == set(ALLOWED)
+    # The message carries the reasons: whoever reads a failure sees what may differ and why.
+    said = f"only these leaves may differ from the reference, and why: {ALLOWED}"
+    assert {path.rsplit("/", 1)[1] for path in differing} == set(ALLOWED), said
+    assert all(ALLOWED.values()), "every allowed difference states its reason"
     point = "variant/no_name/Point0000"
     assert differing == [
         f"{point}0/strName",
         f"{point}0/dZPosition",
         f"{point}1/strName",
         f"{point}1/dZPosition",
-    ]
+    ], said
     assert [ours[path][1] for path in differing] == [
         "xy001_B2_r000",
         "0.000000000000000",

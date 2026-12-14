@@ -98,7 +98,17 @@ def test_every_value_of_the_reference_is_a_flag_a_number_or_empty() -> None:
     for element in root.iter():
         assert (element.text or "").strip() == ""
         assert (element.tail or "").strip() == ""
+        if "value" not in element.attrib:
+            expected = ["version"] if element is root else ["runtype"]
+            assert sorted(element.attrib) == expected, element.tag
     assert root.attrib == {"version": "1.0"}
+    # ElementTree drops a comment and a processing instruction, so they are looked for in the
+    # text: the declaration is the only `<?` and there is no comment, doctype or CDATA.
+    text = _text()
+    assert text.count("<?") == 1
+    assert text.startswith('<?xml version="1.0" encoding="UTF-16"?>')
+    for markup in ("<!--", "<!DOCTYPE", "<![CDATA["):
+        assert markup not in text
 
 
 def test_the_reference_decodes_to_two_positions_with_an_offset_and_no_z() -> None:

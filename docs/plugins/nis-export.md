@@ -215,7 +215,9 @@ Nothing in this page was opened in NIS-Elements. For the owner at the Ti2-E (#19
 - **NIS-Elements 6.20 loads an export of each mode.** The first sample shows `bIncludeZ` true
   and `bPFSEnabled` false (the `z` list) and the second `bIncludeZ` false and `bPFSEnabled`
   true (the `pfs-offset` list): both are NIS's own pairs, but no list smc wrote has been loaded.
-  Both flags true, which `pfs-offset` mode wrote before #973, was in neither.
+  Both flags true, which `pfs-offset` mode wrote before #973, was in neither, and neither is
+  the `none` list's pair (both false): no NIS-Elements file of it exists, so that mode is
+  compared with no sample.
 - **A list of two wells loads, and its points land on the objects**: smc's list for several
   wells is the structure of the reference, but only NIS-Elements can say that its positions
   are the fields the scan imaged (the geometry check, below).
