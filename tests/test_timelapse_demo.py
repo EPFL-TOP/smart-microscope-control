@@ -760,9 +760,9 @@ def test_each_channel_is_selected_before_its_planes_in_the_plans_order(
         camera = microscope.require(Camera)
         select, snap = channels.select, camera.snap
 
-        def selecting(name: str) -> None:
+        def selecting(name: str) -> str | None:
             events.append(f"select {name}")
-            select(name)
+            return select(name)
 
         def snapping() -> Any:
             events.append("snap")
@@ -780,6 +780,44 @@ def test_each_channel_is_selected_before_its_planes_in_the_plans_order(
             )
         )
     assert events == ["select FITC", "snap", "snap", "select DAPI", "snap", "snap"]
+
+
+@pytest.mark.parametrize(
+    ("reads", "words"),
+    [("DAPI", "the stand reads DAPI"), (None, "the stand reads no preset")],
+)
+def test_a_channel_the_stand_reads_otherwise_is_the_visits_problem(
+    opened: Opener, tmp_path: Path, reads: str | None, words: str
+) -> None:
+    # A filter wheel that did not turn, or a slow preset: ``select`` returns what the
+    # stand matches (FM-188), and FITC's file holds what was really lit. Said on the
+    # visit's line, so that it counts among the visits that had a problem.
+    with opened() as microscope:
+        channels = microscope.require(Channels)
+        select = channels.select
+
+        def lagging(name: str) -> str | None:
+            landed = select(name)
+            return reads if name == "FITC" else landed
+
+        channels.select = lagging  # type: ignore[method-assign]
+        result = _result(
+            _run(
+                microscope,
+                tmp_path / "run.json",
+                _params(positions=[P1], channels=["DAPI", "FITC"], time_points=1),
+            )
+        )
+    (visit,) = _visits(tmp_path, result.folder)
+    assert visit.problem == (
+        f"channel FITC: {words}; its stack was taken and filed as FITC"
+    )
+    # The stack is still taken: the frames are kept, and the line says what they hold.
+    assert [Path(f).name for f in visit.files] == ["t0000_DAPI.tif", "t0000_FITC.tif"]
+    assert (
+        f"1 of 1 visits had a problem, the first at t0000 p1: {visit.problem} (each on "
+        "its line of visits.jsonl)"
+    ) in result.assumed
 
 
 def test_a_stop_on_a_visits_last_frame_moves_the_stage_no_more(

@@ -426,7 +426,18 @@ def _visit(
         readback = (landed.x_um, landed.y_um, None)
         for channel in state.plan.channels:
             if channel != NO_CHANNEL and channels is not None:
-                channels.select(channel)
+                # ``select`` returns what the stand then matches, not what was asked
+                # (FM-188): a filter wheel that did not turn would file DAPI's frames
+                # as FITC. The stack is still taken (a preset whose one setting reads
+                # otherwise may light the sample as asked), and the line says so.
+                lit = channels.select(channel)
+                if lit != channel:
+                    problem = _join(
+                        problem,
+                        f"channel {channel}: the stand reads "
+                        f"{'no preset' if lit is None else lit}; its stack was taken "
+                        f"and filed as {channel}",
+                    )
             if ctx.dry_run:
                 continue
             stack = acquire_stack(
@@ -465,7 +476,7 @@ def _visit(
                     stack.planes,
                 )
                 if isinstance(tracked, str):
-                    problem = tracked
+                    problem = _join(problem, tracked)
                 elif tracked is not None:
                     step_record, correction_record = tracked
     except (MicroscopeHaltedError, MotionStoppedError):
