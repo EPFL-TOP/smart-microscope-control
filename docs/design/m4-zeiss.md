@@ -4,7 +4,9 @@
   §11 is #26's (Definite Focus 2), fixed by `/plan 26` on 2026-11-18; §12
   lists what the first session at the stand (#27) measures; §13 is #862's
   (a lit frame, the stand's channels and its profile after session 2), fixed
-  by `/plan 862` on 2026-12-11.
+  by `/plan 862` on 2026-12-11; §14 is #1013's (*Light off* and the page's
+  STOP close every shutter the gate may open), fixed by `/plan 1013` on
+  2026-12-14.
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 and M2, this document is the contract between issues
   that are built in parallel. Names, module paths and signatures below are
@@ -640,7 +642,9 @@ switching a light off can only ever be safe.
 
 Not covered, and said so in the PR: a process killed without its `atexit`
 (a hard crash, a kill from the task manager) leaves the light as it was;
-`Microscope.stop()` does not darken (§0).
+`Microscope.stop()` does not darken (§0). *Added 2026-12-14:* the page's STOP
+and *Light off* (and `smc light off`, in a new process too) close every
+shutter the snap's gate may open (§14); `Microscope.stop()` itself is unchanged.
 
 ## 9. The fake MTB and the contract stand
 
@@ -1502,3 +1506,165 @@ smc never read cannot be written.
   same frame taken with the LED off: session 2 saw +10.1 with the cube in and a
   white card), at the price of #969's 10 s; and `smc doctor -p zeiss-observer7`
   still exits 0 with the new `.cfg`.
+
+## 14. *Light off* and the page's STOP close every shutter the gate may open (#1013)
+
+Fixed by `/plan 1013` (2026-12-14). It extends §13.2 (the gate) and §8 (the
+light on every exit path), M1 §13 (safe calls) and the STOP note of M5. It
+leaves `Microscope.stop()` as M1 §13 fixes it: darkening the stand on every
+emergency stop of every stand stays the layer-wide question of §0.
+
+### 14.1 What is known
+
+Measured on 2026-12-14 on `demo-zeiss`'s `UniMMCore` over `FakeMTB`
+(pymmcore-plus 0.19.0), with the `Channel` group of `tests/channel_stand.py`:
+
+1. **The gap reproduces.** With `BF` selected (the slot on `TLShutter`) and the
+   gate's close made to fail once (the TL changer's `fail_next`, set during the
+   exposure), the snap raises `shutter: closing 'TLShutter' after the exposure
+   failed ...` and the TL shutter reads open. Then `drive.switch_light(m,
+   False)` answers `light off` and the TL shutter still reads open;
+   `Microscope.stop()` (a `StopRefusedError` on this stand, whose stages refuse
+   a stop) leaves it open too. A dry run reproduces it the same way.
+2. **The process's exit already closes it**: `MTBTLShutter` and `MTBColibri`
+   register their darkeners with the MTB session (§8.3), and the session's
+   `_close_at_exit()` moved the TL changer to its closed position (2) in the
+   same open stand, and `Microscope.close()` after it returned without an
+   error.
+3. **A close from another thread gets through a gated exposure**: with a
+   snap held inside `snapImage` (the TL shutter open by the gate), a
+   `setShutterOpen("TLShutter", False)` from a second thread returned at once,
+   the shutter read closed, and the snap then returned its frame and closed it
+   again (idempotent). No lock of the device or the core is held across the
+   exposure.
+4. **The devices the gate may open are listed by the core.** `getLoadedDevices()`
+   with `getDeviceType(label) == DeviceType.Shutter` and `isPyDevice(label)`
+   gives `TLShutter` and `Colibri` on `demo-zeiss`; on the `demo` stand
+   (`CMMCorePlus`) there is no `isPyDevice` and so none, although it has two
+   C++ shutters. The role resolver already reads the type of a Python device on
+   every CI job.
+5. **A preset's slot is read with `getConfigData`**: on the channel copy,
+   `BF`'s settings begin `('Core', 'Shutter', 'TLShutter')` and `GFP`'s
+   `('Core', 'Shutter', 'Colibri')`.
+6. STOP's note on `demo-zeiss` today is the refusal's text (`the stand is halted
+   (Resume clears the halt) and the autofocus (DefiniteFocus) is switched off.
+   XYStage and Focus refuse a stop on this stand: ...`), which ends with a full
+   stop.
+
+### 14.2 The gate's shutters
+
+**D1. The gate's shutters are every loaded device of type `Shutter` that the
+core reads as a Python device** (`isPyDevice`, read with `getattr(core,
+"isPyDevice", None)` as the gate reads it, §13.2 D1), in `getLoadedDevices()`
+order. They are the devices the gate may open, whatever the slot holds now:
+the slot moves with each channel, a close may have failed in an earlier snap,
+and a process that was killed left no record. A core without `isPyDevice` (the
+Ti2-E, the Ti-E, the `demo` stands, a `FakeCore` with no `python_devices`) has
+none, and nothing below changes for it.
+
+**D2. `Microscope.close_gate_shutters(*, besides: Role | None = None) ->
+GateShuttersClosed`** (`smc/hardware/microscope.py`) sends a close to each of
+the gate's shutters, skipping the device that fills `besides` (the caller
+closes that one through its own capability). Each close is a safe call
+(M1 §13: `Executor.safe` with a `SafeCall` keyed by the device's label, log
+`shutter: close <label>`, readback `getShutterOpen(label)`): it never waits for
+the microscope lock, runs while halted and in a dry run, and wins over an open
+of the same device that races it. **Every close is sent before any name is
+built** (the cut first, as the stops of M1 §13 come before their lines). Each
+is tried whatever the others do (FM-49). It **never raises** for a device that
+does not close, nor for a list or a preset that cannot be read: those are
+findings in the result; an interrupt (`KeyboardInterrupt`) is raised. An
+offline facade returns an empty result.
+
+**D3. `GateShuttersClosed`** (frozen dataclass, same module): `closed:
+tuple[str, ...]`, the names of the devices that read closed after their close;
+`failed: tuple[tuple[str, str], ...]`, `(name, cause)` for each close that raised (`cause`: the error's one line) or whose
+readback still reads open (`cause`: `"still reads open"`); a failure to list
+the shutters is `("the stand's shutters", cause)`. `bool(result)` is true when
+either tuple holds anything. An empty result is what every stand without a
+Python shutter gets.
+
+**D4. A device is named by its roles, else by its channels, never by a label
+it does not need** (pure `gate_shutter_name(label: str, roles: Mapping[Role,
+str], channel_slots: Mapping[str, str]) -> str` in `smc/hardware/channels.py`,
+beside `python_shutter_setting`):
+
+1. the roles the label fills, in `Role` order, joined with `/`:
+   `shutter/light_source` for the Colibri;
+2. otherwise the channels whose preset's `Core,Shutter` names it, in the group's
+   preset order: `the shutter of channel BF`, `the shutter of channels BF, DIC`;
+3. otherwise `the shutter <label> (no role, no channel)`: a label read from the
+   stand, the honest last resort (unknown beats guessed); the stand's own
+   `.cfg` never comes to it, since `BF` names the TL shutter (§13.4).
+
+`channel_slots` (preset name to its `Core,Shutter` value) is read by the facade
+from `Channels`' group (`_channel_group()`, then `getAvailableConfigs` and
+`getConfigData`); a read that fails is logged at WARNING and leaves the map
+empty, so the names fall to rung 1 or 3: a name is never a reason not to close.
+
+### 14.3 *Light off* and the page's STOP
+
+**D5. *Light off* closes the gate's shutters too** (`drive.switch_light(m,
+False)`, so `smc light off`, the plate page's and the operator's tool's
+*Light off*): after `light.set_on(False)` (unchanged, and still first), it
+calls `close_gate_shutters(besides=Role.light_source)`. Its text gains, before
+the dry run's suffix:
+- `; closed too: <name>, <name>` when anything closed;
+- `; <name> did not close (<cause>): the light may still be on`, once per
+  failure, and the result's `reached` is then `False`.
+
+With no gate shutter besides the light source, the text is exactly today's
+(`light off`, `light off (dry run: switching off is sent all the same)`): the
+Ti2-E and the demo stands are unchanged. On the Zeiss, the Colibri is the light
+source and the TL shutter is besides it: `light off; closed too: the shutter of
+channel BF`. A light source whose off raises (a `State` device) raises as today
+and closes nothing else: no stand with a Python shutter has one. *Light on* is
+unchanged. Because the set is read from the stand and not from a record, `smc
+light off` in a new process closes a TL shutter that a killed process left
+open.
+
+**D6. The page's STOP closes every gate shutter** (`StandSession.stop()`, the
+one STOP of the plate page and of the operator's tool): inside the same
+`reading()` block, **after** `microscope.stop()` and whatever it raised
+(success, `StopRefusedError`, `HardwareError`), it calls
+`microscope.close_gate_shutters()` with no `besides`: the Colibri is one of
+them, so STOP on the Zeiss also switches every LED off. The motion comes first
+(an LED's off takes 0.21 s, the TL shutter's 0.15 s; a stage that runs on is
+the bigger harm). When the result is not empty, the note gains sentences:
+`Closed: <name>, <name>.` when anything closed, then `<name> did not close
+(<cause>): the light may still be on.` per failure. They are joined to the note
+by `. `, or by a single space when the note already ends with `.`:
+`stopped: the stand is halted (Resume clears the halt). Closed: the shutter of
+channel BF.` With the stand closed nothing is called. STOP still never raises
+(FM-117). A STOP that lands while a gated snap waits for its
+exposure closes the shutter under it (§14.1 fact 3); the gate's own close in its
+`finally` then runs again, harmlessly.
+
+**D7. What does not change.** `Microscope.stop()` (M1 §13) sends nothing to a
+light; the gate (§13.2) and its exit darkeners (§8.3) are as they are, and the
+process's exit already closes both devices (§14.1 fact 2), which a test now
+proves on the channel copy after a snap that left one open.
+`Shutter.set_open(False)` closes the `shutter` role's device only: it is the
+capability of one role.
+
+**D8. The gate's advice changes with it.** `_STILL_LIT_ADVICE` (`mm.py`), which
+says that `smc light off` reaches the light-source role only, becomes: *Look at
+the stand: `smc light off` or the page's Light off closes every shutter a snap
+may open and says which did not close; close one that did not from the stand's
+own software. This process's exit handler, where the stand has one, tries to
+darken it once more.*
+
+### 14.4 Tests, and what is not verified
+
+- `FakeCore` (with `python_devices` and `Shutter`-typed devices): the set of
+  D1 (and none without `isPyDevice`), `besides`, every close sent before a
+  failure is reported, a readback that stays open, halted and dry run, the
+  names of D4 on each rung, *Light off*'s text unchanged with no gate shutter.
+- The channel copy of `demo-zeiss` (`tests/channel_stand.py`), with `BF` and
+  with `GFP`, after a snap whose close failed: *Light off* (drive and the
+  page), the page's STOP and the MTB session's exit handler each leave the
+  device closed, and the texts name it as D5 and D6 say, with no label in them;
+  a STOP during a gated exposure held in `snapImage` closes the TL shutter.
+- **Not verified, for the next visit** (the owner at the stand): Live on `BF`
+  from the bench, then *Light off*, the TL shutter read closed (the lamp off on
+  the plate); the same with STOP.
