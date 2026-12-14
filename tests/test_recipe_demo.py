@@ -445,6 +445,19 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_four_answers(
     order = [e.step for e in _events(page) if e.kind == "started" and e.action is None]
     assert order.index("focus-scan") == order.index("scan-objective") + 1
     assert order.index("calibrate-scan") == order.index("focus-scan") + 1
+    # The step drives to the first well clicked before it asks: the operator focuses there, not
+    # over the map's last field (FM-207, FM-287).
+    in_the_step = [
+        (e.kind, e.action)
+        for e in _events(page)
+        if e.step == "focus-scan" and e.action is not None
+    ]
+    assert in_the_step[:3] == [
+        ("started", "goto-well"),
+        ("ended", "goto-well"),
+        ("asked", "ask focus-scan"),
+    ], in_the_step
+    assert len(_ended_text(page, "focus-scan", "goto-well")) == 1
     assert summary.total_minutes is not None
     assert all(step.minutes >= step.operator_minutes >= 0 for step in summary.steps)
     # The registration's wells are smc's (m5 §28.2 D3, m3 §33): no reference was given, and

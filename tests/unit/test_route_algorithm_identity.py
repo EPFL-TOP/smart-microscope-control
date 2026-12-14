@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from importlib.metadata import EntryPoint
+from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +23,7 @@ from smc.hardware.profile import Profile
 from smc.plugins import run_plugin
 from smc.plugins.route.plugin import RouteParams, RoutePlugin
 from smc.plugins.slots import AlgorithmUse, RouteResult
+from smc.recipes.plate_to_nis import SELECTOR
 from smc.run import RunDocument, StageStatus
 from smc.selection import registry
 from smc.selection.api import Choice, SelectionInput, SelectorParams
@@ -150,12 +151,16 @@ def test_every_registered_algorithms_default_params_are_recorded(
     # whole route, in words that name the selector, on the stand. The algorithms installed are
     # the ones that meet the rule, so this reads the real registry (the collaborator's
     # selectors included, in CI on their own PR) and not the stand-ins `registered` puts in.
-    monkeypatch.undo()
+    # Only that stand-in is put back: `monkeypatch.undo()` would also undo the suite's own
+    # isolation of the test (the model server, the stand's data folder).
+    monkeypatch.setattr(registry, "entry_points", entry_points)
     named = [("selector", name) for name in registry.selector_names()] + [
         ("orderer", name) for name in registry.orderer_names()
     ]
-    # An empty registry would pass the loop below for nothing: smc is not installed.
+    # An empty or stale registry would pass the loop below for nothing: smc is not installed,
+    # or an editable install that lacks the selector the recipe runs.
     assert {kind for kind, _ in named} == {"selector", "orderer"}
+    assert ("selector", SELECTOR) in named
     problems: list[str] = []
     skipped: list[str] = []
     for kind, name in named:

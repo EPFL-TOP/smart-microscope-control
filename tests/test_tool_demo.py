@@ -1,15 +1,17 @@
 """The operator's tool walked from the closed stand to the NIS list on the demo-sample stand (m5 §30, #782).
 
 ``tests/test_recipe_demo.py`` is the recipe's walk with the controller's own calls; this is the
-same recipe with the tool's page in front of it: the operator's three presses of the one button,
-the wells tapped on the map, the lock pressed on the focus screen, and what each screen draws
+same recipe with the tool's page in front of it: the operator's four presses of the one button
+(the plate, the focus map, the focus at the scan objective, the choice of the fields), the wells
+tapped on the map, the lock pressed on the focus screen, and what each screen draws
 between them. What it asserts that no unit test can is that the screen does not flicker while the
 worker runs (the worker's activity is named for each action, not for the recipe: ``going`` is
 inferred from the timeline, ``smc.ui.tool``), and that the list for NIS is offered as a link at the
 end. The stand is ``demo-sample`` with the demo stage's ``Velocity`` raised, as the recipe's walk
 has it; the kept calibrations are measured first (a measurement that succeeds is kept, m3 §30.5).
-After the map, version 7 reads the objects and chooses the fields with the collaborator's
-algorithms (m5 §30.12): stand-ins run under their names here (``recipe_stand_ins``), and
+After the map and the focus at the scan objective (version 9, m5 §30.14), the recipe reads the
+objects and chooses the fields with the collaborator's algorithms (m5 §30.12): stand-ins run
+under their names here (``recipe_stand_ins``), and
 ``tests/test_recipe_ten_x_end_demo.py`` runs the algorithms themselves.
 """
 

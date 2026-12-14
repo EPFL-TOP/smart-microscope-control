@@ -76,20 +76,23 @@ def _seeded(
     cells: tuple[tuple[str, int], ...] = (("A1", 2), ("B2", 3)),
     unlocked: tuple[str, ...] = (),
     partly_unlocked: tuple[str, ...] = (),
+    unlocked_count: int = 3,
     autofocus_not_on: dict[str, str] | None = None,
     stops: tuple[str, ...] = ("A1",),
     export: NisExportResult | None = None,
 ) -> RunDocument:
     """The four records a version 7 run leaves after its map, ``cells`` per well, and a route.
 
-    ``partly_unlocked``: three of the well's four frames unlocked, its last one locked.
+    ``partly_unlocked``: the first ``unlocked_count`` frames of the well unlocked, the rest locked.
     ``autofocus_not_on``: a well and the state (``off`` or ``none``) of all its frames.
     """
     tmp_path.mkdir(parents=True, exist_ok=True)
     placed = [cell_at(well, 10.0 * k, 0.0) for well, n in cells for k in range(n)]
     focus_of = {(well, index): "unlocked" for well in unlocked for index in range(4)}
     focus_of |= {
-        (well, index): "unlocked" for well in partly_unlocked for index in range(3)
+        (well, index): "unlocked"
+        for well in partly_unlocked
+        for index in range(unlocked_count)
     }
     for well, state in (autofocus_not_on or {}).items():
         focus_of |= {(well, index): state for index in range(4)}
@@ -437,6 +440,27 @@ def test_a_well_partly_unlocked_names_the_share(tmp_path: Path) -> None:
         NO_FIELD.format(well="B2", n=3, map=TEN, selector=SELECTOR, scan=FORTY)
         + "; "
         + UNLOCKED_SHARE.format(k=3, n=n, map=TEN)
+    )
+
+
+@pytest.mark.parametrize("which", ["one", "all but one"])
+def test_the_share_names_one_frame_and_all_but_one(tmp_path: Path, which: str) -> None:
+    # One lost lock among many is the likeliest real case (FM-154): the share is named from the
+    # first unlocked frame to the one before the last, not only for a few.
+    probe = _seeded(tmp_path / "probe", wells=("A1", "A2"))
+    n = _frames_of(probe, "A2")
+    k = 1 if which == "one" else n - 1
+    document = _seeded(
+        tmp_path / "seeded",
+        wells=("A1", "A2"),
+        partly_unlocked=("A2",),
+        unlocked_count=k,
+    )
+    (note,) = wells_left_out(document, **NAMES)
+    assert note == (
+        NO_OBJECT.format(well="A2", map=TEN)
+        + "; "
+        + UNLOCKED_SHARE.format(k=k, n=n, map=TEN)
     )
 
 
