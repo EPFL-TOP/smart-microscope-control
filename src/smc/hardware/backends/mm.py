@@ -184,13 +184,16 @@ logger = logging.getLogger("smc.hardware.backends.mm")
 _DEVICE_HINT = "check the device: power, cable, another program holding it"
 
 #: What the operator does when the gate could not close the shutter it opened
-#: (m4 §13.2 D3). ``smc light off`` is named for what it reaches: the
-#: light-source role, which is the Colibri and not the TL shutter the slot may
-#: hold, so it is no answer for a lit transmitted lamp.
+#: (m4 §13.2 D3, §14.3 D8). ``smc light off`` and the page's *Light off* close
+#: every shutter a snap may open, the TL shutter the slot may hold included, and
+#: say which did not close; one that still does not is closed from the stand's
+#: own software. Before #1013 this said that ``smc light off`` reached the
+#: light-source role only, which sent the operator past the device that was lit.
 _STILL_LIT_ADVICE = (
-    "Look at the stand: if it is lit, close the shutter from the stand's own "
-    "software (`smc light off` reaches the light-source role only); this "
-    "process's exit handler, where the stand has one, tries to darken it once more"
+    "Look at the stand: `smc light off` or the page's Light off closes every "
+    "shutter a snap may open and says which did not close; close one that did "
+    "not from the stand's own software. This process's exit handler, where the "
+    "stand has one, tries to darken it once more"
 )
 
 #: The Ti2-E nosepiece's answer with an objective not seated (session 3, #406).

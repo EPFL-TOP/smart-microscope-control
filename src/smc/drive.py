@@ -40,7 +40,11 @@ from smc.hardware.errors import (
     MotionStoppedError,
     TurnZNotRestoredError,
 )
-from smc.hardware.microscope import autofocus_known, describe_autofocus
+from smc.hardware.microscope import (
+    CAPABILITY_ROLES,
+    autofocus_known,
+    describe_autofocus,
+)
 from smc.hardware.safety import SEGMENT_END_TOLERANCE_UM
 
 if TYPE_CHECKING:
@@ -941,6 +945,12 @@ def switch_light(microscope: Microscope, on: bool) -> DriveResult:
 
     Off is never refused and is sent in dry run; on, in dry run, is not sent.
 
+    Off also closes every shutter a snap may open besides the light source (m4
+    §14.3 D5): the Zeiss gate lights the TL shutter, which the ``light_source``
+    role does not name, and *Light off* left it open. The text then says
+    ``closed too: <names>``, and a shutter that did not close is said and makes
+    ``reached`` false. A stand with no such shutter gets the text it always had.
+
     Raises:
         CapabilityMissingError: The stand has no light source.
         HardwareError: The light source has no on/off that smc knows (a
@@ -955,6 +965,17 @@ def switch_light(microscope: Microscope, on: bool) -> DriveResult:
     asked = "on" if on else "off"
     reached = now == asked
     text = f"light {now}" if reached else f"light {now}, although {asked} was sent"
+    if not on:
+        # After the light source's own off, which stays first (D5). The role is the
+        # one the LightSource capability is built on, from the facade's own table:
+        # this module imports nothing of `smc.hardware.roles`.
+        (light_role,) = CAPABILITY_ROLES[LightSource]
+        gate = microscope.close_gate_shutters(besides=light_role)
+        if gate.closed:
+            text += f"; closed too: {', '.join(gate.closed)}"
+        for name, cause in gate.failed:
+            text += f"; {name} did not close ({cause}): the light may still be on"
+            reached = False
     if microscope.dry_run:
         return DriveResult(text + _OFF_IN_DRY_RUN, reached=reached)
     return DriveResult(text, reached=reached)

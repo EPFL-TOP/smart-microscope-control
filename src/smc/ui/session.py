@@ -945,6 +945,34 @@ def _one_line(error: BaseException) -> str:
         return ""
 
 
+def _with_gate_shutters_closed(note: str, microscope: Microscope) -> str:
+    """``note``, then what STOP did to the shutters a snap may open (m4 §14.3 D6); never raises (FM-117).
+
+    The sentences are ``Closed: <names>.`` and, per shutter that did not close,
+    ``<name> did not close (<cause>): the light may still be on.``, joined to the
+    note by ``. `` or, when it already ends with a full stop, by a space. With no
+    such shutter the note is returned as it came. The close is the facade's own
+    (``close_gate_shutters``: a safe call per device, no microscope lock, FM-70)
+    and an unexpected failure of it becomes a clause of the note, kept as text
+    and not as an exception in a local (FM-98): STOP has already halted the stand.
+    """
+    try:
+        result = microscope.close_gate_shutters()
+        sentences = [f"Closed: {', '.join(result.closed)}."] if result.closed else []
+        sentences += [
+            f"{name} did not close ({page_words(' '.join(cause.split()))}): "
+            f"the light may still be on."
+            for name, cause in result.failed
+        ]
+    except Exception as exc:
+        sentences = [
+            f"the shutters a snap may open could not be closed: {_one_line(exc)}."
+        ]
+    if not sentences:
+        return note
+    return f"{note}{' ' if note.endswith('.') else '. '}{' '.join(sentences)}"
+
+
 def _chain_outcome(
     tools: tuple[str, ...],
     ended: tuple[ChainEnd, ...],
@@ -4408,6 +4436,10 @@ class StandSession:
                 )
             except HardwareError as exc:
                 note = f"{prefix}the stop failed: {_one_line(exc)}"
+            if microscope is not None:
+                # After the motion, whatever the stop answered (m4 §14.3 D6): the
+                # Zeiss gate lights a device no stop and no role reaches.
+                note = _with_gate_shutters_closed(note, microscope)
         # Kept before it is logged: the stop is sent, and a handler that blocks (a
         # Windows console in QuickEdit) must not keep the page from its note (FM-148).
         self._stop_note = note

@@ -30,6 +30,7 @@ import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from smc.hardware.errors import HardwareError
+from smc.hardware.roles import Role
 
 __all__ = [
     "ALLOWED_CORE_SETTINGS",
@@ -40,6 +41,7 @@ __all__ = [
     "check_value",
     "choose_group",
     "forbidden_settings",
+    "gate_shutter_name",
     "named_for_channels",
     "python_shutter_setting",
     "replace_preset",
@@ -173,6 +175,29 @@ def python_shutter_setting(
         if device == _CORE and prop == "Shutter" and value and is_python(value):
             return value
     return None
+
+
+def gate_shutter_name(
+    label: str, roles: Mapping[Role, str], channel_slots: Mapping[str, str]
+) -> str:
+    """How an outcome names a shutter the gate may open: by what it does, never by its label (m4 §14.2 D4).
+
+    A label is the stand's own, and the operator reads the page, not the
+    ``.cfg``: the roles the device fills (``shutter/light_source`` for the
+    Colibri, in ``Role`` order), else the channels whose preset puts it in
+    the shutter slot (``the shutter of channel BF``, in the group's preset
+    order), else, as the honest last resort, the label with the fact that it
+    has neither (unknown beats guessed). ``channel_slots`` maps each preset to
+    the ``Core,Shutter`` value it sets; a preset that sets none is not in it.
+    """
+    filled = [role.value for role in Role if roles.get(role) == label]
+    if filled:
+        return "/".join(filled)
+    channels = [name for name, shutter in channel_slots.items() if shutter == label]
+    if channels:
+        plural = "s" if len(channels) > 1 else ""
+        return f"the shutter of channel{plural} {', '.join(channels)}"
+    return f"the shutter {label} (no role, no channel)"
 
 
 def check_value(device: str, prop: str, value: str) -> None:
