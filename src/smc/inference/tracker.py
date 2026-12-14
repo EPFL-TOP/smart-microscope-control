@@ -176,7 +176,8 @@ def _built(ep: EntryPoint) -> tuple[Tracker | None, str]:
         phase = "inspected"
         if not isinstance(instance, Tracker):
             return None, "is not a Tracker: it needs name, identity and start"
-        if not isinstance(instance.name, str) or not isinstance(instance.identity, str):
+        texts = (getattr(instance, "name", None), getattr(instance, "identity", None))
+        if not all(isinstance(text, str) for text in texts):
             return None, "has a name or an identity that is not a string"
     except Exception as exc:
         reason = f"could not be {phase}: {_text_of(exc)}"
