@@ -920,16 +920,39 @@ def test_the_still_waiting_sentence_says_the_shutters_when_they_cannot_be_named(
     assert core.getShutterOpen("TLShutter") is False
 
 
-class _RecordingEvent(threading.Event):
-    """An ``Event`` that keeps the timeout of every ``wait``."""
+class _SimulatedClock:
+    """``session_module``'s ``time``, whose ``monotonic`` moves only by the waits a ``_RecordingEvent`` records.
+
+    The count of a wait's slices then does not depend on how long a slice lasts on
+    the runner: a loaded macOS runner made two ``wait(0.1)`` outlast a budget of
+    0.35 s, and the count read 2 where it reads 4 (#1021). Every other name is the
+    real ``time``'s.
+    """
 
     def __init__(self) -> None:
+        self.now_s = 0.0
+
+    def monotonic(self) -> float:
+        return self.now_s
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(time, name)
+
+
+class _RecordingEvent(threading.Event):
+    """An ``Event`` that keeps the timeout of every ``wait`` and moves ``clock`` by it."""
+
+    def __init__(self, clock: _SimulatedClock | None = None) -> None:
         super().__init__()
         self.timeouts: list[float | None] = []
+        self._clock = clock
 
     def wait(self, timeout: float | None = None) -> bool:
         self.timeouts.append(timeout)
-        return super().wait(timeout)
+        ended = super().wait(timeout)
+        if self._clock is not None and timeout is not None:
+            self._clock.now_s += timeout
+        return ended
 
 
 def test_the_wait_for_the_closes_is_made_of_short_slices_so_that_ctrl_c_is_heard_on_windows(
@@ -941,8 +964,10 @@ def test_the_wait_for_the_closes_is_made_of_short_slices_so_that_ctrl_c_is_heard
     release = threading.Event()
     core.holds["TLShutter"] = release
     monkeypatch.setattr(session_module, "_GATE_CLOSE_WAIT_S", 0.35)
+    clock = _SimulatedClock()
+    monkeypatch.setattr(session_module, "time", clock)
     closing = session_module._GateShuttersClosing(microscope)
-    recorded = _RecordingEvent()
+    recorded = _RecordingEvent(clock)
     closing._ended = recorded
     closing.start()
     try:
@@ -951,11 +976,15 @@ def test_the_wait_for_the_closes_is_made_of_short_slices_so_that_ctrl_c_is_heard
         release.set()
     _join_the_closer()
 
-    assert len(recorded.timeouts) >= 3
+    # Slices of 0.1 s that together make the whole budget: not one wait of 0.35 s,
+    # and not a wait that gives up after its first slice.
+    slice_s = session_module._WAIT_SLICE_S
+    assert slice_s <= 0.1
+    assert recorded.timeouts[:-1] == [slice_s] * (len(recorded.timeouts) - 1)
     assert all(
-        timeout is not None and timeout <= session_module._WAIT_SLICE_S
-        for timeout in recorded.timeouts
+        timeout is not None and 0 < timeout <= slice_s for timeout in recorded.timeouts
     )
+    assert sum(t for t in recorded.timeouts if t is not None) == pytest.approx(0.35)
 
 
 def test_an_interrupt_inside_the_closes_is_said_in_the_note_and_not_waited_for(
