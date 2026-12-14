@@ -103,11 +103,12 @@ def test_nis_export_reads_the_prototype_record_unchanged(
     assert [p.name for p in points] == [
         f"xy{place:03d}_{s.name}" for place, s in enumerate(chosen, start=1)
     ]
-    # Each stop is its own frame's readback, Z and autofocus offset, exported as they are.
+    # Each stop is its own frame's readback of the autofocus offset, exported as it is. A
+    # `pfs-offset` list leaves Z out (#973): the flag NIS-Elements wrote with PFS on.
     frames = {(f.x_um, f.y_um): f for f in seed.scan.frames}
     for point in points:
         frame = frames[(point.x_um, point.y_um)]
-        assert (point.z_um, point.pfs_offset) == (frame.z_um, frame.pfs_offset)
+        assert (point.z_um, point.pfs_offset) == (None, frame.pfs_offset)
 
 
 def test_an_older_route_record_stays_in_the_copy_and_the_export_is_the_prototypes(
@@ -216,7 +217,8 @@ def test_nis_export_says_and_writes_a_derived_offset(
     frames = {(f.x_um, f.y_um): k for k, f in enumerate(seed.scan.frames)}
     for point in points:
         k = frames[(point.x_um, point.y_um)]
-        assert (point.z_um, point.pfs_offset) == (1000.0 + 10.0 * k, _DERIVED[k])
+        # The offset of the cells' plane, and no Z: a `pfs-offset` list leaves it out (#973).
+        assert (point.z_um, point.pfs_offset) == (None, _DERIVED[k])
     # The export says that four of its offsets were derived and never read locked.
     assert any(
         line.startswith("4 of 6 positions have a dPFSOffset that route derived")

@@ -651,6 +651,8 @@ Nothing in this page was run on a microscope.
   first stop and look at one derived stop (it engages PFS at the offset: the image
   should be the cells' plane, as the scan's frame was); the factor at the offsets the
   stops use (change the offset by a known distance under lock near theirs and read Z:
-  the 4.4 % above, and the offsets beyond 6973); that NIS-Elements accepts both flags
-  set and takes `dPFSOffset` the way `PFSOffset` is written; and whether a derived plane
+  the 4.4 % above, and the offsets beyond 6973); that NIS-Elements, given the PFS-only
+  list `nis-export` writes (`bPFSEnabled` true, `bIncludeZ` false, the pair it wrote
+  itself with PFS on, #973), drives each position to its offset and takes `dPFSOffset`
+  the way `PFSOffset` is written; and whether a derived plane
   lands within the cells' depth of field of the scan's frame, per well and per plate.

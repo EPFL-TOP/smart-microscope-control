@@ -23,6 +23,13 @@ with it:
   ``dPFSOffset`` is 9370 in every point while ``bPFSEnabled`` is false, which is why.
 * ``bChecked`` is always true and ``baUserData`` always empty; the sample has nothing
   else, and a list that has is refused by ``decode`` rather than half read.
+* **A second file, exported with PFS on** (two positions in two wells, 2026-12-11, kept as
+  ``tests/data/nis/nis-elements-6.20-multipoints-2wells-2positions.xml``, m3 §14, #973),
+  has the same structure and nothing that marks a well or a group: a list of several wells
+  is this flat list. Its flags are the sample's reversed, ``bIncludeZ`` false and
+  ``bPFSEnabled`` true, and its ``dZPosition`` still holds each position's Z under the false
+  flag, which ``encode`` writes as 0. Both flags true, which an earlier ``pfs-offset`` list
+  carried, is in neither file.
 
 ``encode`` refuses what the file cannot carry instead of writing something NIS may read
 differently: more than 100 000 points (the numbering has five digits), a value that is not
