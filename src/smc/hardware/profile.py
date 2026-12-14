@@ -46,6 +46,7 @@ __all__ = [
     "FAKE_MTB_FOCUS_RANGE_UM",
     "MAX_HOLDER_CENTRE_UM",
     "MAX_SAMPLE_CELLS",
+    "MAX_WELL_PLANE_UM",
     "MAX_XY_OFFSET_UM",
     "MAX_Z_OFFSET_UM",
     "ROLES_WITH_A_STOP",
@@ -134,6 +135,10 @@ _MIN_CELL_RADIUS_UM = 1e-6
 #: guards, not measurements (m2 §13.3).
 MAX_XY_OFFSET_UM = 1000.0
 MAX_Z_OFFSET_UM = 500.0
+#: How far a ``[sample] well_plane_um`` may put a well's cells from Z 0, in µm (m5 §30.13
+#: D66): two wells of one plate differed by up to 31 µm at the Ti2-E, and a value past this is
+#: a unit mistake, not a plate. Chosen, not measured.
+MAX_WELL_PLANE_UM = 200.0
 #: How far outside its band a turn's Z step may lie before it is checked
 #: (m2 §16 D7). Chosen: the band is the spread of steps read on turns that were
 #: not missed (0.3 µm for the 10x to the 40x), and the end read's own tolerance
@@ -1389,6 +1394,13 @@ class SampleSection(_Section):
     #: empty: none. Loaded before the roles are resolved, so it fills the
     #: condenser role.
     condenser: tuple[str, ...] = ()
+    #: Well -> the Z of its cells, µm (m5 §30.13 D66): the camera renders a well's cells
+    #: sharp at that Z, as two wells of one plate lie at different planes under one autofocus
+    #: offset. A well not named is at 0. Empty: one flat plane at z = 0, as before.
+    well_plane_um: dict[str, float] = Field(default_factory=dict)
+    #: The demo's autofocus follows its offset as PFS follows the plate's bottom (m5 §30.13
+    #: D67): locked, Z is ``offset / [autofocus] offset_per_um[<objective>]``. Needs a factor.
+    lock_follows_offset: bool = False
 
     @field_validator(
         "a1_center_xy_um",
@@ -1593,6 +1605,56 @@ class SampleSection(_Section):
                 )
             seen.add(label)
         return value
+
+    @field_validator("well_plane_um", mode="before")
+    @classmethod
+    def _planes_are_numbers(cls, value: Any) -> Any:
+        # Anything that is not a table is left to pydantic, which names the type. pydantic
+        # reads `true` as 1.0 µm, a plausible plane (FM-104), and a text as a number.
+        if not isinstance(value, dict):
+            return value
+        for well, plane in value.items():
+            what = f"well_plane_um[{well!r}]"
+            _no_boolean(what, plane)
+            if not isinstance(plane, (int, float)):
+                raise ValueError(
+                    f"{what} must be a number of µm, the Z of the well's cells; got "
+                    f"{plane!r}"
+                )
+        return value
+
+    @field_validator("well_plane_um")
+    @classmethod
+    def _planes_are_wells_of_the_plate(
+        cls, value: dict[str, float], info: ValidationInfo
+    ) -> dict[str, float]:
+        # The keys as a person types them (`b3`, `B03`), each a well of the sample's plate:
+        # a well the plate lacks would never be rendered, and the key would read as applied.
+        # A plate that failed is absent, and then its own error stands alone.
+        from smc.plugins.slots import normalise_well
+
+        plate = info.data.get("plate")
+        names: set[str] = set()
+        if plate is not None:
+            plan = useq.WellPlatePlan(plate=plate, a1_center_xy=(0.0, 0.0))
+            names = {str(name) for row in plan.all_well_names for name in row}
+        planes: dict[str, float] = {}
+        for well, plane in value.items():
+            name = normalise_well(well)
+            if plate is not None and name not in names:
+                raise ValueError(
+                    f"well_plane_um names {well!r}, which is not a well of the {plate} "
+                    "plate: name wells such as B3"
+                )
+            if name in planes:
+                raise ValueError(f"well_plane_um names {name} twice")
+            if not (math.isfinite(plane) and abs(plane) <= MAX_WELL_PLANE_UM):
+                raise ValueError(
+                    f"well_plane_um[{well!r}] must be a finite number of µm within "
+                    f"±{MAX_WELL_PLANE_UM:g}, got {plane}"
+                )
+            planes[name] = float(plane)
+        return planes
 
 
 class FakeMtbSection(_Section):
@@ -2125,6 +2187,28 @@ class Profile(_Section):
                 "demo configuration; it cannot go with micromanager.config "
                 f'{micromanager.config!r}: set config = "" or remove [sample], or '
                 "add [fake_mtb]"
+            )
+        return value
+
+    @field_validator("sample")
+    @classmethod
+    def _lock_follows_a_factor(
+        cls, value: SampleSection | None, info: ValidationInfo
+    ) -> SampleSection | None:
+        # The demo's lock puts Z at the offset over the objective's factor (m5 §30.13 D67):
+        # with no factor at all it would follow nothing, and the key would read as applied.
+        # An `autofocus` that failed is absent, and then its own error stands alone.
+        autofocus = info.data.get("autofocus")
+        if (
+            value is not None
+            and value.lock_follows_offset
+            and autofocus is not None
+            and not autofocus.offset_per_um
+        ):
+            raise ValueError(
+                "[sample] lock_follows_offset needs [autofocus] offset_per_um: the lock "
+                "puts Z at the offset divided by the objective's factor; give a factor "
+                "for each objective, or set lock_follows_offset = false"
             )
         return value
 

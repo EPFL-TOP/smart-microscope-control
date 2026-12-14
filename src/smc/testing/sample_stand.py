@@ -16,6 +16,12 @@ What it is not: the frames are rendered where the stage is, not imaged. The
 sample is one flat plane at z = 0 (Z only blurs), there is no optics, and its
 texture aliases above ``TEXTURE_TILE_UM`` per pixel. ``sample_lines`` says so to
 the operator, and the run document records the profile's name on every stage.
+
+Two keys of ``[sample]`` make it less flat, both off as shipped (m5 §30.13 D66, D67):
+``well_plane_um`` puts a well's cells at a Z of their own, and ``lock_follows_offset``
+makes the demo's autofocus hold Z at its offset's plane, as PFS holds the plate's bottom
+(``SampleLock``). Together they are the stand on which a tool that finds each well's
+plane can be seen working.
 """
 
 from __future__ import annotations
@@ -31,12 +37,22 @@ import numpy as np
 import numpy.typing as npt
 import useq
 
-from smc.hardware.capabilities import Camera, ObjectiveTurret, XYStage, ZStage
+from smc.hardware.backends.mm import ZInterlock
+from smc.hardware.capabilities import (
+    Autofocus,
+    Camera,
+    FocusReference,
+    FocusStabilized,
+    FocusStep,
+    ObjectiveTurret,
+    XYStage,
+    ZStage,
+)
 from smc.hardware.errors import HardwareError, ProfileError
 from smc.hardware.profile import SampleSection
 from smc.hardware.roles import Role
 from smc.plugins.plate_registration.algorithm import suggested_refs
-from smc.plugins.slots import WellRef, well_geometry
+from smc.plugins.slots import WellRef, normalise_well, well_geometry
 from smc.testing.synthetic import TEXTURE_TILE_UM, Blob, PlateSample
 
 if TYPE_CHECKING:
@@ -46,6 +62,7 @@ __all__ = [
     "CELL_INTENSITY",
     "CELL_REACH",
     "DOUBLET_OFFSET",
+    "SampleLock",
     "StandSampleCamera",
     "centred_a1_um",
     "install_sample",
@@ -203,23 +220,41 @@ def sample_lines(section: SampleSection) -> tuple[str, ...]:
     Windows prints them (FM-20).
     """
     x_um, y_um = _a1_of(section)
+    # m1 §9's one flat plane holds for a profile that names no well's plane (m5 §30.13 D66).
+    planes = (
+        "one flat plane at z = 0"
+        if not section.well_plane_um
+        else "each well's cells at the Z of well_plane_um, every other well at z = 0"
+    )
     lines = (
         f"Sample: a synthetic {section.plate} plate, A1 at ({x_um:.1f}, {y_um:.1f}) µm, "
         f"turned {section.rotation_deg:g}°; {section.cells_per_well} cells per well on "
         f"average, {section.doublet_fraction * 100:g} % of them doublets "
         f"(seed {section.seed})",
-        "  frames are rendered where the stage is, not imaged: one flat plane at "
-        "z = 0 (Z only blurs), no optics",
+        f"  frames are rendered where the stage is, not imaged: {planes} (Z only "
+        "blurs), no optics",
         f"  pixel sizes up to {TEXTURE_TILE_UM:g} µm (the texture aliases above); the "
         "cells are bright round spots: run cells with detector=blobs",
     )
-    if not section.objective_shift_um:
-        return lines
-    shifts = ", ".join(
-        f"'{label}' ({sx:+.2f}, {sy:+.2f}) µm"
-        for label, (sx, sy) in section.objective_shift_um.items()
-    )
-    return (*lines, f"  the objectives are offset: {shifts}")
+    extra: list[str] = []
+    if section.objective_shift_um:
+        shifts = ", ".join(
+            f"'{label}' ({sx:+.2f}, {sy:+.2f}) µm"
+            for label, (sx, sy) in section.objective_shift_um.items()
+        )
+        extra.append(f"  the objectives are offset: {shifts}")
+    if section.well_plane_um:
+        named = ", ".join(
+            f"{well} {plane:+.1f} µm" for well, plane in section.well_plane_um.items()
+        )
+        extra.append(f"  the wells' planes: {named}")
+    if section.lock_follows_offset:
+        extra.append(
+            "  the autofocus's lock holds Z at its offset divided by the objective's "
+            "[autofocus] offset_per_um, as PFS holds the plate's bottom (a simulation, "
+            "not PFS's search)"
+        )
+    return (*lines, *extra)
 
 
 class StandSampleCamera:
@@ -256,6 +291,9 @@ class StandSampleCamera:
             the shift, so a feature is centred at its position plus the shift
             (the offsets of m2 §13.2). A label with no entry has none. Empty
             or ``None``: the turret is never read and nothing is shifted.
+        well_plane_um: Well -> the Z of its cells (m5 §30.13 D66): a frame whose
+            centre lies in that well is rendered at the stage's Z minus it, so the
+            cells are sharp at that Z. A well with no entry, and the plastic, are at 0.
     """
 
     def __init__(
@@ -267,6 +305,7 @@ class StandSampleCamera:
         camera_rotation_deg: float = 0.0,
         mirrored: bool = False,
         objective_shift_um: Mapping[str, tuple[float, float]] | None = None,
+        well_plane_um: Mapping[str, float] | None = None,
     ) -> None:
         self._microscope = weakref.ref(microscope)
         self._sample = sample
@@ -275,6 +314,11 @@ class StandSampleCamera:
         self._mirrored = mirrored
         # A copy: a profile's table is not edited through the camera.
         self._shift_um = dict(objective_shift_um) if objective_shift_um else {}
+        # Normalised as the profile normalises them; a camera built by hand may name `b3`.
+        self._planes_um = {
+            normalise_well(well): float(plane)
+            for well, plane in (well_plane_um or {}).items()
+        }
         self._render_lock = threading.Lock()
         self._warned_about_the_texture = False
 
@@ -325,6 +369,11 @@ class StandSampleCamera:
         self._warn_if_the_texture_aliases(pixel_size_um)
         with self._render_lock:
             try:
+                if self._planes_um:
+                    # The well the frame's centre lies in, as the plate under this
+                    # objective puts it; the plastic and a well not named are at 0.
+                    well = self._sample.well_at(at_x_um, at_y_um)
+                    z_um -= self._planes_um.get(well or "", 0.0)
                 return self._sample.render(
                     at_x_um,
                     at_y_um,
@@ -425,16 +474,189 @@ def require_demo_camera(microscope: Microscope, table: str) -> str:
     return label
 
 
+class SampleLock:
+    """The demo's autofocus, made to hold Z at the plane its offset names (m5 §30.13 D67).
+
+    The demo's ``DAutoFocus`` locks at once and leaves Z where it is, so under one lock
+    every well is imaged at one Z: nothing on the demo shows what PFS does at the Ti2-E,
+    where a lock drives Z to the plane its offset names over the plate's bottom (FM-118).
+    This wrapper delegates every call to the stand's own autofocus, so that the layer's
+    guards, the ``_seen`` gate and the halt run as they do, and after each call that ends
+    locked (``engage()`` true, the interlock's ``relock``, a locked ``focus_by_um``, an
+    offset set while locked) it sets the focus drive to ``offset / offset_per_um[<objective>]``
+    through the core: every well's bottom at Z 0, as PFS follows the bottom. A locked
+    ``focus_by_um`` returns the Z read after that.
+
+    It is a ``ZInterlock`` too, so that the facade's Z moves still suspend it and engage it
+    again (``Microscope._interlock``), and the drive is reached through the core, never
+    through ``ZStage.move_to_um``: under the lock the interlock would suspend and relock,
+    which would enter this lock again. No factor for the objective in place: Z is left
+    where it is, with a WARNING. A dry run follows nothing.
+
+    It is the demo's simulation of the lock, not a model of PFS's search, its range or its
+    delay. An explicit class, not a ``__getattr__`` proxy: mypy and the Protocols must see
+    every method.
+    """
+
+    def __init__(
+        self,
+        microscope: Microscope,
+        inner: Autofocus,
+        offset_per_um: Mapping[str, float],
+    ) -> None:
+        if not isinstance(inner, ZInterlock):
+            raise ProfileError(
+                "[sample] lock_follows_offset wraps the stand's autofocus, and that one "
+                f"({type(inner).__name__}) is no Z interlock: remove lock_follows_offset"
+            )
+        # Weakly, as the camera: the facade holds this lock as its Autofocus (FM-92).
+        self._microscope = weakref.ref(microscope)
+        self._inner = inner
+        self._interlock: ZInterlock = inner
+        self._factors = dict(offset_per_um)
+        self._warned: set[str] = set()
+
+    def __str__(self) -> str:
+        return str(self._inner)
+
+    # --- the lock that follows ------------------------------------------------------
+
+    def _follow(self) -> float | None:
+        """Put Z at the offset's plane; the Z read after it, or ``None`` when nothing was sent.
+
+        Nothing in a dry run, with the stand gone, or with no factor for the objective in
+        place (a WARNING, once per objective: the lock then holds Z where it is, as the
+        demo's own does).
+        """
+        microscope = self._microscope()
+        if microscope is None or microscope.dry_run:
+            return None
+        turret = microscope.get(ObjectiveTurret)
+        objective = "" if turret is None else turret.current()
+        factor = self._factors.get(objective)
+        if factor is None or factor == 0.0:
+            if objective not in self._warned:
+                self._warned.add(objective)
+                log.warning(
+                    "the demo's lock follows no offset at %r: [autofocus] offset_per_um "
+                    "has no factor for it, so Z is left where it is",
+                    objective,
+                )
+            return None
+        core = microscope.core
+        label = core.getFocusDevice()
+        core.setPosition(label, self._inner.offset_native() / factor)
+        core.waitForDevice(label)
+        return float(core.getPosition(label))
+
+    def _locked(self) -> bool:
+        try:
+            return bool(self._inner.is_locked())
+        except HardwareError:
+            # A lock that cannot be read is not locked (FM-19): nothing is followed.
+            return False
+
+    # --- Autofocus ------------------------------------------------------------------
+
+    def can_engage(self) -> bool:
+        """The stand's autofocus's answer."""
+        return self._inner.can_engage()
+
+    def is_engaged(self) -> bool:
+        """The stand's autofocus's answer."""
+        return self._inner.is_engaged()
+
+    def is_locked(self) -> bool:
+        """The stand's autofocus's answer."""
+        return self._inner.is_locked()
+
+    def is_in_range(self) -> bool | None:
+        """The stand's autofocus's answer."""
+        return self._inner.is_in_range()
+
+    def engage(self, timeout_s: float | None = None) -> bool:
+        """The stand's engage; a lock then puts Z at the offset's plane."""
+        locked = self._inner.engage(timeout_s)
+        if locked:
+            self._follow()
+        return locked
+
+    def disengage(self) -> None:
+        """The stand's switch-off; Z stays where it is."""
+        self._inner.disengage()
+
+    def offset_native(self) -> float:
+        """The stand's offset."""
+        return self._inner.offset_native()
+
+    def set_offset_native(self, value: float) -> float:
+        """The stand's offset move; locked, Z follows it."""
+        moved = self._inner.set_offset_native(value)
+        if self._locked():
+            self._follow()
+        return moved
+
+    def offset_by_native(self, delta: float, *, force: bool = False) -> float:
+        """The stand's relative offset move; locked, Z follows it."""
+        moved = self._inner.offset_by_native(delta, force=force)
+        if self._locked():
+            self._follow()
+        return moved
+
+    def offset_unit(self) -> str:
+        """The stand's unit."""
+        return self._inner.offset_unit()
+
+    def offset_limits_native(self) -> tuple[float, float] | None:
+        """The stand's limits."""
+        return self._inner.offset_limits_native()
+
+    def focus_by_um(self, dz_um: float, *, force: bool = False) -> FocusStep:
+        """The stand's change of focus; through the offset, Z follows it and is the Z returned.
+
+        The stand's own ``FocusStep`` reads Z before the follow (the demo's lock moves
+        nothing): the step returned holds the Z read after it.
+        """
+        step = self._inner.focus_by_um(dz_um, force=force)
+        if step.via != "offset":
+            return step
+        followed = self._follow()
+        return FocusStep(
+            step.via, step.z_um if followed is None else followed, step.offset_native
+        )
+
+    def learn_reference(self) -> FocusReference:
+        """The stand's answer (refused on the demo's continuous autofocus)."""
+        return self._inner.learn_reference()
+
+    def stabilize_now(self, reference: FocusReference | None = None) -> FocusStabilized:
+        """The stand's answer (refused on the demo's continuous autofocus)."""
+        return self._inner.stabilize_now(reference)
+
+    # --- ZInterlock -----------------------------------------------------------------
+
+    def suspend(self, reason: str) -> bool:
+        """The stand's suspend, for a Z move under the lock."""
+        return self._interlock.suspend(reason)
+
+    def relock(self, reason: str, *, z_um: float | None) -> None:
+        """The stand's relock after a Z move; the lock then puts Z back at the offset's plane."""
+        self._interlock.relock(reason, z_um=z_um)
+        self._follow()
+
+
 def install_sample(microscope: Microscope, section: SampleSection) -> StandSampleCamera:
     """Put the sample's camera on a demo stand, in place of the demo camera's pixels.
 
     The camera it wraps must be the demo's: ``[sample]`` over a real camera
     would show synthetic frames as a working stand. The profile's ``config = ""``
-    already says so, and this checks what was loaded.
+    already says so, and this checks what was loaded. With ``lock_follows_offset``
+    the stand's autofocus is wrapped in ``SampleLock`` (m5 §30.13 D67).
 
     Raises:
         ProfileError: No device fills the camera role, or the camera is not from
-            the ``DemoCamera`` library.
+            the ``DemoCamera`` library; or ``lock_follows_offset`` on a stand with no
+            autofocus.
     """
     require_demo_camera(microscope, "[sample]")
     camera = StandSampleCamera(
@@ -444,8 +666,22 @@ def install_sample(microscope: Microscope, section: SampleSection) -> StandSampl
         camera_rotation_deg=section.camera_rotation_deg,
         mirrored=section.mirrored,
         objective_shift_um=dict(section.objective_shift_um),
+        well_plane_um=dict(section.well_plane_um),
     )
     microscope.override(Camera, camera)
+    if section.lock_follows_offset:
+        autofocus = microscope.get(Autofocus)
+        if autofocus is None:
+            raise ProfileError(
+                "[sample] lock_follows_offset wraps the stand's autofocus, and no device "
+                "fills the autofocus role: remove lock_follows_offset"
+            )
+        microscope.override(
+            Autofocus,
+            SampleLock(
+                microscope, autofocus, microscope.profile.autofocus.offset_per_um
+            ),
+        )
     log.info(
         "%s: frames are rendered from a synthetic %s plate, not imaged",
         microscope.profile.microscope.name,
