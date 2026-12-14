@@ -296,6 +296,23 @@ def _fake_stand(run_chain=lambda steps: None, **kw: object) -> SimpleNamespace:
     return SimpleNamespace(**fields)
 
 
+def _the_dark_profile_is_not_read(
+    snap: Any, monkeypatch: pytest.MonkeyPatch
+) -> list[tuple[Path, Path]]:
+    """``dark_profile`` replaced by a fake that reads nothing: the tests that serve a stand give ``/p``, which is no file.
+
+    The fake returns ``<folder>/p-dark.toml`` and records ``(profile, folder)`` for each call.
+    """
+    calls: list[tuple[Path, Path]] = []
+
+    def fake(profile: Path, folder: Path) -> Path:
+        calls.append((profile, folder))
+        return folder / "p-dark.toml"
+
+    monkeypatch.setattr(snap, "dark_profile", fake)
+    return calls
+
+
 def _drive(snap, tmp_path: Path, page: MagicMock, run_chain):
     """``drive`` on a fake page, with the chain replaced by ``run_chain``."""
     context = MagicMock()
@@ -503,7 +520,7 @@ def test_the_tools_server_is_served_without_dry_run_on_the_guarded_profile(
     assert "--dry-run" in snap.server_command("py", profile, Path("/r.json"), 1)
 
 
-def test_the_tool_states_are_the_twelve_in_the_order_of_their_servers(snap) -> None:
+def test_the_tool_states_are_the_fourteen_in_the_order_of_their_servers(snap) -> None:
     # m5 §30.8 D22 (#888): the scan states, on a server that is not in dry run, and §30.11 D49
     # (#927): the well's mosaic after the going screen, which the STOP of the going screen
     # interrupted; §30.2 D11 (#859): the five of the dry-run server, `tool-closed-short` second
@@ -511,12 +528,17 @@ def test_the_tool_states_are_the_twelve_in_the_order_of_their_servers(snap) -> N
     # after `tool-focus`; §31 D12 (#745): `tool-focus-condenser` after `tool-focus-short` and
     # before the dry run's end, which presses the screen's button; §33 D13 (#950): the two
     # folder states on the plate screen, after `tool-wells` and before `tool-focus`, which
-    # answers the plate's question and so fixes the folder.
+    # answers the plate's question and so fixes the folder; §34 D13 (#947): the two choice
+    # states after the well's mosaic, on the same server: the recipe goes on by itself after
+    # the map and stops at the choice of the fields.
     assert snap.TOOL_SCAN_STATES == (
         "tool-focus-enlarged",
         "tool-going-scan",
         "tool-well-mosaic",
+        "tool-choice",
+        "tool-choice-band",
     )
+    assert snap.TOOL_CHOICE_STATES == ("tool-choice", "tool-choice-band")
     assert snap.TOOL_DRY_STATES == (
         "tool-closed",
         "tool-closed-short",
@@ -529,9 +551,9 @@ def test_the_tool_states_are_the_twelve_in_the_order_of_their_servers(snap) -> N
         "tool-dry-end",
     )
     assert (*snap.TOOL_SCAN_STATES, *snap.TOOL_DRY_STATES) == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-12:] == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-13] == "stand-failed-620"
-    assert len(snap.STATE_NAMES) == 29
+    assert snap.STATE_NAMES[-14:] == snap.TOOL_STATES
+    assert snap.STATE_NAMES[-15] == "stand-failed-620"
+    assert len(snap.STATE_NAMES) == 31
     # The short ones put the viewport back: the condenser's state photographs the focus screen
     # at the stand's height, where the row, the line and the maps must all lie (§31 D6, D12).
     assert snap.TOOL_SHORT_STATES == (
@@ -548,6 +570,8 @@ def test_the_tool_states_are_the_twelve_in_the_order_of_their_servers(snap) -> N
     assert snap.TOOL_NEEDS == {
         "tool-going-scan": "tool-focus-enlarged",
         "tool-well-mosaic": "tool-going-scan",
+        "tool-choice": "tool-well-mosaic",
+        "tool-choice-band": "tool-choice",
         "tool-folder-refused": "tool-wells",
         "tool-folder-used": "tool-wells",
         "tool-focus": "tool-wells",
@@ -561,7 +585,7 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
     snap,
 ) -> None:
     sample = snap.plan_states("demo-sample", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in sample[-12:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in sample[-14:]] == [
         (name, True, None) for name in snap.TOOL_STATES
     ]
     # The plain demo has no sample to register the plate from, and its profile names no
@@ -570,10 +594,12 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
     # the condenser's and the two folder states (§33 D13) among them (§31 D12: "not reached"
     # with the reason, by itself).
     demo = snap.plan_states("demo", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in demo[-12:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in demo[-14:]] == [
         ("tool-focus-enlarged", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-going-scan", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-well-mosaic", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-choice", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-choice-band", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-closed", True, None),
         ("tool-closed-short", True, None),
         ("tool-wells", False, snap.NO_RECIPE_OBJECTIVES),
@@ -1004,6 +1030,9 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         "tool-going-scan",
         # The well's mosaic after the going screen's STOP, resumed (m5 §30.11 D49, #927).
         "tool-well-mosaic",
+        # The choice of the fields, at the stand's band and at another (m5 §34 D13, #947).
+        "tool-choice",
+        "tool-choice-band",
         "tool-closed",
         "tool-closed-short",
         "tool-wells",
@@ -1050,14 +1079,15 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     no_sample = [False, False, False, False]
     # The failed calibration is seeded by a step that fails on both stands and reads no result
     # of the chain: reached on both, with the chain, without it and after one that failed.
-    # The tool's three scan states register the plate through the recipe: `demo-sample` only. Its
-    # dry-run states (#859): the two closed screens need no recipe, so both stands reach them; the
-    # seven that go on from Connect (the condenser's among them, #745, and the two folder states,
-    # #950) need a recipe's objectives, `demo-sample` only.
-    failed_seed = [True] * 13
+    # The tool's five scan states register the plate through the recipe: `demo-sample` only (the
+    # two of the choice, m5 §34 D13, among them). Its dry-run states (#859): the two closed screens
+    # need no recipe, so both stands reach them; the seven that go on from Connect (the condenser's
+    # among them, #745, and the two folder states, #950) need a recipe's objectives,
+    # `demo-sample` only.
+    failed_seed = [True] * 15
     failed_seed_demo = [
         *[True],
-        *[False] * 3,
+        *[False] * 5,
         *[True, True],
         *[False] * 7,
     ]
@@ -1099,7 +1129,7 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         *failed_seed,
     ]
     assert {p.reason for p in skipped[5:10]} == {"skipped by --no-results"}
-    assert [p.reason for p in skipped[12:]] == [None] * 17
+    assert [p.reason for p in skipped[12:]] == [None] * 19
 
     failed = snap.plan_states(
         "demo-sample", results=True, chain_failure="cells exited 1: no detector"
@@ -3120,6 +3150,7 @@ def test_the_stand_knows_whether_its_camera_images_a_sample(
     outcome = snap.StopOutcome("sigint", 0, 0.1, "stopped by SIGINT, exit 0", True)
     monkeypatch.setattr(snap, "stop_server", lambda server: outcome)
     monkeypatch.setattr(snap, "_say", lambda text="": None)
+    _the_dark_profile_is_not_read(snap, monkeypatch)
     for name in ("demo-sample", "demo"):
         out = tmp_path / name
         out.mkdir()
@@ -3174,6 +3205,7 @@ def test_the_check_serves_and_runs_its_chain_with_a_store_in_its_work_folder(
     outcome = snap.StopOutcome("sigint", 0, 0.1, "stopped by SIGINT, exit 0", True)
     monkeypatch.setattr(snap, "stop_server", lambda server: outcome)
     monkeypatch.setattr(snap, "_say", lambda text="": said.append(text))
+    dark_calls = _the_dark_profile_is_not_read(snap, monkeypatch)
     args = snap.build_parser().parse_args(["--stand", "demo-sample", "--out", str(out)])
     snap._serve_and_drive(args, SimpleNamespace(), MagicMock(), Path("/p"), out, work)
     assert [logs[i] for i in (0, 2, 4)] == [
@@ -3199,10 +3231,13 @@ def test_the_check_serves_and_runs_its_chain_with_a_store_in_its_work_folder(
         dry,
     ]
     assert [env["SMC_STAND_DATA"] for env in handed] == [expected, tool, dry]
-    # The bench's server in dry run, the seed a real calibration, the tool's scan server not
-    # dry, then the same two for the dry-run server, which is dry.
+    # The bench's server in dry run, the scan states' seed (the dark cells' glass and the two
+    # calibrations, ``ui_snap_dark.py seed``) and their server not dry, through the same script
+    # (m5 §34 D13), then a real calibration and the server for the dry-run server, which is dry.
     assert "--dry-run" in commands[0]
-    assert commands[1][3:5] == ["run", "camera-calibration"]
+    assert commands[1][1:3] == [str(snap.DARK_SCRIPT), "seed"]
+    assert commands[1][4] == str(work / "tool" / "scratch.json")
+    assert commands[2][1:3] == [str(snap.DARK_SCRIPT), "serve"]
     assert commands[2][3:5] == ["ui", "plate"]
     assert "--dry-run" not in commands[2]
     assert commands[2][commands[2].index("--run-doc") + 1] == str(
@@ -3212,6 +3247,14 @@ def test_the_check_serves_and_runs_its_chain_with_a_store_in_its_work_folder(
     assert commands[3][commands[3].index("--run-doc") + 1] == str(
         work / "tool-dry" / "run.json"
     )
+    # The scan states' profile is the dark copy, in the tool's own folder; the dry-run
+    # server's is the guarded profile itself.
+    dark = str(work / "tool" / "p-dark.toml")
+    assert commands[1][3] == dark
+    assert commands[2][commands[2].index("-p") + 1] == dark
+    assert commands[3][commands[3].index("-p") + 1] == "/p"
+    assert commands[4][commands[4].index("-p") + 1] == "/p"
+    assert dark_calls == [(Path("/p"), work / "tool")]
     assert commands[4][3:5] == ["ui", "plate"]
     assert "--dry-run" in commands[4]
     assert commands[4][commands[4].index("--run-doc") + 1] == str(
@@ -3221,6 +3264,15 @@ def test_the_check_serves_and_runs_its_chain_with_a_store_in_its_work_folder(
     assert not (
         work / "stand-data"
     ).exists()  # made by the first keep, not by the script
+
+
+#: What ``_what`` says of the scan states' seed: ``ui_snap_dark.py seed <profile> <scratch>``.
+DARK_SEED = ["dark", "seed"]
+
+
+def _what(command: list[str]) -> list[str]:
+    """What a started command is: its two words after ``smc.cli`` (``["ui", "plate"]``, ``["run", "camera-calibration"]``), or ``DARK_SEED``."""
+    return DARK_SEED if command[2:3] == ["seed"] else command[3:5]
 
 
 def _serve_all(
@@ -3242,18 +3294,23 @@ def _serve_all(
 
     A command is told by the folder of its run document: the bench's is the work folder itself,
     the scan states' ``tool`` and the dry-run states' ``tool-dry`` (m5 §30.2 D11, §30.8 D22).
+    The scan states' seed is ``ui_snap_dark.py seed <profile> <scratch>`` (§34 D13), whose
+    scratch run document lies in the ``tool`` folder.
     """
     out = tmp_path / "out"
     out.mkdir()
     work = tmp_path / "work"
     work.mkdir()
     commands: list[list[str]] = []
+    _the_dark_profile_is_not_read(snap, monkeypatch)
 
     def popen(*args: Any, **kwargs: Any) -> MagicMock:
         command = list(args[0])
         child = MagicMock()
-        child.role = Path(command[command.index("--run-doc") + 1]).parent.name
-        seed = command[3:5] == ["run", "camera-calibration"]
+        dark_seed = command[2:3] == ["seed"]
+        document = command[-1] if dark_seed else command[command.index("--run-doc") + 1]
+        child.role = Path(document).parent.name
+        seed = dark_seed or command[3:5] == ["run", "camera-calibration"]
         exits = {"tool": seed_exit, "tool-dry": dry_seed_exit}
         child.wait.return_value = exits.get(child.role, 0) if seed else 0
         commands.append(command)
@@ -3369,9 +3426,9 @@ def test_a_scan_seed_or_server_that_fails_names_the_scan_states_not_reached(
     code, summary, commands = _serve_all(snap, monkeypatch, seed, seed_exit=1)
     # The bench's server, the scan seed (which fails: no scan server), the dry-run server's
     # seed and server.
-    assert [command[3:5] for command in commands] == [
+    assert [_what(command) for command in commands] == [
         ["ui", "plate"],
-        ["run", "camera-calibration"],
+        DARK_SEED,
         ["run", "camera-calibration"],
         ["ui", "plate"],
     ]
@@ -3403,9 +3460,9 @@ def test_a_dry_run_seed_or_server_that_fails_names_the_five_states_not_reached(
     code, summary, commands = _serve_all(snap, monkeypatch, seed, dry_seed_exit=1)
     # The bench's server, the scan states' seed and server, the dry-run server's seed (which
     # fails: no dry-run server).
-    assert [command[3:5] for command in commands] == [
+    assert [_what(command) for command in commands] == [
         ["ui", "plate"],
-        ["run", "camera-calibration"],
+        DARK_SEED,
         ["ui", "plate"],
         ["run", "camera-calibration"],
     ]
@@ -3572,6 +3629,10 @@ def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
         ("tool-going-scan", False, "needs tool-focus-enlarged"),
         # The well's mosaic goes on from the going screen, which was not reached.
         ("tool-well-mosaic", False, "needs tool-going-scan"),
+        # The choice goes on from the well's mosaic (it stops the scan, and photographs the
+        # choice), and the band's state from the choice.
+        ("tool-choice", False, "needs tool-well-mosaic"),
+        ("tool-choice-band", False, "needs tool-choice"),
     ]
 
 
@@ -4803,21 +4864,23 @@ class _MosaicPage(_ToolPage):
 
 
 @pytest.mark.parametrize(
-    ("views", "focus_at"),
+    ("views", "polls"),
     [
-        # The button is drawn before the radio reads *Well*: the poll goes on for the radio.
-        (("Frames", "Frames", "Well"), 1),
-        # The radio reads *Well* before the button is drawn: the poll goes on for the button.
-        (("Frames", "Well", "Well"), 2),
+        # The radio reads *Frames* twice: the poll rests twice, then the picture's rest.
+        (("Frames", "Frames", "Well"), 2),
+        # The radio reads *Well* at the second look.
+        (("Frames", "Well"), 1),
+        # At the first look: no rest of the poll, the picture's alone.
+        (("Well",), 0),
     ],
 )
-def test_the_well_mosaic_state_resumes_tries_again_and_polls_for_the_focus_button_and_the_well_on_the_radio(
-    snap, monkeypatch, views: tuple[str, ...], focus_at: int
+def test_the_well_mosaic_state_resumes_tries_again_and_polls_for_the_well_on_the_radio(
+    snap, monkeypatch, views: tuple[str, ...], polls: int
 ) -> None:
     # The STOP that ended `tool-going-scan` halted the stand: *Try again* is refused until *Resume*
-    # (SCAN_HALTED). The scan then ends done, the recipe asks the 40x's focus, and the page
-    # switches its right half to the well: both are polled for (FM-162), and the picture is read
-    # after a rest.
+    # (SCAN_HALTED). The scan then ends done and the page switches its right half to the well
+    # (version 7 asks no focus at the scan objective, #988: the state no longer waits for a
+    # button): the radio is polled for (FM-162), and the picture is read after a rest.
     clock = _Clock()
     monkeypatch.setattr(snap, "time", clock.namespace())
     page = _MosaicPage(
@@ -4827,9 +4890,6 @@ def test_the_well_mosaic_state_resumes_tries_again_and_polls_for_the_focus_butto
         snap.TOOL_RESUME: lambda: page.shown.discard(snap.TOOL_RESUME),
         snap.TOOL_TRY_AGAIN: lambda: page.shown.discard(snap.TOOL_TRY_AGAIN),
     }
-    page.on_wait = lambda count: (
-        page.shown.add(snap.TOOL_FOCUSED) if count == focus_at else None
-    )
 
     readings = snap._act_tool_well_mosaic(page, _fake_stand())
 
@@ -4840,7 +4900,7 @@ def test_the_well_mosaic_state_resumes_tries_again_and_polls_for_the_focus_butto
         "click:Try again",
         f"wait:Try again@{bound}",
     ]
-    assert page.waits == [500, 500, snap.TOOL_SHORT_SETTLE_MS]
+    assert page.waits == [500] * polls + [snap.TOOL_SHORT_SETTLE_MS]
     assert readings == [
         ("right view", "Well"),
         ("well select", "B3, B2 (imaging)"),
@@ -4857,7 +4917,7 @@ def test_the_well_mosaic_state_says_so_when_the_zoom_of_the_frames_is_still_on_t
     # 350) over a picture 6528 um wide, the figure showing its top left corner.
     clock = _Clock()
     monkeypatch.setattr(snap, "time", clock.namespace())
-    page = _MosaicPage(snap, shown={snap.TOOL_FOCUSED}, clock=clock)
+    page = _MosaicPage(snap, clock=clock)
     page.ranges = (179.5, 349.6, 35.0, 205.0)
 
     readings = snap._act_tool_well_mosaic(page, _fake_stand())
@@ -4925,24 +4985,24 @@ def test_the_well_mosaic_state_says_the_words_of_the_ended_screen_when_the_resum
     assert page.waits == []
 
 
-def test_the_well_mosaic_state_that_never_sees_the_well_says_what_the_radio_and_the_button_held(
+def test_the_well_mosaic_state_that_never_sees_the_well_says_what_the_radio_held(
     snap, monkeypatch
 ) -> None:
     clock = _Clock(limit=2000)
     monkeypatch.setattr(snap, "time", clock.namespace())
-    page = _MosaicPage(snap, views=("Frames",), shown={snap.TOOL_FOCUSED}, clock=clock)
+    page = _MosaicPage(snap, views=("Frames",), clock=clock)
 
     with pytest.raises(snap.ChainFailedError) as caught:
         snap._act_tool_well_mosaic(page, _fake_stand())
 
     assert str(caught.value) == (
         f"the well did not appear on the right half within {snap.TOOL_SCAN_TIMEOUT_S} s "
-        "(the radio reads 'Frames', 'In focus: go on' is drawn)"
+        "(the radio reads 'Frames')"
     )
     assert clock.now == pytest.approx(snap.TOOL_SCAN_TIMEOUT_S, abs=1.0)
 
 
-def test_the_well_mosaic_after_action_clicks_the_picture_until_a_field_opens_then_presses_back_and_stop(
+def test_the_well_mosaic_after_action_clicks_the_picture_until_a_field_opens_then_presses_back_and_leaves_the_stop_to_the_drive(
     snap,
 ) -> None:
     page = _MosaicPage(
@@ -4961,7 +5021,6 @@ def test_the_well_mosaic_after_action_clicks_the_picture_until_a_field_opens_the
         "tap:1000,300",
         "click:Back to the well",
         f"wait-frame@{snap.TOOL_SCAN_TIMEOUT_S * 1000}",
-        "click:STOP",
     ]
     assert readings == [
         ("click 2 opened", FIELD_TITLE),
@@ -4975,14 +5034,15 @@ def test_the_well_mosaic_after_action_clicks_the_picture_until_a_field_opens_the
             "yes (x -326 to 6854 of 6528, y -326 to 6854 of 6528)",
         ),
     ]
-    # A settle after each click, a short one before each of the two readings of the ranges (the
-    # browser applies a reframing after it has drawn the title), and the STOP's settle.
+    # A settle after each click and a short one before each of the two readings of the ranges
+    # (the browser applies a reframing after it has drawn the title). No STOP: the recipe goes
+    # on to the choice, which the next state photographs.
+    assert "click:STOP" not in page.order
     assert page.waits == [
         snap.SETTLE_MS,
         snap.SETTLE_MS,
         snap.TOOL_SHORT_SETTLE_MS,
         snap.TOOL_SHORT_SETTLE_MS,
-        snap.SETTLE_MS,
     ]
 
 
@@ -5001,11 +5061,11 @@ def test_a_well_picture_with_no_field_under_any_click_is_said_and_back_is_not_pr
         )
     ]
     assert "click:Back to the well" not in page.order
-    # The server is stopped on a halted stand in any case.
-    assert page.order[-1] == "click:STOP"
+    # The recipe goes on to the choice: the state does not stop it (the drive does, last).
+    assert "click:STOP" not in page.order
 
 
-def test_the_well_mosaic_after_action_presses_stop_when_the_image_is_not_found(
+def test_the_well_mosaic_after_action_says_so_when_the_image_is_not_found(
     snap,
 ) -> None:
     page = _MosaicPage(snap)
@@ -5016,7 +5076,7 @@ def test_the_well_mosaic_after_action_presses_stop_when_the_image_is_not_found(
     ):
         snap._after_tool_well_mosaic(page, _fake_stand())
 
-    assert page.order == ["click:STOP"]
+    assert page.order == []
 
 
 def test_the_well_mosaic_state_is_read_by_its_parts_and_its_names_are_the_pages_own(
@@ -5027,7 +5087,6 @@ def test_the_well_mosaic_state_is_read_by_its_parts_and_its_names_are_the_pages_
     parts = snap._tool_parts(_ToolPage(), "tool-well-mosaic")
     assert [name for name, _ in parts] == [
         "STOP",
-        "In focus: go on",
         "Frames / Well",
         "well select",
         "whole plate",
@@ -5053,6 +5112,492 @@ def test_the_well_mosaic_state_is_read_by_its_parts_and_its_names_are_the_pages_
     assert re.search(
         rf'resume_button = pn\.widgets\.Button\(label="{snap.TOOL_RESUME}"', source
     )
+
+
+# --- `tool-choice` and `tool-choice-band`: the choice of the fields (m5 §34 D13, #947) -----------
+
+COUNTS_800 = "At 800 um: 15 fields holding 15 objects in 2 wells"
+COUNTS_1500 = "At 1500 um: 14 fields holding 14 objects in 2 wells"
+BAND_LINE_800 = "In use: 800 um, measured on the Ti2-E's 10x frames of 2026-11-24"
+SHIFT_LINE = "Drawn on the Nikon 10X S Fluor frames; the list adds the shift measured"
+#: What ``_TOOL_IMAGE_JS`` answers for a picture that fills its frame's height: 100 units
+#: drawn over 612 px, in a frame 780 px wide that shows 127.45 units across.
+FILLS_HEIGHT = {
+    "title": "B3: the choice at 800 um",
+    "inner_width": 780.0,
+    "inner_height": 612.0,
+    "x0": -13.7254902,
+    "x1": 113.7254902,
+    "y0": 0.0,
+    "y1": 100.0,
+    "dw": 100.0,
+    "dh": 100.0,
+}
+CHOOSE_AGAIN_BOX = {"x": 20.0, "y": 240.0, "width": 330.0, "height": 30.0}
+
+
+class _ChoicePage(_ToolPage):
+    """The tool at the choice's question: the counts' and the band's lines by poll (the ``pre`` panes), the band's input, the well select, the picture's size and the mouse's press.
+
+    ``typed`` is what the band's input holds: ``fill`` writes it. ``box`` is the *Choose again*
+    button's box (``None``: the page draws none).
+    """
+
+    def __init__(self, snap: Any, **kwargs: Any) -> None:
+        shown = kwargs.pop("shown", {snap.TOOL_SAVE_LIST, snap.TOOL_CHOOSE_AGAIN})
+        super().__init__(shown=shown, **kwargs)
+        self.snap = snap
+        self.typed = "800"
+        self.options = ["B3: 10 fields, 10 objects", "B2: 5 fields, 5 objects"]
+        self.image: dict[str, Any] = dict(FILLS_HEIGHT)
+        self.box: dict[str, float] | None = dict(CHOOSE_AGAIN_BOX)
+        self.mouse = SimpleNamespace(
+            move=lambda x, y: self.order.append(f"move:{x:g},{y:g}"),
+            down=lambda: self.order.append("down"),
+            up=lambda: self.order.append("up"),
+            click=lambda x, y: self.order.append(f"tap:{x:g},{y:g}"),
+        )
+
+    def get_by_role(self, role: str, *, name: str, exact: bool = False) -> MagicMock:
+        button = super().get_by_role(role, name=name, exact=exact)
+        button.bounding_box.side_effect = lambda: self.box
+        button.first.click.side_effect = lambda **kw: self._click(name)
+        return button
+
+    def _fill(self, text: str) -> None:
+        self.order.append(f"fill:{text}")
+        self.typed = text
+
+    def locator(self, selector: str) -> MagicMock:
+        if selector == f".{self.snap.TOOL_BAND_CLASS} input":
+            found = MagicMock()
+            found.count.return_value = 1
+            found.first.input_value.side_effect = lambda: self.typed
+            found.first.fill.side_effect = lambda text, **kw: self._fill(text)
+            return found
+        if selector == f".{self.snap.TOOL_CHOICE_WELL_CLASS} option":
+            found = MagicMock()
+            found.all_inner_texts.return_value = [f" {text} " for text in self.options]
+            return found
+        return super().locator(selector)
+
+    def evaluate(self, script: str, arg: list[Any]) -> dict[str, Any]:
+        if arg == [self.snap.IMAGE_FIGURE_NAME]:
+            return dict(self.image)
+        return super().evaluate(script, arg)
+
+
+def test_the_choice_states_say_the_names_and_the_lines_the_page_does(snap) -> None:
+    from smc.ui import tool, tool_page
+
+    assert snap.TOOL_SAVE_LIST == tool.LABEL_SAVE_LIST
+    assert snap.TOOL_CHOOSE_AGAIN == tool_page.CHOOSE_AGAIN_LABEL
+    assert snap.TOOL_BAND_CLASS == tool_page.BAND_INPUT_NAME
+    assert snap.TOOL_CHOICE_WELL_CLASS == tool_page.CHOICE_WELL_NAME
+    # The three lines the readings find by what each begins with.
+    counts = tool_page.CHOICE_COUNTS.format(
+        band=1500.0, fields="3 fields", objects="3 objects", wells="1 well"
+    )
+    found = snap.TOOL_COUNTS_LINE.search(counts)
+    assert found is not None
+    assert found.group(1) == "1500"
+    assert snap.TOOL_COUNTS_LINE.search(f"{counts}\nmore") is not None
+    assert snap.TOOL_COUNTS_LINE.search("A line that says At 800 um: no") is None
+    for line in (
+        tool_page.BAND_IN_USE_MEASURED.format(band=800.0),
+        tool_page.BAND_IN_USE_CHANGED.format(band=600.0, stand=800.0),
+    ):
+        assert snap.TOOL_BAND_LINE.search(line) is not None
+    for line in (
+        tool_page.SHIFT_ADDED.format(map="10x", scan="40x", dx=1.0, dy=-2.0),
+        tool_page.SHIFT_NOT_ADDED.format(map="10x", line="not measured"),
+    ):
+        assert snap.TOOL_SHIFT_LINE.search(line) is not None
+    # The band the second state types is one the page accepts and is not the stand's own.
+    assert 0 < snap.TOOL_BAND_UM <= tool_page.MAX_BAND_UM
+    assert snap.TOOL_BAND_UM != tool_page.WALL_MARGIN_UM
+    # The choice states come last of the scan server's and each goes on from the one before.
+    assert snap.TOOL_SCAN_STATES[-2:] == snap.TOOL_CHOICE_STATES
+    assert snap.TOOL_NEEDS["tool-choice"] == "tool-well-mosaic"
+    assert snap.TOOL_NEEDS["tool-choice-band"] == "tool-choice"
+
+
+@pytest.mark.parametrize(
+    ("found", "size"),
+    [
+        # 612 px for 100 units over a range of 100: 6.12 px a unit, both ways.
+        (FILLS_HEIGHT, (612.0, 612.0)),
+        # The y range wider than the picture: it is drawn smaller than its frame's height.
+        ({**FILLS_HEIGHT, "y0": -10.0, "y1": 110.0}, (612.0, 612.0 * 100 / 120)),
+        # The y range flipped by the figure (row 0 on top): a span is a span.
+        ({**FILLS_HEIGHT, "y0": 100.0, "y1": 0.0}, (612.0, 612.0)),
+        # A part the browser did not give, or a range with no span, is not guessed.
+        ({k: v for k, v in FILLS_HEIGHT.items() if k != "inner_height"}, None),
+        ({**FILLS_HEIGHT, "x1": FILLS_HEIGHT["x0"]}, None),
+        ({**FILLS_HEIGHT, "dw": 0.0}, None),
+        ({}, None),
+    ],
+)
+def test_the_pictures_drawn_size_is_its_units_over_the_frame_ranges(
+    snap, found: dict[str, Any], size: tuple[float, float] | None
+) -> None:
+    drawn = snap.drawn_size(found)
+    if size is None:
+        assert drawn is None
+    else:
+        assert drawn == pytest.approx(size)
+
+
+@pytest.mark.parametrize(
+    ("found", "verdict"),
+    [
+        (FILLS_HEIGHT, "yes (drawn 612 x 612 px in an inner frame 780 x 612 px)"),
+        # 1 px short of the height is within the 2 px of the plan, 3 px is not.
+        (
+            {**FILLS_HEIGHT, "y1": 100.0 + 100.0 / 612.0},
+            "yes (drawn 612 x 611 px in an inner frame 780 x 612 px)",
+        ),
+        (
+            {**FILLS_HEIGHT, "y1": 100.0 + 3 * 100.0 / 612.0},
+            "NO (drawn 612 x 609 px in an inner frame 780 x 612 px)",
+        ),
+        ({**FILLS_HEIGHT, "y0": -10.0, "y1": 110.0}, "NO (drawn 612 x 510 px"),
+        # The height is the frame's, but the width is not in proportion: the picture is stretched
+        # (what a padding on one range alone drew: a round well 564 x 620 px).
+        (
+            {**FILLS_HEIGHT, "x0": 0.0, "x1": 780.0 / 564.0 * 100.0},
+            "NO (drawn 564 x 612 px in an inner frame 780 x 612 px, the picture is stretched)",
+        ),
+        ({}, "?"),
+    ],
+)
+def test_the_picture_fills_the_height_when_its_drawn_height_is_the_frames_within_two_pixels(
+    snap, found: dict[str, Any], verdict: str
+) -> None:
+    assert snap.TOOL_FILL_PX == 2.0
+    assert snap.TOOL_ASPECT_TOLERANCE == 0.01
+    assert snap.picture_fills_height(found).startswith(verdict)
+
+
+def test_the_choice_state_waits_for_the_question_then_reads_the_screen(snap) -> None:
+    page = _ChoicePage(snap, panes=[["strip", COUNTS_800, BAND_LINE_800, SHIFT_LINE]])
+
+    readings = snap._act_tool_choice(page, _fake_stand())
+
+    # No poll when the screen is there at the first look: the picture's rest alone.
+    assert page.waits == [snap.TOOL_SHORT_SETTLE_MS]
+    assert readings == [
+        ("counts", COUNTS_800),
+        ("band in use", BAND_LINE_800),
+        ("band typed", "800"),
+        ("well select", "B3: 10 fields, 10 objects, B2: 5 fields, 5 objects"),
+        ("figure title", "B3: the choice at 800 um"),
+        ("figure inner", "780 x 612 px"),
+        (
+            "picture fills the inner height",
+            "yes (drawn 612 x 612 px in an inner frame 780 x 612 px)",
+        ),
+        ("shift", SHIFT_LINE),
+    ]
+
+
+def test_the_choice_state_says_none_for_a_line_the_page_does_not_draw(snap) -> None:
+    page = _ChoicePage(snap, panes=[["strip", COUNTS_800]])
+    page.image = {}
+    page.options = []
+
+    readings = dict(snap._act_tool_choice(page, _fake_stand()))
+
+    assert readings["band in use"] == "none"
+    assert readings["shift"] == "none"
+    assert readings["well select"] == "none"
+    assert readings["figure title"] == "?"
+    assert readings["figure inner"] == "?"
+    assert readings["picture fills the inner height"] == "?"
+
+
+def test_the_choice_state_polls_while_the_save_button_waits_or_the_counts_are_not_drawn(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    # No counts line yet, then the line with *Save* still disabled (a choice is being made),
+    # then both.
+    page = _ChoicePage(
+        snap,
+        clock=clock,
+        panes=[["strip"], ["strip", COUNTS_800], ["strip", COUNTS_800]],
+    )
+    page.disabled.add(snap.TOOL_SAVE_LIST)
+    page.on_wait = lambda count: (
+        page.disabled.discard(snap.TOOL_SAVE_LIST) if count == 2 else None
+    )
+
+    snap._act_tool_choice(page, _fake_stand())
+
+    assert page.waits == [500, 500, snap.TOOL_SHORT_SETTLE_MS]
+
+
+def test_the_choice_state_that_finds_the_ended_screen_says_its_words(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _ChoicePage(
+        snap,
+        shown={snap.TOOL_TRY_AGAIN},
+        clock=clock,
+        panes=[["strip", "This step did not finish.", "route: chose no field"]],
+    )
+
+    with pytest.raises(snap.ChainFailedError) as caught:
+        snap._act_tool_choice(page, _fake_stand())
+
+    assert str(caught.value) == (
+        "the tool's recipe ended on its ended screen while the page waited for the "
+        "choice of the fields: This step did not finish. | route: chose no field"
+    )
+    assert page.waits == []
+
+
+def test_the_choice_state_that_never_comes_says_what_the_page_held(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock(limit=2000)
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _ChoicePage(
+        snap, shown=set(), clock=clock, panes=[["strip", "Step 9 of 16"]]
+    )
+
+    with pytest.raises(snap.ChainFailedError) as caught:
+        snap._act_tool_choice(page, _fake_stand())
+
+    assert str(caught.value) == (
+        f"the choice of the fields did not appear within {snap.TOOL_SCAN_TIMEOUT_S} s "
+        "(the panes: Step 9 of 16)"
+    )
+    assert clock.now == pytest.approx(snap.TOOL_SCAN_TIMEOUT_S, abs=1.0)
+
+
+def test_the_band_state_types_the_band_with_no_enter_and_presses_the_button_the_way_a_hand_does(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    # The old choice's counts stay until the new one is drawn: the wait is for the typed band.
+    page = _ChoicePage(
+        snap,
+        clock=clock,
+        panes=[
+            ["strip", COUNTS_800],
+            ["strip", COUNTS_1500, BAND_LINE_800],
+        ],
+    )
+
+    readings = dict(snap._act_tool_choice_band(page, _fake_stand()))
+
+    # The number is typed (``fill``: the input's own event, no Enter), then the mouse moves to
+    # the middle of the button and goes down, rests and comes up.
+    assert page.order == ["fill:1500", "move:185,255", "down", "up"]
+    assert page.waits == [snap.TOOL_PRESS_MS, 500, snap.TOOL_SHORT_SETTLE_MS]
+    assert snap.TOOL_PRESS_MS > 0
+    assert readings["counts"] == COUNTS_1500
+    assert readings["band typed"] == "1500"
+
+
+def test_the_band_state_says_so_when_the_page_draws_no_choose_again_button(
+    snap,
+) -> None:
+    page = _ChoicePage(snap)
+    page.box = None
+
+    with pytest.raises(snap.ChainFailedError, match="draws no 'Choose again' button"):
+        snap._act_tool_choice_band(page, _fake_stand())
+
+    # Nothing was pressed.
+    assert "down" not in page.order
+
+
+def test_the_choice_states_leave_the_screen_as_it_is_and_the_drive_stops_the_tool_last(
+    snap, monkeypatch, tmp_path
+) -> None:
+    assert snap._after_tool_choice(_ChoicePage(snap), _fake_stand()) == []
+    assert snap.TOOL_AFTER_ACTIONS["tool-choice"] is snap._after_tool_choice
+    assert snap.TOOL_AFTER_ACTIONS["tool-choice-band"] is snap._after_tool_choice
+    assert snap.TOOL_ACTIONS["tool-choice"] is snap._act_tool_choice
+    assert snap.TOOL_ACTIONS["tool-choice-band"] is snap._act_tool_choice_band
+
+    # The server's last act is a STOP, whatever the last state did (the recipe goes on by
+    # itself after the map, and a scan left going ends with the server killed): once for
+    # the scan server, never for the dry-run one, which has no scan.
+    stops: list[str] = []
+    monkeypatch.setattr(snap, "_stop_the_tool", lambda page: stops.append("stop"))
+    monkeypatch.setattr(
+        snap,
+        "TOOL_ACTIONS",
+        {name: lambda p, s: [] for name in snap.TOOL_STATES},
+    )
+    monkeypatch.setattr(
+        snap, "TOOL_AFTER_ACTIONS", {name: lambda p, s: [] for name in snap.TOOL_STATES}
+    )
+    monkeypatch.setattr(snap, "TOOL_NEEDS", {})
+    for names, expected in (
+        (snap.TOOL_SCAN_STATES, ["stop"]),
+        (snap.TOOL_DRY_STATES, []),
+    ):
+        stops.clear()
+        context = MagicMock()
+        context.new_page.return_value = _fake_page()
+        snap.drive_tool(
+            SimpleNamespace(Error=_FakeError),
+            context,
+            port=1,
+            plans=[snap.StatePlan(name, True) for name in names],
+            stand=_fake_stand(),
+            out=tmp_path,
+        )
+        assert stops == expected, names
+
+
+def test_the_stop_of_the_tool_presses_the_headers_first_stop_button(snap) -> None:
+    page = _ChoicePage(snap, shown={"STOP"})
+
+    snap._stop_the_tool(page)
+
+    assert page.order == ["click:STOP"]
+    assert page.waits == [snap.SETTLE_MS]
+
+
+def test_the_choice_states_are_read_by_their_parts_and_the_dark_server_serves_the_scan_states_of_demo_sample_only(
+    snap,
+) -> None:
+    for state in snap.TOOL_CHOICE_STATES:
+        parts = snap._tool_parts(_ToolPage(), state)
+        assert [name for name, _ in parts] == [
+            "STOP",
+            "Save the list for NIS-Elements",
+            "band input",
+            "Choose again",
+            "well select",
+            "picture",
+        ]
+    assert snap.DARK_STAND == "demo-sample"
+    assert snap.DARK_SCRIPT == snap.ROOT / "scripts" / "dev" / "ui_snap_dark.py"
+    assert snap.DARK_SCRIPT.is_file()
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_the_dark_server_is_started_through_its_script_with_the_servers_own_arguments(
+    snap, dry_run: bool
+) -> None:
+    plain = snap.server_command(
+        "py", Path("p.toml"), Path("run.json"), 5006, dry_run=dry_run
+    )
+    dark = snap.server_command(
+        "py", Path("p.toml"), Path("run.json"), 5006, dry_run=dry_run, dark=True
+    )
+
+    assert plain[:3] == ["py", "-m", "smc.cli"]
+    assert dark[:3] == ["py", str(snap.DARK_SCRIPT), "serve"]
+    # What follows is the same, so the page served is the one the other servers serve.
+    assert dark[3:] == plain[3:]
+    assert plain[3:5] == ["ui", "plate"]
+    assert ("--dry-run" in dark) is dry_run
+
+
+def test_the_dark_profile_is_a_copy_with_the_cells_dark_and_the_original_is_untouched(
+    snap, tmp_path
+) -> None:
+    from smc.hardware.profile import Profile
+
+    original = snap.PROFILES_DIR / "demo-sample.toml"
+    before = original.read_text(encoding="utf-8")
+
+    copy = snap.dark_profile(original, tmp_path)
+
+    assert copy == (tmp_path / "demo-sample-dark.toml").resolve()
+    assert original.read_text(encoding="utf-8") == before
+    loaded = Profile.load(copy)
+    assert loaded.sample is not None
+    assert loaded.sample.cell_radius_um == 6.0
+    assert loaded.sample.cell_intensity == -2500.0
+    # Nothing else of the profile changed: every other line is the original's.
+    changed = [
+        (a, b)
+        for a, b in zip(
+            before.splitlines(),
+            copy.read_text(encoding="utf-8").splitlines(),
+            strict=True,
+        )
+        if a != b
+    ]
+    assert len(changed) == 2
+    assert {a.split("=")[0].strip(" #") for a, _ in changed} == {
+        "cell_radius_um",
+        "cell_intensity",
+    }
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # A profile rewritten with no such line, or with two: no quiet pass on bright cells.
+        ("cell_radius_um", "cell_radius = "),
+        ("# cell_intensity", "# cell_brightness"),
+    ],
+)
+def test_a_profile_without_the_line_to_set_is_refused_so_the_cells_are_never_quietly_bright(
+    snap, tmp_path, old: str, new: str
+) -> None:
+    text = (snap.PROFILES_DIR / "demo-sample.toml").read_text(encoding="utf-8")
+    assert text.count(old) == 1
+    broken = tmp_path / "broken.toml"
+    broken.write_text(text.replace(old, new), encoding="utf-8")
+
+    with pytest.raises(snap.ChainFailedError, match="has no single"):
+        snap.dark_profile(broken, tmp_path)
+
+    assert not (tmp_path / "broken-dark.toml").exists()
+
+
+def test_a_profile_with_the_line_twice_is_refused(snap, tmp_path) -> None:
+    text = (snap.PROFILES_DIR / "demo-sample.toml").read_text(encoding="utf-8")
+    twice = tmp_path / "twice.toml"
+    twice.write_text(text + "\ncell_radius_um = 3.0\n", encoding="utf-8")
+
+    with pytest.raises(snap.ChainFailedError, match="has no single cell_radius_um"):
+        snap.dark_profile(twice, tmp_path)
+
+
+def test_the_dark_seed_is_one_run_of_its_script_and_a_failure_names_its_words(
+    snap, monkeypatch, tmp_path
+) -> None:
+    seen: list[list[str]] = []
+
+    def fails(command: list[str], **kwargs: Any) -> Any:
+        seen.append(command)
+        return SimpleNamespace(
+            failure=lambda: (
+                "camera-calibration at Nikon 40X Plan Fluor ELWD ended failed"
+            )
+        )
+
+    monkeypatch.setattr(snap, "run_step", fails)
+    stand = snap.Stand(
+        "py", Path("p.toml"), tmp_path / "run.json", tmp_path / "chain.log", {}
+    )
+
+    with pytest.raises(snap.ChainFailedError, match="ended failed"):
+        stand.run_dark_seed(tmp_path / "scratch.json")
+
+    assert seen == [
+        ["py", str(snap.DARK_SCRIPT), "seed", "p.toml", str(tmp_path / "scratch.json")]
+    ]
+
+    monkeypatch.setattr(
+        snap, "run_step", lambda command, **kw: SimpleNamespace(failure=lambda: None)
+    )
+    stand.run_dark_seed(tmp_path / "scratch.json")
 
 
 @pytest.mark.parametrize("state", ["tool-closed-short", "tool-focus-short"])
