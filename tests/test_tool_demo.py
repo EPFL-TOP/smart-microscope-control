@@ -17,6 +17,7 @@ under their names here (``recipe_stand_ins``), and
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import sys
@@ -245,23 +246,23 @@ def _thread_stacks(watched: int) -> str:
     names = {thread.ident: thread.name for thread in threading.enumerate()}
     frames = sys._current_frames()
     try:
-        ordered = sorted(
-            frames.items(),
-            key=lambda item: (item[0] != watched, names.get(item[0], "?")),
-        )
-        blocks = []
-        for ident, frame in ordered:
-            is_watched = ident == watched
-            depth = _TEST_STACK_DEPTH if is_watched else _STACK_DEPTH
-            header = f"thread '{names.get(ident, '?')}'" + (
-                " (the test's thread)" if is_watched else ""
-            )
-            stack = traceback.format_list(traceback.extract_stack(frame)[-depth:])
-            blocks.append(header + "\n" + "".join(stack))
-        return "\n".join(blocks)
+        # Each frame becomes text-only summaries at once: a frame kept alive keeps its locals
+        # (the facade, open files) alive with it, and the dict holds this function's own frame.
+        summaries = {
+            ident: traceback.extract_stack(frame) for ident, frame in frames.items()
+        }
     finally:
-        # The dict holds this function's own frame, and so itself.
         del frames
+    blocks = []
+    for ident in sorted(summaries, key=lambda i: (i != watched, names.get(i, "?"))):
+        is_watched = ident == watched
+        depth = _TEST_STACK_DEPTH if is_watched else _STACK_DEPTH
+        header = f"thread '{names.get(ident, '?')}'" + (
+            " (the test's thread)" if is_watched else ""
+        )
+        stack = traceback.format_list(summaries[ident][-depth:])
+        blocks.append(header + "\n" + "".join(stack))
+    return "\n".join(blocks)
 
 
 class ScanPace:
@@ -334,9 +335,14 @@ class ScanPace:
         ticks_then = self._ticks
         self._holding = done
         if not self._release.wait(_HOLD_S):
-            # The count first: whatever the evidence does, the run-out is on record.
-            self.ran_out.append(done)
-            self.evidence.append(self._run_out(done, began, ticks_then))
+            # The evidence is on record before the count: the loop that ticks reads the count
+            # and then the report, and a count whose report is still being taken would say the
+            # run-out with no stack. ``finally``, so that whatever the evidence does, the
+            # run-out is on record.
+            try:
+                self.evidence.append(self._run_out(done, began, ticks_then))
+            finally:
+                self.ran_out.append(done)
 
     def _run_out(self, done: int, began: float, ticks_then: int) -> RunOut:
         """On the worker, as a hold runs out: what the test's thread was doing, and whether it ticked."""
@@ -620,10 +626,23 @@ def test_a_let_go_that_comes_between_the_check_and_the_clear_is_not_lost(
     assert not worker.is_alive()
 
 
-def _blocked_in_a_tick(entered: threading.Event, release: threading.Event) -> None:
-    """A stand-in for the test's thread stuck in a call of a tick: it waits until the test frees it."""
+def _blocked_in_a_tick(
+    entered: threading.Event, release: threading.Event, levels: int = 0
+) -> None:
+    """A stand-in for the test's thread stuck in a call of a tick, ``2 * levels`` frames below its first: it waits until the test frees it."""
+    if levels:
+        _a_frame_below(entered, release, levels - 1)
+        return
     entered.set()
     release.wait(30.0)
+
+
+def _a_frame_below(
+    entered: threading.Event, release: threading.Event, levels: int
+) -> None:
+    # Two functions that call each other, not one that calls itself: a traceback prints a
+    # run of the same line once and says "repeated", and the frames would not be counted.
+    _blocked_in_a_tick(entered, release, levels)
 
 
 class _RunsOutOnDemand(threading.Event):
@@ -646,13 +665,16 @@ def test_a_hold_that_runs_out_records_the_stack_of_the_thread_that_made_the_pace
     # The stall of #977 is a call of the test's thread that does not return, so the worker
     # that runs out names where that thread is. Here the "test's thread" is a helper blocked in
     # a function with a name to look for; its name sorts last, so a report that lists it first
-    # does so because it is the pace's thread and not by luck.
+    # does so because it is the pace's thread and not by luck. It is thirteen frames deep (seven
+    # of them ``_blocked_in_a_tick``), more than the eight of the others: the call that blocks
+    # in a real stall is below pytest's and ``_press``'s frames, and a dump of the innermost
+    # eight would show three of the seven.
     monkeypatch.setattr(f"{__name__}._HOLD_S", 0.05)
     entered = threading.Event()
     release = threading.Event()
     blocked = threading.Thread(
         target=_blocked_in_a_tick,
-        args=(entered, release),
+        args=(entered, release, 6),
         name="zzz-the-blocked-thread",
         daemon=True,
     )
@@ -678,7 +700,7 @@ def test_a_hold_that_runs_out_records_the_stack_of_the_thread_that_made_the_pace
         None,
     )
     report = pace.report()
-    assert "_blocked_in_a_tick" in report
+    assert report.count("in _blocked_in_a_tick") == 7
     assert "no tick before it" in report
     headers = re.findall(r"^thread '([^']*)'(.*)$", report, re.MULTILINE)
     assert len(headers) > 1
@@ -689,6 +711,7 @@ def test_a_hold_that_runs_out_records_the_stack_of_the_thread_that_made_the_pace
 def test_a_run_out_counts_the_ticks_of_its_own_hold_and_names_the_last_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    began = time.monotonic()
     pace = ScanPace(monkeypatch)
     wait = _RunsOutOnDemand()
     pace._release = wait
@@ -703,6 +726,7 @@ def test_a_run_out_counts_the_ticks_of_its_own_hold_and_names_the_last_count(
     assert wait.waiting.wait(10.0)
     wait.now.set()
     worker.join(10.0)
+    ended = time.monotonic()
     assert not worker.is_alive()
 
     assert pace.ran_out == [71]
@@ -712,6 +736,8 @@ def test_a_run_out_counts_the_ticks_of_its_own_hold_and_names_the_last_count(
     assert run_out.last_done == 70
     assert run_out.last_tick_age_s is not None
     assert 0 <= run_out.last_tick_age_s <= run_out.waited_s
+    # The wait is the hold's own, from its start: it cannot be longer than the test.
+    assert run_out.waited_s <= ended - began
     report = pace.report()
     assert "hold at 71 of 72" in report
     assert "2 ticks in the hold" in report
@@ -759,6 +785,44 @@ def test_a_stack_that_cannot_be_read_is_said_as_text_and_the_run_out_is_still_re
     )
 
 
+def test_a_run_out_is_on_record_even_when_its_evidence_cannot_be_built(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The guard of the dump keeps this from happening; this is the net under it: whatever the
+    # evidence does, the count of the run-out is on record, since the assertions read it.
+    def broken(self: ScanPace, done: int, began: float, ticks_then: int) -> RunOut:
+        raise RuntimeError("no evidence for you")
+
+    monkeypatch.setattr(ScanPace, "_run_out", broken)
+    monkeypatch.setattr(f"{__name__}._HOLD_S", 0.05)
+    pace = ScanPace(monkeypatch)
+
+    def hold() -> None:
+        # The error is the instrument's own bug: it is not the thing this test asserts on, and
+        # a thread that ends on it would be a warning of pytest's.
+        with contextlib.suppress(RuntimeError):
+            pace._hold(_report(5))
+
+    worker = threading.Thread(target=hold, daemon=True)
+    worker.start()
+    worker.join(10.0)
+
+    assert not worker.is_alive()
+    assert pace.ran_out == [5]
+    assert pace.evidence == []
+
+
+def _a_view(join: Callable[[float], bool]) -> Any:
+    """What ``_press`` asks of a view, with the page's ``join`` the test gives: no tick draws anything."""
+    return SimpleNamespace(
+        on_button=lambda: None,
+        state=SimpleNamespace(screen="going"),
+        page=SimpleNamespace(join=join),
+        tick=lambda: None,
+        frame_tick=lambda: None,
+    )
+
+
 def _a_view_whose_first_join_runs_a_hold_out(pace: ScanPace, *, answer: bool) -> Any:
     """The stalled press's shape: the test's thread sits in its first ``join`` while a hold runs out, and ``join`` then answers ``answer`` (``True``: the recipe ended, so the loop never ticks again)."""
     calls: list[int] = []
@@ -772,13 +836,7 @@ def _a_view_whose_first_join_runs_a_hold_out(pace: ScanPace, *, answer: bool) ->
         assert not worker.is_alive()
         return answer
 
-    return SimpleNamespace(
-        on_button=lambda: None,
-        state=SimpleNamespace(screen="going"),
-        page=SimpleNamespace(join=join),
-        tick=lambda: None,
-        frame_tick=lambda: None,
-    )
+    return _a_view(join)
 
 
 def test_a_press_whose_loop_made_no_tick_while_a_hold_ran_out_fails_with_the_report(
@@ -795,6 +853,57 @@ def test_a_press_whose_loop_made_no_tick_while_a_hold_ran_out_fails_with_the_rep
 
     assert "hold at 5" in str(raised.value)
     assert "0 ticks in the hold" in str(raised.value)
+    # The pace was made on this thread, as the two tests that use it make it: its stack is the
+    # one the report marks and goes deep into.
+    me = threading.current_thread().name
+    assert f"thread '{me}' (the test's thread)" in str(raised.value)
+
+
+def test_a_run_out_whose_stacks_are_still_being_read_is_not_reported_without_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The loop keeps ticking while the worker reads the stacks of a run-out (a cold read of the
+    # source files on a loaded runner takes longer than an iteration). The count must not show
+    # before the evidence does, or the message of the in-loop assertion says the count and no
+    # stack (#977, the case where the ticks kept coming).
+    dump_started = threading.Event()
+    proceed = threading.Event()
+
+    def slow_dump(watched: int) -> str:
+        dump_started.set()
+        proceed.wait(10.0)
+        return "the stacks"
+
+    monkeypatch.setattr(f"{__name__}._HOLD_S", 0.05)
+    monkeypatch.setattr(f"{__name__}._thread_stacks", slow_dump)
+    monkeypatch.setattr(f"{__name__}._sample", lambda view: _tick_that_showed(None))
+    pace = ScanPace(monkeypatch)
+    workers: list[threading.Thread] = []
+
+    def join(timeout: float) -> bool:
+        if not workers:
+            worker = threading.Thread(
+                target=pace._hold, args=(_report(5),), daemon=True
+            )
+            workers.append(worker)
+            worker.start()
+            # The loop's first tick comes while the dump is being read.
+            assert dump_started.wait(10.0)
+        else:
+            proceed.set()
+            workers[0].join(10.0)
+            assert not workers[0].is_alive()
+        return False
+
+    try:
+        with pytest.raises(AssertionError) as raised:
+            _press(_a_view(join), [], pace)
+    finally:
+        proceed.set()
+
+    assert "no tick drew the count of [5]" in str(raised.value)
+    assert "hold at 5" in str(raised.value)
+    assert "the stacks" in str(raised.value)
 
 
 def test_a_press_whose_loop_ticked_after_a_hold_ran_out_fails_with_the_count_and_the_report(
@@ -817,13 +926,7 @@ def test_a_press_with_no_pace_or_a_pace_that_held_cleanly_returns_its_screens(
 ) -> None:
     # The controls of the two above: the assertion that says a stall is silent on a press that
     # had none.
-    view = SimpleNamespace(
-        on_button=lambda: None,
-        state=SimpleNamespace(screen="going"),
-        page=SimpleNamespace(join=lambda timeout: True),
-        tick=lambda: None,
-        frame_tick=lambda: None,
-    )
+    view = _a_view(lambda timeout: True)
 
     assert _press(view) == ["going"]
     assert _press(view, [], ScanPace(monkeypatch)) == ["going"]
