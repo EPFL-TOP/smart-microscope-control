@@ -144,15 +144,23 @@ def load_survey(index: Path) -> Survey:
 
 
 def _read_records(index: Path) -> list[dict[str, Any]]:
-    """The index's records: a non-empty JSON list of objects, or a refusal that names the file."""
+    """The index's records: a non-empty JSON list of objects, or a refusal that names the file.
+
+    Read as the dataset's manifest is: through ``retry_on_permission_error``, since a
+    sync client or an antivirus on the Windows PC holds a file it just copied for a
+    moment (FM-24), and as ``utf-8-sig``, since an index fixed by hand in Notepad
+    gains a byte-order mark that ``json`` refuses (FM-80).
+    """
     try:
-        text = index.read_text(encoding="utf-8")
+        data = retry_on_permission_error(index.read_bytes)
+    except OSError as exc:
+        raise DatasetError(f"{index}: cannot be read ({exc.strerror or exc})") from exc
+    try:
+        text = data.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise DatasetError(
             f"{index}: is not UTF-8 text ({exc.reason}); save it as UTF-8"
         ) from exc
-    except OSError as exc:
-        raise DatasetError(f"{index}: cannot be read ({exc.strerror or exc})") from exc
     try:
         document = json.loads(text)
     except ValueError as exc:

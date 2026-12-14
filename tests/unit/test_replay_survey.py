@@ -211,6 +211,7 @@ def test_an_index_that_cannot_be_read_is_refused_naming_the_file(
         [1.0, 2.0, 3.0],
         ["1.0", "2.0"],
         [True, False],
+        [10**400, 1.0],  # an integer JSON reads whole, that no float holds
         "1.0, 2.0",
         None,
         [[1.0], [2.0]],
@@ -408,3 +409,163 @@ def test_a_survey_is_a_value_the_load_does_not_change(tmp_path: Path) -> None:
     assert first == second
     assert isinstance(first, Survey)
     assert index.read_bytes() == before
+
+
+# -- what the Windows PC does to a file it just copied (FM-24, FM-80) ---------------------
+
+
+def _locked(
+    monkeypatch: pytest.MonkeyPatch, owner: Any, name: str, times: int
+) -> list[int]:
+    """``owner.name`` raises ``PermissionError`` ``times`` times, then does what it did.
+
+    An antivirus or a sync client holds a file it just copied for a moment, and Windows
+    refuses a read of it as it refuses a rename (FM-24). The waits of the retry are
+    patched out. The returned list counts the calls.
+    """
+    real = getattr(owner, name)
+    calls: list[int] = []
+
+    def flaky(*args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        if len(calls) <= times:
+            raise PermissionError(13, "Permission denied")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, flaky)
+    monkeypatch.setattr("smc.run.files.time.sleep", lambda _s: None)
+    return calls
+
+
+def test_an_index_held_for_a_moment_is_read_once_it_is_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = three_frames(tmp_path)
+    calls = _locked(monkeypatch, Path, "read_bytes", 2)
+
+    assert len(load_survey(index).frames) == 3
+    assert len(calls) == 3
+
+
+def test_an_index_held_for_good_is_refused_naming_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = three_frames(tmp_path)
+    _locked(monkeypatch, Path, "read_bytes", 99)
+
+    with pytest.raises(DatasetError, match="cannot be read") as info:
+        load_survey(index)
+
+    assert str(info.value).startswith(str(index))
+
+
+def test_an_index_saved_by_notepad_with_a_byte_order_mark_loads(tmp_path: Path) -> None:
+    index = three_frames(tmp_path)
+    index.write_bytes(b"\xef\xbb\xbf" + index.read_bytes())
+
+    assert [f.file for f in load_survey(index).frames] == [
+        "r00_c00.tif",
+        "r00_c01.tif",
+        "r01_c00.tif",
+    ]
+
+
+def test_a_frame_held_for_a_moment_is_read_once_it_is_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index, frames = build(tmp_path, [record("a.tif", 1.0, 2.0)])
+    survey = load_survey(index)
+    calls = _locked(monkeypatch, tifffile, "imread", 2)
+
+    assert np.array_equal(survey.image(survey.frames[0]), frames[0])
+    assert len(calls) == 3
+
+    calls.clear()
+    monkeypatch.setattr(tifffile, "imread", _always_locked)
+    with pytest.raises(DatasetError, match="cannot be read") as info:
+        survey.image(survey.frames[0])
+    assert str(info.value).startswith(str(tmp_path / "a.tif"))
+
+
+def _always_locked(*_args: Any, **_kwargs: Any) -> Any:
+    raise PermissionError(13, "Permission denied")
+
+
+def test_a_first_file_held_for_a_moment_gives_its_shape_once_it_is_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = three_frames(tmp_path)
+    calls = _locked(monkeypatch, tifffile, "TiffFile", 2)
+
+    assert load_survey(index).image_shape_px == (HEIGHT, WIDTH)
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"", b"II*\x00\x08\x00", b"not a tiff, a text file renamed"],
+    ids=["empty", "cut inside its header", "not a tiff"],
+)
+def test_a_first_file_that_cannot_be_read_is_refused_naming_the_index_and_the_file(
+    tmp_path: Path, content: bytes
+) -> None:
+    index = three_frames(tmp_path)
+    (tmp_path / "r00_c00.tif").write_bytes(content)
+
+    with pytest.raises(DatasetError) as info:
+        load_survey(index)
+
+    message = str(info.value)
+    assert message.startswith(str(index))
+    assert "its first file r00_c00.tif cannot be read" in message
+
+
+def test_the_shape_is_the_first_files_and_another_shaped_file_is_refused_when_read(
+    tmp_path: Path,
+) -> None:
+    index = three_frames(tmp_path)
+    tifffile.imwrite(tmp_path / "r00_c01.tif", pixels(2, (WIDTH + 2, HEIGHT - 1)))
+    tifffile.imwrite(tmp_path / "r01_c00.tif", pixels(3, (WIDTH + 2, HEIGHT - 1)))
+
+    survey = load_survey(index)
+
+    assert survey.image_shape_px == (HEIGHT, WIDTH)
+    with pytest.raises(DatasetError, match="cut short or is not this survey's frame"):
+        survey.image(survey.frames[1])
+
+
+def test_a_file_the_file_system_will_not_describe_is_named_as_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = three_frames(tmp_path)
+    lost = tmp_path / "r00_c01.tif"
+    real = Path.is_file
+
+    def is_file(path: Path) -> bool:
+        if path == lost:
+            raise PermissionError(13, "Permission denied")
+        return real(path)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+
+    with pytest.raises(DatasetError) as info:
+        load_survey(index)
+
+    assert "1 of 3 files it names are missing" in str(info.value)
+    assert "r00_c01.tif" in str(info.value)
+
+
+def test_an_index_whose_folder_test_the_file_system_refuses_is_still_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = three_frames(tmp_path)
+    real = Path.is_dir
+
+    def is_dir(path: Path) -> bool:
+        if path == index:
+            raise PermissionError(13, "Permission denied")
+        return real(path)
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+
+    assert len(load_survey(index).frames) == 3

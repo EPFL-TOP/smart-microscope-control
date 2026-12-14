@@ -284,3 +284,53 @@ def test_replay_lines_say_the_surveys_camera_is_typed_and_not_measured(
     for line in lines:
         line.encode("cp1252")
         assert {c for c in line if ord(c) > 127} <= {"\u00b5"}
+
+
+def test_replay_lines_put_each_survey_under_its_own_objective_and_say_not_mirrored(
+    tmp_path: Path,
+) -> None:
+    # Two objectives, one survey each: the 5x mirrored, the 10x upright. A survey's line
+    # follows its own objective's line, never another's.
+    write_survey(tmp_path / "a", [(-7080.0, 3336.0, 4000.0)])
+    write_survey(
+        tmp_path / "b",
+        [(100.0, 200.0, 4000.0)],
+        objective="Plan-Apo 10x/0.45",
+        shape=(WIDTH, HEIGHT),
+    )
+    block = survey_block("a/index.json") + survey_block(
+        "b/index.json", well="c2", pixel_size_um=0.9, rotation_deg=-41.0, mirrored=False
+    )
+    loaded = load_replay_set(survey_profile(tmp_path, block))
+
+    lines = replay_lines(loaded)
+
+    assert lines[1].startswith("  'Fluar 5x/0.25 M27': 1 frames of B4")
+    assert lines[2].startswith("  survey 'a/index.json' (B4):")
+    assert lines[2].endswith(", mirrored (2026-12-11, typed for the test)")
+    assert lines[3].startswith("  'Plan-Apo 10x/0.45': 1 frames of C2")
+    assert lines[4] == (
+        "  survey 'b/index.json' (C2): the camera is typed in the profile, not "
+        "measured from the frames: 0.9000 \u00b5m per pixel, rotation -41 deg, "
+        "not mirrored (2026-12-11, typed for the test)"
+    )
+    assert sum(line.startswith("  survey ") for line in lines) == 2
+
+
+def test_the_survey_z_origin_is_the_median_of_the_recorded_z_not_the_mean(
+    tmp_path: Path,
+) -> None:
+    # Three recorded Z and one frame without: the median (4003) is not the mean (4011).
+    write_survey(
+        tmp_path / "grid",
+        [
+            (-7080.0, 3336.0, 4000.0),
+            (-7020.0, 3336.0, 4030.0),
+            (-7080.0, 3276.0, 4003.0),
+            (-7020.0, 3276.0, None),
+        ],
+    )
+
+    loaded = load_replay_set(survey_profile(tmp_path, survey_block("grid/index.json")))
+
+    assert loaded.z_origin_um == 4003.0

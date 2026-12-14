@@ -571,8 +571,15 @@ def survey_profile_text(
 
 
 @pytest.fixture
-def survey_profile(tmp_path: Path, survey_set: Path) -> Path:
-    """A replay profile for ``survey_set`` (``survey_profile_text``), in the test's folder."""
+def survey_profile(tmp_path: Path, survey_set: Path, mm_available: bool) -> Path:
+    """A replay profile for ``survey_set`` (``survey_profile_text``), in the test's folder.
+
+    Skipped without Micro-Manager's demo adapters, as ``replay_profile`` is through
+    ``replay_set``: a replay profile is there to open a stand on the demo devices, and a
+    test that opens one with no adapters must skip, not fail (FM-40). ``survey_set``
+    itself needs none, so that the unit tests of a survey run anywhere.
+    """
+    _need_mm(mm_available)
     path = tmp_path / "replay-survey-demo.toml"
     path.write_text(survey_profile_text(survey_set), encoding="utf-8")
     return path

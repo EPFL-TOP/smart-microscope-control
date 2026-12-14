@@ -9,6 +9,7 @@ that matches nothing, or everything, with no key named (FM-32, FM-104).
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -309,7 +310,13 @@ def test_survey_numbers_refuse_booleans_nan_and_values_out_of_bounds(
 
 
 def test_a_survey_at_the_edges_of_its_bounds_loads(tmp_path: Path) -> None:
-    for line in ("pixel_size_um = 100", "camera_rotation_deg = -180"):
+    # Both ends of the turn: `fit` gives a rotation in (-180, 180], so +180 is one a
+    # calibration can write.
+    for line in (
+        "pixel_size_um = 100",
+        "camera_rotation_deg = -180",
+        "camera_rotation_deg = 180",
+    ):
         key, _, value = line.partition(" = ")
         survey = Profile.load(_write(tmp_path, _survey(**{key: value}))).replay
         assert survey is not None
@@ -497,9 +504,21 @@ def test_the_zeiss_replay_profile_is_listed_without_its_recording(
     # that does not hold it, and the stand's open names the index as typed.
     monkeypatch.delenv("SMC_PROFILES", raising=False)
     monkeypatch.chdir(REPO_ROOT)
+    # On a checkout that holds the recording (the laptop's), the file system is made to say
+    # it is not there, so the test proves the same thing on every machine.
+    for name in ("is_file", "is_dir", "exists"):
+        real = getattr(Path, name)
+
+        def absent(path: Path, *args: Any, _real: Any = real, **kwargs: Any) -> bool:
+            if "surveys" in path.parts and "local" in path.parts:
+                return False
+            return bool(_real(path, *args, **kwargs))
+
+        monkeypatch.setattr(Path, name, absent)
 
     profile = Profile.load("replay-zeiss-2026-12-10")
 
+    assert not profile.replay_surveys()[0].is_file()
     assert profile.source == REPLAY_ZEISS.resolve()
     assert profile.microscope.name == "replay-zeiss-2026-12-10"
     assert "replay-zeiss-2026-12-10" in [name for name, _ in list_profiles()]

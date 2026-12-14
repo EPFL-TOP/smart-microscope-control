@@ -78,6 +78,15 @@ RECORDED, COMPOSED, REFUSED = 3, 4, 2
 
 
 @pytest.fixture(autouse=True)
+def _needs_micro_manager(mm_available: bool) -> None:
+    # Every test here opens a stand on the demo devices, several with no fixture that does:
+    # without the adapters they skip, as every demo test does, and fail under
+    # SMC_REQUIRE_MM=1 through `mm_available` (FM-40).
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+
+
+@pytest.fixture(autouse=True)
 def _restore_smc_logging() -> Iterator[None]:
     # The root callback of the CLI replaces the smc logger's handler and level.
     logger = logging.getLogger("smc")
