@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
@@ -20,9 +21,11 @@ from typing import Any, cast
 import pytest
 from pymmcore_plus import CMMCorePlus, DeviceType
 
+import smc.ui.session as session_module
 from smc import drive
 from smc.drive import DriveResult
 from smc.hardware import Microscope
+from smc.hardware.capabilities import LightSource
 from smc.hardware.channels import gate_shutter_name
 from smc.hardware.errors import HardwareError
 from smc.hardware.microscope import GateShuttersClosed
@@ -50,8 +53,14 @@ class _Core(FakeCore):
         super().__init__(*args, **kwargs)
         self.close_faults: dict[str, BaseException] = {}
         self.stuck_open: set[str] = set()
+        #: A close of a label here waits for its event first, as a Python shutter's
+        #: own device lock holds it while a snap's open is in flight (unicore's
+        #: ``with shutter:``); the event is the test's to set.
+        self.holds: dict[str, threading.Event] = {}
 
     def setShutterOpen(self, label: str, open_: bool) -> None:  # noqa: N802
+        if not open_ and label in self.holds:
+            self.holds[label].wait(10.0)
         if not open_ and label in self.close_faults:
             self._record("setShutterOpen", label, open_)
             raise self.close_faults[label]
@@ -310,17 +319,18 @@ def test_a_preset_read_that_fails_still_closes_every_shutter_and_names_by_role_o
 
 
 class _BlockingConsole(logging.Handler):
-    """A handler whose first line never returns until released: a QuickEdit selection on Windows (FM-62)."""
+    """A handler whose first line (the first that holds ``on``) never returns until released: a QuickEdit selection on Windows (FM-62)."""
 
-    def __init__(self) -> None:
+    def __init__(self, on: str = "") -> None:
         super().__init__(level=logging.INFO)
         self.reached = threading.Event()
         # Not ``release``: that is ``logging.Handler``'s own method.
         self.let_go = threading.Event()
+        self._on = on
         self._first = True
 
     def emit(self, record: logging.LogRecord) -> None:
-        if self._first:
+        if self._first and self._on in record.getMessage():
             self._first = False
             self.reached.set()
             self.let_go.wait(10.0)
@@ -377,6 +387,53 @@ def test_a_list_of_devices_that_cannot_be_read_is_a_finding_and_not_an_exception
     assert len(result.failed) == 1
     assert result.failed[0][0] == "the stand's shutters"
     assert "the core does not answer" in result.failed[0][1]
+
+
+def test_gate_shutter_names_are_the_names_close_gate_shutters_gives_and_send_nothing(
+    stand: tuple[Microscope, _Core],
+) -> None:
+    microscope, core = stand
+    _lit(core, "Colibri", "TLShutter")
+
+    names = microscope.gate_shutter_names()
+
+    assert names == ("shutter/light_source", "the shutter of channel BF")
+    assert names == microscope.close_gate_shutters().closed
+    # The names were read before anything was closed: nothing was sent for them.
+    assert core.getShutterOpen("Colibri") is False  # by the call just above
+    core.log.clear()
+    assert microscope.gate_shutter_names() == names
+    assert _closes(core) == []
+
+
+def test_gate_shutter_names_are_empty_on_a_stand_with_no_python_shutter() -> None:
+    core = _core(python=())
+    microscope = _open(core)
+    try:
+        assert microscope.gate_shutter_names() == ()
+    finally:
+        microscope.close()
+
+
+def test_gate_shutter_names_are_empty_for_an_offline_facade() -> None:
+    microscope = Microscope.offline(Profile.demo())
+
+    assert microscope.gate_shutter_names() == ()
+
+
+def test_gate_shutter_names_are_empty_and_one_warning_when_the_list_cannot_be_read(
+    stand: tuple[Microscope, _Core], caplog: pytest.LogCaptureFixture
+) -> None:
+    microscope, core = stand
+
+    def broken() -> Any:
+        raise RuntimeError("the core does not answer")
+
+    core.getLoadedDevices = broken  # type: ignore[method-assign]
+    caplog.set_level(logging.WARNING, logger=MICROSCOPE_LOG)
+
+    assert microscope.gate_shutter_names() == ()
+    assert any("could not be listed" in r.getMessage() for r in caplog.records)
 
 
 def test_an_interrupt_during_a_close_is_raised(
@@ -488,6 +545,101 @@ def test_light_off_that_leaves_a_gate_shutter_open_is_not_reached(
     )
 
 
+def test_light_off_closes_the_gate_shutters_when_the_light_sources_off_raises(
+    stand: tuple[Microscope, _Core], caplog: pytest.LogCaptureFixture
+) -> None:
+    # The Zeiss's Colibri is the light source and a Python shutter: an LED that
+    # does not switch off raises, and the TL shutter a failed snap left open must
+    # still be closed (fix round of #1013, plan amendment A2).
+    microscope, core = stand
+    _lit(core, "Colibri", "TLShutter")
+    core.close_faults["Colibri"] = RuntimeError("the LED does not switch off")
+    caplog.set_level(logging.WARNING, logger="smc.drive")
+
+    with pytest.raises(HardwareError, match="the LED does not switch off"):
+        drive.switch_light(microscope, False)
+
+    assert core.getShutterOpen("TLShutter") is False
+    # No `besides`: the light source's shutter close is tried a second time, and
+    # a close that fails is a WARNING, never a replacement of the error raised.
+    assert _closes(core) == [
+        "setShutterOpen('Colibri', False)",
+        "setShutterOpen('Colibri', False)",
+        "setShutterOpen('TLShutter', False)",
+    ]
+    assert any(
+        "shutter/light_source did not close" in r.getMessage()
+        and "the LED does not switch off" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_light_off_whose_read_back_raises_still_closes_the_gate_shutters(
+    stand: tuple[Microscope, _Core], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    microscope, core = stand
+    _lit(core, "Colibri", "TLShutter")
+    light = microscope.require(LightSource)
+
+    def unreadable() -> bool | None:
+        raise HardwareError("light_source: the switch does not answer")
+
+    monkeypatch.setattr(light, "is_on", unreadable)
+
+    with pytest.raises(HardwareError, match="the switch does not answer"):
+        drive.switch_light(microscope, False)
+
+    assert core.getShutterOpen("TLShutter") is False
+    assert core.getShutterOpen("Colibri") is False
+
+
+def test_light_off_that_raises_is_not_replaced_by_a_failure_of_the_closes(
+    stand: tuple[Microscope, _Core], caplog: pytest.LogCaptureFixture
+) -> None:
+    microscope, core = stand
+    core.close_faults["Colibri"] = RuntimeError("the LED does not switch off")
+
+    def broken(*, besides: Role | None = None) -> GateShuttersClosed:
+        raise RuntimeError("the closes failed too")
+
+    microscope.close_gate_shutters = broken  # type: ignore[method-assign]
+    caplog.set_level(logging.WARNING, logger="smc.drive")
+
+    with pytest.raises(HardwareError, match="the LED does not switch off"):
+        drive.switch_light(microscope, False)
+
+    assert any("the closes failed too" in r.getMessage() for r in caplog.records)
+
+
+def test_light_off_that_raises_does_not_swallow_an_interrupt_of_the_closes(
+    stand: tuple[Microscope, _Core],
+) -> None:
+    microscope, core = stand
+    core.close_faults["Colibri"] = RuntimeError("the LED does not switch off")
+
+    def interrupted(*, besides: Role | None = None) -> GateShuttersClosed:
+        raise KeyboardInterrupt
+
+    microscope.close_gate_shutters = interrupted  # type: ignore[method-assign]
+
+    with pytest.raises(KeyboardInterrupt):
+        drive.switch_light(microscope, False)
+
+
+def test_light_on_that_raises_closes_nothing(
+    stand: tuple[Microscope, _Core],
+) -> None:
+    # Only an off is a cut: an on that fails leaves the gate's shutters as they are.
+    microscope, core = stand
+    _lit(core, "TLShutter")
+    microscope.stop()
+
+    with pytest.raises(HardwareError):
+        drive.switch_light(microscope, True)
+
+    assert core.getShutterOpen("TLShutter") is True
+
+
 def test_light_on_is_unchanged_and_closes_nothing(
     stand: tuple[Microscope, _Core],
 ) -> None:
@@ -550,23 +702,27 @@ def test_stop_note_ends_with_the_gate_shutters_closed(
     assert "TLShutter" not in _stop_note(session)
 
 
-def test_stop_sends_the_stand_stop_before_it_closes_a_shutter(
+def test_stop_starts_the_closes_before_it_sends_the_stand_stop(
     stand: tuple[Microscope, _Core], session: StandSession
 ) -> None:
-    # An LED's off takes 0.21 s and a stage that runs on is the bigger harm: the
-    # motion comes first (m4 §14.3 D6).
+    # Beside the stops, and before them (m4 §14.3 D6, the lead's option A of the
+    # Plan deviation on #1013): a close that waits for a shutter's device lock, or
+    # the stops' last line blocking a console, must not hold a shutter open.
     microscope, core = stand
     _lit(core, "TLShutter")
-    order: list[str] = []
+    close_begun = threading.Event()
+    begun_when_the_stop_was_sent: list[bool] = []
     real_stop = microscope.stop
     real_close = microscope.close_gate_shutters
 
     def stop() -> None:
-        order.append("stop")
+        # Waits for the closes' start: a closes' thread started after this call
+        # would never set it, and the wait would run out.
+        begun_when_the_stop_was_sent.append(close_begun.wait(5.0))
         real_stop()
 
     def close(*, besides: Role | None = None) -> GateShuttersClosed:
-        order.append("close shutters")
+        close_begun.set()
         return real_close(besides=besides)
 
     microscope.stop = stop  # type: ignore[method-assign]
@@ -574,7 +730,163 @@ def test_stop_sends_the_stand_stop_before_it_closes_a_shutter(
 
     session.stop()
 
-    assert order == ["stop", "close shutters"]
+    assert begun_when_the_stop_was_sent == [True]
+    assert core.getShutterOpen("TLShutter") is False
+
+
+def _closer_thread() -> threading.Thread | None:
+    """The thread STOP's closes run on, while it is alive."""
+    return next(
+        (t for t in threading.enumerate() if t.name == "stop-gate-shutters"), None
+    )
+
+
+def test_a_console_blocked_on_the_halt_line_does_not_hold_the_gate_shutters_open(
+    stand: tuple[Microscope, _Core], session: StandSession
+) -> None:
+    # `Microscope.stop()` writes `microscope: halted` once its stops are sent; a
+    # console blocked on it (a QuickEdit selection) held back the closes, which
+    # came after it, and both shutters stayed open (the Plan deviation on #1013).
+    _, core = stand
+    _lit(core, "Colibri", "TLShutter")
+    console = _BlockingConsole(on="microscope: halted")
+    logger = logging.getLogger(MICROSCOPE_LOG)
+    level = logger.level
+    logger.addHandler(console)
+    logger.setLevel(logging.INFO)
+    stopper = threading.Thread(target=session.stop, name="stopper", daemon=True)
+    try:
+        stopper.start()
+        assert console.reached.wait(5.0)
+
+        # The stop is blocked on its own last line: the closes do not wait for it.
+        assert stopper.is_alive()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and (
+            core.getShutterOpen("Colibri") or core.getShutterOpen("TLShutter")
+        ):
+            time.sleep(0.01)
+        assert core.getShutterOpen("Colibri") is False
+        assert core.getShutterOpen("TLShutter") is False
+    finally:
+        console.let_go.set()
+        stopper.join(5.0)
+        logger.removeHandler(console)
+        logger.setLevel(level)
+    assert not stopper.is_alive()
+
+
+def test_stop_returns_within_the_bound_when_a_close_waits_for_a_shutters_open(
+    stand: tuple[Microscope, _Core],
+    session: StandSession,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # A close waits for the device lock a snap's open holds (unicore's `with
+    # shutter:`): the page's STOP says so after the bound and goes on, and the
+    # close says how it ended in the log once the open has returned.
+    _, core = stand
+    _lit(core, "Colibri", "TLShutter")
+    release = threading.Event()
+    core.holds["TLShutter"] = release
+    monkeypatch.setattr(session_module, "_GATE_CLOSE_WAIT_S", 0.2)
+    caplog.set_level(logging.INFO, logger="smc.ui.session")
+    stopper = threading.Thread(target=session.stop, name="stopper", daemon=True)
+    try:
+        stopper.start()
+        # Not a measure of time: an unbounded wait would stay here until `release`.
+        stopper.join(5.0)
+        returned = not stopper.is_alive()
+    finally:
+        release.set()
+        stopper.join(5.0)
+    assert returned
+    note = _stop_note(session)
+    assert note == (
+        "stopped: the stand is halted (Resume clears the halt). "
+        "closing shutter/light_source, the shutter of channel BF is still waiting "
+        "(a shutter's open has not returned): the light may still be on."
+    )
+    assert "TLShutter" not in note
+    # The close that was still waiting ended after the note: said in the log, and
+    # the shutter reads closed.
+    closer = _closer_thread()
+    if closer is not None:
+        closer.join(5.0)
+        assert not closer.is_alive()
+    assert core.getShutterOpen("TLShutter") is False
+    assert any(
+        "have ended" in r.getMessage()
+        and "Closed: shutter/light_source, the shutter of channel BF." in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_the_still_waiting_sentence_says_the_shutters_when_they_cannot_be_named(
+    stand: tuple[Microscope, _Core],
+    session: StandSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, core = stand
+    _lit(core, "TLShutter")
+    release = threading.Event()
+    core.holds["TLShutter"] = release
+    monkeypatch.setattr(session_module, "_GATE_CLOSE_WAIT_S", 0.2)
+    # The names are read after the bound, from the core's lists: they fail.
+    real_listing = core.getLoadedDevices
+    calls: list[int] = []
+
+    def listing() -> Any:
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuntimeError("the core does not answer")
+        return real_listing()
+
+    core.getLoadedDevices = listing  # type: ignore[method-assign]
+    stopper = threading.Thread(target=session.stop, name="stopper", daemon=True)
+    try:
+        stopper.start()
+        stopper.join(5.0)
+        returned = not stopper.is_alive()
+    finally:
+        release.set()
+        stopper.join(5.0)
+        closer = _closer_thread()
+        if closer is not None:
+            closer.join(5.0)
+    assert returned
+    assert _stop_note(session).endswith(
+        "closing the shutters a snap may open is still waiting "
+        "(a shutter's open has not returned): the light may still be on."
+    )
+
+
+def test_stop_closes_after_the_stops_when_the_interpreter_refuses_a_thread(
+    stand: tuple[Microscope, _Core],
+    session: StandSession,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _, core = stand
+    _lit(core, "Colibri", "TLShutter")
+    real_start = threading.Thread.start
+
+    def start(self: threading.Thread) -> None:
+        if self.name == "stop-gate-shutters":
+            raise RuntimeError("can't start new thread")
+        real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    caplog.set_level(logging.WARNING, logger="smc.ui.session")
+
+    session.stop()
+
+    assert _stop_note(session) == (
+        "stopped: the stand is halted (Resume clears the halt). "
+        "Closed: shutter/light_source, the shutter of channel BF."
+    )
+    assert core.getShutterOpen("TLShutter") is False
+    assert any("no thread for the closes" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.parametrize("ending", ["", "."], ids=["no full stop", "full stop"])

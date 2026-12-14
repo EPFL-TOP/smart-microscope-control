@@ -13,12 +13,14 @@ untouched. Nothing here moves a real stage or loads a vendor driver.
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TypeVar
 
 import pytest
 
+import smc.ui.session as session_module
 from channel_stand import channel_stand
 from smc import drive
 from smc.hardware.backends.zeiss_mtb import session as mtb_session
@@ -36,6 +38,11 @@ T = TypeVar("T")
 OPENED_BY = {"BF": "TLShutter", "GFP": "Colibri"}
 CLOSED_TOO = "the shutter of channel BF"
 WAIT_S = 10.0
+#: The TL changer's move, a snap's open as long as the Colibri's is until #969; STOP's bound
+#: for the test, and the margin a loaded runner may add to it.
+OPEN_S = 2.0
+BOUND_S = 0.3
+MARGIN_S = 0.9
 
 
 def _open_channel_stand(
@@ -207,6 +214,28 @@ def test_light_off_in_dry_run_closes_the_tl_shutter_too(
     assert fake.changers["MTBTLShutter"].position() == 2
 
 
+def test_light_off_whose_led_off_fails_still_closes_the_tl_shutter(
+    lit_stand: tuple[Microscope, FakeMTB],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The Colibri is the light source and a Python shutter: its LED off raises, and
+    # the TL shutter a failed BF snap left open must still be closed (fix round of
+    # #1013, plan amendment A2). The Colibri's error is what the caller sees.
+    stand, fake = lit_stand
+    _leave_open_after_a_snap(stand, fake, monkeypatch, "BF")
+    for led in fake.colibri.led_list:
+        led.fail_off = True
+    try:
+        with pytest.raises(HardwareError):
+            drive.switch_light(stand, False)
+    finally:
+        for led in fake.colibri.led_list:
+            led.fail_off = False
+
+    assert stand.core.getShutterOpen("TLShutter") is False
+    assert fake.changers["MTBTLShutter"].position() == 2
+
+
 @pytest.mark.parametrize("channel", ["BF", "GFP"])
 def test_the_pages_stop_closes_the_shutter_a_failed_snap_left_open(
     lit_stand: tuple[Microscope, FakeMTB],
@@ -285,6 +314,77 @@ def test_stop_during_a_lit_exposure_closes_the_tl_shutter(
     assert timed_out == [False]
     assert core.getShutterOpen("TLShutter") is False
     assert len(outcome) == 1
+
+
+@pytest.mark.wallclock
+def test_stop_during_a_slow_open_returns_within_the_bound_and_says_the_close_is_waiting(
+    lit_stand: tuple[Microscope, FakeMTB],
+    session: StandSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The gate's open of the TL shutter holds the device's own lock for as long as
+    # the changer moves (unicore's `with shutter:`), and a close waits for it: the
+    # page's STOP said nothing and held the loop for that long (5.5 s measured for a
+    # 3 s open; the Colibri's is 10 s until #969). Now it returns within its bound
+    # and says which close is still waiting (m4 §14.3 D6, the fix round of #1013).
+    stand, fake = lit_stand
+    assert stand.require(Channels).select("BF") == "BF"
+    tl_changer = fake.changers["MTBTLShutter"]
+    tl_changer.move_s = OPEN_S
+    monkeypatch.setattr(session_module, "_GATE_CLOSE_WAIT_S", BOUND_S)
+    moves_before = _moves_of(fake, "MTBTLShutter")
+    outcome: list[str] = []
+
+    def snap() -> None:
+        try:
+            stand.require(Camera).snap()
+            outcome.append("frame")
+        except (
+            Exception
+        ) as exc:  # kept as text: no traceback outlives the thread (FM-98)
+            outcome.append(f"{type(exc).__name__}: {exc}")
+
+    snapper = threading.Thread(target=snap, name="slow-open-snap", daemon=True)
+    snapper.start()
+    try:
+        # The open is in flight: the changer was sent its move, which holds the lock.
+        deadline = time.monotonic() + WAIT_S
+        while _moves_of(fake, "MTBTLShutter") == moves_before:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+
+        started = time.monotonic()
+        session.stop()
+        elapsed_s = time.monotonic() - started
+    finally:
+        snapper.join(WAIT_S * 2)
+        closer = next(
+            (t for t in threading.enumerate() if t.name == "stop-gate-shutters"), None
+        )
+        if closer is not None:
+            closer.join(WAIT_S * 2)
+
+    # A close that waited for the open would have taken the rest of it and then its
+    # own move (OPEN_S each): the bound and a margin for a loaded runner.
+    assert elapsed_s < BOUND_S + MARGIN_S
+    note = session.status().stop_note
+    assert note is not None
+    assert note.endswith(
+        f"closing {CLOSED_TOO}, shutter/light_source is still waiting "
+        "(a shutter's open has not returned): the light may still be on."
+    )
+    assert "TLShutter" not in note
+    assert "Colibri" not in note
+    # Joined before the fixture closes the stand: the close went on, and has ended.
+    assert not snapper.is_alive()
+    assert len(outcome) == 1
+    assert stand.core.getShutterOpen("TLShutter") is False
+    assert fake.colibri.lit() == []
+
+
+def _moves_of(fake: FakeMTB, component: str) -> int:
+    """How many moves the fake's ``component`` was sent so far."""
+    return sum(1 for call in fake.calls if call[:2] == (component, "move"))
 
 
 @pytest.mark.parametrize("channel", ["BF", "GFP"])

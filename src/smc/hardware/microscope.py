@@ -1441,9 +1441,10 @@ class Microscope:
         **It does wait for a Python shutter's own device lock**, which unicore
         takes in ``setShutterOpen`` and in ``getShutterOpen`` and a snap's open
         holds for as long as it lasts (10 s for a Colibri LED until #969): a
-        close sent during that open returns when the open has. Measured on
-        ``FakeMTB`` (5.5 s for ``StandSession.stop()`` against 0.00 s for
-        ``Microscope.stop()``); a Plan deviation on #1013 names the options.
+        close sent during that open returns when the open has (5.5 s measured
+        on ``FakeMTB`` for a 3 s open). A caller that must not wait for it runs
+        this on a thread of its own and joins with a bound: the page's STOP
+        does (``StandSession.stop()``, m4 §14.3 D6), before it sends the stops.
 
         Never raises for a device that does not close, nor for a list or a preset
         that cannot be read: those are findings in the result. A
@@ -1454,22 +1455,14 @@ class Microscope:
         if self._core is None:
             return GateShuttersClosed()
         core = as_hardware_errors(self._core, Role.shutter.value)
-        is_python = getattr(core, "isPyDevice", None)
-        if is_python is None:
-            return GateShuttersClosed()
-        skipped = self.roles.get(besides) if besides is not None else None
         try:
-            labels = [
-                label
-                for label in map(str, core.getLoadedDevices())
-                if label != skipped
-                and device_type_name(core.getDeviceType(label)) == "Shutter"
-                and is_python(label)
-            ]
+            labels = self._gate_shutter_labels(core, besides)
         except Exception as exc:
             return GateShuttersClosed(
                 failed=(("the stand's shutters", _one_line_cause(exc)),)
             )
+        if not labels:
+            return GateShuttersClosed()
         # All the closes go out before the first of their lines is written, as the
         # stops of ``stop()`` do (FM-62): a console that blocks on a line (a
         # QuickEdit selection on Windows) must not hold the next shutter open.
@@ -1478,8 +1471,6 @@ class Microscope:
                 (label, self._close_one_gate_shutter(core, label)) for label in labels
             ]
         )
-        if not outcomes:
-            return GateShuttersClosed()
         # Every close is sent: the names come now, and a preset that cannot be
         # read leaves the roles and the labels to name them (D4).
         slots = self._channel_shutter_slots(core)
@@ -1493,6 +1484,54 @@ class Microscope:
             else:
                 failed.append((name, cause))
         return GateShuttersClosed(closed=tuple(closed), failed=tuple(failed))
+
+    def gate_shutter_names(self) -> tuple[str, ...]:
+        """The names (m4 §14.2 D4) of the shutters ``close_gate_shutters`` would close, sending nothing; empty when there are none or they cannot be listed.
+
+        For the page's STOP, which says which closes are still waiting when its
+        bound ran out (§14.3 D6): the names are built after that, and read the
+        core's lists only (no device lock, no microscope lock), so they come
+        while a shutter's open still holds its own. A list that cannot be read
+        is one WARNING and an empty answer: the note then says ``the shutters a
+        snap may open``. Never raises an ``Exception``.
+        """
+        if self._core is None:
+            return ()
+        core = as_hardware_errors(self._core, Role.shutter.value)
+        try:
+            labels = self._gate_shutter_labels(core, None)
+        except Exception as exc:
+            log.warning(
+                "the shutters a snap may open could not be listed (%s)",
+                _one_line_cause(exc),
+            )
+            return ()
+        if not labels:
+            return ()
+        slots = self._channel_shutter_slots(core)
+        roles = self.roles.assigned
+        return tuple(gate_shutter_name(label, roles, slots) for label in labels)
+
+    def _gate_shutter_labels(
+        self, core: CMMCorePlus, besides: Role | None
+    ) -> list[str]:
+        """The labels of the loaded ``Shutter`` devices that the core reads as Python devices, in its order, but the one that fills ``besides`` (m4 §14.2 D1).
+
+        Empty for a core that cannot say which of its devices are Python ones.
+        Raises what the core raises: each caller says in its own words that it
+        could not list them.
+        """
+        is_python = getattr(core, "isPyDevice", None)
+        if is_python is None:
+            return []
+        skipped = self.roles.get(besides) if besides is not None else None
+        return [
+            label
+            for label in map(str, core.getLoadedDevices())
+            if label != skipped
+            and device_type_name(core.getDeviceType(label)) == "Shutter"
+            and is_python(label)
+        ]
 
     def _close_one_gate_shutter(self, core: CMMCorePlus, label: str) -> str | None:
         """Close ``label`` as a safe call and read it back; ``None`` when it reads closed, else why not.

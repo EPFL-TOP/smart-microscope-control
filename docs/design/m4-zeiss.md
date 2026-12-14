@@ -1602,6 +1602,13 @@ from `Channels`' group (`_channel_group()`, then `getAvailableConfigs` and
 `getConfigData`); a read that fails is logged at WARNING and leaves the map
 empty, so the names fall to rung 1 or 3: a name is never a reason not to close.
 
+**`Microscope.gate_shutter_names() -> tuple[str, ...]`** (added in the fix round
+of #1013, for D6's waiting sentence) gives the names of every gate shutter,
+`besides` none, in the same order and by the same rungs, and sends nothing: it
+reads the core's lists only. It never raises an `Exception`: a list that cannot
+be read is one WARNING and an empty tuple, which is also what a stand with no
+Python shutter and an offline facade give.
+
 ### 14.3 *Light off* and the page's STOP
 
 **D5. *Light off* closes the gate's shutters too** (`drive.switch_light(m,
@@ -1617,28 +1624,65 @@ With no gate shutter besides the light source, the text is exactly today's
 (`light off`, `light off (dry run: switching off is sent all the same)`): the
 Ti2-E and the demo stands are unchanged. On the Zeiss, the Colibri is the light
 source and the TL shutter is besides it: `light off; closed too: the shutter of
-channel BF`. A light source whose off raises (a `State` device) raises as today
-and closes nothing else: no stand with a Python shutter has one. *Light on* is
-unchanged. Because the set is read from the stand and not from a record, `smc
-light off` in a new process closes a TL shutter that a killed process left
-open.
+channel BF`. *Light on* is unchanged. Because the set is read from the stand
+and not from a record, `smc light off` in a new process closes a TL shutter
+that a killed process left open.
 
-**D6. The page's STOP closes every gate shutter** (`StandSession.stop()`, the
-one STOP of the plate page and of the operator's tool): inside the same
-`reading()` block, **after** `microscope.stop()` and whatever it raised
-(success, `StopRefusedError`, `HardwareError`), it calls
-`microscope.close_gate_shutters()` with no `besides`: the Colibri is one of
-them, so STOP on the Zeiss also switches every LED off. The motion comes first
-(an LED's off takes 0.21 s, the TL shutter's 0.15 s; a stage that runs on is
-the bigger harm). When the result is not empty, the note gains sentences:
-`Closed: <name>, <name>.` when anything closed, then `<name> did not close
-(<cause>): the light may still be on.` per failure. They are joined to the note
-by `. `, or by a single space when the note already ends with `.`:
-`stopped: the stand is halted (Resume clears the halt). Closed: the shutter of
-channel BF.` With the stand closed nothing is called. STOP still never raises
-(FM-117). A STOP that lands while a gated snap waits for its
+**A light source whose off raises still closes the gate's shutters first**
+(the fix round of #1013, plan amendment A2). The Zeiss's Colibri is the light
+source and a Python shutter, and its LED off does fail: when `light.set_on(False)`
+or `light.is_on()` raises an `Exception`, `switch_light` calls
+`close_gate_shutters()` with **no** `besides` (the light source's own shutter
+close is a second way to cut its light), logs one WARNING for each device in its
+`failed` (and one if the call itself raises), and re-raises the light source's
+original error unchanged, so that the texts of the page and of `smc light off`
+on that path are what they were. A `KeyboardInterrupt` is not caught. A `State`
+light source (the demo's `LED`) raises as before, and the stand has no Python
+shutter for the closes to find. The path that does not raise is D5's text.
+
+**D6. The page's STOP closes every gate shutter, beside its stops**
+(`StandSession.stop()`, the one STOP of the plate page and of the operator's
+tool): inside the same `reading()` block, **before** it calls
+`microscope.stop()`, it starts `microscope.close_gate_shutters()` (no `besides`:
+the Colibri is one of them, so STOP on the Zeiss also switches every LED off) on
+a daemon thread of its own, which takes no microscope lock (FM-70) and keeps
+every `Exception` as a clause (FM-98); and after the `try/except` around
+`microscope.stop()` (whatever it raised: success, `StopRefusedError`,
+`HardwareError`) it waits for that thread for no longer than a bound
+(`_GATE_CLOSE_WAIT_S`, 3 s, chosen: the Colibri's LEDs go off at about 0.2 s
+each and the TL shutter in 0.15 s, and a Disconnect waits 5 s for the reads in
+flight). *Amended in the fix round of PR #1021, the lead's option A*: the
+first version sent the closes after the stops and waited for them, and two
+limits showed. A close waits for a Python shutter's own device lock, which a
+snap's open holds for as long as it lasts (unicore's `with shutter:`; 5.5 s
+measured on `FakeMTB` for a 3 s open, 10 s for a Colibri LED until #969, for
+good if an MTB call never returns, #967), so STOP held the page's loop and its
+note that long; and the closes came after `microscope.stop()` had written its
+held lines, so a console blocked on `microscope: halted` (FM-62) kept both
+shutters open. Beside the stops, neither holds the other: the motion still gets
+its stop at once, and the closes go out whatever the console does.
+
+When the closes ended within the bound and the result is not empty, the note
+gains sentences: `Closed: <name>, <name>.` when anything closed, then `<name>
+did not close (<cause>): the light may still be on.` per failure. They are
+joined to the note by `. `, or by a single space when the note already ends
+with `.`: `stopped: the stand is halted (Resume clears the halt). Closed: the
+shutter of channel BF.` When the bound ran out, the note ends instead with
+`closing <names> is still waiting (a shutter's open has not returned): the light
+may still be on.`, where `<names>` are every Python shutter's name (D4), built
+after the bound (so never before a close was sent, D2) through
+`Microscope.gate_shutter_names()`, which sends nothing and reads the core's
+lists only; when they cannot be read, `<names>` is `the shutters a snap may
+open`. The thread is never stopped: the close that was waiting goes on and one
+INFO line says how it ended, once the note is out; if a Disconnect has unloaded
+the core meanwhile, its failure is that line, never an exception. An
+interpreter that refuses the thread is one WARNING, and the closes then run
+after the stops with no bound. With the stand closed nothing is called. STOP
+still never raises (FM-117). A STOP that lands while a gated snap waits for its
 exposure closes the shutter under it (§14.1 fact 3); the gate's own close in its
-`finally` then runs again, harmlessly.
+`finally` then runs again, harmlessly. The closes are sent one after the other
+on that thread, in the core's device order, so a close stuck behind a snap's
+open holds the ones after it back; the bound is the note's, not theirs.
 
 **D7. What does not change.** `Microscope.stop()` (M1 §13) sends nothing to a
 light; the gate (§13.2) and its exit darkeners (§8.3) are as they are, and the
