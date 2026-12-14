@@ -18,15 +18,17 @@ import pytest
 
 from smc.recipes import PLATE_TO_NIS, Ask, Recipe, Step
 from smc.recipes.plate_to_nis import MAP_AGAIN
-from smc.recipes.shape import MARKS_ASK
+from smc.recipes.shape import CHOICE_ASK, MARKS_ASK
 from smc.run.document import RecipeEvent, RecipeTimeline
 from smc.ui.guide import RUN_THE_RECIPE, TRY_AGAIN
 from smc.ui.tool import (
+    CHOICE_NOT_USABLE,
     LABEL_BEGIN,
     LABEL_CONNECT,
     LABEL_FOCUSED,
     LABEL_MARKED,
     LABEL_PLATE_ON,
+    LABEL_SAVE_LIST,
     LABEL_TRY_AGAIN,
     LIVE_ACTIVITY,
     NO_MARK_YET,
@@ -564,6 +566,78 @@ def test_the_marks_button_is_blocked_with_no_mark() -> None:
     assert _at_the_marks(marked=False, running="scan").blocked == "scan is running"
     # A closed stand connects first, whatever the marks.
     assert _at_the_marks(marked=False, connected=False).label == LABEL_CONNECT
+
+
+def _at_the_choice(
+    *,
+    route_problem: str | None = None,
+    running: str | None = None,
+    connected: bool = True,
+    dry_run: bool = False,
+) -> ToolState:
+    """The real ``PLATE_TO_NIS`` at the question of the fields: every step before ``choice`` done, the ask asked."""
+    timeline = asking("choice", CHOICE_ASK)
+    return tool_state(
+        PLATE_TO_NIS,
+        timeline,
+        connected=connected,
+        dry_run=dry_run,
+        running=running,
+        route_problem=route_problem,
+    )
+
+
+def test_the_choice_ask_is_the_choice_screen_with_save() -> None:
+    # m5 §34 D2: the question whose key is CHOICE_ASK is the choice screen, its button saves
+    # the list; the screen is not focus, and no other question became it.
+    assert _at_the_choice() == ToolState(
+        "choice", "choice", CHOICE_ASK, LABEL_SAVE_LIST
+    )
+    assert LABEL_SAVE_LIST == "Save the list for NIS-Elements"
+    assert (
+        state(asking("focus-map", "focus-map", ("goto-well", None))).screen == "focus"
+    )
+    # A closed stand connects first, whatever the choice: the press after a restart opens it.
+    assert _at_the_choice(connected=False).label == LABEL_CONNECT
+    assert _at_the_choice(connected=False).screen == "choice"
+
+
+def test_save_is_blocked_by_a_route_that_is_not_usable() -> None:
+    problem = "the last run of route ended stopped; run it again"
+
+    blocked = _at_the_choice(route_problem=problem).blocked
+
+    assert blocked == CHOICE_NOT_USABLE.format(why=problem)
+    assert problem in blocked
+    # A usable record blocks nothing, and the label is the same either way.
+    assert _at_the_choice(route_problem=None).blocked == ""
+    assert _at_the_choice(route_problem=problem).label == LABEL_SAVE_LIST
+    # The problem is the choice screen's alone: the marks and focus screens never read it.
+    focus = tool_state(
+        PLATE_TO_NIS,
+        asking("focus-map", "focus-map", ("goto-well", None)),
+        connected=True,
+        dry_run=False,
+        running=None,
+        route_problem=problem,
+    )
+    assert focus.blocked == ""
+
+
+def test_save_is_blocked_while_a_choice_is_made() -> None:
+    # *Choose again* runs ``route`` as one activity: while it goes, the press is refused with
+    # the activity's name, before any problem of the record it replaces is said.
+    assert _at_the_choice(running="route").blocked == "route is running"
+    assert (
+        _at_the_choice(running="route", route_problem="it is running").blocked
+        == "route is running"
+    )
+    # The recipe is not the worker then: the screen stays the choice, not going.
+    assert _at_the_choice(running="route").screen == "choice"
+    # Live, which ends for the focus and marks screens, does not for the list's save.
+    assert (
+        _at_the_choice(running=LIVE_ACTIVITY).blocked == f"{LIVE_ACTIVITY} is running"
+    )
 
 
 def test_the_tool_state_imports_without_panel() -> None:

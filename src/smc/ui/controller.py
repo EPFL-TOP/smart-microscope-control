@@ -1932,6 +1932,15 @@ class PlatePage:
             page=self._hooks,
         )
 
+    def choose_again(self, wall_margin_um: float) -> None:
+        """*Choose again* with the band the operator typed: ``route`` again, alone, at the recipe's question of the fields (``StandSession.choose_again``, m5 §34 D4).
+
+        Raises:
+            RuntimeError: As ``StandSession.choose_again``: an activity goes, or the page is
+                closed. Every other refusal is the strip's outcome.
+        """
+        self._session.choose_again(wall_margin_um, page=self._hooks)
+
     # --- the marks (timelapse §3.3, #990) --------------------------------------------------
 
     def marks(self) -> tuple[Mark, ...]:

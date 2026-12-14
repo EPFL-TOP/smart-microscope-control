@@ -26,8 +26,9 @@ Three rules the view keeps, each measured (m5 §24.1):
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
-from typing import Any
+from collections.abc import Callable, Collection, Sequence
+from dataclasses import dataclass
+from typing import Any, Final, Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -52,12 +53,16 @@ __all__ = [
     "IMAGE_FIGURE_NAME",
     "LIVE_MAX_SIDE_PX",
     "NO_SCALE_TEXT",
+    "OVERLAY_POINT_PX",
     "REDUCE_LABEL",
+    "RING_FILL_ALPHA",
     "SCALE_BAR_BACKGROUND_ALPHA",
     "SPOT_RADIUS_PX",
     "STILL_MAX_SIDE_PX",
     "Box",
     "ImageView",
+    "Overlay",
+    "OverlayKind",
     "Spot",
 ]
 
@@ -160,6 +165,44 @@ _EMPTY_BOXES: dict[str, list[Any]] = {
 }
 _EMPTY_SPOTS: dict[str, list[Any]] = {"x": [], "y": [], "colour": [], "text": []}
 
+#: The layers a view can draw over its picture (m5 §34.3), one renderer a kind: a point each
+#: (``points``), closed outlines with a text at each centre (``outlines``), one open line
+#: (``path``) and one ring with a hole (``ring``).
+OverlayKind = Literal["points", "outlines", "path", "ring"]
+
+#: A point layer's circles, in screen pixels at every zoom (the objects the survey found).
+OVERLAY_POINT_PX: Final = 3
+#: A ring's fill: the band left out along a wall is tinted, not hidden, so that the picture
+#: shows through it (m5 §34.2 D7). ``smc.ui.well_choice.BAND_ALPHA`` is this value, which a test
+#: pins: that module is pure and may not import this one.
+RING_FILL_ALPHA: Final = 0.3
+#: The kinds' sources start empty, each with the columns its glyph reads.
+_EMPTY_POINTS: dict[str, list[Any]] = {"x": [], "y": []}
+_EMPTY_LINES: dict[str, list[Any]] = {"xs": [], "ys": []}
+_EMPTY_LABELS: dict[str, list[Any]] = {"x": [], "y": [], "text": []}
+_OVERLAY_KINDS: Final[tuple[OverlayKind, ...]] = ("ring", "points", "outlines", "path")
+
+
+@dataclass(frozen=True, slots=True)
+class Overlay:
+    """One layer over the picture, in the picture's pixels ``(col, row)``, row 0 on top (m5 §34.3).
+
+    ``rings`` hold the geometry by ``kind``: ``points`` one ring of one point each, ``outlines`` one
+    closed ring a shape, ``path`` one open ring and ``ring`` the pair ``(outer, inner)``, the inner
+    one empty for no hole. ``texts`` belong to ``outlines`` alone: one a shape, drawn at its
+    centre, ``""`` drawing none, and ``()`` no text at all; ``text_colour`` is theirs when it
+    is not the outline's (the route's order drawn in the route's colour over the fields'
+    green), ``None`` the outline's. ``name`` is what ``ImageView.set_overlays_visible`` is
+    given.
+    """
+
+    name: str
+    kind: OverlayKind
+    colour: str
+    rings: tuple[tuple[tuple[float, float], ...], ...]
+    texts: tuple[str, ...] = ()
+    text_colour: str | None = None
+
 
 class ImageView:
     """A frame as the page and a notebook show it, with its boxes over it (m5 §24.3).
@@ -184,6 +227,7 @@ class ImageView:
         enlargeable: bool = False,
         title: str = "",
         fit_window_below_px: int | None = None,
+        range_padding: float | None = None,
     ) -> None:
         """Build the models, with no frame in them and nothing on a server.
 
@@ -197,6 +241,16 @@ class ImageView:
                 that the frame is as large as the window allows and the rows under it stay
                 in the window (the operator's tool, m5 §30.8 D14). ``None``: the fixed
                 ``height_px`` (the bench, a notebook).
+            range_padding: The padding of both ranges as a fraction of their span, set at
+                construction (BokehJS restores the value it found then, not a later one, at
+                every reset of the figure). ``None`` keeps Bokeh's 0.1, which leaves 5 % of
+                the picture's span empty on each side: a picture bound by the height of a wide
+                figure is then drawn 91 % of the figure's inner height (measured by
+                ``/ui-check``, #947). The tool passes ``0.0`` so that the well's choice fills
+                the free height (m5 §34 D9). **Both ranges, never one**: ``match_aspect`` fits
+                the data's bounds to the frame's aspect and then pads each range on its own, so
+                a padding on one range alone draws the picture stretched (measured: a round
+                well 564 px wide and 620 px high).
         """
         self._height_px = height_px
         self._fit = fit_window_below_px is not None
@@ -222,6 +276,9 @@ class ImageView:
         # Row 0 on top without flipping the array (m5 §24.1): the glyph's first row is at
         # its ``y``, and the flipped range puts ``y = 0`` at the top.
         self.figure.y_range.flipped = True
+        if range_padding is not None:
+            self.figure.x_range.range_padding = range_padding
+            self.figure.y_range.range_padding = range_padding
         self.figure.xaxis.visible = False
         self.figure.yaxis.visible = False
         self.figure.xgrid.visible = False
@@ -239,6 +296,7 @@ class ImageView:
         self.source.js_on_change(
             "data", CustomJS(args={"plot": self.figure}, code=_RESET_ON_REFRAME)
         )
+        self._build_overlays()
         # A box is an outline and its text at its top left, both in its own colour: over the
         # same source, so that they follow the zoom and the enlarged view together.
         self.figure.quad(
@@ -305,6 +363,68 @@ class ImageView:
         )
         self.enlarge_toggle.param.watch(self._enlarge_changed, "value")
 
+    def _build_overlays(self) -> None:
+        """The four overlay renderers, one a kind, empty and in the order they stack: the ring, the points, the outlines with their texts, the path (m5 §34.3).
+
+        Built once in ``__init__`` and only ever fed: a renderer added or removed after the
+        figure is on a page is a model change the browser must redo, and the ranges of a
+        ``DataRange1d`` keep every bound they have had (FM-174). The colour is a property of the
+        glyph, set by ``show`` from the overlay it is given (a ``Line`` has one colour).
+        """
+        self.overlay_sources: dict[str, Any] = {
+            "ring": ColumnDataSource(dict(_EMPTY_LINES)),
+            "points": ColumnDataSource(dict(_EMPTY_POINTS)),
+            "outlines": ColumnDataSource(dict(_EMPTY_LINES)),
+            "outline_texts": ColumnDataSource(dict(_EMPTY_LABELS)),
+            "path": ColumnDataSource(dict(_EMPTY_POINTS)),
+        }
+        sources = self.overlay_sources
+        ring = self.figure.multi_polygons(
+            xs="xs",
+            ys="ys",
+            source=sources["ring"],
+            fill_alpha=RING_FILL_ALPHA,
+            line_width=2,
+            visible=False,
+        )
+        points = self.figure.scatter(
+            x="x",
+            y="y",
+            source=sources["points"],
+            marker="circle",
+            size=OVERLAY_POINT_PX,
+            line_alpha=0,
+            visible=False,
+        )
+        outlines = self.figure.multi_line(
+            xs="xs", ys="ys", source=sources["outlines"], line_width=2, visible=False
+        )
+        texts = LabelSet(
+            x="x",
+            y="y",
+            text="text",
+            source=sources["outline_texts"],
+            text_align="center",
+            text_baseline="middle",
+            text_font_size="11px",
+            visible=False,
+        )
+        self.figure.add_layout(texts)
+        path = self.figure.line(
+            x="x", y="y", source=sources["path"], line_width=2, visible=False
+        )
+        #: The models each kind owns: shown or hidden together.
+        self.overlay_renderers: dict[str, list[Any]] = {
+            "ring": [ring],
+            "points": [points],
+            "outlines": [outlines, texts],
+            "path": [path],
+        }
+        #: The name each kind carries now (``show``'s overlays), and the names the view was
+        #: told to show (``set_overlays_visible``): ``None`` is every one.
+        self._overlay_names: dict[str, str] = {}
+        self._overlays_visible: frozenset[str] | None = None
+
     def show(
         self,
         image: npt.NDArray[np.uint8] | npt.NDArray[np.uint16],
@@ -316,8 +436,9 @@ class ImageView:
         max_side_px: int = STILL_MAX_SIDE_PX,
         stretch: bool = True,
         spots: Sequence[Spot] = (),
+        overlays: Sequence[Overlay] = (),
     ) -> None:
-        """Draw ``image`` and ``boxes`` and ``spots`` over it, and say in the title what the view could not.
+        """Draw ``image`` and ``boxes``, ``spots`` and ``overlays`` over it, and say in the title what the view could not.
 
         The extent drawn is the frame's own: ``width x pixel_size_um`` micrometres when
         the pixel size is known, the frame's pixels when it is not, whatever ``max_side_px``
@@ -329,14 +450,22 @@ class ImageView:
         as it was when the frame is refused. A spot that is not finite is left out, and
         each ``show`` draws only the spots it is given: a frame shown after a mosaic has none.
 
+        ``overlays`` are layers in the picture's pixels, scaled by ``pixel_size_um`` as the boxes
+        are (m5 §34.3). Each ``show`` **empties every overlay it is not given**: a frame, or
+        another well, drawn after a choice carries no layer of it. Which of the given ones are
+        visible is ``set_overlays_visible``'s, kept across ``show``.
+
         An operator's zoom stays across pictures of the same extent (new frames, a well being
         imaged) and is undone by one of another extent (a frame, a well, a field's frame):
         the figure is framed on it again, ``_RESET_ON_REFRAME``.
 
         Raises:
             ValueError: The frame is not 2-D ``uint8`` or ``uint16`` (``uint8`` with
-                ``stretch=False``), from ``display_image``.
+                ``stretch=False``), from ``display_image``; or the overlays are not as
+                ``Overlay`` says (two of one kind, a ring that is not two rings, texts that
+                are not one a shape): nothing is drawn.
         """
+        by_kind = _checked(overlays)
         shown = display_image(
             image, bit_depth=bit_depth, max_side_px=max_side_px, stretch=stretch
         )
@@ -374,6 +503,7 @@ class ImageView:
             "colour": [spot.colour for spot in placed],
             "text": [spot.text[:BOX_TEXT_CHARS] for spot in placed],
         }
+        self._draw_overlays(by_kind, scale)
         self.source.data = {
             "image": [np.ascontiguousarray(shown)],
             "dw": [extent[0]],
@@ -384,12 +514,69 @@ class ImageView:
         self.figure.title.text = "; ".join(notes)
 
     def clear(self, title: str) -> None:
-        """Show no frame, no box and no spot, with ``title`` saying why."""
+        """Show no frame, no box, no spot and no overlay, with ``title`` saying why."""
         self.source.data = dict(_EMPTY_FRAME)
         self.boxes_source.data = dict(_EMPTY_BOXES)
         self.spots_source.data = dict(_EMPTY_SPOTS)
+        self._draw_overlays({}, 1.0)
         self.scale_bar.visible = False
         self.figure.title.text = title
+
+    def set_overlays_visible(self, names: Collection[str]) -> None:
+        """Show the overlays whose name is in ``names`` and hide the others, now and across every later ``show``.
+
+        The layers of a choice are toggled by the operator and the picture is drawn again at
+        each change of the choice: the toggles are the view's, so a layer unticked stays
+        hidden when the next choice arrives (m5 §34.2 D7). A name no overlay carries is
+        ignored. Only the overlays' visibility changes: their data are not touched.
+        """
+        self._overlays_visible = frozenset(names)
+        self._apply_overlay_visibility()
+
+    def _apply_overlay_visibility(self) -> None:
+        """Each kind's models are visible when the overlay it carries is named visible; a kind with none is hidden (and empty)."""
+        wanted = self._overlays_visible
+        for kind, models in self.overlay_renderers.items():
+            name = self._overlay_names.get(kind)
+            shown = name is not None and (wanted is None or name in wanted)
+            for model in models:
+                model.visible = shown
+
+    def _draw_overlays(self, by_kind: dict[str, Overlay], scale: float) -> None:
+        """Put the overlays in their kinds' sources, scaled, and empty the kinds that have none (m5 §34.3).
+
+        A point that is not a number is left out, and so is a shape with one: a record gone
+        wrong must not draw a ``nan`` into a figure whose ranges follow its data (FM-74).
+        """
+        sources = self.overlay_sources
+        sources["ring"].data = _ring_data(by_kind.get("ring"), scale)
+        sources["points"].data = _points_data(by_kind.get("points"), scale)
+        lines, labels = _outlines_data(by_kind.get("outlines"), scale)
+        sources["outlines"].data = lines
+        sources["outline_texts"].data = labels
+        sources["path"].data = _path_data(by_kind.get("path"), scale)
+        self._overlay_names = {kind: overlay.name for kind, overlay in by_kind.items()}
+        for kind, overlay in by_kind.items():
+            self._colour_overlay(kind, overlay.colour, overlay.text_colour)
+        self._apply_overlay_visibility()
+
+    @property
+    def overlay_names(self) -> frozenset[str]:
+        """The names of the overlays the last ``show`` drew (none after ``clear``): what a view asks before it decides that a picture still carries its layers."""
+        return frozenset(self._overlay_names.values())
+
+    def _colour_overlay(
+        self, kind: str, colour: str, text_colour: str | None = None
+    ) -> None:
+        """Set the colour of the models a kind owns: the glyph's line, a point's fill and a text's colour (``text_colour`` when the overlay names one)."""
+        for model in self.overlay_renderers[kind]:
+            if isinstance(model, LabelSet):
+                model.text_color = colour if text_colour is None else text_colour
+                continue
+            glyph = model.glyph
+            glyph.line_color = colour
+            if kind in ("ring", "points"):
+                glyph.fill_color = colour
 
     def on_enlarge(self, callback: Callable[[bool], None]) -> None:
         """Call ``callback(enlarged)`` after the toggle changes the view, in the order they were given.
@@ -467,6 +654,122 @@ class ImageView:
                 self._root.css_classes = self._classes(enlarged)
         for callback in self._callbacks:
             callback(enlarged)
+
+
+def _checked(overlays: Sequence[Overlay]) -> dict[str, Overlay]:
+    """The overlays by kind, or a ``ValueError`` naming the first fault, before anything is drawn (m5 §34.3).
+
+    One renderer a kind, so two overlays of one kind cannot both be drawn: refused, never one
+    dropped in silence. A ``ring`` is exactly two rings (the outer and the inner, which may be
+    empty); ``points`` is one point a ring, ``path`` one ring, and ``texts`` are the outlines'
+    alone, none or one a shape.
+    """
+    by_kind: dict[str, Overlay] = {}
+    for overlay in overlays:
+        name = f"overlay {overlay.name!r}"
+        if overlay.kind not in _OVERLAY_KINDS:
+            raise ValueError(f"{name}: {overlay.kind!r} is not a kind of overlay")
+        if overlay.kind in by_kind:
+            raise ValueError(
+                f"{name}: {by_kind[overlay.kind].name!r} is already the one of kind "
+                f"{overlay.kind!r}"
+            )
+        rings = overlay.rings
+        if overlay.kind == "ring" and len(rings) != 2:
+            raise ValueError(
+                f"{name}: a ring is two rings (outer, inner), got {len(rings)}"
+            )
+        if overlay.kind == "path" and len(rings) != 1:
+            raise ValueError(f"{name}: a path is one ring, got {len(rings)}")
+        if overlay.kind == "points" and any(len(ring) != 1 for ring in rings):
+            raise ValueError(f"{name}: a point layer is one point a ring")
+        if overlay.texts and (
+            overlay.kind != "outlines" or len(overlay.texts) != len(rings)
+        ):
+            raise ValueError(
+                f"{name}: texts are the outlines' alone, one a shape "
+                f"({len(overlay.texts)} for {len(rings)})"
+            )
+        by_kind[overlay.kind] = overlay
+    return by_kind
+
+
+def _scaled(
+    ring: Sequence[tuple[float, float]], scale: float
+) -> tuple[list[float], list[float]] | None:
+    """The ring's columns and rows times ``scale``, or ``None`` when one of its points is not a number."""
+    if not all(math.isfinite(col) and math.isfinite(row) for col, row in ring):
+        return None
+    return [col * scale for col, _ in ring], [row * scale for _, row in ring]
+
+
+def _points_data(overlay: Overlay | None, scale: float) -> dict[str, list[Any]]:
+    data: dict[str, list[Any]] = {"x": [], "y": []}
+    for ring in () if overlay is None else overlay.rings:
+        scaled = _scaled(ring, scale)
+        if scaled is not None:
+            data["x"].append(scaled[0][0])
+            data["y"].append(scaled[1][0])
+    return data
+
+
+def _path_data(overlay: Overlay | None, scale: float) -> dict[str, list[Any]]:
+    """The one open line: its finite points, in order."""
+    if overlay is None:
+        return {"x": [], "y": []}
+    xs: list[float] = []
+    ys: list[float] = []
+    for col, row in overlay.rings[0]:
+        if math.isfinite(col) and math.isfinite(row):
+            xs.append(col * scale)
+            ys.append(row * scale)
+    return {"x": xs, "y": ys}
+
+
+def _outlines_data(
+    overlay: Overlay | None, scale: float
+) -> tuple[dict[str, list[Any]], dict[str, list[Any]]]:
+    """The closed outlines and, at each one's centre, its text (cut as a box's is, ``BOX_TEXT_CHARS``)."""
+    lines: dict[str, list[Any]] = {"xs": [], "ys": []}
+    labels: dict[str, list[Any]] = {"x": [], "y": [], "text": []}
+    if overlay is None:
+        return lines, labels
+    for index, ring in enumerate(overlay.rings):
+        scaled = _scaled(ring, scale)
+        if scaled is None or not ring:
+            continue
+        xs, ys = scaled
+        if ring[0] != ring[-1]:
+            xs, ys = [*xs, xs[0]], [*ys, ys[0]]
+        lines["xs"].append(xs)
+        lines["ys"].append(ys)
+        text = overlay.texts[index] if overlay.texts else ""
+        if text:
+            # The centre of the corners, whether or not the ring was given closed.
+            corners = ring[:-1] if ring[0] == ring[-1] and len(ring) > 1 else ring
+            labels["x"].append(sum(c for c, _ in corners) / len(corners) * scale)
+            labels["y"].append(sum(r for _, r in corners) / len(corners) * scale)
+            labels["text"].append(text[:BOX_TEXT_CHARS])
+    return lines, labels
+
+
+def _ring_data(overlay: Overlay | None, scale: float) -> dict[str, list[Any]]:
+    """The ring as one polygon with one hole: ``xs[shape][polygon][ring]`` (Bokeh's ``multi_polygons``).
+
+    An outer ring with a point that is not a number draws nothing; an inner one, nothing but
+    the hole. An inner ring that is empty is no hole (a band that leaves nothing).
+    """
+    if overlay is None:
+        return {"xs": [], "ys": []}
+    outer = _scaled(overlay.rings[0], scale)
+    if outer is None or not overlay.rings[0]:
+        return {"xs": [], "ys": []}
+    inner = _scaled(overlay.rings[1], scale)
+    holes = [] if inner is None or not overlay.rings[1] else [inner]
+    return {
+        "xs": [[[outer[0], *(hole[0] for hole in holes)]]],
+        "ys": [[[outer[1], *(hole[1] for hole in holes)]]],
+    }
 
 
 def _encloses_an_area(box: Box) -> bool:

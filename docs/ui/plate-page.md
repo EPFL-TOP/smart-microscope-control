@@ -1119,13 +1119,14 @@ files and the run document's path are a scroll of the panel down.
 ### Run the recipe
 
 **The recipe from the plate to the NIS list** (ADR-0012, m5 §28): session 7's chain at the Ti2-E,
-in fifteen steps (version 7, m5 §28.8, §28.10, §28.12 and §30.12, m3 §34), with today's tools. It runs from
+in sixteen steps (version 8, m5 §28.8, §28.10, §28.12, §30.12 and §34, m3 §34), with today's tools. It runs from
 **the operator's tool** at `/` ([the operator's tool](tool.md)), whose one button is its *Run*:
 the bench no longer has a button for it (m5 §30 D7). **The bench keeps the line**: under the
-strip, above the step bar, it says where the recipe is (`Step 4 of 15, The focus at 2-Plan Fluor
+strip, above the step bar, it says where the recipe is (`Step 4 of 16, The focus at 2-Plan Fluor
 10x: ...`), on every screen and in every tab, whichever page pressed. In what follows, **the
-button** is the tool's: *Connect the stand* at first, then *The plate is on: go on* and *In focus:
-go on* at the two stops, and *Try again* after a step that did not finish.
+button** is the tool's: *Connect the stand* at first, then *The plate is on: go on*, *In focus:
+go on* and *Save the list for NIS-Elements* at the three stops, and *Try again* after a step that
+did not finish.
 
 **Three objectives** (version 5, m5 §28.12): the **map objective** (`[recipe] map_objective`, the
 10× on the Ti2-E), where you focus and lock and where the focus map is scanned; the **registration
@@ -1161,16 +1162,19 @@ the first well; the scan objective's kept calibration, into its own
 objectives** (*The shift between <the 10x> and <the 40x>*, below); **the objects** on the focus
 map's own frames (`cells` with the detector `dark-objects`); **the scan objective's fields and
 their route** (`route` with the selector `low-mag-survey` at the scan objective, its wall margin
-800 µm, the objects' classes as its labels); **one list** for NIS-Elements over every well, each
-position moved by the shift. Nothing is scanned at the scan objective: that is NIS-Elements'
+800 µm, the objects' classes as its labels); **the check of the fields** (the tool's *Choice*
+screen, [the operator's tool](tool.md#the-choice-of-the-fields): the fields drawn over each well,
+and the band along the wall that may be changed and the choice made again); **one list** for
+NIS-Elements over every well, from the latest choice, each position moved by the shift. Nothing
+is scanned at the scan objective: that is NIS-Elements'
 acquisition (m5 §30.12). The steps before the objects give each tool the profile's suggested
 values, then the loaded preset's, then the recipe's own, the later winning; the objects and the
 fields run with the recipe's pairs only (`own_pairs_only`), so neither a `[suggest]` line nor a
 preset changes the detector, the selector or their parameters there. The bench keeps the scan
 at the scan objective, with its own buttons, for an expert.
 
-**Its two stops**, each one line on the strip and under it; the activity ends at each, so that
-Live, the Z buttons and the map are yours:
+**Its three stops**, each one line on the strip and under it; the activity ends at each, so that
+Live, the Z buttons and the map are yours (the third is the choice of the fields, below):
 
 1. *Choose the plate, put it on the stage with A1 at the back left and click the wells to scan*:
    the tool's *Plate* screen's plate, the plate on the stage, the wells tapped on the map (all are
@@ -1191,8 +1195,11 @@ Live, the Z buttons and the map are yours:
    at after the registration, and what the focus map is taken under. Live may be going when you
    press *In focus: go on*: the tool ends it and goes on.
 
-After the second it runs to the list: the strip ends `Run the recipe: done in <m> min, <n>
-operator actions: <the list's file>` and the tool's *Done* screen says the same minutes and
+After the second it runs to the fields and stops at the third: *Check the 40x fields on each well,
+change the band along the wall if needed, then save the list* (the tool's *Choice* screen; *Choose
+again* runs the route step alone with the band typed, and a click on *Save the list for
+NIS-Elements* answers). Then it writes the list: the strip ends `Run the recipe: done in <m> min,
+<n> operator actions: <the list's file>` and the tool's *Done* screen says the same minutes and
 actions, then what the list does not carry, with the list as a link: the wells left out of it
 and why, the shift when it was not measured, and that it carries no Z (focus at the 40× and
 switch the Perfect Focus on in NIS-Elements; [the tool](tool.md#what-the-done-screen-says)).
@@ -1293,8 +1300,8 @@ map's scan walks the fields and takes no frame, so no map is kept. It ends there
 a dry run ends after the focus map: it takes no frame, so the map, the shift to <the 40x>, the
 objects, the <the 40x> fields and the list need the stand`.
 
-**A run document of an older version** (a recipe started before version 7) is refused: `this run
-document holds the timeline of plate-to-nis v6`. Finish it on the bench, or start the recipe on a
+**A run document of an older version** (a recipe started before version 8) is refused: `this run
+document holds the timeline of plate-to-nis v7`. Finish it on the bench, or start the recipe on a
 new run document.
 
 **Its timeline** is in the run document (`recipe`: each step's and action's start and end, each
