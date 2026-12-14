@@ -281,16 +281,17 @@ def test_a_second_interrupt_during_the_close_says_the_light_may_be_on_and_is_rai
 def test_the_advice_for_a_light_that_may_be_on_says_what_smc_light_off_reaches() -> (
     None
 ):
-    # With the TL shutter in the slot and the roles on the Colibri, `smc light
-    # off` does not close the device the gate opened: the text must not send
-    # the operator to it as the whole answer.
+    # `smc light off` and the page's Light off close every shutter a snap may
+    # open (m4 §14.3 D8, #1013), the TL shutter in the slot included: the text
+    # says so, and no longer says that they reach the light-source role only.
     core = _core(slot="TLShutter", python=("TLShutter",))
     core.close_fault = RuntimeError("the shutter did not move")
     with pytest.raises(HardwareError) as info:
         _camera(core).snap()
     text = str(info.value)
     assert "TLShutter" in text
-    assert "light-source role only" in text
+    assert "closes every shutter a snap may open" in text
+    assert "light-source role only" not in text
     assert "stand's own software" in text
 
 

@@ -245,6 +245,10 @@ stand**: the offline tests stand in for it (list at the end).
   off: session 2 saw +10.1 with a white card), at #969's 10 s.
 - `smc doctor -p zeiss-observer7` still exits 0 with the new `.cfg`, and its
   `Channel` group loads on the stand's pymmcore-plus.
+- *Light off* and STOP close the TL shutter too (#1013, m4 §14): Live on `BF`
+  from the bench, then *Light off*, the TL shutter read closed and the lamp off
+  on the plate, the outcome saying `closed too: the shutter of channel BF`; the
+  same with STOP, whose note ends `Closed: ...`. Measured on `demo-zeiss` only.
 
 ## System
 

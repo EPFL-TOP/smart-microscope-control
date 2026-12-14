@@ -40,7 +40,11 @@ from smc.hardware.errors import (
     MotionStoppedError,
     TurnZNotRestoredError,
 )
-from smc.hardware.microscope import autofocus_known, describe_autofocus
+from smc.hardware.microscope import (
+    CAPABILITY_ROLES,
+    autofocus_known,
+    describe_autofocus,
+)
 from smc.hardware.safety import SEGMENT_END_TOLERANCE_UM
 
 if TYPE_CHECKING:
@@ -941,6 +945,21 @@ def switch_light(microscope: Microscope, on: bool) -> DriveResult:
 
     Off is never refused and is sent in dry run; on, in dry run, is not sent.
 
+    Off also closes every shutter a snap may open besides the light source (m4
+    §14.3 D5): the Zeiss gate lights the TL shutter, which the ``light_source``
+    role does not name, and *Light off* left it open. The text then says
+    ``closed too: <names>``, and a shutter that did not close is said and makes
+    ``reached`` false. A stand with no such shutter gets the text it always had.
+
+    **An off that raises still closes the gate's shutters** (m4 §14.3 D5, the
+    fix round of #1013): the Zeiss's Colibri is the light source *and* a Python
+    shutter, and an LED that does not switch off raises here, which left the TL
+    shutter that a failed ``BF`` snap had opened open. The gate's shutters are
+    then closed with no ``besides`` (the light source's own shutter close is a
+    second way to cut its light), a device that does not close is one WARNING,
+    and the original error is raised unchanged, so that the page's and the
+    CLI's texts on that path are what they were.
+
     Raises:
         CapabilityMissingError: The stand has no light source.
         HardwareError: The light source has no on/off that smc knows (a
@@ -948,16 +967,64 @@ def switch_light(microscope: Microscope, on: bool) -> DriveResult:
         MicroscopeHaltedError: ``on`` while the stand is halted.
     """
     light = microscope.require(LightSource)
-    light.set_on(on)
-    now = _light_word(light.is_on())
+    if on:
+        light.set_on(True)
+        now = _light_word(light.is_on())
+    else:
+        try:
+            light.set_on(False)
+            now = _light_word(light.is_on())
+        except Exception:
+            _close_gate_shutters_after_a_failed_off(microscope)
+            raise
     if on and microscope.dry_run:
         return DriveResult(f"[dry-run] would switch the light on; it is {now}")
     asked = "on" if on else "off"
     reached = now == asked
     text = f"light {now}" if reached else f"light {now}, although {asked} was sent"
+    if not on:
+        # After the light source's own off, which stays first (D5). The role is the
+        # one the LightSource capability is built on, from the facade's own table:
+        # this module imports nothing of `smc.hardware.roles`.
+        (light_role,) = CAPABILITY_ROLES[LightSource]
+        gate = microscope.close_gate_shutters(besides=light_role)
+        if gate.closed:
+            text += f"; closed too: {', '.join(gate.closed)}"
+        for name, cause in gate.failed:
+            text += f"; {name} did not close ({cause}): the light may still be on"
+            reached = False
     if microscope.dry_run:
         return DriveResult(text + _OFF_IN_DRY_RUN, reached=reached)
     return DriveResult(text, reached=reached)
+
+
+def _close_gate_shutters_after_a_failed_off(microscope: Microscope) -> None:
+    """Close every shutter a snap may open, no ``besides``, after the light source's off raised; never raises an ``Exception``.
+
+    The caller re-raises the light source's own error, which is the outcome: what
+    this finds goes to the log (a WARNING per device that did not close, and one
+    for a list of devices that could not be read), since the operator is told the
+    off failed and the stand's own software is the next place to look. An error
+    of this close itself must not replace the one being raised, hence the
+    catch; a ``KeyboardInterrupt`` is not caught.
+    """
+    try:
+        gate = microscope.close_gate_shutters()
+    except Exception as exc:
+        logger.warning(
+            "light off: the light source's off failed, and the gate's shutters "
+            "could not be closed either (%s: %s)",
+            type(exc).__name__,
+            " ".join(str(exc).split()),
+        )
+        return
+    for name, cause in gate.failed:
+        logger.warning(
+            "light off: the light source's off failed, and %s did not close (%s): "
+            "the light may still be on",
+            name,
+            cause,
+        )
 
 
 def _light_word(on: bool | None) -> str:

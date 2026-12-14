@@ -376,6 +376,15 @@ LIVE_FINISH_TIMEOUT_S = 120.0
 #: as "stopped" (FM-117).
 _STOP_ACCEPTED = f"stopped: {STAND_HALTED}"
 
+#: How long STOP waits, after it has sent its stops, for the closes of the shutters a snap
+#: may open, in seconds (m4 §14.3 D6, #1013). **Chosen**: the Colibri switches its LEDs off
+#: one by one at about 0.2 s each and the TL shutter takes 0.15 s, so 3 s holds every close
+#: that is not stuck behind a snap's open (10 s for an LED until #969), and stays under the
+#: 5 s a Disconnect waits for the reads in flight (``_READS_WAIT_S``). A close that has not
+#: returned goes on and is named in the note. A module attribute read at each call, so that
+#: a test sets its own.
+_GATE_CLOSE_WAIT_S = 3.0
+
 #: How far inside one well a jog must start and end for PFS to stay on, in µm.
 #: Chosen (m5 §6.6 D1): the holder's estimate can be a few hundred µm off, and the
 #: map draws a registered plate at its registration's positions, not shifted to the
@@ -943,6 +952,160 @@ def _one_line(error: BaseException) -> str:
         Exception
     ):  # a message that cannot be printed is not worth losing the outcome
         return ""
+
+
+def _gate_shutter_sentences(microscope: Microscope) -> tuple[list[str], bool]:
+    """What STOP says of its closes of the shutters a snap may open (m4 §14.3 D6), and whether every one closed; never raises an ``Exception`` (FM-117).
+
+    The sentences are ``Closed: <names>.`` and, per shutter that did not close,
+    ``<name> did not close (<cause>): the light may still be on.``; none when no
+    shutter is there to close. The close is the facade's own
+    (``close_gate_shutters``: a safe call per device, no microscope lock, FM-70)
+    and an unexpected failure of it becomes a clause, kept as text and not as an
+    exception in a local (FM-98): STOP has already sent its stops. The flag is
+    false when a shutter did not close or the closes themselves failed, for the
+    line that says so in the log when the note was out before them.
+    """
+    try:
+        result = microscope.close_gate_shutters()
+        sentences = [f"Closed: {', '.join(result.closed)}."] if result.closed else []
+        sentences += [
+            f"{name} did not close ({page_words(' '.join(cause.split()))}): "
+            f"the light may still be on."
+            for name, cause in result.failed
+        ]
+        all_closed = not result.failed
+    except Exception as exc:
+        sentences = [
+            f"the shutters a snap may open could not be closed: {_one_line(exc)}."
+        ]
+        all_closed = False
+    return sentences, all_closed
+
+
+def _note_with(note: str, sentences: Sequence[str]) -> str:
+    """``note``, then ``sentences``, joined by ``. `` or, when it already ends with a full stop, by a space; the note as it came with none."""
+    if not sentences:
+        return note
+    return f"{note}{' ' if note.endswith('.') else '. '}{' '.join(sentences)}"
+
+
+def _still_waiting_sentence(microscope: Microscope) -> str:
+    """STOP's sentence for closes that have not returned when its bound ran out (m4 §14.3 D6); never raises an ``Exception``.
+
+    The names are built now, after the bound and never before a close was sent
+    (§14.2 D2), from the core's lists, which take no device lock. A list that
+    cannot be read, or that is empty, leaves ``the shutters a snap may open``.
+    """
+    try:
+        names = ", ".join(microscope.gate_shutter_names())
+    except Exception:  # the sentence is worth more than the names in it
+        names = ""
+    return (
+        f"closing {names or 'the shutters a snap may open'} is still waiting "
+        f"(a shutter's open has not returned): the light may still be on."
+    )
+
+
+class _GateShuttersClosing:
+    """STOP's closes of the shutters a snap may open, on a daemon thread beside its stops (m4 §14.3 D6, the fix round of #1013).
+
+    A close waits for a Python shutter's own device lock, which a snap's open
+    holds for as long as it lasts (5.5 s measured for a 3 s open on ``FakeMTB``;
+    the Colibri's is 10 s until #969, and for good if an MTB call never returns,
+    #967). Sent after ``Microscope.stop()`` on the page's loop, such a close held
+    the loop and the note for that time, and a console blocked on the stop's own
+    last line (``microscope: halted``) kept both shutters open. So the closes
+    start **before** the stops, on a thread of their own that takes no microscope
+    lock (FM-70) and keeps every ``Exception`` as a sentence (FM-98), and STOP
+    waits for them, after its stops, for no longer than ``_GATE_CLOSE_WAIT_S``
+    (``sentences``). The thread is a daemon and is never stopped: a close that has
+    not returned goes on, and says how it ended in the log once it has, since the
+    note is already out (it may then close a core that a Disconnect has since
+    unloaded, which is a failure logged, never raised).
+    """
+
+    def __init__(self, microscope: Microscope) -> None:
+        self._microscope = microscope
+        self._lock = threading.Lock()
+        #: Set once the closes have ended, whatever they found.
+        self._ended = threading.Event()
+        #: What the closes said, ``None`` until they ended; under ``_lock``.
+        self._sentences: list[str] | None = None
+        #: The note went out without them; under ``_lock``.
+        self._abandoned = False
+        #: The thread the closes run on; ``None`` until ``start``, and again when
+        #: the interpreter refused one.
+        self._thread: threading.Thread | None = None
+        #: Why the interpreter refused a thread, as text; ``None`` when it did not.
+        self._refused: str | None = None
+
+    def start(self) -> None:
+        """Send the closes, beside whatever the caller sends next.
+
+        An interpreter that refuses a new thread is one WARNING, written by
+        ``sentences`` and not here: the caller sends its stops next, and no line
+        may stand before them (FM-62). The closes then run in ``sentences``,
+        after the stops and with no bound, as the closes of the first version of
+        this STOP did.
+        """
+        thread = threading.Thread(
+            target=self._run, name="stop-gate-shutters", daemon=True
+        )
+        try:
+            thread.start()
+        except RuntimeError as exc:
+            self._refused = _one_line(exc)
+            return
+        self._thread = thread
+
+    def _run(self) -> None:
+        try:
+            sentences, all_closed = _gate_shutter_sentences(self._microscope)
+        except BaseException as exc:  # not an Exception: kept as text all the same
+            sentences = [
+                "the shutters a snap may open could not be closed: "
+                f"{type(exc).__name__}."
+            ]
+            all_closed = False
+        with self._lock:
+            self._sentences = sentences
+            late = self._abandoned
+        self._ended.set()
+        if late:
+            # The page's note said they were still waiting and is never updated: a
+            # close that did not close is a WARNING, since the light may be on.
+            log.log(
+                logging.INFO if all_closed else logging.WARNING,
+                "stop: the closes that the note said were still waiting have ended: %s",
+                " ".join(sentences) or "no shutter was left to close",
+            )
+
+    def sentences(self) -> list[str]:
+        """What the closes said, waiting for them no longer than ``_GATE_CLOSE_WAIT_S``; the sentence that they are still waiting when they have not ended.
+
+        The wait is made of slices of ``_WAIT_SLICE_S``, so that a Ctrl-C is heard
+        on Windows between two (FM-83). Never raises an ``Exception``.
+        """
+        if self._thread is None:
+            if self._refused is not None:
+                log.warning(
+                    "stop: no thread for the closes of the shutters a snap may open "
+                    "(%s); they are sent after the stops, with no bound",
+                    self._refused,
+                )
+            return _gate_shutter_sentences(self._microscope)[0]
+        deadline = time.monotonic() + _GATE_CLOSE_WAIT_S
+        while not self._ended.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            self._ended.wait(min(_WAIT_SLICE_S, remaining))
+        with self._lock:
+            if self._sentences is not None:
+                return self._sentences
+            self._abandoned = True
+        return [_still_waiting_sentence(self._microscope)]
 
 
 def _chain_outcome(
@@ -4381,12 +4544,22 @@ class StandSession:
         waits for it and the stop reaches loaded devices. One that finds the facade
         dropped says there was nothing to stop, and ``Microscope.close()`` stops
         what still moves before it unloads.
+
+        It also closes the shutters a snap may open (m4 §14.3 D6), **beside the
+        stops**: the closes start on a daemon thread of their own before
+        ``Microscope.stop()`` is called, take no microscope lock, and STOP waits
+        for them after its stops for no longer than ``_GATE_CLOSE_WAIT_S``. A
+        close waits for a Python shutter's own device lock, which a snap's open
+        holds (5.5 s on ``FakeMTB`` for a 3 s open; the Colibri's is 10 s until
+        #969): when the bound runs out the note says ``closing <names> is still
+        waiting``, and the close goes on and says how it ended in the log.
         """
         current = self._current_run
         if current is not None:
             current[1].set()
         prefix = "" if current is None else f"{tool_title(current[0])} told to stop; "
         autofocus: str | None = None
+        closing: _GateShuttersClosing | None = None
         with self.reading() as microscope:
             try:
                 if microscope is None:
@@ -4395,6 +4568,12 @@ class StandSession:
                     # A dict read, no device and no lock: the label of the autofocus
                     # the stop switches off first, for the refusal's note below.
                     autofocus = microscope.roles.get(Role.autofocus)
+                    # Beside the stops, and before them (m4 §14.3 D6): a close waits
+                    # for the device lock of a shutter whose open is in flight, and
+                    # the stops' last line may block a console (FM-62); neither holds
+                    # a shutter open for the other.
+                    closing = _GateShuttersClosing(microscope)
+                    closing.start()
                     microscope.stop()
                     note = f"{prefix}{_STOP_ACCEPTED}"
             except StopRefusedError as exc:
@@ -4408,6 +4587,10 @@ class StandSession:
                 )
             except HardwareError as exc:
                 note = f"{prefix}the stop failed: {_one_line(exc)}"
+            if closing is not None:
+                # Whatever the stop answered (m4 §14.3 D6): the Zeiss gate lights a
+                # device no stop and no role reaches. Waited for, bounded.
+                note = _note_with(note, closing.sentences())
         # Kept before it is logged: the stop is sent, and a handler that blocks (a
         # Windows console in QuickEdit) must not keep the page from its note (FM-148).
         self._stop_note = note
