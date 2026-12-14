@@ -1,0 +1,309 @@
+"""``well-planes`` on ``demo-sample`` with each well's cells at its own Z and a lock that follows the offset (m5 §30.13).
+
+The stand is a written variant of ``demo-sample`` (D66): B2's cells at 0, B3's at +15 µm, B4's
+at +45 µm, the lock following the offset (``SampleLock``, D67) at 10 units/µm under both
+objectives, and an offset jog of 100 units (10 µm a correction). The plate is registered from
+the sample's own references, the stage is put in B2 and locked there, as the map step's
+``GoTo`` and ``Engage`` leave it, and the tool runs through ``run_plugin`` (the seam, FM-124).
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from smc.hardware import Microscope
+from smc.hardware.capabilities import Autofocus, Camera, XYStage, ZStage
+from smc.hardware.profile import Profile
+from smc.plugins import PluginRunError, run_plugin
+from smc.plugins.plate_registration.plugin import (
+    PlateRegistrationParams,
+    PlateRegistrationPlugin,
+)
+from smc.plugins.slots import PlateResult, WellPlanesCheckpoint, WellPlanesResult
+from smc.plugins.well_planes.algorithm import PLANE_TOLERANCE_UM
+from smc.plugins.well_planes.plugin import (
+    Z_MOVED_UNLOCKED,
+    WellPlanesParams,
+    WellPlanesPlugin,
+)
+from smc.run import RunDocument, StageRecord, StageStatus
+from smc.testing.sample_stand import sample_refs
+from well_planes_stand import PLANES_UM, variant
+
+pytestmark = pytest.mark.demo
+
+
+class _Stand:
+    """A stand on the variant, its plate registered in ``run_doc``, the stage in B2 and locked."""
+
+    def __init__(self, folder: Path, *, dry_run: bool = False) -> None:
+        self.profile = Profile.load(variant(folder))
+        self.run_doc = folder / "run.json"
+        self.stand = Microscope.open(self.profile)
+        self.stand.core.setProperty("XY", "Velocity", "100000")
+        assert self.profile.sample is not None
+        record = run_plugin(
+            PlateRegistrationPlugin(),
+            self.stand,
+            PlateRegistrationParams(
+                plate="96-well", refs=sample_refs(self.profile.sample)
+            ),
+            self.run_doc,
+        )
+        assert record.status is StageStatus.done, record.error
+        assert record.result is not None
+        self.plate = PlateResult.model_validate(record.result)
+        self.xy = self.stand.require(XYStage)
+        self.z = self.stand.require(ZStage)
+        self.af = self.stand.require(Autofocus)
+        self.go_to("B2")
+        assert self.af.engage()
+        if dry_run:
+            # A dry run sends no move: the new stand is put in B2 and locked through its core.
+            x_um, y_um = self.xy.position_um().x_um, self.xy.position_um().y_um
+            self.stand.close()
+            self.stand = Microscope.open(self.profile, dry_run=True)
+            self.stand.core.setProperty("XY", "Velocity", "100000")
+            self.stand.core.setXYPosition(x_um, y_um)
+            self.stand.core.waitForSystem()
+            self.stand.core.enableContinuousFocus(True)
+            self.xy = self.stand.require(XYStage)
+            self.z = self.stand.require(ZStage)
+            self.af = self.stand.require(Autofocus)
+
+    def go_to(self, well: str) -> None:
+        self.af.disengage()
+        self.xy.move_to_um(*self.plate.well_center_um(well))
+
+    def run(self, *wells: str, resume: bool = False, **kwargs: Any) -> StageRecord:
+        return run_plugin(
+            WellPlanesPlugin(),
+            self.stand,
+            WellPlanesParams(wells=list(wells)),
+            self.run_doc,
+            resume=resume,
+            **kwargs,
+        )
+
+    def asked(self, *wells: str, resume: bool = False, **kwargs: Any) -> str:
+        """The run's question: its error, which a ``PluginRunError`` carries."""
+        with pytest.raises(PluginRunError) as raised:
+            self.run(*wells, resume=resume, **kwargs)
+        return raised.value.reason
+
+    def record(self) -> StageRecord:
+        return RunDocument.load(self.run_doc).stages["well-planes"]
+
+    def checkpoint(self) -> WellPlanesCheckpoint:
+        saved = self.record().checkpoint
+        assert saved is not None
+        return WellPlanesCheckpoint.model_validate(saved)
+
+
+@pytest.fixture
+def stand(mm_available: bool, tmp_path: Path) -> Iterator[_Stand]:
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    made = _Stand(tmp_path)
+    try:
+        yield made
+    finally:
+        made.stand.close()
+
+
+def _result(record: StageRecord) -> WellPlanesResult:
+    assert record.status is StageStatus.done, record.error
+    assert record.result is not None
+    return WellPlanesResult.model_validate(record.result)
+
+
+def test_b3_is_found_at_its_own_plane_and_asked_to_confirm(stand: _Stand) -> None:
+    question = stand.asked("B2", "B3")
+
+    assert question.startswith("waiting for the operator in B3: confirm"), question
+    saved = stand.checkpoint()
+    assert saved.asked_well == "B3"
+    assert saved.asked == "confirm"
+    assert [plane.well for plane in saved.planes] == ["B2"]
+    assert saved.dz_um is not None
+    assert abs(saved.dz_um - PLANES_UM["B3"]) <= PLANE_TOLERANCE_UM
+    # The lock holds B3's plane in B3, Live showing the cells there (D61).
+    assert stand.af.is_locked()
+    assert abs(stand.z.position_um() - PLANES_UM["B3"]) <= PLANE_TOLERANCE_UM
+    assert saved.sweep_offset == pytest.approx(stand.af.offset_native())
+    assert (stand.run_doc.parent / "well-planes" / "B3.tif").is_file()
+
+
+def test_the_answer_kept_as_it_was_is_the_sweeps_plane(stand: _Stand) -> None:
+    stand.asked("B2", "B3")
+    sent = stand.af.offset_native()
+
+    result = _result(stand.run("B2", "B3", resume=True))
+
+    reference, b3 = result.planes
+    assert reference.source == "reference"
+    assert reference.well == "B2"
+    assert b3.well == "B3"
+    assert b3.source == "sweep"
+    assert b3.pfs_offset == pytest.approx(sent)
+    assert abs(b3.z_um - PLANES_UM["B3"]) <= PLANE_TOLERANCE_UM
+    assert b3.asked == "confirm"
+    assert stand.record().checkpoint is None
+
+
+def test_a_knob_turned_before_the_answer_is_the_operators_plane(
+    stand: _Stand,
+) -> None:
+    stand.asked("B2", "B3")
+    stand.af.focus_by_um(2.0)
+
+    b3 = _result(stand.run("B2", "B3", resume=True)).planes[1]
+
+    assert b3.source == "operator"
+    assert abs(b3.z_um - (PLANES_UM["B3"] + 2.0)) <= PLANE_TOLERANCE_UM
+
+
+def test_a_well_beyond_the_sweep_is_asked_by_hand(stand: _Stand) -> None:
+    question = stand.asked("B2", "B4")
+
+    saved = stand.checkpoint()
+    assert saved.asked_well == "B4"
+    assert saved.asked == "at-edge", question
+    assert saved.sweep_offset is None
+    assert "the sharpest plane at the sweep's edge" in question
+    # Locked again at B2's offset: Live shows B4 at the first well's plane.
+    assert stand.af.is_locked()
+    assert abs(stand.z.position_um()) <= PLANE_TOLERANCE_UM
+
+
+def test_z_moved_with_the_autofocus_off_is_refused_on_resume(stand: _Stand) -> None:
+    stand.asked("B2", "B3")
+    before = stand.checkpoint()
+    stand.af.disengage()
+    stand.z.move_to_um(stand.z.position_um() + 5.0, keep_autofocus=False)
+
+    question = stand.asked("B2", "B3", resume=True)
+
+    assert question == Z_MOVED_UNLOCKED.format(well="B3")
+    assert not stand.af.is_engaged()
+    assert stand.checkpoint() == before
+
+
+def test_the_answer_after_a_try_again_from_the_first_well_moves_back_to_the_asked_one(
+    stand: _Stand,
+) -> None:
+    # The step's GoTo and Engage put the stage back in B2, locked, before the tool resumes.
+    stand.asked("B2", "B3")
+    stand.go_to("B2")
+    assert stand.af.engage()
+
+    b3 = _result(stand.run("B2", "B3", resume=True)).planes[1]
+
+    assert b3.source == "sweep"
+    assert abs(b3.z_um - PLANES_UM["B3"]) <= PLANE_TOLERANCE_UM
+
+
+class _StopAtSnap:
+    """The camera, which sets ``stop`` at its ``at``-th snap and counts every snap."""
+
+    def __init__(self, camera: Camera, stop: threading.Event, at: int) -> None:
+        self._camera = camera
+        self._stop = stop
+        self._at = at
+        self.snaps = 0
+
+    def snap(self) -> np.ndarray:
+        self.snaps += 1
+        if self.snaps == self._at:
+            self._stop.set()
+        return self._camera.snap()
+
+    def exposure_ms(self) -> float:
+        return self._camera.exposure_ms()
+
+    def set_exposure_ms(self, value_ms: float) -> float:
+        return self._camera.set_exposure_ms(value_ms)
+
+    def image_shape(self) -> tuple[int, int]:
+        return self._camera.image_shape()
+
+    def bit_depth(self) -> int:
+        return self._camera.bit_depth()
+
+    def pixel_size_um(self) -> float:
+        return self._camera.pixel_size_um()
+
+
+def test_a_stop_in_the_second_wells_sweep_resumes_without_the_first_measured_again(
+    stand: _Stand,
+) -> None:
+    stand.asked("B2", "B3", "B4")
+    stand.run_doc.parent.joinpath("well-planes", "B3.tif").unlink()
+    stop = threading.Event()
+    camera = _StopAtSnap(stand.stand.require(Camera), stop, at=5)
+    stand.stand.override(Camera, camera)
+
+    record = stand.run("B2", "B3", "B4", resume=True, stop=stop)
+
+    assert record.status is StageStatus.stopped
+    saved = stand.checkpoint()
+    assert [plane.well for plane in saved.planes] == ["B2", "B3"]
+    assert saved.asked_well is None
+
+    camera.snaps = 0
+    question = stand.asked("B2", "B3", "B4", resume=True)
+
+    assert question.startswith("waiting for the operator in B4"), question
+    # One sweep and the frame of its decision: B4's only, B3 kept as it was answered.
+    assert camera.snaps == 31 + 1
+    assert not stand.run_doc.parent.joinpath("well-planes", "B3.tif").exists()
+    assert [plane.well for plane in stand.checkpoint().planes] == ["B2", "B3"]
+
+
+def test_one_well_is_the_reference_only(stand: _Stand) -> None:
+    z_before = stand.z.position_um()
+
+    result = _result(stand.run("B2"))
+
+    assert [plane.source for plane in result.planes] == ["reference"]
+    assert result.planes[0].z_um == pytest.approx(z_before)
+    assert stand.af.is_locked()
+
+
+def test_a_fresh_run_not_locked_is_refused_before_anything_moves(
+    stand: _Stand,
+) -> None:
+    stand.af.disengage()
+    here = stand.xy.position_um()
+
+    question = stand.asked("B2", "B3")
+
+    assert question == "lock the autofocus on the cells in B2 first"
+    assert stand.xy.position_um() == here
+
+
+def test_a_fresh_run_outside_the_first_well_is_refused(stand: _Stand) -> None:
+    question = stand.asked("B3", "B2")
+
+    assert question.startswith("the stage is not in B3"), question
+
+
+def test_a_dry_run_reads_the_reference_and_sweeps_nothing(
+    mm_available: bool, tmp_path: Path
+) -> None:
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    made = _Stand(tmp_path, dry_run=True)
+    try:
+        result = _result(made.run("B2", "B3"))
+    finally:
+        made.stand.close()
+
+    assert [plane.well for plane in result.planes] == ["B2"]
+    assert any(line.startswith("dry run:") for line in result.assumed)
