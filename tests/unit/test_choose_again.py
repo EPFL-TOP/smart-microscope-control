@@ -44,7 +44,12 @@ from smc.run import (
 from smc.testing import FakeCore
 from smc.ui.controller import PlatePage
 from smc.ui.session import StandSession
-from smc.ui.well_choice import BAND_NOT_VALID, MAX_BAND_UM, NOT_AT_THE_CHOICE
+from smc.ui.well_choice import (
+    BAND_NOT_VALID,
+    CHOOSE_AGAIN_TITLE,
+    MAX_BAND_UM,
+    NOT_AT_THE_CHOICE,
+)
 
 #: Bounded waits (FM-44): long enough for a slow CI runner, never forever.
 WAIT_S = 10.0
@@ -158,12 +163,18 @@ def session(stand: Microscope, tmp_path: Path) -> Iterator[StandSession]:
 
 
 def _stamp(
-    run_doc: Path, kind: str, step: str, action: str | None = None, **fields: Any
+    run_doc: Path,
+    kind: str,
+    step: str,
+    action: str | None = None,
+    *,
+    version: int | None = None,
+    **fields: Any,
 ) -> None:
     append_recipe_event(
         run_doc,
         recipe=PLATE_TO_NIS.name,
-        version=PLATE_TO_NIS.version,
+        version=PLATE_TO_NIS.version if version is None else version,
         event=RecipeEvent(
             utc=datetime.now(timezone.utc),
             kind=kind,  # type: ignore[arg-type]
@@ -203,15 +214,27 @@ def _cells_record(profile: str) -> StageRecord:
     )
 
 
-def _at_the_choice(run_doc: Path, *, with_cells: bool = True) -> None:
-    """A document the recipe left at the question of the fields: every step before it done, the ask asked."""
+def _at_the_choice(
+    run_doc: Path, *, with_cells: bool = True, version: int | None = None
+) -> None:
+    """A document the recipe left at the question of the fields: every step before it done, the ask asked.
+
+    ``version`` stamps the timeline as another version of the recipe than the page's.
+    """
     if with_cells:
         write_stage(run_doc, _cells_record(_profile().microscope.name))
     for key in KEYS[: KEYS.index("choice")]:
-        _stamp(run_doc, "started", key)
-        _stamp(run_doc, "ended", key, how="done")
-    _stamp(run_doc, "started", "choice")
-    _stamp(run_doc, "asked", "choice", f"ask {CHOICE_ASK}", text="Check the fields.")
+        _stamp(run_doc, "started", key, version=version)
+        _stamp(run_doc, "ended", key, how="done", version=version)
+    _stamp(run_doc, "started", "choice", version=version)
+    _stamp(
+        run_doc,
+        "asked",
+        "choice",
+        f"ask {CHOICE_ASK}",
+        text="Check the fields.",
+        version=version,
+    )
 
 
 def _wait(session: StandSession) -> None:
@@ -361,25 +384,55 @@ def test_choosing_again_is_refused_off_the_question_of_the_fields(
 def test_choosing_again_is_refused_for_the_timeline_of_another_recipe_version(
     session: StandSession, tmp_path: Path
 ) -> None:
+    # A whole timeline of the version before, every step before the question done and the
+    # question asked: only the version tells it from the page's own (``pending_ask`` alone would
+    # find the question), and its steps are not the ones this recipe's ``fields_pairs`` reads.
     run_doc = tmp_path / "run.json"
-    write_stage(run_doc, _cells_record(_profile().microscope.name))
-    append_recipe_event(
-        run_doc,
-        recipe=PLATE_TO_NIS.name,
-        version=PLATE_TO_NIS.version - 1,
-        event=RecipeEvent(
-            utc=datetime.now(timezone.utc),
-            kind="asked",
-            step="choice",
-            action=f"ask {CHOICE_ASK}",
-            text="Check the fields.",
-        ),
-    )
+    _at_the_choice(run_doc, version=PLATE_TO_NIS.version - 1)
+    before = RunDocument.load(run_doc)
 
     session.choose_again(650.0)
     _wait(session)
 
     assert _outcome(session) == NOT_AT_THE_CHOICE
+    assert RunDocument.load(run_doc) == before
+    assert Route.ran == []
+
+
+def test_choosing_again_says_so_when_the_run_document_cannot_be_read(
+    session: StandSession, tmp_path: Path
+) -> None:
+    # A document held or half written is not "the recipe is elsewhere": the operator is told the
+    # file is the problem, and nothing starts.
+    run_doc = tmp_path / "run.json"
+    run_doc.write_text("{ not json", encoding="utf-8")
+
+    session.choose_again(650.0)
+    _wait(session)
+
+    outcome = _outcome(session)
+    assert outcome is not None
+    assert outcome.startswith(f"{CHOOSE_AGAIN_TITLE}: run document: ")
+    assert outcome != NOT_AT_THE_CHOICE
+    assert Route.ran == []
+
+
+def test_choosing_again_says_so_when_the_recipe_facts_cannot_be_read(
+    session: StandSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_doc = tmp_path / "run.json"
+    _at_the_choice(run_doc)
+    monkeypatch.setattr(
+        session, "_recipe_facts", lambda page=None: "the scan plan is gone"
+    )
+
+    session.choose_again(650.0)
+    _wait(session)
+
+    assert _outcome(session) == (
+        f"{CHOOSE_AGAIN_TITLE}: run document: the scan plan is gone"
+    )
+    assert "route" not in RunDocument.load(run_doc).stages
     assert Route.ran == []
 
 

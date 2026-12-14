@@ -14,6 +14,7 @@ import gc
 import json
 import logging
 import os
+import re
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -130,6 +131,7 @@ from smc.ui.tool_page import (
     LAYERS_LEGEND,
     LEFT_ABOVE_MAPS_PX,
     MARKS_HINT,
+    MOSAIC_MISSING_OUTLINED,
     MOSAIC_NO_FIELD,
     NO_FRAME_YET,
     NO_MOSAIC,
@@ -148,7 +150,12 @@ from smc.ui.tool_page import (
     ToolView,
 )
 from smc.ui.well_choice import CHOICE_LAYERS
-from smc.ui.well_mosaic import MISSING_COLOUR, WellMosaics, missing_boxes
+from smc.ui.well_mosaic import (
+    MISSING_COLOUR,
+    WellMosaics,
+    drawn_grey,
+    missing_boxes,
+)
 
 pytestmark = [
     pytest.mark.filterwarnings(
@@ -4991,10 +4998,12 @@ def _the_choice(
     stops: tuple[tuple[str, int, int], ...] = CHOICE_STOPS,
     asked: bool = True,
     flips: MapFlips | None = None,
+    missing: int = 0,
 ) -> tuple[ToolView, Seed]:
     """The choice screen on a connected stand, drawn: a view that has read the document and ticked once.
 
-    ``asked=False`` leaves every step ended (the done screen), the records the same.
+    ``asked=False`` leaves every step ended (the done screen), the records the same. ``missing``
+    leaves that many of A1's fields out of the mosaic (frames that did not come).
     """
     connect(page)
     cells = [
@@ -5012,8 +5021,11 @@ def _the_choice(
     held = hold_mosaics(page, monkeypatch)
     if mosaic:
         builder = WellMosaics(page.run_doc.parent, seed.plan, max_px=400)
+        left_out = {f.name for f in seed.plan.fields if f.well == "A1"}
+        left_out = set(sorted(left_out)[:missing])
         for field in seed.plan.fields:
-            builder.put(_mosaic_shown(seed.plan, field.name))
+            if field.name not in left_out:
+                builder.put(_mosaic_shown(seed.plan, field.name))
         builder.finish("done", page.run_doc)
         held.builder = builder
     if flips is not None:
@@ -5237,6 +5249,82 @@ def test_a_well_with_no_stop_says_so_and_the_first_well_with_a_stop_is_drawn(
     assert view.image_view.overlay_names == {"Band", "Cells", "Fields", "Route"}
 
 
+def test_a_well_the_operator_never_chose_follows_the_next_choice_to_its_first_well_with_a_stop(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The tick writes the select to show the well it drew; that write is not a choice (FM-145,
+    # FM-151): the next choice, with no stop in A1, moves the picture to A2. Only a well the
+    # operator picked holds.
+    view, seed = _the_choice(page, monkeypatch)
+    assert view.choice_well.value == "A1"
+    assert view._choice_well_chosen is False
+
+    _write_route(page, _route_of(seed, (("A2", 1, 4),)), took_s=70.0)
+    update(view)
+
+    assert view.choice_well.value == "A2"
+    assert view._choice_well_chosen is False
+    assert view.image_view.figure.title.text == CHOICE_TITLE.format(
+        well="A2", band=800.0
+    )
+
+    view.choice_well.value = "A1"
+    assert view._choice_well_chosen is True
+    _write_route(page, _route_of(seed, (("A2", 1, 4),)), took_s=71.0)
+    update(view)
+    assert view.choice_well.value == "A1"
+
+
+def test_the_choice_keeps_the_red_boxes_of_the_fields_the_mosaic_lacks_and_draws_it_unstretched(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # D7 keeps the missing fields' outline of the well's mosaic (§30.11 D41), and D39 draws the
+    # mosaic's own 8 bits: its dark grey for the pixels no frame reached must reach the screen
+    # as it is, which a second stretch of the view would turn white.
+    view, _seed = _the_choice(page, monkeypatch, missing=1)
+
+    assert view.choice_well.value == "A1"
+    assert view.image_view.boxes_source.data["colour"] == [MISSING_COLOUR]
+    assert _title(view) == (
+        f"{CHOICE_TITLE.format(well='A1', band=800.0)}; "
+        f"{MOSAIC_MISSING_OUTLINED.format(count=1)}"
+    )
+    mosaics = page.mosaics()
+    assert mosaics is not None
+    picture = mosaics.picture("A1")
+    assert picture is not None
+    assert np.array_equal(_drawn(view), drawn_grey(picture, view._flips()))
+    assert (_drawn(view) == UNPLACED_GREY).any()
+
+
+def test_a_failure_of_the_choice_drawing_is_a_line_and_one_log_and_costs_the_tick_nothing_else(
+    page: PlatePage,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    view, seed = _the_choice(page, monkeypatch)
+
+    def broken(self: WellMosaics, well: str) -> None:
+        raise RuntimeError("the picture could not be made")
+
+    monkeypatch.setattr(WellMosaics, "picture", broken)
+    _write_route(page, _route_of(seed, CHOICE_STOPS), took_s=70.0)
+    with caplog.at_level(logging.ERROR, logger="smc.ui.tool_page"):
+        update(view)
+        view.tick()
+        view.tick()
+
+    failed = [r for r in caplog.records if "choice screen" in r.getMessage()]
+    assert len(failed) == 1
+    assert view.message.object == (
+        "the choice view failed: RuntimeError (see the server's log)"
+    )
+    # The rest of the tick drew: the strip is the page's, and the screen is still the choice.
+    assert view.strip.object
+    assert view.state is not None
+    assert view.state.screen == "choice"
+
+
 def test_a_layer_unticked_is_hidden_and_the_picture_stays(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5416,6 +5504,61 @@ def test_choose_again_sends_the_typed_band_to_the_page(
 
     assert sent == [1500.0]
     assert view.message.object == ""
+
+
+def test_a_choice_that_started_and_ended_inside_the_press_is_not_taken_for_a_refusal(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A route that takes less than the call: nothing runs when the press looks, and the strip
+    # holds the outcome of an activity that did start. Only the count of ended activities tells it
+    # from a refusal, which is what goes to the warning line (FM-151).
+    view, _seed = _the_choice(page, monkeypatch)
+
+    def quick(band_um: float) -> None:
+        Slow.release.set()
+        page.run("slow", [])
+        assert page.join(WAIT_S)
+
+    monkeypatch.setattr(page, "choose_again", quick)
+
+    view.band_input.value = 1500.0
+    view.choose_again_button.clicks += 1
+
+    assert page.status().running is None
+    assert page.status().outcome
+    assert view.message.object == ""
+
+
+def test_a_press_of_choose_again_with_no_number_typed_raises_the_words_the_page_shows(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The button is drawn disabled while the box is empty, but a browser that did not draw it
+    # yet (or a script) presses it: the handler says why, in words, and sends nothing.
+    view, _seed = _the_choice(page, monkeypatch)
+    sent: list[float] = []
+    monkeypatch.setattr(page, "choose_again", sent.append)
+    view.band_input.value = None
+
+    with pytest.raises(ValueError, match=re.escape(BAND_NOT_TYPED)):
+        view.on_choose_again()
+
+    assert sent == []
+
+
+def test_a_well_picked_on_a_stale_choice_screen_changes_nothing(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-169: the select is read again on the server; after the export failed the screen is the
+    # *ended* one, and a pick from a tab that still draws the choice moves no picture.
+    view, _seed = _the_choice(page, monkeypatch)
+    stamp(page, "answered", "choice")
+    stamp(page, "started", "export")
+    stamp(page, "ended", "export", how="failed")
+    before = (view._choice_well, view._choice_well_chosen)
+
+    view.on_choice_well("A2")
+
+    assert (view._choice_well, view._choice_well_chosen) == before
 
 
 def test_a_press_of_choose_again_off_the_choice_question_does_nothing(
@@ -5601,6 +5744,43 @@ def test_save_is_refused_for_a_choice_another_tab_replaced(
     view.choice_button.clicks += 1
     assert calls == [1]
     assert view.message.object == "the recipe was run"
+
+
+def test_try_again_on_a_tab_that_never_drew_the_choice_reaches_the_recipe(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The stale-Save guard belongs to the choice screen alone: after a failed save a tab opened
+    # now draws the *ended* screen with a ``route`` record on disk and no choice drawn, and the
+    # operator's way out is *Try again*, which must reach the recipe (FM-43: the guard's other side).
+    _view, _seed = _the_choice(page, monkeypatch)
+    stamp(page, "answered", "choice")
+    stamp(page, "started", "export")
+    stamp(page, "ended", "export", how="failed")
+    fresh = shown(page)
+    calls = spy_run_recipe(page, monkeypatch, refuse="the recipe was run")
+
+    assert fresh.state is not None
+    assert fresh.state.screen == "ended"
+    fresh.button.clicks += 1
+
+    assert calls == [1]
+    assert fresh.message.object == "the recipe was run"
+
+
+def test_a_save_pressed_before_the_tab_drew_anything_is_not_called_stale(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A view that never ticked holds no route key to compare: it has nothing drawn that the
+    # record could have replaced, so the press is the recipe's (``_drawn`` is the guard's first
+    # condition).
+    _the_choice(page, monkeypatch)
+    never_drawn = ToolView(page)
+    calls = spy_run_recipe(page, monkeypatch, refuse="the recipe was run")
+
+    never_drawn.choice_button.clicks += 1
+
+    assert never_drawn.message.object != CHOICE_CHANGED
+    assert calls == [1]
 
 
 def test_the_shift_line_says_the_lists_own_rule(

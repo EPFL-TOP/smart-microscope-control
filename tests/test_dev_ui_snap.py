@@ -3252,8 +3252,8 @@ def test_the_check_serves_and_runs_its_chain_with_a_store_in_its_work_folder(
     dark = str(work / "tool" / "p-dark.toml")
     assert commands[1][3] == dark
     assert commands[2][commands[2].index("-p") + 1] == dark
-    assert commands[3][commands[3].index("-p") + 1] == "/p"
-    assert commands[4][commands[4].index("-p") + 1] == "/p"
+    assert commands[3][commands[3].index("-p") + 1] == str(Path("/p"))
+    assert commands[4][commands[4].index("-p") + 1] == str(Path("/p"))
     assert dark_calls == [(Path("/p"), work / "tool")]
     assert commands[4][3:5] == ["ui", "plate"]
     assert "--dry-run" in commands[4]
