@@ -100,6 +100,7 @@ seed = 0                       # the same seed gives the same cells, texture and
 # objective_shift_um = {}      # turret label -> [x, y] µm: under it a feature is centred at its position plus this (m3 §20.8)
 # well_plane_um = { B3 = 15.0 }  # well -> the Z of its cells, µm, within ±200; a well not named is at 0 (m5 §30.13 D66)
 # lock_follows_offset = false    # the autofocus's lock holds Z at its offset over [autofocus] offset_per_um (D67); needs that factor
+# drift_um_per_s = [0.0, 0.0]   # the sample drifts at [vx, vy] µm/s, each within ±100: an object is imaged at its position plus v * t (timelapse §2.5 D10)
 condenser = ["1-OPEN", "2-Ph1", "3-", "4-", "5-", "6-Shutter", "7-N2"]  # a demo condenser with these labels, loaded before the roles (m2 §14.7); [] = none
 
 # What this stand suggests for a tool's run: the pairs `smc run --param` takes, and why.

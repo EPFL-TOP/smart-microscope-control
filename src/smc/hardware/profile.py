@@ -139,6 +139,9 @@ MAX_Z_OFFSET_UM = 500.0
 #: D66): two wells of one plate differed by up to 31 µm at the Ti2-E, and a value past this is
 #: a unit mistake, not a plate. Chosen, not measured.
 MAX_WELL_PLANE_UM = 200.0
+#: How fast a ``[sample] drift_um_per_s`` may move the sample on each axis, in µm per second
+#: (timelapse §2.5 D10). Chosen: a demo's drift, never a measurement.
+MAX_SAMPLE_DRIFT_UM_PER_S = 100.0
 #: How far outside its band a turn's Z step may lie before it is checked
 #: (m2 §16 D7). Chosen: the band is the spread of steps read on turns that were
 #: not missed (0.3 µm for the 10x to the 40x), and the end read's own tolerance
@@ -1401,6 +1404,10 @@ class SampleSection(_Section):
     #: The demo's autofocus follows its offset as PFS follows the plate's bottom (m5 §30.13
     #: D67): locked, Z is ``offset / [autofocus] offset_per_um[<objective>]``. Needs a factor.
     lock_follows_offset: bool = False
+    #: The sample drifts at ``[vx, vy]`` µm per second (timelapse §2.5 D10): at each frame
+    #: an object of the plate is imaged at its position plus ``v * t``, ``t`` the camera's
+    #: clock, as an embryo creeps on the stage between two time points. ``[0, 0]``: no drift.
+    drift_um_per_s: tuple[float, float] = (0.0, 0.0)
 
     @field_validator(
         "a1_center_xy_um",
@@ -1411,6 +1418,7 @@ class SampleSection(_Section):
         "cell_radius_um",
         "cell_intensity",
         "seed",
+        "drift_um_per_s",
         mode="before",
     )
     @classmethod
@@ -1655,6 +1663,18 @@ class SampleSection(_Section):
                 )
             planes[name] = float(plane)
         return planes
+
+    @field_validator("drift_um_per_s")
+    @classmethod
+    def _drift_bounded(cls, value: tuple[float, float]) -> tuple[float, float]:
+        if not all(
+            math.isfinite(v) and abs(v) <= MAX_SAMPLE_DRIFT_UM_PER_S for v in value
+        ):
+            raise ValueError(
+                f"drift_um_per_s must be two finite numbers of µm per second, each "
+                f"within ±{MAX_SAMPLE_DRIFT_UM_PER_S:g}; got {list(value)}"
+            )
+        return value
 
 
 class FakeMtbSection(_Section):

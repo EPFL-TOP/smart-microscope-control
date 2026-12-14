@@ -1801,7 +1801,8 @@ def test_demo_sample_toml_writes_every_sample_key() -> None:
     # intensity are commented out on purpose (an empty table is the default, m3 §20.8; a key
     # left out draws the module's bright cells, which the tests that set it rely on, m5 §34 D14),
     # and so are the wells' planes and the lock that follows the offset (every well at Z 0 and a
-    # lock that holds Z, the stand the shipped walks run on, m5 §30.13 D66, D67).
+    # lock that holds Z, the stand the shipped walks run on, m5 §30.13 D66, D67), and the
+    # sample's drift (a still sample, timelapse §2.5 D10).
     text = DEMO_SAMPLE_TOML.read_text(encoding="utf-8")
     written = set(profile_module.tomllib.loads(text)["sample"])
     commented = {
@@ -1810,6 +1811,7 @@ def test_demo_sample_toml_writes_every_sample_key() -> None:
         "cell_intensity",
         "well_plane_um",
         "lock_follows_offset",
+        "drift_um_per_s",
     }
     assert written == set(SampleSection.model_fields) - commented
     for key in sorted(commented):
@@ -1895,6 +1897,11 @@ def test_a_sample_plate_named_like_a_well_plate_that_useq_does_not_know_is_refus
         ("a1_center_xy_um", "[-1e7, 0]"),
         ("a1_center_xy_um", "[0, 1e7]"),
         ("a1_center_xy_um", "[0, -1e7]"),
+        ("drift_um_per_s", "[100.5, 0]"),
+        ("drift_um_per_s", "[0, -100.5]"),
+        ("drift_um_per_s", "[0, nan]"),
+        ("drift_um_per_s", "[true, 0]"),
+        ("drift_um_per_s", "[1, 2, 3]"),
     ],
 )
 def test_sample_numbers_out_of_bounds_or_boolean_are_refused(
@@ -1943,7 +1950,7 @@ def test_every_number_of_a_sample_refuses_a_boolean(tmp_path: Path, key: str) ->
     assert "boolean" in msg
 
 
-def test_the_numeric_sample_keys_are_the_eight_the_design_names() -> None:
+def test_the_numeric_sample_keys_are_the_nine_the_design_names() -> None:
     # The list above is computed: if it shrank, the test it feeds would go quiet.
     assert _NUMERIC_SAMPLE_KEYS == [
         "a1_center_xy_um",
@@ -1954,6 +1961,7 @@ def test_the_numeric_sample_keys_are_the_eight_the_design_names() -> None:
         "cell_radius_um",
         "cell_intensity",
         "seed",
+        "drift_um_per_s",
     ]
 
 
