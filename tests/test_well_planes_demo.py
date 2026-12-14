@@ -9,6 +9,7 @@ the sample's own references, the stage is put in B2 and locked there, as the map
 
 from __future__ import annotations
 
+import json
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -20,12 +21,17 @@ import pytest
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Autofocus, Camera, XYStage, ZStage
 from smc.hardware.profile import Profile
-from smc.plugins import PluginRunError, run_plugin
+from smc.plugins import PluginRunError, load, parse_params, run_plugin
 from smc.plugins.plate_registration.plugin import (
     PlateRegistrationParams,
     PlateRegistrationPlugin,
 )
-from smc.plugins.slots import PlateResult, WellPlanesCheckpoint, WellPlanesResult
+from smc.plugins.slots import (
+    PlateResult,
+    ScanResult,
+    WellPlanesCheckpoint,
+    WellPlanesResult,
+)
 from smc.plugins.well_planes.algorithm import PLANE_TOLERANCE_UM
 from smc.plugins.well_planes.plugin import (
     Z_MOVED_UNLOCKED,
@@ -307,3 +313,68 @@ def test_a_dry_run_reads_the_reference_and_sweeps_nothing(
 
     assert [plane.well for plane in result.planes] == ["B2"]
     assert any(line.startswith("dry run:") for line in result.assumed)
+
+
+def _scan(stand: _Stand, *pairs: str) -> StageRecord:
+    """``camera-calibration`` where the stage is, ``scan-plan`` on B2 and B3, then ``scan`` with ``pairs``."""
+    for name, given in (
+        ("camera-calibration", ()),
+        ("scan-plan", ("wells=B2,B3", "rows=2", "columns=2")),
+    ):
+        entry = load(name)
+        record = run_plugin(
+            entry.plugin,
+            stand.stand,
+            parse_params(entry.plugin.Params, list(given)),
+            stand.run_doc,
+        )
+        assert record.status is StageStatus.done, record.error
+    entry = load("scan")
+    return run_plugin(
+        entry.plugin,
+        stand.stand,
+        parse_params(entry.plugin.Params, ["check_plate=false", *pairs]),
+        stand.run_doc,
+    )
+
+
+def test_the_scan_maps_each_well_at_its_own_plane(stand: _Stand) -> None:
+    stand.asked("B2", "B3")
+    planes = _result(stand.run("B2", "B3", resume=True)).planes
+    offsets = {plane.well: plane.pfs_offset for plane in planes}
+
+    record = _scan(stand, "autofocus=required", f"well_offsets={json.dumps(offsets)}")
+
+    assert record.status is StageStatus.done, record.error
+    assert record.result is not None
+    frames = ScanResult.model_validate(record.result).frames
+    assert {frame.well for frame in frames} == {"B2", "B3"}
+    for frame in frames:
+        assert frame.focus == "locked"
+        assert frame.pfs_offset == pytest.approx(offsets[frame.well])
+        assert frame.z_um is not None
+        assert abs(frame.z_um - PLANES_UM.get(frame.well, 0.0)) <= 2.0
+    assert record.params["well_offsets"] == offsets
+
+
+def test_without_the_offsets_the_scan_maps_b3_at_b2s_plane(stand: _Stand) -> None:
+    # The stand as it was before #926: one lock, one plane, B3 15 µm out of focus.
+    record = _scan(stand, "autofocus=required")
+
+    assert record.status is StageStatus.done, record.error
+    assert record.result is not None
+    b3 = [f for f in ScanResult.model_validate(record.result).frames if f.well == "B3"]
+    assert b3
+    assert all(f.z_um is not None and abs(f.z_um) <= 2.0 for f in b3)
+
+
+def test_the_scan_refuses_offsets_that_miss_a_well_before_anything_moves(
+    stand: _Stand,
+) -> None:
+    here = stand.xy.position_um()
+
+    with pytest.raises(PluginRunError) as refused:
+        _scan(stand, "autofocus=required", 'well_offsets={"B2": 0}')
+
+    assert "well_offsets gives no offset for B3" in refused.value.reason
+    assert stand.xy.position_um() == here

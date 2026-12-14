@@ -115,6 +115,11 @@ class ShiftParams(BaseModel):
     confirm_turns: bool = False
 
 
+class ScanParams(BaseModel):
+    autofocus: str = ""
+    well_offsets: str = ""
+
+
 MODELS: dict[str, type[BaseModel]] = {
     "scan-plan": ScanPlanParams,
     "cells": CellsParams,
@@ -124,6 +129,7 @@ MODELS: dict[str, type[BaseModel]] = {
     "objective-offsets": OffsetsParams,
     "objective-shift": ShiftParams,
     "plate-orientation": OrientationParams,
+    "scan": ScanParams,
 }
 
 

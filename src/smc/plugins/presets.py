@@ -124,6 +124,11 @@ NOT_IN_PARAMS: dict[str, dict[str, str]] = {
         "orientation": _ORIENTATION_NOTE,
     },
     "scan-plan": {"wells": "the preset's wells hold them"},
+    # Measured on this plate under this opening's lock (m5 §30.13 D70): a saved one would
+    # engage the next plate's wells at offsets nobody measured there (FM-207).
+    "scan": {
+        "well_offsets": "each well's offset is measured on its plate, every session"
+    },
 }
 
 #: The plugin whose parameter a preset's own field stands for: the parameter's

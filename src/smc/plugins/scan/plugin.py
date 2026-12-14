@@ -65,6 +65,7 @@ import math
 import os
 import shutil
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
@@ -76,6 +77,7 @@ from pydantic import (
     Field,
     SerializationInfo,
     SerializerFunctionWrapHandler,
+    field_validator,
     model_serializer,
     model_validator,
 )
@@ -170,7 +172,9 @@ from smc.plugins.slots import (
     ScanFrame,
     ScanPlanResult,
     ScanResult,
+    normalise_well,
 )
+from smc.plugins.well_planes.algorithm import SAME_OFFSET_NATIVE
 from smc.run.files import (
     AtomicWriteError,
     new_token,
@@ -357,6 +361,33 @@ class ScanParams(PluginParams):
             "§21.12.8)."
         ),
     )
+    well_offsets: dict[str, float] | None = Field(
+        None,
+        description=(
+            "Each well's autofocus offset, in the autofocus's own units, as JSON "
+            '({"B2": 0, "B3": 150}): every engage the scan makes in a well is made at its '
+            "offset (well-planes measures them, m5 §30.13 D68). Every well of the plan "
+            "needs one; the autofocus must be used (required or if-engaged, locked at the "
+            "start)."
+        ),
+    )
+
+    @field_validator("well_offsets")
+    @classmethod
+    def _offsets_by_well(
+        cls, value: dict[str, float] | None
+    ) -> dict[str, float] | None:
+        if value is None:
+            return None
+        offsets: dict[str, float] = {}
+        for well, offset in value.items():
+            name = normalise_well(well)
+            if name in offsets:
+                raise ValueError(f"well_offsets names {name} twice")
+            if not math.isfinite(offset):
+                raise ValueError(f"well_offsets gives {name} {offset!r}: not a number")
+            offsets[name] = float(offset)
+        return offsets
 
     @model_validator(mode="after")
     def _a_sweep_with_planes(self) -> ScanParams:
@@ -376,6 +407,15 @@ class ScanParams(PluginParams):
             raise ValueError("map_check_every is read only with cell_focus=map")
         if self.unanchored == "ask" and self.cell_focus != "map":
             raise ValueError("unanchored is read only with cell_focus=map")
+        if self.well_offsets is not None and self.autofocus == "off":
+            raise ValueError(
+                "well_offsets are the autofocus's: they need autofocus=required or "
+                "autofocus=if-engaged"
+            )
+        if self.well_offsets is not None and self.cell_focus != "off":
+            # The focus on the cells moves Z, and per-well reuses an offset of its own:
+            # one source of each well's plane at a time.
+            raise ValueError("well_offsets are read only with cell_focus=off")
         return self
 
 
@@ -686,6 +726,8 @@ class ScanPlugin:
             # Raised outside the handler (FM-98).
             raise PluginRunError(_NAME, f"{problem}: {_AGAIN}")
         stand = _check_stand(microscope, camera, plan, params)
+        if params.well_offsets is not None:
+            _check_well_offsets(params.well_offsets, plan.wells, stand)
         if (
             params.autofocus != "off"
             and not stand.used
@@ -927,7 +969,11 @@ class ScanPlugin:
             # A well no sweep anchored, where the operator did not focus (m3
             # §21.12.2 D23): the error of each of its fields, else ``None``.
             not_scanned = mapping.not_scanned(well) if mapping is not None else None
-            for planned in fields:
+            # The well's own offset (m5 §30.13 D68), set before every engage in it.
+            well_offset = (
+                None if params.well_offsets is None else params.well_offsets[well]
+            )
+            for position, planned in enumerate(fields):
                 ctx.raise_if_stopped()
                 if not_scanned is not None:
                     # One decision about one well, not a stage that fails field
@@ -986,6 +1032,18 @@ class ScanPlugin:
                         locked = False
                         if stand.used and af is not None:
                             locked = af.is_locked()
+                            if (
+                                locked
+                                and well_offset is not None
+                                and position == 0
+                                and not _at_offset(af, well_offset)
+                            ):
+                                # A lock at another offset at the well's first
+                                # field (m5 §30.13 D68): switched off here, and
+                                # engaged below at the well's own.
+                                af.disengage()
+                                locked = False
+                                off_by_the_scan = True
                             # A lost lock is engaged again; an autofocus the
                             # operator switched off during the scan stays off,
                             # and its fields count as unlocked.
@@ -1003,6 +1061,11 @@ class ScanPlugin:
                                 off_by_the_scan = True
                                 wall_engage = after_wall
                                 after_wall = False
+                                if well_offset is not None:
+                                    # Every engage in the well at its offset,
+                                    # set with the autofocus off: the layer's
+                                    # gate then judges an offset never seen.
+                                    _set_well_offset(af, well_offset)
                                 if focus.off_by_focus:
                                     # The lock after a focus step: timed and
                                     # counted apart from §8's re-engages (FM-165).
@@ -2085,6 +2148,62 @@ def _refuse_autofocus_on(af: Autofocus) -> None:
             "over every well's wall with no guard (m2 §12.2 D2): run with "
             "autofocus=if-engaged to use it, or switch it off first",
         )
+
+
+def _check_well_offsets(
+    offsets: dict[str, float], wells: Sequence[str], stand: _Stand
+) -> None:
+    """Refuse well offsets the scan cannot use, before anything moves (m5 §30.13 D68).
+
+    Every well of the plan needs its offset, and an offset of a well the plan does not hold
+    is a document of another plate; both are refused rather than a well mapped at an offset
+    nobody measured there (FM-207). The scan must use the autofocus: offsets with no lock
+    would map every well at the Z where it stands, with the record saying otherwise.
+
+    Raises:
+        PluginRunError: A well with no offset, a key that is no well of the plan, or an
+            autofocus the scan does not use.
+    """
+    missing = [well for well in wells if well not in offsets]
+    foreign = [well for well in offsets if well not in wells]
+    if missing:
+        raise PluginRunError(
+            _NAME,
+            f"well_offsets gives no offset for {', '.join(missing)}: give every well of "
+            "the plan its offset (run well-planes on these wells)",
+        )
+    if foreign:
+        raise PluginRunError(
+            _NAME,
+            f"well_offsets names {', '.join(foreign)}, which the plan does not scan: give "
+            "the offsets of the plan's wells only",
+        )
+    if not stand.used:
+        raise PluginRunError(
+            _NAME,
+            "well_offsets are engaged by the autofocus, which is not locked: lock it on "
+            "the cells of the first well, then run scan again",
+        )
+
+
+def _at_offset(af: Autofocus, offset: float) -> bool:
+    """Whether the autofocus's offset is ``offset``, to ``SAME_OFFSET_NATIVE`` (FM-119)."""
+    return abs(af.offset_native() - offset) <= SAME_OFFSET_NATIVE
+
+
+def _set_well_offset(af: Autofocus, offset: float) -> None:
+    """Set a well's offset before an engage, with the autofocus off (m5 §30.13 D68).
+
+    One left searching is switched off first: on a stand whose engage drives Z to the
+    offset, the layer refuses an offset change while on and not locked (m2 §12.10 D6). An
+    offset already within ``SAME_OFFSET_NATIVE`` is left as it is: the Ti2-E's holds whole
+    units, so a readback is never the value sent to the decimal (FM-119).
+    """
+    if _at_offset(af, offset):
+        return
+    if af.is_engaged():
+        af.disengage()
+    af.set_offset_native(offset)
 
 
 def _switch_off_at_wall(af: Autofocus, well: str) -> bool:
