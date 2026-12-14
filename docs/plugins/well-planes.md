@@ -20,6 +20,13 @@ from the bench too, with `wells` typed.
    smc run well-planes -p nikon-ti2 --run-doc run.json --param 'wells=["B2", "B3", "C5"]'
    ```
 
+   The command is written for a POSIX shell, which keeps the double quotes of the JSON
+   inside the single quotes. In `cmd.exe` a single quote is not a quote: write the value
+   as [`smc run`](README.md#running-a-plugin-smc-run) gives it, double quotes outside and
+   a backslash before each inner one, `--param "wells=[\"B2\",\"B3\",\"C5\"]"` (not tried
+   on a Windows shell, as on [`plate-registration`](plate-registration.md)). A value that
+   arrives broken is refused before anything moves.
+
 4. It ends **asking** in the second well (below). Look at the cells with Live, lock the
    autofocus and turn the focus knob if they are not sharp, then run it again with `--resume`.
    Each run answers one well and asks in the next; the last one ends `done`.

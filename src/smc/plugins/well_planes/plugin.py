@@ -53,8 +53,9 @@ from smc.hardware.errors import (
     HardwareError,
     MicroscopeHaltedError,
     MotionStoppedError,
+    SafetyRefusedError,
 )
-from smc.plugins.api import PluginParams, RunContext
+from smc.plugins.api import PluginParams, RunContext, StopRequested
 from smc.plugins.cell_focus.algorithm import (
     DEFAULT_SCORE,
     LANDING_FRACTION,
@@ -122,6 +123,22 @@ _FOLDER = "well-planes"
 
 #: The refusal of an answer with no lock in the asked well (D64).
 _LOCK_IN_WELL = "lock the autofocus on the cells in {well}, then press Try again"
+#: Said when a halt, a stop or a layer's refusal ends a sweep the autofocus was switched off
+#: for: nothing is put back after them (FM-88), so the operator must hear what was left.
+_LEFT_OFF_WARNING = (
+    "well-planes ended early in {well}: the autofocus was left off and Z was left where it "
+    "stopped. Lock the autofocus on the cells again before imaging"
+)
+
+
+def _left_as_it_is(switched_off: bool) -> str:
+    """What a failed sweep left: the autofocus off, or still on because it would not switch off."""
+    if switched_off:
+        return "the autofocus was left off; Z was left where it stopped"
+    return (
+        "the autofocus still reads on and nothing was swept: switch it off at the stand, "
+        "lock it again on the cells, then run well-planes again"
+    )
 
 
 class WellPlanesParams(PluginParams):
@@ -555,8 +572,13 @@ def _measure(
     peak = None
     readbacks: tuple[float, ...] = ()
     scores: tuple[float, ...] = ()
+    # What the operator is told depends on it: an autofocus that would not switch off is
+    # still locked, Z where the lock held it; one switched off is off, Z where the sweep
+    # stopped.
+    switched_off = False
     try:
         switch_off_for_sweep(af)
+        switched_off = True
         readbacks, scores = sweep(
             z,
             camera,
@@ -570,27 +592,47 @@ def _measure(
         target = peak.z_um if peak.z_um is not None else centre
         landed = move_checked(z, target, tolerance_um, wait_s=ctx.wait_s)
         image = np.asarray(camera.snap())
-    except (FocusDriveOffTarget, AutofocusStillOn) as exc:
-        error = f"{type(exc).__name__}: {exc}"
+    except (
+        MicroscopeHaltedError,
+        MotionStoppedError,
+        StopRequested,
+        SafetyRefusedError,
+    ):
+        # A halt, a stop or a layer's refusal passes as it is (FM-64), and nothing is put
+        # back after it (FM-88): what was left is said, then it passes.
+        if switched_off:
+            _LOG.warning("%s", _LEFT_OFF_WARNING.format(well=well))
+        raise
+    except (HardwareError, FocusDriveOffTarget, AutofocusStillOn) as exc:
+        lines = str(exc).splitlines()
+        error = f"{type(exc).__name__}: {lines[0] if lines else ''}".rstrip()
     # Raised outside the handler (FM-98).
     if error is not None or peak is None:
         raise PluginRunError(
             _NAME,
-            f"the focus sweep in {well} ended ({error}); the autofocus was left off; Z was "
-            "left where it stopped",
+            f"the focus sweep in {well} ended ({error}); {_left_as_it_is(switched_off)}",
         )
     relative = f"{_FOLDER}/{well}.tif"
-    _write(
-        ctx.run_dir,
-        relative,
-        image,
-        {
-            "well": well,
-            "z_um": landed,
-            "score": score_frame(image, params.score),
-            "score_name": params.score,
-        },
-    )
+    unwritten: str | None = None
+    try:
+        _write(
+            ctx.run_dir,
+            relative,
+            image,
+            {
+                "well": well,
+                "z_um": landed,
+                "score": score_frame(image, params.score),
+                "score_name": params.score,
+            },
+        )
+    except PluginRunError as exc:
+        # The reason names the frame and the fix; the operator must also learn that the
+        # autofocus is off and Z on the peak, not on the lock.
+        unwritten = exc.reason
+    # Raised outside the handler (FM-98).
+    if unwritten is not None:
+        raise PluginRunError(_NAME, f"{unwritten}; {_left_as_it_is(True)}")
     here = xy.position_um()
     ctx.show_frame(image, xy_um=(here.x_um, here.y_um), label=well, file=relative)
     swept = FocusSweep(
@@ -661,11 +703,27 @@ def _write(
         write_atomically(resolve_in_run(run_dir, relative), buffer.getvalue())
     except (OSError, ValueError) as exc:
         cause = exc.cause if isinstance(exc, AtomicWriteError) else exc
-        reason = (
-            f"the frame {relative} could not be written ({cause}): free some space if the "
-            "disk is full, or check the network share, then run well-planes again"
-        )
-        del cause
+        kept = exc.kept if isinstance(exc, AtomicWriteError) else None
+        if kept is not None and isinstance(cause, PermissionError):
+            # Windows refuses to replace a file another program holds open: no disk is
+            # full and no share dropped, so that advice would send the operator astray.
+            reason = (
+                f"the frame {relative} cannot be replaced: another program holds it open "
+                "(a viewer, a backup or antivirus agent): close it, then run well-planes again"
+            )
+        else:
+            # ``strerror`` carries no path, whose backslashes a message would double.
+            told = (
+                cause.strerror
+                if isinstance(cause, OSError) and cause.strerror
+                else cause
+            )
+            reason = (
+                f"the frame {relative} could not be written ({told}): free some space if the "
+                "disk is full, or check the network share, then run well-planes again"
+            )
+            del told
+        del cause, kept
     # Raised outside the handler (FM-98).
     if reason:
         raise PluginRunError(_NAME, reason)

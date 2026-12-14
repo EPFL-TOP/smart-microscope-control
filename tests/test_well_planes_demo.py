@@ -10,6 +10,7 @@ the sample's own references, the stage is put in B2 and locked there, as the map
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -20,6 +21,7 @@ import pytest
 
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Autofocus, Camera, XYStage, ZStage
+from smc.hardware.errors import CoreError
 from smc.hardware.profile import Profile
 from smc.plugins import PluginRunError, load, parse_params, run_plugin
 from smc.plugins.plate_registration.plugin import (
@@ -31,14 +33,17 @@ from smc.plugins.slots import (
     ScanResult,
     WellPlanesCheckpoint,
     WellPlanesResult,
+    well_geometry,
 )
 from smc.plugins.well_planes.algorithm import PLANE_TOLERANCE_UM
 from smc.plugins.well_planes.plugin import (
     Z_MOVED_UNLOCKED,
     WellPlanesParams,
     WellPlanesPlugin,
+    _write,
 )
 from smc.run import RunDocument, StageRecord, StageStatus
+from smc.run.files import AtomicWriteError
 from smc.testing.sample_stand import sample_refs
 from well_planes_stand import (
     DEMO_SAMPLE,
@@ -255,6 +260,190 @@ def test_the_answer_after_a_try_again_from_the_first_well_moves_back_to_the_aske
 
     assert b3.source == "sweep"
     assert abs(b3.z_um - PLANES_UM["B3"]) <= PLANE_TOLERANCE_UM
+    here = stand.xy.position_um()
+    assert well_geometry(stand.plate.to_plan(), "B3").contains(here.x_um, here.y_um)
+
+
+def test_every_move_between_wells_is_made_with_the_autofocus_off(
+    stand: _Stand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A lock carried across a well's wall drives Z on the plastic (FM-12, FM-223): the move
+    # into B3, the step's GoTo back to B2 and the move into B3 again after a Try again each
+    # read the autofocus off.
+    engaged_at_moves: list[bool] = []
+    move = stand.xy.move_to_um
+
+    def recording_move(*args: Any, **kwargs: Any) -> Any:
+        engaged_at_moves.append(stand.af.is_engaged())
+        return move(*args, **kwargs)
+
+    monkeypatch.setattr(stand.xy, "move_to_um", recording_move)
+    stand.asked("B2", "B3")
+    stand.go_to("B2")
+    assert stand.af.engage()
+
+    _result(stand.run("B2", "B3", resume=True))
+
+    assert engaged_at_moves == [False, False, False]
+
+
+def test_an_autofocus_that_will_not_switch_off_is_refused_before_the_stage_moves(
+    stand: _Stand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(stand.af, "disengage", lambda: None)
+    here = stand.xy.position_um()
+
+    question = stand.asked("B2", "B3")
+
+    assert question.endswith("switch it off at the stand"), question
+    assert stand.xy.position_um() == here
+    assert stand.af.is_locked()
+
+
+def test_an_autofocus_that_will_not_switch_off_for_the_sweep_is_said_to_be_on(
+    stand: _Stand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The move into B3 switches it off; the switch-off for the sweep, under the lock in B3,
+    # does not hold. Saying it was left off would have the operator image under a lock.
+    switch_off = stand.af.disengage
+    calls: list[int] = []
+
+    def first_only() -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            switch_off()
+
+    monkeypatch.setattr(stand.af, "disengage", first_only)
+
+    reason = stand.asked("B2", "B3")
+
+    assert len(calls) == 2
+    assert "AutofocusStillOn" in reason, reason
+    assert "the autofocus still reads on and nothing was swept" in reason
+    assert "left off" not in reason
+    assert stand.af.is_engaged()
+
+
+def test_a_camera_failure_in_the_sweep_says_the_autofocus_was_left_off(
+    stand: _Stand,
+) -> None:
+    camera = _FailAtSnap(stand.stand.require(Camera), threading.Event(), at=3)
+    stand.stand.override(Camera, camera)
+
+    reason = stand.asked("B2", "B3")
+
+    assert reason.startswith("the focus sweep in B3 ended (CoreError: "), reason
+    assert reason.endswith("the autofocus was left off; Z was left where it stopped")
+    assert not stand.af.is_engaged()
+    assert stand.record().status is StageStatus.failed
+
+
+def test_a_frame_not_written_after_the_sweep_says_the_autofocus_was_left_off(
+    stand: _Stand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(path: Path, data: bytes) -> None:
+        raise AtomicWriteError(OSError(28, "No space left on device", str(path)))
+
+    monkeypatch.setattr("smc.plugins.well_planes.plugin.write_atomically", full)
+
+    reason = stand.asked("B2", "B3")
+
+    assert reason.startswith(
+        "the frame well-planes/B3.tif could not be written (No space left on device)"
+    ), reason
+    assert reason.endswith("the autofocus was left off; Z was left where it stopped")
+    assert not stand.af.is_engaged()
+
+
+def test_a_frame_another_program_holds_open_is_said_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Windows refuses to replace a file a viewer holds open: no disk is full, no share dropped.
+    def held(path: Path, data: bytes) -> None:
+        raise AtomicWriteError(
+            PermissionError(13, "Access is denied", str(path)),
+            kept=path.with_suffix(".tmp"),
+        )
+
+    monkeypatch.setattr("smc.plugins.well_planes.plugin.write_atomically", held)
+
+    with pytest.raises(PluginRunError) as raised:
+        _write(tmp_path, "well-planes/B3.tif", np.zeros((4, 4), np.uint16), {})
+
+    reason = raised.value.reason
+    assert "another program holds it open" in reason, reason
+    assert "disk is full" not in reason
+    assert str(tmp_path) not in reason
+
+
+def test_a_fresh_run_whose_lock_cannot_be_read_is_refused_as_not_locked(
+    stand: _Stand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A read that fails is not locked (FM-19): nothing is taken as the reference.
+    def unreadable() -> bool:
+        raise CoreError("is_engaged failed on the stand")
+
+    monkeypatch.setattr(stand.af, "is_engaged", unreadable)
+
+    assert stand.asked("B2", "B3") == "lock the autofocus on the cells in B2 first"
+
+
+def test_a_well_where_no_lock_comes_is_asked_before_any_sweep(
+    stand: _Stand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(stand.af, "engage", lambda timeout_s=None: False)
+
+    stand.asked("B2", "B3")
+
+    saved = stand.checkpoint()
+    assert saved.asked_well == "B3"
+    assert saved.asked == "no-lock"
+    assert saved.sweep is None
+    assert not (stand.run_doc.parent / "well-planes" / "B3.tif").exists()
+
+
+def test_an_answer_with_no_lock_in_the_asked_well_is_refused_and_kept(
+    stand: _Stand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stand.asked("B2", "B3")
+    before = stand.checkpoint()
+    stand.af.disengage()
+    monkeypatch.setattr(stand.af, "engage", lambda timeout_s=None: False)
+
+    question = stand.asked("B2", "B3", resume=True)
+
+    assert question == "lock the autofocus on the cells in B3, then press Try again"
+    assert stand.checkpoint() == before
+
+
+def test_a_plane_focused_by_hand_in_b4_is_the_operators(stand: _Stand) -> None:
+    # B4's cells lie beyond the sweep: the operator turns the knob under the lock to them.
+    stand.asked("B2", "B4")
+    for _ in range(5):
+        stand.af.focus_by_um(PLANES_UM["B4"] / 5)
+
+    b4 = _result(stand.run("B2", "B4", resume=True)).planes[1]
+
+    assert b4.source == "operator"
+    assert b4.asked == "at-edge"
+    assert abs(b4.z_um - PLANES_UM["B4"]) <= PLANE_TOLERANCE_UM
+    assert b4.pfs_offset == pytest.approx(stand.af.offset_native())
+
+
+def test_the_sweeps_range_and_step_are_the_params(stand: _Stand) -> None:
+    with pytest.raises(PluginRunError):
+        run_plugin(
+            WellPlanesPlugin(),
+            stand.stand,
+            WellPlanesParams(wells=["B2", "B3"], range_um=20.0, step_um=2.0),
+            stand.run_doc,
+        )
+
+    saved = stand.checkpoint()
+    assert saved.range_um == 20.0
+    assert saved.sweep is not None
+    assert len(saved.sweep.z_um) == 21
+    assert saved.asked == "confirm"
 
 
 class _StopAtSnap:
@@ -288,8 +477,18 @@ class _StopAtSnap:
         return self._camera.pixel_size_um()
 
 
+class _FailAtSnap(_StopAtSnap):
+    """The camera, whose ``at``-th snap raises a fresh ``CoreError`` (a camera that timed out)."""
+
+    def snap(self) -> np.ndarray:
+        self.snaps += 1
+        if self.snaps == self._at:
+            raise CoreError("the camera timed out on the fake")
+        return self._camera.snap()
+
+
 def test_a_stop_in_the_second_wells_sweep_resumes_without_the_first_measured_again(
-    stand: _Stand,
+    stand: _Stand, caplog: pytest.LogCaptureFixture
 ) -> None:
     stand.asked("B2", "B3", "B4")
     stand.run_doc.parent.joinpath("well-planes", "B3.tif").unlink()
@@ -297,9 +496,16 @@ def test_a_stop_in_the_second_wells_sweep_resumes_without_the_first_measured_aga
     camera = _StopAtSnap(stand.stand.require(Camera), stop, at=5)
     stand.stand.override(Camera, camera)
 
-    record = stand.run("B2", "B3", "B4", resume=True, stop=stop)
+    with caplog.at_level(logging.WARNING, logger="smc.plugins.well-planes"):
+        record = stand.run("B2", "B3", "B4", resume=True, stop=stop)
 
     assert record.status is StageStatus.stopped
+    # Nothing is put back after a stop (FM-88): the operator hears the lock is off.
+    assert any(
+        "well-planes ended early in B4: the autofocus was left off" in line
+        for line in caplog.messages
+    ), caplog.messages
+    assert not stand.af.is_engaged()
     saved = stand.checkpoint()
     assert [plane.well for plane in saved.planes] == ["B2", "B3"]
     assert saved.asked_well is None
@@ -420,3 +626,25 @@ def test_the_scan_refuses_offsets_that_miss_a_well_before_anything_moves(
 
     assert "well_offsets gives no offset for B3" in refused.value.reason
     assert stand.xy.position_um() == here
+
+
+def test_the_scan_refuses_offsets_of_a_well_it_does_not_scan(stand: _Stand) -> None:
+    here = stand.xy.position_um()
+
+    with pytest.raises(PluginRunError) as refused:
+        _scan(stand, "autofocus=required", 'well_offsets={"B2": 0, "B3": 0, "C5": 0}')
+
+    assert "well_offsets names C5, which the plan does not scan" in refused.value.reason
+    assert stand.xy.position_um() == here
+
+
+def test_the_scan_refuses_offsets_with_no_lock_to_engage_them(stand: _Stand) -> None:
+    # if-engaged with the lock off scans at the Z where it stands: the offsets would be a lie.
+    stand.af.disengage()
+
+    with pytest.raises(PluginRunError) as refused:
+        _scan(stand, "autofocus=if-engaged", 'well_offsets={"B2": 0, "B3": 0}')
+
+    assert refused.value.reason.startswith(
+        "well_offsets are engaged by the autofocus, which is not locked"
+    ), refused.value.reason
