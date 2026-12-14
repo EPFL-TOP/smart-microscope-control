@@ -40,7 +40,13 @@ from smc.plugins.well_planes.plugin import (
 )
 from smc.run import RunDocument, StageRecord, StageStatus
 from smc.testing.sample_stand import sample_refs
-from well_planes_stand import PLANES_UM, variant
+from well_planes_stand import (
+    DEMO_SAMPLE,
+    OFFSET_JOG,
+    PLANES_UM,
+    variant,
+    variant_text,
+)
 
 pytestmark = pytest.mark.demo
 
@@ -48,8 +54,10 @@ pytestmark = pytest.mark.demo
 class _Stand:
     """A stand on the variant, its plate registered in ``run_doc``, the stage in B2 and locked."""
 
-    def __init__(self, folder: Path, *, dry_run: bool = False) -> None:
-        self.profile = Profile.load(variant(folder))
+    def __init__(
+        self, folder: Path, *, dry_run: bool = False, profile: Path | None = None
+    ) -> None:
+        self.profile = Profile.load(variant(folder) if profile is None else profile)
         self.run_doc = folder / "run.json"
         self.stand = Microscope.open(self.profile)
         self.stand.core.setProperty("XY", "Velocity", "100000")
@@ -186,6 +194,40 @@ def test_a_well_beyond_the_sweep_is_asked_by_hand(stand: _Stand) -> None:
     # Locked again at B2's offset: Live shows B4 at the first well's plane.
     assert stand.af.is_locked()
     assert abs(stand.z.position_um()) <= PLANE_TOLERANCE_UM
+
+
+def test_without_an_offset_jog_no_lock_is_corrected_and_a_plane_off_the_lock_is_asked_by_hand(
+    mm_available: bool, tmp_path: Path
+) -> None:
+    # A correction moves the offset, and the layer bounds that move by [safety]
+    # max_autofocus_offset_jog: a stand with none (the shipped demo-sample has none, nor a
+    # factor) is corrected by nothing (#926, Beyond the plan). The lock in B3 at B2's offset
+    # holds Z at B2's plane, the sweep finds B3's 15 µm above, and that plane is the operator's
+    # to focus by hand, never a guessed move.
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    text = variant_text(DEMO_SAMPLE.read_text(encoding="utf-8"))
+    jog = f"max_autofocus_offset_jog = {OFFSET_JOG}\n#"
+    assert text.count(jog) == 1
+    path = tmp_path / "demo-sample-no-jog.toml"
+    path.write_text(text.replace(jog, "#"), encoding="utf-8")
+    made = _Stand(tmp_path, profile=path)
+    try:
+        question = made.asked("B2", "B3")
+
+        saved = made.checkpoint()
+        assert saved.asked_well == "B3"
+        assert saved.asked == "off-target", question
+        assert "the lock did not reach the plane it found" in question
+        assert saved.dz_um is not None
+        assert abs(saved.dz_um - PLANES_UM["B3"]) <= PLANE_TOLERANCE_UM
+        assert saved.sweep_offset is None
+        # Nothing moved the offset: it is still B2's, and the lock holds B2's plane in B3.
+        assert made.af.offset_native() == pytest.approx(saved.planes[0].pfs_offset)
+        assert made.af.is_locked()
+        assert abs(made.z.position_um()) <= PLANE_TOLERANCE_UM
+    finally:
+        made.stand.close()
 
 
 def test_z_moved_with_the_autofocus_off_is_refused_on_resume(stand: _Stand) -> None:

@@ -178,9 +178,11 @@ def test_the_simulated_cells_are_within_two_canvas_pixels_of_their_true_position
     page.select_text("B2,B3")
     assert _click(page) == f"Run the recipe: {ASKS['focus-map']}"
     _lock_by_hand(page)
-    # The click after the lock maps the wells and stops at the focus question of the scan
-    # objective (#988); the next one reads the objects and chooses the fields, and stops at the
-    # question of the choice (#947): the mosaics are finished by then.
+    # The click after the lock measures B3's plane and asks to confirm it (#926); the one that
+    # confirms it maps the wells and stops at the focus question of the scan objective (#988);
+    # the next one reads the objects and chooses the fields, and stops at the question of the
+    # choice (#947): the mosaics are finished by then.
+    assert _click(page) == f"Run the recipe: {ASKS['well-plane']}"
     assert _click(page) == f"Run the recipe: {ASKS['focus-scan']}"
     assert page.join(WAIT_S)
     assert _click(page) == f"Run the recipe: {ASKS['choice']}"

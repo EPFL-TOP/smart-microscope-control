@@ -104,6 +104,19 @@ or where no field was chosen, names its wells and says to start a new plate (``N
 and how many of its frames were not read when only some were (``NO_FRAME``,
 ``UNLOCKED_SHARE``). A timeline of version 8 is another recipe's.
 
+**Version 10** (#926, m5 §30.13) maps each well clicked at its own plane. Version 9 mapped every
+well under the lock the operator took in the first one, at one autofocus offset: at the Ti2-E
+the cells of two wells of one plate lay up to 13.6 µm apart under one offset, against a depth
+of field of about 6 µm at the 10x. After the map step's ``GoTo`` and ``Engage``, ``well-planes``
+sweeps each other well at the first's offset, moves the lock to the sharpest plane through the
+offset, and asks in that well (``AskFor("well-plane", ...)``: ``CONFIRM_PLANE``, or
+``FOCUS_PLANE_BY_HAND`` when it found none); the next click resumes it with the operator's
+answer, read under the lock. The map's scan then engages each well at its own offset
+(``well_offsets``), and refuses with ``PLANES_MISSING`` without them. A dry run skips the step
+(``SKIP_PLANES``) and maps at one offset. The first ask and the turns are unchanged: the step
+turns nothing. Seventeen steps; one more operator answer per well clicked after the first. A
+timeline of version 9 is another recipe's.
+
 The objectives are the profile's ``[recipe]`` (D5) and the rule's (D27); the calibrations are the stand's kept ones
 (``from_kept``, m3 §30.6, D4). **The registration's wells are smc's** in a real run (m5 §28.2
 D3, m3 §33): ``plate-walls`` gets the plate and its orientation and chooses the wells from the
@@ -122,6 +135,9 @@ from typing import Final, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from smc.plugins.slots import (
+    WHY_WORDS,
+    Z_MOVED_UNLOCKED,
+    AskedWhy,
     CameraCalibration,
     CellsResult,
     FocusMapUse,
@@ -129,14 +145,19 @@ from smc.plugins.slots import (
     RouteResult,
     ScanPlanResult,
     ScanResult,
+    WellPlanesCheckpoint,
+    WellPlanesResult,
     WellRef,
     holder_estimate,
     normalise_well,
+    signed_um,
     well_geometry,
+    why_words,
 )
 from smc.recipes.shape import (
     CHOICE_ASK,
     Ask,
+    AskFor,
     Connect,
     Engage,
     GoTo,
@@ -155,7 +176,9 @@ __all__ = [
     "ASK_FOCUS_SCAN",
     "ASK_PLATE_ON",
     "CHECK_ON_THE_BENCH",
+    "CONFIRM_PLANE",
     "DETECTOR",
+    "FOCUS_PLANE_BY_HAND",
     "MAP_AGAIN",
     "MAX_REFS",
     "NOT_LOCKED",
@@ -171,14 +194,18 @@ __all__ = [
     "NO_WELLS",
     "NO_Z",
     "OFFSET_NOT_MEASURED",
+    "PLANES_MISSING",
     "PLATE_TO_NIS",
     "SELECTOR",
     "SHIFT_WELLS",
     "SKIP_CALIBRATE_MAP",
+    "SKIP_PLANES",
     "SKIP_SHIFT",
     "UNLOCKED_SHARE",
     "WALL_MARGIN_UM",
     "WELLS_NAMED",
+    "Z_MOVED_UNLOCKED",
+    "asked_plane",
     "asked_well",
     "done_notes",
     "fields_pairs",
@@ -231,6 +258,27 @@ ASK_CHOICE = (
 ASK_FOCUS_SCAN = (
     "At {scan}, focus up from below to the first sharp plane of cells in {well} with Live "
     "and the Z buttons, then go on."
+)
+#: The question after ``well-planes`` found a peak in a well and moved the lock to it (m5 §30.13
+#: D63): the stage is in that well, Live shows it at that plane, and the operator confirms it or
+#: focuses with the knob, the autofocus locked (the Z buttons move a drive the relock undoes,
+#: #839). ``{dz}`` the sweep's difference from the first well's plane, signed, one decimal.
+CONFIRM_PLANE: Final = (
+    "smc focused {well} at {map}, {dz} µm from {first}'s plane: check the cells with Live; "
+    "if they are not sharp, lock the autofocus and turn the focus knob, then go on."
+)
+#: The question when ``well-planes`` found no plane it could take in a well (D63): ``{why}`` is
+#: one of ``smc.plugins.well_planes.plugin.WHY_WORDS``.
+FOCUS_PLANE_BY_HAND: Final = (
+    "smc found no sharp plane of cells in {well} at {map} ({why}): lock the autofocus, "
+    "focus on the cells with the focus knob, then go on."
+)
+#: The map's scan with no usable ``well-planes`` record (D69): *Try again* restarts the step,
+#: which measures them.
+PLANES_MISSING: Final = "the wells' planes were not measured: press Try again"
+#: Why ``well-planes`` runs nothing in a dry run (D69).
+SKIP_PLANES: Final = (
+    "a dry run measures nothing, so the wells are mapped at {first}'s offset"
 )
 #: What a failed check of a kept calibration adds for the tool's operator (m5 §30.14 D72): the
 #: plugin's sentences end with what an expert does on the bench, and the tool has one button on
@@ -616,17 +664,86 @@ def _mapped(facts: RecipeFacts) -> str | None:
     return f"{problem.removesuffix('.')}; {MAP_AGAIN.format(well=_well(facts))}"
 
 
-def _map_scan_pairs(facts: RecipeFacts) -> tuple[str, ...]:
-    """Only locked frames make the map (FM-154): the 10x scan requires the lock.
+def _map_scan_pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
+    """Only locked frames make the map (FM-154): the 10x scan requires the lock, each well at its own offset.
 
     A dry run locks nothing: ``map``'s engage is the commanded outcome and the stand still
     reads the autofocus off, so ``required`` would refuse the dry run's own map scan before
     D14's end. It takes no frame and keeps no map either way, so a dry run asks for the lock
-    ``if-engaged`` and walks the fields.
+    ``if-engaged`` and walks the fields, with no offsets (it measured none, m5 §30.13 D69).
+
+    A real run passes every well's offset from the ``well-planes`` record when it is ``done``
+    (D68, D69); without one it refuses with ``PLANES_MISSING``, so that no well is mapped at
+    the first well's plane while the record says otherwise.
     """
     if facts.dry_run:
         return ("autofocus=if-engaged",)
-    return ("autofocus=required",)
+    measured = _result_of(facts.document, "well-planes", WellPlanesResult)
+    if measured is None:
+        return PLANES_MISSING
+    offsets = {plane.well: plane.pfs_offset for plane in measured.planes}
+    return ("autofocus=required", f"well_offsets={json.dumps(offsets)}")
+
+
+def _planes_pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
+    """``well-planes``' one pair: the wells clicked, in click order, as JSON; the first is the reference (D69)."""
+    if not facts.wells:
+        return NO_WELLS
+    return (f"wells={json.dumps(list(facts.wells))}",)
+
+
+def _no_planes_in_a_dry_run(facts: RecipeFacts) -> str | None:
+    """``well-planes``' skip in a dry run (D69): it measures nothing, so the map keeps one offset."""
+    if not facts.dry_run:
+        return None
+    return SKIP_PLANES.format(first=_well(facts))
+
+
+def _planes_checkpoint(document: RunDocument) -> WellPlanesCheckpoint | None:
+    """The ``well-planes`` record's checkpoint when the record is ``failed`` and it validates; else ``None`` (FM-125)."""
+    record = document.provider("well-planes")
+    if (
+        record is None
+        or record.status is not StageStatus.failed
+        or record.checkpoint is None
+    ):
+        return None
+    try:
+        return WellPlanesCheckpoint.model_validate(record.checkpoint)
+    except ValidationError:
+        return None
+
+
+def asked_plane(document: RunDocument) -> str | None:
+    """The well ``well-planes`` waits for the operator in, or ``None`` (m5 §30.13 D63).
+
+    The checkpoint's ``asked_well`` when the record is ``failed`` with a checkpoint that
+    validates, as ``asked_well`` reads the scan's. A checkpoint with no question (a STOP or a
+    failure between two wells) asks nothing: the step ends on the plugin's own words.
+    """
+    saved = _planes_checkpoint(document)
+    return None if saved is None else saved.asked_well
+
+
+def _ask_plane(facts: RecipeFacts, well: str) -> str:
+    """The question for ``well``, by why it was asked (D63): confirm the plane, or focus by hand."""
+    saved = _planes_checkpoint(facts.document)
+    first = _well(facts)
+    if saved is None or saved.asked is None or saved.asked_well != well:
+        # The checkpoint changed between the subject and the text: the hand's words hold.
+        return FOCUS_PLANE_BY_HAND.format(
+            well=well, map=_map(facts), why=WHY_WORDS["no-lock"]
+        )
+    if saved.asked == "confirm" and saved.dz_um is not None:
+        return CONFIRM_PLANE.format(
+            well=well, map=_map(facts), dz=signed_um(saved.dz_um), first=first
+        )
+    asked: AskedWhy = "no-lock" if saved.asked == "confirm" else saved.asked
+    return FOCUS_PLANE_BY_HAND.format(
+        well=well,
+        map=_map(facts),
+        why=why_words(asked, range_um=saved.range_um, first=first),
+    )
 
 
 def asked_well(document: RunDocument) -> str | None:
@@ -894,7 +1011,7 @@ def done_notes(
 
 PLATE_TO_NIS = Recipe(
     name="plate-to-nis",
-    version=9,
+    version=10,
     title="From the plate to the NIS list",
     steps=(
         Step("stand", lambda f: "The stand", (Connect(),), _stand_closed),
@@ -991,6 +1108,17 @@ PLATE_TO_NIS = Recipe(
                 Turn("map"),
                 GoTo(),
                 Engage(),
+                # Version 10 (m5 §30.13 D69): each well clicked but the first swept at the
+                # first's offset and its plane taken as an offset, asked in the well; the
+                # map's scan then engages each well at its own. Skipped in a dry run.
+                Run(
+                    "well-planes",
+                    _planes_pairs,
+                    asks=AskFor(
+                        "well-plane", lambda f: asked_plane(f.document), _ask_plane
+                    ),
+                    skip_when=_no_planes_in_a_dry_run,
+                ),
                 Run("scan-plan", _map_pairs),
                 Run("scan", _map_scan_pairs, rerun_unless_closed=True, mosaic=True),
             ),

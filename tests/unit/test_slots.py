@@ -70,6 +70,9 @@ from smc.plugins.slots import (
     WallImages,
     WallTouch,
     WellFit,
+    WellPlane,
+    WellPlanesCheckpoint,
+    WellPlanesResult,
     WellRef,
     WellTiming,
     holder_estimate,
@@ -222,6 +225,37 @@ _SWEEP: dict[str, Any] = {
     "scores": [0.12, 0.31, 0.2],
     "outcome": "peak",
     "best_z_um": 1500.2,
+}
+_WELL_PLANE_REFERENCE: dict[str, Any] = {
+    "well": "B2",
+    "source": "reference",
+    "z_um": 1500.0,
+    "pfs_offset": 120.0,
+}
+_WELL_PLANE: dict[str, Any] = {
+    "well": "B3",
+    "source": "sweep",
+    "z_um": 1515.1,
+    "pfs_offset": 270.0,
+    "dz_um": 15.2,
+    "sweep": _SWEEP,
+    "asked": "confirm",
+}
+_WELL_PLANES: dict[str, Any] = {
+    "assumed": ["the sweep's ±30 µm at 2 µm is assumed, not measured at 10x"],
+    "objective": "10x",
+    "reference": "B2",
+    "planes": [_WELL_PLANE_REFERENCE, _WELL_PLANE],
+}
+_WELL_PLANES_CHECKPOINT: dict[str, Any] = {
+    "planes": [_WELL_PLANE_REFERENCE],
+    "asked_well": "B3",
+    "asked": "confirm",
+    "sweep": _SWEEP,
+    "dz_um": 15.2,
+    "sweep_offset": 270.0,
+    "left_z_um": 1515.1,
+    "range_um": 30.0,
 }
 _FIELD_FOCUS: dict[str, Any] = {
     "source": "swept",
@@ -833,6 +867,20 @@ SAMPLES: dict[type[BaseModel], Sample] = {
         _PLATE_CHECK_RESULT,
         {**_PLATE_CHECK_RESULT, "assumed": []},
     ),
+    WellPlane: (_WELL_PLANE, _WELL_PLANE_REFERENCE),
+    WellPlanesResult: (
+        _WELL_PLANES,
+        {**_WELL_PLANES, "objective": None, "planes": [_WELL_PLANE_REFERENCE]},
+    ),
+    # The sparse checkpoint is a STOP between two wells: no question waits (#926).
+    WellPlanesCheckpoint: (
+        _WELL_PLANES_CHECKPOINT,
+        {
+            "planes": [_WELL_PLANE_REFERENCE],
+            "left_z_um": 1500.0,
+            "range_um": 30.0,
+        },
+    ),
 }
 
 #: Models that hold no float at all, so the finite-number walk has nothing to hit.
@@ -883,6 +931,15 @@ def _none_by_design(dump: dict[str, Any], path: tuple[Any, ...]) -> bool:
         parent = parent[step]
     pair = {"sweep": "error", "error": "sweep"}
     other = pair.get(path[-1]) if path else None
+    # The first well's plane is the operator's own lock (m5 §30.13): nothing was swept or
+    # asked there, so every plane list, the fullest included, holds those three as None.
+    if (
+        path
+        and isinstance(parent, dict)
+        and parent.get("source") == "reference"
+        and path[-1] in ("dz_um", "sweep", "asked")
+    ):
+        return True
     return (
         other is not None
         and isinstance(parent, dict)
@@ -2262,6 +2319,17 @@ SLOTS_MAP = {
     "refuse_image_side",
     "score_text",
     "well_geometry",
+    # m5 §30.13.3: the wells' planes (#926), and the words of their question, which the
+    # recipe reads from here because it may import no tool.
+    "AskedWhy",
+    "PlaneSource",
+    "WellPlane",
+    "WellPlanesCheckpoint",
+    "WellPlanesResult",
+    "WHY_WORDS",
+    "Z_MOVED_UNLOCKED",
+    "signed_um",
+    "why_words",
 }
 
 

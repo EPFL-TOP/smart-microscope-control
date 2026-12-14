@@ -23,6 +23,7 @@ from test_tool_demo import (
     _keep_calibrations,
     _open,
     _press,
+    _to_b3s_plane,
     _to_the_lock_at_the_ten,
 )
 
@@ -96,8 +97,9 @@ def make_page(mm_available: bool, tmp_path: Path) -> Iterator[Callable[..., Plat
 
 
 def _to_the_marks(view: ToolView) -> None:
-    """The tool's presses to the marks question: the plate, the wells B2 and B3, the lock, then the map's scan."""
+    """The tool's presses to the marks question: the plate, the wells B2 and B3, the lock, B3's plane (#926), then the map's scan."""
     _to_the_lock_at_the_ten(view)
+    _to_b3s_plane(view)
     assert _press(view) == ["going", "marks"]
     view.tick()
     assert view.state is not None

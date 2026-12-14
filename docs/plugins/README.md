@@ -47,7 +47,9 @@ camera's real field of view), [`scan`](scan.md) (one TIFF per planned field, wit
 the stage's readback and the focus state, and optionally each frame at the cells' plane),
 [`focus-on-cells`](focus-on-cells.md) (a short Z sweep around where the stage is, kept as
 a Z-stack, and the move to the sharpest plane; it switches the autofocus off for the
-sweep and locks it again), [`density`](density.md) (the cells of each
+sweep and locks it again), [`well-planes`](well-planes.md) (each well's plane of cells
+at the map objective, taken as an autofocus offset and confirmed by the operator in the
+well; the scan's `well_offsets` engages each well at it), [`density`](density.md) (the cells of each
 well and class, divided by the area that was imaged), [`route`](route.md) (the
 fields that hold the most cells of the wanted classes, then the shortest route
 through them), [`report`](report.md) (one static HTML file: the plate's density

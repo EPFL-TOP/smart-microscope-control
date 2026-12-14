@@ -239,14 +239,17 @@ def _to_the_lock(view: ToolView) -> None:
 
 
 def _to_the_focus_at_the_scan_objective(view: ToolView) -> None:
-    """The third press: from the registration, through the map and the turn, to the question of the scan objective's focus (m5 §30.14 D71)."""
+    """The third and fourth presses: the registration and B3's plane, to its confirmation (#926), then the map and the turn, to the question of the scan objective's focus (m5 §30.14 D71)."""
+    assert _press(view) == ["going", "focus"], view.ended_outcome.object
+    assert view.state is not None
+    assert view.state.ask == "well-plane B3"
     assert _press(view) == ["going", "focus"], view.ended_outcome.object
     assert view.state is not None
     assert view.state.ask == "focus-scan"
 
 
 def _to_the_choice(view: ToolView) -> None:
-    """The third and fourth presses: the answer to the scan objective's focus, then the check, the shift, the objects and the fields, to the question of the fields' choice (#947, #988)."""
+    """The presses to the scan objective's focus, then the one that answers it: the check, the shift, the objects and the fields, to the question of the fields' choice (#947, #988)."""
     _to_the_focus_at_the_scan_objective(view)
     assert _press(view) == ["going", "choice"], view.ended_outcome.object
 
@@ -286,9 +289,9 @@ def test_the_recipe_runs_a_stand_in_detector_and_selector_under_their_names(
     view = make_view(_profile(tmp_path, shifted=False))
     _to_the_lock(view)
 
-    # The third press goes from the registration to the scan objective's focus, the fourth from
-    # there to the fields' choice with no question between (D51); the last saves the list (m5
-    # §34 D1).
+    # The third press goes from the registration to B3's plane (#926), the fourth to the scan
+    # objective's focus, the fifth from there to the fields' choice with no question between
+    # (D51); the last saves the list (m5 §34 D1).
     _to_the_choice(view)
     _save_the_list(view)
 
@@ -299,6 +302,7 @@ def test_the_recipe_runs_a_stand_in_detector_and_selector_under_their_names(
     assert [e.action for e in timeline.events if e.kind == "asked"] == [
         "ask plate-on",
         "ask focus-map",
+        "ask well-plane B3",
         "ask focus-scan",
         "ask choice",
     ]

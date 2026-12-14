@@ -664,6 +664,12 @@ def test_the_tools_names_are_the_pages_own(snap) -> None:
     assert snap.TOOL_FOCUSED == tool.LABEL_FOCUSED
     assert snap.TOOL_TRY_AGAIN == tool.LABEL_TRY_AGAIN
     assert snap.TOOL_NEW_PLATE == tool.LABEL_NEW_PLATE
+    # The question of B3's plane, as the recipe asks it on the walk's two wells (#926).
+    from smc.recipes.plate_to_nis import CONFIRM_PLANE
+
+    assert CONFIRM_PLANE.format(well="B3", map="10x", dz="+0.0", first="B2").startswith(
+        snap.TOOL_PLANE_ASKED
+    )
     assert snap.TOOL_BUTTON_LABELS == (
         tool.LABEL_CONNECT,
         tool.LABEL_BEGIN,
@@ -4324,6 +4330,49 @@ def test_the_dry_wait_is_bounded_by_the_dry_runs_own_bound_and_says_what_the_pan
     assert "still going" in words
     assert snap.TOOL_DRY_TIMEOUT_S == 30
     assert clock.now == pytest.approx(30.0, abs=0.25)
+
+
+def test_the_plane_of_b3_is_confirmed_once_its_question_is_drawn_and_never_before(
+    snap, monkeypatch
+) -> None:
+    # #926: the press after the lock ends at the question of B3's plane; the walk presses *In
+    # focus: go on* once it is drawn, not while the registration and the sweep still go.
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    asked = (
+        "smc focused B3 at Nikon 10X S Fluor, +0.0 µm from B2's plane: check the cells"
+    )
+    page = _ToolPage(
+        clock=clock,
+        shown={snap.TOOL_FOCUSED},
+        panes=[
+            ["strip", "plate-walls: going"],
+            ["strip", "well-planes: going"],
+            ["strip", asked],
+        ],
+    )
+    snap._confirm_the_plane(page)
+    assert page.order == [f"click:{snap.TOOL_FOCUSED}"]
+    assert page.polls == 3
+    # A recipe that ended before (demo-zeiss's lock refused) is left to the next state's words.
+    ended = _ToolPage(
+        clock=clock, shown={snap.TOOL_TRY_AGAIN}, panes=[["strip", "stopped"]]
+    )
+    snap._confirm_the_plane(ended)
+    assert ended.order == []
+    # And a question that never comes is said, with what the panes held, at the scan's bound
+    # (polled every 250 ms: about 960 rests).
+    slow = _Clock(limit=2000)
+    monkeypatch.setattr(snap, "time", slow.namespace())
+    stuck = _ToolPage(
+        clock=slow, shown={snap.TOOL_FOCUSED}, panes=[["strip", "still going"]]
+    )
+    with pytest.raises(snap.ChainFailedError) as caught:
+        snap._confirm_the_plane(stuck)
+    assert "B3's plane did not appear within 240 s" in str(caught.value)
+    assert "still going" in str(caught.value)
+    assert stuck.order == []
+    assert slow.now == pytest.approx(240.0, abs=0.5)
 
 
 def test_the_tool_button_line_names_the_button_drawn_and_whether_it_is_enabled(

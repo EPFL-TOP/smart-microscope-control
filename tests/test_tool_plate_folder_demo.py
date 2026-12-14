@@ -156,9 +156,18 @@ def _to_the_lock(view: ToolView) -> None:
     assert view.page.join(WAIT_S), "the engage did not end"
 
 
-def _to_the_list(view: ToolView) -> None:
-    """The press that maps the plate up to the focus at the scan objective, the press that answers it and scans up to the choice of the fields, and the press that saves the list (m5 §30.14, §34)."""
+def _to_b3s_plane(view: ToolView) -> None:
+    """The press after the lock: the registration and B3's plane, to its confirmation (#926); a dry run measures no plane."""
     assert _press(view) == ["going", "focus"]
+    assert view.state is not None
+    assert view.state.ask == "well-plane B3"
+
+
+def _to_the_list(view: ToolView) -> None:
+    """The press that confirms B3's plane and maps the plate up to the focus at the scan objective, the press that answers it and scans up to the choice of the fields, and the press that saves the list (m5 §30.14, §34)."""
+    assert _press(view) == ["going", "focus"]
+    assert view.state is not None
+    assert view.state.ask == "focus-scan"
     assert _press(view) == ["going", "choice"]
     assert _press(view) == ["going", "done"]
 
@@ -188,6 +197,7 @@ def test_every_file_of_the_plate_is_in_the_chosen_folder_and_none_in_the_folder_
     assert "run/run.json" in left_behind
 
     _to_the_lock(view)
+    _to_b3s_plane(view)
     _to_the_list(view)
 
     # Every file the walk wrote is in the chosen folder: the rest of the tree is as it was.
@@ -226,6 +236,7 @@ def test_the_longest_path_the_walk_wrote_is_inside_what_the_windows_check_assume
     chosen = tmp_path / "plate-A"
     _use(view, chosen)
     _to_the_lock(view)
+    _to_b3s_plane(view)
     _to_the_list(view)
 
     # The longest path a write makes is the temporary file ``write_atomically`` writes beside
@@ -259,6 +270,7 @@ def test_the_bytes_the_walk_wrote_are_inside_the_estimate_the_row_quoted(
     assert _press(view) == ["going", "focus"]
     view.lock_button.clicks += 1
     assert page.join(WAIT_S), "the engage did not end"
+    _to_b3s_plane(view)
     _to_the_list(view)
 
     written = sum(path.stat().st_size for path in chosen.rglob("*") if path.is_file())
@@ -310,6 +322,7 @@ def test_a_stop_in_the_maps_scan_and_try_again_go_on_in_the_chosen_folder_from_t
     _use(view, chosen)
     left_behind = _files(tmp_path, outside=chosen)
     _to_the_lock(view)
+    _to_b3s_plane(view)
     pressed["page"] = page
 
     screens = _press(view)

@@ -13,8 +13,9 @@ What it decides:
 
 * **Every refusal comes before anything moves**, dry run included (FM-30): an autofocus that
   cannot engage, a well that is not on the plate, and on a fresh run an autofocus not locked
-  (a read that fails is not locked, FM-19), a stage outside the first well, a sweep beyond the
-  Z jog limit, and no factor for the objective in place when a lock must be corrected.
+  (a read that fails is not locked, FM-19), a stage outside the first well, and a sweep beyond
+  the Z jog limit. A stand with no factor for the objective in place, or no offset jog limit,
+  corrects no lock: a plane the lock does not hold is asked by hand (``off-target``).
 * **No lock crosses a well's wall**: the autofocus is switched off and read back before every
   move between wells (FM-12, FM-223), and each well is locked at the reference's offset, which
   the lock has seen in the first well.
@@ -33,7 +34,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import numpy.typing as npt
@@ -79,6 +80,8 @@ from smc.plugins.cell_focus.loop import (
 from smc.plugins.errors import PluginRunError
 from smc.plugins.objectives import log_frame, objective_for, plate_for_objective
 from smc.plugins.slots import (
+    WHY_WORDS,
+    Z_MOVED_UNLOCKED,
     AskedWhy,
     FocusSweep,
     PlateResult,
@@ -87,7 +90,9 @@ from smc.plugins.slots import (
     WellPlanesCheckpoint,
     WellPlanesResult,
     normalise_well,
+    signed_um,
     well_geometry,
+    why_words,
 )
 from smc.plugins.well_planes.algorithm import (
     MAX_CORRECTIONS,
@@ -115,30 +120,8 @@ _LOG = logging.getLogger(f"smc.plugins.{_NAME}")
 #: Where the frame of each decision is kept, under the run's folder (FM-285).
 _FOLDER = "well-planes"
 
-#: Why a well is focused by hand, in the question's words (D63): ``{range}`` the half-range
-#: in µm, ``{first}`` the first well. The recipe puts them in ``FOCUS_PLANE_BY_HAND``.
-WHY_WORDS: Final[dict[str, str]] = {
-    "flat": "no peak within {range} µm of {first}'s plane",
-    "at-edge": "the sharpest plane at the sweep's edge",
-    "two-peaks": "two planes of cells",
-    "no-lock": "the autofocus did not lock there",
-    "off-target": "the lock did not reach the plane it found",
-}
-#: The refusal of an answer given with Z moved and the autofocus off (D64, FM-118): a lock now
-#: would drive Z to the offset's plane, not to where the operator focused.
-Z_MOVED_UNLOCKED: Final = (
-    "Z was moved in {well} with the autofocus off, and a lock would leave that plane: lock "
-    "the autofocus there, focus with the focus knob, then press Try again"
-)
 #: The refusal of an answer with no lock in the asked well (D64).
 _LOCK_IN_WELL = "lock the autofocus on the cells in {well}, then press Try again"
-
-
-def why_words(asked: AskedWhy, *, range_um: float, first: str) -> str:
-    """The words of a focus by hand, for ``asked``; ``confirm`` has none and is refused."""
-    if asked == "confirm":
-        raise ValueError("a confirmation is not a focus by hand: it has no why")
-    return WHY_WORDS[asked].format(range=f"{range_um:g}", first=first)
 
 
 class WellPlanesParams(PluginParams):
@@ -251,7 +234,7 @@ class WellPlanesPlugin:
         log_frame(ctx.logger, plate, frame, turret)
         geometries = _geometries(frame.plate, params.wells)
         first = params.wells[0]
-        max_step_um = _max_correction_um(microscope, objective, len(params.wells))
+        max_step_um = _max_correction_um(microscope, objective)
 
         saved = ctx.checkpoint(WellPlanesCheckpoint)
         if saved is not None:
@@ -382,7 +365,7 @@ class WellPlanesPlugin:
 
 def _signed(dz_um: float | None) -> str:
     """``+15.0``: a difference with its sign and one decimal; ``?`` when there is none."""
-    return "?" if dz_um is None else f"{dz_um:+.1f}"
+    return "?" if dz_um is None else signed_um(dz_um)
 
 
 def _geometries(framed: PlateResult, wells: Sequence[str]) -> dict[str, WellGeometry]:
@@ -406,39 +389,26 @@ def _geometries(framed: PlateResult, wells: Sequence[str]) -> dict[str, WellGeom
     return found
 
 
-def _max_correction_um(
-    microscope: Microscope, objective: str | None, n_wells: int
-) -> float | None:
-    """The farthest one unforced correction may go, in µm; refused with no factor for a lock that must be corrected.
+def _max_correction_um(microscope: Microscope, objective: str | None) -> float | None:
+    """The farthest one unforced correction may go, in µm; ``None`` when no correction may be made.
 
     A correction is a locked ``focus_by_um``: the layer converts it by the objective's
     ``[autofocus] offset_per_um`` and bounds it by Z's jog limit and the offset's
     (``[safety] max_autofocus_offset_jog``). Splitting a correction into moves each within both
-    keeps every guard and needs no ``force`` (FM-90).
-
-    Raises:
-        PluginRunError: More than one well, and no factor for the objective in place: every
-            correction would be refused, after a sweep.
+    keeps every guard and needs no ``force`` (FM-90). With no factor for the objective in place,
+    or no offset jog limit (every offset change then needs ``force``, which a tool never asks
+    for here), no correction is made: a sweep's peak the lock does not already hold is asked by
+    hand (``off-target``), and a peak it holds is still confirmed.
     """
-    if n_wells < 2:
-        return None
     factor = (
         None
         if objective is None
         else microscope.profile.autofocus.offset_per_um.get(objective)
     )
-    if factor is None or factor == 0.0:
-        raise PluginRunError(
-            _NAME,
-            "well-planes moves the lock to each well's plane through the offset, which needs "
-            f"[autofocus] offset_per_um for {objective or 'the objective in place'}: measure "
-            "it, or focus each well by hand",
-        )
-    limits = [z_jog_limit_um(microscope)]
     offset_jog = microscope.profile.safety.max_autofocus_offset_jog
-    if offset_jog is not None:
-        limits.append(float(offset_jog) / abs(factor))
-    return min(limits)
+    if factor is None or factor == 0.0 or offset_jog is None:
+        return None
+    return min(z_jog_limit_um(microscope), float(offset_jog) / abs(factor))
 
 
 def _check_saved(saved: WellPlanesCheckpoint, wells: Sequence[str]) -> None:
@@ -642,7 +612,8 @@ def _measure(
     made = 0
     lost = False
     try:
-        while made < MAX_CORRECTIONS:
+        # No correction without a factor and an offset jog limit (``_max_correction_um``).
+        while max_step_um is not None and made < MAX_CORRECTIONS:
             correction = next_correction(peak.z_um, z_now)
             if correction is None:
                 break

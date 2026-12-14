@@ -624,7 +624,8 @@ PLATE_TO_TIMELAPSE = Recipe(
   `PLATE_TO_NIS.version` at the value `main` holds when this recipe is built, with the message `plate-to-nis
   changed: check the steps plate-to-timelapse shares, and raise its version`. That value was 7 when this was
   written, is 8 since #947 (m5 §34) and 9 once #988 is merged (m5 §30.14); none of those changed a shared step. #926
-  (m5 §30.13) changes `map`, a shared step, and raises it again: the build that comes second reads the shared steps
+  (m5 §30.13) changes `map`, a shared step (its `well-planes` run, before the map's scan-plan), and raises it to
+  10: the build that comes second reads the shared steps
   as `main` holds them, and its test pins the version it read. Its own `stand` and `plate-on` exist because `PLATE_TO_NIS`'s require a scan objective
   and name the turn to it (FM-14): this recipe's first ask names only the turns it makes (to the map objective,
   and to the registration objective and back when it is another).

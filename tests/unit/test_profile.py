@@ -1799,14 +1799,21 @@ def test_demo_sample_toml_writes_every_sample_key() -> None:
     # keys are the file's parsed ones, not a substring search (`rotation_deg` is in
     # `camera_rotation_deg`), and A1's own line, the objectives' shifts and the cells'
     # intensity are commented out on purpose (an empty table is the default, m3 §20.8; a key
-    # left out draws the module's bright cells, which the tests that set it rely on, m5 §34 D14).
+    # left out draws the module's bright cells, which the tests that set it rely on, m5 §34 D14),
+    # and so are the wells' planes and the lock that follows the offset (every well at Z 0 and a
+    # lock that holds Z, the stand the shipped walks run on, m5 §30.13 D66, D67).
     text = DEMO_SAMPLE_TOML.read_text(encoding="utf-8")
     written = set(profile_module.tomllib.loads(text)["sample"])
-    commented = {"a1_center_xy_um", "objective_shift_um", "cell_intensity"}
+    commented = {
+        "a1_center_xy_um",
+        "objective_shift_um",
+        "cell_intensity",
+        "well_plane_um",
+        "lock_follows_offset",
+    }
     assert written == set(SampleSection.model_fields) - commented
-    assert "\n# a1_center_xy_um = " in text
-    assert "\n# objective_shift_um = " in text
-    assert "\n# cell_intensity = " in text
+    for key in sorted(commented):
+        assert f"\n# {key} = " in text
 
 
 def test_a_sample_table_is_refused_with_a_micromanager_config(tmp_path: Path) -> None:
@@ -1909,11 +1916,20 @@ def test_the_smallest_cell_radius_is_the_renderers_smallest_spot() -> None:
 #: Every number of [sample] and the TOML that is a boolean where it stands.
 _BOOLEAN_FOR = {"a1_center_xy_um": "[true, 0]"}
 #: ``objective_shift_um`` is a table of pairs: its booleans are refused in a test of
-#: its own, below.
+#: its own, below; ``well_plane_um`` is a table of wells, whose booleans are refused in
+#: ``test_profile_well_planes.py``, and ``lock_follows_offset`` is a boolean.
 _NUMERIC_SAMPLE_KEYS = [
     key
     for key in SampleSection.model_fields
-    if key not in ("plate", "mirrored", "objective_shift_um", "condenser")
+    if key
+    not in (
+        "plate",
+        "mirrored",
+        "objective_shift_um",
+        "condenser",
+        "well_plane_um",
+        "lock_follows_offset",
+    )
 ]
 
 

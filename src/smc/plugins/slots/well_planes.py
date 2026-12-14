@@ -9,7 +9,7 @@ ends the run asking, and its checkpoint says which well and why.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -18,11 +18,15 @@ from smc.plugins.slots.base import SlotValue
 from smc.plugins.slots.cell_focus import FocusSweep
 
 __all__ = [
+    "WHY_WORDS",
+    "Z_MOVED_UNLOCKED",
     "AskedWhy",
     "PlaneSource",
     "WellPlane",
     "WellPlanesCheckpoint",
     "WellPlanesResult",
+    "signed_um",
+    "why_words",
 ]
 
 #: Where a well's plane comes from: the operator's lock in the first well, the sweep's peak
@@ -32,6 +36,39 @@ PlaneSource = Literal["reference", "sweep", "operator"]
 #: the sweep's outcome (``flat``, ``at-edge``, ``two-peaks``), a lock that did not come
 #: (``no-lock``), or one that did not reach the plane the sweep found (``off-target``).
 AskedWhy = Literal["confirm", "flat", "at-edge", "two-peaks", "no-lock", "off-target"]
+
+#: Why a well is focused by hand, in the question's words (D63): ``{range}`` the half-range
+#: in µm, ``{first}`` the first well. They live with the slot, not the tool, because the
+#: recipe that asks the question may import no tool (its import test).
+WHY_WORDS: Final[dict[str, str]] = {
+    "flat": "no peak within {range} µm of {first}'s plane",
+    "at-edge": "the sharpest plane at the sweep's edge",
+    "two-peaks": "two planes of cells",
+    "no-lock": "the autofocus did not lock there",
+    "off-target": "the lock did not reach the plane it found",
+}
+#: The refusal of an answer given with Z moved and the autofocus off (D64, FM-118): a lock now
+#: would drive Z to the offset's plane, not to where the operator focused.
+Z_MOVED_UNLOCKED: Final = (
+    "Z was moved in {well} with the autofocus off, and a lock would leave that plane: lock "
+    "the autofocus there, focus with the focus knob, then press Try again"
+)
+
+
+def signed_um(dz_um: float) -> str:
+    """``+15.0``: a difference with its sign and one decimal, never ``-0.0``.
+
+    A well at the first one's plane is read a few nm below it as often as above, and the
+    operator asked to check a ``-0.0 µm`` would look for a difference that is not there.
+    """
+    return f"{round(dz_um, 1) + 0.0:+.1f}"
+
+
+def why_words(asked: AskedWhy, *, range_um: float, first: str) -> str:
+    """The words of a focus by hand, for ``asked``; ``confirm`` has none and is refused."""
+    if asked == "confirm":
+        raise ValueError("a confirmation is not a focus by hand: it has no why")
+    return WHY_WORDS[asked].format(range=f"{range_um:g}", first=first)
 
 
 class WellPlane(SlotValue):
