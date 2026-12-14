@@ -233,6 +233,15 @@ CASES: dict[str, ToolCase] = {
     "goto-well": ToolCase(_fixed("well=B3")),
     "goto-point": ToolCase(_fixed("x_um=1500", "y_um=-2500", "z_um=12.5")),
     "timing": ToolCase(_fixed("repeats=1", "with_autofocus=true")),
+    # One position, two time points of three planes, under the light as it stands: demo-zeiss
+    # has no Channels.
+    "timelapse": ToolCase(
+        _fixed(
+            'positions=[{"name": "p1", "x_um": 1500, "y_um": -2500, "z_um": 0}]',
+            "time_points=2",
+            "z_planes=3",
+        )
+    ),
     "stage-report": ToolCase(_fixed()),
     "focus-on-cells": ToolCase(_fixed("range_um=4", "step_um=1")),
     "plate-orientation": ToolCase(_fixed("orientation=turned-180")),

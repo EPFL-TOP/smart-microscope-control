@@ -71,6 +71,13 @@ from smc.plugins.slots.scan import (
     load_frame,
 )
 from smc.plugins.slots.scan_plan import PlannedField, PlanSelection, ScanPlanResult
+from smc.plugins.slots.timelapse import (
+    CorrectionRecord,
+    TimelapseCheckpoint,
+    TimelapseResult,
+    TrackStepRecord,
+    Visit,
+)
 from smc.plugins.slots.timings import TimingsResult
 from smc.plugins.slots.well_planes import (
     WHY_WORDS,
@@ -97,6 +104,7 @@ __all__ = [
     "CellsFile",
     "CellsResult",
     "CheckedWell",
+    "CorrectionRecord",
     "DensityResult",
     "DensityWell",
     "FailedField",
@@ -131,7 +139,11 @@ __all__ = [
     "ShiftWell",
     "SlotValue",
     "TargetMeasure",
+    "TimelapseCheckpoint",
+    "TimelapseResult",
     "TimingsResult",
+    "TrackStepRecord",
+    "Visit",
     "WallFrame",
     "WallImages",
     "WallSide",
