@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import threading
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -41,8 +42,19 @@ FRAME = (
     "PFSOffset's own unit, written unconverted: that NIS-Elements shares their "
     "origin and direction is not measured"
 )
-BOTH_FLAGS = (
-    "bIncludeZ and bPFSEnabled are both set, which the NIS-Elements sample did not show"
+#: The `pfs-offset` mode's line (m3 §14, decided by #973), spelled out here and not imported.
+PFS_ONLY = (
+    "the list carries each position's autofocus offset and no Z (bPFSEnabled true, "
+    "bIncludeZ false, dZPosition written as 0), as in the list NIS-Elements exported "
+    "with PFS on (2026-12-11); that NIS-Elements drives each position to its offset "
+    "is not verified"
+)
+#: The owner's reference export of two positions in two wells (NIS-Elements 6.20, 2026-12-11).
+REFERENCE = (
+    Path(__file__).parent
+    / "data"
+    / "nis"
+    / "nis-elements-6.20-multipoints-2wells-2positions.xml"
 )
 #: The route here is at the 10X and the document holds no scan: the list is not corrected
 #: for a shift between objectives, and says so second (m3 §34 D10).
@@ -262,15 +274,154 @@ def test_stops_that_all_have_z_and_an_offset_are_exported_in_pfs_offset_mode(
 
     result = _result(record)
     assert result.z_mode == "pfs-offset"
-    assert result.assumed == (FRAME, NO_SCAN, BOTH_FLAGS)
+    assert result.assumed == (FRAME, NO_SCAN, PFS_ONLY)
     text = (tmp_path / result.file).read_bytes().decode("utf-16")
-    assert 'bIncludeZ runtype="bool" value="true"/>' in text
+    # The pair NIS-Elements wrote with PFS on (#973): the offset is carried, the Z is not.
+    assert 'bIncludeZ runtype="bool" value="false"/>' in text
     assert 'bPFSEnabled runtype="bool" value="true"/>' in text
     assert [(p.z_um, p.pfs_offset) for p in decode(text.encode("utf-16"))] == [
-        (4089.12, 9370.0),
-        (4089.1000000000004, 9368.0),
-        (4100.5, 9401.0),
+        (None, 9370.0),
+        (None, 9368.0),
+        (None, 9401.0),
     ]
+    # Every Z is written as 0 under the false flag: three points, three zeros, no stop's own Z.
+    assert text.count('dZPosition runtype="double" value="0.000000000000000"') == 3
+
+
+#: The two leaves of a list that may differ from the owner's reference for the same two
+#: positions, each with why (m3 §14, #973). Nothing else may differ, and each of them must.
+ALLOWED = {
+    "strName": (
+        "smc names a point xy<NNN>_<route name> (#919); nobody named the reference's"
+    ),
+    "dZPosition": (
+        "a Z under a false bIncludeZ is written as 0 (m3 §14); the reference holds the "
+        "Z of the position there"
+    ),
+}
+
+
+def _fields(data: bytes) -> dict[str, tuple[str, str]]:
+    """Every element of a list as ``{path: (runtype, value)}``, in document order."""
+    found: dict[str, tuple[str, str]] = {}
+
+    def walk(element: ET.Element, parent: str) -> None:
+        path = f"{parent}/{element.tag}" if parent else element.tag
+        found[path] = (element.get("runtype", ""), element.get("value", ""))
+        for child in element:
+            walk(child, path)
+
+    walk(ET.fromstring(data), "")
+    return found
+
+
+#: Two stops of two different wells at the reference's two positions (the file does not say
+#: which wells the owner used: B2 and C2 are two wells of a plate), with its doubles, which
+#: are the file's and not the shortest decimal (`4092.600000000000364` is `4092.6000000000004`).
+REFERENCE_STOPS = (
+    _stop(0, "B2_r000", 11637.0, -15869.0, 4092.6000000000004, 17637.0),
+    _stop(1, "C2_r000", 25898.5, -13610.300000000001, 4091.2, 17626.0),
+)
+
+
+def test_two_stops_in_two_wells_are_written_as_nis_wrote_the_reference(
+    demo_microscope: Microscope, tmp_path: Path
+) -> None:
+    """Field by field against the owner's export of two positions in two wells (#973).
+
+    The route is at the 10X with no ``scan`` record, so no shift is added and X and Y are
+    written as given.
+    """
+    _seed(tmp_path, REFERENCE_STOPS)
+
+    record = _run(demo_microscope, tmp_path)
+
+    result = _result(record)
+    assert result.z_mode == "pfs-offset"
+    ours_bytes = (tmp_path / result.file).read_bytes()
+    reference_bytes = REFERENCE.read_bytes()
+    ours_text = ours_bytes.decode("utf-16")
+    reference_text = reference_bytes.decode("utf-16")
+    # The file's own shape: BOM, no line break, the same declaration.
+    assert ours_bytes.startswith(b"\xff\xfe")
+    assert reference_bytes.startswith(b"\xff\xfe")
+    for text in (ours_text, reference_text):
+        assert "\n" not in text
+        assert "\r" not in text
+        assert text.startswith('<?xml version="1.0" encoding="UTF-16"?><variant ')
+    ours = _fields(ours_bytes)
+    reference = _fields(reference_bytes)
+    # The same elements in the same order: no element for a well, none for a group.
+    assert list(ours) == list(reference)
+    # And the pair NIS wrote with PFS on, not the pair smc wrote before.
+    flags = "variant/no_name"
+    assert (
+        ours[f"{flags}/bIncludeZ"]
+        == reference[f"{flags}/bIncludeZ"]
+        == ("bool", "false")
+    )
+    assert (
+        ours[f"{flags}/bPFSEnabled"]
+        == reference[f"{flags}/bPFSEnabled"]
+        == (
+            "bool",
+            "true",
+        )
+    )
+    differing = [path for path in reference if ours[path] != reference[path]]
+    # Exactly the two allowed leaves of each of the two points, and no other.
+    assert {path.rsplit("/", 1)[1] for path in differing} == set(ALLOWED)
+    point = "variant/no_name/Point0000"
+    assert differing == [
+        f"{point}0/strName",
+        f"{point}0/dZPosition",
+        f"{point}1/strName",
+        f"{point}1/dZPosition",
+    ]
+    assert [ours[path][1] for path in differing] == [
+        "xy001_B2_r000",
+        "0.000000000000000",
+        "xy002_C2_r000",
+        "0.000000000000000",
+    ]
+    assert [reference[path][1] for path in differing] == [
+        "",
+        "4092.600000000000364",
+        "",
+        "4091.199999999999818",
+    ]
+    # Last, byte for byte: with the two names blanked and the two Z put back, ours is the
+    # reference's text. The counts come first so that none of the replacements is vacuous.
+    zero = 'dZPosition runtype="double" value="0.000000000000000"'
+    assert ours_text.count(zero) == 2
+    for name in ("xy001_B2_r000", "xy002_C2_r000"):
+        assert ours_text.count(f'strName runtype="CLxStringW" value="{name}"') == 1
+    restored = (
+        ours_text.replace('value="xy001_B2_r000"', 'value=""')
+        .replace('value="xy002_C2_r000"', 'value=""')
+        .replace(zero, 'dZPosition runtype="double" value="4092.600000000000364"', 1)
+        .replace(zero, 'dZPosition runtype="double" value="4091.199999999999818"', 1)
+    )
+    assert restored == reference_text
+
+
+def test_the_list_of_one_well_is_the_list_of_two_without_its_second_point(
+    demo_microscope: Microscope, tmp_path: Path
+) -> None:
+    """Adding a well adds one element and changes none: the structure needs no group."""
+    _seed(tmp_path, REFERENCE_STOPS)
+    two_record = _run(demo_microscope, tmp_path)
+    two = (tmp_path / _result(two_record).file).read_bytes().decode("utf-16")
+    _seed(tmp_path, REFERENCE_STOPS[:1])
+    one_record = _run(demo_microscope, tmp_path)
+    one = (tmp_path / _result(one_record).file).read_bytes().decode("utf-16")
+
+    assert _result(two_record).file != _result(one_record).file
+    assert "<Point00001" in two
+    assert one == two[: two.index("<Point00001")] + "</no_name></variant>"
+    # The first point is the same in both, name included (xy001, the 1-based XY index).
+    assert 'strName runtype="CLxStringW" value="xy001_B2_r000"' in one
+    assert 'strName runtype="CLxStringW" value="xy001_B2_r000"' in two
 
 
 def _derived_line(k: int, n: int) -> str:
@@ -304,20 +455,21 @@ def test_derived_offsets_are_said_in_assumed_and_written_as_given(
 
     result = _result(record)
     assert result.z_mode == "pfs-offset"
-    # After the frame's line and the two flags' line, once for all of them.
-    assert result.assumed == (FRAME, NO_SCAN, BOTH_FLAGS, _derived_line(2, 3))
-    # The offsets are written as they are in the route: nothing is added or taken off.
+    # After the frame's line and the PFS-only line, once for all of them.
+    assert result.assumed == (FRAME, NO_SCAN, PFS_ONLY, _derived_line(2, 3))
+    # The offsets are written as they are in the route: nothing is added or taken off. The
+    # list carries no Z (#973).
     assert [(p.z_um, p.pfs_offset) for p in _points_of(tmp_path, record)] == [
-        (4089.12, 5050.0),
-        (4090.5, 4304.0),
-        (4100.5, 9401.0),
+        (None, 5050.0),
+        (None, 4304.0),
+        (None, 9401.0),
     ]
     # And a route none of whose stops was derived says nothing of it.
     _seed(tmp_path)
     assert _result(_run(demo_microscope, tmp_path)).assumed == (
         FRAME,
         NO_SCAN,
-        BOTH_FLAGS,
+        PFS_ONLY,
     )
 
 
