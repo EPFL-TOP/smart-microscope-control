@@ -820,6 +820,87 @@ def test_a_channel_the_stand_reads_otherwise_is_the_visits_problem(
     ) in result.assumed
 
 
+def test_two_channels_the_stand_reads_otherwise_are_both_on_the_line_in_the_plans_order(
+    opened: Opener, tmp_path: Path
+) -> None:
+    with opened() as microscope:
+        channels = microscope.require(Channels)
+        select = channels.select
+
+        def lagging(name: str) -> str | None:
+            select(name)
+            return None
+
+        channels.select = lagging  # type: ignore[method-assign]
+        result = _result(
+            _run(
+                microscope,
+                tmp_path / "run.json",
+                _params(positions=[P1], channels=["FITC", "DAPI"], time_points=1),
+            )
+        )
+    (visit,) = _visits(tmp_path, result.folder)
+    assert visit.problem == (
+        "channel FITC: the stand reads no preset; its stack was taken and filed as "
+        "FITC; channel DAPI: the stand reads no preset; its stack was taken and filed "
+        "as DAPI"
+    )
+
+
+def test_a_tracking_channel_the_stand_reads_otherwise_is_not_given_to_the_tracker(
+    opened: Opener, tmp_path: Path, calibrated_doc: str, clock: Clock
+) -> None:
+    # A step measured on frames of another channel would move the stage on an
+    # unattended night: that visit's stack is filed, not tracked, and the drift
+    # carried so far is kept as it is.
+    run_doc = tmp_path / "run.json"
+    run_doc.write_text(calibrated_doc, encoding="utf-8")
+    with opened(drift_um_per_s=(0.2, -0.1)) as microscope:
+        camera = microscope.require(Camera)
+        assert isinstance(camera, StandSampleCamera)
+        camera.clock = clock
+        channels = microscope.require(Channels)
+        select = channels.select
+        fitc = [0]
+
+        def lagging(name: str) -> str | None:
+            landed = select(name)
+            if name != "FITC":
+                return landed
+            fitc[0] += 1
+            # Time point 1 only: the wheel turns again at time point 2.
+            return "DAPI" if fitc[0] == 2 else landed
+
+        channels.select = lagging  # type: ignore[method-assign]
+        result = _result(
+            _run(
+                microscope,
+                run_doc,
+                _params(
+                    positions=[P1],
+                    channels=["DAPI", "FITC"],
+                    tracking_channel="FITC",
+                    time_points=3,
+                    interval_s=60.0,
+                    z_planes=3,
+                    tracker="synthetic",
+                ),
+            )
+        )
+    visits = _visits(tmp_path, result.folder)
+    assert visits[1].problem == (
+        "channel FITC: the stand reads DAPI; its stack was taken and filed as FITC, "
+        "and not given to the tracker"
+    )
+    assert (visits[1].step, visits[1].correction) == (None, None)
+    assert visits[2].drift_um == (0.0, 0.0, 0.0)
+    # Not a tracker failure: the track goes on at the next visit.
+    assert visits[2].problem == ""
+    assert visits[2].step is not None
+    assert [s["t"] for s in _steps(tmp_path, result.folder, "p1")] == [2]
+    assert result.tracked["p1"] == "tracking"
+
+
 def test_a_stop_on_a_visits_last_frame_moves_the_stage_no_more(
     opened: Opener, tmp_path: Path
 ) -> None:

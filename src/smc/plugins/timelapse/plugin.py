@@ -425,18 +425,30 @@ def _visit(
         landed = xy.move_to_um(target[0], target[1])
         readback = (landed.x_um, landed.y_um, None)
         for channel in state.plan.channels:
+            tracking = (
+                tracker is not None
+                and matrix is not None
+                and pixel_size_um is not None
+                and channel == state.plan.tracking_channel
+                and state.tracked[name] != "off"
+            )
+            mislit = False
             if channel != NO_CHANNEL and channels is not None:
                 # ``select`` returns what the stand then matches, not what was asked
                 # (FM-188): a filter wheel that did not turn would file DAPI's frames
                 # as FITC. The stack is still taken (a preset whose one setting reads
-                # otherwise may light the sample as asked), and the line says so.
+                # otherwise may light the sample as asked), and the line says so; it
+                # is never given to the tracker, whose step would move the stage
+                # from frames of another channel.
                 lit = channels.select(channel)
-                if lit != channel:
+                mislit = lit != channel
+                if mislit:
                     problem = _join(
                         problem,
                         f"channel {channel}: the stand reads "
                         f"{'no preset' if lit is None else lit}; its stack was taken "
-                        f"and filed as {channel}",
+                        f"and filed as {channel}"
+                        + (", and not given to the tracker" if tracking else ""),
                     )
             if ctx.dry_run:
                 continue
@@ -459,11 +471,11 @@ def _visit(
                 file=relative,
             )
             if (
-                tracker is not None
+                tracking
+                and not mislit
+                and tracker is not None
                 and matrix is not None
                 and pixel_size_um is not None
-                and channel == state.plan.tracking_channel
-                and state.tracked[name] != "off"
             ):
                 tracked = _track(
                     tracker,
