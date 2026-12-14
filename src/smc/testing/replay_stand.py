@@ -1,4 +1,4 @@
-"""The demo stand whose camera serves a recorded run's frames (m1 §8, "The replay stand", #741).
+"""The demo stand whose camera serves a recorded run's or survey's frames (m1 §8, "The replay stand", #741, and "A survey as a source of frames", #865).
 
 The demo-sample stand images a synthetic plate. A **replay stand** is the demo stand
 whose camera serves the frames of recorded runs, at the stage positions they were taken
@@ -23,6 +23,7 @@ so to the operator.
 
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import statistics
@@ -34,13 +35,13 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import numpy.typing as npt
 
-from smc.data import DatasetError, Scan, load_scan
+from smc.data import DatasetError, load_scan
 from smc.hardware.capabilities import Camera, ObjectiveTurret, XYStage, ZStage
 from smc.hardware.errors import HardwareError, ProfileError
 from smc.hardware.profile import Profile
 from smc.plugins.geometry import Matrix2, pixel_of_stage
-from smc.plugins.slots import ScanFrame
 from smc.testing.fakes import FakeCore
+from smc.testing.replay_survey import load_survey
 from smc.testing.sample_stand import require_demo_camera
 from smc.testing.synthetic import MAX_BLUR_PX, gaussian_blur
 
@@ -55,11 +56,13 @@ __all__ = [
     "ReplayGap",
     "ReplayObjective",
     "ReplaySet",
+    "ReplaySurvey",
     "compose",
     "install_replay",
     "label_turret",
     "load_replay_set",
     "replay_lines",
+    "survey_matrix",
 ]
 
 log = logging.getLogger("smc.testing.replay_stand")
@@ -92,16 +95,22 @@ class ReplayGap(Exception):  # noqa: N818 (the name is fixed by m1 §8; it reads
 
 @dataclass(frozen=True, slots=True)
 class ReplayFrame:
-    """One recorded frame: its scan, its record and the run it came from.
+    """One recorded frame: where the stage was, and a way to read its pixels.
 
-    ``run`` is the run document as ``[replay]`` names it, never resolved (FM-50),
-    so that a message names the file the operator typed. ``scan.image(frame)``
-    reads and checks the file.
+    A run's frame and a survey's are the same thing here, so that ``compose`` does
+    not know which it serves. ``run`` is the source as ``[replay]`` names it (a run
+    document or a survey's index), never resolved (FM-50), so that a message names
+    the file the operator typed. ``x_um`` and ``y_um`` are the stage's readback;
+    ``z_um`` is ``None`` when it was not recorded. ``image()`` reads and checks the
+    file when asked, never before, and raises ``DatasetError`` when it cannot.
     """
 
     run: str
-    scan: Scan
-    frame: ScanFrame
+    well: str
+    x_um: float
+    y_um: float
+    z_um: float | None
+    image: Callable[[], npt.NDArray[Any]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,7 +120,7 @@ class ReplayObjective:
     ``image_shape_px`` is ``(height, width)``; ``matrix_um_per_px`` the camera
     matrix of ``smc.plugins.geometry`` (pixels of a frame to stage µm). ``wells``
     are in the order first recorded, ``frames`` in ``[replay] runs`` order and then
-    each scan's own.
+    each scan's own, then the surveys' in ``surveys`` order, each in its index's.
     """
 
     objective: str
@@ -123,11 +132,33 @@ class ReplayObjective:
 
 
 @dataclass(frozen=True, slots=True)
+class ReplaySurvey:
+    """What ``replay_lines`` says of a survey: its camera is typed in the profile, not measured from its frames.
+
+    ``index`` is as typed (FM-50). The three numbers and ``measured`` are the
+    profile's ``[[replay.surveys]]``, repeated so that the doctor can say they are
+    an estimate and when it was made.
+    """
+
+    index: str
+    well: str
+    objective: str
+    frames: int
+    pixel_size_um: float
+    camera_rotation_deg: float
+    mirrored: bool
+    measured: str
+
+
+@dataclass(frozen=True, slots=True)
 class ReplaySet:
     """What a replay stand serves: the recorded objectives and the numbers of ``[replay]``.
 
-    ``z_origin_um`` is the section's, or the median recorded Z (0.0 when no
-    frame has one): the stage Z of the recording that the demo's Z calls 0.
+    ``runs`` names every source as typed: the run documents, then the surveys'
+    indexes. ``z_origin_um`` is the section's, or the median recorded Z (0.0 when
+    no frame has one): the stage Z of the recording that the demo's Z calls 0.
+    ``surveys`` is last and defaults to none, so that a set of runs is built as it
+    always was.
     """
 
     runs: tuple[str, ...]
@@ -135,25 +166,48 @@ class ReplaySet:
     match_um: float
     z_origin_um: float
     z_tolerance_um: float
+    surveys: tuple[ReplaySurvey, ...] = ()
+
+
+#: What one source says of its camera: the source as typed, its matrix, its frame shape.
+_Camera = tuple[str, Matrix2, tuple[int, int]]
+
+
+def survey_matrix(pixel_size_um: float, rotation_deg: float, mirrored: bool) -> Matrix2:
+    """The camera matrix of a survey's typed numbers: ``ps * R(rotation) * diag(-1 if mirrored else 1, -1)``.
+
+    ``camera-calibration``'s convention (m3 §3.1), written once: ``fit`` reads the
+    triple back from the shifts this matrix makes, so a survey's camera is what a
+    calibration on the replay finds. A frame is ``(height, width)`` and a pixel
+    offset ``(d_col, d_row)`` is turned into a stage offset by it (``smc.plugins.geometry``).
+    """
+    angle = math.radians(rotation_deg)
+    cos, sin = pixel_size_um * math.cos(angle), pixel_size_um * math.sin(angle)
+    flip = -1.0 if mirrored else 1.0
+    return ((flip * cos, sin), (flip * sin, -cos))
 
 
 def load_replay_set(profile: Profile) -> ReplaySet:
-    """The set the profile's ``[replay]`` names: every scan's frames, grouped by objective.
+    """The set the profile's ``[replay]`` names: every scan's and survey's frames, grouped by objective.
 
     The run documents are read with ``smc.data.load_scan`` as they were written
     and where they lie, never copied or converted; its refusals stand (a scan not
     ``done``, stale, a dry run, an unreadable document). Only the scans' frames
     are replayed: the frames of ``plate-walls``, ``camera-calibration`` and the
-    cell-focus sweeps are not. No frame is read here, only the records.
+    cell-focus sweeps are not. The surveys follow the runs, each read with
+    ``load_survey`` and given the camera the profile types for it (``survey_matrix``);
+    a survey and a run of one objective are one camera or the set is refused. No
+    frame is read here, only the records (and the first file's header of a survey).
 
     Raises:
-        ProfileError: Every refusal, naming the run as the profile types it: the
-            profile has no ``[replay]``; a run cannot be loaded; a scan has no
-            objective (its frames could not be told apart from another objective's)
-            or no frame, or a frame at a position that is not a finite number (the
-            scan's own model refuses it); two scans of one objective are two cameras
-            (a different frame shape or matrix); or
-            the profile's pixel size for a recorded objective is not the recording's.
+        ProfileError: Every refusal, naming the run or the survey as the profile
+            types it: the profile has no ``[replay]``; a run cannot be loaded; a scan
+            has no objective (its frames could not be told apart from another
+            objective's) or no frame, or a frame at a position that is not a finite
+            number (the scan's own model refuses it); a survey cannot be loaded (its
+            index or its files); two sources of one objective are two cameras (a
+            different frame shape or matrix); or the profile's pixel size for a
+            recorded objective is not the recording's.
     """
     replay = profile.replay
     where = f"{profile.source}: " if profile.source is not None else ""
@@ -161,10 +215,17 @@ def load_replay_set(profile: Profile) -> ReplaySet:
         raise ProfileError(
             f"{where}the profile has no [replay] table to load a set from"
         )
-    paths = profile.replay_runs()
     frames: dict[str, list[ReplayFrame]] = {}
-    firsts: dict[str, tuple[str, Scan]] = {}
-    for typed, path in zip(replay.runs, paths, strict=True):
+    #: Per objective, the first source's camera: what the others must agree with.
+    firsts: dict[str, tuple[_Camera, float]] = {}
+
+    def add(objective: str, camera: _Camera, pixel_size_um: float) -> None:
+        if objective in firsts:
+            _require_one_camera(where, objective, firsts[objective][0], camera)
+        else:
+            firsts[objective] = (camera, pixel_size_um)
+
+    for typed, path in zip(replay.runs, profile.replay_runs(), strict=True):
         try:
             scan = load_scan(path)
         except (DatasetError, OSError) as exc:
@@ -183,65 +244,117 @@ def load_replay_set(profile: Profile) -> ReplaySet:
                 f"{where}[replay] runs: '{typed}' holds a scan with no frame (every "
                 "field failed): there is nothing to replay"
             )
-        if objective in firsts:
-            _require_one_camera(where, objective, firsts[objective], (typed, scan))
-        else:
-            firsts[objective] = (typed, scan)
+        add(
+            objective,
+            (typed, scan.matrix_um_per_px, scan.image_shape_px),
+            scan.pixel_size_um,
+        )
         # A position or a Z that is not a finite number never gets here: `ScanFrame`'s
         # own model refuses it when the scan loads (a frame at infinity is nearer to nothing).
         for frame in scan.result.frames:
-            frames.setdefault(objective, []).append(ReplayFrame(typed, scan, frame))
+            frames.setdefault(objective, []).append(
+                ReplayFrame(
+                    typed,
+                    frame.well,
+                    frame.x_um,
+                    frame.y_um,
+                    frame.z_um,
+                    functools.partial(scan.image, frame),
+                )
+            )
+    surveys: list[ReplaySurvey] = []
+    for section, path in zip(replay.surveys, profile.replay_surveys(), strict=True):
+        typed = section.index
+        try:
+            survey = load_survey(path)
+        except (DatasetError, OSError) as exc:
+            raise ProfileError(
+                f"{where}[replay] surveys: '{typed}' cannot be replayed: {exc}"
+            ) from exc
+        matrix = survey_matrix(
+            section.pixel_size_um, section.camera_rotation_deg, section.mirrored
+        )
+        add(
+            survey.objective,
+            (typed, matrix, survey.image_shape_px),
+            section.pixel_size_um,
+        )
+        for recorded in survey.frames:
+            frames.setdefault(survey.objective, []).append(
+                ReplayFrame(
+                    typed,
+                    section.well,
+                    recorded.x_um,
+                    recorded.y_um,
+                    recorded.z_um,
+                    functools.partial(survey.image, recorded),
+                )
+            )
+        surveys.append(
+            ReplaySurvey(
+                index=typed,
+                well=section.well,
+                objective=survey.objective,
+                frames=len(survey.frames),
+                pixel_size_um=section.pixel_size_um,
+                camera_rotation_deg=section.camera_rotation_deg,
+                mirrored=section.mirrored,
+                measured=section.measured,
+            )
+        )
     objectives: dict[str, ReplayObjective] = {}
-    for name, recorded in frames.items():
-        scan = firsts[name][1]
+    for name, recorded_frames in frames.items():
+        (_, matrix, shape), pixel_size_um = firsts[name]
         objectives[name] = ReplayObjective(
             objective=name,
-            pixel_size_um=scan.pixel_size_um,
-            matrix_um_per_px=scan.matrix_um_per_px,
-            image_shape_px=scan.image_shape_px,
-            wells=tuple(dict.fromkeys(r.frame.well for r in recorded)),
-            frames=tuple(recorded),
+            pixel_size_um=pixel_size_um,
+            matrix_um_per_px=matrix,
+            image_shape_px=shape,
+            wells=tuple(dict.fromkeys(r.well for r in recorded_frames)),
+            frames=tuple(recorded_frames),
         )
         _require_pixel_size(where, profile, objectives[name])
     zs = [
-        r.frame.z_um
+        r.z_um
         for objective in objectives.values()
         for r in objective.frames
-        if r.frame.z_um is not None
+        if r.z_um is not None
     ]
     z_origin_um = replay.z_origin_um
     if z_origin_um is None:
         z_origin_um = statistics.median(zs) if zs else 0.0
     return ReplaySet(
-        runs=replay.runs,
+        runs=(*replay.runs, *(s.index for s in replay.surveys)),
         objectives=objectives,
         match_um=replay.match_um,
         z_origin_um=z_origin_um,
         z_tolerance_um=replay.z_tolerance_um,
+        surveys=tuple(surveys),
     )
 
 
 def _require_one_camera(
-    where: str,
-    objective: str,
-    first: tuple[str, Scan],
-    other: tuple[str, Scan],
+    where: str, objective: str, first: _Camera, other: _Camera
 ) -> None:
-    """Two scans of one objective share a frame shape and a matrix, or they are two cameras."""
-    (first_run, a), (other_run, b) = first, other
-    entries = [v for row in a.matrix_um_per_px for v in row]
+    """Two sources of one objective share a frame shape and a matrix, or they are two cameras.
+
+    A run's camera is its scan's; a survey's is the profile's typed numbers: the one
+    rule compares them all, and the refusal names both sources as typed.
+    """
+    (first_name, a, a_shape), (other_name, b, b_shape) = first, other
+    entries = [v for row in a for v in row]
     allowed = _MATRIX_AGREEMENT * max(abs(v) for v in entries)
     differs = any(
         abs(u - v) > allowed
-        for ra, rb in zip(a.matrix_um_per_px, b.matrix_um_per_px, strict=True)
+        for ra, rb in zip(a, b, strict=True)
         for u, v in zip(ra, rb, strict=True)
     )
-    if a.image_shape_px != b.image_shape_px or differs:
+    if a_shape != b_shape or differs:
         raise ProfileError(
-            f"{where}[replay] runs: '{first_run}' and '{other_run}' both scan "
-            f"{objective!r} with different cameras (frames of {a.image_shape_px} and "
-            f"{b.image_shape_px} pixels, matrices {a.matrix_um_per_px} and "
-            f"{b.matrix_um_per_px}): they are two sets, replay one of them"
+            f"{where}[replay]: '{first_name}' and '{other_name}' both hold frames "
+            f"of {objective!r} with different cameras (frames of {a_shape} and "
+            f"{b_shape} pixels, matrices {a} and {b}): they are two sets, replay "
+            "one of them"
         )
 
 
@@ -305,7 +418,7 @@ def compose(
     """
     frames = objective.frames
     height, width = objective.image_shape_px
-    distances = [math.hypot(r.frame.x_um - x_um, r.frame.y_um - y_um) for r in frames]
+    distances = [math.hypot(r.x_um - x_um, r.y_um - y_um) for r in frames]
     order = sorted(range(len(frames)), key=lambda i: (distances[i], i))
     if order and distances[order[0]] <= match_um:
         return read(frames[order[0]]), frames[order[0]]
@@ -313,7 +426,7 @@ def compose(
     covered = np.zeros((height, width), dtype=bool)
     composed: npt.NDArray[Any] | None = None
     for i in order:
-        recorded = frames[i].frame
+        recorded = frames[i]
         centre = pixel_of_stage(
             recorded.x_um,
             recorded.y_um,
@@ -542,7 +655,7 @@ class ReplayCamera:
 
     def _read(self, frame: ReplayFrame) -> npt.NDArray[Any]:
         try:
-            return frame.scan.image(frame.frame)
+            return frame.image()
         except DatasetError as exc:
             raise HardwareError(
                 f"a recorded frame cannot be replayed (run {frame.run}): {exc}"
@@ -550,9 +663,9 @@ class ReplayCamera:
 
     def _blur_px(self, nearest: ReplayFrame, z_um: float) -> float:
         """Sigma in pixels for the Z beyond the tolerance of ``nearest``'s; 0.0 inside it or with no recorded Z."""
-        if nearest.frame.z_um is None:
+        if nearest.z_um is None:
             return 0.0
-        recorded_here = nearest.frame.z_um - self.replay.z_origin_um
+        recorded_here = nearest.z_um - self.replay.z_origin_um
         excess = abs(z_um - recorded_here) - self.replay.z_tolerance_um
         if not excess > 0.0:
             return 0.0
@@ -630,7 +743,7 @@ def install_replay(microscope: Microscope, replay: ReplaySet) -> ReplayCamera:
 def replay_lines(replay: ReplaySet) -> tuple[str, ...]:
     """What ``smc doctor`` says about the replay: what the frames are and what they are not.
 
-    The runs are named as typed, never resolved (FM-50), and the lines are printed
+    The runs and the surveys are named as typed, never resolved (FM-50), and the lines are printed
     with ``_say``, never as markup (FM-36). ASCII apart from ``µ``, which cp1252 has,
     so a redirected doctor on Windows prints them (FM-20). A frame shape is
     ``width x height``.
@@ -644,6 +757,16 @@ def replay_lines(replay: ReplaySet) -> tuple[str, ...]:
             f"{', '.join(objective.wells)}, {objective.pixel_size_um:.4f} µm per "
             f"pixel, {width} x {height}"
         )
+        for survey in replay.surveys:
+            if survey.objective != objective.objective:
+                continue
+            turn = "mirrored" if survey.mirrored else "not mirrored"
+            lines.append(
+                f"  survey '{survey.index}' ({survey.well}): the camera is typed in "
+                "the profile, not measured from the frames: "
+                f"{survey.pixel_size_um:.4f} µm per pixel, rotation "
+                f"{survey.camera_rotation_deg:g} deg, {turn} ({survey.measured})"
+            )
     lines.append(
         "  frames are recorded, not imaged: within "
         f"{replay.match_um:g} µm of a recorded position the frame is as recorded; "

@@ -1,0 +1,75 @@
+# The demo devices, with a camera that serves the 64 brightfield frames of Zeiss session 2's grid of
+# well B4 (2026-12-10, #966) at the stage positions they were taken at: for walking the page and
+# trying tools and decisions on the Zeiss's own frames with no microscope. Every table but [replay],
+# [camera] and [holder] is demo-sample.toml's (without its [sample]).
+# Design: docs/design/m1-hardware-layer.md §8, "A survey as a source of frames" (#865) and "The
+# replay stand" (#741); the table is loaded by smc.hardware.profile and the stand built by
+# smc.testing.replay_stand.
+#
+# The recording is a SURVEY, not a run: a probe's folder of 64 TIFFs (1200 x 1200, 16 bit, a grid of
+# 8 x 8 fields 2000 um apart, the Fluar 5x/0.25 M27) and its index.json, which holds no run
+# document. It is `local/surveys/zeiss-observer7/session2/well1/` of a checkout that holds it (the
+# laptop's, the lab share): private, 176 MB, never in git. Elsewhere the profile loads and is
+# listed, and the stand's open is refused naming the index as typed here.
+#
+# The camera is TYPED below, not measured from the frames (all three numbers are estimates, see the
+# `measured` line); smc doctor says so. #863's calibration at the stand will replace the Zeiss
+# profile's 2.066, and this file's three numbers with it.
+
+[microscope]
+name = "replay-zeiss-2026-12-10"
+vendor = "Micro-Manager"
+description = "The demo stand whose camera serves Zeiss session 2's 8 x 8 brightfield grid of well B4 (Fluar 5x/0.25 M27, 2.066 um per pixel) as it was recorded (smc.testing.replay_stand): for walking the page and a scan of B4 with no microscope."
+
+[micromanager]
+config = ""                    # "" = the demo configuration shipped with the device adapters
+device_timeout_ms = 60000      # a move of tens of mm exceeds MMCore's 5 s default
+adapter_search_paths = []
+
+[roles.assign]                 # overrides only; anything not listed is resolved (core slots, then heuristics)
+# xy_stage = "XY"
+# objective_turret = "Objective"
+
+[roles.exclude]                # extra name substrings a role must never match
+# focus = ["piezo"]
+
+[safety]
+max_jog_um = 5000.0            # a relative move above this is refused unless forced
+max_z_jog_um = 100.0           # a relative Z move above this is refused unless forced
+z_soft_limits_um = [-250.0, 250.0]   # the demo's Z stage stops at +-300 um (measured 2026-12-03); the replay's Z is the recording's minus z_origin_um
+turret_requires_confirm = true
+
+[autofocus]
+# The demo's DAutoFocus measures nothing, so every key is left unknown.
+
+[camera]
+# ESTIMATED, as zeiss-observer7.toml's: session 2's pixel size from one pair of fields (#966, step 4a).
+# A replay refuses an entry that is not the survey's own pixel_size_um to 0.1 %.
+pixel_size_um = { "Fluar 5x/0.25 M27" = 2.066 }
+
+[holder]
+# Where the plate page draws its map: B4 on the centre the wall of the 64 frames gives. Not the Zeiss's
+# holder: nothing of it is measured, and `back`, `right` and `directions_measured` are left unset.
+plate_centre_xy_um = [-16830.0, -6414.0]
+measured = "by construction (the replay of #865): the page's estimated B4 (plate not turned, greiner-662892-24-well) lies on the centre the wall of the 64 frames gives, (-7080, 3336) um, radius 7470 um; the Zeiss's own holder is not measured"
+
+[quirks]
+# Behaviours the facade must encode for this stand. None for the simulator.
+
+[replay]
+# Session 2's grid is a survey, not a run: no run document is replayed.
+runs = []
+# match_um = 1.0               # a position this close to a recorded frame's gets it as recorded
+# z_origin_um = 6256.68        # omitted: the median recorded Z (6256.68 everywhere), so the stand opens in focus
+# z_tolerance_um = 10.0        # this close to a frame's recorded Z it is sharp; beyond, blurred (assumed)
+
+[[replay.surveys]]
+# 8 x 8 fields (`--rows 8 --cols 8 --step-um 2000`) centred on (-8683.69, 4179.27) um; row 0 is at the
+# top (+Y) and X grows with the column. Relative to this file, so only a checkout that holds
+# local/surveys/ opens it.
+index = "../local/surveys/zeiss-observer7/session2/well1/index.json"
+well = "B4"
+pixel_size_um = 2.066
+camera_rotation_deg = -177.6
+mirrored = true
+measured = "the size is session 2's estimate from one pair of fields along X (#966, step 4a); the angle and the mirror are read from the grid's own neighbours along both axes (2026-12-11, #865); all three are estimates, not a calibration"

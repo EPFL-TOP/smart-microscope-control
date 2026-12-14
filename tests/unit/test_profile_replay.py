@@ -9,11 +9,18 @@ that matches nothing, or everything, with no key named (FM-32, FM-104).
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from smc.hardware.errors import ProfileError
-from smc.hardware.profile import Profile, ReplaySection, list_profiles
+from smc.hardware.profile import (
+    Profile,
+    ReplaySection,
+    ReplaySurveySection,
+    list_profiles,
+)
+from smc.plugins.slots.plate import holder_estimate
 
 HEAD = '[microscope]\nname = "t"\n'
 
@@ -128,19 +135,26 @@ def test_replay_numbers_refuse_booleans_and_values_out_of_bounds(
     assert f"  - replay.{key}:" in msg
 
 
-@pytest.mark.parametrize("runs", ["[]", '[""]', '["  "]', '["a.json", ""]'])
-def test_replay_runs_refuse_an_empty_list_and_an_empty_entry(
-    tmp_path: Path, runs: str
-) -> None:
+@pytest.mark.parametrize("runs", ['[""]', '["  "]', '["a.json", ""]'])
+def test_replay_runs_refuse_an_empty_entry(tmp_path: Path, runs: str) -> None:
     msg = _error(tmp_path, f"[replay]\nruns = {runs}\n")
 
     assert "  - replay.runs:" in msg
 
 
-def test_a_replay_without_runs_is_refused(tmp_path: Path) -> None:
-    msg = _error(tmp_path, "[replay]\nmatch_um = 1.0\n")
+@pytest.mark.parametrize(
+    "body", ["[replay]\nmatch_um = 1.0\n", "[replay]\nruns = []\n"]
+)
+def test_a_replay_with_no_run_and_no_survey_is_refused_naming_both_keys(
+    tmp_path: Path, body: str
+) -> None:
+    # `runs` is no longer required (a survey is a recording too): the section says
+    # what a replay lacks in one message that names the two ways to give it.
+    msg = _error(tmp_path, body)
 
-    assert "replay.runs" in msg
+    problem = next(line for line in msg.splitlines() if line.startswith("  - replay:"))
+    assert "runs" in problem
+    assert "[[replay.surveys]]" in problem
 
 
 def test_a_replay_key_that_does_not_exist_names_the_ones_that_do(
@@ -149,7 +163,7 @@ def test_a_replay_key_that_does_not_exist_names_the_ones_that_do(
     msg = _error(tmp_path, '[replay]\nruns = ["run.json"]\nmatch = 1.0\n')
 
     assert "unknown key in [replay]" in msg
-    for key in ("runs", "match_um", "z_origin_um", "z_tolerance_um"):
+    for key in ("runs", "surveys", "match_um", "z_origin_um", "z_tolerance_um"):
         assert key in msg
 
 
@@ -189,6 +203,197 @@ def test_a_replay_entry_that_cannot_be_expanded_names_its_key(
 
     msg = str(info.value)
     assert f"{path.resolve()}: replay.runs[0]: cannot expand '~' in run.json " in msg
+
+
+# -- [[replay.surveys]]: a probe's folder of frames, with the camera typed (#865) ------
+
+#: A survey table whose every value differs from its default (FM-289): a pixel size that is
+#: not 1.0, a rotation that is neither 0 nor a multiple of 90, a mirror that is true.
+SURVEY = (
+    "[[replay.surveys]]\n"
+    'index = "grid/index.json"\n'
+    'well = "b4"\n'
+    "pixel_size_um = 3.7\n"
+    "camera_rotation_deg = 33.3\n"
+    "mirrored = true\n"
+    'measured = "2026-12-11, estimated from the grid (#865)"\n'
+)
+
+
+def _survey(**changes: str | None) -> str:
+    """``SURVEY`` with some lines replaced by ``key = value`` (``None`` removes the key)."""
+    lines = []
+    for line in SURVEY.splitlines():
+        key = line.split(" = ")[0]
+        if key in changes:
+            if changes[key] is None:
+                continue
+            line = f"{key} = {changes[key]}"
+        lines.append(line)
+    return "\n".join(lines) + "\n"
+
+
+def test_a_survey_table_loads_every_key_it_has(tmp_path: Path) -> None:
+    replay = Profile.load(_write(tmp_path, SURVEY)).replay
+
+    assert replay is not None
+    (survey,) = replay.surveys
+    # The well is read as a person types it: `b4` is B4.
+    assert survey == ReplaySurveySection(
+        index="grid/index.json",
+        well="B4",
+        pixel_size_um=3.7,
+        camera_rotation_deg=33.3,
+        mirrored=True,
+        measured="2026-12-11, estimated from the grid (#865)",
+    )
+
+
+def test_a_survey_with_only_its_required_keys_is_an_upright_camera(
+    tmp_path: Path,
+) -> None:
+    body = _survey(camera_rotation_deg=None, mirrored=None)
+
+    survey = Profile.load(_write(tmp_path, body)).replay
+    assert survey is not None
+
+    assert (survey.surveys[0].camera_rotation_deg, survey.surveys[0].mirrored) == (
+        0.0,
+        False,
+    )
+
+
+def test_a_replay_with_a_survey_and_no_runs_loads_and_one_with_neither_is_refused(
+    tmp_path: Path,
+) -> None:
+    for runs in ("", "runs = []\n"):
+        replay = Profile.load(_write(tmp_path, f"[replay]\n{runs}{SURVEY}")).replay
+        assert replay is not None
+        assert replay.runs == ()
+        assert len(replay.surveys) == 1
+    both = Profile.load(
+        _write(tmp_path, f'[replay]\nruns = ["run.json"]\n{SURVEY}')
+    ).replay
+    assert both is not None
+    assert both.runs == ("run.json",)
+    assert len(both.surveys) == 1
+
+    assert "  - replay:" in _error(tmp_path, "[replay]\nmatch_um = 2.0\n")
+
+
+@pytest.mark.parametrize(
+    ("line", "key"),
+    [
+        ("pixel_size_um = 0", "pixel_size_um"),
+        ("pixel_size_um = -1", "pixel_size_um"),
+        ("pixel_size_um = 100.5", "pixel_size_um"),
+        ("pixel_size_um = nan", "pixel_size_um"),
+        ("pixel_size_um = inf", "pixel_size_um"),
+        ("pixel_size_um = true", "pixel_size_um"),
+        ("camera_rotation_deg = 180.5", "camera_rotation_deg"),
+        ("camera_rotation_deg = -180.5", "camera_rotation_deg"),
+        ("camera_rotation_deg = inf", "camera_rotation_deg"),
+        ("camera_rotation_deg = nan", "camera_rotation_deg"),
+        ("camera_rotation_deg = true", "camera_rotation_deg"),
+        ("mirrored = 1", "mirrored"),
+        ('mirrored = "true"', "mirrored"),
+    ],
+)
+def test_survey_numbers_refuse_booleans_nan_and_values_out_of_bounds(
+    tmp_path: Path, line: str, key: str
+) -> None:
+    changed = _survey(**{line.split(" = ")[0]: line.split(" = ")[1]})
+
+    msg = _error(tmp_path, changed)
+
+    assert f"  - replay.surveys.0.{key}:" in msg
+
+
+def test_a_survey_at_the_edges_of_its_bounds_loads(tmp_path: Path) -> None:
+    # Both ends of the turn: `fit` gives a rotation in (-180, 180], so +180 is one a
+    # calibration can write.
+    for line in (
+        "pixel_size_um = 100",
+        "camera_rotation_deg = -180",
+        "camera_rotation_deg = 180",
+    ):
+        key, _, value = line.partition(" = ")
+        survey = Profile.load(_write(tmp_path, _survey(**{key: value}))).replay
+        assert survey is not None
+        assert getattr(survey.surveys[0], key) == float(value)
+
+
+def test_a_survey_without_its_measured_line_or_with_two_lines_is_refused(
+    tmp_path: Path,
+) -> None:
+    missing = _error(tmp_path, _survey(measured=None))
+    blank = _error(tmp_path, _survey(measured='"   "'))
+    two_lines = _error(tmp_path, _survey(measured='"""one\ntwo"""'))
+
+    assert "  - replay.surveys.0.measured: required but missing" in missing
+    assert "  - replay.surveys.0.measured: measured must say when and how" in blank
+    assert "  - replay.surveys.0.measured: measured must be one line" in two_lines
+
+
+def test_a_blank_well_or_index_is_refused(tmp_path: Path) -> None:
+    for key in ("well", "index"):
+        for blank in ('""', '"  "'):
+            msg = _error(tmp_path, _survey(**{key: blank}))
+            assert f"  - replay.surveys.0.{key}: {key} is blank" in msg
+        assert f"replay.surveys.0.{key}: required but missing" in _error(
+            tmp_path, _survey(**{key: None})
+        )
+
+
+def test_a_survey_key_that_does_not_exist_names_the_ones_that_do(
+    tmp_path: Path,
+) -> None:
+    msg = _error(tmp_path, SURVEY + "pixel_size = 2.0\n")
+
+    assert "unknown key in [replay.surveys.0]" in msg
+    for key in (
+        "index",
+        "well",
+        "pixel_size_um",
+        "camera_rotation_deg",
+        "mirrored",
+        "measured",
+    ):
+        assert key in msg
+
+
+def test_survey_indexes_follow_the_profile_file_and_a_refusal_names_its_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "profiles"
+    folder.mkdir()
+    path = folder / "p.toml"
+    absolute = tmp_path / "elsewhere" / "index.json"
+    second = _survey(index=f'"{absolute.as_posix()}"')
+    first = _survey(index='"../local/s/index.json"')
+    path.write_text(HEAD + "[replay]\n" + first + second, encoding="utf-8")
+    profile = Profile.load(path)
+
+    indexes = profile.replay_surveys()
+
+    # A relative index follows the profile file, an absolute one stays; neither
+    # is checked (the recording is private and may be on another machine).
+    assert indexes == (
+        (tmp_path / "local" / "s" / "index.json").resolve(),
+        absolute,
+    )
+    assert not indexes[0].exists()
+    assert Profile.demo().replay_surveys() == ()
+
+    def no_home(self: Path) -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "expanduser", no_home)
+    with pytest.raises(ProfileError) as info:
+        profile.replay_surveys()
+    assert f"{path.resolve()}: replay.surveys[0].index: cannot expand '~'" in str(
+        info.value
+    )
 
 
 # -- profiles/replay-2026-12-01.toml: session 7's plate 1 ------------------------
@@ -245,6 +450,78 @@ def test_the_session_7_profile_carries_the_recorded_pixel_sizes_and_the_ti2_hold
     )
     assert profile.holder.measured.startswith(ti2.holder.measured)
     assert profile.holder.measured.endswith("(the recording's stand)")
+
+
+# -- profiles/replay-zeiss-2026-12-10.toml: Zeiss session 2's grid of B4 (#865) ------------
+
+REPLAY_ZEISS = REPO_ROOT / "profiles" / "replay-zeiss-2026-12-10.toml"
+
+
+def test_the_zeiss_replay_profile_names_the_session_2_grid_and_its_camera() -> None:
+    profile = Profile.load(REPLAY_ZEISS)
+
+    grid = (
+        REPO_ROOT / "local" / "surveys" / "zeiss-observer7" / "session2" / "well1"
+    ).resolve()
+    assert profile.replay_runs() == ()
+    assert profile.replay_surveys() == (grid / "index.json",)
+    assert profile.replay is not None
+    (survey,) = profile.replay.surveys
+    assert survey.well == "B4"
+    assert (survey.pixel_size_um, survey.camera_rotation_deg, survey.mirrored) == (
+        2.066,
+        -177.6,
+        True,
+    )
+    # Estimates, and the line that a doctor prints says so.
+    assert "estimates" in survey.measured
+    # The one camera of the objective: the [camera] entry is the survey's size, as it must be.
+    assert profile.camera.pixel_size_um == {"Fluar 5x/0.25 M27": 2.066}
+    assert profile.micromanager.config == ""
+    assert profile.sample is None
+    assert profile.safety.z_soft_limits_um == (-250.0, 250.0)
+
+
+def test_the_zeiss_replay_holder_puts_b4_on_the_well_the_wall_fit_found() -> None:
+    profile = Profile.load(REPLAY_ZEISS)
+    centre = profile.holder.plate_centre_xy_um
+    assert centre is not None
+
+    plan = holder_estimate("greiner-662892-24-well", centre, "not-turned")
+
+    positions = {p.name: (p.x, p.y) for p in plan.all_well_positions}
+    assert positions["B4"] == pytest.approx((-7080.0, 3336.0), abs=1.0)
+    # By construction: nothing of the Zeiss's holder is measured, so no side is claimed.
+    assert (profile.holder.back, profile.holder.right) == (None, None)
+    assert profile.holder.directions_measured == ""
+    assert "not measured" in profile.holder.measured
+
+
+def test_the_zeiss_replay_profile_is_listed_without_its_recording(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `local/surveys/` is private and not in git: the profile loads and is listed on a machine
+    # that does not hold it, and the stand's open names the index as typed.
+    monkeypatch.delenv("SMC_PROFILES", raising=False)
+    monkeypatch.chdir(REPO_ROOT)
+    # On a checkout that holds the recording (the laptop's), the file system is made to say
+    # it is not there, so the test proves the same thing on every machine.
+    for name in ("is_file", "is_dir", "exists"):
+        real = getattr(Path, name)
+
+        def absent(path: Path, *args: Any, _real: Any = real, **kwargs: Any) -> bool:
+            if "surveys" in path.parts and "local" in path.parts:
+                return False
+            return bool(_real(path, *args, **kwargs))
+
+        monkeypatch.setattr(Path, name, absent)
+
+    profile = Profile.load("replay-zeiss-2026-12-10")
+
+    assert not profile.replay_surveys()[0].is_file()
+    assert profile.source == REPLAY_ZEISS.resolve()
+    assert profile.microscope.name == "replay-zeiss-2026-12-10"
+    assert "replay-zeiss-2026-12-10" in [name for name, _ in list_profiles()]
 
 
 def test_nothing_outside_hardware_and_testing_learns_the_stand_is_a_replay() -> None:
