@@ -156,6 +156,12 @@ def _to_the_lock(view: ToolView) -> None:
     assert view.page.join(WAIT_S), "the engage did not end"
 
 
+def _to_the_list(view: ToolView) -> None:
+    """The press that maps and scans the plate up to the choice of the fields, and the press that saves the list (m5 §34)."""
+    assert _press(view) == ["going", "choice"]
+    assert _press(view) == ["going", "done"]
+
+
 def test_every_file_of_the_plate_is_in_the_chosen_folder_and_none_in_the_folder_it_was_opened_on(
     make_page: Callable[..., PlatePage], tmp_path: Path
 ) -> None:
@@ -181,7 +187,7 @@ def test_every_file_of_the_plate_is_in_the_chosen_folder_and_none_in_the_folder_
     assert "run/run.json" in left_behind
 
     _to_the_lock(view)
-    assert _press(view) == ["going", "done"]
+    _to_the_list(view)
 
     # Every file the walk wrote is in the chosen folder: the rest of the tree is as it was.
     assert _files(tmp_path, outside=chosen) == left_behind
@@ -219,7 +225,7 @@ def test_the_longest_path_the_walk_wrote_is_inside_what_the_windows_check_assume
     chosen = tmp_path / "plate-A"
     _use(view, chosen)
     _to_the_lock(view)
-    assert _press(view) == ["going", "done"]
+    _to_the_list(view)
 
     # The longest path a write makes is the temporary file ``write_atomically`` writes beside
     # each target, measured from the folder: it is what ``RECIPE_LONGEST_PATH_CHARS`` stands for.
@@ -252,7 +258,7 @@ def test_the_bytes_the_walk_wrote_are_inside_the_estimate_the_row_quoted(
     assert _press(view) == ["going", "focus"]
     view.lock_button.clicks += 1
     assert page.join(WAIT_S), "the engage did not end"
-    assert _press(view) == ["going", "done"]
+    _to_the_list(view)
 
     written = sum(path.stat().st_size for path in chosen.rglob("*") if path.is_file())
     # What the row's check counted (the plugin's defaults) and what the profile asks the scan
@@ -331,7 +337,9 @@ def test_a_stop_in_the_maps_scan_and_try_again_go_on_in_the_chosen_folder_from_t
 
     view.resume_button.clicks += 1
     assert not page.status().halted
-    assert _press(view)[-1] == "done"
+    # The continued scan ends at the choice of the fields; *Save* writes the list (m5 §34).
+    assert _press(view)[-1] == "choice"
+    assert _press(view) == ["going", "done"]
 
     # The continued scan wrote in the same folder, kept what the first attempt wrote, and the
     # first well was not scanned again.

@@ -1797,14 +1797,16 @@ def test_demo_sample_toml_loads_and_names_its_sample() -> None:
 def test_demo_sample_toml_writes_every_sample_key() -> None:
     # A key added to SampleSection without a line here would go undocumented. The
     # keys are the file's parsed ones, not a substring search (`rotation_deg` is in
-    # `camera_rotation_deg`), and A1's own line and the objectives' shifts are
-    # commented out on purpose (an empty table is the default; m3 §20.8).
+    # `camera_rotation_deg`), and A1's own line, the objectives' shifts and the cells'
+    # intensity are commented out on purpose (an empty table is the default, m3 §20.8; a key
+    # left out draws the module's bright cells, which the tests that set it rely on, m5 §34 D14).
     text = DEMO_SAMPLE_TOML.read_text(encoding="utf-8")
     written = set(profile_module.tomllib.loads(text)["sample"])
-    commented = {"a1_center_xy_um", "objective_shift_um"}
+    commented = {"a1_center_xy_um", "objective_shift_um", "cell_intensity"}
     assert written == set(SampleSection.model_fields) - commented
     assert "\n# a1_center_xy_um = " in text
     assert "\n# objective_shift_um = " in text
+    assert "\n# cell_intensity = " in text
 
 
 def test_a_sample_table_is_refused_with_a_micromanager_config(tmp_path: Path) -> None:
@@ -1925,7 +1927,7 @@ def test_every_number_of_a_sample_refuses_a_boolean(tmp_path: Path, key: str) ->
     assert "boolean" in msg
 
 
-def test_the_numeric_sample_keys_are_the_seven_the_design_names() -> None:
+def test_the_numeric_sample_keys_are_the_eight_the_design_names() -> None:
     # The list above is computed: if it shrank, the test it feeds would go quiet.
     assert _NUMERIC_SAMPLE_KEYS == [
         "a1_center_xy_um",
@@ -1934,8 +1936,35 @@ def test_the_numeric_sample_keys_are_the_seven_the_design_names() -> None:
         "cells_per_well",
         "doublet_fraction",
         "cell_radius_um",
+        "cell_intensity",
         "seed",
     ]
+
+
+def test_cell_intensity_defaults_to_the_bright_cells_and_is_bounded(
+    tmp_path: Path,
+) -> None:
+    # m5 §34 D14: the number of counts a cell adds at its centre. The profile cannot import
+    # smc.testing, so its default is a literal that the renderer's constant must equal.
+    from smc.testing.sample_stand import CELL_INTENSITY
+
+    assert SampleSection().cell_intensity == CELL_INTENSITY == 3000.0
+    assert "cell_intensity" not in SampleSection().model_fields_set
+    for body, expected in (
+        ("cell_intensity = -2500", -2500.0),
+        ("cell_intensity = 30000", 30000.0),
+        ("cell_intensity = -30000.0", -30000.0),
+        ("cell_intensity = 0", 0.0),
+    ):
+        sample = Profile.load(
+            write_profile(tmp_path / "p.toml", f"[sample]\n{body}\n")
+        ).sample
+        assert sample is not None
+        assert sample.cell_intensity == expected
+        assert "cell_intensity" in sample.model_fields_set
+    for refused in ("30000.5", "-30001", "nan", "inf", "-inf", "1e30"):
+        msg = _load_error(tmp_path, f"[sample]\ncell_intensity = {refused}\n")
+        assert "  - sample.cell_intensity:" in msg
 
 
 @pytest.mark.parametrize(

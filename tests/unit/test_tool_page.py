@@ -14,10 +14,11 @@ import gc
 import json
 import logging
 import os
+import re
 import threading
 import time
 from collections.abc import Callable, Iterator
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,19 +39,32 @@ from test_well_mosaic import TOKEN as MOSAIC_TOKEN
 from test_well_mosaic import _plan as _mosaic_plan
 from test_well_mosaic import _shown as _mosaic_shown
 
+from select_fields_seed import SHAPE as SEED_SHAPE
+from select_fields_seed import UPRIGHT, Seed, cell_at, seed_run
+from smc.data.draw import UNPLACED_GREY, canvas_of
 from smc.hardware import Microscope
 from smc.hardware.profile import HolderSection, Profile, RecipeSection
 from smc.plugins.api import PluginParams, PluginResult, Progress, RunContext
 from smc.plugins.registry import GROUP
-from smc.plugins.slots import NisExportResult, ScanFrame, ScanPlanResult
+from smc.plugins.slots import (
+    NisExportResult,
+    ObjectiveShiftResult,
+    RoutePosition,
+    RouteResult,
+    ScanFrame,
+    ScanPlanResult,
+    ShiftWell,
+    well_geometry,
+)
 from smc.recipes import PLATE_TO_NIS, Ask, GoTo, Recipe, Step
 from smc.recipes.plate_to_nis import (
     ASK_PLATE_ON,
     NO_RECIPE_OBJECTIVES,
     NO_Z,
     OFFSET_NOT_MEASURED,
+    WALL_MARGIN_UM,
 )
-from smc.recipes.shape import MARKS_ASK, action_name
+from smc.recipes.shape import CHOICE_ASK, MARKS_ASK, action_name
 from smc.run import Mark, StageRecord, StageStatus, write_marks, write_stage
 from smc.run.document import (
     RecipeEvent,
@@ -68,9 +82,10 @@ from smc.ui.marks import NO_FRAME_HERE
 from smc.ui.plate_drawing import MapFlips
 from smc.ui.plate_map import WHOLE_PLATE_LABEL
 from smc.ui.plate_page import PlatePageView, plate_drawing
-from smc.ui.session import _map_frames
+from smc.ui.session import RunClock, _map_frames
 from smc.ui.tool import (
     BENCH_LINK,
+    CHOICE_NOT_USABLE,
     CONNECT_FIRST,
     ENDING_LIVE,
     LABEL_BEGIN,
@@ -79,13 +94,31 @@ from smc.ui.tool import (
     LABEL_MARKED,
     LABEL_NEW_PLATE,
     LABEL_PLATE_ON,
+    LABEL_SAVE_LIST,
     LABEL_TRY_AGAIN,
     NO_MARK_YET,
 )
 from smc.ui.tool_page import (
+    BAND_IN_USE_CHANGED,
+    BAND_IN_USE_MEASURED,
+    BAND_NOT_TYPED,
+    BAND_SAME,
+    BAND_SAVED,
+    BAND_SAVED_CHANGED,
     BEGIN_FIRST,
     BENCH_URL,
+    CHOICE_CHANGED,
+    CHOICE_COUNTS,
+    CHOICE_LEFT_PX,
+    CHOICE_NOT_DRAWN,
+    CHOICE_TITLE,
+    CHOICE_TITLE_AGAIN,
+    CHOICE_TITLE_FIRST,
+    CHOICE_TITLE_NONE,
+    CHOOSE_AGAIN_LABEL,
     CHOOSE_THE_PLATE,
+    CHOOSING,
+    CHOOSING_FIRST,
     DONE_DRY_RUN,
     DONE_FALLBACK,
     DRIVE_LABEL,
@@ -95,22 +128,34 @@ from smc.ui.tool_page import (
     FRAME_MIN_PX,
     FRAMES_VIEW,
     GOING_NO_FRAME,
+    LAYERS_LEGEND,
     LEFT_ABOVE_MAPS_PX,
     MARKS_HINT,
+    MOSAIC_MISSING_OUTLINED,
     MOSAIC_NO_FIELD,
     NO_FRAME_YET,
+    NO_MOSAIC,
     NO_WELLS_YET,
     PLATE_MAP_PX,
     PLATE_NOT_NAMED,
     PROFILE_INCOMPLETE,
     QUESTION_CHANGED,
     RIGHT_VIEWS,
+    SHIFT_ADDED,
+    SHIFT_NOT_ADDED,
     SHORT_WINDOW_PX,
     WELL_MAP_PX,
     WELL_VIEW,
+    ZOOM_HINT,
     ToolView,
 )
-from smc.ui.well_mosaic import MISSING_COLOUR, WellMosaics, missing_boxes
+from smc.ui.well_choice import CHOICE_LAYERS
+from smc.ui.well_mosaic import (
+    MISSING_COLOUR,
+    WellMosaics,
+    drawn_grey,
+    missing_boxes,
+)
 
 pytestmark = [
     pytest.mark.filterwarnings(
@@ -1679,7 +1724,10 @@ def test_the_focus_and_going_screens_are_two_halves_and_the_others_one_column(
     assert not halves(view)
     row = view.layout.objects[-1]
     assert isinstance(row, pn.Row)
-    assert row.objects == [view.left, view.right]
+    # The choice screen's column is the screens' sibling, shown in place of theirs (m5 §34 D9).
+    assert row.objects == [view.left, view.choice_column, view.right]
+    assert not view.choice_column.visible
+    assert view.left.visible
     assert view.left.sizing_mode == view.right.sizing_mode == "stretch_width"
     # The lead, the button and the note are the left column's first rows on every screen, the
     # condenser's row and its line between the focus line and the note (m5 §31 D6), and the
@@ -2353,9 +2401,11 @@ def test_every_handler_the_tool_registers_is_guarded(page: PlatePage) -> None:
     # STOP, the image's STOP, Resume, the one button, Start a new plate, Live, End Live, the
     # four Z steps, Lock, Set condenser, Clear, the plate list, Whole plate, the large map's
     # tap, and the well's: the two views, the well list, Back to the well and the click on the
-    # picture, then the plate's folder (m5 §33): *Use this folder* and the typed text's watcher.
+    # picture, then the plate's folder (m5 §33): *Use this folder* and the typed text's watcher,
+    # then the choice's (m5 §34): its own *Save* button, *Choose again*, the band's typed number,
+    # the well select and the layers' toggles.
     # A handler lost from the walk (a container, a screen) goes under it.
-    assert len(ours) == 23
+    assert len(ours) == 28
     assert [
         getattr(fn, "__qualname__", repr(fn))
         for fn in ours
@@ -4859,3 +4909,1137 @@ def test_a_held_document_is_read_once_a_tick_for_its_marks_and_its_release_bring
     _doc, unreadable = page.session.document()
     assert unreadable is None
     assert page.marks() == (mark,)
+
+
+# --- the choice screen (m5 §34, #947) ----------------------------------------------------------
+#
+# The page's recipe is ``PLATE_TO_NIS`` at version 8: its step ``choice`` asks ``CHOICE_ASK``. The
+# run document holds what the steps before it leave: the plan, the scan and the cells of
+# ``seed_run`` (two wells, the upright camera of ``tests/select_fields_seed.py``) and a ``route``
+# record written by hand, with the stops the tests count; the wells' mosaics are a builder over
+# the seed's plan, held on the page. Nothing runs: the record is what the survey would have left.
+
+CHOICE_WELLS = ("A1", "A2")
+CHOICE_TEXT = "Check the fields on each well, then save the list"
+#: Each stop: its well, the index of the field of the seed's plan it sits on, the objects it holds.
+CHOICE_STOPS = (("A1", 0, 3), ("A1", 3, 2), ("A2", 1, 4))
+STARTED = datetime(2026, 12, 14, 9, 0, tzinfo=timezone.utc)
+TOOK_S = 68.0
+
+
+def _route_of(seed: Seed, stops: tuple[tuple[str, int, int], ...]) -> RouteResult:
+    positions = []
+    for order, (well, index, objects) in enumerate(stops):
+        field = next(f for f in seed.plan.fields if (f.well, f.index) == (well, index))
+        positions.append(
+            RoutePosition(
+                order=order,
+                well=well,
+                name=f"{well}_r{order:03d}",
+                x_um=field.x_um,
+                y_um=field.y_um,
+                z_um=None,
+                pfs_offset=None,
+                counts={"single": objects},
+            )
+        )
+    return RouteResult(
+        objective=FORTY,
+        matrix_um_per_px=UPRIGHT,
+        image_shape_px=SEED_SHAPE,
+        fov_um=(400.0, 300.0),
+        labels=("single",),
+        positions=tuple(positions),
+        uncovered={},
+        distance_um=0.0,
+        travel_s=None,
+    )
+
+
+def _write_route(
+    page: PlatePage,
+    result: RouteResult | None,
+    *,
+    status: StageStatus = StageStatus.done,
+    band_um: float = WALL_MARGIN_UM,
+    started: datetime = STARTED,
+    took_s: float = TOOK_S,
+) -> None:
+    """The ``route`` record of a choice: ``done`` with its result, or ``stopped``, ``failed`` or ``running`` with none."""
+    write_stage(
+        page.run_doc,
+        StageRecord(
+            plugin="route",
+            provides="route",
+            attempt="r1",
+            status=status,
+            started_utc=started,
+            finished_utc=None
+            if status is StageStatus.running
+            else started + timedelta(seconds=took_s),
+            profile=Profile.demo().microscope.name,
+            dry_run=False,
+            smc_version="0",
+            params={"wall_margin_um": band_um, "selector": "low-mag-survey"},
+            result=result.model_dump(mode="json")
+            if result is not None and status is StageStatus.done
+            else None,
+        ),
+    )
+
+
+def _the_choice(
+    page: PlatePage,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    mosaic: bool = True,
+    band_um: float = WALL_MARGIN_UM,
+    status: StageStatus = StageStatus.done,
+    stops: tuple[tuple[str, int, int], ...] = CHOICE_STOPS,
+    asked: bool = True,
+    flips: MapFlips | None = None,
+    missing: int = 0,
+) -> tuple[ToolView, Seed]:
+    """The choice screen on a connected stand, drawn: a view that has read the document and ticked once.
+
+    ``asked=False`` leaves every step ended (the done screen), the records the same. ``missing``
+    leaves that many of A1's fields out of the mosaic (frames that did not come).
+    """
+    connect(page)
+    cells = [
+        cell_at(well, dx, dy)
+        for well in CHOICE_WELLS
+        for dx, dy in ((0.0, 0.0), (100.0, -50.0), (-200.0, 300.0))
+    ]
+    seed = seed_run(
+        page.run_doc.parent,
+        cells=cells,
+        wells=CHOICE_WELLS,
+        write_frames=False,
+        classes=("single",),
+    )
+    held = hold_mosaics(page, monkeypatch)
+    if mosaic:
+        builder = WellMosaics(page.run_doc.parent, seed.plan, max_px=400)
+        left_out = {f.name for f in seed.plan.fields if f.well == "A1"}
+        left_out = set(sorted(left_out)[:missing])
+        for field in seed.plan.fields:
+            if field.name not in left_out:
+                builder.put(_mosaic_shown(seed.plan, field.name))
+        builder.finish("done", page.run_doc)
+        held.builder = builder
+    if flips is not None:
+        real_view = page.view
+        monkeypatch.setattr(
+            page, "view", lambda: dataclasses.replace(real_view(), facing=flips)
+        )
+    _write_route(page, _route_of(seed, stops), band_um=band_um, status=status)
+    if asked:
+        ask(page, "choice", CHOICE_ASK, CHOICE_TEXT)
+    else:
+        finish(page)
+    return shown(page), seed
+
+
+def _choosing(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, *, elapsed_s: float = 75.0
+) -> None:
+    """The page reports a ``route`` activity that has run ``elapsed_s``: a choice being made again."""
+    real = page.status
+    monkeypatch.setattr(
+        page,
+        "status",
+        lambda: dataclasses.replace(
+            real(),
+            running="route",
+            clock=RunClock(elapsed_s=elapsed_s, first=None, last=None),
+        ),
+    )
+
+
+def _drawn_outlines(view: ToolView) -> int:
+    return len(view.image_view.overlay_sources["outlines"].data["xs"])
+
+
+def test_the_choice_screen_is_a_narrow_left_column_and_the_picture_on_the_right(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _seed = _the_choice(page, monkeypatch)
+
+    assert view.state is not None
+    assert (view.state.screen, view.state.label) == ("choice", LABEL_SAVE_LIST)
+    # The column is shown in place of the screens' own, by visibility (m5 §34 D9); the right
+    # half holds the picture, and the two maps of the focus screen are not drawn.
+    assert view.choice_column.visible
+    assert not view.left.visible
+    assert view.choice_column.width == CHOICE_LEFT_PX == 360
+    assert view.right.visible
+    assert not view.maps.visible
+    # Its own words and button: one Save is seen, the screens' is in the hidden column.
+    assert view.choice_lead.object == CHOICE_TEXT
+    assert seen_buttons(view, LABEL_SAVE_LIST) == 1
+    assert seen_buttons(view, CHOOSE_AGAIN_LABEL) == 1
+    assert (view.choice_button.label, view.choice_button.disabled) == (
+        LABEL_SAVE_LIST,
+        False,
+    )
+    assert view.choice_button.description is None
+    assert (view.band_input.start, view.band_input.end, view.band_input.step) == (
+        0.0,
+        5000.0,
+        50.0,
+    )
+    assert view.band_input.css_classes == ["smc-tool-band"]
+    assert view.choose_again_button.css_classes == ["smc-tool-choose-again"]
+    assert view.choice_well.css_classes == ["smc-tool-choice-well"]
+    assert view.choice_layers.css_classes == ["smc-tool-choice-layers"]
+    assert view.choice_layers.options == list(CHOICE_LAYERS)
+    assert view.choice_layers.value == list(CHOICE_LAYERS)
+    # The other screens' own rows are away, and the right half's bar offers the well and the layers.
+    assert not view.controls.visible
+    assert view.choice_well.visible
+    assert view.choice_layers.visible
+    assert not view.right_view.visible
+
+
+@pytest.mark.parametrize(
+    ("band_um", "line"),
+    [
+        (
+            WALL_MARGIN_UM,
+            BAND_IN_USE_MEASURED.format(band=WALL_MARGIN_UM),
+        ),
+        (
+            600.0,
+            BAND_IN_USE_CHANGED.format(band=600.0, stand=WALL_MARGIN_UM),
+        ),
+    ],
+    ids=["the stands own", "changed"],
+)
+def test_the_band_line_says_measured_at_800_and_changed_otherwise(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, band_um: float, line: str
+) -> None:
+    view, _seed = _the_choice(page, monkeypatch, band_um=band_um)
+
+    assert view.band_line.object == line
+    # The input is filled with the value in use when the screen appears (m5 §34 D3).
+    assert view.band_input.value == band_um
+    # The words of the design, as the operator reads them.
+    assert BAND_IN_USE_MEASURED.format(band=800.0) == (
+        "In use: 800 um, measured on the Ti2-E's 10x frames of 2026-11-24 "
+        "(docs/algorithms/low-mag-survey.md)"
+    )
+    assert BAND_IN_USE_CHANGED.format(band=600.0, stand=800.0) == (
+        "In use: 600 um, changed from the stand's 800 um"
+    )
+
+
+def test_the_band_in_use_is_read_from_the_record_and_not_remembered(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-151: another tab chose again at 600; this tab's next refresh says what the record says.
+    view, seed = _the_choice(page, monkeypatch)
+    assert view.band_input.value == 800.0
+
+    _write_route(page, _route_of(seed, CHOICE_STOPS), band_um=600.0, took_s=70.0)
+    update(view)
+
+    assert view.band_line.object == BAND_IN_USE_CHANGED.format(band=600.0, stand=800.0)
+    assert view.band_input.value == 600.0
+
+
+def test_the_layers_are_the_records_on_the_well_with_the_first_stops_well_chosen(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _seed = _the_choice(page, monkeypatch)
+
+    # A1 holds two of the three stops, the objects of the well's cells (three) are drawn, the
+    # route runs through the two in the list's order, the fields carry the list's numbers.
+    names = view.image_view.overlay_names
+    assert names == {"Band", "Cells", "Fields", "Route"}
+    assert view.choice_well.value == "A1"
+    assert _drawn_outlines(view) == 2
+    assert view.image_view.overlay_sources["outline_texts"].data["text"] == ["1", "2"]
+    assert len(view.image_view.overlay_sources["points"].data["x"]) == 3
+    assert len(view.image_view.overlay_sources["path"].data["x"]) == 2
+    assert view.image_view.overlay_sources["ring"].data["xs"]
+    assert view.image_view.figure.title.text == CHOICE_TITLE.format(
+        well="A1", band=800.0
+    )
+    # The order numbers are the route's yellow and the legend and the zoom's hint say the colours.
+    texts = view.image_view.overlay_renderers["outlines"][1]
+    assert texts.text_color == "#ffd54f"
+    assert view.legend_line.object == LAYERS_LEGEND.format(scan=FORTY)
+    assert view.legend_line.object == (
+        f"orange: the band left out; cyan: the objects found; green: the {FORTY} fields; "
+        "yellow: the route and its order"
+    )
+    picture = page.mosaics().picture("A1")  # type: ignore[union-attr]
+    assert picture is not None
+    assert view.zoom_hint.object == ZOOM_HINT.format(um=picture.canvas.um_per_px)
+    assert view.zoom_hint.object.startswith(
+        "Wheel: zoom in to the mosaic's own pixels ("
+    )
+
+
+@pytest.mark.parametrize(
+    "flips",
+    [MapFlips(), MapFlips(x=True), MapFlips(y=True), MapFlips(True, True)],
+    ids=["none", "x", "y", "both"],
+)
+def test_the_cells_are_drawn_where_the_picture_faces_the_operator(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, flips: MapFlips
+) -> None:
+    from smc.ui.well_mosaic import drawn_point
+
+    view, seed = _the_choice(page, monkeypatch, flips=flips)
+
+    mosaics = page.mosaics()
+    assert mosaics is not None
+    picture = mosaics.picture("A1")
+    assert picture is not None
+    scale = picture.canvas.um_per_px
+    cells = [c for c in seed.cells if c.well == "A1"]
+    points = view.image_view.overlay_sources["points"].data
+    expected = [drawn_point(picture.canvas, flips, c.x_um, c.y_um) for c in cells]
+    assert points["x"] == pytest.approx([col * scale for _row, col in expected])
+    assert points["y"] == pytest.approx([row * scale for row, _col in expected])
+
+
+def test_the_well_select_lists_every_well_with_its_counts(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _seed = _the_choice(page, monkeypatch)
+
+    assert view.choice_well.options == {
+        "A1: 2 fields, 5 objects": "A1",
+        "A2: 1 field, 4 objects": "A2",
+    }
+    assert view.choice_line.object == CHOICE_COUNTS.format(
+        band=800.0, fields="3 fields", objects="9 objects", wells="2 wells"
+    )
+    assert view.choice_line.object == "At 800 um: 3 fields holding 9 objects in 2 wells"
+
+    # The operator's choice holds across ticks (FM-151), and draws that well.
+    view.choice_well.value = "A2"
+    assert view.choice_well.value == "A2"
+    view.tick()
+    view.tick()
+    assert view.choice_well.value == "A2"
+    assert _drawn_outlines(view) == 1
+    assert view.image_view.figure.title.text == CHOICE_TITLE.format(
+        well="A2", band=800.0
+    )
+
+
+def test_a_well_with_no_stop_says_so_and_the_first_well_with_a_stop_is_drawn(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _seed = _the_choice(page, monkeypatch, stops=(("A2", 1, 4),))
+
+    assert view.choice_well.options == {
+        "A1: no field": "A1",
+        "A2: 1 field, 4 objects": "A2",
+    }
+    assert view.choice_well.value == "A2"
+    assert view.choice_line.object == "At 800 um: 1 field holding 4 objects in 1 well"
+    # A well with no stop is a picture all the same: the band, the cells, no field.
+    view.choice_well.value = "A1"
+    assert _drawn_outlines(view) == 0
+    assert view.image_view.overlay_names == {"Band", "Cells", "Fields", "Route"}
+
+
+def test_a_well_the_operator_never_chose_follows_the_next_choice_to_its_first_well_with_a_stop(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The tick writes the select to show the well it drew; that write is not a choice (FM-145,
+    # FM-151): the next choice, with no stop in A1, moves the picture to A2. Only a well the
+    # operator picked holds.
+    view, seed = _the_choice(page, monkeypatch)
+    assert view.choice_well.value == "A1"
+    assert view._choice_well_chosen is False
+
+    _write_route(page, _route_of(seed, (("A2", 1, 4),)), took_s=70.0)
+    update(view)
+
+    assert view.choice_well.value == "A2"
+    assert view._choice_well_chosen is False
+    assert view.image_view.figure.title.text == CHOICE_TITLE.format(
+        well="A2", band=800.0
+    )
+
+    view.choice_well.value = "A1"
+    assert view._choice_well_chosen is True
+    _write_route(page, _route_of(seed, (("A2", 1, 4),)), took_s=71.0)
+    update(view)
+    assert view.choice_well.value == "A1"
+
+
+def test_the_choice_keeps_the_red_boxes_of_the_fields_the_mosaic_lacks_and_draws_it_unstretched(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # D7 keeps the missing fields' outline of the well's mosaic (§30.11 D41), and D39 draws the
+    # mosaic's own 8 bits: its dark grey for the pixels no frame reached must reach the screen
+    # as it is, which a second stretch of the view would turn white.
+    view, _seed = _the_choice(page, monkeypatch, missing=1)
+
+    assert view.choice_well.value == "A1"
+    assert view.image_view.boxes_source.data["colour"] == [MISSING_COLOUR]
+    assert _title(view) == (
+        f"{CHOICE_TITLE.format(well='A1', band=800.0)}; "
+        f"{MOSAIC_MISSING_OUTLINED.format(count=1)}"
+    )
+    mosaics = page.mosaics()
+    assert mosaics is not None
+    picture = mosaics.picture("A1")
+    assert picture is not None
+    assert np.array_equal(_drawn(view), drawn_grey(picture, view._flips()))
+    assert (_drawn(view) == UNPLACED_GREY).any()
+
+
+def test_a_failure_of_the_choice_drawing_is_a_line_and_one_log_and_costs_the_tick_nothing_else(
+    page: PlatePage,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    view, seed = _the_choice(page, monkeypatch)
+
+    def broken(self: WellMosaics, well: str) -> None:
+        raise RuntimeError("the picture could not be made")
+
+    monkeypatch.setattr(WellMosaics, "picture", broken)
+    _write_route(page, _route_of(seed, CHOICE_STOPS), took_s=70.0)
+    with caplog.at_level(logging.ERROR, logger="smc.ui.tool_page"):
+        update(view)
+        view.tick()
+        view.tick()
+
+    failed = [r for r in caplog.records if "choice screen" in r.getMessage()]
+    assert len(failed) == 1
+    assert view.message.object == (
+        "the choice view failed: RuntimeError (see the server's log)"
+    )
+    # The rest of the tick drew: the strip is the page's, and the screen is still the choice.
+    assert view.strip.object
+    assert view.state is not None
+    assert view.state.screen == "choice"
+
+
+def test_a_layer_unticked_is_hidden_and_the_picture_stays(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, seed = _the_choice(page, monkeypatch)
+    calls = _show_calls(view, monkeypatch)
+    before = _drawn(view).copy()
+
+    view.choice_layers.value = ["Cells", "Route"]
+
+    renderers = view.image_view.overlay_renderers
+    assert [
+        renderers[kind][0].visible for kind in ("ring", "points", "outlines", "path")
+    ] == [
+        False,
+        True,
+        False,
+        True,
+    ]
+    # The picture is not drawn again for a toggle, and the picture is the same.
+    assert calls == []
+    assert np.array_equal(_drawn(view), before)
+    # A new choice keeps what the operator unticked: the layers are the view's.
+    _write_route(page, _route_of(seed, CHOICE_STOPS), took_s=70.0)
+    update(view)
+    assert len(calls) == 1
+    assert renderers["ring"][0].visible is False
+    assert renderers["points"][0].visible is True
+
+
+def test_the_picture_is_drawn_again_only_when_what_it_is_made_of_changed(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-145: a tick that finds the record, the well, the flips and the mosaic the same draws nothing,
+    # and the scan is read once for the cells record and the route record it was read for (D12).
+    loads: list[Path] = []
+    real_load = tool_page.load_scan
+
+    def counting(path: Path) -> Any:
+        loads.append(path)
+        return real_load(path)
+
+    monkeypatch.setattr(tool_page, "load_scan", counting)
+    view, seed = _the_choice(page, monkeypatch)
+    calls = _show_calls(view, monkeypatch)
+    assert len(loads) == 1
+
+    for _ in range(3):
+        view.tick()
+    view.refresh()
+    view.tick()
+    assert calls == []
+    assert len(loads) == 1
+
+    # Another well: drawn once, and the scan is not read again for it.
+    view.choice_well.value = "A2"
+    assert len(calls) == 1
+    assert len(loads) == 1
+    # A new route record: drawn once, the scan read again for it.
+    _write_route(page, _route_of(seed, CHOICE_STOPS), took_s=70.0)
+    update(view)
+    assert len(calls) == 2
+    assert len(loads) == 2
+    view.tick()
+    assert len(calls) == 2
+
+
+def test_choose_again_waits_only_for_a_number_and_while_an_activity_goes(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _seed = _the_choice(page, monkeypatch)
+
+    # Open for the band in use too: a number typed reaches the server when the press blurs the
+    # input, and a button drawn disabled at that moment swallows the click (measured by
+    # ``/ui-check``, #947). The press says "in use" instead (the next test).
+    assert not view.choose_again_button.disabled
+    assert view.choose_again_button.description is None
+    view.band_input.value = 1500.0
+    assert not view.choose_again_button.disabled
+    view.band_input.value = 800.0
+    assert not view.choose_again_button.disabled
+    view.band_input.value = None
+    assert view.choose_again_button.disabled
+    assert view.choose_again_button.description == BAND_NOT_TYPED
+    # An activity that goes holds it back, with its name, whatever is typed.
+    view.band_input.value = 1500.0
+    page.run("slow", [])
+    assert Slow.started.wait(WAIT_S)
+    view.tick()
+    assert view.choose_again_button.disabled
+    assert view.choose_again_button.description == "slow is running"
+    assert view.band_input.disabled
+    Slow.release.set()
+    assert page.join(WAIT_S)
+    view.tick()
+    assert not view.choose_again_button.disabled
+    assert not view.band_input.disabled
+
+
+def test_the_tools_picture_leaves_no_padding_so_the_choice_fills_the_height(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §34 D9: the choice's well is drawn as tall as the figure's frame. With Bokeh's
+    # padding it was 564 px of 620 (`/ui-check`, #947). Both ranges: one alone stretches it.
+    view, _seed = _the_choice(page, monkeypatch)
+
+    assert view.image_view.figure.x_range.range_padding == 0.0
+    assert view.image_view.figure.y_range.range_padding == 0.0
+
+
+def test_pressing_choose_again_with_the_band_in_use_says_so_and_starts_nothing(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _seed = _the_choice(page, monkeypatch)
+    sent: list[float] = []
+    monkeypatch.setattr(page, "choose_again", sent.append)
+
+    view.choose_again_button.clicks += 1
+
+    assert sent == []
+    assert view.message.object == BAND_SAME
+    # Another band goes through.
+    view.band_input.value = 1500.0
+    view.choose_again_button.clicks += 1
+    assert sent == [1500.0]
+
+
+def test_pressing_choose_again_after_a_choice_that_failed_runs_it_with_the_same_band(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The way out of a choice that was stopped (D5): the band in use is the attempt's, and the
+    # press is a retry, not a refusal.
+    view, _seed = _the_choice(page, monkeypatch)
+    _write_route(page, None, status=StageStatus.stopped, band_um=1500.0, took_s=12.0)
+    update(view)
+    sent: list[float] = []
+    monkeypatch.setattr(page, "choose_again", sent.append)
+    assert view.band_input.value == 1500.0
+
+    view.choose_again_button.clicks += 1
+
+    assert sent == [1500.0]
+
+
+def test_a_band_being_typed_is_not_overwritten_by_a_tick(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-145: the input is filled with the value in use when it changes, never over what is typed.
+    view, _seed = _the_choice(page, monkeypatch)
+
+    view.band_input.value = 1500.0
+    for _ in range(3):
+        view.tick()
+    view.refresh()
+    view.tick()
+
+    assert view.band_input.value == 1500.0
+    # The line says the value in use, which is not what is typed.
+    assert view.band_line.object == BAND_IN_USE_MEASURED.format(band=800.0)
+
+
+def test_choose_again_sends_the_typed_band_to_the_page(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _seed = _the_choice(page, monkeypatch)
+    sent: list[float] = []
+
+    def accepted(band_um: float) -> None:
+        # What the session does on a start: the strip's line is its own, not the last
+        # activity's (``say``), so that the view takes nothing for a refusal.
+        sent.append(band_um)
+        page.session.say("")
+
+    monkeypatch.setattr(page, "choose_again", accepted)
+
+    view.band_input.value = 1500.0
+    view.choose_again_button.clicks += 1
+
+    assert sent == [1500.0]
+    assert view.message.object == ""
+
+
+def test_a_choice_that_started_and_ended_inside_the_press_is_not_taken_for_a_refusal(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A route that takes less than the call: nothing runs when the press looks, and the strip
+    # holds the outcome of an activity that did start. Only the count of ended activities tells it
+    # from a refusal, which is what goes to the warning line (FM-151).
+    view, _seed = _the_choice(page, monkeypatch)
+
+    def quick(band_um: float) -> None:
+        Slow.release.set()
+        page.run("slow", [])
+        assert page.join(WAIT_S)
+
+    monkeypatch.setattr(page, "choose_again", quick)
+
+    view.band_input.value = 1500.0
+    view.choose_again_button.clicks += 1
+
+    assert page.status().running is None
+    assert page.status().outcome
+    assert view.message.object == ""
+
+
+def test_a_press_of_choose_again_with_no_number_typed_raises_the_words_the_page_shows(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The button is drawn disabled while the box is empty, but a browser that did not draw it
+    # yet (or a script) presses it: the handler says why, in words, and sends nothing.
+    view, _seed = _the_choice(page, monkeypatch)
+    sent: list[float] = []
+    monkeypatch.setattr(page, "choose_again", sent.append)
+    view.band_input.value = None
+
+    with pytest.raises(ValueError, match=re.escape(BAND_NOT_TYPED)):
+        view.on_choose_again()
+
+    assert sent == []
+
+
+def test_a_well_picked_on_a_stale_choice_screen_changes_nothing(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-169: the select is read again on the server; after the export failed the screen is the
+    # *ended* one, and a pick from a tab that still draws the choice moves no picture.
+    view, _seed = _the_choice(page, monkeypatch)
+    stamp(page, "answered", "choice")
+    stamp(page, "started", "export")
+    stamp(page, "ended", "export", how="failed")
+    before = (view._choice_well, view._choice_well_chosen)
+
+    view.on_choice_well("A2")
+
+    assert (view._choice_well, view._choice_well_chosen) == before
+
+
+def test_a_press_of_choose_again_off_the_choice_question_does_nothing(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-169: a tab that still draws the choice after the list was saved changes nothing.
+    view, _seed = _the_choice(page, monkeypatch)
+    sent: list[float] = []
+    monkeypatch.setattr(page, "choose_again", sent.append)
+    view.band_input.value = 1500.0
+    finish(page)
+
+    view.on_choose_again()
+
+    assert sent == []
+    assert view.state is not None
+    assert view.state.screen == "done"
+
+
+@pytest.mark.parametrize("typed", [-5.0, float("nan"), 9000.0])
+def test_a_band_the_session_refuses_is_said_on_the_warning_line(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, typed: float
+) -> None:
+    # The session reads the state itself and says what it refuses (m5 §34 D4); nothing started.
+    view, _seed = _the_choice(page, monkeypatch)
+    before = page.activities_ended
+
+    view.band_input.value = typed
+    view.choose_again_button.clicks += 1
+
+    assert view.message.object.startswith("Choose again: the band is ")
+    assert "give a number from 0 to 5000 um" in view.message.object
+    assert page.status().running is None
+    assert page.activities_ended == before
+
+
+def test_a_choice_that_cannot_start_for_another_activity_says_its_name(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _seed = _the_choice(page, monkeypatch)
+    page.run("slow", [])
+    assert Slow.started.wait(WAIT_S)
+
+    view.band_input.value = 1500.0
+    view.choose_again_button.clicks += 1
+
+    assert view.message.object == "slow is running"
+
+
+def test_the_choosing_line_says_the_elapsed_time_and_the_last_choices(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, seed = _the_choice(page, monkeypatch)
+    # Another tab (or the press of this one) started a choice at 1500 um: its record is running.
+    _write_route(
+        page,
+        None,
+        status=StageStatus.running,
+        band_um=1500.0,
+        started=STARTED + timedelta(minutes=10),
+    )
+    with monkeypatch.context() as running:
+        _choosing(page, running, elapsed_s=75.0)
+        view.tick()
+        _the_choosing_is_said(view)
+    # The choice ends done at 1500: its layers replace the last ones, its band is in use.
+    _write_route(
+        page,
+        _route_of(seed, (("A1", 0, 3),)),
+        band_um=1500.0,
+        started=STARTED + timedelta(minutes=10),
+        took_s=90.0,
+    )
+    update(view)
+    assert view.band_line.object == BAND_IN_USE_CHANGED.format(band=1500.0, stand=800.0)
+    assert view.band_input.value == 1500.0
+    assert view.image_view.figure.title.text == CHOICE_TITLE.format(
+        well="A1", band=1500.0
+    )
+    assert _drawn_outlines(view) == 1
+    assert view.choice_line.object == CHOICE_COUNTS.format(
+        band=1500.0, fields="1 field", objects="3 objects", wells="1 well"
+    )
+
+
+def _the_choosing_is_said(view: ToolView) -> None:
+    """What the screen says 75 s into a choice at 1500 um that follows one of 68 s at 800 um."""
+    assert view.choice_line.object == CHOOSING.format(
+        band=1500.0, elapsed="1:15", last="1:08"
+    )
+    assert view.choice_line.object == (
+        "Choosing the fields again with a band of 1500 um: 1:15 so far; the last choice "
+        "took 1:08. STOP ends it once the selector has read the wells."
+    )
+    # Everything that would start another choice or write the list waits, the typed band too.
+    assert view.band_input.disabled
+    assert view.choose_again_button.disabled
+    assert view.choice_button.disabled
+    assert view.choice_button.description == "route is running"
+    # The picture keeps the last choice's layers, titled with both bands (D5).
+    assert view.image_view.overlay_names == {"Band", "Cells", "Fields", "Route"}
+    assert view.image_view.figure.title.text == CHOICE_TITLE_AGAIN.format(
+        well="A1", band=800.0, new=1500.0
+    )
+    # The band in use stays the last choice's until the new one ends.
+    assert view.band_line.object == BAND_IN_USE_MEASURED.format(band=800.0)
+
+
+def test_the_first_choice_a_view_sees_says_no_time_to_compare_with(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A tab opened in the middle of a choice never saw the last one end: no "last choice took",
+    # and the picture is the mosaic and the band the choice is made with, no field.
+    _the_choice(page, monkeypatch)
+    _write_route(
+        page,
+        None,
+        status=StageStatus.running,
+        band_um=1500.0,
+        started=STARTED + timedelta(minutes=10),
+    )
+    _choosing(page, monkeypatch, elapsed_s=5.0)
+
+    view = shown(page)
+
+    assert view.choice_line.object == CHOOSING_FIRST.format(band=1500.0, elapsed="0:05")
+    assert view.image_view.overlay_names == {"Band"}
+    assert view.image_view.figure.title.text == CHOICE_TITLE_FIRST.format(
+        well="A1", new=1500.0
+    )
+
+
+def test_a_choice_that_was_stopped_leaves_the_band_alone_and_save_waits(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, seed = _the_choice(page, monkeypatch)
+    assert not view.choice_button.disabled
+
+    _write_route(page, None, status=StageStatus.stopped, band_um=1500.0, took_s=12.0)
+    update(view)
+
+    why = "the last run of route ended stopped; run it again"
+    assert view.choice_line.object == CHOICE_NOT_USABLE.format(why=why)
+    assert view.choice_button.disabled
+    assert view.choice_button.description == CHOICE_NOT_USABLE.format(why=why)
+    # The picture is the mosaic and the band of the attempt: no field, no cell, no route.
+    assert view.image_view.overlay_names == {"Band"}
+    assert view.image_view.figure.title.text == CHOICE_TITLE_NONE.format(
+        well="A1", band=1500.0
+    )
+    # The options carry no counts (there is no choice to count), the band typed is the attempt's,
+    # and *Choose again* is open for the same number: that is the way out (D5).
+    assert view.choice_well.options == {"A1": "A1", "A2": "A2"}
+    assert view.band_input.value == 1500.0
+    assert not view.choose_again_button.disabled
+    # Pressing Save is refused with the same words, and writes no answer.
+    calls = spy_run_recipe(page, monkeypatch)
+    view.choice_button.clicks += 1
+    assert calls == []
+    # The next choice ends done: Save is open again, the layers are drawn.
+    _write_route(page, _route_of(seed, CHOICE_STOPS), band_um=1500.0, took_s=80.0)
+    update(view)
+    assert not view.choice_button.disabled
+    assert view.image_view.overlay_names == {"Band", "Cells", "Fields", "Route"}
+
+
+def test_save_is_refused_for_a_choice_another_tab_replaced(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The list is written from the latest ``route`` record: a Save drawn for another one would
+    # write a choice the operator never saw (m5 §34 D1, FM-169).
+    view, seed = _the_choice(page, monkeypatch)
+    calls = spy_run_recipe(page, monkeypatch, refuse="the recipe was run")
+    before = events(page)
+
+    _write_route(page, _route_of(seed, CHOICE_STOPS), band_um=600.0, took_s=70.0)
+    view.choice_button.clicks += 1
+
+    assert view.message.object == CHOICE_CHANGED
+    assert calls == []
+    assert events(page) == before
+    # The tab drew the new record meanwhile: the next Save reaches the recipe.
+    view.choice_button.clicks += 1
+    assert calls == [1]
+    assert view.message.object == "the recipe was run"
+
+
+def test_try_again_on_a_tab_that_never_drew_the_choice_reaches_the_recipe(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The stale-Save guard belongs to the choice screen alone: after a failed save a tab opened
+    # now draws the *ended* screen with a ``route`` record on disk and no choice drawn, and the
+    # operator's way out is *Try again*, which must reach the recipe (FM-43: the guard's other side).
+    _view, _seed = _the_choice(page, monkeypatch)
+    stamp(page, "answered", "choice")
+    stamp(page, "started", "export")
+    stamp(page, "ended", "export", how="failed")
+    fresh = shown(page)
+    calls = spy_run_recipe(page, monkeypatch, refuse="the recipe was run")
+
+    assert fresh.state is not None
+    assert fresh.state.screen == "ended"
+    fresh.button.clicks += 1
+
+    assert calls == [1]
+    assert fresh.message.object == "the recipe was run"
+
+
+def test_a_save_pressed_before_the_tab_drew_anything_is_not_called_stale(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A view that never ticked holds no route key to compare: it has nothing drawn that the
+    # record could have replaced, so the press is the recipe's (``_drawn`` is the guard's first
+    # condition).
+    _the_choice(page, monkeypatch)
+    never_drawn = ToolView(page)
+    calls = spy_run_recipe(page, monkeypatch, refuse="the recipe was run")
+
+    never_drawn.choice_button.clicks += 1
+
+    assert never_drawn.message.object != CHOICE_CHANGED
+    assert calls == [1]
+
+
+def test_the_shift_line_says_the_lists_own_rule(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, seed = _the_choice(page, monkeypatch)
+
+    # No shift measured on this plate: said, with nis-export's own line (D8).
+    assert view.shift_line.object == SHIFT_NOT_ADDED.format(
+        map=TEN,
+        line=(
+            f"the shift between {TEN} and {FORTY} was not measured on this plate "
+            "(objective-shift): the list is not corrected for it"
+        ),
+    )
+    assert view.shift_line.object.endswith(
+        "In NIS-Elements the cells may lie off the centre of their fields."
+    )
+
+    well = ShiftWell(
+        well="A1",
+        edges=(),
+        origin_centre_xy_um=None,
+        target_centre_xy_um=None,
+        radius_um=None,
+        rms_um=None,
+        shift_xy_um=(12.5, -3.0),
+        problem=None,
+    )
+    measured = ObjectiveShiftResult(
+        origin=TEN,
+        target=FORTY,
+        wells=(well,),
+        shift_xy_um=(12.5, -3.0),
+        spread_um=None,
+        max_spread_um=5.0,
+        problem=None,
+        profile_xy_um=None,
+        calibration_origin="the run document",
+        calibration_target="the run document",
+        frames=8,
+        folder=None,
+        elapsed_s=1.0,
+    )
+    write_stage(
+        page.run_doc,
+        StageRecord(
+            plugin="objective-shift",
+            provides="objective-shift",
+            attempt="s1",
+            status=StageStatus.done,
+            started_utc=STARTED - timedelta(hours=1),
+            finished_utc=STARTED - timedelta(minutes=50),
+            profile=Profile.demo().microscope.name,
+            dry_run=False,
+            smc_version="0",
+            params={},
+            result=measured.model_dump(mode="json"),
+        ),
+    )
+    # The same choice, the scan read again for the shift it did not hold: a new route record.
+    _write_route(page, _route_of(seed, CHOICE_STOPS), took_s=70.0)
+    update(view)
+
+    assert view.shift_line.object == SHIFT_ADDED.format(
+        map=TEN, scan=FORTY, dx=12.5, dy=-3.0
+    )
+    assert "(+12.5, -3.0) um" in view.shift_line.object
+
+
+def test_a_shift_that_rounds_to_zero_is_said_with_no_minus_sign(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The demo measures a shift of a few hundredths of a micrometre: "(-0.0, +0.0) um" was what
+    # the first ui-check of the choice screen photographed.
+    view, seed = _the_choice(page, monkeypatch)
+    monkeypatch.setattr(
+        tool_page, "offset_for", lambda route, scan, shift: ((-0.04, 0.02), "")
+    )
+    _write_route(page, _route_of(seed, CHOICE_STOPS), took_s=70.0)
+    update(view)
+
+    assert "(+0.0, +0.0) um" in view.shift_line.object
+
+
+def test_a_well_with_no_mosaic_is_drawn_on_its_outline_and_titled_so(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, seed = _the_choice(page, monkeypatch, mosaic=False)
+
+    canvas = canvas_of(well_geometry(seed.plan.plate_plan, "A1"), 2000)
+    picture = _drawn(view)
+    assert picture.shape == (canvas.height_px, canvas.width_px)
+    assert (picture == UNPLACED_GREY).all()
+    assert view.image_view.figure.title.text == NO_MOSAIC.format(well="A1")
+    # The layers are the record's: the picture is only the background.
+    assert view.image_view.overlay_names == {"Band", "Cells", "Fields", "Route"}
+    assert _drawn_outlines(view) == 2
+
+
+def test_a_scan_the_document_cannot_load_says_why_in_the_title_without_the_run_folder(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-50, FM-125: the document is data; its refusal is words, never a path of this PC.
+    def refuse(path: Path) -> Any:
+        raise RuntimeError(f"{path}: the scan record holds no result")
+
+    monkeypatch.setattr(tool_page, "load_scan", refuse)
+    view, _seed = _the_choice(page, monkeypatch)
+
+    title = view.image_view.figure.title.text
+    assert title.startswith("A1: the choice cannot be drawn: ")
+    assert "the scan record holds no result" in title
+    assert str(page.run_doc.parent) not in title
+    assert CHOICE_NOT_DRAWN.format(well="A1", why="x").startswith("A1: the choice")
+    assert view.image_view.overlay_names == frozenset()
+    # The select still lists the route's wells, and Save is not held back for a picture.
+    assert view.choice_well.options == {
+        "A1: 2 fields, 5 objects": "A1",
+        "A2: 1 field, 4 objects": "A2",
+    }
+    assert not view.choice_button.disabled
+
+
+def test_the_done_screen_shows_the_choice_read_only_with_the_band_saved(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _seed = _the_choice(page, monkeypatch, band_um=600.0, asked=False)
+
+    assert view.state is not None
+    assert view.state.screen == "done"
+    # The left column keeps its own, and the right shows the picture, the well, the layers.
+    assert view.left.visible
+    assert not view.choice_column.visible
+    assert view.right.visible
+    assert view.done_screen.visible
+    assert view.image_view.overlay_names == {"Band", "Cells", "Fields", "Route"}
+    assert view.choice_well.visible
+    assert view.choice_layers.visible
+    # No input and no *Choose again*, and the band is said as the list's (D10).
+    assert seen_buttons(view, CHOOSE_AGAIN_LABEL) == 0
+    assert seen_buttons(view, LABEL_SAVE_LIST) == 0
+    assert view.band_saved_line.visible
+    assert view.band_saved_line.object == BAND_SAVED.format(
+        band=600.0, changed=BAND_SAVED_CHANGED.format(stand=800.0)
+    )
+    assert view.band_saved_line.object == (
+        "The list was saved with a band of 600 um, changed from the stand's 800 um"
+    )
+    # The well can still be looked at.
+    view.choice_well.value = "A2"
+    assert _drawn_outlines(view) == 1
+    # A layer can be hidden too.
+    view.choice_layers.value = ["Fields"]
+    assert view.image_view.overlay_renderers["outlines"][0].visible is True
+    assert view.image_view.overlay_renderers["points"][0].visible is False
+
+
+def test_the_done_screen_says_nothing_of_a_band_the_stand_made(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    view, _seed = _the_choice(page, monkeypatch, asked=False)
+
+    assert view.band_saved_line.object == "The list was saved with a band of 800 um"
+
+
+def test_a_dry_runs_done_screen_has_no_picture_of_a_choice(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A dry run takes no frame and keeps no choice: the done screen is as it was (D10).
+    view, _seed = _the_choice(page, monkeypatch, asked=False)
+    status = page.status()
+    monkeypatch.setattr(
+        page, "status", lambda: dataclasses.replace(status, dry_run=True)
+    )
+    view.tick()
+    assert not view.right.visible
+    assert view.band_saved_line.object == ""
+    assert not view.choice_well.visible
+
+
+def test_a_done_screen_whose_document_holds_no_route_has_no_right_half(
+    page: PlatePage,
+) -> None:
+    connect(page)
+    finish(page)
+    view = shown(page)
+
+    assert view.state is not None
+    assert view.state.screen == "done"
+    assert not view.right.visible
+    assert not halves(view)
+    assert view.band_saved_line.object == ""
+
+
+def test_the_picture_of_the_choice_is_taken_off_when_the_screen_goes_on(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A frame drawn after the choice carries no layer of it (m5 §34.3): the save fails, the
+    # screen is *ended*, and what comes back is drawn again from nothing.
+    view, _seed = _the_choice(page, monkeypatch)
+    assert view.image_view.overlay_names
+
+    stamp(page, "answered", "choice")
+    stamp(page, "started", "export")
+    stamp(page, "ended", "export", how="failed")
+    update(view)
+
+    assert view.state is not None
+    assert view.state.screen == "ended"
+    assert not view.right.visible
+    assert view.image_view.overlay_names == frozenset()
+    assert not view.choice_well.visible
+    assert not view.choice_layers.visible
+    assert view.legend_line.object == ""
+    assert view.shift_line.object == ""
+    assert view.left.visible
+    assert not view.choice_column.visible
+
+
+def test_a_new_document_forgets_the_wells_and_the_layers_chosen(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch, fixed_day: date
+) -> None:
+    view, _seed = _the_choice(page, monkeypatch)
+    view.choice_well.value = "A2"
+    view.choice_layers.value = ["Cells"]
+    view.band_input.value = 1500.0
+    assert view._choice_well == "A2"
+    assert view._route is not None
+
+    page.new_plate()
+    # The refresh alone, not a tick: a tick would draw again what the view forgot.
+    view.refresh()
+
+    assert view._choice_well is None
+    assert view._choice_well_chosen is False
+    assert view.choice_layers.value == list(CHOICE_LAYERS)
+    assert view.choice_well.options == {}
+    assert not view.choice_well.visible
+    # The new document holds no ``route`` record: nothing is kept of the old one, and the
+    # document is read, so its problem is the words for a record that is not there.
+    assert (view._route, view._route_good) == (None, None)
+    assert view._route_problem is not None
+    assert "no route" in view._route_problem
+    assert view._choice_s is None
+    assert view._choice_scan is None
+    assert view._choice_drawn is None
+    assert view._band_drawn is None
+    assert view._choice_options == ()
+    assert view.legend_line.object == ""
+
+
+def test_the_route_problem_reaches_the_pure_state_from_the_document_read_at_each_press(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The route problem reaches the pure state from the document read on the server at each press.
+    view, _seed = _the_choice(page, monkeypatch, status=StageStatus.stopped)
+
+    assert view.state is not None
+    assert view.state.blocked.startswith("The fields could not be chosen: ")
+    _status, _timeline, fresh = view._read()
+    assert fresh.blocked == view.state.blocked

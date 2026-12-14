@@ -38,13 +38,17 @@ from smc.ui.image_view import (
     ENLARGE_LABEL,
     LIVE_MAX_SIDE_PX,
     NO_SCALE_TEXT,
+    OVERLAY_POINT_PX,
     REDUCE_LABEL,
+    RING_FILL_ALPHA,
     SCALE_BAR_BACKGROUND_ALPHA,
     STILL_MAX_SIDE_PX,
     Box,
     ImageView,
+    Overlay,
 )
 from smc.ui.marks import MARK_RADIUS_PX
+from smc.ui.well_choice import BAND_ALPHA
 
 pytestmark = pytest.mark.filterwarnings(
     "error::DeprecationWarning", "error::PendingDeprecationWarning"
@@ -65,6 +69,21 @@ def _shown(view: ImageView, **kwargs: Any) -> ImageView:
     arguments.update(kwargs)
     view.show(_frame(300, 400), **arguments)
     return view
+
+
+def test_a_view_pads_its_ranges_as_bokeh_does_unless_told_to_leave_them_tight() -> None:
+    # The padding is set on the model before the page is built: BokehJS restores the value
+    # it found at construction at every reset of the figure (``DataRange1d.reset``), so a
+    # padding changed later would be undone by the first reframe.
+    default = ImageView()
+    assert default.figure.x_range.range_padding == pytest.approx(0.1)
+    assert default.figure.y_range.range_padding == pytest.approx(0.1)
+
+    tight = ImageView(range_padding=0.0)
+    # Both, or the picture is drawn stretched: ``match_aspect`` fits the bounds to the frame
+    # and then pads each range on its own (measured: a round well 564 x 620 px).
+    assert tight.figure.x_range.range_padding == 0.0
+    assert tight.figure.y_range.range_padding == 0.0
 
 
 def test_the_box_is_the_one_of_the_frames_module() -> None:
@@ -706,3 +725,256 @@ def test_a_spot_that_is_not_finite_is_not_drawn_and_a_new_picture_drops_the_spot
     _shown(view, spots=[Spot(2.0, 4.0, GOLD, "B4_2")])
     view.clear("nothing")
     assert view.spots_source.data["text"] == []
+
+
+# --- overlays (m5 §34.3, #947) -----------------------------------------------------------
+
+SQUARE = ((0.0, 0.0), (40.0, 0.0), (40.0, 30.0), (0.0, 30.0), (0.0, 0.0))
+INNER = ((10.0, 10.0), (30.0, 10.0), (30.0, 20.0), (10.0, 20.0), (10.0, 10.0))
+
+
+def _layers() -> list[Overlay]:
+    """One overlay of each kind, with the names the tool gives them."""
+    return [
+        Overlay("Band", "ring", "#ff9800", (SQUARE, INNER)),
+        Overlay("Cells", "points", "#00e5ff", (((10.0, 20.0),), ((3.0, 4.0),))),
+        Overlay(
+            "Fields",
+            "outlines",
+            "#76ff03",
+            (((1.0, 1.0), (5.0, 1.0), (5.0, 5.0), (1.0, 5.0)),),
+            texts=("12",),
+        ),
+        Overlay("Route", "path", "#ffd54f", (((1.0, 1.0), (3.0, 3.0), (9.0, 2.0)),)),
+    ]
+
+
+def _renderers_visible(view: ImageView) -> dict[str, list[bool]]:
+    return {
+        kind: [bool(model.visible) for model in models]
+        for kind, models in view.overlay_renderers.items()
+    }
+
+
+def test_overlays_are_drawn_scaled_by_the_pixel_size() -> None:
+    view = _shown(ImageView(), pixel_size_um=7.9, overlays=_layers())
+
+    # A point at (col 10, row 20) of the picture is at (79, 158) um: the boxes' rule.
+    points = view.overlay_sources["points"].data
+    assert points["x"] == pytest.approx([79.0, 23.7])
+    assert points["y"] == pytest.approx([158.0, 31.6])
+    # A ring is one polygon with one hole, each ring closed and scaled.
+    ring = view.overlay_sources["ring"].data
+    assert ring["xs"][0][0][0] == pytest.approx([x * 7.9 for x, _ in SQUARE])
+    assert ring["ys"][0][0][1] == pytest.approx([y * 7.9 for _, y in INNER])
+    assert len(ring["xs"][0][0]) == 2
+    # An outline is closed by the view when it was given open, its text at its centre.
+    outlines = view.overlay_sources["outlines"].data
+    assert outlines["xs"][0] == pytest.approx([x * 7.9 for x in (1, 5, 5, 1, 1)])
+    texts = view.overlay_sources["outline_texts"].data
+    assert texts["text"] == ["12"]
+    assert (texts["x"][0], texts["y"][0]) == pytest.approx((3.0 * 7.9, 3.0 * 7.9))
+    path = view.overlay_sources["path"].data
+    assert path["x"] == pytest.approx([7.9, 23.7, 71.1])
+    assert path["y"] == pytest.approx([7.9, 23.7, 15.8])
+
+
+def test_overlays_are_in_pixels_when_the_pixel_size_is_unknown() -> None:
+    view = _shown(ImageView(), pixel_size_um=0.0, overlays=_layers())
+
+    assert view.overlay_sources["points"].data["x"] == [10.0, 3.0]
+
+
+def test_the_layers_are_drawn_in_their_colours_the_ring_tinted_and_the_points_small() -> (
+    None
+):
+    view = _shown(ImageView(), overlays=_layers())
+
+    ring = view.overlay_renderers["ring"][0].glyph
+    assert (ring.fill_color, ring.line_color) == ("#ff9800", "#ff9800")
+    assert ring.fill_alpha == RING_FILL_ALPHA == 0.3
+    points = view.overlay_renderers["points"][0].glyph
+    assert (points.fill_color, points.size) == ("#00e5ff", OVERLAY_POINT_PX)
+    outlines, texts = view.overlay_renderers["outlines"]
+    assert outlines.glyph.line_color == "#76ff03"
+    assert isinstance(texts, LabelSet)
+    assert texts.text_color == "#76ff03"
+    assert view.overlay_renderers["path"][0].glyph.line_color == "#ffd54f"
+    # The tool's band is tinted as the view tints a ring (the pure module may not import this one).
+    assert BAND_ALPHA == RING_FILL_ALPHA
+
+
+def test_an_outlines_texts_take_their_own_colour_when_the_overlay_names_one() -> None:
+    # The order numbers are the route's yellow over the fields' green outlines (m5 §34.2 D7).
+    layers = _layers()
+    fields = layers[2]
+    layers[2] = Overlay(
+        fields.name,
+        fields.kind,
+        fields.colour,
+        fields.rings,
+        texts=fields.texts,
+        text_colour="#ffd54f",
+    )
+    view = _shown(ImageView(), overlays=layers)
+
+    outlines, texts = view.overlay_renderers["outlines"]
+    assert outlines.glyph.line_color == "#76ff03"
+    assert texts.text_color == "#ffd54f"
+    # A later overlay with none goes back to the outline's colour, not the last one's.
+    _shown(view, overlays=_layers())
+    assert texts.text_color == "#76ff03"
+
+
+def test_overlay_names_are_those_of_the_last_show_and_none_after_a_clear() -> None:
+    view = ImageView()
+    assert view.overlay_names == frozenset()
+
+    _shown(view, overlays=_layers())
+    assert view.overlay_names == {"Band", "Cells", "Fields", "Route"}
+
+    _shown(view, overlays=_layers()[:2])
+    assert view.overlay_names == {"Band", "Cells"}
+    _shown(view)
+    assert view.overlay_names == frozenset()
+    _shown(view, overlays=_layers())
+    view.clear("nothing")
+    assert view.overlay_names == frozenset()
+
+
+def test_the_overlays_stack_ring_points_outlines_path_over_the_picture_under_the_boxes() -> (
+    None
+):
+    view = ImageView()
+    order = [r for r in view.figure.renderers]
+    image = next(i for i, r in enumerate(order) if type(r.glyph).__name__ == "Image")
+    ring = order.index(view.overlay_renderers["ring"][0])
+    points = order.index(view.overlay_renderers["points"][0])
+    outlines = order.index(view.overlay_renderers["outlines"][0])
+    path = order.index(view.overlay_renderers["path"][0])
+    quad = next(i for i, r in enumerate(order) if type(r.glyph).__name__ == "Quad")
+    assert image < ring < points < outlines < path < quad
+
+
+def test_a_show_with_no_overlay_empties_the_last_ones() -> None:
+    view = _shown(ImageView(), overlays=_layers())
+    assert view.overlay_sources["points"].data["x"]
+
+    # A frame, or another well, drawn after a choice carries no layer of it (m5 §34.3).
+    _shown(view)
+    for name, source in view.overlay_sources.items():
+        assert all(len(column) == 0 for column in source.data.values()), name
+    assert _renderers_visible(view) == {
+        "ring": [False],
+        "points": [False],
+        "outlines": [False, False],
+        "path": [False],
+    }
+    # And a clear does too.
+    _shown(view, overlays=_layers())
+    view.clear("nothing")
+    assert view.overlay_sources["ring"].data["xs"] == []
+    assert view.overlay_sources["points"].data["x"] == []
+
+
+def test_set_overlays_visible_hides_the_others() -> None:
+    view = _shown(ImageView(), overlays=_layers())
+    # Until told, every overlay given is visible.
+    assert all(all(models) for models in _renderers_visible(view).values())
+
+    view.set_overlays_visible({"Cells", "Route"})
+
+    assert _renderers_visible(view) == {
+        "ring": [False],
+        "points": [True],
+        "outlines": [False, False],
+        "path": [True],
+    }
+    # The data are not touched: only what is seen.
+    assert view.overlay_sources["ring"].data["xs"]
+    # The next picture of the same choice keeps what the operator unticked.
+    _shown(view, overlays=_layers(), title="again")
+    assert _renderers_visible(view)["ring"] == [False]
+    assert _renderers_visible(view)["points"] == [True]
+    # A name no overlay carries is ignored; an empty set hides all.
+    view.set_overlays_visible({"Nothing of that name"})
+    assert not any(any(models) for models in _renderers_visible(view).values())
+    view.set_overlays_visible({"Band", "Cells", "Fields", "Route"})
+    assert all(all(models) for models in _renderers_visible(view).values())
+
+
+def test_two_overlays_of_one_kind_and_a_ring_of_one_ring_are_refused() -> None:
+    view = _shown(ImageView(), overlays=_layers(), title="before")
+    before = {k: dict(s.data) for k, s in view.overlay_sources.items()}
+    layers = _layers()
+    refused = {
+        "two of one kind": [
+            *layers,
+            Overlay("More", "points", "#fff", (((1.0, 1.0),),)),
+        ],
+        "a ring of one ring": [Overlay("Band", "ring", "#f00", (SQUARE,))],
+        "a ring of three": [Overlay("Band", "ring", "#f00", (SQUARE, INNER, INNER))],
+        "texts not one a shape": [
+            Overlay("Fields", "outlines", "#0f0", (SQUARE, INNER), texts=("1",))
+        ],
+        "texts on a path": [
+            Overlay("Route", "path", "#0f0", (((1.0, 1.0), (2.0, 2.0)),), texts=("x",))
+        ],
+        "a path of two rings": [Overlay("Route", "path", "#0f0", (INNER, INNER))],
+        "a point layer with a ring of two points": [
+            Overlay("Cells", "points", "#0f0", (((1.0, 1.0), (2.0, 2.0)),))
+        ],
+    }
+    for why, overlays in refused.items():
+        with pytest.raises(ValueError, match="overlay"):
+            _shown(view, overlays=overlays, title=why)
+    # Nothing was drawn by any of them: not the layers, not the title.
+    assert {k: dict(s.data) for k, s in view.overlay_sources.items()} == before
+    assert view.figure.title.text == "before"
+
+
+def test_a_point_that_is_not_a_number_is_left_out_of_its_layer_and_a_shape_with_one_is_not_drawn() -> (
+    None
+):
+    nan = math.nan
+    view = _shown(
+        ImageView(),
+        overlays=[
+            Overlay("Cells", "points", "#0ff", (((nan, 1.0),), ((2.0, 4.0),))),
+            Overlay(
+                "Fields",
+                "outlines",
+                "#0f0",
+                (
+                    ((1.0, 1.0), (nan, 2.0), (3.0, 3.0)),
+                    ((1.0, 1.0), (5.0, 1.0), (5.0, 5.0)),
+                ),
+                texts=("1", "2"),
+            ),
+            Overlay("Route", "path", "#ff0", (((1.0, 1.0), (nan, nan), (3.0, 3.0)),)),
+            Overlay("Band", "ring", "#f90", (((nan, 0.0), (1.0, 1.0)), INNER)),
+        ],
+    )
+
+    assert view.overlay_sources["points"].data["x"] == [1.0]
+    assert len(view.overlay_sources["outlines"].data["xs"]) == 1
+    assert view.overlay_sources["outline_texts"].data["text"] == ["2"]
+    assert view.overlay_sources["path"].data["x"] == [0.5, 1.5]
+    assert view.overlay_sources["ring"].data["xs"] == []
+
+
+def test_a_ring_with_an_empty_inner_ring_has_no_hole() -> None:
+    # A band that leaves nothing of the well: the whole well is band, with no hole.
+    view = _shown(ImageView(), overlays=[Overlay("Band", "ring", "#f90", (SQUARE, ()))])
+
+    (polygon,) = view.overlay_sources["ring"].data["xs"][0]
+    assert len(polygon) == 1
+
+
+def test_an_outline_text_is_cut_at_box_text_chars() -> None:
+    view = _shown(
+        ImageView(),
+        overlays=[Overlay("Fields", "outlines", "#0f0", (SQUARE,), texts=("x" * 200,))],
+    )
+
+    assert view.overlay_sources["outline_texts"].data["text"] == ["x" * BOX_TEXT_CHARS]

@@ -15,12 +15,19 @@ from dataclasses import dataclass
 from pathlib import PurePath, PureWindowsPath
 from typing import Final, Literal
 
-from smc.recipes.shape import MARKS_ASK, Recipe, next_position, pending_ask
+from smc.recipes.shape import (
+    CHOICE_ASK,
+    MARKS_ASK,
+    Recipe,
+    next_position,
+    pending_ask,
+)
 from smc.run.document import RecipeEvent, RecipeTimeline
 from smc.ui.guide import RUN_THE_RECIPE, TRY_AGAIN
 
 __all__ = [
     "BENCH_LINK",
+    "CHOICE_NOT_USABLE",
     "CONNECT_FIRST",
     "ENDING_LIVE",
     "LABEL_BEGIN",
@@ -30,6 +37,7 @@ __all__ = [
     "LABEL_MARKED",
     "LABEL_NEW_PLATE",
     "LABEL_PLATE_ON",
+    "LABEL_SAVE_LIST",
     "LABEL_TRY_AGAIN",
     "LIVE_ACTIVITY",
     "NO_MARK_YET",
@@ -43,7 +51,7 @@ __all__ = [
     "tool_state",
 ]
 
-ToolScreen = Literal["plate", "focus", "marks", "going", "ended", "done"]
+ToolScreen = Literal["plate", "focus", "marks", "choice", "going", "ended", "done"]
 
 LABEL_CONNECT: Final = "Connect the stand"
 #: A held stand and a document that holds no stamp: the press posts the plate's question and
@@ -55,6 +63,14 @@ LABEL_FOCUSED: Final = "In focus: go on"
 #: (timelapse D27).
 LABEL_MARKED: Final = "Marked: go on"
 NO_MARK_YET: Final = "Mark at least one object on a well's mosaic"
+#: The ``choice`` screen's button (m5 §34 D1): the press answers the question of the fields and
+#: the recipe writes the list from the latest ``route`` record, the choice the screen shows.
+LABEL_SAVE_LIST: Final = "Save the list for NIS-Elements"
+#: Why Save waits when the latest ``route`` record is not usable (a choice that was stopped or
+#: failed, §34 D5): also the counts line's words under the picture. ASCII (FM-20).
+CHOICE_NOT_USABLE: Final = (
+    "The fields could not be chosen: {why}. Choose again, with this band or another."
+)
 LABEL_TRY_AGAIN: Final = TRY_AGAIN
 #: The tool's own *End Live*, under the image (the bench's says ``END_LIVE_LABEL``): a line that
 #: tells the operator to press it names it as the tool draws it.
@@ -104,6 +120,7 @@ def tool_state(
     recipe_pressed: bool = True,
     recipe_named: bool = True,
     marked: bool = False,
+    route_problem: str | None = None,
 ) -> ToolState:
     """The screen the recipe's position draws and its button, from facts read once (D4, D5).
 
@@ -114,7 +131,9 @@ def tool_state(
     that did not start yet is seen only between a click and the worker's first stamp, and
     ``going`` holds then. The tool never offers a step that is not next: its one button is the
     recipe's own *Run*, whatever the screen. The question whose key is ``MARKS_ASK`` is the
-    ``marks`` screen and not ``focus`` (timelapse D27): its button waits for a first mark.
+    ``marks`` screen and not ``focus`` (timelapse D27): its button waits for a first mark. The
+    one whose key is ``CHOICE_ASK`` is the ``choice`` screen (m5 §34 D2): its button saves the
+    list and waits while the latest ``route`` record is not usable.
 
     A closed stand takes the button's label whatever the screen: the recipe's own ``Connect``
     opens it at the first press, and after a restart of the process (the service's, a PC's) the
@@ -138,6 +157,9 @@ def tool_state(
         marked: Whether the run document holds a mark (``StandSession.marks``): on the
             ``marks`` screen the button waits with ``NO_MARK_YET`` until it does
             (timelapse D27).
+        route_problem: Why the latest ``route`` record cannot be read now (the document's
+            ``unusable("route")``), ``None`` when it can: on the ``choice`` screen the button
+            waits with ``CHOICE_NOT_USABLE`` until a choice ends ``done`` (m5 §34 D5).
     """
     position = next_position(recipe, timeline)
     step = None if position is None else recipe.steps[position.step].key
@@ -158,10 +180,13 @@ def tool_state(
     )
     if screen == "focus" and ask is not None and ask.key == MARKS_ASK:
         screen = "marks"
+    elif screen == "focus" and ask is not None and ask.key == CHOICE_ASK:
+        screen = "choice"
     labels: dict[ToolScreen, str] = {
         "plate": LABEL_PLATE_ON,
         "focus": LABEL_FOCUSED,
         "marks": LABEL_MARKED,
+        "choice": LABEL_SAVE_LIST,
         "ended": LABEL_TRY_AGAIN,
     }
     blocked = ""
@@ -171,6 +196,8 @@ def tool_state(
         blocked = f"{running} is running"
     elif screen == "marks" and not marked:
         blocked = NO_MARK_YET
+    elif screen == "choice" and route_problem is not None:
+        blocked = CHOICE_NOT_USABLE.format(why=route_problem)
     label: str | None = labels[screen] if connected else LABEL_CONNECT
     if connected and screen == "plate" and ask is None and _no_stamp(timeline):
         label = LABEL_BEGIN

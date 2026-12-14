@@ -44,6 +44,14 @@ The image has two views once the recipe's map scan builds the wells' mosaics (m5
 the fields it lacks outlined in red, which the view shows by itself once when the map's scan
 ends and where a click on a field opens that frame whole. The view is per tab (FM-151) and
 forgets its choices with the run document.
+
+The ``choice`` screen (m5 §34, #947) is the recipe's last question: the survey chose the 40x
+fields on each well and the operator checks them before the list is written. It is a narrow
+left column of its own (the band left out along the wall, *Choose again*, the counts, the shift
+the list adds, the button that saves) and the whole right for the well's mosaic with the choice
+drawn over it, large. The two left columns are told apart by their visibility and never by a
+width changed on a live column (§30.8.1). The ``done`` screen keeps its left column and shows the
+same picture read only, with the band the list was saved with.
 """
 
 from __future__ import annotations
@@ -53,19 +61,24 @@ import functools
 import html
 import logging
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, Literal
 
+import numpy as np
 import panel as pn
 import useq
 from pydantic import ValidationError
 
+from smc.data import Scan, load_scan
+from smc.data.draw import UNPLACED_GREY, canvas_of
 from smc.plugins.geometry import Matrix2
-from smc.plugins.slots import NisExportResult
+from smc.plugins.nis_export.plugin import offset_for
+from smc.plugins.slots import NisExportResult, ObjectiveShiftResult, RouteResult
 from smc.recipes import timeline_summary
-from smc.recipes.plate_to_nis import done_notes
-from smc.run import Mark, RunDocument, StageStatus
+from smc.recipes.plate_to_nis import WALL_MARGIN_UM, done_notes
+from smc.run import Mark, RunDocument, StageRecord, StageStatus
 from smc.run.document import RecipeEvent, RecipeTimeline
 from smc.ui.controller import PageStatus, PlatePage, PlateView, RecipeLine
 from smc.ui.frames import Frame, Spot
@@ -79,7 +92,12 @@ from smc.ui.guide import (
     well_label,
     well_under,
 )
-from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX, ImageView
+from smc.ui.image_view import (
+    LIVE_MAX_SIDE_PX,
+    STILL_MAX_SIDE_PX,
+    ImageView,
+    Overlay,
+)
 from smc.ui.marks import MARK_RADIUS_PX, mark_near
 from smc.ui.plate_drawing import MapField, MapFlips
 from smc.ui.plate_folder import (
@@ -104,6 +122,7 @@ from smc.ui.plate_page import (
 from smc.ui.session import _file_path
 from smc.ui.tool import (
     BENCH_LINK,
+    CHOICE_NOT_USABLE,
     CONNECT_FIRST,
     ENDING_LIVE,
     LABEL_BEGIN,
@@ -111,6 +130,7 @@ from smc.ui.tool import (
     LABEL_END_LIVE,
     LABEL_NEW_PLATE,
     LABEL_PLATE_ON,
+    LABEL_SAVE_LIST,
     LIVE_ACTIVITY,
     OPEN_THE_BENCH,
     STAND_STEP,
@@ -119,7 +139,22 @@ from smc.ui.tool import (
     short_folder,
     tool_state,
 )
+from smc.ui.well_choice import (
+    BAND_COLOUR,
+    BAND_STEP_UM,
+    CELL_COLOUR,
+    CHOICE_LAYERS,
+    FIELD_COLOUR,
+    MAX_BAND_UM,
+    ROUTE_COLOUR,
+    WellChoice,
+    band_of,
+    band_rings,
+    choice_counts,
+    well_choice,
+)
 from smc.ui.well_mosaic import (
+    MOSAIC_MAX_PX,
     WellMosaics,
     WellPicture,
     drawn_grey,
@@ -131,7 +166,14 @@ from smc.ui.well_mosaic import (
 )
 
 __all__ = [
+    "BAND_INPUT_NAME",
+    "BAND_LABEL",
     "BENCH_URL",
+    "CHOICE_LAYERS_NAME",
+    "CHOICE_LEFT_PX",
+    "CHOICE_WELL_NAME",
+    "CHOOSE_AGAIN_LABEL",
+    "CHOOSE_AGAIN_NAME",
     "DRIVE_LABEL",
     "DRIVE_ON",
     "MARKS_HINT",
@@ -207,6 +249,10 @@ PLATE_NOT_NAMED = "Choose the plate in the list first: nothing has named it yet.
 #: A press or a lock drawn for a question that is no longer the one that waits (FM-169).
 QUESTION_CHANGED = (
     "The question changed while this page was open: read the screen again."
+)
+#: A *Save* drawn for a choice that another tab replaced: nothing is written (m5 §34 D1).
+CHOICE_CHANGED = (
+    "The choice of the fields changed while this page was open: read the screen again."
 )
 NO_FRAME_YET = "Press Live to see the cells"
 #: The image's title on the going screen until the stand takes a frame (D15).
@@ -295,6 +341,74 @@ MARKS_LIST = "{well}: {names}"
 MARKS_NONE = "{well}: no mark yet"
 GOING_TO_MARK = "Going to {name}"
 MARK_SPOT_COLOUR = "#00c8ff"
+
+#: The choice screen (m5 §34, #947). The left column is ``CHOICE_LEFT_PX`` wide, a column of its
+#: own shown in place of the screens' (§34.2 D9): the right half takes the rest of the window.
+CHOICE_LEFT_PX = 360
+#: The widgets' class names, by which ``/ui-check`` finds them.
+BAND_INPUT_NAME = "smc-tool-band"
+CHOOSE_AGAIN_NAME = "smc-tool-choose-again"
+CHOICE_WELL_NAME = "smc-tool-choice-well"
+CHOICE_LAYERS_NAME = "smc-tool-choice-layers"
+#: The texts, ASCII (FM-20), ``um`` for micrometres as the folder's lines write them.
+BAND_LABEL = "Band left out along the wall (um)"
+CHOOSE_AGAIN_LABEL = "Choose again"
+#: The band in use, read from the latest ``route`` record (D3): the stand's own value says where it
+#: was measured, any other says it was changed.
+BAND_IN_USE_MEASURED = (
+    "In use: {band:g} um, measured on the Ti2-E's 10x frames of 2026-11-24 "
+    "(docs/algorithms/low-mag-survey.md)"
+)
+BAND_IN_USE_CHANGED = "In use: {band:g} um, changed from the stand's {stand:g} um"
+#: Why *Choose again* waits when nothing runs: the typed band is the one in use.
+BAND_SAME = "Type another band first: this one is in use."
+BAND_NOT_TYPED = "Type the band first, a number of um."
+#: A choice being made (D5): the selector reports nothing until it returns, so the line says the
+#: time so far and the last choice's, and not a bar it cannot fill.
+CHOOSING = (
+    "Choosing the fields again with a band of {band:g} um: {elapsed} so far; the last "
+    "choice took {last}. STOP ends it once the selector has read the wells."
+)
+CHOOSING_FIRST = (
+    "Choosing the fields again with a band of {band:g} um: {elapsed} so far. STOP ends "
+    "it once the selector has read the wells."
+)
+#: The counts over every well (D6) and one well's option of the select: a plural is said as
+#: one (``1 field``), and a well with no stop says so.
+CHOICE_COUNTS = "At {band:g} um: {fields} holding {objects} in {wells}"
+WELL_OPTION = "{well}: {fields}, {objects}"
+WELL_NO_FIELD = "{well}: no field"
+#: The picture's title (D5, D7): the choice drawn, the same while a new one is made, or the band
+#: alone when the last choice did not end done.
+CHOICE_TITLE = "{well}: the choice at {band:g} um"
+CHOICE_TITLE_AGAIN = "{well}: the choice at {band:g} um, being made again at {new:g} um"
+CHOICE_TITLE_FIRST = "{well}: the fields are being chosen at {new:g} um"
+CHOICE_TITLE_NONE = "{well}: no field is chosen at {band:g} um"
+NO_MOSAIC = (
+    "{well}: no mosaic of this well was kept; the fields are drawn on its outline"
+)
+#: A scan the document cannot load draws no picture: the title says why, in the loader's words.
+CHOICE_NOT_DRAWN = "{well}: the choice cannot be drawn: {why}"
+LAYERS_LEGEND = (
+    "orange: the band left out; cyan: the objects found; green: the {scan} fields; "
+    "yellow: the route and its order"
+)
+#: Which shift the list adds (D8), from ``nis_export``'s own rule: everything on the screen is
+#: drawn in the map objective's frame.
+SHIFT_ADDED = (
+    "Drawn on the {map} frames, over the cells each field holds; the list adds the shift "
+    "measured on this plate, ({dx:+.1f}, {dy:+.1f}) um, so that {scan} images them there."
+)
+SHIFT_NOT_ADDED = (
+    "Drawn on the {map} frames; the list adds no shift: {line}. In NIS-Elements the cells "
+    "may lie off the centre of their fields."
+)
+ZOOM_HINT = "Wheel: zoom in to the mosaic's own pixels ({um:.1f} um each); Enlarge: the whole window"
+#: The done screen's line (D10): the band the list was saved with, and when it is not the stand's.
+BAND_SAVED = "The list was saved with a band of {band:g} um{changed}"
+BAND_SAVED_CHANGED = ", changed from the stand's {stand:g} um"
+#: The picture of the screens that have no map's name for the objective (a profile that names none).
+NO_OBJECTIVE_NAME = "the scan objective"
 
 #: A line wraps at the window's width, with an unbroken path folded too (the bench's rule).
 _WRAP_STYLES = {"white-space": "pre-wrap", "overflow-wrap": "anywhere"}
@@ -450,6 +564,79 @@ def _list_path(doc: RunDocument, folder: Path) -> str:
     return _file_path(result.file, folder)
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class _RouteRecord:
+    """What a refresh read of the document's latest ``route`` record: how it stands, the band it was made with, and its result when it is usable (m5 §34 D3, D12).
+
+    ``result`` is the validated ``RouteResult`` of a record that ended ``done`` and is usable
+    for this stand, and ``None`` for any other (a choice stopped, failed or running, a record
+    stale or made on another profile, a result this smc does not read): the layers are drawn
+    from a result only (FM-125). ``key`` is what tells the layers' drawing that the record is
+    another one (D12): a re-run starts and ends, and each is a new key.
+    """
+
+    status: StageStatus
+    started_utc: datetime
+    finished_utc: datetime | None
+    band_um: float
+    result: RouteResult | None
+
+    @property
+    def key(self) -> tuple[StageStatus, datetime, datetime | None]:
+        return (self.status, self.started_utc, self.finished_utc)
+
+    @classmethod
+    def of(cls, record: StageRecord, result: RouteResult | None) -> _RouteRecord:
+        return cls(
+            status=record.status,
+            started_utc=record.started_utc,
+            finished_utc=record.finished_utc,
+            band_um=band_of(record.params),
+            result=result,
+        )
+
+
+def _count(n: int, noun: str) -> str:
+    """``n`` and its noun, in the singular for one: ``1 field``, ``40 fields``."""
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+def _mmss(seconds: float) -> str:
+    """A time as ``m:ss``: the minutes a choice takes at the Ti2-E are the unit it is told in (D5)."""
+    whole = max(0, int(seconds))
+    return f"{whole // 60}:{whole % 60:02d}"
+
+
+def _well_option(well: str, fields: int, objects: int) -> str:
+    """One well's entry of the choice's select (D6): its fields and the objects they hold, or that it has none."""
+    if fields == 0:
+        return WELL_NO_FIELD.format(well=well)
+    return WELL_OPTION.format(
+        well=well, fields=_count(fields, "field"), objects=_count(objects, "object")
+    )
+
+
+def _overlays_of(choice: WellChoice) -> list[Overlay]:
+    """A well's layers as the image view takes them, bottom to top: the band, the objects, the fields with their order and the route (m5 §34.2 D7).
+
+    The order numbers are drawn in the route's colour over the fields' outlines, as the
+    legend says; the layers' names are the toggles' (``CHOICE_LAYERS``).
+    """
+    return [
+        Overlay("Band", "ring", BAND_COLOUR, (choice.band_outer, choice.band_inner)),
+        Overlay("Cells", "points", CELL_COLOUR, tuple((p,) for p in choice.cells)),
+        Overlay(
+            "Fields",
+            "outlines",
+            FIELD_COLOUR,
+            choice.fields,
+            texts=tuple(str(n) for n in choice.orders),
+            text_colour=ROUTE_COLOUR,
+        ),
+        Overlay("Route", "path", ROUTE_COLOUR, (choice.route,)),
+    ]
+
+
 class ToolView:
     """One browser session's view of the operator's tool over the server's one page (D2).
 
@@ -547,6 +734,42 @@ class ToolView:
         #: The mark a drive was started to, until a tick finds the drive over and says its
         #: end (``_follow_drive``).
         self._driving: str | None = None
+        #: The choice screen's state (m5 §34), all of one document and forgotten with it
+        #: (``_forget_the_document``). ``_route`` is the latest ``route`` record as the last
+        #: refresh read it, ``_route_good`` the last one that was usable (a re-run replaces the
+        #: record with a running one and then with its own end, and the picture keeps the last
+        #: choice's layers meanwhile, D5), ``_route_problem`` why the latest is not usable and
+        #: ``_choice_s`` how long the last choice took. ``_cells_stamp`` is when the ``cells``
+        #: record ended, the other half of the key the scan is read again for (D12).
+        self._route: _RouteRecord | None = None
+        self._route_good: _RouteRecord | None = None
+        self._route_problem: str | None = None
+        self._choice_s: float | None = None
+        self._cells_stamp: datetime | None = None
+        #: The scan the layers are drawn from, read once per key, or why it could not be.
+        self._choice_scan: Scan | None = None
+        self._choice_scan_key: tuple[Any, ...] | None = None
+        self._choice_scan_error = ""
+        #: The well drawn and whether the operator chose it (until then the first with a stop),
+        #: what the select holds, what the last drawing was of (``_choice_drawn``) and the layers'
+        #: names the picture carries (``_choice_names``), the band the input was last filled with,
+        #: and the last failure of the drawing, said once.
+        self._choice_well: str | None = None
+        self._choice_well_chosen = False
+        self._choice_options: tuple[tuple[str, str], ...] = ()
+        self._choice_drawn: tuple[Any, ...] | None = None
+        self._choice_names: frozenset[str] = frozenset()
+        self._band_drawn: float | None = None
+        self._choice_error = ""
+        self._syncing_choice_well = False
+        #: Set while the tool writes the band's input itself (a tick that finds a new band in
+        #: use): the input's handler is the tick's own next line, and run by the write it would
+        #: take the line of the last press away (``_guarded``).
+        self._writing_the_band = False
+        #: The ``route`` record the choice screen was drawn from, as its key: a press of *Save*
+        #: finds the record again on the server and is refused when another tab made a new
+        #: choice meanwhile (the list is written from the latest record, FM-169).
+        self._choice_route_key: tuple[Any, ...] | None = None
 
         self.strip = TextPane("", styles=_WRAP_STYLES, stylesheets=[_WRAP_SHEET])
         self.strip.sizing_mode = "stretch_width"
@@ -672,10 +895,14 @@ class ToolView:
             whole_plate=False,
         )
         self.whole_plate_button = pn.widgets.Button(label=WHOLE_PLATE_LABEL)
+        # No padding round the picture: the well's choice fills the screen's free height (m5 §34
+        # D9, measured: 564 px of an inner height of 620 with Bokeh's default). Every picture of
+        # the tool is drawn as large as its box allows, since the figure is one (``ImageView``).
         self.image_view = ImageView(
             height_px=FRAME_MIN_PX,
             enlargeable=True,
             fit_window_below_px=FRAME_BELOW_PX,
+            range_padding=0.0,
         )
         self.image_view.clear(NO_FRAME_YET)
         # The strip is under the enlarged image, so the enlarged bar has a STOP of its own
@@ -754,6 +981,76 @@ class ToolView:
             sizing_mode="stretch_width",
             height=48,
         )
+        #: What the done screen says of the choice it saved (D10), above the notes.
+        self.band_saved_line = _prose()
+        self.band_saved_line.visible = False
+        # The choice screen (m5 §34): a column of its own, with its own question, button and note
+        # (a Panel object is in one place only, FM-174: the screens' are in the hidden column),
+        # the band's input and *Choose again*, and the lines that say what the picture shows.
+        self.choice_lead = _prose(styles={"font-size": "1.15em"})
+        self.choice_button = pn.widgets.Button(
+            label=LABEL_SAVE_LIST,
+            color="primary",
+            sizing_mode="stretch_width",
+            height=48,
+        )
+        self.choice_note = _prose()
+        self.choice_note.visible = False
+        self.band_input = pn.widgets.FloatInput(
+            label=BAND_LABEL,
+            value=WALL_MARGIN_UM,
+            start=0.0,
+            end=MAX_BAND_UM,
+            step=BAND_STEP_UM,
+            sizing_mode="stretch_width",
+            css_classes=[BAND_INPUT_NAME],
+        )
+        self.choose_again_button = pn.widgets.Button(
+            label=CHOOSE_AGAIN_LABEL,
+            disabled=True,
+            sizing_mode="stretch_width",
+            css_classes=[CHOOSE_AGAIN_NAME],
+        )
+        self.band_line = _prose()
+        self.choice_line = _prose()
+        self.shift_line = _prose()
+        self.choice_column = pn.Column(
+            self.choice_lead,
+            self.choice_button,
+            self.choice_note,
+            self.band_input,
+            self.choose_again_button,
+            self.band_line,
+            self.choice_line,
+            self.shift_line,
+            width=CHOICE_LEFT_PX,
+            visible=False,
+        )
+        # The well's select and the layers' toggles are in the image's bar, shown with the choice
+        # picture, on the choice screen and, read only, on the done one (D6, D7, D10); the legend
+        # and the zoom's hint are under the figure.
+        self.choice_well = pn.widgets.Select(
+            label="",
+            options={},
+            visible=False,
+            width=210,
+            align="start",
+            css_classes=[CHOICE_WELL_NAME],
+        )
+        self.choice_layers = pn.widgets.CheckButtonGroup(
+            options=list(CHOICE_LAYERS),
+            value=list(CHOICE_LAYERS),
+            visible=False,
+            align="start",
+            css_classes=[CHOICE_LAYERS_NAME],
+        )
+        self.legend_line = _prose()
+        self.legend_line.visible = False
+        self.zoom_hint = _prose()
+        self.zoom_hint.visible = False
+        self.choice_below = pn.Column(
+            self.legend_line, self.zoom_hint, sizing_mode="stretch_width"
+        )
 
         for step in JOG_STEPS_UM:
             self.z_buttons[step].on_click(
@@ -794,6 +1091,26 @@ class ToolView:
         self.plate_select.param.watch(
             self._guarded(lambda event: self.on_choose_plate(event.new)), "value"
         )
+        self.choice_button.on_click(self._guarded(lambda event: self.on_button()))
+        self.choose_again_button.on_click(
+            self._guarded(lambda event: self.on_choose_again())
+        )
+        # *Choose again* follows the typed number as it is committed, not at the next tick: a
+        # press that comes before the tick would find the button drawn disabled (the press is
+        # read on the server anyway, FM-169).
+        self.band_input.param.watch(
+            self._guarded(
+                lambda event: self._draw_choose_again(),
+                muted=lambda: self._writing_the_band,
+            ),
+            "value",
+        )
+        self.choice_well.param.watch(
+            self._guarded(lambda event: self.on_choice_well(event.new)), "value"
+        )
+        self.choice_layers.param.watch(
+            self._guarded(lambda event: self.on_choice_layers(event.new)), "value"
+        )
 
         self.plate_screen = pn.Column(
             pn.Row(self.folder_input, self.folder_button, sizing_mode="stretch_width"),
@@ -821,6 +1138,7 @@ class ToolView:
         )
         self.done_screen = pn.Column(
             self.done_line,
+            self.band_saved_line,
             self.done_notes,
             self.written_line,
             self.list_row,
@@ -867,13 +1185,16 @@ class ToolView:
                     self.right_view,
                     self.mosaic_well,
                     self.mosaic_back,
+                    self.choice_well,
+                    self.choice_layers,
                     self.image_stop_button,
                 ],
-                below=[self.controls],
+                below=[self.controls, self.choice_below],
             ),
             sizing_mode="stretch_width",
             visible=False,
         )
+        # The choice's column is a sibling of the screens' own, and one of the two is shown (D9).
         self.layout = pn.Column(
             pn.Row(
                 self.strip,
@@ -883,13 +1204,20 @@ class ToolView:
                 sizing_mode="stretch_width",
             ),
             self.message,
-            pn.Row(self.left, self.right, sizing_mode="stretch_width"),
+            pn.Row(
+                self.left,
+                self.choice_column,
+                self.right,
+                sizing_mode="stretch_width",
+            ),
             sizing_mode="stretch_width",
         )
 
     # --- handlers -----------------------------------------------------------------------
 
-    def _guarded(self, fn: Callable[..., object]) -> Callable[..., None]:
+    def _guarded(
+        self, fn: Callable[..., object], *, muted: Callable[[], bool] | None = None
+    ) -> Callable[..., None]:
         """``fn`` as Panel and Bokeh should call it: under the document lock, and never raising (FM-98, FM-171).
 
         A refusal of the page (``RuntimeError``: another activity goes, the page is closed;
@@ -897,10 +1225,16 @@ class ToolView:
         a defect: logged with its traceback, and the line keeps its type and a cut of its words
         only, so that no exception outlives the handler (FM-98). ``Exception`` only, so that
         Ctrl-C passes.
+
+        ``muted`` says when the handler is not to run at all: a widget the tool writes itself
+        calls its own handler, and that call would take away, as a press that worked, the line
+        a refusal left on the page.
         """
 
         @functools.wraps(fn)
         def run(*args: Any, **kwargs: Any) -> None:
+            if muted is not None and muted():
+                return
             self._warned = False
             try:
                 with pn.io.unlocked():
@@ -944,12 +1278,20 @@ class ToolView:
         """The status, the run document's timeline and the state they make, read now: what a press acts on (FM-169)."""
         status = self.page.status()
         doc, _unreadable = self.page.session.document()
-        return status, doc.recipe, self._state_of(status, doc.recipe)
+        _result, problem = self._route_of(doc)
+        return status, doc.recipe, self._state_of(status, doc.recipe, problem)
 
     def _state_of(
-        self, status: PageStatus, timeline: RecipeTimeline | None
+        self,
+        status: PageStatus,
+        timeline: RecipeTimeline | None,
+        route_problem: str | None,
     ) -> ToolState:
-        """The state the status and the timeline make, with the two facts only the view holds: whether this process ran the recipe and whether the profile names it (D30, D32)."""
+        """The state the status, the timeline and the route's usability make, with the two facts only the view holds: whether this process ran the recipe and whether the profile names it (D30, D32).
+
+        ``route_problem`` is why the latest ``route`` record cannot be listed, ``None`` when it
+        can: the choice screen's button waits on it (m5 §34 D2).
+        """
         return tool_state(
             self.page.recipe(),
             timeline,
@@ -959,7 +1301,26 @@ class ToolView:
             recipe_pressed=status.recipe is not None,
             recipe_named=self._recipe_named,
             marked=bool(self.page.marks()),
+            route_problem=route_problem,
         )
+
+    def _route_of(self, doc: RunDocument) -> tuple[RouteResult | None, str | None]:
+        """The latest ``route`` record's result and why it cannot be used, from ``doc``: one of the two is ``None`` (m5 §34 D2).
+
+        The words are the run document's own for a record that is missing, did not end ``done``
+        (a choice stopped or failed), is stale or was made on another profile, and the first
+        problem of a result this smc does not read (FM-125): what the recipe's own check of the
+        step ``choice`` refuses on (``unusable("route")``), so the button and the recipe agree.
+        """
+        session = self.page.session
+        reason = session.unusable(doc, "route")
+        if reason is not None:
+            return None, reason
+        problems: list[str] = []
+        result = session.slot(doc, "route", RouteResult, problems)
+        if result is None:
+            return None, problems[0] if problems else "the route record has no result"
+        return result, None
 
     def on_button(self) -> None:
         """The one button: the recipe's own *Run*, after the things a press may need first.
@@ -993,6 +1354,17 @@ class ToolView:
             return
         if self._drawn is not None and self._drawn != (state.step, state.ask):
             self._warn(QUESTION_CHANGED)
+            self.refresh()
+            self.tick()
+            return
+        if (
+            state.screen == "choice"
+            and self._drawn is not None
+            and self._route_key_now() != self._choice_route_key
+        ):
+            # Another tab chose again since this one drew: the list is written from the latest
+            # ``route`` record, and the operator would save a choice he did not see (m5 §34 D1).
+            self._warn(CHOICE_CHANGED)
             self.refresh()
             self.tick()
             return
@@ -1539,6 +1911,9 @@ class ToolView:
             and wells
             and ended == "done"
             and self._mosaic_switched != mosaics.run_id
+            # The choice's picture is the image's, drawn by ``_draw_choice``: the well's own
+            # would draw over its layers.
+            and state.screen not in ("choice", "done")
         ):
             self._mosaic_switched = mosaics.run_id
             self._mosaic_well = (
@@ -1641,6 +2016,469 @@ class ToolView:
         view = self._view
         return () if view is None else view.marks
 
+    # --- the choice screen (m5 §34) ----------------------------------------------------
+
+    def _route_key_now(self) -> tuple[Any, ...] | None:
+        """The key of the latest ``route`` record as the document holds it now, read on the server: what a press of *Save* compares with the choice the screen was drawn from (FM-169)."""
+        doc, _unreadable = self.page.session.document()
+        record = doc.provider("route")
+        if record is None:
+            return None
+        return (record.status, record.started_utc, record.finished_utc)
+
+    def on_choose_again(self) -> None:
+        """*Choose again*: ``route`` again with the band typed, at the choice's question only (m5 §34 D4).
+
+        The state is read again here, on the server (FM-169): the button the browser draws
+        enabled belongs to the screen it was drawn for, and a tab that fell behind may press it
+        after the list was saved. The page's session decides the rest and says what it
+        refuses (a band that is not a number of 0 to ``MAX_BAND_UM``, an activity that goes);
+        a refusal that started nothing is said on the warning line too, where the operator
+        looks, not on the strip alone.
+
+        A band that is the one in use, with a usable choice, starts nothing and says so
+        (``BAND_SAME``): the button is open for it, so that a typed number and the press that
+        commits it are one gesture (``_draw_choose_again``).
+
+        Raises:
+            ValueError: The input holds no number.
+        """
+        _status, _timeline, state = self._read()
+        if state.screen != "choice":
+            self.refresh()
+            self.tick()
+            return
+        typed = self.band_input.value
+        if typed is None:
+            raise ValueError(BAND_NOT_TYPED)
+        if typed == self._band_in_use() and self._route_problem is None:
+            self._warn(BAND_SAME)
+            return
+        ended = self.page.activities_ended
+        self.page.choose_again(float(typed))
+        status = self.page.status()
+        if (
+            status.running is None
+            and self.page.activities_ended == ended
+            and status.outcome
+        ):
+            # Nothing started: the session's refusal is the strip's outcome (``say``).
+            self._warn(status.outcome)
+        self.tick()
+
+    def on_choice_well(self, value: str | None) -> None:
+        """The well select of the choice's picture: that well, and it holds until the document changes (m5 §34 D6, FM-151).
+
+        Read again on the server (FM-169): a tab whose select is hidden does nothing. It is
+        the same on the done screen, where the choice is read only but each well can be looked at.
+        """
+        if self._syncing_choice_well or not value:
+            return
+        _status, _timeline, state = self._read()
+        if state.screen not in ("choice", "done") or value not in {
+            well for _label, well in self._choice_options
+        }:
+            return
+        self._choice_well = value
+        self._choice_well_chosen = True
+        self._choice_drawn = None
+        self.tick()
+
+    def on_choice_layers(self, value: list[str]) -> None:
+        """A layer ticked or unticked: shown or hidden, the picture stays (m5 §34 D7); per tab, so nothing of the page is read."""
+        if self._shown in ("choice", "done"):
+            self.image_view.set_overlays_visible(set(value))
+
+    def _band_in_use(self) -> float:
+        """The band of the choice the screen stands on, read from the latest ``route`` record at the last refresh (D3).
+
+        A choice being made again keeps the last choice's band (its layers are on the picture);
+        a latest record that did not end done says its own, and the stand's when there is none.
+        """
+        latest, good = self._route, self._route_good
+        if latest is None:
+            return WALL_MARGIN_UM
+        if latest.status is StageStatus.running and good is not None:
+            return good.band_um
+        return latest.band_um
+
+    def _draw_choose_again(self) -> None:
+        """*Choose again*: waiting while an activity goes and while no number is typed, with the words a press would be refused with (FM-169: it still calls).
+
+        It is **not** disabled for the band in use: a number being typed reaches the server
+        only when the input loses its focus, which is the mouse-down on this button, and a
+        button drawn disabled at that moment swallows the click (measured by ``/ui-check``'s
+        ``tool-choice-band``: the first press committed the number and started nothing). A press
+        with the band in use is answered on the warning line instead (``on_choose_again``).
+        """
+        status = self._status
+        typed = self.band_input.value
+        if status is not None and status.running is not None:
+            why = f"{status.running} is running"
+        elif typed is None:
+            why = BAND_NOT_TYPED
+        else:
+            why = ""
+        self.choose_again_button.disabled = bool(why)
+        self.choose_again_button.description = why or None
+
+    def _choice_picture_shown(self, screen: ToolScreen, status: PageStatus) -> bool:
+        """Whether the right half holds the choice's picture: always on the choice screen, and on the done one when a usable choice was listed (D10, and not in a dry run, which lists none)."""
+        if screen == "choice":
+            return True
+        return screen == "done" and not status.dry_run and self._route_good is not None
+
+    def _choice_scan_of(self) -> Scan | None:
+        """The scan the layers are drawn from, read with ``load_scan`` once per ``(cells record's end, route record's end)`` and not at a tick that finds both the same (D12, FM-145).
+
+        A document that does not load leaves its words (the run folder scrubbed, FM-50) for the
+        picture's title, and the picture is not drawn. A file of the run folder is data (FM-125):
+        any failure is a line and a log, never an exception of the tick.
+        """
+        good = self._route_good
+        key = (
+            self.page.run_doc,
+            self._cells_stamp,
+            None if good is None else good.finished_utc,
+        )
+        if key == self._choice_scan_key:
+            return self._choice_scan
+        self._choice_scan_key = key
+        self._choice_scan = None
+        self._choice_scan_error = ""
+        try:
+            self._choice_scan = load_scan(self.page.run_doc)
+        except Exception as exc:
+            words = words_of(exc, self.page.run_doc.parent)
+            log.warning("the scan of the choice could not be read (%s)", words)
+            self._choice_scan_error = words
+        return self._choice_scan
+
+    def _choice_wells(
+        self, scan: Scan | None, result: RouteResult | None
+    ) -> tuple[str, ...]:
+        """The wells of the select: the scan-plan's, in its order (D6); the route's own when the scan cannot be read."""
+        if scan is not None:
+            return tuple(scan.wells)
+        if result is None:
+            return ()
+        return tuple(dict.fromkeys(stop.well for stop in result.positions))
+
+    def _choose_the_choice_well(
+        self, wells: tuple[str, ...], counts: Mapping[str, tuple[int, int]]
+    ) -> None:
+        """The well drawn: the operator's while it is in the plan, else the first well with a stop (D6)."""
+        if not wells:
+            self._choice_well = None
+            return
+        if self._choice_well_chosen and self._choice_well in wells:
+            return
+        self._choice_well_chosen = False
+        self._choice_well = next(
+            (well for well in wells if counts.get(well, (0, 0))[0] > 0), wells[0]
+        )
+
+    def _sync_choice_well(
+        self,
+        wells: tuple[str, ...],
+        counts: Mapping[str, tuple[int, int]],
+        *,
+        listed: bool,
+    ) -> None:
+        """The select's options (each well says its fields and objects once a choice exists) and its value, written only when they changed and without choosing (FM-145)."""
+        options = tuple(
+            (_well_option(well, *counts[well]) if listed else well, well)
+            for well in wells
+        )
+        self._syncing_choice_well = True
+        try:
+            if options != self._choice_options:
+                self._choice_options = options
+                self.choice_well.options = dict(options)
+            if (
+                self._choice_well is not None
+                and self.choice_well.value != self._choice_well
+            ):
+                self.choice_well.value = self._choice_well
+        finally:
+            self._syncing_choice_well = False
+
+    def _choice_line(
+        self,
+        status: PageStatus,
+        counts: Mapping[str, tuple[int, int]],
+    ) -> str:
+        """The line under the band: the choice being made and for how long, why the last one cannot be listed, or what the choice holds (D5, D6)."""
+        latest, good = self._route, self._route_good
+        if status.running == "route":
+            running = (
+                latest
+                if latest is not None and latest.status is StageStatus.running
+                else None
+            )
+            typed = self.band_input.value
+            band = (
+                running.band_um
+                if running is not None
+                else float(typed if typed is not None else WALL_MARGIN_UM)
+            )
+            elapsed = _mmss(0.0 if status.clock is None else status.clock.elapsed_s)
+            if self._choice_s is None:
+                return CHOOSING_FIRST.format(band=band, elapsed=elapsed)
+            return CHOOSING.format(
+                band=band, elapsed=elapsed, last=_mmss(self._choice_s)
+            )
+        if self._route_problem is not None:
+            return CHOICE_NOT_USABLE.format(why=self._route_problem)
+        if good is None or good.result is None:
+            return ""
+        fields = sum(n for n, _ in counts.values())
+        objects = sum(n for _, n in counts.values())
+        in_wells = sum(1 for n, _ in counts.values() if n > 0)
+        return CHOICE_COUNTS.format(
+            band=good.band_um,
+            fields=_count(fields, "field"),
+            objects=_count(objects, "object"),
+            wells=_count(in_wells, "well"),
+        )
+
+    def _draw_choice_safely(
+        self, status: PageStatus, state: ToolState, *, picture: bool
+    ) -> None:
+        """``_draw_choice`` for a tick: a failure is a line and a log, said once, and costs the tick nothing else (FM-98, FM-62)."""
+        try:
+            self._draw_choice(status, state, picture=picture)
+        except Exception as exc:
+            text = f"the choice view failed: {type(exc).__name__}"
+            if text != self._choice_error:
+                self._choice_error = text
+                log.exception("the choice screen of the operator's tool failed")
+                _say(self.message, f"{text} (see the server's log)")
+        else:
+            self._choice_error = ""
+
+    def _draw_choice(
+        self, status: PageStatus, state: ToolState, *, picture: bool
+    ) -> None:
+        """What the choice screen and the done screen's right half say, from the records the last refresh read (m5 §34 D3 to D10).
+
+        The left column's lines are the choice screen's alone. The select, the layers' toggles and
+        the picture are on both, the done screen's read only (the band's input and *Choose
+        again* are in the hidden column). A refresh is not made here (FM-145): the record
+        was read with the document, the scan once per key, and the picture is drawn again only
+        when the record, the well, the flips or the mosaic changed.
+        """
+        screen = state.screen
+        if screen not in ("choice", "done"):
+            return
+        latest, good = self._route, self._route_good
+        self._choice_route_key = None if latest is None else latest.key
+        result = None if good is None else good.result
+        scan = self._choice_scan_of() if picture else None
+        wells = self._choice_wells(scan, result)
+        counts = choice_counts(result, wells) if result is not None else {}
+        self._choose_the_choice_well(wells, counts)
+        self._sync_choice_well(wells, counts, listed=result is not None)
+        self.choice_well.visible = picture and bool(wells)
+        self.choice_layers.visible = picture
+        if screen == "choice":
+            self._draw_band(status, counts)
+        if picture:
+            self._draw_choice_picture(scan, latest, good)
+        else:
+            self._choice_drawn = None
+            for line in (self.legend_line, self.zoom_hint, self.shift_line):
+                _say(line, "")
+        _say(
+            self.band_saved_line,
+            self._band_saved(good) if picture and screen == "done" else "",
+        )
+
+    def _draw_band(
+        self, status: PageStatus, counts: Mapping[str, tuple[int, int]]
+    ) -> None:
+        """The band's input and its lines on the choice screen: filled with the value in use when it changes and never over what is being typed (D3, FM-145)."""
+        in_use = self._band_in_use()
+        if self._band_drawn != in_use:
+            self._band_drawn = in_use
+            self._writing_the_band = True
+            try:
+                self.band_input.value = min(in_use, MAX_BAND_UM)
+            finally:
+                self._writing_the_band = False
+        _say(
+            self.band_line,
+            BAND_IN_USE_MEASURED.format(band=in_use)
+            if in_use == WALL_MARGIN_UM
+            else BAND_IN_USE_CHANGED.format(band=in_use, stand=WALL_MARGIN_UM),
+        )
+        self.band_input.disabled = status.running is not None
+        self._draw_choose_again()
+        _say(self.choice_line, self._choice_line(status, counts))
+
+    def _band_saved(self, good: _RouteRecord | None) -> str:
+        """The done screen's line (D10): the band the list was saved with, and that it is not the stand's when it is not."""
+        if good is None:
+            return ""
+        changed = (
+            ""
+            if good.band_um == WALL_MARGIN_UM
+            else BAND_SAVED_CHANGED.format(stand=WALL_MARGIN_UM)
+        )
+        return BAND_SAVED.format(band=good.band_um, changed=changed)
+
+    def _draw_choice_picture(
+        self,
+        scan: Scan | None,
+        latest: _RouteRecord | None,
+        good: _RouteRecord | None,
+    ) -> None:
+        """The well's mosaic with the choice over it, drawn again only when what it is made of changed (D7, D12, FM-145).
+
+        What it is made of: the latest ``route`` record's ``(status, started, finished)``, the
+        well, the flips, the scan read and the mosaic's count of fields. The layers of a
+        choice being made again are the last choice's (``good``), and a choice that ended
+        stopped or failed is the picture and the band alone. A picture that does not carry the
+        layers it was drawn with (another writer cleared the view) is drawn again.
+        """
+        well = self._choice_well
+        flips = self._flips()
+        mosaics = self.page.mosaics()
+        counted = None if mosaics is None or well is None else mosaics.count(well)
+        key = (
+            None if latest is None else latest.key,
+            well,
+            (flips.x, flips.y),
+            self._choice_scan_key,
+            None if mosaics is None or counted is None else (mosaics.run_id, *counted),
+        )
+        if (
+            key == self._choice_drawn
+            and self.image_view.overlay_names == self._choice_names
+        ):
+            return
+        self._choice_drawn = key
+        self._choice_names = frozenset()
+        geometry = None if scan is None or well is None else scan.geometry.get(well)
+        if scan is None or well is None or geometry is None:
+            why = self._choice_scan_error or "the well is not in the scan's plan"
+            self.image_view.clear(
+                CHOICE_NOT_DRAWN.format(well=well or "the well", why=why)
+            )
+            for line in (self.legend_line, self.zoom_hint, self.shift_line):
+                _say(line, "")
+            return
+        result = None if good is None else good.result
+        shown = None if mosaics is None else mosaics.picture(well)
+        canvas = (
+            shown.canvas if shown is not None else canvas_of(geometry, MOSAIC_MAX_PX)
+        )
+        if shown is not None:
+            grey = drawn_grey(shown, flips)
+            boxes = missing_boxes(shown, flips)
+        else:
+            grey = np.full(
+                (canvas.height_px, canvas.width_px), UNPLACED_GREY, dtype=np.uint8
+            )
+            boxes = ()
+        running = (
+            latest
+            if latest is not None and latest.status is StageStatus.running
+            else None
+        )
+        overlays: list[Overlay]
+        if good is not None and result is not None:
+            drawn = well_choice(
+                canvas,
+                flips,
+                geometry,
+                result,
+                scan.cells or (),
+                well=well,
+                band_um=good.band_um,
+            )
+            overlays = _overlays_of(drawn)
+            title = CHOICE_TITLE.format(well=well, band=good.band_um)
+            if running is not None:
+                title = CHOICE_TITLE_AGAIN.format(
+                    well=well, band=good.band_um, new=running.band_um
+                )
+        else:
+            band = WALL_MARGIN_UM if latest is None else latest.band_um
+            outer, inner = band_rings(canvas, flips, geometry, band_um=band)
+            overlays = [Overlay("Band", "ring", BAND_COLOUR, (outer, inner))]
+            title = (
+                CHOICE_TITLE_FIRST.format(well=well, new=running.band_um)
+                if running is not None
+                else CHOICE_TITLE_NONE.format(well=well, band=band)
+            )
+        notes = [NO_MOSAIC.format(well=well) if shown is None else title]
+        if shown is not None:
+            absent = shown.planned - shown.placed
+            if absent > 0:
+                notes.append(
+                    (
+                        MOSAIC_MISSING_OUTLINED if shown.missing else MOSAIC_MISSING
+                    ).format(count=absent)
+                )
+        self.image_view.show(
+            grey,
+            bit_depth=8,
+            pixel_size_um=canvas.um_per_px,
+            boxes=boxes,
+            title="; ".join(notes),
+            max_side_px=STILL_MAX_SIDE_PX,
+            # The picture is the 8 bits the builder stretched, its dark grey the pixels no frame
+            # reached: a second stretch by the view would turn that grey white (D39).
+            stretch=False,
+            overlays=overlays,
+        )
+        self.image_view.set_overlays_visible(set(self.choice_layers.value))
+        self._choice_names = frozenset(overlay.name for overlay in overlays)
+        self._mosaic_drawn = None
+        self._spots_drawn = ()
+        scan_name = (
+            result.objective if result is not None else None
+        ) or NO_OBJECTIVE_NAME
+        _say(self.legend_line, LAYERS_LEGEND.format(scan=scan_name))
+        _say(self.zoom_hint, ZOOM_HINT.format(um=canvas.um_per_px))
+        _say(
+            self.shift_line,
+            "" if result is None else self._shift_line(scan, result),
+        )
+
+    def _shift_line(self, scan: Scan, result: RouteResult) -> str:
+        """Which shift the list adds, from the list's own rule so that the screen and the list cannot disagree (D8)."""
+        shift = self.page.session.slot(
+            scan.document, "objective-shift", ObjectiveShiftResult, []
+        )
+        offset, line = offset_for(result, scan.result, shift)
+        found = scan.result.objective or NO_OBJECTIVE_NAME
+        imaged = result.objective or NO_OBJECTIVE_NAME
+        if offset is None:
+            return SHIFT_NOT_ADDED.format(map=found, line=line)
+        # A shift that rounds to zero is "+0.0", never "-0.0": the sign of a zero is no
+        # information (measured on the demo: "(-0.0, +0.0) um"). Adding 0.0 turns -0.0 into 0.0.
+        return SHIFT_ADDED.format(
+            map=found,
+            scan=imaged,
+            dx=round(offset[0], 1) + 0.0,
+            dy=round(offset[1], 1) + 0.0,
+        )
+
+    def _leave_the_choice(self) -> None:
+        """The right half goes back to what the other screens make of it: no layer, no choice's select or toggles, no line of the choice (leaving the choice and the done screen)."""
+        self._choice_drawn = None
+        self._choice_names = frozenset()
+        self._mosaic_drawn = None
+        self._spots_drawn = ()
+        self.choice_well.visible = False
+        self.choice_layers.visible = False
+        for line in (self.legend_line, self.zoom_hint, self.shift_line):
+            _say(line, "")
+        _say(self.band_saved_line, "")
+        self.image_view.clear(NO_FRAME_YET)
+
     # --- drawing ------------------------------------------------------------------------
 
     def _shared(self, status: PageStatus) -> tuple[Any, ...]:
@@ -1720,6 +2558,39 @@ class ToolView:
         self.mosaic_well.visible = False
         self.mosaic_back.visible = False
         self._sync_right_view()
+        # The choice is one plate's too (m5 §34 D12, FM-151): its records, the scan read for
+        # them, the well and the layers the operator chose, the band last filled in.
+        self._route = None
+        self._route_good = None
+        self._route_problem = None
+        self._choice_s = None
+        self._cells_stamp = None
+        self._choice_scan = None
+        self._choice_scan_key = None
+        self._choice_scan_error = ""
+        self._choice_well = None
+        self._choice_well_chosen = False
+        self._choice_drawn = None
+        self._choice_names = frozenset()
+        self._choice_route_key = None
+        self._band_drawn = None
+        self._choice_error = ""
+        self._syncing_choice_well = True
+        try:
+            self._choice_options = ()
+            self.choice_well.options = {}
+            self.choice_layers.value = list(CHOICE_LAYERS)
+        finally:
+            self._syncing_choice_well = False
+        self.choice_well.visible = False
+        self.choice_layers.visible = False
+        for line in (
+            self.legend_line,
+            self.zoom_hint,
+            self.shift_line,
+            self.band_saved_line,
+        ):
+            _say(line, "")
 
     def refresh(self) -> None:
         """Read the run document again: the timeline, and the view the maps are drawn from."""
@@ -1738,6 +2609,7 @@ class ToolView:
                 scan_objective=section.scan_objective,
             )
             self._list_path = _list_path(doc, self.page.plate_folder)
+            self._read_route(doc)
         else:
             # A document a sync client or a virus scanner holds reads as an empty one, whose
             # timeline is the first screen: the screen already drawn stays, the words say why,
@@ -1749,18 +2621,59 @@ class ToolView:
         if self._shown is not None:
             self._draw_map(self._shown, reset_frame=False)
 
+    def _read_route(self, doc: RunDocument) -> None:
+        """Keep what ``doc`` says of the ``route`` record, for the choice screen (m5 §34 D3, D12).
+
+        Read with the document at a refresh, never at a tick (FM-145): the latest record's
+        status, start, end and band, its result when it is usable, why it is not when it is
+        not, and when the ``cells`` record ended. A re-run replaces the record, first with a
+        running one: the last usable record is kept in memory, so that the picture keeps the
+        last choice's layers while the next is made, and how long the last choice took, which
+        the running record no longer says. A record that did not end done, or is not usable,
+        leaves no choice to keep.
+        """
+        result, problem = self._route_of(doc)
+        self._route_problem = problem
+        cells = doc.provider("cells")
+        self._cells_stamp = None if cells is None else cells.finished_utc
+        record = doc.provider("route")
+        if record is None:
+            self._route = None
+            self._route_good = None
+            return
+        read = _RouteRecord.of(record, result)
+        self._route = read
+        if result is not None:
+            self._route_good = read
+            if read.finished_utc is not None:
+                took = (read.finished_utc - read.started_utc).total_seconds()
+                self._choice_s = max(0.0, took)
+        elif record.status is not StageStatus.running:
+            self._route_good = None
+
+    def _route_run_unseen(self, status: PageStatus) -> bool:
+        """Whether a choice goes that the last refresh did not read: its running record says the band it is made with (D5)."""
+        return status.running == "route" and (
+            self._route is None or self._route.status is not StageStatus.running
+        )
+
     def tick(self) -> None:
         """The periodic callback's body: the strip, the screen, the button, the lines and the cross.
 
         It reads ``status()`` and, when a shared state changed, the document once (``refresh``);
-        never the view at each tick (FM-145). A press that waits for Live to end is carried out
-        here, once.
+        never the view at each tick (FM-145). A choice that began since the last read is the
+        one exception, read once for its running record. A press that waits for Live to end is
+        carried out here, once.
         """
         status = self.page.status()
         self._status = status
-        if self._view is None or self._shared(status) != self._seen:
+        if (
+            self._view is None
+            or self._shared(status) != self._seen
+            or self._route_run_unseen(status)
+        ):
             self.refresh()
-        state = self._state_of(status, self._timeline)
+        state = self._state_of(status, self._timeline, self._route_problem)
         self.state = state
         self.strip.object = status_line(status)
         self.resume_button.visible = status.halted
@@ -1847,11 +2760,22 @@ class ToolView:
             # A new screen is never drawn under the enlarged frame (D21): an ended screen
             # after a STOP, or one another tab moved to, is drawn in the page.
             self.image_view.enlarge_toggle.value = False
+            # The choice's picture and band are drawn again at a new screen (m5 §34), and what
+            # the picture holds is the choice's alone: the screens that follow draw their own.
+            self._choice_drawn = None
+            self._band_drawn = None
+            if previous in ("choice", "done") and screen not in ("choice", "done"):
+                self._leave_the_choice()
         halves = screen in ("focus", "going", "marks")
+        picture = self._choice_picture_shown(screen, status)
+        # The choice screen's column is shown in place of the screens' own (D9): a visibility
+        # switch, never a width changed on a live column (§30.8.1).
+        self.left.visible = screen != "choice"
+        self.choice_column.visible = screen == "choice"
         self.plate_screen.visible = screen == "plate"
         self.ended_screen.visible = screen == "ended"
         self.done_screen.visible = screen == "done"
-        self.right.visible = halves
+        self.right.visible = halves or picture
         self.controls.visible = screen in ("focus", "marks")
         self.maps.visible = halves
         self.marks_screen.visible = screen == "marks"
@@ -1915,6 +2839,11 @@ class ToolView:
         # and why the run document could not be read while it cannot.
         note = run_text(status) if screen == "going" else (status.stop_note or "")
         _say(self.note, note or self._unreadable)
+        _say(
+            self.choice_note,
+            (status.stop_note or self._unreadable) if screen == "choice" else "",
+        )
+        self._draw_choice_safely(status, state, picture=picture)
         self._drawn = (state.step, state.ask)
 
     def _asked_text(self) -> str:
@@ -1926,7 +2855,7 @@ class ToolView:
         """The line above the button: what the operator does, or what is going on."""
         if self._go_on_after_live and state.screen in ("focus", "marks"):
             text = ENDING_LIVE
-        elif state.screen in ("plate", "focus", "marks"):
+        elif state.screen in ("plate", "focus", "marks", "choice"):
             if not status.connected:
                 text = CONNECT_FIRST
             elif state.label == LABEL_BEGIN:
@@ -1952,12 +2881,12 @@ class ToolView:
         else:
             text = ""
         _say(self.lead, text)
+        # The choice screen's column has its own line and button: a Panel object is in one
+        # place only (FM-174), and the screens' column is hidden there.
+        _say(self.choice_lead, text if state.screen == "choice" else "")
 
     def _draw_button(self, status: PageStatus, state: ToolState) -> None:
-        """The one button, from the state: its label, whether it is there, and why it waits."""
-        self.button.visible = state.label is not None
-        if state.label is not None:
-            self.button.label = state.label
+        """The one button, from the state: its label, whether it is there, and why it waits; the choice screen's own button says the same (m5 §34 D2)."""
         waiting = ""
         if state.screen == "plate" and state.label == LABEL_PLATE_ON:
             if not self.page.plate_chosen:
@@ -1966,8 +2895,12 @@ class ToolView:
                 waiting = NO_WELLS_YET
         # The words a press would be refused with, as the button's own (FM-169: it still calls).
         why = state.blocked or (SCAN_HALTED if status.halted else "") or waiting
-        self.button.disabled = bool(why)
-        self.button.description = why or None
+        for button in (self.button, self.choice_button):
+            button.visible = state.label is not None
+            if state.label is not None:
+                button.label = state.label
+            button.disabled = bool(why)
+            button.description = why or None
 
     def _draw_controls(self, status: PageStatus, state: ToolState) -> None:
         """The focus screen's buttons: each as the stand lets it be pressed now, the lock at its question only."""

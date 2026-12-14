@@ -312,22 +312,43 @@ class Mosaic:
         return self._pixels.copy()
 
 
-def _outline_of(well: WellGeometry) -> list[tuple[float, float]]:
-    """The well's wall as a closed polyline in stage um: a disc as 128 segments, a square well as its turned rectangle."""
+def outline_of(
+    well: WellGeometry, *, margin_um: float = 0.0
+) -> list[tuple[float, float]]:
+    """The well's wall, shrunk by ``margin_um``, as a closed polyline in stage um; ``[]`` when the margin leaves nothing.
+
+    A disc is 128 segments, a square well its turned rectangle. The margin is the band the
+    route keeps every field corner out of (``WellGeometry.contains(margin_um=)``), so the shrunk
+    outline is the inner edge of that band and uses ``contains``' own rule: a disc of radius
+    ``width / 2 - margin``, a rectangle of half-sizes minus the margin in the plate's axes, and
+    nothing left at or beyond the half-size. With no margin it is the wall itself, which
+    ``render_png`` draws.
+
+    Raises:
+        ValueError: ``margin_um`` is negative or not finite, as ``contains`` refuses it.
+    """
+    if not (math.isfinite(margin_um) and margin_um >= 0.0):
+        raise ValueError(
+            f"margin_um must be finite and not negative, got {margin_um!r}"
+        )
     cx, cy = well.center_um
+    half_u = well.size_um[0] / 2.0 - margin_um
     if well.circular:
-        radius = well.size_um[0] / 2.0
+        if half_u <= 0.0:
+            return []
         points = [
             (
-                cx + radius * math.cos(2.0 * math.pi * k / _CIRCLE_SEGMENTS),
-                cy + radius * math.sin(2.0 * math.pi * k / _CIRCLE_SEGMENTS),
+                cx + half_u * math.cos(2.0 * math.pi * k / _CIRCLE_SEGMENTS),
+                cy + half_u * math.sin(2.0 * math.pi * k / _CIRCLE_SEGMENTS),
             )
             for k in range(_CIRCLE_SEGMENTS)
         ]
     else:
+        half_v = well.size_um[1] / 2.0 - margin_um
+        if half_u <= 0.0 or half_v <= 0.0:
+            return []
         angle = math.radians(well.rotation_deg)
         cos, sin = math.cos(angle), math.sin(angle)
-        half_u, half_v = well.size_um[0] / 2.0, well.size_um[1] / 2.0
         points = [
             (cx + cos * u - sin * v, cy + sin * u + cos * v)
             for u, v in (
@@ -376,7 +397,7 @@ def render_png(
     def at(x_um: float, y_um: float) -> tuple[float, float]:
         return canvas.px_of(x_um, y_um)
 
-    draw.line([at(x, y) for x, y in _outline_of(well)], fill=_BLUE, width=1)
+    draw.line([at(x, y) for x, y in outline_of(well)], fill=_BLUE, width=1)
     colours = {
         label: CLASS_COLOURS[k % len(CLASS_COLOURS)][1]
         for k, label in enumerate(classes)

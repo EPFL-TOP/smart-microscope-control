@@ -61,6 +61,7 @@ from smc.ui.tool import (
     LABEL_FOCUSED,
     LABEL_NEW_PLATE,
     LABEL_PLATE_ON,
+    LABEL_SAVE_LIST,
     LABEL_TRY_AGAIN,
 )
 from smc.ui.tool_page import FRAMES_VIEW, NO_WELLS_YET, WELL_VIEW, ToolView
@@ -534,10 +535,18 @@ def test_the_tool_walks_the_recipe_with_three_presses_and_a_link_to_the_nis_list
     assert view.layout.visible
 
     # 3. The operator locks the autofocus by hand (the screen's button) and goes on: the
-    # registration, the map, the shift, the objects, the fields and the list, with no other
-    # question (m5 §30.12 D50), and the screen is done.
+    # registration, the map, the shift, the objects and the fields, with no other question
+    # (m5 §30.12 D50) but the choice of the fields, which is shown (m5 §34).
     view.lock_button.clicks += 1
     assert page.join(WAIT_S), "the engage did not end"
+    assert _press(view) == ["going", "choice"]
+    assert view.state is not None
+    assert (view.state.screen, view.state.ask) == ("choice", "choice")
+    assert view.choice_button.label == LABEL_SAVE_LIST
+    assert not view.choice_button.disabled
+    assert view.choice_column.visible
+    assert not view.left.visible
+    # 4. The list is written from the choice as it stands, and the screen is done.
     assert _press(view) == ["going", "done"]
     doc = RunDocument.load(page.run_doc)
     exported: Any = doc.stages["nis-export"].result
@@ -546,7 +555,9 @@ def test_the_tool_walks_the_recipe_with_three_presses_and_a_link_to_the_nis_list
     assert doc.stages["scan"].params["autofocus"] == "required"
     assert not view.button.visible
     assert view.done_line.object.startswith("Done in ")
-    assert view.done_line.object.endswith(" min, 2 operator actions.")
+    # Each answer is one operator action in ``timeline_summary``: the plate's, the focus's and
+    # now the choice's, the press of *Save* (m5 §34).
+    assert view.done_line.object.endswith(" min, 3 operator actions.")
     # What the list does not carry, under the time (D57): the shift was measured.
     assert view.done_notes.object == NO_Z.format(scan=FORTY)
     assert 'href="/run-files/' in view.done_link.object
@@ -620,7 +631,8 @@ def test_the_going_screen_of_the_maps_scan_draws_its_frames_marks_its_fields_and
     # worker at its first fields and its last two until a tick has drawn them (#941).
     pace = ScanPace(monkeypatch)
 
-    assert _press(view, samples, pace) == ["going", "done"]
+    # The press runs to the choice of the fields: the list is the next press's (m5 §34).
+    assert _press(view, samples, pace) == ["going", "choice"]
 
     assert pace.total is not None
     assert pace.held == _held_at(pace.total)
@@ -695,11 +707,12 @@ def test_a_stop_in_the_maps_scan_is_the_ended_screen_and_try_again_continues_the
     assert view.message.object == SCAN_HALTED
     assert len(_events(page)) == stamps
 
-    # After Resume: the same button continues the scan and the recipe goes on to the list.
+    # After Resume: the same button continues the scan and the recipe goes on to the choice
+    # of the fields, where the list waits for the operator's *Save* (m5 §34).
     view.resume_button.clicks += 1
     assert not page.status().halted
     samples: list[Sample] = []
-    assert _press(view, samples)[-1] == "done"
+    assert _press(view, samples)[-1] == "choice"
     # The continued scan's marks start from the checkpoint's well (36 of the 72 fields), never
     # from 0: the page's count adds the checkpoint's fields back (m5 §30.8 D17).
     drawn = [m for m in _scan_marks(samples) if m > 0]
@@ -935,7 +948,8 @@ def test_the_maps_scan_ends_with_the_well_on_the_right_half(
         release.set()
     assert page.join(WAIT_S), "the recipe did not end"
     view.tick()
-    assert view.state.screen == "done"
+    # The recipe waits at the choice of the fields: the list is the operator's *Save* (m5 §34).
+    assert view.state.screen == "choice"
 
 
 def _the_well_on_the_right_half(
@@ -1042,7 +1056,8 @@ def test_after_a_stop_in_the_maps_scan_and_try_again_every_well_is_whole_and_rec
 
     view.resume_button.clicks += 1
     assert not page.status().halted
-    assert _press(view)[-1] == "done"
+    # The scan ends and the recipe waits at the choice of the fields (m5 §34).
+    assert _press(view)[-1] == "choice"
 
     done = RunDocument.load(page.run_doc)
     assert sorted(record.well for record in done.mosaics) == ["B2", "B3"]

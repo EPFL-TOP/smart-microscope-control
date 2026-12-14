@@ -108,6 +108,10 @@ MAX_SAMPLE_CELLS = 50_000
 _MAX_SAMPLE_POSITION_UM = 1e6
 _MAX_CELLS_PER_WELL = 500
 _MAX_CELL_RADIUS_UM = 50.0
+#: The most counts a ``[sample]`` cell may add to (or take from) the background at its centre:
+#: a camera frame is 16 bits, so a value beyond this is a unit mistake, not a sample (m5 §34 D14).
+#: ``smc.testing.sample_stand.CELL_INTENSITY`` is the default (a test pins that the two agree).
+_MAX_CELL_INTENSITY = 30_000.0
 #: The bounds of a ``[replay]`` (m1 §8): a match wider than a frame's pitch would
 #: serve one frame for a neighbour's field, a Z tolerance beyond a millimetre
 #: serves a blurred frame as sharp, and a Z origin beyond a metre is a typo.
@@ -1369,6 +1373,11 @@ class SampleSection(_Section):
     cells_per_well: int = 40
     doublet_fraction: float = 0.3
     cell_radius_um: float = 5.0
+    #: Counts a cell adds to the background at its centre, at the reference exposure;
+    #: negative draws it dark, as the 10x survey's detector reads cells (m5 §34 D14). Left
+    #: out of the table, the renderer takes ``sample_stand.CELL_INTENSITY``, which a test
+    #: may set.
+    cell_intensity: float = 3000.0
     seed: int = 0
     #: Turret label -> ``[x, y]`` µm: under that objective the camera images the
     #: sample as if the stage stood at its position minus this, so a feature is
@@ -1388,6 +1397,7 @@ class SampleSection(_Section):
         "cells_per_well",
         "doublet_fraction",
         "cell_radius_um",
+        "cell_intensity",
         "seed",
         mode="before",
     )
@@ -1498,6 +1508,16 @@ class SampleSection(_Section):
             raise ValueError(
                 f"cell_radius_um must be a finite number of µm in "
                 f"[{_MIN_CELL_RADIUS_UM:g}, {_MAX_CELL_RADIUS_UM:g}], got {value}"
+            )
+        return value
+
+    @field_validator("cell_intensity")
+    @classmethod
+    def _cell_intensity_bounded(cls, value: float) -> float:
+        if not (math.isfinite(value) and abs(value) <= _MAX_CELL_INTENSITY):
+            raise ValueError(
+                f"cell_intensity must be a finite number of counts with an absolute "
+                f"value of at most {_MAX_CELL_INTENSITY:g}, got {value}"
             )
         return value
 

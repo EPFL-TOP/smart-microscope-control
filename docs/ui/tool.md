@@ -28,19 +28,21 @@ on the tool is chosen on the bench, and an expert who opens the bench after a fa
 operator's plate and wells there, so nothing is clicked again. *Bench (experts)*, at the top
 right of the tool, opens the bench in a new tab.
 
-## The five screens
+## The six screens
 
 The screen is chosen from where the recipe stands in the run document, so a second tab, a
 reload and a restart of the service all draw the same one. The button always does the recipe's
-own next *Run*; the tool adds no step.
+own next *Run*; the tool adds no step. (Its one control that is not the button, the band of
+*The choice of the fields*, below, runs one step of the recipe again and never answers it.)
 
 | Screen | When | You see | The button |
 |---|---|---|---|
 | **Plate** | the stand is closed, or the recipe asks for the plate | first the **folder row** (*Where the plate's files go*, below), then the plate (a *Plate* select), the large map: **tap the wells to scan**, *Clear the wells* | *Connect the stand* (the stand is closed) or *Begin* (the stand is open and nothing was asked yet), then *The plate is on: go on* (waits for the plate and a well) |
 | **Focus** | the recipe asks for a focus | two halves: on the left the question, how to see single pixels, on a stand with a condenser its row (*Condenser*, a select and *Set condenser*, and under it the line of the last press), then under one *Whole plate* the whole plate and a zoom on the well being imaged, side by side; on the right the live frame, as large as the window allows, with *Enlarge*, and under it *Live*, *End Live* and *Z +10 +1 -1 -10*; at the first focus also *Lock the autofocus* | *In focus: go on* |
-| **Going** | the recipe runs | the same two halves: on the left the step it is on (`Step 9 of 15, ...`), *Whole plate*, the whole plate and the zoom, the fields already imaged turning green as the scan goes; on the right each frame the stand takes | none |
+| **Going** | the recipe runs | the same two halves: on the left the step it is on (`Step 9 of 16, ...`), *Whole plate*, the whole plate and the zoom, the fields already imaged turning green as the scan goes; on the right each frame the stand takes | none |
+| **Choice** | the recipe asks to check the fields (`choice`, after the fields are chosen) | on the left a narrow column: the question, the band left out along the wall and *Choose again*, what the choice holds and what the list adds; on the right the well, as large as the window allows, with the objects found, the fields, the route and the band drawn over it (*The choice of the fields*) | *Save the list for NIS-Elements* |
 | **Ended** | a step stopped, failed or was refused | the step's title and the words it ended with, the line `Files: <folder>` (whole), *Open the bench* | *Try again* |
-| **Done** | the recipe has no step left, or a dry run ended after the focus map | how long it took and how many actions were yours, under it one line for each thing the list does not carry (*What the done screen says*), `Written to <folder>`, the list for NIS-Elements as a **full path in a box with *Copy*** and as a link (a dry run: its one sentence, with a full stop, no path and no link) | none; under the link, *Start a new plate* (a dry run's too) |
+| **Done** | the recipe has no step left, or a dry run ended after the focus map | how long it took and how many actions were yours, under it one line for each thing the list does not carry (*What the done screen says*), `Written to <folder>`, the list for NIS-Elements as a **full path in a box with *Copy*** and as a link (a dry run: its one sentence, with a full stop, no path and no link); on the right the same picture as the choice's, read only, with the band the list was saved with | none; under the link, *Start a new plate* (a dry run's too) |
 
 A recipe that asks for **marks** (the time-lapse's, #861) has one screen more, **Marks**: the
 mosaic of a well on the right, where you click each object to follow (*The marks*, below). Its
@@ -115,6 +117,57 @@ no frame). A picture that could not be written is a sentence at the end of the s
 outcome; it never fails the step. So is **a frame the well mosaic left out** (its pictures lack
 those fields, the frames themselves are saved: the sentence gives the count and the first reason)
 and a **mosaic that stopped receiving the scan's frames** part way (the log says why).
+
+### The choice of the fields
+
+When the recipe has chosen the scan objective's fields (the plate's objects, the fields that hold
+them, their order), it stops and asks you to check them before it writes the list
+(`Check the 40x fields on each well, change the band along the wall if needed, then save the
+list`). The screen is two columns. The left one is narrow (360 px) and holds the question, the
+band and what the choice says; the right one is the well, as large as the window allows (*Enlarge*
+and the wheel zoom work on it; the line under the picture says how many µm one of the mosaic's pixels
+is), with four layers over its mosaic:
+
+| Layer | Colour | What it is |
+|---|---|---|
+| **Band** | orange | the band left out along the wall: no field may have a corner in it |
+| **Cells** | cyan | the objects the detector found on the 10x frames |
+| **Fields** | green | the scan objective's fields, each numbered with its place in the list |
+| **Route** | yellow | the order the stage visits them in |
+
+The toggles above the picture show and hide each layer for this tab only; the *well* list names
+every well of the scan with its count (`B3: 10 fields, 10 objects`, or `B3: no field`) and the
+picture shows the one you choose (the first well with a field until you do). A well with no
+mosaic kept is drawn on its outline, and the title says so.
+
+**The band.** Along the wall of a well the glue, the meniscus and the plastic's edge spoil the
+images, so the survey leaves a band out. The stand's value is **800 µm**, measured on the
+Ti2-E's 10x frames, and the line says so (`In use: 800 um, measured on ...`). Type another
+number (0 to 5000 µm, in steps of 50) in the box and press **Choose again**: the recipe runs the
+*route* step again, **alone**, with that band, over the frames and objects it already has. Nothing
+is scanned and no object is found again; the choice takes about as long as the first one did
+(the line says the time so far and the last choice's: `Choosing the fields again with a band of
+1500 um: 0:12 so far; the last choice took 1:10`) and **STOP** ends it once the selector has
+read the wells. While it runs the last choice stays on the picture. The button waits while another
+activity goes and while no number is typed. Pressed with the band in use, it starts nothing and
+says so (`Type another band first: this one is in use.`): it is not drawn disabled for that, because
+a number being typed reaches the server only when the press takes the box's focus, and a button
+drawn disabled at that moment swallows the click. The line then says `In use: 1500 um, changed from
+the stand's 800 um`: a number nobody measured, and the done screen repeats it.
+
+A band that leaves no field on any well (a wider one than the well holds), a choice stopped with
+STOP, or a failure is a line, `The fields could not be chosen: ...`, and **Save waits**: the
+picture then shows the mosaic and the band only. Choose again, with this band or another. The
+list is always written from the **latest** choice: a press of *Save* from a screen that was drawn
+for an earlier one (another tab chose again meanwhile) is refused and the screen is drawn again.
+
+**Save the list for NIS-Elements** answers the question: the recipe writes the list from the
+choice on the screen. The line under the band says what the list adds to the fields' positions:
+the shift measured on this plate between the two objectives (`({dx}, {dy}) um`), or that none
+was measured and the cells may lie off the centre of their fields in NIS-Elements. The screen
+is drawn in the map objective's frame, over the cells each field holds. Only the band changes
+here: the detector, the selector and its parameters are the recipe's, as before. A dry run takes
+no frame and never reaches this screen.
 
 ### The marks
 
@@ -272,9 +325,12 @@ by `D:\Data\plate-<date>-1`, never by a folder inside `run-A`), and the row show
    plate, and measures the plate's **shift between the map and the scan objectives** on the first
    two wells you chose: two wall edges of each, imaged at both, the turret turning once per edge
    (the plate's question named these turns). It drives back to the first well. Then it finds the
-   **objects** (the cells, dark round things at the map objective) on the focus map's own frames,
-   chooses the **scan objective's fields** among them and orders them, and writes the **list for
-   NIS-Elements**, every position moved by the shift. Nothing is scanned at the scan objective by
+   **objects** (the cells, dark round things at the map objective) on the focus map's own frames
+   and chooses the **scan objective's fields** among them and orders them. It stops there, on the
+   **Choice** screen (*The choice of the fields*): look at each well, change the band along the
+   wall with *Choose again* if a field lies where the images are spoiled, and press *Save the list
+   for NIS-Elements*. The recipe writes the **list for NIS-Elements** from the choice on the
+   screen, every position moved by the shift. Nothing is scanned at the scan objective by
    smc: that is NIS-Elements' acquisition. The tool then shows **Done**, with the list as a link.
    A shift that could not be measured (an edge not found, two wells that disagree by more than
    5 µm) does not stop the recipe: the list is written uncorrected and the done screen says so.
@@ -297,7 +353,8 @@ by `D:\Data\plate-<date>-1`, never by a folder inside `run-A`), and the row show
    steps take the stand's kept camera calibrations into the new folder and check them on the
    plate (two small probes of the stage and a return), so nothing is measured again.
 
-This is the recipe's version 7 (fifteen steps, two questions, m5 §28.12, m3 §34, m5 §30.12): on
+This is the recipe's version 8 (sixteen steps, three questions, m5 §28.12, m3 §34, m5 §30.12,
+§34): on
 a stand with nothing lower than the map objective, the registration is at the map objective and
 nothing more is turned there. A profile with `[recipe] measure_objective_shift = false` skips the
 shift: the plate's question does not name its turns, the step says `not needed`, and the list
@@ -426,10 +483,16 @@ profile and restarts the service, or works on the bench with *Open the bench*.
   `WellMosaics.mark_checkpointed` finishes the wells the scan's checkpoint lists before `finish`
   writes them. `ToolView` keeps `_right` (*frames*, *well* or *field*), the well chosen and
   what it drew last, and draws the well again only when its count of placed fields changed (FM-145).
-- `/ui-check` photographs twelve states of the tool: `tool-focus-enlarged`, `tool-going-scan` and
+- `/ui-check` photographs fourteen states of the tool: `tool-focus-enlarged`, `tool-going-scan`,
   `tool-well-mosaic` (the scan that `tool-going-scan`'s STOP interrupted, resumed and ended: the
-  well on the right half, a click on a field, *Back to the well*) on a server of the demo-sample stand without dry run (m5
-  §30.8 D22, §30.11 D49), and, on a server in dry run,
+  well on the right half, a click on a field, *Back to the well*), `tool-choice` (the recipe goes
+  on by itself to the question of the fields: the counts, the band in use, the layers, the picture's
+  drawn size against its frame's inner height, the shift's line) and `tool-choice-band` (1500 um
+  typed with no Enter and *Choose again* pressed with the mouse, as a hand does) on a server of the
+  demo-sample stand without dry run (m5 §30.8 D22, §30.11 D49, §34 D13). That server serves
+  `scripts/dev/ui_snap_dark.py`, which gives the demo's cells the dark look the survey reads
+  (`[sample] cell_intensity = -2500` and `cell_radius_um = 6` in a copy of the profile, over a
+  smoother glass) and keeps a camera calibration at both objectives. On a server in dry run,
   `tool-closed`, `tool-closed-short` (1280 x 620), `tool-wells`, `tool-folder-refused` (the
   stand's own data folder typed and used: the red line, the folder it suggests, the document in
   use unchanged), `tool-folder-used` (a new folder in the run folder typed and used: the line with
@@ -443,9 +506,31 @@ profile and restarts the service, or works on the bench with *Open the bench*.
 - The done screen's notes are `done_notes(document, map_objective=, scan_objective=)` of
   `smc.recipes.plate_to_nis` (pure, m5 §30.12 D57), read when the view reads the document and
   drawn by `ToolView._draw_done` in one `TextPane` line under the time (FM-139: a well's or an
-  objective's name is shown as the characters it holds). The walks of version 7's end are
+  objective's name is shown as the characters it holds). The walks of the recipe's 10x end (version 7, and 8 with its choice) are
   `tests/test_recipe_ten_x_end_demo.py`; the other walks run stand-ins of the detector and the
   selector under their names (`tests/recipe_stand_ins.py`).
+- The choice screen (m5 §34, #947) is `smc.ui.well_choice` (pure, no Panel: `well_choice(canvas,
+  flips, geometry, route, cells, well=, band_um=)` turns a `route` record, the cells and a well's
+  geometry into the layers in the drawn picture's pixels, each point through `drawn_point`, the
+  inverse of the click's `picture_point`; `band_rings`, `choice_counts`, `band_of`), drawn by
+  `ToolView` through `ImageView`'s overlays (rings, points, outlines with numbers, a path; shown or
+  hidden by name). The state is the **run document's**: the band in use is the latest `route`
+  record's `params["wall_margin_um"]`, so a restart or a second tab draws the same screen; the view
+  keeps only the well and the layers chosen (per tab, FM-151) and the last band it wrote into the
+  input, so that a tick never overwrites a number being typed (FM-145). *Choose again* is
+  `StandSession.choose_again(band_um)` (through `PlatePage.choose_again`): it reads the recipe's
+  state on the server, refuses off the `choice` question, and runs `route` alone with
+  `plate_to_nis.fields_pairs(facts, wall_margin_um=)`, the function the recipe's `fields` step
+  runs. `export` reads the latest `route` record, so *Save* writes the choice drawn; a press of
+  *Save* from a screen drawn for an older record is refused (`CHOICE_CHANGED`). The scan is read
+  with `smc.data.load_scan` once per `(cells record's end, route record's end)`. The tool's image
+  is `ImageView(range_padding=0.0)`: Bokeh pads each range by 5 % per side, which drew the well 91 %
+  of the frame's height (564 of 620 px); both ranges, since a padding on one stretches the picture;
+  it is set at construction, because BokehJS restores that value at every reset (FM-347). *Choose
+  again* is open for the band in use and says so when pressed, because a number being typed reaches
+  the server only when the press takes the box's focus (FM-345). Tested without a browser in
+  `tests/unit/test_well_choice.py`, `test_choose_again.py` and `test_tool_page.py`, and on the
+  demo-sample stand in `tests/test_tool_choice_demo.py`.
 - The sizes are constants of `smc.ui.tool_page` (`PLATE_MAP_PX`, `WELL_MAP_PX`, `FRAME_BELOW_PX`,
   `LEFT_ABOVE_MAPS_PX`): a unit test pins that the left column's height and the image's box fit the
   620 px window, and `/ui-check` reads the real boxes. When the header grows, change them there.
@@ -460,7 +545,9 @@ profile and restarts the service, or works on the bench with *Open the bench*.
   `tests/unit/test_tool_page.py` sets a toy recipe that asks `MARKS_ASK` as the page's
   `_recipe`, and `tests/test_tool_marks_demo.py` walks it on the demo-sample stand.
 - Not in this version: *Back* (m5 §30), a zoomable pyramid, a canvas turned by the plate's
-  angle and seam blending (m5 §30.11), a choice of the detector or the selector (m5 §30.12).
+  angle and seam blending (m5 §30.11), a choice of the detector or the selector (m5 §30.12); of
+  the choice's parameters, only the band along the wall is the screen's (m5 §34): no other
+  parameter of the selector, no field chosen or moved by a click.
 - The folder row is `smc.ui.plate_folder` (pure but for the file system calls of the check, no
   Panel: `check_plate_folder`, `check_open_folder` for the answer's re-check, `estimate_bytes`,
   every sentence a constant `FOLDER_*`), `PlatePage.choose_plate_folder(text)` (busy check first,

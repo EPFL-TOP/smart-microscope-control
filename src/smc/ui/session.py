@@ -31,6 +31,7 @@ INFO.
 from __future__ import annotations
 
 import logging
+import math
 import queue
 import re
 import threading
@@ -145,8 +146,9 @@ from smc.recipes import (
     pending_ask,
     timeline_summary,
 )
-from smc.recipes.plate_to_nis import wells_left_out
+from smc.recipes.plate_to_nis import fields_pairs, wells_left_out
 from smc.recipes.register_objective import NOTHING_KEPT as REGISTER_NOTHING_KEPT
+from smc.recipes.shape import CHOICE_ASK
 from smc.run import (
     Mark,
     MosaicField,
@@ -208,6 +210,12 @@ from smc.ui.guide import (
 )
 from smc.ui.marks import NO_FRAME_HERE, new_mark
 from smc.ui.plate_folder import FrameBasis
+from smc.ui.well_choice import (
+    BAND_NOT_VALID,
+    CHOOSE_AGAIN_TITLE,
+    MAX_BAND_UM,
+    NOT_AT_THE_CHOICE,
+)
 from smc.ui.well_mosaic import WellMosaics, field_of
 
 if TYPE_CHECKING:
@@ -5003,6 +5011,57 @@ class StandSession:
             lambda event: self._run_recipe(recipe, clicked, loaded, event),
             page,
         )
+
+    def choose_again(self, wall_margin_um: float, *, page: PageHooks = NO_PAGE) -> None:
+        """*Choose again* at the recipe's question of the fields: ``route`` again, alone, with the band the operator typed (m5 §34 D4, #947).
+
+        The state is read here, on the server, and never taken from what a tab drew (FM-169): a
+        second tab, or a click that arrived after the operator saved, finds the recipe somewhere
+        else and is refused in words, nothing started. A refusal is the strip's outcome, as
+        ``run``'s are (``say``): a band that is not a finite number of ``0`` to ``MAX_BAND_UM``
+        (a typed ``-1``, a paste of ``nan``), the recipe not waiting at ``CHOICE_ASK`` (the plate
+        is not at the fields yet, or the list was written), and the pairs the recipe's own
+        function refuses (no cells record any more). Only the busy case raises, as ``run`` does.
+
+        The pairs are ``plate_to_nis.fields_pairs`` with this band: the very function the
+        recipe's ``fields`` step runs, so that the choice made again and the step's own differ by
+        the band alone (D4). They are the recipe's alone, with neither the profile's suggestion
+        nor a preset (D52's rule): ``route`` is run as one activity named for it, over the
+        records already there. Nothing is scanned and no object is detected again, and the
+        recipe's timeline is not touched: the question stays asked, and the next press of the
+        recipe saves what the latest ``route`` record holds, which is what the screen shows.
+
+        Raises:
+            RuntimeError: An activity goes (``<name> is running``), or the page is closed.
+        """
+        self.refuse_if_busy()
+        if not (math.isfinite(wall_margin_um) and 0.0 <= wall_margin_um <= MAX_BAND_UM):
+            self.say(BAND_NOT_VALID.format(band=wall_margin_um, maximum=MAX_BAND_UM))
+            return
+        doc, unreadable = self.document()
+        if unreadable is not None:
+            self.say(f"{CHOOSE_AGAIN_TITLE}: run document: {_flat(unreadable)}")
+            return
+        timeline = doc.recipe
+        asked = pending_ask(PLATE_TO_NIS, timeline)
+        if (
+            timeline is None
+            or (timeline.recipe, timeline.version)
+            != (PLATE_TO_NIS.name, PLATE_TO_NIS.version)
+            or asked is None
+            or asked.key != CHOICE_ASK
+        ):
+            self.say(NOT_AT_THE_CHOICE)
+            return
+        facts = self._recipe_facts(page)
+        if isinstance(facts, str):
+            self.say(f"{CHOOSE_AGAIN_TITLE}: run document: {_flat(facts)}")
+            return
+        pairs = fields_pairs(facts, wall_margin_um=wall_margin_um)
+        if isinstance(pairs, str):
+            self.say(f"{CHOOSE_AGAIN_TITLE}: {pairs}")
+            return
+        self.run("route", pairs, page=page)
 
     def _run_recipe(
         self,

@@ -1,8 +1,9 @@
 """The recipe from the plate to the NIS list, end to end on the demo-sample stand (m5 §28.5, #772).
 
 What the Ti2-E's next visit times as the baseline (ADR-0012 *The time budget*), with the
-operator's two answers supplied by the test: the plate chosen and B2, B3 clicked, then a press
-of *Run the recipe* at each of the two asks. The stand is ``demo-sample`` with the demo stage's
+operator's three answers supplied by the test: the plate chosen and B2, B3 clicked, then a press
+of *Run the recipe* at each of the three asks (the plate, the focus, the fields' choice, #947).
+The stand is ``demo-sample`` with the demo stage's
 ``Velocity`` raised, as ``test_plate_page_forty_walk_demo.py``'s ``Rig`` has it; it is opened by
 the page's own Connect, the recipe's first step. The kept calibrations come first, from a
 measurement of ``camera-calibration`` at each objective into a scratch run document (a
@@ -16,9 +17,10 @@ of 2.5 µm, with a calibration kept there and the camera turned 30° (so that a 
 its own calibration would place its fields wrong), register at ``Objective-2``.
 
 Version 7 (m5 §30.12, #946) ends at the 10x: after the map and the shift, the objects are read
-on the map's own frames and the 40x fields chosen among them, with no ask. Stand-ins run under
-the collaborator's names here (``recipe_stand_ins``): these walks are about the stand's steps;
-``tests/test_recipe_ten_x_end_demo.py`` runs the algorithms themselves.
+on the map's own frames and the 40x fields chosen among them, with no ask. Version 8 (m5 §34,
+#947) stops there for the operator to check the fields on each well before the list is written.
+Stand-ins run under the collaborator's names here (``recipe_stand_ins``): these walks are about
+the stand's steps; ``tests/test_recipe_ten_x_end_demo.py`` runs the algorithms themselves.
 """
 
 from __future__ import annotations
@@ -61,6 +63,7 @@ from smc.plugins.slots import (
 )
 from smc.recipes import PLATE_TO_NIS, timeline_summary
 from smc.recipes.plate_to_nis import (
+    ASK_CHOICE,
     ASK_FOCUS_MAP,
     ASK_PLATE_ON,
     MAP_AGAIN,
@@ -98,7 +101,7 @@ def _the_stand_ins(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _asks(map_objective: str, scan_objective: str) -> dict[str, str]:
-    """What the recipe's two asks say, for a stand whose recipe turns to these two objectives."""
+    """What the recipe's three asks say, for a stand whose recipe turns to these two objectives."""
     return {
         "plate-on": ASK_PLATE_ON.format(
             turns=f"turns to {map_objective} and later to {scan_objective}, "
@@ -106,6 +109,7 @@ def _asks(map_objective: str, scan_objective: str) -> dict[str, str]:
             "shift between them"
         ),
         "focus-map": ASK_FOCUS_MAP.format(well="B2", map=map_objective),
+        "choice": ASK_CHOICE.format(scan=scan_objective),
     }
 
 
@@ -307,8 +311,14 @@ def _lock_by_hand(page: PlatePage) -> None:
     assert page.join(WAIT_S), "the engage did not end"
 
 
+def _save_the_choice(page: PlatePage, asks: dict[str, str] = ASKS) -> str:
+    """The two clicks that end the recipe: the one that reaches the question of the fields' choice, and the one that answers it by saving the list; the last outcome (#947)."""
+    assert _click(page) == f"Run the recipe: {asks['choice']}"
+    return _click(page)
+
+
 def _to_the_list(page: PlatePage, walk: Walk = SAMPLE_WALK) -> str:
-    """The three clicks: the stand, the plate and B2, B3 clicked, the focus and the lock at the 10x, then the rest; the last outcome."""
+    """The four clicks: the stand, the plate and B2, B3 clicked, the focus and the lock at the 10x, the fields' choice, then the list; the last outcome."""
     asks = walk.asks
     assert _click(page) == f"Run the recipe: {asks['plate-on']}"
     assert page.connected
@@ -319,7 +329,8 @@ def _to_the_list(page: PlatePage, walk: Walk = SAMPLE_WALK) -> str:
     outcome = _click(page)
     if walk.stops_at_the_map and walk.stop in outcome:
         raise WalkStopped(outcome)
-    return outcome
+    assert outcome == f"Run the recipe: {asks['choice']}", outcome
+    return _click(page)
 
 
 def _turns(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -373,7 +384,7 @@ def walk(request: pytest.FixtureRequest) -> Walk:
     return walk
 
 
-def test_the_recipe_runs_from_connect_to_the_nis_file_with_two_answers(
+def test_the_recipe_runs_from_connect_to_the_nis_file_with_three_answers(
     walk: Walk,
     make_page: Callable[..., PlatePage],
     capsys: pytest.CaptureFixture[str],
@@ -392,7 +403,7 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_two_answers(
     exported = NisExportResult.model_validate(doc.stages["nis-export"].result)
     file = page.run_doc.parent / exported.file
     assert outcome.startswith(DONE), outcome
-    assert outcome.endswith(f" min, 2 operator actions: {file}"), outcome
+    assert outcome.endswith(f" min, 3 operator actions: {file}"), outcome
     # The turret turned only to the 40x, after the 10x: the 10x was in place for the map,
     # the registration and the map's return.
     assert turned in ([forty], [ten, forty]), turned
@@ -410,15 +421,15 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_two_answers(
     ten_position = turret_position(labels, ten)
     assert ten_position is not None
     assert not (page.calibrations_folder / calibration_file(ten_position)).exists()
-    # The fifteen steps, each ended done once; the two answers are the operator's actions.
+    # The sixteen steps, each ended done once; the three answers are the operator's actions.
     timeline = doc.recipe
     assert timeline is not None
-    assert (timeline.recipe, timeline.version) == ("plate-to-nis", 7)
+    assert (timeline.recipe, timeline.version) == ("plate-to-nis", 8)
     summary = timeline_summary(timeline)
     assert [step.step for step in summary.steps] == [s.key for s in PLATE_TO_NIS.steps]
-    assert len(summary.steps) == 15
+    assert len(summary.steps) == 16
     assert all(step.ends == ("done",) for step in summary.steps), summary.steps
-    assert summary.operator_actions == 2
+    assert summary.operator_actions == 3
     assert summary.total_minutes is not None
     assert all(step.minutes >= step.operator_minutes >= 0 for step in summary.steps)
     # The registration's wells are smc's (m5 §28.2 D3, m3 §33): no reference was given, and
@@ -471,14 +482,14 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_two_answers(
         f"xy{place:03d}_{stop.name}" for place, stop in enumerate(stops, start=1)
     ]
     assert {stop.well for stop in stops} == {"B2", "B3"}
-    # What the hardware session reports: the fifteen steps and the two actions.
+    # What the hardware session reports: the sixteen steps and the three actions.
     script = _recipe_times()
     assert script.main([str(page.run_doc)]) == 0
     printed = capsys.readouterr().out.splitlines()
-    assert printed[0] == "recipe plate-to-nis v7"
+    assert printed[0] == "recipe plate-to-nis v8"
     rows = [line for line in printed[2:-2] if not line.startswith(" ")]
     assert [line.split()[0] for line in rows] == [s.key for s in PLATE_TO_NIS.steps]
-    assert " min, asks answered: 2 (" in printed[-2]
+    assert " min, asks answered: 3 (" in printed[-2]
     # A run with no failure has no recovery: the wall time is the steps' and what lies between them.
     assert printed[-1].startswith("wall: ")
     assert " + 0.0 recovering from a failure + " in printed[-1]
@@ -699,7 +710,7 @@ def test_a_recipe_whose_operator_did_not_lock_stops_at_the_map_and_goes_on_once_
     # Locked by hand, the next click runs the step again from its GoTo and goes on past it,
     # to the list: no ask again, no registration again.
     autofocus.lock_by_hand()
-    assert _click(page).startswith(DONE)
+    assert _save_the_choice(page).startswith(DONE)
 
     events = _events(page)
     mapped = [e for e in events if e.step == "map" and e.action is None]
@@ -727,7 +738,7 @@ def test_a_recipe_whose_operator_did_not_lock_stops_at_the_map_and_goes_on_once_
     ]
     # One run of plate-walls, started and ended.
     assert [e.kind for e in events if e.action == "plate-walls"] == ["started", "ended"]
-    assert sum(1 for e in events if e.kind == "asked") == 2
+    assert sum(1 for e in events if e.kind == "asked") == 3
     assert page.focus_map_path.is_file()
 
 
@@ -771,7 +782,7 @@ def test_a_map_scan_whose_copy_was_not_kept_is_scanned_again_by_the_next_click(
 
     # The cause gone, the next click locks again in B2 and scans again: a new attempt.
     monkeypatch.setattr(session_module, "write_atomically", real)
-    assert _click(page).startswith(DONE)
+    assert _save_the_choice(page).startswith(DONE)
 
     record = RunDocument.load(page.run_doc).stages["scan"]
     assert record.attempt != first.attempt
@@ -859,7 +870,7 @@ def test_a_map_stopped_in_its_scan_locks_again_and_continues_after_resume(
 
     # After Resume, with no lock by hand: the step locks again in B2 and continues the scan.
     page.resume()
-    assert _click(page).startswith(DONE)
+    assert _save_the_choice(page).startswith(DONE)
 
     mapped = ScanResult.model_validate(
         RunDocument.load(page.focus_map_path).stages["scan"].result
@@ -909,7 +920,7 @@ def test_the_recipe_registers_at_the_lowest_calibrated_objective_and_maps_at_the
     page = make_page(profile=lower)
     _to_the_lock_at_the_ten_from_the_lower(page)
 
-    outcome = _click(page)
+    outcome = _save_the_choice(page)
 
     assert outcome.startswith(DONE), outcome
     doc = RunDocument.load(page.run_doc)
@@ -917,11 +928,12 @@ def test_the_recipe_registers_at_the_lowest_calibrated_objective_and_maps_at_the
     assert timeline is not None
     summary = timeline_summary(timeline)
     assert all(step.ends == ("done",) for step in summary.steps), summary.steps
-    # The operator answered exactly two asks: the plate and the 10x's focus.
-    assert summary.operator_actions == 2
+    # The operator answered exactly three asks: the plate, the 10x's focus and the fields.
+    assert summary.operator_actions == 3
     assert [e.action for e in _events(page) if e.kind == "asked"] == [
         "ask plate-on",
         "ask focus-map",
+        "ask choice",
     ]
     # The turns: to the lower objective, back to the 10x, then the 40x.
     assert turned[-3:] == [LOWER, TEN, FORTY], turned
@@ -1016,7 +1028,7 @@ def test_a_stop_in_the_map_scan_after_a_registration_at_the_lower_objective_resu
     turned = _turns(monkeypatch)
 
     page.resume()
-    assert _click(page).startswith(DONE)
+    assert _save_the_choice(page).startswith(DONE)
 
     # Nothing turned before the 40x: the map's turn found the 10x in place.
     assert turned == [FORTY], turned
@@ -1069,7 +1081,7 @@ def test_a_map_restart_with_the_lower_objective_in_place_turns_back_first(
     monkeypatch.setattr(session_module, "write_atomically", real)
     turned = _turns(monkeypatch)
 
-    assert _click(page).startswith(DONE)
+    assert _save_the_choice(page).startswith(DONE)
 
     assert turned[:1] == [TEN], turned
     restart = [
@@ -1191,7 +1203,7 @@ def test_a_stop_in_the_shift_step_is_measured_again_by_the_next_click_and_the_ob
     assert not any(e.step == "objects" for e in _events(page))
 
     page.resume()
-    outcome = _click(page)
+    outcome = _save_the_choice(page)
 
     assert outcome.startswith(DONE), outcome
     doc = RunDocument.load(page.run_doc)

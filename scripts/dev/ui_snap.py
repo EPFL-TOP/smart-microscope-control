@@ -38,8 +38,9 @@ so the server and every step of the chain keep it in ``<work>/stand-data`` (``SM
 whatever the caller's environment says): the developer's own store is never written (FM-293).
 
 The operator's tool, served at ``/`` beside the bench, is walked on two servers of its own after
-the bench's (#859, #888, #927): its three scan states (``tool-focus-enlarged``, ``tool-going-scan``
-and ``tool-well-mosaic``, the well on the right half once the map's scan ended) on one that is
+the bench's (#859, #888, #927): its five scan states (``tool-focus-enlarged``, ``tool-going-scan``,
+``tool-well-mosaic``, the well on the right half once the map's scan ended, and the two of the
+choice of the fields, ``tool-choice`` and ``tool-choice-band``, m5 §34 D13) on one that is
 **not** in dry run (a dry run's scan takes no frame), and its states of the design (``tool-closed``, ``tool-closed-short``,
 ``tool-wells``, ``tool-folder-refused``, ``tool-folder-used``, ``tool-focus``, ``tool-focus-short``,
 ``tool-focus-condenser``, ``tool-dry-end``) on one in dry run, each with its run document,
@@ -51,6 +52,15 @@ condenser*; the bench's ``snap`` says whether the Drive bar draws the condenser'
 Enter** and press *Use this folder*, as an operator does, so that the text that reaches the server
 is the input's ``value_input``: a folder that holds files (the red line, the suggestion, the folder
 in use unchanged) and a new one (the line with the free space, the row showing the new folder).
+The scan server of ``demo-sample`` serves a copy of the profile with its cells dark
+(``[sample] cell_radius_um = 6.0`` and ``cell_intensity = -2500.0``) through ``ui_snap_dark.py``,
+which also draws the glass the survey reads as smooth and keeps the camera calibrations at both
+objectives: the recipe then goes on after the map by itself to the choice of the fields, which
+``tool-choice`` photographs at the stand's band and ``tool-choice-band`` again after a band of
+``TOOL_BAND_UM`` um was typed and *Choose again* pressed with the mouse (the press commits the
+number), reading for each the counts, the band in use, the well select, the figure's title and
+inner frame, whether the drawn picture fills the inner height within ``TOOL_FILL_PX`` px, and the
+shift's line.
 
 Exit codes: 0 every state reached, the server logged no error and stopped by
 Ctrl-C; 1 the job could not be done (no playwright, no browser, the server never
@@ -134,9 +144,18 @@ FAILED_STATES = ("stand-failed-620",)
 #: of its own that is **not** in dry run (a dry run's scan takes no frame and reports nothing):
 #: the focus screen with the frame enlarged and zoomed by the wheel, then the going screen in
 #: the middle of the map's scan, then the well's mosaic on the right half once the scan the first
-#: STOP interrupted has been resumed and has ended (m5 §30.11 D49, #927). ``demo-sample`` only
-#: (the plain demo has nothing to register).
-TOOL_SCAN_STATES = ("tool-focus-enlarged", "tool-going-scan", "tool-well-mosaic")
+#: STOP interrupted has been resumed and has ended (m5 §30.11 D49, #927). The recipe goes on by
+#: itself after the map (version 7), and stops at the choice of the fields (version 8): the
+#: two choice states (m5 §34 D13, #947) photograph that screen, then again after a band of
+#: ``TOOL_BAND_UM`` um was typed and *Choose again* pressed. ``demo-sample`` only (the plain demo
+#: has nothing to register), served with its cells dark (``ui_snap_dark.py``).
+TOOL_CHOICE_STATES = ("tool-choice", "tool-choice-band")
+TOOL_SCAN_STATES = (
+    "tool-focus-enlarged",
+    "tool-going-scan",
+    "tool-well-mosaic",
+    *TOOL_CHOICE_STATES,
+)
 #: The tool's five states of m5 §30.2 D11 (#859) and the focus screen at the stand's height
 #: (§30.9 D27, #911), on a third server, in dry run like the bench's, with a fresh run document of
 #: its own: the closed stand at 1280 x 800 and at 1280 x 620 (the page as it opens, so before
@@ -174,6 +193,8 @@ TOOL_CLOSED_STATES = ("tool-closed", "tool-closed-short")
 TOOL_NEEDS = {
     "tool-going-scan": "tool-focus-enlarged",
     "tool-well-mosaic": "tool-going-scan",
+    "tool-choice": "tool-well-mosaic",
+    "tool-choice-band": "tool-choice",
     "tool-folder-refused": "tool-wells",
     "tool-folder-used": "tool-wells",
     "tool-focus": "tool-wells",
@@ -327,6 +348,31 @@ TOOL_RIGHT_VIEW_CLASS = "smc-tool-right-view"
 TOOL_MOSAIC_WELL_CLASS = "smc-tool-mosaic-well"
 TOOL_MOSAIC_BACK = "Back to the well"
 TOOL_WELL_VIEW = "Well"
+#: The choice screen (m5 §34, #947), by what a test pins to ``smc.ui.tool.LABEL_SAVE_LIST`` and
+#: ``smc.ui.tool_page``'s ``BAND_INPUT_NAME``, ``CHOICE_WELL_NAME``, ``CHOOSE_AGAIN_LABEL`` and
+#: its three lines: *Save* is the screen's own button, the band's number is typed into an input
+#: found by its class, the lines are found by what each begins with (``TOOL_COUNTS_LINE``: ``At
+#: 800 um: 14 fields ...``, ``TOOL_BAND_LINE``: ``In use: ...``, ``TOOL_SHIFT_LINE``: ``Drawn on
+#: ...``).
+TOOL_SAVE_LIST = "Save the list for NIS-Elements"
+TOOL_CHOOSE_AGAIN = "Choose again"
+TOOL_BAND_CLASS = "smc-tool-band"
+TOOL_CHOICE_WELL_CLASS = "smc-tool-choice-well"
+TOOL_COUNTS_LINE = re.compile(r"^At (\d+(?:\.\d+)?) um: ")
+TOOL_BAND_LINE = re.compile(r"^In use: ")
+TOOL_SHIFT_LINE = re.compile(r"^Drawn on the ")
+#: The band ``tool-choice-band`` types: not the stand's 800 um, and one the demo's cells keep
+#: fields at (``tests/test_tool_choice_demo.py``: the same fields as at 800 um in both wells).
+TOOL_BAND_UM = 1500
+#: How long ``tool-choice-band``'s mouse rests between down and up on *Choose again*: a hand's
+#: click, in which the typed number is committed and the button enabled by the server.
+TOOL_PRESS_MS = 150
+#: The drawn picture's side is the figure's inner height within this many screen pixels (m5 §34
+#: D9: the picture fills the free height).
+TOOL_FILL_PX = 2.0
+#: ... and keeps its own proportions within this fraction (width over height against ``dw`` over
+#: ``dh``): a figure that pads one range alone draws it stretched.
+TOOL_ASPECT_TOLERANCE = 0.01
 #: The condenser row (m5 §31 D12, #745). On the tool's focus screen the select is found by its class
 #: name (``tool_page``'s ``CONDENSER_SELECT_NAME``), the button by ``guide.SET_CONDENSER`` and the
 #: line by what every outcome of the condenser's action begins with (``guide.CONDENSER_ACTIVITY`` and
@@ -751,21 +797,79 @@ def child_env(base: Mapping[str, str], stand_data: Path) -> dict[str, str]:
     return env
 
 
+#: The stand whose scan states are served with dark cells, and the script that serves it and seeds
+#: its calibrations over the glass the survey reads as smooth (m5 §34 D13, #947).
+DARK_STAND = "demo-sample"
+DARK_SCRIPT = ROOT / "scripts" / "dev" / "ui_snap_dark.py"
+#: The two keys of the profile's ``[sample]`` the dark variant sets (m5 §34 D14): cells of 6 um
+#: that the 10x sees as dark things, which ``dark-objects`` finds (``tests/
+#: test_recipe_ten_x_end_demo.py``'s ``DARK_RADIUS_UM`` and ``DARK_INTENSITY``).
+DARK_RADIUS_UM = "6.0"
+DARK_INTENSITY = "-2500.0"
+_RADIUS_LINE = re.compile(r"(?m)^cell_radius_um\s*=.*$")
+_INTENSITY_LINE = re.compile(r"(?m)^#\s*cell_intensity\s*=.*$")
+
+
+def dark_profile(profile: Path, folder: Path) -> Path:
+    """A copy of ``profile`` in ``folder`` with the demo's cells dark: ``cell_radius_um = 6.0`` and ``cell_intensity = -2500.0`` (m5 §34 D13, D14).
+
+    The repository's own file is never changed. The copy is read back through ``Profile.load``
+    and refused (``ChainFailedError``, so that the scan states are *not reached* with the
+    reason, never a quiet pass on bright cells) when a line the edit looks for is not there
+    exactly once (the profile was rewritten) or the copy does not load with the two values.
+    """
+    from smc.hardware.profile import Profile, ProfileError
+
+    text = profile.read_text(encoding="utf-8")
+    for pattern, key in (
+        (_RADIUS_LINE, "cell_radius_um"),
+        (_INTENSITY_LINE, "cell_intensity"),
+    ):
+        if len(pattern.findall(text)) != 1:
+            raise ChainFailedError(
+                f"{profile.name} has no single {key} line to set for the dark cells"
+            )
+    text = _RADIUS_LINE.sub(f"cell_radius_um = {DARK_RADIUS_UM}", text)
+    text = _INTENSITY_LINE.sub(f"cell_intensity = {DARK_INTENSITY}", text)
+    path = folder / f"{profile.stem}-dark.toml"
+    path.write_text(text, encoding="utf-8")
+    try:
+        loaded = Profile.load(path)
+    except ProfileError as exc:
+        raise ChainFailedError(
+            f"the dark copy of {profile.name} does not load: {_first_line(str(exc))}"
+        ) from exc
+    sample = loaded.sample
+    if (
+        sample is None
+        or sample.cell_radius_um != float(DARK_RADIUS_UM)
+        or sample.cell_intensity != float(DARK_INTENSITY)
+    ):
+        raise ChainFailedError(f"the dark copy of {profile.name} lost its cell values")
+    return path.resolve()
+
+
 def server_command(
-    python: str, profile: Path, run_doc: Path, port: int, *, dry_run: bool = True
+    python: str,
+    profile: Path,
+    run_doc: Path,
+    port: int,
+    *,
+    dry_run: bool = True,
+    dark: bool = False,
 ) -> list[str]:
     """``smc ui plate`` on the guarded profile, in dry run unless told otherwise.
 
     The bench's states are served in dry run, and so are the tool's five of m5 §30.2 D11
-    (#859). The tool's three scan states are not (§30.8 D22): a dry run's scan takes no frame
+    (#859). The tool's scan states are not (§30.8 D22): a dry run's scan takes no frame
     and reports nothing, so nothing of a scan in progress could be photographed. The profile
     is the guarded one in every case (``stand_profile``), so the stage that moves is the
-    simulator's.
+    simulator's. ``dark`` serves it through ``ui_snap_dark.py``, over the glass the survey
+    reads as smooth (the choice states, m5 §34 D13).
     """
+    start = [python, str(DARK_SCRIPT), "serve"] if dark else [python, "-m", "smc.cli"]
     return [
-        python,
-        "-m",
-        "smc.cli",
+        *start,
         "ui",
         "plate",
         "-p",
@@ -1231,6 +1335,19 @@ class Stand:
             failure = self._run(step).failure()
             if failure is not None:
                 raise ChainFailedError(failure)
+
+    def run_dark_seed(self, scratch: Path) -> None:
+        """Keep a camera calibration at the map objective and at the scan objective, over the glass the dark cells' survey reads (``ui_snap_dark.py seed``): version 7 of the recipe checks the scan objective's kept one (#988)."""
+        outcome = run_step(
+            [self.python, str(DARK_SCRIPT), "seed", str(self.profile), str(scratch)],
+            label="camera-calibration at the two objectives",
+            log=self.chain_log,
+            cwd=ROOT,
+            env=self.env,
+        )
+        failure = outcome.failure()
+        if failure is not None:
+            raise ChainFailedError(failure)
 
     def run_failing(self, step: Step) -> str:
         """Run ``step``, which must fail as a tool does (exit 1), and say how it failed.
@@ -2643,6 +2760,7 @@ _TOOL_IMAGE_JS = """([imageName]) => {
       out.left = rect.left; out.top = rect.top;
       out.width = rect.width; out.height = rect.height;
       out.inner_width = view.frame.bbox.width;
+      out.inner_height = view.frame.bbox.height;
     } catch (error) {}
     for (const renderer of image.renderers) {
       const source = renderer.data_source;
@@ -2718,6 +2836,63 @@ def picture_in_view(found: Mapping[str, Any]) -> str:
     return (
         f"{'yes' if holds else 'NO'} "
         f"(x {low_x:.0f} to {high_x:.0f} of {dw:.0f}, y {low_y:.0f} to {high_y:.0f} of {dh:.0f})"
+    )
+
+
+def drawn_size(found: Mapping[str, Any]) -> tuple[float, float] | None:
+    """The picture's width and height as drawn, in screen pixels, from ``_TOOL_IMAGE_JS``'s answer (m5 §34 D13).
+
+    The picture is ``dw`` by ``dh`` in the figure's units and the ranges are what the inner frame
+    shows: the screen pixels per unit are the inner width over the x range's span, and the inner
+    height over the y range's. ``None`` when a part is missing or makes no sense, never a guess.
+    """
+    inner_w, inner_h = (
+        _number(found.get("inner_width")),
+        _number(found.get("inner_height")),
+    )
+    x0, x1 = _number(found.get("x0")), _number(found.get("x1"))
+    y0, y1 = _number(found.get("y0")), _number(found.get("y1"))
+    dw, dh = _number(found.get("dw")), _number(found.get("dh"))
+    if (
+        inner_w is None
+        or inner_h is None
+        or x0 is None
+        or x1 is None
+        or y0 is None
+        or y1 is None
+        or dw is None
+        or dh is None
+    ):
+        return None
+    span_x, span_y = abs(x1 - x0), abs(y1 - y0)
+    if min(span_x, span_y, inner_w, inner_h, dw, dh) <= 0.0:
+        return None
+    return dw * inner_w / span_x, dh * inner_h / span_y
+
+
+def picture_fills_height(found: Mapping[str, Any]) -> str:
+    """``yes (drawn 612 x 612 px in an inner frame 780 x 612 px)`` when the drawn picture's height is the inner height within ``TOOL_FILL_PX`` and it keeps its proportions, ``NO (...)`` with the same numbers when not (a stretched picture says so), ``?`` when it cannot be said (m5 §34 D9, D13).
+
+    The picture is square or a rectangle at the well's own aspect: what D9 asks is that it uses
+    the free height, which the figure's frame (its inner height) is, so the height is the
+    comparison, never the width (a figure wider than the picture leaves room at its sides).
+    """
+    size = drawn_size(found)
+    inner_w = _number(found.get("inner_width"))
+    inner_h = _number(found.get("inner_height"))
+    dw, dh = _number(found.get("dw")), _number(found.get("dh"))
+    if size is None or inner_w is None or inner_h is None or dw is None or dh is None:
+        return "?"
+    width, height = size
+    # The picture keeps its own proportions: a padding on one range alone drew a round well
+    # 564 px wide and 620 px high (found by this state's second run).
+    kept = abs(width * dh - height * dw) <= TOOL_ASPECT_TOLERANCE * height * dw
+    holds = abs(height - inner_h) <= TOOL_FILL_PX
+    verdict = "yes" if holds and kept else "NO"
+    return (
+        f"{verdict} (drawn {width:.0f} x {height:.0f} px in an inner "
+        f"frame {inner_w:.0f} x {inner_h:.0f} px"
+        f"{'' if kept else ', the picture is stretched'})"
     )
 
 
@@ -2985,12 +3160,14 @@ def _well_options(page: Any) -> str:
 
 
 def _act_tool_well_mosaic(page: Any, stand: Stand) -> list[tuple[str, str]]:
-    """*Resume* and *Try again* on the ended screen the first STOP left, then a poll until *In focus: go on* is drawn and the radio reads ``Well`` (m5 §30.11 D49, #927).
+    """*Resume* and *Try again* on the ended screen the first STOP left, then a poll until the radio reads ``Well`` (m5 §30.11 D49, #927).
 
     The map's scan that ``tool-going-scan`` stopped is continued from its checkpoint and ends
-    ``done``: the page then switches its right half to the well once, and the recipe asks the
-    40x's focus. The wait is a poll of what the page draws, bounded by ``TOOL_SCAN_TIMEOUT_S``
-    (never a fixed delay, FM-162); the ended screen again is a failure said with its words.
+    ``done``: the page then switches its right half to the well once, and the recipe goes on by
+    itself (version 7 asks no focus at the scan objective: it checks that objective's kept
+    calibration, measures the shift and finds the objects, #988). The wait is a poll of what the
+    page draws, bounded by ``TOOL_SCAN_TIMEOUT_S`` (never a fixed delay, FM-162); the ended
+    screen again is a failure said with its words.
     Returns what the right half says before the photograph: the radio, the well select's options,
     the image's title, the width of the picture sent and whether the figure's ranges hold the
     whole picture (the zoom of ``tool-focus-enlarged`` is still on the figure: it must not stay).
@@ -3004,7 +3181,7 @@ def _act_tool_well_mosaic(page: Any, stand: Stand) -> list[tuple[str, str]]:
     deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
     while True:
         view = _right_view(page)
-        if _is_visible(page, TOOL_FOCUSED) and view == TOOL_WELL_VIEW:
+        if view == TOOL_WELL_VIEW:
             break
         if _is_visible(page, TOOL_TRY_AGAIN):
             raise ChainFailedError(
@@ -3014,8 +3191,7 @@ def _act_tool_well_mosaic(page: Any, stand: Stand) -> list[tuple[str, str]]:
         if time.monotonic() >= deadline:
             raise ChainFailedError(
                 f"the well did not appear on the right half within {TOOL_SCAN_TIMEOUT_S} s "
-                f"(the radio reads {view!r}, {TOOL_FOCUSED!r} is "
-                f"{'drawn' if _is_visible(page, TOOL_FOCUSED) else 'not drawn'})"
+                f"(the radio reads {view!r})"
             )
         page.wait_for_timeout(500)
     # The picture is drawn by the same tick that switched the radio, and the browser applies it
@@ -3034,57 +3210,186 @@ def _act_tool_well_mosaic(page: Any, stand: Stand) -> list[tuple[str, str]]:
 
 
 def _after_tool_well_mosaic(page: Any, stand: Stand) -> list[tuple[str, str]]:
-    """A click on the well's picture until one opens a field's frame whole, *Back to the well*, then the tool's STOP (m5 §30.11 D49).
+    """A click on the well's picture until one opens a field's frame whole, then *Back to the well* (m5 §30.11 D49).
 
     The clicks are ``TOOL_TAP_OFFSETS`` from the image's middle, a settle apart (two quick
     clicks are a double tap to Bokeh), and each answer is the image's title: a field's frame
     whole (``TOOL_FIELD_TITLE_PART``) or ``TOOL_NO_FIELD_PART``. A click that opened nothing is
-    said, and *Back to the well* is pressed only when a frame is open. The STOP is pressed in
-    any case, so that the server is stopped on a halted stand, as ``tool-going-scan`` does.
+    said, and *Back to the well* is pressed only when a frame is open. No STOP: the recipe goes
+    on to the choice of the fields, which ``tool-choice`` photographs, and the drive presses the
+    STOP once the last state of the server has been read (``_stop_the_tool``).
     """
     readings: list[tuple[str, str]] = []
-    try:
-        found = _tool_image(page)
-        left, top = _number(found.get("left")), _number(found.get("top"))
-        width, height = _number(found.get("width")), _number(found.get("height"))
-        if left is None or top is None or width is None or height is None:
-            raise ChainFailedError("the tool's image was not found through BokehJS")
-        opened = ""
-        last = ""
-        clicks = 0
-        for dx, dy in TOOL_TAP_OFFSETS:
-            page.mouse.click(left + width * (0.5 + dx), top + height * (0.5 + dy))
-            clicks += 1
-            page.wait_for_timeout(SETTLE_MS)
-            title = _tool_image(page).get("title")
-            last = title if isinstance(title, str) else "?"
-            if TOOL_FIELD_TITLE_PART in last:
-                opened = last
-                break
-        if opened:
-            readings.append((f"click {clicks} opened", opened))
-            page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
-            readings.append(
-                ("the field's frame in view", picture_in_view(_tool_image(page)))
-            )
-            _tool_button(page, TOOL_MOSAIC_BACK).click()
-            back = _wait_new_frame(page, opened, _tool_timeout_ms())
-            readings.append((f"after {TOOL_MOSAIC_BACK}", back))
-            page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
-            readings.append(
-                (
-                    f"the well in view after {TOOL_MOSAIC_BACK}",
-                    picture_in_view(_tool_image(page)),
-                )
-            )
-        else:
-            readings.append(
-                (f"no field opened by {clicks} clicks", f"the last title was {last!r}")
-            )
-    finally:
-        page.get_by_role("button", name="STOP").first.click()
+    found = _tool_image(page)
+    left, top = _number(found.get("left")), _number(found.get("top"))
+    width, height = _number(found.get("width")), _number(found.get("height"))
+    if left is None or top is None or width is None or height is None:
+        raise ChainFailedError("the tool's image was not found through BokehJS")
+    opened = ""
+    last = ""
+    clicks = 0
+    for dx, dy in TOOL_TAP_OFFSETS:
+        page.mouse.click(left + width * (0.5 + dx), top + height * (0.5 + dy))
+        clicks += 1
         page.wait_for_timeout(SETTLE_MS)
+        title = _tool_image(page).get("title")
+        last = title if isinstance(title, str) else "?"
+        if TOOL_FIELD_TITLE_PART in last:
+            opened = last
+            break
+    if opened:
+        readings.append((f"click {clicks} opened", opened))
+        page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+        readings.append(
+            ("the field's frame in view", picture_in_view(_tool_image(page)))
+        )
+        _tool_button(page, TOOL_MOSAIC_BACK).click()
+        back = _wait_new_frame(page, opened, _tool_timeout_ms())
+        readings.append((f"after {TOOL_MOSAIC_BACK}", back))
+        page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+        readings.append(
+            (
+                f"the well in view after {TOOL_MOSAIC_BACK}",
+                picture_in_view(_tool_image(page)),
+            )
+        )
+    else:
+        readings.append(
+            (f"no field opened by {clicks} clicks", f"the last title was {last!r}")
+        )
     return readings
+
+
+def _stop_the_tool(page: Any) -> None:
+    """The tool's STOP (the header's, the first of that name), so that the server is stopped on a halted stand and never in the middle of an activity (the scan server's last act)."""
+    page.get_by_role("button", name="STOP").first.click()
+    page.wait_for_timeout(SETTLE_MS)
+
+
+def _choice_readings(page: Any) -> list[tuple[str, str]]:
+    """What the choice screen says and draws now (m5 §34 D13): the counts, the band in use, the well select's options and the layers, the figure's title, its inner frame, the picture's drawn size against the inner height, the band's input and the shift's line.
+
+    The lines are found by what each begins with (``TOOL_COUNTS_LINE``, ``TOOL_BAND_LINE``,
+    ``TOOL_SHIFT_LINE``). The drawn size and the figure's inner frame come from BokehJS
+    (``_TOOL_IMAGE_JS``), after a rest for the browser to apply the picture the tick drew.
+    """
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    panes = _panes(page)
+
+    def line(pattern: re.Pattern[str]) -> str:
+        found = next((t for t in panes if pattern.search(t)), "")
+        return " | ".join(found.splitlines()) if found else "none"
+
+    found = _tool_image(page)
+    title = found.get("title")
+    band = page.locator(f".{TOOL_BAND_CLASS} input")
+    typed = band.first.input_value() if band.count() else "none"
+    try:
+        wells = page.locator(f".{TOOL_CHOICE_WELL_CLASS} option").all_inner_texts()
+    except Exception:
+        wells = []
+    names = ", ".join(text.strip() for text in wells if text.strip())
+    return [
+        ("counts", line(TOOL_COUNTS_LINE)),
+        ("band in use", line(TOOL_BAND_LINE)),
+        ("band typed", typed),
+        ("well select", names or "none"),
+        ("figure title", title if isinstance(title, str) else "?"),
+        ("figure inner", _inner_text(found)),
+        ("picture fills the inner height", picture_fills_height(found)),
+        ("shift", line(TOOL_SHIFT_LINE)),
+    ]
+
+
+def _inner_text(found: Mapping[str, Any]) -> str:
+    """``780 x 612 px``: the figure's inner frame, or ``?`` when BokehJS gave none."""
+    width, height = (
+        _number(found.get("inner_width")),
+        _number(found.get("inner_height")),
+    )
+    if width is None or height is None:
+        return "?"
+    return f"{width:.0f} x {height:.0f} px"
+
+
+def _wait_for_the_choice(page: Any, *, band: int | None) -> None:
+    """Poll until the choice screen is drawn and its counts line is at ``band`` um (any band when ``None``): *Save the list for NIS-Elements* is on the page and no choice goes (m5 §34 D13).
+
+    Bounded by ``TOOL_SCAN_TIMEOUT_S`` (the recipe's steps after the map take a minute or two at
+    the demo's own speed; never a fixed delay, FM-162). The ended screen is a failure said with
+    its words, and so is a screen that says no field was chosen: the picture then has no fields
+    to photograph.
+    """
+    deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
+    while True:
+        panes = _panes(page)
+        counts = next((m for t in panes if (m := TOOL_COUNTS_LINE.search(t))), None)
+        saveable = _is_visible(page, TOOL_SAVE_LIST) and not _is_disabled(
+            page, TOOL_SAVE_LIST
+        )
+        if (
+            saveable
+            and counts is not None
+            and (band is None or float(counts.group(1)) == band)
+        ):
+            return
+        if _is_visible(page, TOOL_TRY_AGAIN):
+            raise ChainFailedError(
+                "the tool's recipe ended on its ended screen while the page waited for the "
+                "choice of the fields: " + _ended_words(panes)
+            )
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                f"the choice of the fields did not appear within {TOOL_SCAN_TIMEOUT_S} s "
+                f"(the panes: {_ended_words(panes)})"
+            )
+        page.wait_for_timeout(500)
+
+
+def _is_disabled(page: Any, label: str) -> bool:
+    """Whether the tool's button named ``label`` is drawn disabled now (the choice's *Save* waits while a choice is made or none is usable)."""
+    return not _tool_button(page, label).first.is_enabled()
+
+
+def _act_tool_choice(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """Wait for the question of the fields to be drawn, then read it (m5 §34 D13).
+
+    The recipe goes on by itself after the map's well: the 40x's calibration is checked, the
+    shift measured, the objects found and the fields chosen (a minute or two on the demo). The
+    state is the screen as the operator first sees it, at the stand's band.
+    """
+    _wait_for_the_choice(page, band=None)
+    return _choice_readings(page)
+
+
+def _act_tool_choice_band(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """Type a band of ``TOOL_BAND_UM`` um as an operator does, press *Choose again*, wait for the choice to end and read it (m5 §34 D13).
+
+    The number is typed with no Enter, and the button is pressed with the mouse the way a hand
+    does: down, a rest (``TOOL_PRESS_MS``), up. Panel commits a typed number on Enter or on
+    blur, so it is the press itself that commits it (the input loses its focus at the
+    mouse-down): the click lands only if the button is drawn enabled at that moment. This
+    state's first run met the page drawing it disabled for the band in use, and the press
+    committed the number and started nothing (the page now answers such a press on its warning
+    line instead). A click that Playwright makes after waiting for an enabled button never
+    meets that race (FM-161), so the wait that follows says what the page held when a press
+    did nothing.
+    """
+    page.locator(f".{TOOL_BAND_CLASS} input").first.fill(str(TOOL_BAND_UM))
+    box = page.get_by_role("button", name=TOOL_CHOOSE_AGAIN).bounding_box()
+    if box is None:
+        raise ChainFailedError(f"the page draws no {TOOL_CHOOSE_AGAIN!r} button")
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down()
+    page.wait_for_timeout(TOOL_PRESS_MS)
+    page.mouse.up()
+    _wait_for_the_choice(page, band=TOOL_BAND_UM)
+    return _choice_readings(page)
+
+
+def _after_tool_choice(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """Nothing: the screen is left as it is for ``tool-choice-band``."""
+    return []
 
 
 def _panes(page: Any) -> list[str]:
@@ -3445,6 +3750,8 @@ TOOL_ACTIONS = {
     "tool-focus-enlarged": _act_tool_focus_enlarged,
     "tool-going-scan": _act_tool_going_scan,
     "tool-well-mosaic": _act_tool_well_mosaic,
+    "tool-choice": _act_tool_choice,
+    "tool-choice-band": _act_tool_choice_band,
     "tool-closed": _act_tool_closed,
     "tool-closed-short": _act_tool_closed_short,
     "tool-wells": _act_tool_wells,
@@ -3463,6 +3770,8 @@ TOOL_AFTER_ACTIONS = {
     "tool-focus-enlarged": _after_tool_focus_enlarged,
     "tool-going-scan": _after_tool_going_scan,
     "tool-well-mosaic": _after_tool_well_mosaic,
+    "tool-choice": _after_tool_choice,
+    "tool-choice-band": _after_tool_choice,
     "tool-closed": _after_tool_dry,
     "tool-closed-short": _after_tool_closed_short,
     "tool-wells": _after_tool_dry,
@@ -3501,10 +3810,20 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
             ("zoom", figures.nth(1)),
             ("image", figures.nth(2)),
         ]
+    if state in TOOL_CHOICE_STATES:
+        # The question's button, the band's input and *Choose again* in the narrow left
+        # column, the well select over the picture and the picture itself (m5 §34 D9).
+        return [
+            stop,
+            (TOOL_SAVE_LIST, _tool_button(page, TOOL_SAVE_LIST)),
+            ("band input", page.locator(f".{TOOL_BAND_CLASS}").first),
+            (TOOL_CHOOSE_AGAIN, _tool_button(page, TOOL_CHOOSE_AGAIN)),
+            ("well select", page.locator(f".{TOOL_CHOICE_WELL_CLASS}").first),
+            ("picture", figures.last),
+        ]
     if state == "tool-well-mosaic":
         return [
             stop,
-            (TOOL_FOCUSED, _tool_button(page, TOOL_FOCUSED)),
             ("Frames / Well", page.locator(f".{TOOL_RIGHT_VIEW_CLASS}")),
             ("well select", page.locator(f".{TOOL_MOSAIC_WELL_CLASS}")),
             ("whole plate", figures.nth(0)),
@@ -3655,6 +3974,12 @@ def drive_tool(
                 state_facts(plan.name, texts, readings),
             )
         )
+    # The scan server's last act: the recipe goes on after the map by itself, so a STOP stands
+    # for the activity a state that did not end may have left going, and the server is stopped
+    # on a halted stand (the states that stopped it themselves, ``tool-going-scan``, are before).
+    if any(plan.reachable and plan.name in TOOL_SCAN_STATES for plan in plans):
+        with contextlib.suppress(pw.Error):
+            _stop_the_tool(page)
     return records, errors, warnings
 
 
@@ -3929,6 +4254,16 @@ def _serve_tool(
     tool_work.mkdir(parents=True, exist_ok=True)
     env = child_env(os.environ, tool_work / "stand-data")
     sample = args.stand in SAMPLES
+    # The scan server of ``demo-sample`` serves a copy of the profile with its cells dark and
+    # over the glass the survey reads as smooth, and keeps the calibrations at both objectives
+    # (m5 §34 D13): the recipe then reaches the choice of the fields. ``demo-zeiss`` serves its
+    # own profile as it was (the choice states are then named not reached, with the page's words).
+    dark = not dry_run and args.stand == DARK_STAND
+    try:
+        if dark:
+            profile = dark_profile(profile, tool_work)
+    except ChainFailedError as exc:
+        return _not_reached(plans, exc.args[0]), [], Counter(), None
     stand = Stand(
         sys.executable,
         profile,
@@ -3941,7 +4276,10 @@ def _serve_tool(
     )
     if sample:
         try:
-            stand.run_chain([CALIBRATION_STEP])
+            if dark:
+                stand.run_dark_seed(tool_work / "scratch.json")
+            else:
+                stand.run_chain([CALIBRATION_STEP])
         except ChainFailedError as exc:
             reason = f"the tool's calibration seed failed: {exc.args[0]}"
             return _not_reached(plans, reason), [], Counter(), None
@@ -3954,7 +4292,12 @@ def _serve_tool(
     with log.open("wb") as logfile:
         server = subprocess.Popen(
             server_command(
-                sys.executable, profile, stand.run_doc, port, dry_run=dry_run
+                sys.executable,
+                profile,
+                stand.run_doc,
+                port,
+                dry_run=dry_run,
+                dark=dark,
             ),
             cwd=ROOT,
             stdin=subprocess.DEVNULL,

@@ -422,6 +422,7 @@ origin; `profiles/demo-sample.toml` writes each one out.
 | `cells_per_well` | `40` | The mean over the plate's columns, 0 to 500: the first column holds half of it and the last one and a half times, so density and route have something to tell apart. |
 | `doublet_fraction` | `0.3` | The share of cells that are two spots side by side, in [0, 1]. |
 | `cell_radius_um` | `5.0` | The radius of a cell's spot, in [1e-6, 50] µm. |
+| `cell_intensity` | `3000.0` | The counts a cell adds to the background at its centre, finite, `abs` at most 30 000; negative draws it dark, as the 10x survey's detector reads the cells (m5 §34 D14). `demo-sample` leaves it out (bright cells). |
 | `seed` | `0` | The same seed gives the same cells, texture and noise. |
 | `objective_shift_um` | `{}` | Turret label → `[x, y]` µm, each within ±1000: under that objective a feature is centred at its stage position plus this, the offsets of `[objectives]` (m2 §13.2) from an objective whose shift is zero. A label with no entry has none. Empty: the camera reads no turret. It lets `objective-offsets` recover a declared shift on the demo (m3 §20.8). |
 | `condenser` | `[]` | The labels of a demo condenser, in position order: `DemoCamera`'s `DStateDevice`, loaded as `Condenser` before the roles are resolved, so it fills the `condenser` role (m2 §14.7). `demo-sample` gives it the Ti2-E's seven labels and maps its two objectives under [`[condenser]`](#condenser-the-position-that-follows-the-objective). No label is blank and none is given twice. Empty: none. |

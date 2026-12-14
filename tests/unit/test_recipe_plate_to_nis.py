@@ -40,6 +40,7 @@ from smc.recipes import (
     registration_refs,
 )
 from smc.recipes.plate_to_nis import (
+    ASK_CHOICE,
     ASK_FOCUS_LEFT_OUT,
     ASK_FOCUS_MAP,
     ASK_PLATE_ON,
@@ -55,7 +56,9 @@ from smc.recipes.plate_to_nis import (
     SKIP_SHIFT,
     WALL_MARGIN_UM,
     asked_well,
+    fields_pairs,
 )
+from smc.recipes.shape import CHOICE_ASK
 from smc.run import RECIPE_TEXT_CHARS, RunDocument, StageRecord, StageStatus
 from smc.ui.guide import FOCUS_MAP_NONE, MAP_NO_LOCKED_FRAME, MAP_NOT_COPIED
 
@@ -144,7 +147,7 @@ def _step(key: str) -> Any:
     return next(step for step in PLATE_TO_NIS.steps if step.key == key)
 
 
-#: Version 7's fifteen keys, in order (m5 §28.12 D31; m3 §34 D9; m5 §30.12 D50, D51).
+#: Version 8's sixteen keys, in order (m5 §28.12 D31; m3 §34 D9; m5 §30.12 D50, D51; §34 D1).
 KEYS = [
     "stand",
     "plate-on",
@@ -160,18 +163,20 @@ KEYS = [
     "shift",
     "objects",
     "fields",
+    "choice",
     "export",
 ]
 
 
-def test_version_7_runs_objects_and_fields_before_the_export_and_no_40x_scan() -> None:
+def test_version_8_asks_the_operator_to_check_the_fields_before_the_export() -> None:
     # Session 7's chain, with the focus map after the registration (m5 §28.8); version 4
     # locks at the head of the map's own step, so that a restart of it locks again (m5
     # §28.10 D20); version 5 registers at the rule's objective and maps at the map objective
     # (m5 §28.12 D31); version 6 measures the shift between the map and the scan objectives
     # (m3 §34 D9); version 7 reads the objects on the map's frames and chooses the scan
-    # objective's fields among them, and smc scans nothing at the 40x (m5 §30.12 D50).
-    assert (PLATE_TO_NIS.name, PLATE_TO_NIS.version) == ("plate-to-nis", 7)
+    # objective's fields among them, and smc scans nothing at the 40x (m5 §30.12 D50);
+    # version 8 stops between the fields and the list for the operator to check them (§34 D1).
+    assert (PLATE_TO_NIS.name, PLATE_TO_NIS.version) == ("plate-to-nis", 8)
     assert PLATE_TO_NIS.title == "From the plate to the NIS list"
     # A dry-run scan writes no frame, so no map is kept (D14).
     assert PLATE_TO_NIS.dry_run_ends_after == "map"
@@ -194,6 +199,7 @@ def test_version_7_runs_objects_and_fields_before_the_export_and_no_40x_scan() -
         ("shift", f"The shift between {TEN_X} and {FORTY_X}"),
         ("objects", f"The objects on the {TEN_X} frames"),
         ("fields", f"The {FORTY_X} fields and their route"),
+        ("choice", "The fields checked on each well"),
         ("export", "The list for NIS-Elements"),
     ]
     kinds = [
@@ -217,6 +223,7 @@ def test_version_7_runs_objects_and_fields_before_the_export_and_no_40x_scan() -
         ("objective-shift", "GoTo"),
         ("cells",),
         ("route",),
+        ("Ask",),
         ("nis-export",),
     ]
     turns = [
@@ -246,7 +253,7 @@ def test_version_7_runs_objects_and_fields_before_the_export_and_no_40x_scan() -
         for action in step.actions
         if isinstance(action, Run)
     )
-    assert len(PLATE_TO_NIS.steps) == 15
+    assert len(PLATE_TO_NIS.steps) == 16
 
 
 def _cells_document(classes: tuple[str, ...] = ("x", "y")) -> RunDocument:
@@ -304,6 +311,67 @@ def test_fields_runs_low_mag_survey_at_the_scan_objective_with_the_wall_margin_a
     # Closed on a usable route record.
     assert step.closed(_facts()) is not None
     assert step.closed(_facts(document=_document(_record("route")))) is None
+
+
+def test_the_choice_step_asks_between_fields_and_export() -> None:
+    # m5 §34 D1: the one question of the recipe's end, after the fields and before the list.
+    keys = [step.key for step in PLATE_TO_NIS.steps]
+    assert keys.index("fields") + 1 == keys.index("choice") == keys.index("export") - 1
+    step = _step("choice")
+    (ask,) = step.actions
+    assert isinstance(ask, Ask)
+    assert ask.key == CHOICE_ASK == "choice"
+    assert "choice" not in {
+        a.key
+        for s in PLATE_TO_NIS.steps
+        if s is not step
+        for a in s.actions
+        if isinstance(a, Ask)
+    }
+    assert ask.text(_facts()) == ASK_CHOICE.format(scan=FORTY_X)
+    # ASCII (FM-20), one line, and the words the tool's button answers.
+    assert ASK_CHOICE.isascii()
+    assert "\n" not in ask.text(_facts())
+    # Closed on a usable route record, as the fields step is: a choice that stopped or failed is
+    # the latest record, and the list is not exported from it.
+    assert step.closed(_facts()) is not None
+    assert step.closed(_facts(document=_document(_record("route")))) is None
+    failed = _document(_record("route", status=StageStatus.failed))
+    assert step.closed(_facts(document=failed)) is not None
+
+
+def test_fields_pairs_with_a_band_differ_from_the_steps_by_the_band_only() -> None:
+    # m5 §34 D4: one function makes the step's pairs and the screen's, so that *Choose again*
+    # cannot run the algorithm with anything but the band changed.
+    facts = _facts(document=_cells_document(("x", "y")))
+    (run,) = _step("fields").actions
+    assert isinstance(run, Run)
+    step_pairs = run.pairs(facts)
+    assert isinstance(step_pairs, tuple)
+
+    default = fields_pairs(facts)
+    assert default == step_pairs
+    assert "wall_margin_um=800" in default
+
+    again = fields_pairs(facts, wall_margin_um=650.0)
+    assert isinstance(again, tuple)
+    assert "wall_margin_um=650" in again
+    assert [p for p in again if not p.startswith("wall_margin_um=")] == [
+        p for p in step_pairs if not p.startswith("wall_margin_um=")
+    ]
+    # The same refusals, in the same words.
+    assert fields_pairs(_facts(), wall_margin_um=650.0) == NO_OBJECTS_FOUND
+    assert (
+        fields_pairs(
+            _facts(document=_cells_document(), scan_objective=None),
+            wall_margin_um=650.0,
+        )
+        == NO_RECIPE_OBJECTIVES
+    )
+    # A band that is not a whole number of microns is written as it is.
+    odd = fields_pairs(facts, wall_margin_um=612.5)
+    assert isinstance(odd, tuple)
+    assert "wall_margin_um=612.5" in odd
 
 
 def test_fields_without_objects_is_refused_with_try_again() -> None:
@@ -1010,7 +1078,12 @@ def test_the_asks_fit_under_200_characters_with_the_ti2_labels() -> None:
             turns=f"turns to {TEN_X} and later to {FORTY_X}{SHIFT_TURNS}"
         ),
         "focus-map": ASK_FOCUS_MAP.format(well="B12", map=TEN_X),
+        "choice": ASK_CHOICE.format(scan=FORTY_X),
     }
+    assert asks["choice"] == (
+        f"Check the {FORTY_X} fields on each well, change the band along the wall if "
+        "needed, then save the list"
+    )
     assert asks["plate-on"] == (
         "Choose the plate, put it on the stage with A1 at the back left and click the "
         f"wells to scan; the recipe then turns to {TEN_X} and later to {FORTY_X}"

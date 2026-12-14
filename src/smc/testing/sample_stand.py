@@ -58,7 +58,9 @@ __all__ = [
 
 log = logging.getLogger("smc.testing.sample_stand")
 
-#: Counts a cell adds above the well around it, at ``REFERENCE_EXPOSURE_MS``.
+#: Counts a cell adds above the well around it, at ``REFERENCE_EXPOSURE_MS``: what a
+#: ``[sample]`` that names no ``cell_intensity`` draws (a test may set it; the profile's
+#: own default is a literal this one's test pins).
 CELL_INTENSITY = 3000.0
 #: A cell's centre lies within this fraction of the well's half-size, so that the
 #: cell and a doublet's two spots stay inside the well.
@@ -125,6 +127,13 @@ def scatter_cells(section: SampleSection) -> tuple[Blob, ...]:
     angle = math.radians(section.rotation_deg)
     cos, sin = math.cos(angle), math.sin(angle)
     radius_um = section.cell_radius_um
+    # The table's own value when it names one, else the module's constant, read here and not
+    # at import so that a test that sets it still does (m5 §34 D14).
+    intensity = (
+        section.cell_intensity
+        if "cell_intensity" in section.model_fields_set
+        else CELL_INTENSITY
+    )
     offset_um = DOUBLET_OFFSET * radius_um
     blobs: list[Blob] = []
     for well in plan.all_well_positions:
@@ -147,7 +156,7 @@ def scatter_cells(section: SampleSection) -> tuple[Blob, ...]:
                 pair = 2.0 * math.pi * rng.random()
                 dx, dy = offset_um * math.cos(pair), offset_um * math.sin(pair)
                 spots = ((x_um - dx, y_um - dy), (x_um + dx, y_um + dy))
-            blobs += [Blob(x, y, radius_um, CELL_INTENSITY) for x, y in spots]
+            blobs += [Blob(x, y, radius_um, intensity) for x, y in spots]
     return tuple(blobs)
 
 

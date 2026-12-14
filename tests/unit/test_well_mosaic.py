@@ -34,6 +34,7 @@ from smc.ui.well_mosaic import (
     WellMosaics,
     WellPicture,
     drawn_grey,
+    drawn_point,
     field_of,
     missing_boxes,
     picture_point,
@@ -494,6 +495,33 @@ def test_picture_point_round_trips_a_stage_point_under_the_four_flips(
         found = mosaics.field_at("B2", x_um, y_um)
         assert found is not None
         assert found.name in {f.name for f in plan.fields if f.well == "B2"}
+
+
+@pytest.mark.parametrize("flips", FLIPS)
+def test_drawn_point_is_picture_points_inverse_under_the_four_flips(
+    tmp_path: Path, flips: MapFlips
+) -> None:
+    # The tool draws the layers of the choice (the fields' corners, the cells) with
+    # ``drawn_point`` and a click is read back by ``picture_point``: the two must agree.
+    mosaics, plan = _builder(tmp_path, _plan(rows_um=(-500.0, 500.0)))
+    _feed(mosaics, plan, ("B2",))
+    picture = mosaics.picture("B2")
+    assert picture is not None
+    canvas = picture.canvas
+    scale = canvas.um_per_px
+    for field in plan.fields[:8]:
+        row, col = drawn_point(canvas, flips, field.x_um, field.y_um)
+        # The drawn pixel, by hand as the test above does it (``px_of`` is centre-based).
+        want_col, want_row = (v + 0.5 for v in canvas.px_of(field.x_um, field.y_um))
+        if flips.x:
+            want_col = canvas.width_px - want_col
+        if flips.y:
+            want_row = canvas.height_px - want_row
+        assert (row, col) == pytest.approx((want_row, want_col))
+        # And a click on the drawn point lands on the stage point within a nanometre.
+        x_um, y_um = picture_point(canvas, flips, col * scale, row * scale)
+        assert x_um == pytest.approx(field.x_um, abs=1e-3)
+        assert y_um == pytest.approx(field.y_um, abs=1e-3)
 
 
 @pytest.mark.parametrize("flips", FLIPS)
