@@ -79,6 +79,16 @@ what the run's end leaves to the operator: the wells left out of the list and wh
 not measured, the focus to make in NIS-Elements (D57). Fifteen steps, two operator answers.
 A timeline of version 6 is another recipe's.
 
+**Version 8** (#947, m5 §34) stops between the fields and the list. The step ``choice`` asks
+the operator to check the 40x fields on each well, drawn large over the well's mosaic with the
+objects, the route and the band left out along the wall, and to save the list (``ASK_CHOICE``);
+the tool's ``choice`` screen is drawn for that question (``CHOICE_ASK``), and the band is the
+one number it lets the operator change: *Choose again* runs ``route`` alone with
+``fields_pairs(facts, wall_margin_um=...)``, the very pairs the step ``fields`` makes, so that
+the two differ by the band only. Saving answers the question and ``export`` writes the latest
+``route``, so the list is the choice the screen shows. Sixteen steps, three operator answers. A
+timeline of version 7 is another recipe's.
+
 The objectives are the profile's ``[recipe]`` (D5) and the rule's (D27); the calibrations are the stand's kept ones
 (``from_kept``, m3 §30.6, D4). **The registration's wells are smc's** in a real run (m5 §28.2
 D3, m3 §33): ``plate-walls`` gets the plate and its orientation and chooses the wells from the
@@ -109,6 +119,7 @@ from smc.plugins.slots import (
     well_geometry,
 )
 from smc.recipes.shape import (
+    CHOICE_ASK,
     Ask,
     Connect,
     Engage,
@@ -122,6 +133,7 @@ from smc.recipes.shape import (
 from smc.run import RunDocument, StageStatus
 
 __all__ = [
+    "ASK_CHOICE",
     "ASK_FOCUS_LEFT_OUT",
     "ASK_FOCUS_MAP",
     "ASK_PLATE_ON",
@@ -146,6 +158,7 @@ __all__ = [
     "WALL_MARGIN_UM",
     "asked_well",
     "done_notes",
+    "fields_pairs",
     "registration_refs",
     "wells_left_out",
 ]
@@ -179,6 +192,13 @@ SKIP_CALIBRATE_MAP = (
 ASK_FOCUS_LEFT_OUT = (
     "smc did not find the cells in {well}: at {scan}, focus up from below to the first "
     "sharp plane of cells in {well}, then go on."
+)
+#: The last stop of version 8 (m5 §34 D1): the operator checks the scan objective's fields on each
+#: well and saves the list; the tool's own button says *Save the list* for it
+#: (``smc.ui.tool.LABEL_SAVE_LIST``), and the band along the wall is changed on the screen.
+ASK_CHOICE = (
+    "Check the {scan} fields on each well, change the band along the wall if needed, "
+    "then save the list"
 )
 #: What the next click does after the ``map`` step's check refused (m5 §28.10 D22): the step
 #: restarts at its ``GoTo``, locks again in the first well clicked and, its scan flagged
@@ -604,14 +624,18 @@ def _objects_pairs(facts: RecipeFacts) -> tuple[str, ...]:
     return (f"detector={DETECTOR}",)
 
 
-def _fields_pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
-    """What ``route`` runs with in the ``fields`` step (m5 §30.12 D51).
+def fields_pairs(
+    facts: RecipeFacts, *, wall_margin_um: float = WALL_MARGIN_UM
+) -> tuple[str, ...] | str:
+    """What ``route`` runs with in the ``fields`` step (m5 §30.12 D51), and in the tool's *Choose again* (m5 §34 D4).
 
-    The selector by its name, the scan objective's field, the stand's wall margin, and the
+    The selector by its name, the scan objective's field, the wall margin, and the
     labels: the ``cells`` record's own classes, read from the document at the action and
     never named here, so that a detector registered under ``DETECTOR`` with another class
     needs no change. The record is data (FM-125): one that does not validate is refused in
-    words, never raised.
+    words, never raised. ``wall_margin_um`` is the stand's ``WALL_MARGIN_UM`` for the step
+    and the band the operator typed for *Choose again*: one function makes both lists of
+    pairs, so that they differ by the band only.
     """
     if facts.scan_objective is None:
         return NO_RECIPE_OBJECTIVES
@@ -631,7 +655,7 @@ def _fields_pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
     return (
         f"selector={SELECTOR}",
         f"objective={facts.scan_objective}",
-        f"wall_margin_um={WALL_MARGIN_UM:g}",
+        f"wall_margin_um={wall_margin_um:g}",
         f"labels={json.dumps(list(found.classes))}",
     )
 
@@ -719,7 +743,7 @@ def done_notes(
 
 PLATE_TO_NIS = Recipe(
     name="plate-to-nis",
-    version=7,
+    version=8,
     title="From the plate to the NIS list",
     steps=(
         Step("stand", lambda f: "The stand", (Connect(),), _stand_closed),
@@ -861,7 +885,17 @@ PLATE_TO_NIS = Recipe(
         Step(
             "fields",
             lambda f: f"The {_scan(f)} fields and their route",
-            (Run("route", _fields_pairs, own_pairs_only=True),),
+            (Run("route", fields_pairs, own_pairs_only=True),),
+            lambda f: f.unusable("route"),
+        ),
+        # Version 8 (m5 §34 D1): the one question of the recipe's end. The operator checks the
+        # fields on each well, may choose again with another band (``route`` alone, the tool's
+        # own call), and saves the list: the answer is the press, and ``export`` then runs
+        # ``nis-export`` on the latest ``route``, so the list is the choice the screen showed.
+        Step(
+            "choice",
+            lambda f: "The fields checked on each well",
+            (Ask(CHOICE_ASK, lambda f: ASK_CHOICE.format(scan=_scan(f))),),
             lambda f: f.unusable("route"),
         ),
         Step(

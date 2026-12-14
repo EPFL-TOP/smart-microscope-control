@@ -2,7 +2,9 @@
 
 After the map, version 7 finds the dark objects on the map's own frames (``objects``), chooses the
 40x fields among them and orders them (``fields``) and writes the list for NIS-Elements with the
-plate's shift added (``export``), with no ask. These walks press the tool's one button as
+plate's shift added (``export``), with no ask; version 8 (#947) stops after the fields for the
+operator to check them, and the list is written by the press that saves. These walks press the
+tool's one button as
 ``tests/test_tool_demo.py`` does. Two kinds of algorithm run here:
 
 * **Stand-ins under the collaborator's names**: the function the cells stage's ``dark-objects``
@@ -236,6 +238,16 @@ def _to_the_lock(view: ToolView) -> None:
     assert view.page.join(WAIT_S), "the engage did not end"
 
 
+def _to_the_choice(view: ToolView) -> None:
+    """The third press: from the registration to the question of the fields' choice (#947)."""
+    assert _press(view) == ["going", "choice"], view.ended_outcome.object
+
+
+def _save_the_list(view: ToolView) -> None:
+    """The fourth press: the operator saves the list of the choice shown; the recipe ends."""
+    assert _press(view) == ["going", "done"], view.ended_outcome.object
+
+
 @pytest.fixture
 def stand_in(monkeypatch: pytest.MonkeyPatch) -> StandInDetector:
     return put_the_stand_ins(monkeypatch)
@@ -266,8 +278,10 @@ def test_the_recipe_runs_a_stand_in_detector_and_selector_under_their_names(
     view = make_view(_profile(tmp_path, shifted=False))
     _to_the_lock(view)
 
-    # The third press goes from the registration to the list with no question (D51).
-    assert _press(view) == ["going", "done"]
+    # The third press goes from the registration to the fields' choice, with no question
+    # between (D51); the fourth saves the list (m5 §34 D1).
+    _to_the_choice(view)
+    _save_the_list(view)
 
     doc = RunDocument.load(view.page.run_doc)
     timeline = doc.recipe
@@ -276,6 +290,7 @@ def test_the_recipe_runs_a_stand_in_detector_and_selector_under_their_names(
     assert [e.action for e in timeline.events if e.kind == "asked"] == [
         "ask plate-on",
         "ask focus-map",
+        "ask choice",
     ]
     # The detector by its name, run on the map's frames, its class read back by the route.
     # Only the recipe's pair, every other parameter the stage's own default: the profile's
@@ -355,7 +370,8 @@ def test_a_stop_in_objects_is_ended_and_try_again_resumes_the_count_and_reaches_
     assert view.message.object == SCAN_HALTED
     view.resume_button.clicks += 1
     assert not page.status().halted
-    assert _press(view)[-1] == "done"
+    assert _press(view)[-1] == "choice"
+    _save_the_list(view)
 
     assert stand_in.calls.count(first) == read_in_the_first
     doc = RunDocument.load(page.run_doc)
@@ -373,7 +389,8 @@ def test_a_well_with_no_object_is_named_and_the_other_wells_list_is_written(
     view = make_view(_profile(tmp_path, shifted=False))
     _to_the_lock(view)
 
-    assert _press(view) == ["going", "done"]
+    _to_the_choice(view)
+    _save_the_list(view)
 
     doc = RunDocument.load(view.page.run_doc)
     routed = RouteResult.model_validate(doc.stages["route"].result)
@@ -417,7 +434,8 @@ def test_the_list_lands_on_the_cells_with_the_objective_shift(
     view = make_view(profile)
     _to_the_lock(view)
 
-    assert _press(view) == ["going", "done"], view.ended_outcome.object
+    _to_the_choice(view)
+    _save_the_list(view)
 
     doc = RunDocument.load(view.page.run_doc)
     shift = ObjectiveShiftResult.model_validate(doc.stages["objective-shift"].result)

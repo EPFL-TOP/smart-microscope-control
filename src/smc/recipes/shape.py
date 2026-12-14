@@ -29,6 +29,7 @@ from smc.plugins.slots.plate import PlateOrientation
 from smc.run import RecipeEvent, RecipeTimeline, RunDocument
 
 __all__ = [
+    "CHOICE_ASK",
     "MARKS_ASK",
     "Action",
     "Ask",
@@ -61,6 +62,11 @@ __all__ = [
 #: module, so that ``smc.ui.tool`` names it without importing a recipe and a recipe names it
 #: without importing ``smc.ui``.
 MARKS_ASK: Final = "marks"
+
+#: The key of the ask at which the operator checks the survey's choice on each well and saves
+#: the list (m5 §34 D1): the tool draws its ``choice`` screen for it, with the band along the
+#: wall and *Choose again*. Beside ``MARKS_ASK`` for the same reason.
+CHOICE_ASK: Final = "choice"
 
 ObjectiveRole = Literal["register", "map", "scan"]
 RecipeEnd = Literal["done", "failed", "stopped", "refused"]
