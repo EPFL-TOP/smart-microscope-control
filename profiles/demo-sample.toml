@@ -95,6 +95,7 @@ mirrored = false               # the image flipped left-right
 cells_per_well = 40            # the mean over the columns: half in the first, one and a half times in the last; at most 500
 doublet_fraction = 0.3         # the share of cells that are two spots side by side, in [0, 1]
 cell_radius_um = 5.0           # the radius of a cell's spot, in [1e-6, 50]
+# cell_intensity = 3000.0      # the counts a cell adds at its centre, abs at most 30000; negative draws it dark (m5 §34 D14)
 seed = 0                       # the same seed gives the same cells, texture and noise
 # objective_shift_um = {}      # turret label -> [x, y] µm: under it a feature is centred at its position plus this (m3 §20.8)
 condenser = ["1-OPEN", "2-Ph1", "3-", "4-", "5-", "6-Shutter", "7-N2"]  # a demo condenser with these labels, loaded before the roles (m2 §14.7); [] = none

@@ -32,6 +32,7 @@ from smc.hardware.profile import Profile, SampleSection
 from smc.inference.blobs import BlobDetector
 from smc.plugins.plate_registration.algorithm import calibrate, suggested_refs
 from smc.testing import FakeCore, FakeDevice
+from smc.testing import sample_stand as sample_stand_module
 from smc.testing.sample_stand import (
     CELL_INTENSITY,
     CELL_REACH,
@@ -268,6 +269,23 @@ def test_a_spot_is_a_bright_round_blob_of_the_cell_radius() -> None:
     spots = scatter_cells(SampleSection(cells_per_well=2, cell_radius_um=7.5))
     assert spots
     assert {(b.radius_um, b.intensity) for b in spots} == {(7.5, CELL_INTENSITY)}
+
+
+def test_a_cell_intensity_the_table_names_draws_dark_cells_and_beats_the_constant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # m5 §34 D14: the profile's own value is what is drawn when it is written, even over a
+    # constant a test has set; a table that names none follows the constant, as every test that
+    # darkens the cells by setting it relies on.
+    dark = SampleSection(cells_per_well=2, cell_intensity=-2500.0)
+    assert {b.intensity for b in scatter_cells(dark)} == {-2500.0}
+    monkeypatch.setattr(sample_stand_module, "CELL_INTENSITY", -1234.0)
+    assert {b.intensity for b in scatter_cells(dark)} == {-2500.0}
+    unnamed = SampleSection(cells_per_well=2)
+    assert {b.intensity for b in scatter_cells(unnamed)} == {-1234.0}
+    # Naming the default is naming a value: it wins over a constant that was set.
+    named = SampleSection(cells_per_well=2, cell_intensity=3000.0)
+    assert {b.intensity for b in scatter_cells(named)} == {3000.0}
 
 
 def test_the_same_seed_gives_the_same_cells_and_another_seed_others() -> None:
