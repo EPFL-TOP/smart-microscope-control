@@ -46,6 +46,7 @@ from smc.plugins.kept import kept_path, stand_data_root
 from smc.plugins.scan import plugin as scan_plugin
 from smc.recipes.plate_to_nis import (
     ASK_FOCUS_MAP,
+    ASK_FOCUS_SCAN,
     ASK_PLATE_ON,
     NO_WELLS,
     NO_Z,
@@ -493,7 +494,7 @@ def test_a_let_go_that_comes_between_the_check_and_the_clear_is_not_lost(
     assert not worker.is_alive()
 
 
-def test_the_tool_walks_the_recipe_with_three_presses_and_a_link_to_the_nis_list(
+def test_the_tool_walks_the_recipe_with_four_answers_and_a_link_to_the_nis_list(
     make_page: Callable[..., PlatePage],
 ) -> None:
     page = make_page()
@@ -535,10 +536,18 @@ def test_the_tool_walks_the_recipe_with_three_presses_and_a_link_to_the_nis_list
     assert view.layout.visible
 
     # 3. The operator locks the autofocus by hand (the screen's button) and goes on: the
-    # registration, the map, the shift, the objects and the fields, with no other question
-    # (m5 §30.12 D50) but the choice of the fields, which is shown (m5 §34).
+    # registration and the map, then the turn to the scan objective and the question of its
+    # focus in the first well (m5 §30.14 D71), with no lock button: the lock is the map's.
     view.lock_button.clicks += 1
     assert page.join(WAIT_S), "the engage did not end"
+    assert _press(view) == ["going", "focus"]
+    assert view.state is not None
+    assert view.state.ask == "focus-scan"
+    assert view.lead.object == ASK_FOCUS_SCAN.format(well="B2", scan=FORTY)
+    assert view.button.label == LABEL_FOCUSED
+    assert not view.lock_button.visible
+    # 3 bis. The focus at the scan objective is answered: the check, the shift, the objects and
+    # the fields, and the one question left is the choice of the fields (m5 §34).
     assert _press(view) == ["going", "choice"]
     assert view.state is not None
     assert (view.state.screen, view.state.ask) == ("choice", "choice")
@@ -555,9 +564,9 @@ def test_the_tool_walks_the_recipe_with_three_presses_and_a_link_to_the_nis_list
     assert doc.stages["scan"].params["autofocus"] == "required"
     assert not view.button.visible
     assert view.done_line.object.startswith("Done in ")
-    # Each answer is one operator action in ``timeline_summary``: the plate's, the focus's and
-    # now the choice's, the press of *Save* (m5 §34).
-    assert view.done_line.object.endswith(" min, 3 operator actions.")
+    # Each answer is one operator action in ``timeline_summary``: the plate's, the two focuses'
+    # and the choice's, the press of *Save* (m5 §34, §30.14).
+    assert view.done_line.object.endswith(" min, 4 operator actions.")
     # What the list does not carry, under the time (D57): the shift was measured.
     assert view.done_notes.object == NO_Z.format(scan=FORTY)
     assert 'href="/run-files/' in view.done_link.object
@@ -631,8 +640,8 @@ def test_the_going_screen_of_the_maps_scan_draws_its_frames_marks_its_fields_and
     # worker at its first fields and its last two until a tick has drawn them (#941).
     pace = ScanPace(monkeypatch)
 
-    # The press runs to the choice of the fields: the list is the next press's (m5 §34).
-    assert _press(view, samples, pace) == ["going", "choice"]
+    # The press runs to the question of the scan objective's focus, after the map (m5 §30.14).
+    assert _press(view, samples, pace) == ["going", "focus"]
 
     assert pace.total is not None
     assert pace.held == _held_at(pace.total)
@@ -707,12 +716,12 @@ def test_a_stop_in_the_maps_scan_is_the_ended_screen_and_try_again_continues_the
     assert view.message.object == SCAN_HALTED
     assert len(_events(page)) == stamps
 
-    # After Resume: the same button continues the scan and the recipe goes on to the choice
-    # of the fields, where the list waits for the operator's *Save* (m5 §34).
+    # After Resume: the same button continues the scan and the recipe goes on to the question
+    # of the scan objective's focus (m5 §30.14).
     view.resume_button.clicks += 1
     assert not page.status().halted
     samples: list[Sample] = []
-    assert _press(view, samples)[-1] == "choice"
+    assert _press(view, samples)[-1] == "focus"
     # The continued scan's marks start from the checkpoint's well (36 of the 72 fields), never
     # from 0: the page's count adds the checkpoint's fields back (m5 §30.8 D17).
     drawn = [m for m in _scan_marks(samples) if m > 0]
@@ -897,58 +906,30 @@ def _data_point(
     return col * scale, row * scale
 
 
-def _press_and_hold_at_the_objects(
-    view: ToolView, samples: list[Sample], stand_in: StandInDetector
-) -> threading.Event:
-    """Press, tick while the worker runs, and hold it at the objects' first frame: the going screen after the map's scan.
-
-    Version 7 does not stop after the map (m5 §30.12 D50): what the operator sees once the
-    map's scan has ended is seen while the recipe goes on. The returned event lets it go on.
-    """
-    reached = threading.Event()
-    release = threading.Event()
-
-    def hold(well: str) -> None:
-        if not reached.is_set():
-            reached.set()
-            release.wait(WAIT_S)
-
-    stand_in.on_call = hold
-    view.on_button()
-    deadline = time.monotonic() + WAIT_S
-    while not reached.is_set():
-        assert not view.page.join(0.05), "the recipe ended before the objects"
-        view.tick()
-        view.frame_tick()
-        samples.append(_sample(view))
-        assert time.monotonic() < deadline, "the recipe did not reach the objects"
-    view.tick()
-    return release
-
-
 def test_the_maps_scan_ends_with_the_well_on_the_right_half(
-    make_page: Callable[..., PlatePage], stand_in: StandInDetector
+    make_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # m5 §30.11 D37, D45 to D47 (#927): the map's 10x scan builds each well's mosaic as its
     # frames arrive; the right half shows the frames until the scan ends, then the well once,
     # sent 2000 px wide, with each well in the select; a click on a field opens its frame and
-    # *Back to the well* returns; and every well is a PNG recorded in the run document.
+    # *Back to the well* returns; and every well is a PNG recorded in the run document. Since
+    # version 9 the recipe stops after the turn to the scan objective, at the question of its
+    # focus (m5 §30.14 D71): the well is on the right half beside that question.
     page = make_page()
     view = ToolView(page)
     view.tick()
     _to_the_lock_at_the_ten(view)
     samples: list[Sample] = []
+    pace = ScanPace(monkeypatch)
 
-    release = _press_and_hold_at_the_objects(view, samples, stand_in)
-    try:
-        assert view.state is not None
-        assert (view.state.screen, view.state.step) == ("going", "objects")
-        _the_well_on_the_right_half(view, page, samples)
-    finally:
-        release.set()
-    assert page.join(WAIT_S), "the recipe did not end"
-    view.tick()
-    # The recipe waits at the choice of the fields: the list is the operator's *Save* (m5 §34).
+    assert _press(view, samples, pace) == ["going", "focus"]
+
+    assert view.state is not None
+    assert (view.state.screen, view.state.step) == ("focus", "focus-scan")
+    _the_well_on_the_right_half(view, page, samples)
+    # The question answered, the recipe waits at the choice of the fields: the list is the
+    # operator's *Save* (m5 §34).
+    assert _press(view)[-1] == "choice"
     assert view.state.screen == "choice"
 
 
@@ -1056,8 +1037,9 @@ def test_after_a_stop_in_the_maps_scan_and_try_again_every_well_is_whole_and_rec
 
     view.resume_button.clicks += 1
     assert not page.status().halted
-    # The scan ends and the recipe waits at the choice of the fields (m5 §34).
-    assert _press(view)[-1] == "choice"
+    # The scan ends and the recipe waits at the question of the scan objective's focus (m5
+    # §30.14).
+    assert _press(view)[-1] == "focus"
 
     done = RunDocument.load(page.run_doc)
     assert sorted(record.well for record in done.mosaics) == ["B2", "B3"]

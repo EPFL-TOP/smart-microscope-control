@@ -320,20 +320,32 @@ by `D:\Data\plate-<date>-1`, never by a folder inside `run-A`), and the row show
    the map objective when nothing lower is calibrated) and registers the plate from its walls
    there. It then turns back to the map objective, locks again in the first well and scans the
    **focus map** in the wells you chose: the frames and the green fields show it going, and at
-   its end the right half shows each well as one picture (*The well on the right half*). With no
-   other question it then turns to the **scan objective**, checks its camera calibration on the
-   plate, and measures the plate's **shift between the map and the scan objectives** on the first
-   two wells you chose: two wall edges of each, imaged at both, the turret turning once per edge
-   (the plate's question named these turns). It drives back to the first well. Then it finds the
-   **objects** (the cells, dark round things at the map objective) on the focus map's own frames
-   and chooses the **scan objective's fields** among them and orders them. It stops there, on the
-   **Choice** screen (*The choice of the fields*): look at each well, change the band along the
-   wall with *Choose again* if a field lies where the images are spoiled, and press *Save the list
-   for NIS-Elements*. The recipe writes the **list for NIS-Elements** from the choice on the
+   its end the right half shows each well as one picture (*The well on the right half*). It then
+   turns to the **scan objective** and drives to the first well, and asks you to **focus there**,
+   from below, up to the first sharp plane of cells, with Live and the Z buttons (the focus
+   screen again, and the well on its right half; no lock: the scan objective's first lock from
+   the floor is not offered). The turn lands the Z away from that plane, so the check and the
+   shift that follow are made in the plane you chose. Press *In focus: go on* once more: it
+   checks the scan objective's camera calibration on the field you focused, and measures the
+   plate's **shift between the map and the scan objectives** on the first
+   two wells you chose: two wall edges of each, imaged at both, the turret turning once per
+   edge (the plate's question named these turns). It drives back to the first well. Then it finds
+   the **objects** (the cells, dark round things at the map objective) on the focus map's own
+   frames and chooses the **scan objective's fields** among them and orders them. It stops there,
+   on the **Choice** screen (*The choice of the fields*): look at each well, change the band along
+   the wall with *Choose again* if a field lies where the images are spoiled, and press *Save the
+   list for NIS-Elements*. The recipe writes the **list for NIS-Elements** from the choice on the
    screen, every position moved by the shift. Nothing is scanned at the scan objective by
    smc: that is NIS-Elements' acquisition. The tool then shows **Done**, with the list as a link.
    A shift that could not be measured (an edge not found, two wells that disagree by more than
    5 µm) does not stop the recipe: the list is written uncorrected and the done screen says so.
+   A **check of a kept calibration that fails** (no calibration kept at that objective, or the
+   field has no cells to read) ends on the *Ended* screen with the reason, then `on this tool, ask
+   an expert to do that on the bench, then press Try again`: an expert runs it there, and *Try
+   again* checks again on the field where the stage stands. A plate on which **no object was
+   found**, or on which no scan-objective field was chosen, says the wells and to **start a new
+   plate** (after an expert checks on the bench that the wells hold cells and that the map is in
+   focus): *Try again* would read the same records.
 4. **In NIS-Elements.** Load the list (copy its full path from the done screen with *Copy* and
    paste it into the open dialog), focus at the scan objective in the first well and switch
    the Perfect Focus on, then start the acquisition: the list carries no Z and no autofocus offset
@@ -353,12 +365,14 @@ by `D:\Data\plate-<date>-1`, never by a folder inside `run-A`), and the row show
    steps take the stand's kept camera calibrations into the new folder and check them on the
    plate (two small probes of the stage and a return), so nothing is measured again.
 
-This is the recipe's version 8 (sixteen steps, three questions, m5 §28.12, m3 §34, m5 §30.12,
-§34): on
+This is the recipe's version 9 (seventeen steps, four questions: the plate, the focus at the map
+objective, the focus at the scan objective and the choice of the fields; m5 §28.12, m3 §34, m5
+§30.12, §34, §30.14): on
 a stand with nothing lower than the map objective, the registration is at the map objective and
 nothing more is turned there. A profile with `[recipe] measure_objective_shift = false` skips the
 shift: the plate's question does not name its turns, the step says `not needed`, and the list
-says it is not corrected for the shift. The objects are found by the detector registered as
+says it is not corrected for the shift; the turn to the scan objective, the question of its focus
+and the check of its calibration still run (nothing reads that check then). The objects are found by the detector registered as
 `dark-objects` and the fields chosen by the selector registered as `low-mag-survey`, at their own
 defaults, with the stand's wall margin (800 µm): neither the profile's `[suggest]` nor a preset
 changes them in the recipe. The bench still runs a scan at the scan objective, with its own
@@ -368,18 +382,32 @@ buttons, for an expert.
 
 Under the time, one line for each thing the list does not carry, which the operator acts on:
 
-- **A well left out of the list**, and why: its frames at the map objective were not taken with
-  the autofocus locked (`B3: the autofocus was not locked on its ... frames ...`: scan it again on
-  a new plate), no object was found on them (`B3: no object was found ...`: check on the bench
-  that the well holds cells and that the map is in focus), or objects were found but the selector
-  kept no field among them (`B3: 12 objects were found ..., but low-mag-survey kept no ... field
-  there`). The other wells' list is written in every case.
+- **A well left out of the list**, and why: the map took no frame in it (`B3: the map took no ...
+  frame in it ...`: scan it again on a new plate), its frames at the map objective were all taken
+  with the autofocus not locked (`B3: the autofocus was not locked on its ... frames ...`: scan it
+  again on a new plate), no object was found on them (`B3: no object was found ...`: check on the
+  bench that the well holds cells and that the map is in focus), or objects were found but the
+  selector kept no field among them (`B3: 12 objects were found ..., but low-mag-survey kept no
+  ... field there`). When only some of the well's frames were taken unlocked, the line adds how
+  many (`...; 3 of its 4 ... frames were not read: the autofocus was not locked on them`): what
+  was found, or not, is of the others. The other wells' list is written in every case.
 - **The shift was not measured** (`The list is not corrected for the shift between ...`): in
   NIS-Elements the cells may lie off the centre of their fields.
 - **No Z** (`The list carries no Z and no autofocus offset ...`): focus at the scan objective and
   switch the Perfect Focus on in NIS-Elements before the acquisition.
 
 The recipe's line on the bench says the wells left out too (`...; left out of the list: ...`).
+
+A plate with nothing to list never reaches this screen: the recipe ends on the *Ended* screen
+with the wells named (up to six, then `and 2 more`) and what to do, never *press Try again*, which
+would read the same records. `no object was found on the ... frames of B2 and B3, so no ... field
+can be chosen: start a new plate, after checking on the bench that the wells hold cells and that
+the map is in focus` is said when the cells stage counted no object in any well;
+`no ... field was chosen on this plate (7 objects on the ... frames of B2 and B3): start a new
+plate, and an expert chooses the fields from this plate's run document on the bench; route said:
+...` when it counted some and the selector kept none; and `the objects found on this plate cannot
+be read: start a new plate, and an expert looks at the cells record on the bench` when the record
+cannot be read at all.
 
 ## When a step does not finish
 

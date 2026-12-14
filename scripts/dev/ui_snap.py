@@ -144,9 +144,11 @@ FAILED_STATES = ("stand-failed-620",)
 #: of its own that is **not** in dry run (a dry run's scan takes no frame and reports nothing):
 #: the focus screen with the frame enlarged and zoomed by the wheel, then the going screen in
 #: the middle of the map's scan, then the well's mosaic on the right half once the scan the first
-#: STOP interrupted has been resumed and has ended (m5 §30.11 D49, #927). The recipe goes on by
-#: itself after the map (version 7), and stops at the choice of the fields (version 8): the
-#: two choice states (m5 §34 D13, #947) photograph that screen, then again after a band of
+#: STOP interrupted has been resumed and has ended (m5 §30.11 D49, #927). The recipe then turns to
+#: the scan objective and asks its focus (version 9, #988: ``tool-well-mosaic`` waits for the
+#: question and ``tool-choice`` answers it), goes on by itself, and stops at the choice of the
+#: fields (version 8): the two choice states (m5 §34 D13, #947) photograph that screen, then
+#: again after a band of
 #: ``TOOL_BAND_UM`` um was typed and *Choose again* pressed. ``demo-sample`` only (the plain demo
 #: has nothing to register), served with its cells dark (``ui_snap_dark.py``).
 TOOL_CHOICE_STATES = ("tool-choice", "tool-choice-band")
@@ -1337,7 +1339,7 @@ class Stand:
                 raise ChainFailedError(failure)
 
     def run_dark_seed(self, scratch: Path) -> None:
-        """Keep a camera calibration at the map objective and at the scan objective, over the glass the dark cells' survey reads (``ui_snap_dark.py seed``): version 7 of the recipe checks the scan objective's kept one (#988)."""
+        """Keep a camera calibration at the map objective and at the scan objective, over the glass the dark cells' survey reads (``ui_snap_dark.py seed``): the recipe checks the scan objective's kept one (#988)."""
         outcome = run_step(
             [self.python, str(DARK_SCRIPT), "seed", str(self.profile), str(scratch)],
             label="camera-calibration at the two objectives",
@@ -3160,14 +3162,14 @@ def _well_options(page: Any) -> str:
 
 
 def _act_tool_well_mosaic(page: Any, stand: Stand) -> list[tuple[str, str]]:
-    """*Resume* and *Try again* on the ended screen the first STOP left, then a poll until the radio reads ``Well`` (m5 §30.11 D49, #927).
+    """*Resume* and *Try again* on the ended screen the first STOP left, then a poll until *In focus: go on* is drawn and the radio reads ``Well`` (m5 §30.11 D49, §30.14 D77, #927).
 
     The map's scan that ``tool-going-scan`` stopped is continued from its checkpoint and ends
-    ``done``: the page then switches its right half to the well once, and the recipe goes on by
-    itself (version 7 asks no focus at the scan objective: it checks that objective's kept
-    calibration, measures the shift and finds the objects, #988). The wait is a poll of what the
-    page draws, bounded by ``TOOL_SCAN_TIMEOUT_S`` (never a fixed delay, FM-162); the ended
-    screen again is a failure said with its words.
+    ``done``: the page then switches its right half to the well once, and the recipe turns to the
+    scan objective and asks its focus (version 9's ``focus-scan``, #988): the well is on the
+    right half beside the focus screen, as it was before version 7. The wait is a poll of what
+    the page draws, bounded by ``TOOL_SCAN_TIMEOUT_S`` (never a fixed delay, FM-162); the ended
+    screen again is a failure said with its words. ``tool-choice`` presses the button.
     Returns what the right half says before the photograph: the radio, the well select's options,
     the image's title, the width of the picture sent and whether the figure's ranges hold the
     whole picture (the zoom of ``tool-focus-enlarged`` is still on the figure: it must not stay).
@@ -3181,7 +3183,7 @@ def _act_tool_well_mosaic(page: Any, stand: Stand) -> list[tuple[str, str]]:
     deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
     while True:
         view = _right_view(page)
-        if view == TOOL_WELL_VIEW:
+        if _is_visible(page, TOOL_FOCUSED) and view == TOOL_WELL_VIEW:
             break
         if _is_visible(page, TOOL_TRY_AGAIN):
             raise ChainFailedError(
@@ -3191,7 +3193,8 @@ def _act_tool_well_mosaic(page: Any, stand: Stand) -> list[tuple[str, str]]:
         if time.monotonic() >= deadline:
             raise ChainFailedError(
                 f"the well did not appear on the right half within {TOOL_SCAN_TIMEOUT_S} s "
-                f"(the radio reads {view!r})"
+                f"(the radio reads {view!r}, {TOOL_FOCUSED!r} is "
+                f"{'drawn' if _is_visible(page, TOOL_FOCUSED) else 'not drawn'})"
             )
         page.wait_for_timeout(500)
     # The picture is drawn by the same tick that switched the radio, and the browser applies it
@@ -3216,8 +3219,9 @@ def _after_tool_well_mosaic(page: Any, stand: Stand) -> list[tuple[str, str]]:
     clicks are a double tap to Bokeh), and each answer is the image's title: a field's frame
     whole (``TOOL_FIELD_TITLE_PART``) or ``TOOL_NO_FIELD_PART``. A click that opened nothing is
     said, and *Back to the well* is pressed only when a frame is open. No STOP: the recipe goes
-    on to the choice of the fields, which ``tool-choice`` photographs, and the drive presses the
-    STOP once the last state of the server has been read (``_stop_the_tool``).
+    on to the choice of the fields, which ``tool-choice`` photographs after it answered the
+    question at the scan objective, and the drive presses the STOP once the last state of the
+    server has been read (``_stop_the_tool``).
     """
     readings: list[tuple[str, str]] = []
     found = _tool_image(page)
@@ -3352,12 +3356,14 @@ def _is_disabled(page: Any, label: str) -> bool:
 
 
 def _act_tool_choice(page: Any, stand: Stand) -> list[tuple[str, str]]:
-    """Wait for the question of the fields to be drawn, then read it (m5 §34 D13).
+    """Press *In focus: go on* at the question of the scan objective's focus, wait for the question of the fields to be drawn, then read it (m5 §34 D13, §30.14 D77).
 
-    The recipe goes on by itself after the map's well: the 40x's calibration is checked, the
-    shift measured, the objects found and the fields chosen (a minute or two on the demo). The
-    state is the screen as the operator first sees it, at the stand's band.
+    The recipe waits at ``focus-scan`` (version 9, #988) where ``tool-well-mosaic`` left it: the
+    press answers it, and the recipe goes on by itself, the 40x's calibration checked, the shift
+    measured, the objects found and the fields chosen (a minute or two on the demo). The state is
+    the screen as the operator first sees it, at the stand's band.
     """
+    _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
     _wait_for_the_choice(page, band=None)
     return _choice_readings(page)
 

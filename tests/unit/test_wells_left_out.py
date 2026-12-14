@@ -14,11 +14,13 @@ from select_fields_seed import UPRIGHT, cell_at, record, seed_run
 from smc.plugins.slots import NisExportResult, RoutePosition, RouteResult
 from smc.recipes.plate_to_nis import (
     NO_FIELD,
+    NO_FRAME,
     NO_OBJECT,
     NO_Z,
     NOT_LOCKED,
     OFFSET_NOT_MEASURED,
     SELECTOR,
+    UNLOCKED_SHARE,
     done_notes,
     wells_left_out,
 )
@@ -74,12 +76,14 @@ def _seeded(
     cells: tuple[tuple[str, int], ...] = (("A1", 2), ("B2", 3)),
     unlocked: tuple[str, ...] = (),
     partly_unlocked: tuple[str, ...] = (),
+    autofocus_not_on: dict[str, str] | None = None,
     stops: tuple[str, ...] = ("A1",),
     export: NisExportResult | None = None,
 ) -> RunDocument:
     """The four records a version 7 run leaves after its map, ``cells`` per well, and a route.
 
     ``partly_unlocked``: three of the well's four frames unlocked, its last one locked.
+    ``autofocus_not_on``: a well and the state (``off`` or ``none``) of all its frames.
     """
     tmp_path.mkdir(parents=True, exist_ok=True)
     placed = [cell_at(well, 10.0 * k, 0.0) for well, n in cells for k in range(n)]
@@ -87,6 +91,8 @@ def _seeded(
     focus_of |= {
         (well, index): "unlocked" for well in partly_unlocked for index in range(3)
     }
+    for well, state in (autofocus_not_on or {}).items():
+        focus_of |= {(well, index): state for index in range(4)}
     seed = seed_run(
         tmp_path,
         cells=placed,
@@ -102,7 +108,15 @@ def _seeded(
 
 
 def test_the_texts_are_d57s_word_for_word() -> None:
-    # FM-98: the operator reads them at the stand; m5 §30.12.2 fixes each.
+    # FM-98: the operator reads them at the stand; m5 §30.12.2 fixes each, and §30.14 D75 the
+    # two that say what the frames were.
+    assert NO_FRAME == (
+        "{well}: the map took no {map} frame in it, so it is not in the list; scan it again "
+        "on a new plate"
+    )
+    assert UNLOCKED_SHARE == (
+        "{k} of its {n} {map} frames were not read: the autofocus was not locked on them"
+    )
     assert NOT_LOCKED == (
         "{well}: the autofocus was not locked on its {map} frames, so its objects were not "
         "read and it is not in the list; scan it again on a new plate"
@@ -126,7 +140,7 @@ def test_the_texts_are_d57s_word_for_word() -> None:
     )
 
 
-def test_a_well_whose_frames_are_not_locked_says_so_first(tmp_path: Path) -> None:
+def test_a_well_whose_frames_are_all_unlocked_is_not_locked(tmp_path: Path) -> None:
     # B1 has no object either: the lock is the first cause (FM-154), since the cells stage
     # did not read its frames at all.
     document = _seeded(tmp_path, wells=("A1", "B1"), unlocked=("B1",))
@@ -341,11 +355,96 @@ def test_a_failed_route_that_still_carries_a_result_is_no_route(tmp_path: Path) 
     assert wells_left_out(failed, **NAMES) == ()
 
 
-def test_a_well_with_one_locked_frame_is_read_as_locked(tmp_path: Path) -> None:
-    # D57's first cause is a well none of whose frames was locked: the cells stage read the
-    # locked one, so a well with one is told what was found there, not to be scanned again.
+def _frames_of(document: RunDocument, well: str) -> int:
+    record = document.provider("scan")
+    assert record is not None
+    assert record.result is not None
+    return sum(1 for frame in record.result["frames"] if frame["well"] == well)
+
+
+def _without_the_frames_of(document: RunDocument, path: Path, well: str) -> RunDocument:
+    """``document`` with a newer ``scan`` record that holds none of ``well``'s frames."""
+    record = document.provider("scan")
+    assert record is not None
+    assert record.result is not None
+    kept = [frame for frame in record.result["frames"] if frame["well"] != well]
+    return _replaced(
+        document,
+        path,
+        "scan",
+        status=StageStatus.done,
+        result={**record.result, "frames": kept},
+    )
+
+
+def test_a_well_with_no_frame_says_so_first(tmp_path: Path) -> None:
+    # m5 §30.14 D75, first cause: the scan record holds no frame of the well (a well the plan
+    # lists that the map did not reach), so neither the lock nor the objects can be said.
+    document = _seeded(tmp_path, wells=("A1", "A2"))
+    bare = _without_the_frames_of(document, tmp_path / "run.json", "A2")
+
+    assert wells_left_out(bare, **NAMES) == (NO_FRAME.format(well="A2", map=TEN),)
+    # Said before the lock: the well has objects in the cells record too, and it is still
+    # the missing frame that is told.
+    with_objects = _seeded(tmp_path / "o", wells=("A1", "B2"))
+    bare = _without_the_frames_of(with_objects, tmp_path / "o" / "run.json", "B2")
+    assert wells_left_out(bare, **NAMES) == (NO_FRAME.format(well="B2", map=TEN),)
+
+
+def test_a_well_whose_frames_were_not_locked_names_no_share(tmp_path: Path) -> None:
+    # Every frame unlocked is `NOT_LOCKED` alone: the share is for a well that was read in part.
+    document = _seeded(tmp_path, wells=("A1", "A2"), unlocked=("A2",))
+    (note,) = wells_left_out(document, **NAMES)
+    assert note == NOT_LOCKED.format(well="A2", map=TEN)
+    assert "frames were not read" not in note
+
+
+def test_frames_off_or_none_are_read(tmp_path: Path) -> None:
+    # The cells stage skips an `unlocked` frame and no other (FM-154): a well whose frames were
+    # taken with the autofocus `off` or `none` was read, found no object, and says so.
+    for state in ("off", "none"):
+        document = _seeded(
+            tmp_path / state,
+            wells=("A1", "A2"),
+            autofocus_not_on={"A2": state},
+        )
+        assert wells_left_out(document, **NAMES) == (
+            NO_OBJECT.format(well="A2", map=TEN),
+        ), state
+
+
+def test_a_well_partly_unlocked_names_the_share(tmp_path: Path) -> None:
+    # m5 §30.14 D75: three of the well's frames were not read, so what was found (or not) is
+    # of the others, and the line says how many.
     document = _seeded(tmp_path, wells=("A1", "A2"), partly_unlocked=("A2",))
-    assert wells_left_out(document, **NAMES) == (NO_OBJECT.format(well="A2", map=TEN),)
+    n = _frames_of(document, "A2")
+    assert n > 3
+    (note,) = wells_left_out(document, **NAMES)
+    assert note == (
+        NO_OBJECT.format(well="A2", map=TEN)
+        + "; "
+        + UNLOCKED_SHARE.format(k=3, n=n, map=TEN)
+    )
+    assert note.endswith("were not read: the autofocus was not locked on them")
+
+    # With objects in the well: `NO_FIELD` and the same share.
+    with_objects = _seeded(
+        tmp_path / "objects", wells=("A1", "B2"), partly_unlocked=("B2",)
+    )
+    n = _frames_of(with_objects, "B2")
+    (note,) = wells_left_out(with_objects, **NAMES)
+    assert note == (
+        NO_FIELD.format(well="B2", n=3, map=TEN, selector=SELECTOR, scan=FORTY)
+        + "; "
+        + UNLOCKED_SHARE.format(k=3, n=n, map=TEN)
+    )
+
+
+def test_no_share_when_every_frame_was_read(tmp_path: Path) -> None:
+    document = _seeded(tmp_path, wells=("A1", "A2", "B2"))
+    notes = wells_left_out(document, **NAMES)
+    assert len(notes) == 2
+    assert not any("were not read" in note for note in notes)
 
 
 def test_the_objectives_unknown_are_said_in_words(tmp_path: Path) -> None:

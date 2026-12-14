@@ -1119,14 +1119,14 @@ files and the run document's path are a scroll of the panel down.
 ### Run the recipe
 
 **The recipe from the plate to the NIS list** (ADR-0012, m5 §28): session 7's chain at the Ti2-E,
-in sixteen steps (version 8, m5 §28.8, §28.10, §28.12, §30.12 and §34, m3 §34), with today's tools. It runs from
+in seventeen steps (version 9, m5 §28.8, §28.10, §28.12, §30.12, §30.14 and §34, m3 §34), with today's tools. It runs from
 **the operator's tool** at `/` ([the operator's tool](tool.md)), whose one button is its *Run*:
 the bench no longer has a button for it (m5 §30 D7). **The bench keeps the line**: under the
-strip, above the step bar, it says where the recipe is (`Step 4 of 16, The focus at 2-Plan Fluor
+strip, above the step bar, it says where the recipe is (`Step 4 of 17, The focus at 2-Plan Fluor
 10x: ...`), on every screen and in every tab, whichever page pressed. In what follows, **the
 button** is the tool's: *Connect the stand* at first, then *The plate is on: go on*, *In focus:
-go on* and *Save the list for NIS-Elements* at the three stops, and *Try again* after a step that
-did not finish.
+go on* (twice) and *Save the list for NIS-Elements* at the four stops, and *Try again* after a
+step that did not finish.
 
 **Three objectives** (version 5, m5 §28.12): the **map objective** (`[recipe] map_objective`, the
 10× on the Ti2-E), where you focus and lock and where the focus map is scanned; the **registration
@@ -1156,8 +1156,10 @@ map objective, a drive back to the first well clicked and **the autofocus locked
 since `plate-walls` and the turn switched it off and the recipe engages it at the offset your lock
 at the 10× made seen; then the wells clicked scanned at the 10× under the lock, its fields placed
 by the 10×'s own calibration, which the page keeps as the map, as it keeps any such scan, with no
-cells counted); the turn to the scan objective and a drive to
-the first well; the scan objective's kept calibration, into its own
+cells counted); the turn to the scan objective and **your focus there** (a drive to the first
+well clicked, then the question of the stop below: the turn lands the Z up to some 80 µm from the
+scan objective's plane of cells, and the check and the shift that follow read the field in the
+plane you chose); the scan objective's kept calibration, into its own
 `calibrations/position-<n>.json`; **the plate's shift between the map and the scan
 objectives** (*The shift between <the 10x> and <the 40x>*, below); **the objects** on the focus
 map's own frames (`cells` with the detector `dark-objects`); **the scan objective's fields and
@@ -1173,8 +1175,8 @@ fields run with the recipe's pairs only (`own_pairs_only`), so neither a `[sugge
 preset changes the detector, the selector or their parameters there. The bench keeps the scan
 at the scan objective, with its own buttons, for an expert.
 
-**Its three stops**, each one line on the strip and under it; the activity ends at each, so that
-Live, the Z buttons and the map are yours (the third is the choice of the fields, below):
+**Its four stops**, each one line on the strip and under it; the activity ends at each, so that
+Live, the Z buttons and the map are yours (the fourth is the choice of the fields, below):
 
 1. *Choose the plate, put it on the stage with A1 at the back left and click the wells to scan*:
    the tool's *Plate* screen's plate, the plate on the stage, the wells tapped on the map (all are
@@ -1194,8 +1196,13 @@ Live, the Z buttons and the map are yours (the third is the choice of the fields
    only at an offset it has seen locked at that objective, so this lock is what the recipe relocks
    at after the registration, and what the focus map is taken under. Live may be going when you
    press *In focus: go on*: the tool ends it and goes on.
+3. *At <the 40x>, focus up from below to the first sharp plane of cells in B2 with Live and the Z
+   buttons, then go on* (version 9, m5 §30.14 D71): the recipe has turned to the scan objective
+   and driven to the first well clicked. Focus **from below**: the one wrong plane seen lay above
+   the right one. There is **no lock** at the scan objective. The check of its kept camera
+   calibration and the shift then run in the plane you chose.
 
-After the second it runs to the fields and stops at the third: *Check the 40x fields on each well,
+After the third it runs to the fields and stops at the fourth: *Check the 40x fields on each well,
 change the band along the wall if needed, then save the list* (the tool's *Choice* screen; *Choose
 again* runs the route step alone with the band typed, and a click on *Save the list for
 NIS-Elements* answers). Then it writes the list: the strip ends `Run the recipe: done in <m> min,
@@ -1218,13 +1225,23 @@ measure_objective_shift is false, so the list is not corrected for the shift bet
 10x> and <the 40x>`. STOP during it ends the step `stopped`, no object is found, and *Try
 again* (after *Resume*) measures afresh.
 
-**A well is left out of the list, never asked of you** (version 7, m5 §30.12 D57): a well whose
-map frames were not taken with the autofocus locked, where no object was found, or where the
-selector kept no field among its objects. The other wells' list is written, the strip's last line
-ends `; left out of the list: B3: no object was found on its <the 10x> frames, so it is not in
-the list; check on the bench ...`, and the tool's done screen says the same, one line per well.
-*The fields* with no usable record of the objects is refused (`the objects were not found on
-this plate: press Try again`), and so is a profile with no `scan_objective`.
+**A well is left out of the list, never asked of you** (version 7, m5 §30.12 D57, §30.14 D75): a
+well the map took no frame in, whose map frames were all taken with the autofocus not locked, where
+no object was found, or where the selector kept no field among its objects. When only some of its
+frames were taken unlocked, the line adds how many were not read (`; 3 of its 4 <the 10x> frames
+were not read: the autofocus was not locked on them`). The other wells' list is written, the
+strip's last line ends `; left out of the list: B3: no object was found on its <the 10x> frames,
+so it is not in the list; check on the bench ...`, and the tool's done screen says the same, one
+line per well. *The fields* with no usable record of the objects is refused (`the objects found
+on this plate cannot be read: start a new plate, and an expert looks at the cells record on the
+bench`), and so is a profile with no `scan_objective`. A plate on which the cells stage found **no
+object** is refused before `route` runs (`no object was found on the <the 10x> frames of B2 and B3,
+so no <the 40x> field can be chosen: start a new plate, after checking on the bench that the wells
+hold cells and that the map is in focus`), and one where objects were found and the selector kept
+no field in any well ends with `no <the 40x> field was chosen on this plate (7 objects on the ...
+frames of B2 and B3): start a new plate, and an expert chooses the fields from this plate's run
+document on the bench; route said: ...` (version 9, D74): *Try again* would read the same
+records, so none of these says to press it.
 
 **When *The focus map at <the 10x>* fails at its lock** (`autofocus engage: lock the autofocus on
 the cells in B2 at <the 10x> by hand, then press Try again; the stand said: the autofocus
@@ -1254,8 +1271,10 @@ temporary file and you renamed it to `run.focus-map.json`, the next click takes 
 scans nothing.
 
 **A failure names its next action** in the tool's own words (`Run the recipe stopped at The
-camera at <the 40x>: ... an expert runs camera-calibration there, on a field with cells`): do
-what it says, then press *Try again*. It goes on **from that step**, never asks again
+camera at <the 40x>: ... an expert runs camera-calibration there, on a field with cells; on this
+tool, ask an expert to do that on the bench, then press Try again`, the step's words for the three
+checks of a kept calibration, m5 §30.14 D72; the action's own line in the timeline keeps the
+plugin's words alone): do what it says, then press *Try again*. It goes on **from that step**, never asks again
 what was answered, never runs again a tool the step already ran to a usable result (but the map's
 scan and the registration objective's calibration, when the step's own check refused what they
 made, run again), and
@@ -1300,8 +1319,8 @@ map's scan walks the fields and takes no frame, so no map is kept. It ends there
 a dry run ends after the focus map: it takes no frame, so the map, the shift to <the 40x>, the
 objects, the <the 40x> fields and the list need the stand`.
 
-**A run document of an older version** (a recipe started before version 8) is refused: `this run
-document holds the timeline of plate-to-nis v7`. Finish it on the bench, or start the recipe on a
+**A run document of an older version** (a recipe started before version 9) is refused: `this run
+document holds the timeline of plate-to-nis v8`. Finish it on the bench, or start the recipe on a
 new run document.
 
 **Its timeline** is in the run document (`recipe`: each step's and action's start and end, each

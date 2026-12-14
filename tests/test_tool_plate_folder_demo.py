@@ -157,7 +157,8 @@ def _to_the_lock(view: ToolView) -> None:
 
 
 def _to_the_list(view: ToolView) -> None:
-    """The press that maps and scans the plate up to the choice of the fields, and the press that saves the list (m5 §34)."""
+    """The press that maps the plate up to the focus at the scan objective, the press that answers it and scans up to the choice of the fields, and the press that saves the list (m5 §30.14, §34)."""
+    assert _press(view) == ["going", "focus"]
     assert _press(view) == ["going", "choice"]
     assert _press(view) == ["going", "done"]
 
@@ -337,7 +338,9 @@ def test_a_stop_in_the_maps_scan_and_try_again_go_on_in_the_chosen_folder_from_t
 
     view.resume_button.clicks += 1
     assert not page.status().halted
-    # The continued scan ends at the choice of the fields; *Save* writes the list (m5 §34).
+    # The continued map ends at the focus question of the scan objective, and the scan at the
+    # choice of the fields; *Save* writes the list (m5 §30.14, §34).
+    assert _press(view)[-1] == "focus"
     assert _press(view)[-1] == "choice"
     assert _press(view) == ["going", "done"]
 

@@ -227,6 +227,15 @@ class Run:
     algorithm set it, so that it runs at its own defaults whatever the bench saved: a preset's
     ``model_path`` or ``selector_params`` made for another detector or selector would otherwise
     meet an algorithm that refuses them, or change it without the recipe saying so.
+
+    ``failed_words`` (m5 §30.14 D72): the step's words for a run that ended ``failed``, from the
+    plugin's own words and the facts read after the run. The plugin's sentences are written for
+    the bench (move to a field with cells, run the calibration there), and the tool's operator
+    has one button on the ended screen; the recipe, which knows the tool, says what to do there.
+    The action's own ``ended`` event keeps the plugin's words, so the timeline still holds what
+    the plugin said; only the step's ``ended`` event and the strip carry the recipe's. It is not
+    applied to a run that ended ``stopped`` or ``refused``, nor to one that ended asking
+    (``asks``): those say what they say. ``None`` keeps the plugin's words for both.
     """
 
     plugin: str
@@ -239,6 +248,7 @@ class Run:
     skip_when: Callable[[RecipeFacts], str | None] | None = None
     mosaic: bool = False
     own_pairs_only: bool = False
+    failed_words: Callable[[RecipeFacts, str], str] | None = None
 
 
 Action: TypeAlias = Connect | Ask | GoTo | Turn | Engage | Run

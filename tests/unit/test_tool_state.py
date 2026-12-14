@@ -132,12 +132,17 @@ def test_the_plate_ask_is_the_plate_screen_with_the_plate_is_on() -> None:
 
 
 def test_a_focus_ask_is_the_focus_screen_and_names_its_ask() -> None:
-    # Version 7 asks for one focus, at the map objective (m5 §30.12 D50): the 40x's focus
-    # and the scan's question for a well (m5 §28.9) went with smc's 40x scan.
+    # Version 9 asks two focuses: at the map objective (m5 §30.12 D50) and, back since #988
+    # (m5 §30.14 D71), at the scan objective; both are the focus screen with the same button.
     timeline = asking("focus-map", "focus-map", ("goto-well", None))
 
     assert state(timeline) == ToolState(
         "focus", "focus-map", "focus-map", LABEL_FOCUSED
+    )
+    at_the_scan_objective = asking("focus-scan", "focus-scan", ("goto-well", None))
+
+    assert state(at_the_scan_objective) == ToolState(
+        "focus", "focus-scan", "focus-scan", LABEL_FOCUSED
     )
 
 

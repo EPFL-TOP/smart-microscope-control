@@ -8,13 +8,14 @@ algorithm was called with. The registry holds the built-ins and one stand-in, as
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from select_fields_seed import CENTRES, cell_at, seed_run
 from smc.hardware import Microscope
@@ -139,6 +140,41 @@ def test_route_records_the_orderer(tmp_path: Path) -> None:
     chosen = _route(tmp_path / "as-chosen", orderer="as-chosen")
     assert chosen.orderer is not None
     assert chosen.orderer.name == "as-chosen"
+
+
+def test_every_registered_algorithms_default_params_are_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # m5 §30.14 D78 (FM-334): `route` writes the parameters it called the algorithm with, and
+    # a `Params` that cannot be built with no argument or dumped to JSON would refuse the
+    # whole route, in words that name the selector, on the stand. The algorithms installed are
+    # the ones that meet the rule, so this reads the real registry (the collaborator's
+    # selectors included, in CI on their own PR) and not the stand-ins `registered` puts in.
+    monkeypatch.undo()
+    named = [("selector", name) for name in registry.selector_names()] + [
+        ("orderer", name) for name in registry.orderer_names()
+    ]
+    # An empty registry would pass the loop below for nothing: smc is not installed.
+    assert {kind for kind, _ in named} == {"selector", "orderer"}
+    problems: list[str] = []
+    skipped: list[str] = []
+    for kind, name in named:
+        algorithm = (
+            registry.selector(name) if kind == "selector" else registry.orderer(name)
+        )
+        try:
+            params = algorithm.Params()
+        except ValidationError:
+            # A required field: no default to record, and none to resolve (none today).
+            skipped.append(f"{kind} {name}")
+            continue
+        try:
+            json.dumps(params.model_dump(mode="json"))
+        except (TypeError, ValueError) as exc:
+            problems.append(f"{kind} {name}: {exc}")
+    # Named in the test's output (`-rP`), as D78 says; none today.
+    print(f"skipped, a parameter with no default: {skipped}")
+    assert problems == []
 
 
 def test_a_route_record_without_them_still_loads(tmp_path: Path) -> None:

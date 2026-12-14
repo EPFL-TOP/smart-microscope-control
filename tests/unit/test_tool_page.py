@@ -56,7 +56,7 @@ from smc.plugins.slots import (
     ShiftWell,
     well_geometry,
 )
-from smc.recipes import PLATE_TO_NIS, Ask, GoTo, Recipe, Step
+from smc.recipes import PLATE_TO_NIS, Ask, Recipe, Step
 from smc.recipes.plate_to_nis import (
     ASK_PLATE_ON,
     NO_RECIPE_OBJECTIVES,
@@ -167,31 +167,6 @@ pytestmark = [
 
 WAIT_S = 10.0
 KEYS = [step.key for step in PLATE_TO_NIS.steps]
-
-
-@pytest.fixture
-def a_second_focus_question(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The recipe with version 6's second focus question, ``focus-scan``, after ``scan-objective``.
-
-    Version 7 asks for one focus (m5 §30.12 D50), but the tool reads any recipe's questions:
-    what it does at a new question (the picture cleared, the lock offered at the map's only, a
-    tab that fell behind) is kept proven on a recipe that asks two. The page's recipe (the
-    tool reads it through ``PlatePage.recipe()``, timelapse D34a) and this module's are the same.
-    """
-    steps = PLATE_TO_NIS.steps
-    at = next(k for k, step in enumerate(steps) if step.key == "scan-objective") + 1
-    focus_scan = Step(
-        "focus-scan",
-        lambda f: "The focus at the scan objective",
-        (GoTo(), Ask("focus-scan", lambda f: "Focus at the 40x.")),
-        lambda f: None,
-    )
-    recipe = dataclasses.replace(
-        PLATE_TO_NIS, steps=(*steps[:at], focus_scan, *steps[at:])
-    )
-    monkeypatch.setattr(page, "_recipe", recipe)
-    monkeypatch.setitem(globals(), "PLATE_TO_NIS", recipe)
-    monkeypatch.setitem(globals(), "KEYS", [step.key for step in recipe.steps])
 
 
 class NoParams(PluginParams):
@@ -609,7 +584,6 @@ def test_the_plate_select_chooses_the_plate_and_goes_back_on_a_screen_that_has_n
     assert view.plate_select.value == "384-well"
 
 
-@pytest.mark.usefixtures("a_second_focus_question")
 def test_the_focus_screen_asks_the_question_and_offers_the_lock_at_its_first_question_only(
     page: PlatePage,
 ) -> None:
@@ -1189,7 +1163,6 @@ def test_a_frame_taken_before_the_focus_screen_appeared_is_not_drawn(
     assert view.image_view.figure.title.text == "cleared"
 
 
-@pytest.mark.usefixtures("a_second_focus_question")
 def test_a_second_focus_question_does_not_show_the_first_ones_picture(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1229,7 +1202,6 @@ def test_a_second_focus_question_does_not_show_the_first_ones_picture(
     assert view.image_view.figure.title.text.startswith("frame 9")
 
 
-@pytest.mark.usefixtures("a_second_focus_question")
 def test_a_question_that_follows_the_last_one_between_two_ticks_clears_the_picture_too(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2284,7 +2256,6 @@ def test_a_run_document_held_for_a_moment_keeps_the_screen_drawn_and_is_read_aga
     assert view.note.object == ""
 
 
-@pytest.mark.usefixtures("a_second_focus_question")
 def test_a_tab_that_fell_behind_answers_no_question_it_did_not_draw(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2872,6 +2843,33 @@ def test_a_view_forgets_the_last_plates_zoom_question_press_and_marks_when_the_d
     assert view._zoom_well is None
     assert view._zoom_framed is None
     assert view._unreadable == ""
+
+
+def test_the_last_plates_notes_are_not_drawn_when_the_next_plates_document_cannot_be_read(
+    page: PlatePage, fixed_day: date, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m5 §30.14 D79 (#988 item 8): the done screen's notes are state of a document. A new
+    # plate whose document is held by a sync client or a scanner reads as unreadable, and the
+    # refresh that follows keeps the notes as they are: so the forgetting must have emptied
+    # them, or the last plate's lines would be drawn under the next plate's screen.
+    _done_with_an_export(page)
+    view = shown(page)
+    assert view._done_notes, "the notes of the first plate were not read"
+    assert view.done_notes.visible
+
+    page.new_plate()
+    held = RunDocument.new()
+    monkeypatch.setattr(
+        page.session, "document", lambda: (held, "held by another process")
+    )
+    view.refresh()
+
+    assert view._run_doc == page.run_doc
+    assert view._unreadable != ""
+    assert view._done_notes == ()
+    view.tick()
+    assert view.done_notes.object == ""
+    assert not view.done_notes.visible
 
 
 def test_the_zoom_of_a_new_plate_starts_on_its_own_first_well_not_the_last_ones(
@@ -3744,7 +3742,6 @@ def test_the_frame_tick_draws_no_frame_over_the_well_and_the_frames_come_back_by
     assert _title(view).startswith("frame 9")
 
 
-@pytest.mark.usefixtures("a_second_focus_question")
 def test_the_well_stays_on_the_right_across_the_recipes_next_screens(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4913,7 +4910,7 @@ def test_a_held_document_is_read_once_a_tick_for_its_marks_and_its_release_bring
 
 # --- the choice screen (m5 §34, #947) ----------------------------------------------------------
 #
-# The page's recipe is ``PLATE_TO_NIS`` at version 8: its step ``choice`` asks ``CHOICE_ASK``. The
+# The page's recipe is ``PLATE_TO_NIS`` at version 9: its step ``choice`` asks ``CHOICE_ASK``. The
 # run document holds what the steps before it leave: the plan, the scan and the cells of
 # ``seed_run`` (two wells, the upright camera of ``tests/select_fields_seed.py``) and a ``route``
 # record written by hand, with the stops the tests count; the wells' mosaics are a builder over
