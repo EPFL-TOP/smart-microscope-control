@@ -1223,8 +1223,8 @@ class LiveCells:
   detector that raises on one frame, and one that never answers, leave the scan `done` and
   the missed frames named; a scan stopped in its second well and resumed with a second
   `LiveCells` leaves `cells` no frame to detect. **The bound** (`@pytest.mark.wallclock`):
-  three scans with the listener and three without, alternating, of §10.1's 50 fields; the
-  median with it is at most 1.15 times the median without (measured: 2 %).
+  five scans with the listener and five without, in alternating pairs, of §10.1's 50
+  fields; the median of the five ratios (with / without) is at most 1.15 (measured: 2 %).
 
 ### 10.7 Not decided here
 
