@@ -222,6 +222,7 @@ from smc.ui.plate_drawing import (
     MapCell,
     MapField,
     MapFlips,
+    MapMark,
     MapSide,
     MapStop,
     MapWell,
@@ -931,6 +932,7 @@ def plate_drawing(
         # The ranges run backwards so that the map faces the operator; the data above stay
         # the stage's µm, and nothing is converted (m5 §26 D1).
         flips=view.facing or MapFlips(),
+        marks=tuple(MapMark(m.name, m.x_um, m.y_um) for m in view.marks),
     )
 
 
@@ -4303,6 +4305,9 @@ class PlatePageView:
             # bench open beside it draws the new document's checklist and header, not the
             # last plate's, with no reload. Nothing above changes for a plate the same size.
             page.run_doc,
+            # A mark the tool placed or removed ends no activity (timelapse D28): one ``stat`` a
+            # tick, the marks read again only when the file changed (FM-145).
+            page.marks(),
         )
 
     def _note_the_end_of_the_counting_scan_this_redraw_draws(self) -> None:

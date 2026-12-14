@@ -67,6 +67,8 @@ __all__ = [
     "WellMosaics",
     "WellPicture",
     "drawn_grey",
+    "drawn_point",
+    "field_of",
     "missing_boxes",
     "picture_point",
     "read_field",
@@ -476,22 +478,7 @@ class WellMosaics:
             fields = tuple(state.placed.values())
             matrix = state.matrix
             shape = state.image_shape_px
-        height, width = shape
-        for field in reversed(fields):
-            try:
-                col, row = pixel_of_stage(
-                    field.x_um,
-                    field.y_um,
-                    x_um,
-                    y_um,
-                    matrix=matrix,
-                    image_shape_px=shape,
-                )
-            except ValueError:
-                return None
-            if -0.5 <= col < width - 0.5 and -0.5 <= row < height - 0.5:
-                return field
-        return None
+        return _field_holding(fields, matrix, shape, x_um, y_um)
 
     def mark_checkpointed(self, wells: Iterable[str]) -> None:
         """Take the wells the scan's checkpoint lists as finished, whatever their placed count (D42, D48).
@@ -656,6 +643,52 @@ class WellMosaics:
         return None
 
 
+def field_of(record: WellMosaicRecord, x_um: float, y_um: float) -> MosaicField | None:
+    """The last field of a recorded mosaic whose frame holds the stage point, ``None`` off every field (timelapse D24).
+
+    ``WellMosaics.field_at``'s rule over a record the run document holds: after a restart the
+    page may have the record and not the builder's state, and a mark must lie on the same
+    field whichever of the two it was placed with.
+    """
+    return _field_holding(
+        record.fields,
+        record.matrix_um_per_px,
+        record.image_shape_px,
+        x_um,
+        y_um,
+    )
+
+
+def _field_holding(
+    fields: Sequence[MosaicField],
+    matrix: Matrix2,
+    shape: tuple[int, int],
+    x_um: float,
+    y_um: float,
+) -> MosaicField | None:
+    """The last of ``fields`` whose frame holds the stage point (D43): the last, as a later frame covers an earlier.
+
+    The frame's pixel is found by the camera's matrix, and the half-pixel bounds are the
+    frame's edges (``footprint``'s). A matrix that cannot be inverted finds nothing.
+    """
+    height, width = shape
+    for field in reversed(fields):
+        try:
+            col, row = pixel_of_stage(
+                field.x_um,
+                field.y_um,
+                x_um,
+                y_um,
+                matrix=matrix,
+                image_shape_px=shape,
+            )
+        except ValueError:
+            return None
+        if -0.5 <= col < width - 0.5 and -0.5 <= row < height - 0.5:
+            return field
+    return None
+
+
 def picture_point(
     canvas: Canvas, flips: MapFlips, x: float, y: float
 ) -> tuple[float, float]:
@@ -674,6 +707,24 @@ def picture_point(
     if flips.y:
         row = canvas.height_px - row
     return (canvas.x_min_um + col * scale, canvas.y_max_um - row * scale)
+
+
+def drawn_point(
+    canvas: Canvas, flips: MapFlips, x_um: float, y_um: float
+) -> tuple[float, float]:
+    """Where a stage point falls on the drawn picture, as ``(row, col)`` in its pixels: ``picture_point``'s inverse (timelapse D27).
+
+    A mark is drawn where a click placed it: the stage point is turned into the canvas's pixel
+    by ``Canvas``'s rule, then flipped as ``drawn_grey`` flips the picture.
+    """
+    scale = canvas.um_per_px
+    col = (x_um - canvas.x_min_um) / scale
+    row = (canvas.y_max_um - y_um) / scale
+    if flips.x:
+        col = canvas.width_px - col
+    if flips.y:
+        row = canvas.height_px - row
+    return (row, col)
 
 
 def drawn_grey(picture: WellPicture, flips: MapFlips) -> npt.NDArray[np.uint8]:

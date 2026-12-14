@@ -22,6 +22,7 @@ from smc.run import (
     RECIPE_TEXT_CHARS,
     RECIPE_TEXT_TAIL_CHARS,
     SCHEMA_VERSION,
+    Mark,
     MosaicField,
     ReadRecord,
     RecipeEvent,
@@ -31,6 +32,7 @@ from smc.run import (
     StageStatus,
     WellMosaicRecord,
     append_recipe_event,
+    write_marks,
     write_mosaic,
     write_stage,
 )
@@ -1337,4 +1339,98 @@ def test_a_mosaic_refused_by_the_document_leaves_it_as_it_was(tmp_path: Path) ->
     before = path.read_bytes()
     with pytest.raises(RunDocumentError):
         write_mosaic(path, _mosaic())
+    assert path.read_bytes() == before
+
+
+# --- the marks (timelapse §3.1, D23) -----------------------------------------------------
+
+
+def _mark(name: str, *, z_um: float = 12.5, field: str = "B2_0000") -> Mark:
+    well = name.rpartition("_")[0]
+    return Mark(name=name, well=well, x_um=100.0, y_um=-50.0, z_um=z_um, field=field)
+
+
+def test_a_document_with_no_mark_is_written_byte_identical(tmp_path: Path) -> None:
+    # A document no mark was placed in is the bytes it was before the fields existed: an
+    # older smc refuses a key it does not know (FM-107), and SCHEMA_VERSION stays 1.
+    path = tmp_path / "run.json"
+    write_stage(path, _record("a"))
+    write_mosaic(path, _mosaic())
+    before = path.read_bytes()
+    assert list(json.loads(before)) == [
+        "schema_version",
+        "created_utc",
+        "stages",
+        "mosaics",
+    ]
+    write_stage(path, _record("a"))
+    assert path.read_bytes() == before
+
+    # Every mark removed: the list is empty and left out, but the numbers given stay.
+    write_marks(path, [_mark("B2_1")])
+    write_marks(path, [])
+    stored = json.loads(path.read_text(encoding="ascii"))
+    assert "marks" not in stored
+    assert stored["marks_given"] == {"B2": 1}
+    assert stored["schema_version"] == SCHEMA_VERSION == 1
+
+
+def test_marks_round_trip_and_keep_their_order(tmp_path: Path) -> None:
+    path = tmp_path / "run.json"
+    write_stage(path, _record("a"))
+    append_recipe_event(path, recipe="plate-to-nis", version=1, event=_event("started"))
+    write_mosaic(path, _mosaic("B2"))
+    marks = [_mark("C3_1", z_um=-7.25, field="C3_0004"), _mark("B2_2"), _mark("B2_1")]
+    written = write_marks(path, marks)
+
+    loaded = RunDocument.load(path)
+    assert loaded == written
+    assert [m.name for m in loaded.marks] == ["C3_1", "B2_2", "B2_1"]
+    assert loaded.marks[0] == marks[0]
+    assert loaded.marks[0].z_um == -7.25
+    assert loaded.marks[0].field == "C3_0004"
+    assert loaded.marks_given == {"C3": 1, "B2": 2}
+    # The other writers' fields travel with the marks, and the marks with theirs.
+    assert set(loaded.stages) == {"a"}
+    assert loaded.recipe is not None
+    assert [m.well for m in loaded.mosaics] == ["B2"]
+    write_stage(path, _record("b", minute=1))
+    write_mosaic(path, _mosaic("B3"))
+    append_recipe_event(path, recipe="plate-to-nis", version=1, event=_event("started"))
+    assert RunDocument.load(path).marks == written.marks
+    assert RunDocument.load(path).marks_given == {"C3": 1, "B2": 2}
+
+
+def test_a_removed_marks_number_is_never_given_again(tmp_path: Path) -> None:
+    path = tmp_path / "run.json"
+    write_marks(path, [_mark("B2_1"), _mark("B2_2"), _mark("B2_3")])
+    # B2_3, the largest, is removed: its number stays taken.
+    written = write_marks(path, [_mark("B2_1"), _mark("B2_2")])
+    assert written.marks_given == {"B2": 3}
+    assert RunDocument.load(path).marks_given == {"B2": 3}
+    # Every mark of the well removed: still taken.
+    assert write_marks(path, []).marks_given == {"B2": 3}
+
+
+@pytest.mark.parametrize(
+    "name", ["B2", "B2_", "B2_0", "B3_1", "B2_x", "B2_-1", "B2_\N{SUPERSCRIPT TWO}"]
+)
+def test_a_mark_whose_name_is_not_its_well_and_a_number_is_refused(name: str) -> None:
+    with pytest.raises(ValidationError, match="a mark's name is its well"):
+        Mark(name=name, well="B2", x_um=0.0, y_um=0.0, z_um=0.0, field="B2_0000")
+
+
+def test_a_mark_with_a_number_that_is_not_finite_is_refused() -> None:
+    with pytest.raises(ValidationError):
+        Mark(name="B2_1", well="B2", x_um=float("nan"), y_um=0.0, z_um=0.0, field="f")
+
+
+def test_two_marks_of_one_name_are_refused_and_nothing_is_written(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "run.json"
+    write_marks(path, [_mark("B2_1")])
+    before = path.read_bytes()
+    with pytest.raises(RunDocumentError, match="two marks are named B2_1"):
+        write_marks(path, [_mark("B2_1"), _mark("B2_1")])
     assert path.read_bytes() == before

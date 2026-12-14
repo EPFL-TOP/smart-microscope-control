@@ -31,6 +31,7 @@ from bokeh.events import Tap
 from bokeh.models import LabelSet, MetricLength
 from bokeh.palettes import Greys256
 
+from smc.ui.frames import SPOT_RADIUS_PX, Spot
 from smc.ui.frames import Box as FramesBox
 from smc.ui.image_view import (
     BOX_TEXT_CHARS,
@@ -43,6 +44,7 @@ from smc.ui.image_view import (
     Box,
     ImageView,
 )
+from smc.ui.marks import MARK_RADIUS_PX
 
 pytestmark = pytest.mark.filterwarnings(
     "error::DeprecationWarning", "error::PendingDeprecationWarning"
@@ -205,7 +207,11 @@ def test_a_box_text_is_kept_as_typed_for_the_canvas() -> None:
     text = "<b>single</b> & *0.9* [x]"
     _shown(view, boxes=[Box(10, 10, 20, 20, GOLD, text)])
     assert list(view.boxes_source.data["text"]) == [text]
-    (labels,) = [o for o in view.figure.center if isinstance(o, LabelSet)]
+    (labels,) = [
+        o
+        for o in view.figure.center
+        if isinstance(o, LabelSet) and o.source is view.boxes_source
+    ]
     assert labels.source is view.boxes_source
     assert labels.text == "text"
 
@@ -529,7 +535,11 @@ def test_the_figure_is_drawn_as_the_design_says() -> None:
     # An outline, never a fill: a filled box would hide the cell it names.
     assert glyph.fill_alpha == 0
     assert glyph.line_color == "colour"
-    (labels,) = [o for o in view.figure.center if isinstance(o, LabelSet)]
+    (labels,) = [
+        o
+        for o in view.figure.center
+        if isinstance(o, LabelSet) and o.source is view.boxes_source
+    ]
     assert (labels.x, labels.y) == ("left", "top")
     assert labels.text_color == "colour"
     assert labels.text_baseline == "bottom"
@@ -592,7 +602,13 @@ def test_the_image_view_imports_nothing_of_the_hardware_or_the_page() -> None:
     # The only module of smc it reads is the frames' (numpy only): a `from smc.ui import x`
     # would be read as `smc.ui.x`, and `from smc import x` as `smc.x`, which is refused.
     found = _smc_imports(_SRC)
-    allowed = {"smc.ui.frames", "smc.ui.frames.Box", "smc.ui.frames.display_image"}
+    allowed = {
+        "smc.ui.frames",
+        "smc.ui.frames.Box",
+        "smc.ui.frames.SPOT_RADIUS_PX",
+        "smc.ui.frames.Spot",
+        "smc.ui.frames.display_image",
+    }
     assert set(found) <= allowed, found
     assert "smc.ui.frames" in found
 
@@ -656,3 +672,37 @@ def test_importing_the_image_view_loads_none_of_the_hardware_the_registry_or_the
     )
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout.strip().splitlines()[-1]) == []
+
+
+# --- spots (timelapse D27, #990) ---------------------------------------------------------
+
+
+def test_a_spot_is_drawn_at_its_point_times_the_pixel_size_as_a_ring_of_fixed_screen_size() -> (
+    None
+):
+    # A mark's circle on a well's mosaic: at the point the click placed it, and as large on
+    # the screen at every zoom (a scatter's size is screen pixels), so that the ring is the
+    # reach of a click on it.
+    view = _shown(ImageView(), spots=[Spot(10.0, 20.0, GOLD, "B4_1")])
+    assert view.spots_source.data["x"] == [10.0]
+    assert view.spots_source.data["y"] == [5.0]
+    assert view.spots_source.data["text"] == ["B4_1"]
+    (ring,) = [r for r in view.figure.renderers if r.data_source is view.spots_source]
+    assert ring.glyph.size == 2 * SPOT_RADIUS_PX
+    assert ring.glyph.fill_alpha == 0
+    assert SPOT_RADIUS_PX == MARK_RADIUS_PX
+
+
+def test_a_spot_that_is_not_finite_is_not_drawn_and_a_new_picture_drops_the_spots() -> (
+    None
+):
+    view = _shown(
+        ImageView(),
+        spots=[Spot(math.nan, 1.0, GOLD, "x"), Spot(2.0, 4.0, GOLD, "B4_2")],
+    )
+    assert view.spots_source.data["text"] == ["B4_2"]
+    _shown(view)
+    assert view.spots_source.data["text"] == []
+    _shown(view, spots=[Spot(2.0, 4.0, GOLD, "B4_2")])
+    view.clear("nothing")
+    assert view.spots_source.data["text"] == []

@@ -34,6 +34,7 @@ from smc.ui.well_mosaic import (
     WellMosaics,
     WellPicture,
     drawn_grey,
+    field_of,
     missing_boxes,
     picture_point,
     read_field,
@@ -440,6 +441,29 @@ def test_field_at_uses_the_frames_edge_and_not_a_circle_around_its_centre(
     mosaics.put(_shown(plan, field.name))
     assert mosaics.field_at("B2", *along_long) is not None
     assert mosaics.field_at("B2", *along_short) is None
+
+
+def test_field_of_a_record_is_field_at_of_the_live_mosaic(tmp_path: Path) -> None:
+    # A mark placed after a restart reads the record, one placed before it the builder's
+    # state (timelapse D24): the same point must lie on the same field both ways. The camera
+    # is turned 30 degrees and mirrored, two rows of overlapping fields.
+    mosaics, plan = _builder(tmp_path, _plan(rows_um=(-150.0, 150.0)))
+    _feed(mosaics, plan, ("B2",))
+    assert mosaics.finish("done", _doc(tmp_path)) == ()
+    (record,) = RunDocument.load(_doc(tmp_path)).mosaics
+    assert record.matrix_um_per_px == _camera()
+
+    centre = well_geometry(plan.plate_plan, "B2").center_um
+    seen: set[str | None] = set()
+    for dx in np.arange(-700.0, 701.0, 37.0):
+        for dy in np.arange(-450.0, 451.0, 29.0):
+            x_um, y_um = centre[0] + float(dx), centre[1] + float(dy)
+            live = mosaics.field_at("B2", x_um, y_um)
+            recorded = field_of(record, x_um, y_um)
+            assert recorded == live, (dx, dy)
+            seen.add(None if live is None else live.name)
+    # The grid crossed every field and the space off them: the comparison is not vacuous.
+    assert seen == {None, *(f"B2_{k:04d}" for k in range(8))}
 
 
 @pytest.mark.parametrize("flips", FLIPS)

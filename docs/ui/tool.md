@@ -42,6 +42,11 @@ own next *Run*; the tool adds no step.
 | **Ended** | a step stopped, failed or was refused | the step's title and the words it ended with, the line `Files: <folder>` (whole), *Open the bench* | *Try again* |
 | **Done** | the recipe has no step left, or a dry run ended after the focus map | how long it took and how many actions were yours, under it one line for each thing the list does not carry (*What the done screen says*), `Written to <folder>`, the list for NIS-Elements as a **full path in a box with *Copy*** and as a link (a dry run: its one sentence, with a full stop, no path and no link) | none; under the link, *Start a new plate* (a dry run's too) |
 
+A recipe that asks for **marks** (the time-lapse's, #861) has one screen more, **Marks**: the
+mosaic of a well on the right, where you click each object to follow (*The marks*, below). Its
+button is *Marked: go on*, and it waits (`Mark at least one object on a well's mosaic`) until one
+mark is placed. `plate-to-nis` never asks for marks.
+
 **STOP** is always in the top row. It halts the stand; *Resume* appears beside it while the
 stand is halted, and the one button is refused (`Press Resume (top right) first: the stand is
 halted.`) until it is pressed. A press that was waiting for Live to end is dropped by a STOP.
@@ -110,6 +115,42 @@ no frame). A picture that could not be written is a sentence at the end of the s
 outcome; it never fails the step. So is **a frame the well mosaic left out** (its pictures lack
 those fields, the frames themselves are saved: the sentence gives the count and the first reason)
 and a **mosaic that stopped receiving the scan's frames** part way (the log says why).
+
+### The marks
+
+On the **Marks** screen (a recipe that asks for marks, [`timelapse.md`](../design/timelapse.md)
+§3) the right half is the mosaic of one well, chosen in the list above it, and under it *Live* and
+*End Live* (no Z buttons: a mark's Z is its field's). The left half is the question, the button,
+*Drive (a click on a mark moves the stage there)*, the shown well's marks (`B4: B4_1  B4_2`), the
+line of your last click, and the two maps, where **every well's marks** are blue dots.
+
+- **Click an object** on the mosaic: it is marked `<well>_<n>` (`B4_1`, `B4_2`, ...), a circle
+  with its name on the mosaic, and the line says where and at which Z
+  (`B4_1 marked at (12035, -8410) µm, Z 2150.3 µm`). A mark keeps **the Z the map's scan read with
+  the frame it lies in**: a click where no frame of the scan is (the dark grey) marks nothing
+  (`No frame of the scan here: mark on an imaged part of the well`).
+- **Click a mark** (within its circle, 12 screen pixels whatever the zoom) to remove it. Its
+  number is never given again on this plate: `B4_1` removed, the next mark of B4 is `B4_3`, so a
+  name the time-lapse wrote a folder for designates one place.
+- **Drive**: switch it on, then click a mark: the stage goes to its X, Y and Z (`goto-point`, the
+  autofocus switched off before the move as *Go to* does), and Drive switches itself off. A click
+  off every mark with Drive on moves nothing (`Drive is on: click a mark to go to it`). While Live
+  goes the drive is refused with what to press (`... press End Live, then click the mark again`);
+  Drive stays on.
+- **Live** shows the camera's frames in place of the mosaic; *End Live* brings the mosaic back.
+  The button ends Live by itself before it goes on, as on the focus screen.
+
+A mark is refused while another activity than Live runs (`scan is running: mark when it ends`).
+The marks are **in the run document** (`marks`, and `marks_given` for the numbers given), so a
+reload, a second tab and a restart of the service show them. A run document that holds marks is
+refused by an older smc (its models refuse a field they do not know, FM-107): read it with this
+version or a later one. From the console the same drive is
+`smc run goto-point -p <profile> --run-doc run.json --param x_um=... --param y_um=... --param z_um=...`
+([`goto-point`](../plugins/goto-point.md)).
+
+A drive that is refused before it starts (the stand is closed, another activity runs) is the red
+line at the top, and Drive stays on; a drive that starts says `Going to B4_1`, and its end
+(done, stopped, or why it failed) replaces that line.
 
 ### Focusing by eye
 
@@ -348,10 +389,11 @@ profile and restarts the service, or works on the bench with *Open the bench*.
 ## For the next developer
 
 - `smc.ui.tool` is the pure part (no Panel): `tool_state(recipe, timeline, connected=, dry_run=,
-  running=, recipe_pressed=, recipe_named=)` returns the screen, the step, the pending ask, the
-  button's label and why it waits. Tested with hand-written timelines
-  (`tests/unit/test_tool_state.py`). The two last keywords are facts only the view holds: whether
-  this process pressed the recipe (`status.recipe is not None`) and whether the profile names it.
+  running=, recipe_pressed=, recipe_named=, marked=)` returns the screen, the step, the pending
+  ask, the button's label and why it waits. Tested with hand-written timelines
+  (`tests/unit/test_tool_state.py`). The three last keywords are facts only the view holds: whether
+  this process pressed the recipe (`status.recipe is not None`), whether the profile names it, and
+  whether the run document holds a mark (`page.marks()`).
 - `smc.ui.tool_page` is the Panel view, `ToolView`, built once per browser session by `build(page)`
   over the server's one `PlatePage`. It keeps view state only and re-reads the server's state at
   each press, since a button Panel draws disabled still calls its handler (FM-169).
@@ -407,6 +449,16 @@ profile and restarts the service, or works on the bench with *Open the bench*.
 - The sizes are constants of `smc.ui.tool_page` (`PLATE_MAP_PX`, `WELL_MAP_PX`, `FRAME_BELOW_PX`,
   `LEFT_ABOVE_MAPS_PX`): a unit test pins that the left column's height and the image's box fit the
   620 px window, and `/ui-check` reads the real boxes. When the header grows, change them there.
+- The marks (timelapse §3, #990): `smc.ui.marks` is the pure part (`next_mark_name`, `mark_near`,
+  `new_mark`, the Z of the field); `StandSession.place_mark`, `remove_mark` and `goto_point` write
+  under the session's lock with a fresh read, and refuse while another activity than Live runs
+  (one writer, D26); `StandSession.marks()` costs one `stat` a tick (FM-145) and is in the view's
+  `_shared`, so a mark from any tab redraws every tab. `PlatePage.click_mark` and `goto_mark` read
+  the marks again at the click (FM-169). The view converts a tap with `picture_point` and draws a
+  mark back with `drawn_point` (both through the maps' flips), as `ImageView`'s spots, rings of
+  `SPOT_RADIUS_PX` screen pixels. The tool reads its recipe through `PlatePage.recipe()` (D34a):
+  `tests/unit/test_tool_page.py` sets a toy recipe that asks `MARKS_ASK` as the page's
+  `_recipe`, and `tests/test_tool_marks_demo.py` walks it on the demo-sample stand.
 - Not in this version: *Back* (m5 §30), a zoomable pyramid, a canvas turned by the plate's
   angle and seam blending (m5 §30.11), a choice of the detector or the selector (m5 §30.12).
 - The folder row is `smc.ui.plate_folder` (pure but for the file system calls of the check, no

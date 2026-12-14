@@ -32,6 +32,7 @@ __all__ = [
     "MapCell",
     "MapField",
     "MapFlips",
+    "MapMark",
     "MapSide",
     "MapStop",
     "MapWell",
@@ -218,6 +219,15 @@ class MapStop:
 
 
 @dataclass(frozen=True, slots=True)
+class MapMark:
+    """An object the operator marked, as the map draws it: a dot at its stage point, in µm (timelapse D28)."""
+
+    name: str
+    x_um: float
+    y_um: float
+
+
+@dataclass(frozen=True, slots=True)
 class MapCell:
     """A cell as the map draws it: a dot at its centre, in stage µm (m5 §27.3)."""
 
@@ -273,6 +283,9 @@ class PlateDrawing:
     # which axes the map draws backwards so that it faces the operator (§26 D1); the
     # data above stay in stage µm. A scan's drawing has none: it carries no sides (D8).
     flips: MapFlips = MapFlips()
+    # every well's marks at once (timelapse D28), in stage µm like every layer: the flips
+    # above draw them facing the operator with the wells
+    marks: tuple[MapMark, ...] = ()
 
 
 def map_frame(
