@@ -72,11 +72,25 @@ from smc.plugins.slots.scan import (
 )
 from smc.plugins.slots.scan_plan import PlannedField, PlanSelection, ScanPlanResult
 from smc.plugins.slots.timings import TimingsResult
+from smc.plugins.slots.well_planes import (
+    WHY_WORDS,
+    Z_MOVED_UNLOCKED,
+    AskedWhy,
+    PlaneSource,
+    WellPlane,
+    WellPlanesCheckpoint,
+    WellPlanesResult,
+    signed_um,
+    why_words,
+)
 
 __all__ = [
     "IMAGE_SIDES",
+    "WHY_WORDS",
+    "Z_MOVED_UNLOCKED",
     "AlgorithmUse",
     "AnchorTry",
+    "AskedWhy",
     "CameraCalibration",
     "Cell",
     "CellFocusResult",
@@ -102,6 +116,7 @@ __all__ = [
     "OffsetWell",
     "OperatorFocus",
     "PlanSelection",
+    "PlaneSource",
     "PlannedField",
     "PlateCheck",
     "PlateCheckResult",
@@ -123,6 +138,9 @@ __all__ = [
     "WallTouch",
     "WellFit",
     "WellGeometry",
+    "WellPlane",
+    "WellPlanesCheckpoint",
+    "WellPlanesResult",
     "WellRef",
     "WellTiming",
     "holder_estimate",
@@ -132,5 +150,7 @@ __all__ = [
     "normalise_well",
     "refuse_image_side",
     "score_text",
+    "signed_um",
     "well_geometry",
+    "why_words",
 ]

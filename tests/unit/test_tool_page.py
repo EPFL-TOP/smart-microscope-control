@@ -148,6 +148,7 @@ from smc.ui.tool_page import (
     WELL_VIEW,
     ZOOM_HINT,
     ToolView,
+    shows_the_lock,
 )
 from smc.ui.well_choice import CHOICE_LAYERS
 from smc.ui.well_mosaic import (
@@ -608,12 +609,30 @@ def test_the_focus_screen_asks_the_question_and_offers_the_lock_at_its_first_que
     assert view.image_view.figure.title.text == NO_FRAME_YET
 
     # The scan's own question is the 40x's focus in one well: the autofocus is not locked there.
+    # (Each well's plane offers it, ``test_the_lock_is_offered_at_the_map_focus_and_at_each_
+    # wells_plane_only``; the tool's walk on the demo sees it drawn there, test_tool_demo.py.)
     advance(page, "focus-map", "focus-scan", "focus-scan", "Focus at the 40x.")
     update(view)
 
     assert view.state.ask == "focus-scan"
     assert view.lead.object == "Focus at the 40x."
     assert not view.lock_button.visible
+
+
+def test_the_lock_is_offered_at_the_map_focus_and_at_each_wells_plane_only() -> None:
+    assert shows_the_lock("focus-map")
+    assert shows_the_lock("well-plane B3")
+    assert shows_the_lock("well-plane H12")
+    for other in (
+        None,
+        "",
+        "focus-scan",
+        "choice",
+        "plate-on",
+        "well-plane",
+        "well-planes",
+    ):
+        assert not shows_the_lock(other), other
 
 
 def test_a_press_at_the_focus_question_with_live_going_ends_live_and_goes_on_at_the_tick_that_finds_nothing(

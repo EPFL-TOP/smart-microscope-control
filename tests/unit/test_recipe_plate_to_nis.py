@@ -47,6 +47,7 @@ from smc.recipes.plate_to_nis import (
     ASK_PLATE_ON,
     CHECK_ON_THE_BENCH,
     DETECTOR,
+    FOCUS_PLANE_BY_HAND,
     MAP_AGAIN,
     NO_FIELD_ON_PLATE,
     NO_HOLDER,
@@ -55,10 +56,14 @@ from smc.recipes.plate_to_nis import (
     NO_PLATE,
     NO_RECIPE_OBJECTIVES,
     NO_WELLS,
+    PLANES_MISSING,
     SELECTOR,
     SKIP_CALIBRATE_MAP,
+    SKIP_PLANES,
     SKIP_SHIFT,
     WALL_MARGIN_UM,
+    Z_MOVED_UNLOCKED,
+    asked_plane,
     asked_well,
     fields_pairs,
     wells_named,
@@ -174,9 +179,7 @@ KEYS = [
 ]
 
 
-def test_version_9_focuses_at_the_scan_objective_between_its_turn_and_its_check() -> (
-    None
-):
+def test_version_10_measures_each_wells_plane_before_the_map() -> None:
     # Session 7's chain, with the focus map after the registration (m5 §28.8); version 4
     # locks at the head of the map's own step, so that a restart of it locks again (m5
     # §28.10 D20); version 5 registers at the rule's objective and maps at the map objective
@@ -185,8 +188,9 @@ def test_version_9_focuses_at_the_scan_objective_between_its_turn_and_its_check(
     # objective's fields among them, and smc scans nothing at the 40x (m5 §30.12 D50);
     # version 8 stops between the fields and the list for the operator to check them (§34 D1);
     # version 9 asks for the focus at the scan objective before its check and the shift
-    # (§30.14 D71): the turn lands Z away from the 40x's plane of cells.
-    assert (PLATE_TO_NIS.name, PLATE_TO_NIS.version) == ("plate-to-nis", 9)
+    # (§30.14 D71): the turn lands Z away from the 40x's plane of cells; version 10 takes
+    # each well's plane as an offset before the map's scan (§30.13 D69).
+    assert (PLATE_TO_NIS.name, PLATE_TO_NIS.version) == ("plate-to-nis", 10)
     assert PLATE_TO_NIS.title == "From the plate to the NIS list"
     # A dry-run scan writes no frame, so no map is kept (D14).
     assert PLATE_TO_NIS.dry_run_ends_after == "map"
@@ -231,7 +235,7 @@ def test_version_9_focuses_at_the_scan_objective_between_its_turn_and_its_check(
         ("Turn",),
         ("camera-calibration",),
         ("plate-walls",),
-        ("Turn", "GoTo", "Engage", "scan-plan", "scan"),
+        ("Turn", "GoTo", "Engage", "well-planes", "scan-plan", "scan"),
         ("Turn",),
         ("GoTo", "Ask"),
         ("camera-calibration",),
@@ -308,9 +312,10 @@ def test_the_scan_objectives_question_is_under_200_characters_with_the_ti2_label
     assert len(STRIP + ask.text(_facts(wells=("H12",)))) == 146
 
 
-def test_the_first_ask_names_the_same_turns_as_version_8() -> None:
+def test_the_first_ask_names_the_same_turns_as_version_9() -> None:
     # FM-14: the operator's first answer confirms every turn the recipe makes. The step that
-    # brings the focus back turns nothing, so the turns and the first ask are version 8's.
+    # brings the focus back turns nothing, nor does the wells' planes' run (m5 §30.13 D69),
+    # so the turns and the first ask are version 8's and 9's.
     turns = [
         a.to for step in PLATE_TO_NIS.steps for a in step.actions if isinstance(a, Turn)
     ]
@@ -321,6 +326,7 @@ def test_the_first_ask_names_the_same_turns_as_version_8() -> None:
         turns=f"turns to {TEN_X} and later to {FORTY_X}{SHIFT_TURNS}"
     )
     assert not any(isinstance(a, Turn) for a in _step("focus-scan").actions)
+    assert [type(a) for a in _step("map").actions].count(Turn) == 1
 
 
 def _cells_document(classes: tuple[str, ...] = ("x", "y")) -> RunDocument:
@@ -674,8 +680,10 @@ def test_only_calibrate_map_and_the_shift_have_a_skip() -> None:
         for action in step.actions
         if isinstance(action, Run) and action.skip_when is not None
     ]
+    # Version 10: a dry run measures no well's plane (m5 §30.13).
     assert skipping == [
         ("calibrate-map", "camera-calibration"),
+        ("map", "well-planes"),
         ("shift", "objective-shift"),
     ]
 
@@ -808,11 +816,13 @@ def test_map_turns_back_to_the_map_objective_first() -> None:
     # m5 §28.12 D31: a restart of map after anything left another objective in place turns
     # to the map objective, then goes to the first well and locks.
     step = _step("map")
-    turn, goto, engage, plan, scan = step.actions
+    turn, goto, engage, planes, plan, scan = step.actions
     assert isinstance(turn, Turn)
     assert turn.to == "map"
     assert isinstance(goto, GoTo)
     assert isinstance(engage, Engage)
+    assert isinstance(planes, Run)
+    assert planes.plugin == "well-planes"
     assert isinstance(plan, Run)
     assert plan.plugin == "scan-plan"
     assert isinstance(scan, Run)
@@ -823,7 +833,7 @@ def test_map_turns_back_to_the_map_objective_first() -> None:
 
 
 def test_map_pairs_use_the_map_objective_never_the_registrations() -> None:
-    plan = _step("map").actions[3]
+    plan = _step("map").actions[4]
     assert isinstance(plan, Run)
     facts = _facts(register_objective=FOUR_X)
     assert plan.pairs(facts) == ("wells=B2,B3", f"objective={TEN_X}")
@@ -835,7 +845,7 @@ def test_map_pairs_refuse_without_the_map_objectives_document_after_a_registrati
 ):
     # The facts are read again at every action: the map's scan-plan never falls back to the
     # profile's pixel size and an upright camera (the adversarial review of #846).
-    plan = _step("map").actions[3]
+    plan = _step("map").actions[4]
     assert isinstance(plan, Run)
     problem = "no calibration document at the map objective"
     facts = _facts(register_objective=FOUR_X, map_calibration_problem=problem)
@@ -851,7 +861,7 @@ def test_map_locks_in_the_first_well_then_scans_at_the_map_objective() -> None:
     # well and locks there. In the first well, never across a wall (FM-223): goto-well
     # switches the autofocus off before its move, so the engage comes after it.
     step = _step("map")
-    _turn, goto, engage, plan, scan = step.actions
+    _turn, goto, engage, _planes, plan, scan = step.actions
     assert isinstance(goto, GoTo)
     assert isinstance(engage, Engage)
     assert isinstance(plan, Run)
@@ -867,9 +877,13 @@ def test_map_locks_in_the_first_well_then_scans_at_the_map_objective() -> None:
     # The refusals of the fields' own step.
     assert plan.pairs(_facts(map_objective=None)) == NO_RECIPE_OBJECTIVES
     assert plan.pairs(_facts(wells=())) == NO_WELLS
-    # Only locked frames make the map (FM-154); it counts no cells.
+    # Only locked frames make the map (FM-154), each well at its own offset (m5 §30.13
+    # D69); it counts no cells.
     assert scan.plugin == "scan"
-    assert scan.pairs(_facts()) == ("autofocus=required",)
+    assert scan.pairs(_facts(document=_planes_done())) == (
+        "autofocus=required",
+        'well_offsets={"B2": 0.0, "B3": 150.0}',
+    )
     assert scan.count_cells is False
     # A dry run locks nothing (the engage is commanded, the stand reads it off): its map
     # scan walks the fields with the lock if engaged, and keeps no map (D14).
@@ -880,6 +894,159 @@ def test_map_locks_in_the_first_well_then_scans_at_the_map_objective() -> None:
     assert plan.rerun_unless_closed is False
     # Closed on the kept map.
     assert step.closed(_facts()) is None
+
+
+def _plane(well: str, offset: float, **more: Any) -> dict[str, Any]:
+    return {
+        "well": well,
+        "source": "reference" if offset == 0.0 else "sweep",
+        "z_um": offset / 10.0,
+        "pfs_offset": offset,
+        **more,
+    }
+
+
+def _planes_done() -> RunDocument:
+    return _document(
+        _record(
+            "well-planes",
+            result={
+                "objective": TEN_X,
+                "reference": "B2",
+                "planes": [_plane("B2", 0.0), _plane("B3", 150.0)],
+            },
+        )
+    )
+
+
+def _planes_asked(
+    asked: str, *, well: str = "H12", dz_um: float | None = -30.0
+) -> RunDocument:
+    checkpoint = {
+        "planes": [_plane("C12", 0.0)],
+        "asked_well": well,
+        "asked": asked,
+        "dz_um": dz_um,
+        "left_z_um": 0.0,
+        "range_um": 30.0,
+    }
+    record = _record("well-planes", status=StageStatus.failed)
+    return _document(record.model_copy(update={"checkpoint": checkpoint}))
+
+
+def test_the_wells_planes_run_with_the_wells_clicked_and_ask_in_the_well() -> None:
+    # m5 §30.13 D69: after the lock in the first well, before the map's fields.
+    planes = _step("map").actions[3]
+    assert isinstance(planes, Run)
+    assert planes.plugin == "well-planes"
+    assert planes.pairs(_facts(wells=("C12", "B2", "H12"))) == (
+        'wells=["C12", "B2", "H12"]',
+    )
+    assert planes.pairs(_facts(wells=())) == NO_WELLS
+    assert planes.asks is not None
+    assert planes.asks.key == "well-plane"
+    assert planes.rerun_unless_closed is False
+    assert planes.mosaic is False
+    # A dry run measures nothing (D69): the step is skipped, the map at one offset.
+    assert planes.skip_when is not None
+    assert planes.skip_when(_facts()) is None
+    assert planes.skip_when(_facts(dry_run=True)) == (
+        "a dry run measures nothing, so the wells are mapped at B2's offset"
+    )
+    assert planes.skip_when(_facts(dry_run=True)) == SKIP_PLANES.format(first="B2")
+
+
+def test_the_maps_scan_refuses_without_the_wells_planes() -> None:
+    scan = _step("map").actions[5]
+    assert isinstance(scan, Run)
+    assert scan.pairs(_facts()) == PLANES_MISSING
+    assert PLANES_MISSING == "the wells' planes were not measured: press Try again"
+    asked = _planes_asked("confirm")
+    assert scan.pairs(_facts(document=asked)) == PLANES_MISSING
+
+
+def test_asked_plane_reads_the_failed_records_checkpoint() -> None:
+    assert asked_plane(_planes_asked("confirm")) == "H12"
+    assert asked_plane(_document()) is None
+    assert asked_plane(_planes_done()) is None
+    # A STOP between two wells: no question waits.
+    between = _planes_asked("confirm")
+    record = between.stages["well-planes"]
+    assert record.checkpoint is not None
+    quiet = {**record.checkpoint, "asked_well": None, "asked": None}
+    assert (
+        asked_plane(_document(record.model_copy(update={"checkpoint": quiet}))) is None
+    )
+    # A checkpoint this smc does not read is no question (FM-125).
+    broken = {**record.checkpoint, "planes": "not a list"}
+    assert (
+        asked_plane(_document(record.model_copy(update={"checkpoint": broken}))) is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("asked", "why"),
+    [
+        ("flat", "no peak within 30 µm of C12's plane"),
+        ("at-edge", "the sharpest plane at the sweep's edge"),
+        ("two-peaks", "two planes of cells"),
+        ("no-lock", "the autofocus did not lock there"),
+        ("off-target", "the lock did not reach the plane it found"),
+    ],
+)
+def test_a_well_with_no_plane_taken_is_asked_by_hand_with_its_why(
+    asked: str, why: str
+) -> None:
+    planes = _step("map").actions[3]
+    assert isinstance(planes, Run)
+    assert planes.asks is not None
+    facts = _facts(wells=("C12", "H12"), document=_planes_asked(asked, dz_um=None))
+    assert planes.asks.subject(facts) == "H12"
+    text = planes.asks.text(facts, "H12")
+    assert text == FOCUS_PLANE_BY_HAND.format(well="H12", map=TEN_X, why=why)
+    assert text == (
+        f"smc found no sharp plane of cells in H12 at {TEN_X} ({why}): lock the autofocus, "
+        "focus on the cells with the focus knob, then go on."
+    )
+
+
+def test_a_well_with_a_peak_is_asked_to_confirm_with_its_signed_difference() -> None:
+    planes = _step("map").actions[3]
+    assert isinstance(planes, Run)
+    assert planes.asks is not None
+    facts = _facts(wells=("C12", "H12"), document=_planes_asked("confirm"))
+    assert planes.asks.text(facts, "H12") == (
+        f"smc focused H12 at {TEN_X}, -30.0 µm from C12's plane: check the cells with Live; "
+        "if they are not sharp, lock the autofocus and turn the focus knob, then go on."
+    )
+    up = _facts(wells=("C12", "H12"), document=_planes_asked("confirm", dz_um=4.04))
+    assert "+4.0 µm from C12's plane" in planes.asks.text(up, "H12")
+    # A well at the first one's plane, read a few nm below it, is not "-0.0 µm" away: the
+    # demo-sample walk asked exactly that before the sign was dropped from a zero.
+    level = _facts(
+        wells=("C12", "H12"), document=_planes_asked("confirm", dz_um=-0.004)
+    )
+    assert ", +0.0 µm from C12's plane" in planes.asks.text(level, "H12")
+
+
+def test_the_wells_planes_questions_are_at_most_200_characters_with_the_ti2_labels() -> (
+    None
+):
+    # FM-205: with the strip's prefix, the Ti2-E's 10x label, the widest wells and the worst
+    # difference.
+    planes = _step("map").actions[3]
+    assert isinstance(planes, Run)
+    assert planes.asks is not None
+    lengths = {}
+    for asked in ("confirm", "flat", "at-edge", "two-peaks", "no-lock", "off-target"):
+        facts = _facts(wells=("C12", "H12"), document=_planes_asked(asked))
+        text = STRIP + planes.asks.text(facts, "H12")
+        assert "\n" not in text
+        assert len(text) <= 200, (len(text), text)
+        lengths[asked] = len(text)
+    # Measured, so that a longer word is seen here first: the longest is 7 below the limit.
+    assert max(lengths.values()) == 193, lengths
+    assert len(STRIP + Z_MOVED_UNLOCKED.format(well="H12")) <= 200
 
 
 def test_only_the_map_scan_and_the_register_calibration_rerun_unless_closed() -> None:
@@ -1000,15 +1167,17 @@ def _scan_record(status: StageStatus, checkpoint: dict[str, Any] | None) -> RunD
 
 def test_version_7_runs_ask_nothing_after_a_failure() -> None:
     # m5 §28.9 D16: version 6's 40x scan asked for the well its checkpoint named; version 7
-    # scans nothing at the 40x, so no Run of the recipe asks (m5 §30.12 D50).
+    # scans nothing at the 40x, so no Run of the recipe asks (m5 §30.12 D50). Version 10's
+    # well-planes is the one that asks, for the well its own checkpoint names (m5 §30.13).
     runs = [
-        action
+        (step.key, action.plugin, action.asks)
         for step in PLATE_TO_NIS.steps
         for action in step.actions
         if isinstance(action, Run)
     ]
     assert runs
-    assert all(action.asks is None for action in runs)
+    asking = [(key, plugin) for key, plugin, asks in runs if asks is not None]
+    assert asking == [("map", "well-planes")]
 
 
 def _checkpoint(asked: str | None) -> dict[str, Any]:
@@ -1178,9 +1347,13 @@ def test_the_wells_keep_the_order_they_were_clicked_in() -> None:
 
     assert not isinstance(refs, str)
     assert [ref.well for ref in refs] == ["D5", "B3", "H12", "A1", "C7", "B2"]
-    assert _step("map").actions[3].pairs(facts) == (
+    assert _step("map").actions[4].pairs(facts) == (
         "wells=D5,B3,H12,A1,C7,B2,E6",
         f"objective={TEN_X}",
+    )
+    # The wells' planes are measured in the same order: D5 is the reference (m5 §30.13).
+    assert _step("map").actions[3].pairs(facts) == (
+        'wells=["D5", "B3", "H12", "A1", "C7", "B2", "E6"]',
     )
     assert "in D5 at" in _step("focus-map").actions[1].text(facts)
 

@@ -362,6 +362,19 @@ def test_a_turn_confirmation_is_never_saved_and_not_kept_for_a_hand_written_pres
     )
 
 
+def test_the_wells_offsets_are_never_saved() -> None:
+    # Measured on one plate under one opening's lock (m5 §30.13 D70): a preset that kept
+    # them would engage the next plate's wells at offsets nobody measured there (FM-207).
+    recorded = _recorded(
+        "scan", autofocus="required", well_offsets={"B2": 0.0, "B3": 150.0}
+    )
+
+    made = _preset_of(_record("scan", recorded, result={}), _registered("96-well"))
+
+    assert made.preset.params["scan"] == ("autofocus=required",)
+    assert made.notes == ()
+
+
 @pytest.mark.parametrize(
     "status", [StageStatus.stopped, StageStatus.failed, StageStatus.running]
 )
@@ -601,6 +614,8 @@ CASES: dict[str, list[dict[str, Any]]] = {
             "unanchored": "ask",
             "autofocus": "off",
         },
+        # Each well's offset from well-planes (m5 §30.13 D68): a JSON object of numbers.
+        {"autofocus": "required", "well_offsets": {"B2": 0.0, "B3": 150.0}},
     ],
     "scan-plan": [
         {
@@ -621,6 +636,14 @@ CASES: dict[str, list[dict[str, Any]]] = {
         {"wells": "all", "fields_from": "C:\\runs\\a b\\run-10x.json"},
     ],
     "stage-report": [{"samples": 5, "interval_ms": 100.0, "include_z": False}],
+    "well-planes": [
+        {
+            "wells": ["B2", "B3"],
+            "range_um": 20.0,
+            "step_um": 1.0,
+            "score": "gradient-energy",
+        }
+    ],
     "timing": [
         {
             "repeats": 5,

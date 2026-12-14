@@ -467,6 +467,9 @@ TOOL_WELL_MAP_NAME = "smc-tool-well"
 TOOL_SCAN_TIMEOUT_S = 240
 #: ``tool-going-scan`` is photographed once the note reads ``scan: n/72`` with ``n`` at least this.
 TOOL_MIN_FIELDS = 10
+#: How the question of the second well's plane starts on the focus screen
+#: (``plate_to_nis.CONFIRM_PLANE``, #926): the walk taps B2 then B3.
+TOOL_PLANE_ASKED = "smc focused B3 at "
 #: The tool's servers' logs, beside the bench's ``server.log``: the scan states' and the dry-run
 #: states' (#859).
 TOOL_SERVER_LOG = "tool-server.log"
@@ -3046,12 +3049,35 @@ def _after_tool_focus_enlarged(page: Any, stand: Stand) -> list[tuple[str, str]]
     # The lock is an activity: the button waits, disabled, until it ended (Playwright waits for
     # an enabled control); the press then ends Live and goes on at the next tick (m5 §30 D6).
     _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
+    _confirm_the_plane(page)
     return [
         ("Z +1 in the window", z_row),
         ("Lock the autofocus in the window", lock),
         ("screen px per camera px after two new frames", _ppc_text(after)),
         ("wheel zoom kept across two new frames", kept),
     ]
+
+
+def _confirm_the_plane(page: Any) -> None:
+    """Wait for well-planes' question in the second well and confirm it with *In focus: go on*: the map's scan follows (#926).
+
+    The press before registered the plate and measured B3's plane at B2's offset, which takes as
+    long as the walls; the recipe then asks the operator to confirm it, on the focus screen. A
+    recipe that ended before (``demo-zeiss``: the focus map's lock is refused) draws *Try again*:
+    nothing is pressed, and ``tool-going-scan`` says why. A poll of the page's own texts, bounded
+    by ``TOOL_SCAN_TIMEOUT_S``, never a fixed delay (FM-162).
+    """
+    deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
+    while not any(t.startswith(TOOL_PLANE_ASKED) for t in _panes(page)):
+        if _is_visible(page, TOOL_TRY_AGAIN):
+            return
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                f"the question of B3's plane did not appear within {TOOL_SCAN_TIMEOUT_S} s "
+                "(the panes: " + _ended_words(_panes(page)) + ")"
+            )
+        page.wait_for_timeout(TOOL_DRY_POLL_MS)
+    _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
 
 
 def _act_tool_going_scan(page: Any, stand: Stand) -> list[tuple[str, str]]:

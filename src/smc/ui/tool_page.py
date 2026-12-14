@@ -181,6 +181,7 @@ __all__ = [
     "RIGHT_VIEWS",
     "ToolView",
     "build",
+    "shows_the_lock",
 ]
 
 log = logging.getLogger(__name__)
@@ -429,6 +430,20 @@ _NEUTRAL = "inherit"
 _FAILURE_TEXT_CHARS = 300
 
 _ASK_KEY_LOCK = "focus-map"
+#: The questions of ``well-planes`` (m5 §30.13 D63), one per well: ``well-plane <well>``.
+_ASK_PREFIX_PLANE = "well-plane "
+
+
+def shows_the_lock(ask: str | None) -> bool:
+    """Whether the question ``ask`` offers *Lock the autofocus* (m5 §30.13 D63).
+
+    The focus at the map objective, where the operator locks it (``focus-map``), and each
+    well's plane, where a focus by hand or a knob turned needs the lock first: the Z buttons
+    move a drive the relock undoes (#839). At every other question the autofocus is not the
+    operator's to lock.
+    """
+    return ask == _ASK_KEY_LOCK or (ask or "").startswith(_ASK_PREFIX_PLANE)
+
 
 #: What ``_mosaic_drawn`` holds once the well's words (no picture yet) are on the image.
 _NO_WELL = (0, "", 0, False)
@@ -1539,7 +1554,7 @@ class ToolView:
         at the next question, where the autofocus is not the operator's to lock.
         """
         _status, _timeline, state = self._read()
-        if state.ask != _ASK_KEY_LOCK:
+        if not shows_the_lock(state.ask):
             self._warn(QUESTION_CHANGED)
             self.refresh()
             self.tick()
@@ -2913,7 +2928,7 @@ class ToolView:
             button.disabled = not connected or not (idle or live)
             # The marks screen's row is *Live* and *End Live* only: Z is the field's (D27).
             button.visible = state.screen == "focus"
-        self.lock_button.visible = state.ask == _ASK_KEY_LOCK
+        self.lock_button.visible = shows_the_lock(state.ask)
         self.lock_button.disabled = not connected or not (idle or live)
         self.clear_button.disabled = state.screen != "plate"
 

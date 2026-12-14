@@ -53,6 +53,7 @@ from smc.recipes.plate_to_nis import (
     ASK_FOCUS_MAP,
     ASK_FOCUS_SCAN,
     ASK_PLATE_ON,
+    CONFIRM_PLANE,
     NO_WELLS,
     NO_Z,
 )
@@ -932,7 +933,7 @@ def test_a_press_with_no_pace_or_a_pace_that_held_cleanly_returns_its_screens(
     assert _press(view, [], ScanPace(monkeypatch)) == ["going"]
 
 
-def test_the_tool_walks_the_recipe_with_four_answers_and_a_link_to_the_nis_list(
+def test_the_tool_walks_the_recipe_with_five_answers_and_a_link_to_the_nis_list(
     make_page: Callable[..., PlatePage],
 ) -> None:
     page = make_page()
@@ -974,17 +975,27 @@ def test_the_tool_walks_the_recipe_with_four_answers_and_a_link_to_the_nis_list(
     assert view.layout.visible
 
     # 3. The operator locks the autofocus by hand (the screen's button) and goes on: the
-    # registration and the map, then the turn to the scan objective and the question of its
-    # focus in the first well (m5 §30.14 D71), with no lock button: the lock is the map's.
+    # registration and B3's plane, measured at B2's offset, which the operator confirms in B3
+    # with the lock button at hand (m5 §30.13 D61, D63).
     view.lock_button.clicks += 1
     assert page.join(WAIT_S), "the engage did not end"
+    assert _press(view) == ["going", "focus"]
+    assert view.state is not None
+    assert view.state.ask == "well-plane B3"
+    assert view.lead.object == CONFIRM_PLANE.format(
+        well="B3", map=TEN, dz="+0.0", first="B2"
+    )
+    assert view.button.label == LABEL_FOCUSED
+    assert view.lock_button.visible
+    # 3 bis. The map, then the turn to the scan objective and the question of its focus in the
+    # first well (m5 §30.14 D71), with no lock button: the lock is the map's.
     assert _press(view) == ["going", "focus"]
     assert view.state is not None
     assert view.state.ask == "focus-scan"
     assert view.lead.object == ASK_FOCUS_SCAN.format(well="B2", scan=FORTY)
     assert view.button.label == LABEL_FOCUSED
     assert not view.lock_button.visible
-    # 3 bis. The focus at the scan objective is answered: the check, the shift, the objects and
+    # 3 ter. The focus at the scan objective is answered: the check, the shift, the objects and
     # the fields, and the one question left is the choice of the fields (m5 §34).
     assert _press(view) == ["going", "choice"]
     assert view.state is not None
@@ -1002,9 +1013,9 @@ def test_the_tool_walks_the_recipe_with_four_answers_and_a_link_to_the_nis_list(
     assert doc.stages["scan"].params["autofocus"] == "required"
     assert not view.button.visible
     assert view.done_line.object.startswith("Done in ")
-    # Each answer is one operator action in ``timeline_summary``: the plate's, the two focuses'
-    # and the choice's, the press of *Save* (m5 §34, §30.14).
-    assert view.done_line.object.endswith(" min, 4 operator actions.")
+    # Each answer is one operator action in ``timeline_summary``: the plate's, the two focuses',
+    # B3's plane and the choice's, the press of *Save* (m5 §34, §30.14, §30.13).
+    assert view.done_line.object.endswith(" min, 5 operator actions.")
     # What the list does not carry, under the time (D57): the shift was measured.
     assert view.done_notes.object == NO_Z.format(scan=FORTY)
     assert 'href="/run-files/' in view.done_link.object
@@ -1064,6 +1075,13 @@ def _to_the_lock_at_the_ten(view: ToolView) -> None:
     assert view.page.join(WAIT_S), "the engage did not end"
 
 
+def _to_b3s_plane(view: ToolView) -> None:
+    """The press after the lock: the registration and B3's plane, to its confirmation; the next press maps (#926)."""
+    assert _press(view) == ["going", "focus"]
+    assert view.state is not None
+    assert view.state.ask == "well-plane B3"
+
+
 def test_the_going_screen_of_the_maps_scan_draws_its_frames_marks_its_fields_and_frames_its_wells(
     make_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1073,6 +1091,7 @@ def test_the_going_screen_of_the_maps_scan_draws_its_frames_marks_its_fields_and
     view = ToolView(page)
     view.tick()
     _to_the_lock_at_the_ten(view)
+    _to_b3s_plane(view)
     samples: list[Sample] = []
     # The scan lasts about 7 s on the demo, a few ticks of a loaded runner: the pace holds the
     # worker at its first fields and its last two until a tick has drawn them (#941).
@@ -1130,6 +1149,7 @@ def test_a_stop_in_the_maps_scan_is_the_ended_screen_and_try_again_continues_the
     view = ToolView(page)
     view.tick()
     _to_the_lock_at_the_ten(view)
+    _to_b3s_plane(view)
     pressed["page"] = page
 
     screens = _press(view)
@@ -1357,6 +1377,7 @@ def test_the_maps_scan_ends_with_the_well_on_the_right_half(
     view = ToolView(page)
     view.tick()
     _to_the_lock_at_the_ten(view)
+    _to_b3s_plane(view)
     samples: list[Sample] = []
     pace = ScanPace(monkeypatch)
 
@@ -1459,6 +1480,7 @@ def test_after_a_stop_in_the_maps_scan_and_try_again_every_well_is_whole_and_rec
     view = ToolView(page)
     view.tick()
     _to_the_lock_at_the_ten(view)
+    _to_b3s_plane(view)
     pressed["page"] = page
 
     screens = _press(view)

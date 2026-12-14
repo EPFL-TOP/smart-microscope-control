@@ -285,6 +285,10 @@ def test_what_a_preset_does_not_keep_under_params_is_what_the_page_fills() -> No
     # ask named the turns, and the page never fills it for a form.
     assert kept_elsewhere.pop("objective-shift") == {"confirm_turns"}
     assert "objective-shift" not in filled
+    # scan's well_offsets (#926): each well's offset is measured on its plate by well-planes,
+    # and only the recipe sends it, from that result; the page never fills it for a form.
+    assert kept_elsewhere.pop("scan") == {"well_offsets"}
+    assert "scan" not in filled
     assert kept_elsewhere == filled
 
 

@@ -10,9 +10,10 @@ session at the stand.
 The chain of the plate tools runs once per stand through ``smc run``, as an operator types it,
 and each stage is read from the run document it wrote; every other tool runs on a copy of the
 chain's folder (or of another tool's, when it needs what that one registered) with the smallest
-parameters its own tests use. Every case ends ``done`` on both stands today. One that did not on
-``demo-zeiss`` would be a ``strict`` ``xfail`` naming its issue (D7 of #867), so that the day the
-cause is fixed it turns red until the mark goes; never a ``skip``. What a tool says that is not
+parameters its own tests use. Every case ends ``done`` on both stands today but ``well-planes``
+on ``demo-zeiss``, whose autofocus never locks (#926): a ``strict`` ``xfail`` naming its issue
+(D7 of #867), so that the day the cause is fixed it turns red until the mark goes; never a
+``skip``. What a tool says that is not
 true of the stand is a test of its own: #583's, last. The cases are not ``wallclock``: none
 asserts a duration.
 
@@ -36,13 +37,14 @@ from typer.testing import CliRunner
 
 from smc.cli import app
 from smc.hardware import Microscope
-from smc.hardware.capabilities import ObjectiveTurret
+from smc.hardware.capabilities import Autofocus, ObjectiveTurret, XYStage
 from smc.hardware.profile import Profile
 from smc.plugins import discover, run_plugin
 from smc.plugins.camera_calibration.plugin import (
     CameraCalibrationParams,
     CameraCalibrationPlugin,
 )
+from smc.plugins.slots import PlateResult, well_geometry
 from smc.run import RunDocument, StageStatus
 from smc.testing.sample_stand import sample_refs
 
@@ -164,18 +166,44 @@ def _calibrate_at(stand: Stand, objective: str, run_doc: Path) -> None:
     assert record.status is StageStatus.done, record.error
 
 
+#: What the operator does at the stand before a tool runs: the stand opened for the run, and the
+#: folder of its run document.
+Before = Callable[[Microscope, Path], None]
+
+
+def _locked_in_b2(microscope: Microscope, folder: Path) -> None:
+    """The operator in B2, the autofocus locked on its cells: where ``well-planes`` starts (m5 §30.13).
+
+    B2's centre is the registered plate's, read from the run document the case runs on. A stand
+    whose autofocus never locks is left unlocked, so that the tool says so in its own words.
+    """
+    plate = PlateResult.model_validate(
+        RunDocument.load(folder / "run.json").stages["plate-registration"].result
+    )
+    x_um, y_um = well_geometry(plate.to_plan(), "B2").center_um
+    microscope.require(XYStage).move_to_um(x_um, y_um)
+    autofocus = microscope.require(Autofocus)
+    if autofocus.can_engage():
+        autofocus.engage()
+
+
 @dataclass(frozen=True)
 class ToolCase:
     """How one tool is run.
 
     ``in_chain`` marks a tool of the chain, whose stage is read from the chain's run document
     instead of run again. ``beside`` names the tool whose folder the case runs in a copy of, for
-    a tool that reads what that one registered; the default is the chain's, ended.
+    a tool that reads what that one registered; the default is the chain's, ended. ``before`` is
+    what the operator does on the stand the run opens, before the tool runs. ``fails_on`` names
+    a stand the tool does not end ``done`` on, with the issue and the cause (D7 of #867): a
+    ``strict`` ``xfail``, never a ``skip``.
     """
 
     params: ParamsOf
     in_chain: bool = False
     beside: str | None = None
+    before: Before | None = None
+    fails_on: tuple[tuple[str, str], ...] = ()
 
 
 #: The chain, in the order an operator runs it: each stage reads the ones before it.
@@ -214,6 +242,21 @@ CASES: dict[str, ToolCase] = {
     "objective-offsets": ToolCase(_offsets, beside="plate-walls"),
     "objective-shift": ToolCase(_shift, beside="plate-walls"),
     "plate-finding": ToolCase(_survey),
+    # One well: the reference's plane, read under the operator's lock in B2. Two wells end
+    # asking the operator to confirm the second's (m5 §30.13 D61), which is not ``done``: the
+    # recipe's walks answer that question (tests/test_recipe_demo.py).
+    "well-planes": ToolCase(
+        _fixed('wells=["B2"]'),
+        before=_locked_in_b2,
+        fails_on=(
+            (
+                "demo-zeiss",
+                "#861: Definite Focus 2 holds focus one shot at a time and never locks, so "
+                "no well's plane can be taken as an offset (m5 §30.13); the Zeiss's own "
+                "recipe focuses each well by hand",
+            ),
+        ),
+    ),
 }
 
 
@@ -231,8 +274,17 @@ class Ran:
         return None if record is None else record.status
 
 
-def _smc_run(stand: Stand, run_doc: Path, tool: str, params: list[str]) -> Ran:
-    """``smc run <tool> -p <profile> --run-doc <run_doc> --param ...``, through the CLI as typed."""
+def _smc_run(
+    stand: Stand,
+    run_doc: Path,
+    tool: str,
+    params: list[str],
+    before: Before | None = None,
+) -> Ran:
+    """``smc run <tool> -p <profile> --run-doc <run_doc> --param ...``, through the CLI as typed.
+
+    ``before`` acts on the stand the run opens, as the operator would before typing the command.
+    """
     args = ["run", tool, "-p", str(stand.profile), "--run-doc", str(run_doc)]
     for pair in params:
         args += ["--param", pair]
@@ -242,7 +294,10 @@ def _smc_run(stand: Stand, run_doc: Path, tool: str, params: list[str]) -> Ran:
     open_stand = Microscope.open
 
     def hurried_open(cls: type[Microscope], *a: Any, **k: Any) -> Microscope:
-        return _hurry(open_stand(*a, **k))
+        opened = _hurry(open_stand(*a, **k))
+        if before is not None:
+            before(opened, run_doc.parent)
+        return opened
 
     try:
         with pytest.MonkeyPatch.context() as patch:
@@ -292,7 +347,9 @@ class Matrix:
         # Without the frames of the chain's scan (69 MB a copy on a 1200 x 1200 stand): no tool
         # of the cases reads them, and a copy is made per tool.
         shutil.copytree(source, folder, ignore=shutil.ignore_patterns("scan"))
-        return _smc_run(stand, folder / "run.json", tool, case.params(stand, folder))
+        return _smc_run(
+            stand, folder / "run.json", tool, case.params(stand, folder), case.before
+        )
 
 
 @pytest.fixture(scope="session")
@@ -315,8 +372,25 @@ def test_every_registered_tool_has_a_case() -> None:
     assert sorted(CHAIN) == sorted(t for t, case in CASES.items() if case.in_chain)
 
 
-@pytest.mark.parametrize("tool", CASES)
-@pytest.mark.parametrize("stand", STANDS)
+def _stand_and_tool() -> list[Any]:
+    """Every (stand, tool) pair, a stand the case fails on marked a ``strict`` ``xfail``."""
+    return [
+        pytest.param(
+            stand,
+            tool,
+            id=f"{stand}-{tool}",
+            marks=[
+                pytest.mark.xfail(strict=True, raises=AssertionError, reason=why)
+                for failing, why in case.fails_on
+                if failing == stand
+            ],
+        )
+        for tool, case in CASES.items()
+        for stand in STANDS
+    ]
+
+
+@pytest.mark.parametrize(("stand", "tool"), _stand_and_tool())
 def test_the_tool_ends_done_on_each_demo_stand(
     stand: str, tool: str, matrix: Matrix
 ) -> None:
@@ -400,6 +474,19 @@ def test_plate_finding_on_demo_zeiss_does_not_advise_a_lock(matrix: Matrix) -> N
     result = _stage_result(matrix.of("demo-zeiss", "plate-finding"), "plate-finding")
     assert not any("lock it" in line for line in result["assumed"])
     assert not any("autofocus" in line for line in result["assumed"])
+
+
+def test_well_planes_on_demo_zeiss_fails_for_its_one_shot_autofocus_and_moves_nothing(
+    matrix: Matrix,
+) -> None:
+    # The xfail of its case above holds for this cause and no other: the tool refuses before
+    # anything moves, in words that name what the stand cannot do (m5 §30.13, FM-30).
+    ran = matrix.of("demo-zeiss", "well-planes")
+    assert ran.status("well-planes") is StageStatus.failed, ran.output
+    record = RunDocument.load(ran.run_doc).stages["well-planes"]
+    assert record.error is not None
+    assert "the autofocus holds focus one shot at a time" in record.error
+    assert not (ran.run_doc.parent / "well-planes").exists()
 
 
 def test_the_scan_on_demo_zeiss_records_no_focus_and_no_offset(matrix: Matrix) -> None:

@@ -1,9 +1,9 @@
 """The recipe from the plate to the NIS list, end to end on the demo-sample stand (m5 §28.5, #772).
 
 What the Ti2-E's next visit times as the baseline (ADR-0012 *The time budget*), with the
-operator's four answers supplied by the test: the plate chosen and B2, B3 clicked, then a press
-of *Run the recipe* at each of the four asks (the plate, the focus at the map objective, the
-focus at the scan objective, the fields' choice, #947, #988).
+operator's five answers supplied by the test: the plate chosen and B2, B3 clicked, then a press
+of *Run the recipe* at each of the five asks (the plate, the focus at the map objective, B3's
+plane, the focus at the scan objective, the fields' choice, #926, #947, #988).
 The stand is ``demo-sample`` with the demo stage's
 ``Velocity`` raised, as ``test_plate_page_forty_walk_demo.py``'s ``Rig`` has it; it is opened by
 the page's own Connect, the recipe's first step. The kept calibrations come first, from a
@@ -62,6 +62,7 @@ from smc.plugins.slots import (
     RouteResult,
     ScanPlanResult,
     ScanResult,
+    WellPlanesResult,
 )
 from smc.recipes import PLATE_TO_NIS, timeline_summary
 from smc.recipes.plate_to_nis import (
@@ -70,6 +71,7 @@ from smc.recipes.plate_to_nis import (
     ASK_FOCUS_SCAN,
     ASK_PLATE_ON,
     CHECK_ON_THE_BENCH,
+    CONFIRM_PLANE,
     MAP_AGAIN,
 )
 from smc.run import RecipeEvent, RunDocument, StageStatus
@@ -105,7 +107,11 @@ def _the_stand_ins(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _asks(map_objective: str, scan_objective: str) -> dict[str, str]:
-    """What the recipe's four asks say, for a stand whose recipe turns to these two objectives."""
+    """What the recipe's five asks say, for a stand whose recipe turns to these two objectives.
+
+    The plane of B3 is confirmed at B2's: every well of the shipped demo-sample is at Z 0 (m5
+    §30.13 D66), so the sweep finds B3's cells where the lock at B2's offset holds.
+    """
     return {
         "plate-on": ASK_PLATE_ON.format(
             turns=f"turns to {map_objective} and later to {scan_objective}, "
@@ -113,6 +119,9 @@ def _asks(map_objective: str, scan_objective: str) -> dict[str, str]:
             "shift between them"
         ),
         "focus-map": ASK_FOCUS_MAP.format(well="B2", map=map_objective),
+        "well-plane": CONFIRM_PLANE.format(
+            well="B3", map=map_objective, dz="+0.0", first="B2"
+        ),
         "focus-scan": ASK_FOCUS_SCAN.format(well="B2", scan=scan_objective),
         "choice": ASK_CHOICE.format(scan=scan_objective),
     }
@@ -316,15 +325,20 @@ def _lock_by_hand(page: PlatePage) -> None:
     assert page.join(WAIT_S), "the engage did not end"
 
 
+def _to_b3s_plane(page: PlatePage, asks: dict[str, str] = ASKS) -> None:
+    """The click after the lock at the map objective: it measures B3's plane and asks to confirm it (#926)."""
+    assert _click(page) == f"Run the recipe: {asks['well-plane']}"
+
+
 def _save_the_choice(page: PlatePage, asks: dict[str, str] = ASKS) -> str:
-    """The three clicks that end the recipe after the map: the one that reaches the question of the focus at the scan objective, the one that answers it and reaches the question of the fields' choice, and the one that answers that by saving the list; the last outcome (#947, #988)."""
+    """The three clicks that end the recipe after B3's plane: the one that confirms it (or, after a stop in the map, runs it again) and reaches the question of the focus at the scan objective, the one that answers that and reaches the question of the fields' choice, and the one that answers that by saving the list; the last outcome (#947, #988)."""
     assert _click(page) == f"Run the recipe: {asks['focus-scan']}"
     assert _click(page) == f"Run the recipe: {asks['choice']}"
     return _click(page)
 
 
 def _to_the_list(page: PlatePage, walk: Walk = SAMPLE_WALK) -> str:
-    """The five clicks: the stand, the plate and B2, B3 clicked, the focus and the lock at the 10x, the focus at the 40x, the fields' choice, then the list; the last outcome."""
+    """The six clicks: the stand, the plate and B2, B3 clicked, the focus and the lock at the 10x, B3's plane confirmed, the focus at the 40x, the fields' choice, then the list; the last outcome."""
     asks = walk.asks
     assert _click(page) == f"Run the recipe: {asks['plate-on']}"
     assert page.connected
@@ -335,6 +349,8 @@ def _to_the_list(page: PlatePage, walk: Walk = SAMPLE_WALK) -> str:
     outcome = _click(page)
     if walk.stops_at_the_map and walk.stop in outcome:
         raise WalkStopped(outcome)
+    assert outcome == f"Run the recipe: {asks['well-plane']}", outcome
+    outcome = _click(page)
     assert outcome == f"Run the recipe: {asks['focus-scan']}", outcome
     outcome = _click(page)
     assert outcome == f"Run the recipe: {asks['choice']}", outcome
@@ -392,7 +408,7 @@ def walk(request: pytest.FixtureRequest) -> Walk:
     return walk
 
 
-def test_the_recipe_runs_from_connect_to_the_nis_file_with_four_answers(
+def test_the_recipe_runs_from_connect_to_the_nis_file_with_five_answers(
     walk: Walk,
     make_page: Callable[..., PlatePage],
     capsys: pytest.CaptureFixture[str],
@@ -411,7 +427,7 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_four_answers(
     exported = NisExportResult.model_validate(doc.stages["nis-export"].result)
     file = page.run_doc.parent / exported.file
     assert outcome.startswith(DONE), outcome
-    assert outcome.endswith(f" min, 4 operator actions: {file}"), outcome
+    assert outcome.endswith(f" min, 5 operator actions: {file}"), outcome
     # The turret turned only to the 40x, after the 10x: the 10x was in place for the map,
     # the registration and the map's return.
     assert turned in ([forty], [ten, forty]), turned
@@ -429,19 +445,34 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_four_answers(
     ten_position = turret_position(labels, ten)
     assert ten_position is not None
     assert not (page.calibrations_folder / calibration_file(ten_position)).exists()
-    # The seventeen steps, each ended done once; the four answers are the operator's actions.
+    # The seventeen steps, each ended done once; the five answers are the operator's actions.
     timeline = doc.recipe
     assert timeline is not None
-    assert (timeline.recipe, timeline.version) == ("plate-to-nis", 9)
+    assert (timeline.recipe, timeline.version) == ("plate-to-nis", 10)
     summary = timeline_summary(timeline)
     assert [step.step for step in summary.steps] == [s.key for s in PLATE_TO_NIS.steps]
     assert len(summary.steps) == 17
     assert all(step.ends == ("done",) for step in summary.steps), summary.steps
-    assert summary.operator_actions == 4
+    assert summary.operator_actions == 5
     # The focus at the scan objective is asked between the map and the check that follows it
-    # (m5 §30.14 D71): the check and the shift run in the plane the operator chose.
+    # (m5 §30.14 D71): the check and the shift run in the plane the operator chose. B3's plane
+    # is confirmed in the map's step, before its scan (m5 §30.13 D61).
     asked = [e.action for e in _events(page) if e.kind == "asked"]
-    assert asked == ["ask plate-on", "ask focus-map", "ask focus-scan", "ask choice"]
+    assert asked == [
+        "ask plate-on",
+        "ask focus-map",
+        "ask well-plane B3",
+        "ask focus-scan",
+        "ask choice",
+    ]
+    # The map's scan engages each well at its own offset, the one well-planes measured there
+    # (m5 §30.13 D62): B2's is the operator's lock, B3's the one confirmed.
+    planes = WellPlanesResult.model_validate(doc.stages["well-planes"].result)
+    assert [plane.well for plane in planes.planes] == ["B2", "B3"]
+    assert [plane.source for plane in planes.planes] == ["reference", "sweep"]
+    assert doc.stages["scan"].params["well_offsets"] == {
+        plane.well: plane.pfs_offset for plane in planes.planes
+    }
     order = [e.step for e in _events(page) if e.kind == "started" and e.action is None]
     assert order.index("focus-scan") == order.index("scan-objective") + 1
     assert order.index("calibrate-scan") == order.index("focus-scan") + 1
@@ -514,10 +545,10 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_four_answers(
     script = _recipe_times()
     assert script.main([str(page.run_doc)]) == 0
     printed = capsys.readouterr().out.splitlines()
-    assert printed[0] == "recipe plate-to-nis v9"
+    assert printed[0] == "recipe plate-to-nis v10"
     rows = [line for line in printed[2:-2] if not line.startswith(" ")]
     assert [line.split()[0] for line in rows] == [s.key for s in PLATE_TO_NIS.steps]
-    assert " min, asks answered: 4 (" in printed[-2]
+    assert " min, asks answered: 5 (" in printed[-2]
     # A run with no failure has no recovery: the wall time is the steps' and what lies between them.
     assert printed[-1].startswith("wall: ")
     assert " + 0.0 recovering from a failure + " in printed[-1]
@@ -554,6 +585,7 @@ def test_a_missing_kept_calibration_stops_at_calibrate_scan_and_the_next_click_r
     retry_on_permission_error(lambda: kept.rename(aside))
     page = make_page()
     _to_the_lock_at_the_ten(page)
+    _to_b3s_plane(page)
     # The turn to the scan objective asks its focus before the check (m5 §30.14 D71).
     assert _click(page) == f"Run the recipe: {ASKS['focus-scan']}"
 
@@ -600,7 +632,7 @@ def test_a_missing_kept_calibration_stops_at_calibrate_scan_and_the_next_click_r
         ("started", None),
         ("ended", "done"),
     ]
-    assert sum(1 for e in events if e.kind == "asked") == 3
+    assert sum(1 for e in events if e.kind == "asked") == 4
     assert [e.action for e in events if e.action == "plate-walls"] == [
         "plate-walls",
         "plate-walls",
@@ -753,6 +785,7 @@ def test_a_recipe_whose_operator_did_not_lock_stops_at_the_map_and_goes_on_once_
     # Locked by hand, the next click runs the step again from its GoTo and goes on past it,
     # to the list: no ask again, no registration again.
     autofocus.lock_by_hand()
+    _to_b3s_plane(page)
     assert _save_the_choice(page).startswith(DONE)
 
     events = _events(page)
@@ -769,6 +802,8 @@ def test_a_recipe_whose_operator_did_not_lock_stops_at_the_map_and_goes_on_once_
         if e.step == "map" and e.kind == "ended" and e.action is not None
     ]
     # Each restart of the map turns back to the map objective first, here already in place.
+    # well-planes ends asking for B3's plane, the ask drives there, and the click that
+    # confirms it goes on from well-planes (#926).
     assert actions == [
         ("turn map", "done"),
         ("goto-well", "done"),
@@ -776,12 +811,15 @@ def test_a_recipe_whose_operator_did_not_lock_stops_at_the_map_and_goes_on_once_
         ("turn map", "done"),
         ("goto-well", "done"),
         ("engage", "done"),
+        ("well-planes", "failed"),
+        ("goto-well", "done"),
+        ("well-planes", "done"),
         ("scan-plan", "done"),
         ("scan", "done"),
     ]
     # One run of plate-walls, started and ended.
     assert [e.kind for e in events if e.action == "plate-walls"] == ["started", "ended"]
-    assert sum(1 for e in events if e.kind == "asked") == 4
+    assert sum(1 for e in events if e.kind == "asked") == 5
     assert page.focus_map_path.is_file()
 
 
@@ -810,6 +848,7 @@ def test_a_map_scan_whose_copy_was_not_kept_is_scanned_again_by_the_next_click(
     monkeypatch.setattr(session_module, "write_atomically", refused)
     page = make_page()
     _to_the_lock_at_the_ten(page)
+    _to_b3s_plane(page)
 
     outcome = _click(page)
 
@@ -839,7 +878,8 @@ def test_a_map_scan_whose_copy_was_not_kept_is_scanned_again_by_the_next_click(
     ]
     assert [e.how for e in scans] == ["done", "done"]
     assert not scans[1].text.startswith("Scan: already done"), scans[1].text
-    # The fields the step made are taken; the drive and the lock run again.
+    # The fields the step made are taken; the drive and the lock run again. The wells' planes
+    # are taken too: no question again (#926).
     actions = [
         (e.action, e.how)
         for e in _events(page)
@@ -849,14 +889,21 @@ def test_a_map_scan_whose_copy_was_not_kept_is_scanned_again_by_the_next_click(
         ("turn map", "done"),
         ("goto-well", "done"),
         ("engage", "done"),
+        ("well-planes", "failed"),
+        ("goto-well", "done"),
+        ("well-planes", "done"),
         ("scan-plan", "done"),
         ("scan", "done"),
         ("turn map", "done"),
         ("goto-well", "done"),
         ("engage", "done"),
+        ("well-planes", "done"),
         ("scan-plan", "done"),
         ("scan", "done"),
     ]
+    assert [e.action for e in _events(page) if e.kind == "asked"].count(
+        "ask well-plane B3"
+    ) == 1
 
 
 def test_a_map_stopped_in_its_scan_locks_again_and_continues_after_resume(
@@ -889,6 +936,7 @@ def test_a_map_stopped_in_its_scan_locks_again_and_continues_after_resume(
     monkeypatch.setattr(scan_plugin, "_check_well", stop_at_the_second_well)
     page = make_page()
     _to_the_lock_at_the_ten(page)
+    _to_b3s_plane(page)
     pressed["page"] = page
 
     outcome = _click(page)
@@ -962,6 +1010,7 @@ def test_the_recipe_registers_at_the_lowest_calibrated_objective_and_maps_at_the
     turned = _turns(monkeypatch)
     page = make_page(profile=lower)
     _to_the_lock_at_the_ten_from_the_lower(page)
+    _to_b3s_plane(page)
 
     outcome = _save_the_choice(page)
 
@@ -971,12 +1020,13 @@ def test_the_recipe_registers_at_the_lowest_calibrated_objective_and_maps_at_the
     assert timeline is not None
     summary = timeline_summary(timeline)
     assert all(step.ends == ("done",) for step in summary.steps), summary.steps
-    # The operator answered exactly four asks: the plate, the 10x's focus, the 40x's and the
-    # fields.
-    assert summary.operator_actions == 4
+    # The operator answered exactly five asks: the plate, the 10x's focus, B3's plane, the
+    # 40x's focus and the fields.
+    assert summary.operator_actions == 5
     assert [e.action for e in _events(page) if e.kind == "asked"] == [
         "ask plate-on",
         "ask focus-map",
+        "ask well-plane B3",
         "ask focus-scan",
         "ask choice",
     ]
@@ -1056,6 +1106,7 @@ def test_a_stop_in_the_map_scan_after_a_registration_at_the_lower_objective_resu
     monkeypatch.setattr(scan_plugin, "_check_well", stop_at_the_second_well)
     page = make_page(profile=lower)
     _to_the_lock_at_the_ten_from_the_lower(page)
+    _to_b3s_plane(page)
     pressed["page"] = page
 
     outcome = _click(page)
@@ -1117,6 +1168,7 @@ def test_a_map_restart_with_the_lower_objective_in_place_turns_back_first(
     monkeypatch.setattr(session_module, "write_atomically", refused)
     page = make_page(profile=lower)
     _to_the_lock_at_the_ten_from_the_lower(page)
+    _to_b3s_plane(page)
 
     outcome = _click(page)
 
@@ -1134,11 +1186,24 @@ def test_a_map_restart_with_the_lower_objective_in_place_turns_back_first(
         for e in _events(page)
         if e.step == "map" and e.kind == "ended" and e.action is not None
     ]
-    second = restart[len(restart) // 2 :]
+    # The first pass asked for B3's plane and went on from well-planes (#926): the restart is
+    # the last six, the wells' planes taken from the first pass with no question again.
+    second = restart[-6:]
     assert [(action, how) for action, how, _text in second] == [
         ("turn map", "done"),
         ("goto-well", "done"),
         ("engage", "done"),
+        ("well-planes", "done"),
+        ("scan-plan", "done"),
+        ("scan", "done"),
+    ]
+    assert [(action, how) for action, how, _text in restart[:-6]] == [
+        ("turn map", "done"),
+        ("goto-well", "done"),
+        ("engage", "done"),
+        ("well-planes", "failed"),
+        ("goto-well", "done"),
+        ("well-planes", "done"),
         ("scan-plan", "done"),
         ("scan", "done"),
     ]
@@ -1233,8 +1298,10 @@ def test_a_stop_in_the_shift_step_is_measured_again_by_the_next_click_and_the_ob
     monkeypatch.setattr(shift_plugin, "wall_here", stop_at_the_first_frame_here)
     page = make_page()
     _to_the_lock_at_the_ten(page)
-    # The click after the lock maps the wells and asks the focus at the scan objective (#988);
-    # the one that answers it turns to the 40x, checks its calibration and measures the shift.
+    _to_b3s_plane(page)
+    # The click that confirms B3's plane maps the wells and asks the focus at the scan
+    # objective (#926, #988); the one that answers it turns to the 40x, checks its calibration
+    # and measures the shift.
     assert _click(page) == f"Run the recipe: {ASKS['focus-scan']}"
     pressed["page"] = page
 
