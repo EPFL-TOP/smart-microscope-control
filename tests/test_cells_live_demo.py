@@ -18,6 +18,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import shutil
+import statistics
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -446,15 +447,25 @@ def test_a_resumed_scan_resumes_its_detections(rig: Rig) -> None:
 def test_the_scan_takes_no_longer_with_live_cells(
     registered: Registered, tmp_path: Path
 ) -> None:
-    """AC1: five scans with the listener and five without, alternating; the best with it is at most 1.15 times the best without (measured: 2 %, §10.1).
+    """AC1: five pairs of scans, each without then with the listener; the median of the five ratios (with / without) is at most 1.15 (measured: 2 %, §10.1).
 
-    The best of each side, not the median of three: a runner's stall only ever adds to a scan,
-    so the fastest scans of each side carry the least of it, and the bound is the design's,
-    unchanged (#889). The nightly of 2026-12-08 on Windows py3.14 ran ``without`` in 4.51,
-    12.18 and 4.13 s and ``with`` in 5.24, 5.50 and 4.48 s, the same scan from 4.13 to
-    12.18 s: the medians (4.51 and 5.24) read 1.16 and failed by 1 %, the bests (4.13 and
-    4.48) read 1.08. Measured on a quiet dev machine over ten alternating pairs: 1.62 to
-    1.66 s without, 1.55 to 1.59 s with (0.95).
+    Pairs, because the same scan varies by about 20 % on a shared Windows runner and one
+    sample of one side is not a measure: the two scans of a pair run back to back, so they
+    share the runner's state of that moment, and the ratio of a pair cancels a drift of the
+    runner across the test. The median of the five ratios ignores up to two pairs that a
+    stall (which only adds time) or a fast outlier (which only subtracts it) spoiled, on
+    either side. The bound is the design's, unchanged (#889, #976).
+
+    Two statistics failed on a runner before this one. The median of three on each side
+    read 1.16 on the nightly of 2026-12-08, Windows py3.14 (without 4.51, 12.18 and
+    4.13 s, with 5.24, 5.50 and 4.48 s): one stalled scan moved the median. The best of
+    five on each side (#898) read 1.173 on ``main`` of 2026-12-10, Windows py3.14: the
+    scan without the listener took 4.04 s once and 4.90 to 5.60 s the four other times,
+    the best with it 4.74 s, so one fast outlier broke the best. The ratios of the five
+    pairs of that run were 1.116, 0.880, 0.972, 0.996 and 1.173 (median 0.996), and the
+    three pairs of the nightly 1.162, 0.452 and 1.085 (median 1.085): both pass this
+    statistic. Measured on a quiet dev machine over ten alternating pairs: 1.62 to 1.66 s
+    without, 1.55 to 1.59 s with (a ratio of 0.95).
     """
     without: list[float] = []
     with_live: list[float] = []
@@ -473,7 +484,9 @@ def test_the_scan_takes_no_longer_with_live_cells(
                 assert live.wait_ended(5.0)
             (with_live if listened else without).append(seconds)
 
-    assert min(with_live) <= 1.15 * min(without), (
+    ratios = [with_live[k] / without[k] for k in range(5)]
+    assert statistics.median(ratios) <= 1.15, (
         f"scans without the listener took {[f'{s:.2f}' for s in without]} s, with it "
-        f"{[f'{s:.2f}' for s in with_live]} s"
+        f"{[f'{s:.2f}' for s in with_live]} s, ratios (with / without) "
+        f"{[f'{r:.2f}' for r in ratios]}, median {statistics.median(ratios):.2f}"
     )
