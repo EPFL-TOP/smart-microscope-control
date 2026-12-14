@@ -225,6 +225,8 @@ def test_the_pages_stop_closes_the_shutter_a_failed_snap_left_open(
     assert note.startswith("the stand is halted (Resume clears the halt)")
     # In the core's device order (m4 §14.2 D1): the TL shutter is loaded first.
     assert note.endswith(f" Closed: {CLOSED_TOO}, shutter/light_source.")
+    # The refusal's text ends with a full stop already: one space, never `..`.
+    assert ".." not in note
     assert "TLShutter" not in note
     assert "Colibri" not in note
     assert stand.core.getShutterOpen(label) is False
@@ -241,11 +243,15 @@ def test_stop_during_a_lit_exposure_closes_the_tl_shutter(
     core = stand.core
     assert stand.require(Channels).select("BF") == "BF"
     inside, release = threading.Event(), threading.Event()
+    timed_out: list[bool] = []
     real = core.snapImage
 
     def held() -> None:
         inside.set()
-        release.wait(WAIT_S)
+        # Only the test's own release lets the exposure go on: a STOP that waited
+        # for the snap (it took the microscope lock) would have the bound run out
+        # first, and the shutter would be closed by the snap itself (FM-70).
+        timed_out.append(not release.wait(WAIT_S))
         real()
 
     monkeypatch.setattr(core, "snapImage", held)
@@ -276,6 +282,7 @@ def test_stop_during_a_lit_exposure_closes_the_tl_shutter(
         release.set()
         snapper.join(WAIT_S)
     assert not snapper.is_alive()
+    assert timed_out == [False]
     assert core.getShutterOpen("TLShutter") is False
     assert len(outcome) == 1
 

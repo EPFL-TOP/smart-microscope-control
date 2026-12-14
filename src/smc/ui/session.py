@@ -4409,6 +4409,13 @@ class StandSession:
         waits for it and the stop reaches loaded devices. One that finds the facade
         dropped says there was nothing to stop, and ``Microscope.close()`` stops
         what still moves before it unloads.
+
+        It then closes the shutters a snap may open (m4 §14.3 D6). Those closes
+        take no microscope lock, but they do wait for a Python shutter's own
+        device lock, which a snap's open holds: a STOP that lands during that
+        open returns when the open has (measured 5.5 s on ``FakeMTB`` for a
+        3 s open; the Colibri's is 10 s until #969), and the stand is already
+        halted by then. The Plan deviation on #1013 names the options.
         """
         current = self._current_run
         if current is not None:

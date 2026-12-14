@@ -12,6 +12,7 @@ paths on the real ``UniMMCore`` over ``FakeMTB`` are
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
@@ -68,6 +69,7 @@ def _core(*, python: tuple[str, ...] = ("Colibri", "TLShutter")) -> _Core:
             FakeDevice("Colibri", DeviceType.Shutter),
             FakeDevice("TLShutter", DeviceType.Shutter),
             FakeDevice("Aux", DeviceType.Shutter),
+            FakeDevice("Wheel", DeviceType.State, state_labels=("one", "two")),
         ],
         camera="Cam",
         shutter="Colibri",
@@ -146,6 +148,8 @@ def test_close_gate_shutters_closes_every_python_shutter_and_no_other_device(
 ) -> None:
     microscope, core = stand
     _lit(core, "Colibri", "TLShutter", "Aux")
+    # A Python device that is no shutter (a wheel) is sent no close either.
+    core.python_devices.add("Wheel")
 
     result = microscope.close_gate_shutters()
 
@@ -278,7 +282,10 @@ def test_a_preset_read_that_fails_still_closes_every_shutter_and_names_by_role_o
     microscope, core = stand
     _lit(core, "Colibri", "TLShutter")
 
+    closes_when_read: list[list[str]] = []
+
     def broken(group: str, name: str) -> Any:
+        closes_when_read.append(_closes(core))
         raise RuntimeError("config data cannot be read")
 
     core.getConfigData = broken  # type: ignore[method-assign]
@@ -286,6 +293,13 @@ def test_a_preset_read_that_fails_still_closes_every_shutter_and_names_by_role_o
 
     result = microscope.close_gate_shutters()
 
+    # Every close was sent before the names were read: the cut comes first (FM-62).
+    assert closes_when_read == [
+        [
+            "setShutterOpen('Colibri', False)",
+            "setShutterOpen('TLShutter', False)",
+        ]
+    ]
     assert core.getShutterOpen("Colibri") is False
     assert core.getShutterOpen("TLShutter") is False
     assert result.closed == (
@@ -293,6 +307,58 @@ def test_a_preset_read_that_fails_still_closes_every_shutter_and_names_by_role_o
         "the shutter TLShutter (no role, no channel)",
     )
     assert any("config data cannot be read" in r.getMessage() for r in caplog.records)
+
+
+class _BlockingConsole(logging.Handler):
+    """A handler whose first line never returns until released: a QuickEdit selection on Windows (FM-62)."""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.INFO)
+        self.reached = threading.Event()
+        # Not ``release``: that is ``logging.Handler``'s own method.
+        self.let_go = threading.Event()
+        self._first = True
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if self._first:
+            self._first = False
+            self.reached.set()
+            self.let_go.wait(10.0)
+
+
+def test_a_console_that_blocks_on_a_close_line_does_not_hold_the_next_shutter_open(
+    stand: tuple[Microscope, _Core],
+) -> None:
+    # The closes' own lines are written once all are sent, as the stops' are: a
+    # blocked console holds the lines back, never a shutter open (FM-62).
+    microscope, core = stand
+    _lit(core, "Colibri", "TLShutter")
+    console = _BlockingConsole()
+    logger = logging.getLogger(MICROSCOPE_LOG)
+    level = logger.level
+    logger.addHandler(console)
+    logger.setLevel(logging.INFO)
+    results: list[GateShuttersClosed] = []
+    closer = threading.Thread(
+        target=lambda: results.append(microscope.close_gate_shutters()),
+        name="gate-closer",
+        daemon=True,
+    )
+    try:
+        closer.start()
+        assert console.reached.wait(5.0)
+
+        # The thread is blocked inside a log line: both shutters already read closed.
+        assert core.getShutterOpen("Colibri") is False
+        assert core.getShutterOpen("TLShutter") is False
+        assert closer.is_alive()
+    finally:
+        console.let_go.set()
+        closer.join(5.0)
+        logger.removeHandler(console)
+        logger.setLevel(level)
+    assert not closer.is_alive()
+    assert len(results[0].closed) == 2
 
 
 def test_a_list_of_devices_that_cannot_be_read_is_a_finding_and_not_an_exception(
@@ -511,14 +577,17 @@ def test_stop_sends_the_stand_stop_before_it_closes_a_shutter(
     assert order == ["stop", "close shutters"]
 
 
+@pytest.mark.parametrize("ending", ["", "."], ids=["no full stop", "full stop"])
 def test_stop_closes_the_shutters_after_a_stop_that_failed(
-    stand: tuple[Microscope, _Core], session: StandSession
+    stand: tuple[Microscope, _Core], session: StandSession, ending: str
 ) -> None:
+    # The sentences join the note by ". ", or by one space when it ends with a
+    # full stop already (D6): never a doubled one.
     microscope, core = stand
     _lit(core, "TLShutter")
 
     def failing() -> None:
-        raise HardwareError("the emergency stop failed for z")
+        raise HardwareError(f"the emergency stop failed for z{ending}")
 
     microscope.stop = failing  # type: ignore[method-assign]
 
@@ -580,6 +649,8 @@ def test_stop_with_the_stand_closed_closes_nothing(
     note = _stop_note(session)
     assert "nothing to stop" in note
     assert "Closed" not in note
+    # No false alarm either: nothing was asked of a stand that is not there.
+    assert "could not be closed" not in note
     # Disconnect releases the stand and switches nothing off (§14.3 D6): with the
     # stand closed STOP calls no device.
     assert _closes(core) == []

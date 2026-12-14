@@ -1433,9 +1433,17 @@ class Microscope:
         microscope lock, runs while halted and in dry run, and wins over an open
         of the same device that races it. **Every close is sent before any name
         is built** (FM-62): the cut comes first, and the preset read that names
-        the devices never stops one. Each is tried whatever the others do
+        the devices never stops one; the closes' own lines are written once all
+        are sent (``hold_log``). Each is tried whatever the others do
         (FM-49); a failure is kept as text, never as an exception in a local
         (FM-98).
+
+        **It does wait for a Python shutter's own device lock**, which unicore
+        takes in ``setShutterOpen`` and in ``getShutterOpen`` and a snap's open
+        holds for as long as it lasts (10 s for a Colibri LED until #969): a
+        close sent during that open returns when the open has. Measured on
+        ``FakeMTB`` (5.5 s for ``StandSession.stop()`` against 0.00 s for
+        ``Microscope.stop()``); a Plan deviation on #1013 names the options.
 
         Never raises for a device that does not close, nor for a list or a preset
         that cannot be read: those are findings in the result. A
@@ -1462,9 +1470,14 @@ class Microscope:
             return GateShuttersClosed(
                 failed=(("the stand's shutters", _one_line_cause(exc)),)
             )
-        outcomes = [
-            (label, self._close_one_gate_shutter(core, label)) for label in labels
-        ]
+        # All the closes go out before the first of their lines is written, as the
+        # stops of ``stop()`` do (FM-62): a console that blocks on a line (a
+        # QuickEdit selection on Windows) must not hold the next shutter open.
+        outcomes = self._executor.hold_log(
+            lambda: [
+                (label, self._close_one_gate_shutter(core, label)) for label in labels
+            ]
+        )
         if not outcomes:
             return GateShuttersClosed()
         # Every close is sent: the names come now, and a preset that cannot be
