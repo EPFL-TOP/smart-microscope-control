@@ -40,6 +40,7 @@ KIT_MODULES = [
     "smc.inference.models",
     "smc.inference.served",
     "smc.inference.server",
+    "smc.inference.tracker",
 ]
 
 #: The packages of ``src/smc/`` the walk covers.

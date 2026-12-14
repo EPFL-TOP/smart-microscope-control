@@ -15,6 +15,7 @@ from smc.testing.detectors import StubDetector, stub_model
 from smc.testing.fake_model_server import FakeModelServer, ServedCall
 from smc.testing.fakes import FakeCore, FakeDevice, FakeProperty
 from smc.testing.synthetic import Blob, PlateSample, SampleCamera
+from smc.testing.trackers import SyntheticTrack, SyntheticTracker
 
 __all__ = [
     "Blob",
@@ -26,5 +27,7 @@ __all__ = [
     "SampleCamera",
     "ServedCall",
     "StubDetector",
+    "SyntheticTrack",
+    "SyntheticTracker",
     "stub_model",
 ]

@@ -31,9 +31,21 @@ from smc.inference.models import (
     weights_folder,
 )
 from smc.inference.preprocessing import ModelPreprocessing, Preprocessing
+from smc.inference.tracker import (
+    TRACKER_GROUP,
+    RoiPx,
+    Track,
+    Tracker,
+    TrackerError,
+    TrackState,
+    TrackStep,
+    load_tracker,
+    tracker_names,
+)
 
 __all__ = [
     "DEFAULT_MODEL_NAME",
+    "TRACKER_GROUP",
     "Detection",
     "Detector",
     "ModelCard",
@@ -41,10 +53,18 @@ __all__ = [
     "ModelPreprocessing",
     "Preprocessing",
     "ResolvedModel",
+    "RoiPx",
+    "Track",
+    "TrackState",
+    "TrackStep",
+    "Tracker",
+    "TrackerError",
     "load_model",
+    "load_tracker",
     "model_card",
     "model_cards",
     "model_identity",
     "model_names",
+    "tracker_names",
     "weights_folder",
 ]
