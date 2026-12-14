@@ -24,6 +24,11 @@ program says that the two agree:
   ``pfs-offset``; every stop with a Z, ``z``; otherwise ``none``. One flag covers the whole
   list, so a single stop without a Z (a well whose frames were all ``unlocked``, FM-154)
   takes the Z of the others out as well, and the result counts how many stops lacked it.
+* **A ``pfs-offset`` list is the pair NIS-Elements wrote with PFS on** (#973): ``bPFSEnabled``
+  true, ``bIncludeZ`` false, each stop's offset, and every ``dZPosition`` written as 0. The
+  owner's export of two positions in two wells is that pair, and the first sample's (PFS
+  off) is its mirror; both flags true was never seen in a file. The stops' Z is in the
+  route and the scan, not in this list. Only a ``z`` list carries Z.
 * **A derived offset is written like any other, and said once.** A stop's ``pfs_offset`` is
   the scan's reading, or, when the route has ``offset_from_focus`` for it, the offset of
   the cells' plane that the route computed from a factor (m3 §26). The file cannot tell
@@ -77,8 +82,13 @@ _FRAME = (
     "PFSOffset's own unit, written unconverted: that NIS-Elements shares their "
     "origin and direction is not measured"
 )
-_BOTH_FLAGS = (
-    "bIncludeZ and bPFSEnabled are both set, which the NIS-Elements sample did not show"
+#: ``pfs-offset`` mode's line (m3 §14, decided by #973): the pair NIS-Elements wrote itself
+#: with PFS on. What a record written before #973 says instead is that both flags were set.
+_PFS_ONLY = (
+    "the list carries each position's autofocus offset and no Z (bPFSEnabled true, "
+    "bIncludeZ false, dZPosition written as 0), as in the list NIS-Elements exported "
+    "with PFS on (2026-12-11); that NIS-Elements drives each position to its offset "
+    "is not verified"
 )
 
 
@@ -202,7 +212,12 @@ def _require_numbered(stops: Sequence[RoutePosition]) -> None:
 
 
 def _z_mode(stops: Sequence[RoutePosition]) -> Literal["z", "pfs-offset", "none"]:
-    """What the export carries for Z: both values when every stop has both, else Z, else nothing."""
+    """What the export carries: the offset when every stop has Z and an offset, else Z, else nothing.
+
+    The rule did not change with #973: ``pfs-offset`` still asks for the Z of every stop (a
+    stop with an offset and no Z gives ``none``), but the list written then carries the
+    offset only.
+    """
     if all(stop.z_um is not None for stop in stops):
         if all(stop.pfs_offset is not None for stop in stops):
             return "pfs-offset"
@@ -311,7 +326,9 @@ def _nis_position(
         name=name,
         x_um=x_um,
         y_um=y_um,
-        z_um=stop.z_um if mode != "none" else None,
+        # Only the ``z`` list carries Z: a ``pfs-offset`` list is the pair NIS-Elements wrote
+        # with PFS on, bIncludeZ false and bPFSEnabled true (#973), so ``encode`` writes 0.
+        z_um=stop.z_um if mode == "z" else None,
         pfs_offset=stop.pfs_offset if mode == "pfs-offset" else None,
     )
 
@@ -338,8 +355,8 @@ def _assumed(stops: Sequence[RoutePosition], mode: str) -> tuple[str, ...]:
     if mode == "pfs-offset":
         derived = sum(stop.offset_from_focus is not None for stop in stops)
         if derived:
-            return (_FRAME, _BOTH_FLAGS, _derived_line(derived, count))
-        return (_FRAME, _BOTH_FLAGS)
+            return (_FRAME, _PFS_ONLY, _derived_line(derived, count))
+        return (_FRAME, _PFS_ONLY)
     if mode == "z":
         lacking = sum(stop.pfs_offset is None for stop in stops)
         return (
