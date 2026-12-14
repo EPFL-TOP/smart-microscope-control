@@ -1674,10 +1674,13 @@ after the bound (so never before a close was sent, D2) through
 `Microscope.gate_shutter_names()`, which sends nothing and reads the core's
 lists only; when they cannot be read, `<names>` is `the shutters a snap may
 open`. The thread is never stopped: the close that was waiting goes on and one
-INFO line says how it ended, once the note is out; if a Disconnect has unloaded
-the core meanwhile, its failure is that line, never an exception. An
-interpreter that refuses the thread is one WARNING, and the closes then run
-after the stops with no bound. With the stand closed nothing is called. STOP
+line says how it ended, once the note is out (INFO when every shutter closed,
+WARNING when one did not: the note is never updated and the light may be on); if
+a Disconnect has unloaded the core meanwhile, its failure is that line, never an
+exception. An interpreter that refuses the thread is one WARNING, written after
+the stops (a line before them is one a blocked console holds them behind,
+FM-62), and the closes then run after the stops with no bound. With the stand
+closed nothing is called. STOP
 still never raises (FM-117). A STOP that lands while a gated snap waits for its
 exposure closes the shutter under it (§14.1 fact 3); the gate's own close in its
 `finally` then runs again, harmlessly. The closes are sent one after the other

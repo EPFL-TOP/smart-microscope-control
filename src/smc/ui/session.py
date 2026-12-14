@@ -954,15 +954,17 @@ def _one_line(error: BaseException) -> str:
         return ""
 
 
-def _gate_shutter_sentences(microscope: Microscope) -> list[str]:
-    """What STOP says of its closes of the shutters a snap may open (m4 §14.3 D6); never raises an ``Exception`` (FM-117).
+def _gate_shutter_sentences(microscope: Microscope) -> tuple[list[str], bool]:
+    """What STOP says of its closes of the shutters a snap may open (m4 §14.3 D6), and whether every one closed; never raises an ``Exception`` (FM-117).
 
     The sentences are ``Closed: <names>.`` and, per shutter that did not close,
     ``<name> did not close (<cause>): the light may still be on.``; none when no
     shutter is there to close. The close is the facade's own
     (``close_gate_shutters``: a safe call per device, no microscope lock, FM-70)
     and an unexpected failure of it becomes a clause, kept as text and not as an
-    exception in a local (FM-98): STOP has already sent its stops.
+    exception in a local (FM-98): STOP has already sent its stops. The flag is
+    false when a shutter did not close or the closes themselves failed, for the
+    line that says so in the log when the note was out before them.
     """
     try:
         result = microscope.close_gate_shutters()
@@ -972,11 +974,13 @@ def _gate_shutter_sentences(microscope: Microscope) -> list[str]:
             f"the light may still be on."
             for name, cause in result.failed
         ]
+        all_closed = not result.failed
     except Exception as exc:
         sentences = [
             f"the shutters a snap may open could not be closed: {_one_line(exc)}."
         ]
-    return sentences
+        all_closed = False
+    return sentences, all_closed
 
 
 def _note_with(note: str, sentences: Sequence[str]) -> str:
@@ -1033,13 +1037,17 @@ class _GateShuttersClosing:
         #: The thread the closes run on; ``None`` until ``start``, and again when
         #: the interpreter refused one.
         self._thread: threading.Thread | None = None
+        #: Why the interpreter refused a thread, as text; ``None`` when it did not.
+        self._refused: str | None = None
 
     def start(self) -> None:
         """Send the closes, beside whatever the caller sends next.
 
-        An interpreter that refuses a new thread is one WARNING: the closes then
-        run in ``sentences``, after the stops and with no bound, as the closes of
-        the first version of this STOP did.
+        An interpreter that refuses a new thread is one WARNING, written by
+        ``sentences`` and not here: the caller sends its stops next, and no line
+        may stand before them (FM-62). The closes then run in ``sentences``,
+        after the stops and with no bound, as the closes of the first version of
+        this STOP did.
         """
         thread = threading.Thread(
             target=self._run, name="stop-gate-shutters", daemon=True
@@ -1047,28 +1055,28 @@ class _GateShuttersClosing:
         try:
             thread.start()
         except RuntimeError as exc:
-            log.warning(
-                "stop: no thread for the closes of the shutters a snap may open "
-                "(%s); they are sent after the stops, with no bound",
-                _one_line(exc),
-            )
+            self._refused = _one_line(exc)
             return
         self._thread = thread
 
     def _run(self) -> None:
         try:
-            sentences = _gate_shutter_sentences(self._microscope)
+            sentences, all_closed = _gate_shutter_sentences(self._microscope)
         except BaseException as exc:  # not an Exception: kept as text all the same
             sentences = [
                 "the shutters a snap may open could not be closed: "
                 f"{type(exc).__name__}."
             ]
+            all_closed = False
         with self._lock:
             self._sentences = sentences
             late = self._abandoned
         self._ended.set()
         if late:
-            log.info(
+            # The page's note said they were still waiting and is never updated: a
+            # close that did not close is a WARNING, since the light may be on.
+            log.log(
+                logging.INFO if all_closed else logging.WARNING,
                 "stop: the closes that the note said were still waiting have ended: %s",
                 " ".join(sentences) or "no shutter was left to close",
             )
@@ -1080,7 +1088,13 @@ class _GateShuttersClosing:
         on Windows between two (FM-83). Never raises an ``Exception``.
         """
         if self._thread is None:
-            return _gate_shutter_sentences(self._microscope)
+            if self._refused is not None:
+                log.warning(
+                    "stop: no thread for the closes of the shutters a snap may open "
+                    "(%s); they are sent after the stops, with no bound",
+                    self._refused,
+                )
+            return _gate_shutter_sentences(self._microscope)[0]
         deadline = time.monotonic() + _GATE_CLOSE_WAIT_S
         while not self._ended.is_set():
             remaining = deadline - time.monotonic()
