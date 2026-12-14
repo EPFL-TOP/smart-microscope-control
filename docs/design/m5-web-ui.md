@@ -12650,8 +12650,22 @@ class WellMosaics:
         cls, run_dir: Path, records: Sequence[WellMosaicRecord]
     ) -> WellMosaics: ...
 
-    # a resume's recorded wells (D48)
-    def seed(self, records: Sequence[WellMosaicRecord]) -> None: ...
+    # a resume's recorded wells (D48); wait=False makes one attempt at each PNG and no wait,
+    # as the restart's first read on the server's loop does (#960)
+    def seed(
+        self, records: Sequence[WellMosaicRecord], *, wait: bool = True
+    ) -> None: ...
+
+    # the wells whose recorded PNG could not be read back yet, in the records' order (#960)
+    def unread(self) -> tuple[str, ...]: ...
+
+    # one more attempt at each PNG refused before, no wait, no log; the wells that read now
+    # (FM-24; StandSession.mosaics calls it at each tick, #960)
+    def read_again(self) -> tuple[str, ...]: ...
+
+    # the wells the scan's checkpoint lists, taken as finished whatever their placed count, so
+    # that a well whose last field failed is written; called before finish (D42, D48, #960)
+    def mark_checkpointed(self, wells: Iterable[str]) -> None: ...
 
     # the on_frame listener, on the scan's thread
     def put(self, shown: ShownFrame) -> None: ...
@@ -12848,6 +12862,11 @@ algorithm without that getting in the way (ADR-0010, `docs/design/algorithms.md`
 - **D58. A STOP during `objects` or `fields`** ends the step `stopped`; *Try again* runs the step again from
   its first action, `cells` resuming from its partial file (#931) and a `route` that ended `done` kept
   (FM-236).
+- **The dry run's line, as version 7 built it** (§28.8 D14 quotes version 2's): `RECIPE_DRY_RUN_END` in
+  `smc.ui.guide`, `a dry run ends after the focus map: it takes no frame, so the map, the shift to {scan}, the
+  objects, the {scan} fields and the list need the stand`, `{scan}` the profile's `[recipe] scan_objective`. The
+  session prefixes it with `Run the recipe: `. Versions 8 and 9 (§34, §30.14) keep it word for word: the choice
+  and the focus at the scan objective come after the map, and the line does not list the operator's questions.
 
 The texts (`{well}` the well, `{map}` and `{scan}` the objectives' labels, `{n}` a count, `{selector}`
 `SELECTOR`):
@@ -13241,6 +13260,226 @@ FM-205 (D63's bound), FM-207 (each well's plane is measured in that well, never 
 - The tool's Z buttons under the lock still move the drive, which the Ti2-E's relock undoes (#839): the
   questions say *focus knob*.
 - `demo-sample`'s planes and lock are off as shipped (D66).
+
+### 30.14 Version 9: the focus at the scan objective before its check and the shift, and the run's end on a plate with nothing to list (#988)
+
+Fixed by #988's plan (design session, 2026-12-14), from the review of #987 (version 7) and the Report of #947
+(version 8). **D71 is the owner's decision to read in this section's PR**: it brings back one operator question.
+The alternatives are written under it, so that a merge with "changes requested" can name another one.
+
+#### 30.14.1 What is known (2026-12-14, `main` `23a62fb`)
+
+- **Version 8 turns to the scan objective with no focus there** (16 steps, three answers: `plate-on`, `focus-map`,
+  `choice`). Version 7 removed `focus-scan` (§30.12 D50 item 2: no step of #924 read its answer), and with it its
+  `GoTo()`. `Turn` moves no XY, so `calibrate-scan` (`camera-calibration from_kept=true`, two probes of the kept
+  step and a return, m3 §30.5) checks on the map's last field, wherever the map's scan ended, at the Z the turn
+  leaves. `shift` (`objective-shift`) then images the wall edges at that Z too: the plugin sets no Z (m3 §34).
+- **Where the turn leaves Z.** A Ti2-E turn from the 10x to the 40x lands about 47.5 µm under the Z before it
+  (m2 §15.1: −47.58, −50.02, −47.34 µm at session 7). The 40x's plane of cells lay 23 to 130 µm under the 10x's
+  focus at every visit, and it moved by 48 µm between two wells of one plate (m3 §29.1, §21.12.1). The landing is
+  therefore anywhere from about 80 µm under the plane to about 25 µm above it. A depth of field at the 40x is
+  about 1 µm. Nothing in smc finds that plane (m3 §29.2 D1: a sweep from below is #760, and no stack at the stand
+  spans the range).
+- **What the check says when it cannot read the field**: `the check could not read this field (its peaks stand
+  ... times the next, ... asked): move to a field with cells and run again` (`_check_on_the_plate`). The tool
+  has no XY control on its ended screen, only *Try again*, which runs the same check on the same field. The same
+  words reach the bench, where an expert can move the stage. `calibrate-map` and `calibrate-register` run the same
+  check at the operator's focus, on the field where the operator focused on cells.
+- **The blurred wall** (the review of #987): on a synthetic blurred wall, `find_wall` and `fit_two_centres`
+  moved the edge outwards by about 1.3 sigma of the blur, with a fit rms under the bound. A shift biased that way
+  ends `done` and reads as measured. A real well wall is a vertical surface, and its image may blur far less
+  than the synthetic one: only the stand can say. The Point of 2026-12-14 plans that measure at the next visit
+  (the shift with the 40x focused by hand, and at the turn's Z, on two wells).
+- **An empty plate.** `objects` ends `done` with zero counts in every well (`CellsResult.counts`: every label of
+  `classes` present, zeros included). `fields` then runs `route`, which refuses with `_no_route`'s words: `the
+  cells stage found no <label> cell: there is nothing to route; choose other labels, or check the scan and the
+  cells`. Objects found but no field kept anywhere is the same refusal, worded `selector low-mag-survey chose no
+  field in any well (N <label> cells found); check its parameters, or choose another selector`. Neither is
+  anything an operator can do on the tool, and *Try again* runs `route` on the same records. `NO_OBJECTS_FOUND`
+  (`the objects were not found on this plate: press Try again`) is said when the `cells` record is not usable,
+  and *Try again* reads the same record.
+- **What `cells` reads**: every frame but an `unlocked` one (`FocusState` is `locked`, `unlocked`, `off`,
+  `none`; `cells/plugin.py` skips `frame.focus == "unlocked"` only). `wells_left_out` says `NOT_LOCKED` for a well
+  with no `locked` frame, which includes frames `off` or `none` (read) and a well with no frame at all. It reads a
+  well with one `locked` frame among many `unlocked` ones as locked, and says `NO_OBJECT` or `NO_FIELD` with no
+  word of the frames not read.
+- **The profile key** `[recipe] measure_objective_shift` is `true` in every profile of `profiles/` (measured:
+  none sets it). With `false`, version 8 still turns to the scan objective and runs `calibrate-scan`, which
+  nothing then reads.
+- **The registered selectors and orderers** (`low-mag-survey`, `most-cells`; `as-chosen`, `nearest`) each build
+  their `Params()` with no argument, and `model_dump(mode="json")` of it goes through `json.dumps` (measured in
+  the worktree's `.venv`). `route` dumps the params it calls the algorithm with inside `_guarded` (§30.12 D54): a
+  `Params` that cannot be dumped refuses the whole route, in words that name the selector.
+
+#### 30.14.2 Decisions
+
+- **D71. The focus at the scan objective comes back, in the first well clicked, before `calibrate-scan` and
+  `shift`.** Version 9 inserts the step `focus-scan`, titled `The focus at {scan}`, between `scan-objective` and
+  `calibrate-scan`: `GoTo()`, then `Ask("focus-scan", ASK_FOCUS_SCAN)`, closed with no check (`lambda f: None`),
+  as version 6 had it. `ASK_FOCUS_SCAN = "At {scan}, focus up from below to the first sharp plane of cells in
+  {well} with Live and the Z buttons, then go on."` (146 characters with `Run the recipe: `, `3-Plan Apo LmbdD0.25
+  40x` and `H12`; under FM-205's 200). The tool shows it on its focus screen, with no lock button (`_ASK_KEY_LOCK`
+  stays `focus-map`: the 40x's first lock from the floor is #539's). `calibrate-scan` then checks on the field the
+  operator focused, among cells, and `shift` images the walls at the operator's plane. `shift`'s `GoTo()` brings
+  the stage back to that well at its end, as in version 6. Seventeen steps, four answers: `plate-on`,
+  `focus-map`, `focus-scan`, `choice`. `version` is 9. A timeline of version 8 is another recipe's (§28.12 D36):
+  the next plate starts a new run document (§30 D10). `_turns` and the first ask are unchanged: the turn to the
+  scan objective is version 8's. `dry_run_ends_after` stays `"map"`, and the dry run's line is unchanged (§30.12,
+  after D58).
+  - Why: one stop answers both of #988's first two items. The check runs where a check is known to read (the
+    operator's focus on cells, as at `calibrate-map` and `calibrate-register`), and the shift's edges are imaged
+    in a plane the operator chose rather than one 23 to 130 µm off. A shift that ends `done` and biased is worse
+    than a question: the list loaded in NIS-Elements is what the recipe delivers, and its error would not be
+    said. The operator also leaves smc with the stage in the first well at the scan objective's focus, where
+    NIS-Elements' acquisition starts (`NO_Z`'s words stay true: the list carries no Z).
+  - The way out, measured beats assumed: once a visit has measured, on two plates, that the check passes and the
+    shift agrees within `max_spread_um` at the turn's Z (D73), a later version removes the step. That is one
+    deleted step and a version, not a profile key.
+  - Not chosen: *a `GoTo()` before `calibrate-scan` and no focus*. The check would run in the first well, but at a
+    Z up to 80 µm off its plane, and the shift's edges too. Nothing says either holds, and a check that fails
+    loops on *Try again*.
+  - Not chosen: *a question only when the check cannot read the field* (a `Run.asks` on `calibrate-scan`, §28.9
+    D17). It costs no answer when the check reads. But a blurred field can pass the check and still give the
+    shift a biased edge (item 2), and telling the field's refusal from the camera's would mean reading the
+    plugin's sentence as data.
+  - Not chosen now: *a sweep that finds the plane* (#760): no stack at the stand spans 23 to 130 µm, and a
+    sparse field can be flat (m3 §29.2 D1).
+  - FM-287: "focus up from below to the first sharp plane" is version 6's wording: the one wrong plane seen lay
+    above the right one (m3 §29.1).
+- **D72. A failed check of a kept calibration says what to do on the tool.** `Run` gains `failed_words:
+  Callable[[RecipeFacts, str], str] | None = None`: when the action ends `failed`, the session writes the action's
+  `ended` event with the plugin's own words, as today, and ends the step with `failed_words(facts, words)`, on
+  facts read after the run. `None` keeps the plugin's words for both. It is not applied to `stopped` or `refused`,
+  nor to a run that ended asking (`asks`, §28.9 D17). `calibrate-map`, `calibrate-register` and `calibrate-scan`
+  set `failed_words=_check_failed`, which returns `CHECK_ON_THE_BENCH.format(words=words)`:
+  `{words}; on this tool, ask an expert to do that on the bench, then press Try again`. Every refusal of
+  `from_kept` ends with what to do (m3 §30.5: run camera-calibration there, redo it, move to a field with cells,
+  set `SMC_STAND_DATA`), each an expert's action on the bench. The step's check runs where the stage stands, so
+  an expert who moves the stage on the bench to a field with cells, or measures the calibration there, lets *Try
+  again* on the tool pass. The timeline's cut keeps both ends (§28.11 D25, FM-205), so the added end survives a
+  long refusal.
+  - Not chosen: *the plugin's words reworded for the tool*. They are the bench's too, and the plugin knows no
+    tool.
+- **D73. The shift's blur is measured at the stand, not gated here.** After D71 the wall edges are imaged at the
+  operator's plane in the first well, and at that Z in the second well, whose bottom may lie up to 31 µm away
+  (m3 §29.1). The visit the Point of 2026-12-14 plans (`/hardware-session nikon-ti2`) measures the plate's shift
+  on two wells twice: with the scan objective focused by hand in each well, and as the recipe takes it. If the
+  two values differ by more than `objective-shift`'s own `max_spread_um` (5 µm), the hardware session files an
+  issue for a focus in each shift well or a sharpness gate in `objective-shift`, with the measured blur; if not,
+  the session's report says so, and that is half of D71's way out. #912's measure (a cell chosen at the 10x
+  within 20 µm of its 40x field's centre) is read at the same visit.
+  - Not chosen now: *a sharpness gate in `objective-shift`*: its threshold would be guessed, since no wall frame
+    of the 40x has been measured out of focus.
+- **D74. A plate with nothing to list says the wells and what to do, never *press Try again*.**
+  1. `fields_pairs` refuses before `route` runs when the `cells` record counts no object in any well:
+     `NO_OBJECT_ON_PLATE`, `no object was found on the {map} frames of {wells}, so no {scan} field can be chosen:
+     start a new plate, after checking on the bench that the wells hold cells and that the map is in focus`. The
+     count is the record's `counts` summed over its `classes`. The step ends `refused` with those words.
+  2. `NO_OBJECTS_FOUND` (a `cells` record that is not usable, or that names no class) becomes `the objects found
+     on this plate cannot be read: start a new plate, and an expert looks at the cells record on the bench`.
+  3. `fields`' `Run` sets `failed_words=_fields_failed` (D72), which returns `NO_FIELD_ON_PLATE`: `no {scan}
+     field was chosen on this plate ({n} objects on the {map} frames of {wells}): start a new plate, and an expert
+     chooses the fields from this plate's run document on the bench; route said: {words}`. What to do comes
+     first (§28.8 D13, #813), and route's words are kept whatever they are.
+  - `{wells}` is `wells_named(facts.wells)`: the wells clicked (the map's wells, §28.12), up to six named,
+    `B2`, `B2 and B3`, `B2, B3 and B4`; past six, the first five and `and {k} more`, so that a 24-well plate stays
+    one line on the screen. `{n}` is the record's total count, `{map}` and `{scan}` the objectives' labels.
+  - Not chosen: *the choice screen with no field, to narrow the band there*. It needs a `route` record that ends
+    `done` with no stop, which `route` refuses, and an empty list that *Save* must refuse. A later issue, if the
+    stand meets it.
+- **D75. The run's end names a well's cause from the frames the cells stage read.** `wells_left_out` (§30.12 D57)
+  takes, for each well of the plan with no stop in the route, the first cause that holds:
+  1. the `scan` record holds no frame of it: `NO_FRAME`, `{well}: the map took no {map} frame in it, so it is not
+     in the list; scan it again on a new plate`;
+  2. every frame of it is `unlocked`: `NOT_LOCKED`, unchanged;
+  3. the `cells` record holds no object in it: `NO_OBJECT`;
+  4. otherwise `NO_FIELD`, with its count.
+
+  For 3 and 4, when `k` of its `n` frames are `unlocked` (`0 < k < n`), the line ends with `; ` and
+  `UNLOCKED_SHARE`, `{k} of its {n} {map} frames were not read: the autofocus was not locked on them`. Frames
+  `off` and `none` count as read, since `cells` reads them. This answers #988's item 4: yes, the share is named,
+  and only where it is not the whole well.
+- **D76. `measure_objective_shift = false` keeps version 9's turn, focus and check.** No profile sets it, and the
+  stand where it would be set is the Zeiss's, whose recipe is #868's. #868's plan carries the skip of
+  `scan-objective`, `focus-scan` and `calibrate-scan` with the key (a step-level skip, which `Step` lacks today),
+  and the first ask's words without the turn. Until then a profile that sets it pays one turn, one focus and one
+  check that nothing reads, which is said in `profiles/README.md`.
+- **D77. `/ui-check` answers the new question.** `scripts/dev/ui_snap.py`'s tool states that walk the recipe past
+  the map answer `focus-scan` with the focus screen's button. `tool-well-mosaic` waits for that question (the
+  well is on the right half then, as before version 7), and `tool-choice` presses the button before it waits for
+  the choice. No state is added for the done screen's notes: their words are pinned by
+  `tests/unit/test_wells_left_out.py` and drawn as `_prose`, and a ui-check run on `demo-sample` already takes
+  about 11 minutes (#947's Friction).
+- **D78. Every registered algorithm's default parameters are recorded.** A test iterates
+  `registry.selector_names()` and `registry.orderer_names()` and checks that `Params()` dumps through
+  `model_dump(mode="json")` and `json.dumps`. A selector registered on the analysis track meets it in CI on its own
+  PR. A `Params` with a required field is skipped and named in the test's output (none today). No fallback in
+  `route`: a record whose parameters cannot be written is refused, since an identity that is not recorded is
+  FM-334's.
+- **D79. The done screen's notes of a new plate** start empty when the new plate's document cannot be read
+  (`_forget_the_document` clears them, then `refresh` keeps them as they are): one test pins it (#988 item 8).
+
+#### 30.14.3 Interface
+
+```python
+# smc/recipes/shape.py
+@dataclass(frozen=True, slots=True)
+class Run:
+    # ... unchanged fields ...
+    own_pairs_only: bool = False
+    # D72: the step's words for a run that ended failed, from the plugin's own words
+    failed_words: Callable[[RecipeFacts, str], str] | None = None
+```
+
+```python
+# smc/recipes/plate_to_nis.py
+ASK_FOCUS_SCAN: Final[str]  # D71
+CHECK_ON_THE_BENCH: Final[str]  # D72
+NO_OBJECT_ON_PLATE: Final[str]  # D74
+NO_FIELD_ON_PLATE: Final[str]  # D74
+NO_OBJECTS_FOUND: Final[str]  # D74, reworded
+NO_FRAME: Final[str]  # D75
+UNLOCKED_SHARE: Final[str]  # D75
+
+
+def wells_named(wells: Sequence[str]) -> str: ...  # D74
+```
+
+`PLATE_TO_NIS.version` is 9 and its steps are version 8's with `focus-scan` after `scan-objective`. The texts, word
+for word, are D71's, D72's, D74's and D75's.
+
+#### 30.14.4 Tests
+
+- `tests/unit/test_recipe_plate_to_nis.py`: version 9's keys in order and its version. `focus-scan`'s actions,
+  `GoTo` then the `Ask`, and its text with the Ti2-E's labels under 200 characters. The three calibration steps
+  carry `_check_failed`, and `fields` carries `_fields_failed`. `NO_OBJECT_ON_PLATE` from a `done` record with
+  zero counts, and route's pairs from one with a count. `wells_named` for 1, 2, 3, 6 and 7 wells.
+- `tests/unit/test_recipe_failed_words.py` (new): through the session on a `FakeCore` or the demo, a `Run`
+  with `failed_words` that fails. The action's `ended` event keeps the plugin's words, and the step's `ended`
+  event and the strip have the recipe's. A `stopped` run and a refused one keep their own words. A run with
+  `asks` that ends asking asks.
+- `tests/unit/test_wells_left_out.py`: D75's four causes in order. The share for 1 of 3 frames unlocked, and none
+  for 0 or 3 of 3. Frames `off` and `none` read. A well with no frame.
+- `tests/test_recipe_demo.py`, `tests/test_tool_demo.py`, `tests/test_recipe_ten_x_end_demo.py` and the other walks
+  of the recipe: the `focus-scan` question answered, `operator_actions` one more, the version 9.
+- `tests/unit/test_route_algorithm_identity.py::test_every_registered_algorithms_default_params_are_recorded` (D78).
+- `tests/unit/test_tool_page.py`: D79.
+
+#### 30.14.5 Failure modes
+
+FM-14 (no turn added: the first ask names the same turns), FM-205 (the question under 200 characters, and the
+added end of D72 kept by the cut that keeps both ends), FM-207 and FM-287 (the plane is the operator's, found from
+below, never carried from the 10x), FM-125 (the `cells` and `scan` records read as data in D74 and D75), FM-154 (a
+frame `unlocked` is not read, and D75 says how many), FM-334 (D78), FM-236 (a step that ends `failed` keeps its
+records; D72 changes words only).
+
+#### 30.14.6 What this does not do
+
+- No focus found by smc at the scan objective (#760); no lock there (#539).
+- No sharpness gate in `objective-shift` before the stand has measured the blur (D73).
+- No skip of the scan objective's steps with `measure_objective_shift = false` (D76, #868).
+- No choice screen for a plate where no field was chosen (D74).
+- No Z or autofocus offset in the NIS list (§30.12 D56).
 
 ## 31. The condenser on the page (#745)
 
@@ -14370,7 +14609,13 @@ with throwaway scripts outside the repository.
 - **D3. The band: one number, its value in use read from the record.** The screen's left column holds a
   `pn.widgets.FloatInput` (`BAND_INPUT_NAME = "smc-tool-band"`, label `BAND_LABEL`, `start=0`, `end=MAX_BAND_UM =
   5000`, `step=BAND_STEP_UM = 50`) and the button *Choose again* (`CHOOSE_AGAIN_LABEL`, `smc-tool-choose-again`),
-  enabled only when the typed value differs from the value in use and nothing runs. The value in use is the latest
+  enabled whenever a number is typed and nothing runs. **As built (#947's Plan deviation 3):** a press with the
+  band in use is refused on the warning line, `BAND_SAME = "Type another band first: this one is in use."`,
+  starting nothing; a choice that ended `stopped` or `failed` is run again with the same band (D5's retry). Not
+  kept: *enabled only when the typed value differs from the value in use*, as first written here. Panel's
+  `FloatInput` sends a typed number when the input loses its focus, which is the mouse-down on the button, and a
+  button drawn disabled at that moment swallows the click (measured in headless Chromium: the first press started
+  nothing, FM-345). The value in use is the latest
   `route` record's `params["wall_margin_um"]` (the recipe's 800 when the key is missing or not a number), read on
   the server at each draw: never a value the view remembers (FM-151). The line under the input says it:
   `BAND_IN_USE_MEASURED` when it is `WALL_MARGIN_UM` (`In use: 800 um, measured on the Ti2-E's 10x frames of
@@ -14432,6 +14677,15 @@ with throwaway scripts outside the repository.
   `STILL_MAX_SIDE_PX`), and the wheel zoom, which the figure has active, reaches one mosaic pixel a screen pixel
   at about three times: the line `ZOOM_HINT` names it (`Wheel: zoom in to the mosaic's own pixels ({um:.1f} um
   each); Enlarge: the whole window`). `/ui-check` measures the drawn size (D13).
+  **As built (#947's Plan deviation 2):** the picture fills the free height because the tool's `ImageView` is made
+  with `range_padding=0.0` (`ImageView(..., range_padding: float | None = None)`, `None` keeping Bokeh's default
+  for the bench and the notebooks), on **both** ranges and at construction. Bokeh pads each range by 5 % of its span
+  on each side by default, which drew the round well 564 px high in an inner frame of 620 px (measured,
+  `tool-choice`); a padding set on one range only drew it 564 x 620 px, stretched, since `match_aspect` fits the
+  bounds and then pads each range on its own; and a padding changed after construction is undone at the first
+  reframe, since `DataRange1d.reset` restores the value it found at construction. The side effect, kept: every
+  picture of the tool (the frames, the well's mosaic, the choice) is drawn edge to edge of its frame, up to 10 %
+  larger in the dimension that binds than before #947.
 - **D10. The `done` screen keeps the choice in view.** After the save, `done` shows its left column as today (the
   line, the notes, the folder, the list's path and link, *Start a new plate*) and the right half with the same
   picture, well select and layers, **read only**: no input, no *Choose again*, the band said as `BAND_SAVED` (`The
@@ -14455,6 +14709,16 @@ with throwaway scripts outside the repository.
   `[sample] cell_intensity = -2500` and `cell_radius_um = 6` (D14), so that `objects` finds the cells; the three
   scan states before them are read again in the same run and their summaries say the same, the cells drawn dark.
   On `demo-zeiss` the two states are named with their reason if its served sample does not reach `choice`.
+  **As built (#947's Plan deviation 1):** the two keys alone do not reach the choice. On the demo's glass (texture
+  40 over noise 20) every tile of a 10x frame reads rough, and `low-mag-survey` "chose no field in any well (21
+  dark-object cells found)" on the served `demo-sample` (measured). The glass is not a profile key, so the scan
+  states are served through `scripts/dev/ui_snap_dark.py` (dev tooling, not under `src/`): `serve` runs `python -m
+  smc.cli` over a smoother glass (`texture_std` 20 over `noise_std` 60, the values of
+  `tests/test_recipe_ten_x_end_demo.py`), and `seed` keeps a camera calibration at the map objective and at the
+  scan objective over that glass, since the recipe checks the scan objective's kept calibration (§30.12 D50). The
+  profile served is a copy of `demo-sample.toml` with the two keys set (`ui_snap.dark_profile`, refused when a line
+  it edits is not there exactly once). `demo-zeiss` keeps its own profile and glass. `tool-well-mosaic` was
+  rewritten for version 7 in the same build, so that the state is reached again (#988's item 6).
 - **D14. The demo sample's cells, dark on demand.** `SampleSection` gains `cell_intensity: float = 3000.0` (counts
   added to the background at a cell's centre; negative draws it dark; finite, `abs` at most 30000), read where
   `sample_stand.CELL_INTENSITY` is read today, the constant becoming the default. `demo-sample.toml` keeps its
