@@ -320,7 +320,10 @@ what it gave at the stand is *measured*, with its session.
   NIS's multipoint list has one flag for the whole list, `bPFSEnabled`, and a
   `dPFSOffset` per point (*measured* on a list exported from NIS-Elements
   6.20 on this stand, 2026-10-29; `nis_export/format.py`). Every 40× list so
-  far was `z` or `none`.
+  far was `z` or `none`. A list exported from NIS-Elements 6.20 with PFS on
+  (two positions in two wells, 2026-12-11, #973) has `bPFSEnabled` true,
+  `bIncludeZ` false and an offset of its own in each point: since #973 the
+  `pfs-offset` mode writes that pair (m3 §14).
 
 ## 4. What NIS-Elements does that smc does not
 
@@ -651,7 +654,10 @@ designs. Each names what it would touch.
    on, should a 40× list carry `pfs_offset` per position (`z_mode
    pfs-offset`, `bPFSEnabled` true) rather than Z? What P1's saved point
    holds in `dPFSOffset`, and whether NIS drives each point to its offset,
-   decide it. Today every 40× list carries Z or nothing.
+   decide it. Today every 40× list carries Z or nothing. Answered in part by
+   #973's reference (2026-12-11): a point's `dPFSOffset` is the offset of that
+   point, and with PFS on NIS-Elements wrote no Z (`bIncludeZ` false); whether
+   NIS drives each point to its offset is still the check at the stand.
 7. **The offset's unit.** If NIS shows the same number as `PFSOffset`, the
    profile's `offset_unit` stays; if not, the relation between the two is a
    profile entry, measured.

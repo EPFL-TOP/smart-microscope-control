@@ -5270,6 +5270,70 @@ the stop is still found. The index is the position in the list, which
 `_require_numbered` makes equal to `order`. Not verified: that NIS-Elements 6.20
 shows these names and splits its files with them as given (joins #198).
 
+*Amended by #973*: the owner's reference export of two positions in two
+wells. On 2026-12-11 the owner exported from NIS-Elements 6.20 at the Ti2-E
+two positions taken in two different wells (`multipoints_2wells_2positions.xml`,
+attached to #973: 2100 bytes, sha256
+`8b1cc425da81f67d89935d57b0d5c823889fbd3d435f307e743685fe64fd8f29`); the build
+keeps it as `tests/data/nis/nis-elements-6.20-multipoints-2wells-2positions.xml`.
+It holds nothing private (read 2026-12-14: the names are empty, there is no
+path, user name or serial, only the coordinates). Read against `decode` and
+`encode` (measured 2026-12-14, Python 3.13):
+
+- **A list of several wells is the same flat list.** Nothing marks a well or a
+  group. The file is, to the byte, §14's own skeleton: UTF-16 with a byte-order
+  mark and no line break, `<variant version="1.0">`, the `CLxListVariant`, the two
+  flags, then `Point00000` and `Point00001` of seven leaves in §14's order, each with
+  its `runtype`, every double with fifteen decimals. `decode` reads it unchanged,
+  and the elements, their order and their attributes are the ones `encode`
+  writes. The well of a position is in no element: it is only in the name smc
+  gives it (#919). The reference comes from NIS-Elements' XY list; whether its
+  well-plate loader writes another structure is not shown by this file.
+- **The two flags are two choices of the NIS user.** The first sample (§14, #196)
+  has `bIncludeZ` true and `bPFSEnabled` false; this one, exported with PFS on, has
+  `bIncludeZ` **false** and `bPFSEnabled` **true**, and its `dPFSOffset` is the offset
+  of each position (17637 and 17626), not one value left on the stand (the
+  first sample's 9370). Its `dZPosition` holds the Z of each position (4092.6,
+  4091.2) under the false flag, as the first sample's `dPFSOffset` held 9370
+  under its false flag. `bIncludeZ` and `bPFSEnabled` both true, which `pfs-offset`
+  mode wrote, has been seen in no file.
+- **The names are empty**, as in the first sample: nobody named the positions, so
+  the file says nothing for or against `xy<NNN>_<route name>`.
+- `encode` of the reference's two positions (names empty, `z_um` `None`, the
+  offsets set) is the file but for its two `dZPosition`, which `encode` writes as
+  0 under a false flag (the rule of *A flag carries the field*).
+
+**Decided by #973.** The `pfs-offset` mode writes the pair NIS-Elements wrote
+with PFS on: `bIncludeZ` false, `bPFSEnabled` true, each position's offset, and
+`dZPosition` 0 as under any false flag. Everything else is unchanged: the rule
+that picks the mode (every stop has `z_um` and `pfs_offset`), the `z` and `none`
+modes, the names, `NisPosition`, `encode`, `decode`, `NisExportParams` and
+`NisExportResult` (`z_mode` is still `pfs-offset`, no value or parameter is
+added, so a record written before reads as before). Why: it is the only list
+NIS-Elements itself wrote with PFS on, and the pair smc wrote before was a
+conjecture no file showed; a list that names a Z beside an offset asks NIS to
+drive Z and PFS together, which smc's own layer never does (the Z↔autofocus
+interlock); and no `pfs-offset` list was ever loaded (the 10× list of session 5
+was exported, not loaded: `docs/hardware/nikon-ti2.md`, *Cells and the
+deliverable*), so no one relies on the old pair. A record written before says in
+its `assumed` that both flags were set; one written after says the line below, so
+the two are told apart by that line. The line replaces `_BOTH_FLAGS`:
+`the list carries each position's autofocus offset and no Z
+(bPFSEnabled true, bIncludeZ false, dZPosition written as 0), as in the list
+NIS-Elements exported with PFS on (2026-12-11); that NIS-Elements drives each
+position to its offset is not verified`. Writing each stop's own Z under the false
+flag, as NIS does, would leave only the names different from the reference; it
+is not done, because it changes `encode`'s rule for a field without its flag, and
+the owner may ask for it.
+
+Allowed to differ from the reference, for the same two positions: `strName` (smc's
+names, the reference has none: names are #919's addition) and `dZPosition` (0
+under a false flag, the reference's Z of the position), and nothing else. Not
+verified (the owner, at the Ti2-E): that NIS-Elements loads smc's list of two
+wells, its points on the objects; that it shows and splits by the names; and that,
+with `bPFSEnabled` true and `bIncludeZ` false, it drives each position to its
+offset.
+
 ## 15. The plate page (#197)
 
 ADR-0006, Panel, a view only. `src/smc/ui/controller.py` (no Panel
@@ -11618,8 +11682,9 @@ At the Ti2-E, 40×, after a scan with `cell_focus` (§21.10) and `route`:
 - **The factor at the offsets used.** Change the offset by a known distance
   under lock at an offset near the stops' and read Z (`smc autofocus offset`,
   `smc z get`, as #401): D6's 4.4 % and the offsets above 6973.
-- That NIS-Elements accepts both flags set (§14) and takes `dPFSOffset` the
-  way `PFSOffset` is written.
+- That NIS-Elements takes `dPFSOffset` the way `PFSOffset` is written (§14;
+  since #973 the list sets `bPFSEnabled` only, as NIS wrote it with PFS on,
+  and no longer both flags).
 - Whether a derived plane lands within the cells' depth of field of the
   scan's frame, per well and per plate.
 
