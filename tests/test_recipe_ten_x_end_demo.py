@@ -238,13 +238,21 @@ def _to_the_lock(view: ToolView) -> None:
     assert view.page.join(WAIT_S), "the engage did not end"
 
 
+def _to_the_focus_at_the_scan_objective(view: ToolView) -> None:
+    """The third press: from the registration, through the map and the turn, to the question of the scan objective's focus (m5 §30.14 D71)."""
+    assert _press(view) == ["going", "focus"], view.ended_outcome.object
+    assert view.state is not None
+    assert view.state.ask == "focus-scan"
+
+
 def _to_the_choice(view: ToolView) -> None:
-    """The third press: from the registration to the question of the fields' choice (#947)."""
+    """The third and fourth presses: the answer to the scan objective's focus, then the check, the shift, the objects and the fields, to the question of the fields' choice (#947, #988)."""
+    _to_the_focus_at_the_scan_objective(view)
     assert _press(view) == ["going", "choice"], view.ended_outcome.object
 
 
 def _save_the_list(view: ToolView) -> None:
-    """The fourth press: the operator saves the list of the choice shown; the recipe ends."""
+    """The last press: the operator saves the list of the choice shown; the recipe ends."""
     assert _press(view) == ["going", "done"], view.ended_outcome.object
 
 
@@ -278,8 +286,9 @@ def test_the_recipe_runs_a_stand_in_detector_and_selector_under_their_names(
     view = make_view(_profile(tmp_path, shifted=False))
     _to_the_lock(view)
 
-    # The third press goes from the registration to the fields' choice, with no question
-    # between (D51); the fourth saves the list (m5 §34 D1).
+    # The third press goes from the registration to the scan objective's focus, the fourth from
+    # there to the fields' choice with no question between (D51); the last saves the list (m5
+    # §34 D1).
     _to_the_choice(view)
     _save_the_list(view)
 
@@ -290,6 +299,7 @@ def test_the_recipe_runs_a_stand_in_detector_and_selector_under_their_names(
     assert [e.action for e in timeline.events if e.kind == "asked"] == [
         "ask plate-on",
         "ask focus-map",
+        "ask focus-scan",
         "ask choice",
     ]
     # The detector by its name, run on the map's frames, its class read back by the route.
@@ -341,6 +351,7 @@ def test_a_stop_in_objects_is_ended_and_try_again_resumes_the_count_and_reaches_
     # checkpoint, and the first well's frames are not read again.
     view = make_view(_profile(tmp_path, shifted=False))
     _to_the_lock(view)
+    _to_the_focus_at_the_scan_objective(view)
     page = view.page
 
     def stop_in_the_second_well(well: str) -> None:

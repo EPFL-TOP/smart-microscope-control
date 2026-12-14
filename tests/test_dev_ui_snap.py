@@ -4878,13 +4878,16 @@ def test_the_well_mosaic_state_resumes_tries_again_and_polls_for_the_well_on_the
     snap, monkeypatch, views: tuple[str, ...], polls: int
 ) -> None:
     # The STOP that ended `tool-going-scan` halted the stand: *Try again* is refused until *Resume*
-    # (SCAN_HALTED). The scan then ends done and the page switches its right half to the well
-    # (version 7 asks no focus at the scan objective, #988: the state no longer waits for a
-    # button): the radio is polled for (FM-162), and the picture is read after a rest.
+    # (SCAN_HALTED). The scan then ends done, the page switches its right half to the well and
+    # asks the focus at the scan objective (version 9's `focus-scan`, #988): the state waits for
+    # *In focus: go on* and the radio (FM-162), and the picture is read after a rest.
     clock = _Clock()
     monkeypatch.setattr(snap, "time", clock.namespace())
     page = _MosaicPage(
-        snap, views=views, shown={snap.TOOL_RESUME, snap.TOOL_TRY_AGAIN}, clock=clock
+        snap,
+        views=views,
+        shown={snap.TOOL_RESUME, snap.TOOL_TRY_AGAIN, snap.TOOL_FOCUSED},
+        clock=clock,
     )
     page.on_click = {
         snap.TOOL_RESUME: lambda: page.shown.discard(snap.TOOL_RESUME),
@@ -4917,7 +4920,7 @@ def test_the_well_mosaic_state_says_so_when_the_zoom_of_the_frames_is_still_on_t
     # 350) over a picture 6528 um wide, the figure showing its top left corner.
     clock = _Clock()
     monkeypatch.setattr(snap, "time", clock.namespace())
-    page = _MosaicPage(snap, clock=clock)
+    page = _MosaicPage(snap, clock=clock, shown={snap.TOOL_FOCUSED})
     page.ranges = (179.5, 349.6, 35.0, 205.0)
 
     readings = snap._act_tool_well_mosaic(page, _fake_stand())
@@ -4997,9 +5000,42 @@ def test_the_well_mosaic_state_that_never_sees_the_well_says_what_the_radio_held
 
     assert str(caught.value) == (
         f"the well did not appear on the right half within {snap.TOOL_SCAN_TIMEOUT_S} s "
-        "(the radio reads 'Frames')"
+        "(the radio reads 'Frames', 'In focus: go on' is not drawn)"
     )
     assert clock.now == pytest.approx(snap.TOOL_SCAN_TIMEOUT_S, abs=1.0)
+
+
+def test_the_well_mosaic_state_waits_for_the_focus_button_when_the_radio_already_reads_the_well(
+    snap, monkeypatch
+) -> None:
+    # The recipe switches the right half to the well, then turns to the scan objective and
+    # asks its focus (#988): a reading taken at the radio alone would photograph the turn.
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _MosaicPage(snap, views=("Well",), clock=clock)
+    page.on_wait = lambda count: (
+        page.shown.add(snap.TOOL_FOCUSED) if count == 2 else None
+    )
+
+    readings = snap._act_tool_well_mosaic(page, _fake_stand())
+
+    assert page.waits == [500, 500, snap.TOOL_SHORT_SETTLE_MS]
+    assert readings[0] == ("right view", "Well")
+
+
+def test_the_well_mosaic_state_that_sees_the_focus_button_with_no_well_says_so(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock(limit=2000)
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _MosaicPage(snap, views=("Frames",), shown={snap.TOOL_FOCUSED}, clock=clock)
+
+    with pytest.raises(snap.ChainFailedError) as caught:
+        snap._act_tool_well_mosaic(page, _fake_stand())
+
+    assert str(caught.value).endswith(
+        "(the radio reads 'Frames', 'In focus: go on' is drawn)"
+    )
 
 
 def test_the_well_mosaic_after_action_clicks_the_picture_until_a_field_opens_then_presses_back_and_leaves_the_stop_to_the_drive(
@@ -5279,11 +5315,16 @@ def test_the_picture_fills_the_height_when_its_drawn_height_is_the_frames_within
     assert snap.picture_fills_height(found).startswith(verdict)
 
 
-def test_the_choice_state_waits_for_the_question_then_reads_the_screen(snap) -> None:
+def test_the_choice_state_answers_the_scan_objectives_focus_then_waits_for_the_question_and_reads_the_screen(
+    snap,
+) -> None:
     page = _ChoicePage(snap, panes=[["strip", COUNTS_800, BAND_LINE_800, SHIFT_LINE]])
 
     readings = snap._act_tool_choice(page, _fake_stand())
 
+    # The recipe waits at the focus question of the scan objective (version 9, #988): the
+    # state presses *In focus: go on* before it waits for the question of the fields.
+    assert page.order == [f"click:{snap.TOOL_FOCUSED}"]
     # No poll when the screen is there at the first look: the picture's rest alone.
     assert page.waits == [snap.TOOL_SHORT_SETTLE_MS]
     assert readings == [
@@ -5366,7 +5407,7 @@ def test_the_choice_state_that_never_comes_says_what_the_page_held(
     clock = _Clock(limit=2000)
     monkeypatch.setattr(snap, "time", clock.namespace())
     page = _ChoicePage(
-        snap, shown=set(), clock=clock, panes=[["strip", "Step 9 of 16"]]
+        snap, shown=set(), clock=clock, panes=[["strip", "Step 12 of 17"]]
     )
 
     with pytest.raises(snap.ChainFailedError) as caught:
@@ -5374,7 +5415,7 @@ def test_the_choice_state_that_never_comes_says_what_the_page_held(
 
     assert str(caught.value) == (
         f"the choice of the fields did not appear within {snap.TOOL_SCAN_TIMEOUT_S} s "
-        "(the panes: Step 9 of 16)"
+        "(the panes: Step 12 of 17)"
     )
     assert clock.now == pytest.approx(snap.TOOL_SCAN_TIMEOUT_S, abs=1.0)
 

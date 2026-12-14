@@ -89,6 +89,21 @@ the two differ by the band only. Saving answers the question and ``export`` writ
 ``route``, so the list is the choice the screen shows. Sixteen steps, three operator answers. A
 timeline of version 7 is another recipe's.
 
+**Version 9** (#988, m5 §30.14) brings back the focus at the scan objective, before the check
+and the shift that run there. The turn to the scan objective moves no XY and lands Z about 47 µm
+under where it was, which at the Ti2-E is anywhere from some 80 µm under the 40x's plane of
+cells to 25 µm above it, over the map's last field: ``calibrate-scan`` and ``shift`` read the
+field and the wall there. The step ``focus-scan`` drives to the first well clicked and asks the
+operator to focus up from below to the first sharp plane of cells (``ASK_FOCUS_SCAN``, no lock);
+the check and the shift then run in that plane. Seventeen steps, four operator answers. The
+other changes are the words of the end: a ``Run`` ends its step in the recipe's words when it
+failed (``Run.failed_words``): the three calibration checks say what an expert does on the
+bench and that *Try again* then passes (``CHECK_ON_THE_BENCH``), and a plate with no object,
+or where no field was chosen, names its wells and says to start a new plate (``NO_OBJECT_ON_PLATE``,
+``NO_FIELD_ON_PLATE``); a well left out of the list says first that the map took no frame in it,
+and how many of its frames were not read when only some were (``NO_FRAME``,
+``UNLOCKED_SHARE``). A timeline of version 8 is another recipe's.
+
 The objectives are the profile's ``[recipe]`` (D5) and the rule's (D27); the calibrations are the stand's kept ones
 (``from_kept``, m3 §30.6, D4). **The registration's wells are smc's** in a real run (m5 §28.2
 D3, m3 §33): ``plate-walls`` gets the plate and its orientation and chooses the wells from the
@@ -101,6 +116,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Sequence
 from typing import Final, TypeVar
 
 from pydantic import BaseModel, ValidationError
@@ -136,15 +152,20 @@ __all__ = [
     "ASK_CHOICE",
     "ASK_FOCUS_LEFT_OUT",
     "ASK_FOCUS_MAP",
+    "ASK_FOCUS_SCAN",
     "ASK_PLATE_ON",
+    "CHECK_ON_THE_BENCH",
     "DETECTOR",
     "MAP_AGAIN",
     "MAX_REFS",
     "NOT_LOCKED",
     "NO_FIELD",
+    "NO_FIELD_ON_PLATE",
+    "NO_FRAME",
     "NO_HOLDER",
     "NO_OBJECT",
     "NO_OBJECTS_FOUND",
+    "NO_OBJECT_ON_PLATE",
     "NO_PLATE",
     "NO_RECIPE_OBJECTIVES",
     "NO_WELLS",
@@ -155,12 +176,15 @@ __all__ = [
     "SHIFT_WELLS",
     "SKIP_CALIBRATE_MAP",
     "SKIP_SHIFT",
+    "UNLOCKED_SHARE",
     "WALL_MARGIN_UM",
+    "WELLS_NAMED",
     "asked_well",
     "done_notes",
     "fields_pairs",
     "registration_refs",
     "wells_left_out",
+    "wells_named",
 ]
 
 #: The first stop (D2): the plate, the wells and every turn it confirms (D5, FM-14); ``turns``
@@ -199,6 +223,20 @@ ASK_FOCUS_LEFT_OUT = (
 ASK_CHOICE = (
     "Check the {scan} fields on each well, change the band along the wall if needed, "
     "then save the list"
+)
+#: The question after the turn to the scan objective (m5 §30.14 D71): the plane of the cells at
+#: the scan objective is the operator's, found from below (the one wrong plane seen lay above
+#: the right one, FM-287), in the first well clicked, where ``calibrate-scan`` then checks and
+#: ``shift`` images the walls. No lock: the 40x's first lock from the floor is #539's.
+ASK_FOCUS_SCAN = (
+    "At {scan}, focus up from below to the first sharp plane of cells in {well} with Live "
+    "and the Z buttons, then go on."
+)
+#: What a failed check of a kept calibration adds for the tool's operator (m5 §30.14 D72): the
+#: plugin's sentences end with what an expert does on the bench, and the tool has one button on
+#: its ended screen. ``{words}`` are the plugin's, kept whole.
+CHECK_ON_THE_BENCH = (
+    "{words}; on this tool, ask an expert to do that on the bench, then press Try again"
 )
 #: What the next click does after the ``map`` step's check refused (m5 §28.10 D22): the step
 #: restarts at its ``GoTo``, locks again in the first well clicked and, its scan flagged
@@ -241,12 +279,36 @@ SELECTOR: Final = "low-mag-survey"
 #: *The wall band*): a stand's number, on ``route``, and the one parameter of the algorithm's
 #: the recipe sets (D51).
 WALL_MARGIN_UM: Final = 800.0
-#: Why ``fields`` does not run: no usable ``cells`` record for its labels (D51).
-NO_OBJECTS_FOUND: Final = "the objects were not found on this plate: press Try again"
+#: Why ``fields`` does not run: no usable ``cells`` record for its labels (D51). *Try again* reads
+#: the same record, so the words say what to do instead (m5 §30.14 D74).
+NO_OBJECTS_FOUND: Final = (
+    "the objects found on this plate cannot be read: start a new plate, and an expert "
+    "looks at the cells record on the bench"
+)
+#: Why ``fields`` does not run: the cells stage read the map and found no object in any well (m5
+#: §30.14 D74). Nothing on the tool changes that, and *Try again* would run the same check on
+#: the same records, so the words say to start a new plate and what to check on the bench.
+#: ``{wells}`` is ``wells_named``.
+NO_OBJECT_ON_PLATE: Final = (
+    "no object was found on the {map} frames of {wells}, so no {scan} field can be chosen: "
+    "start a new plate, after checking on the bench that the wells hold cells and that the "
+    "map is in focus"
+)
+#: The ``fields`` step's words when ``route`` found objects but kept no field anywhere (m5
+#: §30.14 D74): what to do first (m5 §28.8 D13), route's own sentence last, whatever it is.
+NO_FIELD_ON_PLATE: Final = (
+    "no {scan} field was chosen on this plate ({n} objects on the {map} frames of "
+    "{wells}): start a new plate, and an expert chooses the fields from this plate's run "
+    "document on the bench; route said: {words}"
+)
 
 #: What the run's end says of a well of the map left out of the list, by the first cause that
-#: holds (m5 §30.12 D57): ``{well}`` the well, ``{map}`` and ``{scan}`` the objectives' labels,
-#: ``{n}`` the well's count of objects, ``{selector}`` ``SELECTOR``.
+#: holds (m5 §30.12 D57, §30.14 D75): ``{well}`` the well, ``{map}`` and ``{scan}`` the
+#: objectives' labels, ``{n}`` the well's count of objects, ``{selector}`` ``SELECTOR``.
+NO_FRAME: Final = (
+    "{well}: the map took no {map} frame in it, so it is not in the list; scan it again "
+    "on a new plate"
+)
 NOT_LOCKED: Final = (
     "{well}: the autofocus was not locked on its {map} frames, so its objects were not "
     "read and it is not in the list; scan it again on a new plate"
@@ -258,6 +320,12 @@ NO_OBJECT: Final = (
 NO_FIELD: Final = (
     "{well}: {n} objects were found on its {map} frames, but {selector} kept no {scan} "
     "field there, so it is not in the list"
+)
+#: Said after ``NO_OBJECT`` or ``NO_FIELD`` when only some of a well's frames were not read (m5
+#: §30.14 D75, FM-154): the cells stage skips an ``unlocked`` frame, so the count above is of the
+#: others. ``{k}`` of the well's ``{n}`` frames.
+UNLOCKED_SHARE: Final = (
+    "{k} of its {n} {map} frames were not read: the autofocus was not locked on them"
 )
 #: What the run's end says of the list as a whole (D57): the shift not added, and no Z (D56).
 OFFSET_NOT_MEASURED: Final = (
@@ -285,6 +353,29 @@ def _scan(facts: RecipeFacts) -> str:
 
 def _well(facts: RecipeFacts) -> str:
     return facts.wells[0] if facts.wells else "the first well clicked"
+
+
+#: Wells ``wells_named`` names in full; past it, the first ``WELLS_NAMED - 1`` and the count of the rest.
+WELLS_NAMED: Final = 6
+
+
+def wells_named(wells: Sequence[str]) -> str:
+    """The wells as a sentence says them: ``B2``, ``B2 and B3``, ``B2, B3 and B4`` (m5 §30.14 D74).
+
+    Up to ``WELLS_NAMED`` wells in the order given; more are the first five and ``and {k}
+    more``, so that the line of a 24-well plate stays one line on the tool's screen (FM-205).
+    No well is ``the wells clicked``: the refusal that names them never has none, and says
+    something true if it does.
+    """
+    names = [str(well) for well in wells]
+    if not names:
+        return "the wells clicked"
+    if len(names) > WELLS_NAMED:
+        kept = names[: WELLS_NAMED - 1]
+        return f"{', '.join(kept)} and {len(names) - len(kept)} more"
+    if len(names) == 1:
+        return names[0]
+    return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 def _registers_at_the_map(facts: RecipeFacts) -> bool:
@@ -563,6 +654,17 @@ def _from_kept(facts: RecipeFacts) -> tuple[str, ...]:
     return ("from_kept=true",)
 
 
+def _check_failed(facts: RecipeFacts, words: str) -> str:
+    """The step's words when the check of a kept calibration failed: the plugin's, then what to do on the tool (m5 §30.14 D72).
+
+    Every refusal of ``from_kept`` ends with what an expert does on the bench (m3 §30.5), and
+    the check runs where the stage stands: an expert who moves it to a field with cells, or
+    measures the calibration there, lets *Try again* pass. A full stop that ends the plugin's
+    sentence is dropped, so that the ``;`` that follows is not preceded by one.
+    """
+    return CHECK_ON_THE_BENCH.format(words=words.rstrip().removesuffix("."))
+
+
 def _shift_pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
     """What ``objective-shift`` runs with in the ``shift`` step (m3 §34 D9).
 
@@ -652,11 +754,42 @@ def fields_pairs(
         return f"cells: result does not validate: {where}: {first['msg']}"
     if not found.classes:
         return NO_OBJECTS_FOUND
+    if _objects_counted(found) == 0:
+        # Nothing for ``route`` to choose among: its own refusal would end with *Try again*,
+        # which runs it on the same record (m5 §30.14 D74). *Choose again* refuses the same.
+        return NO_OBJECT_ON_PLATE.format(
+            map=_map(facts), scan=_scan(facts), wells=wells_named(facts.wells)
+        )
     return (
         f"selector={SELECTOR}",
         f"objective={facts.scan_objective}",
         f"wall_margin_um={wall_margin_um:g}",
         f"labels={json.dumps(list(found.classes))}",
+    )
+
+
+def _objects_counted(found: CellsResult) -> int:
+    """Every object the ``cells`` record counts, over every well and every class."""
+    return sum(n for counts in found.counts.values() for n in counts.values())
+
+
+def _fields_failed(facts: RecipeFacts, words: str) -> str:
+    """The ``fields`` step's words when ``route`` ended ``failed``: what to do first, route's sentence last (m5 §30.14 D74, §28.8 D13).
+
+    ``route`` ends ``failed`` after objects were found chiefly when the selector kept no field
+    in any well (a plate with no object never gets here: ``fields_pairs`` refuses it). Nothing
+    on the tool changes that and *Try again* runs ``route`` on the same records, so the words
+    say to start a new plate, whatever route's own sentence is. The count is read from the
+    ``cells`` record as data (FM-125): one that cannot be read counts ``0`` and the line still
+    says what to do.
+    """
+    found = _result_of(facts.document, "cells", CellsResult)
+    return NO_FIELD_ON_PLATE.format(
+        scan=_scan(facts),
+        map=_map(facts),
+        n=0 if found is None else _objects_counted(found),
+        wells=wells_named(facts.wells),
+        words=words,
     )
 
 
@@ -676,11 +809,15 @@ def wells_left_out(
 ) -> tuple[str, ...]:
     """What the run's end says of each well of the map with no stop in the route, in the plan's order (m5 §30.12 D57).
 
-    The first cause that holds: none of its frames was ``locked`` (``NOT_LOCKED``: the
-    cells stage did not read them, FM-154), the cells record holds no object in it
-    (``NO_OBJECT``), else the selector kept no field among its objects (``NO_FIELD``). The
-    records are read as data: a missing or invalid ``scan-plan``, ``scan``, ``cells`` or
-    ``route`` record says nothing, as the session's line for a version 6 scan did.
+    The first cause that holds, read from the frames of the well in the ``scan`` record (m5
+    §30.14 D75): it holds no frame (``NO_FRAME``), every frame of it is ``unlocked``
+    (``NOT_LOCKED``: the cells stage skips those, and only those, FM-154), the cells record
+    holds no object in it (``NO_OBJECT``), else the selector kept no field among its objects
+    (``NO_FIELD``). The last two say, after ``; ``, how many of the well's frames were not read
+    when some, not all, were ``unlocked`` (``UNLOCKED_SHARE``): the count of objects is of the
+    others. Frames ``off`` or ``none`` are read ones. The records are read as data: a missing
+    or invalid ``scan-plan``, ``scan``, ``cells`` or ``route`` record says nothing, as the
+    session's line for a version 6 scan did.
     """
     # The route first: until it is written (every refresh of the tool before the run's end)
     # nothing else is read, and the map's scan of thousands of frames is not validated.
@@ -698,19 +835,33 @@ def wells_left_out(
         "selector": SELECTOR,
     }
     stopped = {stop.well for stop in route.positions}
-    locked = {frame.well for frame in scan.frames if frame.focus == "locked"}
+    # Per well: how many frames the map took, and how many of them the cells stage skipped.
+    taken: dict[str, int] = {}
+    unlocked: dict[str, int] = {}
+    for frame in scan.frames:
+        taken[frame.well] = taken.get(frame.well, 0) + 1
+        if frame.focus == "unlocked":
+            unlocked[frame.well] = unlocked.get(frame.well, 0) + 1
     notes: list[str] = []
     for well in plan.wells:
         if well in stopped:
             continue
-        if well not in locked:
+        n = taken.get(well, 0)
+        k = unlocked.get(well, 0)
+        if n == 0:
+            notes.append(NO_FRAME.format(well=well, **names))
+            continue
+        if k == n:
             notes.append(NOT_LOCKED.format(well=well, **names))
             continue
         count = sum(cells.counts.get(well, {}).values())
         if count == 0:
-            notes.append(NO_OBJECT.format(well=well, **names))
+            note = NO_OBJECT.format(well=well, **names)
         else:
-            notes.append(NO_FIELD.format(well=well, n=count, **names))
+            note = NO_FIELD.format(well=well, n=count, **names)
+        if 0 < k < n:
+            note += "; " + UNLOCKED_SHARE.format(k=k, n=n, **names)
+        notes.append(note)
     return tuple(notes)
 
 
@@ -743,7 +894,7 @@ def done_notes(
 
 PLATE_TO_NIS = Recipe(
     name="plate-to-nis",
-    version=8,
+    version=9,
     title="From the plate to the NIS list",
     steps=(
         Step("stand", lambda f: "The stand", (Connect(),), _stand_closed),
@@ -784,6 +935,7 @@ PLATE_TO_NIS = Recipe(
                     _from_kept,
                     into="objective-doc",
                     skip_when=_map_is_register,
+                    failed_words=_check_failed,
                 ),
             ),
             _map_calibrated,
@@ -803,7 +955,14 @@ PLATE_TO_NIS = Recipe(
             # m5 §28.10 D21 (#800, item 1): a calibration of another objective than the
             # registration's, after the turret was turned during the focus, is measured again
             # once the turret is back, not taken again at every click.
-            (Run("camera-calibration", _from_kept, rerun_unless_closed=True),),
+            (
+                Run(
+                    "camera-calibration",
+                    _from_kept,
+                    rerun_unless_closed=True,
+                    failed_words=_check_failed,
+                ),
+            ),
             _calibrated_at_register,
             reuses="the stand's kept camera calibration, checked on the plate",
         ),
@@ -843,10 +1002,35 @@ PLATE_TO_NIS = Recipe(
             (Turn("scan"),),
             lambda f: _in_place(f.scan_objective, f),
         ),
+        # Version 9 (m5 §30.14 D71): the turn lands the 40x anywhere from about 80 µm under its
+        # plane of cells to 25 µm above it, over the map's last field, and the check of the
+        # kept calibration and the shift's wall edges are imaged there. The operator goes to the
+        # first well clicked and focuses up from below (version 6's step and words), so that
+        # both run in the plane of the cells. No lock (#539) and no check: the answer is the
+        # operator's, and `calibrate-scan` is the check that follows it.
+        Step(
+            "focus-scan",
+            lambda f: f"The focus at {_scan(f)}",
+            (
+                GoTo(),
+                Ask(
+                    "focus-scan",
+                    lambda f: ASK_FOCUS_SCAN.format(well=_well(f), scan=_scan(f)),
+                ),
+            ),
+            lambda f: None,
+        ),
         Step(
             "calibrate-scan",
             lambda f: f"The camera at {_scan(f)}",
-            (Run("camera-calibration", _from_kept, into="objective-doc"),),
+            (
+                Run(
+                    "camera-calibration",
+                    _from_kept,
+                    into="objective-doc",
+                    failed_words=_check_failed,
+                ),
+            ),
             lambda f: f.scan_calibration_problem,
             reuses="the stand's kept camera calibration, checked on the plate",
         ),
@@ -885,7 +1069,14 @@ PLATE_TO_NIS = Recipe(
         Step(
             "fields",
             lambda f: f"The {_scan(f)} fields and their route",
-            (Run("route", fields_pairs, own_pairs_only=True),),
+            (
+                Run(
+                    "route",
+                    fields_pairs,
+                    own_pairs_only=True,
+                    failed_words=_fields_failed,
+                ),
+            ),
             lambda f: f.unusable("route"),
         ),
         # Version 8 (m5 §34 D1): the one question of the recipe's end. The operator checks the

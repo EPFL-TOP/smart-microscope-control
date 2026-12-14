@@ -5230,7 +5230,31 @@ class StandSession:
             if how != "done":
                 # A failed or refused action ends its step and the recipe, with its own words
                 # (D8): the next click runs the step again from its first action not an ask.
+                # A run that failed and whose ``Run`` has ``failed_words`` ends the step in the
+                # recipe's words (m5 §30.14 D72); the action's own event, written above, keeps
+                # the plugin's.
+                if how == "failed" and isinstance(action, Run):
+                    outcome = self._failed_run_words(action, outcome)
                 return self._recipe_stopped(recipe, at, how, outcome)
+
+    def _failed_run_words(self, action: Run, words: str) -> str:
+        """The step's words for a ``Run`` that ended ``failed``: the recipe's ``failed_words`` on facts read after the run, else the plugin's (m5 §30.14 D72).
+
+        The facts are read again because the run wrote its record: the words may depend on
+        what it left (the objects a route chose among, FM-125). A document that cannot be read
+        any more, or a hook that raises, leaves the plugin's words: the step must still end,
+        and what the plugin said is true (FM-98).
+        """
+        if action.failed_words is None:
+            return words
+        again = self._recipe_facts()
+        if isinstance(again, str):
+            return words
+        try:
+            return action.failed_words(again, words)
+        except Exception:
+            log.exception("failed_words of %s", action.plugin)
+            return words
 
     def _recipe_ask_after(
         self,
