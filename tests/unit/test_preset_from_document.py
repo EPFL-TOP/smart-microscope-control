@@ -644,6 +644,36 @@ CASES: dict[str, list[dict[str, Any]]] = {
             "score": "gradient-energy",
         }
     ],
+    # Positions as JSON with an ROI: the nested tracker's dataclass comes back too.
+    "timelapse": [
+        {
+            "positions": [
+                {
+                    "name": "B4_1",
+                    "x_um": 1500.5,
+                    "y_um": -2500.25,
+                    "z_um": 12.5,
+                    "rois": [
+                        {
+                            "col0_px": 10.0,
+                            "row0_px": 20.0,
+                            "col1_px": 200.0,
+                            "row1_px": 220.0,
+                        }
+                    ],
+                }
+            ],
+            "channels": ["DAPI", "FITC"],
+            "time_points": 144,
+            "interval_s": 600.0,
+            "z_planes": 21,
+            "z_step_um": 2.5,
+            "tracker": "synthetic",
+            "tracking_channel": "FITC",
+            "clamp_xy_um": 25.0,
+            "clamp_z_um": 5.0,
+        }
+    ],
     "timing": [
         {
             "repeats": 5,

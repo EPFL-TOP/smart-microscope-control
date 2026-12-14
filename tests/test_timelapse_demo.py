@@ -9,6 +9,7 @@ the result's own fields (FM-124), and each differs from its tolerance (FM-242).
 
 from __future__ import annotations
 
+import errno
 import json
 import shutil
 import threading
@@ -45,6 +46,7 @@ from smc.plugins.slots.timelapse import TimelapseCheckpoint, TimelapseResult, Vi
 from smc.plugins.timelapse import plugin as timelapse_module
 from smc.plugins.timelapse.plan import TimelapseParams
 from smc.plugins.timelapse.plugin import TimelapsePlugin
+from smc.plugins.timelapse.writer import LiLiTToolLayout
 from smc.run import RunDocument, StageRecord, StageStatus
 from smc.testing.sample_stand import StandSampleCamera
 
@@ -440,6 +442,9 @@ def test_a_dry_run_walks_the_first_time_point_and_writes_no_frame(
             return real(x_um, y_um)
 
         stage.move_to_um = move  # type: ignore[method-assign]
+        # The operator's shutter, opened by hand at the stand: a dry run lit nothing, so
+        # it leaves it as it is (D20).
+        microscope.core.setShutterOpen(True)
         result = _result(
             _run(
                 microscope,
@@ -447,6 +452,7 @@ def test_a_dry_run_walks_the_first_time_point_and_writes_no_frame(
                 _params(channels=["DAPI", "FITC"], time_points=4, z_planes=3),
             )
         )
+        assert microscope.require(Shutter).is_open() is True
     assert moves == [(-40_500.0, 22_500.0), (-31_400.0, 22_600.0)]
     assert result.time_points_done == 0
     assert result.assumed[-1] == (
@@ -712,3 +718,236 @@ def test_the_folder_is_never_a_previous_runs(opened: Opener, tmp_path: Path) -> 
     assert one.folder != two.folder
     shutil.rmtree(tmp_path / one.folder)
     assert (tmp_path / two.folder / "p1" / "t0000_current.tif").is_file()
+
+
+def test_a_failed_write_keeps_the_checkpoint_of_the_time_points_taken_and_a_resume_goes_on(
+    opened: Opener, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_doc = tmp_path / "run.json"
+    real = LiLiTToolLayout.write
+
+    def full_at_t2(
+        self: LiLiTToolLayout, position: str, t: int, channel: str, planes: Any
+    ) -> str:
+        if t == 2:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(self, position, t, channel, planes)
+
+    params = _params(positions=[P1], time_points=4)
+    with opened() as microscope:
+        monkeypatch.setattr(LiLiTToolLayout, "write", full_at_t2)
+        with pytest.raises(PluginRunError, match="No space left on device"):
+            _run(microscope, run_doc, params)
+        assert RunDocument.load(run_doc).stages["timelapse"].status is (
+            StageStatus.failed
+        )
+        checkpoint = _checkpoint(run_doc)
+        assert (checkpoint.time_points_done, checkpoint.stopped_at) == (2, None)
+        folder = _folder_of(run_doc)
+        monkeypatch.setattr(LiLiTToolLayout, "write", real)
+        again = _result(_run(microscope, run_doc, params, resume=True))
+    assert again.folder == f"timelapse/{folder.name}"
+    stacks = sorted(p.name for p in (folder / "p1").glob("*.tif"))
+    assert stacks == [f"t{t:04d}_current.tif" for t in range(4)]
+
+
+def test_each_channel_is_selected_before_its_planes_in_the_plans_order(
+    opened: Opener, tmp_path: Path
+) -> None:
+    events: list[str] = []
+    with opened() as microscope:
+        channels = microscope.require(Channels)
+        camera = microscope.require(Camera)
+        select, snap = channels.select, camera.snap
+
+        def selecting(name: str) -> None:
+            events.append(f"select {name}")
+            select(name)
+
+        def snapping() -> Any:
+            events.append("snap")
+            return snap()
+
+        channels.select = selecting  # type: ignore[method-assign]
+        camera.snap = snapping  # type: ignore[method-assign]
+        _result(
+            _run(
+                microscope,
+                tmp_path / "run.json",
+                _params(
+                    positions=[P1], channels=["FITC", "DAPI"], time_points=1, z_planes=2
+                ),
+            )
+        )
+    assert events == ["select FITC", "snap", "snap", "select DAPI", "snap", "snap"]
+
+
+def test_a_stop_on_a_visits_last_frame_moves_the_stage_no_more(
+    opened: Opener, tmp_path: Path
+) -> None:
+    run_doc = tmp_path / "run.json"
+    stop = threading.Event()
+    moves: list[tuple[float, float]] = []
+    with opened() as microscope:
+        stage = microscope.require(XYStage)
+        real = stage.move_to_um
+
+        def move(x_um: float, y_um: float) -> XY:
+            moves.append((x_um, y_um))
+            return real(x_um, y_um)
+
+        stage.move_to_um = move  # type: ignore[method-assign]
+        # p1's one frame is the last of its visit: no plane is left to check the stop.
+        record = _run(
+            microscope,
+            run_doc,
+            _params(time_points=2),
+            stop=stop,
+            on_frame=_stop_at_frame(microscope, stop, 1),
+        )
+    assert record.status is StageStatus.stopped
+    assert moves == [(-40_500.0, 22_500.0)]
+    assert _checkpoint(run_doc).stopped_at == (0, "p2")
+
+
+def test_a_stop_during_the_wait_says_the_time_point_it_waited_for(
+    opened: Opener, tmp_path: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_doc = tmp_path / "run.json"
+    stop = threading.Event()
+
+    def wait_s(self: RunContext, seconds: float) -> None:
+        clock.now += seconds / 2
+        stop.set()
+        self.raise_if_stopped()
+
+    monkeypatch.setattr(RunContext, "wait_s", wait_s)
+    with opened() as microscope:
+        record = _run(
+            microscope, run_doc, _params(time_points=3, interval_s=60.0), stop=stop
+        )
+    assert record.status is StageStatus.stopped
+    checkpoint = _checkpoint(run_doc)
+    assert (checkpoint.time_points_done, checkpoint.stopped_at) == (1, (1, "p1"))
+
+
+def test_a_companion_a_viewer_holds_open_costs_a_line_not_the_night(
+    opened: Opener, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = LiLiTToolLayout.end_time_point
+
+    def held_at_t0(self: LiLiTToolLayout, t: int) -> None:
+        if t == 0:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        real(self, t)
+
+    monkeypatch.setattr(LiLiTToolLayout, "end_time_point", held_at_t0)
+    with opened() as microscope:
+        result = _result(
+            _run(microscope, tmp_path / "run.json", _params(time_points=3))
+        )
+    assert result.time_points_done == 3
+    assert (
+        "the companions could not be written (PermissionError: Permission denied): the "
+        "stacks are on disk, and the next resume writes them again"
+    ) in result.assumed
+    # The next time point wrote them again, with time point 0 in them.
+    xml = (tmp_path / result.folder / "p1" / "ome-tiff.companion.ome").read_text(
+        encoding="utf-8"
+    )
+    assert 'SizeT="3"' in xml
+
+
+def test_a_night_of_refused_visits_says_so_in_the_result(
+    opened: Opener, tmp_path: Path
+) -> None:
+    # 5000 µm is outside demo-sample's Z soft limits (±1000 µm): every stack is refused.
+    high = [{**P1, "z_um": 5000.0}, {**P2, "z_um": 5000.0}]
+    with opened() as microscope:
+        result = _result(
+            _run(
+                microscope,
+                tmp_path / "run.json",
+                _params(positions=high, time_points=3),
+            )
+        )
+    assert result.time_points_done == 3
+    (line,) = [a for a in result.assumed if "visits had a problem" in a]
+    assert line.startswith(
+        "6 of 6 visits had a problem, the first at t0000 p1: SafetyRefusedError: Z "
+        "target 5000.0 µm is outside the soft limits"
+    )
+    assert line.endswith("(each on its line of visits.jsonl)")
+
+
+def test_the_light_is_cut_before_the_checkpoint_and_the_companions_on_a_stop(
+    opened: Opener, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[str] = []
+    close, save = LiLiTToolLayout.close, RunContext.save_checkpoint
+
+    def closing(self: LiLiTToolLayout) -> None:
+        events.append("companions")
+        close(self)
+
+    def saving(self: RunContext, model: Any) -> None:
+        events.append("checkpoint")
+        save(self, model)
+
+    monkeypatch.setattr(LiLiTToolLayout, "close", closing)
+    monkeypatch.setattr(RunContext, "save_checkpoint", saving)
+    stop = threading.Event()
+    with opened() as microscope:
+        shutter = microscope.require(Shutter)
+        set_open = shutter.set_open
+
+        def switching(is_open: bool) -> None:
+            events.append(f"shutter {'open' if is_open else 'closed'}")
+            set_open(is_open)
+
+        shutter.set_open = switching  # type: ignore[method-assign]
+        record = _run(
+            microscope,
+            tmp_path / "run.json",
+            # The stop lands in p1's visit, between its DAPI and its FITC stacks.
+            _params(channels=["DAPI", "FITC"], time_points=2),
+            stop=stop,
+            on_frame=_stop_at_frame(microscope, stop, 1),
+        )
+    assert record.status is StageStatus.stopped
+    assert events == ["shutter open", "shutter closed", "checkpoint", "companions"]
+
+
+def test_a_torn_last_line_loses_only_itself(tmp_path: Path) -> None:
+    lines = tmp_path / "visits.jsonl"
+    lines.write_bytes(b'{"t": 0, "position": "p1"}\n{"t": 0, "posi')
+    timelapse_module._append_line(lines, '{"t": 1, "position": "p1"}')
+    assert lines.read_text(encoding="utf-8").splitlines() == [
+        '{"t": 0, "position": "p1"}',
+        '{"t": 0, "posi',
+        '{"t": 1, "position": "p1"}',
+    ]
+
+
+def test_a_failed_write_keeps_no_exception_in_the_frame_that_raises(
+    tmp_path: Path,
+) -> None:
+    # FM-98: a local that holds the exception keeps the run's frames alive until the
+    # cyclic collector, the stand's included.
+    def full() -> str:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with pytest.raises(PluginRunError) as info:
+        timelapse_module._written("a stack", full)
+    held = []
+    tb = info.value.__traceback__
+    while tb is not None:
+        if tb.tb_frame.f_code.co_name == "_written":
+            held += [
+                name
+                for name, value in tb.tb_frame.f_locals.items()
+                if isinstance(value, BaseException)
+            ]
+        tb = tb.tb_next
+    assert held == []
+    assert "(OSError: No space left on device)" in str(info.value)

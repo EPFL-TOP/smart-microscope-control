@@ -36,6 +36,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -139,6 +140,13 @@ class _Run:
     failures: dict[str, int] = field(default_factory=dict)
     given_up: list[str] = field(default_factory=list)
     walked: int = 0
+    #: Visits that ended, each with its line.
+    visited: int = 0
+    #: Visits that ended with a problem, and the first one's ``(t, position, problem)``.
+    failed_visits: int = 0
+    first_failure: tuple[int, str, str] | None = None
+    #: Lines for ``assumed`` that the loop met (a companion that could not be written).
+    notes: list[str] = field(default_factory=list)
 
 
 class TimelapsePlugin:
@@ -238,6 +246,7 @@ class TimelapsePlugin:
         )
 
         stopped = False
+        halted = False
         ending: list[str] = []
         try:
             _loop(
@@ -253,14 +262,18 @@ class TimelapsePlugin:
             )
         except StopRequested:
             stopped = True
-            _save(ctx, state, stopped=True)
         except (MicroscopeHaltedError, MotionStoppedError):
-            _save(ctx, state, stopped=True)
             if not ctx.should_stop():
+                halted = True
                 raise
             stopped = True
         finally:
-            ending = _end(microscope, state)
+            # The light first, then what may wait on a disk (FM-241): a share that hangs
+            # must not keep the light on the sample.
+            ending = _light_off(microscope, ctx)
+            if stopped or halted:
+                _save(ctx, state, stopped=True)
+            ending += _close_writer(state)
         if stopped:
             where = state.current
             _LOG.info(
@@ -273,6 +286,16 @@ class TimelapsePlugin:
             "its frames were taken uncorrected from then on"
             for name in state.given_up
         ]
+        if state.first_failure is not None:
+            # Each visit's problem is on its line (D19); a night of refused moves must
+            # not read as a night of frames, so the result counts them.
+            t, name, problem = state.first_failure
+            assumed.append(
+                f"{state.failed_visits} of {state.visited} visits had a problem, the "
+                f"first at t{t:04d} {name}: {problem} (each on its line of "
+                f"{VISITS_FILE})"
+            )
+        assumed += state.notes
         assumed += ending
         if ctx.dry_run:
             assumed.append(
@@ -333,8 +356,9 @@ def _loop(
                 late_s,
             )
         for index, position in enumerate(plan.positions):
-            ctx.raise_if_stopped()
+            # Where a STOP between two visits stops: before the next one's move.
             state.current = (t, position.name)
+            ctx.raise_if_stopped()
             _visit(
                 microscope,
                 xy,
@@ -360,9 +384,14 @@ def _loop(
         if ctx.dry_run:
             return
         assert state.writer is not None
-        _written("the companions", partial(state.writer.end_time_point, t))
+        # The checkpoint before the companions: they are derived from the visits' lines
+        # and written again at the next time point and at the end, so a viewer that
+        # holds one open costs a WARNING, never the night nor the time point just taken.
         state.done = t + 1
         _save(ctx, state, stopped=False)
+        problem = _companions(state.writer.end_time_point, t)
+        if problem and problem not in state.notes:
+            state.notes.append(problem)
 
 
 def _visit(
@@ -446,6 +475,10 @@ def _visit(
         problem = _join(problem, _one_line(exc))
     if problem:
         _LOG.warning("timelapse: t%04d %s: %s", t, name, problem)
+        state.failed_visits += 1
+        if state.first_failure is None:
+            state.first_failure = (t, name, problem)
+    state.visited += 1
     if ctx.dry_run:
         state.walked += 1
         return
@@ -683,21 +716,18 @@ def _save(ctx: RunContext, state: _Run, *, stopped: bool) -> None:
     )
 
 
-def _end(microscope: Microscope, state: _Run) -> list[str]:
-    """The companions once more, then the light off; the lines for ``assumed`` (§2.10 step 6).
+def _light_off(microscope: Microscope, ctx: RunContext) -> list[str]:
+    """The shutter closed and the light source off; the lines for ``assumed`` (§2.10 step 6).
 
-    Never raises a ``HardwareError`` or an ``OSError``: it runs on every path out, and an
-    error here must not hide the one that ended the run. Each is logged at WARNING and
-    is a line. Both switches are the layer's safe calls, which run while halted.
+    First on every path out, before anything that may wait on a disk (FM-241). Never
+    raises a ``HardwareError``: an error here must not hide the one that ended the run;
+    each is logged and is a line. Both switches are the layer's safe calls, which run
+    while halted. A dry run switched no light on, so it leaves the operator's as it is
+    (D20).
     """
     lines: list[str] = []
-    if state.writer is not None:
-        try:
-            state.writer.close()
-        except (OSError, ValueError) as exc:
-            line = f"the companions could not be written at the end ({_one_line(exc)})"
-            _LOG.warning("timelapse: %s", line)
-            lines.append(line)
+    if ctx.dry_run:
+        return lines
     shutter = microscope.get(Shutter)
     if shutter is not None:
         try:
@@ -719,19 +749,51 @@ def _end(microscope: Microscope, state: _Run) -> list[str]:
     return lines
 
 
+def _close_writer(state: _Run) -> list[str]:
+    """The companions once more, after the light is off; a line for ``assumed`` if they fail."""
+    writer = state.writer
+    if writer is None:
+        return []
+    problem = _companions(lambda _t: writer.close(), 0)
+    return [problem] if problem else []
+
+
+def _companions(write: Callable[[int], object], t: int) -> str:
+    """Write the companions; ``""``, or the line that says they could not be (logged).
+
+    They are derived files: the next time point and the end write them again from the
+    same records, and a resume rebuilds them from the visits' lines. A viewer or an
+    antivirus that holds one open past the atomic write's retries (FM-24) is a WARNING
+    and a line, never the run's failure. The error's text only is kept (FM-98).
+    """
+    failure = ""
+    try:
+        write(t)
+    except (OSError, ValueError) as exc:
+        failure = _os_text(exc)
+    if not failure:
+        return ""
+    line = (
+        f"the companions could not be written ({failure}): the stacks are on disk, "
+        "and the next resume writes them again"
+    )
+    _LOG.warning("timelapse: %s", line)
+    return line
+
+
 def _written(what: str, write: Callable[[], T]) -> T:
     """Run a write; an ``OSError`` ends the run as a ``PluginRunError`` that names what and says what to do.
 
     A full disk, a share that dropped or a file a viewer holds open would fail every
     next visit the same way: it is the run's failure, not a visit's (as ``scan``'s).
-    Raised outside the handler, with the error's text only (FM-98).
+    Raised outside the handler, with the error's text only (FM-98): no local of this
+    frame holds the exception once the handler ends.
     """
     failure = ""
     try:
         return write()
     except OSError as exc:
-        cause = exc.cause if isinstance(exc, AtomicWriteError) else exc
-        failure = f"{type(cause).__name__}: {cause.strerror or cause}"
+        failure = _os_text(exc)
     raise PluginRunError(
         _NAME,
         f"{what} could not be written ({failure}): free some space if the disk is full, "
@@ -740,11 +802,28 @@ def _written(what: str, write: Callable[[], T]) -> T:
     )
 
 
+def _os_text(exc: BaseException) -> str:
+    """``<Type>: <strerror>`` of an ``OSError``, of an atomic write's cause, or of any error."""
+    cause = exc.cause if isinstance(exc, AtomicWriteError) else exc
+    if isinstance(cause, OSError):
+        return f"{type(cause).__name__}: {cause.strerror or cause}"
+    return _one_line(cause)
+
+
 def _append_line(path: Path, text: str) -> None:
-    """Append one line and close the file (D16): flushed at once, never rewritten."""
+    """Append one line and close the file (D16): flushed at once, never rewritten.
+
+    A last line that a crash or a power cut left without its newline is ended first, so
+    that it alone is lost on a resume, not the line appended after it as well.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8", newline="\n") as handle:
-        handle.write(text + "\n")
+    data = (text + "\n").encode("utf-8")
+    with path.open("a+b") as handle:
+        if handle.seek(0, os.SEEK_END) > 0:
+            handle.seek(-1, os.SEEK_END)
+            if handle.read(1) != b"\n":
+                data = b"\n" + data
+        handle.write(data)
 
 
 def _join(first: str, second: str) -> str:

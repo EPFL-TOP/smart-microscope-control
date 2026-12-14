@@ -11,6 +11,10 @@ smc run timelapse -p demo-sample --run-doc run.json \
   --param z_step_um=2 --param tracker=synthetic
 ```
 
+The command is written for a POSIX shell. In cmd.exe and PowerShell 5.1, write it on one line
+and escape each inner double quote with a backslash (`--param "positions=[{\"name\": \"B2_1\",
+\"x_um\": -40500, \"y_um\": 22500, \"z_um\": 0}]"`); not tried on a Windows shell yet.
+
 | Parameter | Default | Meaning |
 |---|---|---|
 | `positions` | (required) | The places to visit, as JSON, 1 to 48: `name` (letters, digits, `_`, `-`; a folder name), `x_um`, `y_um`, and `z_um` the stack's centre. `rois` (pixel boxes `col0_px`, `row0_px`, `col1_px`, `row1_px`) is passed to the tracker; empty is the whole frame. |
@@ -45,10 +49,12 @@ in the smc folder; until then `smc run` answers `no plugin named 'timelapse'`, a
    camera calibration's matrix: the next target is the position's own place plus the drift
    measured so far, never where the stage last read. Each step is clamped to `clamp_xy_um` and
    `clamp_z_um`; the drift is not.
-5. **After each time point** the companions are written again and the checkpoint is saved.
-6. **On every path out** (done, stopped, failed) the companions are written once more, the
-   shutter is closed and the light source switched off where it can be (the demo's LED cannot:
-   one line of `assumed` says so).
+5. **After each time point** the checkpoint is saved, then the companions are written again.
+6. **On every path out** (done, stopped, failed) the shutter is closed and the light source
+   switched off where it can be (the demo's LED cannot: one line of `assumed` says so), first,
+   then the checkpoint of a STOP is saved and the companions are written once more: a disk that
+   hangs does not keep the light on the sample. A dry run lit nothing and leaves the light as
+   the operator set it.
 
 A time point that starts late starts at once and is an overrun in the result; none is
 skipped. With `interval_s=0` every time point after the first is late by the time the one
@@ -69,8 +75,9 @@ Under the run document's folder, `timelapse/<token>/`:
 **A companion lists only complete time points**: those for which every channel's file of the
 position was written. A visit a STOP cut short leaves no hole for a reader to fill with zeros.
 
-**A reader of `visits.jsonl` skips a last line that does not parse**: a Ctrl-C in the middle of
-a write leaves half a line. Each line is a `Visit`: `t`, `position`, `target_um`, `readback_um`
+**A reader of `visits.jsonl` skips a last line that does not parse**: a Ctrl-C or a power cut
+in the middle of a write leaves half a line. The next line appended after it starts on a line
+of its own, so only the half line is lost. Each line is a `Visit`: `t`, `position`, `target_um`, `readback_um`
 (XY after the move, Z of the middle plane), `drift_um` (the drift the target carried), `files`,
 `started_s` and `took_s` from the run's start, `late_s`, the tracker's `step` and `correction`,
 and `problem`.
@@ -78,14 +85,20 @@ and `problem`.
 ## When something fails
 
 - **A visit's move or snap refused** (the soft limits, a device's fault): the visit's line says
-  so in `problem`, and the loop goes on with the next position.
+  so in `problem`, and the loop goes on with the next position. The result counts them in one
+  `assumed` line (`<n> of <m> visits had a problem, the first at ...`): a night of refused
+  moves does not read as a night of frames.
 - **The tracker raises**: the visit's line says so, the frames are kept uncorrected; after 3
   failures in a row that position is no longer tracked (`tracked` is `off`, one `assumed` line).
 - **No camera calibration of the objective in use** (or one measured on another frame size):
   nothing is tracked in the run, and an `assumed` line says why. Run `camera-calibration` with
   that objective first.
-- **A file that cannot be written** (a full disk, a viewer holding a file open on Windows): the
-  run ends `failed`, with the checkpoint of the last complete time point.
+- **A stack or a line that cannot be written** (a full disk, a share that dropped, a viewer
+  holding a file open on Windows): the run ends `failed`, with the checkpoint of the last
+  complete time point; `--resume` goes on in the same folder.
+- **A companion that cannot be written** (a viewer or an antivirus holding it open): a WARNING
+  and one `assumed` line, and the run goes on; the next time point and the end write it again,
+  and a resume rebuilds it from `visits.jsonl`.
 
 ## STOP and resume
 
@@ -95,7 +108,7 @@ parameters (or *Try again* on the page) continues in the same folder at the time
 cut short, which it takes again whole, with the drift the checkpoint holds; its first time point
 starts at once. Every position's track starts again from its first stack after the resume
 (`epoch` one more on the steps' lines): a tracker's state is not kept across a resume. A halt
-with no STOP asked ends the run `failed`, after the same checkpoint and light off.
+with no STOP asked ends the run `failed`, after the same light off and checkpoint.
 
 ## The result
 
