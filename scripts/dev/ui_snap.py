@@ -37,14 +37,16 @@ pane sits in the 620 px page (#658). A calibration that succeeds is kept for the
 so the server and every step of the chain keep it in ``<work>/stand-data`` (``SMC_STAND_DATA``,
 whatever the caller's environment says): the developer's own store is never written (FM-293).
 
-The operator's tool, served at ``/`` beside the bench, is walked on two servers of its own after
-the bench's (#859, #888, #927): its five scan states (``tool-focus-enlarged``, ``tool-going-scan``,
+The operator's tool, served at ``/`` beside the bench, is walked on three servers of its own after
+the bench's (#859, #888, #927, #861): its five scan states (``tool-focus-enlarged``, ``tool-going-scan``,
 ``tool-well-mosaic``, the well on the right half once the map's scan ended, and the two of the
 choice of the fields, ``tool-choice`` and ``tool-choice-band``, m5 §34 D13) on one that is
 **not** in dry run (a dry run's scan takes no frame), and its states of the design (``tool-closed``, ``tool-closed-short``,
-``tool-wells``, ``tool-folder-refused``, ``tool-folder-used``, ``tool-focus``, ``tool-focus-short``,
-``tool-focus-condenser``, ``tool-dry-end``) on one in dry run, each with its run document,
-stand data and log (``tool-server.log``, ``tool-dry-server.log``) and, on ``demo-sample``, a real
+``tool-recipe``, ``tool-wells``, ``tool-folder-refused``, ``tool-folder-used``, ``tool-focus``,
+``tool-focus-short``, ``tool-focus-condenser``, ``tool-dry-end``) on one in dry run, and the
+time-lapse recipe's marks screen (``tool-marks``, timelapse D36) on a third that is not in dry run
+either, each with its run document,
+stand data and log (``tool-server.log``, ``tool-dry-server.log``, ``tool-lapse-server.log``) and, on ``demo-sample``, a real
 calibration seeded beside it, since the recipe reads the stand's kept one. ``tool-focus-condenser``
 picks another position of the focus screen's condenser select at 1280 x 620 and presses *Set
 condenser*; the bench's ``snap`` says whether the Drive bar draws the condenser's select (m5 §31 D12,
@@ -175,6 +177,7 @@ TOOL_SCAN_STATES = (
 TOOL_DRY_STATES = (
     "tool-closed",
     "tool-closed-short",
+    "tool-recipe",
     "tool-wells",
     "tool-folder-refused",
     "tool-folder-used",
@@ -183,12 +186,21 @@ TOOL_DRY_STATES = (
     "tool-focus-condenser",
     "tool-dry-end",
 )
+#: The time-lapse recipe's marks screen (timelapse D36, #861) on a fourth server of its own, **not**
+#: in dry run (a dry run's map takes no frame, so no mosaic exists to mark): the recipe chosen in
+#: the plate screen's select, the plate, the lock, B3's plane, the map's scan, then a mark on each
+#: of B2 and B3 by a click on the well's mosaic. ``demo-sample`` only in effect: on ``demo-zeiss``
+#: the recipe's shared steps stop at the focus map (#868), and the state is named not reached with
+#: the page's words.
+TOOL_LAPSE_STATES = ("tool-marks",)
 #: Every state of the tool, in the order of the servers that take them.
-TOOL_STATES = (*TOOL_SCAN_STATES, *TOOL_DRY_STATES)
+TOOL_STATES = (*TOOL_SCAN_STATES, *TOOL_DRY_STATES, *TOOL_LAPSE_STATES)
 #: The tool states photographed at ``SHORT_VIEWPORT_HEIGHT_PX``: the viewport goes back after each.
 TOOL_SHORT_STATES = ("tool-closed-short", "tool-focus-short", "tool-focus-condenser")
 #: The dry-run states that need no recipe step: the stand is closed (reached on both stands).
-TOOL_CLOSED_STATES = ("tool-closed", "tool-closed-short")
+#: ``tool-recipe`` is the closed plate screen with the second recipe chosen in its select; the
+#: press that goes on is the next state's, which chooses the first again before it connects.
+TOOL_CLOSED_STATES = ("tool-closed", "tool-closed-short", "tool-recipe")
 #: The state a tool state goes on from: it is not reached when that one was not (it starts where
 #: the other ended). A state that is in no key is independent: a failed ``tool-closed-short``
 #: blocks nothing, since ``tool-wells`` connects by itself.
@@ -470,10 +482,22 @@ TOOL_MIN_FIELDS = 10
 #: How the question of the second well's plane starts on the focus screen
 #: (``plate_to_nis.CONFIRM_PLANE``, #926): the walk taps B2 then B3.
 TOOL_PLANE_ASKED = "smc focused B3 at "
-#: The tool's servers' logs, beside the bench's ``server.log``: the scan states' and the dry-run
-#: states' (#859).
+#: The tool's servers' logs, beside the bench's ``server.log``: the scan states', the dry-run
+#: states' (#859) and the time-lapse's (#861).
 TOOL_SERVER_LOG = "tool-server.log"
 TOOL_DRY_SERVER_LOG = "tool-dry-server.log"
+TOOL_LAPSE_SERVER_LOG = "tool-lapse-server.log"
+#: The plate screen's recipe select (``tool_page.RECIPE_SELECT_NAME``, which a test pins this to)
+#: and the titles of the two recipes it offers (``PLATE_TO_NIS.title`` and
+#: ``PLATE_TO_TIMELAPSE.title``, pinned the same way): the control is found by its class name and
+#: an option by its title (timelapse D35).
+TOOL_RECIPE_CLASS = "smc-tool-recipe"
+TOOL_RECIPE_NIS = "From the plate to the NIS list"
+TOOL_RECIPE_LAPSE = "From the plate to a tracked time-lapse"
+#: The button of the marks screen once an object is marked (``smc.ui.tool.LABEL_MARKED``, pinned),
+#: and how the marks question starts (``plate_to_timelapse.ASK_MARKS``, pinned the same way).
+TOOL_MARKED = "Marked: go on"
+TOOL_MARKS_ASKED = "Click each object to follow"
 #: What the note says while the map's scan runs (``plate_page.run_text``: ``scan: 12/72 B3_0011``).
 TOOL_SCAN_NOTE = re.compile(r"\bscan: (\d+)/(\d+)")
 #: The rest before the going screen is read at the short height: the layout follows the viewport
@@ -958,6 +982,14 @@ def _plan_states(
                 else NO_RECIPE_OBJECTIVES,
             )
             for name in TOOL_DRY_STATES
+        ),
+        *(
+            StatePlan(
+                name,
+                stand in SAMPLES,
+                None if stand in SAMPLES else NO_SAMPLE_TO_REGISTER,
+            )
+            for name in TOOL_LAPSE_STATES
         ),
     ]
     if stand not in SAMPLES:
@@ -3290,6 +3322,98 @@ def _after_tool_well_mosaic(page: Any, stand: Stand) -> list[tuple[str, str]]:
     return readings
 
 
+def _wait_for_the_marks(page: Any) -> None:
+    """Wait until the marks screen draws its button, with ``TOOL_MARKED``'s label or not: the map's scan has ended and the recipe asks the marks question (timelapse D30).
+
+    The press that follows a mark is what ``TOOL_MARKED`` labels; before one the same button is
+    disabled with the screen's own label, so the poll reads the right half's well select instead:
+    it is drawn once the scan's mosaics exist. The ended screen (*Try again*) is a failure said
+    with its words. Bounded by ``TOOL_SCAN_TIMEOUT_S``, never a fixed delay (FM-162).
+    """
+    deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
+    while True:
+        if _is_visible(page, TOOL_TRY_AGAIN):
+            raise ChainFailedError(
+                "the tool's recipe ended on its ended screen while the page waited for the "
+                "marks question: " + _ended_words(_panes(page))
+            )
+        if _well_options(page) not in ("none", "?") and any(
+            t.startswith(TOOL_MARKS_ASKED) for t in _panes(page)
+        ):
+            return
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                f"the marks question did not appear within {TOOL_SCAN_TIMEOUT_S} s "
+                "(the panes: " + _ended_words(_panes(page)) + ")"
+            )
+        page.wait_for_timeout(500)
+
+
+def _mark_a_well(page: Any, well: str) -> str:
+    """Show ``well``'s mosaic and click it until a mark is placed: the marks line then reads ``<well>: <well>_1`` (timelapse D26, D27); the line.
+
+    The clicks are ``TOOL_TAP_OFFSETS`` from the picture's middle, a settle apart (two quick
+    clicks are a double tap to Bokeh): a field is not under every point (the map's coverage).
+    """
+    page.locator(f".{TOOL_MOSAIC_WELL_CLASS} select").select_option(label=well)
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    found = _tool_image(page)
+    left, top = _number(found.get("left")), _number(found.get("top"))
+    width, height = _number(found.get("width")), _number(found.get("height"))
+    if left is None or top is None or width is None or height is None:
+        raise ChainFailedError("the tool's image was not found through BokehJS")
+    wanted = re.compile(rf"^{re.escape(well)}: {re.escape(well)}_\d+")
+    for dx, dy in TOOL_TAP_OFFSETS:
+        page.mouse.click(left + width * (0.5 + dx), top + height * (0.5 + dy))
+        page.wait_for_timeout(SETTLE_MS)
+        line = next((t for t in _panes(page) if wanted.search(t)), None)
+        if line is not None:
+            return line
+    raise ChainFailedError(f"no click on {well}'s mosaic placed a mark")
+
+
+def _act_tool_marks(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The time-lapse recipe chosen, then walked by its own controls to the marks screen, and a mark in each of B2 and B3 (timelapse D36, #861).
+
+    *Connect the stand* after the choice, the plate, B2 and B3 tapped, *The plate is on: go on*,
+    the lock and *In focus: go on*, B3's plane confirmed, the map's scan, then the marks: the
+    well select shows B2 and a click on its mosaic marks an object, then the same on B3. Each
+    wait is for what the server draws (FM-162), bounded by ``TOOL_SCAN_TIMEOUT_S`` where the
+    stand moves. Returns the marks lines read before the photograph.
+    """
+    _choose_the_recipe(page, TOOL_RECIPE_LAPSE)
+    _tool_button(page, TOOL_CONNECT).click()
+    _tool_button(page, TOOL_PLATE_ON).wait_for(timeout=_tool_timeout_ms())
+    page.get_by_label(TOOL_PLATE_LABEL, exact=True).select_option(
+        label=stand.sample.plate
+    )
+    page.wait_for_timeout(SETTLE_MS)
+    _tool_tap_wells(page)
+    _tool_button(page, TOOL_PLATE_ON).click()
+    _tool_button(page, TOOL_FOCUSED).wait_for(timeout=_tool_timeout_ms())
+    _tool_button(page, TOOL_LOCK).click()
+    _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
+    _confirm_the_plane(page)
+    _wait_for_the_marks(page)
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    first = _mark_a_well(page, TOOL_WELLS[0])
+    second = _mark_a_well(page, TOOL_WELLS[1])
+    page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+    return [
+        (f"marks of {TOOL_WELLS[0]}", first),
+        (f"marks of {TOOL_WELLS[1]}", second),
+    ]
+
+
+def _after_tool_marks(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The marks screen's button and what its right half says: the radio and the well select's options."""
+    return [
+        (TOOL_MARKED, _tool_button_state(page, TOOL_MARKED)),
+        ("right view", _right_view(page)),
+        ("well select", _well_options(page)),
+    ]
+
+
 def _stop_the_tool(page: Any) -> None:
     """The tool's STOP (the header's, the first of that name), so that the server is stopped on a halted stand and never in the middle of an activity (the scan server's last act)."""
     page.get_by_role("button", name="STOP").first.click()
@@ -3503,6 +3627,48 @@ def _act_tool_closed(page: Any, stand: Stand) -> None:
 def _act_tool_closed_short(page: Any, stand: Stand) -> None:
     """The same page at 1280 x 620, the height of the owner's walk (m5 §17.2 D12): its lead, its button and the top of its map."""
     _short_page(page)
+
+
+def _recipe_shown(page: Any) -> str:
+    """The label the plate screen's recipe select shows, read through Playwright's locator (the widget lives in a shadow root, which ``document.querySelector`` does not enter)."""
+    shown = page.locator(f".{TOOL_RECIPE_CLASS} select").evaluate(
+        "s => s.selectedOptions[0].label"
+    )
+    return shown if isinstance(shown, str) else "?"
+
+
+def _choose_the_recipe(page: Any, title: str) -> None:
+    """Choose ``title`` in the plate screen's recipe select, rest for the server to take it, and say so when the select shows another recipe (timelapse D35).
+
+    A choice the server refuses puts the select back to the recipe the page holds
+    (``ToolView._sync_recipe``), so a read after the rest shows what the server holds, not what
+    the browser was told.
+    """
+    page.locator(f".{TOOL_RECIPE_CLASS} select").select_option(label=title)
+    page.wait_for_timeout(SETTLE_MS)
+    shown = _recipe_shown(page)
+    if shown != title:
+        raise ChainFailedError(
+            f"the recipe select shows {shown!r} after {title!r} was chosen in it"
+        )
+
+
+def _act_tool_recipe(page: Any, stand: Stand) -> None:
+    """The closed plate screen with the time-lapse recipe chosen in its select (timelapse D35, D36); ``_after_tool_recipe`` chooses the first recipe again, so that the next state goes on as it did."""
+    _choose_the_recipe(page, TOOL_RECIPE_LAPSE)
+    _mouse_away(page)
+
+
+def _after_tool_recipe(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The select's options and the one it shows, then the first recipe chosen again, so that ``tool-wells`` goes on as it did."""
+    options = page.locator(f".{TOOL_RECIPE_CLASS} option").all_inner_texts()
+    readings = [
+        ("recipe options", ", ".join(t.strip() for t in options)),
+        ("recipe shown", _recipe_shown(page)),
+        *_after_tool_dry(page, stand),
+    ]
+    _choose_the_recipe(page, TOOL_RECIPE_NIS)
+    return readings
 
 
 def _act_tool_wells(page: Any, stand: Stand) -> None:
@@ -3786,6 +3952,7 @@ TOOL_ACTIONS = {
     "tool-choice-band": _act_tool_choice_band,
     "tool-closed": _act_tool_closed,
     "tool-closed-short": _act_tool_closed_short,
+    "tool-recipe": _act_tool_recipe,
     "tool-wells": _act_tool_wells,
     "tool-folder-refused": _act_tool_folder_refused,
     "tool-folder-used": _act_tool_folder_used,
@@ -3793,6 +3960,7 @@ TOOL_ACTIONS = {
     "tool-focus-short": _act_tool_focus_short,
     "tool-focus-condenser": _act_tool_focus_condenser,
     "tool-dry-end": _act_tool_dry_end,
+    "tool-marks": _act_tool_marks,
 }
 #: What a tool state does after its photograph. ``tool-focus-enlarged`` and ``tool-going-scan`` end
 #: their walk (the second reads the screen at 620 px first); the dry-run states say which button the
@@ -3806,6 +3974,7 @@ TOOL_AFTER_ACTIONS = {
     "tool-choice-band": _after_tool_choice,
     "tool-closed": _after_tool_dry,
     "tool-closed-short": _after_tool_closed_short,
+    "tool-recipe": _after_tool_recipe,
     "tool-wells": _after_tool_dry,
     "tool-folder-refused": _after_tool_folder,
     "tool-folder-used": _after_tool_folder,
@@ -3813,6 +3982,7 @@ TOOL_AFTER_ACTIONS = {
     "tool-focus-short": _after_tool_focus_short,
     "tool-focus-condenser": _after_tool_focus_short,
     "tool-dry-end": _after_tool_dry_end,
+    "tool-marks": _after_tool_marks,
 }
 
 
@@ -3861,6 +4031,23 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
             ("whole plate", figures.nth(0)),
             ("zoom", figures.nth(1)),
             ("image", figures.nth(2)),
+        ]
+    if state == "tool-recipe":
+        return [
+            stop,
+            ("recipe select", page.locator(f".{TOOL_RECIPE_CLASS}").first),
+            (TOOL_CONNECT, _tool_button(page, TOOL_CONNECT)),
+            ("map", figures.first),
+        ]
+    if state == "tool-marks":
+        # The button, the well select over the mosaic, the whole plate with both wells' marks
+        # and the picture itself (timelapse D27, D28).
+        return [
+            stop,
+            (TOOL_MARKED, _tool_button(page, TOOL_MARKED)),
+            ("well select", page.locator(f".{TOOL_MOSAIC_WELL_CLASS}").first),
+            ("whole plate", figures.nth(0)),
+            ("picture", figures.last),
         ]
     if state in TOOL_CLOSED_STATES:
         return [
@@ -4138,6 +4325,7 @@ def _serve_and_drive(
     plans = [p for p in all_plans if p.name not in TOOL_STATES]
     scan_plans = [p for p in all_plans if p.name in TOOL_SCAN_STATES]
     dry_plans = [p for p in all_plans if p.name in TOOL_DRY_STATES]
+    lapse_plans = [p for p in all_plans if p.name in TOOL_LAPSE_STATES]
     log = out / "server.log"
     records: list[StateRecord] = []
     browser_errors: list[str] = []
@@ -4184,18 +4372,35 @@ def _serve_and_drive(
         return 1
     errors = server_errors(server_log)
     # One after the other, in the order of ``STATE_NAMES``: each stops before the next starts.
-    for tool_plans, dry_run, prefix, tool_log, label in (
-        (scan_plans, False, "tool", TOOL_SERVER_LOG, "the tool's server"),
+    for tool_plans, dry_run, lapse, prefix, tool_log, label in (
+        (scan_plans, False, False, "tool", TOOL_SERVER_LOG, "the tool's server"),
         (
             dry_plans,
             True,
+            False,
             "tool dry run",
             TOOL_DRY_SERVER_LOG,
             "the tool's dry-run server",
         ),
+        (
+            lapse_plans,
+            False,
+            True,
+            "tool time-lapse",
+            TOOL_LAPSE_SERVER_LOG,
+            "the tool's time-lapse server",
+        ),
     ):
         tool_records, tool_browser, tool_warnings, tool_outcome = _serve_tool(
-            args, pw, browser, profile, out, work, tool_plans, dry_run=dry_run
+            args,
+            pw,
+            browser,
+            profile,
+            out,
+            work,
+            tool_plans,
+            dry_run=dry_run,
+            lapse=lapse,
         )
         records = [*records, *tool_records]
         browser_errors = [*browser_errors, *(f"{prefix}: {e}" for e in tool_browser)]
@@ -4237,6 +4442,7 @@ def _serve_and_drive(
         log,
         out / TOOL_SERVER_LOG,
         out / TOOL_DRY_SERVER_LOG,
+        out / TOOL_LAPSE_SERVER_LOG,
         out / "chain.log",
     ):
         if path.is_file():
@@ -4268,8 +4474,9 @@ def _serve_tool(
     plans: Sequence[StatePlan],
     *,
     dry_run: bool = False,
+    lapse: bool = False,
 ) -> tuple[list[StateRecord], list[str], Counter[str], StopOutcome | None]:
-    """The operator's tool's states on a server of their own: the scan states **not** in dry run (m5 §30.8 D22), the five of ``TOOL_DRY_STATES`` in dry run (§30.2 D11, #859).
+    """The operator's tool's states on a server of their own: the scan states **not** in dry run (m5 §30.8 D22), those of ``TOOL_DRY_STATES`` in dry run (§30.2 D11, #859), and ``TOOL_LAPSE_STATES``, also not in dry run, on a run document of the time-lapse recipe (#861).
 
     After the bench's server has stopped, so that ``stand-failed-620``'s record touches nothing
     of it: its own run document and stand data under ``<work>/tool/`` or ``<work>/tool-dry/``
@@ -4282,7 +4489,7 @@ def _serve_tool(
     """
     if not any(p.reachable for p in plans):
         return _not_reached(plans, ""), [], Counter(), None
-    tool_work = work / ("tool-dry" if dry_run else "tool")
+    tool_work = work / ("tool-dry" if dry_run else "tool-lapse" if lapse else "tool")
     tool_work.mkdir(parents=True, exist_ok=True)
     env = child_env(os.environ, tool_work / "stand-data")
     sample = args.stand in SAMPLES
@@ -4290,7 +4497,7 @@ def _serve_tool(
     # over the glass the survey reads as smooth, and keeps the calibrations at both objectives
     # (m5 §34 D13): the recipe then reaches the choice of the fields. ``demo-zeiss`` serves its
     # own profile as it was (the choice states are then named not reached, with the page's words).
-    dark = not dry_run and args.stand == DARK_STAND
+    dark = not dry_run and not lapse and args.stand == DARK_STAND
     try:
         if dark:
             profile = dark_profile(profile, tool_work)
@@ -4316,7 +4523,13 @@ def _serve_tool(
             reason = f"the tool's calibration seed failed: {exc.args[0]}"
             return _not_reached(plans, reason), [], Counter(), None
     port = free_port()
-    log = out / (TOOL_DRY_SERVER_LOG if dry_run else TOOL_SERVER_LOG)
+    log = out / (
+        TOOL_DRY_SERVER_LOG
+        if dry_run
+        else TOOL_LAPSE_SERVER_LOG
+        if lapse
+        else TOOL_SERVER_LOG
+    )
     records: list[StateRecord] = []
     errors: list[str] = []
     warnings: Counter[str] = Counter()

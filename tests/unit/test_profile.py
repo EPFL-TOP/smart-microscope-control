@@ -2242,11 +2242,29 @@ def test_a_profile_without_a_suggest_table_suggests_nothing(tmp_path: Path) -> N
 def test_demo_sample_suggests_a_small_coverage_and_blobs() -> None:
     loaded = Profile.load(DEMO_SAMPLE_TOML)
 
-    assert set(loaded.suggest) == {"scan-plan", "cells"}
+    assert set(loaded.suggest) == {"scan-plan", "cells", "timelapse"}
     assert loaded.suggest["scan-plan"].params == ("coverage=0.4",)
     assert loaded.suggest["cells"].params == ("detector=blobs",)
     assert "40 %" in loaded.suggest["scan-plan"].why
     assert "blobs are not cells" in loaded.suggest["cells"].why
+
+
+def test_demo_sample_suggests_a_short_time_lapse_with_the_synthetic_tracker() -> None:
+    # The demo's time-lapse is three time points a stack of five planes, tracked by the
+    # synthetic tracker (the sample drifts): the walk of the recipe reads these back (#861).
+    loaded = Profile.load(DEMO_SAMPLE_TOML)
+
+    pairs = dict(item.split("=", 1) for item in loaded.suggest["timelapse"].params)
+    assert pairs == {
+        "channels": '["DAPI", "FITC"]',
+        "time_points": "3",
+        "interval_s": "0",
+        "z_planes": "5",
+        "z_step_um": "2",
+        "tracker": "synthetic",
+    }
+    # The positions are the marks of the plate in hand, never a profile's.
+    assert "positions" not in pairs
 
 
 # -- the profiles that ship with the repository ---------------------------------

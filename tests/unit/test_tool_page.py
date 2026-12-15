@@ -54,9 +54,18 @@ from smc.plugins.slots import (
     ScanFrame,
     ScanPlanResult,
     ShiftWell,
+    TimelapseResult,
     well_geometry,
 )
-from smc.recipes import PLATE_TO_NIS, Ask, Recipe, Step
+from smc.plugins.timelapse.companion import COMPANION_NAME
+from smc.recipes import (
+    PLATE_TO_NIS,
+    PLATE_TO_TIMELAPSE,
+    RECIPES,
+    Ask,
+    Recipe,
+    Step,
+)
 from smc.recipes.plate_to_nis import (
     ASK_PLATE_ON,
     NO_RECIPE_OBJECTIVES,
@@ -76,7 +85,7 @@ from smc.testing import FakeCore
 from smc.ui import tool_page
 from smc.ui.controller import ImagedFrame, MapPose, PlanLayer, PlatePage, RecipeLine
 from smc.ui.frames import Frame
-from smc.ui.guide import RUN_THE_RECIPE, SCAN_HALTED
+from smc.ui.guide import RECIPE_CHOICE_FOLLOWS, RUN_THE_RECIPE, SCAN_HALTED
 from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX
 from smc.ui.marks import NO_FRAME_HERE
 from smc.ui.plate_drawing import MapFlips
@@ -119,6 +128,7 @@ from smc.ui.tool_page import (
     CHOOSE_THE_PLATE,
     CHOOSING,
     CHOOSING_FIRST,
+    COMPANION_LABEL,
     DONE_DRY_RUN,
     DONE_FALLBACK,
     DRIVE_LABEL,
@@ -140,6 +150,7 @@ from smc.ui.tool_page import (
     PLATE_NOT_NAMED,
     PROFILE_INCOMPLETE,
     QUESTION_CHANGED,
+    RECIPE_LINE,
     RIGHT_VIEWS,
     SHIFT_ADDED,
     SHIFT_NOT_ADDED,
@@ -2393,9 +2404,9 @@ def test_every_handler_the_tool_registers_is_guarded(page: PlatePage) -> None:
     # tap, and the well's: the two views, the well list, Back to the well and the click on the
     # picture, then the plate's folder (m5 §33): *Use this folder* and the typed text's watcher,
     # then the choice's (m5 §34): its own *Save* button, *Choose again*, the band's typed number,
-    # the well select and the layers' toggles.
+    # the well select and the layers' toggles, then the recipe's select (timelapse D35).
     # A handler lost from the walk (a container, a screen) goes under it.
-    assert len(ours) == 28
+    assert len(ours) == 29
     assert [
         getattr(fn, "__qualname__", repr(fn))
         for fn in ours
@@ -6059,3 +6070,264 @@ def test_the_route_problem_reaches_the_pure_state_from_the_document_read_at_each
     assert view.state.blocked.startswith("The fields could not be chosen: ")
     _status, _timeline, fresh = view._read()
     assert fresh.blocked == view.state.blocked
+
+
+# --- the second recipe: the choice and the time-lapse's end (timelapse D34, D35, #861) ------
+
+
+def stamp_lapse(
+    page: PlatePage,
+    kind: str,
+    step: str,
+    action: str | None = None,
+    *,
+    recipe: str = PLATE_TO_TIMELAPSE.name,
+    version: int = PLATE_TO_TIMELAPSE.version,
+    **fields: Any,
+) -> None:
+    """One event of the time-lapse recipe's timeline, written as the worker writes it."""
+    append_recipe_event(
+        page.run_doc,
+        recipe=recipe,
+        version=version,
+        event=RecipeEvent(
+            utc=datetime.now(timezone.utc),
+            kind=kind,  # type: ignore[arg-type]
+            step=step,
+            action=action,
+            **fields,
+        ),
+    )
+
+
+def finish_lapse(page: PlatePage) -> None:
+    """Every step of the time-lapse recipe started and ended done."""
+    for step in PLATE_TO_TIMELAPSE.steps:
+        stamp_lapse(page, "started", step.key)
+        stamp_lapse(page, "ended", step.key, how="done")
+
+
+def a_lapse_record(
+    page: PlatePage, *, assumed: tuple[str, ...] = (), companion: bool = True
+) -> str:
+    """The time-lapse's record in the run document, and its root companion in the folder; the companion's relative path."""
+    folder = "timelapse/abc123"
+    result = TimelapseResult(
+        folder=folder,
+        positions=("B2_1",),
+        channels=("DAPI",),
+        time_points_planned=3,
+        time_points_done=3,
+        overruns=(),
+        drift_um={"B2_1": (0.0, 0.0, 0.0)},
+        tracker="synthetic",
+        tracker_identity="synthetic",
+        tracked={"B2_1": "tracking"},
+        pixel_size_um=1.0,
+        calibration_objective=TEN,
+        assumed=assumed,
+    )
+    then = datetime.now(timezone.utc)
+    write_stage(
+        page.run_doc,
+        StageRecord(
+            plugin="timelapse",
+            provides="timelapse",
+            attempt="t1",
+            status=StageStatus.done,
+            started_utc=then,
+            finished_utc=then,
+            profile=Profile.demo().microscope.name,
+            dry_run=False,
+            smc_version="0",
+            params={},
+            result=result.model_dump(mode="json"),
+        ),
+    )
+    relative = f"{folder}/{COMPANION_NAME}"
+    if companion:
+        target = page.plate_folder / relative
+        target.parent.mkdir(parents=True)
+        target.write_text("<OME/>", encoding="utf-8")
+    return relative
+
+
+def test_the_plate_screen_offers_the_recipes_until_the_first_stamp_and_names_the_one_it_follows_after(
+    page: PlatePage,
+) -> None:
+    connect(page)
+    view = shown(page)
+
+    assert view.state is not None
+    assert view.state.screen == "plate"
+    assert view.recipe_select.visible
+    assert view.recipe_select.options == {
+        recipe.title: recipe.name for recipe in RECIPES
+    }
+    assert view.recipe_select.value == RECIPES[0].name
+    assert not view.recipe_line.visible
+    assert view.recipe_line.object == ""
+
+    # The first stamp fixes the recipe: the select gives way to the line that says it.
+    ask(page, "plate-on", "plate-on")
+    update(view)
+
+    assert view.state.screen == "plate"
+    assert not view.recipe_select.visible
+    assert view.recipe_line.visible
+    assert view.recipe_line.object == RECIPE_LINE.format(title=PLATE_TO_NIS.title)
+
+
+def test_the_select_makes_the_chosen_recipe_the_one_the_button_runs(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    page.choose_plate("96-well")
+    page.select_text("B2")
+    view = shown(page)
+    ran: list[Recipe] = []
+    monkeypatch.setattr(
+        page.session, "run_recipe", lambda recipe, **kwargs: ran.append(recipe)
+    )
+
+    view.recipe_select.value = PLATE_TO_TIMELAPSE.name
+
+    assert page.recipe() is PLATE_TO_TIMELAPSE
+    assert view.recipe_select.value == PLATE_TO_TIMELAPSE.name
+    view.button.clicks += 1
+    assert ran == [PLATE_TO_TIMELAPSE]
+
+
+def test_a_choice_another_tab_made_is_drawn_at_the_next_tick_and_a_stale_press_is_refused(
+    page: PlatePage,
+) -> None:
+    connect(page)
+    view = shown(page)
+    other = shown(page)
+    other.recipe_select.value = PLATE_TO_TIMELAPSE.name
+    assert view.recipe_select.value == RECIPES[0].name
+
+    view.tick()
+
+    # The page's choice is every tab's: this tab draws it, and moving it again is the page's.
+    assert view.recipe_select.value == PLATE_TO_TIMELAPSE.name
+    # A stamp written meanwhile (a press in another tab): the choice is refused in the page's
+    # words and the select goes back to the recipe the document follows (FM-169).
+    ask(page, "plate-on", "plate-on")
+    view.recipe_select.value = PLATE_TO_NIS.name
+
+    assert page.recipe() is PLATE_TO_NIS
+    assert view.recipe_select.value == PLATE_TO_NIS.name
+    assert view.message.object == RECIPE_CHOICE_FOLLOWS.format(title=PLATE_TO_NIS.title)
+
+
+def test_the_select_moved_off_the_plate_screen_asks_the_page_for_nothing(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "focus"
+    asked: list[str] = []
+    monkeypatch.setattr(page, "choose_recipe", lambda name: asked.append(name) or "")
+
+    view.on_choose_recipe(PLATE_TO_TIMELAPSE.name)
+
+    assert asked == []
+    assert page.recipe() is PLATE_TO_NIS
+
+
+def test_the_done_screen_of_the_timelapse_says_where_it_is_what_it_assumed_and_links_the_companion(
+    page: PlatePage,
+) -> None:
+    connect(page)
+    finish_lapse(page)
+    relative = a_lapse_record(
+        page, assumed=("the autofocus was switched off for the run",)
+    )
+    view = shown(page)
+
+    assert view.state is not None
+    assert view.state.screen == "done"
+    assert view.done_line.object.startswith("Done in ")
+    assert view.done_notes.object.split("\n") == [
+        "The time-lapse is in timelapse/abc123",
+        "the autofocus was switched off for the run",
+    ]
+    assert view.done_notes.visible
+    # The recipe's result is a file of the run folder, served as a result card's file is, and
+    # the NIS list's row (the path to paste into NIS-Elements) has nothing to show.
+    assert f'href="/run-files/{relative}"' in view.done_link.object
+    assert COMPANION_LABEL in view.done_link.object
+    assert not view.list_row.visible
+    assert view.new_plate_button.visible
+    assert not view.recipe_select.visible
+    assert view.recipe_line.object == RECIPE_LINE.format(title=PLATE_TO_TIMELAPSE.title)
+
+
+def test_a_new_plate_with_no_stamp_yet_offers_the_select_again_and_clears_the_last_plates_line(
+    page: PlatePage,
+) -> None:
+    # FM-322: the line says the recipe a document follows, per document. A new plate on a halted
+    # stand posts no question (D10), so its document has no timeline: the line of the last plate
+    # must not stay beside a select that is open again.
+    connect(page)
+    finish_lapse(page)
+    a_lapse_record(page)
+    view = shown(page)
+    assert view.recipe_line.object == RECIPE_LINE.format(title=PLATE_TO_TIMELAPSE.title)
+    assert not view.recipe_select.visible
+    page.stop()
+    view.tick()
+
+    press_new_plate(view)
+    view.tick()
+
+    assert view.state is not None
+    assert view.state.screen == "plate"
+    assert view.recipe_select.visible
+    assert view.recipe_line.object == ""
+
+
+def test_a_companion_the_plugin_could_not_write_is_no_link(page: PlatePage) -> None:
+    connect(page)
+    finish_lapse(page)
+    a_lapse_record(page, companion=False)
+    view = shown(page)
+
+    assert view.state is not None
+    assert view.state.screen == "done"
+    assert view.done_notes.object.startswith("The time-lapse is in timelapse/abc123")
+    assert view.done_link.object == ""
+
+
+def test_the_run_files_route_serves_the_companion_of_the_timelapse(
+    page: PlatePage,
+) -> None:
+    connect(page)
+    finish_lapse(page)
+    relative = a_lapse_record(page)
+
+    served = page.run_file(relative)
+
+    assert served is not None
+    assert served.resolve() == (page.plate_folder / relative).resolve()
+    assert served.read_text(encoding="utf-8") == "<OME/>"
+
+
+def test_a_timeline_of_a_recipe_this_smc_does_not_know_is_the_ended_screen_with_no_button(
+    page: PlatePage,
+) -> None:
+    connect(page)
+    stamp_lapse(page, "started", "stand", recipe="plate-to-the-moon", version=3)
+    view = shown(page)
+
+    assert view.state is not None
+    assert view.state.screen == "ended"
+    assert visible_screens(view) == ["ended"]
+    assert not view.button.visible
+    assert not view.recipe_select.visible
+    assert view.recipe_line.object == RECIPE_LINE.format(title="plate-to-the-moon v3")
+    assert view.ended_title.object == "A recipe this smc does not know"
+    assert "plate-to-the-moon v3" in view.ended_outcome.object

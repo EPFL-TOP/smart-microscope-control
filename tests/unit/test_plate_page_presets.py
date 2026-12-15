@@ -921,3 +921,38 @@ def test_the_next_step_command_names_the_preset(
     again = page.view().next_step
     assert again is not None
     assert "--preset" not in shlex.split(again.command)
+
+
+def test_a_preset_of_the_timelapses_fields_is_checked_with_a_stand_in_for_the_marks_it_keeps_out(
+    run_doc: Path, tmp_path: Path
+) -> None:
+    # The recipe fills `positions` from the marks of the plate in hand (timelapse D31): a
+    # preset keeps the stack and the tracker and no position, and is not refused for the one
+    # field the recipe supplies. A position the operator typed is the field's own and is kept.
+    entry = EntryPoint(
+        name="timelapse",
+        value="smc.plugins.timelapse.plugin:TimelapsePlugin",
+        group=GROUP,
+    )
+    page = PlatePage.closed(_profile(), run_doc, entry_points=[entry])
+    try:
+        page.save_preset("lapse", {"timelapse": ["z_planes=5", "time_points=3"]}, "")
+
+        assert _saved(tmp_path, "lapse")["params"] == {
+            "timelapse": ["z_planes=5", "time_points=3"]
+        }
+        typed = '[{"name": "B2_1", "x_um": 1, "y_um": 2, "z_um": 3}]'
+        page.save_preset(
+            "typed", {"timelapse": [f"positions={typed}", "z_planes=5"]}, ""
+        )
+        assert _saved(tmp_path, "typed")["params"] == {
+            "timelapse": [f"positions={typed}", "z_planes=5"]
+        }
+        # What the tool refuses on its own is still refused, the stand-in is no excuse.
+        with pytest.raises(PresetError) as refused:
+            page.save_preset("bad", {"timelapse": ["z_planes=0"]}, "")
+        assert str(refused.value).startswith("timelapse: ")
+        assert "z_planes" in str(refused.value)
+        assert not (tmp_path / "profiles" / "presets" / "bad.toml").exists()
+    finally:
+        page.close()

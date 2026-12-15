@@ -2031,6 +2031,13 @@ class RecipeSection(_Section):
     #: is not corrected for the shift. The explicit skip of a stand where the walls cannot
     #: be imaged at the scan objective.
     measure_objective_shift: bool = True
+    #: The recipe the operator's tool offers first on this stand, by ``Recipe.name`` (timelapse
+    #: D2, D34): ``None`` is ``plate-to-nis``. Not checked against the recipes here, since the
+    #: hardware layer imports no recipe: the tool's page checks it where they are known, and
+    #: says a name it does not know once, then offers the first. An older smc refuses this key
+    #: as it refuses any it does not know (FM-107): a profile that carries it needs the smc that
+    #: reads it.
+    default: str | None = None
 
     @property
     def map_label(self) -> str | None:

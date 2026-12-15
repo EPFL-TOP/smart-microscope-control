@@ -144,7 +144,12 @@ __all__ = [
     "OTHER_WAYS_TO_REGISTER",
     "PLAN_CALIBRATION_NONE_MADE",
     "PLATE_NOT_CHOSEN",
+    "RECIPE_CHOICE_FOLLOWS",
+    "RECIPE_CHOICE_UNKNOWN",
+    "RECIPE_DEFAULT_UNKNOWN",
     "RECIPE_DRY_RUN_END",
+    "RECIPE_DRY_RUN_END_TIMELAPSE",
+    "RECIPE_TIMELINE_UNKNOWN",
     "REGISTER_ACROSS_A_TURN",
     "REGISTER_FIRST",
     "REGISTER_OBJECTIVES_DIFFER",
@@ -305,6 +310,7 @@ __all__ = [
     "result_row",
     "results_left",
     "run_all_wait",
+    "run_file_line",
     "scan_actions_wait",
     "scan_again_confirm",
     "scan_end_lines",
@@ -2919,6 +2925,33 @@ RECIPE_DRY_RUN_END = (
     "a dry run ends after the focus map: it takes no frame, so the map, the shift to "
     "{scan}, the objects, the {scan} fields and the list need the stand"
 )
+#: Where a dry run of the time-lapse recipe ends (timelapse §4.1, D14): the map's scan takes no
+#: frame, so no mosaic exists to mark an object on and no time-lapse can be taken.
+RECIPE_DRY_RUN_END_TIMELAPSE = (
+    "a dry run ends after the focus map: it takes no frame, so there is no mosaic to mark and "
+    "no time-lapse to take; both need the stand"
+)
+#: The choice of recipe (timelapse §4.2, D34), in the words ``PlatePage.choose_recipe`` refuses
+#: with. ``{title}`` is the recipe's title, ``{name}`` what was asked; an activity that goes is
+#: refused with the page's own ``<name> is running``.
+RECIPE_CHOICE_FOLLOWS = (
+    "This plate's run document follows {title}: start a new plate to choose another"
+)
+RECIPE_CHOICE_UNKNOWN = "No recipe is named {name!r}"
+#: A profile's ``[recipe] default`` that names no recipe, said in the page's problems; ``{first}``
+#: is the recipe offered instead.
+RECIPE_DEFAULT_UNKNOWN = (
+    "the profile's [recipe] default is {name!r}, which names no recipe of this smc "
+    "({known}): {first} is offered first"
+)
+#: A run document whose timeline is of a recipe this smc does not know (a newer smc wrote it,
+#: or a recipe was removed): the tool ends on it with no button, and its screen has no
+#: *Start a new plate* either (that is the done screen's), so the words name what can be done
+#: from outside the tool. ``{name}`` ``{version}``.
+RECIPE_TIMELINE_UNKNOWN = (
+    "This plate's run document follows {name} v{version}, which this smc does not know: "
+    "use the smc that wrote it, or ask an expert for a new run document"
+)
 #: What a chain that ended ``done`` adds to its line: the first assumption any of its tools
 #: made (m5 §17.12.11 D32, FM-165). The strip says the same line, cut at the same length, with
 #: a count that points to the card; the guided screens have no card, so no count here.
@@ -3464,6 +3497,22 @@ def _inside(path_text: str, run_folder: PurePath) -> PurePath | None:
     return relative
 
 
+def run_file_line(name: str, relative: PurePath) -> str:
+    """One ``<div>`` of ``name`` and a link to ``/run-files/<relative, as POSIX and URL-quoted>``, opened in a new tab.
+
+    The one place a link to a run file is made (``files_html`` and the tool's done screen): the
+    texts are escaped with ``html.escape`` (FM-139: a file name is data, and ``<``, ``&`` and
+    ``"`` are legal in one), and a Windows relative path is quoted as POSIX, since the route
+    takes ``/``.
+    """
+    href = "/run-files/" + quote(relative.as_posix(), safe="/")
+    shown = html.escape(relative.as_posix())
+    return (
+        f'<div>{html.escape(name)}: <a href="{html.escape(href)}" target="_blank" '
+        f'rel="noopener">{shown}</a></div>'
+    )
+
+
 def files_html(cards: Mapping[str, ResultCard], run_folder: PurePath | None) -> str:
     """*Where the files are* as HTML: a link for each file inside the run folder, the others as text (m5 §17.12 D21).
 
@@ -3481,7 +3530,7 @@ def files_html(cards: Mapping[str, ResultCard], run_folder: PurePath | None) -> 
         card = cards.get(plugin)
         if card is None:
             continue
-        name = html.escape("Scan frames" if plugin == "scan" else _result_name(plugin))
+        name = "Scan frames" if plugin == "scan" else _result_name(plugin)
         for entry in card.files:
             key, separator, path = entry.partition(": ")
             text = _flat(path if separator else entry)
@@ -3491,14 +3540,9 @@ def files_html(cards: Mapping[str, ResultCard], run_folder: PurePath | None) -> 
                 else None
             )
             if relative is None:
-                lines.append(f"<div>{name}: {html.escape(text)}</div>")
+                lines.append(f"<div>{html.escape(name)}: {html.escape(text)}</div>")
                 continue
-            href = "/run-files/" + quote(relative.as_posix(), safe="/")
-            shown = html.escape(relative.as_posix())
-            lines.append(
-                f'<div>{name}: <a href="{html.escape(href)}" target="_blank" '
-                f'rel="noopener">{shown}</a></div>'
-            )
+            lines.append(run_file_line(name, relative))
     if not lines:
         return f"<div>{html.escape(NO_FILES_YET)}</div>"
     return "".join(lines)

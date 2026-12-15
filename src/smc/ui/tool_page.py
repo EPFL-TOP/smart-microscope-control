@@ -63,7 +63,7 @@ import logging
 import math
 from collections.abc import Callable, Mapping
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Final, Literal
 
 import numpy as np
@@ -76,19 +76,26 @@ from smc.data.draw import UNPLACED_GREY, canvas_of
 from smc.plugins.geometry import Matrix2
 from smc.plugins.nis_export.plugin import offset_for
 from smc.plugins.slots import NisExportResult, ObjectiveShiftResult, RouteResult
-from smc.recipes import timeline_summary
+from smc.recipes import RECIPES, timeline_summary
 from smc.recipes.plate_to_nis import WALL_MARGIN_UM, done_notes
+from smc.recipes.plate_to_timelapse import (
+    PLATE_TO_TIMELAPSE,
+    timelapse_companion,
+    timelapse_notes,
+)
 from smc.run import Mark, RunDocument, StageRecord, StageStatus
 from smc.run.document import RecipeEvent, RecipeTimeline
 from smc.ui.controller import PageStatus, PlatePage, PlateView, RecipeLine
 from smc.ui.frames import Frame, Spot
 from smc.ui.guide import (
     CONDENSER_TITLE,
+    RECIPE_TIMELINE_UNKNOWN,
     SCAN_HALTED,
     SET_CONDENSER,
     CondenserFollow,
     condenser_outcome,
     files_html,
+    run_file_line,
     well_label,
     well_under,
 )
@@ -264,6 +271,14 @@ FOCUS_HINT = (
     "show, focus with the Z buttons under the frame, then Reduce and go on."
 )
 DONE_FALLBACK = "The recipe is done."
+#: The choice of recipe on the plate screen (timelapse D35): a select of the recipes' titles while
+#: the run document holds no timeline, the line that says which one it follows after. The class
+#: name is how ``/ui-check`` finds the select.
+RECIPE_LABEL: Final = "Recipe"
+RECIPE_LINE: Final = "Recipe: {title}"
+RECIPE_SELECT_NAME = "smc-tool-recipe"
+#: The done screen's link to the time-lapse's root companion (timelapse D33).
+COMPANION_LABEL: Final = "Time-lapse companion (for Fiji)"
 DONE_DRY_RUN = "A dry run ends after the focus map: it takes no frame, so the rest needs the stand."
 
 #: The plate's folder (m5 §33): the row on the plate screen, the line that says where the plate
@@ -682,6 +697,7 @@ class ToolView:
         #: recipe runs at the first tick that finds nothing going (D6). Never a wait in a handler.
         self._go_on_after_live = False
         self._syncing_plate = False
+        self._syncing_recipe = False
         #: The question the last tick drew, as ``(step, ask)``: a press or a lock is refused
         #: when the question that waits now is another (a tab that fell behind, FM-169).
         self._drawn: tuple[str | None, str | None] | None = None
@@ -699,6 +715,9 @@ class ToolView:
         #: The run's end's notes (m5 §30.12 D57), read from the document the last refresh read:
         #: the done screen draws them at every tick and the document is not read again for them.
         self._done_notes: tuple[str, ...] = ()
+        #: The time-lapse's root companion, run-relative and POSIX, when the record ended ``done``
+        #: and the file is on the disk (timelapse D33): the done screen links it.
+        self._companion: str | None = None
         #: The NIS list's full path, read from the same document (m5 §33 D9): empty without a
         #: list (a dry run, a record that did not end done).
         self._list_path = ""
@@ -844,6 +863,17 @@ class ToolView:
             visible=False,
         )
 
+        # The recipe (timelapse D35): chosen before the first press writes a stamp, then said.
+        # The titles are the keys the operator reads; the names are what the page is told.
+        self.recipe_select = pn.widgets.Select(
+            label=RECIPE_LABEL,
+            options={recipe.title: recipe.name for recipe in RECIPES},
+            value=page.recipe().name,
+            width=300,
+            css_classes=[RECIPE_SELECT_NAME],
+        )
+        self.recipe_line = _prose(align="end")
+        self.recipe_line.visible = False
         # The page's plate is a placeholder until something names it: the list says so, and
         # choosing the plate it already shows is a change from the placeholder entry.
         self.plate_select = pn.widgets.Select(
@@ -1106,6 +1136,9 @@ class ToolView:
         self.plate_select.param.watch(
             self._guarded(lambda event: self.on_choose_plate(event.new)), "value"
         )
+        self.recipe_select.param.watch(
+            self._guarded(lambda event: self.on_choose_recipe(event.new)), "value"
+        )
         self.choice_button.on_click(self._guarded(lambda event: self.on_button()))
         self.choose_again_button.on_click(
             self._guarded(lambda event: self.on_choose_again())
@@ -1130,7 +1163,12 @@ class ToolView:
         self.plate_screen = pn.Column(
             pn.Row(self.folder_input, self.folder_button, sizing_mode="stretch_width"),
             self.folder_line,
-            pn.Row(self.plate_select, self.clear_button),
+            pn.Row(
+                self.recipe_select,
+                self.recipe_line,
+                self.plate_select,
+                self.clear_button,
+            ),
             self.big_map.panel(),
             self.wells_line,
             sizing_mode="stretch_width",
@@ -1307,8 +1345,13 @@ class ToolView:
         ``route_problem`` is why the latest ``route`` record cannot be listed, ``None`` when it
         can: the choice screen's button waits on it (m5 §34 D2).
         """
+        recipe = self.page.recipe_for(timeline)
+        if recipe is None:
+            # A timeline of a recipe this smc does not know (a newer smc wrote it): the tool
+            # cannot read where it stands, and offers nothing for it (timelapse D34).
+            return ToolState("ended", None, None, None)
         return tool_state(
-            self.page.recipe(),
+            recipe,
             timeline,
             connected=status.connected,
             dry_run=status.dry_run,
@@ -1658,6 +1701,40 @@ class ToolView:
             self.plate_select.value = shown
         finally:
             self._syncing_plate = False
+
+    def on_choose_recipe(self, name: str) -> None:
+        """The *Recipe* select: the page's choice, until the first stamp of the run document fixes it (timelapse D34, D35).
+
+        The state is read again here, on the server (FM-169): a select moved on a screen that is
+        not the plate's, or after a stamp was written (another tab pressed first), is refused in
+        the page's words, and the select goes back to what the page holds. A choice is the page's
+        and so every tab's: the other tabs draw it at their next tick.
+        """
+        if self._syncing_recipe:
+            return
+        _status, timeline, state = self._read()
+        if state.screen != "plate":
+            self._sync_recipe(timeline)
+            return
+        refused = self.page.choose_recipe(name)
+        if refused:
+            self._warn(refused)
+            self._sync_recipe(timeline)
+            return
+        self.refresh()
+        self.tick()
+
+    def _sync_recipe(self, timeline: RecipeTimeline | None = None) -> None:
+        """Show the recipe the page follows on the select, without choosing it again: the timeline's when the document holds one, else the page's choice."""
+        chosen = self.page.recipe_for(timeline) or self.page.recipe_for(None)
+        shown = "" if chosen is None else chosen.name
+        if self.recipe_select.value == shown:
+            return
+        self._syncing_recipe = True
+        try:
+            self.recipe_select.value = shown
+        finally:
+            self._syncing_recipe = False
 
     # --- the right half's views (m5 §30.11 D43 to D48) -----------------------------------
 
@@ -2534,6 +2611,7 @@ class ToolView:
         self._press = None
         # The last plate's notes are not the next one's, even if its document cannot be read.
         self._done_notes = ()
+        self._companion = None
         self._list_path = ""
         # The row shows the new document's folder at the next draw, whatever was typed, and its
         # line says nothing of the last plate's choice (m5 §33 D3, FM-151).
@@ -2618,11 +2696,18 @@ class ToolView:
             self._timeline = doc.recipe
             self._unreadable = ""
             section = self.page.session.profile.recipe
-            self._done_notes = done_notes(
-                doc,
-                map_objective=section.map_label,
-                scan_objective=section.scan_objective,
-            )
+            recipe = self.page.recipe_for(doc.recipe)
+            if recipe is not None and recipe.name == PLATE_TO_TIMELAPSE.name:
+                # The time-lapse writes no list: its end says where it is and what it assumed.
+                self._done_notes = timelapse_notes(doc)
+                self._companion = self._companion_on_disk(doc)
+            else:
+                self._done_notes = done_notes(
+                    doc,
+                    map_objective=section.map_label,
+                    scan_objective=section.scan_objective,
+                )
+                self._companion = None
             self._list_path = _list_path(doc, self.page.plate_folder)
             self._read_route(doc)
         else:
@@ -2841,6 +2926,7 @@ class ToolView:
             if selected
             else "No well chosen yet."
         )
+        self._draw_recipe()
         self._draw_lead(status, state)
         self._draw_button(status, state)
         self._draw_controls(status, state)
@@ -2865,6 +2951,26 @@ class ToolView:
         """The question that waits, in the words the recipe wrote into the timeline when it asked."""
         last = _last_event(self._timeline)
         return last.text if last is not None and last.kind == "asked" else ""
+
+    def _draw_recipe(self) -> None:
+        """The recipe on the plate screen: the select while the run document holds no timeline, the line that says which recipe it follows after (timelapse D35).
+
+        Drawn from the timeline the last refresh read, so that a tick reads no file (FM-145): the
+        first stamp fixes the recipe, and the select, which the operator could no longer use,
+        gives way to the line. A timeline of a recipe this smc does not know says its name.
+        """
+        timeline = self._timeline
+        if timeline is None:
+            self._sync_recipe()
+            self.recipe_select.visible = True
+            _say(self.recipe_line, "")
+            return
+        recipe = self.page.recipe_for(timeline)
+        title = (
+            f"{timeline.recipe} v{timeline.version}" if recipe is None else recipe.title
+        )
+        self.recipe_select.visible = False
+        _say(self.recipe_line, RECIPE_LINE.format(title=title))
 
     def _draw_lead(self, status: PageStatus, state: ToolState) -> None:
         """The line above the button: what the operator does, or what is going on."""
@@ -3002,6 +3108,16 @@ class ToolView:
 
     def _draw_ended(self, status: PageStatus, state: ToolState) -> None:
         """The step that did not finish: its title, the words it ended with and the way to the bench."""
+        timeline = self._timeline
+        if timeline is not None and self.page.recipe_for(timeline) is None:
+            _say(self.ended_title, "A recipe this smc does not know")
+            _say(
+                self.ended_outcome,
+                RECIPE_TIMELINE_UNKNOWN.format(
+                    name=timeline.recipe, version=timeline.version
+                ),
+            )
+            return
         recipe = status.recipe
         title = (
             recipe.title
@@ -3047,13 +3163,31 @@ class ToolView:
         if self.list_path_input.value != path:
             self.list_path_input.value = path
         self.list_row.visible = bool(path)
-        self.done_link.object = self._nis_link()
+        self.done_link.object = self._result_link()
         # The words a press would be refused with, as the button's own (FM-169: it still calls).
         running = status.running
         self.new_plate_button.disabled = running is not None
         self.new_plate_button.description = (
             None if running is None else f"{running} is running"
         )
+
+    def _companion_on_disk(self, doc: RunDocument) -> str | None:
+        """The time-lapse's root companion when its record ended ``done`` and the file is there; read at a refresh, never at a tick (FM-145).
+
+        A companion the plugin could not write (a viewer holding it open, a share that dropped:
+        the run goes on and says so) is no link: the route would answer a 404.
+        """
+        relative = timelapse_companion(doc)
+        if relative is None:
+            return None
+        found = self.page.plate_folder.joinpath(*PurePosixPath(relative).parts)
+        return relative if found.is_file() else None
+
+    def _result_link(self) -> str:
+        """The recipe's result as a link on the done screen: the time-lapse's companion for the time-lapse recipe, else the NIS list."""
+        if self._companion is not None:
+            return run_file_line(COMPANION_LABEL, PurePosixPath(self._companion))
+        return self._nis_link()
 
     def _nis_link(self) -> str:
         """The list for NIS as a link to ``/run-files/`` when its file lies in the run folder, else nothing.

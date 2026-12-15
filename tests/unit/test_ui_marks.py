@@ -113,3 +113,18 @@ def test_a_point_off_every_field_or_on_a_frame_with_no_z_is_not_marked(
     field: MosaicField | None, frames: list[ScanFrame]
 ) -> None:
     assert new_mark("B2", 0.0, 0.0, field=field, frames=frames, given={}) is None
+
+
+def test_the_cap_on_marks_is_the_time_lapses_cap_on_positions() -> None:
+    # The marks cannot be edited once the question is answered, so the screen that places them
+    # stops at what the plugin takes (#861): a number copied here is pinned to the plugin's.
+    from smc.plugins.timelapse.plan import TimelapseParams
+    from smc.ui.marks import MAX_MARKS, TOO_MANY_MARKS
+
+    limit = next(
+        meta.max_length
+        for meta in TimelapseParams.model_fields["positions"].metadata
+        if hasattr(meta, "max_length")
+    )
+    assert limit == MAX_MARKS
+    assert TOO_MANY_MARKS.format(n=MAX_MARKS).startswith(f"{limit} marks")
