@@ -520,7 +520,7 @@ def test_the_tools_server_is_served_without_dry_run_on_the_guarded_profile(
     assert "--dry-run" in snap.server_command("py", profile, Path("/r.json"), 1)
 
 
-def test_the_tool_states_are_the_fourteen_in_the_order_of_their_servers(snap) -> None:
+def test_the_tool_states_are_the_sixteen_in_the_order_of_their_servers(snap) -> None:
     # m5 §30.8 D22 (#888): the scan states, on a server that is not in dry run, and §30.11 D49
     # (#927): the well's mosaic after the going screen, which the STOP of the going screen
     # interrupted; §30.2 D11 (#859): the five of the dry-run server, `tool-closed-short` second
@@ -530,7 +530,9 @@ def test_the_tool_states_are_the_fourteen_in_the_order_of_their_servers(snap) ->
     # folder states on the plate screen, after `tool-wells` and before `tool-focus`, which
     # answers the plate's question and so fixes the folder; §34 D13 (#947): the two choice
     # states after the well's mosaic, on the same server: the recipe goes on by itself after
-    # the map and stops at the choice of the fields.
+    # the map and stops at the choice of the fields; timelapse D36 (#861): `tool-recipe` on the
+    # closed plate screen after `tool-closed-short`, and the time-lapse's `tool-marks` on a
+    # server of its own, last.
     assert snap.TOOL_SCAN_STATES == (
         "tool-focus-enlarged",
         "tool-going-scan",
@@ -542,6 +544,7 @@ def test_the_tool_states_are_the_fourteen_in_the_order_of_their_servers(snap) ->
     assert snap.TOOL_DRY_STATES == (
         "tool-closed",
         "tool-closed-short",
+        "tool-recipe",
         "tool-wells",
         "tool-folder-refused",
         "tool-folder-used",
@@ -550,10 +553,15 @@ def test_the_tool_states_are_the_fourteen_in_the_order_of_their_servers(snap) ->
         "tool-focus-condenser",
         "tool-dry-end",
     )
-    assert (*snap.TOOL_SCAN_STATES, *snap.TOOL_DRY_STATES) == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-14:] == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-15] == "stand-failed-620"
-    assert len(snap.STATE_NAMES) == 31
+    assert snap.TOOL_LAPSE_STATES == ("tool-marks",)
+    assert (
+        *snap.TOOL_SCAN_STATES,
+        *snap.TOOL_DRY_STATES,
+        *snap.TOOL_LAPSE_STATES,
+    ) == snap.TOOL_STATES
+    assert snap.STATE_NAMES[-16:] == snap.TOOL_STATES
+    assert snap.STATE_NAMES[-17] == "stand-failed-620"
+    assert len(snap.STATE_NAMES) == 33
     # The short ones put the viewport back: the condenser's state photographs the focus screen
     # at the stand's height, where the row, the line and the maps must all lie (§31 D6, D12).
     assert snap.TOOL_SHORT_STATES == (
@@ -561,7 +569,11 @@ def test_the_tool_states_are_the_fourteen_in_the_order_of_their_servers(snap) ->
         "tool-focus-short",
         "tool-focus-condenser",
     )
-    assert snap.TOOL_CLOSED_STATES == ("tool-closed", "tool-closed-short")
+    assert snap.TOOL_CLOSED_STATES == (
+        "tool-closed",
+        "tool-closed-short",
+        "tool-recipe",
+    )
     # A state goes on from the one it names; the closed ones and `tool-wells` start from the
     # page as it opens, so a failure of `tool-closed-short` blocks nothing, and a failed
     # `tool-focus-condenser` blocks nothing either: the dry run's end goes on from the focus.
@@ -585,7 +597,7 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
     snap,
 ) -> None:
     sample = snap.plan_states("demo-sample", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in sample[-14:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in sample[-16:]] == [
         (name, True, None) for name in snap.TOOL_STATES
     ]
     # The plain demo has no sample to register the plate from, and its profile names no
@@ -594,7 +606,7 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
     # the condenser's and the two folder states (§33 D13) among them (§31 D12: "not reached"
     # with the reason, by itself).
     demo = snap.plan_states("demo", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in demo[-14:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in demo[-16:]] == [
         ("tool-focus-enlarged", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-going-scan", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-well-mosaic", False, snap.NO_SAMPLE_TO_REGISTER),
@@ -602,6 +614,7 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
         ("tool-choice-band", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-closed", True, None),
         ("tool-closed-short", True, None),
+        ("tool-recipe", True, None),
         ("tool-wells", False, snap.NO_RECIPE_OBJECTIVES),
         ("tool-folder-refused", False, snap.NO_RECIPE_OBJECTIVES),
         ("tool-folder-used", False, snap.NO_RECIPE_OBJECTIVES),
@@ -609,6 +622,7 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
         ("tool-focus-short", False, snap.NO_RECIPE_OBJECTIVES),
         ("tool-focus-condenser", False, snap.NO_RECIPE_OBJECTIVES),
         ("tool-dry-end", False, snap.NO_RECIPE_OBJECTIVES),
+        ("tool-marks", False, snap.NO_SAMPLE_TO_REGISTER),
     ]
     assert "[recipe] objectives" in snap.NO_RECIPE_OBJECTIVES
     # A chain that failed, and `--no-results`, leave the tool's states as they were: they read
@@ -618,14 +632,16 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
     )
     skipped = snap.plan_states("demo-sample", results=False)
     for plans in (failed, skipped):
-        assert [p.reachable for p in plans[-12:]] == [True] * 12
+        assert [p.reachable for p in plans[-14:]] == [True] * 14
     skipped_demo = snap.plan_states("demo", results=False)
-    assert [p.reachable for p in skipped_demo[-12:]] == [
+    assert [p.reachable for p in skipped_demo[-14:]] == [
         False,
         False,
         False,
         True,
         True,
+        True,
+        False,
         False,
         False,
         False,
@@ -690,6 +706,18 @@ def test_the_tools_names_are_the_pages_own(snap) -> None:
     )
     assert snap.TOOL_SERVER_LOG == "tool-server.log"
     assert snap.TOOL_DRY_SERVER_LOG == "tool-dry-server.log"
+    assert snap.TOOL_LAPSE_SERVER_LOG == "tool-lapse-server.log"
+    # The second recipe (timelapse D34, D36): the select by its class, its two options by the
+    # recipes' own titles, the marks screen's button by the page's label and its question by the
+    # sentence the recipe asks.
+    from smc.recipes import PLATE_TO_NIS, PLATE_TO_TIMELAPSE
+    from smc.recipes.plate_to_timelapse import ASK_MARKS
+
+    assert snap.TOOL_RECIPE_CLASS == tool_page.RECIPE_SELECT_NAME
+    assert PLATE_TO_NIS.title == snap.TOOL_RECIPE_NIS
+    assert PLATE_TO_TIMELAPSE.title == snap.TOOL_RECIPE_LAPSE
+    assert snap.TOOL_MARKED == tool.LABEL_MARKED
+    assert ASK_MARKS.startswith(snap.TOOL_MARKS_ASKED)
     # The plate screen's folder row (m5 §33 D13, #950): the input and the line by their class
     # names, the button by its label, and the words the states wait for by the sentences the
     # page says (the refusal's phrase is in the one the check gives, the success begins with
@@ -1041,6 +1069,8 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         "tool-choice-band",
         "tool-closed",
         "tool-closed-short",
+        # The closed plate screen with the second recipe chosen in its select (timelapse D36).
+        "tool-recipe",
         "tool-wells",
         # A folder typed in the plate screen's row and used: refused for holding files, then a
         # new one (m5 §33 D13, #950); before `tool-focus`, which answers the plate's question.
@@ -1051,6 +1081,8 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         # The condenser's select picked and pressed at the stand's height (m5 §31 D12, #745).
         "tool-focus-condenser",
         "tool-dry-end",
+        # The time-lapse recipe's marks screen, on a server of its own, last (timelapse D36).
+        "tool-marks",
     ]
     assert list(snap.STATE_NAMES) == names
     assert snap.GUIDED_STATES == (
@@ -1087,15 +1119,17 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     # of the chain: reached on both, with the chain, without it and after one that failed.
     # The tool's five scan states register the plate through the recipe: `demo-sample` only (the
     # two of the choice, m5 §34 D13, among them). Its dry-run states (#859): the two closed screens
-    # need no recipe, so both stands reach them; the seven that go on from Connect (the condenser's
-    # among them, #745, and the two folder states, #950) need a recipe's objectives,
-    # `demo-sample` only.
-    failed_seed = [True] * 15
+    # and the one with the second recipe chosen (timelapse D36) need no recipe's objectives, so
+    # both stands reach them; the seven that go on from Connect (the condenser's among them,
+    # #745, and the two folder states, #950) need a recipe's objectives, `demo-sample` only; the
+    # time-lapse's marks screen, on its own server, needs the sample to register too.
+    failed_seed = [True] * 17
     failed_seed_demo = [
         *[True],
         *[False] * 5,
-        *[True, True],
+        *[True, True, True],
         *[False] * 7,
+        *[False],
     ]
 
     full = snap.plan_states("demo-sample", results=True)
@@ -1135,7 +1169,7 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         *failed_seed,
     ]
     assert {p.reason for p in skipped[5:10]} == {"skipped by --no-results"}
-    assert [p.reason for p in skipped[12:]] == [None] * 19
+    assert [p.reason for p in skipped[12:]] == [None] * 21
 
     failed = snap.plan_states(
         "demo-sample", results=True, chain_failure="cells exited 1: no detector"
@@ -3214,13 +3248,15 @@ def test_the_check_serves_and_runs_its_chain_with_a_store_in_its_work_folder(
     dark_calls = _the_dark_profile_is_not_read(snap, monkeypatch)
     args = snap.build_parser().parse_args(["--stand", "demo-sample", "--out", str(out)])
     snap._serve_and_drive(args, SimpleNamespace(), MagicMock(), Path("/p"), out, work)
-    assert [logs[i] for i in (0, 2, 4)] == [
+    assert [logs[i] for i in (0, 2, 4, 6)] == [
         "server.log",
         "tool-server.log",
         "tool-dry-server.log",
+        "tool-lapse-server.log",
     ]
-    # The files the run says it wrote: the dry-run server's log is one of them.
+    # The files the run says it wrote: the dry-run and time-lapse servers' logs are among them.
     assert str(out / "tool-dry-server.log") in said
+    assert str(out / "tool-lapse-server.log") in said
     assert str(out / "tool-server.log") in said
     # The server and every step of the chain (they share the Stand's environment) keep
     # the stand's store in the work folder, which goes with it; none is the real one. The
@@ -3229,14 +3265,17 @@ def test_the_check_serves_and_runs_its_chain_with_a_store_in_its_work_folder(
     expected = str(work / "stand-data")
     tool = str(work / "tool" / "stand-data")
     dry = str(work / "tool-dry" / "stand-data")
+    lapse = str(work / "tool-lapse" / "stand-data")
     assert [env["SMC_STAND_DATA"] for env in served] == [
         expected,
         tool,
         tool,
         dry,
         dry,
+        lapse,
+        lapse,
     ]
-    assert [env["SMC_STAND_DATA"] for env in handed] == [expected, tool, dry]
+    assert [env["SMC_STAND_DATA"] for env in handed] == [expected, tool, dry, lapse]
     # The bench's server in dry run, the scan states' seed (the dark cells' glass and the two
     # calibrations, ``ui_snap_dark.py seed``) and their server not dry, through the same script
     # (m5 §34 D13), then a real calibration and the server for the dry-run server, which is dry.
@@ -3266,7 +3305,16 @@ def test_the_check_serves_and_runs_its_chain_with_a_store_in_its_work_folder(
     assert commands[4][commands[4].index("--run-doc") + 1] == str(
         work / "tool-dry" / "run.json"
     )
-    assert len(commands) == 5
+    # The time-lapse's states: a real calibration and a server that is not in dry run, on the
+    # guarded profile itself (no dark cells: its marks are placed on the demo's own sample).
+    assert commands[5][3:5] == ["run", "camera-calibration"]
+    assert commands[6][3:5] == ["ui", "plate"]
+    assert "--dry-run" not in commands[6]
+    assert commands[6][commands[6].index("-p") + 1] == str(Path("/p"))
+    assert commands[6][commands[6].index("--run-doc") + 1] == str(
+        work / "tool-lapse" / "run.json"
+    )
+    assert len(commands) == 7
     assert not (
         work / "stand-data"
     ).exists()  # made by the first keep, not by the script
@@ -3295,11 +3343,16 @@ def _serve_all(
     dry_failure: str | None = None,
     dry_clean: bool = True,
     dry_log: str = "",
+    lapse_seed_exit: int = 0,
+    lapse_failure: str | None = None,
+    lapse_clean: bool = True,
+    lapse_log: str = "",
 ) -> tuple[int, str, list[list[str]]]:
-    """``_serve_and_drive`` with the bench's states reached and the tool's two walks faked: the exit code, ``summary.txt`` and the commands started.
+    """``_serve_and_drive`` with the bench's states reached and the tool's three walks faked: the exit code, ``summary.txt`` and the commands started.
 
     A command is told by the folder of its run document: the bench's is the work folder itself,
-    the scan states' ``tool`` and the dry-run states' ``tool-dry`` (m5 §30.2 D11, §30.8 D22).
+    the scan states' ``tool``, the dry-run states' ``tool-dry`` (m5 §30.2 D11, §30.8 D22) and the
+    time-lapse's ``tool-lapse`` (timelapse D36).
     The scan states' seed is ``ui_snap_dark.py seed <profile> <scratch>`` (§34 D13), whose
     scratch run document lies in the ``tool`` folder.
     """
@@ -3317,7 +3370,11 @@ def _serve_all(
         document = command[-1] if dark_seed else command[command.index("--run-doc") + 1]
         child.role = Path(document).parent.name
         seed = dark_seed or command[3:5] == ["run", "camera-calibration"]
-        exits = {"tool": seed_exit, "tool-dry": dry_seed_exit}
+        exits = {
+            "tool": seed_exit,
+            "tool-dry": dry_seed_exit,
+            "tool-lapse": lapse_seed_exit,
+        }
         child.wait.return_value = exits.get(child.role, 0) if seed else 0
         commands.append(command)
         return child
@@ -3326,12 +3383,11 @@ def _serve_all(
         return [snap.StateRecord("empty", True, None)], [], Counter(bench=1)
 
     def drive_tool(pw, context, **kw: Any) -> tuple[list, list, Counter]:
-        dry = kw["stand"].run_doc.parent.name == "tool-dry"
-        name, text, warnings = (
-            (snap.TOOL_DRY_SERVER_LOG, dry_log, Counter(dry=4))
-            if dry
-            else (snap.TOOL_SERVER_LOG, tool_log, Counter(scan=2))
-        )
+        role = kw["stand"].run_doc.parent.name
+        name, text, warnings = {
+            "tool-dry": (snap.TOOL_DRY_SERVER_LOG, dry_log, Counter(dry=4)),
+            "tool-lapse": (snap.TOOL_LAPSE_SERVER_LOG, lapse_log, Counter(lapse=1)),
+        }.get(role, (snap.TOOL_SERVER_LOG, tool_log, Counter(scan=2)))
         (out / name).write_text(text, encoding="utf-8")
         records = [snap.StateRecord(p.name, p.reachable, p.reason) for p in kw["plans"]]
         return records, ["page: boom"] if text else [], warnings
@@ -3345,11 +3401,17 @@ def _serve_all(
             clean,
         )
 
-    failures = {"work": None, "tool": tool_failure, "tool-dry": dry_failure}
+    failures = {
+        "work": None,
+        "tool": tool_failure,
+        "tool-dry": dry_failure,
+        "tool-lapse": lapse_failure,
+    }
     outcomes = {
         "work": stopped(True),
         "tool": stopped(tool_clean),
         "tool-dry": stopped(dry_clean),
+        "tool-lapse": stopped(lapse_clean),
     }
     monkeypatch.setattr(snap, "drive", drive)
     monkeypatch.setattr(snap, "drive_tool", drive_tool)
@@ -3378,10 +3440,12 @@ def test_the_tools_states_and_its_servers_stop_are_in_the_summary_of_a_clean_run
     assert where == sorted(where)
     assert (
         "server: stopped by SIGINT, exit 0; the tool's server: stopped by SIGINT, "
-        "exit 0; the tool's dry-run server: stopped by SIGINT, exit 0" in summary
+        "exit 0; the tool's dry-run server: stopped by SIGINT, exit 0; the tool's "
+        "time-lapse server: stopped by SIGINT, exit 0" in summary
     )
-    # The bench's one warning, the scan server's two and the dry-run server's four.
-    assert "browser warnings: 7" in summary
+    # The bench's one warning, the scan server's two, the dry-run server's four and the
+    # time-lapse server's one.
+    assert "browser warnings: 8" in summary
     assert code == 0
 
 
@@ -3411,10 +3475,23 @@ def test_a_traceback_a_browser_error_or_an_unclean_stop_of_either_tool_server_is
     assert "\n  tool: " not in summary
     assert code == 3
 
+    third = tmp_path / "lapse"
+    third.mkdir()
+    code, summary, _ = _serve_all(
+        snap, monkeypatch, third, lapse_log="Traceback (most recent call last):\n"
+    )
+    assert "tool time-lapse: Traceback (most recent call last):" in summary
+    assert "tool time-lapse: page: boom" in summary
+    assert code == 3
+
     for index, (clean, label) in enumerate(
         (
             ({"tool_clean": False}, "the tool's server: killed after 10 s"),
             ({"dry_clean": False}, "the tool's dry-run server: killed after 10 s"),
+            (
+                {"lapse_clean": False},
+                "the tool's time-lapse server: killed after 10 s",
+            ),
         )
     ):
         unclean = tmp_path / f"unclean-{index}"
@@ -3431,10 +3508,12 @@ def test_a_scan_seed_or_server_that_fails_names_the_scan_states_not_reached(
     seed.mkdir()
     code, summary, commands = _serve_all(snap, monkeypatch, seed, seed_exit=1)
     # The bench's server, the scan seed (which fails: no scan server), the dry-run server's
-    # seed and server.
+    # seed and server, the time-lapse server's seed and server.
     assert [_what(command) for command in commands] == [
         ["ui", "plate"],
         DARK_SEED,
+        ["run", "camera-calibration"],
+        ["ui", "plate"],
         ["run", "camera-calibration"],
         ["ui", "plate"],
     ]
@@ -3442,7 +3521,7 @@ def test_a_scan_seed_or_server_that_fails_names_the_scan_states_not_reached(
         assert (
             f"== {name} ==\nnot reached: the tool's calibration seed failed" in summary
         )
-    for name in snap.TOOL_DRY_STATES:
+    for name in (*snap.TOOL_DRY_STATES, *snap.TOOL_LAPSE_STATES):
         assert f"== {name} ==\nreached" in summary
     assert code == 3
 
@@ -3453,7 +3532,7 @@ def test_a_scan_seed_or_server_that_fails_names_the_scan_states_not_reached(
     )
     for name in snap.TOOL_SCAN_STATES:
         assert f"== {name} ==\nnot reached: the server exited 1\n" in summary
-    for name in snap.TOOL_DRY_STATES:
+    for name in (*snap.TOOL_DRY_STATES, *snap.TOOL_LAPSE_STATES):
         assert f"== {name} ==\nreached" in summary
     assert code == 3
 
@@ -3465,18 +3544,20 @@ def test_a_dry_run_seed_or_server_that_fails_names_the_five_states_not_reached(
     seed.mkdir()
     code, summary, commands = _serve_all(snap, monkeypatch, seed, dry_seed_exit=1)
     # The bench's server, the scan states' seed and server, the dry-run server's seed (which
-    # fails: no dry-run server).
+    # fails: no dry-run server), then the time-lapse server's seed and server.
     assert [_what(command) for command in commands] == [
         ["ui", "plate"],
         DARK_SEED,
         ["ui", "plate"],
         ["run", "camera-calibration"],
+        ["run", "camera-calibration"],
+        ["ui", "plate"],
     ]
     for name in snap.TOOL_DRY_STATES:
         assert (
             f"== {name} ==\nnot reached: the tool's calibration seed failed" in summary
         )
-    for name in snap.TOOL_SCAN_STATES:
+    for name in (*snap.TOOL_SCAN_STATES, *snap.TOOL_LAPSE_STATES):
         assert f"== {name} ==\nreached" in summary
     assert code == 3
 
@@ -3512,10 +3593,10 @@ def test_the_plain_demo_serves_the_dry_run_server_for_its_closed_screens_with_no
     assert code == 3
 
 
-def test_the_zeiss_like_demo_walks_every_server_with_its_own_plate_and_the_same_five_commands(
+def test_the_zeiss_like_demo_walks_every_server_with_its_own_plate_and_the_same_seven_commands(
     snap, monkeypatch, tmp_path
 ) -> None:
-    # #893: the bench's server and each of the tool's two are served on `demo-zeiss` as on
+    # #893: the bench's server and each of the tool's three are served on `demo-zeiss` as on
     # `demo-sample` (its camera images a sample: the seeds run), and each server's `Stand` carries
     # the 24-well plate the states register and choose their wells on.
     real = snap.Stand
@@ -3536,9 +3617,16 @@ def test_the_zeiss_like_demo_walks_every_server_with_its_own_plate_and_the_same_
         (["ui", "plate"], False),
         (["run", "camera-calibration"], False),
         (["ui", "plate"], True),
+        (["run", "camera-calibration"], False),
+        (["ui", "plate"], False),
     ]
-    assert len(made) == 3
-    assert [s.run_doc.parent.name for s in made] == ["work", "tool", "tool-dry"]
+    assert len(made) == 4
+    assert [s.run_doc.parent.name for s in made] == [
+        "work",
+        "tool",
+        "tool-dry",
+        "tool-lapse",
+    ]
     assert all(s.sample is snap.DEMO_ZEISS_SAMPLE for s in made)
     assert all(s.images_sample for s in made)
     for name in snap.TOOL_STATES:
@@ -3598,7 +3686,7 @@ def test_the_demo_sample_stands_carry_the_96_well_plate_and_the_plain_demo_the_d
     first = tmp_path / "sample"
     first.mkdir()
     _serve_all(snap, monkeypatch, first)
-    assert [s.sample for s in made] == [snap.DEMO_SAMPLE] * 3
+    assert [s.sample for s in made] == [snap.DEMO_SAMPLE] * 4
     made.clear()
     second = tmp_path / "plain"
     second.mkdir()
@@ -3645,6 +3733,7 @@ def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
 _DRY_STATES_SPELLED_OUT = (
     "tool-closed",
     "tool-closed-short",
+    "tool-recipe",
     "tool-wells",
     "tool-folder-refused",
     "tool-folder-used",
@@ -3658,7 +3747,7 @@ _DRY_STATES_SPELLED_OUT = (
 def _dry_records(
     changes: dict[str, tuple[bool, str | None]],
 ) -> list[tuple[str, bool, str | None]]:
-    """What the dry-run server's nine states give back when each is reached except those named in ``changes`` (``(reached, reason)``)."""
+    """What the dry-run server's ten states give back when each is reached except those named in ``changes`` (``(reached, reason)``)."""
     return [
         (name, *changes.get(name, (True, None))) for name in _DRY_STATES_SPELLED_OUT
     ]
@@ -4499,6 +4588,8 @@ def test_the_dry_run_states_name_the_parts_that_must_be_in_the_window_on_the_fig
     assert names == {
         "tool-closed": ["STOP", "Connect the stand", "map"],
         "tool-closed-short": ["STOP", "Connect the stand", "map"],
+        # The recipe's select over the closed screen's button and map (timelapse D35).
+        "tool-recipe": ["STOP", "recipe select", "Connect the stand", "map"],
         "tool-wells": ["STOP", "The plate is on: go on", "map"],
         # The folder row, its button and its line over the plate screen's own button and map
         # (m5 §33 D13): the row must not push the button or the map out of the window.
@@ -4522,7 +4613,7 @@ def test_the_dry_run_states_name_the_parts_that_must_be_in_the_window_on_the_fig
     # The page holds the plate screen's big map hidden on the focus screen: the figures that
     # count are the drawn ones, in the order of the screen (measured: four, three visible).
     by_name = {state: dict(found) for state, found in parts.items()}
-    for state in ("tool-closed", "tool-closed-short", "tool-wells"):
+    for state in ("tool-closed", "tool-closed-short", "tool-recipe", "tool-wells"):
         assert by_name[state]["map"].selector == ".bk-Figure:visible"
         assert by_name[state]["map"].which == "first"
     # The one button of each screen is the screen's own (a button of another screen is another page).
@@ -5199,6 +5290,93 @@ def test_the_well_mosaic_state_is_read_by_its_parts_and_its_names_are_the_pages_
     )
 
 
+def _recipe_page(snap: Any) -> tuple[_ToolPage, list[str]]:
+    """A tool page whose recipe select shows the last label chosen in it (``?`` before any), and the labels chosen."""
+    page = _ToolPage()
+    chosen = ["?"]
+    labels: list[str] = []
+
+    def choose(label: str) -> None:
+        chosen[0] = label
+        labels.append(label)
+
+    select = MagicMock()
+    select.select_option.side_effect = choose
+    select.evaluate.side_effect = lambda script: chosen[0]
+    real = page.locator
+    page.locator = lambda selector: (  # type: ignore[method-assign]
+        select if selector == f".{snap.TOOL_RECIPE_CLASS} select" else real(selector)
+    )
+    return page, labels
+
+
+def test_the_recipe_is_chosen_in_the_select_and_read_back_after_a_rest_for_the_server(
+    snap,
+) -> None:
+    # The select lives in a shadow root: `document.querySelector` finds nothing there, so the
+    # wait is not a `wait_for_function` on the document (the first run of #861 timed out on
+    # that), and the read after the rest says what the server holds, since a choice it refuses
+    # puts the select back.
+    page, labels = _recipe_page(snap)
+    snap._choose_the_recipe(page, snap.TOOL_RECIPE_LAPSE)
+    assert labels == [snap.TOOL_RECIPE_LAPSE]
+    assert page.waits == [snap.SETTLE_MS]
+    assert snap._recipe_shown(page) == snap.TOOL_RECIPE_LAPSE
+
+
+def test_a_recipe_choice_the_select_does_not_keep_is_a_failure_with_both_names(
+    snap,
+) -> None:
+    page = _ToolPage()
+    select = MagicMock()
+    select.evaluate.return_value = snap.TOOL_RECIPE_NIS
+    page.locator = lambda selector: select  # type: ignore[method-assign]
+    with pytest.raises(snap.ChainFailedError) as raised:
+        snap._choose_the_recipe(page, snap.TOOL_RECIPE_LAPSE)
+    assert snap.TOOL_RECIPE_NIS in str(raised.value)
+    assert snap.TOOL_RECIPE_LAPSE in str(raised.value)
+
+
+def test_the_recipe_state_chooses_the_time_lapse_and_gives_the_first_recipe_back_after_its_photograph(
+    snap,
+) -> None:
+    page, labels = _recipe_page(snap)
+    page.shown.add(snap.TOOL_CONNECT)
+    snap._act_tool_recipe(page, _fake_stand())
+    assert labels == [snap.TOOL_RECIPE_LAPSE]
+    readings = snap._after_tool_recipe(page, _fake_stand())
+    assert dict(readings)["recipe shown"] == snap.TOOL_RECIPE_LAPSE
+    assert labels == [snap.TOOL_RECIPE_LAPSE, snap.TOOL_RECIPE_NIS]
+
+
+def test_the_marks_state_is_read_by_the_button_the_well_select_the_plate_and_the_picture(
+    snap,
+) -> None:
+    # The time-lapse recipe's marks screen (timelapse D27, D28): the page's own button and the
+    # well select of the mosaic over the whole plate and the picture the clicks land on.
+    parts = snap._tool_parts(_parts_page(), "tool-marks")
+    assert [name for name, _ in parts] == [
+        "STOP",
+        snap.TOOL_MARKED,
+        "well select",
+        "whole plate",
+        "picture",
+    ]
+    found = dict(parts)
+    assert found[snap.TOOL_MARKED].name == snap.TOOL_MARKED
+    assert found["well select"].which == "first"
+    assert found["well select"].selector == f".{snap.TOOL_MOSAIC_WELL_CLASS}"
+    # The whole plate is the first drawn figure and the picture the last one.
+    assert (found["whole plate"].selector, found["whole plate"].which) == (
+        ".bk-Figure:visible",
+        0,
+    )
+    assert (found["picture"].selector, found["picture"].which) == (
+        ".bk-Figure:visible",
+        "last",
+    )
+
+
 # --- `tool-choice` and `tool-choice-band`: the choice of the fields (m5 §34 D13, #947) -----------
 
 COUNTS_800 = "At 800 um: 15 fields holding 15 objects in 2 wells"
@@ -5739,6 +5917,16 @@ def test_every_dry_run_state_says_the_button_the_page_drew_as_a_fact_of_the_summ
         return found
 
     page.get_by_role.side_effect = one_of_each
+    # The recipe select shows the last label chosen in it (`?` before any): `tool-recipe` chooses
+    # the first recipe again and reads it back.
+    chosen = ["?"]
+    select = MagicMock()
+    select.select_option.side_effect = lambda label: chosen.__setitem__(0, label)
+    select.evaluate.side_effect = lambda script: chosen[0]
+    everything_else = page.locator.return_value
+    page.locator.side_effect = lambda selector: (
+        select if selector == f".{snap.TOOL_RECIPE_CLASS} select" else everything_else
+    )
     context = MagicMock()
     context.new_page.return_value = page
     records, _, _ = snap.drive_tool(
@@ -5761,6 +5949,12 @@ def test_every_dry_run_state_says_the_button_the_page_drew_as_a_fact_of_the_summ
     assert [(r.name, r.facts) for r in records] == [
         ("tool-closed", [button]),
         ("tool-closed-short", [button]),
+        # The recipe select's options and what it showed, then the button (the fake page's
+        # select holds one pane and shows nothing it can read).
+        (
+            "tool-recipe",
+            ["recipe options: a pane", "recipe shown: ?", button],
+        ),
         ("tool-wells", [button]),
         # The two folder states say the row's text and whether *Use this folder* can be pressed
         # (m5 §33 D13).

@@ -47,7 +47,30 @@ own next *Run*; the tool adds no step. (Its one control that is not the button, 
 A recipe that asks for **marks** (the time-lapse's, #861) has one screen more, **Marks**: the
 mosaic of a well on the right, where you click each object to follow (*The marks*, below). Its
 button is *Marked: go on*, and it waits (`Mark at least one object on a well's mosaic`) until one
-mark is placed. `plate-to-nis` never asks for marks.
+mark is placed. `plate-to-nis` never asks for marks; `plate-to-timelapse` does (*Choosing the
+recipe*, below).
+
+### Choosing the recipe
+
+The tool knows two recipes, in this order: **From the plate to the NIS list** (`plate-to-nis`) and
+**From the plate to a tracked time-lapse** (`plate-to-timelapse`, [`timelapse.md`](../design/timelapse.md)
+§4). On the plate screen, while this plate's run document holds no step yet, a **Recipe** select
+over the button offers both, and the button runs the one chosen; the profile's `[recipe] default`
+(a recipe's name) says which one it shows first, and without it the first of the list is. Once the
+first press has written a step, the select is gone and a line `Recipe: <title>` says which recipe
+the plate follows: the run document's timeline names it, so a reload, a second tab and a restart
+show the same one. A choice made in another tab after the first press is refused with `This plate's
+run document follows <title>: start a new plate to choose another`, and the screen is drawn again.
+
+`plate-to-timelapse` shares the first steps with `plate-to-nis` (the map's objective, the focus
+map, the camera calibration, the registration, the map's scan: the same steps, so a plate's
+calibrations and focus answers are the same), then asks for **marks** and runs the `timelapse` tool
+on them: eleven steps, four of your actions (the plate, the focus map, the plane of a well at
+another height, the marks). It never turns to the scan objective (the time-lapse runs at the map
+objective) and writes no list for NIS-Elements. What the `timelapse` tool takes besides the marks
+(the channels, the stack, the time points, the interval, the tracker) is the stand's
+`[suggest.timelapse]`, which a preset of the bench can change. A **dry run** ends after the map, as
+`plate-to-nis`'s does: it takes no frame, so there is no mosaic to mark an object on.
 
 **STOP** is always in the top row. It halts the stand; *Resume* appears beside it while the
 stand is halted, and the one button is refused (`Press Resume (top right) first: the stand is
@@ -407,6 +430,19 @@ Under the time, one line for each thing the list does not carry, which the opera
 
 The recipe's line on the bench says the wells left out too (`...; left out of the list: ...`).
 
+The **time-lapse's done screen** (`plate-to-timelapse`) says how long it took and how many actions
+were yours, under it what the run assumed (`assumed` lines of the tool, such as a Z carried over
+from the map), `Written to <folder>`, and **two links** of the plate's files: the folder of the
+time-lapse (`timelapse/<token>/`, one folder per position, `t####_<channel>.tif` files) and, as a
+link served from `/run-files/`, the **root companion** `ome-tiff.companion.ome` of that folder
+(*Time-lapse companion (for Fiji)*): opening it in Fiji with Bio-Formats shows every position
+as one series. A time-lapse that was stopped continues from its checkpoint when you press *Try
+again* (the first time points are never taken again: a camera calibration the plate already holds
+is skipped and does not put that checkpoint out of date); a time-lapse written before this recipe
+is run again by its step, never claimed as done. A smc older than this version refuses a profile with
+`[recipe] default` (its models refuse a key they do not know, FM-107): remove the key before going
+back.
+
 A plate with nothing to list never reaches this screen: the recipe ends on the *Ended* screen
 with the wells named (up to six, then `and 2 more`) and what to do, never *press Try again*, which
 would read the same records. `no object was found on the ... frames of B2 and B3, so no ... field
@@ -520,7 +556,7 @@ profile and restarts the service, or works on the bench with *Open the bench*.
   `WellMosaics.mark_checkpointed` finishes the wells the scan's checkpoint lists before `finish`
   writes them. `ToolView` keeps `_right` (*frames*, *well* or *field*), the well chosen and
   what it drew last, and draws the well again only when its count of placed fields changed (FM-145).
-- `/ui-check` photographs fourteen states of the tool: `tool-focus-enlarged`, `tool-going-scan`,
+- `/ui-check` photographs sixteen states of the tool: `tool-focus-enlarged`, `tool-going-scan`,
   `tool-well-mosaic` (the scan that `tool-going-scan`'s STOP interrupted, resumed and ended: the
   well on the right half, a click on a field, *Back to the well*), `tool-choice` (the recipe goes
   on by itself to the question of the fields: the counts, the band in use, the layers, the picture's
@@ -530,7 +566,8 @@ profile and restarts the service, or works on the bench with *Open the bench*.
   `scripts/dev/ui_snap_dark.py`, which gives the demo's cells the dark look the survey reads
   (`[sample] cell_intensity = -2500` and `cell_radius_um = 6` in a copy of the profile, over a
   smoother glass) and keeps a camera calibration at both objectives. On a server in dry run,
-  `tool-closed`, `tool-closed-short` (1280 x 620), `tool-wells`, `tool-folder-refused` (the
+  `tool-closed`, `tool-closed-short` (1280 x 620), `tool-recipe` (the closed plate screen with the
+  time-lapse recipe chosen in the select, timelapse D36), `tool-wells`, `tool-folder-refused` (the
   stand's own data folder typed and used: the red line, the folder it suggests, the document in
   use unchanged), `tool-folder-used` (a new folder in the run folder typed and used: the line with
   the free space; m5 §33 D13), `tool-focus`, `tool-focus-short`
@@ -539,7 +576,10 @@ profile and restarts the service, or works on the bench with *Open the bench*.
   lie in the window, m5 §31 D12) and `tool-dry-end` (m5 §30.2 D11, §30.9 D27; a dry run's frame is
   noise and its recipe ends after the focus map; it reads the done screen's `Written to <folder>`
   whole). The going screen at 1280 x 620 is read, not
-  photographed, in `tool-going-scan` (the scan lasts about seven seconds on the demo).
+  photographed, in `tool-going-scan` (the scan lasts about seven seconds on the demo). A third
+  server, not in dry run, serves `tool-marks`: the time-lapse recipe chosen, walked to its marks
+  screen with a mark clicked in each of B2 and B3; on `demo-zeiss` it is named not reached with
+  the ended screen's words, as the recipe's shared steps stop at the focus map there (#868).
 - The done screen's notes are `done_notes(document, map_objective=, scan_objective=)` of
   `smc.recipes.plate_to_nis` (pure, m5 §30.12 D57), read when the view reads the document and
   drawn by `ToolView._draw_done` in one `TextPane` line under the time (FM-139: a well's or an
@@ -581,6 +621,20 @@ profile and restarts the service, or works on the bench with *Open the bench*.
   `SPOT_RADIUS_PX` screen pixels. The tool reads its recipe through `PlatePage.recipe()` (D34a):
   `tests/unit/test_tool_page.py` sets a toy recipe that asks `MARKS_ASK` as the page's
   `_recipe`, and `tests/test_tool_marks_demo.py` walks it on the demo-sample stand.
+- The two recipes (timelapse §4, D29 to D36, #861): `smc.recipes.RECIPES` holds them in the order
+  the select offers, `recipe_named(name)` finds one, and `smc.recipes.plate_to_timelapse` builds the
+  second from `plate_to_nis`'s own step objects by key (`SHARED_STEPS`; a test pins that they are the
+  same objects, so a change of a shared step is made once). The page's rule is
+  `PlatePage.recipe()` (D34): the timeline's recipe, else the page's choice (`choose_recipe`, which
+  refuses once a timeline exists), else the profile's `[recipe] default`, else the first of
+  `RECIPES`; `recipe_for(timeline)` reads no file, so a tick of the view never decides a recipe from
+  the disk (FM-145). The checkpoint guard of `StandSession` (`_recipe_drops_a_checkpoint`) reads
+  the facts of a `Run` that has a `skip_when` and counts no tool the facts skip, as the run itself
+  does. Tested in `tests/unit/test_recipe_plate_to_timelapse.py`, `test_recipe_choice.py` and
+  `test_tool_page.py`, and walked on the demo-sample stand in
+  `tests/test_recipe_timelapse_demo.py` (the whole recipe, a dry run, a stop and *Try again*, the
+  profile's suggestion, a time-lapse from before the step) and `tests/test_tool_demo.py` (the
+  tool's presses).
 - Not in this version: *Back* (m5 §30), a zoomable pyramid, a canvas turned by the plate's
   angle and seam blending (m5 §30.11), a choice of the detector or the selector (m5 §30.12); of
   the choice's parameters, only the band along the wall is the screen's (m5 §34): no other

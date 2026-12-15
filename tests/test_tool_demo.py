@@ -49,6 +49,9 @@ from smc.plugins import load, parse_params, run_plugin
 from smc.plugins.api import Progress
 from smc.plugins.kept import kept_path, stand_data_root
 from smc.plugins.scan import plugin as scan_plugin
+from smc.plugins.slots import TimelapseResult
+from smc.plugins.timelapse.companion import COMPANION_NAME
+from smc.recipes import PLATE_TO_NIS, PLATE_TO_TIMELAPSE
 from smc.recipes.plate_to_nis import (
     ASK_FOCUS_MAP,
     ASK_FOCUS_SCAN,
@@ -57,21 +60,30 @@ from smc.recipes.plate_to_nis import (
     NO_WELLS,
     NO_Z,
 )
+from smc.recipes.plate_to_timelapse import ASK_MARKS
+from smc.recipes.shape import MARKS_ASK
 from smc.run import RecipeEvent, RunDocument, StageStatus
 from smc.ui.controller import PlatePage
-from smc.ui.guide import RECIPE_DRY_RUN_END, SCAN_HALTED
+from smc.ui.guide import RECIPE_CHOICE_FOLLOWS, RECIPE_DRY_RUN_END, SCAN_HALTED
 from smc.ui.plate_drawing import MapFlips
 from smc.ui.plate_page import plate_drawing
 from smc.ui.session import StandSession
 from smc.ui.tool import (
     LABEL_CONNECT,
     LABEL_FOCUSED,
+    LABEL_MARKED,
     LABEL_NEW_PLATE,
     LABEL_PLATE_ON,
     LABEL_SAVE_LIST,
     LABEL_TRY_AGAIN,
 )
-from smc.ui.tool_page import FRAMES_VIEW, NO_WELLS_YET, WELL_VIEW, ToolView
+from smc.ui.tool_page import (
+    FRAMES_VIEW,
+    NO_WELLS_YET,
+    RECIPE_LINE,
+    WELL_VIEW,
+    ToolView,
+)
 from smc.ui.well_mosaic import MOSAIC_MAX_PX, WellMosaics
 
 pytestmark = pytest.mark.demo
@@ -1519,3 +1531,97 @@ def test_after_a_stop_in_the_maps_scan_and_try_again_every_well_is_whole_and_rec
     # The right half goes to the well once the resumed scan ends, as after a scan with no stop.
     assert view.right_view.value == WELL_VIEW
     assert set(view.mosaic_well.options.values()) == {"B2", "B3"}
+
+
+# --- the second recipe: the time-lapse through the tool (timelapse §4, D34, D35, #861) --------
+
+
+def _mark_a_field(view: ToolView, well: str) -> None:
+    """The operator taps the middle field of ``well``'s mosaic: a mark, with the Z the map's scan read there (D24)."""
+    page = view.page
+    view.mosaic_well.value = well
+    record = next(r for r in RunDocument.load(page.run_doc).mosaics if r.well == well)
+    field = record.fields[len(record.fields) // 2]
+    mosaics = page.mosaics()
+    assert mosaics is not None
+    picture = mosaics.picture(well)
+    assert picture is not None
+    x, y = _data_point(picture.canvas, view._flips(), field.x_um, field.y_um)
+    view.on_mosaic_tap(x, y)
+
+
+def test_the_tool_offers_the_two_recipes_and_runs_the_one_chosen(
+    make_page: Callable[..., PlatePage],
+) -> None:
+    page = make_page()
+    view = ToolView(page)
+    view.tick()
+
+    # Before the first stamp the plate screen offers the choice, the first recipe selected.
+    assert view.recipe_select.visible
+    assert view.recipe_select.options == {
+        PLATE_TO_NIS.title: PLATE_TO_NIS.name,
+        PLATE_TO_TIMELAPSE.title: PLATE_TO_TIMELAPSE.name,
+    }
+    assert view.recipe_select.value == PLATE_TO_NIS.name
+    view.recipe_select.value = PLATE_TO_TIMELAPSE.name
+
+    # The first press runs the chosen recipe: its first ask names the turn to the map objective
+    # and none to a scan objective (FM-14), and the select gave way to the line that names it.
+    assert _press(view) == ["going", "plate"]
+    assert view.lead.object == ASK_PLATE_ON.format(turns=f"turns to {TEN}")
+    assert not view.recipe_select.visible
+    assert view.recipe_line.object == RECIPE_LINE.format(title=PLATE_TO_TIMELAPSE.title)
+    # The first stamp fixed it: another choice is refused in the page's words, on the server.
+    view.on_choose_recipe(PLATE_TO_NIS.name)
+    assert view.message.object == RECIPE_CHOICE_FOLLOWS.format(
+        title=PLATE_TO_TIMELAPSE.title
+    )
+    assert page.recipe() is PLATE_TO_TIMELAPSE
+
+
+def test_the_tool_walks_plate_to_timelapse_with_its_presses(
+    make_page: Callable[..., PlatePage],
+) -> None:
+    page = make_page()
+    view = ToolView(page)
+    view.tick()
+    view.recipe_select.value = PLATE_TO_TIMELAPSE.name
+    _to_the_lock_at_the_ten(view)
+    _to_b3s_plane(view)
+
+    # The map, then the marks screen: the operator's last question before the time-lapse.
+    assert _press(view) == ["going", "marks"]
+    assert view.state is not None
+    assert (view.state.screen, view.state.ask) == ("marks", MARKS_ASK)
+    assert view.lead.object == ASK_MARKS
+    # Nothing marked, nothing to follow: the press is refused in the screen's words.
+    assert view.button.disabled
+    _mark_a_field(view, "B2")
+    _mark_a_field(view, "B3")
+    assert [m.name for m in page.marks()] == ["B2_1", "B3_1"]
+    assert not view.button.disabled
+    assert view.button.label == LABEL_MARKED
+
+    # The press runs the time-lapse at the marks and ends on the done screen, which says where
+    # it is and links its root companion (D33).
+    assert _press(view) == ["going", "done"]
+    result = TimelapseResult.model_validate(
+        RunDocument.load(page.run_doc).stages["timelapse"].result
+    )
+    assert result.positions == ("B2_1", "B3_1")
+    companion = f"{result.folder}/{COMPANION_NAME}"
+    assert (page.run_doc.parent / companion).is_file()
+    assert not view.button.visible
+    assert view.done_line.object.startswith("Done in ")
+    # The operator's actions: the plate, the focus, B3's plane and the marks.
+    assert view.done_line.object.endswith(" min, 4 operator actions.")
+    assert view.done_notes.object.split("\n")[0] == (
+        f"The time-lapse is in {result.folder}"
+    )
+    assert f'href="/run-files/{companion}"' in view.done_link.object
+    assert page.run_file(companion) == (page.run_doc.parent / companion).resolve()
+    # No NIS list was written, so there is none to offer.
+    assert not view.list_row.visible
+    assert view.new_plate_button.visible
+    assert view.recipe_line.object == RECIPE_LINE.format(title=PLATE_TO_TIMELAPSE.title)
