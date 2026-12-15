@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 import smc.recipes.plate_to_nis as plate_to_nis_module
+import smc.recipes.plate_to_timelapse as plate_to_timelapse_module
 import smc.recipes.shape as shape_module
 from smc.plugins.slots import (
     CameraCalibration,
@@ -1590,10 +1591,11 @@ def test_the_recipe_modules_import_no_ui_and_no_backend() -> None:
         "pydantic",
         "smc.plugins.slots",
         "smc.plugins.slots.plate",
+        "smc.recipes.plate_to_nis",
         "smc.recipes.shape",
         "smc.run",
     }
-    for module in (shape_module, plate_to_nis_module):
+    for module in (shape_module, plate_to_nis_module, plate_to_timelapse_module):
         tree = ast.parse(Path(str(module.__file__)).read_text(encoding="utf-8"))
         found = {
             alias.name

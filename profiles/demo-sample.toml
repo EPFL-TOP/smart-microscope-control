@@ -112,3 +112,7 @@ why = "a scan covers 40 % of each well, so that a few wells take seconds on the 
 [suggest.cells]
 params = ["detector=blobs"]
 why = "the synthetic cells are bright round spots that the trained model does not see; on a real sample blobs are not cells"
+
+[suggest.timelapse]
+params = ["channels=[\"DAPI\", \"FITC\"]", "time_points=3", "interval_s=0", "z_planes=5", "z_step_um=2", "tracker=synthetic"]
+why = "the time-lapse of the demo walk: three time points back to back, a stack of five planes 2 um apart in two channels, followed by the synthetic tracker; a stand with no suggestion takes the plugin defaults (three time points, one plane, the light as it stands, no tracker)"

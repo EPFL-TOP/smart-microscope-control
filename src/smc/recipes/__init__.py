@@ -1,12 +1,15 @@
 """Recipes: a chain of plugin runs from one operator action to the next, as data (ADR-0012, m5 §28).
 
 ``smc.recipes.shape`` is the shape every recipe has; ``smc.recipes.plate_to_nis`` the first
-recipe, ``PLATE_TO_NIS``. Pure: a recipe runs through ``PlatePage.run_recipe``, which turns
-each action into a run, and nothing here imports ``smc.ui``, a backend of ``smc.hardware``
-or Panel.
+recipe, ``PLATE_TO_NIS``, and ``smc.recipes.plate_to_timelapse`` the second,
+``PLATE_TO_TIMELAPSE``. ``RECIPES`` lists them in the order the operator's tool offers them, the
+first being the default (timelapse D34). Pure: a recipe runs through ``PlatePage.run_recipe``,
+which turns each action into a run, and nothing here imports ``smc.ui``, a backend of
+``smc.hardware`` or Panel.
 """
 
 from smc.recipes.plate_to_nis import PLATE_TO_NIS, registration_refs
+from smc.recipes.plate_to_timelapse import PLATE_TO_TIMELAPSE
 from smc.recipes.register_objective import (
     ObjectiveCandidate,
     RegisterChoice,
@@ -39,8 +42,22 @@ from smc.recipes.shape import (
     timeline_summary,
 )
 
+#: Every recipe the tool offers, the default first (timelapse §4.2).
+RECIPES: tuple[Recipe, ...] = (PLATE_TO_NIS, PLATE_TO_TIMELAPSE)
+
+
+def recipe_named(name: str) -> Recipe | None:
+    """The recipe called ``name`` (``Recipe.name``), or ``None``: a timeline of a recipe this smc does not know."""
+    for recipe in RECIPES:
+        if recipe.name == name:
+            return recipe
+    return None
+
+
 __all__ = [
     "PLATE_TO_NIS",
+    "PLATE_TO_TIMELAPSE",
+    "RECIPES",
     "Action",
     "Ask",
     "AskFor",
@@ -67,6 +84,7 @@ __all__ = [
     "next_position",
     "no_pairs",
     "pending_ask",
+    "recipe_named",
     "registration_refs",
     "timeline_summary",
 ]
