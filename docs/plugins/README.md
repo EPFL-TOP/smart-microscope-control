@@ -22,6 +22,8 @@ the stage, from wells you centred and walls you touched, and the move to a well 
 its wall),
 [`goto-point`](goto-point.md) (the move to a stage point and its Z, what the operator's tool
 sends for a mark),
+[`timelapse`](timelapse.md) (positions visited at time points, a Z-stack per channel in
+LiLiTTool's layout with OME companions, each position followed by a tracker),
 [`plate-walls`](plate-walls.md) (the same slot, from images of the walls of two or three
 wells you centred by eye with the joystick: it moves the stage around them, XY only, and
 fits each well's centre and size, then the plate; it needs the camera's calibration),

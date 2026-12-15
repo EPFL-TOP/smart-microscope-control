@@ -29,8 +29,9 @@ from __future__ import annotations
 import logging
 import math
 import threading
+import time
 import weakref
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -254,6 +255,12 @@ def sample_lines(section: SampleSection) -> tuple[str, ...]:
             "[autofocus] offset_per_um, as PFS holds the plate's bottom (a simulation, "
             "not PFS's search)"
         )
+    if any(section.drift_um_per_s):
+        vx, vy = section.drift_um_per_s
+        extra.append(
+            f"  the sample drifts at ({vx:+.2f}, {vy:+.2f}) µm/s since the camera was "
+            "built (timelapse §2.5 D10)"
+        )
     return (*lines, *extra)
 
 
@@ -294,6 +301,16 @@ class StandSampleCamera:
         well_plane_um: Well -> the Z of its cells (m5 §30.13 D66): a frame whose
             centre lies in that well is rendered at the stage's Z minus it, so the
             cells are sharp at that Z. A well with no entry, and the plastic, are at 0.
+        drift_um_per_s: The sample's drift, ``(vx, vy)`` µm per second (timelapse
+            §2.5 D10): at each snap the sample has moved by ``v * clock()``, and the
+            render takes the stage at its position minus that, after the
+            objective's shift, so an object of the plate is imaged at its position
+            plus the drift. ``(0, 0)`` changes no frame.
+
+    Attributes:
+        clock: The drift's clock, seconds; by default the seconds since the camera
+            was built (``time.monotonic``). A test sets its own, so that a drift is
+            measured against a time it controls, not the machine's.
     """
 
     def __init__(
@@ -306,6 +323,7 @@ class StandSampleCamera:
         mirrored: bool = False,
         objective_shift_um: Mapping[str, tuple[float, float]] | None = None,
         well_plane_um: Mapping[str, float] | None = None,
+        drift_um_per_s: tuple[float, float] = (0.0, 0.0),
     ) -> None:
         self._microscope = weakref.ref(microscope)
         self._sample = sample
@@ -321,6 +339,9 @@ class StandSampleCamera:
         }
         self._render_lock = threading.Lock()
         self._warned_about_the_texture = False
+        self._drift_um_per_s = (float(drift_um_per_s[0]), float(drift_um_per_s[1]))
+        started = time.monotonic()
+        self.clock: Callable[[], float] = lambda: time.monotonic() - started
 
     def snap(self) -> npt.NDArray[np.uint16]:
         """One frame of the sample at the stage's current position.
@@ -363,6 +384,14 @@ class StandSampleCamera:
             )
             at_x_um -= shift_x_um
             at_y_um -= shift_y_um
+        vx, vy = self._drift_um_per_s
+        if vx or vy:
+            # After the objective's shift (D10): the sample moved by ``v * t``, so the
+            # stage sees it as if it stood that far back. The clock is not read for a
+            # still sample, so a test's clock changes no frame of one.
+            elapsed_s = self.clock()
+            at_x_um -= vx * elapsed_s
+            at_y_um -= vy * elapsed_s
         z_stage = microscope.get(ZStage)
         z_um = 0.0 if z_stage is None else z_stage.position_um()
         exposure_ms = self._inner.exposure_ms()
@@ -667,6 +696,7 @@ def install_sample(microscope: Microscope, section: SampleSection) -> StandSampl
         mirrored=section.mirrored,
         objective_shift_um=dict(section.objective_shift_um),
         well_plane_um=dict(section.well_plane_um),
+        drift_um_per_s=section.drift_um_per_s,
     )
     microscope.override(Camera, camera)
     if section.lock_follows_offset:

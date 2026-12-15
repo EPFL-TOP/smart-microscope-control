@@ -34,6 +34,7 @@ from smc.plugins.slots import (
     CellsFile,
     CellsResult,
     CheckedWell,
+    CorrectionRecord,
     DensityResult,
     DensityWell,
     FailedField,
@@ -65,7 +66,11 @@ from smc.plugins.slots import (
     ShiftWell,
     SlotValue,
     TargetMeasure,
+    TimelapseCheckpoint,
+    TimelapseResult,
     TimingsResult,
+    TrackStepRecord,
+    Visit,
     WallFrame,
     WallImages,
     WallTouch,
@@ -631,6 +636,59 @@ _OBJECTIVE_SHIFT: dict[str, Any] = {
     "elapsed_s": 42.0,
 }
 
+_TRACK_STEP = {
+    "dx_px": -12.5,
+    "dy_px": 6.25,
+    "dz_planes": 0.5,
+    "state": "tracking",
+    "rois": [{"col0_px": 10.0, "row0_px": 20.0, "col1_px": 200.0, "row1_px": 220.0}],
+    "took_s": 0.04,
+}
+_CORRECTION = {
+    "step_um": [12.0, -6.0, 1.25],
+    "applied_um": [12.0, -6.0, 1.25],
+    "clamped": False,
+}
+_VISIT = {
+    "t": 1,
+    "position": "B4_1",
+    "target_um": [-40488.0, 22494.0, 12.5],
+    "readback_um": [-40488.02, 22494.01, 12.5],
+    "drift_um": [12.0, -6.0, 0.0],
+    "files": [
+        "timelapse/0123456789ab/B4_1/t0001_DAPI.tif",
+        "timelapse/0123456789ab/B4_1/t0001_FITC.tif",
+    ],
+    "started_s": 600.0,
+    "took_s": 3.5,
+    "late_s": 1.5,
+    "step": _TRACK_STEP,
+    "correction": _CORRECTION,
+    "problem": "the tracker failed (RuntimeError: no answer)",
+}
+_TIMELAPSE_CHECKPOINT = {
+    "token": "0123456789ab",
+    "time_points_done": 2,
+    "drift_um": {"B4_1": [12.0, -6.0, 0.0]},
+    "epochs": {"B4_1": 1},
+    "stopped_at": [2, "B4_1"],
+}
+_TIMELAPSE = {
+    "assumed": ["the light source was not switched off"],
+    "folder": "timelapse/0123456789ab",
+    "positions": ["B4_1", "B4_2"],
+    "channels": ["DAPI", "FITC"],
+    "time_points_planned": 3,
+    "time_points_done": 3,
+    "overruns": [[1, 1.5]],
+    "drift_um": {"B4_1": [12.0, -6.0, 0.0], "B4_2": [11.5, -6.5, 0.0]},
+    "tracker": "synthetic",
+    "tracker_identity": "synthetic:phase-correlation:v1",
+    "tracked": {"B4_1": "tracking", "B4_2": "off"},
+    "pixel_size_um": 0.65,
+    "calibration_objective": "Nikon 10X S Fluor",
+}
+
 #: Every model of ``smc.plugins.slots`` with a full and a sparse sample. A module
 #: that lands later adds its rows here (the first test fails until it does).
 SAMPLES: dict[type[BaseModel], Sample] = {
@@ -879,6 +937,39 @@ SAMPLES: dict[type[BaseModel], Sample] = {
             "planes": [_WELL_PLANE_REFERENCE],
             "left_z_um": 1500.0,
             "range_um": 30.0,
+        },
+    ),
+    # A visit with nothing tracked and nothing read back: the move failed (D19).
+    TrackStepRecord: (_TRACK_STEP, {**_TRACK_STEP, "rois": [], "state": "lost"}),
+    CorrectionRecord: (_CORRECTION, {**_CORRECTION, "clamped": True}),
+    Visit: (
+        _VISIT,
+        {
+            **_VISIT,
+            "readback_um": [None, None, None],
+            "files": [],
+            "step": None,
+            "correction": None,
+            "problem": "SafetyRefusedError: outside the soft limits",
+        },
+    ),
+    # The sparse checkpoint is the end of a time point: no STOP to say where.
+    TimelapseCheckpoint: (
+        _TIMELAPSE_CHECKPOINT,
+        {**_TIMELAPSE_CHECKPOINT, "stopped_at": None},
+    ),
+    TimelapseResult: (
+        _TIMELAPSE,
+        {
+            **_TIMELAPSE,
+            "assumed": [],
+            "channels": ["current"],
+            "overruns": [],
+            "tracker": "",
+            "tracker_identity": "",
+            "tracked": {"B4_1": "off", "B4_2": "off"},
+            "pixel_size_um": None,
+            "calibration_objective": None,
         },
     ),
 }
@@ -2330,6 +2421,12 @@ SLOTS_MAP = {
     "Z_MOVED_UNLOCKED",
     "signed_um",
     "why_words",
+    # timelapse §2.9: a visit's line, the checkpoint and the result (#989).
+    "CorrectionRecord",
+    "TimelapseCheckpoint",
+    "TimelapseResult",
+    "TrackStepRecord",
+    "Visit",
 }
 
 
