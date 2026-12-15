@@ -1322,6 +1322,48 @@ def test_the_checkpoint_guard_counts_a_flagged_run_that_will_run_again(
     assert _Stub.ran == ["camera-calibration"]
 
 
+def _skipped(facts: RecipeFacts) -> str | None:
+    return "the document holds it already"
+
+
+def test_the_checkpoint_guard_does_not_count_a_run_the_facts_skip(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # The guard asks what the run asks (FM-297), and the run asks ``skip_when`` first: a
+    # calibration the step skips is not run, so it puts no checkpoint out of date. The
+    # time-lapse's step skips it when the registration made it, and a click that continues the
+    # stopped time-lapse was refused for a calibration it would never run (#861).
+    page = make_page()
+    recipe = Recipe(
+        name="test-skipped",
+        version=1,
+        title="A test step that skips its calibration",
+        steps=(
+            RECIPE.steps[0],
+            Step(
+                "scan",
+                lambda f: "The scan",
+                (
+                    Run("camera-calibration", skip_when=_skipped),
+                    Run("scan"),
+                ),
+                lambda f: f.unusable("scan"),
+            ),
+        ),
+    )
+    _Stub.behaviour["scan"] = "fail"
+    assert _click(page, recipe).startswith("Run the recipe stopped at The scan: ")
+    assert RunDocument.load(run_doc).stages["scan"].status is StageStatus.failed
+    _Stub.behaviour.clear()
+
+    outcome = _click(page, recipe)
+
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    assert _Stub.ran == ["scan", "scan"]
+    assert _Stub.resumed == [False, True]
+    assert "camera-calibration" not in RunDocument.load(run_doc).stages
+
+
 # --- the layers of pairs, the drive and the facts -----------------------------------------
 
 

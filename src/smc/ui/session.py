@@ -147,6 +147,7 @@ from smc.recipes import (
     timeline_summary,
 )
 from smc.recipes.plate_to_nis import fields_pairs, wells_left_out
+from smc.recipes.plate_to_timelapse import PLATE_TO_TIMELAPSE, timelapse_companion
 from smc.recipes.register_objective import NOTHING_KEPT as REGISTER_NOTHING_KEPT
 from smc.recipes.shape import CHOICE_ASK
 from smc.run import (
@@ -183,6 +184,7 @@ from smc.ui.guide import (
     MOSAIC_NO_PLAN,
     NOT_CONNECTED,
     RECIPE_DRY_RUN_END,
+    RECIPE_DRY_RUN_END_TIMELAPSE,
     RUN_ALL_LABEL,
     RUN_THE_RECIPE,
     SCAN_CHECKPOINT_KEPT,
@@ -5301,8 +5303,8 @@ class StandSession:
             return self._recipe_end(
                 recipe,
                 at,
-                f"done: {self._export_file(doc)}{self._left_out(doc)}; start a "
-                "new plate on the operator's tool",
+                f"done: {self._recipe_file(recipe, doc)}{self._left_out(recipe, doc)}; "
+                "start a new plate on the operator's tool",
             )
         dropped = self._recipe_drops_a_checkpoint(recipe, start, doc)
         if dropped is not None:
@@ -5342,7 +5344,7 @@ class StandSession:
             if position is None:
                 return self._recipe_done(recipe, at, timeline)
             if dry_end is not None and position.step > dry_end:
-                return self._recipe_end(recipe, at, self._dry_run_end_line())
+                return self._recipe_end(recipe, at, self._dry_run_end_line(recipe))
             step = recipe.steps[position.step]
             facts = self._recipe_facts()
             if isinstance(facts, str):
@@ -6583,16 +6585,21 @@ class StandSession:
         A ``Run`` flagged ``rerun_unless_closed`` is asked as the run asks it
         (``_keeps_what_it_made``, m5 §28.10 D21): one its step's check refuses runs again, so
         it is left (FM-297: a guard that asked only ``_made_by_step`` would let a click through
-        that then puts a checkpoint out of date). The facts for that check are read once, and
-        only when the start step holds such a ``Run``; a document they cannot be read from is
-        a check that does not pass, so the tool counts as one that will run.
+        that then puts a checkpoint out of date). A ``Run`` of the start step that the facts
+        skip (``skip_when``, D32) runs nothing, and is not left either: the time-lapse's step
+        skips its camera calibration when the registration made it, and the click that continues
+        a stopped time-lapse was refused for the calibration it would not run. The facts for
+        those checks are read once, and only when the start step holds such a ``Run``; a
+        document they cannot be read from is a check that does not pass, so the tool counts as
+        one that will run.
         """
         tools: list[str] = []
         going_on: tuple[str, ...] | None = None
         timeline = doc.recipe
         facts: RecipeFacts | None = None
         if timeline is not None and any(
-            isinstance(action, Run) and action.rerun_unless_closed
+            isinstance(action, Run)
+            and (action.rerun_unless_closed or action.skip_when is not None)
             for action in recipe.steps[start.step].actions[start.action :]
         ):
             read = self._recipe_facts()
@@ -6602,6 +6609,13 @@ class StandSession:
             first = start.action if index == start.step else 0
             for action in step.actions[first:]:
                 if not isinstance(action, Run) or action.into != "run-doc":
+                    continue
+                if (
+                    index == start.step
+                    and action.skip_when is not None
+                    and facts is not None
+                    and action.skip_when(facts) is not None
+                ):
                     continue
                 plugin = (
                     action.in_dry_run
@@ -6675,10 +6689,21 @@ class StandSession:
             return None
         return keys.index(recipe.dry_run_ends_after)
 
-    def _dry_run_end_line(self) -> str:
-        """D14's line, with the profile's scan objective in place of ``the 40x`` (m5 §28.8)."""
+    def _dry_run_end_line(self, recipe: Recipe) -> str:
+        """D14's line, with the profile's scan objective in place of ``the 40x`` (m5 §28.8); the time-lapse recipe has its own: it turns to no scan objective (timelapse D14)."""
+        if recipe.name == PLATE_TO_TIMELAPSE.name:
+            return RECIPE_DRY_RUN_END_TIMELAPSE
         scan = self._profile.recipe.scan_objective or "scan objective's"
         return RECIPE_DRY_RUN_END.format(scan=scan)
+
+    def _recipe_file(self, recipe: Recipe, doc: RunDocument) -> str:
+        """What the recipe ended with, as its last line names it: the time-lapse's folder, or the NIS list (``_export_file``)."""
+        if recipe.name == PLATE_TO_TIMELAPSE.name:
+            companion = timelapse_companion(doc)
+            if companion is None:
+                return "the time-lapse"
+            return f"the time-lapse in {PurePosixPath(companion).parent}"
+        return self._export_file(doc)
 
     def _export_file(self, doc: RunDocument) -> str:
         """The NIS list the recipe ended with, as the card names a file; the step's title when no record names one."""
@@ -6752,22 +6777,24 @@ class StandSession:
         minutes = 0.0 if summary is None else (summary.total_minutes or 0.0)
         actions = 0 if summary is None else summary.operator_actions
         doc = self.document()[0]
-        file = self._export_file(doc)
+        file = self._recipe_file(recipe, doc)
         return self._recipe_end(
             recipe,
             at,
             f"done in {minutes:.1f} min, {actions} operator actions: {file}"
-            f"{self._left_out(doc)}",
+            f"{self._left_out(recipe, doc)}",
         )
 
-    def _left_out(self, doc: RunDocument) -> str:
-        """What the recipe's last line adds for the wells left out of the list, or ``""``.
+    def _left_out(self, recipe: Recipe, doc: RunDocument) -> str:
+        """What the recipe's last line adds for the wells left out of the list, or ``""``; the time-lapse recipe writes no list, so nothing is left out of one.
 
         A version 6 scan's wells (``_left_out_of_the_list``, which says nothing of a map's
         scan), then each well of the map that the route has no stop in, with its cause (m5
         §30.12 D57's ``wells_left_out``). The other lines of the run's end (the shift, the Z)
         are the tool's done screen's, not this line's.
         """
+        if recipe.name == PLATE_TO_TIMELAPSE.name:
+            return ""
         section = self._profile.recipe
         notes = wells_left_out(
             doc,

@@ -35,7 +35,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from importlib.metadata import EntryPoint
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, TypeVar, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -114,11 +114,14 @@ from smc.plugins.slots.plate import (
     turned_well,
 )
 from smc.recipes import (
-    PLATE_TO_NIS,
+    RECIPES,
     Recipe,
+    recipe_named,
 )
+from smc.recipes.plate_to_timelapse import timelapse_companion
 from smc.run import (
     Mark,
+    RecipeTimeline,
     RunDocument,
     StageRecord,
     StageStatus,
@@ -152,6 +155,9 @@ from smc.ui.guide import (
     OFFSETS_TURRET_UNREAD,
     PLAN_CALIBRATION_NONE_MADE,
     PLATE_NOT_CHOSEN,
+    RECIPE_CHOICE_FOLLOWS,
+    RECIPE_CHOICE_UNKNOWN,
+    RECIPE_DEFAULT_UNKNOWN,
     RUN_ALL_LABEL,
     SELECT_WELLS,
     SELECTION_KEPT_ITS_NAMES,
@@ -421,6 +427,35 @@ def _image_side(side: str, extra: tuple[str, ...] = ()) -> ImageSide:
             return known
     raise ValueError(
         f"side must be one of {', '.join((*extra, *IMAGE_SIDES))}, got {side!r}"
+    )
+
+
+#: A field a recipe fills from the run document when it runs the tool, so that a preset may
+#: leave it out: the check of ``save_preset`` gives it a stand-in that is never kept (the
+#: time-lapse's positions are the marks of the plate in hand, timelapse D31). Without it, a
+#: profile that suggests the time-lapse's channels could not save any preset on the bench.
+RECIPE_FILLED: Final[dict[str, dict[str, str]]] = {
+    "timelapse": {"positions": '[{"name": "A1_1", "x_um": 0, "y_um": 0, "z_um": 0}]'}
+}
+
+
+def _first_recipe(default: str | None) -> tuple[Recipe, str]:
+    """The recipe a page offers first, and the problem to say when the profile's ``default`` names none (timelapse D34).
+
+    ``None`` is the first of ``RECIPES``. A name no recipe has (a typo, a profile written for a
+    newer smc) offers the first too, and the second item says so: the hardware layer checks no
+    recipe name, so this is where it is found, and a stand that lists a recipe this smc lacks
+    still has a tool.
+    """
+    if default is None:
+        return RECIPES[0], ""
+    found = recipe_named(default)
+    if found is not None:
+        return found, ""
+    return RECIPES[0], RECIPE_DEFAULT_UNKNOWN.format(
+        name=default,
+        known=", ".join(recipe.name for recipe in RECIPES),
+        first=RECIPES[0].name,
     )
 
 
@@ -1608,9 +1643,12 @@ class PlatePage:
             tuple[str, tuple[float, float], float], tuple[WellGeometry, ...]
         ] = {}
         self._names: dict[str, frozenset[str]] = {}
-        # The recipe the tool runs (timelapse D34a): ``PLATE_TO_NIS`` until #861 adds the
-        # choice; a test sets another here. Read through ``recipe()``, never by name.
-        self._recipe: Recipe = PLATE_TO_NIS
+        # The page's choice of recipe (timelapse D34): the profile's ``[recipe] default``, else
+        # the first of ``RECIPES``, until ``choose_recipe``; a new plate keeps it. A test sets
+        # another here. Read through ``recipe()``, never by name.
+        self._recipe, self._recipe_problem = _first_recipe(
+            session.profile.recipe.default
+        )
         self._read_document(keep_plate=False)
 
     def _read_document(self, *, keep_plate: bool) -> None:
@@ -1914,8 +1952,64 @@ class PlatePage:
         )
 
     def recipe(self) -> Recipe:
-        """The recipe this page's tool runs and reads (timelapse D34a): ``PLATE_TO_NIS`` until a choice exists (#861)."""
-        return self._recipe
+        """The recipe this page's tool runs and reads: the run document's timeline's, else the page's choice (timelapse D34, D34a).
+
+        The document is read here, so a caller that holds a timeline already asks
+        ``recipe_for`` instead. A timeline of a recipe this smc does not know has no recipe
+        (``recipe_for`` says ``None``): the page's choice is returned, and the session refuses
+        to run it on that document in words (``this run document holds the timeline of ...``).
+        """
+        doc, _unreadable = self._session.document()
+        return self.recipe_for(doc.recipe) or self._recipe
+
+    def recipe_for(self, timeline: RecipeTimeline | None) -> Recipe | None:
+        """The recipe a run document with ``timeline`` follows (D34), without reading the document: ``None`` when it is of a recipe this smc does not know.
+
+        No timeline yet: the page's choice (the profile's default, else the first recipe, until
+        ``choose_recipe``). A timeline of the page's recipe, whatever its version, is that
+        recipe: a version the session refuses in its own words. A timeline of another recipe
+        is that recipe, found by name: the first stamp fixed it (a restarted process, another
+        tab, a document written by the bench), and the choice made since does not change it.
+        """
+        if timeline is None or timeline.recipe == self._recipe.name:
+            return self._recipe
+        return recipe_named(timeline.recipe)
+
+    def choose_recipe(self, name: str) -> str:
+        """Make ``name`` the recipe this page's tool runs from now on; ``""`` when chosen, else the reason it was refused (timelapse D34).
+
+        Refused: a name no recipe has; an activity that goes (the recipe included: its first
+        stamp may not be written yet); a run document that cannot be read, since whether it
+        holds a timeline is not known; and a run document that already holds one, which follows
+        its recipe to the end (a new plate starts another). Read again here, on the server, and
+        never from what a tab drew (FM-169). The choice is the page's, shared by every tab, and
+        a new plate keeps it, as it keeps the plate (D10).
+        """
+        found = recipe_named(name)
+        if found is None:
+            return RECIPE_CHOICE_UNKNOWN.format(name=name)
+        try:
+            self._session.refuse_if_busy()
+        except RuntimeError as exc:
+            return str(exc)
+        doc, unreadable = self._session.document()
+        if unreadable is not None:
+            return f"run document: {unreadable}"
+        if doc.recipe is not None:
+            followed = recipe_named(doc.recipe.recipe)
+            title = (
+                f"{doc.recipe.recipe} v{doc.recipe.version}"
+                if followed is None
+                else followed.title
+            )
+            return RECIPE_CHOICE_FOLLOWS.format(title=title)
+        self._recipe = found
+        return ""
+
+    @property
+    def recipe_problem(self) -> str:
+        """The profile's ``[recipe] default`` that names no recipe, said as a problem; ``""`` when it names one or none (D34)."""
+        return self._recipe_problem
 
     def run_recipe(self, recipe: Recipe | None = None) -> None:
         """*Run the recipe* with this page's plate and wells (``StandSession.run_recipe``, m5 §28.3).
@@ -2039,7 +2133,11 @@ class PlatePage:
         press is checked again against the document it finds (``choose_plate_folder``).
         """
         doc, unreadable = self._session.document()
-        return unreadable is not None or folder_is_open(self.recipe(), doc.recipe)
+        if unreadable is not None:
+            return True
+        # A timeline of a recipe this smc does not know has begun: the folder is fixed.
+        recipe = self.recipe_for(doc.recipe)
+        return recipe is not None and folder_is_open(recipe, doc.recipe)
 
     @property
     def last_folder_check(self) -> PlateFolder | None:
@@ -3061,9 +3159,16 @@ class PlatePage:
                         f"{plugin}: {key} is not kept under params: "
                         f"{NOT_IN_PARAMS[plugin][key]}; nothing saved"
                     )
+            kept = {pair.partition("=")[0] for pair in pairs}
+            stood_in = [
+                f"{key}={value}"
+                for key, value in RECIPE_FILLED.get(plugin, {}).items()
+                if key not in kept
+            ]
             try:
                 parse_params(
-                    entry.plugin.Params, [*pairs, *self._pairs_the_page_adds(plugin)]
+                    entry.plugin.Params,
+                    [*pairs, *self._pairs_the_page_adds(plugin), *stood_in],
                 )
             except ParamsError as exc:
                 raise PresetError(
@@ -3460,6 +3565,7 @@ class PlatePage:
                 *self._plugin_problems(),
                 *self._algorithm_problems(),
                 *self._session.suggest_problems,
+                *((self._recipe_problem,) if self._recipe_problem else ()),
             ),
             cards=cards,
             next_step=self._next_step(checklist, blocked, cards, doc),
@@ -3604,12 +3710,20 @@ class PlatePage:
         return named
 
     def _file_entries(self, doc: RunDocument, run_dir: Path) -> list[str]:
-        """The ``files`` entries of every card ``view()`` would draw, built the same way."""
+        """The ``files`` entries of every card ``view()`` would draw, built the same way, and the time-lapse's root companion.
+
+        The companion is a file the ``timelapse`` result does not name (its ``folder`` is
+        one): the done screen links it (D33), so the route may serve it, and only it: the
+        run-relative path the recipe's own reader gives for a record that ended ``done``.
+        """
         entries: list[str] = []
         for tool in self.tools():
             record = doc.stages.get(tool.name)
             if record is not None:
                 entries.extend(_card(record, run_dir=run_dir).files)
+        companion = timelapse_companion(doc)
+        if companion is not None:
+            entries.append(f"file: {run_dir.joinpath(*PurePosixPath(companion).parts)}")
         return entries
 
     def _sides(self, geometries: Sequence[WellGeometry]) -> tuple[SideLabel, ...]:
