@@ -341,13 +341,16 @@ def test_the_profile_keeps_the_unmeasured_safety_keys_unset() -> None:
         assert f"{table}]" in comments, table
 
 
-def test_the_profile_holds_what_session_2_measured_and_nothing_else() -> None:
+def test_the_profile_holds_what_the_sessions_measured_and_nothing_else() -> None:
     profile = Profile.load(TOML)
     assert profile.safety.z_away_from_sample == "decreasing"
     assert profile.recipe.map_objective == "Fluar 5x/0.25 M27"
     assert profile.recipe.scan_objective == "Fluar 10x/0.50 M27"
-    # Only the 5x has a size; the 10x and the 40x are unknown, never guessed.
-    assert profile.camera.pixel_size_um == {"Fluar 5x/0.25 M27": 2.066}
+    # Session 3's calibrations (#1036). The 40x is unknown, never guessed.
+    assert profile.camera.pixel_size_um == {
+        "Fluar 5x/0.25 M27": 2.127,
+        "Fluar 10x/0.50 M27": 1.073,
+    }
     for label in (
         profile.recipe.map_objective,
         profile.recipe.scan_objective,
@@ -356,8 +359,11 @@ def test_the_profile_holds_what_session_2_measured_and_nothing_else() -> None:
         assert label in OBJECTIVE_LABELS
 
 
-def test_the_five_x_pixel_size_is_labelled_estimated() -> None:
+def test_the_pixel_sizes_say_where_they_were_measured() -> None:
+    # Session 2's estimate was 3 % low and was used like a measured size: the
+    # comment names the measurement, and the 40x stays said to be unknown.
     comments = "\n".join(_comments(TOML))
-    assert "ESTIMATED" in comments
-    assert "not measured" in comments
-    assert "#863" in comments
+    assert "ESTIMATED" not in comments
+    assert "MEASURED with smc's camera-calibration" in comments
+    assert "#1036" in comments
+    assert "the 40x is not measured" in comments

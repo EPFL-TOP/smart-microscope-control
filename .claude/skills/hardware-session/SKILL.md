@@ -242,17 +242,42 @@ Produce a one-page checklist for the operator:
       guide reads each result over SSH:
       1. `Get-Process ZISProtocolServerx64`, then `Stop-Process -Id <pid>
          -Force`, with the pid the guide reads.
-      2. `Get-Service MTBService_3.14.10.0` until it reads `Stopped`, and
-         `[System.IO.Directory]::GetFiles('\\.\pipe\') | Select-String
-         MTBServer` until it prints nothing.
+      2. `Get-Service MTBService_3.14.10.0` until it reads `Stopped`, then a
+         loop until the pipe is gone. `Stopped` comes about 15 s before the
+         old process and its pipe end (session 3, #1036):
+         `while ([System.IO.Directory]::GetFiles('\\.\pipe\') -match
+         'MTBServer') { Start-Sleep 2 }`
       3. Only then `Start-Service MTBService_3.14.10.0`, never
          `Restart-Service`. In session 2 the new instance crashed on the old
          pipe (`Pipename … already exists`, exit 1067), and the recovery took
          15 min.
+    - **`exit code 1` after a correct result is a hang** (#980's ERROR). The
+      guide asks for the last line of every command, not only for its
+      result: the next command waits on the stuck server with no message
+      (#1039). Session 3 missed the first one.
+    - **After a hang, nothing is typed or pasted in the stand's console until
+      the recovery is over**: a line that waits there runs as soon as the
+      console comes back. In session 3 a `smc stage move` ran during the
+      recovery, and was refused only because MTB was stopped.
     - The touch screen shows Z. The operator reads it beside `smc z get` at
-      the start and after every turn. In session 2, smc read 6284.31 µm away
-      from it after the first turn (#966, F6, #968). Until #968 is
-      understood, no step stores an absolute Z.
+      the start and after every turn. The two agree until the first turn
+      after a power-on; after it smc's Z is absolute (#968, explained in
+      `docs/hardware/zeiss-observer7.md`). The first turn is made early,
+      with nothing on the stage, and a Z from before it is never used after.
+    - **XY restarts at each power-on** (#1038), and rows go toward +Y
+      (#1037): no XY from another day goes into a checklist, and only the
+      registered row is scanned until #1037 is fixed.
+    - **Focus is found at the 10×, then carried to the 5× by the turn.** By
+      eye at the 5× it was 142 µm off, and 98 fields were taken out of focus
+      (session 3, F13). A snap at the scan's Z is looked at, full size,
+      before the scan starts.
+    - By-eye steps lose the TL light at every smc command, which closes the
+      shutter at its start and end: the checklist says so, and the light is
+      reopened at the stand after each read (or XY is read on the touch
+      screen, once it is shown to agree with `smc stage get`).
+    - A program of the vendor is named by its full path. Session 3's
+      "MTBMonitor in the Start menu" led to *MTB2011 Configuration*, which
+      edits the stand's description (F6).
 
 ## During
 
