@@ -139,7 +139,7 @@ Labels, as smc reads them:
 | Colibri `LED` | `None`, `385nm`, `430nm`, `475nm`, `511nm`, `567nm`, `630nm` (MTB's configuration says 423/469/508) |
 | DefiniteFocus | `OperationMode` Balanced, `PiezoFocusUsage` Off, `Periodic` Off |
 
-Measured, at the 5× unless named (the pixel size and the angle are estimates,
+Measured, at the 5× unless named (the pixel size and the angle were estimates,
 see their lines):
 
 | | |
@@ -147,8 +147,8 @@ see their lines):
 | Z sense | **increasing = toward the sample**; away is `decreasing` |
 | Turn | 21.5–21.7 s, the process's start included; 5×↔10× parfocal step ±14.99 µm |
 | Jog | lands on target (±20 µm, 0.00 µm off) |
-| Pixel size | about **2.066 µm/px**, field about 2479 µm: **estimated**, not a calibration. From one pair of fields, by template matching on crops of one larva cut by hand; smc's `camera_calibration` refused that pair (`peak_ratio` 1.11 < 1.5, #966 F12). The profile (#862) holds it as an estimate: written under `[camera.pixel_size_um]`, labelled **ESTIMATED** in its comment, and the layer uses it like a measured one (mosaics, µm to px) until #863's calibration replaces it |
-| Camera angle | about **1.9°** from the stage's X, **estimated** from the same crops; a +X step moves the image toward −columns. Read again on the grid's own neighbours along both axes (2026-12-11, #865, `docs/design/m1-hardware-layer.md` §8): the camera is **mirrored** and turned about **2.4°**, which is `rotation_deg` −177.6 in `camera-calibration`'s convention; still an estimate, typed in `profiles/replay-zeiss-2026-12-10.toml` and replaced by #863's calibration |
+| Pixel size | **superseded by session 3 (2.127)**. Session 2's estimate, 2.066 µm/px from crops of one larva, was 3 % low: its own grid gives 2.127 when refitted (#1040) |
+| Camera angle | mirrored, about −177.6° in `camera-calibration`'s convention, read on the grid's neighbours (#865, m1 §8); measured by session 3 |
 | TL shutter | opens in 0.15 s |
 | Colibri | `smc light on` refused while no LED is chosen (P1); a snap did not light it (P2; the layer opens it for the exposure since #862, not yet seen at the stand); an open takes 10.22 s (#969) |
 | Grid | 0.62 s a field (an 8×8 grid in 40 s) |
@@ -158,7 +158,7 @@ see their lines):
 Session 2's grid of well B4 is kept as `local/surveys/zeiss-observer7/session2/well1/`
 (64 TIFFs and an `index.json`; private, 176 MB, not in git). `profiles/replay-zeiss-2026-12-10.toml`
 replays it on the demo devices with no microscope (#865): a survey and not a run, with the
-camera above typed in the profile (2.066 µm per pixel, rotation −177.6°, mirrored), and
+camera above typed in the profile (2.066 µm per pixel, 3 % low, #1040; rotation −177.6°, mirrored), and
 `smc doctor -p replay-zeiss-2026-12-10` says so.
 
 Three behaviours to know before driving the stand:
@@ -175,20 +175,77 @@ Three behaviours to know before driving the stand:
   3. `Start-Service MTBService_3.14.10.0`.
 
   `Restart-Service` crashes the new instance on the old pipe (exit 1067).
-- **smc's Z and the touch screen differ by 6284.31 µm after the first turn
-  after power-on** (#968). They agreed before the turn, and every delta
-  agrees to 0.01 µm after it. MTB logs at every start `Cannot create stage
-  load/work handler with this Main firmware version: 2.696`. Until #968 is
-  understood, no absolute Z is stored or used at this stand.
-- **Open (F5):** the doctor read Z 0.01 µm right after power-on, and the
-  next `smc z get`, a minute later with no command in between, read
-  −4.21 µm (the touch screen −0.00421 mm). The next visit asks whether the
-  knob was touched.
+- **smc's Z and the touch screen agree only until the first turn after a
+  power-on** (6284.31 µm apart in session 2). Session 3 found why: see *Z has
+  two frames*, below (#968).
+- The doctor read Z 0.01 µm right after power-on and the next `smc z get`
+  −4.21 µm. It did not happen again in session 3.
+
+### Session 3 (2026-12-15): the first scans of a plate
+
+From the report #1036, on `5dba1d9`. The stand's folder and the guide's notes
+stay in `local/surveys/zeiss-observer7/session3*/`.
+
+**Z has two frames (#968).** `screen = smc's Z - GetMeasurementOrigin`, a member of
+MTB's focus axis (`IMTBAxis`), at every read.
+
+| State | smc's Z | `GetMeasurementOrigin` |
+|---|---|---|
+| after a power-on, no turn yet | counted from where Z stood at power-on, like the touch screen | 0.0 |
+| the process that makes the first turn | the same, until it exits | 0.0 |
+| every later process | **absolute** | the touch screen's zero, in that frame |
+
+- The stand's own turn does it: the nosepiece goes down, turns and comes back
+  up, whether smc or the touch screen asks for it.
+- The absolute Z survives an MTB restart exactly, a power cycle to 0.9 µm, and
+  five days to 4.1 µm.
+- smc does not know yet which frame it reads, so no absolute Z is stored or
+  used until #968 is closed. At a visit, make one turn first, with nothing on
+  the stage; every Z after it is in the absolute frame.
+
+**XY restarts at each power-on (#1038).** It is counted from where the stage
+stands at that moment, and the first read is (5.1, 26.8) µm. This was found by
+comparing the wells of two visits: one row apart to 0.3 mm in that frame,
+8 mm off otherwise. No registration and no position is valid on another day.
+
+**Rows go toward +Y, columns toward +X (#1037).** smc's plate model has rows
+toward −Y. Until #1037 is fixed, register with two wells **of the row to be
+scanned** and scan that row only: every other row gets the wrong well, and no
+message says so. The refusal's advice, `orientation=turned-180`, is wrong here.
+
+Measured:
+
+| | |
+|---|---|
+| Pixel size | **2.127 µm/px at the 5×** (2.1271, residual 0.94 µm), **1.073 at the 10×** (1.0730, residual 0.81 µm), by `camera-calibration` on a grid sticker with `step_um=300`. Fields of 2552 and 1288 µm |
+| Camera | mirrored, −177.48° at the 5×, −177.56° at the 10× |
+| Turn 5×↔10× | ±14.99 µm, with and without a plate |
+| Focus on the sticker in C4, absolute frame | 6252.3 µm at the 5×, 6266.9 µm at the 10× |
+| `scan`, `autofocus=off` | 98 fields in 66.2 s (two wells), 45 in 29.4 s; about 0.43 s a snap; Z unchanged |
+| Wells of a Greiner 662892, walls by eye | 14.9 to 15.4 mm (the definition says 15.66) |
+| DF2 at the 10× | residuals 0.26, 0.25 and 0.38 µm after 2 µm steps; learn 0.17 s, stabilize 0.34 to 0.43 s |
+| DF2 at the 5× | answers `True` and can leave 2 to 4 µm (#970); Z does not move after the call returns |
+| LED open | 10.2 s, all of it in `SetOperationMode`, which answers `False` (#969) |
+| TL lamp | the stand sets it per objective: 4.9 % at the 5×, 14.3 % at the 10×. smc does not read it |
+
+- **Focus at the 10×, then turn back to the 5×.** By eye at the 5× the focus
+  was 142 µm too low, and the first scan was out of focus. The 10×'s focus
+  carried by the turn gave a sharp one.
+- **MTB hung twice in 70 connections** (#967). The bounded logout works: an
+  ERROR after 20 s, exit code 1. **The next command then waits with no message**
+  (#1039), so the ERROR is what to look for. `Get-Service` reads `Stopped`
+  about 15 s before the old pipe is gone: wait for the pipe.
+- The TL shutter closes at the start and the end of every smc process, so
+  by-eye work loses its light at each command.
+- Windows updated itself on 2026-12-14: build 26300.10253, .NET 8.0.34, 9.0.23
+  and 10.0.16. smc was not affected.
+- *MTB2011 Configuration*, in the Start menu, edits the stand's description:
+  it is not MTBMonitor. Close it without saving.
 
 ### A lit frame, the channels and the profile (#862, m4 §13)
 
-What smc does with session 2's measurements. **None of it was run at the
-stand**: the offline tests stand in for it (list at the end).
+What smc does with session 2's measurements. Session 3 ran the channels at the
+stand (list at the end).
 
 - **P2 and the gate.** A snap under the Colibri was dark because MMCore's
   auto-shutter lives in the C++ `snapImage` and reaches C++ devices only; the
@@ -227,24 +284,22 @@ stand**: the offline tests stand in for it (list at the end).
   TIFF's metadata.
 - **What the profile holds**: `[safety] z_away_from_sample = "decreasing"`,
   `[recipe] map_objective` the 5× and `scan_objective` the 10× (the labels
-  above), and the 5×'s pixel size **2.066 µm, ESTIMATED** from one pair of
-  fields (#863 replaces it with a calibration).
-- **What stays unset, and why**: the Z soft limits (**#968**: smc's Z can read
-  6.3 mm off the display after the next power-on), the XY soft limits (the
-  travel was not measured), `max_engage_excursion_um` (**#970**), the turret's
-  Z keys (the clearance under the 10× and the 40× with a plate on), the 10× and
-  40× pixel sizes (unknown, never guessed: the nominal would have been 6 % off
-  at the 5×), and `[holder]`, `[condenser]`, `[focus_plane]` and `[kept]`.
+  above), and the pixel sizes session 3 measured at the 5× and the 10×.
+- **What stays unset, and why**: the Z soft limits (**#968**: two frames), the
+  XY soft limits (the travel was not measured, and XY restarts at each
+  power-on, **#1038**), `max_engage_excursion_um` (**#970**), the turret's Z
+  keys (the clearance under the 10× and the 40× with a plate on), the 40×'s
+  pixel size (unknown, never guessed), `[holder]` (**#1038**), and
+  `[condenser]`, `[focus_plane]` and `[kept]`.
+
+**Seen at the stand in session 3** (#1036):
+- `smc snap --channel BF`: mean 28 555 at 20 ms with nothing on the stage (a
+  closed shutter gives 102.6).
+- `smc snap --channel GFP`, on a white card: mean 301.9, against 269.4 with the
+  LED off; `light off` after it. The command takes 27.5 s.
+- `smc doctor -p zeiss-observer7` passes with the `.cfg` and its `Channel` group.
 
 **Not verified, for the next visit** (the owner at the stand):
-- `smc snap --channel BF` gives a lit frame (a mean far above the
-  shutter-closed 102.6 at 20 ms; about 17 600 on the plate at TL 4.9 % in
-  session 2) and leaves the TL shutter closed.
-- `smc snap --channel GFP` lights the LED for the exposure only (the Colibri
-  reads off after; a mean at least 5 counts above the same frame with the LED
-  off: session 2 saw +10.1 with a white card), at #969's 10 s.
-- `smc doctor -p zeiss-observer7` still exits 0 with the new `.cfg`, and its
-  `Channel` group loads on the stand's pymmcore-plus.
 - *Light off* and STOP close the TL shutter too (#1013, m4 §14): Live on `BF`
   from the bench, then *Light off*, the TL shutter read closed and the lamp off
   on the plate, the outcome saying `closed too: the shutter of channel BF`; the

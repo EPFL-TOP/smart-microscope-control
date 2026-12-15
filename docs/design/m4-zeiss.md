@@ -1456,19 +1456,19 @@ under an LED from the command line, since every command is its own process
 and a channel does not outlive it. A name can be checked only against the
 stand's own channels, so it is checked once the stand is open.
 
-### 13.6 The profile after session 2
+### 13.6 The profile after sessions 2 and 3
 
 | Key of `profiles/zeiss-observer7.toml` | Value | Where it comes from |
 |---|---|---|
 | `[safety] z_away_from_sample` | `"decreasing"` | the owner, by eye, session 2 step 2c: Z increasing moved the objective up, toward the plate |
-| `[camera.pixel_size_um]` `"Fluar 5x/0.25 M27"` | `2.066` | **estimated, not measured** (session 2, step 4a): template matching on crops of one larva in one pair of fields 500 µm apart; smc's `camera_calibration` refused that pair (`peak_ratio` 1.11). The comment says so, and a kept calibration (#863) replaces it |
-| `[camera.pixel_size_um]` for the 10× and the 40× | not entered | not measured: unknown, never guessed (the nominal 11/5 would have been 6 % off the 5×) |
+| `[camera.pixel_size_um]` `"Fluar 5x/0.25 M27"`, `"Fluar 10x/0.50 M27"` | `2.127`, `1.073` | **measured** by `camera-calibration` on a grid sticker (session 3, #1036), and for the 5× again from the overlaps of two scans. Session 2's estimate, 2.066, was 3 % low |
+| `[camera.pixel_size_um]` for the 40× | not entered | not measured: unknown, never guessed |
 | `[recipe] map_objective` | `"Fluar 5x/0.25 M27"` | the lowest magnification, where embryos are found (#848) |
 | `[recipe] scan_objective` | `"Fluar 10x/0.50 M27"` | the time-lapse's objective: the one a clicked embryo is centred under (#848); labels as `smc objective list` read them |
-| `[holder]` | not set | nothing measured: the plate's centre and the sides of the stand were not recorded (the walls, step 4b, were dropped) |
-| `[safety] z_soft_limits_um` | not set | **#968**: smc's Z read 6284.31 µm above the display after the first turn and kept it; a limit written in either frame can be 6.3 mm wrong after the next power-on |
-| `[safety] xy_soft_limits_um` | not set | the stage's travel was not measured (MTB's axis range, ±350 000 µm, is not a limit) |
-| `[safety] max_engage_excursion_um` | not set | three stabilizes moved Z 0.0, 3.0 and 2.4 µm for 2 µm steps (#970): too few, and not understood |
+| `[holder]` | not set | **#1038**: XY restarts at each power-on from where the stage stands, so no fixed position can be written |
+| `[safety] z_soft_limits_um` | not set | **#968**: smc's Z is counted from its power-on position until the first turn, and is absolute after it (session 3). A limit written in the absolute frame is about 6 mm wrong before that turn |
+| `[safety] xy_soft_limits_um` | not set | the stage's travel was not measured (MTB's axis range, ±350 000 µm, is not a limit), and XY restarts at each power-on (#1038) |
+| `[safety] max_engage_excursion_um` | not set | #970: at the 10× DF2 came back within 0.4 µm from 2 µm away, at the 5× it left 2 to 4 µm; how far one stabilize can move Z is not measured |
 | `[safety] turret_turn_z_um`, `turn_z_step_um` | not set | one turn each way read ±14.99 µm, and nothing was learnt about the clearance under the 10× or the 40× with a plate on |
 | `[condenser]`, `[focus_plane]`, `[kept]` | not set | not measured |
 
@@ -1497,15 +1497,11 @@ smc never read cannot be written.
   opens the Colibri before the exposure and closes it after (the order read in
   `FakeMTB.calls` against a spy on `snapImage`), and a `BF` then a `GFP`
   preset of the test's own change the slot and the LED.
-- **Not verified, for the next visit** (the owner at the stand; the develop
-  session never runs it): `smc snap --channel BF` gives a lit frame (a mean far
-  above the shutter-closed frame's 102.6 at 20 ms, about 17 600 on the plate at
-  TL 4.9 % in session 2) and leaves the TL shutter closed after it;
-  `smc snap --channel GFP` lights the LED for the exposure only (the Colibri
-  reads off after, and a frame under it has a mean at least 5 counts above the
-  same frame taken with the LED off: session 2 saw +10.1 with the cube in and a
-  white card), at the price of #969's 10 s; and `smc doctor -p zeiss-observer7`
-  still exits 0 with the new `.cfg`.
+- **Seen at the stand in session 3** (#1036): `smc snap --channel BF` gives a lit
+  frame (mean 28 555 at 20 ms, against 102.6 with the shutter closed);
+  `smc snap --channel GFP` lights the LED for the exposure only (mean 301.9
+  against 269.4 with the LED off, and `light off` after it), at the price of
+  #969's 10 s; `smc doctor -p zeiss-observer7` passes with the `.cfg`.
 
 ## 14. *Light off* and the page's STOP close every shutter the gate may open (#1013)
 
