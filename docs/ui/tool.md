@@ -205,6 +205,9 @@ line of your last click, and the two maps, where **every well's marks** are blue
   (`B4_1 marked at (12035, -8410) µm, Z 2150.3 µm`). A mark keeps **the Z the map's scan read with
   the frame it lies in**: a click where no frame of the scan is (the dark grey) marks nothing
   (`No frame of the scan here: mark on an imaged part of the well`).
+- **At most 48 marks** (what the time-lapse takes): the 49th click says `48 marks are the most a
+  time-lapse takes: click a mark to remove it before marking another object` and marks nothing.
+  The marks cannot be changed once *Marked: go on* is pressed, so the limit is said here.
 - **Click a mark** (within its circle, 12 screen pixels whatever the zoom) to remove it. Its
   number is never given again on this plate: `B4_1` removed, the next mark of B4 is `B4_3`, so a
   name the time-lapse wrote a folder for designates one place.
@@ -436,7 +439,9 @@ from the map), `Written to <folder>`, and **two links** of the plate's files: th
 time-lapse (`timelapse/<token>/`, one folder per position, `t####_<channel>.tif` files) and, as a
 link served from `/run-files/`, the **root companion** `ome-tiff.companion.ome` of that folder
 (*Time-lapse companion (for Fiji)*): opening it in Fiji with Bio-Formats shows every position
-as one series. A time-lapse that was stopped continues from its checkpoint when you press *Try
+as one series, **from the plate's folder** (`Written to <folder>`, then `timelapse/<token>/`): the
+browser saves the link as a download, and a copy in the Downloads folder cannot find the images,
+which the companion names relative to its own folder. A time-lapse that was stopped continues from its checkpoint when you press *Try
 again* (the first time points are never taken again: a camera calibration the plate already holds
 is skipped and does not put that checkpoint out of date); a time-lapse written before this recipe
 is run again by its step, never claimed as done. A smc older than this version refuses a profile with

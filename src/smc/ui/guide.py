@@ -2945,10 +2945,12 @@ RECIPE_DEFAULT_UNKNOWN = (
     "({known}): {first} is offered first"
 )
 #: A run document whose timeline is of a recipe this smc does not know (a newer smc wrote it,
-#: or a recipe was removed): the tool ends on it with no button. ``{name}`` ``{version}``.
+#: or a recipe was removed): the tool ends on it with no button, and its screen has no
+#: *Start a new plate* either (that is the done screen's), so the words name what can be done
+#: from outside the tool. ``{name}`` ``{version}``.
 RECIPE_TIMELINE_UNKNOWN = (
     "This plate's run document follows {name} v{version}, which this smc does not know: "
-    "start a new plate, or use the smc that wrote it"
+    "use the smc that wrote it, or ask an expert for a new run document"
 )
 #: What a chain that ended ``done`` adds to its line: the first assumption any of its tools
 #: made (m5 §17.12.11 D32, FM-165). The strip says the same line, cut at the same length, with

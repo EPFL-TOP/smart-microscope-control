@@ -32,7 +32,9 @@ from smc.ui.tool import LABEL_END_LIVE
 __all__ = [
     "GOTO_MARK_DURING_LIVE",
     "MARK_RADIUS_PX",
+    "MAX_MARKS",
     "NO_FRAME_HERE",
+    "TOO_MANY_MARKS",
     "field_z_um",
     "mark_near",
     "new_mark",
@@ -45,6 +47,18 @@ MARK_RADIUS_PX: Final = SPOT_RADIUS_PX
 
 #: What the line says of a click that marks nothing (D24).
 NO_FRAME_HERE: Final = "No frame of the scan here: mark on an imaged part of the well"
+
+#: The most marks a plate holds: the time-lapse's cap on positions
+#: (``TimelapseParams.positions``, which a test pins this to). It is the marks screen's to say:
+#: the marks cannot be edited once the step is answered, so a 49th mark would end the recipe on
+#: a refusal in the plugin's words that no screen can undo (FM-236's shape).
+MAX_MARKS: Final = 48
+
+#: What the line says of a click that would be the next mark past ``MAX_MARKS``.
+TOO_MANY_MARKS: Final = (
+    "{n} marks are the most a time-lapse takes: click a mark to remove it before "
+    "marking another object"
+)
 
 #: A click on a mark with Drive on while Live goes: the stand is the operator's until they end
 #: it (m5 §5.2), so the drive is refused with what to press, as a click on the map's well is

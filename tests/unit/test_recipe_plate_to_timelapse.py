@@ -111,7 +111,7 @@ def _record(
         dry_run=False,
         smc_version="0",
         params={},
-        result=result if status is StageStatus.done else None,
+        result=result,
     )
 
 
@@ -330,6 +330,23 @@ def _calibration_run() -> Run:
     return run
 
 
+def test_the_calibration_is_refused_while_the_turret_reads_another_objective() -> None:
+    # FM-300: a calibration taken at the objective in place is *made by the step*, so the click
+    # after the turret was turned back would take the wrong one as done. The refusal is the
+    # plugin's, and in the same words.
+    run = _calibration_run()
+
+    refused = run.pairs(_facts(objective=FORTY_X))
+    unread = run.pairs(_facts(objective=None))
+    in_place = run.pairs(_facts(objective=TEN_X))
+    dry = run.pairs(_facts(objective=FORTY_X, dry_run=True))
+
+    assert refused == NOT_AT_THE_MAP.format(now=FORTY_X, map=TEN_X)
+    assert unread == NOT_AT_THE_MAP.format(now="no objective", map=TEN_X)
+    assert in_place == ("from_kept=true",)
+    assert dry == ("from_kept=true",)
+
+
 def test_the_calibration_is_skipped_when_the_run_document_holds_the_maps() -> None:
     run = _calibration_run()
     assert run.pairs(_facts()) == ("from_kept=true",)
@@ -350,7 +367,11 @@ def test_the_calibration_is_skipped_when_the_run_document_holds_the_maps() -> No
         _document(
             _record("camera-calibration", _calibration(TEN_X), profile="another-stand")
         ),
-        _document(_record("camera-calibration", None, status=StageStatus.failed)),
+        _document(
+            _record(
+                "camera-calibration", _calibration(TEN_X), status=StageStatus.failed
+            )
+        ),
         _document(_record("camera-calibration", {"objective": TEN_X})),
     ],
     ids=[
@@ -477,8 +498,10 @@ def test_the_done_screens_notes_say_where_the_timelapse_is_then_what_it_assumed(
     "document",
     [
         _document(),
-        _document(_record("timelapse", None, status=StageStatus.failed)),
-        _document(_record("timelapse", None, status=StageStatus.stopped)),
+        # A record that did not end done may still carry a result that validates: the done
+        # screen links and says nothing of it (FM-326).
+        _document(_record("timelapse", _lapse(), status=StageStatus.failed)),
+        _document(_record("timelapse", _lapse(), status=StageStatus.stopped)),
         _document(_record("timelapse", {"folder": "timelapse/x"})),
         _document(_record("timelapse", _lapse(folder="../outside"))),
         _document(_record("timelapse", _lapse(folder="/etc/timelapse"))),

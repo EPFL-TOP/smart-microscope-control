@@ -210,7 +210,7 @@ from smc.ui.guide import (
     turret_position,
     usual_orientation,
 )
-from smc.ui.marks import NO_FRAME_HERE, new_mark
+from smc.ui.marks import MAX_MARKS, NO_FRAME_HERE, TOO_MANY_MARKS, new_mark
 from smc.ui.plate_folder import FrameBasis
 from smc.ui.well_choice import (
     BAND_NOT_VALID,
@@ -6085,11 +6085,14 @@ class StandSession:
 
         The mark lies on the field of the well's mosaic under the point and takes the Z the map's
         scan read with that field's frame: off every field, or on a frame with no Z, nothing is
-        marked (``NO_FRAME_HERE``). Refused while an activity other than ``live`` goes, whose
+        marked (``NO_FRAME_HERE``), and nor is a point once ``MAX_MARKS`` are placed
+        (``TOO_MANY_MARKS``). Refused while an activity other than ``live`` goes, whose
         plugin writes the document then (``_write_marks``).
         """
 
         def change(doc: RunDocument) -> tuple[tuple[Mark, ...], str] | str:
+            if len(doc.marks) >= MAX_MARKS:
+                return TOO_MANY_MARKS.format(n=MAX_MARKS)
             field = self._field_under(doc, well, x_um, y_um)
             mark = new_mark(
                 well,

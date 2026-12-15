@@ -170,8 +170,29 @@ def _marked(facts: RecipeFacts) -> str | None:
     return None if facts.document.marks else NO_MARK
 
 
-def _from_kept(facts: RecipeFacts) -> tuple[str, ...]:
-    return ("from_kept=true",)
+def _not_at_the_map(facts: RecipeFacts) -> str | None:
+    """The refusal of a turret that reads another objective than the map's, ``None`` when it is there or nothing is to be moved (D4).
+
+    Nothing in this recipe turns after the map: a turret that reads another objective was turned
+    by somebody. Both tools of the step judge it: the plugin, whose positions are the map
+    objective's frames', and the calibration before it, which measures or checks the objective
+    that is in place. A calibration taken at the wrong objective would be *made by the step*,
+    so that the next click, with the turret turned back, would take it as done (FM-300) and run
+    the time-lapse untracked.
+    """
+    if (
+        facts.dry_run
+        or facts.map_objective is None
+        or facts.objective == facts.map_objective
+    ):
+        return None
+    return NOT_AT_THE_MAP.format(
+        now=facts.objective or "no objective", map=facts.map_objective
+    )
+
+
+def _from_kept(facts: RecipeFacts) -> tuple[str, ...] | str:
+    return _not_at_the_map(facts) or ("from_kept=true",)
 
 
 def _result_of(document: RunDocument, slot: str) -> dict[str, object] | None:
@@ -216,14 +237,9 @@ def _timelapse_pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
     """
     if not facts.document.marks:
         return NO_MARK
-    if (
-        not facts.dry_run
-        and facts.map_objective is not None
-        and facts.objective != facts.map_objective
-    ):
-        return NOT_AT_THE_MAP.format(
-            now=facts.objective or "no objective", map=facts.map_objective
-        )
+    refused = _not_at_the_map(facts)
+    if refused is not None:
+        return refused
     stops = [
         {"name": mark.name, "x_um": mark.x_um, "y_um": mark.y_um, "z_um": mark.z_um}
         for mark in facts.document.marks

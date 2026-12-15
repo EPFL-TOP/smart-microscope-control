@@ -29,6 +29,7 @@ import pytest
 import tifffile
 
 from smc.hardware import Microscope
+from smc.hardware.capabilities import ObjectiveTurret
 from smc.hardware.profile import Profile
 from smc.plugins.slots import ScanResult, TimelapseResult
 from smc.plugins.timelapse.companion import COMPANION_NAME
@@ -38,16 +39,24 @@ from smc.recipes.plate_to_nis import (
     ASK_PLATE_ON,
     CONFIRM_PLANE,
 )
-from smc.recipes.plate_to_timelapse import ASK_MARKS, SKIP_CALIBRATION
+from smc.recipes.plate_to_timelapse import (
+    ASK_MARKS,
+    NOT_AT_THE_MAP,
+    SKIP_CALIBRATION,
+)
 from smc.run import Mark, RecipeEvent, RunDocument, StageStatus
 from smc.ui.controller import PlatePage
 from smc.ui.guide import RECIPE_DRY_RUN_END_TIMELAPSE
+from smc.ui.marks import MAX_MARKS, TOO_MANY_MARKS
 from test_recipe_demo import (
     DEMO_SAMPLE,
+    FORTY,
+    LOWER,
     TEN,
     WAIT_S,
     _keep_calibrations,
     _lock_by_hand,
+    _lower_profile,
     _open,
 )
 
@@ -409,3 +418,174 @@ def test_a_timelapse_from_before_the_step_is_run_again_by_it(
     result = _lapse(page)
     assert result.positions == tuple(m.name for m in marks)
     assert result.time_points_done == 3
+
+
+def test_a_49th_mark_is_refused_in_words_and_a_removed_mark_makes_room(
+    make_page: Callable[..., PlatePage],
+) -> None:
+    # The time-lapse takes 48 positions at most (`TimelapseParams.positions`): the marks cannot
+    # be edited once the question is answered, so the screen that places them refuses the 49th
+    # while it can still be undone, in its words and not the plugin's.
+    page = make_page()
+    _to_the_marks(page)
+    doc = RunDocument.load(page.run_doc)
+    for well in ("B2", "B3"):
+        record = next(r for r in doc.mosaics if r.well == well)
+        for field in record.fields[: MAX_MARKS // 2]:
+            line = page.session.place_mark(well, field.x_um, field.y_um)
+            assert " marked at " in line, line
+    assert len(page.marks()) == MAX_MARKS
+    record = next(r for r in doc.mosaics if r.well == "B2")
+    over = record.fields[-1]
+
+    refused = page.session.place_mark("B2", over.x_um, over.y_um)
+
+    assert refused == TOO_MANY_MARKS.format(n=MAX_MARKS)
+    assert len(page.marks()) == MAX_MARKS
+    assert page.session.remove_mark("B2_1") == "B2_1 removed"
+    placed = page.session.place_mark("B2", over.x_um, over.y_um)
+    assert " marked at " in placed, placed
+    assert len(page.marks()) == MAX_MARKS
+
+
+@pytest.fixture
+def make_lower_page(
+    mm_available: bool, tmp_path: Path
+) -> Iterator[Callable[[], tuple[PlatePage, list[Microscope]]]]:
+    """A page on the stand whose registration objective is another than the map's (the Ti2-E's shape), over a new run document that follows the time-lapse recipe; the calibrations kept at the three objectives first."""
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    profile = _lower_profile(tmp_path)
+    _keep_calibrations(
+        tmp_path / "scratch.json", profile=profile, labels=(FORTY, LOWER, TEN)
+    )
+    pages: list[PlatePage] = []
+    opened: list[Microscope] = []
+
+    def make() -> tuple[PlatePage, list[Microscope]]:
+        run_doc = tmp_path / "run" / "run.json"
+        run_doc.parent.mkdir()
+
+        def opener() -> Microscope:
+            stand = _open(profile=profile)
+            opened.append(stand)
+            return stand
+
+        page = PlatePage.closed(Profile.load(profile), run_doc, opener=opener)
+        assert page.choose_recipe(PLATE_TO_TIMELAPSE.name) == ""
+        pages.append(page)
+        return page, opened
+
+    try:
+        yield make
+    finally:
+        for page in pages:
+            page.close()
+        for stand in opened:
+            stand.close()
+
+
+LOWER_ASKS = {
+    **ASKS,
+    "plate-on": ASK_PLATE_ON.format(
+        turns=f"turns to {TEN}, to {LOWER} to register the plate and back to {TEN}"
+    ),
+}
+
+
+def _to_the_marks_registered_lower(page: PlatePage) -> None:
+    assert _click(page) == f"Run the recipe: {LOWER_ASKS['plate-on']}"
+    page.choose_plate("96-well")
+    page.select_text("B2,B3")
+    assert _click(page) == f"Run the recipe: {LOWER_ASKS['focus-map']}"
+    _lock_by_hand(page)
+    assert _click(page) == f"Run the recipe: {LOWER_ASKS['well-plane']}"
+    assert _click(page) == f"Run the recipe: {LOWER_ASKS['marks']}"
+
+
+def test_a_stand_that_registers_at_a_lower_objective_has_the_step_calibrate_the_map_objective(
+    make_lower_page: Callable[[], tuple[PlatePage, list[Microscope]]],
+) -> None:
+    # The registration measured the lower objective's calibration, not the map's: the run
+    # document holds none of the map objective, `skip_when` skips nothing, and the step takes
+    # the stand's kept one by itself (D32). Every other walk registers at the map objective, so
+    # this is the one that runs that branch.
+    page, _opened = make_lower_page()
+    _to_the_marks_registered_lower(page)
+    marks = _mark_two_objects_in_each_well(page)
+
+    outcome = _click(page)
+
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    doc = RunDocument.load(page.run_doc)
+    assert doc.stages["camera-calibration"].result is not None
+    assert doc.stages["camera-calibration"].result["objective"] == TEN
+    result = _lapse(page)
+    assert result.positions == tuple(m.name for m in marks)
+    assert result.calibration_objective == TEN
+    assert "nothing was tracked" not in " ".join(result.assumed), result.assumed
+
+
+def test_a_turret_turned_before_the_timelapse_is_refused_before_any_calibration_is_taken_at_it(
+    make_lower_page: Callable[[], tuple[PlatePage, list[Microscope]]],
+) -> None:
+    # FM-300: the calibration the step takes belongs to the objective in place. Taken at the 40x
+    # it would be *made by the step*, and the click after the turret was turned back would take
+    # it as done and run the time-lapse with a tracker that has no matrix for the map objective.
+    page, opened = make_lower_page()
+    _to_the_marks_registered_lower(page)
+    _mark_two_objects_in_each_well(page)
+    stand = opened[-1]
+    stand.require(ObjectiveTurret).select(FORTY, confirm=True)
+
+    first = _click(page)
+
+    assert NOT_AT_THE_MAP.format(now=FORTY, map=TEN) in first, first
+    calibration = RunDocument.load(page.run_doc).stages["camera-calibration"]
+    assert calibration.result is not None
+    assert calibration.result["objective"] == LOWER
+    stand.require(ObjectiveTurret).select(TEN, confirm=True)
+
+    second = _click(page)
+
+    assert second.startswith("Run the recipe: done in "), second
+    doc = RunDocument.load(page.run_doc)
+    assert doc.stages["camera-calibration"].result is not None
+    assert doc.stages["camera-calibration"].result["objective"] == TEN
+    result = _lapse(page)
+    assert result.calibration_objective == TEN
+    assert "nothing was tracked" not in " ".join(result.assumed), result.assumed
+
+
+def test_a_timelapse_the_step_made_is_taken_not_run_again_when_the_step_never_ended(
+    make_page: Callable[..., PlatePage],
+) -> None:
+    # The process died between the plugin's `done` and the stamps that say so (FM-236, D36): the
+    # next click is on a step whose last action has no end, and whose record it made itself.
+    page = make_page()
+    _to_the_marks(page)
+    _mark_two_objects_in_each_well(page)
+    assert _click(page).startswith("Run the recipe: done in ")
+    before = RunDocument.load(page.run_doc).stages["timelapse"]
+    data = json.loads(page.run_doc.read_text(encoding="utf-8"))
+    events = data["recipe"]["events"]
+    data["recipe"]["events"] = [
+        e
+        for e in events
+        if not (
+            e["step"] == "timelapse"
+            and e["kind"] == "ended"
+            and e["action"] in (None, "timelapse")
+        )
+    ]
+    assert len(data["recipe"]["events"]) == len(events) - 2
+    page.run_doc.write_text(json.dumps(data), encoding="utf-8")
+
+    outcome = _click(page)
+
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    after = RunDocument.load(page.run_doc).stages["timelapse"]
+    assert after.attempt == before.attempt
+    assert sorted(p.name for p in (page.run_doc.parent / "timelapse").iterdir()) == [
+        Path(_lapse(page).folder).name
+    ]

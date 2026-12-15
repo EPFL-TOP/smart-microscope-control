@@ -6266,6 +6266,30 @@ def test_the_done_screen_of_the_timelapse_says_where_it_is_what_it_assumed_and_l
     assert view.recipe_line.object == RECIPE_LINE.format(title=PLATE_TO_TIMELAPSE.title)
 
 
+def test_a_new_plate_with_no_stamp_yet_offers_the_select_again_and_clears_the_last_plates_line(
+    page: PlatePage,
+) -> None:
+    # FM-322: the line says the recipe a document follows, per document. A new plate on a halted
+    # stand posts no question (D10), so its document has no timeline: the line of the last plate
+    # must not stay beside a select that is open again.
+    connect(page)
+    finish_lapse(page)
+    a_lapse_record(page)
+    view = shown(page)
+    assert view.recipe_line.object == RECIPE_LINE.format(title=PLATE_TO_TIMELAPSE.title)
+    assert not view.recipe_select.visible
+    page.stop()
+    view.tick()
+
+    press_new_plate(view)
+    view.tick()
+
+    assert view.state is not None
+    assert view.state.screen == "plate"
+    assert view.recipe_select.visible
+    assert view.recipe_line.object == ""
+
+
 def test_a_companion_the_plugin_could_not_write_is_no_link(page: PlatePage) -> None:
     connect(page)
     finish_lapse(page)
