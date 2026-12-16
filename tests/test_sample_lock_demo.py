@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -94,6 +95,29 @@ def test_the_lock_holds_z_at_the_plane_its_offset_names(stand: Microscope) -> No
 
     af.set_offset_native(150.0)
     assert z.position_um() == pytest.approx(150.0 / FACTOR)
+
+
+def test_the_sample_autofocus_passes_first_lock_to_the_stands(
+    stand: Microscope, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # m2 §12.15 D27: the stand's own autofocus knows which offsets were seen
+    # locked, so the wrapper decides nothing and passes the keyword as it is.
+    lock = stand.require(Autofocus)
+    assert isinstance(lock, SampleLock)
+    inner = cast("Any", lock)._inner
+    real = inner.engage
+    asked: list[bool] = []
+
+    def engage(timeout_s: float | None = None, *, first_lock: bool = True) -> bool:
+        asked.append(first_lock)
+        return bool(real(timeout_s, first_lock=first_lock))
+
+    monkeypatch.setattr(inner, "engage", engage)
+
+    assert lock.engage(first_lock=False)
+    assert stand.require(ZStage).position_um() == pytest.approx(0.0)  # followed
+    assert lock.engage()
+    assert asked == [False, True]
 
 
 def test_a_locked_focus_by_um_is_followed_and_returns_the_z_read_after_it(

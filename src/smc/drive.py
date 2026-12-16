@@ -736,12 +736,17 @@ def read_in_range(microscope: Microscope) -> str:
 
 
 def engage_autofocus(
-    microscope: Microscope, timeout_s: float | None = None
+    microscope: Microscope,
+    timeout_s: float | None = None,
+    *,
+    first_lock: bool = True,
 ) -> DriveResult:
     """Engage the autofocus and wait for the lock; ``reached`` only when it locked.
 
     ``timeout_s`` is how long to wait for this engage; ``None``: the profile's
-    lock timeout. The capability checks it before anything is sent. A lock logs,
+    lock timeout. ``first_lock`` goes to ``Autofocus.engage`` as it is:
+    ``False`` only repeats a lock the operator made (m2 §12.15 D27), which the
+    recipe's map step means. The capability checks it before anything is sent. A lock logs,
     at INFO, how long the whole call took (settling included), so a probe can tell
     "the wait was too short" from "no lock"; the outcome text does not carry it,
     and a dry run, where ``True`` is the commanded outcome and not a lock, logs
@@ -759,14 +764,15 @@ def engage_autofocus(
         ValueError: ``timeout_s`` is out of the capability's bounds (finite, in
             (0, 600] s, above ``settle_s``); nothing was sent.
         SafetyRefusedError: The stand engages only at an offset seen locked with
-            this objective, and none was.
+            this objective, and none was; or, with ``first_lock=False``, the
+            offset is at its floor.
         MicroscopeHaltedError: The stand is halted.
     """
     autofocus = microscope.require(Autofocus)
     if not autofocus.can_engage():
         raise AutofocusUnsupportedError(ENGAGE_ONE_SHOT)
     started = time.monotonic()
-    locked = autofocus.engage(timeout_s=timeout_s)
+    locked = autofocus.engage(timeout_s=timeout_s, first_lock=first_lock)
     if microscope.dry_run:
         return DriveResult(
             f"[dry-run] would engage the autofocus; {read_autofocus(microscope).text}"

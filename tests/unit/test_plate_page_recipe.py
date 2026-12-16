@@ -1852,7 +1852,9 @@ def test_an_engage_refusal_as_long_as_the_stands_keeps_the_one_thing_to_do_under
     said = _words_of(length)
     assert len(said) == length
 
-    def engage(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+    def engage(
+        stand: Microscope, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> DriveResult:
         if ending == "refused":
             raise SafetyRefusedError(said)
         return DriveResult(said, reached=False)
@@ -1903,7 +1905,9 @@ def test_an_engage_hardware_error_with_a_100_character_cause_keeps_its_advice_in
         f"stand, then resume()"
     )
 
-    def engage(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+    def engage(
+        stand: Microscope, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> DriveResult:
         raise HardwareError(said)
 
     page = make_page()
@@ -2032,7 +2036,9 @@ def test_an_engage_with_the_turret_at_another_objective_is_refused_before_it_mov
     page.select_text("B2")
     engaged: list[str] = []
 
-    def engage(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+    def engage(
+        stand: Microscope, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> DriveResult:
         engaged.append("engage")
         return DriveResult("autofocus locked")
 
@@ -2579,7 +2585,9 @@ def test_engage_refuses_at_another_objective_than_the_maps(
     page.select_text("B2")
     engaged: list[str] = []
 
-    def engage(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+    def engage(
+        stand: Microscope, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> DriveResult:
         engaged.append("engage")
         return DriveResult("autofocus locked")
 

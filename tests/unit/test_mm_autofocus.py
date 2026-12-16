@@ -4145,7 +4145,9 @@ class _StubAutofocus:
     def is_in_range(self) -> bool | None:
         return None
 
-    def engage(self, timeout_s: float | None = None) -> bool:
+    def engage(
+        self, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> bool:
         self._note("engage")
         return True
 
@@ -4933,3 +4935,165 @@ def test_a_z_stop_interrupted_or_halted_frees_its_core_without_the_cyclic_collec
         "facade": False,
         "core": False,
     }
+
+
+# --- engage(first_lock=False): only a lock repeated (m2 §12.15 D27, #1045) ----------
+
+#: Z by eye at the Ti2-E on 2026-12-09, and the plane the floor's lock took there.
+EYE_Z_UM = 4251.62
+FLOOR_PLANE_UM = 3065.0
+RELOCK_ONLY_FLOOR = (
+    "autofocus PFS: not engaged: at the offset's floor (0 PFSOffset units), and this "
+    "engage only repeats a lock: a lock seen at the floor at one place says nothing of "
+    "its plane at another (m2 §12.11 D9){switched}. Lock it from below (m2 §12.10): "
+    "with PFS off, focus on the sample by eye, set the offset to its floor (0 PFSOffset "
+    "units), engage, then turn the knob with PFS on until the sample is sharp; smc then "
+    "reads the lock"
+)
+
+
+def _relock_profile(
+    *, declared: bool = True, laws: dict[str, Any] | None = None
+) -> Profile:
+    """The Ti2-E's keys of 2026-12-09: the floor 0, E 50 µm, R 5 µm, Z away decreasing."""
+    return _profile(
+        autofocus={
+            "engage_drives_z_to_offset": declared,
+            "offset_unit": "PFSOffset units",
+            **({} if laws is None else {"offset_law": laws}),
+        },
+        safety={
+            "z_soft_limits_um": (10.0, 4350.0),
+            "max_engage_excursion_um": 50.0,
+            "first_lock_max_rise_um": 5.0,
+            "autofocus_offset_soft_limits": (0.0, 20000.0),
+            "z_away_from_sample": "decreasing",
+        },
+    )
+
+
+@contextmanager
+def _focused_by_eye(
+    profile: Profile | None = None, *, offset: float = 0.0, dry_run: bool = False
+) -> Iterator[Stand]:
+    """Z by eye at 4251.62, PFS off, ``offset`` set, 10x; a lock drives Z on the floor's law."""
+    core = _ti2_core()
+    core.setPosition("ZDrive", EYE_Z_UM)
+    core.setPosition("PFSOffset", offset)
+    core.setState("Nosepiece", 1)
+    core.autofocus_target_um = lambda: (
+        FLOOR_PLANE_UM + 0.1575 * core.getPosition("PFSOffset")
+    )
+    with _ti2(profile or _relock_profile(), dry_run=dry_run, core=core) as stand:
+        yield stand
+
+
+def test_engage_with_no_first_lock_at_an_unseen_floor_is_refused_and_z_stays() -> None:
+    with _focused_by_eye() as stand:
+        with pytest.raises(SafetyRefusedError) as refused:
+            stand.af.engage(first_lock=False)
+        assert str(refused.value) == RELOCK_ONLY_FLOOR.format(switched="")
+        assert refused.value.how_to_force == ""
+        assert stand.core.log == []
+        assert stand.core.getPosition("ZDrive") == EYE_Z_UM
+        assert stand.core.isContinuousFocusEnabled() is False
+
+
+def test_engage_with_the_default_at_the_floor_still_takes_a_first_lock() -> None:
+    # The default is the engage of every other caller (D27): unchanged.
+    with _focused_by_eye(_relock_profile(laws={})) as stand:
+        assert stand.af.engage() is True
+        assert stand.core.getPosition("ZDrive") == pytest.approx(FLOOR_PLANE_UM)
+
+
+def test_engage_with_no_first_lock_at_a_floor_seen_elsewhere_is_refused() -> None:
+    with _focused_by_eye() as stand:
+        # The floor read locked at its own plane, then PFS off and Z back by eye.
+        stand.engage_directly()
+        assert stand.af.is_locked() is True
+        assert stand.core.getPosition("ZDrive") == pytest.approx(FLOOR_PLANE_UM)
+        stand.af.disengage()
+        stand.core.setPosition("ZDrive", EYE_Z_UM)
+        stand.core.log.clear()
+
+        with pytest.raises(SafetyRefusedError) as refused:
+            stand.af.engage(first_lock=False)
+        assert str(refused.value) == RELOCK_ONLY_FLOOR.format(switched="")
+        assert stand.core.log == []
+        assert stand.core.getPosition("ZDrive") == EYE_Z_UM
+
+
+def test_engage_with_no_first_lock_at_the_floor_switches_a_searching_autofocus_off() -> (
+    None
+):
+    with _focused_by_eye() as stand:
+        stand.engage_directly(lockable=False)
+        with pytest.raises(SafetyRefusedError) as refused:
+            stand.af.engage(first_lock=False)
+        assert str(refused.value) == RELOCK_ONLY_FLOOR.format(
+            switched="; it was on and searching, so it was switched off"
+        )
+        assert stand.core.log == [OFF]
+        assert stand.core.getPosition("ZDrive") == EYE_Z_UM
+
+
+def test_engage_with_no_first_lock_writes_no_seed() -> None:
+    law = {
+        "intercept_um": FLOOR_PLANE_UM,
+        "um_per_unit": 0.1575,
+        "z_range_um": (3018.8, 4300.0),  # Z by eye inside it: a first lock would seed
+        "below_um": 10.0,
+        "measured": "a test",
+    }
+    with _focused_by_eye(_relock_profile(laws={"10x": law})) as stand:
+        with pytest.raises(SafetyRefusedError) as refused:
+            stand.af.engage(first_lock=False)
+        assert str(refused.value) == RELOCK_ONLY_FLOOR.format(switched="")
+        assert stand.core.log == []
+        assert stand.af.offset_native() == 0.0
+
+
+def test_engage_with_no_first_lock_relocks_at_a_seen_offset() -> None:
+    with _focused_by_eye(offset=7480.0) as stand:
+        stand.engage_directly()
+        assert stand.af.is_locked() is True  # the operator's lock, read: seen
+        target = FLOOR_PLANE_UM + 0.1575 * 7480.0
+        assert stand.core.getPosition("ZDrive") == pytest.approx(target)
+        stand.af.disengage()
+        stand.core.log.clear()
+
+        assert stand.af.engage(first_lock=False) is True
+        assert stand.core.log == [ON]
+        assert stand.core.getPosition("ZDrive") == pytest.approx(target)
+
+
+def test_engage_with_no_first_lock_at_an_unseen_offset_above_the_floor_is_refused() -> (
+    None
+):
+    with _focused_by_eye(offset=7480.0) as stand:
+        with pytest.raises(SafetyRefusedError) as refused:
+            stand.af.engage(first_lock=False)
+        assert "offset 7480 PFSOffset units has not been seen locked" in str(
+            refused.value
+        )
+        assert stand.core.log == []
+        assert stand.core.getPosition("ZDrive") == EYE_Z_UM
+
+
+def test_engage_with_no_first_lock_on_a_stand_that_does_not_declare_engages_as_before() -> (
+    None
+):
+    with _focused_by_eye(_profile()) as stand:
+        stand.core.autofocus_target_um = None  # Z stays where it is
+        assert stand.af.engage(first_lock=False) is True
+        assert stand.core.log == [ON]
+        assert stand.core.getPosition("ZDrive") == EYE_Z_UM
+
+
+def test_dry_run_engage_with_no_first_lock_at_the_floor_is_refused() -> None:
+    # The check runs in dry run (m2 §12.4): a rehearsal refuses what the stand would.
+    with _focused_by_eye(dry_run=True) as stand:
+        with pytest.raises(SafetyRefusedError) as refused:
+            stand.af.engage(first_lock=False)
+        assert str(refused.value) == RELOCK_ONLY_FLOOR.format(switched="")
+        assert stand.core.log == []

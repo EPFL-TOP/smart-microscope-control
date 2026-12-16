@@ -428,6 +428,34 @@ def test_engage_at_an_unseen_offset_is_refused(
     assert autofocus.is_engaged() is False
 
 
+def test_engage_with_no_first_lock_at_the_floor_is_refused_and_sends_nothing(
+    stand: Microscope, autofocus: Autofocus, envelope: Envelope
+) -> None:
+    # m2 §12.15 D27: an engage that only repeats a lock never takes the floor,
+    # seen or not, so it is refused before the switch-on and Z stays.
+    if not stand.profile.autofocus.engage_drives_z_to_offset:
+        pytest.skip(
+            "the profile does not declare that engaging drives Z to the offset's "
+            "plane ([autofocus] engage_drives_z_to_offset)"
+        )
+    limits = autofocus.offset_limits_native()
+    if limits is None or not limits[0] < limits[1]:
+        pytest.skip("the offset has no floor ([safety] autofocus_offset_soft_limits)")
+    tol = envelope.offset_tolerance
+    autofocus.disengage()
+    # The envelope's floor, inside its window; with the autofocus off the move
+    # drives no Z (m2 §4.5), and the microscope fixture puts the offset back.
+    assert abs(autofocus.set_offset_native(limits[0]) - limits[0]) <= tol
+    z_before = stand.require(ZStage).position_um()
+    with pytest.raises(SafetyRefusedError) as refused:
+        autofocus.engage(first_lock=False)
+    assert refused.value.how_to_force == ""
+    assert "at the offset's floor" in refused.value.reason
+    assert "this engage only repeats a lock" in refused.value.reason
+    assert autofocus.is_engaged() is False
+    assert stand.require(ZStage).position_um() == pytest.approx(z_before, abs=0.5)
+
+
 def test_dry_run_offset_change_returns_the_command(
     dry_autofocus: Autofocus, envelope: Envelope, unsupported: Unsupported
 ) -> None:

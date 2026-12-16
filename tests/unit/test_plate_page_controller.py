@@ -1382,7 +1382,7 @@ def test_close_says_when_a_run_does_not_end(
     page.run("stubborn", [])
     assert Stubborn.started.wait(5)
     # The page stops waiting for it (the lambda stands for the 10 s of the wait).
-    with _replaced(page.session, "join", lambda timeout_s=None: False):
+    with _replaced(page.session, "join", lambda timeout_s=None, first_lock=True: False):
         page.close()
     assert page.status().outcome == "stubborn did not end within 10 s"
     assert not page.close_ended

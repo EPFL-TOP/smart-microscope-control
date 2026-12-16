@@ -99,7 +99,9 @@ class _AutofocusWithoutFocusBy:
     def is_in_range(self) -> bool | None:
         return None
 
-    def engage(self, timeout_s: float | None = None) -> bool:
+    def engage(
+        self, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> bool:
         return False
 
     def disengage(self) -> None:

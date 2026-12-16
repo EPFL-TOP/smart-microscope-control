@@ -709,13 +709,15 @@ class _RefusesUntilLocked:
         self.seen = True
         assert self._inner.engage()
 
-    def engage(self, timeout_s: float | None = None) -> bool:
+    def engage(
+        self, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> bool:
         if not self.seen:
             raise SafetyRefusedError(
                 "the autofocus engages only at an offset seen locked with this "
                 "objective, and none was"
             )
-        return self._inner.engage(timeout_s)
+        return self._inner.engage(timeout_s, first_lock=first_lock)
 
     def can_engage(self) -> bool:
         return self._inner.can_engage()

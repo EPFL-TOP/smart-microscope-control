@@ -1704,7 +1704,9 @@ class MMAutofocus:
             )
         return limit, assumed
 
-    def engage(self, timeout_s: float | None = None) -> bool:
+    def engage(
+        self, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> bool:
         """Switch continuous focus on and wait for the lock; ``False``: no lock, and it is off.
 
         The wait is a motion (m2 §3.3): another thread's action is refused at
@@ -1754,6 +1756,13 @@ class MMAutofocus:
         Z outside the law's range, or a seed outside the offset's soft
         limits, takes the floor too, with a WARNING that says why.
 
+        ``first_lock=False`` takes neither exception (m2 §12.15 D27): the
+        seed step is not run, the check is the relocks' (D1), and an offset
+        at or below the floor is refused before anything else, seen or not,
+        on or off (switched off first when it reads on). The recipe's map
+        step means "lock again where the operator locked", and on 2026-12-09
+        a first lock from the floor took Z 1.19 mm under the cells instead.
+
         Raises:
             ValueError: ``timeout_s`` is not finite or not in (0, 600] s, or
                 not above ``settle_s``; nothing was sent.
@@ -1792,9 +1801,15 @@ class MMAutofocus:
 
         def run() -> bool:
             with self._ended_by_a_z_stop(description, suspended=False):
-                seeded = self._seed_first_lock(description)
+                # A relock only never seeds: the seed is a first lock's (D27).
+                seeded = self._seed_first_lock(description) if first_lock else None
                 return self._engage(
-                    description, limit_s, assumed, first_lock=True, seeded=seeded
+                    description,
+                    limit_s,
+                    assumed,
+                    first_lock=first_lock,
+                    seeded=seeded,
+                    relock_only=not first_lock,
                 ).locked
 
         # Its own compound, so that the link and the check for a Z stop made
@@ -1810,6 +1825,7 @@ class MMAutofocus:
         z_held: float | None = None,
         first_lock: bool = False,
         seeded: _Seed | None = None,
+        relock_only: bool = False,
     ) -> _Lock:
         """``engage``'s action, also run nested by the relocks; how the wait ended.
 
@@ -1819,7 +1835,9 @@ class MMAutofocus:
         ``engage()`` passes ``first_lock``: a relock brings Z back to where
         PFS held it, so an unseen offset there is a lost lock (m2 §12.10 D4).
         Only ``engage()`` passes ``seeded`` too: the relocks never seed (m2
-        §12.14 D22).
+        §12.14 D22). Only ``engage(first_lock=False)`` passes ``relock_only``,
+        which refuses the floor too (m2 §12.15 D27); the relocks of
+        ``suspend()``/``resume()`` keep their own rule.
         """
         label = self._label
         switch_off_failures: list[Exception] = []
@@ -1870,7 +1888,11 @@ class MMAutofocus:
             self._check_slot()  # in dry-run too
             # In dry-run too.
             guard, send = self._check_engage(
-                z_held, limit_s, first_lock=first_lock, seeded=seeded
+                z_held,
+                limit_s,
+                first_lock=first_lock,
+                seeded=seeded,
+                relock_only=relock_only,
             )
             return Step(
                 log=description,
@@ -2022,6 +2044,7 @@ class MMAutofocus:
         *,
         first_lock: bool = False,
         seeded: _Seed | None = None,
+        relock_only: bool = False,
     ) -> tuple[_EngageGuard | None, Callable[[], None]]:
         """Refuse an engage before the switch-on; its guard and its switch-on (m2 §12.4).
 
@@ -2061,6 +2084,13 @@ class MMAutofocus:
         in it unchanged but the line before the switch-on and the guard's texts.
         A pending seed found with the autofocus on comes with no ``seeded``: it
         is refused, switched off first, as any unseen offset is.
+
+        With ``relock_only`` (``engage(first_lock=False)`` only, m2 §12.15
+        D27), an offset at or below the floor is refused before every other
+        branch, seen or not, on or off (switched off first when it reads on,
+        unknown counting as on, FM-19): such an engage repeats the operator's
+        lock, and a floor seen locked at one place says nothing of its plane
+        at another (§12.11 D9). Otherwise it is D1's check, with no first lock.
         """
         label = self._label
         focus = self._focus()
@@ -2095,6 +2125,16 @@ class MMAutofocus:
             objective,
             offset,
         )
+        if relock_only and offset_limits is not None and offset <= offset_limits[0]:
+            # Seen or not: the operator's lock at the floor here would be a
+            # first lock's plane, which this engage never takes (m2 §12.15 D27).
+            on = self._engaged_for_the_check()
+            reason = (
+                f"at the offset's floor ({offset:g}{unit}), and this engage only "
+                f"repeats a lock: a lock seen at the floor at one place says nothing "
+                f"of its plane at another (m2 §12.11 D9)"
+            )
+            self._refuse_engage(reason, on, missing, offset_limits, unit)
         if (
             first_lock
             and offset_limits is not None
@@ -2194,6 +2234,23 @@ class MMAutofocus:
                 f"of the page opens the stand anew, so a lock read by another one "
                 f"does not count"
             )
+        self._refuse_engage(reason, on, missing, offset_limits, unit)
+
+    def _refuse_engage(
+        self,
+        reason: str,
+        on: bool,
+        missing: list[str],
+        offset_limits: tuple[float, float] | None,
+        unit: str,
+    ) -> NoReturn:
+        """The engage check's refusal: switched off first when it reads on, then D1's advice.
+
+        One tail for every refusal of an offset (m2 §12.2 D1, §12.11 D9,
+        §12.15 D27), so that each says the same advice and switches a
+        searching autofocus off the same way before it raises.
+        """
+        label = self._label
         if on:
             try:
                 self._executor.safe(self._off, lambda: None)
