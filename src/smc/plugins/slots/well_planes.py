@@ -9,11 +9,19 @@ ends the run asking, and its checkpoint says which well and why.
 
 from __future__ import annotations
 
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    SerializationInfo,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from smc.plugins.api import PluginResult
+from smc.plugins.cell_focus.algorithm import ScoreName
 from smc.plugins.slots.base import SlotValue
 from smc.plugins.slots.cell_focus import FocusSweep
 
@@ -22,6 +30,7 @@ __all__ = [
     "Z_MOVED_UNLOCKED",
     "AskedWhy",
     "PlaneSource",
+    "SweepSoFar",
     "WellPlane",
     "WellPlanesCheckpoint",
     "WellPlanesResult",
@@ -98,6 +107,38 @@ class WellPlanesResult(PluginResult):
     planes: tuple[WellPlane, ...]
 
 
+class SweepSoFar(SlotValue):
+    """The curve a well's sweep had read when something ended it (m5 §30.13.7 D83, #1044).
+
+    Kept in the checkpoint of a failed or stopped run, so that a sweep that found its peak
+    and then failed is not lost to the log. ``z_um`` and ``scores`` are the readbacks and
+    scores of the planes that landed (none is allowed: a drive that never lands);
+    ``left_out_um`` the planned targets of the planes that did not; ``best_z_um`` the
+    refined peak when ``find_peak`` had found one before the end; ``error`` what ended it,
+    one line (``<Type>: <first line>`` for an exception, the tool's own reason otherwise).
+    """
+
+    well: str
+    score: ScoreName
+    centre_um: float
+    #: The readbacks of the planes that landed, increasing.
+    z_um: tuple[float, ...]
+    #: As long as ``z_um``.
+    scores: tuple[float, ...]
+    left_out_um: tuple[float, ...]
+    best_z_um: float | None
+    error: str
+
+    @model_validator(mode="after")
+    def _a_curve_holds_together(self) -> SweepSoFar:
+        if len(self.z_um) != len(self.scores):
+            raise ValueError(
+                f"z_um and scores must have the same length, got {len(self.z_um)} "
+                f"and {len(self.scores)}"
+            )
+        return self
+
+
 class WellPlanesCheckpoint(BaseModel):
     """What a resume needs: the planes taken so far, and the question that waits, if any.
 
@@ -106,7 +147,9 @@ class WellPlanesCheckpoint(BaseModel):
     the resume then goes on with the next well (#926's Plan deviation). ``sweep_offset`` is
     the offset the corrections left, ``None`` when the operator was asked to focus by hand;
     ``left_z_um`` the Z the run left, read under the lock, against which a Z moved with the
-    autofocus off is refused on resume (FM-118).
+    autofocus off is refused on resume (FM-118). ``failed_sweep`` is the curve of a sweep
+    that something ended (D83); the next save replaces the checkpoint whole (FM-70), so a
+    resume that measures the well again keeps none.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
@@ -119,3 +162,15 @@ class WellPlanesCheckpoint(BaseModel):
     sweep_offset: float | None = None
     left_z_um: float
     range_um: float
+    failed_sweep: SweepSoFar | None = None
+
+    @model_serializer(mode="wrap")
+    def _leave_out_no_failed_sweep(
+        self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
+    ) -> dict[str, Any]:
+        # A checkpoint with no failed sweep is written exactly as before #1044, so an
+        # older smc still reads it: its model refuses a key it does not know (FM-107).
+        data: dict[str, Any] = handler(self)
+        if self.failed_sweep is None:
+            data.pop("failed_sweep", None)
+        return data
