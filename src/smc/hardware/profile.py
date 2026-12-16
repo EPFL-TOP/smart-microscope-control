@@ -759,6 +759,13 @@ class OffsetLaw(_Section):
     on (``z_range_um``), and only where it was measured: ``measured`` says
     where, for the line that names it. ``below_um`` has no default: a number
     in code would be the constant #925 forbids.
+
+    ``probe_below_um``, when set, makes that first lock two (m2 §12.14.4 D28):
+    the law's constant moved by -66 to +57 µm from plate to plate (#1047), so
+    the first lock is aimed this far under Z by eye, where any of those plates
+    still lands away from the sample, and Z read under it gives this place's
+    constant; a second lock, from that constant, is then aimed ``below_um``
+    under. Unset: one seeded lock, as before.
     """
 
     intercept_um: float
@@ -766,8 +773,11 @@ class OffsetLaw(_Section):
     z_range_um: tuple[float, float]
     below_um: float
     measured: str
+    probe_below_um: float | None = None
 
-    @field_validator("intercept_um", "um_per_unit", "below_um", mode="before")
+    @field_validator(
+        "intercept_um", "um_per_unit", "below_um", "probe_below_um", mode="before"
+    )
     @classmethod
     def _numbers_not_boolean(cls, value: Any, info: ValidationInfo) -> Any:
         return _no_boolean(str(info.field_name), value)
@@ -826,6 +836,27 @@ class OffsetLaw(_Section):
                 "an issue); it is blank"
             )
         return value
+
+    @field_validator("probe_below_um")
+    @classmethod
+    def _probe_finite(cls, value: float | None) -> float | None:
+        # nan or inf would reach the offset device as the first of two seeds.
+        if value is not None and not math.isfinite(value):
+            raise ValueError(f"probe_below_um must be a finite number, got {value}")
+        return value
+
+    @model_validator(mode="after")
+    def _probe_below_the_second_aim(self) -> OffsetLaw:
+        # At or above below_um, the second lock would be a step toward the sample
+        # from the first, or none (m2 §12.14.4 D28).
+        probe = self.probe_below_um
+        if probe is not None and probe <= self.below_um:
+            raise ValueError(
+                f"probe_below_um must be above below_um ({self.below_um:g} µm): the "
+                f"first of two locks is aimed further from the sample than the "
+                f"second; got {probe:g}"
+            )
+        return self
 
 
 class AutofocusSection(_Section):
