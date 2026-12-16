@@ -49,8 +49,9 @@ pymmcore 12.5.0.75.0), unless labelled *assumed*:
 * **A Z read can lie off its target after a move** (``make_landings_off``; the
   Ti2-E's end reads of Z moves lay about 8 µm from their targets, and some
   arrived late, 40 to 60 s, session 8, #838, F5, F6, F21). Assumed shape: an
-  offset of the test's choosing for the next reads after each set, then the
-  target; the demo reads its target exactly.
+  offset of the test's choosing for the next reads after each set, or after
+  the next few sets only (``sets``; one move of a sweep's 32, session 10,
+  #1044), then the target; the demo reads its target exactly.
 * **A turn can move Z by itself** (``move_z_on_turn``; the Ti2-E's nosepiece
   turn moved Z by +8.7 µm and the call returned while Z read 500.0 µm, 0.02 s
   before it read the new value, session 2, #330). Assumed shape: seen once.
@@ -203,12 +204,14 @@ class FakeCore:
       reads (``getPosition``, named or, for the focus slot's device, not)
       return the position held before the set; assumed shape: one Z read in
       504 returned the plane before, at the Ti2-E (session 6, F17, #622).
-    * ``make_landings_off(label, offset_um, *, reads)``: after each
+    * ``make_landings_off(label, offset_um, *, reads, sets=None)``: after each
       ``setPosition`` of that ``Stage``, the next ``reads`` position reads
       return the stored position plus ``offset_um`` (``reads=None``: every read
-      until the next set), then the stored position; assumed shape: Ti2-E
+      until the next set), then the stored position; ``sets`` bounds how many
+      next sets owe them (``None``: every set); assumed shape: Ti2-E
       session 8 read 7.28-8.06 µm off at the end of 19 moves of 163, and some
-      reads arrived late (#838). Served after a turn's escape and a stale read.
+      reads arrived late (#838); session 10 missed one move of 32 (#1044).
+      Served after a turn's escape and a stale read.
     * ``move_z_on_turn(label, delta_um, *, escape_um=None, escape_reads=0)``: a
       turn of any ``State`` device to the position ``label`` adds ``delta_um``
       to the focus device's Z, and the next ``escape_reads`` reads of its
@@ -266,11 +269,12 @@ class FakeCore:
         #: held before that set and the stale reads still owed.
         self._stale_positions: dict[str, int] = {}
         self._held_position: dict[str, tuple[float, int]] = {}
-        #: ``Stage`` label -> ``(offset_um, reads)`` (``make_landings_off``), and,
-        #: per stage set since, the reads still owed at that offset: a label
-        #: present with ``None`` is owed every read until the next set.
-        self._landings_off: dict[str, tuple[float, int | None]] = {}
-        self._off_owed: dict[str, int | None] = {}
+        #: ``Stage`` label -> ``(offset_um, reads, sets)`` (``make_landings_off``;
+        #: ``sets`` the sets still to owe them, ``None`` every set), and, per
+        #: stage set since, the offset and the reads still owed at it: a label
+        #: present with ``None`` reads is owed every read until the next set.
+        self._landings_off: dict[str, tuple[float, int | None, int | None]] = {}
+        self._off_owed: dict[str, tuple[float, int | None]] = {}
         #: Position label -> ``(delta_um, escape_um, escape_reads)``
         #: (``move_z_on_turn``); the escape the last such turn left, and the
         #: reads of the focus device's position it is still served for.
@@ -590,7 +594,12 @@ class FakeCore:
         self._stale_positions[label] = reads
 
     def make_landings_off(
-        self, label: str, offset_um: float, *, reads: int | None
+        self,
+        label: str,
+        offset_um: float,
+        *,
+        reads: int | None,
+        sets: int | None = None,
     ) -> None:
         """Make a ``Stage`` read ``offset_um`` from its position for ``reads`` reads after a set.
 
@@ -610,16 +619,27 @@ class FakeCore:
         which counts as a read of its own and costs none of these. Assumed shape:
         the offset and the number of reads are the test's.
 
+        ``sets``, when given, is how many next sets owe the off reads: once that
+        many sets have owed them, the device reads its targets again, a read
+        still owed by the last of them included once another set comes. Seen at
+        the Ti2-E: one move of a sweep's 32 read 8 µm off and the others landed
+        (session 10, #1044), so a test names the move that misses by the sets
+        before it. ``None``: every set owes them, as before.
+
         Raises:
-            ValueError: ``reads`` is below 1, ``offset_um`` is not a finite
-                number, or ``label`` names no loaded ``Stage`` device (an XY stage
-                included): a misspelt label would otherwise build a stand that
-                reads on target and a test that passes whatever the code does
-                (FM-119).
+            ValueError: ``reads`` or ``sets`` is below 1 (a bool is refused),
+                ``offset_um`` is not a finite number, or ``label`` names no
+                loaded ``Stage`` device (an XY stage included): a misspelt label
+                would otherwise build a stand that reads on target and a test
+                that passes whatever the code does (FM-119).
         """
         if reads is not None and (isinstance(reads, bool) or reads < 1):
             raise ValueError(
                 f"make_landings_off: reads must be at least 1 or None, got {reads!r}"
+            )
+        if sets is not None and (isinstance(sets, bool) or sets < 1):
+            raise ValueError(
+                f"make_landings_off: sets must be at least 1 or None, got {sets!r}"
             )
         if isinstance(offset_um, bool) or not math.isfinite(offset_um):
             raise ValueError(
@@ -631,7 +651,7 @@ class FakeCore:
             raise ValueError(
                 f"make_landings_off: {label!r} names no loaded Stage device"
             )
-        self._landings_off[label] = (float(offset_um), reads)
+        self._landings_off[label] = (float(offset_um), reads, sets)
 
     def move_z_on_turn(
         self,
@@ -953,13 +973,13 @@ class FakeCore:
                 del self._held_position[label]
             return before
         if label in self._off_owed:
-            owed = self._off_owed[label]
+            offset_um, owed = self._off_owed[label]
             if owed is not None:
                 if owed > 1:
-                    self._off_owed[label] = owed - 1
+                    self._off_owed[label] = (offset_um, owed - 1)
                 else:
                     del self._off_owed[label]
-            return self._z[label] + self._landings_off[label][0]
+            return self._z[label] + offset_um
         return self._z[label]
 
     def setPosition(self, label: str, z_um: float) -> None:
@@ -974,9 +994,17 @@ class FakeCore:
                 self._held_position.pop(label, None)
             else:
                 self._held_position[label] = (before, reads)
+        # Each set restarts the count: what an earlier set still owed is gone.
+        self._off_owed.pop(label, None)
         landing = self._landings_off.get(label)
         if landing is not None:
-            self._off_owed[label] = landing[1]
+            offset_um, owed_reads, sets_left = landing
+            self._off_owed[label] = (offset_um, owed_reads)
+            if sets_left is not None:
+                if sets_left > 1:
+                    self._landings_off[label] = (offset_um, owed_reads, sets_left - 1)
+                else:
+                    del self._landings_off[label]
         autofocus = self._slots["autofocus"]
         if (
             self.quirk_z_move_disables_autofocus
