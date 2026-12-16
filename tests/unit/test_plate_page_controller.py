@@ -1373,15 +1373,44 @@ def test_close_when_idle_does_not_touch_the_stand(
 def test_close_says_when_a_run_does_not_end(
     fake_microscope: Microscope, run_doc: Path
 ) -> None:
+    # A worker that really ignores the stop (#390): `Slow` honours it, ends within a
+    # slice, and its end writes "slow stopped" and clears the run under the lock that
+    # close() takes to write "did not end", so on a loaded runner the worker won and
+    # the text the test asserted was never written. `Stubborn` cannot end before the
+    # release, whatever the scheduler does.
+    page = _page(fake_microscope, run_doc, [_ep(Stubborn)])
+    page.run("stubborn", [])
+    assert Stubborn.started.wait(5)
+    # The page stops waiting for it (the lambda stands for the 10 s of the wait).
+    with _replaced(page.session, "join", lambda timeout_s=None: False):
+        page.close()
+    assert page.status().outcome == "stubborn did not end within 10 s"
+    assert not page.close_ended
+    Stubborn.release.set()
+    assert page.join(10.0)
+
+
+def test_close_keeps_the_outcome_of_a_run_that_ends_after_its_wait(
+    fake_microscope: Microscope, run_doc: Path
+) -> None:
+    # The other ordering of #390, forced: the worker ends in the instant between the
+    # end of close()'s wait and the line it would write, so its own outcome is what
+    # the page tells, never "did not end".
     page = _page(fake_microscope, run_doc)
     page.run("slow", [])
     assert Slow.started.wait(5)
-    # A worker that ignores the stop: the page stops waiting for it.
-    with _replaced(page.session, "join", lambda timeout_s=None: False):
+    real_join = page.session.join
+
+    def ends_after_the_wait(timeout_s: float | None = None) -> bool:
+        # close() sent the stop before it waited, so `Slow` ends by itself.
+        assert real_join(5)
+        return False  # close() has already given up on it
+
+    with _replaced(page.session, "join", ends_after_the_wait):
         page.close()
-    assert page.status().outcome == "slow did not end within 10 s"
-    Slow.release.set()
-    assert page.join(10.0)
+    assert page.status().outcome == "slow stopped"
+    assert page.close_lines == (f"slow told to stop; {_ACCEPTED}", "slow stopped")
+    assert not page.close_ended
 
 
 def test_join_says_that_a_worker_is_still_alive(page: PlatePage) -> None:
