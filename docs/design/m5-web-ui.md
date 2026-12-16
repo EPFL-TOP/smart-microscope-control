@@ -43,7 +43,9 @@
   (§32, 2026-12-10); where a plate is written, chosen from the tool (a row on the plate screen, one check before
   anything moves, the paths shown and the list's copyable) fixed by #950's plan (§33, 2026-12-11); the survey's
   choice shown on the well, large (a question before the list, the band along the wall and *Choose again*, the
-  mosaic's layers of objects, 40x fields, route and band) fixed by #947's plan (§34, 2026-12-11).
+  mosaic's layers of objects, 40x fields, route and band) fixed by #947's plan (§34, 2026-12-11); an answer the
+  next step relies on, refused without the operator's lock, and the map's relock that takes no first lock fixed by
+  #1045's plan (§28.13, 2026-12-16).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 to M3, this document is the contract between issues.
   Names, module paths and signatures below are fixed; an executor who needs to
@@ -11367,6 +11369,103 @@ FM-223, FM-236.
 **Not verified (for the owner)**: at the Ti2-E, once a 4× calibration is kept and its condenser position written:
 the registration's time and residual at the 4× against the 10× on the same plate, whether the 4×'s walls are found
 at the plane the turn carries from the operator's focus, and the map's fields at the 10× from a plate of the 4×.
+
+### 28.13 The operator's lock, required where the recipe relies on it (#1045)
+
+Fixed by #1045's plan (design session, 2026-12-16), from the Ti2-E visit of 2026-12-09 (docs/hardware/nikon-ti2.md,
+*"the plate moved", and it had not*). Amends D12 and D13 (§28.8.2) and D33 (§28.12.2); m2 §12.15 and m3 §27.10
+are its two other halves.
+
+#### 28.13.1 What is known (`main` `2e838fb`)
+
+- **The operator went on without a lock.** At *Focus on the cells in B2 at 2-Plan Fluor 10x with Live and the Z
+  buttons, lock the autofocus there, then go on* (`ASK_FOCUS_MAP`), the press stamped the answer: `focus-map`'s
+  check is `lambda f: None`, and nothing reads the lock at the answer. The registration then recorded `focus_z_um
+  = 4251.62`, which `plate-walls` writes only when it finds the autofocus off (m3 §17.9).
+- **The map's `Engage` took a first lock from the floor.** With no offset of the operator's to repeat, the offset
+  at its floor and PFS off, `engage()` took a first lock (m2 §12.10 D4): Z about 3065, 1.19 mm under the cells, and
+  the step said `autofocus engage: autofocus locked`. The plate check then refused three times, naming the plate
+  (m3 §27.10). Reproduced on a `FakeCore` stand (m2 §12.15.1).
+- **The facts already read the lock.** `RecipeFacts.autofocus_locked` is `StandSession._autofocus_locked()`: one
+  `is_locked()` read, `False` with no autofocus or on a failed read. On a stand that declares
+  `engage_drives_z_to_offset` that read makes the offset in place a seen one (m2 §12.2 D1): the operator's lock,
+  however it was made (the tool's *Lock the autofocus*, the stand's button, NIS-Elements), becomes the offset the
+  map's `Engage` may repeat.
+- **Measured on the demo** (`Microscope.open(Profile.demo(), dry_run=...)`): in a dry run `engage()` answers `True`
+  and `is_locked()` then reads `False`; not in a dry run, `True` and then `True`. A dry run never shows a lock.
+- **A refusal before the stamp is already said on the screen that asks**: the tool's `_report_a_refusal` says the
+  recipe's line when a press wrote no stamp (the halted stand's refusal, §17.12 D17, D20), and the bench's strip
+  says the outcome.
+- **The other questions.** `well-plane <well>` (§30.13 D63) is answered under `well-planes`' own lock, at offsets
+  it saw locked, and the plugin refuses an answer given with Z moved and the autofocus off (`Z_MOVED_UNLOCKED`,
+  D64). `plate-on`, `focus-scan` (no lock, #539), the choice and the marks rely on no lock.
+
+#### 28.13.2 Decisions
+
+- **D85. An `Ask` may refuse its answer.** `Ask` gains `refuse_when: Callable[[RecipeFacts], str | None] | None =
+  None` (last field). At a click that answers a question (`pending_ask`), after the halted stand's refusal and
+  before the `answered` stamp, `_recipe_steps` reads the facts once and calls it; a text ends the click with
+  `Run the recipe: <text>` (`_recipe_end`): **nothing is stamped, nothing moves, and the question stays asked**, so
+  the next press answers it again. A document that cannot be read ends the click with its words, as at every
+  step. The tool's focus screen says the text (`_report_a_refusal`), and the bench's strip too.
+  - Not chosen: *the lock as `focus-map`'s check* (D12's own *Not chosen*): a step restarts from its `GoTo`, and
+    `goto-well` switches the autofocus off, so the check would fail at every click. A refusal before the stamp
+    leaves the timeline at the question.
+  - Not chosen: *a lock read by the tool only, before it calls the recipe*: the bench's *Run the recipe* and a
+    second tab would pass by it; the state is read on the server (FM-169).
+- **D86. `focus-map` refuses an answer without the operator's lock at the map objective.** `ASK_FOCUS_MAP`'s `Ask`
+  takes `refuse_when=_not_locked` (`plate_to_nis.py`), which answers, on the facts, the first that holds:
+  1. a dry run: `None` (the demo cannot lock there, measured);
+  2. the stand not connected: `NOT_LOCKED` with `why` = `the stand is not connected`;
+  3. a stand whose autofocus cannot hold focus (`autofocus_can_engage` `False`: none, or one that holds focus one
+     shot at a time): `None`, and `Engage`'s own refusal follows there, as before;
+  4. the turret not at the map objective (`map_objective` named): `why` = `the turret reads <label, or no
+     objective>, not <map>`;
+  5. `autofocus_locked` false: `why` = `the autofocus does not read locked`;
+  6. otherwise `None`.
+
+  Each text is `NOT_LOCKED.format(why=..., well=_well(f), map=_map(f))`.
+
+  `NOT_LOCKED: Final = "{why}: lock the autofocus on the cells in {well} at {map}, then go on; smc locks it again
+  only where you locked it"`. With the Ti2-E's labels the longest, the turret's, is 195 characters with the
+  prefix; it is never stamped, so the timeline's cut (§28.11) does not apply. `RecipeFacts` gains
+  `autofocus_can_engage: bool = False`, read with `autofocus_locked` (`Autofocus.can_engage()`, which reads no
+  device and never raises; `False` with no autofocus or no stand): it is `False` for a stand that is not
+  connected too, which is why item 2 comes before item 3. The timelapse recipe takes the same step object (timelapse §4 D29), so it refuses the same answer. **No other
+  question refuses its answer**: `well-planes` guards its own (D64).
+- **D87. The map's `Engage` repeats the operator's lock, and takes no first lock.** `_recipe_engage` calls
+  `drive.engage_autofocus(stand, first_lock=False)` (m2 §12.15 D27): an offset at or below the floor, seen or not,
+  and an offset never seen locked at the map objective are refused before anything is sent. The refusal ends the
+  step `failed` in D13's words, unchanged: `autofocus engage: lock the autofocus on the cells in <well> at <map> by
+  hand, then press Try again; the stand said: <...>`. With D86 the case of 2026-12-09 cannot recur: the answer
+  needs a lock read at the map objective, and the relock refuses anything but an offset seen locked above the
+  floor.
+- **D88. The recipe's version stays 10.** No step, key or order changes, so a timeline of version 10 continues.
+  One whose `focus-map` was answered without a lock before this change meets D87's refusal at the map, whose
+  words say what to do.
+
+#### 28.13.3 Interface
+
+- `recipes/shape.py`: `Ask.refuse_when` (D85); `RecipeFacts.autofocus_can_engage: bool = False` (D86).
+- `recipes/plate_to_nis.py`: `NOT_LOCKED` (exported), `_not_locked(facts) -> str | None`, and `refuse_when` on
+  `focus-map`'s `Ask`.
+- `ui/session.py`: the refusal in `_recipe_steps` (D85); `autofocus_can_engage` in `_recipe_facts`;
+  `first_lock=False` in `_recipe_engage` (D87).
+- `smc.hardware` and `drive.py`: m2 §12.15.3. `plate_check` and `scan`: m3 §27.10.
+- No change to the tool's screens: the refusal is said where a refused press already is.
+
+#### 28.13.4 Tests
+
+Named in #1045's plan: the refusal on pure facts (`test_recipe_plate_to_nis.py`, `test_recipe_plate_to_timelapse.py`),
+the click that writes no stamp and moves nothing (`test_plate_page_recipe.py`), the screen that says it
+(`test_tool_page.py`), and the relock on a `FakeCore` stand with the Ti2-E's keys, Z 4251.62 and the offset at 0,
+which leaves Z where it is (`test_plate_page_recipe.py`), where today's code drops it to the floor's plane.
+
+**Failure modes**: FM-12, FM-19, FM-64, FM-98, FM-118, FM-155, FM-169, FM-223, FM-353 (the question stops while
+its answer can still be undone).
+
+**Not verified (for the owner)**: at the Ti2-E, the operator's tool at the focus question without a lock (the
+refusal, then *Lock the autofocus* and *go on*), and the map's relock after it.
 
 ## 29. The stand session out of the page's controller (#780)
 
