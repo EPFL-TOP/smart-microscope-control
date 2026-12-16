@@ -25,6 +25,7 @@ from test_well_planes_seen import _Rig
 
 from smc.plugins import PluginRunError, load, parse_params, run_plugin
 from smc.plugins.api import RunContext
+from smc.plugins.cell_focus.algorithm import score_frame
 from smc.plugins.slots import WellPlanesCheckpoint
 from smc.plugins.well_planes.algorithm import PLANE_TOLERANCE_UM
 from smc.run import RunDocument, StageRecord, StageStatus
@@ -143,6 +144,8 @@ def test_the_frame_kept_is_the_sweeps_own_frame_of_its_best_plane(rig: _Rig) -> 
     assert meta["score"] == pytest.approx(saved.sweep.scores[best])
     assert meta["score"] == max(saved.sweep.scores)
     assert image.shape == rig.core.image_shape
+    # The pixels are that plane's own: scored again, the frame gives its score.
+    assert score_frame(image, "brenner") == pytest.approx(meta["score"])
 
 
 def test_a_miss_on_the_centre_plane_leaves_it_out_and_the_peak_is_found(
