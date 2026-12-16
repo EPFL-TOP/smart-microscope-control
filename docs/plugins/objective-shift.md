@@ -2,10 +2,19 @@
 
 The shift between the objective the cells are found with (the **origin**, the map's 10×)
 and the one they are imaged with (the **target**, the scan's 40×), measured **on each
-plate** from the walls of the wells you clicked. The value is the plate's: it lives in the
-run document, and [`nis-export`](nis-export.md) adds it to every position of the list. The
-profile's `[objectives]` is compared with it and never written. The design is
-[`m3-plugins.md`](../design/m3-plugins.md) §34; this page is how to use it.
+plate** from the **texture inside the wells you clicked**, seen by both objectives near
+their wall. The value is the plate's: it lives in the run document, and
+[`nis-export`](nis-export.md) adds it to every position of the list. The profile's
+`[objectives]` is compared with it and never written. The design is
+[`m3-plugins.md`](../design/m3-plugins.md) §34 and §34.8; this page is how to use it.
+
+**The walls place the frames; they do not give the shift.** The first run at the Ti2-E
+(2026-12-15) took the shift from the walls' edges and got (-48.1, +51.2) µm, where the
+droplets of the same frames put it at (+17, -38) µm: the wall is a soft dark band at the 10×
+(phase contrast) and a sharp edge further out at the 40× (DIC), so the two objectives do not
+see it at one place, and the difference of the two circles fitted to their walls is the
+difference of the imaging modes. A record written by that code (it has no `measured_from`)
+is **never applied** to a list: run `objective-shift` again.
 
 **The tool turns the turret over a loaded plate, once per edge.** It refuses to turn
 anything unless you give `confirm_turns=true`, on every stand: check that both objectives
@@ -25,23 +34,57 @@ stage directions, never opposite):
    second objective walk and centre too; the edge records how far its frames lie apart
    (`moved_um`) and a line of `assumed` says the stage's repeatability enters that well.
 
-Each well's points are fitted as **two circles of one radius**, one per objective, and the
-well's shift is the difference of the centres, target minus origin (what to add to a
-position found at the origin to have it at the target). The fit, not the edges'
-positions, because a wall is a curve and the two frames have two widths: an edge read as
-its points' median is off by the arc (about 24 µm over the Ti2-E's 10× frame).
+4. **The texture gives the shift of the edge** (`texture_shift`). Both frames are put on one
+   grid aligned with the stage, at the coarser pixel size, and band-passed (1.5 to 6 µm: the
+   droplets, the debris, the cells, not the illumination). The target's part **inside its own
+   wall by 25 µm** is matched over the origin's by normalised cross-correlation: the wall
+   itself is left out, because it is what the two objectives see apart. The shift is where
+   the match lies, target minus origin (what to add to a position found at the origin to have
+   it at the target). It stands only when the best match is **1.5 times** the next one
+   outside 10 µm of it; otherwise the edge has **no shift** and says why (`texture.problem`,
+   *the texture does not tell*, or *too little of the well inside the wall in the target's
+   frame*). Each frame is read at its own readback, so an edge whose second objective had to
+   walk is measured as well.
+
+A well's shift is its edges' (`shift_xy_um`): the mean of the two when they lie within
+`max_spread_um` (5 µm) of each other; **one edge's** when the other gave none, and a line of
+`assumed` names the other edge and why it gave none; **none** when the two disagree or
+neither tells, and the well's `problem` names each edge's value or reason. One edge's
+texture gives both axes, which is why one is enough.
+
+The walls' two circles of one radius are still fitted, as a **record**: the difference of
+their centres is `walls_shift_xy_um` on the well, and is never applied. A fit refused, or
+past its bounds (a radius 10 % off the plate's, an rms above 3 pixels of the coarser
+objective), is a line of `assumed` and no longer the well's problem. When the walls' shift
+lies more than 10 µm from the texture's, a line says so: the wall's edges do not lie at one
+place under the two objectives.
 
 The plate's shift (`shift_xy_um`) is the wells' mean when they agree within
 `max_spread_um` (5 µm). Past it there is **no shift** and `problem` names each well's:
 nothing is averaged past the bound. With one well measured, its shift is used and a line
-says no second well checked it.
+says no second well checked it. The result's `measured_from` is `"texture"`.
+
+### When an edge does not tell
+
+A well that shows nothing near its wall that both objectives can see (clean glass, a well
+with no droplets, no debris and no cells in the 40× field inside the wall) gives no
+texture, and that is a finding, not a failure. Look at the frames the run saved
+(`objective-shift/<token>/`): if the inside of the well is out of focus, or the light is
+off, correct that and run again; the texture must lie in the part of the 40×'s frame that is
+at least 25 µm inside its wall (and within 0.45 of the frame's width of its centre). If the
+other edge told, the well's shift is that edge's and a line says so. If no edge of any well told, there is **no shift** and the list is
+written **not corrected**, with the reason: choose a well that holds something to see, or
+image the cells' own plane.
 
 ## What it ends with
 
 | The plate shows | The run |
 |---|---|
-| every edge found, the wells agree | `done`, `shift_xy_um` set |
-| an edge not found, a wall lost, a fit refused | `done`; that well's `problem` names the objective and the side; the other wells go on |
+| every edge found and told, the wells agree | `done`, `shift_xy_um` set, `measured_from` `"texture"` |
+| an edge's texture does not tell, the other's does | `done`; the well's shift is the other edge's, with a line naming the first and why |
+| an edge not found, a wall lost | `done`; that well's `problem` names the objective and the side (its first edge's shift, if it had one, is used with a line); the other wells go on |
+| the two edges of a well disagree, or neither tells | `done`; that well has no shift and its `problem` names each edge's value or reason |
+| a walls' fit refused or past its bounds | `done`, the shift is the texture's; a line of `assumed` says the fit is a record only |
 | no well measured, or wells that disagree | `done`, `shift_xy_um` none, `problem` says why: the list is written **not corrected** |
 
 A dry run, no `confirm_turns`, an objective not on the turret, a well not on the plate, a
@@ -65,8 +108,8 @@ No Z is set and no light is touched. On success the target is in place at the en
 | `sides` | `["+Y", "-X"]` | two stage directions, not opposite |
 | `calibrations` | `[]` | run documents holding a `camera-calibration` of the origin or the target; an objective with none takes the run document's own when it is of that objective |
 | `confirm_turns` | `false` | the stage is clear for the turns (never kept in a preset) |
-| `search_um` | 300 | how far a wall may lie from where the plate puts it |
-| `max_spread_um` | 5.0 | how far apart the wells' shifts may lie |
+| `search_um` | 300 | how far a wall may lie from where the plate puts it, and how far the texture may lie from where the two readbacks put it |
+| `max_spread_um` | 5.0 | how far apart the wells' shifts may lie, and the two edges' texture shifts of one well |
 | `settle_ms` | 0 | the wait after each move |
 | `save_frames` | `true` | each wall's frames under `objective-shift/<token>/origin/` and `.../target/` |
 
@@ -83,18 +126,22 @@ tried on a Windows shell**.
 
 When the profile's `[objectives]` has both objectives' offsets, their difference is
 `profile_xy_um`. A plate's shift more than 10 µm from it is said in `assumed`, and the
-plate's is used (a plate that moved, a turret knocked, or a wall misread). With none, a
+plate's is used (a plate that moved, a turret knocked, or a texture misread). With none, a
 line says there is nothing to compare with.
 
 ## Not verified
 
-At the Ti2-E (m3 §34.6): what a wall's edge looks like at the 40× on a wet well, at the Z a
-turn leaves; that two wells agree within 5 µm and a cell chosen on a 10× frame lands within
-20 µm of its 40× field's centre; that Z comes back within 5 µm over four turns. The frames
-are saved for that visit.
+At the Ti2-E (m3 §34.6, §34.8.6): the texture on another plate and another well (the
+droplets of water on an old glass are what B3 showed; a fresh plate with medium and cells
+may show less near the wall, and then there is no shift and the list is not corrected, with
+the reason); that a list moved by the texture's shift lands on the objects within 20 µm, on
+two wells (the January visit); that Z comes back within 5 µm over four turns; whether the
+shift changes from plate to plate (#1052). The frames are saved for those visits.
 
-**What no gate sees**: the fit takes both objectives' `find_wall` as reading the same
-physical edge. A wall that the 40× reads a few micrometres away from where the 10× reads it
-(a meniscus shadow, a threshold that differs with the magnification) moves the shift by as
-much in every well alike: the wells agree, the rms stays small, and the run ends `done`.
-Only the stand's check above, a cell chosen at the 10× and found at the 40×, shows it.
+The texture is tested on the frames of 2026-12-15 (cropped, `tests/data/objective-shift-ti2-2026-12-15/`):
+(+16.9, -43.0) µm on the `+Y` edge and (+19.0, -40.3) µm on the `-X` edge, against the
+(+17, -38) µm the droplets gave by eye, within 5 µm. **What no gate sees**: a pattern fixed
+to the camera (dust on the sensor, hot pixels) is in both frames at the same pixel and not at
+the same stage position; the ratio test (1.5 times the next match) is what refuses a field
+where it wins. And a plate that moved between the two frames of an edge: the stage's
+readbacks are what put the two frames on one grid.

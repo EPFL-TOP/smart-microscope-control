@@ -1213,9 +1213,11 @@ switch the Perfect Focus on in NIS-Elements; [the tool](tool.md#what-the-done-sc
 
 **The shift between <the 10x> and <the 40x>** (versions 6 and 7, m3 §34): after the focus map and
 the 40×'s calibration, `objective-shift` images two wall edges (`+Y` and `-X`) of the first two wells clicked
-(one when you clicked one) at both objectives, the turret turning once per edge, and fits
-each well's points as two circles of one radius: the shift is the difference of the centres,
-kept in the run document with each well's value and the frames. Then the step drives back to
+(one when you clicked one) at both objectives, the turret turning once per edge, and reads each
+edge's shift on the texture inside the well that both frames show (the wall's edge looks
+different at the two objectives, the texture does not); the walls' two-circle fit is kept
+as a record only. The shift is kept in the run document with each well's value and the
+frames. Then the step drives back to
 the first well clicked, where you focused, with the 40× in place. Wells that disagree by more
 than 5 µm, or an edge not found, give **no shift**: the step still ends done, and the list says
 it is not corrected (`nis-export`'s `assumed`). The list's positions are found at the 10×

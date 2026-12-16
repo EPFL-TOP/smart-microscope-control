@@ -12,8 +12,8 @@ further out than the 10x, on 2026-12-15). A fit of the two objectives' walls wit
 (``fit_two_centres``) puts each objective's edge on its own circle, the rms is small, and the
 difference of the two centres is the difference of the two imaging modes, not the shift: it
 gave (-48.1, +51.2) µm where the droplets of the same frames put it at (+17, -38) µm, and
-``nis-export`` moved a list by it. So the walls place the frames (where the stage goes, which
-edge is imaged) and the texture gives the shift.
+``nis-export`` moved a list by it (FM-356). So the walls place the frames (where the stage
+goes, which edge is imaged) and the texture gives the shift.
 
 The method, for one edge:
 

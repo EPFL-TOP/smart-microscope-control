@@ -167,7 +167,12 @@ of `assumed` says why:
 2. no usable `scan` record, or it names no objective: where the positions were found is not known;
 3. no usable `objective-shift` record: the shift was not measured on this plate;
 4. it was measured between two other objectives;
-5. it gave no shift (its wells disagreed, or no edge was found): its `problem` is quoted.
+5. it was **measured from the walls' edges alone**, that is, its `measured_from` is not
+   `"texture"` (a record written before #1043, whose shift is the walls' fit): the two
+   objectives do not see the wall at one place, and on the Ti2-E on 2026-12-15 that value
+   moved a list by (-48.1, +51.2) µm where the droplets of the same frames put the shift at
+   (+17, -38) µm. The line says to run `objective-shift` again;
+6. it gave no shift (its wells disagreed, or no edge's texture told): its `problem` is quoted.
 
 An unknown is never a shift of zero: the list is written uncorrected and says so. The profile's
 `[objectives]` is not read here (`nis-export` runs with no stand). `offset_um` is left out of
