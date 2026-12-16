@@ -102,7 +102,7 @@ No Z is set and no light is touched. On success the target is in place at the en
 
 | Parameter | Default | |
 |---|---|---|
-| `origin` | | the map's objective, by turret label |
+| `origin` | | the map's objective, by turret label; the one with the larger pixel (the 10×): the texture is cut from the target's frame and looked for in the origin's, which must be wider than the template, so a finer origin than the target gives each edge the problem *the origin's frame holds no placement of the target's texture* |
 | `target` | | the scan's objective |
 | `wells` | | 1 to 4 wells, JSON list |
 | `sides` | `["+Y", "-X"]` | two stage directions, not opposite |

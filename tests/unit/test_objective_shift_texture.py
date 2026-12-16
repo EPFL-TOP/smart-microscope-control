@@ -140,6 +140,7 @@ def _scene(
     side: WallSide = "-X",
     target_dots: int = 1,
     wall_target_um: float = WALL_TARGET_UM,
+    shift_um: tuple[float, float] = SHIFT_UM,
 ) -> tuple[Any, ...]:
     """The arguments of ``texture_shift`` for the scene: the origin sees the dots, the target sees them moved by ``SHIFT_UM``."""
     origin = _render(
@@ -155,7 +156,7 @@ def _scene(
         _dots(target_dots),
         TARGET_MATRIX,
         (0.0, 0.0),
-        moved_um=SHIFT_UM,
+        moved_um=shift_um,
         side=side,
         wall_um=wall_target_um,
         seed=12,
@@ -207,6 +208,19 @@ def test_the_shift_does_not_depend_on_how_the_search_rounds() -> None:
     assert a.shift_xy_um == pytest.approx(b.shift_xy_um, abs=1e-9)
 
 
+def test_a_shift_between_two_steps_of_the_grid_is_read_to_a_quarter_of_a_step() -> None:
+    # The grid's step is the origin's 1.0 µm pixel: a shift of (+13.5, -21.5) lies half a
+    # step from the nearest placement on each axis. The parabola through the peak and its
+    # neighbours puts it within 0.25 µm; rounding to the grid would be 0.5 µm off.
+    truth = (13.5, -21.5)
+
+    got = _texture(_scene(shift_um=truth))
+
+    assert got.problem is None
+    assert got.shift_xy_um is not None
+    assert got.shift_xy_um == pytest.approx(truth, abs=0.25)
+
+
 def test_another_scene_at_the_target_does_not_tell() -> None:
     # The target's dots from another seed: no texture in common. No shift, never a zero.
     got = _texture(_scene(target_dots=2))
@@ -228,6 +242,36 @@ def test_too_little_of_the_well_inside_the_target_s_wall_gives_no_shift() -> Non
     assert got.ratio is None
     assert got.problem is not None
     assert "too little" in got.problem
+
+
+def test_the_too_little_problem_says_how_far_out_from_the_frames_centre_the_wall_lies() -> (
+    None
+):
+    # The wall points are stage coordinates and the frames sit far from the stage's origin
+    # (a plate's well is thousands of µm out): the operator reads how far out of the frame's
+    # centre the wall lies, here 36 µm the other way, never the wall's stage coordinate.
+    origin, origin_matrix, _, target, target_matrix, _ = _scene(wall_target_um=-36.0)
+    centre = (3000.0, 0.0)
+    wall = _wall_points("-X", -36.0)
+    wall[:, 0] += centre[0]
+
+    got = texture_shift(
+        origin,
+        origin_matrix,
+        centre,
+        target,
+        target_matrix,
+        centre,
+        side="-X",
+        target_wall_um=wall,
+        search_um=60.0,
+    )
+
+    assert got.shift_xy_um is None
+    assert got.problem is not None
+    assert "too little" in got.problem
+    assert "saw -36 µm out" in got.problem
+    assert "3036" not in got.problem
 
 
 def test_the_wall_left_in_the_template_does_not_tell(

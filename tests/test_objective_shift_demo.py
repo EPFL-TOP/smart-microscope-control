@@ -982,6 +982,65 @@ def test_a_texture_that_does_not_tell_gives_no_shift_and_the_walls_do_not_fill_i
             assert edge.texture.problem is not None
 
 
+def test_a_camera_that_hands_back_one_buffer_does_not_make_the_two_frames_one(
+    open_stand: Callable[..., Microscope], run_doc: Path, documents: Documents
+) -> None:
+    # A driver may hand back the same array at every snap (MMCore's own buffer, a
+    # preallocated one): the first objective's frame is held across the turn and the second
+    # objective's snaps, so it is copied. Without the copy both frames are the second
+    # objective's, the texture matches itself at no shift, and the run gives a confident
+    # (0, 0) with no problem.
+    held: list[npt.NDArray[np.generic]] = []
+
+    def one_buffer(frame: npt.NDArray[np.generic]) -> npt.NDArray[np.generic]:
+        if not held:
+            held.append(np.empty_like(frame))
+        held[0][...] = frame
+        return held[0]
+
+    rig = _rig(open_stand(), spoil=one_buffer)
+
+    result = _result(_run(rig.stand, run_doc, documents))
+
+    assert result.shift_xy_um == pytest.approx(EXPECTED, abs=2.0)
+    assert result.problem is None
+
+
+def test_a_texture_that_cannot_be_measured_is_the_edges_finding_and_not_a_failed_run(
+    open_stand: Callable[..., Microscope],
+    run_doc: Path,
+    documents: Documents,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `texture_shift` refuses what it cannot read (a matrix that cannot be inverted, wall
+    # points that are not a wall) with a ValueError. After the turret has turned that must
+    # be the edge's finding: an exception would end the run with the turret left at the
+    # target and the stage off the well (FM-88). Here every `+Y` edge is refused.
+    real = shift_module.texture_shift
+
+    def refuses_the_top_edge(*args: Any, **kwargs: Any) -> Any:
+        if kwargs["side"] == "+Y":
+            raise ValueError("a wall that is not a wall")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(shift_module, "texture_shift", refuses_the_top_edge)
+    rig = _rig(open_stand())
+
+    result = _result(_run(rig.stand, run_doc, documents))
+
+    assert result.shift_xy_um == pytest.approx(EXPECTED, abs=2.0)
+    for well in result.wells:
+        top, side = well.edges
+        assert top.texture is not None
+        assert top.texture.shift_xy_um is None
+        assert top.texture.problem is not None
+        assert top.texture.problem.startswith("the texture could not be measured")
+        assert "a wall that is not a wall" in top.texture.problem
+        assert side.texture is not None
+        assert well.shift_xy_um == side.texture.shift_xy_um
+    assert rig.turret.current() == FORTY
+
+
 def test_two_edges_that_disagree_give_the_well_no_shift_and_name_both(
     open_stand: Callable[..., Microscope], run_doc: Path, documents: Documents
 ) -> None:

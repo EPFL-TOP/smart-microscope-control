@@ -345,10 +345,16 @@ def texture_shift(
     wall_um = float(np.median(wall[:, 0] * outward[0] + wall[:, 1] * outward[1]))
     inside = np.nonzero(position <= wall_um - TEXTURE_MARGIN_UM)[0]
     if inside.size < MIN_TEXTURE_PX:
+        # ``wall_um`` is a stage coordinate (the wells lie thousands of µm out): the
+        # operator is told how far out of the frame's centre the wall lies.
+        wall_from_centre_um = wall_um - (
+            outward[0] * target_at[0] + outward[1] * target_at[1]
+        )
         return _refused(
             f"too little of the well inside the wall in the target's frame: "
             f"{inside.size} lines of {MIN_TEXTURE_PX} px at least, {TEXTURE_MARGIN_UM:g} "
-            f"µm inside the wall the target saw {wall_um:.0f} µm out"
+            f"µm inside the wall the target saw {wall_from_centre_um:.0f} µm out of the "
+            f"frame's centre"
         )
     first = int(inside[0])
     last = int(inside[-1]) + 1

@@ -35,7 +35,7 @@ import io
 import json
 import lzma
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import numpy as np
@@ -66,14 +66,18 @@ def _calibration_document(typed: str, run_dir: Path) -> Path:
     """The 40x's calibration document as the run recorded it, wherever the run folder now is.
 
     The record holds the path as it was typed at the stand, relative to the working
-    directory of that day; the folder may have been copied since.
+    directory of that day; the folder may have been copied since. The stand's PCs run
+    Windows, where the path may be typed with backslashes: the file name is cut by the
+    Windows rules, which split on both separators, so a run folder read on this machine
+    (macOS, Linux) still finds its document under ``calibrations/``.
     """
     named = Path(typed)
+    file_name = PureWindowsPath(typed).name
     for candidate in (
         named,
         ROOT / named,
         run_dir / named,
-        run_dir / "calibrations" / named.name,
+        run_dir / "calibrations" / file_name,
     ):
         if candidate.is_file():
             return candidate
