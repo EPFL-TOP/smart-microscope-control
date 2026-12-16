@@ -1736,7 +1736,10 @@ it is a decision of its own, not made here.
 **Measured 2026-12-11** (Python 3.13.0, numpy 2.5.3, tifffile 2026.9.20,
 scipy 1.18.1, scikit-image 0.26.0), on throwaway scripts that are not
 committed, over `local/surveys/zeiss-observer7/session2/well1/` (private,
-176 MB, not in git) and the existing `compose`, unchanged:
+176 MB, not in git) and the existing `compose`, unchanged. The camera, the
+shift and the well were measured again on 2026-12-16 (#1040; numpy 2.5.5,
+scipy 1.18.1, scikit-image 0.26.0, tifffile 2026.12.12) and replace the
+first reading; the items below say which:
 - The index is a JSON **list** of 64 records: `file`, `row`, `col`,
   `target_um`, `xy_um`, `z_before_um`, `z_um`, `exposure_ms`, `objective`,
   `move_s`, `field_s`, `mean`. Each file is one 1 200 × 1 200 `uint16` TIFF
@@ -1751,42 +1754,74 @@ committed, over `local/surveys/zeiss-observer7/session2/well1/` (private,
 - **The camera is mirrored** in the layer's convention (m3 §3.1), which the
   session's report did not say. The pair it measured (500 µm along X only)
   gave −241.65 and −242.00 columns, +6.89 and +8.91 rows, so 2.066 µm per
-  pixel and "about 1.9°". It could not show the handedness: that needs the
-  second axis. The grid's own neighbours give it. A +X step of 2 000 µm moves
-  the content by −938 to −956 columns and +38 to +45 rows (seven matches of a
-  feature, template score 0.96 to 0.999). A −Y step of 2 000 µm moves it by
-  **+937 to +965 rows** and +21 to +37 columns (two matches, 0.92 and 0.97):
-  the content goes *down* as the stage goes towards −Y, where an upright
-  camera sends it up. A circle fitted to the bright and dark boundary of the
-  64 frames (4 930 points) through the matrix has an rms residual of 265 µm
-  mirrored and 953 µm upright, whatever the angle tried from −2.3° to 2.3°
-  and the size from 2.066 to 2.10 µm. A composite of the four frames around
-  a larva shows it continuous across their seams.
-- In `camera-calibration`'s terms (`fit`, m3 §4.4): `pixel_size_um` 2.066,
-  `rotation_deg` **−177.6**, `mirrored` true, that is `M = ((2.0642, −0.0865),
-  (0.0865, 2.0642))` µm per pixel: the camera is turned **+2.4°**, not about
-  1.9° (the seven +X matches give 2.3° to 2.7° and the four central features
-  of the 500 µm pair 1.9° to 2.8°, 2.4° on average of each; the report's crops
-  were one larva, 1.6° to 2.1°). `fit` reads that triple back from the shifts
-  the matrix makes (round trip measured on four cases, mirrored or not).
-  Under it a +X step of 2 000 µm moves the content by (−967, +40) px and a −Y
-  step by (+40, +967) px; the grid's neighbours gave (−938 to −956, +38 to
-  +45) and (+21 to +37, +937 to +965).
-- **The apparent shift is not one rigid camera's.** Inside the 500 µm pair it
-  is 243 to 247 columns and 8 to 27 rows, depending on where in the field the
-  feature is; the 2 000 µm neighbours give 938 to 956 columns where 2.066 µm
-  per pixel gives 967. One matrix is right at the centre to a few pixels and
-  wrong by up to about 25 px (50 µm) between two frames' content at a seam.
-  The cause is not isolated (the lens's distortion, or the depth of features
-  under a non-telecentric optic). Each frame also has its own illumination
-  fall-off, so a composite has steps of brightness at its seams.
-- **The well**: the same circle gives the centre **(−7 080, 3 336) µm** to
-  ±10 µm over the matrices tried, and a radius of 7 470 µm (the maker's 7 830
-  µm at the bottom; the wall's soft edge reads smaller). The grid covers the
-  well but its right edge (X above about −450 µm) and a 70 µm sliver at the
-  bottom. A frame needs every pixel recorded: of a lattice of 1 800 µm over
-  the well and half a field around it, 52 field centres of 69 are served
-  whole and 17, at the right and the bottom of the well, are refused with a
+  pixel and "about 1.9°": a size that was **3 % low** (see the next item) and
+  an angle that one axis cannot hold. One axis also could not show the
+  handedness: that needs the second. The grid's own neighbours give it.
+  Refitted 2026-12-16 (#1040; 748 patches of 80 px found again by normalised
+  cross correlation after a high pass, in the 45 of the 112 neighbouring
+  pairs that gave a match, 528 kept after a trim at 3 median absolute
+  deviations): a +X step of 2 000 µm moves the content by **−936 to −941
+  columns** and +37 to +43 rows (417 patches), and a −Y step of 2 000 µm by
+  **+938 to +942 rows** and +39 to +41 columns (111 patches): the content
+  goes *down* as the stage goes towards −Y, where an upright camera sends it
+  up. A circle fitted to the wall of the 64 frames (below) through the matrix
+  has an rms residual of 10 to 16 µm mirrored and 920 to 980 µm upright. A
+  composite of the four frames around a larva shows it continuous across
+  their seams.
+- In `camera-calibration`'s terms (`fit`, m3 §4.4), the overlaps give `M =
+  ((2.1261, −0.0900), (0.0904, 2.1242))` µm per pixel: `pixel_size_um`
+  **2.1271**, `rotation_deg` **−177.57**, `mirrored` true (median residual
+  1.4 µm, rms 2.3 µm). Zeiss session 3's `camera-calibration` at the stand
+  read 2.1271 and −177.48° on a grid sticker (#1036), and `zeiss-observer7`
+  types 2.127. The replay types **2.127 and −177.6**, that is `M = ((2.1251,
+  −0.0891), (0.0891, 2.1251))`: the camera is turned **+2.4°**, not about
+  1.9°. `fit` reads that triple back from the shifts the matrix makes (round
+  trip measured on four cases, mirrored or not). Under it a +X step of
+  2 000 µm moves the content by (−939, +39) px and a −Y step by (+39, +939)
+  px, where the grid's neighbours gave (−936 to −941, +37 to +43) and (+39 to
+  +41, +938 to +942). The first typing, 2.066, predicted (−967, +41): 27 px
+  (58 µm) too far at every seam between two fields.
+- **The shift is rigid at the wall and the bottom, and is not in the middle
+  of the well** (#1040; #865 read both as one camera and offered the lens's
+  distortion, or the depth of the features, as the cause of the spread). The
+  pairs whose overlap holds the wall or the bottom of the well give (−939,
+  +40) and (+40, +940) to within a pixel and a half, which one matrix of
+  2.127 µm per pixel fits to 2.3 µm rms. A few pairs inside the well (frames
+  whose mean is above about 12 000 grey levels) give −948 to −962 columns or
+  +965 rows, and so does the 500 µm pair of session 2, in the middle of the
+  well: −243 columns where 235 are expected, which is 2.056 µm per pixel on
+  80 patches. What those match is not isolated: a larva above the plane of
+  the wall, or something that moved between two snaps 0.5 to 1.3 s apart
+  (hypotheses, not measured). So the size of session 2 was got on features
+  that are not at the plane of the plate, and the matrix needs no distortion
+  term for what is at that plane: a composite is right to a pixel and a half
+  for what lies at the wall and the bottom, and wrong by up to about 26 px
+  (55 µm) for what floats above them. Each frame also has its own
+  illumination fall-off, so a composite has steps of brightness at its
+  seams.
+- **The well**, through the refitted matrix (#1040): a circle fitted to the
+  sharp step between the dark outside (100 to 180 counts) and the well's rim,
+  on each frame smoothed at 2 px, with a threshold from 250 to 800 counts,
+  the boundary pixels within 6 px of a frame's border left out and a robust
+  trim of the outliers (the dark objects inside the well), gives the centre
+  **(−7 003, 3 282) µm** (−7 001 to −7 005 and 3 281 to 3 286 over the
+  thresholds; 8 µm at most when any sector of 60° is left out) and a radius
+  of **7 826 µm** (7 812 to 7 833): **the maker's 7 830 µm at the bottom**,
+  which #865's 7 470 µm was 5 % short of. The rms residual is 10 to 16 µm
+  through the matrix, 25 to 30 µm through session 2's 2.066 and 920 to 980 µm
+  through an upright camera, the control that fails. #865's first fit
+  (centre (−7 080, 3 336) µm, radius 7 470 µm, rms 265 µm) used a boundary
+  that was not kept and does not reproduce; a threshold of 2 000 counts lands
+  on the illumination ramp that follows the rim, where the radius reads 7 697
+  µm with an rms of 75 µm, and above about 4 000 counts the dark objects
+  inside the well are the boundary and there is no circle. The grid covers
+  95.6 % of the well's area, but its right edge (X above about −410 µm) and
+  its bottom (Y below about −4 100 µm; the well reaches −4 544 µm). A frame
+  needs every pixel recorded: of a lattice of 1 800 µm centred on the well,
+  the 61 nodes whose field centre lies in the well (counted 2026-12-16 with
+  `load_replay_set` and `compose` on the profile's own camera, replacing
+  #865's 52 of 69, whose lattice its text does not define), 48 are served
+  whole and 13, at the right and the bottom of the well, are refused with a
   `ReplayGap`.
 
 ```python
@@ -1915,25 +1950,30 @@ def survey_matrix(pixel_size_um: float, rotation_deg: float, mirrored: bool) -> 
    any pixel was never recorded; Z only blurs, by the rule of `[replay]`.
    What a survey adds to the limits of §8 is said by `replay_lines` and in
    the profile: the camera is typed, a composite has seams (brightness steps
-   and a misfit of up to about 25 px, measured above), and a field on a
-   recorded position is exact.
+   and a misfit of a pixel and a half for what lies at the wall and the
+   bottom, up to about 26 px for what floats above them, measured above), and
+   a field on a recorded position is exact.
 6. **The Zeiss's profile** `profiles/replay-zeiss-2026-12-10.toml`: the demo
    devices as `replay-2026-12-01.toml` has them (`config = ""`,
    `z_soft_limits_um = [-250.0, 250.0]`, no `[autofocus]` key, no `[recipe]`:
    the tool of #848 adds what it needs), `[camera] pixel_size_um =
-   { "Fluar 5x/0.25 M27" = 2.066 }` and one `[[replay.surveys]]`:
+   { "Fluar 5x/0.25 M27" = 2.127 }` and one `[[replay.surveys]]`:
    `index = "../local/surveys/zeiss-observer7/session2/well1/index.json"`,
-   `well = "B4"`, `pixel_size_um = 2.066` (the report's estimate, the one
-   `zeiss-observer7.toml` holds), `camera_rotation_deg = -177.6`, `mirrored =
-   true`, and a `measured` that says: the pixel size is the session's estimate
-   from one pair along X; the angle (+2.4°) and the mirror are read from the
-   grid's own neighbours along both axes (2026-12-11, #865), and all three are
-   estimates. `[holder]` is **by construction**, as
-   `demo-sample`'s: `plate_centre_xy_um = [-16830.0, -6414.0]`, which
+   `well = "B4"`, `pixel_size_um = 2.127` (the one `zeiss-observer7.toml`
+   holds: session 3's calibration at the stand and the refit of the survey's
+   own overlaps, 2.1271 both; #865 typed session 2's 2.066, 3 % low, #1040),
+   `camera_rotation_deg = -177.6`, `mirrored = true`, and a `measured` that
+   says: typed and not read from the frames; the size and the angle are
+   session 3's `camera-calibration` at the 5× (2.1271 µm per pixel, −177.48°)
+   and the refit on the overlaps of the 64 frames (2.1271, −177.57°, 528
+   patches, rms 2.3 µm); the mirror is read from the grid's own neighbours
+   along both axes (#865). `[holder]` is **by construction**, as
+   `demo-sample`'s: `plate_centre_xy_um = [-16753.0, -6468.0]`, which
    `holder_estimate("greiner-662892-24-well", centre, "not-turned")` turns
-   into B4 at (−7 080, 3 336) µm, the well the wall fit found; `back` and
-   `right` unset (the Zeiss's sides were not recorded), `measured` saying
-   so. A page whose plate is turned 180° names the same place C3. The
+   into B4 at (−7 003, 3 282) µm, the well the wall fit found (radius
+   7 826 µm); `back` and `right` unset (the Zeiss's sides were not
+   recorded), `measured` saying so. A page whose plate is turned 180° names
+   the same place C3. The
    recording is private and lives in `local/surveys/zeiss-observer7/
    session2/well1/` of a checkout that holds it, as session 7's does in
    `local/scans/2026-12-01/`; elsewhere the profile loads and is listed, and
@@ -1943,7 +1983,7 @@ def survey_matrix(pixel_size_um: float, rotation_deg: float, mirrored: bool) -> 
    it, so it cannot disagree). A `scan` whose fields fall on the recorded
    ones gets whole frames; its other fields are composites with seams, and a
    field in the part of the well that was not recorded (the right of the
-   well, the bottom sliver) fails with the replay's refusal, as a failed field
+   well, the bottom strip) fails with the replay's refusal, as a failed field
    of the scan's own record, naming B4 as the well the set holds. The walls
    on the right and at the bottom were not recorded, so a wall registration
    of B4 reads the left and the top only.
@@ -1968,10 +2008,19 @@ refused at open naming it as typed and leaves no core, `camera-calibration`
 reads the declared camera, a chain (`camera-calibration`, `plate-registration`,
 `scan-plan`, `scan`) serves recorded fields whole and fails the others, a
 stopped scan resumes from its checkpoint; `smc doctor` says the camera is
-typed; the shipped profile loads without its recording, names the grid, and
-its holder puts B4 on (−7 080, 3 336) µm. What no test reaches (the owner
-or the develop session walks it, once, with the recording): the real grid
-through the chain and its mosaic.
+typed; the shipped profile loads without its recording, names the grid, types
+the size of `zeiss-observer7` to half a percent, and its holder puts B4 on
+(−7 003, 3 282) µm. On a machine that holds the recording, one test (skipped
+elsewhere, since the frames are private, and when the copy is partial) lays
+the overlaps of four pairs of neighbouring fields on each other through the
+profile's camera and asks `measure_shift` for what is left, which must be
+under 2 px with a response of 0.6, where session 2's 2.066 and the mirror
+flipped must fail; a second one reads the frames for B4's rim at the
+holder's centre and radius 7 826 µm (the dark outside under 300 counts 40 µm
+out, the rim over 600 counts 40 µm in, on 9 points of 10 at least), where
+#865's circle and an upright camera must fail (#1040). What no
+test reaches (the owner or the develop session walks it, once, with the
+recording): the real grid through the chain and its mosaic.
 
 ### The Zeiss-like demo stand (`profiles/demo-zeiss.toml`, #867)
 

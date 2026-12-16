@@ -8,10 +8,14 @@ that matches nothing, or everything, with no key named (FM-32, FM-104).
 
 from __future__ import annotations
 
+import json
+import math
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
+from scipy.ndimage import gaussian_filter, uniform_filter
 
 from smc.hardware.errors import ProfileError
 from smc.hardware.profile import (
@@ -20,7 +24,11 @@ from smc.hardware.profile import (
     ReplaySurveySection,
     list_profiles,
 )
+from smc.plugins.camera_calibration.algorithm import Shift, measure_shift
+from smc.plugins.geometry import Matrix2, pixel_of_stage
 from smc.plugins.slots.plate import holder_estimate
+from smc.testing.replay_stand import survey_matrix
+from smc.testing.replay_survey import Survey, load_survey
 
 HEAD = '[microscope]\nname = "t"\n'
 
@@ -469,17 +477,274 @@ def test_the_zeiss_replay_profile_names_the_session_2_grid_and_its_camera() -> N
     (survey,) = profile.replay.surveys
     assert survey.well == "B4"
     assert (survey.pixel_size_um, survey.camera_rotation_deg, survey.mirrored) == (
-        2.066,
+        2.127,
         -177.6,
         True,
     )
-    # Estimates, and the line that a doctor prints says so.
-    assert "estimates" in survey.measured
-    # The one camera of the objective: the [camera] entry is the survey's size, as it must be.
-    assert profile.camera.pixel_size_um == {"Fluar 5x/0.25 M27": 2.066}
+    # Typed and not read from the frames, with both sources of the numbers named: the line
+    # that a doctor prints says where they come from (#1040).
+    assert "typed" in survey.measured
+    assert "camera-calibration" in survey.measured
+    assert "overlaps" in survey.measured
+    # The one camera of the objective: the [camera] entry is the survey's size, as it must be,
+    assert profile.camera.pixel_size_um == {"Fluar 5x/0.25 M27": 2.127}
+    # and the Zeiss's own profile's to half a percent: the two typings of the 5x drifted apart
+    # by 3 % once (session 2's estimate, #1040), and nothing but this line compares them.
+    zeiss = Profile.load(REPO_ROOT / "profiles" / "zeiss-observer7.toml")
+    assert survey.pixel_size_um == pytest.approx(
+        zeiss.camera.pixel_size_um["Fluar 5x/0.25 M27"], rel=5e-3
+    )
     assert profile.micromanager.config == ""
     assert profile.sample is None
     assert profile.safety.z_soft_limits_um == (-250.0, 250.0)
+
+
+#: Pairs of neighbouring fields of session 2's grid, (row, column) of the first and of the second,
+#: whose overlap holds the well's wall or bottom, which is where the grid's shift is rigid. The
+#: pairs inside the well do not register on one camera (a larva above that plane, or something
+#: that moved between two snaps, 948 to 962 columns where 939 are expected): they are not here.
+#: Measured 2026-12-16 (#1040): at 2.127 each of these four registers to within 1.1 px with a
+#: response of 0.75 or more; at 2.066 two are 27 px off and two do not register at all.
+OVERLAPPING_PAIRS = (
+    ((3, 0), (3, 1)),
+    ((4, 0), (4, 1)),
+    ((4, 0), (5, 0)),
+    ((3, 1), (4, 1)),
+)
+#: The tolerance on what is left of the shift, in px (1.1 measured), and the response that says
+#: the two overlaps are the same scene (0.75 to 0.92 measured at 2.127, 0.06 to 0.27 at 2.066).
+REGISTERED_PX = 2.0
+REGISTERED_RESPONSE = 0.6
+
+
+def _overlap_shift_left(
+    survey: Survey, first: tuple[int, int], second: tuple[int, int], camera: Matrix2
+) -> Shift:
+    """What is left of the shift between two fields' overlap once a camera of ``camera`` lays them on each other.
+
+    The stage moved from the first field to the second, so the content moved by the
+    pixels that ``pixel_of_stage`` gives for the second's position seen from the
+    first, negated. The overlap is cut from both at that offset, rounded to whole
+    pixels, after a high pass that takes each frame's own illumination fall-off away,
+    and ``measure_shift`` finds on it what the camera got wrong: nothing for the
+    right matrix, the whole error of the size or of the mirror for another. The frames of
+    this recording are square (1200 x 1200), so the order of ``(height, width)`` below is
+    not proved by it; the non-square path of the same arithmetic is ``compose``'s, in
+    ``test_replay_compose.py``.
+    """
+    frames = {frame.file: frame for frame in survey.frames}
+    one = frames[f"r{first[0]:02d}_c{first[1]:02d}.tif"]
+    two = frames[f"r{second[0]:02d}_c{second[1]:02d}.tif"]
+    shape = survey.image_shape_px
+    centre_col, centre_row = pixel_of_stage(
+        one.x_um, one.y_um, one.x_um, one.y_um, matrix=camera, image_shape_px=shape
+    )
+    there_col, there_row = pixel_of_stage(
+        one.x_um, one.y_um, two.x_um, two.y_um, matrix=camera, image_shape_px=shape
+    )
+    d_col, d_row = round(centre_col - there_col), round(centre_row - there_row)
+
+    def high_passed(frame_pixels: Any) -> Any:
+        pixels = frame_pixels.astype(np.float64)
+        return gaussian_filter(pixels, 1.2) - gaussian_filter(pixels, 12.0)
+
+    first_pixels, second_pixels = (
+        high_passed(survey.image(one)),
+        high_passed(survey.image(two)),
+    )
+    height, width = shape
+    top, bottom = max(0, -d_row), min(height, height - d_row)
+    left, right = max(0, -d_col), min(width, width - d_col)
+    return measure_shift(
+        first_pixels[top:bottom, left:right],
+        second_pixels[top + d_row : bottom + d_row, left + d_col : right + d_col],
+    )
+
+
+def _registers(left_over: Shift) -> bool:
+    return (
+        abs(left_over.d_col_px) <= REGISTERED_PX
+        and abs(left_over.d_row_px) <= REGISTERED_PX
+        and left_over.response >= REGISTERED_RESPONSE
+    )
+
+
+def _skip_unless_recorded(index: Path) -> None:
+    """Skip a test bound to the private recording when this machine does not hold all of it.
+
+    The frames are never in git, and a folder copied by hand from the stand can stop half
+    way with its ``index.json`` there: ``load_survey`` refuses that as a failure (it must,
+    for a tool), which would turn the default suite red on a machine that merely holds a
+    partial copy. A corrupt index still fails.
+    """
+    if not index.is_file():
+        pytest.skip(f"the recording is private and absent here: {index}")
+    names = [record["file"] for record in json.loads(index.read_text(encoding="utf-8"))]
+    absent = [name for name in names if not (index.parent / name).is_file()]
+    if absent:
+        pytest.skip(f"{len(absent)} of {len(names)} frames of {index} are absent here")
+
+
+def test_a_partial_copy_of_the_recording_skips_the_tests_bound_to_it(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "well1"
+    folder.mkdir()
+    index = folder / "index.json"
+    index.write_text(
+        json.dumps([{"file": "a.tif"}, {"file": "b.tif"}]), encoding="utf-8"
+    )
+
+    with pytest.raises(pytest.skip.Exception, match="2 of 2 frames"):
+        _skip_unless_recorded(index)
+    (folder / "a.tif").write_bytes(b"")
+    with pytest.raises(pytest.skip.Exception, match="1 of 2 frames"):
+        _skip_unless_recorded(index)
+    (folder / "b.tif").write_bytes(b"")
+    _skip_unless_recorded(index)  # the whole of it: no skip
+    with pytest.raises(pytest.skip.Exception, match="absent here"):
+        _skip_unless_recorded(folder / "gone.json")
+
+
+def test_the_zeiss_replay_camera_registers_neighbouring_frames_at_their_overlap() -> (
+    None
+):
+    # The profile types a camera and nothing in the profile reads the frames, so session 2's
+    # size stood 3 % low (#1040): at 2.066 the neighbours of the grid were laid 27 px, 58 um,
+    # away from each other. The recording is private and not in git, so this runs on the
+    # machine that holds it (the laptop's) and is skipped everywhere else.
+    profile = Profile.load(REPLAY_ZEISS)
+    (index,) = profile.replay_surveys()
+    _skip_unless_recorded(index)
+    assert profile.replay is not None
+    (typed,) = profile.replay.surveys
+    survey = load_survey(index)
+    camera = survey_matrix(
+        typed.pixel_size_um, typed.camera_rotation_deg, typed.mirrored
+    )
+
+    for first, second in OVERLAPPING_PAIRS:
+        left_over = _overlap_shift_left(survey, first, second, camera)
+        assert _registers(left_over), (first, second, left_over)
+
+    # The controls that must fail, or the test proves nothing: session 2's size, and the
+    # profile's own size with the mirror flipped (FM-344).
+    controls = {
+        "session 2's 2.066": survey_matrix(2.066, -177.6, True),
+        "the mirror flipped": survey_matrix(typed.pixel_size_um, 2.4, False),
+    }
+    for name, wrong in controls.items():
+        for first, second in OVERLAPPING_PAIRS:
+            left_over = _overlap_shift_left(survey, first, second, wrong)
+            assert not _registers(left_over), (name, first, second, left_over)
+
+
+#: The radius of B4 fitted to the wall with its centre (#1040): the maker's 7 830 um at the bottom
+#: within 4 um. It is in the profile's `measured` line and nowhere that a test reads, so it is
+#: typed here.
+B4_RADIUS_UM = 7826.0
+
+
+def _rim_samples(
+    survey: Survey,
+    cache: dict[str, Any],
+    camera: Matrix2,
+    centre: tuple[float, float],
+    radius_um: float,
+) -> tuple[int, int]:
+    """How many points of a circle sit on the well's rim in the frames, and how many a frame holds whole.
+
+    The rim is a step: the dark outside of the plate reads 100 to 180 counts and the first
+    40 um inside the rim 800 or more (measured 2026-12-16, #1040). For every 3 degrees the
+    point 40 um outside the circle and the one 40 um inside are looked up in the frame that
+    holds them farthest from its border (at least 25 px), through ``camera``; the circle is
+    on the rim where the first reads under 300 and the second over 600. The points that no
+    frame holds are not counted: the grid does not reach the well's right and bottom.
+    """
+    height, width = survey.image_shape_px
+
+    def grey(x_um: float, y_um: float) -> float | None:
+        best: tuple[float, Any, float, float] | None = None
+        for frame in survey.frames:
+            col, row = pixel_of_stage(
+                frame.x_um,
+                frame.y_um,
+                x_um,
+                y_um,
+                matrix=camera,
+                image_shape_px=survey.image_shape_px,
+            )
+            margin = min(col, row, width - 1 - col, height - 1 - row)
+            if margin >= 25 and (best is None or margin > best[0]):
+                best = (margin, frame, col, row)
+        if best is None:
+            return None
+        _, frame, col, row = best
+        if frame.file not in cache:
+            cache[frame.file] = uniform_filter(
+                survey.image(frame).astype(np.float64), 5
+            )
+        return float(cache[frame.file][round(row), round(col)])
+
+    on_the_rim = total = 0
+    for degrees in range(0, 360, 3):
+        cos, sin = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+        outside = grey(
+            centre[0] + (radius_um + 40.0) * cos, centre[1] + (radius_um + 40.0) * sin
+        )
+        inside = grey(
+            centre[0] + (radius_um - 40.0) * cos, centre[1] + (radius_um - 40.0) * sin
+        )
+        if outside is None or inside is None:
+            continue
+        total += 1
+        on_the_rim += outside < 300.0 and inside > 600.0
+    return on_the_rim, total
+
+
+def test_the_zeiss_replay_holder_puts_b4_on_the_rim_the_frames_show() -> None:
+    # The holder's centre and the radius were fitted to the wall through the camera (#1040);
+    # nothing else reads the frames to say so, and the first fit of them (#865, centre
+    # (-7080, 3336), radius 7470) was 94 um and 356 um off the rim, from a boundary no one kept.
+    profile = Profile.load(REPLAY_ZEISS)
+    (index,) = profile.replay_surveys()
+    _skip_unless_recorded(index)
+    assert profile.replay is not None
+    assert profile.holder.plate_centre_xy_um is not None
+    (typed,) = profile.replay.surveys
+    survey = load_survey(index)
+    camera = survey_matrix(
+        typed.pixel_size_um, typed.camera_rotation_deg, typed.mirrored
+    )
+    b4 = {
+        p.name: (p.x, p.y)
+        for p in holder_estimate(
+            "greiner-662892-24-well",
+            profile.holder.plate_centre_xy_um,
+            "not-turned",
+        ).all_well_positions
+    }["B4"]
+    cache: dict[str, Any] = {}
+
+    on_the_rim, total = _rim_samples(survey, cache, camera, b4, B4_RADIUS_UM)
+
+    # 83 points of 120 are in frames (the left, the top and part of the bottom of the well):
+    # 81 on the rim measured.
+    assert total >= 60
+    assert on_the_rim / total >= 0.9, (on_the_rim, total)
+    # The circles that must not be on it (measured at 0, 27 and 5 of 94, 86 and 83): #865's,
+    # its centre with the right radius, and the right circle through an upright camera.
+    controls = {
+        "#865's centre and radius": (camera, (-7080.0, 3336.0), 7470.0),
+        "#865's centre, the right radius": (camera, (-7080.0, 3336.0), B4_RADIUS_UM),
+        "an upright camera": (survey_matrix(2.127, 2.4, False), b4, B4_RADIUS_UM),
+    }
+    for name, (wrong_camera, centre, radius_um) in controls.items():
+        wrong_on, wrong_total = _rim_samples(
+            survey, cache, wrong_camera, centre, radius_um
+        )
+        assert wrong_total >= 60, name
+        assert wrong_on / wrong_total < 0.5, (name, wrong_on, wrong_total)
 
 
 def test_the_zeiss_replay_holder_puts_b4_on_the_well_the_wall_fit_found() -> None:
@@ -490,7 +755,9 @@ def test_the_zeiss_replay_holder_puts_b4_on_the_well_the_wall_fit_found() -> Non
     plan = holder_estimate("greiner-662892-24-well", centre, "not-turned")
 
     positions = {p.name: (p.x, p.y) for p in plan.all_well_positions}
-    assert positions["B4"] == pytest.approx((-7080.0, 3336.0), abs=1.0)
+    # The centre of the circle fitted to the wall through the refitted camera (#1040), as the
+    # profile's holder says it; that the frames show a rim there is the test above.
+    assert positions["B4"] == pytest.approx((-7003.0, 3282.0), abs=1.0)
     # By construction: nothing of the Zeiss's holder is measured, so no side is claimed.
     assert (profile.holder.back, profile.holder.right) == (None, None)
     assert profile.holder.directions_measured == ""

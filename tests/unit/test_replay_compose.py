@@ -326,8 +326,8 @@ def test_a_diagonal_shift_with_fractions_on_both_axes_is_rounded_on_each(
 @pytest.mark.parametrize(
     ("pixel_size_um", "rotation_deg", "mirrored"),
     [
-        (2.066, -177.6, True),  # the Zeiss's survey (m1 §8)
-        (2.066, 2.4, False),  # the same turn, not mirrored
+        (2.127, -177.6, True),  # the Zeiss's survey (m1 §8, #1040)
+        (2.127, 2.4, False),  # the same turn, not mirrored
         (3.7, 33.3, True),
         (0.9, -41.0, False),
     ],

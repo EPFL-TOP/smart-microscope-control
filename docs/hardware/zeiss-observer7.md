@@ -158,8 +158,8 @@ see their lines):
 Session 2's grid of well B4 is kept as `local/surveys/zeiss-observer7/session2/well1/`
 (64 TIFFs and an `index.json`; private, 176 MB, not in git). `profiles/replay-zeiss-2026-12-10.toml`
 replays it on the demo devices with no microscope (#865): a survey and not a run, with the
-camera above typed in the profile (2.066 µm per pixel, 3 % low, #1040; rotation −177.6°, mirrored), and
-`smc doctor -p replay-zeiss-2026-12-10` says so.
+camera above typed in the profile (2.127 µm per pixel, refitted on the grid's own overlaps as session 3's
+calibration read it, #1040; rotation −177.6°, mirrored), and `smc doctor -p replay-zeiss-2026-12-10` says so.
 
 Three behaviours to know before driving the stand:
 - **Every process makes MTB start and stop the whole stand.** smc is MTB's
