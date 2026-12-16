@@ -37,6 +37,7 @@ from smc.plugins.slots import (
     CorrectionRecord,
     DensityResult,
     DensityWell,
+    EdgeTexture,
     FailedField,
     FieldFocus,
     FieldTiming,
@@ -600,6 +601,13 @@ _OBJECTIVE_OFFSETS: dict[str, Any] = {
     "objective_in_place": "Nikon 10X Plan Fluor",
     "elapsed_s": 61.5,
 }
+# What the texture of an edge's two frames said (m3 §34.8.3).
+_EDGE_TEXTURE: dict[str, Any] = {
+    "shift_xy_um": [16.9, -43.0],
+    "peak": 0.35,
+    "ratio": 2.76,
+    "problem": "the texture does not tell: the best match is 1.2 times the next",
+}
 # One edge of B3 imaged at the 10x and then at the 40x where the stage was (m3 §34.3).
 _SHIFT_EDGE: dict[str, Any] = {
     "side": "+Y",
@@ -608,6 +616,7 @@ _SHIFT_EDGE: dict[str, Any] = {
     "target": {**_WALL_FRAME, "side": "+Y", "y_um": -2337.6, "frames": 1},
     "moved_um": 0.0,
     "problem": "the wall's frame at the target was taken again",
+    "texture": _EDGE_TEXTURE,
 }
 _SHIFT_WELL: dict[str, Any] = {
     "well": "B3",
@@ -618,6 +627,7 @@ _SHIFT_WELL: dict[str, Any] = {
     "rms_um": 0.18,
     "shift_xy_um": [16.0, -40.0],
     "problem": "one edge was walked at the target",
+    "walls_shift_xy_um": [-48.1, 51.2],
 }
 _OBJECTIVE_SHIFT: dict[str, Any] = {
     "assumed": ["only B3 gave a shift: no second well checked it"],
@@ -634,6 +644,7 @@ _OBJECTIVE_SHIFT: dict[str, Any] = {
     "frames": 8,
     "folder": "objective-shift/0123456789ab",
     "elapsed_s": 42.0,
+    "measured_from": "texture",
 }
 
 _TRACK_STEP = {
@@ -873,6 +884,12 @@ SAMPLES: dict[type[BaseModel], Sample] = {
         _OBJECTIVE_OFFSETS,
         {**_OBJECTIVE_OFFSETS, "assumed": [], "measures": [], "offsets": []},
     ),
+    EdgeTexture: (
+        _EDGE_TEXTURE,
+        {"shift_xy_um": None, "peak": None, "ratio": None, "problem": "too little"},
+    ),
+    # The sparse ones are also records written before #1043: no texture, no walls' shift,
+    # no `measured_from`, none of them in the dump (FM-107).
     ShiftEdge: (
         _SHIFT_EDGE,
         {
@@ -880,6 +897,7 @@ SAMPLES: dict[type[BaseModel], Sample] = {
             "target": None,
             "moved_um": None,
             "problem": "no wall at the target",
+            "texture": None,
         },
     ),
     ShiftWell: (
@@ -892,6 +910,7 @@ SAMPLES: dict[type[BaseModel], Sample] = {
             "radius_um": None,
             "rms_um": None,
             "shift_xy_um": None,
+            "walls_shift_xy_um": None,
         },
     ),
     ObjectiveShiftResult: (
@@ -905,6 +924,7 @@ SAMPLES: dict[type[BaseModel], Sample] = {
             "problem": None,
             "profile_xy_um": None,
             "folder": None,
+            "measured_from": None,
         },
     ),
     CheckedWell: (
@@ -2361,6 +2381,7 @@ SLOTS_MAP = {
     "CheckedWell",
     "DensityResult",
     "DensityWell",
+    "EdgeTexture",
     "FailedField",
     "FieldFocus",
     "FieldTiming",
