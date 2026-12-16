@@ -6,7 +6,7 @@ are bright, and the glass (texture 40 over noise 20) reads rough on every tile o
 the survey bans every field (measured for #947: ``chose no field in any well (21 dark-object cells
 found)``). ``tests/test_recipe_ten_x_end_demo.py`` adjusts the sample, never the algorithm's
 defaults: the cells dark (the profile's ``[sample] cell_intensity``) and the glass smoother
-(``texture_std`` 20 over ``noise_std`` 60, which the profile cannot say). The server and the seed
+(``texture_std`` 20 over ``noise_std`` 55, which the profile cannot say). The server and the seed
 of the camera calibrations that ``ui_snap`` runs for its scan states are started through this
 file so that the glass is the same in both, and in the calibrations the recipe checks.
 
@@ -30,9 +30,10 @@ import sys
 from pathlib import Path
 
 #: The glass the survey reads as smooth (``tests/test_recipe_ten_x_end_demo.py``'s ``TEXTURE_STD``
-#: and ``NOISE_STD``: a texture of 20 over a noise of 60 reads 0.25 against the 0.32 limit).
+#: and ``NOISE_STD``: a texture of 20 over a noise of 60 reads 0.25 against the 0.32 limit; the
+#: walks draw 55 since #1044, which their docstring explains).
 TEXTURE_STD = 20.0
-NOISE_STD = 60.0
+NOISE_STD = 55.0
 USAGE = (
     "usage: ui_snap_dark.py serve <smc.cli arguments> | seed <profile> <scratch.json>"
 )

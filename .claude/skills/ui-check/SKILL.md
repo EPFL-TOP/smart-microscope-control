@@ -109,7 +109,7 @@ for `tool-focus-enlarged`, `tool-going-scan`, `tool-well-mosaic`, `tool-choice` 
 (`<work>/tool/demo-sample-dark.toml`, `[sample] cell_radius_um = 6.0` and `cell_intensity = -2500.0`), and
 the seed is `ui_snap_dark.py seed`: a camera calibration at the map objective **and** at the scan objective
 (the recipe checks the scan objective's kept one), over a smoother glass than the demo's own
-(`texture_std` 20 over `noise_std` 60: the demo's glass makes the survey ban every field, `chose no
+(`texture_std` 20 over `noise_std` 55, #1044: the demo's glass makes the survey ban every field, `chose no
 field in any well`, measured, #947). The cells then read dark on the 10x frames, `dark-objects` finds
 them and `low-mag-survey` keeps fields: the recipe goes on by itself after the map to the question of the
 fields. `demo-zeiss` serves its own profile and glass as they were. It adds about 4 minutes (the map's scan at the
