@@ -41,7 +41,7 @@ def test_the_glass_is_the_one_the_demo_walks_read_as_smooth(dark: ModuleType) ->
     walks = pytest.importorskip("test_recipe_ten_x_end_demo")
 
     assert (dark.TEXTURE_STD, dark.NOISE_STD) == (walks.TEXTURE_STD, walks.NOISE_STD)
-    assert (dark.TEXTURE_STD, dark.NOISE_STD) == (20.0, 60.0)
+    assert (dark.TEXTURE_STD, dark.NOISE_STD) == (20.0, 55.0)
 
 
 def test_smoothing_the_glass_wraps_the_plate_sample_in_this_process(
@@ -57,7 +57,7 @@ def test_smoothing_the_glass_wraps_the_plate_sample_in_this_process(
     drawn = sample_stand.PlateSample
     assert isinstance(drawn, functools.partial)
     assert drawn.func is real
-    assert drawn.keywords == {"texture_std": 20.0, "noise_std": 60.0}
+    assert drawn.keywords == {"texture_std": 20.0, "noise_std": 55.0}
 
 
 def test_serving_runs_the_cli_with_the_arguments_after_the_glass_is_smoothed(

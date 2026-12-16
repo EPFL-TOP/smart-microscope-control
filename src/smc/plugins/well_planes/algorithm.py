@@ -10,19 +10,23 @@ loop is ``plugin.py``.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from typing import Final
 
-from smc.plugins.cell_focus.algorithm import Peak
+from smc.plugins.cell_focus.algorithm import MIN_PLANES, Peak
 from smc.plugins.slots.well_planes import AskedWhy, PlaneSource
 
 __all__ = [
+    "LEFT_OUT_NEAR_PEAK",
     "MAX_CORRECTIONS",
     "PLANE_TOLERANCE_UM",
     "SAME_OFFSET_NATIVE",
     "asked_for_peak",
     "correction_steps",
+    "left_out_near_peak",
     "next_correction",
     "source_of",
+    "too_few_landed",
 ]
 
 #: How close to the sweep's peak the lock must hold Z for the plane to be the sweep's (D60).
@@ -34,6 +38,49 @@ MAX_CORRECTIONS: Final = 3
 #: Two offsets closer than this are one (D64): the Ti2-E's offset holds whole units (FM-119),
 #: so a confirmation read back as the corrections left it differs by less than half a unit.
 SAME_OFFSET_NATIVE: Final = 0.5
+#: How many planes may be left out where a peak is made before the well ends (m5 §30.13.7
+#: D82). Measured on the rig's curve (a Gaussian of 6 µm, ±30 µm at 2 µm): one left out
+#: among the five planes the peak is made from moves it by at most half a step; two moved
+#: it 2 µm, beyond ``PLANE_TOLERANCE_UM``.
+LEFT_OUT_NEAR_PEAK: Final = 1
+
+
+def too_few_landed(landed: int, planned: int) -> str | None:
+    """Why a sweep with planes left out ends before its peak is sought; ``None`` with enough (D82).
+
+    ``find_peak`` reads its noise between neighbouring planes and needs ``MIN_PLANES`` of
+    them: fewer would let a peak's own curvature pass for noise.
+    """
+    if landed < MIN_PLANES:
+        return (
+            f"only {landed} of {planned} planes of the sweep landed on their target, "
+            f"fewer than {MIN_PLANES}"
+        )
+    return None
+
+
+def left_out_near_peak(
+    landed_z_um: Sequence[float], left_out_um: Sequence[float], best_index: int
+) -> tuple[float, ...]:
+    """The targets left out where the peak is made, in their order (D82).
+
+    The refined peak is the vertex through the smoothed best and its two smoothed
+    neighbours, each a mean of three planes: the landed planes ``best_index - 2`` to
+    ``best_index + 2``. A target strictly between the outer two would have been one of them.
+    Called for a ``peak`` only, where both indices exist.
+
+    Raises:
+        ValueError: ``best_index - 2`` or ``best_index + 2`` is outside ``landed_z_um``
+            (never wrapped around: a negative index would read the other end).
+    """
+    low_index, high_index = best_index - 2, best_index + 2
+    if low_index < 0 or high_index >= len(landed_z_um):
+        raise ValueError(
+            f"best_index={best_index} has no two landed planes on each side among "
+            f"{len(landed_z_um)}"
+        )
+    low, high = landed_z_um[low_index], landed_z_um[high_index]
+    return tuple(t for t in left_out_um if low < t < high)
 
 
 def asked_for_peak(peak: Peak) -> AskedWhy:

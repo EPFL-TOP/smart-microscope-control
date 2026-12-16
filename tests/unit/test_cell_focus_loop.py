@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import cast
+from collections.abc import Callable
+from typing import Any, cast
 
+import numpy.typing as npt
 import pytest
 
 from smc.hardware.capabilities import Camera, ZStage
@@ -66,6 +68,96 @@ def test_a_z_read_stale_twice_still_fails_the_sweep(
         "more than 0.25 µm away"
     )
     assert waits == [0.3]
+
+
+def _sweep_missing_plane(
+    fake_core: FakeCore,
+    microscope: Microscope,
+    missed: int,
+    on_off_target: Callable[[int, float, str], None] | None,
+    on_plane_seen: list[int],
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """The nine planes of ``_sweep``, the plane ``missed`` read 8 µm off twice (#1044)."""
+    z = microscope.get(ZStage)
+    camera = microscope.get(Camera)
+    assert z is not None
+    assert camera is not None
+
+    def on_plane(k: int, readback: float, frame: npt.NDArray[Any]) -> None:
+        on_plane_seen.append(k)
+        if k == missed - 1:
+            # The next set is the plane missed: only that one reads off.
+            fake_core.make_landings_off("Z", 8.0, reads=2, sets=1)
+
+    if missed == 0:
+        fake_core.make_landings_off("Z", 8.0, reads=2, sets=1)
+    return sweep(
+        z,
+        camera,
+        plan_planes(0.0, 4.0, 1.0),
+        1.0,
+        "brenner",
+        raise_if_stopped=lambda: None,
+        wait_s=lambda s: None,
+        on_plane=on_plane,
+        on_off_target=on_off_target,
+    )
+
+
+def test_a_plane_off_its_target_is_left_out_and_the_sweep_goes_on_when_the_caller_takes_it(
+    fake_core: FakeCore, fake_microscope: Microscope
+) -> None:
+    left_out: list[tuple[int, float, str]] = []
+    readbacks, scores = _sweep_missing_plane(
+        fake_core,
+        fake_microscope,
+        4,
+        lambda k, plane, reason: left_out.append((k, plane, reason)),
+        [],
+    )
+    # The centre is left out; the planes after it landed and were kept.
+    assert readbacks == (-4.0, -3.0, -2.0, -1.0, 1.0, 2.0, 3.0, 4.0)
+    assert len(scores) == 8
+    assert left_out == [
+        (
+            4,
+            0.0,
+            "Z read 8.00 µm after a move to 0.00 µm and 8.00 µm 0.3 s later, "
+            "more than 0.25 µm away",
+        )
+    ]
+
+
+def test_a_plane_left_out_is_neither_snapped_nor_handed_to_on_plane(
+    fake_core: FakeCore, fake_microscope: Microscope
+) -> None:
+    seen: list[int] = []
+    _sweep_missing_plane(fake_core, fake_microscope, 0, lambda *_: None, seen)
+    assert seen == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert sum(entry.startswith("snapImage") for entry in fake_core.log) == 8
+
+
+def test_a_callback_that_raises_is_not_chained_to_the_drive_error(
+    fake_core: FakeCore, fake_microscope: Microscope
+) -> None:
+    # FM-98: the callback runs outside the handler, so what it raises carries no
+    # FocusDriveOffTarget as its context, nor the frames that held it.
+    def refuse(k: int, plane: float, reason: str) -> None:
+        raise RuntimeError("the callback's own")
+
+    with pytest.raises(RuntimeError) as caught:
+        _sweep_missing_plane(fake_core, fake_microscope, 4, refuse, [])
+    assert caught.value.__context__ is None
+
+
+def test_without_on_off_target_a_plane_off_its_target_still_ends_the_sweep(
+    fake_core: FakeCore, fake_microscope: Microscope
+) -> None:
+    # D84: the scan and focus-on-cells pass nothing, and keep their behaviour.
+    seen: list[int] = []
+    with pytest.raises(FocusDriveOffTarget, match=r"after a move to 0\.00 µm"):
+        _sweep_missing_plane(fake_core, fake_microscope, 4, None, seen)
+    assert seen == [0, 1, 2, 3]
 
 
 def test_a_fresh_readback_waits_for_nothing(fake_microscope: Microscope) -> None:
