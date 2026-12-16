@@ -30,6 +30,7 @@ from smc.plugins.slots.objective_offsets import (
     TargetMeasure,
 )
 from smc.plugins.slots.objective_shift import (
+    EdgeTexture,
     ObjectiveShiftResult,
     ShiftEdge,
     ShiftWell,
@@ -108,6 +109,7 @@ __all__ = [
     "CorrectionRecord",
     "DensityResult",
     "DensityWell",
+    "EdgeTexture",
     "FailedField",
     "FieldFocus",
     "FieldTiming",

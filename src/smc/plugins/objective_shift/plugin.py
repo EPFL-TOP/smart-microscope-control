@@ -1,15 +1,24 @@
-"""``objective-shift`` measures the plate's shift between the map's objective and the scan's, from two wall edges per well (m3 §34).
+"""``objective-shift`` measures the plate's shift between the map's objective and the scan's, from the texture two frames of each wall edge share (m3 §34, §34.8).
 
 The cells are found at one objective (the **origin**, the map's 10x) and imaged at another
 (the **target**, the scan's 40x), and the two do not centre the same feature at the same
 stage position. For each well the operator clicked, two edges of its wall (the top and the
 side by default) are imaged at both objectives: the objective in place walks to the wall and
 centres its frame on it (``plate-walls``' ``measure_side``), the turret turns, and the other
-objective takes one frame **where the stage is** (``wall_here``, the owner's method). Each
-well's points are fitted as two circles of one radius; the well's shift is the difference of
-the centres, and the plate's is the wells' mean when they agree (``algorithm``). The value is
-the plate's and lives in the run document: ``nis-export`` adds it to the list's positions; the
-profile's ``[objectives]`` is compared with, never written (ADR-0012).
+objective takes one frame **where the stage is** (``wall_here``, the owner's method).
+
+**The measure is the texture, the walls place the frames** (m3 §34.8). The wall is not the
+same edge at the two objectives (a soft dark band in phase contrast at the 10x, a sharp edge
+further out in DIC at the 40x), so a fit of the two objectives' walls gives the difference of
+the imaging modes and not the shift: (-48.1, +51.2) µm on the Ti2-E on 2026-12-15, where the
+droplets of the same frames put it at (+17, -38) µm, and ``nis-export`` moved a list by it.
+Each edge's shift is what moves the texture inside the well between its two frames
+(``texture_shift``); a well's shift is its edges' (two that agree, or one with a line); the
+plate's is the wells' mean when they agree (``algorithm``). The walls' fit of two circles is
+kept as a record (``ShiftWell.walls_shift_xy_um``), never applied. The value is the plate's
+and lives in the run document: ``nis-export`` adds it to the list's positions when it was
+measured from the texture; the profile's ``[objectives]`` is compared with, never written
+(ADR-0012).
 
 The decisions that keep a shift the list is moved by from lying (m3 §34.2):
 
@@ -18,14 +27,19 @@ The decisions that keep a shift the list is moved by from lying (m3 §34.2):
   ask named the turns. The plate, the objectives, the wells, the calibrations, the walks, the
   soft limits and the frames' paths are all checked first (FM-30).
 * **What the plate shows is a finding; what the stand does is a failure** (D5). An edge not
-  found, a wall lost, a fit refused is the well's ``problem``, and the run goes on and ends
-  ``done``, with no shift when no well gave one. A turn refused, a turret that reads another
-  label, a Z still moving or not back (D6), a move refused, a frame of another shape fail it.
+  found, a wall lost, a texture that does not tell is the well's ``problem``, and the run
+  goes on and ends ``done``, with no shift when no well gave one. A turn refused, a turret
+  that reads another label, a Z still moving or not back (D6), a move refused, a frame of
+  another shape fail it.
+* **A shift the images do not support is none** (§34.8 D13, D14): an edge whose texture is
+  too poor, or whose best match is not 1.5 times the next, gives no shift and says why; a
+  well whose two edges disagree gives none either; the walls' value never fills the gap.
 * **Z must come back** (D6): after a turn, Z may differ from that objective's first Z in the
   run by ``Z_RETURN_UM`` at most, else the run fails before anything more moves: a stand that
   does not put the 40x back where it was brings it nearer the plate at every round trip.
 * **The wells must agree** (D4): past ``max_spread_um`` the result has no shift and names
-  every well's; nothing is averaged past the bound.
+  every well's; nothing is averaged past the bound. The same bound holds the two edges of
+  a well (D14).
 * **Nothing moves or turns back on a failure** (FM-88): a WARNING says where the stage and the
   turret were left. An engaged autofocus is switched off once, before anything moves, and not
   engaged again (FM-223). No Z is set, no light touched.
@@ -37,7 +51,7 @@ import math
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import numpy.typing as npt
@@ -65,10 +79,12 @@ from smc.plugins.objective_shift.algorithm import (
     RMS_PIXELS,
     Z_RETURN_UM,
     Objective,
+    TwoCentres,
     edge_order,
     fit_two_centres,
     plate_shift,
 )
+from smc.plugins.objective_shift.texture import texture_shift
 from smc.plugins.objectives import log_frame, plate_for_objective, shift_between
 from smc.plugins.plate_registration.algorithm import DIAMETER_TOLERANCE
 from smc.plugins.plate_walls.algorithm import (
@@ -95,6 +111,7 @@ from smc.plugins.plate_walls.loop import (
 )
 from smc.plugins.slots import (
     CameraCalibration,
+    EdgeTexture,
     ObjectiveShiftResult,
     PlateResult,
     ShiftEdge,
@@ -176,7 +193,10 @@ class ObjectiveShiftParams(PluginParams):
         DEFAULT_MAX_SPREAD_UM,
         gt=0.0,
         le=100.0,
-        description="How far apart the wells' shifts may lie, in µm.",
+        description=(
+            "How far apart the wells' shifts may lie, and the two edges' texture shifts "
+            "of one well, in µm."
+        ),
     )
     settle_ms: float = Field(
         0.0,
@@ -234,12 +254,13 @@ class _Turret:
 
 
 class ObjectiveShiftPlugin:
-    """Measures the plate's shift between two objectives from two wall edges of each well, imaged at both."""
+    """Measures the plate's shift between two objectives from the texture two frames of each of two wall edges share."""
 
     name = _NAME
     summary = (
         "Measure the plate's shift between the map's objective and the scan's: two "
-        "wall edges per well, imaged at both without a move between."
+        "wall edges per well, imaged at both without a move between, the shift read "
+        "on the texture inside the well that both frames show."
     )
     Params = ObjectiveShiftParams
     Result = ObjectiveShiftResult
@@ -254,7 +275,7 @@ class ObjectiveShiftPlugin:
         params: ObjectiveShiftParams,
         ctx: RunContext,
     ) -> ObjectiveShiftResult:
-        """Check, then image each edge at both objectives, fit each well and give the plate's shift.
+        """Check, then image each edge at both objectives, read each well's shift on the texture of its edges' frames and give the plate's.
 
         Raises:
             PluginRunError: A dry run, no ``confirm_turns``, a plate of square wells, an
@@ -424,6 +445,7 @@ class ObjectiveShiftPlugin:
         wells: list[ShiftWell] = []
         frames = 0
         moved_lines: list[str] = []
+        well_lines: list[str] = []
         total = len(refs) * len(params.sides)
         done = 0
         try:
@@ -471,17 +493,18 @@ class ObjectiveShiftPlugin:
                             f"centred its own frame {edge.moved_um or 0.0:.1f} µm away: "
                             f"the stage's repeatability enters {ref.well}'s shift"
                         )
-                wells.append(
-                    _well_result(
-                        ref.well,
-                        tuple(edges),
-                        points,
-                        problem,
-                        centre=centre,
-                        radius_um=radius_um,
-                        coarser_um=coarser_um,
-                    )
+                well, lines = _well_result(
+                    ref.well,
+                    tuple(edges),
+                    points,
+                    problem,
+                    centre=centre,
+                    radius_um=radius_um,
+                    coarser_um=coarser_um,
+                    max_spread_um=params.max_spread_um,
                 )
+                wells.append(well)
+                well_lines.extend(lines)
             # The target in place at the end (m3 §34 D2): the recipe's next step is laid out
             # at it.
             if state.now != "target":
@@ -500,6 +523,7 @@ class ObjectiveShiftPlugin:
             wells, measured, spread, params.max_spread_um, objectives
         )
         assumed.extend(moved_lines)
+        assumed.extend(well_lines)
         if len(measured) == 1:
             assumed.append(
                 f"only {measured[0][0]} gave a shift: no second well checked it"
@@ -517,7 +541,7 @@ class ObjectiveShiftPlugin:
                     f"from the profile's ({profile_xy_um[0]:+.1f}, "
                     f"{profile_xy_um[1]:+.1f}) µm by {apart:.1f} µm, more than "
                     f"{PROFILE_BOUND_UM:g} µm: the plate's is used (a plate that moved, "
-                    "a turret knocked, or a wall misread)"
+                    "a turret knocked, or a texture misread)"
                 )
         if save_errors:
             assumed.append(
@@ -538,6 +562,7 @@ class ObjectiveShiftPlugin:
             folder=f"{_NAME}/{token}" if params.save_frames else None,
             elapsed_s=time.monotonic() - started,
             assumed=tuple(assumed),
+            measured_from="texture",
         )
 
 
@@ -693,7 +718,7 @@ def _edge(
     side: WallSide,
     first: Objective,
 ) -> tuple[ShiftEdge, int, dict[Objective, npt.NDArray[np.float64]], bool]:
-    """One edge at both objectives: the first walks and centres, the turret turns, the other takes a frame where the stage is (m3 §34 D2).
+    """One edge at both objectives: the first walks and centres, the turret turns, the other takes a frame where the stage is (m3 §34 D2); then the texture of the two frames gives the edge's shift (§34.8 D13).
 
     Only when that frame shows no wall inside the search does the other objective walk too.
     A refusal that is the well's (``WellRefused``) is the edge's ``problem``; anything else
@@ -705,7 +730,7 @@ def _edge(
     taken = 0
     refusal = ""
     try:
-        first_frame, first_points = measure_side(
+        first_frame, first_points, first_pixels = measure_side(
             xy,
             camera,
             ctx,
@@ -728,6 +753,9 @@ def _edge(
             False,
         )
     taken += first_frame.frames
+    # Held across the turn and the second objective's snaps: a camera that hands back its
+    # own buffer would overwrite it (the loop returns the frame as snapped, D18).
+    first_pixels = np.array(first_pixels, copy=True)
 
     _turn(turret, z_stage, objectives, state, second, ctx, where)
     where.text = f"{well}'s {side} wall under {two.label}"
@@ -735,7 +763,7 @@ def _edge(
     taken += 1
     if isinstance(here, str):
         try:
-            second_frame, second_points = measure_side(
+            second_frame, second_points, second_pixels = measure_side(
                 xy,
                 camera,
                 ctx,
@@ -763,16 +791,68 @@ def _edge(
         taken += second_frame.frames
         walked = True
     else:
-        second_frame, second_points = here
+        second_frame, second_points, second_pixels = here
         walked = False
     moved = math.hypot(
         second_frame.x_um - first_frame.x_um, second_frame.y_um - first_frame.y_um
     )
+    points = {first: first_points, second: second_points}
+    texture = _edge_texture(
+        objectives,
+        side,
+        {first: first_frame, second: second_frame},
+        {first: first_pixels, second: second_pixels},
+        points["target"],
+        two.walk.search_um,
+    )
     return (
-        _shift_edge(side, first, first_frame, second_frame, moved, None),
+        _shift_edge(side, first, first_frame, second_frame, moved, None, texture),
         taken,
-        {first: first_points, second: second_points},
+        points,
         walked,
+    )
+
+
+def _edge_texture(
+    objectives: dict[Objective, _Objective],
+    side: WallSide,
+    frames: dict[Objective, WallFrame],
+    pixels: dict[Objective, npt.NDArray[Any]],
+    target_wall_um: npt.NDArray[np.float64],
+    search_um: float,
+) -> EdgeTexture:
+    """What the texture of an edge's two frames says of the shift, each frame read at its own readback (m3 §34.8 D13).
+
+    A frame the measure refuses (it cannot, after the checks of the run: the calibrations
+    are invertible and ``_snap`` refused a frame that is not a number) is the edge's finding
+    and not an exception that would end the run with the turret turned and the stage left
+    (FM-88): the edge says it could not be measured.
+    """
+    origin, target = objectives["origin"], objectives["target"]
+    try:
+        measured = texture_shift(
+            pixels["origin"],
+            origin.calibration.matrix_um_per_px,
+            (frames["origin"].x_um, frames["origin"].y_um),
+            pixels["target"],
+            target.calibration.matrix_um_per_px,
+            (frames["target"].x_um, frames["target"].y_um),
+            side=side,
+            target_wall_um=target_wall_um,
+            search_um=search_um,
+        )
+    except ValueError as exc:
+        return EdgeTexture(
+            shift_xy_um=None,
+            peak=None,
+            ratio=None,
+            problem=f"the texture could not be measured: {exc}",
+        )
+    return EdgeTexture(
+        shift_xy_um=measured.shift_xy_um,
+        peak=measured.peak,
+        ratio=measured.ratio,
+        problem=measured.problem,
     )
 
 
@@ -783,6 +863,7 @@ def _shift_edge(
     second_frame: WallFrame | None,
     moved_um: float | None,
     problem: str | None,
+    texture: EdgeTexture | None = None,
 ) -> ShiftEdge:
     """The edge's record, its frames put under ``origin`` and ``target`` by which objective took them."""
     origin, target = (
@@ -797,7 +878,109 @@ def _shift_edge(
         target=target,
         moved_um=moved_um,
         problem=problem,
+        texture=texture,
     )
+
+
+def _walls_fit(
+    well: str,
+    points: dict[Objective, list[npt.NDArray[np.float64]]],
+    *,
+    centre: tuple[float, float],
+    radius_um: float,
+    coarser_um: float,
+    lines: list[str],
+) -> TwoCentres | None:
+    """The walls' two circles of one radius, kept as a record (m3 §34.8 D15); ``None`` with a line when the fit is refused or past its bounds.
+
+    The bounds are D3's. They no longer decide the shift (the texture does): a fit past
+    them says that a frame may show something else than the wall, and the well's shift
+    stands on its edges' texture.
+    """
+    try:
+        fit = fit_two_centres(
+            np.vstack(points["origin"]),
+            np.vstack(points["target"]),
+            start_xy_um=centre,
+            start_radius_um=radius_um,
+        )
+    except ValueError as exc:
+        lines.append(
+            f"the fit of {well}'s two walls was refused ({exc}): the walls are a record "
+            "only, the shift is the texture's"
+        )
+        return None
+    size_error = fit.radius_um / radius_um - 1.0
+    bound_um = RMS_PIXELS * coarser_um
+    if not abs(size_error) <= DIAMETER_TOLERANCE:
+        lines.append(
+            f"{well}'s wall fits a radius of {fit.radius_um:.0f} µm and the plate's "
+            f"wells are {radius_um:.0f} µm: a frame may show something else than the "
+            "wall; the walls are a record only, the shift is the texture's"
+        )
+        return None
+    if not fit.rms_um <= bound_um:
+        lines.append(
+            f"{well}'s wall points lie {fit.rms_um:.3g} µm from the two circles on "
+            f"average, more than {bound_um:.3g} µm ({RMS_PIXELS:g} pixels of the "
+            "coarser objective): a frame may show something else than the wall (a "
+            "bubble, a scratch); the walls are a record only, the shift is the texture's"
+        )
+        return None
+    return fit
+
+
+def _edge_reasons(edges: tuple[ShiftEdge, ...]) -> list[str]:
+    """Why each edge gave no texture shift, in the order taken: its wall problem, or what its texture said."""
+    reasons: list[str] = []
+    for edge in edges:
+        if edge.problem is not None:
+            reasons.append(edge.problem)
+        elif edge.texture is not None and edge.texture.shift_xy_um is None:
+            reasons.append(f"{edge.side} edge: {edge.texture.problem}")
+    return reasons
+
+
+def _texture_shift_of(
+    well: str,
+    edges: tuple[ShiftEdge, ...],
+    max_spread_um: float,
+    lines: list[str],
+) -> tuple[tuple[float, float] | None, str | None]:
+    """The well's shift from its edges' texture shifts, and why it has none (m3 §34.8 D14).
+
+    Two edges that lie within ``max_spread_um`` of each other: their mean. One: that
+    edge's, with a line naming the other and why it gave none. Two that disagree, or none:
+    no shift, and the reason names each edge's value or reason; the walls never fill in.
+    """
+    told: list[tuple[WallSide, tuple[float, float]]] = [
+        (edge.side, edge.texture.shift_xy_um)
+        for edge in edges
+        if edge.texture is not None and edge.texture.shift_xy_um is not None
+    ]
+    reasons = _edge_reasons(edges)
+    if len(told) == 2:
+        shift, _spread = plate_shift([found for _, found in told], max_spread_um)
+        if shift is not None:
+            return shift, None
+        values = " and ".join(
+            f"the {side} edge's ({dx:+.2f}, {dy:+.2f})" for side, (dx, dy) in told
+        )
+        apart = math.dist(told[0][1], told[1][1])
+        return None, (
+            f"{well}'s two edges do not agree on the shift: {values} µm, {apart:.2f} µm "
+            f"apart against a bound of {max_spread_um:g} µm; they are not averaged, so "
+            f"{well} has no shift: look at the edges' frames"
+        )
+    if len(told) == 1:
+        side, found = told[0]
+        other = "; ".join(reasons) if reasons else "the other edge was not measured"
+        lines.append(
+            f"{well}'s shift is the {side} edge's texture alone, no second edge checked "
+            f"it: {other}"
+        )
+        return found, None
+    return None, "; ".join(reasons) if reasons else f"no edge of {well} was measured"
 
 
 def _well_result(
@@ -809,60 +992,56 @@ def _well_result(
     centre: tuple[float, float],
     radius_um: float,
     coarser_um: float,
-) -> ShiftWell:
-    """The well's two centres and its shift, or the problem: an edge not found, or a fit refused (m3 §34 D3)."""
-    if problem is None:
-        refused = ""
-        try:
-            fit = fit_two_centres(
-                np.vstack(points["origin"]),
-                np.vstack(points["target"]),
-                start_xy_um=centre,
-                start_radius_um=radius_um,
-            )
-        except ValueError as exc:
-            refused = f"the fit of {well}'s two edges was refused: {exc}"
-        if refused:
-            problem = refused
-        else:
-            size_error = fit.radius_um / radius_um - 1.0
-            bound_um = RMS_PIXELS * coarser_um
-            if not abs(size_error) <= DIAMETER_TOLERANCE:
-                problem = (
-                    f"{well}'s wall fits a radius of {fit.radius_um:.0f} µm and the "
-                    f"plate's wells are {radius_um:.0f} µm: a frame may show something "
-                    "else than the wall"
+    max_spread_um: float,
+) -> tuple[ShiftWell, list[str]]:
+    """The well's shift from its edges' texture, the walls' two circles as a record, and the lines that say what was assumed (m3 §34.8 D14, D15).
+
+    ``problem`` is the wall problem of the edge that ended the well's edges, ``None`` when
+    both were measured; the walls' fit runs only then.
+    """
+    lines: list[str] = []
+    fit = (
+        _walls_fit(
+            well,
+            points,
+            centre=centre,
+            radius_um=radius_um,
+            coarser_um=coarser_um,
+            lines=lines,
+        )
+        if problem is None
+        else None
+    )
+    shift, why = _texture_shift_of(well, edges, max_spread_um, lines)
+    walls: tuple[float, float] | None = None
+    if fit is not None:
+        walls = (
+            fit.target_xy_um[0] - fit.origin_xy_um[0] + 0.0,
+            fit.target_xy_um[1] - fit.origin_xy_um[1] + 0.0,
+        )
+        if shift is not None:
+            apart = math.dist(walls, shift)
+            if apart > PROFILE_BOUND_UM:
+                lines.append(
+                    f"{well}'s walls give a shift of ({walls[0]:+.1f}, {walls[1]:+.1f}) "
+                    f"µm, {apart:.1f} µm from the texture's ({shift[0]:+.1f}, "
+                    f"{shift[1]:+.1f}) µm, more than {PROFILE_BOUND_UM:g} µm: the wall's "
+                    "edges do not lie at one place under the two objectives, so the "
+                    "texture's is the shift and the walls' a record"
                 )
-            elif not fit.rms_um <= bound_um:
-                problem = (
-                    f"{well}'s wall points lie {fit.rms_um:.3g} µm from the two circles "
-                    f"on average, more than {bound_um:.3g} µm ({RMS_PIXELS:g} pixels of "
-                    "the coarser objective): a frame may show something else than the "
-                    "wall (a bubble, a scratch)"
-                )
-            else:
-                return ShiftWell(
-                    well=well,
-                    edges=edges,
-                    origin_centre_xy_um=fit.origin_xy_um,
-                    target_centre_xy_um=fit.target_xy_um,
-                    radius_um=fit.radius_um,
-                    rms_um=fit.rms_um,
-                    shift_xy_um=(
-                        fit.target_xy_um[0] - fit.origin_xy_um[0] + 0.0,
-                        fit.target_xy_um[1] - fit.origin_xy_um[1] + 0.0,
-                    ),
-                    problem=None,
-                )
-    return ShiftWell(
-        well=well,
-        edges=edges,
-        origin_centre_xy_um=None,
-        target_centre_xy_um=None,
-        radius_um=None,
-        rms_um=None,
-        shift_xy_um=None,
-        problem=problem,
+    return (
+        ShiftWell(
+            well=well,
+            edges=edges,
+            origin_centre_xy_um=fit.origin_xy_um if fit is not None else None,
+            target_centre_xy_um=fit.target_xy_um if fit is not None else None,
+            radius_um=fit.radius_um if fit is not None else None,
+            rms_um=fit.rms_um if fit is not None else None,
+            shift_xy_um=shift,
+            problem=why,
+            walls_shift_xy_um=walls,
+        ),
+        lines,
     )
 
 
