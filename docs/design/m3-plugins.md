@@ -24,7 +24,8 @@
   chosen by smc, §33, for issue #775 (2026-12-04); the gaps in what `plate-walls`
   checks before the first move, §17.11, for issue #352 (2026-12-09); the plate's
   shift between the map and the scan objectives from two wall edges, §34, for issue
-  #924 (2026-12-10).
+  #924 (2026-12-10); that shift from the texture both frames share, §34.8, for issue
+  #1043 (2026-12-16).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 and M2, this document is the contract between issues
   that are built in parallel. Names, module paths and signatures below are
@@ -15385,3 +15386,238 @@ edge by projection, from frames of two widths (D3).
 - No shift in the bench's 40x scan by smc (`scan-plan` at the 40x keeps the profile's
   offsets, §18); in the recipe after #946 the 40x fields reach the stand only through the
   list. No Z or autofocus offset (m5 §30.12 D56). Nothing writes the profile.
+
+### 34.8 The shift from the texture both frames share (#1043)
+
+Fixed by #1043's plan (design session, 2026-12-16). At the Ti2-E on 2026-12-15 the first
+run at a stand ended `done`, `problem: null`, rms 2.38 µm, with (-48.1, +51.2) µm on B3,
+and `nis-export` moved the list by it; the droplets seen in both frames of the same run
+put the shift at about (+17, -38.5) µm (#1049). This section replaces D3's fit as the
+measure: the walls place the frames, the texture inside the well gives the shift.
+
+#### 34.8.1 What was measured (planning #1043, `main` `e4f6557`)
+
+All with throwaway scripts (not committed) on the run's own frames
+(`local/scans/2026-12-15-s12/t3/objective-shift/63a13727ffd1/`, the 10x calibration of the
+run document, the 40x one of `calibrations/position-3.json`) and on the frames that
+`tests/test_objective_shift_demo.py` saves on `demo-sample`.
+
+- **Why the walls are wrong, and why `objective-offsets` was not.** At the 10x (Ph1) the
+  wall is a soft dark band; at the 40x (N2, DIC) a sharp edge further out. Against the
+  texture's shift, the 40x sees the `+Y` wall about 92.8 µm and the `-X` wall about
+  66.0 µm further out than the 10x does. `fit_two_centres` fits **one** radius to both
+  objectives from two edges each, nearly straight over the frames (a 24-well's radius is
+  7750 µm), so the radius stays at its start (7749.8) and each edge's offset goes whole
+  into the target's centre: (-48.1, +51.2) = (+17.95 - 66.0, -41.64 + 92.8). The rms
+  stays small because each objective's points lie well on its own circle.
+  `objective-offsets` (§20) fits each objective's circle from **four** walls: an edge seen
+  further out on every side changes that objective's radius and cancels in its centre.
+  Ti2-E session 5 measured with it (+17.51, -37.97) in B2 and (+14.51, -41.25) in C3, two
+  wet wells (#548), within 4 µm of the texture's value here.
+- **The texture gives the shift on both edges.** Both frames put on one stage-aligned grid
+  at the coarser pixel size (each smoothed first by half a grid step), a band-pass of 1.5
+  to 6 µm, the 40x frame's part inside its own wall by 25 µm matched over the 10x frame
+  by normalised cross-correlation: `+Y` (+16.92, -42.96) µm, the best match 2.76 times the
+  next one; `-X` (+18.99, -40.33) µm, 5.47 times. They lie 3.35 µm apart; their mean,
+  (+17.95, -41.64), lies 3.8 µm from (+17, -38). 0.1 s an edge on the PC of the
+  measure. What matters is cutting the wall out of the template: with a margin of 0 the
+  ratios fall to 1.40 (`+Y`) and 1.11 (`-X`), with 40 µm of the plastic kept to 1.10
+  and 1.03 and the best match lands 150 to 230 µm away: the wall's edge, which the two
+  objectives see apart, wins along its own length. The smoothing before the grid
+  changes little (2.64 and 5.24 without it); it is kept against aliasing.
+- **Wrong frames do not pass.** The `-X` 40x frame matched over the `+Y` 10x frame, turned
+  by 0, 90, 180 and 270°: the best match 1.01 to 1.21 times the next.
+- **On `demo-sample`** (the camera turned -0.93°, the plate 1.2°, a shift of (+16, -40)
+  and of (+16, -90) µm): within 0.2 µm on every edge that has texture, 3.1 to 3.6 times
+  the next. The demo's 40x field is 128 µm: with the 40x's shift of -40 µm in Y, the
+  `+Y` wall lies 40 µm inside the frame's centre, and nothing of the well is left
+  beyond the 25 µm margin (0 px), so that edge gives no texture shift and the well's is
+  the `-X` edge's. **The Ti2-E's walls reproduced on the demo**: the 40x frames' dark
+  part grown by 32 px (8 µm) moves the 40x's walls 8 µm inwards; the walls' fit then
+  gives (+23.9, -48.0), rms 0.19 µm, passing every bound of D3, and the texture still
+  (+16.2, -39.9) and (+16.0, -40.1).
+- **A crop small enough to commit gives the same numbers**: the 10x frames cropped to
+  their central 480 x 480 px, the 40x frames binned 2 x 2 to 706 x 706 (their matrix
+  doubled; both crops keep the frame's centre, so the readbacks stay): the same shifts
+  within 0.03 µm, with a search of 60 or 120 µm. As four `.npy` files compressed by the
+  standard library's `lzma` (preset 9, extreme): 1.16 MB, the largest 442 KB, under the
+  500 KB of the `check-added-large-files` hook (a zlib TIFF of the `-X` 40x frame was 544
+  to 575 KB, predictor or not). Water droplets on an old plate's glass: nothing of a
+  sample or of the stand's PC.
+- **`skimage.transform.warp`** refuses a plain function as its inverse map in 0.26 (it
+  looks for the class of a bound method); a coordinate map given as an array, built
+  entry by entry, works and makes no matrix product (FM-131). The whole function ran
+  under `-W error::RuntimeWarning`, `mypy --strict` and `ruff` clean.
+
+#### 34.8.2 Decisions
+
+- **D13. The shift is measured on the texture, edge by edge** (`texture_shift`, pure, in
+  `smc/plugins/objective_shift/texture.py`). For one edge, with the two frames, their
+  matrices and readbacks, the side and the target's wall points (stage µm):
+  1. The grid step is the coarser pixel size of the two (`sqrt(|det|)` of each matrix).
+     The target is rendered on `n_t = 2 * floor(HALF_SHARE * min(shape) * its pixel size
+     / step) + 1` points a side, centred on its readback, rows along +Y and columns along
+     +X; the origin on `n_t + 2k` points, `k = ceil(search_um / step)`, centred on the
+     **target's** readback from its own: placement `k` along both axes is a shift of
+     zero, whatever `search_um` (a grid rounded apart moved the result 0.4 µm when tried).
+     Each frame is smoothed first by a Gaussian of `0.5 * step / its pixel size` px when
+     that is above 0.5, then sampled bilinearly (`skimage.transform.warp` with a
+     coordinate map, NaN outside the frame). `HALF_SHARE = 0.45`: just inside half the
+     frame, so the target's grid holds no NaN at the cameras' turn.
+  2. Both grids are band-passed: the NaN filled with the grid's median, a Gaussian of
+     `FINE_SIGMA_UM = 1.5` minus one of `COARSE_SIGMA_UM = 6.0`, in grid steps.
+  3. The template is the target's band-passed grid **inside its own wall** by
+     `TEXTURE_MARGIN_UM = 25.0`: the lines (columns for an X side, rows for a Y side)
+     whose position along the outward direction is at most the median of the target's
+     wall points along it minus the margin. Fewer than `MIN_TEXTURE_PX = 16` lines: no
+     shift, "too little of the well inside the wall in the target's frame".
+  4. `skimage.feature.match_template` over the origin's band-passed grid. A placement
+     whose window holds a pixel outside the origin's frame (an integral image of its NaN
+     mask), and a score that is not finite, score `-inf`. None left: no shift.
+  5. The best placement, refined per axis by a parabola through it and its two
+     neighbours (none at a border); the next best outside a square of
+     `ceil(PEAK_EXCLUSION_UM / step)` placements around it, `PEAK_EXCLUSION_UM = 10.0`.
+     Their ratio below `MIN_TEXTURE_RATIO = 1.5` (camera-calibration's bound for the
+     same question): no shift, "the texture does not tell: the best match is r times the
+     next, 1.5 asked".
+  6. The shift is `-(placement - (k + offset of the template)) * step` on each axis:
+     target minus origin, the convention of `objective_shift_um` (D3). It is measured
+     with each frame at its own readback, so an edge whose second objective walked
+     (`moved_um`) is measured as well.
+- **D14. The well's shift is its edges' texture shifts.** Two that lie within
+  `max_spread_um` of each other: their mean (`plate_shift`, D4, reused); one: that edge's,
+  with an `assumed` line naming the other edge and why it gave none; two that disagree,
+  or none: the well has no shift and its `problem` names each edge's value or reason.
+  `max_spread_um` now bounds both the edges of a well and the wells of a plate; its
+  description says so, its default stays 5.0 (the Ti2-E's two edges lay 3.35 µm apart).
+  An edge with a wall problem still ends its well's edges as before (D5): the next edge
+  is not taken.
+- **D15. The walls' fit stays, as a record.** `fit_two_centres` and its bounds run as
+  before; the difference of its centres goes to `ShiftWell.walls_shift_xy_um`, never into
+  a shift. A fit refused, or a fit past its bounds, is an `assumed` line and no longer the
+  well's `problem`. When the walls' and the texture's shifts of a well lie more than
+  `PROFILE_BOUND_UM` apart, an `assumed` line says by how much and that the walls'
+  edges do not lie at one place under the two objectives.
+- **D16. The result says how it was measured.** `ObjectiveShiftResult.measured_from:
+  Literal["texture"] | None = None`; this code writes `"texture"`, and a record written
+  before #1043 loads with `None`: its `shift_xy_um` is the walls'. Each new optional field
+  (this one, `ShiftEdge.texture`, `ShiftWell.walls_shift_xy_um`) is left out of the dump
+  when `None`, as `NisExportResult.offset_um` is (FM-107).
+- **D17. `nis-export` applies only a texture's shift.** `offset_for` gains a rule between
+  D10's 4 and 5: `shift.measured_from != "texture"` gives no offset and the line "the
+  shift between {found} and {imaged} in this run document was measured from the walls'
+  edges alone, which the two objectives do not see at one place: the list is not
+  corrected for it; run objective-shift again". The rules after it are renumbered 6 and
+  7. The operator's tool shows the same line (it calls `offset_for`).
+- **D18. The frames reach the measure in memory.** `measure_side` and `wall_here` return
+  the frame they found the wall in, as snapped, as a third element; `plate-walls`'
+  `measure_well` drops it. Nothing else in the loop changes.
+- **D19. The overlay the operator sees is #1056** (`src/smc/ui/`, after lane S1's issues).
+  Nothing here draws.
+- **D20. Session 10's frames as test data.** The four frames of B3, cropped and binned as
+  measured above (the 10x's rows and columns 466 to 945; the 40x's 2 x 2 means rounded
+  to `uint16`, its matrix doubled), as `B3_<side>_<origin|target>.npy.xz` under
+  `tests/data/objective-shift-ti2-2026-12-15/`, with a `frames.json` holding each file,
+  its matrix, its readback (the run's, unchanged), the side and the objective's label,
+  and the expected (+17, -38) µm; written by `scripts/dev/crop_shift_frames.py` from the
+  run folder, read back and compared before it writes `frames.json`. A test on the full
+  frames, skipped when absent (`SMC_SESSION10_DIR`, else `local/scans/2026-12-15-s12/t3`
+  of the checkout), shows the walls' value.
+
+#### 34.8.3 Interface
+
+```python
+# smc/plugins/objective_shift/texture.py (pure)
+TEXTURE_MARGIN_UM: Final = 25.0
+FINE_SIGMA_UM: Final = 1.5
+COARSE_SIGMA_UM: Final = 6.0
+HALF_SHARE: Final = 0.45
+MIN_TEXTURE_PX: Final = 16
+MIN_TEXTURE_RATIO: Final = 1.5
+PEAK_EXCLUSION_UM: Final = 10.0
+
+
+@dataclass(frozen=True, slots=True)
+class TextureShift:
+    shift_xy_um: tuple[float, float] | None  # target minus origin; None: see problem
+    peak: float | None  # the best normalised correlation
+    ratio: float | None  # the best over the next best
+    problem: str | None
+
+
+def texture_shift(
+    origin_frame: npt.NDArray[Any],
+    origin_matrix: Matrix2,
+    origin_xy_um: tuple[float, float],
+    target_frame: npt.NDArray[Any],
+    target_matrix: Matrix2,
+    target_xy_um: tuple[float, float],
+    *,
+    side: WallSide,
+    target_wall_um: npt.NDArray[np.float64],
+    search_um: float,
+) -> TextureShift: ...  # ValueError: a frame not 2-D, a matrix that cannot be inverted
+```
+
+```python
+# smc/plugins/slots/objective_shift.py
+class EdgeTexture(SlotValue):
+    shift_xy_um: tuple[float, float] | None
+    peak: float | None
+    ratio: float | None
+    problem: str | None
+```
+
+`ShiftEdge` gains `texture: EdgeTexture | None = None` (`None`: the edge has a problem, or
+the record is older). `ShiftWell` gains `walls_shift_xy_um: tuple[float, float] | None =
+None`; its `shift_xy_um` is now the texture's (D14) and its `problem` the reason it has
+none. `ObjectiveShiftResult` gains `measured_from: Literal["texture"] | None = None`. All
+three are left out of the dump when `None`.
+
+`smc/plugins/plate_walls/loop.py`: `measure_side` returns `tuple[WallFrame,
+npt.NDArray[np.float64], npt.NDArray[Any]]` (the frame the wall was found in, as
+snapped, last) and `wall_here` that tuple or `str`; their parameters do not change.
+
+#### 34.8.4 Tests
+
+- `tests/unit/test_objective_shift_texture.py`: `texture_shift` on two synthetic frames
+  of one scene (8000 Gaussian dots of sigma 1.5 µm, 300 counts on 1000, in an 800 µm
+  square: one per 80 µm², noise of 10 counts), the origin at 1.0 µm a pixel, the target
+  at 0.25 µm turned 2°, both 512 x 512 at one readback, the target's content moved by
+  (+13.7, -21.3) µm, and a plastic of 100 counts beyond a `-X` wall that the target sees
+  30 µm further out than the origin. Measured: (+13.51, -21.28) µm, 2.69 times the next,
+  the same with a search of 60 and 61 µm; so the shift within 0.5 µm. The target's dots
+  from another seed: no shift, 1.01; the target's wall drawn at x = +36 µm, so that
+  nothing of its grid lies 25 µm inside it: no shift, "too little"; the margin set to 0
+  (monkeypatch): no shift, 1.00, so a mutant that drops the margin fails.
+- The same module, on session 10's committed crops: each edge's texture shift and the
+  mean within 5 µm of (+17, -38), the two edges within 5 µm of each other, each ratio
+  above 2; and on the full frames when present: the walls' fit 50 µm or more from
+  (+17, -38).
+- `tests/test_objective_shift_demo.py`: the 40x frames' dark part grown by 32 px (a camera
+  double) gives the plate's shift within 2 µm of (+16, -40), `walls_shift_xy_um` more than
+  8 µm from it and the `assumed` line; the existing tests read the texture's shift, with
+  `+Y` giving no texture at the demo's (+16, -40) (the reason in `ShiftEdge.texture`) and
+  both edges at (+16, -90); `measured_from == "texture"`.
+- `tests/unit/test_nis_export_offset.py`: a record with `measured_from=None` and a shift
+  gives no offset and the line; the rules in their new order.
+
+#### 34.8.5 Failure modes
+
+FM-107 (the new fields left out when `None`), FM-124, FM-131 (the coordinate map written
+out), FM-203, FM-207, FM-333, and a new entry, named here by its text: **a feature that
+two imaging modes show at two places, fitted with a parameter they share**: the wall's
+edge in phase contrast and in DIC, one radius for both objectives; each fit is good, the
+rms small, and the difference of the two is the difference of the modes, not the shift
+(§34.8.1). The check: the quantity is measured on what both images show alike (here the
+texture inside the well, the wall cut out), and a test that draws the feature at two
+places for the two modes recovers the shift.
+
+#### 34.8.6 Not verified (the stand's check, Ti2-E, January)
+
+- The texture on another plate and another well: droplets of water on an old glass are
+  what B3 showed; a fresh plate with medium and cells may show less near the wall, and
+  then no shift (the list not corrected, and said).
+- That a list moved by the texture's shift lands on the objects within 20 µm (#1043's
+  last criterion), on two wells.
+- Whether the shift changes from plate to plate (#1052).
