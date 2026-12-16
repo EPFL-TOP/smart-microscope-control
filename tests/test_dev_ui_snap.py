@@ -287,6 +287,7 @@ def _fake_stand(run_chain=lambda steps: None, **kw: object) -> SimpleNamespace:
         "images_sample": True,
         # The module is the `snap` fixture's, registered under this name when it loads.
         "sample": sys.modules["ui_snap_script"].DEMO_SAMPLE,
+        "holds_a_lock": True,
         "viewport": (1280, 800),
         "first_frame": lambda: _FIRST_FRAME,
         "scanned_frame": None,
@@ -4481,29 +4482,28 @@ def test_the_walk_goes_on_only_once_the_lock_was_run_never_while_it_is_handed_to
             ["XY (0, 0) µm | Z 0 µm | autofocus locked", "Turn the focus knob"],
         ],
     )
-    snap._wait_for_the_lock(page)
+    snap._wait_for_the_lock(page, _fake_stand())
     assert page.polls == 3
     assert page.order == []
-    # A refusal of the press is its outcome too (demo-zeiss: a one-shot autofocus), said on a
-    # pane at once: the walk goes on, and the recipe's end is the next state's words.
-    refused = _ToolPage(
-        clock=clock,
-        panes=[
-            [
-                "autofocus off",
-                "autofocus engage: the autofocus holds focus one shot at a time, so "
-                "there is nothing to switch on",
-            ]
-        ],
+    # A one-shot autofocus (demo-zeiss) never reads locked and the tool draws no line of the
+    # refused press: the walk does not wait there, and the recipe's end is the next state's words.
+    one_shot = _ToolPage(clock=clock, panes=[["Z 0 µm | autofocus off"]])
+    snap._wait_for_the_lock(one_shot, _fake_stand(holds_a_lock=False))
+    assert one_shot.polls == 0
+    assert "demo-zeiss" in snap.ONE_SHOT_STANDS
+    assert "demo-sample" not in snap.ONE_SHOT_STANDS
+    # A recipe that ended (Try again drawn) is not waited for either.
+    ended = _ToolPage(
+        clock=clock, shown={snap.TOOL_TRY_AGAIN}, panes=[["Z 0 µm | autofocus off"]]
     )
-    snap._wait_for_the_lock(refused)
-    assert refused.polls == 1
+    snap._wait_for_the_lock(ended, _fake_stand())
+    assert ended.waits == []
     # A lock that never comes is said with the strip, at the scan's bound.
     slow = _Clock(limit=2000)
     monkeypatch.setattr(snap, "time", slow.namespace())
     stuck = _ToolPage(clock=slow, panes=[["Z 0 µm | autofocus on, not locked"]])
     with pytest.raises(snap.ChainFailedError) as caught:
-        snap._wait_for_the_lock(stuck)
+        snap._wait_for_the_lock(stuck, _fake_stand())
     assert "did not read 'autofocus locked' within 240 s" in str(caught.value)
     assert "autofocus on, not locked" in str(caught.value)
     assert slow.now == pytest.approx(240.0, abs=0.5)
