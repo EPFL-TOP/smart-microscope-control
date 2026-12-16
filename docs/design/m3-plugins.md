@@ -25,7 +25,8 @@
   checks before the first move, §17.11, for issue #352 (2026-12-09); the plate's
   shift between the map and the scan objectives from two wall edges, §34, for issue
   #924 (2026-12-10); that shift from the texture both frames share, §34.8, for issue
-  #1043 (2026-12-16).
+  #1043 (2026-12-16); a stand whose rows run toward +Y, §35, for issue #1037
+  (2026-12-16).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 and M2, this document is the contract between issues
   that are built in parallel. Names, module paths and signatures below are
@@ -10915,6 +10916,8 @@ fit its holder that way); `[sample] rotation_deg`'s ±45° bound (the demo-sampl
 stand draws a plate that is not turned; the tests declare the orientation, which
 is all `plate-finding` can be told); a warning when a declaration disagrees with
 a previous run document.
+*Superseded by §35 (#1037) on the mirrored stand: the Zeiss is one, and the layout is
+derived from `[holder] back` and `right`.*
 
 ### 24.3 The interface
 
@@ -15621,3 +15624,352 @@ places for the two modes recovers the shift.
 - That a list moved by the texture's shift lands on the objects within 20 µm (#1043's
   last criterion), on two wells.
 - Whether the shift changes from plate to plate (#1052).
+
+## 35. A stand whose rows run toward +Y (#1037)
+
+At the Zeiss the plate's rows run toward **+Y** with its columns toward +X (session 3,
+#1036, F9): the stage's axes are mirrored, seen from above, against `useq`'s layout, so
+no rotation turns one into the other. smc's plate model put every stand's rows toward
+−Y (§3.2, §24 D1: `world = A1 + R(θ) · (col · pitch_x, −row · pitch_y)`), and §24 D11
+left a mirrored stand out because none was known. On it, two references of one row
+register with no word and every other row gets the wrong well; two of one column are
+refused with the advice to declare `turned-180`, which then swaps the columns.
+
+The owner decided (2026-12-16, on #1037) that **the mirror is derived from the
+profile's `[holder] back` and `right`, with no new key**: a "rows toward +Y" key
+would name the wrong fact (with A1 at the back left, the rows run toward +Y on both
+stands; the columns are what differs). This section supersedes §24 D11 on a mirrored
+stand and amends m5 §16 D1 and D3 (the corner words). **Merging this section decides
+it.**
+
+### 35.1 What was measured (2026-12-16, `main` `467420b`, planning #1037)
+
+With prototypes in the design session's scratchpad, on useq-schema 0.9.2 (the venv)
+and 0.9.0 (the oldest `pyproject.toml` allows, in a scratch venv):
+
+- **`useq` takes a negative Y pitch.** `useq.WellPlate.model_validate({**plate.model_dump(),
+  "well_spacing": (19.0, -19.0)})` is accepted by both releases and keeps its name
+  (`24-well`). A plan of it at A1 (1000, −500) µm puts B2 at (20 000, 18 500) and D6 at
+  (96 000, 56 500) at 0°, B2 at (16 412, 21 511) at 10°: `A1 + R(θ) · (col · px, +row ·
+  py)`, rotation counter-clockwise as for a plate that is not mirrored. The plan's JSON
+  holds `"well_spacing":[19.0,-19.0]` and validates back, so a `ScanPlanResult` keeps
+  it. `well_geometry` computes `dy = −row · well_spacing[1]` from the plan's own plate,
+  so it follows a negative pitch with no change.
+- **The in-well grid does not mirror.** A 2 × 3 `GridRowsColumns` in B2 lays its
+  fields at the same offsets from B2's centre on both plates (row 0 at +400 µm in Y):
+  `useq` places it in stage µm, so the scan's fields stay stage-aligned (§24.1).
+- **Session 3's four reference sets, replayed** on a synthetic mirrored 24-well plate
+  (A1 (−50 000, −30 000) µm, tilt 0.4°), against today's `calibrate`: C4 and C2 `done`
+  with A4 76 000 µm and B4 and D4 38 000 µm off; C4 and B4 refused with the
+  `turned-180` advice, and `turned-180` then `done` with C2 and C6 76 000 µm off; C4
+  and B2 refused at 53.5°, C4, C2 and B4 refused at −33.3° (both "a reference well is
+  misidentified"). The issue's table, to the well. With the nominal offsets of the
+  mirrored plate and the same Kabsch fit, the four sets give rotation 0.400° and A4,
+  B4, D4, C2 and C6 at 0.000 µm from the truth; one reference (C4) places A1 478 µm off,
+  the tilt over 68 mm, as a seed does on any stand.
+- **A survey's lattice renamed.** A plate that is not mirrored fitted on the same well
+  positions, with A1 moved to its old (R−1, 0) well and its rotation kept, lands on
+  every well of the mirrored plate at 0.0 µm: rows reversed (row r to R−1−r), columns
+  kept, rotation unchanged.
+- **The handedness from the two directions** (unit vectors `r` for `right`, `b` for
+  `back`; mirrored when `r.x · b.y − r.y · b.x < 0`): demo-sample (`+Y`, `+X`) not
+  mirrored, Ti2-E (`−Y`, `−X`) not mirrored, Zeiss (`−Y`, `+X`) **mirrored**, `back =
+  "+X"`, `right = "+Y"` mirrored, `back = "+X"`, `right = "−Y"` not.
+- **Who builds a plate's positions by hand** (every site in `src/`, read for this
+  section): `slots/plate.py` (`holder_estimate`, `_grid_centre_offset`),
+  `plate_registration/algorithm.py` (`_plan_at_origin`, `nominal_offsets`, the seed and
+  the residual's plan of `calibrate`), `plate_finding/algorithm.py` (rows at
+  `−ly / pitch_y`, `_node`), `testing/synthetic.py` (`PlateSample`: its size check
+  refuses a negative pitch, measured; `_locate` follows one), `testing/sample_stand.py`
+  (`centred_a1_um`, `scatter_cells`, `sample_refs`), `ui/guide.py` (`_A1_STAGE_CORNER`,
+  `_A1_MAP_CORNER`), `ui/controller.py` (the map's estimate and unplaced plans, the
+  geometry cache's key). Three builders of a `PlateResult` name its fields one by one
+  and would drop a new one: `calibrate` (twice), `plate_walls/plugin.py`,
+  `plate_finding/algorithm.py`'s `to_result`. Every other reader goes through
+  `PlateResult.to_plan()`, `well_center_um` or `well_geometry` of a plan built from it
+  (`scan-plan`, `goto-well`'s registered path, `route`, `density`, `report`,
+  `nis-export`, `well-planes`, `objective-shift`, `objectives.plate_for_objective`,
+  `wall_position`, `nearest_well`, `reachable_refs`, `plate_walls/choice.py`) and
+  follows. `scan_drawing.py` reads the plan's signed pitch with `max(...)`: right for
+  every registered plate (square pitches), and made `abs` here.
+
+### 35.2 Decisions
+
+**D1. The handedness is a fact derived from `[holder] back` and `right`.**
+`axes_mirrored(back, right) -> bool | None` in `smc.hardware.profile`: `None` when
+either is unset, else whether the stage's axes are mirrored seen from above against
+`useq`'s layout (§35.1's cross product). `HolderSection.stage_mirrored` is a property
+that returns it; it is never written to a profile and adds no key. The profile's
+existing rules stay: both or neither, on different axes, `directions_measured`
+required. `HolderSection`'s docstring says the pair now also places the wells.
+
+| stand | `back` | `right` | `stage_mirrored` |
+|---|---|---|---|
+| Ti2-E, `replay-2026-12-01` | `-Y` | `-X` | `False` (useq's layout turned 180°) |
+| demo-sample | `+Y` | `+X` | `False` |
+| Zeiss Observer 7, demo-zeiss (D11) | `-Y` | `+X` | **`True`** |
+| demo, nikon-tie, replay-zeiss | unset | unset | `None` |
+
+**D2. One plate model, its row sign from the layout.** `world = A1 + R(θ) · (col ·
+pitch_x, s · row · pitch_y)` with `s = −1` (`useq`'s, rows toward −Y on a plate that
+is not turned) or `s = +1` on a mirrored layout. The layout is carried in the
+`useq.WellPlate` itself, as a negative Y `well_spacing` (§35.1), built in one place:
+`plate_definition(plate, *, mirrored)`. Every plan of a placed plate is built from
+it, so the consumers of D13 follow with no change of their own.
+
+**D3. The slot keeps the layout it was fitted with.** `PlateResult.mirrored: bool =
+False`, after `orientation`. It is left out of the written result when `False`, so an
+older smc still reads every plate that is not mirrored (FM-107, as `focus_z_um`); a run
+document written before it reads `False`, which is what every earlier fit assumed.
+`to_plan()` builds its plate with `plate_definition(self.plate,
+mirrored=self.mirrored)`. A consumer reads the result's own `mirrored`, never the
+profile: a saved plate keeps its layout whatever the profile says later. `turned()` and
+`with_orientation()` keep it (a turn is a rotation on either layout); the validator of
+§24 D2 is unchanged.
+
+**D4. The two orientations on a mirrored stand.** `not-turned` stays A1 at the stage's
+−X side with columns toward +X: at −X +Y with rows toward −Y on a stand that is not
+mirrored, at **−X −Y** with rows toward +Y on a mirrored one. `turned-180` is that
+plate turned 180° (A1 at +X −Y, or +X +Y). `ORIENTATION_DEG` and the rotation's bounds
+do not change. On the Zeiss, A1 at the back left is `not-turned`.
+
+**D5. `calibrate` fits with the layout it is given.** `calibrate(..., mirrored: bool |
+None = False)`; `nominal_offsets(plate, *, mirrored: bool = False)` builds from
+`plate_definition`. The seed, the Kabsch fit, the scale check and the residual's plan
+all use the mirrored offsets when `mirrored` is `True`, and the result carries
+`mirrored=True`. **`None` is "the stand does not say"**: the fit is made as `False`
+(today's layout), and:
+
+- the result's `assumed` gains text (6) of §35.4 when the references **cannot tell the
+  layouts apart**: when their (row, column) indices lie on one line (one reference, one
+  row, one column, or a diagonal). References off one line can tell: the wrong layout
+  then fits at a rotation far from the declared one, or with a residual of the order of
+  a pitch, and is refused (§35.1: 53.5° and −33.3°). Two references are always on one
+  line: a rigid fit of two points is exact on either layout;
+- every refusal of the rotation (§24.4 texts (1) and (2)) ends with clause (7), so that
+  the `turned-180` advice is never the only one a mirrored plate gets on a stand that
+  does not say.
+
+With `mirrored` given (`True` or `False`), nothing is added: the stand said it.
+
+**D6. `plate-finding` renames its lattice.** A uniform grid lands on itself under the
+mirror as under the turn, so the survey cannot see the layout. Its fit is unchanged;
+then, in this order: `rows_reversed()` when the stand says `True`, then
+`with_orientation(params.orientation)`. `PlateResult.rows_reversed()`: A1 moves to the
+old centre of well (R−1, 0), the rotation is kept, `mirrored` flips, every well name the
+result holds goes through `reversed_row_well` (row r to R−1−r, column kept), `assumed`
+gains text (9). On a stand that does not say, its `assumed` always holds text (6) (why:
+"the plate's survey").
+
+**D7. The tools that fit take the layout from the stand, not from a parameter.**
+`plate-registration`, `plate-walls` and `plate-finding` read
+`microscope.profile.holder.stage_mirrored` in `run` and pass it on (`calibrate`, the
+holder's estimate, D6). No parameter, so no tool carries a stand's branch and the
+command line cannot contradict the profile. `plate-registration`'s residual refusal
+(`<well> is N µm from where the others put it`) ends with clause (7) on a stand that
+does not say. `plate-walls` builds its result with `mirrored=fitted.mirrored` and
+gains text (6) by D5's rule on its measured wells (its `calibrate` call says it).
+
+**D8. The holder's estimate is placed with the stand's layout.** `holder_estimate(plate,
+centre_xy_um, orientation, *, mirrored: bool)`: `mirrored` is **required**, so a caller
+that forgets it fails `mypy`; `_grid_centre_offset(plate, mirrored)` gives the grid
+centre's offset from A1 of that layout (`(49 500, +31 500)` µm for a mirrored 96-well).
+Each caller passes the stand's `stage_mirrored is True`: `goto-well` (its estimate
+drive, whose `assumed` gains text (6), why "the holder's estimate", when the stand does
+not say), `plate-walls`' `_holder_estimate`, `ui/guide.py`, `ui/controller.py`,
+`recipes/plate_to_nis.py` (through `RecipeFacts.mirrored`); `camera_calibration`
+passes `False` with a comment (it reads a well's size only).
+
+**D9. The page names A1's corner from the layout.** In `ui/guide.py`:
+
+- `_A1_STAGE_CORNER` is keyed by `(orientation, mirrored)`: `("-X", "+Y")`, `("+X",
+  "-Y")` not mirrored; `("-X", "-Y")`, `("+X", "+Y")` mirrored. `_A1_MAP_CORNER`
+  likewise (stage axes, X right, Y up): top left and bottom right; **bottom left** and
+  **top right**.
+- `a1_corner(orientation, back, right, *, mirrored: bool)`: a registered plate or a
+  seed passes the result's own `mirrored` (D3); an estimate passes the stand's.
+- `usual_orientation(back, right)`, `orientation_order` and `orientation_label` read
+  the stand's own `axes_mirrored(back, right)`: on the Zeiss, `not-turned` is
+  `A1 at the back left` and is first.
+- `MapPose` gains `mirrored: bool = False`, which `map_title` reads with
+  `_A1_MAP_CORNER`.
+
+In `ui/controller.py` the map's plans before a registration (the estimate and the
+unplaced A1 at the origin) are built with the stand's layout, and the geometry cache's
+key gains the layout (`(plate, a1, rotation, mirrored)`). The map's flips (m5 §26 D2)
+are unchanged: they already draw a mirrored stand as the operator faces it.
+`RecipeFacts` gains `mirrored: bool` (the stand's, `None` read as `False`), filled in
+`ui/session.py`. `scan_drawing.py`'s pitch is `max(abs(v) ...)`.
+
+**D10. The demo sample draws its plate with its stand's layout.** `PlateSample` accepts
+a `useq.WellPlate` with a negative Y pitch (its size check compares `abs`), and
+`sample_stand`'s `centred_a1_um`, `scatter_cells`, `sample_of` and `sample_refs` take
+`mirrored: bool = False` (keyword) and build from `plate_definition`. `install_sample`
+passes `microscope.profile.holder.stage_mirrored is True`, and the controller's two
+`sample_refs` calls pass the stand's. No `[sample]` key: a demo stand cannot say one
+layout to the tools and draw another.
+
+**D11. The profiles.** `zeiss-observer7.toml` gains `[holder] back = "-Y"`, `right =
+"+X"` and `directions_measured` (session 3's C4 walls for the back, #1036; the owner's
+reading of column 6 at the right with row A at the back, 2026-12-16, for the right);
+`plate_centre_xy_um` stays unset (#1038). `demo-zeiss.toml` takes the Zeiss's two
+directions, "by construction: the Zeiss's own (#1037), so that its sample's rows run
+toward +Y as the Zeiss's do": the Zeiss-like stand of the tests and of a walk.
+
+**D12. The texts.** §35.4. The descriptions of `orientation` and the lines that say
+"`+Y` is towards row A" name both layouts.
+
+**D13. What does not change.** `scan-plan`, `route`, `density`, `report`, `nis-export`,
+`well-planes`, `objective-shift`, `objective-offsets`, `goto-well`'s registered path,
+`objectives.py`, `wall_position`, `nearest_well`, `reachable_refs`,
+`plate_walls/choice.py`, `turned_well`, `plate-orientation`. A wall's side stays a stage
+direction (§19, §24 D9). Wells are still selected and ordered by `useq`'s names.
+
+**D14. Not here.** `replay-zeiss-2026-12-10.toml` keeps its directions unset (its
+holder centre was fitted under today's layout, #1040; it says the layout was assumed);
+a check that a saved plate's `mirrored` agrees with today's profile (a Zeiss
+registration does not outlive a power-on, #1038, and the result says its layout); a
+line in `smc doctor`; turns of 90°.
+
+### 35.3 The interface
+
+```python
+#: smc/hardware/profile.py
+def axes_mirrored(
+    back: StageDirection | None, right: StageDirection | None
+) -> bool | None:
+    """Whether the stage's axes are mirrored seen from above against useq's layout."""
+
+
+class HolderSection(_Section):  # gains
+    @property
+    def stage_mirrored(self) -> bool | None: ...
+```
+
+```python
+#: smc/plugins/slots/plate.py
+def plate_definition(plate: str, *, mirrored: bool) -> useq.WellPlate:
+    """``useq``'s plate, with its Y pitch negative when the layout is mirrored."""
+
+
+def reversed_row_well(plate: str, well: str) -> str:
+    """The name of the well at ``well``'s place once the rows run the other way."""
+
+
+def holder_estimate(
+    plate: str,
+    centre_xy_um: tuple[float, float],
+    orientation: PlateOrientation,
+    *,
+    mirrored: bool,
+) -> useq.WellPlatePlan: ...
+
+
+class PlateResult(PluginResult):  # gains, after `orientation`
+    mirrored: bool = False
+
+    def rows_reversed(self) -> PlateResult: ...
+```
+
+`reversed_row_well` finds the row and column in `useq`'s names as `turned_well` does and
+raises `ValueError` for a well that is not on the plate: `reversed_row_well("24-well",
+"b3") == "C3"`.
+
+```python
+#: smc/plugins/plate_registration/algorithm.py
+def nominal_offsets(
+    plate: str, *, mirrored: bool = False
+) -> dict[str, tuple[float, float]]: ...
+
+
+def calibrate(
+    plate: str,
+    refs: Sequence[WellRef],
+    *,
+    max_rotation_deg: float = MAX_ROTATION_DEG,
+    orientation: PlateOrientation = "not-turned",
+    mirrored: bool | None = False,
+) -> PlateResult: ...
+```
+
+```python
+#: smc/ui/guide.py
+def a1_corner(
+    orientation: PlateOrientation,
+    back: str | None,
+    right: str | None,
+    *,
+    mirrored: bool,
+) -> str: ...
+```
+
+```python
+#: smc/recipes/shape.py
+class RecipeFacts:  # gains
+    mirrored: bool = False
+```
+
+```python
+#: smc/testing/sample_stand.py
+def centred_a1_um(plate: str, *, mirrored: bool = False) -> tuple[float, float]: ...
+def scatter_cells(
+    section: SampleSection, *, mirrored: bool = False
+) -> tuple[Blob, ...]: ...
+def sample_of(section: SampleSection, *, mirrored: bool = False) -> PlateSample: ...
+def sample_refs(
+    section: SampleSection, *, mirrored: bool = False
+) -> tuple[WellRef, ...]: ...
+```
+
+### 35.4 The texts
+
+6. The layout assumed: `f"rows taken to run toward -Y from A1 on a plate that is not
+   turned ({why}): this stand's profile sets no [holder] back and right, and a
+   mirrored stand's rows run toward +Y"`, with `why` one of `"one reference well"`,
+   `"the references lie on one line of the plate"`, `"the plate's survey"`, `"the
+   holder's estimate"`.
+7. The clause of a refusal on a stand that does not say: `"; or this stand's rows run
+   toward +Y, which its profile's [holder] back and right would say"`.
+8. The `orientation` parameter's description (`plate-registration`, `plate-walls`,
+   `plate-finding`, `goto-well`): `"Which way the plate lies in its holder: not-turned
+   (A1 at the stage's -X side, columns toward +X: at -X +Y, or at -X -Y on a stand
+   whose [holder] back and right say its axes are mirrored) or turned-180 (that plate
+   turned 180°)."`
+9. A renaming of the rows: `"rows renamed after the survey (row r to R-1-r), as this
+   stand's [holder] back and right say its rows run toward +Y; nothing measured
+   again"`.
+10. "`+Y` is towards row A" becomes "`+Y` is towards row A on a plate that is not
+    turned on a stand whose rows run toward −Y, and away from it on a mirrored one"
+    (`goto_well.py`, `plate_registration/plugin.py`, `algorithm.py`,
+    `docs/plugins/plate-registration.md`).
+
+### 35.5 Docs
+
+`docs/plugins/plate-registration.md`, `plate-walls.md`, `plate-finding.md`,
+`goto-well.md`: the layout taken from the profile, text (6), the A1 corner of each
+orientation on both layouts. `docs/hardware/zeiss-observer7.md` (if it names the
+holder): the directions and their provenance. m5 §16's D1 and D3 carry a line
+"amended by m3 §35".
+
+### 35.6 Tests
+
+FM-73: a 24-well (4 × 6) plate, positions that differ in X and Y, a tilt of 0.4°, so
+that a mirror in place of a turn, or swapped axes, fails. The Zeiss-like truth is a
+mirrored plan from `plate_definition`; the four reference sets are §35.1's. Each layer
+the layout crosses (profile, plugin, `calibrate`, result, `to_plan`, consumer) has a
+test that reads it where it lands. Module names are the plan's (#1037).
+
+### 35.7 Failure modes
+
+FM-73, FM-107 (`mirrored` left out when `False`), FM-165 and FM-217 (the assumed layout
+said in the result), FM-189 (sides stay stage directions), and a new entry named by its
+text: **a convention of the model that one stand contradicts**: the plate model fixed
+the rows' direction for every stand, and a stand whose axes were mirrored registered
+one row without a word and named every other row wrong. The check: what a stand can
+contradict is read from its profile, and a fit that cannot tell says what it assumed.
+
+### 35.8 Not verified (the stand's check, Zeiss)
+
+- A well of another row than the references', clicked or driven to, found under the
+  objective (#863's last criterion).
+- The map's A1 at the back left as the operator sees the plate.

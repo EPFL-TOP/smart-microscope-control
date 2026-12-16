@@ -4165,7 +4165,8 @@ right, seen by the operator at the front. Set both or neither, on different axes
 with their provenance in `directions_measured` (as `measured` is for the centre;
 an empty provenance with a direction set is refused). A mirrored pair (the stage's
 axes left-handed seen from above) is accepted and labelled as it is: the corner
-words of D3 then say where A1 really is. `nikon-ti2.toml`: `back = "+Y"`,
+words of D3 then say where A1 really is. *Amended by m3 §35 (#1037): the pair also says the stand's
+layout (`HolderSection.stage_mirrored`), and the plate's wells are placed by it.* `nikon-ti2.toml`: `back = "+Y"`,
 `right = "+X"`, `directions_measured` saying inferred from session 3 and to be
 checked (session 5 measured `back = "-Y"` and `right = "-X"` and the profile says
 so, #540); `demo-sample.toml`: the first values, "by construction: the demo map's
@@ -4190,6 +4191,8 @@ at stage +X -Y", and the note under the menu says the stand does not say which
 side is the back (`[holder] back`, `right`). The words are never stored.
 *Amended by §26 D3: with the sides known the choices read `A1 at the back left` and `A1 at the front
 right`, the usual pose first; the stage's terms stay without them.*
+*Amended by m3 §35 D9 (#1037): on a mirrored stand A1's corner is `-X -Y` not turned and
+`+X +Y` turned; on the Zeiss `not-turned` reads `A1 at the back left`.*
 
 **D4. What the choice does.** `PlatePage.choose_orientation(orientation)`:
 
