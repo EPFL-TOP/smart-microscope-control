@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -106,7 +106,9 @@ def _shift(
     target: str = FORTY,
     shift: tuple[float, float] | None = SHIFT,
     problem: str | None = None,
+    measured_from: Literal["texture"] | None = "texture",
 ) -> ObjectiveShiftResult:
+    """A record of the shift; by default as this code writes it, measured from the texture (m3 §34.8 D16): ``measured_from=None`` is one written before #1043."""
     return ObjectiveShiftResult(
         origin=origin,
         target=target,
@@ -121,6 +123,7 @@ def _shift(
         frames=8,
         folder=None,
         elapsed_s=1.0,
+        measured_from=measured_from,
     )
 
 
@@ -197,7 +200,37 @@ def _shift(
             f"objective-shift measured the shift between {TWENTY} and {FORTY}, not "
             f"between {TEN} and {FORTY}: the list is not corrected for it",
         ),
-        # 5. Measured and not given.
+        # 5. Measured from the walls' edges alone (a record of before #1043): the
+        # Ti2-E's (-48.1, +51.2) um, where the texture gave (+17, -38), was applied.
+        (
+            _route(),
+            _scan(),
+            _shift(shift=(-48.1, 51.2), measured_from=None),
+            f"the shift between {TEN} and {FORTY} in this run document was measured from "
+            "the walls' edges alone, which the two objectives do not see at one place: "
+            "the list is not corrected for it; run objective-shift again",
+        ),
+        # Rule 4 before rule 5, and rule 5 before rule 6: no shift either.
+        (
+            _route(),
+            _scan(),
+            _shift(origin=TWENTY, measured_from=None),
+            f"objective-shift measured the shift between {TWENTY} and {FORTY}, not "
+            f"between {TEN} and {FORTY}: the list is not corrected for it",
+        ),
+        (
+            _route(),
+            _scan(),
+            _shift(
+                shift=None,
+                problem="the wells do not agree on the shift",
+                measured_from=None,
+            ),
+            f"the shift between {TEN} and {FORTY} in this run document was measured from "
+            "the walls' edges alone, which the two objectives do not see at one place: "
+            "the list is not corrected for it; run objective-shift again",
+        ),
+        # 6. Measured from the texture and not given.
         (
             _route(),
             _scan(),
@@ -216,8 +249,21 @@ def test_offset_for_follows_its_rules_in_order(
     assert offset_for(route, scan, shift) == (None, line)
 
 
+def test_a_shift_measured_from_the_walls_alone_is_not_applied() -> None:
+    # The first run at the Ti2-E (2026-12-15) wrote (-48.1, +51.2) um from the walls and
+    # `nis-export` moved the list by it, 110 um off. A record of that code has no
+    # `measured_from`: it loads, and no position moves by its value.
+    walls = _shift(shift=(-48.1, 51.2), measured_from=None)
+
+    offset, line = offset_for(_route(), _scan(), walls)
+
+    assert offset is None
+    assert "measured from the walls' edges alone" in line
+    assert "run objective-shift again" in line
+
+
 def test_offset_for_gives_the_measured_shift_and_names_it() -> None:
-    # 6. Every rule passed.
+    # 7. Every rule passed.
     assert offset_for(_route(), _scan(), _shift()) == (
         (16.25, -40.5),
         f"every position is moved by the plate's shift (+16.25, -40.50) µm between "
@@ -315,6 +361,33 @@ def test_an_export_without_the_shift_writes_the_route_and_says_it_is_not_correct
     assert record.result is not None
     assert "offset_um" not in record.result
     assert "not corrected" in result.assumed[1]
+    points = decode((tmp_path / result.file).read_bytes())
+    assert [(p.x_um, p.y_um) for p in points] == [
+        (-40_500.5, 22_500.25),
+        (-31_499.75, 13_500.0),
+    ]
+
+
+def test_an_export_after_the_walls_shift_of_2026_12_15_writes_the_route_unmoved(
+    tmp_path: Path,
+) -> None:
+    # The run document of the Ti2-E's first run holds `objective-shift`'s record as the code
+    # of before #1043 wrote it, no `measured_from`, (-48.1, +51.2) um. Exporting it again
+    # must not move the list by that value: it is written as the route has it, and the
+    # line says to run objective-shift again.
+    run_doc = tmp_path / "run.json"
+    write_stage(run_doc, _record("scan", "scan", _scan().model_dump(mode="json"), 1))
+    older = _shift(shift=(-48.1, 51.2), measured_from=None).model_dump(mode="json")
+    assert "measured_from" not in older
+    write_stage(run_doc, _record("objective-shift", "objective-shift", older, 2))
+    write_stage(run_doc, _record("route", "route", _route().model_dump(mode="json"), 3))
+
+    record = _export(run_doc)
+
+    assert record.status is StageStatus.done, record.error
+    result = NisExportResult.model_validate(record.result)
+    assert result.offset_um is None
+    assert "run objective-shift again" in result.assumed[1]
     points = decode((tmp_path / result.file).read_bytes())
     assert [(p.x_um, p.y_um) for p in points] == [
         (-40_500.5, 22_500.25),

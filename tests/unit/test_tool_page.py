@@ -5810,6 +5810,26 @@ def test_a_save_pressed_before_the_tab_drew_anything_is_not_called_stale(
     assert calls == [1]
 
 
+def _write_shift(page: PlatePage, measured: ObjectiveShiftResult) -> None:
+    """``objective-shift``'s record in the run document, as the recipe's stage wrote it an hour before the choice."""
+    write_stage(
+        page.run_doc,
+        StageRecord(
+            plugin="objective-shift",
+            provides="objective-shift",
+            attempt="s1",
+            status=StageStatus.done,
+            started_utc=STARTED - timedelta(hours=1),
+            finished_utc=STARTED - timedelta(minutes=50),
+            profile=Profile.demo().microscope.name,
+            dry_run=False,
+            smc_version="0",
+            params={},
+            result=measured.model_dump(mode="json"),
+        ),
+    )
+
+
 def test_the_shift_line_says_the_lists_own_rule(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5851,23 +5871,10 @@ def test_the_shift_line_says_the_lists_own_rule(
         frames=8,
         folder=None,
         elapsed_s=1.0,
+        # As this code writes it: a shift measured from the texture is the one applied.
+        measured_from="texture",
     )
-    write_stage(
-        page.run_doc,
-        StageRecord(
-            plugin="objective-shift",
-            provides="objective-shift",
-            attempt="s1",
-            status=StageStatus.done,
-            started_utc=STARTED - timedelta(hours=1),
-            finished_utc=STARTED - timedelta(minutes=50),
-            profile=Profile.demo().microscope.name,
-            dry_run=False,
-            smc_version="0",
-            params={},
-            result=measured.model_dump(mode="json"),
-        ),
-    )
+    _write_shift(page, measured)
     # The same choice, the scan read again for the shift it did not hold: a new route record.
     _write_route(page, _route_of(seed, CHOICE_STOPS), took_s=70.0)
     update(view)
@@ -5876,6 +5883,23 @@ def test_the_shift_line_says_the_lists_own_rule(
         map=TEN, scan=FORTY, dx=12.5, dy=-3.0
     )
     assert "(+12.5, -3.0) um" in view.shift_line.object
+
+    # The same record as the code of before #1043 wrote it, no `measured_from`: the shift
+    # is the walls' fit, and the line says that it is not added (m3 §34.8 D17).
+    walls = measured.model_copy(update={"measured_from": None})
+    _write_shift(page, walls)
+    _write_route(page, _route_of(seed, CHOICE_STOPS), took_s=71.0)
+    update(view)
+
+    assert view.shift_line.object == SHIFT_NOT_ADDED.format(
+        map=TEN,
+        line=(
+            f"the shift between {TEN} and {FORTY} in this run document was measured "
+            "from the walls' edges alone, which the two objectives do not see at one "
+            "place: the list is not corrected for it; run objective-shift again"
+        ),
+    )
+    assert "(+12.5, -3.0)" not in view.shift_line.object
 
 
 def test_a_shift_that_rounds_to_zero_is_said_with_no_minus_sign(

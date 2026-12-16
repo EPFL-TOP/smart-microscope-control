@@ -260,8 +260,11 @@ def offset_for(
     3. No usable ``objective-shift`` record: not measured on this plate.
     4. Its ``origin`` is not the scan's objective or its ``target`` not the route's:
        measured between two other objectives.
-    5. Its ``shift_xy_um`` is ``None``: not measured, with its ``problem``.
-    6. Otherwise its ``shift_xy_um``, with the line naming it, the two objectives and
+    5. Its ``measured_from`` is not ``"texture"`` (a record written before #1043, whose
+       shift is the walls' fit): the two objectives do not see the wall at one place, so
+       that value is not applied (m3 §34.8 D17).
+    6. Its ``shift_xy_um`` is ``None``: not measured, with its ``problem``.
+    7. Otherwise its ``shift_xy_um``, with the line naming it, the two objectives and
        the wells it came from.
 
     Unknown is never a shift of zero (m3 §18): the list then carries the route's own
@@ -295,6 +298,14 @@ def offset_for(
             f"objective-shift measured the shift between {shift.origin} and "
             f"{shift.target}, not between {found} and {imaged}: the list is not "
             "corrected for it"
+        )
+    if shift.measured_from != "texture":
+        # A record of before #1043: its shift is the walls' fit, which the Ti2-E's 40x and
+        # 10x do not see at one place (-48.1, +51.2 µm where the texture gave +17, -38).
+        return None, (
+            f"the shift between {found} and {imaged} in this run document was measured "
+            "from the walls' edges alone, which the two objectives do not see at one "
+            "place: the list is not corrected for it; run objective-shift again"
         )
     if shift.shift_xy_um is None:
         return None, (
