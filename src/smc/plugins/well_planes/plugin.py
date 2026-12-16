@@ -24,6 +24,13 @@ What it decides:
   well again.
 * **A halt, a stop and a layer's refusal pass as they are** (FM-64); nothing is put back after
   them (FM-88).
+* **One late Z read costs one plane** (m5 §30.13.7, #1044; the Ti2-E's 8 µm reads, session
+  10): a plane still off its target after its second read is left out and counted
+  (``FocusSweep.left_out_um``, D82), and the well ends only when too few landed or two were
+  left out where the peak is made. The frame kept is the sweep's own frame of its best plane,
+  so no move is made for a picture (D80); the return to the centre before the relock may miss
+  with a WARNING (D81). Every failed sweep leaves its curve in the checkpoint
+  (``failed_sweep``, D83).
 """
 
 from __future__ import annotations
@@ -31,7 +38,7 @@ from __future__ import annotations
 import io
 import logging
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -62,6 +69,7 @@ from smc.plugins.cell_focus.algorithm import (
     MAX_RANGE_UM,
     MAX_STEP_UM,
     MIN_STEP_UM,
+    Peak,
     ScoreName,
     find_peak,
     plan_planes,
@@ -86,6 +94,7 @@ from smc.plugins.slots import (
     AskedWhy,
     FocusSweep,
     PlateResult,
+    SweepSoFar,
     WellGeometry,
     WellPlane,
     WellPlanesCheckpoint,
@@ -96,13 +105,17 @@ from smc.plugins.slots import (
     why_words,
 )
 from smc.plugins.well_planes.algorithm import (
+    LEFT_OUT_NEAR_PEAK,
     MAX_CORRECTIONS,
     PLANE_TOLERANCE_UM,
     asked_for_peak,
     correction_steps,
+    left_out_near_peak,
     next_correction,
     source_of,
+    too_few_landed,
 )
+from smc.run.document import RunDocumentError
 from smc.run.files import AtomicWriteError, resolve_in_run, write_atomically
 
 if TYPE_CHECKING:
@@ -339,6 +352,20 @@ class WellPlanesPlugin:
                 len(params.wells),
                 f"sweeping {well} ({len(planes) + 1} of {len(params.wells)})",
             )
+            taken_planes = planes
+
+            def keep_curve(curve: SweepSoFar) -> None:
+                # D83: the planes taken, no question, and the curve of the sweep that
+                # ended; a resume measures the well again and its next save keeps none.
+                ctx.save_checkpoint(
+                    WellPlanesCheckpoint(
+                        planes=taken_planes,
+                        left_z_um=taken_planes[-1].z_um,
+                        range_um=params.range_um,
+                        failed_sweep=curve,
+                    )
+                )
+
             question = _measure(
                 ctx,
                 xy,
@@ -350,6 +377,7 @@ class WellPlanesPlugin:
                 geometries[well],
                 reference,
                 max_step_um,
+                keep_curve,
             )
             ctx.save_checkpoint(
                 WellPlanesCheckpoint(
@@ -539,13 +567,29 @@ def _measure(
     geometry: WellGeometry,
     reference: WellPlane,
     max_step_um: float | None,
+    keep_curve: Callable[[SweepSoFar], None],
 ) -> _Asked:
     """Sweep ``well`` at the reference's offset and correct the lock to its peak; the question it ends with.
 
     Every well ends asking (D61): ``confirm`` a peak the lock reached, else a focus by hand.
 
+    What is kept (m5 §30.13.7): a plane whose Z, read again once, is still off its target is
+    left out with a WARNING and counted in ``FocusSweep.left_out_um`` (D82); the well ends
+    only when fewer than ``MIN_PLANES`` landed, or when more than ``LEFT_OUT_NEAR_PEAK`` were
+    left out where a peak is made. The frame kept is the sweep's own frame of its best plane,
+    written before Z goes back to the centre (D80); a miss on that return is a WARNING and the
+    well goes on to its relock, its corrections and its question (D81). Every path that ends
+    the well once the autofocus was switched off for the sweep first hands the curve read so
+    far to ``keep_curve`` (D83); before a halt, a stop or a refusal, a save that fails is a
+    WARNING and the original passes (FM-64).
+
     Raises:
-        PluginRunError: A move, the sweep or the frame's write failed.
+        PluginRunError: A move, the sweep, D82's checks, the frame's write or the return
+            to the centre failed; the curve is kept in the checkpoint.
+        MicroscopeHaltedError, MotionStoppedError, SafetyRefusedError, StopRequested,
+            KeyboardInterrupt: Passed as they are, after the curve was handed over (FM-64).
+        RunDocumentError: The curve could not be saved before a ``PluginRunError``, whose
+            text is then logged as a WARNING.
     """
     ctx.raise_if_stopped()
     _move_into(xy, af, geometry)
@@ -568,18 +612,63 @@ def _measure(
         raise PluginRunError(_NAME, f"{refusal}; the autofocus is locked in {well}")
 
     tolerance_um = LANDING_FRACTION * params.step_um
+    # The tool's own curve, from the sweep's callbacks (D82): the planes that landed, their
+    # scores and frames, and the targets left out. The frames wait for the best plane's
+    # (D80), at most ``MAX_PLANES`` of them, and are dropped once it is chosen.
+    landed_z: list[float] = []
+    landed_scores: list[float] = []
+    frames: list[npt.NDArray[Any]] = []
+    left_out: list[float] = []
+
+    def on_plane(k: int, readback: float, frame: npt.NDArray[Any]) -> None:
+        landed_z.append(readback)
+        landed_scores.append(score_frame(frame, params.score))
+        # A copy: ``Camera.snap`` does not promise a new array, and a camera that reuses its
+        # buffer would turn the kept frame into the last plane's pixels (FM-285).
+        frames.append(np.array(frame, copy=True))
+
+    def on_off_target(k: int, target_um: float, reason: str) -> None:
+        left_out.append(target_um)
+        _LOG.warning(
+            "well-planes: the plane at %.2f µm of the sweep in %s is left out: %s",
+            target_um,
+            well,
+            reason,
+        )
+
+    peak: Peak | None = None
+
+    def curve(error: str) -> SweepSoFar:
+        """The curve read so far, and what ended it (D83)."""
+        return SweepSoFar(
+            well=well,
+            score=params.score,
+            centre_um=centre,
+            z_um=tuple(landed_z),
+            scores=tuple(landed_scores),
+            left_out_um=tuple(left_out),
+            best_z_um=None if peak is None else peak.z_um,
+            error=error,
+        )
+
+    # What ends the well with a PluginRunError, each set in a handler and raised after it
+    # (FM-98): an error of the stand, D82's own reasons, or a frame not written.
     error: str | None = None
-    peak = None
-    readbacks: tuple[float, ...] = ()
-    scores: tuple[float, ...] = ()
+    ended: str | None = None
+    unwritten: str | None = None
+    missed: str | None = None
+    image: npt.NDArray[Any] | None = None
+    relative = f"{_FOLDER}/{well}.tif"
     # What the operator is told depends on it: an autofocus that would not switch off is
     # still locked, Z where the lock held it; one switched off is off, Z where the sweep
     # stopped.
     switched_off = False
+    # One try around the sweep, the decision, the frame and the return (D83): the curve is
+    # saved once, from here, whichever of them failed (two failed paths never save twice).
     try:
         switch_off_for_sweep(af)
         switched_off = True
-        readbacks, scores = sweep(
+        sweep(
             z,
             camera,
             planes,
@@ -587,61 +676,115 @@ def _measure(
             params.score,
             raise_if_stopped=ctx.raise_if_stopped,
             wait_s=ctx.wait_s,
+            on_plane=on_plane,
+            on_off_target=on_off_target,
         )
-        peak = find_peak(readbacks, scores)
-        target = peak.z_um if peak.z_um is not None else centre
-        landed = move_checked(z, target, tolerance_um, wait_s=ctx.wait_s)
-        image = np.asarray(camera.snap())
+        ended = too_few_landed(len(landed_z), len(planes))
+        if ended is None:
+            peak = find_peak(landed_z, landed_scores)
+            if peak.outcome == "peak" and peak.z_um is not None:
+                near = left_out_near_peak(landed_z, left_out, peak.best_index)
+                if len(near) > LEFT_OUT_NEAR_PEAK:
+                    targets = ", ".join(f"{t:.2f}" for t in near)
+                    ended = (
+                        f"{len(near)} planes next to the peak at {peak.z_um:.2f} µm did "
+                        f"not land ({targets} µm): the peak is not bracketed"
+                    )
+        if ended is None and peak is not None:
+            # D80: the sweep's own frame of its best plane, in every outcome; no move and
+            # no snap for the picture, whose miss lost a found peak on 2026-12-15.
+            image = frames[peak.best_index]
+            frames.clear()
+            try:
+                _write(
+                    ctx.run_dir,
+                    relative,
+                    image,
+                    {
+                        "well": well,
+                        "z_um": landed_z[peak.best_index],
+                        "score": landed_scores[peak.best_index],
+                        "score_name": params.score,
+                    },
+                )
+            except PluginRunError as exc:
+                # The reason names the frame and the fix; the operator must also learn
+                # that the autofocus is off and Z where the sweep stopped, not on the lock.
+                unwritten = exc.reason
+                error = _one_line(exc)
+            if unwritten is None:
+                # D81: back to the plane the lock held, so that the relock starts where it
+                # held. A miss is said and the well goes on: the relock drives Z itself, and
+                # the corrections and the answer read Z under the lock. A STOP pressed
+                # during the sweep's last plane is seen before Z moves again.
+                ctx.raise_if_stopped()
+                try:
+                    move_checked(z, centre, tolerance_um, wait_s=ctx.wait_s)
+                except FocusDriveOffTarget as exc:
+                    lines = str(exc).splitlines()
+                    missed = lines[0] if lines else ""
     except (
         MicroscopeHaltedError,
         MotionStoppedError,
         StopRequested,
         SafetyRefusedError,
-    ):
-        # A halt, a stop or a layer's refusal passes as it is (FM-64), and nothing is put
-        # back after it (FM-88): what was left is said, then it passes.
+        KeyboardInterrupt,
+    ) as exc:
+        # A halt, a stop (the page's, or Ctrl-C on the command line) or a layer's refusal
+        # passes as it is (FM-64), and nothing is put back after it (FM-88): what was left
+        # is said, the curve kept, then it passes.
+        frames.clear()
         if switched_off:
             _LOG.warning("%s", _LEFT_OFF_WARNING.format(well=well))
+            _keep_before_passing(keep_curve, curve, _one_line(exc), well)
         raise
     except (HardwareError, FocusDriveOffTarget, AutofocusStillOn) as exc:
-        lines = str(exc).splitlines()
-        error = f"{type(exc).__name__}: {lines[0] if lines else ''}".rstrip()
+        error = _one_line(exc)
     # Raised outside the handler (FM-98).
-    if error is not None or peak is None:
+    if error is not None or ended is not None:
+        what = ended or error or ""
+        left = _left_as_it_is(switched_off)
+        reason = (
+            f"{unwritten}; {left}"
+            if unwritten is not None
+            else f"the focus sweep in {well} ended ({what}); {left}"
+        )
+        frames.clear()
+        kept = ""
+        if switched_off:
+            try:
+                keep_curve(curve(what))
+            except RunDocumentError:
+                # The save propagates, as any save's does (no halt is in flight), but what
+                # was left at the stand is still said: its text lives only in the reason.
+                _LOG.warning(
+                    "well-planes: %s; the curve read could not be kept in the checkpoint",
+                    reason,
+                )
+                raise
+            kept = _kept_words(len(landed_z), peak)
+        raise PluginRunError(_NAME, f"{reason}{kept}")
+    if missed is not None:
+        _LOG.warning(
+            "well-planes: Z did not read the centre after the sweep in %s (%s); the lock "
+            "takes Z from where it is",
+            well,
+            missed,
+        )
+    if image is None or peak is None:  # unreachable: every other path raised above
         raise PluginRunError(
-            _NAME,
-            f"the focus sweep in {well} ended ({error}); {_left_as_it_is(switched_off)}",
+            _NAME, f"the focus sweep in {well} kept no frame; run well-planes again"
         )
-    relative = f"{_FOLDER}/{well}.tif"
-    unwritten: str | None = None
-    try:
-        _write(
-            ctx.run_dir,
-            relative,
-            image,
-            {
-                "well": well,
-                "z_um": landed,
-                "score": score_frame(image, params.score),
-                "score_name": params.score,
-            },
-        )
-    except PluginRunError as exc:
-        # The reason names the frame and the fix; the operator must also learn that the
-        # autofocus is off and Z on the peak, not on the lock.
-        unwritten = exc.reason
-    # Raised outside the handler (FM-98).
-    if unwritten is not None:
-        raise PluginRunError(_NAME, f"{unwritten}; {_left_as_it_is(True)}")
     here = xy.position_um()
     ctx.show_frame(image, xy_um=(here.x_um, here.y_um), label=well, file=relative)
     swept = FocusSweep(
         score=params.score,
         centre_um=centre,
-        z_um=readbacks,
-        scores=scores,
+        z_um=tuple(landed_z),
+        scores=tuple(landed_scores),
         outcome=peak.outcome,
         best_z_um=peak.z_um,
+        left_out_um=tuple(left_out),
     )
     # Locked again at the reference's offset: Z back to the centre's plane, which Live shows
     # for a focus by hand, and from which a peak is reached by corrections.
@@ -686,6 +829,45 @@ def _measure(
         dz_um,
         af.offset_native() if reached else None,
     )
+
+
+def _one_line(exc: BaseException) -> str:
+    """``<Type>: <first line>`` of an exception; its type alone when it says nothing (a stop)."""
+    lines = str(exc).splitlines()
+    first = lines[0].strip() if lines else ""
+    name = type(exc).__name__
+    return f"{name}: {first}" if first else name
+
+
+def _kept_words(landed: int, peak: Peak | None) -> str:
+    """D83's suffix of a failure: the curve is in the checkpoint, with its peak when it had one."""
+    at = "" if peak is None or peak.z_um is None else f", peak at {peak.z_um:.2f} µm"
+    return f"; the curve read is kept in the checkpoint ({landed} planes{at})"
+
+
+def _keep_before_passing(
+    keep_curve: Callable[[SweepSoFar], None],
+    curve: Callable[[str], SweepSoFar],
+    error: str,
+    well: str,
+) -> None:
+    """Hand the curve over while a halt, a stop or a refusal is in flight; a save that fails is said.
+
+    The exception in flight is what the operator must see (FM-64): a run document that cannot
+    be written here, or a curve that does not validate, must not replace it, so its failure
+    is a WARNING, in text (FM-98).
+    """
+    problem: str | None = None
+    try:
+        keep_curve(curve(error))
+    except (RunDocumentError, ValueError) as exc:
+        problem = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+    if problem is not None:
+        _LOG.warning(
+            "well-planes: the curve read in %s could not be kept in the checkpoint: %s",
+            well,
+            problem,
+        )
 
 
 def _write(

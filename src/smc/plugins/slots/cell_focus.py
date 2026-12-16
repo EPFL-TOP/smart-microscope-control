@@ -38,6 +38,9 @@ class FocusSweep(SlotValue):
     ``z_um`` are the readbacks, increasing, not the commands: the peak is
     refined through them. ``best_z_um`` is the refined plane, set only when
     the sweep found a peak (D4); every other outcome kept the centre.
+    ``left_out_um`` are the planned targets of the planes whose Z, read again
+    once, was still off its target (m5 §30.13.7 D82, #1044), in the sweep's
+    order: they were neither snapped nor scored, so they are in neither list.
     """
 
     score: ScoreName
@@ -46,6 +49,7 @@ class FocusSweep(SlotValue):
     scores: tuple[float, ...]
     outcome: PeakOutcome
     best_z_um: float | None
+    left_out_um: tuple[float, ...] = ()
 
     @model_validator(mode="after")
     def _a_sweep_holds_together(self) -> FocusSweep:
@@ -64,6 +68,18 @@ class FocusSweep(SlotValue):
                 f"{self.outcome!r} and best_z_um={self.best_z_um!r}"
             )
         return self
+
+    @model_serializer(mode="wrap")
+    def _leave_out_nothing_left_out(
+        self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
+    ) -> dict[str, Any]:
+        # A sweep with every plane landed (the scan's and focus-on-cells' always,
+        # D84) is written exactly as before #1044, so an older smc still reads the
+        # record: its model refuses a key it does not know (FM-107).
+        data: dict[str, Any] = handler(self)
+        if not self.left_out_um:
+            data.pop("left_out_um", None)
+        return data
 
 
 class FieldFocus(SlotValue):

@@ -65,6 +65,7 @@ from smc.plugins.slots import (
     ShiftEdge,
     ShiftWell,
     SlotValue,
+    SweepSoFar,
     TargetMeasure,
     TimelapseCheckpoint,
     TimelapseResult,
@@ -252,6 +253,16 @@ _WELL_PLANES: dict[str, Any] = {
     "reference": "B2",
     "planes": [_WELL_PLANE_REFERENCE, _WELL_PLANE],
 }
+_SWEEP_SO_FAR: dict[str, Any] = {
+    "well": "B3",
+    "score": "brenner",
+    "centre_um": 1500.0,
+    "z_um": [1499.0, 1500.0, 1501.0],
+    "scores": [0.12, 0.31, 0.2],
+    "left_out_um": [1502.0, 1504.0],
+    "best_z_um": 1500.2,
+    "error": "2 planes next to the peak at 1500.20 µm did not land",
+}
 _WELL_PLANES_CHECKPOINT: dict[str, Any] = {
     "planes": [_WELL_PLANE_REFERENCE],
     "asked_well": "B3",
@@ -261,6 +272,7 @@ _WELL_PLANES_CHECKPOINT: dict[str, Any] = {
     "sweep_offset": 270.0,
     "left_z_um": 1515.1,
     "range_um": 30.0,
+    "failed_sweep": _SWEEP_SO_FAR,
 }
 _FIELD_FOCUS: dict[str, Any] = {
     "source": "swept",
@@ -784,7 +796,7 @@ SAMPLES: dict[type[BaseModel], Sample] = {
     FieldTiming: (_FIELD_TIMING, {**_FIELD_TIMING, "snap_s": 0.0}),
     WellTiming: (_WELL_TIMING, {**_WELL_TIMING, "fields": 1, "focus_s": 0.0}),
     FocusSweep: (
-        _SWEEP,
+        {**_SWEEP, "left_out_um": [1502.0]},
         {**_SWEEP, "outcome": "two-peaks", "best_z_um": None},
     ),
     FieldFocus: (
@@ -937,6 +949,17 @@ SAMPLES: dict[type[BaseModel], Sample] = {
             "planes": [_WELL_PLANE_REFERENCE],
             "left_z_um": 1500.0,
             "range_um": 30.0,
+        },
+    ),
+    # The sparse curve is a drive that never landed: no plane, no peak (#1044, D82).
+    SweepSoFar: (
+        _SWEEP_SO_FAR,
+        {
+            **_SWEEP_SO_FAR,
+            "z_um": [],
+            "scores": [],
+            "left_out_um": [],
+            "best_z_um": None,
         },
     ),
     # A visit with nothing tracked and nothing read back: the move failed (D19).
@@ -1799,6 +1822,54 @@ def test_a_sweep_refuses_lists_that_do_not_hold_together() -> None:
     ]
 
 
+def test_a_focus_sweep_with_nothing_left_out_is_dumped_as_before() -> None:
+    # D84, FM-107: the scan's and focus-on-cells' sweeps leave nothing out, and their
+    # records are written exactly as before #1044, so an older smc still reads them.
+    sweep = FocusSweep.model_validate(_SWEEP)
+    assert sweep.left_out_um == ()
+    for mode in ("python", "json"):
+        assert "left_out_um" not in sweep.model_dump(mode=mode)
+    assert "left_out_um" not in sweep.model_dump_json()
+    assert sweep.model_dump(mode="json") == {**_SWEEP}
+    # Nested in a scan's field focus too.
+    field = FieldFocus.model_validate(_FIELD_FOCUS)
+    assert "left_out_um" not in field.model_dump(mode="json")["sweep"]
+
+
+def test_a_focus_sweep_keeps_its_left_out_planes() -> None:
+    sweep = FocusSweep.model_validate({**_SWEEP, "left_out_um": [1502.0, 1498.0]})
+    # The targets, in the sweep's order: never sorted, never readbacks.
+    assert sweep.left_out_um == (1502.0, 1498.0)
+    dumped = sweep.model_dump(mode="json")
+    assert dumped["left_out_um"] == [1502.0, 1498.0]
+    assert FocusSweep.model_validate(dumped) == sweep
+
+
+def test_a_checkpoint_without_a_failed_sweep_is_dumped_as_before() -> None:
+    without = {k: v for k, v in _WELL_PLANES_CHECKPOINT.items() if k != "failed_sweep"}
+    checkpoint = WellPlanesCheckpoint.model_validate(without)
+    assert checkpoint.failed_sweep is None
+    for mode in ("python", "json"):
+        assert "failed_sweep" not in checkpoint.model_dump(mode=mode)
+    assert "failed_sweep" not in checkpoint.model_dump_json()
+    # With one, it is written and read back whole.
+    full = WellPlanesCheckpoint.model_validate(_WELL_PLANES_CHECKPOINT)
+    assert full.model_dump(mode="json")["failed_sweep"] == _SWEEP_SO_FAR
+    assert WellPlanesCheckpoint.model_validate(full.model_dump(mode="json")) == full
+
+
+def test_a_sweep_so_far_refuses_readbacks_and_scores_of_different_lengths() -> None:
+    assert _error_types(SweepSoFar, {**_SWEEP_SO_FAR, "scores": [0.1, 0.2]}) == [
+        "value_error"
+    ]
+    assert _error_types(SweepSoFar, {**_SWEEP_SO_FAR, "z_um": [], "scores": [0.1]}) == [
+        "value_error"
+    ]
+    # Zero planes landed is a curve: a drive that never lands (D82).
+    empty = SweepSoFar.model_validate({**_SWEEP_SO_FAR, "z_um": [], "scores": []})
+    assert empty.z_um == ()
+
+
 def test_a_field_focus_has_its_sweep_exactly_when_swept() -> None:
     assert _error_types(FieldFocus, {**_FIELD_FOCUS, "sweep": None}) == ["value_error"]
     well = {**_FIELD_FOCUS, "source": "well"}
@@ -2421,6 +2492,8 @@ SLOTS_MAP = {
     "Z_MOVED_UNLOCKED",
     "signed_um",
     "why_words",
+    # m5 §30.13.7: the curve a failed sweep had read, kept in the checkpoint (#1044).
+    "SweepSoFar",
     # timelapse §2.9: a visit's line, the checkpoint and the result (#989).
     "CorrectionRecord",
     "TimelapseCheckpoint",

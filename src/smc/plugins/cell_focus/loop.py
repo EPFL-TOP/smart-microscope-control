@@ -7,10 +7,12 @@ autofocus off with ``switch_off_for_sweep`` and checks the switch-off took:
 an autofocus installed with ``Microscope.override`` (the scan's tests do) is
 not reached by the layer's Z interlock (m2 §3.4).
 
-Nothing here catches or restores anything. A halt, a stop and an operator's
-stop pass as they are (FM-64), and so does every ``HardwareError``; after a
-failure Z stays where it was read last and the autofocus stays off, because
-putting either back would move Z after a stop (FM-88).
+Nothing here restores anything, and the one thing caught is a plane off its
+target when the caller asked to take it (``sweep``'s ``on_off_target``, #1044).
+A halt, a stop and an operator's stop pass as they are (FM-64), and so does
+every ``HardwareError``; after a failure Z stays where it was read last and the
+autofocus stays off, because putting either back would move Z after a stop
+(FM-88).
 """
 
 from __future__ import annotations
@@ -227,6 +229,7 @@ def sweep(
     raise_if_stopped: Callable[[], None],
     wait_s: Callable[[float], None],
     on_plane: Callable[[int, float, npt.NDArray[Any]], None] | None = None,
+    on_off_target: Callable[[int, float, str], None] | None = None,
 ) -> tuple[tuple[float, ...], tuple[float, ...]]:
     """Move to each plane, snap and score; the readbacks and the scores, in the planes' order.
 
@@ -236,9 +239,20 @@ def sweep(
     ``wait_s`` is the caller's ``ctx.wait_s``, passed to every ``move_checked``
     (no default: a default of ``time.sleep`` would break FM-83).
 
+    ``on_off_target(k, target_um, reason)``, when given, takes a plane whose
+    readback, read again once, is still off its target (m5 §30.13.7 D82,
+    #1044): that plane is neither snapped, scored nor handed to ``on_plane``,
+    and the sweep goes on; ``reason`` is the first line of the
+    ``FocusDriveOffTarget``. The sweep scores each plane at its readback, so a
+    plane read off is a point to leave out, not a reason to lose the others;
+    the returned tuples hold the planes that landed only. Without it (the scan
+    and ``focus-on-cells``, D84), the first such plane ends the sweep, as
+    before.
+
     Raises:
         FocusDriveOffTarget: A readback, read again once, was still farther
-            than ``LANDING_FRACTION`` of the step from its plane.
+            than ``LANDING_FRACTION`` of the step from its plane, and no
+            ``on_off_target`` was given.
         HardwareError, MicroscopeHaltedError, MotionStoppedError, StopRequested:
             Passed as they are; nothing is restored.
     """
@@ -247,7 +261,20 @@ def sweep(
     scores: list[float] = []
     for k, plane in enumerate(planes_um):
         raise_if_stopped()
-        readback = move_checked(z, plane, tolerance_um, wait_s=wait_s)
+        if on_off_target is None:
+            readback = move_checked(z, plane, tolerance_um, wait_s=wait_s)
+        else:
+            reason: str | None = None
+            try:
+                readback = move_checked(z, plane, tolerance_um, wait_s=wait_s)
+            except FocusDriveOffTarget as exc:
+                # The text only, taken in the handler: the callback runs after it,
+                # so nothing it raises is chained to this error (FM-98).
+                lines = str(exc).splitlines()
+                reason = lines[0] if lines else ""
+            if reason is not None:
+                on_off_target(k, plane, reason)
+                continue
         frame = np.asarray(camera.snap())
         readbacks.append(readback)
         scores.append(score_frame(frame, score))

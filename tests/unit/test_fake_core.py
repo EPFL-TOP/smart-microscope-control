@@ -1129,6 +1129,56 @@ def test_make_landings_off_refuses_a_label_that_is_no_stage() -> None:
     assert core.getPosition("Z") == 5.0
 
 
+def test_make_landings_off_with_sets_reads_off_only_after_that_many_sets() -> None:
+    # #1044: a test names the one move that misses; the moves after it land.
+    core = FakeCore.demo_like()
+    core.make_landings_off("Z", 8.0, reads=2, sets=2)
+    core.setPosition("Z", 10.0)
+    assert [core.getPosition("Z") for _ in range(3)] == [18.0, 18.0, 10.0]
+    # The second set owes its reads too; one is served, then a third set comes.
+    core.setPosition("Z", 20.0)
+    assert core.getPosition("Z") == 28.0
+    # The third set owes nothing, and the read still owed by the second is gone:
+    # the device reads its target.
+    core.setPosition("Z", 30.0)
+    assert [core.getPosition("Z") for _ in range(3)] == [30.0, 30.0, 30.0]
+    core.setPosition("Z", 40.0)
+    assert core.getPosition("Z") == 40.0
+    # Three sets owe them, each counted once: the fourth reads its target.
+    core.make_landings_off("Z", -8.0, reads=1, sets=3)
+    reads = []
+    for target in (1.0, 2.0, 3.0, 4.0):
+        core.setPosition("Z", target)
+        reads.append(core.getPosition("Z"))
+    assert reads == [-7.0, -6.0, -5.0, 4.0]
+
+
+def test_make_landings_off_with_one_set_and_no_count_reads_off_until_the_next_set() -> (
+    None
+):
+    core = FakeCore.demo_like()
+    core.make_landings_off("Z", -8.0, reads=None, sets=1)
+    core.setPosition("Z", 100.0)
+    assert [core.getPosition("Z") for _ in range(5)] == [92.0] * 5
+    core.setPosition("Z", 40.0)
+    assert [core.getPosition("Z"), core.getPosition()] == [40.0, 40.0]
+
+
+def test_make_landings_off_refuses_sets_below_one() -> None:
+    core = FakeCore.demo_like()
+    for sets in (0, -1, True, False):
+        with pytest.raises(
+            ValueError,
+            match=re.escape(
+                f"make_landings_off: sets must be at least 1 or None, got {sets!r}"
+            ),
+        ):
+            core.make_landings_off("Z", 8.0, reads=1, sets=sets)
+    # None of the refusals registered anything.
+    core.setPosition("Z", 5.0)
+    assert core.getPosition("Z") == 5.0
+
+
 def _ti2_at(z_um: float) -> FakeCore:
     core = ti2_core()
     core.setPosition("ZDrive", z_um)
