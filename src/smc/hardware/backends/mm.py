@@ -98,7 +98,12 @@ from smc.hardware.errors import (
     SafetyRefusedError,
     TurnZNotRestoredError,
 )
-from smc.hardware.offset_law import SeedOutcome, seed_offset
+from smc.hardware.offset_law import (
+    SeedOutcome,
+    agreed_z_um,
+    place_constant_um,
+    seed_offset,
+)
 from smc.hardware.profile import (
     MAX_Z_OFFSET_UM,
     TURN_Z_STEP_TOLERANCE_UM,
@@ -177,6 +182,12 @@ _MAX_SETTLE_S = 60.0
 _ASSUMED_TIMEOUT = " (assumed: the profile sets no [autofocus] lock_timeout_s)"
 _NO_FACTORS: Mapping[str, float] = MappingProxyType({})
 _NO_LAWS: Mapping[str, OffsetLaw] = MappingProxyType({})
+#: The pause between the three Z reads under the first of two locks, whose
+#: median gives this place's constant: chosen, not measured (m2 §12.14 D30).
+#: Read at call time, so that a test can shorten it.
+_CONSTANT_READ_GAP_S = 0.1
+#: How many Z reads under the first of two locks must agree (m2 §12.14 D30).
+_CONSTANT_READS = 3
 
 logger = logging.getLogger("smc.hardware.backends.mm")
 
@@ -946,6 +957,10 @@ class _Seed:
 
     ``offset`` is the offset read back after the seed's write (or found already
     set at it): the engage check compares the offset it reads with it.
+
+    ``probe``: the first of two locks, aimed ``probe_below_um`` under (m2
+    §12.14.4 D29); once locked, Z read under it gives this place's constant.
+    ``constant_um``: the second seed, aimed from that constant (D31, D34).
     """
 
     objective: str
@@ -954,6 +969,8 @@ class _Seed:
     target_um: float
     below_um: float
     measured: str
+    probe: bool = False
+    constant_um: float | None = None
 
 
 class _EngageGuard:
@@ -1033,6 +1050,9 @@ class _EngageGuard:
         #: The objective whose offset law seeded this first lock; ``None``: not
         #: seeded (m2 §12.14 D25). A trip marks it (D24).
         self.seeded_by: str | None = None
+        #: The place's constant a second seed was aimed from (m2 §12.14.4 D34);
+        #: ``None``: not a second seed. Its trip names the constant, not the law.
+        self.constant_um: float | None = None
         #: Why Z tripped it, and the read that did; or why Z could not be read.
         self.why = ""
         self.tripped_z_um: float | None = None
@@ -1078,8 +1098,10 @@ class _EngageGuard:
         return z_um < self.z_start_um
 
     def what_happened(self) -> str:
-        """The first clause of the error (m2 §12.5, §12.10.5, §12.14 D25)."""
-        if self.seeded_by is not None:
+        """The first clause of the error (m2 §12.5, §12.10.5, §12.14 D25, D34)."""
+        if self.seeded_by is not None and self.constant_um is not None:
+            engaged = "engaged at the second seed, from this place's constant"
+        elif self.seeded_by is not None:
             engaged = "engaged at the offset law's seed"
         elif self.first_lock:
             engaged = "engaged from the offset's floor"
@@ -1754,6 +1776,15 @@ class MMAutofocus:
         Z outside the law's range, or a seed outside the offset's soft
         limits, takes the floor too, with a WARNING that says why.
 
+        A law with ``probe_below_um`` makes that seeded first lock two (m2
+        §12.14.4): the first is aimed ``probe_below_um`` under Z by eye, Z read
+        three times under it gives this place's constant, then, switched off
+        and with Z back at Z by eye, the second is aimed ``below_um`` under
+        from that constant. When the reads disagree or the second seed is
+        refused, the first lock holds and ``True`` is returned with a WARNING;
+        a fault or a stop between the two is raised as it comes, off, with
+        the first seed pending again.
+
         Raises:
             ValueError: ``timeout_s`` is not finite or not in (0, 600] s, or
                 not above ``settle_s``; nothing was sent.
@@ -1793,9 +1824,14 @@ class MMAutofocus:
         def run() -> bool:
             with self._ended_by_a_z_stop(description, suspended=False):
                 seeded = self._seed_first_lock(description)
-                return self._engage(
+                locked = self._engage(
                     description, limit_s, assumed, first_lock=True, seeded=seeded
                 ).locked
+                if not locked or seeded is None or not seeded.probe:
+                    return locked
+                # The first of two locks has read the place: the second lock
+                # (m2 §12.14.4 D31), inside the same compound and Z-stop link.
+                return self._second_lock(description, limit_s, assumed, seeded)
 
         # Its own compound, so that the link and the check for a Z stop made
         # while it waited for the lock have a record to compare against.
@@ -1986,6 +2022,7 @@ class MMAutofocus:
         seen: tuple[str | None, float] | None = None,
         open_side: Literal["below", "above"] | None = None,
         seeded_by: str | None = None,
+        constant_um: float | None = None,
     ) -> _EngageGuard | None:
         """The engage's guard, or ``None`` when Z was not read: no drive, or no bound.
 
@@ -2013,6 +2050,7 @@ class MMAutofocus:
         )
         guard.seen = seen
         guard.seeded_by = seeded_by
+        guard.constant_um = constant_um
         return guard
 
     def _check_engage(
@@ -2137,9 +2175,20 @@ class MMAutofocus:
                 direction = self._safety.z_away_from_sample
                 self._check_the_factors_sign(objective, direction)
                 rise = self._safety.first_lock_max_rise_um
+                anchor = z_start
+                if seeded is not None and is_seed:
+                    # The band of a seeded lock is anchored on Z by eye too: a
+                    # return whose read is late toward the sample would move R's
+                    # bound with it (m2 §12.14.4 D31). For a first seed the two
+                    # are the same read.
+                    anchor = (
+                        min(z_start, seeded.z_eye_um)
+                        if direction == "decreasing"
+                        else max(z_start, seeded.z_eye_um)
+                    )
                 guard = self._new_guard(
                     focus,
-                    z_start,
+                    anchor,
                     None,
                     limit_s,
                     seen=(objective, offset),
@@ -2147,9 +2196,16 @@ class MMAutofocus:
                     seeded_by=seeded.objective
                     if seeded is not None and is_seed
                     else None,
+                    constant_um=seeded.constant_um
+                    if seeded is not None and is_seed
+                    else None,
                 )
                 # The bound toward the sample: R if set, else E (m2 §12.11 D8).
                 bound_um = excursion if rise is None else rise
+                if seeded is not None and is_seed and seeded.constant_um is not None:
+                    return guard, functools.partial(
+                        self._send_on_for_a_second_lock, offset, bound_um, seeded
+                    )
                 if seeded is not None and is_seed:
                     return guard, functools.partial(
                         self._send_on_for_a_seeded_first_lock, offset, bound_um, seeded
@@ -2329,16 +2385,43 @@ class MMAutofocus:
 
         The words for where the seed's plane lies follow the direction (m2
         §12.12 D15): under Z by eye on a ``"decreasing"`` stand, over it on an
-        ``"increasing"`` one; both are away from the sample.
+        ``"increasing"`` one; both are away from the sample. The first of two
+        locks says so (m2 §12.14.4 D29).
         """
         side = "under" if self._safety.z_away_from_sample == "decreasing" else "over"
         logger.info(
             "autofocus %s: a first lock seeded from the offset law of %r (%s): offset "
-            "%s%s for Z %.2f µm, %s µm %s Z %.2f µm; Z may move away from the sample, "
+            "%s%s for Z %.2f µm, %s µm %s Z %.2f µm%s; Z may move away from the sample, "
             "and at most %s µm toward it",
             self._label,
             seed.objective,
             seed.measured,
+            f"{offset:g}",
+            self._unit_suffix(),
+            seed.target_um,
+            f"{seed.below_um:g}",
+            side,
+            seed.z_eye_um,
+            ", the first of two locks" if seed.probe else "",
+            f"{bound_um:g}",
+        )
+        self._send_on()
+
+    def _send_on_for_a_second_lock(
+        self, offset: float, bound_um: float, seed: _Seed
+    ) -> None:
+        """The switch-on of the second of two locks, after its line (m2 §12.14.4 D34).
+
+        It names the place's constant the seed was aimed from, not the law:
+        that constant is what this lock tests.
+        """
+        side = "under" if self._safety.z_away_from_sample == "decreasing" else "over"
+        logger.info(
+            "autofocus %s: a second lock from this place's constant (%.2f µm): offset "
+            "%s%s for Z %.2f µm, %s µm %s Z %.2f µm; Z may move away from the sample, "
+            "and at most %s µm toward it",
+            self._label,
+            seed.constant_um,
             f"{offset:g}",
             self._unit_suffix(),
             seed.target_um,
@@ -2377,6 +2460,12 @@ class MMAutofocus:
         guards beyond D21 (the adversarial review of #925): a seed whose plane,
         by the law, lies past the Z soft limits is not written (FM-90), and a
         seed that does not read back as written is not taken as one (FM-119).
+
+        With ``probe_below_um`` in the law, the seed is aimed that far under Z
+        by eye instead (m2 §12.14.4 D29), and the ``_Seed`` says it is the
+        first of two locks: the law's constant moved by -66 to +57 µm from
+        plate to plate, and at 80 µm under every plate seen still lands away
+        from the sample. Everything else here is the same for it.
         """
         safety = self._safety
         limits = safety.autofocus_offset_soft_limits
@@ -2417,14 +2506,16 @@ class MMAutofocus:
                 "stand was opened"
             )
         else:
-            outcome = seed_offset(law, z_eye, away=direction, limits=limits)
+            # A law with probe_below_um takes two locks: this first one is aimed
+            # that far under, and reads the place's constant (m2 §12.14.4 D29).
+            probe = law.probe_below_um
+            outcome = seed_offset(
+                law, z_eye, away=direction, limits=limits, below_um=probe
+            )
             seed = outcome.offset
             target = outcome.target_um
-            if (
-                seed is not None
-                and z_limits is not None
-                and not z_limits[0] <= target <= z_limits[1]
-            ):
+            past = None if seed is None else self._plane_past_z_limits(target)
+            if past is not None:
                 # The seed's plane, by the law, past a Z soft limit: no seed is
                 # sent toward a plane no Z move may reach (FM-90).
                 seed = None
@@ -2432,7 +2523,7 @@ class MMAutofocus:
                     None,
                     target,
                     f"the law puts the seed's plane at Z {target:.2f} µm, outside the "
-                    f"Z soft limits [{z_limits[0]:g}, {z_limits[1]:g}] µm",
+                    f"Z soft limits [{past[0]:g}, {past[1]:g}] µm",
                 )
             if seed is not None:
                 self._check_the_factors_sign(objective, direction)
@@ -2463,8 +2554,9 @@ class MMAutofocus:
                     offset=readback,
                     z_eye_um=z_eye,
                     target_um=outcome.target_um,
-                    below_um=law.below_um,
+                    below_um=law.below_um if probe is None else probe,
                     measured=law.measured,
+                    probe=probe is not None,
                 )
             why = outcome.why
         logger.warning(
@@ -2480,6 +2572,185 @@ class MMAutofocus:
             # The pending seed: written while off, it moves no Z (D24).
             self._set_offset(self._describe_move_to(floor), floor)
         return None
+
+    def _plane_past_z_limits(self, target_um: float) -> tuple[float, float] | None:
+        """The Z soft limits when a seed's plane lies past them; ``None``: inside, or none set.
+
+        The one check for both seeds of a first lock (FM-90): no seed is sent
+        toward a plane no Z move may reach.
+        """
+        limits = self._safety.z_soft_limits_um
+        if limits is not None and not limits[0] <= target_um <= limits[1]:
+            return limits
+        return None
+
+    def _second_lock(
+        self, description: str, limit_s: float, assumed: bool, probe: _Seed
+    ) -> bool:
+        """The second of two locks, once the first one locked at ``probe`` (m2 §12.14.4 D30 to D33).
+
+        Inside ``engage()``'s compound, under its lock and its Z-stop link. Z
+        is read three times under the first lock; their median, when they
+        agree, gives this place's constant, and the second seed is aimed
+        ``below_um`` under the same Z by eye from it: the law's constant moved
+        by -66 to +57 µm from plate to plate, its slope by about 4 µm (#1047).
+
+        No second lock (D32) when the reads disagree or one fails, or the
+        second seed is refused: the first lock holds, a WARNING says why, and
+        ``True`` is returned with nothing more sent. Otherwise, in order (D31):
+        the first seed is pending again, so that a failure from here on leaves
+        an engage at it a first lock (D24); the autofocus is switched off as a
+        bare step, with no lock read that would record the pending seed as
+        seen; Z goes back to Z by eye with every guard of a Z move; the second
+        seed is written with the autofocus off and becomes the pending seed;
+        then the first lock's branch, with the band anchored on Z by eye.
+
+        A fault or a stop of the switch-off, the return or the write is
+        raised as it comes, with nothing relocked (D33, FM-88).
+        """
+        objective = probe.objective
+        law = self._offset_laws[objective]
+        safety = self._safety
+        limits = safety.autofocus_offset_soft_limits
+        direction = safety.z_away_from_sample
+        focus = self._focus()
+        if focus is None or limits is None or direction is None:
+            # The first lock needed all three; for the type checker.
+            return True
+        reads: list[float] = []
+        try:
+            for index in range(_CONSTANT_READS):
+                if index:
+                    time.sleep(float(_CONSTANT_READ_GAP_S))
+                reads.append(float(focus.position_um()))
+        except Exception as exc:
+            self._no_second_lock(
+                probe, f"Z could not be read under the lock ({_named(exc)})"
+            )
+            return True
+        z_lock = agreed_z_um(reads, self._settle_tolerance_um)
+        if z_lock is None:
+            listed = ", ".join(f"{read:.2f}" for read in reads[:-1])
+            listed = f"{listed} and {reads[-1]:.2f}"
+            if not all(math.isfinite(read) for read in reads):
+                # A read that is no number is no read (FM-104).
+                why = f"Z could not be read under the lock (it read {listed} µm)"
+            else:
+                why = (
+                    f"Z read {listed} µm under the lock, more than [autofocus] "
+                    f"settle_tolerance_um ({self._settle_tolerance_um:g} µm) apart"
+                )
+            self._no_second_lock(probe, why)
+            return True
+        constant = place_constant_um(law, z_lock, probe.offset)
+        outcome = seed_offset(
+            law, probe.z_eye_um, away=direction, limits=limits, intercept_um=constant
+        )
+        seed = outcome.offset
+        why = outcome.why
+        past = None if seed is None else self._plane_past_z_limits(outcome.target_um)
+        if past is not None:
+            seed = None
+            why = (
+                f"the seed's plane lies at Z {outcome.target_um:.2f} µm, outside the Z "
+                f"soft limits [{past[0]:g}, {past[1]:g}] µm"
+            )
+        if seed is None:
+            self._no_second_lock(
+                probe, f"with this place's constant ({constant:.2f} µm), {why}"
+            )
+            return True
+        logger.info(
+            "autofocus %s: the first lock reads Z %.2f µm at offset %s%s (%d reads "
+            "within %.2f µm): here the law's constant is %.2f µm, not %.2f µm (%s µm); "
+            "off, and Z back to %.2f µm for the second lock",
+            self._label,
+            z_lock,
+            f"{probe.offset:g}",
+            self._unit_suffix(),
+            len(reads),
+            max(reads) - min(reads),
+            constant,
+            law.intercept_um,
+            f"{constant - law.intercept_um:+.2f}",
+            probe.z_eye_um,
+        )
+        # Pending again before anything is sent (D31.1).
+        self._seeds = {**self._seeds, objective: probe.offset}
+        self._executor.do(
+            "autofocus: off for the second lock (m2 §12.14 D31)",
+            Step(
+                log="autofocus: disengage for the second lock (m2 §12.14 D31)",
+                send=self._send_off,
+                readback=lambda: None,
+                dry_result=None,
+            ),
+        )
+        focus.move_to_um(probe.z_eye_um, keep_autofocus=False)
+        readback = self._set_offset(self._describe_move_to(seed), seed)
+        if readback != seed:
+            # A write the device ignored or clamped (FM-119): not labelled or
+            # guarded as a seed; the check decides on what the offset reads.
+            logger.warning(
+                "autofocus %s: the second seed %s%s for objective %r read back %s; "
+                "the second lock is not seeded",
+                self._label,
+                f"{seed:g}",
+                self._unit_suffix(),
+                objective,
+                f"{readback:g}",
+            )
+            return self._engage(
+                description, limit_s, assumed, first_lock=True, seeded=None
+            ).locked
+        self._seeds = {**self._seeds, objective: readback}
+        second = _Seed(
+            objective=objective,
+            offset=readback,
+            z_eye_um=probe.z_eye_um,
+            target_um=outcome.target_um,
+            below_um=law.below_um,
+            measured=law.measured,
+            constant_um=constant,
+        )
+        lock = self._engage(
+            description, limit_s, assumed, first_lock=True, seeded=second
+        )
+        if lock.locked:
+            try:
+                z_um = float(focus.position_um())
+            except Exception as exc:
+                logger.debug(
+                    "autofocus %s: Z could not be read under the second lock (%s)",
+                    self._label,
+                    _named(exc),
+                )
+            else:
+                under = probe.z_eye_um - z_um
+                logger.info(
+                    "autofocus %s: the second lock reads Z %.2f µm, %.2f µm %s Z %.2f µm",
+                    self._label,
+                    z_um,
+                    abs(under),
+                    "under" if under >= 0 else "over",
+                    probe.z_eye_um,
+                )
+        return lock.locked
+
+    def _no_second_lock(self, probe: _Seed, why: str) -> None:
+        """D32's WARNING: the first of two locks holds, and the knob finishes (m2 §12.14.4)."""
+        side = "under" if self._safety.z_away_from_sample == "decreasing" else "over"
+        logger.warning(
+            "autofocus %s: the second lock is not taken: %s; the first lock holds at "
+            "offset %s%s, %s µm %s Z %.2f µm by the law's aim: finish with the knob",
+            self._label,
+            why,
+            f"{probe.offset:g}",
+            self._unit_suffix(),
+            f"{probe.below_um:g}",
+            side,
+            probe.z_eye_um,
+        )
 
     def _guard_ended(
         self, guard: _EngageGuard, switch_off_failures: list[Exception]
@@ -2537,6 +2808,19 @@ class MMAutofocus:
                 if rise is None
                 else f"[safety] first_lock_max_rise_um ({rise:g} µm)"
             )
+            if guard.constant_um is not None:
+                # The second of two locks: the place's constant missed, not the
+                # law, and the text must not name the law (m2 §12.14.4 D34).
+                raise AutofocusExcursionError(
+                    f"autofocus {label}: {what}; it was switched off. The second "
+                    f"seed's plane is {not_past} where Z started: this place's "
+                    f"constant, read under the first lock ({guard.constant_um:.2f} "
+                    f"µm), misses by more than {bound} here. Engage again: the next "
+                    f"first lock at this objective goes from the floor (m2 §12.14 "
+                    f"D24). {guards}",
+                    guard.z_start_um,
+                    z_um,
+                )
             raise AutofocusExcursionError(
                 f"autofocus {label}: {what}; it was switched off. The seed's plane is "
                 f"{not_past} where Z started: the offset law of "
