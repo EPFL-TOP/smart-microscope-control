@@ -6392,7 +6392,8 @@ class _ServerStopFilter(logging.Filter):
         self.dropped = 0
 
     def filter(self, record: logging.LogRecord) -> bool:
-        error = None if record.exc_info is None else record.exc_info[1]
+        # `False` as well as `None`: a caller's `exc_info=False` stays on the record as it is.
+        error = record.exc_info[1] if record.exc_info else None
         if isinstance(error, AssertionError) and self.CLOSING_SOCKET.match(
             record.getMessage()
         ):

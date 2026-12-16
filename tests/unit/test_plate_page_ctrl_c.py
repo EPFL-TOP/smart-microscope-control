@@ -69,7 +69,7 @@ class _Collect(logging.Handler):
         self.seen: list[tuple[str, type[BaseException] | None]] = []
 
     def emit(self, record: logging.LogRecord) -> None:
-        error = None if record.exc_info is None else record.exc_info[0]
+        error = record.exc_info[0] if record.exc_info else None
         self.seen.append((record.getMessage(), error))
 
 
@@ -135,6 +135,17 @@ def test_the_filter_counts_each_record_it_drops() -> None:
     for _ in range(3):
         assert not stopping.filter(_record(CLOSING, AssertionError()))
     assert stopping.dropped == 3
+
+
+def test_a_record_logged_with_exc_info_false_passes_the_filter(
+    collected: _Collect,
+) -> None:
+    # `exc_info=False` stays `False` on the record: only `None` was expected, and the
+    # filter would raise a TypeError in the middle of the server's stop (#1061).
+    with _quiet_session_close() as stopping:
+        logging.getLogger(TORNADO).error(CLOSING, exc_info=False)
+    assert collected.seen == [(CLOSING, None)]
+    assert stopping.dropped == 0
 
 
 def test_the_record_after_the_filter_is_removed_is_logged(
