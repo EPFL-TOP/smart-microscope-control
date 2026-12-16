@@ -54,8 +54,13 @@ measured them.
 3. **Each next well**, one per run: the autofocus switched off and read back (no lock crosses a
    wall), one XY move to the well's centre, the offset set to the reference's (the autofocus off:
    no Z moves), and a lock there. The sweep is `focus-on-cells`' own, around the Z that lock
-   holds, the autofocus off; the frame at the best plane (or at the centre) is kept as
-   `well-planes/<well>.tif`.
+   holds, the autofocus off. A plane whose Z, read again once, is still off its target (the
+   Ti2-E's late 8 µm reads) is **left out** with a WARNING (`the plane at 14.00 µm of the sweep
+   in B3 is left out: ...`) and counted in the sweep's `left_out_um`; the sweep goes on. The
+   sweep's own frame of its best plane is kept as `well-planes/<well>.tif` (its `z_um` that
+   plane's readback): no move is made for the picture. Then Z goes back to the centre before the
+   lock; a miss there is a WARNING (`Z did not read the centre after the sweep in B3 ...`) and the
+   well goes on, since the lock drives Z itself.
 4. **A peak**: locked again at the reference's offset, then up to three **corrections**: a
    locked `focus_by_um` towards the peak, Z read again under the lock. A factor of the 10x was
    measured between 5.9 and 10.8 units/µm, so one move may fall short: hence a loop. Each
@@ -80,6 +85,21 @@ the corrections made (to 0.5 units), else `operator`.
 
 A STOP, or a failure, between two wells keeps the planes taken: `--resume` goes on with the next
 well, and no well is measured twice.
+
+**A sweep that ends** keeps its curve in the checkpoint (`failed_sweep`: the readbacks and scores
+of the planes that landed, the targets left out, the peak when one was found, and what ended
+it), and the failure says so (`...; the curve read is kept in the checkpoint (29 planes, peak at
+16.98 µm)`). It ends on a camera or drive error, a frame not written, a STOP or a halt, and in
+two cases of its own:
+
+- `only 8 of 31 planes of the sweep landed on their target, fewer than 9`: the peak needs nine
+  planes to read its noise;
+- `2 planes next to the peak at 16.98 µm did not land (12.00, 14.00 µm): the peak is not
+  bracketed`: one plane left out where the peak is made moves it by at most half a step, and the
+  operator confirms it; two moved it 2 µm on a measured curve.
+
+`--resume` then measures the well again, and keeps no `failed_sweep`: the failed attempt's record
+is where its curve is read.
 
 ## The result
 

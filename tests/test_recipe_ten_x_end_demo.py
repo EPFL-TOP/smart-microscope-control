@@ -82,7 +82,7 @@ DARK_INTENSITY = -2500.0
 DARK_RADIUS_UM = 6.0
 #: The glass the survey does not read as rough (``_a_sample_the_survey_reads``).
 TEXTURE_STD = 20.0
-NOISE_STD = 60.0
+NOISE_STD = 55.0
 #: The 40x images the plate shifted by this, the 10x not at all: each axis over half the demo's
 #: 40x field (512 px at 0.25 µm, 64 µm), so that a list not corrected misses the cells on both.
 FORTY_SHIFT_UM = (80.0, -90.0)
@@ -158,6 +158,14 @@ def _a_sample_the_survey_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     tile of both wells rough and no field kept; texture 20 over noise 60 reads 0.25 (pure noise
     is 0.17) and the camera's calibration still correlates, which it no longer does at texture 3
     over noise 20 (measured for #946). The sample is adjusted, never the algorithm's defaults.
+
+    The noise is 55 because every snap draws the next noise of one generator, and a walk must not
+    pass on one draw only (#1044: a well swept with one snap fewer failed the calibration at 60,
+    its peaks 1.5 times the next for 1.5 asked). Measured over offsets of the draws (extra snaps
+    before the calibration): this module at 45 fails the survey (B2's fields rough) on 6 of 8, at
+    50 on none of 21, at 55 on 1 of 14, at 60 on 4 of 13; ``test_tool_choice_demo``, which shares
+    the glass, fails at 50 on offset 0 and at 60 on offset 2, and at 55 on none of 0 to 4.
+    ``scripts/dev/ui_snap_dark.py`` draws the same glass.
     """
     monkeypatch.setattr(sample_stand, "CELL_INTENSITY", DARK_INTENSITY)
     monkeypatch.setattr(

@@ -7,6 +7,15 @@ updates:
     groups:
       python-deps:
         patterns: ["*"]
+    # Two pins of pyproject.toml are deliberate. A monthly PR that raises one is red for
+    # a known reason, or green for a wrong one, and holds back the rest of the group (#729).
+    ignore:
+      # The move to 0.29 is #398; the PR that lifts the pin removes this rule.
+      - dependency-name: typer
+        versions: [">=0.29"]
+      # Every version: 0.0.12 is what the lab's server runs, and CI skips the test that
+      # talks to a real one. Moving it is a design change (docs/design/inference.md 8.2).
+      - dependency-name: imaging-server-kit
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
