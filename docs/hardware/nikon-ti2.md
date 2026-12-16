@@ -1,7 +1,7 @@
-# Nikon Ti2-E — PC survey and the sessions at the stand (0, 1, 2, 3, 5, 6, 7, 8 and 9)
+# Nikon Ti2-E — PC survey and the sessions at the stand (0, 1, 2, 3, 5, 6, 7, 8, 9 and 10)
 
 
-Ten visits are curated here. The **PC survey** (2026-09-25, below down to
+Thirteen visits are curated here. The **PC survey** (2026-09-25, below down to
 *Surprises*) read the PC without initialising anything. **Session 0**
 (2026-10-07, state re-read 2026-10-14; [its section](#session-0--the-stand-through-pymmcore))
 initialised the stand through pymmcore and moved nothing. Session 0
@@ -25,7 +25,10 @@ kept both camera calibrations and ran *Run the recipe* to the turn to the
 detector's threshold. **Session 9** (2026-12-08, #884; [its section](#session-9--the-operators-tool-at--from-the-plate-to-the-40-ask-the-10-locked-high))
 walked the operator's tool at `/` from the plate to the 40× ask in 10 min,
 with no refusal. Its 10× lock sat about 18 µm above the cells, set by eye on
-a small Live image. What the sessions say about PFS, taken together,
+a small Live image. **Session 10** (2026-12-15, #1049; [its section](#session-10--from-the-plate-to-an-exported-list-on-one-well-the-10-to-40-shift-wrong))
+went from the plate to an exported list on one well. Its 10×→40× shift was
+about 110 µm wrong, and the list was not loaded in NIS-Elements. The section
+also holds two short visits, 2026-12-09 and 2026-12-10. What the sessions say about PFS, taken together,
 is [nikon-ti2-pfs.md](nikon-ti2-pfs.md).
 
 Curated by the design session from the raw survey in `local/surveys/nikon-ti2/` (private, never committed)
@@ -1645,3 +1648,128 @@ from the laptop.
 - The PFS protocol (#539, #621), not reached for the third visit running.
 - The kept 40× calibration checked on a plate (#841). Two wells with a STOP
   (#777, #810).
+
+## Session 10 — from the plate to an exported list on one well, the 10× to 40× shift wrong
+
+2026-12-15, the owner at the stand from 15:40 to about 18:05 CET, commit
+`5dba1d9` (plate-to-nis v10). The guide ran on a laptop beside the stand, with
+read-only SSH. Report: #1049, with the raw excerpts. The folders stay in
+`local/surveys/nikon-ti2/session12/` (the page logs; the names `session10` and
+`session11` were taken), `local/surveys/nikon-ti2/session10-guide/` (the
+checklist, the notes) and `local/scans/2026-12-15-s12/`.
+
+The plate was an old Greiner 24-well glass-bottom one
+(`greiner-662892-24-well`), with water in B3 and C3, a grid sticker in C4 and
+**no fresh cells**. The recipe went from the plate to the exported list for
+the first time, on one well, B3. Two wells failed in `well-planes`. The list
+was not loaded in NIS-Elements.
+
+**Two visits before it were on no issue**, and are known from their files only:
+
+- 2026-12-09, 12:43–13:33, well B2, v5 (`session10/`, `2026-12-09-s10/`);
+- 2026-12-10, 14:40–15:00, well B3, v5 (`session11/`, `2026-12-10-s11/`).
+
+Both stop at the 40× ask. The objects, the route and the list were then made
+by hand from the console.
+
+### The complete run, one well
+
+| From (CET) | What | Time |
+|---|---|---|
+| 17:04:43 | the plate ask, the 10× ask (focus, lock, knob) | 1 min 6 s |
+| 17:05:49 | smc alone: check, walls, relock, plate check, map, turn | 1 min 50 s |
+| 17:07:39 | the 40× ask, discussion with the guide included | 14 min 46 s |
+| 17:22:25 | smc alone: 40× calibration check, 10×→40× shift | 24 s |
+| 17:22:49 | smc alone, no move: `dark-objects`, `low-mag-survey` | 4 min 4 s |
+| 17:26:53 | the choice screen, while the shift was checked | 33 min 6 s |
+
+- smc's own time is 6 min 18 s, of which 4 min is computing on the PC:
+  `dark-objects` 101 s for 109 frames (0.92 s each), `low-mag-survey` 142 s.
+- The map: 109 fields, all `locked`, 456 ms a field (move 268, focus 10, snap
+  168, write 10 ms). The snap took 280 ms on 2026-12-09 and 168 ms on
+  2026-12-10. Session 9's 292 ms is still not explained.
+- Registration: rotation 179.98°, residual 23.6–24.5 µm, on B2, C5 and B4. The
+  plate check passed at 0.3 µm.
+- The kept 10× calibration of session 8 still holds: −0.10°, −0.06 %. The kept
+  40× one: −0.01°, −0.79 %.
+
+### The 10× to 40× shift (#1043)
+
+| Source | dx, dy to add (µm) |
+|---|---|
+| `objective-shift`, from the wall's edges in B3 | −48.1, +51.2 |
+| the same frames, from the droplets seen at both objectives | **+17, −38.5** |
+| typed by hand on 2026-12-10, B3 of another visit | +1, −38 |
+| typed by hand on 2026-12-09, B2 of another visit | −5, +44 |
+
+- **`objective-shift` is about 110 µm wrong and reports no problem.** The wall
+  shows a soft dark band at the 10× (Ph1) and a sharp edge elsewhere at the
+  40× (DIC), so each circle fits its own edge well (rms 2.4 µm).
+- `nis-export` applied the wrong value to the list of 10 positions.
+- The two vectors typed by hand have opposite signs in Y. The files do not say
+  which is right.
+
+### The 10× focus, PFS and the offset (#839, #840, #1047)
+
+- **The offset law's constant moves with the plate.** Z read under the lock,
+  minus the law of session 8:
+
+  | Visit | Well | Offset | Difference |
+  |---|---|---|---|
+  | 2026-12-09 | B2 | 7480 | +52 µm |
+  | 2026-12-10 | B3 | 7466 | +57 µm |
+  | 2026-12-15 | B3 | 7858 | −57 µm |
+  | 2026-12-15 | C3 | 7444 | −66 µm |
+
+  So an offset found on cells is comparable within one plate, not from plate
+  to plate. The guide compared it with earlier plates' and had the first well
+  locked about 56 µm too low.
+- **The seeded first lock** (#952) locked 3 times out of 3, in 3.0–3.2 s,
+  always under the eye's focus. The first one landed 76 µm under it.
+- At one offset, B3 lies 7.1 and 8.2 µm above C3 (two runs).
+- **Focus planes in B3**: 10× by eye about 4199; 40× by eye 4139.56, which is
+  4186.7 with the stand's step. C3's sweep peak plus the wells' difference
+  gives 4188. So the eye at the 10× was about 12 µm high (inferred).
+- A criterion that worked at the 10×: the rings around small objects close,
+  and the dots are smallest.
+
+### `well-planes`, first runs (#926, #1044, #1046)
+
+- Each well took 16–19 s, for 31 planes over ±30 µm.
+- **B3, around a reference about 56 µm too low**: `at-edge`, rightly. The
+  sharp plane lay 26 µm beyond the sweep.
+- **C3**: a peak at 4180.11, 9.8 µm under the centre. The move back to it then
+  read 7.93 µm off, and the step failed with the sweep lost.
+- The score moves by 4 % over 60 µm on this sparse, dim field.
+
+### Z reads and turns (#838)
+
+- **The 8 µm misses are back**: 2 of 34 Z moves in one run (7.93 and 8.00 µm
+  under the target), none of 32 in the run before. After the second, Z read
+  its target within about a minute, with nothing sent.
+- Turns: +47.36 µm without a plate, then −47.54, +47.14 and −47.46 µm; −47.54
+  and −47.48 µm on the two earlier visits. No step was off.
+
+### 2026-12-09: "the plate moved", and it had not (#1045)
+
+The plate check refused the map three times (C5 at 31 µm). The plate had not
+moved: a second registration agrees with the first within 1 µm. The operator
+had gone on without a lock, and the recipe locked from the offset's floor. The
+check then read the walls at Z 3064–3066, 1.19 mm under the focus.
+
+### On the stand since this session
+
+- **A Mightex Polygon 1000** (a DMD), USB `04B4:00F1`, which Windows names
+  "Cypress FX3 USB StreamerExample Device": it disappears when its cable is
+  unplugged. It is lit by a **CoolLED pE-300ultra** (`0483:A080`, COM4 and
+  COM5). Nothing was driven from smc (#743).
+- **The Andor Zyla** (`136E:0014`) is on the right port, to be removed. smc's
+  camera stays the Prime 95B.
+
+### Not settled by session 10
+
+- **The list in NIS-Elements on real objects**, in two wells.
+- `well-planes` to its end, and on cells.
+- How long a late Z read lasts, and whether the drive or the read is late.
+- Why the snap takes 168 ms on some days and 280–292 ms on others.
+- The PFS protocol at the 40× (#539, #621).
