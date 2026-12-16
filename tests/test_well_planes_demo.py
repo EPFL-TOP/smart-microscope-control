@@ -333,7 +333,11 @@ def test_a_camera_failure_in_the_sweep_says_the_autofocus_was_left_off(
     reason = stand.asked("B2", "B3")
 
     assert reason.startswith("the focus sweep in B3 ended (CoreError: "), reason
-    assert reason.endswith("the autofocus was left off; Z was left where it stopped")
+    # The two planes read before the camera failed are kept (m5 §30.13.7 D83).
+    assert reason.endswith(
+        "the autofocus was left off; Z was left where it stopped; the curve read is "
+        "kept in the checkpoint (2 planes)"
+    ), reason
     assert not stand.af.is_engaged()
     assert stand.record().status is StageStatus.failed
 
@@ -351,7 +355,9 @@ def test_a_frame_not_written_after_the_sweep_says_the_autofocus_was_left_off(
     assert reason.startswith(
         "the frame well-planes/B3.tif could not be written (No space left on device)"
     ), reason
-    assert reason.endswith("the autofocus was left off; Z was left where it stopped")
+    assert "; the autofocus was left off; Z was left where it stopped; " in reason
+    # The whole curve and its peak are kept (m5 §30.13.7 D83).
+    assert "; the curve read is kept in the checkpoint (31 planes, peak at " in reason
     assert not stand.af.is_engaged()
 
 
@@ -514,8 +520,9 @@ def test_a_stop_in_the_second_wells_sweep_resumes_without_the_first_measured_aga
     question = stand.asked("B2", "B3", "B4", resume=True)
 
     assert question.startswith("waiting for the operator in B4"), question
-    # One sweep and the frame of its decision: B4's only, B3 kept as it was answered.
-    assert camera.snaps == 31 + 1
+    # One sweep, whose own frame is the frame of its decision (m5 §30.13.7 D80): B4's
+    # only, B3 kept as it was answered.
+    assert camera.snaps == 31
     assert not stand.run_doc.parent.joinpath("well-planes", "B3.tif").exists()
     assert [plane.well for plane in stand.checkpoint().planes] == ["B2", "B3"]
 
