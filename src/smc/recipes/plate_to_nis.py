@@ -178,6 +178,7 @@ __all__ = [
     "CHECK_ON_THE_BENCH",
     "CONFIRM_PLANE",
     "DETECTOR",
+    "FOCUS_NOT_LOCKED",
     "FOCUS_PLANE_BY_HAND",
     "MAP_AGAIN",
     "MAX_REFS",
@@ -227,6 +228,15 @@ ASK_PLATE_ON = (
 ASK_FOCUS_MAP = (
     "Focus on the cells in {well} at {map} with Live and the Z buttons, lock the "
     "autofocus there, then go on."
+)
+#: Why *go on* at ``focus-map`` is refused (m5 §28.13 D86): the map's ``Engage`` only repeats
+#: the operator's lock (m2 §12.15 D27), so an answer with no lock at the map objective would
+#: end at the map in other words, or, before #1045, in a lock from the floor 1.2 mm under the
+#: cells. ``{why}`` is ``_not_locked``'s. Named ``NOT_LOCKED`` in the design; that name was
+#: already D75's note of a well left out (below).
+FOCUS_NOT_LOCKED: Final = (
+    "{why}: lock the autofocus on the cells in {well} at {map}, then go on; smc locks it "
+    "again only where you locked it"
 )
 #: Why ``calibrate-map`` runs nothing when the plate is registered at the map objective (m5
 #: §28.12 D32): ``calibrate-register`` measures that objective's calibration into the run
@@ -401,6 +411,29 @@ def _scan(facts: RecipeFacts) -> str:
 
 def _well(facts: RecipeFacts) -> str:
     return facts.wells[0] if facts.wells else "the first well clicked"
+
+
+def _not_locked(facts: RecipeFacts) -> str | None:
+    """Why *go on* at ``focus-map`` is refused, in D86's order; ``None``: the answer is taken.
+
+    A dry run never shows a lock (the demo's ``is_locked()`` reads ``False`` there, measured),
+    and an autofocus that cannot hold focus continuously meets ``Engage``'s own refusal at the
+    map, as before; neither is refused here. A stand not connected has no autofocus to read,
+    which is why it is said before ``autofocus_can_engage``, ``False`` there too.
+    """
+    if facts.dry_run:
+        return None
+    if not facts.connected:
+        why = "the stand is not connected"
+    elif not facts.autofocus_can_engage:
+        return None
+    elif facts.map_objective is not None and facts.objective != facts.map_objective:
+        why = f"the turret reads {facts.objective or 'no objective'}, not {_map(facts)}"
+    elif not facts.autofocus_locked:
+        why = "the autofocus does not read locked"
+    else:
+        return None
+    return FOCUS_NOT_LOCKED.format(why=why, well=_well(facts), map=_map(facts))
 
 
 #: Wells ``wells_named`` names in full; past it, the first ``WELLS_NAMED - 1`` and the count of the rest.
@@ -1035,6 +1068,7 @@ PLATE_TO_NIS = Recipe(
                 Ask(
                     "focus-map",
                     lambda f: ASK_FOCUS_MAP.format(well=_well(f), map=_map(f)),
+                    refuse_when=_not_locked,
                 ),
             ),
             lambda f: None,

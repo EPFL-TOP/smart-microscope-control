@@ -129,8 +129,10 @@ def test_engage_is_an_action_and_the_new_facts_default_to_unknown() -> None:
     names = [f.name for f in fields(RecipeFacts)]
     # m5 §28.12.3: version 5's two facts with defaults follow them; m3 §34 D9: version 6's
     # three after those.
-    assert names[-7:] == [
+    # m5 §28.13 D86: the autofocus's continuous way, after its lock.
+    assert names[-8:] == [
         "autofocus_locked",
+        "autofocus_can_engage",
         "focus_map_problem",
         "register_why",
         "map_calibration_problem",
@@ -140,6 +142,7 @@ def test_engage_is_an_action_and_the_new_facts_default_to_unknown() -> None:
     ]
     defaults = {f.name: f.default for f in fields(RecipeFacts)}
     assert defaults["autofocus_locked"] is False
+    assert defaults["autofocus_can_engage"] is False
     assert defaults["focus_map_problem"] is None
     assert defaults["register_why"] == ""
     assert defaults["map_calibration_problem"] is None
@@ -427,6 +430,13 @@ def test_failed_words_is_runs_last_field_and_none_by_default() -> None:
     said = Run("camera-calibration", failed_words=lambda facts, words: f"{words}!")
     assert said.failed_words is not None
     assert said.failed_words(None, "no")  # type: ignore[arg-type]
+
+
+def test_an_ask_refuses_no_answer_by_default() -> None:
+    # m5 §28.13 D85: the refusal is Ask's last field, so every question of the recipes before
+    # it takes its answer as it did.
+    assert [f.name for f in fields(Ask)][-1] == "refuse_when"
+    assert Ask("plate-on", lambda f: "Put it on.").refuse_when is None
 
 
 def test_objective_role_has_three_values() -> None:

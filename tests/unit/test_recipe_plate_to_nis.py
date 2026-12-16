@@ -1536,6 +1536,109 @@ def test_the_asks_fit_under_200_characters_with_the_ti2_labels() -> None:
         assert "end Live" not in text
 
 
+# --- focus-map refuses an answer without the operator's lock (m5 §28.13 D86, #1045) ------
+
+
+def _focus_map_ask() -> Ask:
+    ask = _step("focus-map").actions[1]
+    assert isinstance(ask, Ask)
+    assert ask.refuse_when is not None
+    return ask
+
+
+def _refusal(**overrides: Any) -> str | None:
+    refuse_when = _focus_map_ask().refuse_when
+    assert refuse_when is not None
+    defaults: dict[str, Any] = {"autofocus_can_engage": True, "autofocus_locked": True}
+    return refuse_when(_facts(**{**defaults, **overrides}))
+
+
+def test_focus_map_refuses_an_answer_while_the_autofocus_does_not_read_locked() -> None:
+    assert _refusal(autofocus_locked=False) == (
+        f"the autofocus does not read locked: lock the autofocus on the cells in B2 at "
+        f"{TEN_X}, then go on; smc locks it again only where you locked it"
+    )
+
+
+def test_focus_map_refuses_an_answer_with_the_turret_at_another_objective() -> None:
+    # Locked at the 40x is not the lock the map repeats: the turret is said first.
+    assert _refusal(objective=FORTY_X) == (
+        f"the turret reads {FORTY_X}, not {TEN_X}: lock the autofocus on the cells in B2 "
+        f"at {TEN_X}, then go on; smc locks it again only where you locked it"
+    )
+    assert _refusal(objective=None, autofocus_locked=False) == (
+        f"the turret reads no objective, not {TEN_X}: lock the autofocus on the cells in "
+        f"B2 at {TEN_X}, then go on; smc locks it again only where you locked it"
+    )
+
+
+def test_focus_map_refuses_an_answer_with_the_stand_not_connected() -> None:
+    # Item 2 before item 3: a stand not connected cannot engage either.
+    assert _refusal(connected=False, autofocus_can_engage=False) == (
+        f"the stand is not connected: lock the autofocus on the cells in B2 at {TEN_X}, "
+        "then go on; smc locks it again only where you locked it"
+    )
+
+
+def test_focus_map_takes_an_answer_locked_at_the_map_objective() -> None:
+    assert _refusal() is None
+
+
+def test_focus_map_never_refuses_in_a_dry_run() -> None:
+    # The demo never reads locked in a dry run (measured): a rehearsal would stop here.
+    assert (
+        _refusal(
+            dry_run=True,
+            connected=False,
+            autofocus_locked=False,
+            objective=FORTY_X,
+        )
+        is None
+    )
+
+
+def test_focus_map_does_not_refuse_on_a_stand_whose_autofocus_cannot_hold_focus() -> (
+    None
+):
+    # DF2 holds focus one shot at a time: Engage's own refusal follows at the map.
+    assert _refusal(autofocus_can_engage=False, autofocus_locked=False) is None
+
+
+def test_focus_map_names_the_map_objective_and_the_first_well_when_unnamed() -> None:
+    # m5 §28.12 D26: no map label, so no turret clause, and the words name no label.
+    assert _refusal(map_objective=None, wells=(), autofocus_locked=False) == (
+        "the autofocus does not read locked: lock the autofocus on the cells in the first "
+        "well clicked at the map objective, then go on; smc locks it again only where you "
+        "locked it"
+    )
+
+
+def test_the_focus_refusals_are_one_line_under_200_characters_with_the_ti2_labels() -> (
+    None
+):
+    # FM-205: said on the focus screen under the button; never stamped (no timeline cut).
+    texts = [
+        _refusal(autofocus_locked=False, wells=("B12",)),
+        _refusal(objective=FORTY_X, wells=("B12",)),
+        _refusal(connected=False, wells=("B12",)),
+    ]
+    for text in texts:
+        assert text is not None
+        assert "\n" not in text
+        assert len(STRIP + text) <= 200, (len(STRIP + text), text)
+
+
+def test_no_other_question_of_the_recipe_refuses_its_answer() -> None:
+    # D86: well-planes guards its own answers (D64); the others rely on no lock.
+    refusing = [
+        action.key
+        for step in PLATE_TO_NIS.steps
+        for action in step.actions
+        if isinstance(action, Ask) and action.refuse_when is not None
+    ]
+    assert refusing == ["focus-map"]
+
+
 def test_the_first_ask_names_every_turn() -> None:
     # m5 §28.12 D31, FM-14: the operator's answer confirms every turn the recipe makes, so
     # the first ask names each: version 4's words when the plate is registered at the map

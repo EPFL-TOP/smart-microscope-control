@@ -765,15 +765,18 @@ def test_a_recipe_whose_operator_did_not_lock_stops_at_the_map_and_goes_on_once_
     page = make_page()
     assert _click(page) == f"Run the recipe: {ASKS['plate-on']}"
     [stand] = opened
-    autofocus = _RefusesUntilLocked(stand.require(Autofocus))
+    inner = stand.require(Autofocus)
+    autofocus = _RefusesUntilLocked(inner)
     stand.override(Autofocus, autofocus)
     page.choose_plate("96-well")
     page.select_text("B2,B3")
     assert _click(page) == f"Run the recipe: {ASKS['focus-map']}"
+    # The answer needs a lock read at the map objective (m5 §28.13 D86), and one is read; the
+    # layer has seen no offset of the operator's all the same (the stand connected again
+    # since, say), so it refuses the engage at the head of the map's step (m5 §28.10 D20),
+    # and the recipe stops there with its words and the one thing to do (D13, D87).
+    assert inner.engage() is True
 
-    # The operator focused and did not lock: the layer refuses the engage at the head of the
-    # map's step (m5 §28.10 D20), and the recipe stops there with its words and the one thing
-    # to do (D13).
     outcome = _click(page)
 
     assert outcome == (
