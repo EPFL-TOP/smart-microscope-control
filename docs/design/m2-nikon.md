@@ -6463,7 +6463,9 @@ code. Not with `--config` (no role map).
 position plus `offset_um` (`None`: every read until the next set); the stored position is the
 target. Served after a turn's escape and a stale read (`make_positions_stale`), each of which
 counts as a read. A `reads` below 1, an `offset_um` that is not finite, or a label that is no
-loaded `Stage` raises `ValueError` (FM-119).
+loaded `Stage` raises `ValueError` (FM-119). #1044 adds `sets: int | None = None` (m5 §30.13.7):
+when given (at least 1), only the next `sets` sets owe the off reads, then the device reads its
+targets again; `None` keeps every set owing them.
 
 ### 16.3 Profile — `profile.py`, `profiles/`
 

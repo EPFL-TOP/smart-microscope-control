@@ -8942,6 +8942,7 @@ def sweep(
     raise_if_stopped: Callable[[], None],
     wait_s: Callable[[float], None],  # #622: the caller's ctx.wait_s
     on_plane: Callable[[int, float, npt.NDArray[Any]], None] | None = None,
+    on_off_target: Callable[[int, float, str], None] | None = None,  # #1044
 ) -> tuple[tuple[float, ...], tuple[float, ...]]: ...
 def move_checked(
     z: ZStage,
@@ -8974,7 +8975,13 @@ and its callers catch both by name.
   `camera.snap()`, the score, and `on_plane(k,
   readback, frame)` (the tool writes the frame there, so a failure later
   keeps the frames taken). It returns the readbacks and the scores.
-  Every move is `move_to_um(plane, keep_autofocus=False)`.
+  Every move is `move_to_um(plane, keep_autofocus=False)`. With
+  `on_off_target` (#1044, m5 §30.13.7 D82), a plane whose `move_checked`
+  raises `FocusDriveOffTarget` is neither snapped nor scored:
+  `on_off_target(k, plane, <the error's text>)` runs and the sweep goes on,
+  and the readbacks and scores returned are those of the planes that
+  landed. Without it (`None`, the scan and the tool), that error passes as
+  before.
 - **`move_checked`**: `move_to_um(target, keep_autofocus=False)`; a readback
   with `abs(readback - target) <= tolerance` is returned, with no wait and
   no second read. Otherwise (#622, FM-188) it calls `wait_s(REREAD_WAIT_S)`,
@@ -9004,6 +9011,8 @@ class FocusSweep(SlotValue):
     scores: tuple[float, ...]
     outcome: PeakOutcome
     best_z_um: float | None  # set when outcome == "peak", else None
+    # #1044 (m5 §30.13.7 D82): the targets of planes left out; not dumped when empty
+    left_out_um: tuple[float, ...] = ()
 ```
 
 ```python

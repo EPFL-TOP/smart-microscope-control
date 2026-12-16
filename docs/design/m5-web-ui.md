@@ -13020,8 +13020,8 @@ cells' Z spans 13.6 µm over C5 alone (#839), and two wells can differ more.
      offset set to the reference's (autofocus off: no Z moves); `engage()` (the `_seen` gate applies; a
      refusal propagates, FM-64). An engage that does not lock is asked by hand (`no-lock`).
   3. **The sweep** around the Z read under that lock, `range_um` and `step_um` (D62), the autofocus off, with
-     `focus-on-cells`' bounds and landing checks. The frame at the best plane (a peak) or at the centre
-     (otherwise) is written to the run's folder as `<well>.tif` (FM-285).
+     `focus-on-cells`' bounds and landing checks. The sweep's own frame of its best plane is written to the
+     run's folder as `<well>.tif` (FM-285); a plane off its target is left out (§30.13.7, D80 to D83).
   4. **A peak**: `engage()` again at the reference's offset (Z back to the centre's plane), then corrections:
      while `next_correction(best_z_um, z_now_um)` is a number and fewer than `MAX_CORRECTIONS` (3) were made,
      a locked `focus_by_um(dz)`, and Z read again under the lock. Within `PLANE_TOLERANCE_UM` (1.0 µm) of the
@@ -13160,6 +13160,7 @@ class WellPlanesCheckpoint(BaseModel):
     sweep_offset: float | None
     left_z_um: float
     range_um: float
+    failed_sweep: SweepSoFar | None = None  # §30.13.7 D83
 ```
 
 ```python
@@ -13260,6 +13261,159 @@ FM-205 (D63's bound), FM-207 (each well's plane is measured in that well, never 
 - The tool's Z buttons under the lock still move the drive, which the Ti2-E's relock undoes (#839): the
   questions say *focus knob*.
 - `demo-sample`'s planes and lock are off as shipped (D66).
+
+#### 30.13.7 A late Z read in a well's sweep (#1044)
+
+Fixed by #1044's plan (design session, 2026-12-16), from Ti2-E session 10 (2026-12-15, F12, F13): the first
+`well-planes` at the stand failed twice in C3 on an 8 µm Z read (#838's misses), once on the move to the peak
+after a sweep that had found it, and the run went on with one well.
+
+**What is known** (`main` `f7fc580`):
+
+- **The move that failed was made for a picture.** After the sweep, `_measure` moved Z to the peak with
+  `move_checked` only to snap the frame it keeps (D60 step 3); `engage()` then took Z back to the centre's plane,
+  and the corrections reach the peak from there (D60 step 4). A `FocusDriveOffTarget` on that move ended the well.
+  **Reproduced on a `FakeCore` stand** (`test_well_planes_seen.py`'s rig, B3's cells at +15 µm, the 32nd Z set,
+  the one after the 31 planes, read 8 µm off twice): `the focus sweep in B3 ended (FocusDriveOffTarget: Z read
+  23.00 µm after a move to 15.00 µm and 23.00 µm 0.3 s later, more than 0.50 µm away)`, the checkpoint's `sweep`
+  null, 31 snaps.
+- **One plane off its target ends the sweep.** `sweep` raises the first `FocusDriveOffTarget` of a plane
+  (m3 §21.4); the sweep scores each plane at its readback, so a plane read off is a point to leave out, not a
+  reason to lose the others.
+- **On that rig** the lock moves Z on the core's store, not through `setPosition`: the 31 planes and the move
+  after them are the only Z sets of a well (32), so a landing made off for the next set only reaches exactly the
+  move a test names.
+- **Measured, `find_peak` with planes left out** (the rig's curve, a Gaussian of 6 µm in Brenner, 31 planes of
+  ±30 µm at 2 µm, the true plane from 10 to 20 µm by 0.1 µm): every plane landed, the peak is within 0.03 µm;
+  **one** plane left out among the five planes the peak is made from (the landed planes `best_index - 2` to
+  `best_index + 2`: the three of the smoothed best, and the neighbours of its two smoothed neighbours), within
+  1.0 µm (half a step); one left out farther away, unchanged. **Two** left out there: 12 and 14 µm gave 17.0 µm,
+  16 and 18 µm gave 13.0 µm, both 2 µm from the plane at 15, beyond `PLANE_TOLERANCE_UM`.
+
+**Decisions:**
+
+- **D80. The frame kept is the sweep's own frame of its best plane** (`Peak.best_index`, counted among the planes
+  that landed), in every outcome: no move and no snap after the sweep for the picture. `<well>.tif`'s metadata
+  `z_um` is that plane's readback, `score` its score. The refined peak lies within half a step (1 µm at the
+  default) of that plane, a sixth of the 10x's depth of field (D62). `sweep`'s `on_plane` hands each frame over;
+  the tool keeps the frames of the planes that landed until the sweep ends (31 at the defaults, at most
+  `MAX_PLANES`). D60 step 3's "at the centre (otherwise)" no longer holds.
+- **D81. Z goes back to the centre before the relock, and a miss there is a WARNING.** After the sweep, Z is
+  moved to the centre (the plane the lock held) with `move_checked`, so that the relock starts where it held, as
+  `focus-on-cells` does before its relock (m3 §21.7). A `FocusDriveOffTarget` on that move is a WARNING naming
+  both reads, and the well goes on to `engage()`, its corrections and its question: the relock drives Z itself,
+  and the corrections and the answer read Z under the lock. A `HardwareError` on it ends the well (D83).
+- **D82. A plane off its target is left out, and the sweep ends only when too few are left where the peak is
+  made.** `well-planes` passes `sweep(..., on_off_target=...)` (m3 §21.4): a plane whose readback, read again
+  once, is still off its target is neither snapped nor scored, its target is kept as left out with a WARNING, and
+  the sweep goes on. After it, in this order (`well_planes/algorithm.py`, pure):
+  1. `too_few_landed(landed, planned)`: fewer than `MIN_PLANES` (9) planes landed ends the well (`find_peak`
+     needs them to read its noise): `only {landed} of {planned} planes of the sweep landed on their target, fewer
+     than 9`.
+  2. `find_peak` on the planes that landed.
+  3. For a `peak` only, `left_out_near_peak(landed_z_um, left_out_um, best_index)`: the targets left out that lie
+     strictly between the landed planes `best_index - 2` and `best_index + 2`. More than `LEFT_OUT_NEAR_PEAK` (1)
+     ends the well: `{n} planes next to the peak at {z} µm did not land ({targets} µm): the peak is not
+     bracketed`. One is allowed: measured, it moves the peak by at most half a step, and the operator confirms
+     the plane in the well (D61).
+
+  Any other outcome (`flat`, `at-edge`, `two-peaks`) stands as it is, with its planes left out: the operator
+  focuses by hand. The planes left out are counted in the record: `FocusSweep.left_out_um`, the targets, in the
+  order of the sweep. One late read costs that plane; nothing else changes.
+- **D83. The curve read so far is in the record on every path that ends a started sweep** (the autofocus
+  switched off for it): too few planes, too many next to the peak, a `HardwareError` in the sweep, on the return
+  (D81) or in the frame's write, and a halt, a STOP or a layer's refusal. Before the `PluginRunError` is raised,
+  or the halt passes, the checkpoint is saved again with `failed_sweep`: the well, the score, the centre, the
+  readbacks and scores of the planes that landed (none is allowed), the targets left out, the refined peak when
+  `find_peak` had found one, and what ended it (`<Type>: <first line>`, or the tool's own reason for D82's two
+  ends). A `RunDocumentError` from that save, before a halt, a STOP or a refusal, is a WARNING and the original
+  passes as it is (FM-64). The failure's text gains `; the curve read is kept in the checkpoint ({n} planes,
+  peak at {z} µm)` (`, peak at ...` only with one). An `AutofocusStillOn` from the switch-off read nothing and
+  saves nothing new. The next save replaces the checkpoint whole (FM-70): a resume that measures the well again
+  keeps no `failed_sweep`, and the stage record of the failed attempt is where the curve is read.
+- **D84. `focus-on-cells` and the scan's `cell_focus` do not follow here.** `sweep`'s `on_off_target` defaults to
+  `None`, which raises as before, so both keep their behaviour and their records: `FocusSweep.left_out_um` is
+  left out of a dump when empty, and a scan's `FieldFocus` is written as before (FM-107). The scan loses one
+  field to a failed sweep, recorded, and goes on (m3 §21.6): the scan's grain of "one late read costs one plane",
+  and its move after the sweep is to the frame's own Z, the measurement itself. `focus-on-cells` has the same
+  picture move (to the best plane for `best.tif`, then the relock): #1062, after this.
+
+**Interface:**
+
+```python
+# smc/plugins/cell_focus/loop.py (m3 §21.4)
+def sweep(
+    z: ZStage,
+    camera: Camera,
+    planes_um: Sequence[float],
+    step_um: float,
+    score: ScoreName,
+    *,
+    raise_if_stopped: Callable[[], None],
+    wait_s: Callable[[float], None],
+    on_plane: Callable[[int, float, npt.NDArray[Any]], None] | None = None,
+    # #1044: (k, target_um, reason); the plane is left out and the sweep goes on
+    on_off_target: Callable[[int, float, str], None] | None = None,
+) -> tuple[tuple[float, ...], tuple[float, ...]]: ...
+```
+
+```python
+# smc/plugins/slots/cell_focus.py (m3 §21.5): FocusSweep gains, last
+left_out_um: tuple[float, ...] = ()  # the targets left out, in the sweep's order
+```
+
+```python
+# smc/plugins/slots/well_planes.py
+class SweepSoFar(SlotValue):
+    well: str
+    score: ScoreName
+    centre_um: float
+    z_um: tuple[float, ...]  # the readbacks of the planes that landed, increasing
+    scores: tuple[float, ...]  # as long as z_um
+    left_out_um: tuple[float, ...]
+    best_z_um: float | None  # the refined peak, when find_peak had found one
+    error: str  # what ended the sweep, one line
+```
+
+```python
+# WellPlanesCheckpoint gains, last, left out of a dump when None
+failed_sweep: SweepSoFar | None = None
+```
+
+```python
+# smc/plugins/well_planes/algorithm.py (pure)
+LEFT_OUT_NEAR_PEAK: Final = 1
+
+
+def too_few_landed(landed: int, planned: int) -> str | None: ...
+
+
+def left_out_near_peak(
+    landed_z_um: Sequence[float], left_out_um: Sequence[float], best_index: int
+) -> tuple[float, ...]: ...
+```
+
+`smc.testing.FakeCore.make_landings_off(label, offset_um, *, reads, sets: int | None = None)` (m2 §16.2 D9):
+`sets`, when given (at least 1), is how many next `setPosition(label, ...)` owe the off reads, after which the
+device reads its targets again; `None` keeps every set owing them, as before.
+
+**Tests:** on the rig of `test_well_planes_seen.py`, with `make_landings_off("Z", 8.0, reads=2, sets=...)` set
+from the camera's frame source after the snap before the move it names: a miss on the move after the sweep (it
+fails on the code before this section: the reproduction above), on a middle plane (the centre's), on the plane
+next to the peak (14 µm), on the two planes next to it (12 and 14 µm: the well ends, the curve in the record),
+and on every plane (`sets=None`: too few landed). A STOP in the sweep keeps the curve in the stopped record. The
+pure rules on numbers; the loop's callback on a fake Z; `sets` on `FakeCore`; the dumps unchanged when nothing
+is left out.
+
+**Failure modes:** FM-64 (a halt passes, after the save), FM-70 (the checkpoint replaced whole), FM-88 (nothing
+put back after a halt: the return of D81 is made only on the path that goes on), FM-98, FM-104 (a NaN read is
+off target, so left out), FM-107 (`left_out_um` and `failed_sweep` left out when unset), FM-167 and FM-188
+(`move_checked`'s two reads, unchanged), FM-285 (the frame of the decision still kept), and a new entry: *a step
+needed only for a picture that loses the measurement*.
+
+**Not done here:** how long a late read takes, and `[safety] z_landing_wait_s` (#838's protocol, the next
+visit); #1031's items on `well-planes` (the checkpoint's objective, resume checks, a raw `HardwareError` outside
+the sweep).
 
 ### 30.14 Version 9: the focus at the scan objective before its check and the shift, and the run's end on a plate with nothing to list (#988)
 
