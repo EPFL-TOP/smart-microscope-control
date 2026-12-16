@@ -322,6 +322,9 @@ def test_an_autofocus_that_will_not_switch_off_for_the_sweep_is_said_to_be_on(
     assert "the autofocus still reads on and nothing was swept" in reason
     assert "left off" not in reason
     assert stand.af.is_engaged()
+    # Nothing was swept, so no curve is kept and none is claimed (m5 §30.13.7 D83).
+    assert "curve read is kept" not in reason
+    assert stand.checkpoint().failed_sweep is None
 
 
 def test_a_camera_failure_in_the_sweep_says_the_autofocus_was_left_off(

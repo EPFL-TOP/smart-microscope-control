@@ -43,6 +43,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import numpy.typing as npt
 import tifffile
 from pydantic import Field, field_validator, model_validator
@@ -585,9 +586,10 @@ def _measure(
     Raises:
         PluginRunError: A move, the sweep, D82's checks, the frame's write or the return
             to the centre failed; the curve is kept in the checkpoint.
-        MicroscopeHaltedError, MotionStoppedError, SafetyRefusedError, StopRequested:
-            Passed as they are, after the curve was handed over (FM-64).
-        RunDocumentError: The curve could not be saved before a ``PluginRunError``.
+        MicroscopeHaltedError, MotionStoppedError, SafetyRefusedError, StopRequested,
+            KeyboardInterrupt: Passed as they are, after the curve was handed over (FM-64).
+        RunDocumentError: The curve could not be saved before a ``PluginRunError``, whose
+            text is then logged as a WARNING.
     """
     ctx.raise_if_stopped()
     _move_into(xy, af, geometry)
@@ -621,7 +623,9 @@ def _measure(
     def on_plane(k: int, readback: float, frame: npt.NDArray[Any]) -> None:
         landed_z.append(readback)
         landed_scores.append(score_frame(frame, params.score))
-        frames.append(frame)
+        # A copy: ``Camera.snap`` does not promise a new array, and a camera that reuses its
+        # buffer would turn the kept frame into the last plane's pixels (FM-285).
+        frames.append(np.array(frame, copy=True))
 
     def on_off_target(k: int, target_um: float, reason: str) -> None:
         left_out.append(target_um)
@@ -711,7 +715,9 @@ def _measure(
             if unwritten is None:
                 # D81: back to the plane the lock held, so that the relock starts where it
                 # held. A miss is said and the well goes on: the relock drives Z itself, and
-                # the corrections and the answer read Z under the lock.
+                # the corrections and the answer read Z under the lock. A STOP pressed
+                # during the sweep's last plane is seen before Z moves again.
+                ctx.raise_if_stopped()
                 try:
                     move_checked(z, centre, tolerance_um, wait_s=ctx.wait_s)
                 except FocusDriveOffTarget as exc:
@@ -722,9 +728,12 @@ def _measure(
         MotionStoppedError,
         StopRequested,
         SafetyRefusedError,
+        KeyboardInterrupt,
     ) as exc:
-        # A halt, a stop or a layer's refusal passes as it is (FM-64), and nothing is put
-        # back after it (FM-88): what was left is said, the curve kept, then it passes.
+        # A halt, a stop (the page's, or Ctrl-C on the command line) or a layer's refusal
+        # passes as it is (FM-64), and nothing is put back after it (FM-88): what was left
+        # is said, the curve kept, then it passes.
+        frames.clear()
         if switched_off:
             _LOG.warning("%s", _LEFT_OFF_WARNING.format(well=well))
             _keep_before_passing(keep_curve, curve, _one_line(exc), well)
@@ -734,19 +743,27 @@ def _measure(
     # Raised outside the handler (FM-98).
     if error is not None or ended is not None:
         what = ended or error or ""
+        left = _left_as_it_is(switched_off)
+        reason = (
+            f"{unwritten}; {left}"
+            if unwritten is not None
+            else f"the focus sweep in {well} ended ({what}); {left}"
+        )
+        frames.clear()
         kept = ""
         if switched_off:
-            # A save that fails here propagates, as any save's does: no halt is in flight.
-            keep_curve(curve(what))
+            try:
+                keep_curve(curve(what))
+            except RunDocumentError:
+                # The save propagates, as any save's does (no halt is in flight), but what
+                # was left at the stand is still said: its text lives only in the reason.
+                _LOG.warning(
+                    "well-planes: %s; the curve read could not be kept in the checkpoint",
+                    reason,
+                )
+                raise
             kept = _kept_words(len(landed_z), peak)
-        frames.clear()
-        if unwritten is not None:
-            raise PluginRunError(_NAME, f"{unwritten}; {_left_as_it_is(True)}{kept}")
-        raise PluginRunError(
-            _NAME,
-            f"the focus sweep in {well} ended ({what}); "
-            f"{_left_as_it_is(switched_off)}{kept}",
-        )
+        raise PluginRunError(_NAME, f"{reason}{kept}")
     if missed is not None:
         _LOG.warning(
             "well-planes: Z did not read the centre after the sweep in %s (%s); the lock "

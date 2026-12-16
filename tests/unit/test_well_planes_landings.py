@@ -23,6 +23,7 @@ import pytest
 import tifffile
 from test_well_planes_seen import _Rig
 
+from smc.hardware.capabilities import Camera
 from smc.plugins import PluginRunError, load, parse_params, run_plugin
 from smc.plugins.api import RunContext
 from smc.plugins.cell_focus.algorithm import score_frame
@@ -71,6 +72,11 @@ def _miss_next(rig: _Rig, sets: int | None = 1) -> Callable[[], None]:
     """The next ``sets`` Z sets read 8 µm off, twice: the move's end read and the one after."""
     z_label = rig.core.getFocusDevice()
     return lambda: rig.core.make_landings_off(z_label, 8.0, reads=2, sets=sets)
+
+
+def _planned() -> tuple[float, ...]:
+    """The sweep's 31 targets in B3, which the rig's Z reads back exactly when it lands."""
+    return tuple(float(z) for z in range(-30, 31, 2))
 
 
 def _plane_index(target_um: float) -> int:
@@ -145,6 +151,51 @@ def test_the_frame_kept_is_the_sweeps_own_frame_of_its_best_plane(rig: _Rig) -> 
     assert meta["score"] == max(saved.sweep.scores)
     assert image.shape == rig.core.image_shape
     # The pixels are that plane's own: scored again, the frame gives its score.
+    assert score_frame(image, "brenner") == pytest.approx(meta["score"])
+
+
+class _OneBuffer:
+    """The rig's camera, returning every frame in one array it overwrites (``snap`` promises no copy)."""
+
+    def __init__(self, camera: Camera) -> None:
+        self._camera = camera
+        self._buffer: np.ndarray | None = None
+
+    def snap(self) -> np.ndarray:
+        frame = np.asarray(self._camera.snap())
+        if self._buffer is None:
+            self._buffer = np.empty_like(frame)
+        self._buffer[...] = frame
+        return self._buffer
+
+    def exposure_ms(self) -> float:
+        return self._camera.exposure_ms()
+
+    def set_exposure_ms(self, value_ms: float) -> float:
+        return self._camera.set_exposure_ms(value_ms)
+
+    def image_shape(self) -> tuple[int, int]:
+        return self._camera.image_shape()
+
+    def bit_depth(self) -> int:
+        return self._camera.bit_depth()
+
+    def pixel_size_um(self) -> float:
+        return self._camera.pixel_size_um()
+
+
+def test_the_frame_kept_is_its_planes_own_when_the_camera_reuses_its_buffer(
+    rig: _Rig,
+) -> None:
+    # FM-285: a kept frame is a copy, or the last plane's pixels go out under the best's name.
+    rig.microscope.override(Camera, _OneBuffer(rig.microscope.require(Camera)))
+
+    _asked(rig)
+
+    with tifffile.TiffFile(rig.run_doc.parent / "well-planes" / "B3.tif") as tif:
+        meta: dict[str, Any] = json.loads(tif.pages[0].description)
+        image = tif.asarray()
+    assert abs(meta["z_um"] - 15.0) <= 1.0
     assert score_frame(image, "brenner") == pytest.approx(meta["score"])
 
 
@@ -255,11 +306,20 @@ def test_a_camera_failure_mid_sweep_keeps_the_planes_read_in_the_checkpoint(
 
     reason = _asked(rig)
 
-    failed = _checkpoint(rig).failed_sweep
+    saved = _checkpoint(rig)
+    failed = saved.failed_sweep
     assert failed is not None
-    assert len(failed.z_um) == 9
-    assert len(failed.scores) == 9
+    # The curve itself: the readbacks of the nine planes read (the rig lands exactly), the
+    # score of the rig's own frame at each, and the sweep's centre.
+    assert failed.z_um == _planned()[:9]
+    x_um, y_um = rig.plate.well_center_um("B3")
+    assert failed.scores == pytest.approx(
+        [score_frame(rig._frame(x_um, y_um, z), "brenner") for z in failed.z_um]
+    )
+    assert failed.centre_um == 0.0
+    assert failed.left_out_um == ()
     assert failed.best_z_um is None
+    assert saved.range_um == 30.0
     # The error's type, then the first line of what the layer said.
     assert failed.error.startswith("HardwareError: camera: snapImage() failed"), (
         failed.error
@@ -283,7 +343,15 @@ def test_a_frame_not_written_keeps_the_whole_curve_and_its_peak_in_the_checkpoin
 
     failed = _checkpoint(rig).failed_sweep
     assert failed is not None
-    assert len(failed.z_um) == PLANES
+    assert failed.z_um == _planned()
+    assert failed.centre_um == 0.0
+    # The best score is on the plane nearest the cells' plane at 15 µm, and each score is
+    # the rig's own frame's at that plane.
+    assert failed.z_um[failed.scores.index(max(failed.scores))] in (14.0, 16.0)
+    x_um, y_um = rig.plate.well_center_um("B3")
+    assert failed.scores == pytest.approx(
+        [score_frame(rig._frame(x_um, y_um, z), "brenner") for z in failed.z_um]
+    )
     assert failed.left_out_um == ()
     assert failed.best_z_um is not None
     assert abs(failed.best_z_um - 15.0) <= PLANE_TOLERANCE_UM
@@ -301,30 +369,142 @@ def test_a_frame_not_written_keeps_the_whole_curve_and_its_peak_in_the_checkpoin
     assert rig.core.getPosition(z_label) == pytest.approx(30.0)
 
 
+def _run_with_stop(rig: _Rig, stop: threading.Event) -> StageRecord:
+    entry = load("well-planes")
+    return run_plugin(
+        entry.plugin,
+        rig.microscope,
+        parse_params(entry.plugin.Params, [WELLS]),
+        rig.run_doc,
+        stop=stop,
+    )
+
+
+def _z_sets(rig: _Rig) -> int:
+    """How many times the focus drive was sent a position, in the core's log."""
+    label = rig.core.getFocusDevice()
+    return sum(line.startswith(f"setPosition({label!r}") for line in rig.core.log)
+
+
 def test_a_stop_in_the_sweep_keeps_the_curve_in_the_stopped_record(
     rig: _Rig, caplog: pytest.LogCaptureFixture
 ) -> None:
     stop = threading.Event()
     _on_snap(rig, {12: stop.set})
-    entry = load("well-planes")
 
     with caplog.at_level(logging.WARNING, logger=_LOGGER):
-        record = run_plugin(
-            entry.plugin,
-            rig.microscope,
-            parse_params(entry.plugin.Params, [WELLS]),
-            rig.run_doc,
-            stop=stop,
-        )
+        record = _run_with_stop(rig, stop)
 
     assert record.status is StageStatus.stopped
     failed = _checkpoint(rig).failed_sweep
     assert failed is not None
-    assert len(failed.z_um) == 12
+    assert failed.z_um == _planned()[:12]
     assert failed.error == "StopRequested"
-    # Nothing is put back after a stop (FM-88), and the operator hears it.
+    # Nothing is put back after a stop (FM-88), and the operator hears it: Z stays on the
+    # twelfth plane, no position is sent after it, and the autofocus stays off.
     assert any("the autofocus was left off" in line for line in _warnings(caplog))
     assert not rig.core.isContinuousFocusEnabled()
+    assert _z_sets(rig) == 12
+    assert rig.core.getPosition(rig.core.getFocusDevice()) == pytest.approx(-8.0)
+
+
+def test_a_stop_after_the_last_plane_is_seen_before_z_goes_back(
+    rig: _Rig,
+) -> None:
+    stop = threading.Event()
+    _on_snap(rig, {PLANES: stop.set})
+
+    record = _run_with_stop(rig, stop)
+
+    assert record.status is StageStatus.stopped
+    failed = _checkpoint(rig).failed_sweep
+    assert failed is not None
+    assert len(failed.z_um) == PLANES
+    assert failed.best_z_um is not None
+    # The frame was written; the return to the centre was not made.
+    assert (rig.run_doc.parent / "well-planes" / "B3.tif").is_file()
+    assert _z_sets(rig) == PLANES
+    assert not rig.core.isContinuousFocusEnabled()
+
+
+def test_a_stop_during_the_returns_second_read_passes_with_the_curve(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The return reads Z again through the run's own wait (FM-83): a STOP there is a STOP.
+    stop = threading.Event()
+    z_label = rig.core.getFocusDevice()
+    send = rig.core.setPosition
+    sets = [0]
+
+    def setting(label: str, z_um: float) -> None:
+        if label == z_label:
+            sets[0] += 1
+            if sets[0] == PLANES + 1:
+                rig.core.make_landings_off(z_label, 8.0, reads=2, sets=1)
+                stop.set()
+        send(label, z_um)
+
+    monkeypatch.setattr(rig.core, "setPosition", setting)
+
+    record = _run_with_stop(rig, stop)
+
+    assert record.status is StageStatus.stopped
+    failed = _checkpoint(rig).failed_sweep
+    assert failed is not None
+    assert failed.best_z_um is not None
+    assert failed.error == "StopRequested"
+    assert not rig.core.isContinuousFocusEnabled()
+
+
+def test_a_drive_error_on_the_return_ends_the_well_with_the_curve_and_its_peak(
+    rig: _Rig,
+) -> None:
+    # D81: a miss on the return is a WARNING; a drive that answers with an error is not.
+    z_label = rig.core.getFocusDevice()
+
+    def drive_fails() -> None:
+        rig.core.failing[z_label] = RuntimeError("the Z drive did not answer")
+
+    _on_snap(rig, {PLANES: drive_fails})
+    try:
+        reason = _asked(rig)
+    finally:
+        rig.core.failing.clear()
+
+    failed = _checkpoint(rig).failed_sweep
+    assert failed is not None
+    assert len(failed.z_um) == PLANES
+    assert failed.best_z_um is not None
+    assert failed.error.startswith("HardwareError: "), failed.error
+    assert reason.startswith(f"the focus sweep in B3 ended ({failed.error}); ")
+    assert reason.endswith(
+        f"the curve read is kept in the checkpoint ({PLANES} planes, peak at "
+        f"{failed.best_z_um:.2f} µm)"
+    )
+    assert _record(rig).status is StageStatus.failed
+
+
+def test_a_ctrl_c_in_the_sweep_keeps_the_curve_and_passes(
+    rig: _Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The command line's stop is Ctrl-C, not the page's event.
+    def interrupt() -> None:
+        raise KeyboardInterrupt
+
+    _on_snap(rig, {10: interrupt})
+
+    with (
+        caplog.at_level(logging.WARNING, logger=_LOGGER),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        rig.run("well-planes", WELLS)
+
+    assert _record(rig).status is StageStatus.stopped
+    failed = _checkpoint(rig).failed_sweep
+    assert failed is not None
+    assert len(failed.z_um) == 9
+    assert failed.error == "KeyboardInterrupt"
+    assert any("the autofocus was left off" in line for line in _warnings(caplog))
 
 
 def test_a_resume_after_a_failed_sweep_measures_the_well_again_and_keeps_no_failed_sweep(
@@ -378,3 +558,32 @@ def test_a_checkpoint_that_cannot_be_saved_before_a_stop_lets_the_stop_pass(
         for line in _warnings(caplog)
     ), _warnings(caplog)
     assert _checkpoint(rig).failed_sweep is None
+
+
+def test_a_checkpoint_that_cannot_be_saved_before_a_failure_propagates_and_says_what_was_left(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Plan step 5: before a PluginRunError the save propagates, as any save's does; the
+    # failure's own text (the autofocus off, Z left mid-sweep) is still said.
+    save = RunContext.save_checkpoint
+
+    def refusing(self: RunContext, state: Any) -> None:
+        if getattr(state, "failed_sweep", None) is not None:
+            raise RunDocumentError(rig.run_doc, "the share dropped")
+        save(self, state)
+
+    monkeypatch.setattr(RunContext, "save_checkpoint", refusing)
+    _camera_fails(rig, 10)
+
+    with (
+        caplog.at_level(logging.WARNING, logger=_LOGGER),
+        pytest.raises(RunDocumentError, match="the share dropped"),
+    ):
+        rig.run("well-planes", WELLS)
+
+    assert any(
+        line.startswith("well-planes: the focus sweep in B3 ended (HardwareError: ")
+        and "the autofocus was left off; Z was left where it stopped" in line
+        and line.endswith("the curve read could not be kept in the checkpoint")
+        for line in _warnings(caplog)
+    ), _warnings(caplog)

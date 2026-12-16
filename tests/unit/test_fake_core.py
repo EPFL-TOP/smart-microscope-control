@@ -1144,6 +1144,13 @@ def test_make_landings_off_with_sets_reads_off_only_after_that_many_sets() -> No
     assert [core.getPosition("Z") for _ in range(3)] == [30.0, 30.0, 30.0]
     core.setPosition("Z", 40.0)
     assert core.getPosition("Z") == 40.0
+    # Three sets owe them, each counted once: the fourth reads its target.
+    core.make_landings_off("Z", -8.0, reads=1, sets=3)
+    reads = []
+    for target in (1.0, 2.0, 3.0, 4.0):
+        core.setPosition("Z", target)
+        reads.append(core.getPosition("Z"))
+    assert reads == [-7.0, -6.0, -5.0, 4.0]
 
 
 def test_make_landings_off_with_one_set_and_no_count_reads_off_until_the_next_set() -> (
