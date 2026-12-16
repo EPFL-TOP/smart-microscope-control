@@ -731,6 +731,13 @@ ESTIMATE_LINE = (
     "at stage (400, -325) µm, not turned"
 )
 NO_OFFSET_LINE = "no objective offset applied: the holder's estimate names no objective"
+#: The demo's profile sets no [holder] back and right, so the estimate assumes useq's
+#: layout and says so (m3 §35 D8, text 6).
+LAYOUT_LINE = (
+    "rows taken to run toward -Y from A1 on a plate that is not turned (the holder's "
+    "estimate): this stand's profile sets no [holder] back and right, and a mirrored "
+    "stand's rows run toward +Y"
+)
 
 
 def _holder_profile() -> Profile:
@@ -775,6 +782,7 @@ def test_goto_well_without_a_plate_drives_to_the_holders_estimate(
         ESTIMATE_LINE,
         f"plate not read: {NO_PLATE}",
         NO_OFFSET_LINE,
+        LAYOUT_LINE,
     )
     assert record.reads == {"plate": None}
     assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == [
@@ -1024,6 +1032,7 @@ def test_the_estimate_in_a_dry_run_says_the_stage_did_not_move(
             ESTIMATE_LINE,
             f"plate not read: {NO_PLATE}",
             NO_OFFSET_LINE,
+            LAYOUT_LINE,
             DRY_LINE,
         )
         assert (result.x_um, result.y_um) == pytest.approx(A1_ESTIMATED, abs=0.01)
@@ -1233,6 +1242,7 @@ def test_goto_well_to_the_estimate_switches_the_autofocus_off_and_says_so_before
         ESTIMATE_LINE,
         f"plate not read: {NO_PLATE}",
         NO_OFFSET_LINE,
+        LAYOUT_LINE,
     )
     assert _switched_off_warning("A1") in _warnings(caplog)
 

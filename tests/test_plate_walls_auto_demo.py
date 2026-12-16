@@ -53,6 +53,7 @@ from smc.ui.guide import walls_square_wells
 from test_plate_walls_demo import (
     CAMERA_DEG,
     FULL_WALK,
+    LAYOUT_LINE,
     LOGGER,
     MIRRORED,
     PITCH_UM,
@@ -578,6 +579,7 @@ def test_two_wells_measured_of_three_asked_register_and_say_so(
         NO_LIMITS_LINE,
         "2 of the 3 wells asked were measured: the bound of 4 wells tried was reached",
         TWO_WELLS,
+        LAYOUT_LINE,
     )
     assert result.residual_um is not None
     assert result.residual_um < 2.0
@@ -936,7 +938,7 @@ def test_refs_given_leave_the_old_behaviour_alone(
     assert stored is not None
     assert "chosen" not in stored["walls"]
     assert "passed_over" not in stored["walls"]
-    assert result.assumed == (NO_LIMITS_LINE, TWO_WELLS)
+    assert result.assumed == (NO_LIMITS_LINE, TWO_WELLS, LAYOUT_LINE)
 
     refused = _refused(stand, run_doc, _refs("A1"))
     assert refused.reason == (
@@ -1007,6 +1009,7 @@ def test_fewer_wells_than_asked_for_want_of_room_say_so(
         "2 of the 3 wells asked were measured: no other well keeps its walls inside the "
         "stage's soft limits",
         TWO_WELLS,
+        LAYOUT_LINE,
     )
 
 

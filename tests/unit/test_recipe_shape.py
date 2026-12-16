@@ -128,8 +128,8 @@ def test_engage_is_an_action_and_the_new_facts_default_to_unknown() -> None:
     assert Engage in get_args(Action)
     names = [f.name for f in fields(RecipeFacts)]
     # m5 §28.12.3: version 5's two facts with defaults follow them; m3 §34 D9: version 6's
-    # three after those.
-    assert names[-7:] == [
+    # three after those; m3 §35 D9: the stand's layout last.
+    assert names[-8:] == [
         "autofocus_locked",
         "focus_map_problem",
         "register_why",
@@ -137,8 +137,11 @@ def test_engage_is_an_action_and_the_new_facts_default_to_unknown() -> None:
         "map_calibration_document",
         "scan_calibration_document",
         "measure_objective_shift",
+        "mirrored",
     ]
     defaults = {f.name: f.default for f in fields(RecipeFacts)}
+    # A stand that does not say, or a recipe built before it, places the estimate as useq does.
+    assert defaults["mirrored"] is False
     assert defaults["autofocus_locked"] is False
     assert defaults["focus_map_problem"] is None
     assert defaults["register_why"] == ""

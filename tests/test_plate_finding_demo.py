@@ -62,6 +62,7 @@ from smc.plugins.plate_finding.algorithm import (
 )
 from smc.plugins.plate_finding.plugin import PlateFindingParams, PlateFindingPlugin
 from smc.plugins.slots import PlateResult
+from smc.plugins.slots.plate import plate_definition
 from smc.run import RunDocument, StageRecord, StageStatus, write_stage
 from smc.testing.fakes import FakeCore
 from smc.testing.synthetic import PlateSample, SampleCamera
@@ -87,11 +88,18 @@ AUTOFOCUS_OFF_LINE = (
     "the autofocus is off after the survey; the scan never switches it on: lock it "
     "on the sample before the scan"
 )
-#: Every result's last line, on either orientation (m3 §24.4 (4)): the survey
-#: cannot see a turn, so the orientation is the operator's word.
+#: Every result's line, on either orientation (m3 §24.4 (4)): the survey cannot see
+#: a turn, so the orientation is the operator's word.
 ORIENTATION_LINE = (
     "orientation not-turned given by the operator: a plate turned 180° lands on "
     "itself, so the survey cannot see it"
+)
+#: ... followed, on a stand whose profile does not say its layout (the demo), by the
+#: layout assumed: the survey cannot see a mirror either (m3 §35 D6, text 6).
+SURVEY_LAYOUT_LINE = (
+    "rows taken to run toward -Y from A1 on a plate that is not turned (the plate's "
+    "survey): this stand's profile sets no [holder] back and right, and a mirrored "
+    "stand's rows run toward +Y"
 )
 #: What an autofocus does that the survey must never do.
 MUTATING = {
@@ -553,7 +561,12 @@ def test_the_survey_fills_the_plate_slot_on_the_demo(
     assert 0.0 < result.fit.margin < result.fit.score
     assert result.fit.notes == ()
     # The demo's stage says nothing about its travel, and its autofocus is off.
-    assert result.assumed == (NO_LIMITS_LINE, AUTOFOCUS_OFF_LINE, ORIENTATION_LINE)
+    assert result.assumed == (
+        NO_LIMITS_LINE,
+        AUTOFOCUS_OFF_LINE,
+        ORIENTATION_LINE,
+        SURVEY_LAYOUT_LINE,
+    )
     assert (progress[-2].done, progress[-2].total, progress[-2].message) == (
         208,
         208,
@@ -711,6 +724,7 @@ def test_an_engaged_autofocus_is_switched_off_and_not_relocked(
         NO_LIMITS_LINE,
         AUTOFOCUS_OFF_LINE,
         ORIENTATION_LINE,
+        SURVEY_LAYOUT_LINE,
     )
     assert [r.getMessage() for r in caplog.records if r.name == LOGGER] == [
         AUTOFOCUS_LINE
@@ -732,6 +746,7 @@ def test_an_autofocus_that_is_off_is_left_alone(
         NO_LIMITS_LINE,
         AUTOFOCUS_OFF_LINE,
         ORIENTATION_LINE,
+        SURVEY_LAYOUT_LINE,
     )
 
 
@@ -773,6 +788,7 @@ def test_a_resumed_survey_still_says_the_autofocus_is_off(
         NO_LIMITS_LINE,
         AUTOFOCUS_OFF_LINE,
         ORIENTATION_LINE,
+        SURVEY_LAYOUT_LINE,
     )
     assert "enableContinuousFocus(True)" not in fake_core.log
     # Logged once, by the attempt that switched it off.
@@ -795,6 +811,7 @@ def test_a_stand_without_an_autofocus_says_nothing_about_it(
         assert _result(record).assumed == (
             NO_LIMITS_LINE,
             ORIENTATION_LINE,
+            SURVEY_LAYOUT_LINE,
         )
     finally:
         microscope.close()
@@ -826,7 +843,11 @@ def test_an_autofocus_that_cannot_engage_says_nothing_about_it(
 
     record = _run(fake_microscope, tmp_path, plates=["12-well"])
 
-    assert _result(record).assumed == (NO_LIMITS_LINE, ORIENTATION_LINE)
+    assert _result(record).assumed == (
+        NO_LIMITS_LINE,
+        ORIENTATION_LINE,
+        SURVEY_LAYOUT_LINE,
+    )
     assert spy.calls == calls
     assert spy.engaged is False
 
@@ -851,6 +872,7 @@ def test_an_autofocus_engaged_again_before_the_end_is_not_reported_off(
     assert _result(record).assumed == (
         NO_LIMITS_LINE,
         ORIENTATION_LINE,
+        SURVEY_LAYOUT_LINE,
     )
 
 
@@ -871,6 +893,7 @@ def test_an_autofocus_that_cannot_be_read_at_the_end_is_a_finding_not_a_lost_sur
         "the autofocus's state could not be read after the survey (HardwareError: "
         "pfs did not answer); check it before the scan",
         ORIENTATION_LINE,
+        SURVEY_LAYOUT_LINE,
     )
 
 
@@ -927,6 +950,7 @@ def test_a_resume_with_nothing_left_to_visit_still_says_the_autofocus_is_off(
         NO_LIMITS_LINE,
         AUTOFOCUS_OFF_LINE,
         ORIENTATION_LINE,
+        SURVEY_LAYOUT_LINE,
     )
     assert camera.snaps == 208
     assert spy.calls == ["is_engaged"]
@@ -1363,6 +1387,7 @@ def test_a_readback_that_is_not_finite_is_a_skipped_point(
         "1 of 208 survey points could not be sampled and were skipped",
         AUTOFOCUS_OFF_LINE,
         ORIENTATION_LINE,
+        SURVEY_LAYOUT_LINE,
     )
     assert result.fit is not None
     assert result.fit.n_samples == 207
@@ -1384,6 +1409,7 @@ def test_a_few_failed_points_are_skipped_and_counted(
         "10 of 208 survey points could not be sampled and were skipped",
         AUTOFOCUS_OFF_LINE,
         ORIENTATION_LINE,
+        SURVEY_LAYOUT_LINE,
     )
     assert result.fit is not None
     assert result.fit.n_samples == 198
@@ -1408,6 +1434,7 @@ def test_exactly_a_tenth_of_the_points_failing_is_not_too_many(
         "18 of 180 survey points could not be sampled and were skipped",
         AUTOFOCUS_OFF_LINE,
         ORIENTATION_LINE,
+        SURVEY_LAYOUT_LINE,
     )
     assert result.fit is not None
     assert result.fit.n_samples == 162
@@ -1484,6 +1511,7 @@ def test_three_failed_moves_in_a_row_end_the_survey(
         "5 of 208 survey points could not be sampled and were skipped",
         AUTOFOCUS_OFF_LINE,
         ORIENTATION_LINE,
+        SURVEY_LAYOUT_LINE,
     )
     assert result.fit is not None
     assert result.fit.n_samples == 203
@@ -1560,6 +1588,7 @@ def test_a_point_that_is_sampled_resets_the_count(
         "4 of 208 survey points could not be sampled and were skipped",
         AUTOFOCUS_OFF_LINE,
         ORIENTATION_LINE,
+        SURVEY_LAYOUT_LINE,
     )
     assert result.fit is not None
     assert result.fit.n_samples == 204
@@ -1678,6 +1707,7 @@ def test_a_frame_value_that_is_not_finite_is_a_skipped_point(
         "1 of 208 survey points could not be sampled and were skipped",
         AUTOFOCUS_OFF_LINE,
         ORIENTATION_LINE,
+        SURVEY_LAYOUT_LINE,
     )
     assert result.fit is not None
     assert result.fit.n_samples == 207
@@ -1721,6 +1751,7 @@ def test_points_outside_the_soft_limits_are_not_visited(
         "outside the stage's soft limits and were not sampled",
         AUTOFOCUS_OFF_LINE,
         ORIENTATION_LINE,
+        SURVEY_LAYOUT_LINE,
     )
     assert result.fit is not None
     assert result.fit.n_samples == len(inside)
@@ -1804,6 +1835,7 @@ def test_limits_that_cut_nothing_say_nothing_and_a_point_on_a_limit_is_visited(
     assert result.assumed == (
         AUTOFOCUS_OFF_LINE,
         ORIENTATION_LINE,
+        SURVEY_LAYOUT_LINE,
     )
     assert camera.snaps == 208
     assert result.fit is not None
@@ -2264,3 +2296,110 @@ def test_an_unknown_or_non_well_plate_is_refused() -> None:
 def test_parameters_out_of_bounds_are_refused(bad: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         PlateFindingParams(**bad)
+
+
+# ------------------------------------------- a stand whose rows run toward +Y (m3 §35 D6)
+
+
+@pytest.fixture
+def mirrored_fake(fake_core: FakeCore) -> Iterator[Microscope]:
+    """The fake core's stand with the Zeiss's sides, back -Y and right +X: mirrored."""
+    profile = Profile.demo()
+    holder = profile.holder.model_copy(
+        update={
+            "back": "-Y",
+            "right": "+X",
+            "directions_measured": "a test: the Zeiss's (#1037)",
+        }
+    )
+    microscope = Microscope.from_core(
+        cast("Any", fake_core), profile.model_copy(update={"holder": holder})
+    )
+    assert microscope.profile.holder.stage_mirrored is True
+    try:
+        yield microscope
+    finally:
+        microscope.close()
+
+
+def _mirrored_plate(a1: tuple[float, float], rotation_deg: float) -> PlateSample:
+    """A 12-well plate whose rows run toward +Y, as on the Zeiss (m3 §35 D10)."""
+    return PlateSample(plate_definition("12-well", mirrored=True), a1, rotation_deg)
+
+
+def test_plate_finding_on_a_mirrored_stand_names_the_wells_as_the_stand_lays_them(
+    mirrored_fake: Microscope, tmp_path: Path
+) -> None:
+    # A1 at the back left of the Zeiss: its -X -Y corner; the plate's centre is
+    # 1.5 pitches toward +X and one toward +Y of it.
+    a1 = (-39_000.0, -26_000.0)
+    sample = _mirrored_plate(a1, 1.2)
+    _on_fake(mirrored_fake, sample)
+    mirrored_fake.require(XYStage).move_to_um(0.0, 0.0)
+
+    result = _result(_run(mirrored_fake, tmp_path))
+
+    assert result.mirrored is True
+    assert result.orientation == "not-turned"
+    # Each well is named as the sample names the well under it: a wrong row is a whole
+    # pitch, 26 mm, away.
+    for row in "ABC":
+        for col in range(1, 5):
+            name = f"{row}{col}"
+            assert sample.well_at(*result.well_center_um(name)) == name, name
+    assert math.dist(result.a1_center_xy_um, a1) < 0.30 * RADIUS_UM
+    assert (
+        "rows renamed after the survey (row r to R-1-r), as this stand's [holder] "
+        "back and right say its rows run toward +Y; nothing measured again"
+    ) in result.assumed
+    assert SURVEY_LAYOUT_LINE not in result.assumed
+    # The written result carries the layout, for every tool after it (FM-107).
+    assert _stored(tmp_path).result is not None
+    assert _stored(tmp_path).result["mirrored"] is True  # type: ignore[index]
+
+
+def test_plate_finding_on_a_mirrored_stand_turned_180_keeps_every_position(
+    mirrored_fake: Microscope, tmp_path: Path
+) -> None:
+    # The rows renamed first, then the turn. The plate surveyed is the one plate both
+    # times, so each result names every well where the sample has it, the turned one
+    # through the turn's renaming (row r to R-1-r, column c to C-1-c): its A1 lies in
+    # the sample's C4. Read against the sample, not between the two runs: the frames
+    # differ per snap, and a lattice fit of a 26 mm pitch moves by a step of its search
+    # (193 µm measured) between two surveys of the same plate.
+    sample = _mirrored_plate((-39_000.0, -26_000.0), 1.2)
+    _on_fake(mirrored_fake, sample)
+    results = {}
+    for orientation in ("not-turned", "turned-180"):
+        mirrored_fake.require(XYStage).move_to_um(0.0, 0.0)
+        results[orientation] = _result(
+            _run(
+                mirrored_fake,
+                tmp_path,
+                name=f"{orientation}.json",
+                orientation=orientation,
+            )
+        )
+    plain, turned = results["not-turned"], results["turned-180"]
+    assert plain.mirrored is turned.mirrored is True
+    assert turned.orientation == "turned-180"
+    for row in range(3):
+        for col in range(4):
+            name = f"{'ABC'[row]}{col + 1}"
+            opposite = f"{'ABC'[2 - row]}{4 - col}"
+            assert sample.well_at(*plain.well_center_um(name)) == name, name
+            assert sample.well_at(*turned.well_center_um(name)) == opposite, name
+
+
+def test_plate_finding_on_a_stand_that_does_not_say_assumes_the_layout(
+    fake_microscope: Microscope, tmp_path: Path
+) -> None:
+    sample = _plate_at((0.0, 0.0), 0.0)
+    _on_fake(fake_microscope, sample)
+    assert fake_microscope.profile.holder.stage_mirrored is None
+
+    result = _result(_run(fake_microscope, tmp_path))
+
+    assert result.mirrored is False
+    assert SURVEY_LAYOUT_LINE in result.assumed
+    assert "mirrored" not in (_stored(tmp_path).result or {})

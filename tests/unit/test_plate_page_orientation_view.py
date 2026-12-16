@@ -276,11 +276,13 @@ def test_the_ti2_e_starts_on_a1_at_the_back_left_and_draws_the_map_as_the_operat
         # The Ti2-E's: the other pose is the usual one.
         (("-Y", "-X"), "turned-180", "top left"),
         (("-Y", "-X"), "not-turned", "bottom right"),
-        # A mirrored stand: one axis flipped, and A1 is still where the stand's words say.
-        (("+Y", "-X"), "not-turned", "top right"),
-        (("+Y", "-X"), "turned-180", "bottom left"),
-        (("-Y", "+X"), "not-turned", "bottom left"),
-        (("-Y", "+X"), "turned-180", "top right"),
+        # A mirrored stand: one axis flipped, its rows toward +Y, and `not-turned` A1 at the
+        # stage's -X -Y (m3 §35 D4). The Zeiss's `-Y`/`+X` puts it at the back left, the
+        # screen's top left, as the operator reads it there (#1037).
+        (("+Y", "-X"), "not-turned", "bottom right"),
+        (("+Y", "-X"), "turned-180", "top left"),
+        (("-Y", "+X"), "not-turned", "top left"),
+        (("-Y", "+X"), "turned-180", "bottom right"),
     ],
 )
 def test_a1_is_drawn_where_the_stand_says_it_is_for_every_signed_pair(
@@ -298,7 +300,7 @@ def test_a1_is_drawn_where_the_stand_says_it_is_for_every_signed_pair(
 def test_a_mirrored_stand_flips_one_axis_and_negates_the_angle(
     make_view: Any,
 ) -> None:
-    # No shipped stand is mirrored: `("+Y", "-X")` is built here. A rectangle's angle is the
+    # The Zeiss is mirrored; `("+Y", "-X")` is built here. A rectangle's angle is the
     # screen's, so after one flip the plate's turn is drawn negated; after two (the Ti2-E)
     # or none (the demo's) it is not (§26 D2). A 384-well plate turned 180 degrees is the
     # only estimate whose rectangles have a turn.

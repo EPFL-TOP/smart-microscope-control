@@ -34,6 +34,20 @@ pytestmark = pytest.mark.demo
 NAME = "plate-registration"
 PITCH_UM = 9000.0
 HALF_UM = 3200.0
+#: The demo's profile sets no [holder] back and right: references that cannot tell the two
+#: layouts apart say which one was assumed (m3 §35 D5, text 6), with the reason.
+_LAYOUT = (
+    "rows taken to run toward -Y from A1 on a plate that is not turned ({}): this "
+    "stand's profile sets no [holder] back and right, and a mirrored stand's rows run "
+    "toward +Y"
+)
+LAYOUT_ONE = _LAYOUT.format("one reference well")
+LAYOUT_LINE = _LAYOUT.format("the references lie on one line of the plate")
+#: ... and a refusal ends with the other reading (text 7).
+LAYOUT_CLAUSE = (
+    "; or this stand's rows run toward +Y, which its profile's [holder] back and right "
+    "would say"
+)
 
 
 def _placed(
@@ -110,6 +124,7 @@ def test_a_seed_fills_the_plate_slot_with_rotation_zero(
     )
     assert result.assumed == (
         "one reference well (D6): rotation 0° assumed from the declared orientation (not-turned), not measured",
+        LAYOUT_ONE,
     )
     assert _stored(tmp_path).status is StageStatus.done
     assert _stored(tmp_path).provides == "plate"
@@ -189,6 +204,7 @@ def test_walls_in_stage_directions_become_a_reference(
     assert (result.refs[1].x_um, result.refs[1].y_um) == pytest.approx(b2)
     assert result.a1_center_xy_um == pytest.approx(a1, abs=1e-6)
     assert result.assumed == (
+        LAYOUT_LINE,
         "B2: the Y centre is one wall plus the nominal half-size, 3200 µm",
     )
     assert _stored(tmp_path).params["walls"] == walls
@@ -238,6 +254,7 @@ def test_walls_alone_make_a_seed_that_says_what_it_assumed(
     assert result.a1_center_xy_um == pytest.approx((1000.0, 2000.0))
     assert result.assumed == (
         "one reference well (A1): rotation 0° assumed from the declared orientation (not-turned), not measured",
+        LAYOUT_ONE,
     )
 
 
@@ -253,6 +270,7 @@ def test_the_seed_s_line_comes_before_the_walls_lines(
     assert result.a1_center_xy_um == pytest.approx((1000.0, 2000.0))
     assert result.assumed == (
         "one reference well (A1): rotation 0° assumed from the declared orientation (not-turned), not measured",
+        LAYOUT_ONE,
         "A1: the X centre is one wall plus the nominal half-size, 3200 µm",
         "A1: the Y centre is one wall plus the nominal half-size, 3200 µm",
     )
@@ -290,6 +308,7 @@ def test_the_assumed_half_sizes_are_each_axis_s_on_an_anisotropic_plate(
     )
     assert (result.refs[1].x_um, result.refs[1].y_um) == pytest.approx(b3)
     assert result.assumed == (
+        LAYOUT_LINE,
         "B3: the X centre is one wall plus the nominal half-size, 5000 µm",
         "B3: the Y centre is one wall plus the nominal half-size, 2500 µm",
     )
@@ -404,7 +423,7 @@ def test_the_refusal_names_the_worst_reference_whichever_it_is(
         for name, (x, y) in truth.items()
     ]
     error = _refused(demo_microscope, tmp_path, refs=refs)
-    assert str(error) == f"plate-registration: {message}"
+    assert str(error) == f"plate-registration: {message}{LAYOUT_CLAUSE}"
 
 
 def test_the_first_reference_a_little_off_is_inside_the_limit(
@@ -435,7 +454,7 @@ def test_two_references_equally_far_from_the_fit_name_the_first_given(
     error = _refused(demo_microscope, tmp_path, refs=refs)
     assert str(error) == (
         f"plate-registration: {first} is 350 µm from where the others put it: "
-        f"centre it again"
+        f"centre it again{LAYOUT_CLAUSE}"
     )
 
 

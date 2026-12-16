@@ -1238,6 +1238,28 @@ def test_registration_refs_are_the_clicked_wells_at_the_holders_estimate() -> No
         assert (ref.x_um, ref.y_um) == well_geometry(plan, ref.well).center_um
 
 
+def test_the_recipe_estimate_on_a_mirrored_stand_lays_row_b_toward_plus_y() -> None:
+    # m3 §35 D8: a stand whose rows run toward +Y (the Zeiss) places the dry run's references
+    # with its own layout. Written out, not from holder_estimate: the 96-well grid centred at
+    # (400, -325), A1 5.5 columns toward -X and 3.5 rows toward -Y of it, rows toward +Y.
+    facts = _facts(holder_centre_um=(400.0, -325.0), wells=("A2", "B2"), mirrored=True)
+
+    refs = registration_refs(facts)
+
+    assert not isinstance(refs, str)
+    centres = {ref.well: (ref.x_um, ref.y_um) for ref in refs}
+    a1 = (400.0 - 5.5 * 9000.0, -325.0 - 3.5 * 9000.0)
+    assert centres["A2"] == pytest.approx((a1[0] + 9000.0, a1[1]))
+    assert centres["B2"] == pytest.approx((a1[0] + 9000.0, a1[1] + 9000.0))
+    # The same clicks on a stand that is not mirrored keep row B toward -Y.
+    plain = registration_refs(
+        _facts(holder_centre_um=(400.0, -325.0), wells=("A2", "B2"))
+    )
+    assert not isinstance(plain, str)
+    plain_centres = {ref.well: (ref.x_um, ref.y_um) for ref in plain}
+    assert plain_centres["B2"][1] - plain_centres["A2"][1] == pytest.approx(-9000.0)
+
+
 def test_the_registration_in_a_real_run_asks_for_no_refs() -> None:
     # The wells of the registration are smc's (m5 §28.2 D3, m3 §33): the wells clicked are
     # the wells scanned, so the pairs name the plate and how it lies and nothing else.

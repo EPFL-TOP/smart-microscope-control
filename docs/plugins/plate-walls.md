@@ -103,7 +103,7 @@ smc run plate-walls --show-params
 | `search_um` | half the well's radius | How far, on each axis, the wall may lie from where your position puts it. It may not exceed the radius. |
 | `max_residual_um` | 100 | The largest distance, in µm, between a well's measured centre and where the plate's fit puts it. Revisit it at the stand once a plate has been registered. |
 | `max_rotation_deg` | 10 | The largest tilt of the plate from its declared orientation that the fit accepts (above 0, up to 45). |
-| `orientation` | `not-turned` | Which way the plate lies in its holder: `not-turned` (A1 at the stage's -X +Y corner) or `turned-180` (A1 at the +X -Y corner). Name the wells of `refs` from the plate; see [plate-registration](plate-registration.md#which-way-the-plate-lies). |
+| `orientation` | `not-turned` | Which way the plate lies in its holder: `not-turned` (A1 at the stage's -X side, columns toward +X: at -X +Y, or at -X -Y on a stand whose `[holder] back` and `right` say its axes are mirrored) or `turned-180` (that plate turned 180°). Name the wells of `refs` from the plate; see [plate-registration](plate-registration.md#which-way-the-plate-lies). |
 | `settle_ms` | 0 | Wait this long after each move before the frame is taken. |
 | `save_frames` | true | Save the frame centred on each wall, see below. |
 | `wells_to_measure` | 3 | When smc chooses the wells: how many it measures, 2 to 6. Two fix the rotation, a third checks the fit. **Ignored when `refs` are given.** |
@@ -233,6 +233,15 @@ nobody looked, and nothing in the walls can tell the two apart. The `assumed` li
 says it, in the strip, for every registration that smc chose the wells for: check which
 corner A1 is at before you trust the names, or declare the other orientation and run
 again. A check (a marked well, or your answer on the page) is not built.
+
+**Which way the rows run is the stand's.** The holder's estimate and the fit both lay the
+plate as the profile's `[holder] back` and `right` say (on the Zeiss, rows toward +Y with
+A1 at the back left, [plate-registration](plate-registration.md#which-way-the-plate-lies)),
+and the result keeps it (`"mirrored": true` on a mirrored stand). On a stand that sets
+neither key the plate is fitted with rows toward -Y, and when the measured wells lie on
+one line of the plate (two wells always do) the result says so: `rows taken to run toward
+-Y from A1 on a plate that is not turned (the references lie on one line of the plate):
+...`.
 
 **How far the holder's estimate was off.** For a chosen well, `recorded_xy_um` is the
 estimated centre the stage started from, **not a measurement**: `center_xy_um −

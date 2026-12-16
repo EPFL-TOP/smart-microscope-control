@@ -103,6 +103,18 @@ ROUGH_UM = {
 }
 #: The wells' (column, row) indices, written out here and not read from useq.
 INDEX = {"A1": (0, 0), "H1": (0, 7), "H12": (11, 7), "A12": (11, 0), "D7": (6, 3)}
+#: What two wells say on the demo, whose profile sets no [holder] back and right: two
+#: points fit either layout, so the rows' direction is assumed (m3 §35 D5, text 6).
+LAYOUT_LINE = (
+    "rows taken to run toward -Y from A1 on a plate that is not turned (the references "
+    "lie on one line of the plate): this stand's profile sets no [holder] back and right, "
+    "and a mirrored stand's rows run toward +Y"
+)
+#: The clause a refused rotation ends with on such a stand (m3 §35 D5, text 7).
+LAYOUT_CLAUSE = (
+    "; or this stand's rows run toward +Y, which its profile's [holder] back and right "
+    "would say"
+)
 
 
 def _truth(
@@ -607,6 +619,7 @@ def test_two_wells_register_the_plate_of_the_sample(
         "the stage reports no soft limits, so the frames' moves were not checked "
         "against any travel",
         "two wells: the residual checks their distance only; a third well checks the fit",
+        LAYOUT_LINE,
     )
     assert result.walls is not None
     assert result.walls.objective == stand.require(ObjectiveTurret).current()
@@ -1328,9 +1341,10 @@ def test_a_frame_exactly_on_a_limit_is_inside_it_and_a_run_with_limits_says_noth
     result = _result(_run(fake_microscope, run_doc, refs))
 
     # The stage said where it can go, so there is no line about the travel that
-    # was not checked: only the two-wells line.
+    # was not checked: only the two-wells and the layout's lines.
     assert result.assumed == (
         "two wells: the residual checks their distance only; a third well checks the fit",
+        LAYOUT_LINE,
     )
     assert result.walls is not None
     assert result.walls.frames == camera.snaps
@@ -2748,6 +2762,7 @@ def test_a_plate_turned_the_other_way_is_refused_by_the_rotation_bound(
         "the fit turns the plate by 179.0°: it lies turned 180° from the declared "
         "orientation (not-turned), or two reference wells are swapped; if A1 is at "
         "the other corner, declare orientation=turned-180, else check the well names"
+        + LAYOUT_CLAUSE
     )
     assert _here(fake_microscope) == pytest.approx(camera.positions[-1], abs=0.1)
     assert _stored(run_doc).status is StageStatus.failed
@@ -2969,6 +2984,7 @@ def test_a_wider_rotation_bound_registers_a_plate_turned_30_degrees(
     assert refused.reason == (
         "the fit turns the plate by 30.0°, beyond ±10°: a reference well is "
         "misidentified (two references the same distance apart fit either way)"
+        + LAYOUT_CLAUSE
     )
 
     wide = tmp_path / "wide.json"
@@ -3053,6 +3069,7 @@ TODAY_ASSUMED = (
     "the stage reports no soft limits, so the frames' moves were not checked "
     "against any travel",
     "two wells: the residual checks their distance only; a third well checks the fit",
+    LAYOUT_LINE,
 )
 
 

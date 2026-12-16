@@ -505,11 +505,6 @@ class PlateWallsPlugin:
                     passed_text([(passed.well, passed.why) for passed in series.passed])
                 )
         assumed.extend(limit_lines)
-        # The fit's own layout line, when the stand does not say and the wells lie on
-        # one line of the plate (m3 §35 D7): the rest of the fit's lines are its own.
-        assumed.extend(
-            line for line in fitted.assumed if line.startswith(LAYOUT_ASSUMED_PREFIX)
-        )
         if choosing and len(fits) < params.wells_to_measure:
             # The candidates, not the bound of tries, ended the series when there are fewer
             # than the tries: the soft limits cut them when the plate had the wells, else
@@ -528,6 +523,11 @@ class PlateWallsPlugin:
             )
         if len(fits) == _MIN_WELLS:
             assumed.append(_TWO_WELLS_LINE)
+        # The fit's own layout line, when the stand does not say and the wells lie on
+        # one line of the plate (m3 §35 D7): the rest of the fit's lines are its own.
+        assumed.extend(
+            line for line in fitted.assumed if line.startswith(LAYOUT_ASSUMED_PREFIX)
+        )
         if save_errors:
             assumed.append(
                 f"{len(save_errors)} frames could not be saved: {save_errors[0]}"
