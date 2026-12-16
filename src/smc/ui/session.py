@@ -6346,6 +6346,8 @@ class StandSession:
                 section.scan_objective, labels
             ),
             measure_objective_shift=section.measure_objective_shift,
+            # The stand's layout, which places the holder's estimate (m3 §35 D9).
+            mirrored=self._profile.holder.stage_mirrored is True,
         )
 
     def _objective_document(

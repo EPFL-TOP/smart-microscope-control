@@ -37,6 +37,7 @@ from smc.plugins.plate_registration.algorithm import (
     wall_position,
 )
 from smc.plugins.slots import PlateResult, WallTouch, WellRef, holder_estimate
+from smc.plugins.slots.plate import plate_definition
 
 ANISOTROPIC = "test-anisotropic-15"
 PLATES = ("6-well", "12-well", "24-well", "48-well", "96-well", "384-well", "1536-well")
@@ -150,7 +151,7 @@ TI2E_HOLDER_CENTRE = (400.0, -325.0)
 def _in_the_holder(
     plate: str, orientation: Literal["not-turned", "turned-180"]
 ) -> useq.WellPlatePlan:
-    return holder_estimate(plate, TI2E_HOLDER_CENTRE, orientation)
+    return holder_estimate(plate, TI2E_HOLDER_CENTRE, orientation, mirrored=False)
 
 
 def _pinned_at_the_origin(plate: str) -> useq.WellPlatePlan:
@@ -1570,3 +1571,136 @@ def test_nearest_well_refuses_a_point_that_is_not_finite(bad: float) -> None:
         nearest_well(result, bad, 0.0)
     with pytest.raises(ValueError, match="the point must be finite"):
         nearest_well(result, 0.0, bad)
+
+
+# --- a stand whose rows run toward +Y (m3 §35, #1037) ------------------------------------
+
+#: The Zeiss-like truth of m3 §35.6: a mirrored 24-well, A1 at (-50 000, -30 000) µm, a
+#: tilt of 0.4°. Its positions come from useq's own model of the plate (FM-124).
+ZEISS_TRUTH = useq.WellPlatePlan(
+    plate=plate_definition("24-well", mirrored=True),
+    a1_center_xy=(-50000.0, -30000.0),
+    rotation=0.4,
+)
+LAYOUT_LINE_START = "rows taken to run toward -Y from A1 on a plate that is not turned"
+
+
+def _zeiss_refs(*wells: str, truth: useq.WellPlatePlan = ZEISS_TRUTH) -> list[WellRef]:
+    positions = {str(p.name): (p.x, p.y) for p in truth.all_well_positions}
+    return [
+        WellRef(well=w, x_um=positions[w][0], y_um=positions[w][1])  # type: ignore[arg-type]
+        for w in wells
+    ]
+
+
+def _truth_of(well: str) -> tuple[float, float]:
+    position = next(p for p in ZEISS_TRUTH.all_well_positions if p.name == well)
+    return (position.x, position.y)  # type: ignore[return-value]
+
+
+def _layout_lines(result: PlateResult) -> list[str]:
+    return [line for line in result.assumed if line.startswith(LAYOUT_LINE_START)]
+
+
+@pytest.mark.parametrize(
+    "wells",
+    [("C4", "C2"), ("C4", "B4"), ("C4", "B2"), ("C4", "C2", "B4")],
+    ids=["C4,C2", "C4,B4", "C4,B2", "C4,C2,B4"],
+)
+def test_the_zeiss_reference_sets_register_on_a_mirrored_stand(
+    wells: tuple[str, ...],
+) -> None:
+    # Session 3's four sets (#1036): with the stand's layout every one registers.
+    result = calibrate("24-well", _zeiss_refs(*wells), mirrored=True)
+    assert result.mirrored is True
+    assert result.orientation == "not-turned"
+    assert result.rotation_deg == pytest.approx(0.4, abs=1e-6)
+    assert result.residual_um is not None
+    assert result.residual_um < 1.0
+    for well in ("A4", "B4", "D4", "C2", "C6"):
+        assert math.dist(result.well_center_um(well), _truth_of(well)) < 1.0, well
+    # The stand said it: nothing assumed about the layout.
+    assert _layout_lines(result) == []
+
+
+def test_a_seed_on_a_mirrored_stand_puts_a1_at_minus_y_of_c4() -> None:
+    result = calibrate("24-well", _zeiss_refs("C4"), mirrored=True)
+    unmirrored = calibrate("24-well", _zeiss_refs("C4"), mirrored=False)
+    assert result.method == "seed"
+    assert result.mirrored is True
+    # The tilt over 68 mm puts a seed 478 µm off, on any stand (m3 §35.1).
+    assert math.dist(result.a1_center_xy_um, _truth_of("A1")) < 1000.0
+    assert math.dist(unmirrored.a1_center_xy_um, result.a1_center_xy_um) > 30000.0
+
+
+def test_a_stand_that_does_not_say_with_one_row_of_references_says_the_layout_was_assumed() -> (
+    None
+):
+    refs = _zeiss_refs("C4", "C2")
+    unsaid = calibrate("24-well", refs, mirrored=None)
+    assert unsaid.mirrored is False
+    assert _layout_lines(unsaid) == [
+        "rows taken to run toward -Y from A1 on a plate that is not turned (the "
+        "references lie on one line of the plate): this stand's profile sets no "
+        "[holder] back and right, and a mirrored stand's rows run toward +Y"
+    ]
+    assert _layout_lines(calibrate("24-well", refs, mirrored=False)) == []
+    assert _layout_lines(calibrate("24-well", refs, mirrored=True)) == []
+    # One reference: the seed says so, with its own reason.
+    seed = calibrate("24-well", _zeiss_refs("C4"), mirrored=None)
+    assert len(_layout_lines(seed)) == 1
+    assert "(one reference well)" in _layout_lines(seed)[0]
+
+
+def test_references_on_a_diagonal_cannot_tell_the_layout() -> None:
+    plain = _in_the_holder("24-well", "not-turned")
+    result = calibrate(
+        "24-well", _zeiss_refs("A1", "B2", "C3", truth=plain), mirrored=None
+    )
+    assert len(_layout_lines(result)) == 1
+    assert "lie on one line" in _layout_lines(result)[0]
+
+
+def test_references_off_one_line_tell_the_layout_and_add_no_line() -> None:
+    plain = _in_the_holder("24-well", "not-turned")
+    result = calibrate(
+        "24-well", _zeiss_refs("C4", "C2", "B4", truth=plain), mirrored=None
+    )
+    assert result.method == "references"
+    assert _layout_lines(result) == []
+
+
+def test_a_mirrored_plate_on_a_stand_that_does_not_say_is_not_advised_turned_180_alone() -> (
+    None
+):
+    # C4 and B4 of a mirrored plate fit at 180° as a plate that is not mirrored.
+    refs = _zeiss_refs("C4", "B4")
+    clause = (
+        "; or this stand's rows run toward +Y, which its profile's [holder] back and "
+        "right would say"
+    )
+    with pytest.raises(ValueError, match="declare orientation=turned-180") as unsaid:
+        calibrate("24-well", refs, mirrored=None)
+    assert str(unsaid.value).endswith(clause)
+    with pytest.raises(ValueError, match="declare orientation=turned-180") as said:
+        calibrate("24-well", refs, mirrored=False)
+    assert clause not in str(said.value)
+    # The other refusal, a rotation far from both orientations (C4, B2 at 53.5°).
+    with pytest.raises(ValueError, match="misidentified") as far:
+        calibrate("24-well", _zeiss_refs("C4", "B2"), mirrored=None)
+    assert str(far.value).endswith(clause)
+
+
+def test_a_mirrored_stand_registers_one_column_without_the_turned_advice() -> None:
+    result = calibrate("24-well", _zeiss_refs("C4", "B4"), mirrored=True)
+    assert result.method == "references"
+    assert result.orientation == "not-turned"
+    assert result.mirrored is True
+
+
+def test_nominal_offsets_of_a_mirrored_plate_put_row_b_toward_plus_y() -> None:
+    plain = nominal_offsets("24-well")
+    mirrored = nominal_offsets("24-well", mirrored=True)
+    assert plain["B1"] == pytest.approx((0.0, -19000.0))
+    assert mirrored["B1"] == pytest.approx((0.0, 19000.0))
+    assert mirrored["A2"] == plain["A2"]

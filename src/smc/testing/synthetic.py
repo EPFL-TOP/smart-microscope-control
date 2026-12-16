@@ -285,7 +285,10 @@ class PlateSample:
     The plate is placed by the stage position of well A1's centre and a
     rotation, counter-clockwise with Y up, about A1: ``world = A1 + R(theta) *
     (col * pitch_x, -row * pitch_y)``. Rows run towards -Y and columns towards
-    +X, as in ``useq``. ``well_level`` and ``plastic_level`` are counts at
+    +X, as in ``useq``; a ``useq.WellPlate`` with a negative Y pitch
+    (``plate_definition(plate, mirrored=True)``) lays its rows towards +Y, as a
+    stand whose axes are mirrored does (m3 §35 D10), and the nearest-well search
+    follows the sign. ``well_level`` and ``plastic_level`` are counts at
     ``REFERENCE_EXPOSURE_MS``. A circular well takes its diameter from the
     plate's ``well_size[0]``; a square one uses both sizes.
 
@@ -346,7 +349,9 @@ class PlateSample:
         )
         well_plate = plan.plate
         size_mm, spacing_mm = well_plate.well_size, well_plate.well_spacing
-        if size_mm[0] > spacing_mm[0] or size_mm[1] > spacing_mm[1]:
+        # `abs`: a mirrored plate's Y pitch is negative (m3 §35 D10), and its wells
+        # are as far apart as the plate's that is not mirrored.
+        if size_mm[0] > abs(spacing_mm[0]) or size_mm[1] > abs(spacing_mm[1]):
             raise ValueError(
                 f"the plate's well_size {size_mm} mm exceeds its well_spacing "
                 f"{spacing_mm} mm: a well must lie inside its own pitch cell"

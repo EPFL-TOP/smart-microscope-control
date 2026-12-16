@@ -1408,7 +1408,7 @@ def test_the_drive_goes_to_the_first_well_clicked(
     outcome = _click(page, GOTO_RECIPE)
 
     assert outcome.startswith("Run the recipe: done in "), outcome
-    plan = holder_estimate("96-well", (0.0, 0.0), page.orientation)
+    plan = holder_estimate("96-well", (0.0, 0.0), page.orientation, mirrored=False)
     x_um, y_um = well_geometry(plan, "D5").center_um
     at = page.session._stand().require(XYStage).position_um()
     assert (at.x_um, at.y_um) == pytest.approx((x_um, y_um), abs=1.0)
@@ -2115,7 +2115,7 @@ def waiting_page(make_page: Callable[..., PlatePage]) -> Iterator[PlatePage]:
 
 
 def _at_centre(page: PlatePage, well: str) -> None:
-    plan = holder_estimate("96-well", (0.0, 0.0), page.orientation)
+    plan = holder_estimate("96-well", (0.0, 0.0), page.orientation, mirrored=False)
     x_um, y_um = well_geometry(plan, well).center_um
     at = page.session._stand().require(XYStage).position_um()
     assert (at.x_um, at.y_um) == pytest.approx((x_um, y_um), abs=1.0)

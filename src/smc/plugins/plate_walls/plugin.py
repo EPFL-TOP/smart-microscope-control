@@ -132,7 +132,11 @@ from smc.plugins.slots import (
     holder_estimate,
     normalise_well,
 )
-from smc.plugins.slots.plate import PlateOrientation, WellPassedOver
+from smc.plugins.slots.plate import (
+    LAYOUT_ASSUMED_PREFIX,
+    PlateOrientation,
+    WellPassedOver,
+)
 from smc.run.files import new_token
 
 if TYPE_CHECKING:
@@ -223,8 +227,10 @@ class PlateWallsParams(PluginParams):
     orientation: PlateOrientation = Field(
         "not-turned",
         description=(
-            "Which way the plate lies in its holder: not-turned (A1 at the "
-            "stage's -X +Y corner) or turned-180 (A1 at the +X -Y corner)."
+            "Which way the plate lies in its holder: not-turned (A1 at the stage's "
+            "-X side, columns toward +X: at -X +Y, or at -X -Y on a stand whose "
+            "[holder] back and right say its axes are mirrored) or turned-180 (that "
+            "plate turned 180°)."
         ),
     )
     settle_ms: float = Field(
@@ -352,7 +358,13 @@ class PlateWallsPlugin:
         # `refs` given: the wells the operator centred (m3 §17). `refs` empty: smc chooses
         # the wells from the holder's estimate (m3 §33), which needs the holder.
         choosing = not params.refs
-        estimate = _holder_estimate(microscope, params) if choosing else None
+        # The stand's layout, read once (m3 §35 D7): None when it does not say.
+        mirrored = microscope.profile.holder.stage_mirrored
+        estimate = (
+            _holder_estimate(microscope, params, mirrored=mirrored is True)
+            if choosing
+            else None
+        )
         refs = (
             () if choosing else _checked_refs(params, float(plate.well_size[0]) * 500.0)
         )
@@ -468,7 +480,9 @@ class PlateWallsPlugin:
                 WellRef(well=f.well, x_um=f.center_xy_um[0], y_um=f.center_xy_um[1])
                 for f in fits
             )
-            fitted, residual_um = _fit_plate(params, measured, chosen=choosing)
+            fitted, residual_um = _fit_plate(
+                params, measured, chosen=choosing, mirrored=mirrored
+            )
             ctx.raise_if_stopped()
             where.text = f"{fits[-1].well}'s fitted centre"
             move(_NAME, xy, *fits[-1].center_xy_um, where.text)
@@ -491,6 +505,11 @@ class PlateWallsPlugin:
                     passed_text([(passed.well, passed.why) for passed in series.passed])
                 )
         assumed.extend(limit_lines)
+        # The fit's own layout line, when the stand does not say and the wells lie on
+        # one line of the plate (m3 §35 D7): the rest of the fit's lines are its own.
+        assumed.extend(
+            line for line in fitted.assumed if line.startswith(LAYOUT_ASSUMED_PREFIX)
+        )
         if choosing and len(fits) < params.wells_to_measure:
             # The candidates, not the bound of tries, ended the series when there are fewer
             # than the tries: the soft limits cut them when the plate had the wells, else
@@ -518,6 +537,8 @@ class PlateWallsPlugin:
             a1_center_xy_um=fitted.a1_center_xy_um,
             rotation_deg=fitted.rotation_deg,
             orientation=fitted.orientation,
+            # Named one by one: a field left out here is dropped without a word.
+            mirrored=fitted.mirrored,
             method="wall-images",
             residual_um=residual_um,
             scale_error=fitted.scale_error,
@@ -607,9 +628,12 @@ class _Look:
 
 
 def _holder_estimate(
-    microscope: Microscope, params: PlateWallsParams
+    microscope: Microscope, params: PlateWallsParams, *, mirrored: bool
 ) -> useq.WellPlatePlan:
     """The plate as the stand's holder puts it, the starting points of the wells smc chooses (m3 §33.6 step 3).
+
+    ``mirrored`` is the stand's layout, so that the wells smc walks to are where the
+    holder puts them on a stand whose rows run toward +Y (m3 §35 D8).
 
     Raises:
         PluginRunError: The profile has no ``[holder] plate_centre_xy_um``, or ``useq``
@@ -621,7 +645,9 @@ def _holder_estimate(
         raise PluginRunError(_NAME, _NO_HOLDER)
     problem = ""
     try:
-        return holder_estimate(params.plate, centre, params.orientation)
+        return holder_estimate(
+            params.plate, centre, params.orientation, mirrored=mirrored
+        )
     except ValueError as exc:
         problem = str(exc) or "the plate could not be placed from the holder"
     raise PluginRunError(_NAME, problem)
@@ -837,7 +863,11 @@ def _checked_refs(params: PlateWallsParams, radius_um: float) -> tuple[WellRef, 
 
 
 def _fit_plate(
-    params: PlateWallsParams, measured: tuple[WellRef, ...], *, chosen: bool
+    params: PlateWallsParams,
+    measured: tuple[WellRef, ...],
+    *,
+    chosen: bool,
+    mirrored: bool | None,
 ) -> tuple[PlateResult, float]:
     """The plate from the fitted centres, and its worst well's distance from where the others put it.
 
@@ -848,6 +878,8 @@ def _fit_plate(
     is a wrong well or a wrong plate. ``chosen`` is whether smc chose the wells:
     nobody recorded them then, and the choice is deterministic, so a run again walks
     the same wells: the refusal names ``refs`` and not "record it again" (m3 §33 D12).
+    ``mirrored`` is the stand's layout (``None``: it does not say), which ``calibrate``
+    fits with and labels as assumed when the wells cannot tell (m3 §35 D5, D7).
     """
     problem = ""
     try:
@@ -856,6 +888,7 @@ def _fit_plate(
             measured,
             max_rotation_deg=params.max_rotation_deg,
             orientation=params.orientation,
+            mirrored=mirrored,
         )
     except ValueError as exc:
         problem = str(exc) or "the plate fit was refused"

@@ -688,7 +688,9 @@ def _well_to_search(
     problem = ""
     found: _WellToSearch | None = None
     try:
-        plan = holder_estimate(plate, (0.0, 0.0), "not-turned")
+        # A well's size and name only, never its place: the layout cannot change
+        # either, so the stand's is not read (m3 §35 D8).
+        plan = holder_estimate(plate, (0.0, 0.0), "not-turned", mirrored=False)
     except ValueError as exc:
         problem = (
             f"{_cut(str(exc), _USEQ_TEXT_CHARS)}; give a useq plate name "

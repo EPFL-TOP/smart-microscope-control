@@ -123,6 +123,10 @@ class RecipeFacts:
     scan_calibration_document: Path | None = None
     #: The profile's ``[recipe] measure_objective_shift``: ``False`` skips the ``shift`` step.
     measure_objective_shift: bool = True
+    #: The stand's layout, ``[holder] stage_mirrored`` (a stand that does not say read as
+    #: ``False``): its plate's rows run toward +Y, which places the holder's estimate
+    #: (m3 §35 D9).
+    mirrored: bool = False
 
     def unusable(self, slot: str) -> str | None:
         """Why ``slot`` of the document cannot be read on this stand now, with the fix; ``None``: usable."""

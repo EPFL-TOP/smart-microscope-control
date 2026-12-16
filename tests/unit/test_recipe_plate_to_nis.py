@@ -1228,7 +1228,7 @@ def test_registration_refs_are_the_clicked_wells_at_the_holders_estimate() -> No
     # What a dry run's plate-registration gets (m3 §33.7): a real run's registration
     # chooses its own wells.
     facts = _facts(holder_centre_um=(400.0, -325.0), orientation="turned-180")
-    plan = holder_estimate("96-well", (400.0, -325.0), "turned-180")
+    plan = holder_estimate("96-well", (400.0, -325.0), "turned-180", mirrored=False)
 
     refs = registration_refs(facts)
 
@@ -1265,7 +1265,7 @@ def test_the_registration_in_a_dry_run_keeps_the_clicked_wells_as_refs() -> None
     facts = _facts(
         dry_run=True, holder_centre_um=(400.0, -325.0), orientation="turned-180"
     )
-    plan = holder_estimate("96-well", (400.0, -325.0), "turned-180")
+    plan = holder_estimate("96-well", (400.0, -325.0), "turned-180", mirrored=False)
     expected = [
         {"well": well, "x_um": x, "y_um": y}
         for well, (x, y) in (
@@ -1302,7 +1302,7 @@ def test_the_registration_refuses_without_a_holder_or_a_plate_in_both_runs() -> 
 
 
 def test_one_clicked_well_gets_the_farthest_reachable_corner() -> None:
-    plan = holder_estimate("96-well", (0.0, 0.0), "not-turned")
+    plan = holder_estimate("96-well", (0.0, 0.0), "not-turned", mirrored=False)
     facts = _facts(wells=("b2",), reachable_corners=("B2", "A12", "H1", "A1"))
 
     refs = registration_refs(facts)

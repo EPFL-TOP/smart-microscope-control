@@ -201,6 +201,9 @@ class PlateFit:
                 notes=tuple(notes),
             ),
             objective=objective,
+            # The lattice is fitted with useq's layout, rows toward -Y; the plugin
+            # renames the rows when its stand says they run toward +Y (m3 §35 D6).
+            mirrored=False,
             assumed=tuple(assumed),
         )
 

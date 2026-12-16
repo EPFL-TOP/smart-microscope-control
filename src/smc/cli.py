@@ -902,7 +902,10 @@ def doctor(
                     # Inside the branch: only this stand loads the module (m1 §8).
                     from smc.testing.sample_stand import sample_lines
 
-                    for line in sample_lines(loaded.sample):
+                    for line in sample_lines(
+                        loaded.sample,
+                        mirrored=loaded.holder.stage_mirrored is True,
+                    ):
                         _say(line)
                 if loaded.fake_mtb is not None:
                     # Inside the branch, as the sample's: only this stand loads it.

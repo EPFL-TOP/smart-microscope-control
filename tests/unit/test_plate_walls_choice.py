@@ -68,11 +68,11 @@ GREINER_NAMES = ["B2", "B3", "B4", "B5", "C2", "C3", "C4", "C5"]
 
 
 def _greiner(orientation: Any = "not-turned") -> useq.WellPlatePlan:
-    return holder_estimate("greiner-24-well", HOLDER, orientation)
+    return holder_estimate("greiner-24-well", HOLDER, orientation, mirrored=False)
 
 
 def _well96(centre: tuple[float, float] = HOLDER) -> useq.WellPlatePlan:
-    return holder_estimate("96-well", centre, "not-turned")
+    return holder_estimate("96-well", centre, "not-turned", mirrored=False)
 
 
 def _order(
@@ -146,8 +146,8 @@ def test_the_12_well_keeps_two_and_the_6_well_none_at_the_ti2e() -> None:
     # inside ±29 000; its columns 400 + (c - 1.5) * 26 000 = -38 600, -12 600, 13 400, 39 400:
     # the two middle ones keep it inside ±49 000. 6-well: pitch 39 120, radius 17 400, reach
     # 26 100: its rows lie at 19 235 and -19 885, so no walk stays inside ±29 000.
-    twelve = holder_estimate("12-well", HOLDER, "not-turned")
-    six = holder_estimate("6-well", HOLDER, "not-turned")
+    twelve = holder_estimate("12-well", HOLDER, "not-turned", mirrored=False)
+    six = holder_estimate("6-well", HOLDER, "not-turned", mirrored=False)
 
     assert list(candidate_wells(twelve, TI2E_LIMITS, 11000.0 + 5500.0)) == ["B2", "B3"]
     assert candidate_wells(six, TI2E_LIMITS, 17400.0 + 8700.0) == {}
