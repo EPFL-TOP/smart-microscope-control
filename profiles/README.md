@@ -134,7 +134,7 @@ reference = ""                 # "" = no offsets: the objective every offset is 
 # [[replay.surveys]]           # a probe's grid of frames (its index.json), replayed beside the runs or alone (`runs = []`); its camera is typed, not measured (m1 §8)
 # index = "../local/surveys/zeiss-observer7/session2/well1/index.json"   # relative ones follow this file; checked when the stand opens
 # well = "B4"                  # the well the grid lies over
-# pixel_size_um = 2.066        # in (0, 100]: um per pixel, and the [camera] entry of its objective to 0.1 %
+# pixel_size_um = 2.127        # in (0, 100]: um per pixel, and the [camera] entry of its objective to 0.1 %
 # camera_rotation_deg = -177.6 # in [-180, 180], camera-calibration's convention (m3 §3.1); omitted: 0.0
 # mirrored = true              # a TOML boolean; omitted: false
 # measured = "..."             # one line: where the three camera numbers come from
@@ -395,7 +395,7 @@ directions_measured = "2026-11-17, session 5 (#198, #540), at the stand: the joy
 | `demo-sample` | The demo devices, with a camera that images a synthetic 96-well plate | the one shipped with the adapters | for trying the plate tools without a microscope; the pixels are drawn, see [`[sample]`](#sample-the-synthetic-plate-of-demo-sample) |
 | `demo-zeiss` | The Zeiss's Python devices (MTB, Definite Focus 2, Colibri) over a fake MTB, with the demo camera imaging a synthetic 24-well plate | `demo-zeiss.cfg`, the ten `#py` devices of `zeiss-observer7.cfg` | for trying a tool on a Zeiss-shaped stand, a one-shot autofocus and a one-LED light source, with no Zeiss software; the optics are not the Zeiss's and its pixel sizes are assumed, see [`[fake_mtb]`](#fake_mtb-the-fake-mtb-under-the-zeiss-devices) |
 | `replay-2026-12-01` | The demo devices, with a camera that serves session 7's plate 1 as it was recorded | the one shipped with the adapters | for walking the page with no microscope; the frames are recorded, not imaged, and only a checkout that holds `local/scans/2026-12-01/` opens it, see [`[replay]`](#replay-a-recorded-runs-frames-on-the-demo-stand) |
-| `replay-zeiss-2026-12-10` | The demo devices, with a camera that serves the 64 brightfield frames of Zeiss session 2's grid of well B4 (Fluar 5x/0.25 M27) | the one shipped with the adapters | for walking the page and a scan of B4 with no microscope; the recording is a survey, not a run, and private (`local/surveys/zeiss-observer7/session2/well1/`, 176 MB, not in git), and the camera (2.066 µm per pixel, -177.6 deg, mirrored) is **typed, an estimate**, see [`[replay]`](#replay-a-recorded-runs-frames-on-the-demo-stand) |
+| `replay-zeiss-2026-12-10` | The demo devices, with a camera that serves the 64 brightfield frames of Zeiss session 2's grid of well B4 (Fluar 5x/0.25 M27) | the one shipped with the adapters | for walking the page and a scan of B4 with no microscope; the recording is a survey, not a run, and private (`local/surveys/zeiss-observer7/session2/well1/`, 176 MB, not in git), and the camera (2.127 µm per pixel, -177.6 deg, mirrored) is **typed** from the stand's calibration and a refit on the grid's own overlaps (#1040), see [`[replay]`](#replay-a-recorded-runs-frames-on-the-demo-stand) |
 | `nikon-ti2` | Nikon Ti2-E, Prime 95B on PVCAM | `nikon-ti2.cfg` | measured in session 0 (#126), with the owner's limits |
 | `nikon-tie` | Nikon Ti-E | `nikon-tie.cfg` | **assumed**: written from the adapter's fixed device list, never loaded on the stand |
 
@@ -505,7 +505,10 @@ like two runs. A field on a recorded position gets the file's pixels as they are
 between frames is a composite, with the seams of frames that were not blended (brightness
 steps and a misfit of up to about 25 pixels on the Zeiss's grid), and a field in a part
 that was not recorded is refused, naming the well and the objective. The camera numbers of
-`replay-zeiss-2026-12-10` are estimates: #863's calibration at the stand will replace them.
+`replay-zeiss-2026-12-10` are typed, from two measures that agree to 0.01 %: Zeiss session 3's
+`camera-calibration` at the stand (#1036) and a refit on the overlaps of the grid's own 64 frames
+(#1040). Its first typing, session 2's 2.066 from one pair of fields on one larva, was 3 % low:
+a camera typed from a hand measure is checked against the overlaps of neighbouring fields.
 
 ## `[suggest]`: what the stand suggests for a run
 

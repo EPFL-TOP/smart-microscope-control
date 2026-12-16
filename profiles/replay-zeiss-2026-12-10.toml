@@ -12,14 +12,15 @@
 # laptop's, the lab share): private, 176 MB, never in git. Elsewhere the profile loads and is
 # listed, and the stand's open is refused naming the index as typed here.
 #
-# The camera is TYPED below, not measured from the frames (all three numbers are estimates, see the
-# `measured` line); smc doctor says so. #863's calibration at the stand will replace the Zeiss
-# profile's 2.066, and this file's three numbers with it.
+# The camera is TYPED below, never read from the frames by the replay; smc doctor says so. Its
+# numbers were measured elsewhere, twice (see the `measured` line): by the Zeiss's own
+# camera-calibration at the stand, and refitted on the overlaps of these 64 frames (#1040). The
+# first typing, session 2's 2.066 from one pair of fields, was 3 % low.
 
 [microscope]
 name = "replay-zeiss-2026-12-10"
 vendor = "Micro-Manager"
-description = "The demo stand whose camera serves Zeiss session 2's 8 x 8 brightfield grid of well B4 (Fluar 5x/0.25 M27, 2.066 um per pixel) as it was recorded (smc.testing.replay_stand): for walking the page and a scan of B4 with no microscope."
+description = "The demo stand whose camera serves Zeiss session 2's 8 x 8 brightfield grid of well B4 (Fluar 5x/0.25 M27, 2.127 um per pixel) as it was recorded (smc.testing.replay_stand): for walking the page and a scan of B4 with no microscope."
 
 [micromanager]
 config = ""                    # "" = the demo configuration shipped with the device adapters
@@ -43,15 +44,16 @@ turret_requires_confirm = true
 # The demo's DAutoFocus measures nothing, so every key is left unknown.
 
 [camera]
-# ESTIMATED, as zeiss-observer7.toml's: session 2's pixel size from one pair of fields (#966, step 4a).
+# MEASURED, as zeiss-observer7.toml's (2.127, session 3's camera-calibration at the stand, #1036).
+# Session 2's 2.066, typed here until #1040, came from one pair of fields on one larva and was 3 % low.
 # A replay refuses an entry that is not the survey's own pixel_size_um to 0.1 %.
-pixel_size_um = { "Fluar 5x/0.25 M27" = 2.066 }
+pixel_size_um = { "Fluar 5x/0.25 M27" = 2.127 }
 
 [holder]
 # Where the plate page draws its map: B4 on the centre the wall of the 64 frames gives. Not the Zeiss's
 # holder: nothing of it is measured, and `back`, `right` and `directions_measured` are left unset.
-plate_centre_xy_um = [-16830.0, -6414.0]
-measured = "by construction (the replay of #865): the page's estimated B4 (plate not turned, greiner-662892-24-well) lies on the centre the wall of the 64 frames gives, (-7080, 3336) um, radius 7470 um; the Zeiss's own holder is not measured"
+plate_centre_xy_um = [-16753.0, -6468.0]
+measured = "by construction (the replay of #865, refitted in #1040): the page's estimated B4 (plate not turned, greiner-662892-24-well) lies on the centre the wall of the 64 frames gives through the camera below, (-7003, 3282) um, radius 7826 um; the Zeiss's own holder is not measured"
 
 [quirks]
 # Behaviours the facade must encode for this stand. None for the simulator.
@@ -69,7 +71,7 @@ runs = []
 # local/surveys/ opens it.
 index = "../local/surveys/zeiss-observer7/session2/well1/index.json"
 well = "B4"
-pixel_size_um = 2.066
+pixel_size_um = 2.127
 camera_rotation_deg = -177.6
 mirrored = true
-measured = "the size is session 2's estimate from one pair of fields along X (#966, step 4a); the angle and the mirror are read from the grid's own neighbours along both axes (2026-12-11, #865); all three are estimates, not a calibration"
+measured = "typed, not read from the frames: the size and the angle are the stand's own camera-calibration at the 5x (Zeiss session 3, 2026-12-15, #1036: 2.1271 um per pixel, -177.48 deg, mirrored) and, refitted on the overlaps of these 64 frames, 2.1271 and -177.57 deg (2026-12-16, #1040: 528 patches, rms 2.3 um); the mirror is read from the grid's own neighbours along both axes (#865); session 2's first size, 2.066 from one pair of fields on one larva, was 3 % low"
