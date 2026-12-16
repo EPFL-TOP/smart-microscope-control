@@ -1393,9 +1393,11 @@ def test_close_says_when_a_run_does_not_end(
 def test_close_keeps_the_outcome_of_a_run_that_ends_after_its_wait(
     fake_microscope: Microscope, run_doc: Path
 ) -> None:
-    # The other ordering of #390, forced: the worker ends in the instant between the
-    # end of close()'s wait and the line it would write, so its own outcome is what
-    # the page tells, never "did not end".
+    # The other ordering of #390, forced: the worker has ended (its outcome written, the
+    # run cleared) by the time close() reaches its guard, although the wait said it
+    # had not, so the worker's own outcome is what the page tells, never "did not
+    # end". What is not forced is the check and the write being one step under the
+    # lock: that would take a hook inside close()'s lock section.
     page = _page(fake_microscope, run_doc)
     page.run("slow", [])
     assert Slow.started.wait(5)
