@@ -177,7 +177,8 @@ def test_an_override_that_is_not_finite_gets_no_seed(
 
 
 def test_agreed_z_is_the_median_of_reads_within_the_tolerance() -> None:
-    assert agreed_z_um([4088.40, 4088.50, 4088.45], 0.5) == pytest.approx(4088.45)
+    # Asymmetric: the median 4088.44 is neither the mean (4088.4467) nor the last read.
+    assert agreed_z_um([4088.40, 4088.50, 4088.44], 0.5) == 4088.44
 
 
 def test_reads_further_apart_than_the_tolerance_agree_on_nothing() -> None:

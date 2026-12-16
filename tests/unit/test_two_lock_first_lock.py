@@ -95,9 +95,13 @@ def _plane(stand: Stand, shift_um: float) -> None:
 
 
 def _after_the_first_lock(
-    monkeypatch: pytest.MonkeyPatch, stand: Stand, arm: Callable[[], None]
+    monkeypatch: pytest.MonkeyPatch,
+    stand: Stand,
+    arm: Callable[[], None],
+    *,
+    after: int = 1,
 ) -> None:
-    """Run ``arm`` once the first ``_engage`` of the next ``engage()`` has returned."""
+    """Run ``arm`` once the ``after``-th ``_engage`` of the next ``engage()`` has returned."""
     autofocus = _state(stand)
     original = autofocus._engage
     calls = [0]
@@ -105,7 +109,7 @@ def _after_the_first_lock(
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         ended = original(*args, **kwargs)
         calls[0] += 1
-        if calls[0] == 1:
+        if calls[0] == after:
             arm()
         return ended
 
@@ -426,12 +430,96 @@ def test_a_switch_off_between_the_locks_that_faults_is_raised_with_the_probe_pen
 
         monkeypatch.setattr(core, "enableContinuousFocus", faulting)
         _after_the_first_lock(monkeypatch, stand, lambda: armed.__setitem__(0, True))
-        with pytest.raises(HardwareError, match="PFS: no answer"):
+        with pytest.raises(HardwareError) as faulted:
             stand.af.engage()
 
+        # It is still on and locked: the error says it may move Z (FM-127, FM-155; D33).
+        assert str(faulted.value) == (
+            "autofocus PFS: it could not be switched off for the second lock (autofocus: "
+            "enableContinuousFocus(False) failed (PFS: no answer); check the device: power, "
+            "cable, another program holding it); it may still be on and move Z: stop() and "
+            "check the stand, then resume()"
+        )
+        assert stand.af.is_engaged() is True
         assert _state(stand)._seeds == {"10x": PROBE}
         assert RETURN not in core.log
         assert _write(8065.0) not in core.log
+
+
+def test_a_first_lock_that_does_not_come_takes_no_second_lock() -> None:
+    with _two_locks(shift_um=-66.0) as stand:
+        stand.core.autofocus_lockable = False
+        assert stand.af.engage(timeout_s=LOCK_S) is False
+
+        assert stand.af.is_engaged() is False
+        assert _state(stand)._seeds == {"10x": PROBE}
+        assert stand.core.log == [_write(PROBE), ON, OFF]
+
+
+def test_an_objective_turned_under_the_first_lock_takes_no_second_lock_and_moves_no_z(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A turn at the stand once the first lock returned: Z must not go toward the sample
+    # with the 40x in place, nor the 10x's seed be written over its offset.
+    with _two_locks(shift_um=-66.0) as stand:
+        core = stand.core
+        _after_the_first_lock(monkeypatch, stand, lambda: core.setState("Nosepiece", 2))
+        with caplog.at_level(logging.WARNING, logger=LOGGER):
+            assert stand.af.engage() is False
+
+        assert RETURN not in core.log
+        assert _write(8065.0) not in core.log
+        assert stand.af.is_engaged() is False
+        assert _state(stand)._seeds == {"10x": PROBE}
+        assert _lines(caplog, logging.WARNING) == [
+            "autofocus PFS: the second lock is not taken: the objective in place is now "
+            "'40x', not '10x'; switched off, and Z was not moved: engage again"
+        ]
+
+
+def test_a_lock_lost_under_the_first_lock_returns_false_and_switches_it_off(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Reads that spread because PFS lost the lock must not be told "the first lock holds".
+    with _two_locks(shift_um=-66.0) as stand:
+        core = stand.core
+        _after_the_first_lock(
+            monkeypatch, stand, lambda: setattr(core, "autofocus_lockable", False)
+        )
+        with caplog.at_level(logging.WARNING, logger=LOGGER):
+            assert stand.af.engage() is False
+
+        assert core.log == [_write(PROBE), ON, OFF]
+        assert stand.af.is_engaged() is False
+        assert _state(stand)._seeds == {"10x": PROBE}
+        assert _lines(caplog, logging.WARNING) == [
+            "autofocus PFS: the second lock is not taken: it no longer reads locked; "
+            "switched off, and Z was not moved: engage again"
+        ]
+
+
+def test_a_second_write_the_device_ignores_is_refused_not_engaged_at_the_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The offset still reads the probe, which the first lock saw: engaged under D1's band, PFS
+    # would drop Z 146 µm from the eye. Pending again, it is no longer seen, and is refused.
+    with _two_locks(shift_um=-66.0) as stand:
+        core = stand.core
+        set_position = core.setPosition
+        armed = [False]
+
+        def ignoring(label: str, value: float) -> None:
+            if not (armed[0] and label == "PFSOffset"):
+                set_position(label, value)
+
+        monkeypatch.setattr(core, "setPosition", ignoring)
+        _after_the_first_lock(monkeypatch, stand, lambda: armed.__setitem__(0, True))
+        with pytest.raises(SafetyRefusedError, match="has not been seen locked"):
+            stand.af.engage()
+
+        assert core.log.count(ON) == 1
+        assert stand.z.position_um() == pytest.approx(EYE_Z_UM)
+        assert stand.af.is_engaged() is False
 
 
 def test_a_second_lock_that_does_not_come_returns_false_with_the_second_seed_pending(
@@ -439,9 +527,15 @@ def test_a_second_lock_that_does_not_come_returns_false_with_the_second_seed_pen
 ) -> None:
     with _two_locks(shift_um=-66.0) as stand:
         core = stand.core
-        _after_the_first_lock(
-            monkeypatch, stand, lambda: setattr(core, "autofocus_lockable", False)
-        )
+        set_position = core.setPosition
+
+        def unlockable_from_the_second_seed(label: str, value: float) -> None:
+            # No lock from the second seed on: the first one held, the second never comes.
+            set_position(label, value)
+            if label == "PFSOffset" and value == 8065.0:
+                core.autofocus_lockable = False
+
+        monkeypatch.setattr(core, "setPosition", unlockable_from_the_second_seed)
         assert stand.af.engage(timeout_s=LOCK_S) is False
 
         assert stand.af.is_engaged() is False
@@ -583,3 +677,116 @@ def test_an_increasing_stand_takes_two_locks_over_the_eye_and_says_over(
             "away from the sample, and at most 5 µm toward it",
             "autofocus PFS: the second lock reads Z 4244.64 µm, 10.04 µm over Z 4234.60 µm",
         ]
+
+
+def test_an_increasing_stands_second_band_is_anchored_at_the_eye_when_the_return_reads_low(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The mirror of the decreasing case: the return reads 8 µm low (toward the sample here), a
+    # band on that read would let a plane at eye - 7 through; anchored at Z by eye, it trips.
+    law = {
+        **LAW,
+        "intercept_um": 5000.0,
+        "um_per_unit": -0.1575,
+        "probe_below_um": 80.0,
+    }
+    profile = _seeded_profile(
+        laws={"10x": law},
+        z_away_from_sample="increasing",
+        z_soft_limits_um=(10.0, 4500.0),
+    )
+    with _stand(profile, offset=0.0, z_um=EYE_Z_UM) as stand:
+        core = stand.core
+        core.autofocus_target_um = lambda: (
+            5066.0 - 0.1575 * core.getPosition("PFSOffset")
+        )
+
+        def arm() -> None:
+            core.make_landings_off("ZDrive", -8.0, reads=2)
+            core.autofocus_target_um = lambda: EYE_Z_UM - 7.0
+
+        _after_the_first_lock(monkeypatch, stand, arm)
+        with pytest.raises(AutofocusExcursionError) as tripped:
+            stand.af.engage()
+
+        assert tripped.value.z_start_um == EYE_Z_UM
+        assert tripped.value.z_um == pytest.approx(EYE_Z_UM - 7.0)
+
+
+# --- D30: the three reads under the first lock ----------------------------------------------
+
+
+def test_reads_that_agree_but_differ_give_their_median_as_the_place(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 4088.1575, 4088.5575 and 4088.6075: 0.45 µm apart, inside 0.5; the median 4088.5575, not
+    # the first read nor the mean, gives the constant 2954.40 and the second seed 8064.
+    with _two_locks(shift_um=-66.0) as stand:
+        _reads_under_the_lock(
+            monkeypatch,
+            stand,
+            [lambda z: z - 0.3, lambda z: z + 0.1, lambda z: z + 0.15],
+        )
+        with caplog.at_level(logging.INFO, logger=LOGGER):
+            assert stand.af.engage() is True
+
+        assert _info(caplog)[1] == (
+            "autofocus PFS: the first lock reads Z 4088.56 µm at offset 7201 PFSOffset units "
+            "(3 reads within 0.45 µm): here the law's constant is 2954.40 µm, not 3020.30 µm "
+            "(-65.90 µm); off, and Z back to 4234.60 µm for the second lock"
+        )
+        assert _write(8064.0) in stand.core.log
+
+
+def test_the_three_reads_are_taken_apart_by_the_read_gap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Two pauses between three reads: a late read that lasts less than them is not read three
+    # times over (#1044). The gap is the module's at call time.
+    monkeypatch.setattr(mm, "_CONSTANT_READ_GAP_S", 0.123)
+    real_sleep = mm.time.sleep
+    slept: list[float] = []
+
+    def recording(seconds: float) -> None:
+        slept.append(seconds)
+        real_sleep(seconds)
+
+    monkeypatch.setattr(mm.time, "sleep", recording)
+    with _two_locks(shift_um=-66.0) as stand:
+        assert stand.af.engage() is True
+
+    assert slept.count(0.123) == 2
+
+
+def test_a_z_read_that_fails_under_the_second_lock_still_returns_true(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Once the second lock holds, its landing line is only information (D31): a read that fails
+    # there is logged at DEBUG, and the lock is not called a failure.
+    with _two_locks(shift_um=-66.0) as stand:
+        core = stand.core
+        real = core.getPosition
+        failing = [False]
+
+        def reading(label: str | None = None) -> float:
+            if failing[0] and label in (None, "ZDrive"):
+                raise RuntimeError("ZDrive: no answer")
+            return real(label)
+
+        monkeypatch.setattr(core, "getPosition", reading)
+        _after_the_first_lock(
+            monkeypatch, stand, lambda: failing.__setitem__(0, True), after=2
+        )
+        with caplog.at_level(logging.DEBUG, logger=LOGGER):
+            assert stand.af.engage() is True
+
+        assert [
+            line
+            for line in _lines(caplog, logging.DEBUG)
+            if line.startswith(
+                "autofocus PFS: Z could not be read under the second lock"
+            )
+        ]
+        failing[0] = False
+        assert stand.af.is_locked() is True
+        assert stand.af.offset_native() == 8065.0

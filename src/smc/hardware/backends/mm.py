@@ -2607,6 +2607,11 @@ class MMAutofocus:
 
         A fault or a stop of the switch-off, the return or the write is
         raised as it comes, with nothing relocked (D33, FM-88).
+
+        Beyond the plan (adversarial review): once the Z reads are taken, the
+        first lock is read again, with its objective and offset. A lock lost,
+        a turn at the stand or a state that cannot be read takes no second
+        lock and claims no first one: switched off, nothing moved, ``False``.
         """
         objective = probe.objective
         law = self._offset_laws[objective]
@@ -2618,15 +2623,24 @@ class MMAutofocus:
             # The first lock needed all three; for the type checker.
             return True
         reads: list[float] = []
+        unread = ""
         try:
             for index in range(_CONSTANT_READS):
                 if index:
                     time.sleep(float(_CONSTANT_READ_GAP_S))
                 reads.append(float(focus.position_um()))
         except Exception as exc:
-            self._no_second_lock(
-                probe, f"Z could not be read under the lock ({_named(exc)})"
-            )
+            unread = f"Z could not be read under the lock ({_named(exc)})"
+        # Read once the Z reads are taken, before anything is decided or sent:
+        # the first lock, on the objective and at the offset it was taken at.
+        # A lock lost meanwhile, or a turn at the stand, would otherwise have
+        # "the first lock holds" said of a PFS that searches, or Z sent toward
+        # the sample with another objective in place (adversarial review).
+        lost = self._first_lock_lost(probe)
+        if lost:
+            return self._no_first_lock_left(probe, lost)
+        if unread:
+            self._no_second_lock(probe, unread)
             return True
         z_lock = agreed_z_um(reads, self._settle_tolerance_um)
         if z_lock is None:
@@ -2675,17 +2689,27 @@ class MMAutofocus:
             f"{constant - law.intercept_um:+.2f}",
             probe.z_eye_um,
         )
-        # Pending again before anything is sent (D31.1).
-        self._seeds = {**self._seeds, objective: probe.offset}
-        self._executor.do(
-            "autofocus: off for the second lock (m2 §12.14 D31)",
-            Step(
-                log="autofocus: disengage for the second lock (m2 §12.14 D31)",
-                send=self._send_off,
-                readback=lambda: None,
-                dry_result=None,
-            ),
-        )
+        self._pending_again(probe)
+        try:
+            self._executor.do(
+                "autofocus: off for the second lock (m2 §12.14 D31)",
+                Step(
+                    log="autofocus: disengage for the second lock (m2 §12.14 D31)",
+                    send=self._send_off,
+                    readback=lambda: None,
+                    dry_result=None,
+                ),
+            )
+        except (MicroscopeHaltedError, MotionStoppedError, SafetyRefusedError):
+            raise
+        except HardwareError as exc:
+            # The device's own fault text says nothing of the state it left: a
+            # PFS still on and locked may drive Z (FM-127, FM-155; D33).
+            raise HardwareError(
+                f"autofocus {self._label}: it could not be switched off for the "
+                f"second lock ({_named(exc)}); it may still be on and move Z: stop() "
+                f"and check the stand, then resume()"
+            ) from exc
         focus.move_to_um(probe.z_eye_um, keep_autofocus=False)
         readback = self._set_offset(self._describe_move_to(seed), seed)
         if readback != seed:
@@ -2736,6 +2760,67 @@ class MMAutofocus:
                     probe.z_eye_um,
                 )
         return lock.locked
+
+    def _pending_again(self, probe: _Seed) -> None:
+        """The first seed pending again, and no longer an offset seen like any other (m2 §12.14.4 D31.1).
+
+        Before anything of the second lock is sent: a failure from here on
+        leaves an engage at it a first lock (D24). It is forgotten as seen too,
+        so that a fallback engage at it, after a second write the device
+        ignored (FM-119), is refused instead of engaged under D1's band at a
+        plane 23 to 146 µm from Z by eye (adversarial review).
+        """
+        self._seeds = {**self._seeds, probe.objective: probe.offset}
+        self._forget(probe.objective, probe.offset)
+
+    def _first_lock_lost(self, probe: _Seed) -> str:
+        """Why the first of two locks no longer holds where it was taken; ``""``: it holds.
+
+        Read with ``record=False``: a lock read here would record nothing new.
+        A read that fails counts as lost: unknown is not locked (FM-19).
+        """
+        try:
+            locked = self._read_engaged() and self._read_locked(record=False)
+            objective = self._objective_label()
+            offset = self._read_offset()
+        except Exception as exc:
+            return f"its state could not be read ({_named(exc)})"
+        if objective != probe.objective:
+            return (
+                f"the objective in place is now {objective!r}, not {probe.objective!r}"
+            )
+        if offset != probe.offset:
+            return (
+                f"the offset reads {offset:g}{self._unit_suffix()}, not "
+                f"{probe.offset:g}"
+            )
+        if not locked:
+            return "it no longer reads locked"
+        return ""
+
+    def _no_first_lock_left(self, probe: _Seed, lost: str) -> bool:
+        """The first lock was lost before the second: switched off, nothing moved, ``False``.
+
+        ``False`` is ``engage()``'s "no lock, and it is off". The first seed is
+        pending again, so that the next press is a first lock (D24). A
+        switch-off that fails says it may still move Z (FM-127).
+        """
+        self._pending_again(probe)
+        try:
+            self._executor.safe(self._off, lambda: None)
+        except Exception as exc:
+            raise HardwareError(
+                f"autofocus {self._label}: the second lock is not taken: {lost}, "
+                f"and it could not be switched off ({_named(exc)}); it may still move "
+                f"Z: stop() and check the stand, then resume()"
+            ) from exc
+        logger.warning(
+            "autofocus %s: the second lock is not taken: %s; switched off, and Z was "
+            "not moved: engage again",
+            self._label,
+            lost,
+        )
+        return False
 
     def _no_second_lock(self, probe: _Seed, why: str) -> None:
         """D32's WARNING: the first of two locks holds, and the knob finishes (m2 §12.14.4)."""
