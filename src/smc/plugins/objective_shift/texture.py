@@ -365,7 +365,13 @@ def texture_shift(
     )
     # A placement whose window leaves the origin's frame, and a score that is no number
     # (a flat window), are no candidates; argmax would return a nan's index.
-    scores = np.where((nan_in_window == 0) & np.isfinite(scores), scores, -np.inf)
+    candidate = (nan_in_window == 0) & np.isfinite(scores)
+    if not bool(candidate.any()):
+        return _refused(
+            "the origin's frame holds no placement of the target's texture: it is "
+            "smaller than the template, or the readbacks put the two frames too far apart"
+        )
+    scores = np.where(candidate, scores, -np.inf)
     best_index = int(np.argmax(scores))
     best_row, best_col = divmod(best_index, scores.shape[1])
     best = float(scores[best_row, best_col])

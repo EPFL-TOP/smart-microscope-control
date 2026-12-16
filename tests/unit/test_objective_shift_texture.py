@@ -310,6 +310,45 @@ def test_a_search_that_leaves_no_second_match_says_so() -> None:
     assert "no second match" in got.problem
 
 
+def test_an_origin_frame_that_cannot_hold_the_template_gives_no_shift() -> None:
+    # The origin's frame cut to 64 x 64 µm about its centre; the target's template is over
+    # 80 µm across: every placement leaves the frame, and a window that holds pixels the
+    # frame does not have is no candidate (it would be matched on the median that fills them).
+    origin, origin_matrix, origin_at, target, target_matrix, target_at = _scene()
+
+    got = texture_shift(
+        origin[224:288, 224:288],
+        origin_matrix,
+        origin_at,
+        target,
+        target_matrix,
+        target_at,
+        side="-X",
+        target_wall_um=_wall_points("-X", WALL_TARGET_UM),
+        search_um=60.0,
+    )
+
+    assert got.shift_xy_um is None
+    assert got.problem is not None
+    assert "holds no placement" in got.problem
+
+
+def test_a_window_with_pixels_outside_the_frame_is_counted_by_the_integral_image() -> (
+    None
+):
+    rng = np.random.default_rng(7)
+    unusable = rng.random((23, 31)) < 0.1
+
+    counts = texture_module._windows_with_nan(unusable, 5, 7)
+
+    assert counts.shape == (23 - 5 + 1, 31 - 7 + 1)
+    for row in range(counts.shape[0]):
+        for col in range(counts.shape[1]):
+            assert counts[row, col] == int(
+                np.count_nonzero(unusable[row : row + 5, col : col + 7])
+            )
+
+
 # ------------------------------------------------------ session 10's frames (committed)
 
 

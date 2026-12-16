@@ -31,6 +31,7 @@ from typing import Any, cast
 import numpy as np
 import numpy.typing as npt
 import pytest
+from skimage import morphology
 
 from smc.hardware import Microscope
 from smc.hardware.capabilities import (
@@ -451,6 +452,7 @@ def test_the_shift_is_recovered_within_2_um_with_the_camera_and_the_plate_turned
     result = _result(_run(stand, run_doc, documents))
 
     assert (result.origin, result.target) == (TEN, FORTY)
+    assert result.measured_from == "texture"
     assert result.shift_xy_um is not None
     assert result.shift_xy_um == pytest.approx(EXPECTED, abs=2.0)
     assert result.problem is None
@@ -465,6 +467,25 @@ def test_the_shift_is_recovered_within_2_um_with_the_camera_and_the_plate_turned
             assert edge.moved_um == pytest.approx(0.0, abs=0.5)
             assert edge.origin is not None
             assert edge.target is not None
+        # The 40X's field is 128 µm: with the shift at -40 µm in Y its +Y wall lies 40 µm
+        # inside the frame's centre and nothing of the well is left beyond the margin, so
+        # that edge gives no texture shift and the well's is the -X edge's (m3 §34.8.1).
+        top, side = well.edges
+        assert top.texture is not None
+        assert top.texture.shift_xy_um is None
+        assert top.texture.problem is not None
+        assert "too little" in top.texture.problem
+        assert side.texture is not None
+        assert side.texture.shift_xy_um == pytest.approx(EXPECTED, abs=2.0)
+        assert side.texture.ratio is not None
+        assert side.texture.ratio > 1.5
+        assert well.shift_xy_um == side.texture.shift_xy_um
+        assert well.walls_shift_xy_um == pytest.approx(EXPECTED, abs=2.0)
+        assert any(
+            f"{well.well}'s shift is the -X edge's texture alone" in line
+            and "too little" in line
+            for line in result.assumed
+        )
     assert result.spread_um is not None
     assert result.spread_um < 2.0
     assert result.max_spread_um == 5.0
@@ -515,6 +536,15 @@ def test_a_shift_beyond_half_the_forty_field_is_found_by_the_walk_and_recorded_a
         assert edge.moved_um is not None
         assert edge.moved_um > 50.0
     assert any("walked" in line and "repeatability" in line for line in result.assumed)
+    # Both edges have texture here (the walk centred the 40X on its own wall): each says
+    # the shift, and the well's is their mean.
+    assert result.measured_from == "texture"
+    for well in result.wells:
+        assert well.shift_xy_um == pytest.approx((16.0, -90.0), abs=2.0)
+        for edge in well.edges:
+            assert edge.texture is not None
+            assert edge.texture.problem is None
+            assert edge.texture.shift_xy_um == pytest.approx((16.0, -90.0), abs=2.0)
 
 
 def test_one_turn_per_edge_and_the_target_left_in_place(
@@ -827,7 +857,7 @@ def test_a_run_folder_too_long_for_the_frames_is_refused_before_anything_turns(
     ],
     ids=["radius", "rms"],
 )
-def test_a_fit_past_its_bounds_is_the_wells_finding_and_gives_no_shift(
+def test_a_walls_fit_past_its_bounds_is_a_line_and_the_texture_still_gives_the_shift(
     open_stand: Callable[..., Microscope],
     run_doc: Path,
     documents: Documents,
@@ -836,19 +866,162 @@ def test_a_fit_past_its_bounds_is_the_wells_finding_and_gives_no_shift(
     value: float,
     said: str,
 ) -> None:
-    # m3 §34 D3: a fit whose radius or rms is past its bound is refused for the well, and
-    # the run ends done with no shift (D5). The bounds are narrowed so that the demo's
-    # clean walls trip them.
+    # m3 §34.8 D15: the walls' fit is a record. Past its radius or rms bound it is left
+    # out and a line says so (it was the well's problem before #1043), and the shift is the
+    # texture's all the same. The bounds are narrowed so that the demo's clean walls trip
+    # them.
     monkeypatch.setattr(shift_module, constant, value)
     rig = _rig(open_stand(at=FORTY))
 
     result = _result(_run(rig.stand, run_doc, documents))
 
+    assert result.shift_xy_um == pytest.approx(EXPECTED, abs=2.0)
+    assert result.problem is None
+    for well in result.wells:
+        assert well.shift_xy_um == pytest.approx(EXPECTED, abs=2.0)
+        assert well.problem is None
+        assert well.walls_shift_xy_um is None
+        assert well.origin_centre_xy_um is None
+        assert well.radius_um is None
+        assert any(said in line and "record only" in line for line in result.assumed), (
+            result.assumed
+        )
+
+
+def _wall_seen_further_in(frame: npt.NDArray[np.generic]) -> npt.NDArray[np.generic]:
+    """The frame with its dark part (below the midpoint of its 2nd and 98th percentiles) grown by ``OFF_PX`` and filled with the dark part's median: the wall as the 40X sees it on the Ti2-E, further in than the 10X's (m3 §34.8.1)."""
+    low, high = np.percentile(frame, (2.0, 98.0))
+    dark = frame < (low + high) / 2.0
+    if not bool(dark.any()):
+        return frame
+    grown = dark
+    for footprint in ((2 * OFF_PX + 1, 1), (1, 2 * OFF_PX + 1)):
+        grown = morphology.dilation(grown, np.ones(footprint, dtype=bool))
+    moved = frame.copy()
+    moved[grown] = np.median(frame[dark])
+    return moved
+
+
+def test_a_wall_seen_further_in_at_the_target_does_not_move_the_shift(
+    open_stand: Callable[..., Microscope], run_doc: Path, documents: Documents
+) -> None:
+    # The Ti2-E's failure (#1043): the 40X sees the wall further in than the 10X, 8 µm
+    # here. The walls' fit then puts the 40X's circle 8 µm inside and gives (+23.9, -48.0)
+    # with an rms of 0.19 µm, which passes every bound; the texture inside the well, which
+    # the wall does not touch, still gives (+16.0, -40.0). On `main` the plate's shift is
+    # the walls' and this test fails.
+    rig_holder: list[_Rig] = []
+
+    def further_in_at_forty(frame: npt.NDArray[np.generic]) -> npt.NDArray[np.generic]:
+        if rig_holder[0].turret.current() != FORTY:
+            return frame
+        return _wall_seen_further_in(frame)
+
+    rig = _rig(open_stand(), spoil=further_in_at_forty)
+    rig_holder.append(rig)
+
+    result = _result(_run(rig.stand, run_doc, documents))
+
+    assert result.shift_xy_um == pytest.approx(EXPECTED, abs=2.0)
+    assert result.problem is None
+    for well in result.wells:
+        assert well.shift_xy_um == pytest.approx(EXPECTED, abs=2.0)
+        # The walls' fit passed its bounds and is the record of what the walls say: 8 µm and
+        # more from the shift, which nothing applies.
+        assert well.walls_shift_xy_um is not None
+        assert math.dist(well.walls_shift_xy_um, EXPECTED) > 8.0
+        assert well.rms_um is not None
+        assert well.rms_um < 1.0
+    assert any(
+        "do not lie at one place under the two objectives" in line
+        for line in result.assumed
+    ), result.assumed
+
+
+def test_a_texture_that_does_not_tell_gives_no_shift_and_the_walls_do_not_fill_in(
+    open_stand: Callable[..., Microscope], run_doc: Path, documents: Documents
+) -> None:
+    # Under the 40X the bright part of every frame (the well's inside) is replaced by noise:
+    # the walls are as before and the texture is gone. Each edge says it does not tell, no
+    # well has a shift, the plate says its list is not corrected, and the walls' fit, which
+    # still passes its bounds, is kept as a record and never as the shift (§34.8 D13, D15).
+    rig_holder: list[_Rig] = []
+    noise = np.random.default_rng(5)
+
+    def no_texture_at_forty(frame: npt.NDArray[np.generic]) -> npt.NDArray[np.generic]:
+        if rig_holder[0].turret.current() != FORTY:
+            return frame
+        low, high = np.percentile(frame, (2.0, 98.0))
+        bright = frame >= (low + high) / 2.0
+        spread = float(np.std(frame[bright]))
+        level = float(np.median(frame[bright]))
+        bare = frame.copy()
+        bare[bright] = np.clip(
+            np.round(noise.normal(level, spread, int(bright.sum()))), 0, 65535
+        ).astype(frame.dtype)
+        return bare
+
+    rig = _rig(open_stand(at=FORTY), spoil=no_texture_at_forty)
+    rig_holder.append(rig)
+
+    result = _result(_run(rig.stand, run_doc, documents))
+
     assert result.shift_xy_um is None
+    assert result.measured_from == "texture"
+    assert result.problem is not None
+    assert "no well gave a shift" in result.problem
+    assert "the list is not corrected" in result.problem
     for well in result.wells:
         assert well.shift_xy_um is None
         assert well.problem is not None
-        assert said in well.problem, well.problem
+        assert "does not tell" in well.problem or "too little" in well.problem
+        assert well.walls_shift_xy_um == pytest.approx(EXPECTED, abs=2.0)
+        for edge in well.edges:
+            assert edge.texture is not None
+            assert edge.texture.shift_xy_um is None
+            assert edge.texture.problem is not None
+
+
+def test_two_edges_that_disagree_give_the_well_no_shift_and_name_both(
+    open_stand: Callable[..., Microscope], run_doc: Path, documents: Documents
+) -> None:
+    # B2's -X edge only, under the 40X only: its frames' content 32 px (8 µm) along the
+    # columns, the first columns filled with the edge's own. At (+16, -90) both edges of a
+    # well have texture, so B2's two edges are 8 µm apart against a bound of 5, and C3 gives
+    # the plate's shift alone.
+    rig_holder: list[_Rig] = []
+    b2_minus_x_um = -42_000.0
+
+    def b2_minus_x_off_at_forty(
+        frame: npt.NDArray[np.generic],
+    ) -> npt.NDArray[np.generic]:
+        rig = rig_holder[0]
+        here = rig.stage.position_um()
+        if rig.turret.current() != FORTY or here.x_um >= b2_minus_x_um:
+            return frame
+        moved = np.empty_like(frame)
+        moved[:, OFF_PX:] = frame[:, :-OFF_PX]
+        moved[:, :OFF_PX] = frame[:, :1]
+        return moved
+
+    rig = _rig(open_stand(_profile(forty=(21.0, -92.5))), spoil=b2_minus_x_off_at_forty)
+    rig_holder.append(rig)
+
+    result = _result(_run(rig.stand, run_doc, documents))
+
+    b2, c3 = result.wells
+    assert b2.shift_xy_um is None
+    assert b2.problem is not None
+    assert "two edges do not agree" in b2.problem
+    assert "+Y edge's" in b2.problem
+    assert "-X edge's" in b2.problem
+    assert all(e.texture is not None and e.texture.shift_xy_um for e in b2.edges)
+    assert c3.shift_xy_um == pytest.approx((16.0, -90.0), abs=2.0)
+    assert result.shift_xy_um == c3.shift_xy_um
+    assert any(
+        line == "only C3 gave a shift: no second well checked it"
+        for line in result.assumed
+    )
 
 
 def test_a_frame_whose_wall_is_outside_the_search_is_not_taken(

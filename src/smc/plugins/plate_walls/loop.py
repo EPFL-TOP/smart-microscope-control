@@ -673,7 +673,9 @@ def measure_well(
     taken = 0
     for side in SIDES:
         where.text = f"{well}'s {side} wall"
-        wall, wall_points = measure_side(
+        # The frame itself is for `objective-shift` (m3 §34.8 D18): a registration keeps
+        # the wall's points, and the frame only as the file `measure_side` saved.
+        wall, wall_points, _frame = measure_side(
             xy,
             camera,
             ctx,
@@ -751,7 +753,7 @@ def measure_side(
     save_errors: list[str],
     *,
     taken: int,
-) -> tuple[WallFrame, npt.NDArray[np.float64]]:
+) -> tuple[WallFrame, npt.NDArray[np.float64], npt.NDArray[Any]]:
     """One wall: walk until it is found, centre a frame on it, and keep that frame's points alone.
 
     Only the centred frame's points are kept: every side is framed the same way,
@@ -759,6 +761,11 @@ def measure_side(
     is the same on opposite walls and cancels in the centre (§17.1). The walk
     ends at the first frame whose wall lies within ``search_um`` of the nominal
     radius, and goes on otherwise.
+
+    The centred frame itself comes last, as ``_snap`` gave it and not a copy:
+    ``objective-shift`` measures the shift on the texture this frame shares with the
+    other objective's (m3 §34.8 D18), where the wall's points only place it. A
+    caller that holds it across another snap copies it.
 
     A side that is not found keeps what it saw (m3 §17.8): the first
     ``KEPT_WALK_FRAMES`` frames of its walk, or the frame that saw the wall and
@@ -894,6 +901,7 @@ def measure_side(
             z_um=z_um,
         ),
         kept_points,
+        frame,
     )
 
 
@@ -906,8 +914,8 @@ def wall_here(
     centre_xy_um: tuple[float, float],
     side: WallSide,
     save_errors: list[str],
-) -> tuple[WallFrame, npt.NDArray[np.float64]] | str:
-    """One frame where the stage is, and its wall's points if it shows the wall inside the search; else why not (m3 §34 D2).
+) -> tuple[WallFrame, npt.NDArray[np.float64], npt.NDArray[Any]] | str:
+    """One frame where the stage is, its wall's points and the frame itself if it shows the wall inside the search; else why not (m3 §34 D2, §34.8 D18).
 
     The owner's method for the shift between two objectives: the first objective centres
     its frame on the wall (``measure_side``), the turret turns, and the second objective
@@ -965,6 +973,7 @@ def wall_here(
             z_um=z_um,
         ),
         points,
+        frame,
     )
 
 
