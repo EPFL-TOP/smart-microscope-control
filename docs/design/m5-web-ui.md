@@ -11461,7 +11461,8 @@ the click that writes no stamp and moves nothing (`test_plate_page_recipe.py`), 
 (`test_tool_page.py`), and the relock on a `FakeCore` stand with the Ti2-E's keys, Z 4251.62 and the offset at 0,
 which leaves Z where it is (`test_plate_page_recipe.py`), where today's code drops it to the floor's plane.
 
-**Failure modes**: FM-12, FM-19, FM-64, FM-98, FM-118, FM-155, FM-169, FM-223.
+**Failure modes**: FM-12, FM-19, FM-64, FM-98, FM-118, FM-155, FM-169, FM-223, FM-353 (the question stops while
+its answer can still be undone).
 
 **Not verified (for the owner)**: at the Ti2-E, the operator's tool at the focus question without a lock (the
 refusal, then *Lock the autofocus* and *go on*), and the map's relock after it.

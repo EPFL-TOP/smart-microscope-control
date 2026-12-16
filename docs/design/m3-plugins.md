@@ -12273,6 +12273,9 @@ catches `(PlateMovedError, WallsAtAnotherZError)` in the verdict's branch.
 **Tests**: `tests/test_plate_check_demo.py` and
 `tests/test_scan_plate_check_demo.py`, named in #1045's plan.
 
+**Failure modes**: FM-09 and FM-222 (one message, many causes), FM-64, FM-98,
+FM-142.
+
 ## 28. The fields a selection chose, scanned at another objective (#637)
 
 The owner, after Ti2-E session 6: use the fast 10× scan to set up the 40×
