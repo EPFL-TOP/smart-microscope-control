@@ -745,8 +745,8 @@ def engage_autofocus(
 
     ``timeout_s`` is how long to wait for this engage; ``None``: the profile's
     lock timeout. ``first_lock`` goes to ``Autofocus.engage`` as it is:
-    ``False`` only repeats a lock the operator made (m2 §12.15 D27), which the
-    recipe's map step means. The capability checks it before anything is sent. A lock logs,
+    ``False`` only repeats a lock the operator made (m2 §12.15 D27), as the recipe's
+    map step does. The capability checks it before anything is sent. A lock logs,
     at INFO, how long the whole call took (settling included), so a probe can tell
     "the wait was too short" from "no lock"; the outcome text does not carry it,
     and a dry run, where ``True`` is the commanded outcome and not a lock, logs

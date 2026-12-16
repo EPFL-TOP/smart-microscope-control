@@ -4464,6 +4464,51 @@ def test_the_plane_of_b3_is_confirmed_once_its_question_is_drawn_and_never_befor
     assert slow.now == pytest.approx(240.0, abs=0.5)
 
 
+def test_the_walk_goes_on_only_once_the_lock_was_run_never_while_it_is_handed_to_live(
+    snap, monkeypatch
+) -> None:
+    # #1045's review: during Live the lock is handed to the live worker and the button is not
+    # disabled, so a press of *In focus: go on* at once ended Live and dropped the engage. The
+    # walk waits for the strip to read the lock; "on, not locked" is not the lock.
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _ToolPage(
+        clock=clock,
+        shown={snap.TOOL_FOCUSED},
+        panes=[
+            ["XY (0, 0) µm | Z 0 µm | autofocus off", "Turn the focus knob"],
+            ["XY (0, 0) µm | Z 0 µm | autofocus on, not locked", "Turn the focus knob"],
+            ["XY (0, 0) µm | Z 0 µm | autofocus locked", "Turn the focus knob"],
+        ],
+    )
+    snap._wait_for_the_lock(page)
+    assert page.polls == 3
+    assert page.order == []
+    # A refusal of the press is its outcome too (demo-zeiss: a one-shot autofocus), said on a
+    # pane at once: the walk goes on, and the recipe's end is the next state's words.
+    refused = _ToolPage(
+        clock=clock,
+        panes=[
+            [
+                "autofocus off",
+                "autofocus engage: the autofocus holds focus one shot at a time, so "
+                "there is nothing to switch on",
+            ]
+        ],
+    )
+    snap._wait_for_the_lock(refused)
+    assert refused.polls == 1
+    # A lock that never comes is said with the strip, at the scan's bound.
+    slow = _Clock(limit=2000)
+    monkeypatch.setattr(snap, "time", slow.namespace())
+    stuck = _ToolPage(clock=slow, panes=[["Z 0 µm | autofocus on, not locked"]])
+    with pytest.raises(snap.ChainFailedError) as caught:
+        snap._wait_for_the_lock(stuck)
+    assert "did not read 'autofocus locked' within 240 s" in str(caught.value)
+    assert "autofocus on, not locked" in str(caught.value)
+    assert slow.now == pytest.approx(240.0, abs=0.5)
+
+
 def test_the_tool_button_line_names_the_button_drawn_and_whether_it_is_enabled(
     snap,
 ) -> None:

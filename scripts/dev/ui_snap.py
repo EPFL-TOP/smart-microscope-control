@@ -450,6 +450,11 @@ TOOL_WRITTEN_TO = "Written to "
 #: tool makes it (one level, D6) and the plate's next steps are written there.
 TOOL_FOLDER_NEW = "plate-folder-used"
 TOOL_LOCK = "Lock the autofocus"
+#: The strip's autofocus part once the lock took (``microscope.describe_autofocus``), and the start
+#: of the session's outcome line of the press (``StandSession.autofocus``: ``autofocus engage: ...``,
+#: a refusal included): ``_wait_for_the_lock`` waits for one of them before *In focus: go on*.
+TOOL_LOCKED = "autofocus locked"
+TOOL_ENGAGE_SAID = "autofocus engage: "
 TOOL_Z_UP_1 = "Z +1"
 TOOL_NO_FRAME_YET = "Press Live to see the cells"
 #: The label of the tool's plate list (``tool_page``'s ``plate_select``): the control is found by
@@ -3078,8 +3083,10 @@ def _after_tool_focus_enlarged(page: Any, stand: Stand) -> list[tuple[str, str]]
         state="detached"
     )
     _tool_button(page, TOOL_LOCK).click()
-    # The lock is an activity: the button waits, disabled, until it ended (Playwright waits for
-    # an enabled control); the press then ends Live and goes on at the next tick (m5 §30 D6).
+    # Live runs here, so the lock is handed to the live worker and the button is not disabled
+    # meanwhile: a press of *go on* before the worker took the engage ends Live and drops it
+    # (#1045's review), and the recipe then refuses the answer. Wait for the engage's outcome.
+    _wait_for_the_lock(page)
     _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
     _confirm_the_plane(page)
     return [
@@ -3088,6 +3095,31 @@ def _after_tool_focus_enlarged(page: Any, stand: Stand) -> list[tuple[str, str]]
         ("screen px per camera px after two new frames", _ppc_text(after)),
         ("wheel zoom kept across two new frames", kept),
     ]
+
+
+def _wait_for_the_lock(page: Any) -> None:
+    """Wait until the press of *Lock the autofocus* was run: the strip reads the lock, or the engage's own outcome line is drawn.
+
+    The strip's autofocus part is ``describe_autofocus``'s (``autofocus locked``); the outcome
+    line is the session's ``autofocus engage: <text>``, which is also how a refusal is said (a
+    one-shot autofocus on ``demo-zeiss``: nothing to switch on, and the recipe then ends at the
+    focus map, as ``tool-going-scan`` says). A poll of the page's own texts, bounded by
+    ``TOOL_SCAN_TIMEOUT_S``, never a fixed delay (FM-162).
+    """
+    deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
+    while True:
+        panes = _panes(page)
+        strip = panes[0] if panes else ""
+        if TOOL_LOCKED in strip or any(TOOL_ENGAGE_SAID in t for t in panes):
+            return
+        if _is_visible(page, TOOL_TRY_AGAIN):
+            return
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                f"the strip did not read {TOOL_LOCKED!r} within {TOOL_SCAN_TIMEOUT_S} s "
+                f"after {TOOL_LOCK} (the strip: {strip!r})"
+            )
+        page.wait_for_timeout(TOOL_DRY_POLL_MS)
 
 
 def _confirm_the_plane(page: Any) -> None:
@@ -3392,6 +3424,9 @@ def _act_tool_marks(page: Any, stand: Stand) -> list[tuple[str, str]]:
     _tool_button(page, TOOL_PLATE_ON).click()
     _tool_button(page, TOOL_FOCUSED).wait_for(timeout=_tool_timeout_ms())
     _tool_button(page, TOOL_LOCK).click()
+    # No Live here, so the lock is an activity of its own; the button is disabled only once the
+    # server drew the press, and a click in between would come before the lock: wait for it.
+    _wait_for_the_lock(page)
     _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
     _confirm_the_plane(page)
     _wait_for_the_marks(page)
