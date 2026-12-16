@@ -5225,6 +5225,9 @@ first the focus by eye with PFS off, then the knob under the lock. What
 changes is where the first lock lands. On a stand whose profile holds an
 offset law for the objective in place, it is seeded about 10 µm under the
 eye's Z. Elsewhere it drops to the floor's plane, as §12.10 says.
+*Amended by §12.14.4 (#1047)*: where the law has `probe_below_um`, the first
+lock is aimed that far under, reads the place's constant, and a second lock
+aimed `below_um` under follows.
 
 #### 12.14.1 What is known
 
@@ -5243,6 +5246,19 @@ eye's Z. Elsewhere it drops to the floor's plane, as §12.10 says.
   - So the law's constant depends on where it is read on the plate: within
     about 4 µm at C3, up to 12 µm off at C5. The plate is tilted
     0.5 µm/mm, with ±6 µm around that.
+- **Three plates since** (#1047), all `greiner-662892-24-well`, Z read under
+  the lock against the law. The constant moves by −66 to +57 µm from plate
+  to plate, not by 12 µm; §12.14.4 answers it:
+
+  | Visit | Well | Offset | Z under the lock | The law | Difference |
+  |---|---|---|---|---|---|
+  | 2026-12-09 | B2 | 7480 | 4250.2 (109 fields) | 4198.4 | +52 µm |
+  | 2026-12-10 | B3 | 7466 | 4253.2 (109 fields) | 4196.2 | +57 µm |
+  | 2026-12-15 | B3 | 7858 | 4200.6 (109 fields) | 4257.9 | −57 µm |
+  | 2026-12-15 | C3 | 7444 (the seed) | 4126.8 | 4192.7 | −66 µm |
+
+  Z was read under a lock up to 4259.7 µm (2026-12-09), above the range of
+  D20 as first entered (4239.8).
 - **Today's path, session 9.**
   1. `smc autofocus offset --floor` from the console.
   2. In the tool, the focus by eye ended at Z 4234.60 µm.
@@ -5283,6 +5299,9 @@ eye's Z. Elsewhere it drops to the floor's plane, as §12.10 says.
   owner chose 10 µm.
 - `measured`: where and when the law was measured, as a non-empty text.
 
+*Amended by §12.14.4 (#1047)*: a sixth key, `probe_below_um`, optional,
+makes a first lock two locks (D28).
+
 The model is `OffsetLaw` in `profile.py`, and the field is
 `AutofocusSection.offset_law: dict[str, OffsetLaw]`, empty by default. Each
 law is checked when the profile loads:
@@ -5304,9 +5323,13 @@ With no law, there is no seed, the floor stays as it is today, and nothing
 new is logged.
 
 The Ti2-E entry covers the 10× only, with the values of §12.14.1:
-- `z_range_um = [3018.8, 4239.8]`: the lowest and highest Z read under the
-  law's offsets in sessions 8 and 9;
-- `below_um = 10.0`.
+- `z_range_um = [3018.8, 4259.7]`: the lowest Z read under the law's
+  offsets in session 8, and the highest Z read under a lock at the 10× on
+  this plate type (2026-12-09). *Amended by §12.14.4 (#1047)*: it was
+  4239.8, the highest of sessions 8 and 9, and the plates of 2026-12-09 and
+  2026-12-10 focused above it;
+- `below_um = 10.0`;
+- `probe_below_um = 80.0` (§12.14.4 D28).
 
 The 40× has no law: no lock there has been measured against one.
 
@@ -5465,8 +5488,201 @@ device left it. Nothing is retried within the call.
 - No Protocol, drive, CLI or page change. `FakeCore` needs nothing new: an
   `autofocus_target_um` closure reads the offset.
 
-#### 12.14.4 Not verified
+#### 12.14.4 Two locks: the first measures the place's constant (#1047)
 
+Decided by the owner on #1047 (2026-12-16); this subsection fixes what the
+owner left to the plan. It extends D21 to D26, which hold for each of the
+two locks unless a decision below says otherwise. On the plates of
+§12.14.1, a seed aimed 10 µm under Z by eye would have landed 47 µm above it
+(2026-12-09, a trip) or 76 µm under it (2026-12-15, the knob over 76 µm).
+
+**Measured for this subsection** on `main` `0492401`, on the Ti2-E
+`FakeCore` of `test_seeded_first_lock.py` (PFS drives Z to `3020.3 + shift +
+0.1575 × offset`), with the sequence of D31 run by hand inside `engage()`'s
+compound:
+
+| Shift | First lock (80 µm aimed) | Constant | Second seed | Second lock |
+|---|---|---|---|---|
+| −66 µm | 7201, Z 4088.46, 146.14 µm under | 2954.30 | 8065 | Z 4224.54, 10.06 µm under |
+| +57 µm | 7201, Z 4211.46, 23.14 µm under | 3077.30 | 7284 | Z 4224.53, 10.07 µm under |
+| 0 | 7201, Z 4154.46, 80.14 µm under | 3020.30 | 7646 | Z 4224.55, 10.06 µm under |
+
+Z by eye 4234.60 µm. The log of the second part: `enableContinuousFocus(False)`,
+`setPosition('ZDrive', 4234.6)`, the second seed's write,
+`enableContinuousFocus(True)`. A
+`ZStage.move_to_um(..., keep_autofocus=False)` nested in `engage()`'s compound runs; a `ZStage.stop()` before it
+ends it `MotionStoppedError` ("it was stopped before it started"). With
+`FakeCore.make_landings_off("ZDrive", 8.0, reads=2)` set before the return,
+its end read is 8 µm off (the WARNING of §16), the next read too, and the
+one after reads the target.
+
+**D28. A law with `probe_below_um` takes two locks.** `OffsetLaw` gains
+`probe_below_um: float | None = None`: how far under Z by eye the first of
+two locks is aimed, away from the sample. With it unset, a first lock is
+seeded once, as D21 to D26 say, and nothing new is logged. Checked when the
+profile loads: no boolean, finite, and above `below_um` (a probe at or above
+the second lock's aim would make the second lock a step toward the sample
+from the first, or none). The Ti2-E's 10× sets `80.0` (the owner, #1047):
+on the plates seen, the first lock lands 146 to 23 µm under Z by eye.
+
+**D29. The first lock is D21's seed, aimed `probe_below_um` under.**
+`seed_offset(law, z_eye_um, *, away, limits, below_um=law.probe_below_um)`.
+Everything else is the first lock of D22 to D26: the pending seed, its
+retries, a trip that sends the next first lock at the objective to the
+floor, the WARNINGs when there is no seed. Its INFO line is D25's, ending
+`..., 80 µm under Z 4234.60 µm, the first of two locks; Z may move away
+from the sample, and at most 5 µm toward it`.
+
+**D30. The constant is read under the first lock, three times.** Once the
+first lock returns locked and settled (D3), Z is read three times,
+`0.1` s apart (chosen, not measured; the module constant
+`_CONSTANT_READ_GAP_S`). The three reads must all be finite and lie within
+`[autofocus] settle_tolerance_um` of each other (0.5 µm on the Ti2-E);
+their median is `z_lock_um`. Then `constant_um = z_lock_um − um_per_unit ×
+offset`, with the offset the first seed's readback.
+- **A late read.** One read 8 µm off among three is refused by the spread
+  (FM-39: a verdict from one read). A late read that lasts through all
+  three (40 to 60 s at session 8, §16) passes: it moves the constant by
+  8 µm, and the second lock then lands 2 to 18 µm under Z by eye, which
+  `below_um` (10) and R (5) cover. This is the owner's margin.
+- **Kept for this `engage()` call only.** It is not stored, not written to
+  the profile, and not used at another press, well or objective. Across
+  one plate it differed by 8.6 µm between B3 and C3 (2026-12-15: 2962.97
+  and 2954.37), close to `below_um`; a press costs a second lock, about
+  3 s (not measured).
+- **The floor's first lock gives no constant.** Its read would carry the
+  slope's error over 7500 units (about 4 µm) on top of the constant's spread
+  between offsets (9 µm, 2026-12-15), more than `below_um`. And the floor is
+  taken where the law was refused (outside its range, after a trip, a seed
+  the device did not hold): a second lock would rest on the law the layer
+  had just refused. The floor's first lock stays one lock, and the knob
+  finishes.
+
+**D31. The second lock.** With the constant, the second seed is
+`seed_offset(law, z_eye_um, *, away, limits, intercept_um=constant_um)`:
+`below_um` under the same Z by eye, the one the first seed was computed
+from. Its plane, by the constant, must lie inside the Z soft limits, as the
+first seed's (FM-90). Then, in order, inside `engage()`'s compound:
+1. The first seed is pending again (`_seeds`), before anything is sent: a
+   failure from here on leaves an engage at that offset a first lock (D24),
+   not an offset seen like any other.
+2. The autofocus is switched off, as an action's step (`_send_off`, no read
+   of the lock first: that read would record the pending seed as seen).
+3. Z goes back to Z by eye: `ZStage.move_to_um(z_eye_um,
+   keep_autofocus=False)`, with every guard of a Z move (soft limits,
+   segments, its end read, §16). A move toward the sample, of 23 to 146 µm
+   on the plates seen, to a Z the operator stood at in this same call.
+4. The second seed is written with the autofocus off (`_set_offset`), and
+   becomes the pending seed. A readback that is not the seed (FM-119): a
+   WARNING, no `_Seed`, and the engage check decides on what the offset
+   reads (an unseen offset: refused).
+5. `_engage(..., first_lock=True, seeded=<the second seed>)`: §12.10's
+   first-lock branch, the one-sided band and R (D8), unchanged.
+- **The band of a seeded lock is anchored on Z by eye.** The check's
+  `z_start` is the nearer to away of the Z it reads and the seed's
+  `z_eye_um` (the lower on a `"decreasing"` stand, the higher on an
+  `"increasing"` one), for both locks. A return whose read is late toward
+  the sample would otherwise move R's bound with it: with the read 8 µm
+  high, a second lock could end 13 µm above Z by eye. For the first lock
+  the two are the same read.
+- Once locked, one INFO line says where it landed: `autofocus PFS: the
+  second lock reads Z 4224.54 µm, 10.06 µm under Z 4234.60 µm` (`over` on an
+  `"increasing"` stand). A read that fails here is logged at DEBUG; the
+  engage still returns `True`.
+
+**D32. No second lock: the first one holds.** The engage returns `True`,
+locked at the first seed, nothing more sent, and a WARNING says why, when:
+the three reads disagree or one fails, the second seed is at or below the
+floor or above the offset's soft limits, or its plane lies past the Z soft
+limits. The knob finishes from 23 to 146 µm, which is today's path with a
+shorter way. `drive.engage_autofocus`'s text stays `autofocus locked`.
+
+**D33. Failures between the locks and in the second.**
+- **A fault or a stop** of the switch-off, the return or the second write
+  is raised as it comes (`HardwareError`, `MotionStoppedError`). The
+  autofocus is off (or the error says it may not be, FM-127), the first
+  seed is pending, and the next press takes a first lock again from Z then
+  (D24). No relock after a failure (FM-88).
+- **A second lock that does not come** returns `False`, off, with the
+  second seed pending: the next press is a first lock again, two locks.
+- **A second lock that trips** is a seeded lock's trip (D24): switched off,
+  the objective marked, and the next first lock there goes from the floor.
+  Its text names the constant, not the law (D34).
+- **A dry run** writes no first seed (D22), so no second lock: the floor's
+  commanded lock, as today.
+- `engage(first_lock=False)` (§12.15, #1045, when merged) runs no seed step,
+  so no second lock either.
+
+**D34. The lines.** As D25, `<n>` the offset with the unit suffix, Z to two
+decimals:
+- **INFO after the reads**: `autofocus PFS: the first lock reads Z 4088.46
+  µm at offset 7201 PFSOffset units (3 reads within 0.00 µm): here the law's
+  constant is 2954.30 µm, not 3020.30 µm (-66.00 µm); off, and Z back to
+  4234.60 µm for the second lock`.
+- **INFO before the second switch-on**: `autofocus PFS: a second lock from
+  this place's constant (2954.30 µm): offset 8065 PFSOffset units for Z
+  4224.60 µm, 10 µm under Z 4234.60 µm; Z may move away from the sample,
+  and at most 5 µm toward it`.
+- **WARNING for D32**: `autofocus PFS: the second lock is not taken: <why>;
+  the first lock holds at offset 7201 PFSOffset units, <d> µm under Z
+  4234.60 µm by the law's aim: finish with the knob`, `<d>` the probe's
+  `probe_below_um`. The `<why>` is one of:
+  - `Z read 4088.00, 4089.20 and 4088.10 µm under the lock, more than
+    [autofocus] settle_tolerance_um (0.5 µm) apart`
+  - `Z could not be read under the lock (<the error, named>)`
+  - `with this place's constant (<c> µm),` and a space, followed by D25's
+    `<why>` of `seed_offset`, or by `the seed's plane lies at Z <t> µm, outside the Z
+    soft limits [<low>, <high>] µm`.
+- **A second lock's trip toward the sample**: `what_happened` says
+  `engaged at the second seed, from this place's constant`, and the error
+  goes on `The second seed's plane is not below where Z started: this
+  place's constant, read under the first lock (2954.30 µm), misses by more
+  than [safety] first_lock_max_rise_um (5 µm) here. Engage again: the next
+  first lock at this objective goes from the floor (m2 §12.14 D24)`. On an
+  `"increasing"` stand, *below* reads *above*. Past a soft limit, D25's
+  text.
+
+**Not chosen** (the owner, #1047):
+- **One lock aimed lower**: 25 to 150 µm left to the knob at each press.
+- **Climbing under the lock by offset steps** of 50 units: about 9 steps
+  toward the sample, each a move under PFS.
+- **No change.**
+
+**Not chosen** (this plan):
+- **The constant kept for the plate or the opening**: B3 and C3 differed
+  by 8.6 µm on one plate, close to `below_um`; one plate's constant at
+  another well is the error this subsection removes.
+- **The median of the reads that agree**, two of three: one late read is
+  then a constant 0 µm off or 8 µm off by which two agree. The first lock
+  holding is the safe side.
+- **A bound of its own on the return move**: it goes to a Z the operator
+  stood at in the same call, inside the soft limits, in segments. A first
+  lock far under Z by eye means a law far off, which the first lock's
+  band already allows away from the sample.
+
+**Interfaces**:
+- `profile.py`: `OffsetLaw.probe_below_um: float | None = None` and its
+  checks.
+- `offset_law.py`: `seed_offset(law, z_eye_um, *, away, limits, below_um:
+  float | None = None, intercept_um: float | None = None) -> SeedOutcome`
+  (`None`: the law's; a non-finite override gives no seed); `place_constant_um(
+  law, z_lock_um: float, offset: float) -> float`; `agreed_z_um(reads:
+  Sequence[float], tolerance_um: float) -> float | None`.
+- `MMAutofocus`: `_Seed` gains `probe: bool = False` and `constant_um: float |
+  None = None`; `_second_lock(description, limit_s, assumed, probe: _Seed) ->
+  bool`; the anchored `z_start` of a seeded first lock; the guard's texts for
+  a second seed.
+- `profiles/nikon-ti2.toml`: D20's range and `probe_below_um = 80.0`, the
+  comment and `measured` with the three plates.
+- No Protocol, drive, CLI, page or `FakeCore` change.
+
+#### 12.14.5 Not verified
+
+- At the Ti2-E, on two plates (#1047): the second lock ends within 5 µm of
+  its aim, 10 µm under Z by eye, and the two locks with the return take
+  about 5 s more than one (a lock took 3.0 to 3.2 s; not measured).
+- That the Z drive's late reads (§16) happen under PFS's own moves as after
+  a `setPosition`: the fake makes them on a set only.
 - At the Ti2-E, the two measures of #925: the first lock lands within
   15 µm of Z by eye, and the 10× ask takes under 3 min.
 - The law on another plate type or holder. The range keeps a glass dish

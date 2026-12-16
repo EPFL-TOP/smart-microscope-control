@@ -27,6 +27,7 @@
       "Bash(gh label list:*)",
       "Bash(gh run list:*)",
       "Bash(gh run view:*)",
+      "Bash(gh workflow run repeat-test.yml:*)",
       "WebFetch(domain:pymmcore-plus.github.io)",
       "WebFetch(domain:micro-manager.org)",
       "WebFetch(domain:forum.image.sc)",
@@ -43,7 +44,9 @@
       "Bash(git push -u origin chore/:*)",
       "Bash(gh pr create:*)",
       "Bash(python scripts/dev/point.py:*)",
-      "Bash(python3 scripts/dev/point.py:*)"
+      "Bash(python3 scripts/dev/point.py:*)",
+      "Bash(python scripts/dev/lane.py:*)",
+      "Bash(python3 scripts/dev/lane.py:*)"
     ],
     "deny": [
       "Bash(pytest -m hardware:*)",
