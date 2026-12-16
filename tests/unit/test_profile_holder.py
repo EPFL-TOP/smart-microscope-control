@@ -236,3 +236,58 @@ def test_the_ti2_holder_says_back_is_minus_y_and_right_is_minus_x() -> None:
     for name in ("demo.toml", "nikon-tie.toml"):
         holder = Profile.load(PROFILES / name).holder
         assert (holder.back, holder.right) == (None, None), name
+
+
+# --- which way the plate's rows run, derived from the two directions (m3 §35 D1)
+
+
+def test_stage_mirrored_is_derived_from_back_and_right_and_none_without_them(
+    tmp_path: Path,
+) -> None:
+    for back, right, mirrored in (
+        ("+Y", "+X", False),  # demo-sample
+        ("-Y", "-X", False),  # the Ti2-E: useq's layout turned 180 degrees
+        ("-Y", "+X", True),  # the Zeiss Observer 7
+        ("+X", "+Y", True),
+        ("+X", "-Y", False),
+        ("-X", "-Y", True),
+        ("+Y", "-X", True),
+    ):
+        assert profile_module.axes_mirrored(back, right) is mirrored, (back, right)
+        path = _write(
+            tmp_path / "p.toml",
+            f'[holder]\nback = "{back}"\nright = "{right}"\n'
+            'directions_measured = "2026-12-16"\n',
+        )
+        assert Profile.load(path).holder.stage_mirrored is mirrored, (back, right)
+    assert profile_module.axes_mirrored(None, None) is None
+    assert profile_module.axes_mirrored("+Y", None) is None
+    assert profile_module.axes_mirrored(None, "+X") is None
+    assert Profile.load(_write(tmp_path / "n.toml", "")).holder.stage_mirrored is None
+
+
+def test_stage_mirrored_is_no_key_of_the_profile(tmp_path: Path) -> None:
+    # Derived, never written: a key of its own could contradict back and right.
+    path = _write(tmp_path / "p.toml", "[holder]\nstage_mirrored = true\n")
+    with pytest.raises(ProfileError):
+        Profile.load(path)
+
+
+def test_the_shipped_zeiss_profile_says_its_rows_run_toward_plus_y() -> None:
+    zeiss = Profile.load(PROFILES / "zeiss-observer7.toml").holder
+    assert (zeiss.back, zeiss.right) == ("-Y", "+X")
+    assert zeiss.stage_mirrored is True
+    assert "#1036" in zeiss.directions_measured
+    assert "#1037" in zeiss.directions_measured
+    # Its plate position restarts at each power-on (#1038): never written.
+    assert zeiss.plate_centre_xy_um is None
+
+
+def test_the_shipped_ti2_demo_sample_and_demo_zeiss_layouts() -> None:
+    assert Profile.load(PROFILES / "nikon-ti2.toml").holder.stage_mirrored is False
+    assert Profile.load(PROFILES / "demo-sample.toml").holder.stage_mirrored is False
+    demo_zeiss = Profile.load(PROFILES / "demo-zeiss.toml").holder
+    assert demo_zeiss.stage_mirrored is True
+    assert demo_zeiss.directions_measured.startswith("by construction")
+    for name in ("demo.toml", "nikon-tie.toml", "replay-zeiss-2026-12-10.toml"):
+        assert Profile.load(PROFILES / name).holder.stage_mirrored is None, name
