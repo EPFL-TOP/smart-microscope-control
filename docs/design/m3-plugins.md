@@ -26,7 +26,8 @@
   shift between the map and the scan objectives from two wall edges, §34, for issue
   #924 (2026-12-10); that shift from the texture both frames share, §34.8, for issue
   #1043 (2026-12-16); a stand whose rows run toward +Y, §35, for issue #1037
-  (2026-12-16).
+  (2026-12-16); a plate check whose walls were imaged at another Z, §27.10, for
+  issue #1045 (2026-12-16).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 and M2, this document is the contract between issues
   that are built in parallel. Names, module paths and signatures below are
@@ -12203,6 +12204,74 @@ At the Ti2-E, next visit:
   §27.1's 20 s.
 - **The walls at the 40× with PFS off at the plane PFS held**: found, as
   `objective-offsets` found them at session 5.
+
+### 27.10 Walls imaged at another Z than the registration's (#1045)
+
+Fixed by #1045's plan (design session, 2026-12-16), from the Ti2-E visit of
+2026-12-09 (docs/hardware/nikon-ti2.md, *"the plate moved", and it had not*).
+
+**What is known** (`main` `2e838fb`):
+
+- **The check named the one cause it knows.** The map's scan refused three
+  times in two minutes: `the plate moved since plate-walls registered it: B2
+  lies 11.7 µm from its registered centre (+4.5, +10.8) and C5 31.2 µm (+28.0,
+  -13.9) [...]`. The plate had not moved: a new registration found B2 and C5
+  within 1 µm of the first, and its check passed at 0.4 µm.
+- **The walls were 1.19 mm out of focus.** The registration's wall frames were
+  read at Z 4251.6–4251.8 µm, the refused checks' at 3063.5–3066.2 µm: the
+  recipe had locked from the offset's floor (m2 §12.15, m5 §28.13). The new
+  plate's registration and its check: 4252.6–4252.8 µm.
+- **Both records hold the Z of each wall frame** (`WallFrame.z_um`, §17.9.4,
+  #837): the check reads Z after each frame and never moves it (§27.4), so its
+  frames share one Z, and `plate-walls` moves no Z either.
+- The normal differences between the two are tens of µm: the eye against a
+  lock about 12 µm (Ti2-E session 10), the bottom between the wells of one
+  plate up to 31 µm (#777), an engage's band 50 µm (`max_engage_excursion_um`
+  at the Ti2-E). A late Z read is 8 µm (#838).
+
+**Decisions:**
+
+- **D6. Before the verdict, Z.** A check that would refuse (`worst_um >
+  max_shift_um`), run under the registration's objective (`setup.objective ==
+  setup.plate_objective`), compares the median Z of its own wall frames with the
+  median Z of the registration's wall frames of the wells it measured. More than
+  `Z_APART_UM = 50.0` apart, it raises **`WallsAtAnotherZError`** (a
+  `PluginRunError`, not a `PlateMovedError`), with:
+  `the walls were imaged at Z {check:.1f} µm, {apart:.1f} µm from the
+  {registered:.1f} µm plate-walls imaged them at under {objective}, so this
+  check cannot tell whether the plate moved: focus on the cells again, then
+  check again; out of focus it measured {wells}`, where `{objective}` is
+  `objective_text(setup.objective)` and `{wells}` is the list `_moved` makes
+  (`B2 lies 11.7 µm from its registered centre (+4.5, +10.8) and C5 31.2 µm
+  (+28.0, -13.9)`).
+  - The median, so that one late read among a check's frames moves nothing.
+  - 50 µm: above every normal difference listed, and the case met lay 1186 µm
+    away. Chosen, not measured; revisited when a check at the stand comes near
+    it.
+  - Unchanged, and no Z said: a check that passes (a fit that held is a fit); a
+    check under another objective than the registration's (Z differs by the
+    turn there); a frame record with no Z on either side (a record from before
+    #837, a stand with no focus drive), which is unknown and never guessed.
+  - Not chosen: *a `PlateMovedError` with a Z clause first*: the scan answers a
+    `PlateMovedError` by registering again (§27.4), which is not the answer.
+  - Not chosen: *refuse before the walk when Z is far from the registration's*:
+    the check would refuse a plate at another plane that it can measure, and a
+    check that passes says what the operator needs.
+- **D7. The scan passes it as it passes the verdict** (§27.5): its own advice is
+  the whole answer, `AUTOFOCUS_LEFT_OFF` is added when the scan switched the
+  autofocus off, and `_CHECK_FAILED`'s way past the check (`check_plate=false`)
+  is **not** added: scanning without the check would take every field out of
+  focus (109 at the map of 2026-12-09). The tool (§27.6) raises it as it is.
+
+**Interfaces:** `plate_check/loop.py`: `Z_APART_UM: Final = 50.0`, `class
+WallsAtAnotherZError(PluginRunError)` (exported), and `CheckSetup` gains
+`registered_z_um: float | None` (last field), set by `prepare_check` from the
+registration's frames of the chosen wells (no signature change); `run_check`
+raises it before `PlateMovedError`. `scan/plugin.py`: `_check_the_plate`
+catches `(PlateMovedError, WallsAtAnotherZError)` in the verdict's branch.
+
+**Tests**: `tests/test_plate_check_demo.py` and
+`tests/test_scan_plate_check_demo.py`, named in #1045's plan.
 
 ## 28. The fields a selection chose, scanned at another objective (#637)
 

@@ -9,7 +9,8 @@
   (2026-11-10); §11.12 for #221 (2026-11-14), §11.12.8 for #508 (2026-11-16);
   §12.13 for #539 (2026-11-18); §14 for #628 (2026-12-02); §15 for #776
   (2026-12-04); §16 for #838 (2026-12-08), §16.7 for #877 (2026-12-09);
-  §12.14 for #925 (2026-12-09); §16.8 for #908 (2026-12-09).
+  §12.14 for #925 (2026-12-09); §16.8 for #908 (2026-12-09); §12.15 for
+  #1045 (2026-12-16).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1, this document is the contract between issues that are
   built in parallel. Names, module paths and signatures below are fixed; an
@@ -4057,7 +4058,8 @@ is seen at the stand before it is declared, and E stays 50 µm. D1's route
 and §12.5's text are edited in place to point here.
 *Amended by §12.14 (#925)*: on a stand whose profile holds an offset law for
 the objective in place, the first lock is seeded about 10 µm under the eye's Z
-instead of dropping to the floor's plane.
+instead of dropping to the floor's plane. *Amended by §12.15 (#1045)*:
+`engage(first_lock=False)` takes no first lock, and refuses at the floor.
 
 #### 12.10.1 What is known
 
@@ -5471,6 +5473,106 @@ device left it. Nothing is retried within the call.
   (4261–4269 µm, #208) on the floor.
 - That session 9's miss in C5 (about +10 µm) is typical. A miss of more
   than 15 µm toward the sample (R plus `below_um`) trips.
+
+### 12.15 An engage that only repeats a lock (#1045)
+
+Fixed by #1045's plan (design session, 2026-12-16), from the Ti2-E visit of
+2026-12-09 (docs/hardware/nikon-ti2.md, *"the plate moved", and it had
+not*). The recipe's `Engage` means "lock again where the operator locked"
+(m5 §28.8 D12); `engage()` also takes a first lock, and took one.
+
+#### 12.15.1 What is known (`main` `2e838fb`)
+
+- **What happened.** The operator went on from the recipe's focus question
+  without locking. After the registration, the map step's `Engage` found the
+  offset at its floor with PFS off, which `engage()` takes as a first lock
+  from below (§12.10 D4): `locked and settled in 1.0 s` at about Z 3065,
+  1.19 mm under the focus by eye (4251.6), and the drive said `autofocus
+  locked`. The plate check then imaged blurred walls and refused (m3 §27.10).
+- **Reproduced on a `FakeCore` stand**: the Ti2-E's `ZDrive`, `PFS` and
+  `PFSOffset`, offset soft limits `[0, 20000]`, `z_away_from_sample =
+  "decreasing"`, E 50 µm, R 5 µm, `engage_drives_z_to_offset`; Z 4251.62,
+  offset 0, `autofocus_target_um` 3065 at the floor. `drive.engage_autofocus`
+  answered `autofocus locked` with Z at 3065.00. The same engage run as
+  `_engage(first_lock=False, seeded=None)`: refused, `offset 0 has not been
+  seen locked since the stand was opened (seen: none)`, nothing sent, Z
+  4251.62. The same, on `FakeCore.demo_like()` with the demo profile given
+  those keys and Z soft limits `[0, 6000]`: `autofocus locked`, Z 3065.0.
+- **A floor seen locked at another place is let through by D1.** With the
+  floor first read locked at Z 3065, then PFS off and Z at 4251.62, the same
+  path engaged under D1's band and ended `AutofocusExcursionError`, Z 3065.00
+  on the fake (whose lock moves Z in one jump; at the stand the guard reads Z
+  every 10 ms and switches off within about E). §12.11 D9's reason holds: a
+  floor seen at one place says nothing of its plane at another.
+- **The seed does not cover it.** Since #952 a first lock at the 10× with PFS
+  off is seeded (§12.14), for Z by eye inside the law's range only (up to
+  4239.8 µm); the plates of 2026-12-09 and 2026-12-10 focused at about 4250,
+  so the floor's first lock would be taken again.
+
+#### 12.15.2 Decisions
+
+- **D27. `engage(first_lock=False)` repeats a lock, and nothing else.** The
+  Protocol's `engage` gains a keyword: `engage(timeout_s=None, *,
+  first_lock=True)`. With `first_lock=False`, on a stand that declares
+  `engage_drives_z_to_offset`:
+  - **no seed is written**: §12.14's seed step is not run;
+  - **the engage check is the relocks'** (D1): an offset not seen locked with
+    the objective in place is refused, as today (switched off first if it was
+    on), nothing else sent;
+  - **an offset at or below the floor** of `[safety]
+    autofocus_offset_soft_limits` is refused **whether or not it was seen**,
+    on or off (switched off first if it was on), before anything else is
+    sent: reason `at the offset's floor (<offset><unit>), and this engage only
+    repeats a lock: a lock seen at the floor at one place says nothing of its
+    plane at another (m2 §12.11 D9)`, then D1's refusal's own advice. A
+    `SafetyRefusedError`, not forceable.
+  - On a stand that does not declare it, or with no offset soft limits,
+    nothing changes: no first lock exists there. The check runs in dry run as
+    it always has (§12.4), so a dry run refuses the same offsets.
+  - `True`, the default, is today's `engage()` unchanged: `smc autofocus
+    engage`, the bench's and the operator's tool's lock buttons, `well-planes`
+    and the scan keep it. The relocks of `suspend()`/`resume()` are not
+    `engage()` and keep their own rule (§12.10 D4).
+  - Every implementation takes the keyword: `MMAutofocus` (above),
+    `MMStabilizer` (refused as today, `ENGAGE_ONE_SHOT`, m4 §11.6), the
+    demo-sample stand's `SampleAutofocus` (passed to the stand's own).
+    `drive.engage_autofocus(microscope, timeout_s=None, *, first_lock=True)`
+    passes it on.
+  - Not chosen: *the recipe reads the offset and the floor itself and refuses
+    at the floor*. It cannot see a pending seed (§12.14 D24) or the seen
+    offsets, which live in `MMAutofocus` (D1): only the layer knows what its
+    own engage would do.
+  - Not chosen: *a method `relock()` of its own*: a second method that every
+    implementation and every fake of the Protocol must grow, for one branch of
+    `engage()`.
+  - Not chosen: *Z after the lock compared with the registration's
+    `focus_z_um`* (the issue's second way). That Z is written only when
+    `plate-walls` found the autofocus off (m3 §17.9), and under the
+    registration objective, which is not the map objective when the plate is
+    registered at a lower magnification (m5 §28.12 D26): it would judge a lock
+    at one objective by a Z read at another, and it judges after Z has moved.
+
+#### 12.15.3 Interfaces
+
+- `capabilities.py`: `Autofocus.engage(self, timeout_s: float | None = None,
+  *, first_lock: bool = True) -> bool`, its docstring saying D27.
+- `backends/mm.py`, `MMAutofocus.engage`: the seed step only when
+  `first_lock`; `_engage` and `_check_engage` gain `relock_only: bool =
+  False`, `True` from `engage(first_lock=False)` only, which takes D1's path
+  and refuses at or below the floor first.
+- `backends/mm_stabilizer.py`, `testing/sample_stand.py`: the keyword.
+- `drive.py`: `engage_autofocus(..., *, first_lock: bool = True)`.
+- No profile, CLI or `FakeCore` change.
+- A contract test, every backend: `engage(first_lock=False)` at the floor on
+  a declared stand is refused and sends nothing (the others skip, as
+  `test_engage_at_an_unseen_offset_is_refused` does).
+
+#### 12.15.4 Not verified
+
+- At the Ti2-E, that the recipe's relock after the operator's 10× lock (what
+  it has done since version 2) still locks with `first_lock=False`: the
+  operator's offset must still be the one in place after the turns back (m5
+  §28.12 D33), which the turns at sessions 7 to 10 showed.
 
 ## 13. Offsets between objectives (#340)
 
