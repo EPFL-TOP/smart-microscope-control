@@ -27,6 +27,11 @@ Produce a one-page checklist for the operator:
      week before: Windows 11, no git, no Python, MTB 3.14 on .NET 8. A
      checklist written for September's PC lost the day to the install and to
      two fixes (#881, F1–F3, #873, #878).
+   - **Step 0 also looks for visits that nobody reported**: `git reflog` on
+     the stand, the newest `session*` folders and scan folders. Ti2-E session
+     10's checklist took session 9 for the last visit, and two had run since:
+     its folder names were taken, and what they had measured was not in it
+     (#1049, F1). The prep asks the owner the same question.
 2. Power-on order and vendor-software state (NIS-Elements / ZEN / Ti2
    Control closed; Ti2: stand before controller; Observer 7: camera, then
    PC, then stand: the camera must be on before the PC, the owner's word;
@@ -141,11 +146,23 @@ Produce a one-page checklist for the operator:
       40×'s start check saw it, 70 min later (#836, F16, #840).
     - Under a lock, the plane is compared by its **offset** too: once the map
       is written, the guide reads the frames' `pfs_offset` in the run
-      document and compares it with the stand's last offset on cells (Ti2-E
-      at the 10×: 7545–7556 in session 8, 0.1575 µm a unit), within ±50
-      units. Z under one offset differs from well to well (13.6 µm across
-      one well), and the offset does not. Session 9's lock read 7669, ~18 µm
-      above the cells, and its Z_eye10 had passed the Z band (#884, F4).
+      document and compares it with the last offset on cells **of the same
+      plate, at the same visit**, within ±50 units (Ti2-E at the 10×: 0.1575 µm
+      a unit). Z under one offset differs from well to well (13.6 µm across
+      one well), and the offset does not.
+      **Never with another plate's offset**: the cells' offset was 7466–7556
+      on three visits and 7812–7858 at the next. Session 10's guide trusted
+      the old band against the operator's eye, and had the first well locked
+      about 56 µm too low (#1049, F10, #1047). On a new plate the references
+      are the eye's Z and, better, the 40×'s focus plus the turn's step (F15).
+    - Where the 10× focus is hard to judge, the criterion given to the operator
+      is: the rings around small objects close, and the dots are smallest.
+      "Find the sharp plane" took 25 min in session 10, and this one about
+      2 min (#1049, F6).
+    - Before *go on* at the 10× ask, the guide reads `locked` on the strip.
+      Without a lock the recipe locks from the floor, 1.2 mm under the cells,
+      and then says that the plate moved (#1045). Until it is fixed, three
+      refusals of the plate check in a row are read as this.
     - On the tool at `/` the 10× Live frame is 520 px high, with no
       *Enlarge* (#885): the operator zooms with the mouse wheel before
       naming Z_eye10. In session 9 the owner could not tell a 10× focus on
@@ -409,6 +426,12 @@ From the raw log the operator pastes:
      before it becomes a follow-up's premise. Session 8's notes suspected
      the Z the walls were imaged at. The frames showed each wall sharp, and
      the detector's threshold at fault (#837).
+   - **A message's cause is checked on the frames' own metadata** (Z, XY, the
+     autofocus's state). "The plate moved" on 2026-12-09 was walls imaged
+     1.19 mm out of focus (#1045). A text in a result can be old too: a reused
+     calibration names the well of the day it was measured (#1048).
+   - Visits with no report are written up with the next one, from their files,
+     and said as such (#1049).
    - The timeline is taken from the run documents' events, failed passes
      included. `recipe_times.py` prints each step's recovery (a failed pass
      to its retry) and a `wall:` line that adds up to the run (#842); its
