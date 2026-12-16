@@ -39,6 +39,7 @@ from plate_check_stand import (
     move_well,
     open_stand,
     profile,
+    set_registration_frame_z,
     set_registration_z,
     truth,
 )
@@ -545,13 +546,16 @@ def _check_z(rig: _Rig) -> float:
     return rig.stand.require(ZStage).position_um()
 
 
+@pytest.mark.parametrize(
+    "side", [1.0, -1.0], ids=["registered-above", "registered-below"]
+)
 def test_a_check_at_another_z_than_the_registration_says_so_before_the_plate_moved(
-    stands: list[Microscope], run_doc: Path
+    stands: list[Microscope], run_doc: Path, side: float
 ) -> None:
     move_registration(run_doc, slide_um=(50.0, 0.0))
     rig = _rig(stands)
     z = _check_z(rig)
-    set_registration_z(run_doc, z + APART_UM)
+    set_registration_z(run_doc, z + side * APART_UM)
 
     with pytest.raises(PluginRunError) as raised:
         _run(rig, run_doc)
@@ -563,7 +567,7 @@ def test_a_check_at_another_z_than_the_registration_says_so_before_the_plate_mov
     assert refused.__context__ is None
     assert re.fullmatch(
         rf"the walls were imaged at Z {z:.1f} µm, 1186\.6 µm from the "
-        rf"{z + APART_UM:.1f} µm plate-walls imaged them at under {re.escape(TEN)}, so "
+        rf"{z + side * APART_UM:.1f} µm plate-walls imaged them at under {re.escape(TEN)}, so "
         r"this check cannot tell whether the plate moved: focus on the cells again, then "
         rf"check again; out of focus it measured {_WELLS_CLAUSE}",
         refused.reason,
@@ -600,6 +604,45 @@ def test_a_check_30_um_from_the_registrations_z_still_says_the_plate_moved(
     with pytest.raises(PluginRunError) as raised:
         _run(rig, run_doc)
 
+    assert isinstance(raised.value, PlateMovedError)
+    assert raised.value.reason.startswith("the plate moved since plate-walls ")
+
+
+def test_one_wall_frame_far_from_the_others_does_not_move_the_registrations_z(
+    stands: list[Microscope], run_doc: Path
+) -> None:
+    # The median of the frames (m3 §27.10 D6): one frame of A1 at 2 mm, seven at
+    # the check's Z. A mean would put the registration 250 µm away and say "another Z".
+    move_registration(run_doc, slide_um=(50.0, 0.0))
+    rig = _rig(stands)
+    z = _check_z(rig)
+    set_registration_frame_z(
+        run_doc, lambda well, n: z + 2000.0 if (well, n) == ("A1", 0) else z
+    )
+
+    with pytest.raises(PluginRunError) as raised:
+        _run(rig, run_doc)
+
+    assert isinstance(raised.value, PlateMovedError)
+    assert raised.value.reason.startswith("the plate moved since plate-walls ")
+
+
+def test_only_the_checked_wells_frames_give_the_registrations_z(
+    stands: list[Microscope], run_doc: Path
+) -> None:
+    # A1 at the check's Z and H12 at +80 µm, so the checked wells' median is
+    # 40 µm away (the plate moved); A12, not checked, at 1186.6 µm would
+    # bring the median of all twelve frames to +80 µm, another Z (m3 §27.10 D6).
+    move_registration(run_doc, slide_um=(50.0, 0.0))
+    rig = _rig(stands)
+    z = _check_z(rig)
+    away = {"A1": 0.0, "H12": 80.0, "A12": APART_UM}
+    set_registration_frame_z(run_doc, lambda well, n: z + away[well])
+
+    with pytest.raises(PluginRunError) as raised:
+        _run(rig, run_doc)
+
+    assert [w for w in ("A1", "H12") if w in raised.value.reason] == ["A1", "H12"]
     assert isinstance(raised.value, PlateMovedError)
     assert raised.value.reason.startswith("the plate moved since plate-walls ")
 

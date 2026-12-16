@@ -4952,13 +4952,11 @@ RELOCK_ONLY_FLOOR = (
 )
 
 
-def _relock_profile(
-    *, declared: bool = True, laws: dict[str, Any] | None = None
-) -> Profile:
+def _relock_profile(*, laws: dict[str, Any] | None = None) -> Profile:
     """The Ti2-E's keys of 2026-12-09: the floor 0, E 50 µm, R 5 µm, Z away decreasing."""
     return _profile(
         autofocus={
-            "engage_drives_z_to_offset": declared,
+            "engage_drives_z_to_offset": True,
             "offset_unit": "PFSOffset units",
             **({} if laws is None else {"offset_law": laws}),
         },
@@ -5035,6 +5033,50 @@ def test_engage_with_no_first_lock_at_the_floor_switches_a_searching_autofocus_o
         )
         assert stand.core.log == [OFF]
         assert stand.core.getPosition("ZDrive") == EYE_Z_UM
+
+
+def test_engage_with_no_first_lock_at_the_floor_with_an_unreadable_state_switches_off_and_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # FM-19: unknown counts as on, so it is switched off before the refusal; left
+    # searching at the floor it would drive Z to the floor's plane (FM-118).
+    with _focused_by_eye() as stand:
+
+        def unreadable() -> bool:
+            raise RuntimeError("PFS did not answer")
+
+        monkeypatch.setattr(stand.core, "isContinuousFocusLocked", lambda: False)
+        monkeypatch.setattr(stand.core, "isContinuousFocusEnabled", unreadable)
+        with pytest.raises(SafetyRefusedError) as refused:
+            stand.af.engage(first_lock=False)
+        assert str(refused.value) == RELOCK_ONLY_FLOOR.format(
+            switched="; it was on and searching, so it was switched off"
+        )
+        assert stand.core.log == [OFF]
+        assert stand.core.getPosition("ZDrive") == EYE_Z_UM
+
+
+def test_engage_with_no_first_lock_on_a_declared_stand_without_offset_limits_is_d1s() -> (
+    None
+):
+    # No floor to refuse: D1's check, unchanged, refuses an unseen offset and relocks a
+    # seen one (m2 §12.15 D27).
+    profile = _relock_profile()
+    safety = profile.safety.model_copy(update={"autofocus_offset_soft_limits": None})
+    unlimited = profile.model_copy(update={"safety": safety})
+    with _focused_by_eye(unlimited, offset=0.0) as stand:
+        with pytest.raises(SafetyRefusedError) as refused:
+            stand.af.engage(first_lock=False)
+        assert "offset 0 PFSOffset units has not been seen locked" in str(refused.value)
+        assert "at the offset's floor" not in str(refused.value)
+        assert stand.core.log == []
+
+        stand.engage_directly()
+        assert stand.af.is_locked() is True
+        stand.af.disengage()
+        stand.core.log.clear()
+        assert stand.af.engage(first_lock=False) is True
+        assert stand.core.log == [ON]
 
 
 def test_engage_with_no_first_lock_writes_no_seed() -> None:

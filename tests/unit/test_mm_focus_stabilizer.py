@@ -438,6 +438,10 @@ def test_engage_is_unsupported_and_sends_nothing(
         assert af.is_engaged() is False
         assert af.is_locked() is False
         assert af.is_in_range() is None
+        # m2 §12.15 D27: the Protocol's keyword is taken, and refused the same way.
+        with pytest.raises(AutofocusUnsupportedError) as relock:
+            af.engage(first_lock=False)
+        assert str(relock.value) == str(refused.value)
     assert _sent(fake_mtb) == []
 
 
