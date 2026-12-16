@@ -8,12 +8,14 @@ that matches nothing, or everything, with no key named (FM-32, FM-104).
 
 from __future__ import annotations
 
+import json
+import math
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import gaussian_filter, uniform_filter
 
 from smc.hardware.errors import ProfileError
 from smc.hardware.profile import (
@@ -525,7 +527,10 @@ def _overlap_shift_left(
     first, negated. The overlap is cut from both at that offset, rounded to whole
     pixels, after a high pass that takes each frame's own illumination fall-off away,
     and ``measure_shift`` finds on it what the camera got wrong: nothing for the
-    right matrix, the whole error of the size or of the mirror for another.
+    right matrix, the whole error of the size or of the mirror for another. The frames of
+    this recording are square (1200 x 1200), so the order of ``(height, width)`` below is
+    not proved by it; the non-square path of the same arithmetic is ``compose``'s, in
+    ``test_replay_compose.py``.
     """
     frames = {frame.file: frame for frame in survey.frames}
     one = frames[f"r{first[0]:02d}_c{first[1]:02d}.tif"]
@@ -564,6 +569,43 @@ def _registers(left_over: Shift) -> bool:
     )
 
 
+def _skip_unless_recorded(index: Path) -> None:
+    """Skip a test bound to the private recording when this machine does not hold all of it.
+
+    The frames are never in git, and a folder copied by hand from the stand can stop half
+    way with its ``index.json`` there: ``load_survey`` refuses that as a failure (it must,
+    for a tool), which would turn the default suite red on a machine that merely holds a
+    partial copy. A corrupt index still fails.
+    """
+    if not index.is_file():
+        pytest.skip(f"the recording is private and absent here: {index}")
+    names = [record["file"] for record in json.loads(index.read_text(encoding="utf-8"))]
+    absent = [name for name in names if not (index.parent / name).is_file()]
+    if absent:
+        pytest.skip(f"{len(absent)} of {len(names)} frames of {index} are absent here")
+
+
+def test_a_partial_copy_of_the_recording_skips_the_tests_bound_to_it(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "well1"
+    folder.mkdir()
+    index = folder / "index.json"
+    index.write_text(
+        json.dumps([{"file": "a.tif"}, {"file": "b.tif"}]), encoding="utf-8"
+    )
+
+    with pytest.raises(pytest.skip.Exception, match="2 of 2 frames"):
+        _skip_unless_recorded(index)
+    (folder / "a.tif").write_bytes(b"")
+    with pytest.raises(pytest.skip.Exception, match="1 of 2 frames"):
+        _skip_unless_recorded(index)
+    (folder / "b.tif").write_bytes(b"")
+    _skip_unless_recorded(index)  # the whole of it: no skip
+    with pytest.raises(pytest.skip.Exception, match="absent here"):
+        _skip_unless_recorded(folder / "gone.json")
+
+
 def test_the_zeiss_replay_camera_registers_neighbouring_frames_at_their_overlap() -> (
     None
 ):
@@ -573,8 +615,7 @@ def test_the_zeiss_replay_camera_registers_neighbouring_frames_at_their_overlap(
     # machine that holds it (the laptop's) and is skipped everywhere else.
     profile = Profile.load(REPLAY_ZEISS)
     (index,) = profile.replay_surveys()
-    if not index.is_file():
-        pytest.skip(f"the recording is private and absent here: {index}")
+    _skip_unless_recorded(index)
     assert profile.replay is not None
     (typed,) = profile.replay.surveys
     survey = load_survey(index)
@@ -598,6 +639,114 @@ def test_the_zeiss_replay_camera_registers_neighbouring_frames_at_their_overlap(
             assert not _registers(left_over), (name, first, second, left_over)
 
 
+#: The radius of B4 fitted to the wall with its centre (#1040): the maker's 7 830 um at the bottom
+#: within 4 um. It is in the profile's `measured` line and nowhere that a test reads, so it is
+#: typed here.
+B4_RADIUS_UM = 7826.0
+
+
+def _rim_samples(
+    survey: Survey,
+    cache: dict[str, Any],
+    camera: Matrix2,
+    centre: tuple[float, float],
+    radius_um: float,
+) -> tuple[int, int]:
+    """How many points of a circle sit on the well's rim in the frames, and how many a frame holds whole.
+
+    The rim is a step: the dark outside of the plate reads 100 to 180 counts and the first
+    40 um inside the rim 800 or more (measured 2026-12-16, #1040). For every 3 degrees the
+    point 40 um outside the circle and the one 40 um inside are looked up in the frame that
+    holds them farthest from its border (at least 25 px), through ``camera``; the circle is
+    on the rim where the first reads under 300 and the second over 600. The points that no
+    frame holds are not counted: the grid does not reach the well's right and bottom.
+    """
+    height, width = survey.image_shape_px
+
+    def grey(x_um: float, y_um: float) -> float | None:
+        best: tuple[float, Any, float, float] | None = None
+        for frame in survey.frames:
+            col, row = pixel_of_stage(
+                frame.x_um,
+                frame.y_um,
+                x_um,
+                y_um,
+                matrix=camera,
+                image_shape_px=survey.image_shape_px,
+            )
+            margin = min(col, row, width - 1 - col, height - 1 - row)
+            if margin >= 25 and (best is None or margin > best[0]):
+                best = (margin, frame, col, row)
+        if best is None:
+            return None
+        _, frame, col, row = best
+        if frame.file not in cache:
+            cache[frame.file] = uniform_filter(
+                survey.image(frame).astype(np.float64), 5
+            )
+        return float(cache[frame.file][round(row), round(col)])
+
+    on_the_rim = total = 0
+    for degrees in range(0, 360, 3):
+        cos, sin = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
+        outside = grey(
+            centre[0] + (radius_um + 40.0) * cos, centre[1] + (radius_um + 40.0) * sin
+        )
+        inside = grey(
+            centre[0] + (radius_um - 40.0) * cos, centre[1] + (radius_um - 40.0) * sin
+        )
+        if outside is None or inside is None:
+            continue
+        total += 1
+        on_the_rim += outside < 300.0 and inside > 600.0
+    return on_the_rim, total
+
+
+def test_the_zeiss_replay_holder_puts_b4_on_the_rim_the_frames_show() -> None:
+    # The holder's centre and the radius were fitted to the wall through the camera (#1040);
+    # nothing else reads the frames to say so, and the first fit of them (#865, centre
+    # (-7080, 3336), radius 7470) was 94 um and 356 um off the rim, from a boundary no one kept.
+    profile = Profile.load(REPLAY_ZEISS)
+    (index,) = profile.replay_surveys()
+    _skip_unless_recorded(index)
+    assert profile.replay is not None
+    assert profile.holder.plate_centre_xy_um is not None
+    (typed,) = profile.replay.surveys
+    survey = load_survey(index)
+    camera = survey_matrix(
+        typed.pixel_size_um, typed.camera_rotation_deg, typed.mirrored
+    )
+    b4 = {
+        p.name: (p.x, p.y)
+        for p in holder_estimate(
+            "greiner-662892-24-well",
+            profile.holder.plate_centre_xy_um,
+            "not-turned",
+        ).all_well_positions
+    }["B4"]
+    cache: dict[str, Any] = {}
+
+    on_the_rim, total = _rim_samples(survey, cache, camera, b4, B4_RADIUS_UM)
+
+    # 83 points of 120 are in frames (the left, the top and part of the bottom of the well):
+    # 81 on the rim measured.
+    assert total >= 60
+    assert on_the_rim / total >= 0.9, (on_the_rim, total)
+    # The circles that must not be on it (measured at 0, 27 and 5 of 94, 86 and 83): #865's,
+    # its centre with the right radius, and the right circle through an upright camera.
+    controls = {
+        "#865's centre and radius": (camera, (-7080.0, 3336.0), 7470.0),
+        "#865's centre, the right radius": (camera, (-7080.0, 3336.0), B4_RADIUS_UM),
+        "an upright camera": (survey_matrix(2.127, 2.4, False), b4, B4_RADIUS_UM),
+    }
+    for name, (wrong_camera, centre, radius_um) in controls.items():
+        wrong_on, wrong_total = _rim_samples(
+            survey, cache, wrong_camera, centre, radius_um
+        )
+        assert wrong_total >= 60, name
+        assert wrong_on / wrong_total < 0.5, (name, wrong_on, wrong_total)
+
+
 def test_the_zeiss_replay_holder_puts_b4_on_the_well_the_wall_fit_found() -> None:
     profile = Profile.load(REPLAY_ZEISS)
     centre = profile.holder.plate_centre_xy_um
@@ -606,8 +755,8 @@ def test_the_zeiss_replay_holder_puts_b4_on_the_well_the_wall_fit_found() -> Non
     plan = holder_estimate("greiner-662892-24-well", centre, "not-turned")
 
     positions = {p.name: (p.x, p.y) for p in plan.all_well_positions}
-    # The centre of the circle fitted to the wall through the refitted camera (#1040); the
-    # 2.066 camera gave (-7080, 3336) from a boundary that was not kept.
+    # The centre of the circle fitted to the wall through the refitted camera (#1040), as the
+    # profile's holder says it; that the frames show a rim there is the test above.
     assert positions["B4"] == pytest.approx((-7003.0, 3282.0), abs=1.0)
     # By construction: nothing of the Zeiss's holder is measured, so no side is claimed.
     assert (profile.holder.back, profile.holder.right) == (None, None)

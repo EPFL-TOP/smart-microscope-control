@@ -2011,10 +2011,14 @@ stopped scan resumes from its checkpoint; `smc doctor` says the camera is
 typed; the shipped profile loads without its recording, names the grid, types
 the size of `zeiss-observer7` to half a percent, and its holder puts B4 on
 (−7 003, 3 282) µm. On a machine that holds the recording, one test (skipped
-elsewhere, since the frames are private) lays the overlaps of four pairs of
-neighbouring fields on each other through the profile's camera and asks
-`measure_shift` for what is left, which must be under 2 px with a response of
-0.6, where session 2's 2.066 and the mirror flipped must fail (#1040). What no
+elsewhere, since the frames are private, and when the copy is partial) lays
+the overlaps of four pairs of neighbouring fields on each other through the
+profile's camera and asks `measure_shift` for what is left, which must be
+under 2 px with a response of 0.6, where session 2's 2.066 and the mirror
+flipped must fail; a second one reads the frames for B4's rim at the
+holder's centre and radius 7 826 µm (the dark outside under 300 counts 40 µm
+out, the rim over 600 counts 40 µm in, on 9 points of 10 at least), where
+#865's circle and an upright camera must fail (#1040). What no
 test reaches (the owner or the develop session walks it, once, with the
 recording): the real grid through the chain and its mosaic.
 
