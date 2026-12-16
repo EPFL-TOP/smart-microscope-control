@@ -39,6 +39,7 @@ from plate_check_stand import (
     move_well,
     open_stand,
     profile,
+    set_registration_z,
     truth,
 )
 from recording_autofocus import RecordingAutofocus
@@ -54,7 +55,11 @@ from smc.hardware.capabilities import (
 )
 from smc.hardware.profile import Profile
 from smc.plugins import PluginRunError, Progress, RunContext, load, run_plugin
-from smc.plugins.plate_check.loop import PlateMovedError
+from smc.plugins.plate_check.loop import (
+    Z_APART_UM,
+    PlateMovedError,
+    WallsAtAnotherZError,
+)
 from smc.plugins.plate_check.plugin import AGAIN, PlateCheckParams, PlateCheckPlugin
 from smc.plugins.plate_registration.plugin import (
     PlateRegistrationParams,
@@ -524,6 +529,129 @@ def test_a_plate_that_moved_is_a_plate_moved_error_and_another_refusal_is_not(
 
     assert not isinstance(no_wall.value, PlateMovedError)
     assert no_wall.value.reason.startswith("no wall found on A1's ")
+
+
+# ------------------------------------------- walls at another Z (m3 §27.10, #1045)
+
+#: How far under the registration's the walls were imaged at the Ti2-E on 2026-12-09.
+APART_UM = 1186.6
+_WELLS_CLAUSE = (
+    r"A1 lies \d+\.\d µm from its registered centre \([+-]\d+\.\d, [+-]\d+\.\d\) and "
+    r"H12 \d+\.\d µm \([+-]\d+\.\d, [+-]\d+\.\d\)"
+)
+
+
+def _check_z(rig: _Rig) -> float:
+    return rig.stand.require(ZStage).position_um()
+
+
+def test_a_check_at_another_z_than_the_registration_says_so_before_the_plate_moved(
+    stands: list[Microscope], run_doc: Path
+) -> None:
+    move_registration(run_doc, slide_um=(50.0, 0.0))
+    rig = _rig(stands)
+    z = _check_z(rig)
+    set_registration_z(run_doc, z + APART_UM)
+
+    with pytest.raises(PluginRunError) as raised:
+        _run(rig, run_doc)
+
+    refused = raised.value
+    assert isinstance(refused, WallsAtAnotherZError)
+    assert not isinstance(refused, PlateMovedError)
+    assert refused.plugin == NAME
+    assert refused.__context__ is None
+    assert re.fullmatch(
+        rf"the walls were imaged at Z {z:.1f} µm, 1186\.6 µm from the "
+        rf"{z + APART_UM:.1f} µm plate-walls imaged them at under {re.escape(TEN)}, so "
+        r"this check cannot tell whether the plate moved: focus on the cells again, then "
+        rf"check again; out of focus it measured {_WELLS_CLAUSE}",
+        refused.reason,
+    ), refused.reason
+    assert "the plate moved since" not in refused.reason
+    assert RunDocument.load(run_doc).stages[NAME].status is StageStatus.failed
+
+
+def test_the_z_refusal_names_the_wells_in_the_verdicts_own_words(
+    stands: list[Microscope], run_doc: Path
+) -> None:
+    # One clause for both texts (m3 §27.10 D6): the Z refusal's wells are the verdict's.
+    move_registration(run_doc, slide_um=(50.0, 0.0))
+    verdict = _refused(_rig(stands), run_doc)
+    rig = _rig(stands)
+    set_registration_z(run_doc, _check_z(rig) + APART_UM)
+
+    with pytest.raises(WallsAtAnotherZError) as raised:
+        _run(rig, run_doc)
+
+    wells = re.search(_WELLS_CLAUSE, verdict.reason)
+    assert wells is not None
+    assert raised.value.reason.endswith(f"out of focus it measured {wells[0]}")
+
+
+def test_a_check_30_um_from_the_registrations_z_still_says_the_plate_moved(
+    stands: list[Microscope], run_doc: Path
+) -> None:
+    move_registration(run_doc, slide_um=(50.0, 0.0))
+    rig = _rig(stands)
+    assert Z_APART_UM == 50.0
+    set_registration_z(run_doc, _check_z(rig) + 30.0)
+
+    with pytest.raises(PluginRunError) as raised:
+        _run(rig, run_doc)
+
+    assert isinstance(raised.value, PlateMovedError)
+    assert raised.value.reason.startswith("the plate moved since plate-walls ")
+
+
+def test_a_check_that_passes_at_another_z_says_nothing_of_z(
+    stands: list[Microscope], run_doc: Path
+) -> None:
+    # A fit that held is a fit (m3 §27.10 D6): Z is judged only when the check would refuse.
+    rig = _rig(stands)
+    set_registration_z(run_doc, _check_z(rig) + APART_UM)
+
+    result = _result(_run(rig, run_doc))
+
+    assert result.check.worst_um < 0.1
+    assert not [line for line in result.assumed if "Z" in line]
+
+
+def test_a_check_under_another_objective_compares_no_z(
+    stands: list[Microscope], run_doc: Path, documents: Documents
+) -> None:
+    # Under another objective Z differs by the turn (m3 §27.10 D6).
+    move_registration(run_doc, slide_um=(50.0, 0.0))
+    rig = _rig(stands, objective=FORTY)
+    set_registration_z(run_doc, _check_z(rig) + APART_UM)
+
+    with pytest.raises(PluginRunError) as raised:
+        _run(rig, run_doc, calibration=documents.forty)
+
+    assert isinstance(raised.value, PlateMovedError)
+    assert raised.value.reason.startswith("the plate moved since plate-walls ")
+
+
+def test_a_registration_with_no_z_compares_no_z(
+    stands: list[Microscope], run_doc: Path
+) -> None:
+    # A record from before #837 holds no Z: unknown, never guessed (m3 §27.10 D6).
+    move_registration(run_doc, slide_um=(50.0, 0.0))
+    set_registration_z(run_doc, None)
+    rig = _rig(stands)
+
+    with pytest.raises(PluginRunError) as raised:
+        _run(rig, run_doc)
+
+    assert isinstance(raised.value, PlateMovedError)
+    assert raised.value.reason.startswith("the plate moved since plate-walls ")
+
+
+def test_walls_at_another_z_survives_a_worker_process() -> None:
+    error = WallsAtAnotherZError(NAME, "the walls were imaged at Z 3065.0 µm")
+    again = pickle.loads(pickle.dumps(error))
+    assert isinstance(again, WallsAtAnotherZError)
+    assert (again.plugin, again.reason) == (NAME, error.reason)
 
 
 def test_a_plate_moved_error_survives_a_worker_process() -> None:

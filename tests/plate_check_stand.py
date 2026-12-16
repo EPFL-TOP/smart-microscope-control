@@ -188,6 +188,23 @@ def move_registration(
     write_stage(path, StageRecord.model_validate(dumped))
 
 
+def set_registration_z(path: Path, z_um: float | None) -> None:
+    """Rewrite the ``z_um`` of every wall frame of ``plate-walls``' record; ``None`` removes it.
+
+    The walls as if registered at another Z (m3 §27.10, #1045), or by a record
+    from before #837, which held no Z.
+    """
+    record = RunDocument.load(path).stages["plate-walls"]
+    dumped = record.model_dump(mode="json")
+    for fit in dumped["result"]["walls"]["wells"]:
+        for wall in fit["walls"]:
+            if z_um is None:
+                wall.pop("z_um", None)
+            else:
+                wall["z_um"] = z_um
+    write_stage(path, StageRecord.model_validate(dumped))
+
+
 def move_well(path: Path, well: str, by_um: tuple[float, float]) -> None:
     """Move one well's measured centre in ``plate-walls``' record, the others where they are.
 

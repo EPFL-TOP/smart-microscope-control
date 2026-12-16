@@ -127,6 +127,7 @@ from smc.plugins.plate_check.algorithm import DEFAULT_MAX_SHIFT_UM
 from smc.plugins.plate_check.loop import (
     CheckSetup,
     PlateMovedError,
+    WallsAtAnotherZError,
     check_setup_paths,
     checked_line,
     objective_text,
@@ -1621,9 +1622,12 @@ def _check_the_plate(
     the message says what is under way. A halt, a motion stop and a stop pass
     unchanged (FM-64); only a ``PluginRunError`` gets §5.7 D3's sentence, raised
     after the handler (FM-98). The verdict (``PlateMovedError``) passes as it
-    is: its own advice is the whole answer. Any other refusal is the check's
-    measurement failing, and the stage moved: it ends with the way past the
-    check (``_CHECK_FAILED``), before the autofocus sentence.
+    is: its own advice is the whole answer. So do walls imaged at another Z
+    than the registration's (``WallsAtAnotherZError``, m3 §27.10 D7): scanning
+    without the check would take every field out of focus, so the way past it
+    is not offered. Any other refusal is the check's measurement failing, and
+    the stage moved: it ends with the way past the check (``_CHECK_FAILED``),
+    before the autofocus sentence.
     """
 
     def on_side(text: str) -> None:
@@ -1633,7 +1637,7 @@ def _check_the_plate(
     way_past = ""
     try:
         return run_check(setup, xy, camera, ctx, on_side)
-    except PlateMovedError as exc:
+    except (PlateMovedError, WallsAtAnotherZError) as exc:
         if not switched_off:
             raise
         reason = exc.reason
