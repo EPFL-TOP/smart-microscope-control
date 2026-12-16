@@ -128,13 +128,13 @@ New findings arrive as *Hardware session report* issues and land here.
 - The stand adapter never provides the camera. On our Ti2-E it is a
   **Photometrics Prime 95B** through `PVCAM` (`Camera-1`, 1412×1412, 16-bit;
   PVCAM despeckle filters on by default). nikon-control's notes named a
-  Hamamatsu, which is not fitted (session 0). An Andor Zyla (`136E:0014`, right port) is present but
-  unused, and is to be removed (session 10). A **Mightex Polygon 1000** (a DMD,
-  `04B4:00F1`, "Cypress FX3 USB StreamerExample Device") and its **CoolLED
-  pE-300ultra** (`0483:A080`, COM4 and COM5) were added in December 2026; smc
-  drives neither (#743). The epi light, a **Lumencor Spectra III**, is not on the hub; nor
-  is the Mad City Labs Nano-Z100 piezo insert that was bought with the
-  stand.
+  Hamamatsu, which is not fitted (session 0). An Andor Zyla (`136E:0014`,
+  right port) is present but unused, and is to be removed (session 10). A
+  **Mightex Polygon 1000** (a DMD, `04B4:00F1`, "Cypress FX3 USB
+  StreamerExample Device") and its **CoolLED pE-300ultra** (`0483:A080`, COM4
+  and COM5) were added in December 2026; smc drives neither (#743). The epi
+  light, a **Lumencor Spectra III**, is not on the hub; nor is the Mad City
+  Labs Nano-Z100 piezo insert that was bought with the stand.
 - Our Ti2-E has no TIRF illuminator (none was bought; **inferred** from the
   purchase quote), yet the hub lists `TIRF1`–`TIRF3` at (0, 0): it lists
   them whether or not anything is behind them.

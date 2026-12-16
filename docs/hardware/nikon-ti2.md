@@ -1725,7 +1725,7 @@ by hand from the console.
   to plate. The guide compared it with earlier plates' and had the first well
   locked about 56 µm too low.
 - **The seeded first lock** (#952) locked 3 times out of 3, in 3.0–3.2 s,
-  always under the eye's focus. On this plate it landed 76 µm under it.
+  always under the eye's focus. The first one landed 76 µm under it.
 - At one offset, B3 lies 7.1 and 8.2 µm above C3 (two runs).
 - **Focus planes in B3**: 10× by eye about 4199; 40× by eye 4139.56, which is
   4186.7 with the stand's step. C3's sweep peak plus the wells' difference
