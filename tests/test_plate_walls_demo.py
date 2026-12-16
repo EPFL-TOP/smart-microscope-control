@@ -789,7 +789,7 @@ def test_a_plate_of_another_pitch_is_refused_by_the_residual(
     assert refused.reason.startswith("H12 is ") or refused.reason.startswith("A1 is ")
     assert refused.reason.endswith(
         " µm from where the other wells put it (bound 100 µm): record it again, "
-        "or check the plate type"
+        "or check the plate type" + LAYOUT_CLAUSE
     )
     distance = float(refused.reason.split(" is ")[1].split(" µm")[0])
     assert 150.0 <= distance <= 250.0
@@ -2954,7 +2954,7 @@ def test_the_residual_bound_is_the_parameter_and_the_residual_is_the_worst_well(
 
     assert refused.reason.endswith(
         " µm from where the other wells put it (bound 150 µm): record it again, "
-        "or check the plate type"
+        "or check the plate type" + LAYOUT_CLAUSE
     )
     shown = float(refused.reason.split(" is ")[1].split(" µm")[0])
     assert shown == pytest.approx(231.0, abs=6.0)
@@ -3426,7 +3426,7 @@ def _a_walk_that_fails(
         {"max_residual_um": 100.0},
         "",
         " µm from where the other wells put it (bound 100 µm): record it again, "
-        "or check the plate type",
+        "or check the plate type" + LAYOUT_CLAUSE,
     )
 
 

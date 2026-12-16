@@ -2664,6 +2664,25 @@ def test_the_facts_carry_the_profiles_measure_objective_shift_and_the_two_docume
     )
 
 
+def test_the_facts_carry_the_stands_layout_from_its_holder_sides(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+) -> None:
+    # m3 §35 D9: the recipe's estimate is laid with the stand's rows, read from [holder]
+    # back and right; a stand that does not say is not mirrored (adversarial review of #1037).
+    base = _three_roles()
+    for sides, expected in (
+        ({"back": "-Y", "right": "+X"}, True),  # the Zeiss's
+        ({"back": "+Y", "right": "+X"}, False),  # demo-sample's
+        ({}, False),  # a stand that does not say
+    ):
+        holder = base.holder.model_copy(
+            update={**sides, "directions_measured": "a test" if sides else ""}
+        )
+        page = make_page(profile=base.model_copy(update={"holder": holder}))
+        assert page.session._recipe_facts(page._hooks).mirrored is expected, sides
+
+
 def test_the_profiles_measure_objective_shift_false_ends_the_step_not_needed(
     make_page: Callable[..., PlatePage],
     run_doc: Path,

@@ -15,10 +15,12 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 import useq
 
+from smc.hardware.capabilities import Camera
 from smc.hardware.microscope import Microscope
 from smc.plugins import load, parse_params, run_plugin
 from smc.plugins.slots import PlateResult, ScanPlanResult, WellRef
@@ -164,3 +166,45 @@ def test_a_scan_plan_after_a_mirrored_registration_lays_row_b_toward_plus_y(
     assert centres["B2"][1] - centres["A2"][1] == pytest.approx(19_000.0, abs=1.0)
     # The plan written keeps the signed pitch, so a reader of the scan's plan follows it.
     assert planned.plate_plan.plate.well_spacing[1] == pytest.approx(-19.0)
+
+
+@pytest.mark.parametrize("orientation", ["not-turned", "turned-180"])
+def test_goto_well_before_any_registration_drives_to_the_estimate_with_the_stands_layout(
+    demo_zeiss_microscope: Microscope, tmp_path: Path, orientation: str
+) -> None:
+    """The holder's estimate is laid with the stand's rows (m3 §35 D8; adversarial review of #1037).
+
+    demo-zeiss's holder centres the grid on the origin, so the estimate of a plate not
+    turned is the sample itself, and turned 180° each well lies at minus its place. A
+    row laid toward -Y puts B1 38 mm and A2 57 mm from where they are: the grid lands on
+    itself, so only the names move, and only a test of the names can see it.
+    """
+    stand = demo_zeiss_microscope
+    run_doc = tmp_path / "run.json"
+    for well in ("B1", "D6", "A2"):
+        drive = _run(
+            stand,
+            run_doc,
+            "goto-well",
+            f"well={well}",
+            f"plate={PLATE}",
+            f"orientation={orientation}",
+        )
+        assert drive["from_holder"] is True
+        x_um, y_um = _truth(well)
+        target = (x_um, y_um) if orientation == "not-turned" else (-x_um, -y_um)
+        landed = (float(drive["x_um"]), float(drive["y_um"]))  # type: ignore[arg-type]
+        assert math.dist(landed, target) < 1.0, well
+        # The stand said its layout: the drive assumes none.
+        assumed = cast("list[str]", drive["assumed"])
+        assert not [line for line in assumed if line.startswith("rows taken")]
+
+
+def test_the_demo_zeiss_camera_draws_the_plate_with_the_stands_layout(
+    demo_zeiss_microscope: Microscope,
+) -> None:
+    """The sample under the camera is the one the tools fit (m3 §35 D10): a mirrored image of it would image the same, and only its names tell."""
+    camera = cast("Any", demo_zeiss_microscope.require(Camera))
+    drawn = camera._sample  # what the camera renders, not a sample built here
+    for well in ("A1", "B1", "D6"):
+        assert drawn.well_at(*_truth(well)) == well

@@ -134,8 +134,10 @@ from smc.plugins.slots import (
 )
 from smc.plugins.slots.plate import (
     LAYOUT_ASSUMED_PREFIX,
+    LAYOUT_CLAUSE,
     PlateOrientation,
     WellPassedOver,
+    layout_assumed,
 )
 from smc.run.files import new_token
 
@@ -500,6 +502,13 @@ class PlateWallsPlugin:
             # Said, not checked: nothing in the walk tells a plate from the same plate
             # turned by a half turn (m3 §33 D10, FM-217).
             assumed.append(orientation_line(params.orientation))
+            # Nor the layout, on a stand that does not say it: the wells walked are the
+            # estimate's, laid with useq's rows, and a grid lands on itself under the
+            # mirror, so the walls of a mirrored plate are found at the same places and
+            # fit with no residual, every row named for its mirror, whatever wells
+            # were chosen (adversarial review of #1037, m3 §35 D5).
+            if mirrored is None:
+                assumed.append(layout_assumed("the holder's estimate"))
             if series.passed:
                 assumed.append(
                     passed_text([(passed.well, passed.why) for passed in series.passed])
@@ -523,11 +532,15 @@ class PlateWallsPlugin:
             )
         if len(fits) == _MIN_WELLS:
             assumed.append(_TWO_WELLS_LINE)
-        # The fit's own layout line, when the stand does not say and the wells lie on
-        # one line of the plate (m3 §35 D7): the rest of the fit's lines are its own.
-        assumed.extend(
-            line for line in fitted.assumed if line.startswith(LAYOUT_ASSUMED_PREFIX)
-        )
+        # The fit's own layout line, when the stand does not say and the wells given lie
+        # on one line of the plate (m3 §35 D7): the rest of the fit's lines are its own.
+        # Wells smc chose said it above, for every choice.
+        if not choosing:
+            assumed.extend(
+                line
+                for line in fitted.assumed
+                if line.startswith(LAYOUT_ASSUMED_PREFIX)
+            )
         if save_errors:
             assumed.append(
                 f"{len(save_errors)} frames could not be saved: {save_errors[0]}"
@@ -912,6 +925,10 @@ def _fit_plate(
                 "check the plate type"
                 if chosen
                 else "record it again, or check the plate type"
-            ),
+            )
+            # A mirrored plate fitted with useq's layout can leave a residual of a pitch
+            # rather than a refused rotation: the other reading, as every refusal on a
+            # stand that does not say (m3 §35 D5, D7).
+            + (LAYOUT_CLAUSE if mirrored is None else ""),
         )
     return fitted, distance

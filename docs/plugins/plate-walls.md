@@ -241,7 +241,12 @@ and the result keeps it (`"mirrored": true` on a mirrored stand). On a stand tha
 neither key the plate is fitted with rows toward -Y, and when the measured wells lie on
 one line of the plate (two wells always do) the result says so: `rows taken to run toward
 -Y from A1 on a plate that is not turned (the references lie on one line of the plate):
-...`.
+...`. Wells smc chose say it whatever they are, right after the orientation line (`... (the
+holder's estimate): ...`): they are walked where the estimate lays them, and a grid lands
+on itself under the mirror, so the walls of a mirrored plate are found there too and fit
+with no residual, every row named for its mirror. A residual refusal on such a stand ends
+with the other reading: `; or this stand's rows run toward +Y, which its profile's
+[holder] back and right would say`.
 
 **How far the holder's estimate was off.** For a chosen well, `recorded_xy_um` is the
 estimated centre the stage started from, **not a measurement**: `center_xy_um −

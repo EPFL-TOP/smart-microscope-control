@@ -912,9 +912,12 @@ def test_a_stands_sample_is_its_profiles_plate_centred_with_wells_it_has(
     import useq
 
     from smc.hardware.profile import Profile
+    from smc.plugins.plate_registration.algorithm import calibrate
+    from smc.plugins.slots import WellRef
     from smc.testing.sample_stand import centred_a1_um
 
-    section = Profile.load(snap.stand_profile(name)).sample
+    profile = Profile.load(snap.stand_profile(name))
+    section = profile.sample
     assert section is not None
     sample = snap.SAMPLES[name]
     assert sample.plate == section.plate
@@ -922,15 +925,26 @@ def test_a_stands_sample_is_its_profiles_plate_centred_with_wells_it_has(
     assert section.rotation_deg == 0
     plate = useq.WellPlate.from_str(section.plate)
     pitch_x_um, pitch_y_um = (v * 1000.0 for v in plate.well_spacing)
-    a1_x_um, a1_y_um = centred_a1_um(section.plate)
+    # The stand draws its plate with its own layout: demo-zeiss's rows run toward +Y (#1037).
+    mirrored = profile.holder.stage_mirrored is True
+    assert mirrored is (name == "demo-zeiss")
+    a1_x_um, a1_y_um = centred_a1_um(section.plate, mirrored=mirrored)
+    row_sign = 1.0 if mirrored else -1.0
     last = f"{chr(64 + plate.rows)}{plate.columns}"
     assert {well: (x, y) for well, x, y in sample.refs} == {
         "A1": (a1_x_um, a1_y_um),
         last: (
             a1_x_um + (plate.columns - 1) * pitch_x_um,
-            a1_y_um - (plate.rows - 1) * pitch_y_um,
+            a1_y_um + row_sign * (plate.rows - 1) * pitch_y_um,
         ),
     }
+    # ... and the chain's registration fits them as the stand's tools do.
+    fitted = calibrate(
+        section.plate,
+        [WellRef(well=w, x_um=x, y_um=y) for w, x, y in sample.refs],
+        mirrored=profile.holder.stage_mirrored,
+    )
+    assert fitted.rotation_deg == pytest.approx(0.0, abs=1e-6)
     names = {
         f"{chr(65 + r)}{c + 1}" for r in range(plate.rows) for c in range(plate.columns)
     }
@@ -961,8 +975,8 @@ def test_the_chain_registers_and_scans_the_plate_of_the_stand_it_runs_on(snap) -
     assert {
         r["well"]: (r["x_um"], r["y_um"]) for r in json.loads(registration["refs"])
     } == {
-        "A1": (-47500, 28500),
-        "D6": (47500, -28500),
+        "A1": (-47500, -28500),
+        "D6": (47500, 28500),
     }
     assert dict(steps[1].params)["wells"] == "B2,B5"
     assert dict(snap.CHAIN[0].params)["plate"] == "96-well"

@@ -44,7 +44,7 @@ from smc.plugins.plate_walls.loop import (
 )
 from smc.plugins.plate_walls.plugin import PlateWallsParams, PlateWallsPlugin
 from smc.plugins.slots import PlateCheckResult, WellRef
-from smc.plugins.slots.plate import WellPassedOver
+from smc.plugins.slots.plate import WellPassedOver, plate_definition
 from smc.run import RunDocument, StageRecord, StageStatus
 from smc.run.files import temporary_path
 from smc.testing.fixtures import SampleMicroscopeFactory
@@ -53,6 +53,7 @@ from smc.ui.guide import walls_square_wells
 from test_plate_walls_demo import (
     CAMERA_DEG,
     FULL_WALK,
+    LAYOUT_CLAUSE,
     LAYOUT_LINE,
     LOGGER,
     MIRRORED,
@@ -99,6 +100,14 @@ def _orientation_line(orientation: str) -> str:
 
 #: The default orientation's line: every test below but one declares `not-turned`.
 ORIENTATION_LINE = _orientation_line("not-turned")
+#: What a chosen registration says next on the demo, whose profile sets no [holder]
+#: back and right: the wells walked are the estimate's, laid with useq's rows, and a
+#: mirrored plate's walls are found at the same places (m3 §35 D5, text 6).
+ESTIMATE_LAYOUT_LINE = (
+    "rows taken to run toward -Y from A1 on a plate that is not turned (the holder's "
+    "estimate): this stand's profile sets no [holder] back and right, and a mirrored "
+    "stand's rows run toward +Y"
+)
 #: The sides of a well as the stage reaches them.
 OUTWARD = {"+X": (1.0, 0.0), "+Y": (0.0, 1.0), "-X": (-1.0, 0.0), "-Y": (0.0, -1.0)}
 TWO_WELLS = (
@@ -321,11 +330,49 @@ def test_a_plate_200_um_off_the_estimate_and_turned_registers_with_no_well_given
     assert result.assumed == (
         CHOSEN_LINE + "A1, H12, A9",
         ORIENTATION_LINE,
+        ESTIMATE_LAYOUT_LINE,
         NO_LIMITS_LINE,
     )
     assert _stored(run_doc) == record
     # The stage ends at the last well's fitted centre (its readback, FM-142).
     assert _here(stand) == pytest.approx(result.walls.wells[-1].center_xy_um, abs=1.0)
+
+
+def test_a_mirrored_plate_on_a_stand_that_does_not_say_registers_and_says_the_layout_was_assumed(
+    holder_stand: Stand, tmp_path: Path
+) -> None:
+    """The wells smc walks are the estimate's, so they cannot tell the layout (adversarial review of #1037).
+
+    The plate's rows run toward +Y (the Zeiss's) on a stand whose profile sets no [holder]
+    back and right. A 96-well grid lands on itself under the mirror: the walls of A1, H12
+    and A9 are found where the estimate put them, the fit has no residual, and every row
+    is named for its mirror. Wells off one line, which tell the layout when centred by
+    eye, tell nothing here, so the result says the layout was assumed, whatever wells.
+    """
+    a1 = (
+        -49500.0,
+        -31500.0,
+    )  # the mirrored 96-well's A1, its grid centred on the holder
+    sample = PlateSample(plate_definition("96-well", mirrored=True), a1, 0.0, seed=11)
+    stand, camera, _ = holder_stand(sample)
+    assert stand.profile.holder.stage_mirrored is None
+    run_doc = tmp_path / "run.json"
+    _calibrate(stand, camera, run_doc)
+
+    result = _result(_choose(stand, run_doc))
+
+    # Fitted with useq's layout, as the stand does not say: B4 is the sample's G4...
+    assert result.mirrored is False
+    assert result.residual_um is not None
+    assert result.residual_um < 2.0
+    assert sample.well_at(*result.well_center_um("B4")) == "G4"
+    # ... and the result says so, right after the orientation it was told.
+    assert result.assumed == (
+        CHOSEN_LINE + "A1, H12, A9",
+        ORIENTATION_LINE,
+        ESTIMATE_LAYOUT_LINE,
+        NO_LIMITS_LINE,
+    )
 
 
 def test_a_plate_declared_the_wrong_way_round_registers_and_says_the_orientation_was_not_checked(
@@ -359,6 +406,7 @@ def test_a_plate_declared_the_wrong_way_round_registers_and_says_the_orientation
     assert result.assumed == (
         CHOSEN_LINE + "A1, H12, A9",
         _orientation_line("not-turned"),
+        ESTIMATE_LAYOUT_LINE,
         NO_LIMITS_LINE,
     )
     assert "nothing checked it" in result.assumed[1]
@@ -395,6 +443,7 @@ def test_a_well_that_loses_its_wall_is_passed_over_and_the_next_one_is_measured(
     assert result.assumed == (
         CHOSEN_LINE + "A12, H1, A4",
         ORIENTATION_LINE,
+        ESTIMATE_LAYOUT_LINE,
         "passed over: A1 (no wall on the +Y side)",
         NO_LIMITS_LINE,
     )
@@ -452,7 +501,7 @@ def test_a_wall_lost_in_the_centred_frame_is_passed_over_as_wall_lost(
         ),
     )
     assert [ref.well for ref in result.refs] == ["A12", "H1", "A4"]
-    assert result.assumed[2] == "passed over: A1 (wall lost on the +X side)"
+    assert result.assumed[3] == "passed over: A1 (wall lost on the +X side)"
     names = sorted(p.name for p in _kept_folder(tmp_path).iterdir())
     assert "A1_+X_seen.tif" in names
     assert "A1_+X_lost.tif" in names
@@ -575,11 +624,11 @@ def test_two_wells_measured_of_three_asked_register_and_say_so(
     assert result.assumed == (
         CHOSEN_LINE + "H1, B12",
         ORIENTATION_LINE,
+        ESTIMATE_LAYOUT_LINE,
         "passed over: A1 (no wall on the +X side); A12 (no wall on the +X side)",
         NO_LIMITS_LINE,
         "2 of the 3 wells asked were measured: the bound of 4 wells tried was reached",
         TWO_WELLS,
-        LAYOUT_LINE,
     )
     assert result.residual_um is not None
     assert result.residual_um < 2.0
@@ -784,7 +833,11 @@ def test_the_soft_limits_choose_the_wells_and_no_frame_leaves_them(
     # The corners C3, C10, F3 and F10 are equidistant from the centre: C3 first (plate's
     # order), F10 opposite, then C7 (36 000 µm from C3, 38 184 µm from F10; F6 ties, C7 first).
     assert [ref.well for ref in result.refs] == ["C3", "F10", "C7"]
-    assert result.assumed == (CHOSEN_LINE + "C3, F10, C7", ORIENTATION_LINE)
+    assert result.assumed == (
+        CHOSEN_LINE + "C3, F10, C7",
+        ORIENTATION_LINE,
+        ESTIMATE_LAYOUT_LINE,
+    )
     assert result.walls is not None
     assert result.walls.passed_over == ()
     for x, y in camera.positions:
@@ -982,7 +1035,7 @@ def test_a_residual_too_large_for_a_chosen_registration_names_refs(
     assert re.fullmatch(
         r"[A-H]\d+ is 0 µm from where the other wells put it \(bound 0\.001 µm\): "
         r"smc chooses the same wells each run: give refs centred by eye, or check the "
-        r"plate type",
+        r"plate type" + re.escape(LAYOUT_CLAUSE),
         refused.reason,
     )
 
@@ -1006,10 +1059,10 @@ def test_fewer_wells_than_asked_for_want_of_room_say_so(
     assert result.assumed == (
         CHOSEN_LINE + "E6, E7",
         ORIENTATION_LINE,
+        ESTIMATE_LAYOUT_LINE,
         "2 of the 3 wells asked were measured: no other well keeps its walls inside the "
         "stage's soft limits",
         TWO_WELLS,
-        LAYOUT_LINE,
     )
 
 
@@ -1379,7 +1432,7 @@ def test_the_wells_passed_over_are_listed_in_the_order_tried_and_the_progress_fo
         ("H12", "no wall on the +Y side"),
         ("G12", "no wall on the -Y side"),
     ]
-    assert result.assumed[2] == (
+    assert result.assumed[3] == (
         "passed over: H12 (no wall on the +Y side); G12 (no wall on the -Y side)"
     )
     # A1's four sides, H12's one, G12's three, then two wells of four: sixteen sides, and
