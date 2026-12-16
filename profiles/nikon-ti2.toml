@@ -126,16 +126,28 @@ settle_tolerance_um = 0.5
 # plane 1200 um lower (#912). Session 8 (#836, #839), C3 of a Greiner 662892 24-well plate: offset
 # 0 from 15 jog starts (Z 3018.8-3021.1), 7057 under the map (mean of 109 fields) and 7554-7556 on
 # cells; within about 4 um over 7500 units, slopes 0.1573-0.1582. Session 9 (#884), C5: 109 map
-# fields under 7669 read 4226.14-4239.76 um against 4228.2 by the law, so the constant moves with
-# the place on the plate (up to 12 um off). The range is the lowest and highest Z read under the
-# law's offsets in sessions 8 and 9: a Z by eye outside it (a glass dish, 4261-4269 um) takes the
-# floor. The 40x has no law: no lock there was measured against one.
+# fields under 7669 read 4226.14-4239.76 um against 4228.2 by the law. Three plates since, all
+# greiner-662892-24-well, Z under the lock against the law (#1047):
+#   2026-12-09, B2, offset 7480: Z 4250.2 (109 fields), the law 4198.4, +52 um
+#   2026-12-10, B3, offset 7466: Z 4253.2 (109 fields), the law 4196.2, +57 um
+#   2026-12-15, B3, offset 7858: Z 4200.6 (109 fields), the law 4257.9, -57 um
+#   2026-12-15, C3, offset 7444 (the seed): Z 4126.8, the law 4192.7, -66 um
+# So the constant moves by -66 to +57 um from plate to plate, and the slope holds. A first lock is
+# therefore two locks (m2 section 12.14.4): the first aimed probe_below_um under the Z by eye, where
+# every plate seen still lands away from the sample (146 to 23 um under); Z read under it gives
+# this place's constant; then, PFS off and Z back at the Z by eye, the second aimed below_um under
+# from that constant, and the knob finishes the last 10 um. The range runs from the lowest Z read
+# under the law's offsets in session 8 to the highest Z read under a lock at the 10x on this plate
+# type (4259.7 um, 2026-12-09); it was 4239.8, and the plates of 2026-12-09 and 2026-12-10 focused
+# above it. A Z by eye outside it (a glass dish, 4261-4269 um) takes the floor. The 40x has no law:
+# no lock there was measured against one.
 [autofocus.offset_law."2-Plan Fluor 10x"]
 intercept_um = 3020.3
 um_per_unit = 0.1575
-z_range_um = [3018.8, 4239.8]
+z_range_um = [3018.8, 4259.7]
 below_um = 10.0  # the owner, 2026-12-09 (#912, #925)
-measured = "Ti2-E session 8 (2026-12-07, #836, #839), C3 of a Greiner 662892 24-well plate; up to 12 um off at C5 in session 9 (#884)"
+probe_below_um = 80.0  # the owner, 2026-12-16 (#1047)
+measured = "Ti2-E session 8 (2026-12-07, #836, #839), C3 of a Greiner 662892 24-well plate; the constant moved by -66 to +57 um on the plates of 2026-12-09, 2026-12-10 and 2026-12-15 (#1047), so a first lock reads it first"
 
 [camera]
 # A missing objective is unknown, never guessed: the 4-, 5- and 6- positions have no entry. The
