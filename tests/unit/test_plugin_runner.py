@@ -1278,6 +1278,37 @@ def test_check_ready_names_every_parameter_that_differs() -> None:
     )
 
 
+def test_a_parameter_the_plugin_lets_a_resume_change_is_not_compared() -> None:
+    # well-planes' refocus_first is passed to one resume only (m5 §30.13.8 D90): the resume
+    # that carries it and the next one without it both continue the same checkpoint.
+    class Two(PluginParams):
+        a: int = 1
+        b: int = 1
+
+    class FreeB(Base):
+        name = provides = "two"
+        Params = Two
+        resume_may_change = ("b",)
+
+    stopped = _done_record("two", status=StageStatus.stopped).model_copy(
+        update={"params": {"a": 1, "b": 2}, "result": None}
+    )
+    check_ready(
+        FreeB(), _doc(stopped), Two(), profile="demo", dry_run=False, resume=True
+    )
+    # Every other key is still compared.
+    with pytest.raises(ResumeError) as raised:
+        check_ready(
+            FreeB(),
+            _doc(stopped),
+            Two(a=3),
+            profile="demo",
+            dry_run=False,
+            resume=True,
+        )
+    assert raised.value.reason == "the parameters differ from the run being resumed: a"
+
+
 def test_check_ready_touches_neither_files_nor_hardware(tmp_path: Path) -> None:
     # It takes a document object, never a path: the CLI calls it before the stand opens.
     _check(_doc(_done_record("up")), Reader())

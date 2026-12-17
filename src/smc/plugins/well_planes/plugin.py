@@ -31,6 +31,13 @@ What it decides:
   so no move is made for a picture (D80); the return to the centre before the relock may miss
   with a WARNING (D81). Every failed sweep leaves its curve in the checkpoint
   (``failed_sweep``, D83).
+* **A wrong first focus is focused again, from a question** (m5 §30.13.8, #1046; the Ti2-E's
+  C3 locked 56 µm under its cells, session 10): with ``refocus_first`` the tool goes back to
+  the first well, locks there at the first focus's offset and asks there (D91); the answer
+  is the operator's own lock, read with **no engage** (an engage would lock at the offset in
+  place, which may be the wrong one, FM-118), taken as a new reference, and every other well
+  is swept again (D92). The planes of the old reference go to ``replaced``, carried by every
+  save (FM-70) and kept in the result, never used.
 """
 
 from __future__ import annotations
@@ -41,7 +48,7 @@ import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import numpy as np
 import numpy.typing as npt
@@ -92,6 +99,7 @@ from smc.plugins.slots import (
     WHY_WORDS,
     Z_MOVED_UNLOCKED,
     AskedWhy,
+    EdgeSide,
     FocusSweep,
     PlateResult,
     SweepSoFar,
@@ -108,8 +116,10 @@ from smc.plugins.well_planes.algorithm import (
     LEFT_OUT_NEAR_PEAK,
     MAX_CORRECTIONS,
     PLANE_TOLERANCE_UM,
+    SAME_OFFSET_NATIVE,
     asked_for_peak,
     correction_steps,
+    edge_side,
     left_out_near_peak,
     next_correction,
     source_of,
@@ -136,6 +146,22 @@ _FOLDER = "well-planes"
 
 #: The refusal of an answer with no lock in the asked well (D64).
 _LOCK_IN_WELL = "lock the autofocus on the cells in {well}, then press Try again"
+#: ``refocus_first`` with no question to go back from (m5 §30.13.8 D91).
+_NOTHING_TO_FOCUS_AGAIN = (
+    "nothing to focus again: no well's question waits; run well-planes without "
+    "refocus_first"
+)
+#: The question in the first well after ``refocus_first`` (D91): the recipe asks it in its
+#: own words, and the tool's run ends on these.
+_FOCUS_AGAIN_WAITING = (
+    "waiting for the operator in {first}: turn the focus knob to its cells, the autofocus "
+    "locked; the other wells are measured again from there"
+)
+#: The answer to D91's question with the stage out of the first well (D92).
+_NOT_IN_FIRST = (
+    "the stage is not in {first} (it is at ({x:.0f}, {y:.0f}) µm): go to {first}, lock the "
+    "autofocus on its cells, then press Try again"
+)
 #: Said when a halt, a stop or a layer's refusal ends a sweep the autofocus was switched off
 #: for: nothing is put back after them (FM-88), so the operator must hear what was left.
 _LEFT_OFF_WARNING = (
@@ -182,6 +208,14 @@ class WellPlanesParams(PluginParams):
         ),
     )
     score: ScoreName = Field(DEFAULT_SCORE, description="The focus score of the sweep.")
+    refocus_first: bool = Field(
+        False,
+        description=(
+            "Go back to the first well from a question, lock there at the first focus's "
+            "offset and ask there: its answer is a new reference, from which every other "
+            "well is measured again (m5 §30.13.8 D91). Needs a checkpoint (resume)."
+        ),
+    )
 
     @field_validator("wells")
     @classmethod
@@ -213,6 +247,8 @@ class _Asked:
     sweep: FocusSweep | None
     dz_um: float | None
     sweep_offset: float | None
+    #: The side of an ``at-edge`` (D96); ``None`` for every other question.
+    edge: EdgeSide | None = None
 
 
 class WellPlanesPlugin:
@@ -229,6 +265,9 @@ class WellPlanesPlugin:
     provides = "well-planes"
     reads: tuple[str, ...] = ("plate",)
     reads_optional: tuple[str, ...] = ()
+    #: Passed to one resume only, the press of *Focus {first} again* (m5 §30.13.8 D90): the
+    #: runner does not refuse a resume on it (``check_ready``).
+    resume_may_change: tuple[str, ...] = ("refocus_first",)
 
     def run(
         self,
@@ -267,6 +306,11 @@ class WellPlanesPlugin:
         max_step_um = _max_correction_um(microscope, objective)
 
         saved = ctx.checkpoint(WellPlanesCheckpoint)
+        if params.refocus_first:
+            if saved is None:
+                raise PluginRunError(_NAME, _NOTHING_TO_FOCUS_AGAIN)
+            _check_saved(saved, params.wells)
+            _refocus_first(ctx, xy, z, af, saved, params, geometries[first])
         if saved is not None:
             _check_saved(saved, params.wells)
         else:
@@ -300,6 +344,9 @@ class WellPlanesPlugin:
                 f"not measured at {objective or 'this objective'}"
             )
 
+        # The planes taken from an earlier first focus (D92): every save carries them on, or a
+        # save would lose the record (FM-70).
+        replaced: tuple[WellPlane, ...] = () if saved is None else saved.replaced
         if saved is None:
             reference = WellPlane(
                 well=first,
@@ -319,17 +366,40 @@ class WellPlanesPlugin:
                     reference=first,
                     planes=planes,
                     assumed=tuple(assumed),
+                    replaced=replaced,
                 )
             ctx.save_checkpoint(
                 WellPlanesCheckpoint(
                     planes=planes,
                     left_z_um=reference.z_um,
                     range_um=params.range_um,
+                    replaced=replaced,
                 )
             )
         else:
             planes = saved.planes
-            if saved.asked_well is not None and saved.asked is not None:
+            if saved.refocus:
+                # D92: the operator's lock in the first well is the new reference; the planes
+                # of the old one are replaced, and every other well is swept again from here.
+                again = _take_reference_again(xy, z, af, first, geometries)
+                replaced = (*replaced, *saved.planes)
+                planes = (again,)
+                ctx.save_checkpoint(
+                    WellPlanesCheckpoint(
+                        planes=planes,
+                        left_z_um=again.z_um,
+                        range_um=params.range_um,
+                        replaced=replaced,
+                    )
+                )
+                _LOG.warning(
+                    "well-planes: %s focused again: the planes of %s taken from offset %g "
+                    "are replaced and measured again",
+                    first,
+                    ", ".join(plane.well for plane in saved.planes),
+                    saved.planes[0].pfs_offset,
+                )
+            elif saved.asked_well is not None and saved.asked is not None:
                 answer = _answer(
                     xy, z, af, saved, saved.asked_well, saved.asked, geometries
                 )
@@ -339,6 +409,7 @@ class WellPlanesPlugin:
                         planes=planes,
                         left_z_um=planes[-1].z_um,
                         range_um=params.range_um,
+                        replaced=replaced,
                     )
                 )
 
@@ -363,6 +434,7 @@ class WellPlanesPlugin:
                         left_z_um=taken_planes[-1].z_um,
                         range_um=params.range_um,
                         failed_sweep=curve,
+                        replaced=replaced,
                     )
                 )
 
@@ -389,12 +461,19 @@ class WellPlanesPlugin:
                     sweep_offset=question.sweep_offset,
                     left_z_um=z.position_um(),
                     range_um=params.range_um,
+                    replaced=replaced,
+                    edge=question.edge,
                 )
             )
             words = (
                 f"confirm the plane smc found, {_signed(question.dz_um)} µm from {first}'s"
                 if question.asked == "confirm"
-                else why_words(question.asked, range_um=params.range_um, first=first)
+                else why_words(
+                    question.asked,
+                    range_um=params.range_um,
+                    first=first,
+                    edge=question.edge,
+                )
             )
             raise PluginRunError(
                 _NAME, f"waiting for the operator in {question.well}: {words}"
@@ -405,6 +484,7 @@ class WellPlanesPlugin:
             reference=first,
             planes=planes,
             assumed=tuple(assumed),
+            replaced=replaced,
         )
 
 
@@ -459,11 +539,22 @@ def _max_correction_um(microscope: Microscope, objective: str | None) -> float |
 def _check_saved(saved: WellPlanesCheckpoint, wells: Sequence[str]) -> None:
     """Refuse a checkpoint of other wells: its planes must be the first of ``wells``, its question the next.
 
+    A focus again's checkpoint (``refocus``, m5 §30.13.8 D91) asks in the first well, the
+    planes of the old reference kept until the answer: its planes are the first of ``wells``
+    and its question is in ``wells[0]``.
+
     Raises:
         PluginRunError: The saved planes are not the start of ``wells``.
     """
     taken = [plane.well for plane in saved.planes]
-    if saved.asked_well is not None:
+    if saved.refocus:
+        if not wells or saved.asked_well != wells[0]:
+            raise PluginRunError(
+                _NAME,
+                f"the saved question is in {saved.asked_well or 'no well'}, not in the "
+                f"first well of {', '.join(wells)}: run well-planes again without resume",
+            )
+    elif saved.asked_well is not None:
         taken.append(saved.asked_well)
     if not taken or taken != list(wells[: len(taken)]):
         raise PluginRunError(
@@ -510,6 +601,85 @@ def _move_into(xy: XYStage, af: Autofocus, geometry: WellGeometry) -> None:
             f"the stage read ({landed.x_um:.0f}, {landed.y_um:.0f}) µm after a move to "
             f"{geometry.well}'s centre, outside the well",
         )
+
+
+def _refocus_first(
+    ctx: RunContext,
+    xy: XYStage,
+    z: ZStage,
+    af: Autofocus,
+    saved: WellPlanesCheckpoint,
+    params: WellPlanesParams,
+    geometry: WellGeometry,
+) -> NoReturn:
+    """Lock again in the first well at the first focus's offset, and ask there (m5 §30.13.8 D91).
+
+    The operator then corrects the focus with the knob under the lock, as at every other
+    well's question: on the Ti2-E a focus by eye and a *Lock* press would engage at the
+    offset in place and undo the eye's focus (D91, *Not chosen*). An engage that does not
+    lock is asked all the same: the recipe refuses the answer until the operator locks
+    (D95), and the resume refuses it too (D92). The planes are kept as they are until the
+    answer, so that a STOP or a refusal loses nothing; the question that waited is not kept.
+
+    Raises:
+        PluginRunError: Always: ``waiting for the operator in {first}: ...``, the checkpoint
+            saved; or the autofocus would not switch off, or the landing was outside the
+            first well, the checkpoint as it was.
+        MicroscopeHaltedError, MotionStoppedError, SafetyRefusedError, StopRequested:
+            Passed as they are (FM-64), the checkpoint as it was.
+    """
+    first = geometry.well
+    ctx.raise_if_stopped()
+    _move_into(xy, af, geometry)
+    old = saved.planes[0].pfs_offset
+    # The autofocus is off: setting the offset moves no Z, and the lock then comes at the
+    # offset the operator's own first lock was seen at (the ``_seen`` gate decides).
+    if abs(af.offset_native() - old) > SAME_OFFSET_NATIVE:
+        af.set_offset_native(old)
+    _engage(af)
+    ctx.save_checkpoint(
+        WellPlanesCheckpoint(
+            planes=saved.planes,
+            asked_well=first,
+            left_z_um=z.position_um(),
+            range_um=params.range_um,
+            refocus=True,
+            replaced=saved.replaced,
+        )
+    )
+    raise PluginRunError(_NAME, _FOCUS_AGAIN_WAITING.format(first=first))
+
+
+def _take_reference_again(
+    xy: XYStage,
+    z: ZStage,
+    af: Autofocus,
+    first: str,
+    geometries: dict[str, WellGeometry],
+) -> WellPlane:
+    """The new reference after a focus again: the operator's own lock in the first well (D92).
+
+    **No engage is sent**: an engage would lock at the offset in place, which may be the
+    wrong one (FM-118), and the reference is the operator's lock. Z is not compared with the
+    Z the run left: the operator moved it, as asked.
+
+    Raises:
+        PluginRunError: The stage is not in the first well, or the autofocus does not read
+            on and locked (FM-19); nothing was sent, and the checkpoint is kept.
+    """
+    here = xy.position_um()
+    if not geometries[first].contains(here.x_um, here.y_um):
+        raise PluginRunError(
+            _NAME, _NOT_IN_FIRST.format(first=first, x=here.x_um, y=here.y_um)
+        )
+    if not _locked(af):
+        raise PluginRunError(_NAME, _LOCK_IN_WELL.format(well=first))
+    return WellPlane(
+        well=first,
+        source="reference",
+        z_um=z.position_um(),
+        pfs_offset=af.offset_native(),
+    )
 
 
 def _answer(
@@ -791,7 +961,9 @@ def _measure(
     if not _engage(af):
         return _Asked(well, "no-lock", swept, None, None)
     if peak.z_um is None:
-        return _Asked(well, asked_for_peak(peak), swept, None, None)
+        # D96: an at-edge says on which side, read from the curve as find_peak read it.
+        side = edge_side(landed_scores) if peak.outcome == "at-edge" else None
+        return _Asked(well, asked_for_peak(peak), swept, None, None, side)
     dz_um = peak.z_um - centre
     z_now = z.position_um()
     made = 0

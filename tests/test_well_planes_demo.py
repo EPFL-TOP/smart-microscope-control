@@ -37,6 +37,8 @@ from smc.plugins.slots import (
 )
 from smc.plugins.well_planes.algorithm import PLANE_TOLERANCE_UM
 from smc.plugins.well_planes.plugin import (
+    _FOCUS_AGAIN_WAITING,
+    _NOTHING_TO_FOCUS_AGAIN,
     Z_MOVED_UNLOCKED,
     WellPlanesParams,
     WellPlanesPlugin,
@@ -100,20 +102,32 @@ class _Stand:
         self.af.disengage()
         self.xy.move_to_um(*self.plate.well_center_um(well))
 
-    def run(self, *wells: str, resume: bool = False, **kwargs: Any) -> StageRecord:
+    def run(
+        self,
+        *wells: str,
+        resume: bool = False,
+        refocus_first: bool = False,
+        **kwargs: Any,
+    ) -> StageRecord:
         return run_plugin(
             WellPlanesPlugin(),
             self.stand,
-            WellPlanesParams(wells=list(wells)),
+            WellPlanesParams(wells=list(wells), refocus_first=refocus_first),
             self.run_doc,
             resume=resume,
             **kwargs,
         )
 
-    def asked(self, *wells: str, resume: bool = False, **kwargs: Any) -> str:
+    def asked(
+        self,
+        *wells: str,
+        resume: bool = False,
+        refocus_first: bool = False,
+        **kwargs: Any,
+    ) -> str:
         """The run's question: its error, which a ``PluginRunError`` carries."""
         with pytest.raises(PluginRunError) as raised:
-            self.run(*wells, resume=resume, **kwargs)
+            self.run(*wells, resume=resume, refocus_first=refocus_first, **kwargs)
         return raised.value.reason
 
     def record(self) -> StageRecord:
@@ -195,7 +209,9 @@ def test_a_well_beyond_the_sweep_is_asked_by_hand(stand: _Stand) -> None:
     assert saved.asked_well == "B4"
     assert saved.asked == "at-edge", question
     assert saved.sweep_offset is None
-    assert "the sharpest plane at the sweep's edge" in question
+    # B4's cells lie above the sweep: the question says on which side (m5 §30.13.8 D96).
+    assert saved.edge == "up"
+    assert "the cells are likely higher up" in question
     # Locked again at B2's offset: Live shows B4 at the first well's plane.
     assert stand.af.is_locked()
     assert abs(stand.z.position_um()) <= PLANE_TOLERANCE_UM
@@ -532,6 +548,228 @@ def test_a_stop_in_the_second_wells_sweep_resumes_without_the_first_measured_aga
     assert camera.snaps == 31
     assert not stand.run_doc.parent.joinpath("well-planes", "B3.tif").exists()
     assert [plane.well for plane in stand.checkpoint().planes] == ["B2", "B3"]
+
+
+#: How far under B2's cells the operator's wrong first focus is (the Ti2-E's C3 was 56 µm
+#: under, session 10): four locked moves of 10 µm, each within the offset's jog of 100 units.
+_LOW_UM = 40.0
+
+
+def _turn_the_knob(stand: _Stand, dz_um: float) -> None:
+    """The knob under the lock: locked ``focus_by_um`` moves of at most 10 µm each."""
+    steps = round(abs(dz_um) / 10.0)
+    for _ in range(steps):
+        stand.af.focus_by_um(dz_um / steps)
+
+
+def _focused_again(stand: _Stand, *wells: str) -> WellPlanesCheckpoint:
+    """B2 locked 40 µm under its cells, B3 asked at its edge, then the focus again pressed."""
+    _turn_the_knob(stand, -_LOW_UM)
+    stand.asked(*wells)
+    assert stand.asked(*wells, resume=True, refocus_first=True) == (
+        _FOCUS_AGAIN_WAITING.format(first="B2")
+    )
+    return stand.checkpoint()
+
+
+def test_a_first_focus_40_um_low_asks_b3_at_edge_up(stand: _Stand) -> None:
+    _turn_the_knob(stand, -_LOW_UM)
+    assert abs(stand.z.position_um() + _LOW_UM) <= PLANE_TOLERANCE_UM
+
+    question = stand.asked("B2", "B3")
+
+    saved = stand.checkpoint()
+    assert saved.asked_well == "B3"
+    assert saved.asked == "at-edge"
+    assert saved.edge == "up"
+    assert question == "waiting for the operator in B3: the cells are likely higher up"
+
+
+def test_refocus_first_without_a_checkpoint_is_refused_before_anything_moves(
+    stand: _Stand,
+) -> None:
+    here = stand.xy.position_um()
+    z_before = stand.z.position_um()
+
+    for resume in (False, True):
+        question = stand.asked("B2", "B3", resume=resume, refocus_first=True)
+        assert question == _NOTHING_TO_FOCUS_AGAIN
+
+    assert stand.xy.position_um() == here
+    assert stand.z.position_um() == pytest.approx(z_before)
+    assert stand.af.is_locked()
+
+
+def test_refocus_first_locks_again_in_b2_at_the_first_offset_and_asks_there(
+    stand: _Stand,
+) -> None:
+    _turn_the_knob(stand, -_LOW_UM)
+    first_offset = stand.af.offset_native()
+    stand.asked("B2", "B3")
+    # The operator turned the knob in B3 before pressing: the offset is no longer B2's.
+    _turn_the_knob(stand, 10.0)
+    assert stand.af.offset_native() != pytest.approx(first_offset)
+
+    question = stand.asked("B2", "B3", resume=True, refocus_first=True)
+
+    assert question == _FOCUS_AGAIN_WAITING.format(first="B2")
+    here = stand.xy.position_um()
+    assert well_geometry(stand.plate.to_plan(), "B2").contains(here.x_um, here.y_um)
+    assert stand.af.is_locked()
+    assert stand.af.offset_native() == pytest.approx(first_offset)
+    # The lock holds the first focus, 40 µm under the cells, which Live shows.
+    assert abs(stand.z.position_um() + _LOW_UM) <= PLANE_TOLERANCE_UM
+    saved = stand.checkpoint()
+    assert saved.refocus
+    assert saved.asked_well == "B2"
+    assert saved.asked is None
+    assert saved.sweep is None
+    assert saved.edge is None
+    # The planes are kept until the answer: a STOP or a refusal loses nothing.
+    assert [plane.well for plane in saved.planes] == ["B2"]
+    assert saved.planes[0].pfs_offset == pytest.approx(first_offset)
+    assert saved.replaced == ()
+
+
+def test_the_answer_after_refocus_without_a_lock_is_refused_and_the_question_kept(
+    stand: _Stand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = _focused_again(stand, "B2", "B3")
+    engaged: list[bool] = []
+    real_engage = stand.af.engage
+
+    def counted(*args: Any, **kwargs: Any) -> bool:
+        engaged.append(True)
+        return real_engage(*args, **kwargs)
+
+    stand.af.disengage()
+    monkeypatch.setattr(stand.af, "engage", counted)
+
+    question = stand.asked("B2", "B3", resume=True)
+
+    assert question == "lock the autofocus on the cells in B2, then press Try again"
+    # No engage at the answer (D92): it would lock at the offset in place, maybe wrong.
+    assert engaged == []
+    assert not stand.af.is_engaged()
+    assert stand.checkpoint() == before
+
+    # Out of B2, it is refused too, and nothing moves back.
+    stand.xy.move_to_um(*stand.plate.well_center_um("B3"))
+    question = stand.asked("B2", "B3", resume=True)
+    assert question.startswith("the stage is not in B2 (it is at ("), question
+    assert question.endswith(
+        "µm): go to B2, lock the autofocus on its cells, then press Try again"
+    )
+    assert engaged == []
+    assert stand.checkpoint() == before
+
+
+def test_the_answer_after_refocus_takes_the_knobs_offset_as_the_reference_and_sweeps_b3_again(
+    stand: _Stand, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    old = _focused_again(stand, "B2", "B3")
+    _turn_the_knob(stand, _LOW_UM)
+    knob_offset = stand.af.offset_native()
+    assert abs(stand.z.position_um()) <= PLANE_TOLERANCE_UM
+    engaged_in: list[str] = []
+    real_engage = stand.af.engage
+    plan = stand.plate.to_plan()
+
+    def where(*args: Any, **kwargs: Any) -> bool:
+        here = stand.xy.position_um()
+        inside = [
+            w
+            for w in ("B2", "B3")
+            if well_geometry(plan, w).contains(here.x_um, here.y_um)
+        ]
+        engaged_in.append(inside[0] if inside else "outside")
+        return real_engage(*args, **kwargs)
+
+    monkeypatch.setattr(stand.af, "engage", where)
+
+    with caplog.at_level(logging.WARNING, logger="smc.plugins.well-planes"):
+        question = stand.asked("B2", "B3", resume=True)
+
+    assert question.startswith("waiting for the operator in B3: confirm"), question
+    # No engage in B2 at the answer: the reference is the operator's own lock (D92).
+    assert "B2" not in engaged_in
+    assert engaged_in
+    assert set(engaged_in) == {"B3"}
+    saved = stand.checkpoint()
+    (reference,) = saved.planes
+    assert reference.well == "B2"
+    assert reference.source == "reference"
+    assert reference.pfs_offset == pytest.approx(knob_offset)
+    assert [plane.pfs_offset for plane in saved.replaced] == [
+        plane.pfs_offset for plane in old.planes
+    ]
+    assert saved.asked == "confirm"
+    assert saved.dz_um is not None
+    assert abs(saved.dz_um - PLANES_UM["B3"]) <= PLANE_TOLERANCE_UM
+    assert abs(stand.z.position_um() - PLANES_UM["B3"]) <= PLANE_TOLERANCE_UM
+    assert any(
+        message.startswith("well-planes: B2 focused again: the planes of B2 taken from")
+        and message.endswith("are replaced and measured again")
+        for message in caplog.messages
+    ), caplog.messages
+
+
+def test_replaced_reaches_the_result_after_three_wells(
+    mm_available: bool, tmp_path: Path
+) -> None:
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    made = _Stand(tmp_path, profile=variant(tmp_path, {"B3": 15.0, "B4": 25.0}))
+    wells = ("B2", "B3", "B4")
+    try:
+        assert made.asked(*wells).startswith("waiting for the operator in B3")
+        assert made.asked(*wells, resume=True).startswith(
+            "waiting for the operator in B4"
+        )
+        made.asked(*wells, resume=True, refocus_first=True)
+        # The planes of B2 and B3, taken from the first focus, are kept until the answer.
+        assert [plane.well for plane in made.checkpoint().planes] == ["B2", "B3"]
+        assert made.asked(*wells, resume=True).startswith(
+            "waiting for the operator in B3"
+        )
+        assert made.asked(*wells, resume=True).startswith(
+            "waiting for the operator in B4"
+        )
+        result = _result(made.run(*wells, resume=True))
+    finally:
+        made.stand.close()
+
+    assert [plane.well for plane in result.planes] == ["B2", "B3", "B4"]
+    assert [plane.well for plane in result.replaced] == ["B2", "B3"]
+    assert result.replaced[0].source == "reference"
+    assert "replaced" in result.model_dump(mode="json")
+
+
+def test_a_stop_in_the_sweep_after_the_new_reference_keeps_replaced_and_resumes_without_asking_b2_again(
+    stand: _Stand,
+) -> None:
+    _focused_again(stand, "B2", "B3", "B4")
+    _turn_the_knob(stand, _LOW_UM)
+    stop = threading.Event()
+    camera = _StopAtSnap(stand.stand.require(Camera), stop, at=5)
+    stand.stand.override(Camera, camera)
+
+    record = stand.run("B2", "B3", "B4", resume=True, stop=stop)
+
+    assert record.status is StageStatus.stopped
+    saved = stand.checkpoint()
+    assert [plane.well for plane in saved.planes] == ["B2"]
+    assert saved.failed_sweep is not None
+    # FM-70: the save of the curve carried the planes replaced on.
+    assert [plane.well for plane in saved.replaced] == ["B2"]
+    assert not saved.refocus
+
+    question = stand.asked("B2", "B3", "B4", resume=True)
+
+    assert question.startswith("waiting for the operator in B3"), question
+    again = stand.checkpoint()
+    assert [plane.well for plane in again.replaced] == ["B2"]
+    assert again.planes == saved.planes
 
 
 def test_one_well_is_the_reference_only(stand: _Stand) -> None:
