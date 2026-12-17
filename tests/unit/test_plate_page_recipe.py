@@ -1487,7 +1487,7 @@ def test_the_drive_goes_to_the_first_well_clicked(
     outcome = _click(page, GOTO_RECIPE)
 
     assert outcome.startswith("Run the recipe: done in "), outcome
-    plan = holder_estimate("96-well", (0.0, 0.0), page.orientation)
+    plan = holder_estimate("96-well", (0.0, 0.0), page.orientation, mirrored=False)
     x_um, y_um = well_geometry(plan, "D5").center_um
     at = page.session._stand().require(XYStage).position_um()
     assert (at.x_um, at.y_um) == pytest.approx((x_um, y_um), abs=1.0)
@@ -2278,7 +2278,7 @@ def waiting_page(make_page: Callable[..., PlatePage]) -> Iterator[PlatePage]:
 
 
 def _at_centre(page: PlatePage, well: str) -> None:
-    plan = holder_estimate("96-well", (0.0, 0.0), page.orientation)
+    plan = holder_estimate("96-well", (0.0, 0.0), page.orientation, mirrored=False)
     x_um, y_um = well_geometry(plan, well).center_um
     at = page.session._stand().require(XYStage).position_um()
     assert (at.x_um, at.y_um) == pytest.approx((x_um, y_um), abs=1.0)
@@ -2827,6 +2827,25 @@ def test_the_facts_carry_the_profiles_measure_objective_shift_and_the_two_docume
     assert facts.scan_calibration_document == (
         page.calibrations_folder / calibration_file(forty)
     )
+
+
+def test_the_facts_carry_the_stands_layout_from_its_holder_sides(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+) -> None:
+    # m3 §35 D9: the recipe's estimate is laid with the stand's rows, read from [holder]
+    # back and right; a stand that does not say is not mirrored (adversarial review of #1037).
+    base = _three_roles()
+    for sides, expected in (
+        ({"back": "-Y", "right": "+X"}, True),  # the Zeiss's
+        ({"back": "+Y", "right": "+X"}, False),  # demo-sample's
+        ({}, False),  # a stand that does not say
+    ):
+        holder = base.holder.model_copy(
+            update={**sides, "directions_measured": "a test" if sides else ""}
+        )
+        page = make_page(profile=base.model_copy(update={"holder": holder}))
+        assert page.session._recipe_facts(page._hooks).mirrored is expected, sides
 
 
 def test_the_profiles_measure_objective_shift_false_ends_the_step_not_needed(

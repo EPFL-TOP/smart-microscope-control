@@ -74,6 +74,7 @@ __all__ = [
     "SuggestSection",
     "TurnZStep",
     "ZeissSection",
+    "axes_mirrored",
     "check_pairs",
     "list_profiles",
     "profile_text",
@@ -155,6 +156,34 @@ MAX_HOLDER_CENTRE_UM = 150_000.0
 #: A direction of the stage, as ``XYStage.position_um()`` counts it: the way the
 #: stage moves towards a side of the stand (m5 §16 D1).
 StageDirection = Literal["+X", "-X", "+Y", "-Y"]
+
+#: Each direction as a unit vector of the stage's own axes.
+_DIRECTION_VECTOR: dict[str, tuple[int, int]] = {
+    "+X": (1, 0),
+    "-X": (-1, 0),
+    "+Y": (0, 1),
+    "-Y": (0, -1),
+}
+
+
+def axes_mirrored(
+    back: StageDirection | None, right: StageDirection | None
+) -> bool | None:
+    """Whether the stage's axes are mirrored seen from above against useq's layout.
+
+    ``useq`` lays a plate with its columns toward +X and its rows toward -Y, a
+    right-handed frame seen from above. A stage whose ``right`` and ``back`` make a
+    left-handed pair (the Zeiss Observer 7: back -Y, right +X, #1037) cannot be turned
+    into it by any rotation, so its rows run toward +Y once A1 is at the back left.
+    The sign of the cross product ``right x back`` tells the two apart; ``None``
+    says that the stand does not say, which a fit must then label as assumed
+    (m3 §35 D1, D5).
+    """
+    if back is None or right is None:
+        return None
+    rx, ry = _DIRECTION_VECTOR[right]
+    bx, by = _DIRECTION_VECTOR[back]
+    return rx * by - ry * bx < 0
 
 
 def _no_boolean(name: str, value: Any) -> Any:
@@ -759,6 +788,13 @@ class OffsetLaw(_Section):
     on (``z_range_um``), and only where it was measured: ``measured`` says
     where, for the line that names it. ``below_um`` has no default: a number
     in code would be the constant #925 forbids.
+
+    ``probe_below_um``, when set, makes that first lock two (m2 §12.14.4 D28):
+    the law's constant moved by -66 to +57 µm from plate to plate (#1047), so
+    the first lock is aimed this far under Z by eye, where any of those plates
+    still lands away from the sample, and Z read under it gives this place's
+    constant; a second lock, from that constant, is then aimed ``below_um``
+    under. Unset: one seeded lock, as before.
     """
 
     intercept_um: float
@@ -766,8 +802,11 @@ class OffsetLaw(_Section):
     z_range_um: tuple[float, float]
     below_um: float
     measured: str
+    probe_below_um: float | None = None
 
-    @field_validator("intercept_um", "um_per_unit", "below_um", mode="before")
+    @field_validator(
+        "intercept_um", "um_per_unit", "below_um", "probe_below_um", mode="before"
+    )
     @classmethod
     def _numbers_not_boolean(cls, value: Any, info: ValidationInfo) -> Any:
         return _no_boolean(str(info.field_name), value)
@@ -826,6 +865,27 @@ class OffsetLaw(_Section):
                 "an issue); it is blank"
             )
         return value
+
+    @field_validator("probe_below_um")
+    @classmethod
+    def _probe_finite(cls, value: float | None) -> float | None:
+        # nan or inf would reach the offset device as the first of two seeds.
+        if value is not None and not math.isfinite(value):
+            raise ValueError(f"probe_below_um must be a finite number, got {value}")
+        return value
+
+    @model_validator(mode="after")
+    def _probe_below_the_second_aim(self) -> OffsetLaw:
+        # At or above below_um, the second lock would be a step toward the sample
+        # from the first, or none (m2 §12.14.4 D28).
+        probe = self.probe_below_um
+        if probe is not None and probe <= self.below_um:
+            raise ValueError(
+                f"probe_below_um must be above below_um ({self.below_um:g} µm): the "
+                f"first of two locks is aimed further from the sample than the "
+                f"second; got {probe:g}"
+            )
+        return self
 
 
 class AutofocusSection(_Section):
@@ -1282,14 +1342,26 @@ class HolderSection(_Section):
     #: When and in which session, as an objective's offset says it (m2 §13.3).
     measured: str = ""
     #: The stage direction towards the back of the stand, and towards the operator's
-    #: right, seen by the operator at the front (m5 §16 D1). Only the page's words
-    #: read them ("A1 at the back left"): a plate's orientation is in stage terms,
-    #: and the stage's axes may be mirrored seen from above, so neither is derived
-    #: from the other. Both or neither, on different axes.
+    #: right, seen by the operator at the front (m5 §16 D1). The page's words read
+    #: them ("A1 at the back left"), and the pair also places the wells (m3 §35): a
+    #: plate's orientation is in stage terms, and when the two make a left-handed
+    #: pair the stage's axes are mirrored seen from above, so the plate's rows run
+    #: toward +Y (``stage_mirrored``). Neither direction is derived from the other.
+    #: Both or neither, on different axes.
     back: StageDirection | None = None
     right: StageDirection | None = None
     #: Where ``back`` and ``right`` come from: a session, or an inference said as one.
     directions_measured: str = ""
+
+    @property
+    def stage_mirrored(self) -> bool | None:
+        """Whether this stand's plate rows run toward +Y; ``None`` when it does not say.
+
+        Derived from ``back`` and ``right`` (``axes_mirrored``), never written to a
+        profile: a key of its own could contradict the two directions it follows
+        from (m3 §35 D1).
+        """
+        return axes_mirrored(self.back, self.right)
 
     @field_validator("plate_centre_xy_um", mode="before")
     @classmethod

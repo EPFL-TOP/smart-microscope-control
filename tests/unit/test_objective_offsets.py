@@ -248,6 +248,22 @@ def test_every_well_of_the_translated_plate_is_shifted_by_the_same_amount() -> N
         )
 
 
+def test_a_mirrored_plate_moved_to_another_objective_keeps_its_layout() -> None:
+    # m3 §35 D3: a consumer reads the plate's own layout. A copy that dropped it would put
+    # every row but the middle on the wrong side at the second objective (adversarial
+    # review of #1037).
+    plate = _plate(TEN).model_copy(update={"mirrored": True})
+    moved = plate_for_objective(plate, FORTY, _Turret()).plate
+    assert moved.mirrored is True
+    for well in ("A1", "B1", "H12"):
+        x_um, y_um = plate.well_center_um(well)
+        assert moved.well_center_um(well) == pytest.approx(
+            (x_um - 37.5, y_um + 12.25), abs=1e-6
+        )
+    # Row B lies toward +Y of row A on the moved plate too.
+    assert moved.well_center_um("B1")[1] > moved.well_center_um("A1")[1]
+
+
 def test_the_translated_plate_is_validated_and_not_copied() -> None:
     # A stub that is not the profile hands out an offset the profile would have
     # refused: the plate built from it must be refused too, not carry the inf.

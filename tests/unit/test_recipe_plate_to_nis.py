@@ -1228,7 +1228,7 @@ def test_registration_refs_are_the_clicked_wells_at_the_holders_estimate() -> No
     # What a dry run's plate-registration gets (m3 §33.7): a real run's registration
     # chooses its own wells.
     facts = _facts(holder_centre_um=(400.0, -325.0), orientation="turned-180")
-    plan = holder_estimate("96-well", (400.0, -325.0), "turned-180")
+    plan = holder_estimate("96-well", (400.0, -325.0), "turned-180", mirrored=False)
 
     refs = registration_refs(facts)
 
@@ -1236,6 +1236,28 @@ def test_registration_refs_are_the_clicked_wells_at_the_holders_estimate() -> No
     assert [ref.well for ref in refs] == ["B2", "B3"]
     for ref in refs:
         assert (ref.x_um, ref.y_um) == well_geometry(plan, ref.well).center_um
+
+
+def test_the_recipe_estimate_on_a_mirrored_stand_lays_row_b_toward_plus_y() -> None:
+    # m3 §35 D8: a stand whose rows run toward +Y (the Zeiss) places the dry run's references
+    # with its own layout. Written out, not from holder_estimate: the 96-well grid centred at
+    # (400, -325), A1 5.5 columns toward -X and 3.5 rows toward -Y of it, rows toward +Y.
+    facts = _facts(holder_centre_um=(400.0, -325.0), wells=("A2", "B2"), mirrored=True)
+
+    refs = registration_refs(facts)
+
+    assert not isinstance(refs, str)
+    centres = {ref.well: (ref.x_um, ref.y_um) for ref in refs}
+    a1 = (400.0 - 5.5 * 9000.0, -325.0 - 3.5 * 9000.0)
+    assert centres["A2"] == pytest.approx((a1[0] + 9000.0, a1[1]))
+    assert centres["B2"] == pytest.approx((a1[0] + 9000.0, a1[1] + 9000.0))
+    # The same clicks on a stand that is not mirrored keep row B toward -Y.
+    plain = registration_refs(
+        _facts(holder_centre_um=(400.0, -325.0), wells=("A2", "B2"))
+    )
+    assert not isinstance(plain, str)
+    plain_centres = {ref.well: (ref.x_um, ref.y_um) for ref in plain}
+    assert plain_centres["B2"][1] - plain_centres["A2"][1] == pytest.approx(-9000.0)
 
 
 def test_the_registration_in_a_real_run_asks_for_no_refs() -> None:
@@ -1265,7 +1287,7 @@ def test_the_registration_in_a_dry_run_keeps_the_clicked_wells_as_refs() -> None
     facts = _facts(
         dry_run=True, holder_centre_um=(400.0, -325.0), orientation="turned-180"
     )
-    plan = holder_estimate("96-well", (400.0, -325.0), "turned-180")
+    plan = holder_estimate("96-well", (400.0, -325.0), "turned-180", mirrored=False)
     expected = [
         {"well": well, "x_um": x, "y_um": y}
         for well, (x, y) in (
@@ -1302,7 +1324,7 @@ def test_the_registration_refuses_without_a_holder_or_a_plate_in_both_runs() -> 
 
 
 def test_one_clicked_well_gets_the_farthest_reachable_corner() -> None:
-    plan = holder_estimate("96-well", (0.0, 0.0), "not-turned")
+    plan = holder_estimate("96-well", (0.0, 0.0), "not-turned", mirrored=False)
     facts = _facts(wells=("b2",), reachable_corners=("B2", "A12", "H1", "A1"))
 
     refs = registration_refs(facts)

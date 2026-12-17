@@ -46,7 +46,7 @@ from smc.plugins.camera_calibration.plugin import (
 )
 from smc.plugins.slots import PlateResult, well_geometry
 from smc.run import RunDocument, StageStatus
-from smc.testing.sample_stand import sample_refs
+from smc.testing.sample_stand import sample_of, sample_refs
 
 pytestmark = pytest.mark.demo
 
@@ -78,7 +78,11 @@ class Stand:
         assert loaded.recipe.map_objective is not None
         assert loaded.recipe.scan_objective is not None
         spacing_mm, _ = useq.WellPlate.from_str(loaded.sample.plate).well_spacing
-        refs = [ref.model_dump() for ref in sample_refs(loaded.sample)]
+        # The wells where the stand draws them: demo-zeiss's rows run toward +Y (#1037).
+        mirrored = loaded.holder.stage_mirrored is True
+        refs = [
+            ref.model_dump() for ref in sample_refs(loaded.sample, mirrored=mirrored)
+        ]
         return cls(
             name=name,
             profile=path,
@@ -425,6 +429,39 @@ def test_plate_walls_chooses_the_far_corners_and_a_third_well_on_each_demo_stand
 
     assert result is not None
     assert [ref["well"] for ref in result["refs"]] == CHOSEN[stand]
+
+
+#: The layout each demo stand's [holder] says, and so the one each plate tool must fit and
+#: write (m3 §35 D1, D11): demo-zeiss's rows run toward +Y, as the Zeiss's do.
+LAYOUT = {"demo-sample": False, "demo-zeiss": True}
+
+
+@pytest.mark.parametrize("stand", STANDS)
+@pytest.mark.parametrize("tool", ["plate-registration", "plate-walls", "plate-finding"])
+def test_each_plate_tool_fits_the_stands_layout_and_names_the_wells_where_they_are(
+    stand: str, tool: str, matrix: Matrix
+) -> None:
+    """#1037's issue, end to end: the plate each tool writes puts every well where the stand draws it.
+
+    On demo-zeiss a plate fitted with useq's layout puts one row right and every other row a
+    whole pitch, 19 mm, off: each well of the 24 is read back from the written result and
+    checked against the sample under the stage.
+    """
+    ran = matrix.of(stand, tool)
+    plate = PlateResult.model_validate(_stage_result(ran, tool))
+    loaded = Profile.load(PROFILES / f"{stand}.toml")
+    assert loaded.sample is not None
+    mirrored = LAYOUT[stand]
+    assert loaded.holder.stage_mirrored is mirrored
+
+    assert plate.mirrored is mirrored
+    # Written only when it says something an older smc lacks (FM-107).
+    assert ("mirrored" in _stage_result(ran, tool)) is mirrored
+    sample = sample_of(loaded.sample, mirrored=mirrored)
+    plan = plate.to_plan()
+    names = useq.WellPlate.from_str(plate.plate).all_well_names
+    for name in (str(n) for row in names for n in row):
+        assert sample.well_at(*well_geometry(plan, name).center_um) == name, name
 
 
 def _stage_result(ran: Ran, tool: str) -> dict[str, Any]:

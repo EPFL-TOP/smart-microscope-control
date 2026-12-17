@@ -1572,11 +1572,19 @@ TEN_X_LAW = (
 
 
 def _law(**override: str) -> str:
-    """The 10x law's table with some lines replaced (``key = value``, as TOML)."""
+    """The 10x law's table with some lines replaced (``key = value``, as TOML).
+
+    A key the table does not hold (the optional ``probe_below_um``) is added at its end.
+    """
     lines = []
+    keys = set()
     for line in TEN_X_LAW.splitlines():
         key = line.split(" = ")[0]
+        keys.add(key)
         lines.append(f"{key} = {override[key]}" if key in override else line)
+    lines.extend(
+        f"{key} = {value}" for key, value in override.items() if key not in keys
+    )
     return "\n".join(lines) + "\n"
 
 
@@ -1634,6 +1642,21 @@ def test_offset_law_defaults_to_empty(tmp_path: Path) -> None:
         ),
         ({"below_um": "0.0"}, "below_um must be above 0 µm"),
         ({"measured": '"  "'}, "measured must say where and when the law was measured"),
+        (
+            {"probe_below_um": "true"},
+            "probe_below_um must be a number, not a boolean (got true)",
+        ),
+        ({"probe_below_um": "nan"}, "probe_below_um must be a finite number, got nan"),
+        (
+            {"probe_below_um": "10.0"},
+            "probe_below_um must be above below_um (10 µm): the first of two locks is "
+            "aimed further from the sample than the second; got 10",
+        ),
+        (
+            {"probe_below_um": "5.0"},
+            "probe_below_um must be above below_um (10 µm): the first of two locks is "
+            "aimed further from the sample than the second; got 5",
+        ),
     ],
     ids=[
         "boolean-intercept",
@@ -1644,6 +1667,10 @@ def test_offset_law_defaults_to_empty(tmp_path: Path) -> None:
         "nan-bound",
         "zero-below",
         "blank-measured",
+        "boolean-probe",
+        "nan-probe",
+        "probe-equal-to-below",
+        "probe-under-below",
     ],
 )
 def test_offset_law_refuses_a_value_it_cannot_use(
@@ -1653,6 +1680,16 @@ def test_offset_law_refuses_a_value_it_cannot_use(
 
     assert "autofocus.offset_law.2-Plan Fluor 10x" in msg
     assert phrase in msg
+
+
+def test_offset_law_probe_below_um_is_optional_and_loads(tmp_path: Path) -> None:
+    absent = Profile.load(write_profile(tmp_path / "a.toml", TEN_X_LAW))
+    present = Profile.load(
+        write_profile(tmp_path / "b.toml", _law(probe_below_um="80.0"))
+    )
+
+    assert absent.autofocus.offset_law["2-Plan Fluor 10x"].probe_below_um is None
+    assert present.autofocus.offset_law["2-Plan Fluor 10x"].probe_below_um == 80.0
 
 
 @pytest.mark.parametrize(

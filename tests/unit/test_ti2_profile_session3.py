@@ -12,13 +12,15 @@ offset); only what the fake lacks is changed in the profile (its roles, and a sh
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import cast
 
 import pytest
 from pymmcore_plus import CMMCorePlus, DeviceType
 from test_engage_guard import LOCK_TIMEOUT_S, _plane_follows_the_offset, _stand
-from test_mm_autofocus import _ti2_core
+from test_mm_autofocus import Stand, _ti2_core
 
 from smc.hardware import Microscope
 from smc.hardware.capabilities import ObjectiveTurret
@@ -145,26 +147,33 @@ def test_only_the_three_calibrated_objectives_have_a_pixel_size() -> None:
 
 
 def test_the_shipped_profile_holds_the_10x_offset_law_of_session_8() -> None:
-    # The whole table (FM-45): a law for the 40x, or a below_um not the owner's, would seed a
-    # first lock that nothing measured (m2 §12.14 D20, #925).
+    # The whole table (FM-45): a law for the 40x, or a below_um or probe_below_um not the
+    # owner's, would seed a first lock that nothing measured (m2 §12.14 D20, D28, #925, #1047).
     laws = Profile.load(TI2).autofocus.offset_law
     assert {label: law.model_dump() for label, law in laws.items()} == {
         TEN_X: {
             "intercept_um": 3020.3,
             "um_per_unit": 0.1575,
-            "z_range_um": (3018.8, 4239.8),
+            "z_range_um": (3018.8, 4259.7),
             "below_um": 10.0,
+            "probe_below_um": 80.0,
             "measured": (
                 "Ti2-E session 8 (2026-12-07, #836, #839), C3 of a Greiner 662892 "
-                "24-well plate; up to 12 um off at C5 in session 9 (#884)"
+                "24-well plate; the constant moved by -66 to +57 um on the plates of "
+                "2026-12-09, 2026-12-10 and 2026-12-15 (#1047), so a first lock reads it "
+                "first"
             ),
         }
     }
 
 
-def test_the_shipped_10x_law_seeds_session_9s_lock() -> None:
-    # The profile -> Microscope -> MMAutofocus hop, with the shipped values: the law re-keyed to
-    # the fake's "10x" label, and PFS driving Z to the plane the law names (session 8).
+@contextmanager
+def _shipped_law_stand(z_um: float, *, shift_um: float = 0.0) -> Iterator[Stand]:
+    """The shipped profile with its 10x law re-keyed to the fake's "10x", PFS following the law.
+
+    The profile -> Microscope -> MMAutofocus hop with the shipped values; PFS, once locked,
+    drives Z to the plane the law names, moved by ``shift_um`` where a plate puts it elsewhere.
+    """
     profile = _shipped()
     law = profile.autofocus.offset_law[TEN_X]
     keyed = profile.model_copy(
@@ -174,16 +183,47 @@ def test_the_shipped_10x_law_seeds_session_9s_lock() -> None:
             )
         }
     )
-
-    with _stand(keyed, offset=0.0, z_um=4234.60) as stand:
+    with _stand(keyed, offset=0.0, z_um=z_um) as stand:
         core = stand.core
         core.autofocus_target_um = lambda: (
-            law.intercept_um + law.um_per_unit * core.getPosition("PFSOffset")
+            law.intercept_um
+            + shift_um
+            + law.um_per_unit * core.getPosition("PFSOffset")
         )
+        yield stand
+
+
+def test_the_shipped_10x_law_seeds_session_9s_lock() -> None:
+    # Two locks (m2 §12.14.4): the probe 7201, 80 µm under, then, on the law's own plane, the
+    # constant 3020.30 again and the second seed 7646, as one lock gave before.
+    with _shipped_law_stand(4234.60) as stand:
         assert stand.af.engage() is True
 
         assert stand.af.offset_native() == 7646.0
         assert stand.z.position_um() == pytest.approx(4224.545)
+        writes = [entry for entry in stand.core.log if "PFSOffset" in entry]
+        assert writes == [
+            "setPosition('PFSOffset', 7201.0)",
+            "setPosition('PFSOffset', 7646.0)",
+        ]
+
+
+def test_the_shipped_10x_law_seeds_the_plate_of_2026_12_09_above_the_old_range() -> (
+    None
+):
+    # Z by eye 4250.2 µm, above the old range's 4239.8, and the plane 52 µm over the law: the
+    # probe floor((4250.2 - 80 - 3020.3) / 0.1575) = 7300 lands at 4222.05, the constant reads
+    # 3072.30, and the second seed floor((4240.2 - 3072.3) / 0.1575) = 7415 lands 10.04 µm under.
+    with _shipped_law_stand(4250.2, shift_um=52.0) as stand:
+        assert stand.af.engage() is True
+
+        assert stand.af.offset_native() == 7415.0
+        assert stand.z.position_um() == pytest.approx(4240.1625)
+        writes = [entry for entry in stand.core.log if "PFSOffset" in entry]
+        assert writes == [
+            "setPosition('PFSOffset', 7300.0)",
+            "setPosition('PFSOffset', 7415.0)",
+        ]
 
 
 def test_locked_at_the_40x_an_offset_write_is_bounded_by_the_z_soft_limit() -> None:

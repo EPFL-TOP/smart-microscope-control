@@ -75,7 +75,8 @@ def scan_drawing(scan: Scan) -> PlateDrawing:
     planned = field_shape(plan.matrix_um_per_px, plan.image_shape_px) or fallback
     taken = field_shape(scan.matrix_um_per_px, scan.image_shape_px) or fallback
     spacing_mm = plan.plate_plan.plate.well_spacing
-    pitch_um = max(spacing_mm) * 1000.0
+    # `abs`: a mirrored plate's Y pitch is negative (m3 §35 D9).
+    pitch_um = max(abs(v) for v in spacing_mm) * 1000.0
     wells = tuple(
         MapWell(
             name=well,

@@ -63,7 +63,7 @@ a survey of frames that were never taken has nothing to fit.
 | `seed` | 0 | Seeds the nudge: the same seed gives the same survey. |
 | `statistic` | `mean` | `mean` or `std` of each frame. Use `std` where wells and plastic differ by texture and not by brightness. |
 | `max_failed_in_row` | 3 | This many survey points failing in a row end the survey (1 to 100); the checkpoint keeps what was sampled. `scan`'s parameter of the same name. |
-| `orientation` | `not-turned` | Which way the plate lies in its holder: `not-turned` (A1 at the stage's -X +Y corner) or `turned-180` (A1 at the +X -Y corner). The survey cannot see it; see [Which way the plate lies](#which-way-the-plate-lies). |
+| `orientation` | `not-turned` | Which way the plate lies in its holder: `not-turned` (A1 at the stage's -X side, columns toward +X: at -X +Y, or at -X -Y on a stand whose `[holder] back` and `right` say its axes are mirrored) or `turned-180` (that plate turned 180°). The survey cannot see it; see [Which way the plate lies](#which-way-the-plate-lies). |
 
 The survey has, at the default step and one pitch of margin, 130 points on a 6-well
 plate, 208 on 12-well, 352 on 24-well, 616 on 48-well, 1120 on 96-well, 3952 on
@@ -192,13 +192,25 @@ program switched on is still switched off before the first move, as a lock is.
 A plate turned 180° in its holder lands on itself: every well is where another one
 was, so the survey fits it the same way either way round and **cannot tell**. Only you
 know which corner A1 is at, so say it with `orientation`: `not-turned` (A1 at the
-stage's -X +Y corner) or `turned-180` (A1 at the +X -Y corner). The wells are named
+stage's -X side, columns toward +X: at -X +Y, or at -X -Y on a mirrored stand) or
+`turned-180` (that plate turned 180°). The wells are named
 from it, and the result says so in `assumed`, on either orientation:
 `orientation turned-180 given by the operator: a plate turned 180° lands on itself, so
 the survey cannot see it`. A result declared `turned-180` also has the line of a turn
 (`turned 180° to turned-180 after the fit: ...`). Found out afterwards that the plate
 lies the other way? [`plate-orientation`](plate-orientation.md) renames the wells
 without a new survey.
+
+**Which way the rows run cannot be seen either**: a grid lands on itself under a mirror
+as under a turn. The stand says it, in its profile's `[holder] back` and `right` (see
+[plate-registration](plate-registration.md#which-way-the-plate-lies)). On a mirrored
+stand (the Zeiss: rows toward +Y with A1 at the back left) the fit's rows are renamed
+(row r to R-1-r, before the orientation is applied), the result carries `"mirrored":
+true` and the line `rows renamed after the survey (row r to R-1-r), as this stand's
+[holder] back and right say its rows run toward +Y; nothing measured again`. On a stand
+whose profile sets neither key the rows are taken toward -Y, and the result always says
+so: `rows taken to run toward -Y from A1 on a plate that is not turned (the plate's
+survey): ...`.
 
 ## The result
 

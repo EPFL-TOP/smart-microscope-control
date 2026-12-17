@@ -89,7 +89,7 @@ you name a wall on the command line by the **stage's** direction (`-X`, `+X`, `-
 $ smc run plate-registration -p demo --run-doc run.json --param 'refs=[{"well": "A1", "x_um": 1000, "y_um": 2000}]'
 ✓ plate-registration done in 0.0 s — run.json, stage plate-registration
 {
-  "assumed": ["one reference well (A1): rotation 0° assumed from the declared orientation (not-turned), not measured"],
+  "assumed": ["one reference well (A1): rotation 0° assumed from the declared orientation (not-turned), not measured", "rows taken to run toward -Y from A1 on a plate that is not turned (one reference well): this stand's profile sets no [holder] back and right, and a mirrored stand's rows run toward +Y"],
   "plate": "96-well",
   "a1_center_xy_um": [1000.0, 2000.0],
   "rotation_deg": 0.0,
@@ -105,7 +105,7 @@ $ smc run plate-registration -p demo --run-doc run.json --param 'refs=[{"well": 
 $ smc run goto-well -p demo --run-doc run.json --param well=B2 --param side=-X
 ✓ goto-well done in 1.0 s — run.json, stage goto-well
 {
-  "assumed": ["plate: one reference well (A1): rotation 0° assumed from the declared orientation (not-turned), not measured"],
+  "assumed": ["plate: one reference well (A1): rotation 0° assumed from the declared orientation (not-turned), not measured", "plate: rows taken to run toward -Y from A1 on a plate that is not turned (one reference well): ..."],
   "well": "B2",
   "side": "-X",
   "target_x_um": 6800.0,
@@ -134,7 +134,7 @@ smc run plate-registration -p <profile> --run-doc run.json --param plate=384-wel
 | `refs` | none | Wells centred under the objective, JSON: `[{"well": "A1", "x_um": 1000, "y_um": 2000}]`. A well name is as you type it: `a1`, `A 1` and `A01` are `A1`. |
 | `walls` | none | Wall touches, JSON: `[{"well": "B2", "side": "-X", "x_um": 6800, "y_um": 0}]`. A `side` is a **stage direction** (`-X`, `+X`, `-Y`, `+Y`); `left`, `right`, `top` and `bottom` are refused. See [Wall touches](#wall-touches). |
 | `max_rotation_deg` | 10 | The largest tilt of the plate from its declared orientation that the fit accepts (above 0, up to 45): see [What it refuses](#what-it-refuses). |
-| `orientation` | `not-turned` | Which way the plate lies in its holder: `not-turned` (A1 at the stage's -X +Y corner) or `turned-180` (A1 at the +X -Y corner). See [Which way the plate lies](#which-way-the-plate-lies). |
+| `orientation` | `not-turned` | Which way the plate lies in its holder: `not-turned` (A1 at the stage's -X side, columns toward +X: at -X +Y, or at -X -Y on a stand whose `[holder] back` and `right` say its axes are mirrored) or `turned-180` (that plate turned 180°). See [Which way the plate lies](#which-way-the-plate-lies). |
 | `objective` | the one in place | The objective the references were centred with, by its turret label (`smc objective list`): see [The objective the plate was registered with](#the-objective-the-plate-was-registered-with). Recorded, never turned to. |
 
 Give `refs`, `walls` or both: a well given by walls becomes a reference like any
@@ -177,10 +177,30 @@ another one was (B3 where C4 was, on a 24-well): the positions are the same and 
 names change, so nothing measured tells the two apart. The samples follow the names
 printed on the plate, so **say which way it lies** with `orientation`:
 
-| `orientation` | A1 is at the stage's | Rows run towards |
-|---|---|---|
-| `not-turned` (default) | -X +Y corner | -Y |
-| `turned-180` | +X -Y corner | +Y |
+| `orientation` | A1 is at the stage's | Rows run towards | on a mirrored stand: A1 at | Rows run towards |
+|---|---|---|---|---|
+| `not-turned` (default) | -X +Y corner | -Y | -X -Y corner | +Y |
+| `turned-180` | +X -Y corner | +Y | +X +Y corner | -Y |
+
+**Which way the rows run is the stand's.** On most stands a plate that is not turned has
+its rows toward -Y (`useq`'s layout). On the Zeiss Observer 7 the stage's axes are
+mirrored seen from above: with A1 at the back left the columns run toward +X and the rows
+toward **+Y**, which no turn gives (#1037). smc reads it from the profile's `[holder]
+back` and `right`: when the two make a left-handed pair (the Zeiss's `-Y` and `+X`) the
+stand is mirrored, and the fit, the result (`"mirrored": true`) and every tool after it
+use that layout. There is no parameter for it, so a command line cannot contradict the
+stand. A result keeps the layout it was fitted with, whatever the profile says later.
+
+A stand whose profile sets neither key is fitted with rows toward -Y, and the result
+says so when the references could not tell (one well, or wells on one line of the plate:
+one row, one column, a diagonal):
+`rows taken to run toward -Y from A1 on a plate that is not turned (the references lie on
+one line of the plate): this stand's profile sets no [holder] back and right, and a
+mirrored stand's rows run toward +Y`. References off one line tell the layouts apart:
+the wrong one fits at a rotation far from the declared one, or leaves a residual of the
+order of a pitch, and is refused; on such a stand every refusal of the rotation, and the
+residual's, ends with `; or this stand's rows run toward +Y, which its profile's [holder]
+back and right would say`.
 
 Name the reference wells **from the plate** (the label printed on it). The fit is then
 checked against the declaration: a fit that turns the plate about 180° from it is refused
@@ -210,8 +230,9 @@ and read on the stage put a seed 15.5 mm from the well on both axes, #327).
 
 - **`side` is a stage direction** on the command line: `-X`, `+X`, `-Y` or `+Y`, the
   wall that the stage reaches by going that way from the well's centre, along the
-  plate's own axes. `+Y` is **towards row A** on a plate that is not turned; on either
-  orientation `+X` is towards the stage's +X. `-X` and `+X` use only the touch's
+  plate's own axes. `+Y` is **towards row A** on a plate that is not turned on a stand
+  whose rows run toward -Y, and away from it on a mirrored one; on either orientation
+  `+X` is towards the stage's +X. `-X` and `+X` use only the touch's
   `x_um`, and `-Y` and `+Y` only its `y_um`: the other coordinate is never read.
   **`left`, `right`, `top` and `bottom` are refused**, with the reason (`side 'left'
   is a side on the image: a wall is named by a stage direction, -X, +X, -Y or +Y`):
@@ -343,9 +364,9 @@ smc run goto-well -p <profile> --run-doc run.json --param well=B2 --param side=+
 | Parameter | Default | Meaning |
 |---|---|---|
 | `well` | (required) | The well to go to, as `useq` names it (`H12`; `h12` and `H012` are read as `H12`). |
-| `side` | `centre` | `centre`, or the point on a wall named by a **stage direction**: `-X`, `+X`, `-Y`, `+Y` (`+Y` is towards row A on a plate that is not turned; `+X` is the stage's +X on either orientation). `left`, `right`, `top` and `bottom` are sides on an image and are refused, see [Wall touches](#wall-touches). The result echoes the stage direction. |
+| `side` | `centre` | `centre`, or the point on a wall named by a **stage direction**: `-X`, `+X`, `-Y`, `+Y` (`+Y` is towards row A on a plate that is not turned on a stand whose rows run toward -Y, and away from it on a mirrored one; `+X` is the stage's +X on either orientation). `left`, `right`, `top` and `bottom` are sides on an image and are refused, see [Wall touches](#wall-touches). The result echoes the stage direction. |
 | `plate` | none | Used only when the run document has no usable `plate`: the `useq` name of the plate in the holder (`96-well`, `greiner-24-well`), to drive to the holder's estimate. With a usable `plate`, it must name the registered plate, or the run is refused. |
-| `orientation` | `not-turned` | Used only with the estimate: which way the plate lies (`not-turned`, `turned-180`). A registered plate's own orientation is used otherwise. |
+| `orientation` | `not-turned` | Used only with the estimate: which way the plate lies (`not-turned`: A1 at the stage's -X side, columns toward +X, at -X +Y or at -X -Y on a mirrored stand; `turned-180`). A registered plate's own orientation is used otherwise. |
 
 It sends **one absolute move** and nothing else, and the layer's guards are the
 guards: a target outside the profile's XY soft limits is refused and the stage does
@@ -444,8 +465,12 @@ by eye, never a registration: it fills no slot any tool reads, and the record sa
   stand's holder, not registered: the 96-well centred at stage (400, -325) µm, not
   turned`; `plate not read: <why>` (the run document has no `plate`, or the one it has
   was a dry run, another stand's, stale ...); `no objective offset applied: the
-  holder's estimate names no objective`; and, last, the dry-run line. `from_holder` is
-  `true`, `plate_objective` and `shift_um` are `null`. A WARNING says the same.
+  holder's estimate names no objective`; on a stand whose profile sets no `[holder]
+  back` and `right`, `rows taken to run toward -Y from A1 on a plate that is not turned
+  (the holder's estimate): ...` (the estimate is placed with the stand's layout, which
+  such a stand does not say, see [Which way the plate lies](#which-way-the-plate-lies));
+  and, last, the dry-run line. `from_holder` is `true`, `plate_objective` and `shift_um`
+  are `null`. A WARNING says the same.
 - **A usable `plate` always wins.** `plate=` must then name it (`the registered plate
   is a 96-well, not a 384-well: leave plate out, or register the 384-well`), and
   `orientation` is not read.

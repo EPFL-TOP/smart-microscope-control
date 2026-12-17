@@ -590,10 +590,11 @@ DEMO_SAMPLE = StandSample(
     ("B2", "B11"),
 )
 #: The 24-well plate of ``demo-zeiss``: A1 and D6 of the centred plate (19 mm pitch, 4 rows by 6
-#: columns), two wells of columns the plate has.
+#: columns), two wells of columns the plate has. Its rows run toward +Y, as the Zeiss's do (its
+#: [holder] back and right, #1037), so A1 is at the -X -Y corner.
 DEMO_ZEISS_SAMPLE = StandSample(
     "24-well",
-    (("A1", -47500, 28500), ("D6", 47500, -28500)),
+    (("A1", -47500, -28500), ("D6", 47500, 28500)),
     ("B2", "B5"),
 )
 #: The stands whose camera images a sample: the others (``demo``) have none to register from.

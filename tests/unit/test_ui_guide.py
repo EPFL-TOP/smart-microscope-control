@@ -35,6 +35,7 @@ from smc.hardware.errors import (
     MotionInProgressError,
     SafetyRefusedError,
 )
+from smc.hardware.profile import axes_mirrored
 from smc.hardware.safety import Executor, Motion, Safety
 from smc.plugins.api import Progress
 from smc.plugins.cells.live import LiveMiss, LiveSnapshot
@@ -1357,6 +1358,22 @@ def test_map_title_says_which_pose_in_the_words_of_the_design() -> None:
     )
 
 
+def test_the_map_corner_in_stage_axes_on_a_mirrored_stand() -> None:
+    # m3 §35 D9: a stand whose sides are on the other axes (back +X, right +Y) is
+    # mirrored and its map stays in the stage's axes: A1 at -X -Y is the bottom left.
+    for orientation, corner in (
+        ("not-turned", "bottom left"),
+        ("turned-180", "top right"),
+    ):
+        pose = MapPose(
+            "estimated",
+            holder_centre_um=(0.0, 0.0),
+            orientation=orientation,  # type: ignore[arg-type]
+            mirrored=True,
+        )
+        assert map_title("24-well", pose).endswith(f"A1 at the {corner} of this map")
+
+
 def test_an_estimates_title_says_the_declared_corner_when_the_map_faces_the_operator() -> (
     None
 ):
@@ -1443,17 +1460,17 @@ def test_the_a1_corner_is_in_the_operators_words_when_the_stand_says_its_sides()
     None
 ):
     # A stand whose back is +Y and whose operator's right is +X (the demo sample's).
-    assert a1_corner("not-turned", "+Y", "+X") == "the back left"
-    assert a1_corner("turned-180", "+Y", "+X") == "the front right"
+    assert a1_corner("not-turned", "+Y", "+X", mirrored=False) == "the back left"
+    assert a1_corner("turned-180", "+Y", "+X", mirrored=False) == "the front right"
     # A stand whose back is +X: a word tied to an axis, or to the sign of Y, would say
     # the first stand's corner here (FM-73). A1 at -X +Y is the front right of it, and
     # +X -Y the back left.
-    assert a1_corner("not-turned", "+X", "+Y") == "the front right"
-    assert a1_corner("turned-180", "+X", "+Y") == "the back left"
+    assert a1_corner("not-turned", "+X", "+Y", mirrored=False) == "the front right"
+    assert a1_corner("turned-180", "+X", "+Y", mirrored=False) == "the back left"
     # A back of -Y and a right of -X, the Ti2-E's (#540): every sign flipped from the
     # first stand.
-    assert a1_corner("not-turned", "-Y", "-X") == "the front right"
-    assert a1_corner("turned-180", "-Y", "-X") == "the back left"
+    assert a1_corner("not-turned", "-Y", "-X", mirrored=False) == "the front right"
+    assert a1_corner("turned-180", "-Y", "-X", mirrored=False) == "the back left"
 
 
 def test_orientation_labels_name_a1s_corner_alone_when_the_stand_says_its_sides() -> (
@@ -1462,15 +1479,20 @@ def test_orientation_labels_name_a1s_corner_alone_when_the_stand_says_its_sides(
     # D3: "Turned" is a word of the stage's frame; with the sides known the choice says
     # where A1 is, on every stand, and no other word (the Ti2-E's usual pose is turned-180).
     for back, right in (("+Y", "+X"), ("-Y", "-X"), ("+X", "+Y"), ("+Y", "-X")):
+        mirrored = axes_mirrored(back, right) is True
         for orientation in ("not-turned", "turned-180"):
             label = orientation_label(orientation, back, right)
-            assert label == f"A1 at {a1_corner(orientation, back, right)}"
+            corner = a1_corner(orientation, back, right, mirrored=mirrored)
+            assert label == f"A1 at {corner}"
             assert "Turned" not in label
             assert "Not turned" not in label
     assert orientation_label("not-turned", "+Y", "+X") == "A1 at the back left"
     assert orientation_label("turned-180", "+Y", "+X") == "A1 at the front right"
     assert orientation_label("turned-180", "-Y", "-X") == "A1 at the back left"
     assert orientation_label("not-turned", "-Y", "-X") == "A1 at the front right"
+    # The Zeiss's (#1037): its own layout, rows toward +Y, names the corners.
+    assert orientation_label("not-turned", "-Y", "+X") == "A1 at the back left"
+    assert orientation_label("turned-180", "-Y", "+X") == "A1 at the front right"
 
 
 def test_usual_orientation_is_the_one_that_puts_a1_at_the_back_left() -> None:
@@ -1478,28 +1500,49 @@ def test_usual_orientation_is_the_one_that_puts_a1_at_the_back_left() -> None:
     assert usual_orientation("+Y", "+X") == "not-turned"
     # The Ti2-E's (#540): the plate the operator calls upright is turned in the stage's terms.
     assert usual_orientation("-Y", "-X") == "turned-180"
-    # A quarter-turn pair that has one: A1 at +X -Y is the back left of it.
-    assert usual_orientation("+X", "+Y") == "turned-180"
     # Without sides the stage's own default, as the tools have it.
     assert usual_orientation(None, None) == "not-turned"
     assert usual_orientation("-Y", None) == "not-turned"
     assert usual_orientation(None, "-X") == "not-turned"
 
 
-def test_a_mirrored_pair_has_no_usual_orientation_and_starts_not_turned() -> None:
-    # Neither turn lays A1 at the back left of a mirrored stand (m3 §24): both labels say
-    # where A1 is, and the page starts on the stage's default.
-    for back, right in (("+Y", "-X"), ("-Y", "+X")):
-        corners = {a1_corner(o, back, right) for o in ("not-turned", "turned-180")}
-        assert "the back left" not in corners
-        assert usual_orientation(back, right) == "not-turned"
+def test_a1_corner_on_the_zeiss_is_the_back_left_not_turned_and_the_front_right_turned() -> (
+    None
+):
+    # m3 §35 D9: back -Y, right +X, rows toward +Y. A1 at stage -X -Y not turned.
+    assert a1_corner("not-turned", "-Y", "+X", mirrored=True) == "the back left"
+    assert a1_corner("turned-180", "-Y", "+X", mirrored=True) == "the front right"
+    # The same stand read with useq's layout names the other row's corners: the bug.
+    assert a1_corner("not-turned", "-Y", "+X", mirrored=False) == "the front left"
+    # In stage terms, the four corners of D9.
+    assert a1_corner("not-turned", None, None, mirrored=True) == "stage -X -Y"
+    assert a1_corner("turned-180", None, None, mirrored=True) == "stage +X +Y"
+
+
+def test_usual_orientation_on_the_zeiss_is_not_turned() -> None:
+    assert usual_orientation("-Y", "+X") == "not-turned"
+    assert orientation_order("-Y", "+X") == ("not-turned", "turned-180")
+    # The other mirrored pair on the usual axes: A1 at +X +Y is its back left.
+    assert usual_orientation("+Y", "-X") == "turned-180"
+
+
+def test_a_mirrored_stand_with_its_sides_on_the_other_axes_has_no_usual_orientation() -> (
+    None
+):
+    # Back +X, right +Y is mirrored: A1 at the back left would need its columns toward
+    # +Y, a quarter turn neither orientation is. The page starts on the stage's default.
+    corners = {
+        a1_corner(o, "+X", "+Y", mirrored=True) for o in ("not-turned", "turned-180")
+    }
+    assert corners == {"the front left", "the back right"}
+    assert usual_orientation("+X", "+Y") == "not-turned"
 
 
 def test_orientation_order_puts_the_usual_pose_first() -> None:
     assert orientation_order("-Y", "-X") == ("turned-180", "not-turned")
     assert orientation_order("+Y", "+X") == ("not-turned", "turned-180")
     assert orientation_order(None, None) == ("not-turned", "turned-180")
-    assert orientation_order("+Y", "-X") == ("not-turned", "turned-180")
+    assert orientation_order("+Y", "-X") == ("turned-180", "not-turned")
     # Both are always offered, once each.
     assert set(orientation_order("+X", "+Y")) == {"not-turned", "turned-180"}
 
@@ -1529,8 +1572,8 @@ def test_the_note_under_plate_lies_says_which_axes_the_map_is_in() -> None:
 
 
 def test_the_a1_corner_is_in_stage_terms_when_the_stand_does_not() -> None:
-    assert a1_corner("not-turned", None, None) == "stage -X +Y"
-    assert a1_corner("turned-180", None, None) == "stage +X -Y"
+    assert a1_corner("not-turned", None, None, mirrored=False) == "stage -X +Y"
+    assert a1_corner("turned-180", None, None, mirrored=False) == "stage +X -Y"
     assert (
         orientation_label("not-turned", None, None) == "Not turned: A1 at stage -X +Y"
     )
@@ -1539,7 +1582,7 @@ def test_the_a1_corner_is_in_stage_terms_when_the_stand_does_not() -> None:
         == f"Turned 180{DEG}: A1 at stage +X -Y"
     )
     # One direction alone names no corner (the profile refuses it; this reads it safely).
-    assert a1_corner("not-turned", "+Y", None) == "stage -X +Y"
+    assert a1_corner("not-turned", "+Y", None, mirrored=False) == "stage -X +Y"
     assert "[holder] back and right" in ORIENTATION_IN_STAGE_TERMS
 
 

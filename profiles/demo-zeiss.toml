@@ -63,11 +63,11 @@ pixel_size_um = { "Fluar 10x/0.50" = 1.1, "Plan-Apochromat 40x/0.95" = 0.275 }
 # centred on the stage origin, so the plate page's estimated map lies where the camera's image does.
 plate_centre_xy_um = [0.0, 0.0]
 measured = "by construction: the sample's plate is centred on the stage origin (m1 section 8)"
-# The sides of the stand, as the plate page names them (m5 section 16 D1): the fake has no stand, so
-# its sides are those of its map, seen from the front.
-back = "+Y"
+# The sides of the stand (m5 section 16 D1): the Zeiss's own, so that the stage's axes are mirrored
+# as the Zeiss's are and the sample's plate rows run toward +Y (m3 section 35 D11, #1037).
+back = "-Y"
 right = "+X"
-directions_measured = "by construction: the demo map's +Y is up and +X right, seen from the front"
+directions_measured = "by construction: the Zeiss's own directions (#1037), so that the sample's rows run toward +Y as the Zeiss's do"
 
 [recipe]
 # The objectives the recipe from the plate to the NIS list turns to (m5 section 28): the fake's

@@ -284,13 +284,19 @@ stand (list at the end).
   TIFF's metadata.
 - **What the profile holds**: `[safety] z_away_from_sample = "decreasing"`,
   `[recipe] map_objective` the 5× and `scan_objective` the 10× (the labels
-  above), and the pixel sizes session 3 measured at the 5× and the 10×.
+  above), the pixel sizes session 3 measured at the 5× and the 10×, and
+  `[holder] back = "-Y"`, `right = "+X"` (#1037): the back from C4's back wall
+  in session 3 (#1036), the right from the owner's reading of column 6 at the
+  operator's right with row A at the back (2026-12-16). The pair is
+  left-handed: the stage's axes are mirrored against `useq`'s layout, so with
+  A1 at the back left the plate's rows run toward **+Y**, and every plate tool
+  takes that from these two keys (m3 §35).
 - **What stays unset, and why**: the Z soft limits (**#968**: two frames), the
   XY soft limits (the travel was not measured, and XY restarts at each
   power-on, **#1038**), `max_engage_excursion_um` (**#970**), the turret's Z
   keys (the clearance under the 10× and the 40× with a plate on), the 40×'s
-  pixel size (unknown, never guessed), `[holder]` (**#1038**), and
-  `[condenser]`, `[focus_plane]` and `[kept]`.
+  pixel size (unknown, never guessed), `[holder] plate_centre_xy_um`
+  (**#1038**), and `[condenser]`, `[focus_plane]` and `[kept]`.
 
 **Seen at the stand in session 3** (#1036):
 - `smc snap --channel BF`: mean 28 555 at 20 ms with nothing on the stage (a

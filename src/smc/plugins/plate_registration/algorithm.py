@@ -29,7 +29,13 @@ from smc.plugins.slots import (
     refuse_image_side,
     well_geometry,
 )
-from smc.plugins.slots.plate import ORIENTATION_DEG, PlateOrientation
+from smc.plugins.slots.plate import (
+    LAYOUT_CLAUSE,
+    ORIENTATION_DEG,
+    PlateOrientation,
+    layout_assumed,
+    plate_definition,
+)
 
 __all__ = [
     "DIAMETER_TOLERANCE",
@@ -93,10 +99,15 @@ class EdgeCentre:
     assumed_axes: tuple[str, ...]
 
 
-def _plan_at_origin(plate: str) -> useq.WellPlatePlan:
-    """The plate pinned at the origin and not turned: the nominal geometry, as ``useq`` has it."""
+def _plan_at_origin(plate: str, *, mirrored: bool = False) -> useq.WellPlatePlan:
+    """The plate pinned at the origin and not turned: the nominal geometry, as ``useq`` has it.
+
+    ``mirrored`` lays its rows toward +Y (``plate_definition``, m3 §35 D2).
+    """
     return useq.WellPlatePlan(
-        plate=useq.WellPlate.from_str(plate), a1_center_xy=(0.0, 0.0), rotation=0.0
+        plate=plate_definition(plate, mirrored=mirrored),
+        a1_center_xy=(0.0, 0.0),
+        rotation=0.0,
     )
 
 
@@ -105,17 +116,44 @@ def _xy(position: useq.Position) -> tuple[float, float]:
     return float(position.x), float(position.y)  # type: ignore[arg-type]
 
 
-def nominal_offsets(plate: str) -> dict[str, tuple[float, float]]:
+def nominal_offsets(
+    plate: str, *, mirrored: bool = False
+) -> dict[str, tuple[float, float]]:
     """The offset of every well's centre from A1's, in µm, per ``useq``'s own geometry.
 
     Built from one call that asks ``useq`` for all the positions of a plate
     pinned at the origin (3 ms for 1536 wells): ``well_geometry`` per well
-    would give the same numbers 100 times slower.
+    would give the same numbers 100 times slower. ``mirrored`` gives the offsets
+    of a layout whose rows run toward +Y (m3 §35 D5); the distances between wells
+    are the same on both.
 
     Raises:
         ValueError: ``useq`` has no plate of this name (its error, unchanged).
     """
-    return {str(p.name): _xy(p) for p in _plan_at_origin(plate).all_well_positions}
+    return {
+        str(p.name): _xy(p)
+        for p in _plan_at_origin(plate, mirrored=mirrored).all_well_positions
+    }
+
+
+def _on_one_line(plate: str, names: Sequence[str]) -> bool:
+    """Whether wells lie on one line of the plate's grid: then they cannot tell its layout.
+
+    A mirror and a rotation of a set of points on one line give the same set, so a
+    rigid fit of such wells is as good under either layout (m3 §35 D5): one or two
+    wells always, three or more when every (row, column) difference from the first
+    is parallel to every other (one row, one column, or a diagonal).
+    """
+    if len(names) <= 2:
+        return True
+    grid = _plan_at_origin(plate).all_well_names
+    index = {
+        str(name): (r, c) for r, row in enumerate(grid) for c, name in enumerate(row)
+    }
+    r0, c0 = index[names[0]]
+    steps = [(index[name][0] - r0, index[name][1] - c0) for name in names[1:]]
+    first_r, first_c = steps[0]
+    return all(first_r * c - first_c * r == 0 for r, c in steps[1:])
 
 
 def suggested_refs(plate: str) -> tuple[str, ...]:
@@ -208,6 +246,7 @@ def calibrate(
     *,
     max_rotation_deg: float = MAX_ROTATION_DEG,
     orientation: PlateOrientation = "not-turned",
+    mirrored: bool | None = False,
 ) -> PlateResult:
     """Fit A1's stage position and the plate's rotation from wells centred under the objective.
 
@@ -226,6 +265,15 @@ def calibrate(
     that say so (the plate lies the other way, or two references are swapped,
     which fits at 180° exactly).
 
+    ``mirrored`` is the stand's layout (m3 §35 D5): ``True`` fits a plate whose rows
+    run toward +Y from A1 (``+Y`` is towards row A on a plate that is not turned on
+    a stand whose rows run toward -Y, and away from it on a mirrored one), and the
+    result carries it. ``None`` is a stand that does not say: the fit is made as
+    ``False``, the result's ``assumed`` says so when the references lie on one line
+    of the plate (they then fit either layout equally well), and every refusal of
+    the rotation ends with the clause that names the other layout, so that
+    ``turned-180`` is never the only advice a mirrored plate gets.
+
     Raises:
         ValueError: No reference; a well that is not on the plate, or given
             twice (after ``normalise_well``); a spacing off the plate
@@ -234,7 +282,8 @@ def calibrate(
     """
     if not refs:
         raise ValueError("need at least one reference well")
-    offsets = nominal_offsets(plate)
+    layout = bool(mirrored)
+    offsets = nominal_offsets(plate, mirrored=layout)
     names: list[str] = []
     for ref in refs:
         if normalise_well(ref.well) not in offsets:
@@ -253,6 +302,15 @@ def calibrate(
         for name, (x, y) in zip(names, measured, strict=True)
     )
     count = len(names)
+    # What the references could not tell, on a stand that does not say (m3 §35 D5).
+    layout_lines: tuple[str, ...] = ()
+    if mirrored is None and _on_one_line(plate, names):
+        why = (
+            "one reference well"
+            if count == 1
+            else "the references lie on one line of the plate"
+        )
+        layout_lines = (layout_assumed(why),)
 
     if count == 1:
         # The well's nominal offset turned by the declared orientation: on a plate
@@ -273,9 +331,11 @@ def calibrate(
             n_refs=1,
             refs=normalised,
             orientation=orientation,
+            mirrored=layout,
             assumed=(
                 f"one reference well ({names[0]}): rotation {seed_deg:g}° assumed "
                 f"from the declared orientation ({orientation}), not measured",
+                *layout_lines,
             ),
         )
 
@@ -303,12 +363,17 @@ def calibrate(
         m_mean[1] - (sin * d_mean[0] + cos * d_mean[1]),
     )
     rotation_deg = math.degrees(theta)
-    _check_rotation(rotation_deg, orientation, max_rotation_deg)
+    _check_rotation(
+        rotation_deg, orientation, max_rotation_deg, layout_said=mirrored is not None
+    )
 
     # The fitted centres go through the slot's own geometry, so that the
-    # residual is the distance to the centre that `well_center_um` will report.
+    # residual is the distance to the centre that `well_center_um` will report;
+    # the plan carries the layout fitted, or the residual measures the other one.
     plan = useq.WellPlatePlan(
-        plate=useq.WellPlate.from_str(plate), a1_center_xy=a1, rotation=rotation_deg
+        plate=plate_definition(plate, mirrored=layout),
+        a1_center_xy=a1,
+        rotation=rotation_deg,
     )
     residual = max(
         math.dist(point, well_geometry(plan, name).center_um)
@@ -324,11 +389,17 @@ def calibrate(
         n_refs=count,
         refs=normalised,
         orientation=orientation,
+        mirrored=layout,
+        assumed=layout_lines,
     )
 
 
 def _check_rotation(
-    rotation_deg: float, orientation: PlateOrientation, max_rotation_deg: float
+    rotation_deg: float,
+    orientation: PlateOrientation,
+    max_rotation_deg: float,
+    *,
+    layout_said: bool,
 ) -> None:
     """Refuse a fitted rotation that is not a tilt of the declared orientation (m3 §24 D3).
 
@@ -336,7 +407,10 @@ def _check_rotation(
     is compared through ``wrap_deg``. The other orientation is checked first, so
     that a plate put down the other way, or two references swapped (which fit at
     180° exactly), are told apart from a misnamed well at another angle. Written
-    ``not ... <=`` so that a nan is refused.
+    ``not ... <=`` so that a nan is refused. On a stand that does not say its
+    layout (``layout_said`` false) both refusals end with the clause that names a
+    mirrored stand: two wells of one column of a mirrored plate fit at 180°, and
+    the ``turned-180`` advice alone would then swap its columns (m3 §35 D5).
 
     Raises:
         ValueError: The rotation is beyond ``max_rotation_deg`` of
@@ -345,19 +419,20 @@ def _check_rotation(
     delta = wrap_deg(rotation_deg - ORIENTATION_DEG[orientation])
     if abs(delta) <= max_rotation_deg:
         return
+    clause = "" if layout_said else LAYOUT_CLAUSE
     other = "turned-180" if orientation == "not-turned" else "not-turned"
     if abs(wrap_deg(rotation_deg - ORIENTATION_DEG[other])) <= max_rotation_deg:
         raise ValueError(
             f"the fit turns the plate by {rotation_deg:.1f}°: it lies turned 180° "
             f"from the declared orientation ({orientation}), or two reference "
             f"wells are swapped; if A1 is at the other corner, declare "
-            f"orientation={other}, else check the well names"
+            f"orientation={other}, else check the well names{clause}"
         )
     suffix = " from turned-180" if orientation == "turned-180" else ""
     raise ValueError(
         f"the fit turns the plate by {delta:.1f}°{suffix}, beyond "
         f"±{max_rotation_deg:g}°: a reference well is misidentified (two "
-        f"references the same distance apart fit either way)"
+        f"references the same distance apart fit either way){clause}"
     )
 
 
@@ -393,7 +468,8 @@ def centre_from_walls(
 
     Each axis is read from its own coordinate: ``-X`` and ``+X`` use ``x_um``,
     ``-Y`` and ``+Y`` use ``y_um`` (``+Y`` is towards row A on a plate that is
-    not turned), and the other
+    not turned on a stand whose rows run toward -Y, and away from it on a mirrored
+    one), and the other
     coordinate of a touch is never read (FM-73). A side is a stage direction: the
     ``-X`` wall is the one the stage reaches by going -X from the well's centre,
     whatever the camera shows there. The sizes are the plate's, width for X and
@@ -504,7 +580,8 @@ def wall_position(result: PlateResult, well: str, side: str) -> tuple[float, flo
     rotation: ``side`` is a stage direction (m3 §19), and on a plate turned 180°
     the whole rotation would send ``+X`` to the stage's -X wall (m3 §24 D9,
     FM-189). ``-X`` or ``+X`` is along the plate's X, ``-Y`` or ``+Y`` along its Y
-    (``+Y`` is towards row A on a plate that is not turned), and the half-size is
+    (``+Y`` is towards row A on a plate that is not turned on a stand whose rows
+    run toward -Y, and away from it on a mirrored one), and the half-size is
     the well's width for X and its height for Y (FM-73). A side named on the image
     is refused, not read in this frame.
 

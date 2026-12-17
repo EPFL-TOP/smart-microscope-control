@@ -61,7 +61,7 @@ from smc.plugins.slots import (
     refuse_image_side,
     well_geometry,
 )
-from smc.plugins.slots.plate import PlateOrientation
+from smc.plugins.slots.plate import PlateOrientation, layout_assumed
 
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
@@ -95,7 +95,8 @@ class GotoWellParams(PluginParams):
             "Where in the well: its centre, or the point on a wall from which to "
             "touch it, named by the stage direction that reaches it from the centre "
             "(-X and +X along the plate's X, -Y and +Y along its Y; +Y is towards "
-            "row A on a plate that is not turned). A side as seen on an image "
+            "row A on a plate that is not turned on a stand whose rows run toward "
+            "-Y, and away from it on a mirrored one). A side as seen on an image "
             "(left, right, top, bottom) is "
             "refused: the plate page maps those with the camera calibration."
         ),
@@ -113,9 +114,11 @@ class GotoWellParams(PluginParams):
     orientation: PlateOrientation = Field(
         "not-turned",
         description=(
-            "Used only when the run document has no usable plate: which way the "
-            "plate lies in its holder (not-turned: A1 at the -X +Y corner; "
-            "turned-180). A registered plate's own orientation is used otherwise."
+            "Used only when the run document has no usable plate. Which way the "
+            "plate lies in its holder: not-turned (A1 at the stage's -X side, "
+            "columns toward +X: at -X +Y, or at -X -Y on a stand whose [holder] back "
+            "and right say its axes are mirrored) or turned-180 (that plate turned "
+            "180°). A registered plate's own orientation is used otherwise."
         ),
     )
 
@@ -408,8 +411,12 @@ def _estimate_target(
         )
     problem = ""
     geometry = None
+    # The stand's layout (m3 §35 D8): on a mirrored stand the rows run toward +Y.
+    mirrored = microscope.profile.holder.stage_mirrored
     try:
-        plan = holder_estimate(params.plate, centre, params.orientation)
+        plan = holder_estimate(
+            params.plate, centre, params.orientation, mirrored=mirrored is True
+        )
     except ValueError as exc:
         problem = f"{exc}; give a useq plate name (96-well, greiner-24-well)"
     else:
@@ -420,11 +427,15 @@ def _estimate_target(
     if geometry is None:
         # Raised outside the handlers: nothing here keeps useq's error (FM-98).
         raise PluginRunError(_NAME, problem)
-    assumed = (
+    assumed: tuple[str, ...] = (
         f"target estimated from the stand's holder, not registered: the "
         f"{params.plate} centred at stage ({centre[0]:.0f}, {centre[1]:.0f}) µm, "
         f"{_ORIENTATION_WORDS[params.orientation]}",
         f"plate not read: {why}",
         "no objective offset applied: the holder's estimate names no objective",
     )
+    if mirrored is None:
+        # A stand that does not say its layout: every row but the middle may be
+        # on the wrong side of the holder, and the record says so (FM-165).
+        assumed = (*assumed, layout_assumed("the holder's estimate"))
     return _Estimate(geometry.well, geometry.center_um, objective, assumed)
