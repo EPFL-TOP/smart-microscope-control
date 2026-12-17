@@ -24,6 +24,18 @@ no longer than the bound; a logout that has not returned is an ERROR naming the
 recovery, and at interpreter exit the process then ends through ``os._exit``,
 after the light was cut, instead of hanging in the interpreter's finalisation
 behind a .NET thread that never returns.
+
+The login is bounded the same way (``LOGIN_TIMEOUT_S``, #1039). The next command
+after a stuck logout connected to the pipe that still existed and waited for
+more than 2 min with no message, until Ctrl-C (Zeiss session 3, F11). So the
+login runs on a daemon thread that ``shared`` waits for, and one that has not
+returned is final for the process: every later ``shared`` fails at once, so that
+the ten devices of a load wait out one bound and not ten, and the process ends
+through ``os._exit`` at its exit as a stuck logout's does. A process that leaves
+MTB stuck in either call also leaves a note (``stuck_note``) that the next
+command says before it connects. Every text an operator reads about it starts
+with ``MTB STUCK``, so that a search of a command's output, or a script's, finds
+it however long the output is.
 """
 
 from __future__ import annotations
@@ -39,6 +51,7 @@ from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import TypeVar
 
+from smc.hardware.backends.zeiss_mtb import stuck_note
 from smc.hardware.backends.zeiss_mtb.api import (
     LED_TIMEOUT_MS,
     MTBLED,
@@ -55,8 +68,11 @@ from smc.hardware.backends.zeiss_mtb.api import (
 
 __all__ = [
     "LIGHT_MAY_STILL_BE_ON",
+    "LOGIN_TIMEOUT_S",
     "LOGOUT_TIMEOUT_S",
     "MTB_RECOVERY",
+    "MTB_RECOVERY_LINES",
+    "MTB_STUCK",
     "MTBSession",
     "set_api_dll",
     "set_runtime_config",
@@ -78,19 +94,59 @@ LIGHT_MAY_STILL_BE_ON = "LIGHT MAY STILL BE ON"
 #: can set it.
 LOGOUT_TIMEOUT_S = 20.0
 
-#: What to do at the stand's PC once MTB's logout is stuck (#967, #966 F8): stop
-#: MTB's server process, wait for its pipe to go, start the service. The service
-#: and the pipe carry MTB's version in their names, hence the wildcards.
-#: ``Restart-Service`` is the trap: the new instance crashes on the old pipe.
+#: Seconds ``shared`` waits for MTB's ``Login`` before it calls it stuck (#1039).
+#: A normal open takes about 12 s (24 s seen once, #1036), so this is 2.5 times
+#: the slowest seen, and the operator waits at most a minute where he waited more
+#: than 2 min and then pressed Ctrl-C. It covers the whole of ``api.login()`` (the
+#: connection, ``Login``, ``GetRoot``, which initialises the stand), not the
+#: factory's local DLL load. Read at call time, so that a test can set it.
+LOGIN_TIMEOUT_S = 60.0
+
+#: The words an operator, or a script, looks for in the output of a command when
+#: MTB is stuck (#1039). Every text about it starts with them, so that a search
+#: finds it however many lines a command printed and however far into a
+#: redirected log it is: the ERROR of the logout was missed because it came 20 s
+#: after a correct result, as the last of many lines (Zeiss session 3, F11).
+MTB_STUCK = "MTB STUCK"
+
+#: What the words say of a call that a Ctrl-C ended before the bound: a healthy
+#: one can be interrupted too, so no fault is asserted.
+_NOT_CONFIRMED = f"{MTB_STUCK} (not confirmed)"
+
+#: What to type at the stand's PC once MTB is stuck, one command a line, to be
+#: pasted as it is into an administrator PowerShell (#1039; session 3 typed it
+#: by hand twice, #1036): stop MTB's server process and its service, wait for
+#: the service, the process and the pipe to be gone, start the service. The
+#: service and the pipe carry MTB's version in their names, hence the
+#: wildcards, and the service is taken while it runs, so that a version that
+#: was not running is not started. ``Get-Service`` reads ``Stopped`` about 15 s
+#: before the old process and its pipe are gone, so the loop waits for all
+#: three (2 min where reading by hand took 5). A service that was already
+#: ``Stopped`` (a refused login) is not touched: ``Start-Service`` it. Plain
+#: literals, never a template: the braces of the ``while`` are PowerShell's.
+#: Not run by the code that wrote it (no PowerShell here): see ``docs/design/m4-zeiss.md`` §12.
+MTB_RECOVERY_LINES: tuple[str, ...] = (
+    "$svc = Get-Service 'MTBService*' | Where-Object Status -eq 'Running'",
+    "Stop-Process -Name ZISProtocolServerx64 -Force -ErrorAction SilentlyContinue",
+    "$svc | Stop-Service -Force -ErrorAction SilentlyContinue",
+    "while ((Get-Service 'MTBService*' | Where-Object Status -ne 'Stopped') "
+    "-or (Get-Process ZISProtocolServerx64 -ErrorAction SilentlyContinue) "
+    r"-or ([System.IO.Directory]::GetFiles('\\.\pipe\') -match 'MTBServer')) "
+    "{ Write-Host -NoNewline '.'; Start-Sleep -Seconds 2 }",
+    "$svc | Start-Service",
+)
+
+#: The recovery as a block: a header line that ends with a colon, then the lines
+#: of ``MTB_RECOVERY_LINES`` and nothing after them, so that nothing but a command
+#: is pasted. ``Restart-Service`` is the trap the header names: the new instance
+#: crashes on the old pipe (exit 1067, #967).
 MTB_RECOVERY = (
-    "To recover, in an administrator PowerShell on the stand's PC: "
-    "1. Stop-Process -Name ZISProtocolServerx64 -Force; "
-    "2. wait until Get-Service MTBService* reads Stopped and "
-    r"[System.IO.Directory]::GetFiles('\\.\pipe\') | Select-String MTBServer "
-    "prints nothing; "
-    "3. Start-Service that service. "
-    "Never Restart-Service: the new instance crashes on the old pipe "
-    "(docs/hardware/zeiss-observer7.md)."
+    "Check first that no other client is using the stand (ZEN, another smc "
+    "command, smc ui): this stops MTB under it. Then paste these lines as they are "
+    "into an administrator PowerShell on the stand's PC; a dot a turn shows that "
+    "they wait, 1 to 2 min, for the old MTB server, its service and its pipe to go "
+    "(never Restart-Service: the new instance crashes on the old pipe, "
+    "docs/hardware/zeiss-observer7.md):\n" + "\n".join(MTB_RECOVERY_LINES)
 )
 
 #: The exit code of a process whose logout was stuck and that ended without it:
@@ -133,6 +189,16 @@ _dll_loaded = False
 #: The last login attempt failed because MTB's server accepts no client (D8 of
 #: #967): ``take_unreachable_diagnosis`` reads and clears it, a login resets it.
 _last_login_unreachable = False
+#: The one line that says MTB's login did not return within ``LOGIN_TIMEOUT_S``
+#: (#1039), or ``None``. Once set it is final for the process: the thread that
+#: made the call may stay in .NET for good, and a second login on top of it
+#: would wait out a second bound for nothing, so every later ``shared`` raises
+#: it at once. Only ``use_api_factory``'s exit (a fake stand) and the test
+#: fixture clear it.
+_login_stuck: str | None = None
+#: The note of an earlier stuck MTB was looked for in this process (it is said,
+#: or found absent, once, not once per device).
+_stuck_note_said = False
 
 
 def _first_line(text: str) -> str:
@@ -150,33 +216,81 @@ def _first_line(text: str) -> str:
     return f"{line}: {_SERVER_UNREACHABLE}" if line else _SERVER_UNREACHABLE
 
 
-def take_unreachable_diagnosis() -> str | None:
-    """One diagnosis, once, when the last login failed because MTB's server accepts no client; else ``None`` (#967).
+def _login_stuck_now() -> str | None:
+    """``_login_stuck`` as it is when this is called (a function, so that a type checker does not narrow it from an assignment made earlier in the caller)."""
+    return _login_stuck
 
-    ``Microscope.open`` appends it to the ``CoreError`` of a load that failed,
-    so that the operator reads one line with the cause and the recovery, where
-    the ten devices each logged their own refusal. The state is cleared by
-    reading it, and by the next login, whatever that login does: a later load
-    that fails for another reason never carries an old diagnosis.
+
+def _stuck_login_diagnosis(stuck: str) -> str:
+    """The diagnosis of a login that did not return, from the line ``_login_stuck`` holds: its first line, then the recovery block.
+
+    A login a Ctrl-C ended (``_NOT_CONFIRMED``) is not said to have lasted the
+    bound or to be stuck, since it may only have been slow: it says that this
+    process makes no other login, and that the block is for a command that hangs
+    again.
     """
-    global _last_login_unreachable
-    with _lock:
-        unreachable, _last_login_unreachable = _last_login_unreachable, False
-    if not unreachable:
-        return None
+    if stuck.startswith(_NOT_CONFIRMED):
+        return (
+            f"{stuck} This process makes no other login: run the command again in "
+            f"a new one. If that one hangs too:\n{MTB_RECOVERY}"
+        )
     return (
-        f"MTB's server accepted no client ({_SERVER_UNREACHABLE}): its service is "
-        "not running, or an earlier client is stuck in its logout (#967). "
-        "If Get-Service MTBService* reads Stopped, Start-Service it; "
-        f"otherwise: {MTB_RECOVERY}"
+        f"{MTB_STUCK}: MTB's login did not return within {LOGIN_TIMEOUT_S:g} s: "
+        "its server is stuck in an earlier client's logout (#967), or the stand "
+        "was still starting. If the stand was just switched on, wait a minute "
+        f"and run the command again; otherwise:\n{MTB_RECOVERY}"
     )
 
 
-#: The longest single blocking wait of ``_wait_for_logout``. On Windows a
-#: Ctrl-C is not delivered during one long ``Event.wait`` (FM-83): the terminal
-#: looks frozen until it ends, which is what the operator saw in F8. Slices let
-#: Python run its signal handler between two of them.
+def take_unreachable_diagnosis() -> str | None:
+    """One diagnosis when this process's login failed because MTB is stuck or accepts no client; else ``None`` (#967, #1039).
+
+    ``Microscope.open`` appends it to the ``CoreError`` of a load that failed,
+    so that the operator reads one diagnosis with the cause and the recovery
+    block, where the ten devices each logged their own failure. It is a first
+    line, then the block on the lines after it (the CLI prints them as they
+    are, the page keeps the line breaks), and it starts with ``MTB_STUCK``.
+
+    A login MTB refused (its server accepts no client): the state is cleared by
+    reading it, and by the next login, whatever that login does, so that a
+    later load that fails for another reason never carries an old diagnosis. A
+    login that did not return within ``LOGIN_TIMEOUT_S`` is final for the
+    process, so its diagnosis is not cleared by being read: every later load of
+    this process fails for that cause.
+    """
+    global _last_login_unreachable
+    with _lock:
+        stuck = _login_stuck
+        unreachable, _last_login_unreachable = _last_login_unreachable, False
+    if stuck is not None:
+        return _stuck_login_diagnosis(stuck)
+    if not unreachable:
+        return None
+    return (
+        f"{MTB_STUCK}: MTB's server accepted no client ({_SERVER_UNREACHABLE}): "
+        "its service is not running, or an earlier client is stuck in its logout "
+        "(#967). If Get-Service MTBService* reads Stopped, Start-Service it; "
+        f"otherwise:\n{MTB_RECOVERY}"
+    )
+
+
+#: The longest single blocking wait of ``_wait_for_logout`` and
+#: ``_wait_for_login``. On Windows a Ctrl-C is not delivered during one long
+#: ``Event.wait`` (FM-83): the terminal looks frozen until it ends, which is what
+#: the operator saw in F8. Slices let Python run its signal handler between two
+#: of them.
 _WAIT_SLICE_S = 0.5
+
+
+def _wait_in_slices(done: threading.Event, timeout_s: float) -> bool:
+    """Whether ``done`` was set within ``timeout_s``, waiting in slices of ``_WAIT_SLICE_S``."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return done.is_set()
+        if done.wait(min(_WAIT_SLICE_S, remaining)):
+            return True
 
 
 def _wait_for_logout(done: threading.Event, timeout_s: float) -> bool:
@@ -185,13 +299,16 @@ def _wait_for_logout(done: threading.Event, timeout_s: float) -> bool:
     A function of the module so that a test replaces it: a Ctrl-C met in the wait
     is the case that matters, and no test can send one at the right moment.
     """
-    deadline = time.monotonic() + timeout_s
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return done.is_set()
-        if done.wait(min(_WAIT_SLICE_S, remaining)):
-            return True
+    return _wait_in_slices(done, timeout_s)
+
+
+def _wait_for_login(done: threading.Event, timeout_s: float) -> bool:
+    """Whether the login thread ended within ``timeout_s``, waiting in slices of ``_WAIT_SLICE_S`` (#1039).
+
+    A function of the module for the reason of ``_wait_for_logout``'s, and a
+    second one so that a test patches the one wait and not the other.
+    """
+    return _wait_in_slices(done, timeout_s)
 
 
 def set_api_dll(path: Path | None) -> None:
@@ -479,25 +596,40 @@ class MTBSession:
                 interrupt = interrupt or failure
         else:
             waited_s = time.monotonic() - started
+            noted = ""
             if interrupt is None:
                 what = (
-                    f"MTB's logout did not return within {LOGOUT_TIMEOUT_S:g} s "
-                    "(a normal one takes about 2 s): MTB is stuck in it (#967) and "
-                    "accepts no client until it is restarted."
+                    f"{MTB_STUCK}: MTB's logout did not return within "
+                    f"{LOGOUT_TIMEOUT_S:g} s (a normal one takes about 2 s): MTB is "
+                    "stuck in it (#967) and accepts no client until it is restarted."
                 )
+                # Only the real connection: a fake stand never writes the note, so
+                # that a demo stand run on the stand's own PC cannot leave one.
+                if self._factory is _default_factory:
+                    try:
+                        written = stuck_note.leave("logout") is not None
+                    except BaseException as exc:
+                        # A Ctrl-C in the write (slow under an antivirus): the
+                        # ERROR below is still logged, then the stop is raised.
+                        written = False
+                        interrupt = exc
+                    if written:
+                        noted = " The next smc command on this PC will say so."
             else:
-                # Ctrl-C into a logout that may only be slow: not asserted as a fault.
+                # Ctrl-C into a logout that may only be slow: not asserted as a
+                # fault, and no note is left for it.
                 what = (
-                    f"MTB's logout was interrupted after {waited_s:.1f} s without "
-                    "returning (a normal one takes about 2 s): MTB may be stuck in it "
-                    "(#967), and a stuck one accepts no client until it is restarted."
+                    f"{_NOT_CONFIRMED}: MTB's logout was interrupted after "
+                    f"{waited_s:.1f} s without returning (a normal one takes about "
+                    "2 s): MTB may be stuck in it (#967), and a stuck one accepts no "
+                    "client until it is restarted."
                 )
             light = (
                 "The light was switched off before the logout."
                 if self._light_cut
                 else f"The light may NOT be off: see the {LIGHT_MAY_STILL_BE_ON} lines above."
             )
-            log.error("%s %s %s", what, light, MTB_RECOVERY)
+            log.error("%s %s%s\n%s", what, light, noted, MTB_RECOVERY)
         if interrupt is not None:
             raise interrupt
         return returned
@@ -518,8 +650,21 @@ class MTBSession:
                 _end_process()
 
 
-def _end_process() -> None:
-    """End the process now, without MTB's logout, after the ERROR that says so (exit code 1).
+def _end_process_after_stuck_login() -> None:
+    """What ``atexit`` runs once MTB's login did not return: the process ends without it (#1039).
+
+    A daemon thread stuck in .NET is what hung a stuck logout's finalisation for
+    4 min (#966, F8), and the same is assumed of a stuck login (not measurable
+    offline). The process is failing anyway, and nothing was lit: no device
+    initialised, so there is no darkener and no LED to cut. Registered by
+    :func:`shared` at the first stuck login and unregistered by
+    ``use_api_factory``'s exit, so that a fake stand never ends pytest (FM-46).
+    """
+    _end_process("login")
+
+
+def _end_process(what: str = "logout") -> None:
+    """End the process now, without MTB's ``what`` (``"logout"`` or ``"login"``), after the ERROR that says so (exit code 1).
 
     ``os._exit`` skips the ``atexit`` handlers registered before the login
     (the core's detach, pythonnet's unload, ``logging.shutdown``), so the log and
@@ -533,7 +678,8 @@ def _end_process() -> None:
     try:
         try:
             log.error(
-                "ending the process without MTB's logout (exit code %d)",
+                "ending the process without MTB's %s (exit code %d)",
+                what,
                 _LOGOUT_HUNG_EXIT_CODE,
             )
         finally:
@@ -740,11 +886,157 @@ def _darken_if_logged_in() -> None:
         session._darken_now()
 
 
+def _say_the_stuck_note() -> None:
+    """Say what an earlier process's note of a stuck MTB says, once per process, before the login connects (#1039).
+
+    The next command is not refused: its login is bounded, and the operator may
+    have done the recovery already. It is told, then it tries. A note that
+    cannot be read is said as that. Called under ``_lock``, for the real
+    connection only.
+    """
+    global _stuck_note_said
+    if _stuck_note_said:
+        return
+    _stuck_note_said = True
+    what = stuck_note.describe()
+    if what is None:
+        return
+    log.warning(
+        "%s: %s. This login gives up after %g s; if the recovery below was done "
+        "since, it clears this note.\n%s",
+        MTB_STUCK,
+        what,
+        LOGIN_TIMEOUT_S,
+        MTB_RECOVERY,
+    )
+
+
+def _undo_a_late_login(api: MTBApi, failures: list[BaseException]) -> None:
+    """A login that returned after its caller gave up: log it out again, best effort (D4 of #1039).
+
+    Nothing adopts it: the caller raised the stuck error, and every later
+    ``shared`` of the process fails at once. The process ends through
+    ``os._exit`` at its exit whatever this call does, so a logout that hangs
+    here costs nothing but its own daemon thread.
+    """
+    if failures:
+        log.debug("MTB's login failed after the bound: %s", failures[0])
+        return
+    log.warning(
+        "MTB's login returned after the bound, too late to be used: logging it out again"
+    )
+    try:
+        api.logout()
+    except BaseException as exc:
+        log.debug("the logout of the late login failed: %s", exc)
+
+
+def _login_bounded(api: MTBApi, *, leave_note: bool) -> BaseException | None:
+    """``api.login()`` on a daemon thread, waited for no longer than ``LOGIN_TIMEOUT_S``; what was met after it returned, if anything (#1039).
+
+    A login that returned is raised, or returned, as ``api.login()`` would have
+    (``shared`` classifies what it raised, unchanged). One that has not
+    returned is **final for the process**: ``_login_stuck`` is set, a note is
+    left (``leave_note``, the real connection only), the exit handler that ends
+    the process is registered, and an ``MTBSessionError`` carrying the one line
+    is raised. The thread is a daemon: it may stay in .NET for good and must
+    not keep the interpreter alive. The wait only ends on time if pythonnet
+    releases the GIL while the .NET call blocks, which only a stand can show
+    (the logout's did, #980).
+
+    The hand-over between the thread and this function is decided under one
+    small lock, so that a login that returns at the instant of the bound is
+    adopted (it counts as returned) or logged out again by its own thread, and
+    never lost.
+
+    A ``KeyboardInterrupt`` met in the wait gets the stuck state too, with
+    "not confirmed" (a healthy login can be interrupted), and no note; it is
+    raised once the state is set. Met after the login had returned, it is
+    returned for ``shared`` to raise once the session exists (FM-71).
+
+    An interpreter that refuses a new thread gets a WARNING and the login on the
+    calling thread, without a bound.
+    """
+    global _login_stuck
+    done = threading.Event()
+    abandoned = threading.Event()
+    handover = threading.Lock()
+    failures: list[BaseException] = []
+
+    def run() -> None:
+        # Kept for the caller: a failure raised in the thread would be lost there.
+        try:
+            api.login()
+        except BaseException as exc:
+            failures.append(exc)
+        finally:
+            with handover:
+                done.set()
+                late = abandoned.is_set()
+            if late:
+                _undo_a_late_login(api, failures)
+
+    started = time.monotonic()
+    thread = threading.Thread(target=run, name="mtb-login", daemon=True)
+    try:
+        thread.start()
+    except RuntimeError as exc:
+        log.warning(
+            "could not start a thread for MTB's login (%s); it runs without a bound",
+            exc,
+        )
+        run()
+    interrupt: BaseException | None = None
+    try:
+        _wait_for_login(done, LOGIN_TIMEOUT_S)
+    except BaseException as exc:
+        # A Ctrl-C: raised below, once the state is set.
+        interrupt = exc
+    with handover:
+        returned = done.is_set()
+        if not returned:
+            abandoned.set()
+    if returned:
+        if failures:
+            if interrupt is None:
+                raise failures[0]
+            # The operator's stop wins (FM-71); the failure is not lost to the log.
+            log.debug("MTB's login failed as the wait was interrupted: %s", failures[0])
+            raise interrupt
+        return interrupt
+    waited_s = time.monotonic() - started
+    if interrupt is None:
+        line = (
+            f"{MTB_STUCK}: MTB's login did not return within {LOGIN_TIMEOUT_S:g} s "
+            "(a normal one takes about 12 s): its server is probably stuck in an "
+            "earlier client's logout (#967, #1039), or the stand was still starting."
+        )
+    else:
+        # Ctrl-C into a login that may only be slow: not asserted as a fault.
+        line = (
+            f"{_NOT_CONFIRMED}: MTB's login was interrupted after "
+            f"{waited_s:.1f} s without returning (a normal one takes about 12 s): "
+            "MTB may be stuck in it (#967, #1039)."
+        )
+    _login_stuck = line
+    # The handler before the note: the note's write can be slow (an antivirus on
+    # Windows), and a Ctrl-C in it must not leave a stuck flag and no exit that
+    # ends the process.
+    atexit.register(_end_process_after_stuck_login)
+    if leave_note and interrupt is None:
+        stuck_note.leave("login")
+    if interrupt is not None:
+        log.error("%s", _stuck_login_diagnosis(line))
+        raise interrupt
+    raise MTBSessionError(line)
+
+
 def shared() -> MTBSession:
     """The process's session, logging in on the first call.
 
     A login that fails leaves no session, so the next call tries again (the
-    stand was off; it is now on). Only a logout is final.
+    stand was off; it is now on). A logout is final, and so is a login that did
+    not return (below).
 
     A login that MTB refuses with ``Not possible to connect to MTB server`` (its
     service is down, or an earlier client is stuck in its logout, #967) is
@@ -754,9 +1046,19 @@ def shared() -> MTBSession:
     :func:`take_unreachable_diagnosis` then hands the diagnosis to whoever
     reports the failed load.
 
+    The login is bounded (``LOGIN_TIMEOUT_S``, #1039): one that has not
+    returned is one error starting with ``MTB_STUCK``, and every later call of
+    the process raises it again at once, with no wait and no new login, so that
+    the ten devices of a load wait out one bound and not ten. The process then
+    ends through ``os._exit(1)`` at its exit. Before the first login of a
+    process connects to the real MTB, the note an earlier process left of a
+    stuck MTB is said, once (``MTB_STUCK`` WARNING), and a login that returns
+    clears it.
+
     Raises:
-        MTBSessionError: MTB was logged out in this process, or the
-            connection could not be made (pythonnet or the DLL missing).
+        MTBSessionError: MTB was logged out in this process, the login did not
+            return, or the connection could not be made (pythonnet or the DLL
+            missing).
         MTBError: MTB refused the login.
     """
     global _session, _last_login_unreachable
@@ -765,8 +1067,15 @@ def shared() -> MTBSession:
             raise MTBSessionError(_LOGGED_OUT)
         if _session is not None:
             return _session
+        if _login_stuck is not None:
+            raise MTBSessionError(_login_stuck)
         _last_login_unreachable = False
         factory = _factory if _factory is not None else _default_factory
+        # A fake stand reads, writes and clears no note: a demo stand run on the
+        # stand's own PC must not clear what a real hang left.
+        real = factory is _default_factory
+        if real:
+            _say_the_stuck_note()
         try:
             api = factory()
         except MTBError:
@@ -774,7 +1083,7 @@ def shared() -> MTBSession:
         except Exception as exc:
             raise MTBSessionError(f"MTB login failed: {exc}") from exc
         try:
-            api.login()
+            interrupt = _login_bounded(api, leave_note=real)
         except MTBSessionError:
             raise
         except MTBError as exc:
@@ -789,7 +1098,13 @@ def shared() -> MTBSession:
         session = MTBSession(api, factory)
         atexit.register(session._at_interpreter_exit)
         _session = session
+        if real and stuck_note.clear():
+            log.info(
+                "MTB's login returned: the note of an earlier stuck MTB was cleared"
+            )
         log.info("MTB logged in")
+        if interrupt is not None:
+            raise interrupt
         return session
 
 
@@ -818,7 +1133,7 @@ def use_api_factory(factory: Callable[[], MTBApi]) -> AbstractContextManager[Non
 @contextmanager
 def _using(factory: Callable[[], MTBApi]) -> Iterator[None]:
     global _factory, _session, _logged_out, _api_dll, _runtime_config, _dll_loaded
-    global _last_login_unreachable
+    global _last_login_unreachable, _login_stuck, _stuck_note_said
     with _lock:
         if _factory is not None or (
             _session is not None and _session._factory is not factory
@@ -829,6 +1144,11 @@ def _using(factory: Callable[[], MTBApi]) -> Iterator[None]:
             )
         _factory = factory
         found = (_api_dll, _runtime_config, _dll_loaded)
+        # A real login that did not return is the process's, not the block's: the
+        # fake stand inside it logs in as if none had hung, and the real state,
+        # with the exit handler that ends the process, is given back at the end.
+        stuck_before, note_said_before = _login_stuck, _stuck_note_said
+        _login_stuck = None
     try:
         yield
     finally:
@@ -840,10 +1160,19 @@ def _using(factory: Callable[[], MTBApi]) -> Iterator[None]:
                 session._close_at_exit()
         finally:
             with _lock:
+                if _login_stuck_now() is not None and stuck_before is None:
+                    # A fake stand never ends the process (FM-46): the handler a
+                    # login that hung in the block registered goes with the block.
+                    # Not when a real login had hung before it: that handler is
+                    # the process's own, and an unregister removes every
+                    # registration of the function.
+                    atexit.unregister(_end_process_after_stuck_login)
                 _session = None
                 _logged_out = False
                 _factory = None
                 _last_login_unreachable = False
+                _login_stuck = stuck_before
+                _stuck_note_said = note_said_before
                 # Given back as found, not reset: a profile's DLL and runtime set
                 # in the block must not reach the next test, but a failed real
                 # login's `_dll_loaded` is not the block's to erase.

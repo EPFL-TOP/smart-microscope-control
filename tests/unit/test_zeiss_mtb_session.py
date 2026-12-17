@@ -1294,9 +1294,13 @@ def test_a_load_where_mtb_accepts_no_client_names_the_cause_and_the_recovery_onc
         "DefiniteFocus",
     ):
         assert label in message
-    assert message.count("ZISProtocolServerx64") == 1
-    assert "Not possible to connect to MTB server" in message
-    assert "\n" not in message
+    # The diagnosis is one line, with the recovery block on the lines after it
+    # (#1039): once, however many devices failed.
+    assert message.count(session.MTB_RECOVERY) == 1
+    first, _, block = message.partition("\n")
+    assert session.MTB_STUCK in first
+    assert "Not possible to connect to MTB server" in first
+    assert block == session.MTB_RECOVERY
     refused = [e for e in _errors(caplog) if "did not initialise" in e]
     assert len(refused) == 10
     for line in refused:
@@ -1374,8 +1378,11 @@ def test_the_text_an_operator_reads_at_a_stuck_mtb_is_ascii() -> None:
     assert session.MTB_RECOVERY.isascii()
     assert diagnosis.isascii()
     assert str(caught.value).isascii()
-    assert "\n" not in session.MTB_RECOVERY
-    assert "\n" not in diagnosis
+    # One line of cause, then the block, which has a line for each command (#1039).
+    first, _, block = diagnosis.partition("\n")
+    assert first.startswith(session.MTB_STUCK)
+    assert block == session.MTB_RECOVERY
+    assert "\n" not in str(caught.value)
 
 
 def test_the_one_line_error_keeps_mtb_s_words_when_dotnet_wraps_them() -> None:
@@ -1446,23 +1453,30 @@ class _ClockedEvent(_RecordingEvent):
         return False
 
 
+#: The two waits on a vendor call's thread: the logout's (#967) and the login's (#1039).
+_THE_WAITS = ["_wait_for_logout", "_wait_for_login"]
+
+
+@pytest.mark.parametrize("wait", _THE_WAITS)
 def test_the_wait_for_the_logout_is_made_of_short_slices_so_that_ctrl_c_is_heard_on_windows(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, wait: str
 ) -> None:
-    # FM-83: one long Event.wait is not interrupted by a Ctrl-C on Windows.
+    # FM-83: one long Event.wait is not interrupted by a Ctrl-C on Windows. The
+    # login's wait, 60 s long, is the one that matters most.
     assert 0 < session._WAIT_SLICE_S <= 1.0
     # Binary-exact durations: 0.875 s is three slices of 0.25 s and one of 0.125 s.
     monkeypatch.setattr(session, "_WAIT_SLICE_S", 0.25)
     done = _ClockedEvent()
     monkeypatch.setattr(session, "time", SimpleNamespace(monotonic=done.monotonic))
-    assert session._wait_for_logout(done, 0.875) is False
+    assert getattr(session, wait)(done, 0.875) is False
     assert done.timeouts == [0.25, 0.25, 0.25, 0.125]
 
 
-def test_the_wait_for_the_logout_ends_when_the_logout_does() -> None:
+@pytest.mark.parametrize("wait", _THE_WAITS)
+def test_the_wait_for_the_logout_ends_when_the_logout_does(wait: str) -> None:
     done = _RecordingEvent()
     done.set()
-    assert session._wait_for_logout(done, 30.0) is True
+    assert getattr(session, wait)(done, 30.0) is True
     assert len(done.timeouts) == 1
 
 

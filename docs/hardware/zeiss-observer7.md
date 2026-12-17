@@ -168,13 +168,28 @@ Three behaviours to know before driving the stand:
   connected; session 2 saw no effect of them.
 - **MTB can hang in a client's logout** (#967): once in 46 processes. The
   process does not exit, and MTB accepts no new client (`Not possible to
-  connect to MTB server`). The recovery, in an administrator PowerShell:
-  1. stop `ZISProtocolServerx64`;
-  2. wait until `MTBService_3.14.10.0` reads `Stopped` and the pipe
-     `zrpc_1.7.4.0\MTBServer_3.14.10` is gone;
-  3. `Start-Service MTBService_3.14.10.0`.
+  connect to MTB server`). Since #1039 smc says `MTB STUCK` and prints this
+  block, which is pasted **as it is** into an administrator PowerShell on the
+  stand's PC (it stops `ZISProtocolServerx64` and the service, waits for the
+  service, the process and the pipe `zrpc_1.7.4.0\MTBServer_3.14.10` to be gone,
+  1 to 2 min, a dot a turn, then starts the service). First check that no
+  other client is using the stand (ZEN, another smc command, `smc ui`): the block
+  stops MTB under it. The service is found by its wildcard name, as it carries
+  MTB's version (`MTBService_3.14.10.0`):
 
-  `Restart-Service` crashes the new instance on the old pipe (exit 1067).
+  ```powershell
+  $svc = Get-Service 'MTBService*' | Where-Object Status -eq 'Running'
+  Stop-Process -Name ZISProtocolServerx64 -Force -ErrorAction SilentlyContinue
+  $svc | Stop-Service -Force -ErrorAction SilentlyContinue
+  while ((Get-Service 'MTBService*' | Where-Object Status -ne 'Stopped') -or (Get-Process ZISProtocolServerx64 -ErrorAction SilentlyContinue) -or ([System.IO.Directory]::GetFiles('\\.\pipe\') -match 'MTBServer')) { Write-Host -NoNewline '.'; Start-Sleep -Seconds 2 }
+  $svc | Start-Service
+  ```
+
+  A service that was already `Stopped` (the next command's diagnosis, when the
+  login was refused) is not in `$svc`: `Start-Service` it by hand. **Never
+  `Restart-Service`**: the new instance crashes on the old pipe (exit 1067).
+  The block was written without PowerShell at hand and **not run yet**: the
+  first visit that needs it says what changed.
 - **smc's Z and the touch screen agree only until the first turn after a
   power-on** (6284.31 µm apart in session 2). Session 3 found why: see *Z has
   two frames*, below (#968).
@@ -247,9 +262,16 @@ Measured:
   was 142 µm too low, and the first scan was out of focus. The 10×'s focus
   carried by the turn gave a sharp one.
 - **MTB hung twice in 70 connections** (#967). The bounded logout works: an
-  ERROR after 20 s, exit code 1. **The next command then waits with no message**
-  (#1039), so the ERROR is what to look for. `Get-Service` reads `Stopped`
-  about 15 s before the old pipe is gone: wait for the pipe.
+  ERROR after 20 s, exit code 1. **The next command then waited with no message**
+  for more than 2 min each time, until Ctrl-C. Since #1039 that login is bounded
+  too: it gives up after 60 s with one `MTB STUCK` line and the recovery block
+  above, and the process ends with exit code 1; a process that leaves MTB stuck
+  in its logout or its login leaves a note, and the next command on the PC says
+  `MTB STUCK` before it connects (the words to look for in any command's output,
+  however long). `Get-Service` reads `Stopped` about 15 s before the old pipe is
+  gone: the block waits for the pipe too. After a stuck login the same process
+  fails every later login at once (a page's next *Connect* too: start `smc ui`
+  again after the recovery).
 - The TL shutter closes at the start and the end of every smc process, so
   by-eye work loses its light at each command.
 - Windows updated itself on 2026-12-14: build 26300.10253, .NET 8.0.34, 9.0.23

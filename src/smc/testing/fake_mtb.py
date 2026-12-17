@@ -38,6 +38,12 @@ gave: ``UNREACHABLE_TEXT``), and ``logout_hangs`` (``logout`` blocks until
 that sets ``logout_hangs`` sets ``logout_released`` in a ``finally``, so that
 no thread outlives it.
 
+A fourth knob, ``login_hangs`` with ``login_released``, is the next command's
+side of the same hang (#1039): ``login`` records its call, then blocks until
+the event is set, and goes on as it does otherwise (a released login succeeds
+and counts one). A test that sets ``login_hangs`` sets ``login_released`` in a
+``finally``, for the same reason.
+
 The frame of the focus's Z (#968, m4 §15): an axis's ``origin_um`` is what its
 ``measurement_origin_um`` reads (``origin_fails`` makes it raise), and
 ``FakeMTB(focus_origin_um=0.0, first_turn_origin_um=...)`` with
@@ -526,6 +532,11 @@ class FakeMTB:
         #: While set, ``logout`` blocks until ``logout_released`` is set.
         self.logout_hangs = False
         self.logout_released = threading.Event()
+        #: While set, ``login`` blocks until ``login_released`` is set: the next
+        #: command of a stand whose server is stuck in an earlier client's logout
+        #: (#1039). A released login goes on as it would have, so it succeeds.
+        self.login_hangs = False
+        self.login_released = threading.Event()
         self._logged_out = False
         xy = AxisInfo(-350_000.0, 350_000.0, 0.25, 1.0, 2.0)
         self.axes: dict[str, FakeAxis] = {
@@ -631,6 +642,10 @@ class FakeMTB:
 
     def login(self) -> None:
         self._calls.add("FakeMTB", "login")
+        if self.login_hangs:
+            # No timeout: MTB's own waited for more than 2 min (#1039). The test
+            # releases it.
+            self.login_released.wait()
         if self.unreachable:
             raise MTBError(UNREACHABLE_TEXT)
         if self._logged_out:
