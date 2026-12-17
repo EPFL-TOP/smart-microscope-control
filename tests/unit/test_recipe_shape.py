@@ -472,6 +472,99 @@ def test_ask_after_does_not_ask_a_well_answered_in_the_step() -> None:
     assert ask_after(stand, SCAN, "B3", _timeline(*events)) is not None
 
 
+def _planes_after_a_focus_again(clock: Clock) -> list[RecipeEvent]:
+    """B3 asked and answered, B4 asked, a focus again: B2 (the restart subject) asked."""
+    return [
+        *_done(clock, "stand", "connect"),
+        *_scan_waits_for(clock, "B3"),
+        clock.event("answered", "scan", "ask focus-well B3"),
+        clock.event("asked", "scan", "ask focus-well B4", text="Focus in B4."),
+        clock.event("asked", "scan", "ask focus-well B2", text="Focus in B2 again."),
+    ]
+
+
+def test_ask_after_counts_only_the_answers_after_the_restart_subjects_latest_question() -> (
+    None
+):
+    # m5 §30.13.8 D94: after a focus again, every well is asked again once.
+    clock = Clock()
+    step = ASKING.steps[1]
+    events = _planes_after_a_focus_again(clock)
+    # Without the restart, B3's answer before the focus again stands.
+    assert ask_after(step, SCAN, "B3", _timeline(*events)) is None
+    found = ask_after(step, SCAN, "B3", _timeline(*events), restart="B2")
+    assert found is not None
+    assert found.key == "focus-well B3"
+    # Answered after B2's question, it stands again: a run that refuses the answer ends the
+    # step on its own words rather than ask the same question in a loop.
+    events.append(clock.event("answered", "scan", "ask focus-well B3"))
+    assert ask_after(step, SCAN, "B3", _timeline(*events), restart="B2") is None
+    # A second focus again: only the answers after the latest B2 question stand.
+    events.append(clock.event("asked", "scan", "ask focus-well B2", text="Again."))
+    assert ask_after(step, SCAN, "B3", _timeline(*events), restart="B2") is not None
+
+
+def test_ask_after_keeps_the_restart_subjects_own_answer_standing() -> None:
+    clock = Clock()
+    step = ASKING.steps[1]
+    events = _planes_after_a_focus_again(clock)
+    # B2's own question, not yet answered, is asked again after a drive that failed.
+    assert ask_after(step, SCAN, "B2", _timeline(*events), restart="B2") is not None
+    # Its answer comes after its question, so it stands: a run that refuses it (no lock)
+    # ends the step on its words.
+    events.append(clock.event("answered", "scan", "ask focus-well B2"))
+    assert ask_after(step, SCAN, "B2", _timeline(*events), restart="B2") is None
+
+
+def test_ask_after_without_a_restart_question_reads_the_whole_step() -> None:
+    # A timeline that never went back reads exactly as before (D97).
+    clock = Clock()
+    step = ASKING.steps[1]
+    events = [
+        *_done(clock, "stand", "connect"),
+        *_scan_waits_for(clock, "B3"),
+        clock.event("answered", "scan", "ask focus-well B3"),
+    ]
+    assert ask_after(step, SCAN, "B3", _timeline(*events), restart="B2") is None
+    assert ask_after(step, SCAN, "B4", _timeline(*events), restart="B2") is not None
+    # An answer to B2 with no asked of it is no restart question.
+    events.append(clock.event("answered", "scan", "ask focus-well B2"))
+    assert ask_after(step, SCAN, "B3", _timeline(*events), restart="B2") is None
+    # A B2 question of another step is not this step's.
+    events.append(clock.event("asked", "stand", "ask focus-well B2"))
+    assert ask_after(step, SCAN, "B3", _timeline(*events), restart="B2") is None
+
+
+def test_asked_for_binds_refuse_when_to_its_subject() -> None:
+    seen: list[tuple[object, str]] = []
+
+    def refuse(facts: object, well: str) -> str | None:
+        seen.append((facts, well))
+        return "lock first" if well == "B2" else None
+
+    asks = AskFor(
+        "focus-well",
+        lambda f: None,
+        lambda f, well: f"Focus in {well}.",
+        refuse_when=refuse,
+    )
+    b2 = asked_for(asks, "B2")
+    b3 = asked_for(asks, "B3")
+    assert b2.refuse_when is not None
+    assert b3.refuse_when is not None
+    assert b2.refuse_when("facts") == "lock first"  # type: ignore[arg-type]
+    assert b3.refuse_when("facts") is None  # type: ignore[arg-type]
+    assert seen == [("facts", "B2"), ("facts", "B3")]
+    # Without one, the Ask refuses nothing; the three fields are AskFor's last, defaulted.
+    assert asked_for(ASKS, "B2").refuse_when is None
+    assert [f.name for f in fields(AskFor)][-3:] == [
+        "refuse_when",
+        "restart",
+        "restart_pairs",
+    ]
+    assert (ASKS.refuse_when, ASKS.restart, ASKS.restart_pairs) == (None, None, ())
+
+
 def test_pending_ask_returns_the_question_a_run_ended_with() -> None:
     clock = Clock()
     events = [*_done(clock, "stand", "connect"), *_scan_waits_for(clock, "B3")]
