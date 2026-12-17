@@ -522,6 +522,14 @@ def test_frame_tilt_of_a_matrix_that_is_not_finite_is_not_a_number() -> None:
 
     assert math.isnan(frame_tilt_deg(((nan, 0.0), (nan, 1.0))))
     assert math.isnan(frame_tilt_deg(((math.inf, 0.0), (0.0, 1.0))))
+    # Every entry is looked at, the second column's too: a matrix with a hole says nothing.
+    assert math.isnan(frame_tilt_deg(((1.0, nan), (0.0, 1.0))))
+    assert math.isnan(frame_tilt_deg(((1.0, 0.0), (0.0, nan))))
+
+
+def test_frame_tilt_of_a_matrix_whose_columns_are_zero_is_not_a_number() -> None:
+    # atan2(0, 0) is 0 degrees: an upright camera by accident. A frame with no direction has no tilt.
+    assert math.isnan(frame_tilt_deg(((0.0, 1.0), (0.0, 1.0))))
 
 
 @pytest.mark.parametrize("flips", FLIPS)

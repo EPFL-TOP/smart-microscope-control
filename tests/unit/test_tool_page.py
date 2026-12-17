@@ -42,11 +42,12 @@ from test_well_mosaic import _shown as _mosaic_shown
 
 from select_fields_seed import SHAPE as SEED_SHAPE
 from select_fields_seed import UPRIGHT, Seed, cell_at, seed_run
-from smc.data.draw import UNPLACED_GREY, canvas_of
+from smc.data.draw import UNPLACED_GREY, Canvas, canvas_of
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Autofocus
 from smc.hardware.profile import HolderSection, Profile, RecipeSection
 from smc.plugins.api import PluginParams, PluginResult, Progress, RunContext
+from smc.plugins.geometry import Matrix2
 from smc.plugins.registry import GROUP
 from smc.plugins.slots import (
     NisExportResult,
@@ -86,6 +87,7 @@ from smc.run.document import (
 )
 from smc.testing import FakeCore
 from smc.ui import tool_page
+from smc.ui import tool_page as tool_page_mod
 from smc.ui.controller import ImagedFrame, MapPose, PlanLayer, PlatePage, RecipeLine
 from smc.ui.frames import Frame
 from smc.ui.guide import RECIPE_CHOICE_FOLLOWS, RUN_THE_RECIPE, SCAN_HALTED
@@ -168,6 +170,7 @@ from smc.ui.well_choice import CHOICE_LAYERS
 from smc.ui.well_mosaic import (
     MISSING_COLOUR,
     WellMosaics,
+    WellPicture,
     drawn_grey,
     missing_boxes,
 )
@@ -3510,8 +3513,9 @@ def test_a_well_read_back_from_its_record_says_how_many_fields_are_missing_and_o
 
     _choose_well_view(view)
 
-    assert _counts(view) == (
-        "B2: 3 of 4 fields; 1 missing; click a field to open its frame"
+    # The camera's matrix is the record's own: the restored picture says the same of it (#1048).
+    assert _title(view) == (
+        f"B2: 3 of 4 fields; 1 missing; click a field to open its frame\n{TILT_30}"
     )
     assert view.image_view.boxes_source.data["colour"] == []
 
@@ -4024,6 +4028,8 @@ def test_choosing_a_well_from_a_field_is_the_way_back_too(
         (180.0, False, None),
         (-90.0, True, None),
         (0.4, False, None),
+        (0.49, False, None),
+        (0.51, False, "0.5°"),
         (0.6, False, "0.6°"),
         # The Ti2-E's kept calibration of 2026-12-07 (#1048): the owner saw tilted tiles.
         (177.53, False, "2.5°"),
@@ -4055,6 +4061,59 @@ def test_the_well_title_has_a_second_line_when_the_camera_is_turned_off_the_axes
             f"{counts}\nCamera {said} off the stage's axes: each frame is turned "
             "back, so its edges tilt"
         )
+
+
+@pytest.mark.parametrize("tilt_deg", [0.5, -0.5])
+def test_a_tilt_of_exactly_the_threshold_has_the_note_on_either_side_of_the_axis(
+    monkeypatch: pytest.MonkeyPatch, tilt_deg: float
+) -> None:
+    # A real matrix never lands on 0.5 exactly: the boundary is the page's own, half a degree
+    # inclusive, as the docs say.
+    monkeypatch.setattr(tool_page_mod, "frame_tilt_deg", lambda matrix: tilt_deg)
+
+    title = tool_page_mod._with_tilt(_picture_with(UPRIGHT), "B2: 4 of 4 fields")
+
+    assert title == (
+        "B2: 4 of 4 fields\nCamera 0.5° off the stage's axes: each frame is turned back, "
+        "so its edges tilt"
+    )
+
+
+@pytest.mark.parametrize(
+    "matrix",
+    [
+        ((float("nan"), 0.0), (float("nan"), 1.0)),
+        ((1.0, float("nan")), (0.0, 1.0)),
+        ((float("inf"), 0.0), (0.0, 1.0)),
+        ((0.0, 1.0), (0.0, 1.0)),
+    ],
+    ids=["nan column", "nan second column", "inf", "zero column"],
+)
+def test_a_matrix_that_cannot_say_gives_no_note_and_never_the_word_nan(
+    matrix: Matrix2,
+) -> None:
+    # A hand-edited run document can carry any matrix (FM-125): unknown beats guessed.
+    assert (
+        tool_page_mod._with_tilt(_picture_with(matrix), "B2: 4 of 4 fields")
+        == "B2: 4 of 4 fields"
+    )
+
+
+def _picture_with(matrix: Matrix2) -> WellPicture:
+    """A picture of no pixel worth drawing, whose camera is ``matrix``: only the title reads it."""
+    return WellPicture(
+        well="B2",
+        grey=np.zeros((1, 1), dtype=np.uint8),
+        canvas=Canvas(
+            x_min_um=0.0, y_max_um=0.0, um_per_px=1.0, width_px=1, height_px=1
+        ),
+        placed=4,
+        planned=4,
+        missing=(),
+        imaging=False,
+        matrix_um_per_px=matrix,
+        image_shape_px=(1, 1),
+    )
 
 
 def test_the_second_line_follows_a_well_being_imaged_and_the_picture_is_the_one_drawn_before(

@@ -402,10 +402,10 @@ def test_the_kept_calibration_is_checked_and_copied_with_the_date_of_its_measure
     assert result.matrix_um_per_px == measured.matrix_um_per_px
     assert result.step_um == measured.step_um
     when = record.measured_utc.isoformat(timespec="seconds")
-    on = record.measured_utc.date().isoformat()
-    assert result.assumed[:-2] == tuple(
-        f"measured {on}: {line}" for line in measured.assumed
-    )
+    # A clean measurement wrote no line of its own: the reuse has none to label and adds no
+    # well line (the labelled lines are the seeded tests' below).
+    assert measured.assumed == ()
+    assert result.assumed[:-2] == ()
     assert result.assumed[-2] == (
         f"camera calibration reused from {label}, measured {when}"
     )
