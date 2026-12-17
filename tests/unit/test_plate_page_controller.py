@@ -1423,6 +1423,39 @@ def test_join_says_that_a_worker_is_still_alive(page: PlatePage) -> None:
     assert page.join(10.0)
 
 
+def test_join_with_no_time_reads_the_worker_and_never_waits_on_it(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # What a test's loop that ticks while a worker runs relies on (#977): a timed
+    # ``Thread.join`` once did not return on Windows py3.14 until the worker ended, so the loop
+    # asks ``join(0)``, which must not make that call, on a live worker or on an ended one.
+    page.run("slow", [])
+    assert Slow.started.wait(5)
+    worker = page.session._worker
+    assert worker is not None
+    waits: list[float | None] = []
+
+    def spy(timeout: float | None = None) -> None:
+        waits.append(timeout)
+        raise AssertionError(f"join(0) waited on the thread: {timeout}")
+
+    with _replaced(worker, "join", spy):
+        assert not page.join(0.0)
+    # A clock that does not move between the two reads of ``join``, as Windows' coarse one does
+    # before Python 3.13 (15.6 ms steps): the deadline is then exactly reached, and a check
+    # that is strict (``remaining < 0``) would join for 0 s. The name, not ``time.monotonic``:
+    # the worker reads the real clock when it ends.
+    with monkeypatch.context() as patch:
+        patch.setattr(session_module, "time", SimpleNamespace(monotonic=lambda: 5.0))
+        with _replaced(worker, "join", spy):
+            assert not page.join(0.0)
+    Slow.release.set()
+    assert page.join(10.0)
+    with _replaced(worker, "join", spy):
+        assert page.join(0.0)
+    assert waits == []
+
+
 def test_join_waits_in_short_slices(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
