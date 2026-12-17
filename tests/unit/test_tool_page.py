@@ -70,8 +70,10 @@ from smc.recipes import (
     Step,
 )
 from smc.recipes.plate_to_nis import (
+    ASK_FOCUS_MAP,
     ASK_PLATE_ON,
     FOCUS_NOT_LOCKED,
+    FOCUS_PLANE_BY_HAND,
     NO_RECIPE_OBJECTIVES,
     NO_Z,
     OFFSET_NOT_MEASURED,
@@ -80,6 +82,7 @@ from smc.recipes.plate_to_nis import (
 from smc.recipes.shape import CHOICE_ASK, MARKS_ASK, action_name
 from smc.run import Mark, StageRecord, StageStatus, write_marks, write_stage
 from smc.run.document import (
+    AskText,
     RecipeEvent,
     RunDocument,
     RunDocumentError,
@@ -98,6 +101,8 @@ from smc.ui.plate_map import WHOLE_PLATE_LABEL
 from smc.ui.plate_page import PlatePageView, plate_drawing
 from smc.ui.session import RunClock, _map_frames
 from smc.ui.tool import (
+    BEGIN_HEADLINE,
+    BEGIN_WHY,
     BENCH_LINK,
     CHOICE_NOT_USABLE,
     CONNECT_FIRST,
@@ -110,7 +115,12 @@ from smc.ui.tool import (
     LABEL_PLATE_ON,
     LABEL_SAVE_LIST,
     LABEL_TRY_AGAIN,
+    MODE_WORDS,
     NO_MARK_YET,
+    STILL_LINE,
+    RequestCard,
+    ToolState,
+    request_card,
 )
 from smc.ui.tool_page import (
     BAND_IN_USE_CHANGED,
@@ -119,8 +129,9 @@ from smc.ui.tool_page import (
     BAND_SAME,
     BAND_SAVED,
     BAND_SAVED_CHANGED,
-    BEGIN_FIRST,
     BENCH_URL,
+    BIG_MAP_PX,
+    CARD_LINE_MARGIN,
     CHOICE_CHANGED,
     CHOICE_COUNTS,
     CHOICE_LEFT_PX,
@@ -148,6 +159,8 @@ from smc.ui.tool_page import (
     LAYERS_LEGEND,
     LEFT_ABOVE_MAPS_PX,
     MARKS_HINT,
+    MODE_CHIP_NAME,
+    MODE_CHIP_PX,
     MOSAIC_MISSING_OUTLINED,
     MOSAIC_NO_FIELD,
     NO_FRAME_YET,
@@ -166,7 +179,9 @@ from smc.ui.tool_page import (
     WELL_VIEW,
     ZOOM_HINT,
     ToolView,
+    _chip_styles,
     shows_focus_again,
+    shows_the_hint,
     shows_the_lock,
 )
 from smc.ui.well_choice import CHOICE_LAYERS
@@ -218,6 +233,22 @@ class Slow:
         return NoResult()
 
 
+class Still:
+    """An activity that never drives the stand, as ``cells`` and ``route`` say of themselves (m5 §30.15 D104)."""
+
+    name = provides = "still"
+    summary = "A test plugin that works on what was measured."
+    offline = True
+    Params = NoParams
+    Result = NoResult
+    requires: tuple[type, ...] = ()
+    reads: tuple[str, ...] = ()
+    reads_optional: tuple[str, ...] = ()
+
+    def run(self, microscope: Any, params: NoParams, ctx: RunContext) -> NoResult:
+        return NoResult()
+
+
 @pytest.fixture(autouse=True)
 def _fresh_state() -> Iterator[None]:
     Slow.started = threading.Event()
@@ -244,7 +275,10 @@ def page(tmp_path: Path) -> Iterator[PlatePage]:
         Profile.demo(),
         tmp_path / "run.json",
         opener=opener,
-        entry_points=[EntryPoint(name="slow", value=f"{__name__}:Slow", group=GROUP)],
+        entry_points=[
+            EntryPoint(name="slow", value=f"{__name__}:Slow", group=GROUP),
+            EntryPoint(name="still", value=f"{__name__}:Still", group=GROUP),
+        ],
     )
     try:
         yield controller
@@ -286,8 +320,8 @@ def reach(page: PlatePage, step: str) -> None:
         stamp(page, "ended", key, how="done")
 
 
-def _asks_at(page: PlatePage, step: str, key: str, text: str) -> None:
-    """``step`` started, its actions before the question done, and the question asked (what ``Ask`` writes)."""
+def _asks_at(page: PlatePage, step: str, key: str, text: str, **fields: Any) -> None:
+    """``step`` started, its actions before the question done, and the question asked (what ``Ask`` writes; ``ask=`` its parts)."""
     stamp(page, "started", step)
     (recipe_step,) = [s for s in PLATE_TO_NIS.steps if s.key == step]
     for action in recipe_step.actions:
@@ -296,13 +330,15 @@ def _asks_at(page: PlatePage, step: str, key: str, text: str) -> None:
             break
         stamp(page, "started", step, name)
         stamp(page, "ended", step, name, how="done")
-    stamp(page, "asked", step, f"ask {key}", text=text)
+    stamp(page, "asked", step, f"ask {key}", text=text, **fields)
 
 
-def ask(page: PlatePage, step: str, key: str, text: str = "Do it.") -> None:
-    """``step`` is reached and asks ``key``."""
+def ask(
+    page: PlatePage, step: str, key: str, text: str = "Do it.", **fields: Any
+) -> None:
+    """``step`` is reached and asks ``key`` (``ask=`` the question's parts, as the session writes them)."""
     reach(page, step)
-    _asks_at(page, step, key, text)
+    _asks_at(page, step, key, text, **fields)
 
 
 def advance(
@@ -370,6 +406,23 @@ def halves(view: ToolView) -> bool:
     return shown[0]
 
 
+def headline(view: ToolView) -> str:
+    """The first line of the request card, or of the working panel (m5 §30.15 D99, D103): what the operator reads first on the left."""
+    return str(view.state_panel.headline.object)
+
+
+def card_lines(view: ToolView) -> list[str]:
+    """The request card as the operator reads it, top to bottom: the headline, each numbered step, the press, the why."""
+    panel = view.state_panel
+    assert panel.panel.visible
+    return [
+        line
+        for pane in (panel.headline, panel.steps, panel.press, panel.why)
+        if pane.visible
+        for line in str(pane.object).split("\n")
+    ]
+
+
 def seen_buttons(view: ToolView, label: str) -> int:
     """How many buttons labelled ``label`` the operator sees: those with no hidden ancestor, as a browser draws them."""
 
@@ -396,7 +449,9 @@ def test_a_closed_stand_is_the_plate_screen_with_one_button_to_connect(
     assert view.button.label == LABEL_CONNECT
     assert view.button.visible
     assert not view.button.disabled
-    assert view.lead.object == CONNECT_FIRST
+    # The card: the headline says to connect, the one step is the press (m5 §30.15 D99, D102).
+    assert card_lines(view) == [CONNECT_FIRST, f'1. Press "{LABEL_CONNECT}"']
+    assert view.lead.object == ""
     assert not halves(view)
     assert not view.resume_button.visible
     assert view.strip.object.endswith("not connected")
@@ -476,7 +531,11 @@ def test_the_plate_ask_waits_for_wells_and_a_press_with_none_runs_nothing(
     view = shown(page)
     before = events(page)
 
-    assert view.lead.object == "Put the plate on the stage."
+    # A question with no parts is its sentence as the headline, and the press closes it (D102).
+    assert card_lines(view) == [
+        "Put the plate on the stage.",
+        f'1. Press "{LABEL_PLATE_ON}"',
+    ]
     assert view.button.label == LABEL_PLATE_ON
     # A button Panel draws disabled still calls its handler (FM-169): the press is refused
     # on the server, with the line that the disabled button carries, and the line is still
@@ -623,7 +682,7 @@ def test_the_focus_screen_asks_the_question_and_offers_the_lock_at_its_first_que
     assert (view.state.screen, view.state.ask) == ("focus", "focus-map")
     assert visible_screens(view) == ["focus"]
     assert halves(view)
-    assert view.lead.object == "Focus on the cells in B2."
+    assert headline(view) == "Focus on the cells in B2."
     assert view.button.label == LABEL_FOCUSED
     assert view.lock_button.visible
     assert view.live_button.label == "Live"
@@ -642,7 +701,7 @@ def test_the_focus_screen_asks_the_question_and_offers_the_lock_at_its_first_que
     update(view)
 
     assert view.state.ask == "focus-scan"
-    assert view.lead.object == "Focus at the 40x."
+    assert headline(view) == "Focus at the 40x."
     assert not view.lock_button.visible
 
 
@@ -810,8 +869,10 @@ def test_focus_again_during_live_ends_live_then_focuses_again(
     view.focus_again_button.clicks += 1
 
     # Live is told to end and nothing is pressed yet: the focus again follows at the first
-    # tick that finds nothing going, never by a wait in the handler (m5 §30 D6).
-    assert view.lead.object == ENDING_LIVE
+    # tick that finds nothing going, never by a wait in the handler (m5 §30 D6). The words
+    # are the note's under the button, not the card's (m5 §30.15 D102).
+    assert view.note.object == ENDING_LIVE
+    assert ENDING_LIVE not in card_lines(view)
     assert calls == []
     settle(page)
     for _ in range(5):
@@ -820,7 +881,7 @@ def test_focus_again_during_live_ends_live_then_focuses_again(
     assert calls == [1]
     # As a focus again, never as the recipe's *Run*, which would answer B3's question.
     assert runs == []
-    assert view.lead.object != ENDING_LIVE
+    assert ENDING_LIVE not in view.note.object
     assert not page.is_live
 
 
@@ -834,7 +895,7 @@ def test_a_focus_again_that_waited_for_live_is_dropped_when_a_stop_was_pressed(
     view.tick()
     calls = _spy_focus_again(page, monkeypatch)
     view.focus_again_button.clicks += 1
-    assert view.lead.object == ENDING_LIVE
+    assert view.note.object == ENDING_LIVE
 
     page.stop()
     settle(page)
@@ -842,7 +903,7 @@ def test_a_focus_again_that_waited_for_live_is_dropped_when_a_stop_was_pressed(
         view.tick()
 
     assert calls == []
-    assert view.lead.object != ENDING_LIVE
+    assert ENDING_LIVE not in view.note.object
 
 
 def test_a_press_at_the_focus_question_with_live_going_ends_live_and_goes_on_at_the_tick_that_finds_nothing(
@@ -865,7 +926,7 @@ def test_a_press_at_the_focus_question_with_live_going_ends_live_and_goes_on_at_
 
     # The press told Live to end and answered nothing yet: the recipe goes on at the first
     # tick that finds nothing going, never by a wait in the handler (D6).
-    assert view.lead.object == ENDING_LIVE
+    assert view.note.object == ENDING_LIVE
     assert [e.kind for e in events(page)] == [e.kind for e in before]
     deadline = time.monotonic() + WAIT_S
     while time.monotonic() < deadline and not [
@@ -939,7 +1000,9 @@ def test_the_recipe_running_is_the_going_screen_with_the_line_and_no_button(
     assert visible_screens(view) == []
     assert not view.button.visible
     assert halves(view)
-    assert view.lead.object == "Going on\N{HORIZONTAL ELLIPSIS}"
+    # The working panel's headline (m5 §30.15 D103); the lead is the ended screen's alone.
+    assert headline(view) == "Going on\N{HORIZONTAL ELLIPSIS}"
+    assert view.lead.object == ""
 
 
 def test_a_stop_shows_resume_in_the_tool_and_resume_clears_it(page: PlatePage) -> None:
@@ -1154,11 +1217,21 @@ def test_the_line_above_the_button_is_words_whatever_the_stand_or_a_tool_wrote(
     ask(page, "focus-map", "focus-map", hostile)
     view = shown(page)
 
-    assert browser_text(view.lead) == hostile
-    # Every other line the tool draws is the same kind of pane: the failure's words, the
-    # note, the ended step's title and outcome (which carry the stand's and a tool's words,
-    # and a path), the done line and the wells.
+    assert browser_text(view.state_panel.headline) == hostile
+    # Every other line the tool draws is the same kind of pane: the card's own lines (a step
+    # and a why are a recipe's words, a third party's too), the working panel's, the chip, the
+    # lead of the ended screen, the failure's words, the note, the ended step's title and
+    # outcome (which carry the stand's and a tool's words, and a path), the done line and the
+    # wells.
     for pane in (
+        view.state_panel.steps,
+        view.state_panel.press,
+        view.state_panel.why,
+        view.state_panel.still,
+        view.state_panel.words,
+        view.choice_panel.headline,
+        view.mode_chip,
+        view.lead,
         view.message,
         view.note,
         view.ended_title,
@@ -1931,10 +2004,12 @@ def test_the_focus_and_going_screens_are_two_halves_and_the_others_one_column(
     assert not view.choice_column.visible
     assert view.left.visible
     assert view.left.sizing_mode == view.right.sizing_mode == "stretch_width"
-    # The lead, the button and the note are the left column's first rows on every screen, the
-    # condenser's row and its line between the focus line and the note (m5 §31 D6), and the
-    # plate's folder line right under the button (m5 §33 D3).
-    assert view.left.objects[:7] == [
+    # The state's panel (the request card or the working panel, m5 §30.15 D99, D103), the
+    # ended screen's lead, the button and the note are the left column's first rows on every
+    # screen, the condenser's row and its line between the focus line and the note (m5 §31
+    # D6), and the plate's folder line right under the button (m5 §33 D3).
+    assert view.left.objects[:8] == [
+        view.state_panel.panel,
         view.lead,
         view.button_row,
         view.files_line,
@@ -2042,6 +2117,13 @@ def test_the_sizes_of_the_focus_and_going_screens_fit_the_stands_620_px_window()
     # the constants honest with one another, and `/ui-check`'s `on screen:` lines keep them
     # honest with the page.
     assert LEFT_ABOVE_MAPS_PX + max(PLATE_MAP_PX, WELL_MAP_PX) <= SHORT_WINDOW_PX
+    # The request card takes 118 px where the one-line question took 49 (§30.15 D107): the maps
+    # fell from 270 to the largest size that fits, never below 200, the plate screen's map to
+    # one never below 330. A card that needs less than these is a plan deviation, not a smaller
+    # font.
+    assert min(PLATE_MAP_PX, WELL_MAP_PX) >= 200
+    assert BIG_MAP_PX >= 330
+    assert (PLATE_MAP_PX, WELL_MAP_PX, BIG_MAP_PX) == (205, 205, 330)
     assert FRAME_BELOW_PX + FRAME_MIN_PX <= SHORT_WINDOW_PX
     # What the header row, the image's bar and the Z row take, measured on the page (§30.9
     # D28): the box may not be given more of the window than there is.
@@ -2054,9 +2136,29 @@ def test_the_maps_and_the_images_box_are_sized_by_the_constants_the_test_above_p
     view = shown(page)
     assert view.plate_map.figure.height == PLATE_MAP_PX
     assert view.well_map.figure.height == WELL_MAP_PX
+    assert view.big_map.figure.height == BIG_MAP_PX
     stylesheet = "".join(str(s) for s in view.image_view.panel().stylesheets)
     assert f"height: calc(100vh - {FRAME_BELOW_PX}px) !important" in stylesheet
     assert f"min-height: {FRAME_MIN_PX}px" in stylesheet
+
+
+def test_the_lines_of_the_card_and_of_the_working_panel_take_the_card_margin_not_panels_default(
+    page: PlatePage,
+) -> None:
+    # §30.15 D107: with Panel's 5 px above and below a pane the four lines of a card took 24 px
+    # the stand's window cannot spare; the margin is the constant the budget was measured with.
+    assert CARD_LINE_MARGIN == (2, 10)
+    view = shown(page)
+    for panel in (view.state_panel, view.choice_panel):
+        for line in (
+            panel.headline,
+            panel.steps,
+            panel.press,
+            panel.why,
+            panel.still,
+            panel.words,
+        ):
+            assert tuple(line.margin) == CARD_LINE_MARGIN
 
 
 def test_whole_plate_frames_the_zoom_and_the_whole_plate_on_the_whole_plate_and_the_zoom_stays_there(
@@ -2375,7 +2477,7 @@ def test_a_stop_pressed_while_live_ends_cancels_the_press_that_waited_for_it(
     calls = spy_run_recipe(page, monkeypatch)
     before = events(page)
     view.on_button()
-    assert view.lead.object == ENDING_LIVE
+    assert view.note.object == ENDING_LIVE
 
     page.stop()
     settle(page)
@@ -2384,7 +2486,7 @@ def test_a_stop_pressed_while_live_ends_cancels_the_press_that_waited_for_it(
 
     assert calls == []
     assert events(page) == before
-    assert view.lead.object != ENDING_LIVE
+    assert ENDING_LIVE not in view.note.object
 
 
 def test_a_press_that_waited_for_live_runs_the_recipe_once_even_when_the_page_refuses(
@@ -2432,7 +2534,7 @@ def test_a_press_that_waited_for_live_is_dropped_when_another_activity_goes(
         view.tick()
 
     assert calls == []
-    assert view.lead.object != ENDING_LIVE
+    assert ENDING_LIVE not in view.note.object
 
 
 @pytest.mark.parametrize("status_read", ["while_it_went", "after_it_ended"])
@@ -2512,7 +2614,7 @@ def test_a_run_document_held_for_a_moment_keeps_the_screen_drawn_and_is_read_aga
     page.select_text("B2")  # a shared state changed: the tick reads the document again
     view.tick()
     assert view.state.screen == "focus"
-    assert view.lead.object == "Focus on the cells in B2."
+    assert headline(view) == "Focus on the cells in B2."
     assert "run document:" in view.note.object
     assert "could not be read (held)" in view.note.object
 
@@ -2545,7 +2647,7 @@ def test_a_tab_that_fell_behind_answers_no_question_it_did_not_draw(
     assert locks == []
     # The tab draws the question that waits now: its next press is the 40x's answer.
     assert behind.state.ask == "focus-scan"
-    assert behind.lead.object == "Focus at the 40x."
+    assert headline(behind) == "Focus at the 40x."
     # A tab that did not press draws it at its own next read, as a real tab does.
     assert ahead.state is not None
     assert ahead.state.ask == "focus-map"
@@ -2861,7 +2963,7 @@ def test_start_a_new_plate_makes_the_next_run_document_and_shows_the_plate_scree
     assert view.state.ask == "plate-on"
     assert visible_screens(view) == ["plate"]
     assert not view.done_screen.visible
-    assert view.lead.object.startswith(ASK_PLATE_ON.split("{")[0])
+    assert headline(view) == ASK_PLATE_ON.headline
     assert view.wells_line.object == "No well chosen yet."
     assert view.plate_select.value == "24-well"
     assert view.message.object == ""
@@ -3040,7 +3142,12 @@ def test_a_second_tool_view_draws_the_new_plate_when_the_first_started_it(
     assert not other.done_screen.visible
     assert other._timeline is not None
     assert other._timeline.events[-1].kind == "asked"
-    assert other.lead.object == events(page)[-1].text
+    # The second tab draws the same card the first does, from the timeline's parts (FM-151).
+    asked = events(page)[-1].ask
+    assert asked is not None
+    assert headline(other) == asked.headline
+    one.tick()
+    assert card_lines(other) == card_lines(one)
 
 
 def test_a_tab_draws_a_new_plate_even_when_the_run_document_is_all_that_changed(
@@ -3191,7 +3298,13 @@ def test_a_stand_held_before_the_recipe_says_begin_and_the_press_posts_the_quest
     assert view.button.label == LABEL_BEGIN
     assert view.button.visible
     assert not view.button.disabled
-    assert view.lead.object == BEGIN_FIRST
+    # The card of a held stand with nothing stamped (m5 §30.15 D102): *Begin* is the one step,
+    # and the why says that the recipe asks first and names every turn (D29).
+    assert card_lines(view) == [
+        BEGIN_HEADLINE,
+        f'1. Press "{LABEL_BEGIN}"',
+        f"Why: {BEGIN_WHY}",
+    ]
     assert events(page) == []
 
     press(view)
@@ -3205,8 +3318,20 @@ def test_a_stand_held_before_the_recipe_says_begin_and_the_press_posts_the_quest
     assert not [e for e in events(page) if e.kind == "answered"]
     assert view.state.ask == "plate-on"
     assert view.button.label == LABEL_PLATE_ON
-    assert view.lead.object == last.text
-    assert view.lead.object.startswith(ASK_PLATE_ON.split("{")[0])
+    # The card is the question's parts as the recipe wrote them (m5 §30.15 D99, D100): the
+    # headline, the steps numbered, the press numbered last, the why that names the turns.
+    assert last.ask is not None
+    assert last.text == last.ask.sentence()
+    lines = card_lines(view)
+    assert lines[0] == ASK_PLATE_ON.headline == "Put the plate on the stage"
+    assert lines[1:4] == [
+        "1. Choose the plate in the list",
+        "2. Put it on the stage with A1 at the back left",
+        "3. Click the wells to scan on the map",
+    ]
+    assert lines[4] == f'4. Press "{LABEL_PLATE_ON}"'
+    assert lines[5] == f"Why: {last.ask.why}"
+    assert "every turn the recipe makes" in lines[5]
     # The button waits for the plate and the wells, and the press that follows answers.
     assert view.button.disabled
     page.choose_plate("96-well")
@@ -4921,7 +5046,7 @@ def test_the_marks_screen_shows_the_well_drive_and_live_and_waits_for_a_mark(
     assert view.drive_toggle.label == DRIVE_LABEL
     assert view.drive_toggle.value is False
     assert view.focus_line.object == MARKS_HINT
-    assert view.lead.object == "Mark each embryo."
+    assert headline(view) == "Mark each embryo."
     assert view.marks_line.object == "B2: no mark yet"
     # Live and End Live under the mosaic, no Z: the Z is the field's.
     assert view.controls.visible
@@ -5219,7 +5344,7 @@ def test_marks_are_placed_while_live_goes_and_a_press_ends_live_then_goes_on(
 
     view.on_button()
 
-    assert view.lead.object == ENDING_LIVE
+    assert view.note.object == ENDING_LIVE
     assert [e.kind for e in events(page)] == [e.kind for e in before]
     deadline = time.monotonic() + WAIT_S
     while time.monotonic() < deadline and not [
@@ -5473,7 +5598,12 @@ def test_the_choice_screen_is_a_narrow_left_column_and_the_picture_on_the_right(
     assert view.right.visible
     assert not view.maps.visible
     # Its own words and button: one Save is seen, the screens' is in the hidden column.
-    assert view.choice_lead.object == CHOICE_TEXT
+    # The card is the screen's own, in the choice column, with the press of its own button
+    # (m5 §30.15 D99); the screens' card is hidden with its column (FM-174).
+    assert view.choice_panel.headline.object == CHOICE_TEXT
+    assert view.choice_panel.press.object == f'1. Press "{LABEL_SAVE_LIST}"'
+    assert view.choice_panel.panel.visible
+    assert not view.state_panel.panel.visible
     assert seen_buttons(view, LABEL_SAVE_LIST) == 1
     assert seen_buttons(view, CHOOSE_AGAIN_LABEL) == 1
     assert (view.choice_button.label, view.choice_button.disabled) == (
@@ -6725,3 +6855,378 @@ def test_a_timeline_of_a_recipe_this_smc_does_not_know_is_the_ended_screen_with_
     assert view.recipe_line.object == RECIPE_LINE.format(title="plate-to-the-moon v3")
     assert view.ended_title.object == "A recipe this smc does not know"
     assert "plate-to-the-moon v3" in view.ended_outcome.object
+
+
+# --- the state in words, the request card and the working panel (m5 §30.15, #1042) -------
+
+#: D98's four colours, written out: the chip's background and the panel's border for each mode.
+MODE_COLOURS = {
+    "working": "#1565c0",
+    "waiting": "#ffb300",
+    "stopped": "#c62828",
+    "done": "#2e7d32",
+}
+TEN_LABEL = "the 10x"
+
+
+def chip(view: ToolView) -> tuple[str, str]:
+    """What the chip says and the colour behind it: the state as a tab shows it."""
+    return str(view.mode_chip.object), str(view.mode_chip.styles["background"])
+
+
+def parts_at_focus_map(well: str = "B2") -> AskText:
+    return ASK_FOCUS_MAP.format(well=well, map=TEN_LABEL)
+
+
+def test_the_chip_is_the_first_of_the_header_and_names_the_state_in_words(
+    page: PlatePage,
+) -> None:
+    view = shown(page)
+
+    header = view.layout.objects[0]
+    assert isinstance(header, pn.Row)
+    assert header.objects[0] is view.mode_chip
+    assert view.mode_chip.css_classes == [MODE_CHIP_NAME]
+    assert view.mode_chip.width == MODE_CHIP_PX
+    # The words are ASCII and name the state without the colour (FM-20).
+    assert chip(view) == (MODE_WORDS["waiting"], MODE_COLOURS["waiting"])
+    assert dict(MODE_WORDS) == {
+        "working": "smc is working",
+        "waiting": "smc is waiting for you",
+        "stopped": "smc stopped",
+        "done": "smc is done",
+    }
+    assert all(words.isascii() for words in MODE_WORDS.values())
+    # The longest of them fits the chip's width at its bold 1em (210 px, 6 px padding a side).
+    assert max(len(words) for words in MODE_WORDS.values()) * 8 + 20 <= MODE_CHIP_PX
+
+
+def test_the_chip_says_waiting_where_smc_asks_and_done_at_the_end(
+    page: PlatePage,
+) -> None:
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.screen == "focus"
+    assert chip(view) == (MODE_WORDS["waiting"], MODE_COLOURS["waiting"])
+
+    finish(page)
+    update(view)
+    assert view.state.screen == "done"
+    assert chip(view) == (MODE_WORDS["done"], MODE_COLOURS["done"])
+
+
+def test_the_chip_says_working_while_the_recipe_runs(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    say = _scan_status(page, monkeypatch)
+    say(done=2)
+    view = shown(page)
+
+    assert view.state is not None
+    assert view.state.screen == "going"
+    assert chip(view) == (MODE_WORDS["working"], MODE_COLOURS["working"])
+
+
+def test_the_chip_says_stopped_for_a_step_that_did_not_finish(
+    page: PlatePage,
+) -> None:
+    connect(page)
+    reach(page, "register")
+    stamp(page, "started", "register")
+    stamp(page, "ended", "register", how="failed", text="it did not reach")
+    view = shown(page)
+
+    assert view.state is not None
+    assert view.state.screen == "ended"
+    assert chip(view) == (MODE_WORDS["stopped"], MODE_COLOURS["stopped"])
+
+
+def test_the_chip_says_stopped_for_a_halt_until_resume(page: PlatePage) -> None:
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    view = shown(page)
+    assert chip(view) == (MODE_WORDS["waiting"], MODE_COLOURS["waiting"])
+
+    page.stop()
+    view.tick()
+    assert view.state is not None
+    assert view.state.screen == "focus"
+    assert chip(view) == (MODE_WORDS["stopped"], MODE_COLOURS["stopped"])
+    assert view.resume_button.visible
+    view.resume_button.clicks += 1
+    view.tick()
+    assert chip(view) == (MODE_WORDS["waiting"], MODE_COLOURS["waiting"])
+
+
+def test_a_halt_after_the_end_leaves_the_chip_done(page: PlatePage) -> None:
+    connect(page)
+    finish(page)
+    view = shown(page)
+    page.stop()
+    view.tick()
+
+    assert view.state is not None
+    assert view.state.screen == "done"
+    assert chip(view) == (MODE_WORDS["done"], MODE_COLOURS["done"])
+
+
+def test_the_screens_that_end_the_work_carry_the_colour_of_their_state(
+    page: PlatePage,
+) -> None:
+    view = shown(page)
+
+    assert (
+        view.ended_screen.styles["border-left"]
+        == f"6px solid {MODE_COLOURS['stopped']}"
+    )
+    assert view.done_screen.styles["border-left"] == f"6px solid {MODE_COLOURS['done']}"
+    # Every key a panel's look sets is set whatever the mode, so that none stays behind in
+    # a browser that keeps an inline key a changed dict dropped (FM-161).
+    looks = [
+        view.state_panel.panel.styles,
+        view.ended_screen.styles,
+        view.done_screen.styles,
+    ]
+    assert len({frozenset(look) for look in looks}) == 1
+
+
+def test_every_style_key_of_the_chip_and_the_panels_is_written_whole_at_every_draw(
+    page: PlatePage,
+) -> None:
+    # FM-161: a browser keeps an inline key that a changed dict dropped. The card, the working
+    # panel and the hidden panel each write the same keys, in either order.
+    view = shown(page)
+    panel = view.state_panel
+    card = request_card_of(parts_at_focus_map(), "focus-map")
+
+    seen: dict[str, set[frozenset[str]]] = {}
+    chips: set[frozenset[str]] = set()
+    for draw in ("card", "work", "card", "hide", "card", "work"):
+        if draw == "card":
+            panel.show_card(card)
+        elif draw == "work":
+            panel.show_work("Going on", STILL_LINE, 40, "4 of 10 (0:10 so far)")
+        else:
+            panel.hide()
+        for name, pane in (
+            ("panel", panel.panel),
+            ("headline", panel.headline),
+        ):
+            seen.setdefault(name, set()).add(frozenset(pane.styles))
+        for mode in MODE_COLOURS:
+            chips.add(frozenset(_chip_styles(mode)))  # type: ignore[arg-type]
+    assert all(len(keys) == 1 for keys in seen.values()), seen
+    assert len(chips) == 1
+    # The card's lines and the working panel's are drawn in a face each, whole.
+    panel.show_card(card)
+    assert panel.headline.styles["font-size"] == "1.3em"
+    assert panel.headline.styles["font-weight"] == "bold"
+    assert panel.steps.styles["font-size"] == "1.1em"
+    assert panel.press.styles["font-weight"] == "bold"
+    assert panel.why.styles["font-size"] == "0.9em"
+    assert panel.why.styles["color"] == "#444444"
+    panel.show_work("Going on", "", None, "")
+    assert panel.headline.styles["font-weight"] == "normal"
+
+
+def request_card_of(parts: AskText, ask_key: str) -> RequestCard:
+    """The card the view would draw for ``parts`` at a held stand's focus question."""
+    state = ToolState("focus", "focus-map", ask_key, LABEL_FOCUSED, "")
+    return request_card(parts, parts.sentence(), state, connected=True)
+
+
+def test_the_focus_question_is_a_card_with_numbered_steps_the_press_and_the_why(
+    page: PlatePage,
+) -> None:
+    parts = parts_at_focus_map()
+    connect(page)
+    ask(page, "focus-map", "focus-map", parts.sentence(), ask=parts)
+    view = shown(page)
+
+    assert view.state is not None
+    assert (view.state.screen, view.state.ask) == ("focus", "focus-map")
+    assert card_lines(view) == [
+        f"Focus on the cells in B2 at {TEN_LABEL}",
+        "1. Find the cells with Live and the Z buttons",
+        "2. Lock the autofocus there",
+        f'3. Press "{LABEL_FOCUSED}"',
+        "Why: smc locks the autofocus again only where you lock it now.",
+    ]
+    # The card holds nothing of the status: the files, the hint, the note stay below the button.
+    assert view.state_panel.still.object == ""
+    assert not view.state_panel.bar.visible
+    assert view.state_panel.panel.styles["border-left"] == (
+        f"6px solid {MODE_COLOURS['waiting']}"
+    )
+    # The card is the left column's first row, above the button.
+    assert view.left.objects[0] is view.state_panel.panel
+    assert view.lead.object == ""
+    # The old sentence is not drawn anywhere on the page.
+    drawn = [
+        str(pane.object)
+        for pane in view.layout.select(pn.pane.HTML)
+        if hasattr(pane, "object")
+    ]
+    assert not any("; lock the autofocus there." in line for line in drawn)
+
+
+def test_the_plate_question_is_a_card_that_names_the_turns_in_its_why(
+    recipe_page: PlatePage,
+) -> None:
+    page = recipe_page
+    connect(page)
+    view = shown(page)
+    press(view)
+    assert page.join(WAIT_S), "the recipe did not stop at its question"
+    view.tick()
+
+    lines = card_lines(view)
+    assert lines[0] == "Put the plate on the stage"
+    assert lines[-1].startswith(
+        "Why: Going on confirms every turn the recipe makes: it turns to "
+    )
+    # Every line is one the operator can read at the column's width: no step is a paragraph.
+    assert max(len(line) for line in lines[:-1]) <= 80
+
+
+def test_a_question_with_no_parts_is_drawn_as_a_headline_with_the_press_and_no_why(
+    page: PlatePage,
+) -> None:
+    # An older run document, or a recipe of a third party (m5 §30.15 D102).
+    connect(page)
+    ask(page, "focus-map", "focus-map", "Focus where you like.")
+    view = shown(page)
+
+    assert card_lines(view) == [
+        "Focus where you like.",
+        f'1. Press "{LABEL_FOCUSED}"',
+    ]
+    assert not view.state_panel.steps.visible
+    assert not view.state_panel.why.visible
+
+
+def test_the_hint_of_the_z_buttons_is_not_drawn_where_the_card_says_to_turn_the_knob(
+    page: PlatePage,
+) -> None:
+    # D106: at a well's plane the autofocus is locked and the Z buttons move a drive the relock
+    # undoes (#839): a hint that said to focus with them would contradict the card.
+    assert shows_the_hint("focus-map")
+    assert shows_the_hint("focus-scan")
+    assert shows_the_hint(None)
+    assert not shows_the_hint("well-plane B3")
+    assert not shows_the_hint("well-plane H12")
+
+    connect(page)
+    plane = FOCUS_PLANE_BY_HAND.format(well="B3", map=TEN_LABEL, why="no peak")
+    _ask_plane(page, "B3")
+    update(shown(page))
+    stamp(page, "asked", "map", "ask well-plane B3", text=plane.sentence(), ask=plane)
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.ask == "well-plane B3"
+    assert view.focus_line.object == ""
+    assert card_lines(view)[0] == f"Focus on the cells in B3 at {TEN_LABEL}"
+
+    advance(page, "map", "focus-scan", "focus-scan", "Focus at the 40x.")
+    update(view)
+    assert view.state.ask == "focus-scan"
+    assert view.focus_line.object == FOCUS_HINT
+
+
+def test_the_working_panel_says_the_stand_does_not_move_of_an_offline_activity_only(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # D103, D104: the claim is made from the plugin's own ``offline`` attribute, and of no
+    # other activity: a scan drives the stand, and a tool smc does not know may.
+    assert page.session.offline_tools() == frozenset({"still"})
+    say = _scan_status(page, monkeypatch)
+    view = shown(page)
+
+    for running, claimed in (("still", True), ("scan", False), ("slow", False)):
+        say(done=3, running=running)
+        view.tick()
+        assert view.state is not None
+        assert view.state.screen == "going"
+        assert view.state_panel.still.object == (STILL_LINE if claimed else ""), running
+        assert view.state_panel.still.visible == claimed
+        assert chip(view) == (MODE_WORDS["working"], MODE_COLOURS["working"])
+
+
+def test_the_working_panel_shows_how_far_the_activity_is_and_how_long_it_has_run(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    say = _scan_status(page, monkeypatch)
+    view = shown(page)
+    started = events(page)[-1].utc
+    view._now = lambda: started + timedelta(seconds=125)
+    panel = view.state_panel
+
+    # A report with a total: a determinate bar and "done of total: message (m:ss so far)".
+    say(done=3)
+    view.tick()
+    assert panel.panel.visible
+    assert panel.headline.object == "scan\N{HORIZONTAL ELLIPSIS}"
+    assert panel.bar.visible
+    assert panel.bar.value == 25
+    assert panel.words.object == "3 of 12: B2_0003 (2:05 so far)"
+    assert not panel.steps.visible
+    assert not panel.press.visible
+
+    # The time is the timeline's last stamp to the view's clock, and it moves at every tick.
+    view._now = lambda: started + timedelta(seconds=185)
+    view.tick()
+    assert panel.words.object == "3 of 12: B2_0003 (3:05 so far)"
+
+    # No total: an indeterminate bar (-1) and the count alone.
+    say(progress=Progress("scan", 3, None, "B3"))
+    view.tick()
+    assert panel.bar.value == -1
+    assert panel.words.object == "3: B3 (3:05 so far)"
+
+    # No report yet: an indeterminate bar and the time alone.
+    say(progress=None)
+    view.tick()
+    assert panel.bar.value == -1
+    assert panel.bar.visible
+    assert panel.words.object == "3:05 so far"
+
+    # A clock behind the stamp (a worker's and the server's differ) never reads negative.
+    view._now = lambda: started - timedelta(seconds=30)
+    view.tick()
+    assert panel.words.object == "0:00 so far"
+
+
+def test_a_second_view_draws_the_same_chip_card_and_working_panel(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # FM-151: the chip and the panels are drawn from the state at each tab's own tick.
+    parts = parts_at_focus_map()
+    connect(page)
+    ask(page, "focus-map", "focus-map", parts.sentence(), ask=parts)
+    one, other = shown(page), shown(page)
+
+    assert chip(one) == chip(other) == (MODE_WORDS["waiting"], MODE_COLOURS["waiting"])
+    assert card_lines(one) == card_lines(other)
+    page.stop()
+    one.tick()
+    other.tick()
+    assert chip(one) == chip(other) == (MODE_WORDS["stopped"], MODE_COLOURS["stopped"])
+    # The card is still the question's: a halt does not take it away.
+    assert card_lines(one) == card_lines(other)
+    assert card_lines(one)[0].startswith("Focus on the cells in B2")
+
+
+def test_the_screens_with_no_request_and_nothing_running_draw_no_panel(
+    page: PlatePage,
+) -> None:
+    connect(page)
+    finish(page)
+    view = shown(page)
+
+    assert view.state is not None
+    assert view.state.screen == "done"
+    assert not view.state_panel.panel.visible
+    assert not view.choice_panel.panel.visible
+    assert view.state_panel.panel.styles["border-left"] == "6px solid transparent"

@@ -62,7 +62,7 @@ import html
 import logging
 import math
 from collections.abc import Callable, Mapping
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Final, Literal
 
@@ -84,7 +84,7 @@ from smc.recipes.plate_to_timelapse import (
     timelapse_notes,
 )
 from smc.run import Mark, RunDocument, StageRecord, StageStatus
-from smc.run.document import RecipeEvent, RecipeTimeline
+from smc.run.document import AskText, RecipeEvent, RecipeTimeline
 from smc.ui.controller import PageStatus, PlatePage, PlateView, RecipeLine
 from smc.ui.frames import Frame, Spot
 from smc.ui.guide import (
@@ -123,14 +123,12 @@ from smc.ui.plate_page import (
     plate_drawing,
     progress_field,
     progress_imaged,
-    run_text,
     status_line,
 )
 from smc.ui.session import _file_path
 from smc.ui.tool import (
     BENCH_LINK,
     CHOICE_NOT_USABLE,
-    CONNECT_FIRST,
     ENDING_LIVE,
     LABEL_BEGIN,
     LABEL_CONNECT,
@@ -139,11 +137,18 @@ from smc.ui.tool import (
     LABEL_PLATE_ON,
     LABEL_SAVE_LIST,
     LIVE_ACTIVITY,
+    MODE_WORDS,
     OPEN_THE_BENCH,
     STAND_STEP,
+    RequestCard,
+    ToolMode,
     ToolScreen,
     ToolState,
+    progress_words,
+    request_card,
     short_folder,
+    still_line,
+    tool_mode,
     tool_state,
 )
 from smc.ui.well_choice import (
@@ -192,6 +197,7 @@ __all__ = [
     "ToolView",
     "build",
     "shows_focus_again",
+    "shows_the_hint",
     "shows_the_lock",
 ]
 
@@ -209,26 +215,41 @@ BENCH_URL = "/bench"
 #: is the one constant to change when the header grows: it is what the header row and the
 #: image's bar (82 px at the top) and the Z row (46 px) take of the window, measured on the page
 #: at 1280 x 800 and 1280 x 620 (#911), and one more line of the strip.
-BIG_MAP_PX = 440
-PLATE_MAP_PX = 270
-WELL_MAP_PX = 270
+#:
+#: The request card (m5 §30.15 D99, D107, #1042) took 142 px of the 620 where the one-line
+#: question took 49, and the maps ended 50 px under the stand's window (``/ui-check``'s
+#: ``tool-focus-short``: 395 to 665) and 72 under it with the condenser's line. The maps fall
+#: from 270 to 205 px, the pane margins of the card from 5 to 2 px (``CARD_LINE_MARGIN``), and
+#: the plate screen's map from 440 to 330 px: the plate card has four steps and a why, and the
+#: map must still end above the window's 800 px with the folder row's red line two lines long
+#: (measured: the map started at 462 and ended at 902). A card that does not fit at these
+#: sizes is a plan deviation, never a smaller font.
+BIG_MAP_PX = 330
+PLATE_MAP_PX = 205
+WELL_MAP_PX = 205
 FRAME_BELOW_PX = 150
 FRAME_MIN_PX = 360
 #: What the left column holds above the maps on the focus screen, the tallest, at the stand's
-#: window width (measured, #911): the header row 46, a two-line question 39 + 10, the button
-#: 48 + 10, a two-line focus line 34 + 10 and the *Whole plate* row 31 + 10 make 238; room for
-#: one more line of the question; and the condenser's row, 31 with its 10 margin, and its
-#: outcome line, two lines of 34 and a margin (a dry run's 150 characters), which
-#: ``CONDENSER_ROW_PX`` adds (m5 §31.1, measured at 1280 x 800 and 1280 x 620: the maps ended
-#: at 319 + 270 = 589, 31 px above the stand's window), and the one line ``Files: <folder>``
-#: (short: the folder's last two parts) that ``FILES_LINE_PX`` adds (m5 §33 D3, #950: measured
-#: by ``/ui-check``'s ``tool-focus-condenser``, the maps start at 329 and end at 599, 21 px above
-#: the window; the line took 10 px of the 31, and a folder whose two parts are long wraps it to a
-#: second line, which the rest of the room takes). With the maps it must fit the stand's
-#: window, which a test pins; ``/ui-check`` reads the real boxes.
+#: window width (measured, #911): the header row 46, the button 48 + 10, a two-line focus line
+#: 34 + 10 and the *Whole plate* row 31 + 10 make 189, and 7 px of room: ``LEFT_ABOVE_NO_CARD_PX``.
+#: The request card (``REQUEST_CARD_PX``, measured at ``tool-focus-short``: its panel's box,
+#: the headline 1.3em, two steps, the press and a why line, each with the 2 px margin of
+#: ``CARD_LINE_MARGIN`` and the panel's 4 px of padding) replaces the one-line question; and
+#: the condenser's row, 31 with its 10 margin, and its outcome line, two lines of 34 and a
+#: margin (a dry run's 150 characters), which ``CONDENSER_ROW_PX`` adds (m5 §31.1, measured at
+#: 1280 x 800 and 1280 x 620), and the one line ``Files: <folder>`` (short: the folder's last
+#: two parts) that ``FILES_LINE_PX`` adds (m5 §33 D3, #950: the line took 10 px of the 31, and
+#: a folder whose two parts are long wraps it to a second line, which the rest of the room
+#: takes). With the maps it must fit the stand's window, which a test pins; ``/ui-check``
+#: reads the real boxes (``tool-focus-condenser``: the maps start where the constant says,
+#: less the outcome line a dry run's short sentence does not need).
 CONDENSER_ROW_PX = 85
 FILES_LINE_PX = 16
-LEFT_ABOVE_MAPS_PX = 245 + CONDENSER_ROW_PX + FILES_LINE_PX
+LEFT_ABOVE_NO_CARD_PX = 196
+REQUEST_CARD_PX = 118
+LEFT_ABOVE_MAPS_PX = (
+    LEFT_ABOVE_NO_CARD_PX + REQUEST_CARD_PX + CONDENSER_ROW_PX + FILES_LINE_PX
+)
 #: The window of the stand PC: a 1280 x 800 window gave a page 620 high (m5 §17.2 D12).
 SHORT_WINDOW_PX = 620
 
@@ -240,15 +261,9 @@ WELL_MAP_NAME = "smc-tool-well"
 #: The Z buttons, in µm: the operator focuses by eye with them (the drive bar's steps).
 JOG_STEPS_UM = (10, 1, -1, -10)
 
-#: What the lines say where the recipe's own words do not reach.
-CHOOSE_AND_CLICK = "Choose the plate and click the wells to scan."
+#: What the lines say where the recipe's own words do not reach (the plate screen's card, when
+#: no question waits, is ``smc.ui.tool.CHOOSE_AND_CLICK``).
 NO_WELLS_YET = "Click the wells to scan on the map, then go on."
-#: The lead of a held stand with nothing stamped (m5 §30.10 D29): *Begin* only posts the
-#: plate's question, which names every turn the recipe makes, and the next press answers it.
-BEGIN_FIRST = (
-    "Press Begin: the recipe asks for the plate and the wells first, and names every "
-    "turn it will make."
-)
 #: The ended screen of a stand whose profile names no ``[recipe]`` objectives (D32): the
 #: recipe's own words say what is missing, and no press of this tool can supply it.
 PROFILE_INCOMPLETE = (
@@ -474,6 +489,18 @@ def shows_the_lock(ask: str | None) -> bool:
     return ask == _ASK_KEY_LOCK or (ask or "").startswith(_ASK_PREFIX_PLANE)
 
 
+def shows_the_hint(ask: str | None) -> bool:
+    """Whether the focus screen says how to focus with the Z buttons at the question ``ask`` (m5 §30.15 D106).
+
+    Where the card says to focus with Live and the Z buttons (``focus-map``, ``focus-scan``,
+    the version 6 question of a left-out well) the hint says how to judge it. At a
+    ``well-plane <well>`` question the autofocus is locked and the card says to turn the knob
+    (§30.13 D63): the Z buttons move a drive the relock undoes (#839), so a hint that tells to
+    focus with them would contradict the card.
+    """
+    return not (ask or "").startswith(_ASK_PREFIX_PLANE)
+
+
 def shows_focus_again(ask: str | None, first: str | None) -> bool:
     """Whether the question ``ask`` offers *Focus {first} again* (m5 §30.13.8 D89).
 
@@ -520,6 +547,172 @@ def _say(pane: TextPane, text: str) -> None:
     """Put ``text`` on a line made by ``_prose``, as words, and take no height while it is empty."""
     pane.object = text
     pane.visible = bool(text)
+
+
+#: What each mode looks like (m5 §30.15 D98): the chip's background, the chip's text, and the
+#: tint of the panel that says the state. The colour never carries the state alone, the chip's
+#: words do; each text on its background is 4.5:1 or better.
+_MODE_LOOK: Final[dict[ToolMode, tuple[str, str, str]]] = {
+    "working": ("#1565c0", "#ffffff", "#e8f0fb"),
+    "waiting": ("#ffb300", "#2b1d00", "#fff6dc"),
+    "stopped": ("#c62828", "#ffffff", "#fdeaea"),
+    "done": ("#2e7d32", "#ffffff", "#e9f5ea"),
+}
+#: The chip's CSS name and its width (the longest words, ``smc is waiting for you``, at 1em bold),
+#: and the name of the two panels that say the request or the work.
+MODE_CHIP_NAME = "smc-tool-mode"
+MODE_CHIP_PX = 210
+STATE_PANEL_NAME = "smc-tool-state-panel"
+#: The margin of each line of the card and of the working panel, ``(vertical, horizontal)`` px.
+CARD_LINE_MARGIN = (2, 10)
+
+
+def _chip_styles(mode: ToolMode) -> dict[str, str]:
+    """The chip's whole ``styles`` dict for ``mode``: every key, at every draw (FM-161)."""
+    colour, text, _tint = _MODE_LOOK[mode]
+    return {
+        **_WRAP_STYLES,
+        "background": colour,
+        "color": text,
+        "font-weight": "bold",
+        "text-align": "center",
+        "padding": "6px 10px",
+        "border-radius": "14px",
+    }
+
+
+def _panel_styles(mode: ToolMode | None) -> dict[str, str]:
+    """A panel's border and tint for ``mode``, or none for ``None``; the same keys either way (FM-161).
+
+    A browser keeps an inline key that a changed dict dropped, so a panel that went from the
+    request's tint to nothing would keep the tint: the neutral look says each key out.
+    """
+    if mode is None:
+        return {
+            "border-left": "6px solid transparent",
+            "background": "transparent",
+            "padding": "0px",
+            "border-radius": "0px",
+        }
+    colour, _text, tint = _MODE_LOOK[mode]
+    return {
+        "border-left": f"6px solid {colour}",
+        "background": tint,
+        "padding": "4px 10px",
+        "border-radius": "4px",
+    }
+
+
+class _StatePanel:
+    """The request card and the working panel: one widget, drawn two ways (m5 §30.15 D99, D103).
+
+    The card is the question that waits as the operator reads it: the headline, the steps
+    numbered, the closing press of the one button, and why. The working panel is the recipe's
+    line while it runs, whether the stand moves, and a bar with the progress and the time it
+    has run. A Panel object is in one place only (FM-174), so the left column and the choice
+    screen's column each have an instance. Every line is a ``TextPane`` (FM-139), and every
+    ``styles`` dict is written whole at every draw, never patched (FM-161).
+    """
+
+    def __init__(self) -> None:
+        # Panel's default margin of a pane is 5 px a side above and below: four panes of a card
+        # then take 40 px of nothing, which the stand's 620 px window cannot spare (§30.15 D107).
+        self.headline = _prose(margin=CARD_LINE_MARGIN)
+        self.steps = _prose(margin=CARD_LINE_MARGIN)
+        self.press = _prose(margin=CARD_LINE_MARGIN)
+        self.why = _prose(margin=CARD_LINE_MARGIN)
+        self.still = _prose(margin=CARD_LINE_MARGIN)
+        self.bar = pn.indicators.Progress(
+            value=-1,
+            active=True,
+            bar_color="primary",
+            sizing_mode="stretch_width",
+            height=12,
+            margin=(4, 10),
+            visible=False,
+        )
+        self.words = _prose(margin=CARD_LINE_MARGIN)
+        self.panel = pn.Column(
+            self.headline,
+            self.steps,
+            self.press,
+            self.why,
+            self.still,
+            self.bar,
+            self.words,
+            sizing_mode="stretch_width",
+            visible=False,
+            css_classes=[STATE_PANEL_NAME],
+            styles=_panel_styles(None),
+        )
+
+    def show_card(self, card: RequestCard) -> None:
+        """Draw ``card``: the steps numbered from 1 and the press numbered after them."""
+        self.panel.styles = _panel_styles("waiting")
+        self.headline.styles = {
+            **_WRAP_STYLES,
+            "font-size": "1.3em",
+            "font-weight": "bold",
+        }
+        self.steps.styles = {**_WRAP_STYLES, "font-size": "1.1em"}
+        self.press.styles = {
+            **_WRAP_STYLES,
+            "font-size": "1.1em",
+            "font-weight": "bold",
+        }
+        self.why.styles = {**_WRAP_STYLES, "font-size": "0.9em", "color": "#444444"}
+        _say(self.headline, card.headline)
+        _say(
+            self.steps,
+            "\n".join(f"{n}. {step}" for n, step in enumerate(card.steps, 1)),
+        )
+        _say(self.press, f"{len(card.steps) + 1}. {card.press}" if card.press else "")
+        _say(self.why, card.why)
+        self._no_work()
+        self.panel.visible = True
+
+    def show_work(
+        self, headline: str, still: str, percent: int | None, words: str
+    ) -> None:
+        """Draw the working panel: ``percent`` of the bar, ``None`` for one that cannot say how far (an indeterminate bar)."""
+        self.panel.styles = _panel_styles("working")
+        self.headline.styles = {
+            **_WRAP_STYLES,
+            "font-size": "1.15em",
+            "font-weight": "normal",
+        }
+        self.still.styles = {**_WRAP_STYLES, "font-weight": "bold"}
+        self.words.styles = {**_WRAP_STYLES, "color": "#444444"}
+        _say(self.headline, headline)
+        for card_line in (self.steps, self.press, self.why):
+            _say(card_line, "")
+        _say(self.still, still)
+        self.bar.value = -1 if percent is None else max(0, min(100, percent))
+        self.bar.active = True
+        self.bar.visible = True
+        _say(self.words, words)
+        self.panel.visible = True
+
+    def hide(self) -> None:
+        """Draw nothing: the screen has no request and nothing running."""
+        self.panel.styles = _panel_styles(None)
+        for line in (
+            self.headline,
+            self.steps,
+            self.press,
+            self.why,
+            self.still,
+            self.words,
+        ):
+            _say(line, "")
+        self.bar.visible = False
+        self.panel.visible = False
+
+    def _no_work(self) -> None:
+        """The working panel's lines are not the card's: they say nothing while a card is drawn."""
+        _say(self.still, "")
+        _say(self.words, "")
+        self.bar.visible = False
 
 
 def _unreadable_line(reason: str) -> str:
@@ -723,6 +916,13 @@ class ToolView:
         #: Whether the profile names the recipe's objectives (D32): the profile does not change
         #: while the service runs, so this is read once.
         self._recipe_named = page.session.profile.recipe.map_label is not None
+        #: The activities that never drive the stand (m5 §30.15 D104), read once from the
+        #: plugins' own ``offline`` attribute: the working panel says *the stand does not move*
+        #: of these and of no other.
+        self._offline = page.session.offline_tools()
+        #: The clock the working panel's time is read against, UTC. The timeline's stamps are
+        #: the worker's and this is the server's; a test sets it.
+        self._now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)
         #: The run document this view's state is of: a new plate (any tab's) changes the page's,
         #: and the view forgets what it kept of the last one (``_forget_the_document``, #858).
         self._run_doc = page.run_doc
@@ -856,6 +1056,21 @@ class ToolView:
         self.bench_link = pn.pane.HTML(_link(BENCH_LINK), margin=(10, 10))
         self.message = _prose(styles={"color": _WARNING})
         self.message.visible = False
+        #: The state in words, first in the header row, on every screen (m5 §30.15 D98): the
+        #: header is the one place that no screen replaces.
+        self.mode_chip = TextPane(
+            MODE_WORDS["waiting"],
+            width=MODE_CHIP_PX,
+            align="center",
+            margin=(5, 10, 5, 5),
+            styles=_chip_styles("waiting"),
+            stylesheets=[_PROSE_SHEET],
+            css_classes=[MODE_CHIP_NAME],
+        )
+        #: What the left column says first: the request card where smc asks, the working panel
+        #: while the recipe runs (m5 §30.15 D99, D103). ``lead`` is left for the ended screen's
+        #: one line, which no card replaces.
+        self.state_panel = _StatePanel()
         self.lead = _prose(styles={"font-size": "1.15em"})
         self.button = pn.widgets.Button(
             label=LABEL_CONNECT,
@@ -1085,7 +1300,7 @@ class ToolView:
         # The choice screen (m5 §34): a column of its own, with its own question, button and note
         # (a Panel object is in one place only, FM-174: the screens' are in the hidden column),
         # the band's input and *Choose again*, and the lines that say what the picture shows.
-        self.choice_lead = _prose(styles={"font-size": "1.15em"})
+        self.choice_panel = _StatePanel()
         self.choice_button = pn.widgets.Button(
             label=LABEL_SAVE_LIST,
             color="primary",
@@ -1113,7 +1328,7 @@ class ToolView:
         self.choice_line = _prose()
         self.shift_line = _prose()
         self.choice_column = pn.Column(
-            self.choice_lead,
+            self.choice_panel.panel,
             self.choice_button,
             self.choice_note,
             self.band_input,
@@ -1238,12 +1453,16 @@ class ToolView:
             self.lock_button,
             visible=False,
         )
+        # The two screens that end the recipe's work say it by their border and tint (m5 §30.15
+        # D105): a step that did not finish is ``stopped``, a finished recipe ``done``. Nothing
+        # else in them changes.
         self.ended_screen = pn.Column(
             self.ended_title,
             self.ended_outcome,
             self.ended_link,
             sizing_mode="stretch_width",
             visible=False,
+            styles=_panel_styles("stopped"),
         )
         self.done_screen = pn.Column(
             self.done_line,
@@ -1255,6 +1474,7 @@ class ToolView:
             self.new_plate_button,
             sizing_mode="stretch_width",
             visible=False,
+            styles=_panel_styles("done"),
         )
         # Two halves (D13): each Panel object in one place only (FM-174). The left column
         # holds the words and the button on every screen, then the screen's own rows; the
@@ -1277,6 +1497,7 @@ class ToolView:
             self.button, self.focus_again_button, sizing_mode="stretch_width"
         )
         self.left = pn.Column(
+            self.state_panel.panel,
             self.lead,
             self.button_row,
             self.files_line,
@@ -1311,6 +1532,7 @@ class ToolView:
         # The choice's column is a sibling of the screens' own, and one of the two is shown (D9).
         self.layout = pn.Column(
             pn.Row(
+                self.mode_chip,
                 self.strip,
                 self.resume_button,
                 self.stop_button,
@@ -3021,7 +3243,7 @@ class ToolView:
         _say(
             self.focus_line,
             FOCUS_HINT
-            if screen == "focus"
+            if screen == "focus" and shows_the_hint(state.ask)
             else MARKS_HINT
             if screen == "marks"
             else "",
@@ -3066,6 +3288,7 @@ class ToolView:
             else "No well chosen yet."
         )
         self._draw_recipe()
+        self._draw_state(status, state)
         self._draw_lead(status, state)
         self._draw_button(status, state)
         self._draw_controls(status, state)
@@ -3075,10 +3298,15 @@ class ToolView:
             self._draw_ended(status, state)
         elif screen == "done":
             self._draw_done(status)
-        # The note under the button: the run's progress while it goes, the stop's words after,
-        # and why the run document could not be read while it cannot.
-        note = run_text(status) if screen == "going" else (status.stop_note or "")
-        _say(self.note, note or self._unreadable)
+        # The note under the button: that Live is ending, the run's outcome and the stop's
+        # words, and why the run document could not be read while it cannot. The progress is
+        # the working panel's (m5 §30.15 D103), not the note's.
+        lines = [ENDING_LIVE] if self._ending_live(state) else []
+        if screen == "going":
+            lines += [line for line in (status.outcome, status.stop_note) if line]
+        elif status.stop_note:
+            lines.append(status.stop_note)
+        _say(self.note, "\n".join(lines) or self._unreadable)
         _say(
             self.choice_note,
             (status.stop_note or self._unreadable) if screen == "choice" else "",
@@ -3086,10 +3314,74 @@ class ToolView:
         self._draw_choice_safely(status, state, picture=picture)
         self._drawn = (state.step, state.ask)
 
-    def _asked_text(self) -> str:
-        """The question that waits, in the words the recipe wrote into the timeline when it asked."""
+    def _asked(self) -> tuple[AskText | None, str]:
+        """The question that waits: its parts and its sentence, as the recipe wrote them into the timeline when it asked (m5 §30.15 D100).
+
+        ``(None, "")`` when the timeline's last stamp is not a question. A question with no
+        parts (an older document, a recipe of a third party) is its sentence alone (D102).
+        """
         last = _last_event(self._timeline)
-        return last.text if last is not None and last.kind == "asked" else ""
+        if last is None or last.kind != "asked":
+            return None, ""
+        return last.ask, last.text
+
+    def _ending_live(self, state: ToolState) -> bool:
+        """Whether a press waits for Live to end: the focus and marks screens say so under the button (D6)."""
+        return (self._go_on_after_live or self._again_after_live) and state.screen in (
+            "focus",
+            "marks",
+        )
+
+    def _elapsed_s(self) -> float | None:
+        """How long the activity has run: from the timeline's last stamp, read at the last refresh, to the view's clock (m5 §30.15 D103).
+
+        The last stamp is the action's own ``started`` or the answer that began the run; the
+        recipe's ``RunClock.elapsed_s`` is the chain's and not reset for each action. ``None``
+        when the timeline holds no stamp.
+        """
+        last = _last_event(self._timeline)
+        if last is None:
+            return None
+        return (self._now() - last.utc).total_seconds()
+
+    def _draw_state(self, status: PageStatus, state: ToolState) -> None:
+        """The chip, and the card or the working panel of the screen (m5 §30.15 D98, D99, D103).
+
+        The chip is the state in words on every screen; the card is where smc asks, in the
+        column of the screen (the choice screen has its own, FM-174), and the working panel is
+        where the recipe runs. Every other screen has neither. All of it is decided from the
+        state, the question's parts and the plugins' ``offline`` flags, never from a line's
+        words (FM-155), and drawn from what the last refresh read (FM-145, FM-151).
+        """
+        mode = tool_mode(state, halted=status.halted)
+        self.mode_chip.object = MODE_WORDS[mode]
+        self.mode_chip.styles = _chip_styles(mode)
+        screen = state.screen
+        asked, text = self._asked()
+        card = request_card(asked, text, state, connected=status.connected)
+        left, other = self.state_panel, self.choice_panel
+        if screen == "choice":
+            left, other = other, left
+        if screen in ("plate", "focus", "marks", "choice"):
+            left.show_card(card)
+        elif screen == "going":
+            progress = status.progress
+            percent = (
+                None
+                if progress is None or not progress.total
+                else round(100 * progress.done / progress.total)
+            )
+            left.show_work(
+                status.recipe.text
+                if status.recipe is not None
+                else "Going on\N{HORIZONTAL ELLIPSIS}",
+                still_line(status.running, self._offline),
+                percent,
+                progress_words(progress, self._elapsed_s()),
+            )
+        else:
+            left.hide()
+        other.hide()
 
     def _draw_recipe(self) -> None:
         """The recipe on the plate screen: the select while the run document holds no timeline, the line that says which recipe it follows after (timelapse D35).
@@ -3112,26 +3404,8 @@ class ToolView:
         _say(self.recipe_line, RECIPE_LINE.format(title=title))
 
     def _draw_lead(self, status: PageStatus, state: ToolState) -> None:
-        """The line above the button: what the operator does, or what is going on."""
-        if (self._go_on_after_live or self._again_after_live) and state.screen in (
-            "focus",
-            "marks",
-        ):
-            text = ENDING_LIVE
-        elif state.screen in ("plate", "focus", "marks", "choice"):
-            if not status.connected:
-                text = CONNECT_FIRST
-            elif state.label == LABEL_BEGIN:
-                text = BEGIN_FIRST
-            else:
-                text = self._asked_text() or CHOOSE_AND_CLICK
-        elif state.screen == "going":
-            text = (
-                status.recipe.text
-                if status.recipe is not None
-                else "Going on\N{HORIZONTAL ELLIPSIS}"
-            )
-        elif state.screen == "ended":
+        """The ended screen's line above its button; every other screen's first line is the card or the working panel (``_draw_state``)."""
+        if state.screen == "ended":
             # The profile's words only for a stand that is held, as the button's (D32): a
             # stand that did not connect offers *Connect the stand* again, a retry that may work.
             text = (
@@ -3144,9 +3418,6 @@ class ToolView:
         else:
             text = ""
         _say(self.lead, text)
-        # The choice screen's column has its own line and button: a Panel object is in one
-        # place only (FM-174), and the screens' column is hidden there.
-        _say(self.choice_lead, text if state.screen == "choice" else "")
 
     def _draw_button(self, status: PageStatus, state: ToolState) -> None:
         """The one button, from the state: its label, whether it is there, and why it waits; the choice screen's own button says the same (m5 §34 D2)."""
