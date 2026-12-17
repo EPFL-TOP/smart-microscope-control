@@ -6,7 +6,8 @@
   (a lit frame, the stand's channels and its profile after session 2), fixed
   by `/plan 862` on 2026-12-11; §14 is #1013's (*Light off* and the page's
   STOP close every shutter the gate may open), fixed by `/plan 1013` on
-  2026-12-14.
+  2026-12-14; §15 is #968's (the frame of the focus's Z), fixed by `/plan 968`
+  on 2026-12-17.
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 and M2, this document is the contract between issues
   that are built in parallel. Names, module paths and signatures below are
@@ -272,6 +273,7 @@ class MTBAxis(Protocol):
 
     def info(self) -> AxisInfo: ...
     def position_um(self) -> float: ...
+    def measurement_origin_um(self) -> float: ...  # §15 D8
     # returns MTB's own return value
     def move_um(self, target_um: float, timeout_ms: int) -> bool: ...
 
@@ -690,6 +692,9 @@ def fake_stand_config(profile_cfg: Path, out_dir: Path) -> Path: ...
   contract stand runs **the profile's own device lines**, without the PVCAM
   camera, so it needs no Micro-Manager adapter and runs on every CI job.
   It writes UTF-8 (ASCII content, §10).
+- The frame of the focus (#968): `FakeAxis.origin_um` and `origin_fails`,
+  `FakeMTB`'s `focus_origin_um` and `first_turn_origin_um`, and
+  `FakeMTB.next_process()`, as §15 D8 fixes them.
 
 ### 9.2 `zeiss_fake_microscope` (`smc.testing.fixtures`)
 
@@ -1466,7 +1471,7 @@ stand's own channels, so it is checked once the stand is open.
 | `[recipe] map_objective` | `"Fluar 5x/0.25 M27"` | the lowest magnification, where embryos are found (#848) |
 | `[recipe] scan_objective` | `"Fluar 10x/0.50 M27"` | the time-lapse's objective: the one a clicked embryo is centred under (#848); labels as `smc objective list` read them |
 | `[holder]` | not set | **#1038**: XY restarts at each power-on from where the stage stands, so no fixed position can be written |
-| `[safety] z_soft_limits_um` | not set | **#968**: smc's Z is counted from its power-on position until the first turn, and is absolute after it (session 3). A limit written in the absolute frame is about 6 mm wrong before that turn |
+| `[safety] z_soft_limits_um` | not set | **#968**: smc's Z is counted from its power-on position until the first turn, and is absolute after it (session 3). §15 keeps limits written in the absolute frame out of force while the frame is in doubt; their values wait for the clearance with a plate on, measured at a visit |
 | `[safety] xy_soft_limits_um` | not set | the stage's travel was not measured (MTB's axis range, ±350 000 µm, is not a limit), and XY restarts at each power-on (#1038) |
 | `[safety] max_engage_excursion_um` | not set | #970: at the 10× DF2 came back within 0.4 µm from 2 µm away, at the 5× it left 2 to 4 µm; how far one stabilize can move Z is not measured |
 | `[safety] turret_turn_z_um`, `turn_z_step_um` | not set | one turn each way read ±14.99 µm, and nothing was learnt about the clearance under the 10× or the 40× with a plate on |
@@ -1711,3 +1716,254 @@ darken it once more.*
 - **Not verified, for the next visit** (the owner at the stand): Live on `BF`
   from the bench, then *Light off*, the TL shutter read closed (the lamp off on
   the plate); the same with STOP.
+
+## 15. The frame of the focus's Z (#968)
+
+Fixed by `/plan 968` (2026-12-17), on the owner's decision of 2026-12-16 (on
+#968). It extends §4 (the seam), §7.3 (the axes), §9.1 (the fake) and M1 §7
+(the safety guards). It adds no conversion: smc reads MTB's Z as it is.
+
+### 15.1 What is known
+
+Measured in Zeiss sessions 2 and 3 (#966 F6, #1036 F4), with nothing on the
+stage; `GetMeasurementOrigin` is a member of MTB's `IMTBAxis`, read by the
+session's probe as `IMTBAxis(axis).GetMeasurementOrigin(...)` in the axis's µm
+unit.
+
+| State | smc's Z (MTB's `GetPosition`) | `GetMeasurementOrigin` |
+|---|---|---|
+| after a power-on, no turn yet | counted from where Z stood at power-on, as the touch screen is | 0.0 |
+| the process that makes the first turn, after the turn and 2 s later | still that frame (14.991 µm) | 0.0 |
+| every later process | **absolute** (6266.940 µm) | the touch screen's zero in that frame (6251.949) |
+
+1. **screen = smc's Z − `GetMeasurementOrigin`**, at every read of both days.
+2. The stand's own turn changes the frame (the nosepiece goes down, turns, and
+   comes back up), whether smc or the touch screen asks for it. A jog does not;
+   a second turn and an MTB restart change nothing.
+3. The absolute Z comes back to 0.9 µm over a power cycle and to 4.1 µm over
+   five days. The touch screen's zero is where Z stood at power-on, so it moves
+   at each power-on.
+4. A process logs in once (§6), so a process open during the first turn keeps
+   the old frame until it exits. Whether a new login in the same process would
+   see the new frame was not tried, and smc cannot try it.
+5. `HasSWLimit` reads `Upper, Lower`: MTB holds limits of its own on this axis,
+   whose values were not read.
+6. unicore (pymmcore-plus 0.18.1 and 0.19.0, measured 2026-12-17): a read-only
+   property registered with a getter is read through the getter at every
+   `getProperty`, a float property comes back as a float, a getter that raises
+   raises its exception out of `getProperty`, `getSystemState` skips that
+   property, and `setProperty` on it is a `ValueError`.
+
+### 15.2 Decisions
+
+**D1. smc refuses an absolute Z move while the frame is in doubt (the owner).**
+It keeps reading MTB's Z as it is and never converts it. Jogs stay allowed in
+both states, under `[safety] max_z_jog_um`. The touch screen's frame was
+refused: its zero moves at each power-on, so no soft limit and no stored Z
+could hold from one day to the next (fact 3). Accepted cost: one turn with
+nothing on the stage after each power-on, and a restart of every smc process
+open during that turn, the page included.
+
+**D2. The test lives in the device.** `MTBFocus` reads `GetMeasurementOrigin`
+live, at every get, never cached: exactly `0.0`, or a value that is not finite,
+is **in doubt**; any other value is **absolute**. It registers three read-only
+properties in `__init__`, with getters, as `MTBDefiniteFocus` does (§11.4):
+
+| Property | Type | Value |
+|---|---|---|
+| `Frame` | str, allowed `"absolute"`, `"in doubt"` | the rule above |
+| `MeasurementOrigin-um` | float | MTB's origin in µm: the touch screen reads `Z - origin` |
+| `FrameAdvice` | str | `Z_FRAME_ADVICE`, a constant of `devices.py` |
+
+A read that fails raises its `MTBError` from the getter (§7.2 rule 8, fact 6).
+`MTBPiezo` registers none. `Z_FRAME_ADVICE`, decided:
+
+> Until the first objective turn after the stand's power-on, the Zeiss counts
+> Z from where it stood at power-on. Make one objective turn with nothing on
+> the stage (from smc or the touch screen), then start smc again: a process
+> that was open during the turn, the page included, keeps the old frame, and
+> Disconnect then Connect is not enough.
+
+**D3. The layer reads the frame by property name, never by vendor.** In
+`smc.hardware.safety`:
+
+```python
+@dataclass(frozen=True, slots=True)
+class ZFrame:
+    """What the focus drive says of the frame its Z is read in (m4 §15)."""
+
+    absolute: bool
+    #: Where the stand's own display reads 0, in the drive's frame; None: not read.
+    origin_um: float | None
+    #: Why it is in doubt, naming the device; "" when absolute.
+    cause: str
+    #: What to do, as the device words it; "" when it says nothing.
+    advice: str
+```
+
+In `smc.hardware.backends.mm`: the constants `Z_FRAME_PROPERTY = "Frame"`,
+`Z_FRAME_ABSOLUTE = "absolute"`, `Z_ORIGIN_PROPERTY = "MeasurementOrigin-um"`,
+`Z_FRAME_ADVICE_PROPERTY = "FrameAdvice"`, and
+
+```python
+def read_z_frame(core: CMMCorePlus, label: str) -> ZFrame | None: ...
+```
+
+- `None` when the device has no `Frame` property: every stand but the Zeiss,
+  whose Z is taken as absolute, as before. A future bridge that declares
+  `Frame` gets the same guard, and no plugin names the Zeiss.
+- `Frame` read as `"absolute"`: `ZFrame(True, origin, "", advice)`.
+- Any other value, one the layer does not know included: in doubt, `cause`
+  `"<label> reports Frame = '<value>'"`.
+- A `Frame` read that raises: in doubt, `cause` `"<label>: its frame could not
+  be read: <Type>: <text>"` (unknown beats guessed, FM-19). Logged at DEBUG
+  only: the refusal carries it.
+- The origin: `None` when the property is absent, its read raises, or it is
+  not finite. The advice: `""` when absent or its read raises.
+
+**D4. `Safety` holds the source; the soft limits are not in force while the
+frame is in doubt.** `Safety.__init__` gains `z_frame: Callable[[], ZFrame |
+None] | None = None` (last keyword). The facade passes
+`functools.partial(read_z_frame, core, label)` when it has a core and a `focus`
+role, and `None` otherwise (offline, no focus).
+
+```python
+class Safety:
+    declared_z_soft_limits_um: tuple[float, float] | None  # the profile's, as given
+
+    @property
+    def z_soft_limits_um(self) -> tuple[float, float] | None: ...
+    def read_z_frame(self) -> ZFrame | None: ...
+    def check_z_absolute_target_um(self, z_um: float) -> None: ...
+```
+
+- `read_z_frame()` calls the source live; an exception from it is a `ZFrame`
+  in doubt naming it (as D3), never raised.
+- `z_soft_limits_um` becomes a read-only property: `None` when no limit is
+  declared (no frame is read then); the declared limits when the source is
+  `None` or reads `None`, or when the frame is absolute; **`None` while it is
+  in doubt**. Every comparison of a Z with the Z soft limits in the layer reads
+  this property, so none compares a Z read in the power-on frame with limits
+  written in the absolute one: `check_z_target_um` (a jog's target, the
+  autofocus's implied Z), `MMZStage.limits_um()` (unknown, not unlimited, as
+  the `ZStage` docstring says), `MMFocusStabilizer`'s judge after a
+  stabilize, and `MMAutofocus`'s checks (no stand has both today).
+- `check_z_absolute_target_um(z_um)`: while the frame is in doubt, a
+  `SafetyRefusedError` with an empty `how_to_force` (never forceable), text
+  D6; otherwise `check_z_target_um(z_um)`.
+- `check_z_jog_um(dz_um, *, force)`: within `max_z_jog_um` it reads no frame,
+  as today. Beyond it, it reads the frame; in doubt the jog is refused whether
+  forced or not, never forceable: `Z jog {dz} µm exceeds the Z jog limit of
+  {limit} µm, and it cannot be forced while the frame of Z is in doubt
+  ({cause}): no soft limit bounds it.` In an absolute frame, today's forceable
+  refusal.
+
+**D5. Every absolute Z goes through `MMZStage.move_to_um`, and only there is
+it refused.** `move_to_um` calls `check_z_absolute_target_um` where it called
+`check_z_target_um`. Every absolute Z the layer sends passes there:
+`drive.move_z` (`smc z move`, the page's Z), `acquire_stack`, the turn's Z keys,
+the autofocus's second-lock Z, `goto-point`, `cell-focus`, `well-planes` and
+every plugin; smc runs no pymmcore-plus MDA, so no acquisition event carries a
+Z of its own. **A target computed from the live Z is still absolute**: a caller
+that wants a jog calls `move_by_um`, the only call the guard reads as a jog.
+- `move_by_um` stays allowed in doubt within the jog limit (D4). Its target is
+  not compared with the soft limits (the property is `None`), and when limits
+  are declared and the frame is in doubt its log line ends with `; the frame of
+  Z is in doubt: the soft limits are not compared`.
+- A dry run is refused in the same places, before anything: a dry
+  `move_to_um` outside the soft limits is refused today (measured on
+  `demo-zeiss`, 2026-12-17), and the frame is a read, which reaches the stand
+  in dry run (M1 §7).
+- The objective turn is not refused: on the Zeiss it sends no Z (no turret Z
+  key is set), and it is the way out. A profile that sets `turret_turn_z_um`
+  gets its turn refused in doubt at the lowering, and the turn is then made
+  from the touch screen (the advice says so).
+- A DF2 stabilize stays allowed: it sends no Z target. In doubt its judge
+  compares the excursion (relative) and not the soft limits.
+
+**D6. The refusal says what to do.**
+
+`Z move to {z} µm refused: the frame of Z is in doubt ({cause}). {advice}
+Jogs (smc z jog) stay allowed within [safety] max_z_jog_um.`
+
+with `{z}` by `line_coords_um`, and `{advice} ` left out when the advice is empty.
+
+**D7. `smc z get` shows the touch screen's value.** `Microscope.z_frame() ->
+ZFrame | None` returns `self._safety.read_z_frame()`. `smc.drive` gains
+`z_frame_text(z_um: float, frame: ZFrame | None) -> str`, and `smc z get`
+prints it in place of `z_text`; numbers by `um_text`:
+
+| Frame | Text |
+|---|---|
+| `None` | `Z 12.34 µm` (`z_text`, unchanged) |
+| absolute | `Z 6266.94 µm, absolute; the stand's display: 14.99 µm` |
+| in doubt | `Z 14.99 µm, frame in doubt; the stand's display: 14.99 µm. Absolute Z moves are refused. {advice}` |
+| origin `None` | `the stand's display: not read` in place of the number |
+
+**D8. The seam (extends §4, §5, §6, §9.1).**
+- `MTBAxis.measurement_origin_um(self) -> float`: MTB's `GetMeasurementOrigin`
+  of the axis, in µm.
+- `DotNetAxis.measurement_origin_um`: the axis cast to `IMTBAxis` (`_cast`); the
+  parameter list of `GetMeasurementOrigin` read once by reflection, as the
+  session's probe read it (`GetType().GetInterfaces()`, the interface named
+  `IMTBAxis`, `GetMethods()`, `GetParameters()`): none, called with no argument;
+  one `String`, called with the axis's µm unit; anything else, no such method
+  or no `IMTBAxis` cast is an `MTBError` naming what was found. The call is
+  wrapped by `_net` (FM-113).
+- `session._GuardedAxis.measurement_origin_um`: refused once logged out, as its
+  other calls.
+- `FakeAxis.origin_um: float` (0.0) is what it returns; `FakeAxis.origin_fails:
+  bool` makes it raise an `MTBError`. The call is recorded in `calls`.
+- `FakeMTB(*, move_s=0.0, focus_um=1000.0, focus_origin_um=6251.949,
+  first_turn_origin_um: float | None = None)`. The focus's origin defaults to
+  the value read at the stand (#1036), not 0.0: every existing fake and
+  `demo-zeiss` flow keeps an absolute frame and keeps moving. Both are finite or
+  a `ValueError`; `first_turn_origin_um` is also not 0.0.
+- `FakeMTB.next_process() -> FakeMTB`: the stand as the next process finds it.
+  A new fake with the same `move_s`, focus position, origin and objective
+  position, and the same `first_turn_origin_um`, nothing else carried. When
+  `first_turn_origin_um` is set, the focus origin read 0.0, and the objective
+  changer moved to another position while it did, the new fake is in the
+  absolute frame: its origin is `first_turn_origin_um` and its focus position
+  is the old one plus that origin (fact 1). A second turn changes nothing.
+- `smc.testing.fixtures.open_zeiss_fake(fake, tmp_path, *, z_soft_limits_um=None,
+  dry_run=False)`: a context manager that opens the `zeiss-observer7` profile
+  over `fake` as `zeiss_fake_microscope` does (which now uses it), with
+  `[safety] z_soft_limits_um` replaced when given, so that a test opens two
+  processes in turn.
+
+**D9. Out of scope.** The soft limits' values (the clearance with a plate on is
+measured at a visit; `profiles/zeiss-observer7.toml` keeps them unset, its
+comment now pointing here), MTB's own `SWLimit` values, a `[fake_mtb]` profile
+key for the origin, the frame in `smc doctor`, in `Microscope.state()` or on the
+page, the XY frame (#1038), and any conversion of Z.
+
+### 15.3 Tests, and what is not verified
+
+- `Safety` with a stub source: the property in each state, no frame read when
+  no limit is declared or the jog is within its limit, the absolute target
+  refused in doubt and never forceable (text D6), the forced jog refused in
+  doubt, a source that raises read as in doubt with its cause.
+- `read_z_frame` on a stub core: no `Frame`, absolute, an unknown value, a read
+  that raises, an origin absent, failing or not finite.
+- The seam: `DotNetAxis.measurement_origin_um` on duck-typed .NET objects (each
+  signature, a foreign one, a raise); `_GuardedAxis` after logout.
+- `MTBFocus` over `FakeMTB`: each value of `Frame`, read live, a non-finite
+  origin, a failing read, the piezo with none. `FakeMTB.next_process()` after a
+  first turn, without one, after a second.
+- The layer on `UniMMCore` over `FakeMTB` (`open_zeiss_fake`): in doubt, an
+  absolute move refused with nothing sent, in dry run too; a jog moves past
+  limits written in the absolute frame and says so; a forced long jog refused;
+  `limits_um()` `None` then the profile's; a stabilize not judged against the
+  absolute limits; the turn allowed. **The reproduction of #968**: the process
+  that turns keeps refusing, and `next_process()` opens absolute, moves, and
+  reads the display as `Z - origin`.
+- On `demo-zeiss` with `FakeMTB` patched to `focus_origin_um=0.0` in
+  `smc.testing.fake_mtb`: `acquire_stack` and `smc z move` refused, `smc z get`'s
+  three texts.
+- **Not verified, for the next visit** (the owner at the stand, nothing on the
+  stage): after a power-on, `smc z get` says `frame in doubt` and its display
+  matches the touch screen, `smc z move` is refused with the advice, `smc z jog
+  20` moves; after one turn and a new process, `absolute`, and the display
+  matches the touch screen; the reflection of `GetMeasurementOrigin`'s
+  parameters on MTB 3.14.

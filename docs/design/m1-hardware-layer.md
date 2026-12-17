@@ -583,6 +583,12 @@ empty `how_to_force`. The facade passes `profile.safety.max_z_jog_um` to
 and the key is omitted it logs one WARNING at open naming the profile,
 the key and the assumed 100 µm.
 
+A focus drive may declare the frame its Z is read in (a `Frame` property): while
+it says the frame is in doubt, `Safety.z_soft_limits_um` reads `None`, an
+absolute Z move is refused and never forceable, and a jog stays allowed within
+`max_z_jog_um` (m4 §15, #968; the Zeiss's Z before the first turn after a
+power-on). A drive that declares none is absolute, as before.
+
 `Executor.do` acquires the lock, logs `description` (prefixed `[dry-run]`
 when dry), calls `action()` unless dry-run, and returns its result or
 `dry_result`. Reads always reach the hardware, so a dry-run session shows
