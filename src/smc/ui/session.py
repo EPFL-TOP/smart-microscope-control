@@ -140,10 +140,12 @@ from smc.recipes import (
     Turn,
     action_name,
     ask_after,
+    asked_for,
     choose_register_objective,
     merge_pairs,
     next_position,
     pending_ask,
+    recipe_named,
     timeline_summary,
 )
 from smc.recipes.plate_to_nis import fields_pairs, wells_left_out
@@ -253,6 +255,14 @@ __all__ = [
 ]
 
 log = logging.getLogger("smc.ui.session")
+
+#: The strip's name for *Focus {first} again* (m5 §30.13.8 D90), before a document's words.
+FOCUS_AGAIN_TITLE: Final = "Focus again"
+#: Why *Focus {first} again* started nothing: the recipe is not at another well's question of
+#: an ``AskFor`` with a restart (D90), as a second tab or a stale press finds it.
+FOCUS_AGAIN_REFUSED: Final = (
+    "Focus again: the recipe is not asking for another well's plane now"
+)
 
 #: The parameters the page fills itself (``PlatePage.page_params``), so a form
 #: does not offer them. ``objective`` of ``plate-registration`` is left unset on
@@ -1180,6 +1190,34 @@ def _step_open(key: str, timeline: RecipeTimeline | None) -> bool:
         return False
     own = [e for e in timeline.events if e.step == key and e.action is None]
     return bool(own) and own[-1].kind == "started"
+
+
+def _restart_of(
+    recipe: Recipe, timeline: RecipeTimeline | None, facts: RecipeFacts
+) -> tuple[str, ...] | None:
+    """The ``restart_pairs`` of the question that waits, when *Focus {first} again* applies to it; else ``None`` (m5 §30.13.8 D90).
+
+    It applies when the recipe waits at a question of a ``Run``'s ``AskFor`` that has a
+    ``restart``, and that question is not the restart subject's own: at the first well's
+    question there is nothing earlier to go back to (D89 hides the button there).
+    """
+    asked = pending_ask(recipe, timeline)
+    position = next_position(recipe, timeline)
+    if asked is None or position is None:
+        return None
+    step = recipe.steps[position.step]
+    if position.action >= len(step.actions):
+        return None
+    action = step.actions[position.action]
+    if not isinstance(action, Run) or action.asks is None:
+        return None
+    asks = action.asks
+    if asks.restart is None or not asked.key.startswith(f"{asks.key} "):
+        return None
+    subject = asks.restart(facts)
+    if subject is None or asked.key == f"{asks.key} {subject}":
+        return None
+    return asks.restart_pairs
 
 
 def _last_end(timeline: RecipeTimeline, step: str, action: str) -> RecipeEvent | None:
@@ -5172,6 +5210,7 @@ class StandSession:
         *,
         preset: LoadedPreset | None = None,
         page: PageHooks = NO_PAGE,
+        again: bool = False,
     ) -> None:
         """*Run the recipe*: from where its timeline stands to its next ask or its end, as one activity (m5 §28.3).
 
@@ -5183,7 +5222,8 @@ class StandSession:
         activity is named after the action going (``_begin_tool``), so that the strip, STOP and
         a second run name it; its outcome is the recipe's line, never an exception (FM-98).
         ``preset`` is the page's, read at the click; ``page`` lends the recipe its plate, its
-        wells and its refusals (m5 §29.3).
+        wells and its refusals (m5 §29.3). ``again`` is ``focus_first_again``'s press (m5
+        §30.13.8 D90): the question that waits is set aside, not answered.
 
         Raises:
             RuntimeError: An activity is going (``<name> is running``), or the page is closed.
@@ -5193,9 +5233,49 @@ class StandSession:
         loaded = preset
         self._start_activity(
             RUN_THE_RECIPE,
-            lambda event: self._run_recipe(recipe, clicked, loaded, event),
+            lambda event: self._run_recipe(recipe, clicked, loaded, event, again=again),
             page,
         )
+
+    def focus_first_again(
+        self, *, page: PageHooks = NO_PAGE, preset: LoadedPreset | None = None
+    ) -> None:
+        """*Focus {first} again* at another well's ``well-plane`` question: the recipe from the question, its questions started again (m5 §30.13.8 D90, #1046).
+
+        Refused as ``choose_again`` is, in words on the strip (``say``), nothing started: a run
+        document that cannot be read; a stand held by STOP (``SCAN_HALTED``); the recipe not
+        waiting at a question of an ``AskFor`` that has a ``restart``, or waiting at its restart
+        subject's own question (``FOCUS_AGAIN_REFUSED``). The state is read here, on the server
+        (FM-169), and the worker reads it again (a second tab may have answered since).
+        Otherwise the recipe's worker starts with ``again=True``: the question that waits is not
+        answered, and the position's ``Run`` runs once with the ``AskFor``'s ``restart_pairs``.
+        ``preset`` is the page's, as ``run_recipe``'s: the run is a resume of the one that
+        asked, whose parameters the runner compares (#1046's Plan deviation).
+
+        Raises:
+            RuntimeError: An activity goes (``<name> is running``), or the page is closed.
+        """
+        self.refuse_if_busy()
+        doc, unreadable = self.document()
+        if unreadable is not None:
+            self.say(f"{FOCUS_AGAIN_TITLE}: run document: {_flat(unreadable)}")
+            return
+        if self.halted():
+            self.say(SCAN_HALTED)
+            return
+        timeline = doc.recipe
+        recipe = None if timeline is None else recipe_named(timeline.recipe)
+        if timeline is None or recipe is None or timeline.version != recipe.version:
+            self.say(FOCUS_AGAIN_REFUSED)
+            return
+        facts = self._recipe_facts(page)
+        if isinstance(facts, str):
+            self.say(f"{FOCUS_AGAIN_TITLE}: run document: {_flat(facts)}")
+            return
+        if _restart_of(recipe, timeline, facts) is None:
+            self.say(FOCUS_AGAIN_REFUSED)
+            return
+        self.run_recipe(recipe, preset=preset, page=page, again=True)
 
     def choose_again(self, wall_margin_um: float, *, page: PageHooks = NO_PAGE) -> None:
         """*Choose again* at the recipe's question of the fields: ``route`` again, alone, with the band the operator typed (m5 §34 D4, #947).
@@ -5254,6 +5334,8 @@ class StandSession:
         clicked: datetime,
         loaded: LoadedPreset | None,
         event: threading.Event,
+        *,
+        again: bool = False,
     ) -> str:
         """The recipe's worker: its steps from where the timeline stands; the outcome as text.
 
@@ -5265,7 +5347,7 @@ class StandSession:
         """
         at = _RecipeAt()
         try:
-            return self._recipe_steps(recipe, clicked, loaded, event, at)
+            return self._recipe_steps(recipe, clicked, loaded, event, at, again=again)
         except Exception as exc:
             text = f"{type(exc).__name__}: {_one_line(exc)}"
             log.warning("%s: %s", RUN_THE_RECIPE, text)
@@ -5280,8 +5362,15 @@ class StandSession:
         loaded: LoadedPreset | None,
         event: threading.Event,
         at: _RecipeAt,
+        *,
+        again: bool = False,
     ) -> str:
-        """``_run_recipe`` without its guard: m5 §28.3's worker, step by step."""
+        """``_run_recipe`` without its guard: m5 §28.3's worker, step by step.
+
+        ``again`` (m5 §30.13.8 D90): the question that waits is set aside, never answered (no
+        ``refuse_when``, no stamp), and the position's ``Run`` runs once with its ``AskFor``'s
+        ``restart_pairs``; checked again here on the worker's facts (FM-169).
+        """
         doc, unreadable = self.document()
         if unreadable is not None:
             # `_document()` answers an unreadable file with an empty one, whose timeline would
@@ -5298,6 +5387,10 @@ class StandSession:
                 f"this run document holds the timeline of {timeline.recipe} "
                 f"v{timeline.version}",
             )
+        if again and pending_ask(recipe, timeline) is None:
+            # A press that found no question (a second tab answered it, or the recipe
+            # ended): nothing to go back from, nothing written.
+            return self._recipe_end(recipe, at, FOCUS_AGAIN_REFUSED)
         start = next_position(recipe, timeline)
         if start is None:
             return self._recipe_end(
@@ -5314,6 +5407,10 @@ class StandSession:
             # answer to an ask included.
             return self._recipe_end(recipe, at, dropped)
         asked = pending_ask(recipe, timeline)
+        # The pairs the position's ``Run`` gets for one run only, and whether that run is the
+        # press's (m5 §30.13.8 D90).
+        extra: tuple[str, ...] = ()
+        redo = False
         if asked is not None:
             if self.halted():
                 # A STOP is the operator's last word until *Resume* (m5 §17.12 D17, D20): a
@@ -5324,7 +5421,20 @@ class StandSession:
                 # recipe is not refused here: its first action fails on the halt with the
                 # words that say to press Resume (D20, #814), and the step runs again.
                 return self._recipe_end(recipe, at, SCAN_HALTED)
-            if asked.refuse_when is not None:
+            if again:
+                # D90: the press is checked again on facts read now; the question that waits
+                # is set aside, so neither its refusal (going back needs no lock) nor its
+                # stamp runs: a stamp would record an answer the operator did not give.
+                facts_now = self._recipe_facts()
+                if isinstance(facts_now, str):
+                    return self._recipe_end(
+                        recipe, at, f"run document: {_flat(facts_now)}"
+                    )
+                found = _restart_of(recipe, timeline, facts_now)
+                if found is None:
+                    return self._recipe_end(recipe, at, FOCUS_AGAIN_REFUSED)
+                extra, redo = found, True
+            elif asked.refuse_when is not None:
                 # m5 §28.13 D85: a question whose next step relies on what the operator did
                 # refuses an answer given without it, on facts read at the click, on the
                 # server (FM-169). Nothing is stamped, so the question stays asked and the
@@ -5337,20 +5447,22 @@ class StandSession:
                 refused = asked.refuse_when(facts_now)
                 if refused is not None:
                     return self._recipe_end(recipe, at, refused)
-            # The answer carries what the operator had chosen at the click: a restart reads
-            # the plate and the wells back from it (m5 §30.10 D33). A page with no plate (a
-            # notebook) has none to carry, nor has a page that was not asked for one.
-            view = self._activity_page.recipe_view(doc)
-            plate = None if view is None else view.plate
-            timeline = self._recipe_event(
-                recipe,
-                "answered",
-                recipe.steps[start.step].key,
-                action_name(asked),
-                utc=clicked,
-                plate=plate,
-                wells=() if view is None or plate is None else tuple(view.wells),
-            )
+            if not redo:
+                # The answer carries what the operator had chosen at the click: a restart
+                # reads the plate and the wells back from it (m5 §30.10 D33). A page with no
+                # plate (a notebook) has none to carry, nor has a page that was not asked
+                # for one.
+                view = self._activity_page.recipe_view(doc)
+                plate = None if view is None else view.plate
+                timeline = self._recipe_event(
+                    recipe,
+                    "answered",
+                    recipe.steps[start.step].key,
+                    action_name(asked),
+                    utc=clicked,
+                    plate=plate,
+                    wells=() if view is None or plate is None else tuple(view.wells),
+                )
         dry_end = self._dry_run_end(recipe)
         while True:
             position = next_position(recipe, timeline)
@@ -5407,8 +5519,13 @@ class StandSession:
             timeline = self._recipe_event(recipe, "started", step.key, name)
             at.action = name
             self._publish_recipe(recipe, at, f"{name}…")
+            # The press's pairs go to the first action run, the position's ``Run``, and to
+            # that run only (D90): the next resume runs with the recipe's pairs alone.
+            pressed = redo and isinstance(action, Run)
+            run_extra = extra if pressed else ()
+            redo, extra = False, ()
             how, outcome = self._recipe_action(
-                step, action, facts, timeline, loaded, event
+                step, action, facts, timeline, loaded, event, extra=run_extra
             )
             timeline = self._recipe_event(
                 recipe, "ended", step.key, name, how=how, text=outcome
@@ -5417,13 +5534,26 @@ class StandSession:
             if how == "failed" and isinstance(action, Run) and action.asks is not None:
                 # m5 §28.9 D17: a run that ended waiting for the operator in one well, on facts
                 # read after it, asks for that well, unless this step was answered for it.
-                again = self._recipe_facts()
-                if not isinstance(again, str):
-                    well = action.asks.subject(again)
-                    ask = ask_after(step, action, well, timeline)
+                after = self._recipe_facts()
+                if not isinstance(after, str):
+                    well = action.asks.subject(after)
+                    restart = (
+                        None
+                        if action.asks.restart is None
+                        else action.asks.restart(after)
+                    )
+                    if pressed and well is not None and well == restart:
+                        # D90: the press's run waits in the restart subject: its question is
+                        # written at once, never through ``ask_after``, so that an earlier
+                        # focus again's answer does not make it stand.
+                        return self._recipe_ask_after(
+                            recipe, at, after, asked_for(action.asks, well), well, event
+                        )
+                    # D94: the answers stand since the restart subject's latest question.
+                    ask = ask_after(step, action, well, timeline, restart=restart)
                     if ask is not None and well is not None:
                         return self._recipe_ask_after(
-                            recipe, at, again, ask, well, event
+                            recipe, at, after, ask, well, event
                         )
             if how != "done":
                 # A failed or refused action ends its step and the recipe, with its own words
@@ -5488,7 +5618,9 @@ class StandSession:
         self._recipe_event(recipe, "started", at.key, drive)
         at.action = drive
         self._publish_recipe(recipe, at, f"{drive}…")
-        how, outcome = self._recipe_goto(facts, event, well=well)
+        # m5 §30.13.8 D93: the plugin left its lock in that well for the question (the Ti2-E's
+        # F8); a stage already there is not moved, and the lock is not switched off.
+        how, outcome = self._recipe_goto(facts, event, well=well, unless_inside=True)
         self._recipe_event(recipe, "ended", at.key, drive, how=how, text=outcome)
         at.action = None
         if how != "done":
@@ -5507,8 +5639,13 @@ class StandSession:
         timeline: RecipeTimeline,
         loaded: LoadedPreset | None,
         event: threading.Event,
+        *,
+        extra: tuple[str, ...] = (),
     ) -> tuple[RecipeEnd, str]:
-        """One action on the worker: how it ended and its outcome, the plugin's own words (m5 §28.3)."""
+        """One action on the worker: how it ended and its outcome, the plugin's own words (m5 §28.3).
+
+        ``extra`` goes to a ``Run``'s own pairs, last (m5 §30.13.8 D90).
+        """
         if isinstance(action, Connect):
             return self._recipe_connect(event)
         if isinstance(action, GoTo):
@@ -5517,7 +5654,9 @@ class StandSession:
             return self._recipe_turn(step, action, facts, timeline, event)
         if isinstance(action, Engage):
             return self._recipe_engage(facts, event)
-        return self._recipe_run(step, action, facts, timeline, loaded, event)
+        return self._recipe_run(
+            step, action, facts, timeline, loaded, event, extra=extra
+        )
 
     def _recipe_engage(
         self, facts: RecipeFacts, event: threading.Event
@@ -5592,22 +5731,34 @@ class StandSession:
         return ("done" if self._microscope is not None else "failed"), outcome
 
     def _recipe_goto(
-        self, facts: RecipeFacts, event: threading.Event, *, well: str | None = None
+        self,
+        facts: RecipeFacts,
+        event: threading.Event,
+        *,
+        well: str | None = None,
+        unless_inside: bool = False,
     ) -> tuple[RecipeEnd, str]:
         """``GoTo``: the centre of the first well clicked, with the parameters a click on the map sends (``_goto_params``).
 
         ``well`` drives to that well instead: the one a ``Run`` ended waiting for (m5 §28.9 D17).
+        ``unless_inside`` adds ``unless_inside=true`` to the click's pairs (m3 §5.6 D2): the drive
+        before a question, which moves nothing when the stage already stands in the well.
         """
         title = tool_title("goto-well")
         target = well if well is not None else (facts.wells[0] if facts.wells else None)
         if target is None:
             return "refused", f"{title}: {SELECT_WELLS}"
         try:
-            _name, params, _going, _estimated = self._activity_page.goto_params(
+            _name, params, _going, estimated = self._activity_page.goto_params(
                 target, "centre"
             )
         except (ValueError, RuntimeError) as exc:
             return "refused", f"{title}: {_one_line(exc)}"
+        if unless_inside and not estimated:
+            # Only through a registered plate: ``goto-well`` refuses ``unless_inside`` on the
+            # holder's estimate, whose well can be off by more than a wall, and a drive that
+            # refuses would end the step for a question the estimate can still show.
+            params = [*params, "unless_inside=true"]
         self._begin_tool("goto-well", event)
         prepared = self._prepare("goto-well", params)
         if isinstance(prepared, str):
@@ -5684,8 +5835,14 @@ class StandSession:
         timeline: RecipeTimeline,
         loaded: LoadedPreset | None,
         event: threading.Event,
+        *,
+        extra: tuple[str, ...] = (),
     ) -> tuple[RecipeEnd, str]:
         """``Run``: the plugin with the three layers of pairs, as its own button runs it (m5 §28.3).
+
+        ``extra`` is appended to the recipe's own pairs before the layers are merged: the
+        ``AskFor``'s ``restart_pairs`` on the one run the tool's *Focus {first} again* starts
+        (m5 §30.13.8 D90).
 
         ``merge_pairs(<the profile's [suggest.<plugin>]>, <the preset's>, <the recipe's>)``,
         then ``_prepare`` (a ``str`` is ``refused``) and ``_run_plugin``. A plugin this step
@@ -5721,6 +5878,7 @@ class StandSession:
         own = action.pairs(facts)
         if isinstance(own, str):
             return "refused", f"{tool_title(plugin)}: {own}"
+        own = (*own, *extra)
         pairs = (
             list(own)
             if action.own_pairs_only

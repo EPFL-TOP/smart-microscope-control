@@ -2039,6 +2039,15 @@ class PlatePage:
         """
         self._session.choose_again(wall_margin_um, page=self._hooks)
 
+    def focus_first_again(self) -> None:
+        """*Focus {first} again* at another well's plane question: the recipe from the question, its questions started again (``StandSession.focus_first_again``, m5 §30.13.8 D90).
+
+        Raises:
+            RuntimeError: As ``StandSession.focus_first_again``: an activity goes, or the page
+                is closed. Every other refusal is the strip's outcome.
+        """
+        self._session.focus_first_again(page=self._hooks, preset=self.preset)
+
     # --- the marks (timelapse §3.3, #990) --------------------------------------------------
 
     def marks(self) -> tuple[Mark, ...]:
