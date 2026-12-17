@@ -26,9 +26,11 @@ from smc.plugins.slots.base import SlotValue
 from smc.plugins.slots.cell_focus import FocusSweep
 
 __all__ = [
+    "EDGE_WORDS",
     "WHY_WORDS",
     "Z_MOVED_UNLOCKED",
     "AskedWhy",
+    "EdgeSide",
     "PlaneSource",
     "SweepSoFar",
     "WellPlane",
@@ -45,6 +47,9 @@ PlaneSource = Literal["reference", "sweep", "operator"]
 #: the sweep's outcome (``flat``, ``at-edge``, ``two-peaks``), a lock that did not come
 #: (``no-lock``), or one that did not reach the plane the sweep found (``off-target``).
 AskedWhy = Literal["confirm", "flat", "at-edge", "two-peaks", "no-lock", "off-target"]
+#: The side of a sweep an ``at-edge`` peak lies beyond (m5 §30.13.8 D96): ``up`` past its
+#: highest Z, ``down`` past its lowest.
+EdgeSide = Literal["up", "down"]
 
 #: Why a well is focused by hand, in the question's words (D63): ``{range}`` the half-range
 #: in µm, ``{first}`` the first well. They live with the slot, not the tool, because the
@@ -55,6 +60,13 @@ WHY_WORDS: Final[dict[str, str]] = {
     "two-peaks": "two planes of cells",
     "no-lock": "the autofocus did not lock there",
     "off-target": "the lock did not reach the plane it found",
+}
+#: An ``at-edge`` with its side, in the operator's words (D96): up is higher Z, where the
+#: stands that run ``well-planes`` (a lock that follows the plate's bottom: the Ti2-E) put a
+#: plane of cells above the sweep. The issue's case: the cells 56 µm above a wrong first focus.
+EDGE_WORDS: Final[dict[str, str]] = {
+    "up": "the cells are likely higher up",
+    "down": "the cells are likely lower down",
 }
 #: The refusal of an answer given with Z moved and the autofocus off (D64, FM-118): a lock now
 #: would drive Z to the offset's plane, not to where the operator focused.
@@ -73,10 +85,18 @@ def signed_um(dz_um: float) -> str:
     return f"{round(dz_um, 1) + 0.0:+.1f}"
 
 
-def why_words(asked: AskedWhy, *, range_um: float, first: str) -> str:
-    """The words of a focus by hand, for ``asked``; ``confirm`` has none and is refused."""
+def why_words(
+    asked: AskedWhy, *, range_um: float, first: str, edge: EdgeSide | None = None
+) -> str:
+    """The words of a focus by hand, for ``asked``; ``confirm`` has none and is refused.
+
+    An ``at-edge`` with a side says where to turn the knob (D96); without one (a checkpoint
+    written before the side was read) it keeps the old words.
+    """
     if asked == "confirm":
         raise ValueError("a confirmation is not a focus by hand: it has no why")
+    if asked == "at-edge" and edge is not None:
+        return EDGE_WORDS[edge]
     return WHY_WORDS[asked].format(range=f"{range_um:g}", first=first)
 
 
@@ -100,11 +120,28 @@ class WellPlane(SlotValue):
 
 
 class WellPlanesResult(PluginResult):
-    """Every well's plane, in the order of the wells given; the first is the reference."""
+    """Every well's plane, in the order of the wells given; the first is the reference.
+
+    ``replaced`` holds the planes taken from an earlier first focus that the operator
+    focused again (m5 §30.13.8 D92), the old reference first, in the order they were
+    replaced: none of them is used, and they stay in the record.
+    """
 
     objective: str | None
     reference: str
     planes: tuple[WellPlane, ...]
+    replaced: tuple[WellPlane, ...] = ()
+
+    @model_serializer(mode="wrap")
+    def _leave_out_nothing_replaced(
+        self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
+    ) -> dict[str, Any]:
+        # A result with nothing replaced is written exactly as before #1046, so an older smc
+        # still reads it: its model refuses a key it does not know (FM-107).
+        data: dict[str, Any] = handler(self)
+        if not self.replaced:
+            data.pop("replaced", None)
+        return data
 
 
 class SweepSoFar(SlotValue):
@@ -150,6 +187,12 @@ class WellPlanesCheckpoint(BaseModel):
     autofocus off is refused on resume (FM-118). ``failed_sweep`` is the curve of a sweep
     that something ended (D83); the next save replaces the checkpoint whole (FM-70), so a
     resume that measures the well again keeps none.
+
+    ``refocus`` marks the question in the first well after the operator asked to focus it
+    again (m5 §30.13.8 D91): ``asked_well`` is the first well, ``asked`` is ``None``, and the
+    answer takes a new reference (D92). ``replaced`` holds the planes taken from an earlier
+    first focus, carried on by every save (FM-70); ``edge`` the side of an ``at-edge``
+    question (D96).
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
@@ -163,14 +206,24 @@ class WellPlanesCheckpoint(BaseModel):
     left_z_um: float
     range_um: float
     failed_sweep: SweepSoFar | None = None
+    refocus: bool = False
+    replaced: tuple[WellPlane, ...] = ()
+    edge: EdgeSide | None = None
 
     @model_serializer(mode="wrap")
     def _leave_out_no_failed_sweep(
         self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
     ) -> dict[str, Any]:
-        # A checkpoint with no failed sweep is written exactly as before #1044, so an
-        # older smc still reads it: its model refuses a key it does not know (FM-107).
+        # A checkpoint with no failed sweep, no focus again, nothing replaced and no side is
+        # written exactly as before #1044 and #1046, so an older smc still reads it: its
+        # model refuses a key it does not know (FM-107).
         data: dict[str, Any] = handler(self)
         if self.failed_sweep is None:
             data.pop("failed_sweep", None)
+        if not self.refocus:
+            data.pop("refocus", None)
+        if not self.replaced:
+            data.pop("replaced", None)
+        if self.edge is None:
+            data.pop("edge", None)
         return data

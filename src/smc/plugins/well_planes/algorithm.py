@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from typing import Final
 
 from smc.plugins.cell_focus.algorithm import MIN_PLANES, Peak
-from smc.plugins.slots.well_planes import AskedWhy, PlaneSource
+from smc.plugins.slots.well_planes import AskedWhy, EdgeSide, PlaneSource
 
 __all__ = [
     "LEFT_OUT_NEAR_PEAK",
@@ -23,6 +23,7 @@ __all__ = [
     "SAME_OFFSET_NATIVE",
     "asked_for_peak",
     "correction_steps",
+    "edge_side",
     "left_out_near_peak",
     "next_correction",
     "source_of",
@@ -81,6 +82,34 @@ def left_out_near_peak(
         )
     low, high = landed_z_um[low_index], landed_z_um[high_index]
     return tuple(t for t in left_out_um if low < t < high)
+
+
+def edge_side(scores: Sequence[float]) -> EdgeSide | None:
+    """The side of the sweep an ``at-edge`` peak lies beyond, read as ``find_peak`` reads it (m5 §30.13.8 D96).
+
+    ``scores`` are those of the planes that landed, in increasing Z. ``find_peak`` smooths them
+    over three neighbouring planes and says ``at-edge`` when the run of the smoothed maximum
+    reaches the first or the last smoothed plane; ``Peak`` keeps neither index, so the side is
+    read again here the same way: ``up`` (past the highest Z) when the run reaches the last
+    smoothed plane and not the first, ``down`` when it reaches the first and not the last.
+    ``None`` when it reaches neither or both (a curve ``find_peak`` calls ``flat``), or with
+    fewer than three scores (no smoothed plane).
+    """
+    s = [float(v) for v in scores]
+    if len(s) < 3 or not all(math.isfinite(v) for v in s):
+        return None
+    m = [(s[k] + s[k + 1] + s[k + 2]) / 3.0 for k in range(len(s) - 2)]
+    top = max(m)
+    first = m.index(top)
+    last = first
+    while last + 1 < len(m) and m[last + 1] == top:
+        last += 1
+    at_first, at_last = first == 0, last == len(m) - 1
+    if at_last and not at_first:
+        return "up"
+    if at_first and not at_last:
+        return "down"
+    return None
 
 
 def asked_for_peak(peak: Peak) -> AskedWhy:

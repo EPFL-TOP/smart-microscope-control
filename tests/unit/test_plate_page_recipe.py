@@ -48,6 +48,7 @@ from smc.plugins.slots import (
     CameraCalibration,
     FocusAnchor,
     FocusMapUse,
+    PlateResult,
     holder_estimate,
     well_geometry,
 )
@@ -187,6 +188,31 @@ class Scan(_Stub):
 class Cells(_Stub):
     name = provides = "cells"
     reads = ("scan",)
+
+
+#: Each run of the toy ``planes`` takes the next item: a well it then ends waiting in, with
+#: a checkpoint, or ``None`` to end done (m5 §30.13.8, #1046).
+PLANES_WAITS: list[str | None] = []
+#: Each run's ``x`` and whether it resumed a checkpoint.
+PLANES_RAN: list[tuple[int, bool]] = []
+#: The well the toy ``planes`` waits in, read by its ``AskFor``'s subject.
+PLANES_AT: dict[str, str | None] = {"well": None}
+
+
+class Planes(_Stub):
+    """``well-planes`` as the recipe sees it: each run ends waiting in a well, or done, and ``x`` is passed to one resume only."""
+
+    name = provides = "planes"
+    resume_may_change = ("x",)
+
+    def run(self, microscope: Any, params: AnyParams, ctx: RunContext) -> NoResult:
+        PLANES_RAN.append((params.x, ctx.checkpoint(ScanCheckpoint) is not None))
+        well = PLANES_WAITS.pop(0) if PLANES_WAITS else None
+        PLANES_AT["well"] = well
+        if well is not None:
+            ctx.save_checkpoint(ScanCheckpoint(fields=1))
+            raise PluginRunError(self.name, f"waiting for the operator in {well}")
+        return NoResult()
 
 
 class CalibrationParams(PluginParams):
@@ -330,7 +356,7 @@ def _entry_points() -> list[EntryPoint]:
     return [
         *(
             EntryPoint(name=cls.name, value=f"{__name__}:{cls.__name__}", group=GROUP)
-            for cls in (Alpha, Beta, Scan, Cells)
+            for cls in (Alpha, Beta, Scan, Cells, Planes)
         ),
         EntryPoint(
             name="camera-calibration", value=f"{__name__}:Calibration", group=GROUP
@@ -363,6 +389,9 @@ def _fresh_state() -> Iterator[None]:
     REFUSE_ALPHA["on"] = False
     CHECK["passes"] = False
     HELD["on"] = False
+    PLANES_WAITS.clear()
+    PLANES_RAN.clear()
+    PLANES_AT["well"] = None
     try:
         yield
     finally:
@@ -514,9 +543,9 @@ def test_an_ask_ends_the_activity_and_its_answer_carries_the_clicks_stamp(
     go = threading.Event()
     original = session_module.StandSession._recipe_steps
 
-    def held(self: PlatePage, *args: Any) -> str:
+    def held(self: PlatePage, *args: Any, **kwargs: Any) -> str:
         go.wait(WAIT_S)
-        return original(self, *args)
+        return original(self, *args, **kwargs)
 
     monkeypatch.setattr(session_module.StandSession, "_recipe_steps", held)
     monkeypatch.setattr(session_module, "datetime", _Ticking)
@@ -2327,9 +2356,9 @@ def test_the_answer_resumes_the_run_and_is_stamped_at_the_click(
     go = threading.Event()
     original = session_module.StandSession._recipe_steps
 
-    def held(self: PlatePage, *args: Any) -> str:
+    def held(self: PlatePage, *args: Any, **kwargs: Any) -> str:
         go.wait(WAIT_S)
-        return original(self, *args)
+        return original(self, *args, **kwargs)
 
     monkeypatch.setattr(session_module.StandSession, "_recipe_steps", held)
     monkeypatch.setattr(session_module, "datetime", _Ticking)
@@ -2438,6 +2467,260 @@ def test_a_drive_that_does_not_reach_the_well_stops_the_step(
     WAITING["well"] = "D5"
     assert _click(waiting_page, ASKING_RECIPE) == (f"Run the recipe: {ask_well('D5')}")
     assert _Stub.resumed == [False, True]
+
+
+# --- the question with the lock kept, and Focus {first} again (m5 §30.13.8, #1046) --------
+
+
+def _planes_well(facts: RecipeFacts) -> str | None:
+    record = facts.document.stages.get("planes")
+    if record is None or record.status is not StageStatus.failed:
+        return None
+    return PLANES_AT["well"]
+
+
+#: The map step's wells' planes as the recipe runs them: the first well clicked is the
+#: restart subject, and the press adds ``x=7`` to one run.
+PLANES_RECIPE = Recipe(
+    name="test-planes",
+    version=1,
+    title="A test of the wells' planes",
+    steps=(
+        RECIPE.steps[0],
+        Step(
+            "map",
+            lambda f: "The map",
+            (
+                Run(
+                    "planes",
+                    asks=AskFor(
+                        "plane",
+                        _planes_well,
+                        lambda f, well: f"Plane in {well}.",
+                        restart=lambda f: f.wells[0] if f.wells else None,
+                        restart_pairs=("x=7",),
+                    ),
+                ),
+            ),
+            lambda f: f.unusable("planes"),
+        ),
+    ),
+)
+
+
+@pytest.fixture
+def planes_page(
+    make_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
+) -> PlatePage:
+    """A connected page with a plate and B2, B3 clicked; the session finds the toy recipes by name."""
+    toys = {r.name: r for r in (PLANES_RECIPE, RECIPE)}
+    monkeypatch.setattr(session_module, "recipe_named", toys.get)
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2,B3")
+    return page
+
+
+def _register(run_doc: Path, page: PlatePage) -> None:
+    """A registered plate where the holder puts it, as the map step finds it (``goto-well``'s plate)."""
+    plan = holder_estimate("96-well", (0.0, 0.0), page.orientation, mirrored=False)
+    then = datetime.now(timezone.utc) - timedelta(minutes=5)
+    plate = PlateResult(
+        plate="96-well",
+        a1_center_xy_um=well_geometry(plan, "A1").center_um,
+        rotation_deg=0.0,
+        method="seed",
+        residual_um=None,
+        scale_error=None,
+        n_refs=1,
+        objective=TEN,
+    )
+    write_stage(
+        run_doc,
+        StageRecord(
+            plugin="plate-registration",
+            provides="plate",
+            attempt="bench",
+            status=StageStatus.done,
+            started_utc=then,
+            finished_utc=then,
+            profile="demo",
+            dry_run=False,
+            smc_version="0",
+            params={},
+            result=plate.model_dump(mode="json"),
+        ),
+    )
+
+
+def _focus_again(page: PlatePage) -> str:
+    """*Focus {first} again* and its end; the strip's outcome."""
+    page.focus_first_again()
+    assert page.join(WAIT_S), "the press did not end"
+    status = page.status()
+    assert status.running is None
+    assert status.outcome is not None
+    return status.outcome
+
+
+def _asked(run_doc: Path) -> list[str | None]:
+    return [e.action for e in _events(run_doc) if e.kind == "asked"]
+
+
+@pytest.mark.parametrize("registered", [True, False])
+def test_the_drive_before_a_question_passes_unless_inside(
+    planes_page: PlatePage, run_doc: Path, registered: bool
+) -> None:
+    # D93: the plugin left its lock in the well for the question (the Ti2-E's F8).
+    if registered:
+        _register(run_doc, planes_page)
+    PLANES_WAITS[:] = ["B3"]
+
+    assert _click(planes_page, PLANES_RECIPE) == "Run the recipe: Plane in B3."
+
+    drive = RunDocument.load(run_doc).stages["goto-well"]
+    assert drive.status is StageStatus.done, drive.error
+    # Only through a registered plate: goto-well refuses it on the holder's estimate.
+    assert drive.params["unless_inside"] is registered
+    _at_centre(planes_page, "B3")
+
+
+def test_the_recipes_own_goto_sends_no_unless_inside(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # Every other goto-well is unchanged (m3 §5.6 D2): the step's GoTo moves as a click does.
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2")
+    _register(run_doc, page)
+
+    assert _click(page, GOTO_RECIPE).startswith("Run the recipe: done in ")
+
+    assert (
+        RunDocument.load(run_doc).stages["goto-well"].params["unless_inside"] is False
+    )
+
+
+def test_focus_again_passes_refocus_first_to_that_run_only(
+    planes_page: PlatePage, run_doc: Path
+) -> None:
+    _register(run_doc, planes_page)
+    PLANES_WAITS[:] = ["B3", "B2", "B3", None]
+    assert _click(planes_page, PLANES_RECIPE) == "Run the recipe: Plane in B3."
+
+    assert _focus_again(planes_page) == "Run the recipe: Plane in B2."
+    assert _click(planes_page, PLANES_RECIPE) == "Run the recipe: Plane in B3."
+    outcome = _click(planes_page, PLANES_RECIPE)
+
+    assert outcome.startswith("Run the recipe: done in "), outcome
+    # The press's run gets x=7 and resumes the checkpoint; the next resumes run without it.
+    assert PLANES_RAN == [(0, False), (7, True), (0, True), (0, True)]
+    record = RunDocument.load(run_doc).stages["planes"]
+    assert record.params["x"] == 0
+
+
+def test_focus_again_stamps_no_answer_and_asks_the_first_well_at_once(
+    planes_page: PlatePage, run_doc: Path
+) -> None:
+    _register(run_doc, planes_page)
+    PLANES_WAITS[:] = ["B3", "B2", "B3", "B2"]
+    _click(planes_page, PLANES_RECIPE)
+
+    assert _focus_again(planes_page) == "Run the recipe: Plane in B2."
+
+    events = _events(run_doc)
+    # The question set aside is not answered: no stamp, no operator action counted.
+    assert not [e for e in events if e.kind == "answered"]
+    assert _asked(run_doc) == ["ask plane B3", "ask plane B2"]
+    # B2 answered, B3 asked again (the answers stand since B2's question, D94).
+    assert _click(planes_page, PLANES_RECIPE) == "Run the recipe: Plane in B3."
+    # A second press asks B2 at once, though B2 was answered after the first: never
+    # through ask_after, whose answers would make it stand (D90).
+    assert _focus_again(planes_page) == "Run the recipe: Plane in B2."
+    assert _asked(run_doc) == [
+        "ask plane B3",
+        "ask plane B2",
+        "ask plane B3",
+        "ask plane B2",
+    ]
+    assert [e.action for e in _events(run_doc) if e.kind == "answered"] == [
+        "ask plane B2"
+    ]
+
+
+def test_focus_again_is_refused_when_no_other_wells_plane_is_asked(
+    planes_page: PlatePage, run_doc: Path
+) -> None:
+    refused = session_module.FOCUS_AGAIN_REFUSED
+    assert refused == (
+        "Focus again: the recipe is not asking for another well's plane now"
+    )
+    # No question at all: a fresh plate.
+    assert _focus_again(planes_page) == refused
+    assert not run_doc.exists()
+    # The same reaching the worker, a press the session's check did not see (FM-169): the
+    # worker refuses it before it writes or runs anything, never as a *Run the recipe*.
+    planes_page.session.run_recipe(PLANES_RECIPE, again=True)
+    assert planes_page.join(WAIT_S)
+    assert planes_page.status().outcome == f"Run the recipe: {refused}"
+    assert not run_doc.exists()
+    assert PLANES_RAN == []
+    _register(run_doc, planes_page)
+    PLANES_WAITS[:] = ["B3", "B2"]
+    _click(planes_page, PLANES_RECIPE)
+    _focus_again(planes_page)
+    before = run_doc.read_bytes()
+    ran = list(PLANES_RAN)
+
+    # The first well's own question: nothing earlier to go back to (D89).
+    assert _focus_again(planes_page) == refused
+    assert run_doc.read_bytes() == before
+    assert ran == PLANES_RAN
+    # The worker checks again on its own facts (a stale press, FM-169).
+    planes_page.session.run_recipe(PLANES_RECIPE, again=True)
+    assert planes_page.join(WAIT_S)
+    assert planes_page.status().outcome == f"Run the recipe: {refused}"
+    assert run_doc.read_bytes() == before
+    assert ran == PLANES_RAN
+
+
+def test_focus_again_is_refused_at_another_ask(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(session_module, "recipe_named", {RECIPE.name: RECIPE}.get)
+    page = make_page()
+    _to_the_ask(page)
+    before = run_doc.read_bytes()
+
+    assert _focus_again(page) == session_module.FOCUS_AGAIN_REFUSED
+    page.session.run_recipe(RECIPE, again=True)
+    assert page.join(WAIT_S)
+    assert page.status().outcome == (
+        f"Run the recipe: {session_module.FOCUS_AGAIN_REFUSED}"
+    )
+    assert run_doc.read_bytes() == before
+    assert not [e for e in _events(run_doc) if e.kind == "answered"]
+
+
+def test_focus_again_while_halted_is_refused_with_nothing_written(
+    planes_page: PlatePage, run_doc: Path
+) -> None:
+    _register(run_doc, planes_page)
+    PLANES_WAITS[:] = ["B3", "B2"]
+    _click(planes_page, PLANES_RECIPE)
+    planes_page.stop()
+    assert planes_page.status().halted
+    before = run_doc.read_bytes()
+
+    assert _focus_again(planes_page) == SCAN_HALTED
+    # The worker refuses too, before anything is written (D17, D20).
+    planes_page.session.run_recipe(PLANES_RECIPE, again=True)
+    assert planes_page.join(WAIT_S)
+    assert planes_page.status().outcome == f"Run the recipe: {SCAN_HALTED}"
+    assert run_doc.read_bytes() == before
+    assert PLANES_RAN == [(0, False)]
 
 
 # --- the registration objective, the map objective and a skipped Run (m5 §28.12, #846) ------

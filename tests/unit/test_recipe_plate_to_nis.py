@@ -42,6 +42,7 @@ from smc.recipes import (
 )
 from smc.recipes.plate_to_nis import (
     ASK_CHOICE,
+    ASK_FOCUS_AGAIN,
     ASK_FOCUS_LEFT_OUT,
     ASK_FOCUS_MAP,
     ASK_FOCUS_SCAN,
@@ -58,6 +59,7 @@ from smc.recipes.plate_to_nis import (
     NO_RECIPE_OBJECTIVES,
     NO_WELLS,
     PLANES_MISSING,
+    REFOCUS_PAIRS,
     SELECTOR,
     SKIP_CALIBRATE_MAP,
     SKIP_PLANES,
@@ -69,7 +71,7 @@ from smc.recipes.plate_to_nis import (
     fields_pairs,
     wells_named,
 )
-from smc.recipes.shape import CHOICE_ASK
+from smc.recipes.shape import CHOICE_ASK, AskFor, asked_for
 from smc.run import RECIPE_TEXT_CHARS, RunDocument, StageRecord, StageStatus
 from smc.ui.guide import FOCUS_MAP_NONE, MAP_NO_LOCKED_FRAME, MAP_NOT_COPIED
 
@@ -921,9 +923,13 @@ def _planes_done() -> RunDocument:
 
 
 def _planes_asked(
-    asked: str, *, well: str = "H12", dz_um: float | None = -30.0
+    asked: str,
+    *,
+    well: str = "H12",
+    dz_um: float | None = -30.0,
+    edge: str | None = None,
 ) -> RunDocument:
-    checkpoint = {
+    checkpoint: dict[str, Any] = {
         "planes": [_plane("C12", 0.0)],
         "asked_well": well,
         "asked": asked,
@@ -931,6 +937,8 @@ def _planes_asked(
         "left_z_um": 0.0,
         "range_um": 30.0,
     }
+    if edge is not None:
+        checkpoint["edge"] = edge
     record = _record("well-planes", status=StageStatus.failed)
     return _document(record.model_copy(update={"checkpoint": checkpoint}))
 
@@ -1045,9 +1053,103 @@ def test_the_wells_planes_questions_are_at_most_200_characters_with_the_ti2_labe
         assert "\n" not in text
         assert len(text) <= 200, (len(text), text)
         lengths[asked] = len(text)
+    # m5 §30.13.8 D96: at its edge with each side; D91: the first well's question.
+    for side in ("up", "down"):
+        facts = _facts(
+            wells=("C12", "H12"), document=_planes_asked("at-edge", edge=side)
+        )
+        lengths[f"at-edge {side}"] = len(STRIP + planes.asks.text(facts, "H12"))
+    again = _facts(wells=("H12", "C12"), document=_planes_refocus("H12"))
+    lengths["focus again"] = len(STRIP + planes.asks.text(again, "H12"))
+    assert all(length <= 200 for length in lengths.values()), lengths
+    assert (lengths["at-edge up"], lengths["at-edge down"]) == (182, 183), lengths
+    assert lengths["focus again"] == 176, lengths
     # Measured, so that a longer word is seen here first: the longest is 7 below the limit.
     assert max(lengths.values()) == 193, lengths
     assert len(STRIP + Z_MOVED_UNLOCKED.format(well="H12")) <= 200
+
+
+def _planes_refocus(first: str) -> RunDocument:
+    """``well-planes`` asking in the first well after a focus again (m5 §30.13.8 D91)."""
+    checkpoint = {
+        "planes": [_plane(first, 0.0)],
+        "asked_well": first,
+        "left_z_um": 0.0,
+        "range_um": 30.0,
+        "refocus": True,
+    }
+    record = _record("well-planes", status=StageStatus.failed)
+    return _document(record.model_copy(update={"checkpoint": checkpoint}))
+
+
+def _planes_asks() -> AskFor:
+    planes = _step("map").actions[3]
+    assert isinstance(planes, Run)
+    assert planes.asks is not None
+    return planes.asks
+
+
+def test_the_first_wells_question_asks_to_turn_the_knob_there() -> None:
+    asks = _planes_asks()
+    facts = _facts(wells=("B2", "B3"), document=_planes_refocus("B2"))
+    assert asks.subject(facts) == "B2"
+    assert asks.text(facts, "B2") == ASK_FOCUS_AGAIN.format(first="B2", map=TEN_X)
+    assert asks.text(facts, "B2") == (
+        f"In B2 at {TEN_X}, lock the autofocus if it is not locked, turn the focus knob to "
+        "the cells, then go on: smc measures the other wells again from there."
+    )
+    # The questions start again from the first well, and the press adds refocus_first.
+    assert asks.restart is not None
+    assert asks.restart(facts) == "B2"
+    assert asks.restart(_facts(wells=())) is None
+    assert asks.restart_pairs == REFOCUS_PAIRS == ("refocus_first=true",)
+
+
+def test_the_first_wells_question_refuses_an_answer_without_a_lock() -> None:
+    asks = _planes_asks()
+    assert asks.refuse_when is not None
+    unlocked = _facts(autofocus_can_engage=True, autofocus_locked=False)
+    # D92 reads the operator's own lock with no engage: D86's words, before the stamp.
+    assert asks.refuse_when(unlocked, "B2") == (
+        f"the autofocus does not read locked: lock the autofocus on the cells in B2 at "
+        f"{TEN_X}, then go on; smc locks it again only where you locked it"
+    )
+    locked = _facts(autofocus_can_engage=True, autofocus_locked=True)
+    assert asks.refuse_when(locked, "B2") is None
+    # Bound to the subject, the Ask the next click answers refuses as an Ask does.
+    bound = asked_for(asks, "B2").refuse_when
+    assert bound is not None
+    assert bound(unlocked) is not None
+    assert bound(locked) is None
+
+
+def test_another_wells_question_refuses_nothing_at_the_click() -> None:
+    # D64 decides on resume, as before: no lock read at the click for B3.
+    asks = _planes_asks()
+    assert asks.refuse_when is not None
+    unlocked = _facts(autofocus_can_engage=True, autofocus_locked=False)
+    assert asks.refuse_when(unlocked, "B3") is None
+    assert asks.refuse_when(_facts(connected=False), "B3") is None
+    bound = asked_for(asks, "B3").refuse_when
+    assert bound is not None
+    assert bound(unlocked) is None
+
+
+def test_at_edge_says_higher_up_or_lower_down() -> None:
+    asks = _planes_asks()
+    for side, words in (
+        ("up", "the cells are likely higher up"),
+        ("down", "the cells are likely lower down"),
+    ):
+        facts = _facts(
+            wells=("C12", "H12"), document=_planes_asked("at-edge", edge=side)
+        )
+        assert asks.text(facts, "H12") == FOCUS_PLANE_BY_HAND.format(
+            well="H12", map=TEN_X, why=words
+        )
+    # A checkpoint written before #1046 has no side: the old words.
+    old = _facts(wells=("C12", "H12"), document=_planes_asked("at-edge"))
+    assert "the sharpest plane at the sweep's edge" in asks.text(old, "H12")
 
 
 def test_only_the_map_scan_and_the_register_calibration_rerun_unless_closed() -> None:

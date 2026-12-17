@@ -83,6 +83,13 @@ def check_ready(
     the stand (FM-30), and ``run_plugin`` calls it again on the document it
     loads.
 
+    A plugin may name, in its class attribute ``resume_may_change`` (read with
+    ``getattr``, as ``reuses_from`` is, so it is no member of the protocol), the
+    parameters that say what one attempt does with the checkpoint rather than
+    what the run measures: ``well-planes``' ``refocus_first`` is passed to one
+    resume only (m5 §30.13.8 D90), and the next resume runs without it. Those
+    keys are not compared.
+
     Raises:
         UpstreamError: A slot of ``reads`` is not usable (the first one, in
             the order of ``reads``).
@@ -105,7 +112,12 @@ def check_ready(
         raise ResumeError(name, "nothing to resume")
     if record.status is StageStatus.done:
         raise ResumeError(name, f"{name} finished; run it without --resume")
-    differing = _differing_keys(record.params, params.model_dump(mode="json"))
+    free = frozenset(getattr(plugin, "resume_may_change", ()))
+    differing = [
+        key
+        for key in _differing_keys(record.params, params.model_dump(mode="json"))
+        if key not in free
+    ]
     if differing:
         raise ResumeError(
             name,

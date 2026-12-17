@@ -17,11 +17,15 @@ from typing import Any
 import pytest
 
 from smc.hardware import Microscope
+from smc.hardware.capabilities import Autofocus
 from smc.hardware.profile import Profile
 from smc.plugins.scan import plugin as scan_plugin
 from smc.plugins.slots import ScanResult, WellPlanesCheckpoint, WellPlanesResult
+from smc.plugins.well_planes.plugin import WellPlanesParams, WellPlanesPlugin
+from smc.recipes.plate_to_nis import ASK_FOCUS_AGAIN
 from smc.run import RecipeEvent, RunDocument, StageStatus
 from smc.ui.controller import PlatePage
+from smc.ui.session import FOCUS_AGAIN_REFUSED
 from test_recipe_demo import (
     ASKS,
     FORTY,
@@ -224,3 +228,166 @@ def test_a_stop_in_the_maps_scan_is_continued_at_each_wells_offset_with_no_quest
     # The continued scan is the stopped one's, not a new one: the first well is not scanned again.
     first = calls[0].removeprefix(" at well ")
     assert calls.count(f" at the end of well {first}") == 1, calls
+
+
+# --- a focus again (m5 §30.13.8, #1046) ---------------------------------------------------
+
+#: How far under B2's cells the operator's wrong first focus is (the Ti2-E's C3 was 56 µm
+#: under, session 10): four locked moves of 10 µm, each within the offset's jog of 100 units.
+LOW_UM = 40.0
+
+
+def _turn_the_knob(page: PlatePage, dz_um: float) -> None:
+    """The knob under the lock: locked moves of at most 10 µm each, as the stand's own knob does."""
+    autofocus = page.session._stand().require(Autofocus)
+    steps = round(abs(dz_um) / 10.0)
+    for _ in range(steps):
+        autofocus.focus_by_um(dz_um / steps)
+
+
+def _locked(page: PlatePage) -> bool:
+    return page.session._stand().require(Autofocus).is_locked()
+
+
+def _drive_found_it_in(page: PlatePage, well: str) -> bool:
+    """Whether the drive before the latest question found the stage in ``well`` on the registered plate, and moved nothing (D93)."""
+    drive = RunDocument.load(page.run_doc).stages["goto-well"]
+    assert drive.params is not None
+    assert drive.result is not None
+    return drive.params.get("unless_inside") is True and drive.result["assumed"][0] == (
+        f"the stage was already in {well}: nothing moved, and the autofocus was left as it was"
+    )
+
+
+def _focus_again(page: PlatePage) -> str:
+    page.focus_first_again()
+    assert page.join(WAIT_S), "the focus again did not end"
+    outcome = page.status().outcome
+    assert outcome is not None
+    return outcome
+
+
+def test_the_question_in_b3_finds_the_lock_still_on(
+    make_page: Callable[[], PlatePage],
+) -> None:
+    # F8 (Ti2-E 2026-12-15): the drive before the question switched the lock off in the well
+    # the step had just locked in; with unless_inside it moves nothing and leaves it on.
+    page = make_page()
+    _to_the_lock(page, "B2,B3")
+
+    assert _click(page).startswith(B3_ASKED)
+
+    assert _drive_found_it_in(page, "B3")
+    assert _locked(page)
+
+
+def test_a_wrong_first_focus_is_focused_again_from_the_tool_and_each_well_mapped_at_its_plane(
+    make_page: Callable[[], PlatePage],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The walk of the issue (F11): a first focus 40 µm under B2's cells, B3 asked at the edge
+    # of its sweep, *Focus B2 again*, the knob turned in B2 under the lock, B3 measured again.
+    # The wrong focus is made as well-planes starts its first run, after the calibrations the
+    # click runs first: the synthetic plate's calibration reads no field 40 µm out of focus.
+    page = make_page()
+    _to_the_lock(page, "B2,B3")
+    real_run = WellPlanesPlugin.run
+    runs: list[WellPlanesParams] = []
+
+    def low_at_the_first_run(
+        plugin: WellPlanesPlugin, microscope: Any, params: Any, ctx: Any
+    ) -> Any:
+        if not runs:
+            _turn_the_knob(page, -LOW_UM)
+        runs.append(params)
+        return real_run(plugin, microscope, params, ctx)
+
+    monkeypatch.setattr(WellPlanesPlugin, "run", low_at_the_first_run)
+
+    asked = _click(page)
+
+    assert asked.startswith(
+        "Run the recipe: smc found no sharp plane of cells in B3"
+    ), asked
+    assert "the cells are likely higher up" in asked
+
+    again = _focus_again(page)
+
+    assert again == "Run the recipe: " + ASK_FOCUS_AGAIN.format(first="B2", map=TEN)
+    assert _drive_found_it_in(page, "B2")
+    assert _locked(page)
+    saved = WellPlanesCheckpoint.model_validate(
+        RunDocument.load(page.run_doc).stages["well-planes"].checkpoint
+    )
+    assert saved.refocus
+    # B3's question was set aside, not answered: no stamp of an answer for it.
+    events = _events(page)
+    assert [e.kind for e in events if e.step == "map"].count("answered") == 0
+
+    _turn_the_knob(page, LOW_UM)
+    assert _click(page).startswith(B3_ASKED)
+    assert _click(page) == f"Run the recipe: {ASKS['focus-scan']}"
+
+    assert _asked(page) == [
+        "ask plate-on",
+        "ask focus-map",
+        "ask well-plane B3",
+        "ask well-plane B2",
+        "ask well-plane B3",
+        "ask focus-scan",
+    ]
+    doc = RunDocument.load(page.run_doc)
+    planes = WellPlanesResult.model_validate(doc.stages["well-planes"].result)
+    assert [(p.well, p.source) for p in planes.planes] == [
+        ("B2", "reference"),
+        ("B3", "sweep"),
+    ]
+    assert [p.well for p in planes.replaced] == ["B2"]
+    # refocus_first was the press's run's only: the resumes after it ran with the recipe's own
+    # pairs, so an answer is never taken for a second focus again (D90).
+    assert [params.refocus_first for params in runs] == [False, True, False, False]
+    assert _map_frames_off_their_planes(page) == []
+
+
+def test_three_wells_after_a_focus_again_are_each_asked_again(
+    make_page: Callable[[], PlatePage],
+) -> None:
+    # An answer given before the focus again does not stand: B3's, confirmed from the wrong
+    # reference, is asked again from the new one (D94, ask_after's restart).
+    page = make_page()
+    _to_the_lock(page, "B2,B3,B4")
+
+    assert _click(page).startswith(B3_ASKED)
+    assert "B4" in _click(page)
+    assert _focus_again(page).startswith("Run the recipe: In B2 at")
+
+    assert _click(page).startswith(B3_ASKED)
+    assert "B4" in _click(page)
+
+    assert _asked(page) == [
+        "ask plate-on",
+        "ask focus-map",
+        "ask well-plane B3",
+        "ask well-plane B4",
+        "ask well-plane B2",
+        "ask well-plane B3",
+        "ask well-plane B4",
+    ]
+
+
+def test_focus_again_is_refused_at_the_first_wells_own_question_and_before_the_map(
+    make_page: Callable[[], PlatePage],
+) -> None:
+    page = make_page()
+    _to_the_lock(page, "B2,B3")
+    before = _events(page)
+
+    assert _focus_again(page) == FOCUS_AGAIN_REFUSED
+    assert _events(page) == before
+
+    assert _click(page).startswith(B3_ASKED)
+    assert _focus_again(page).startswith("Run the recipe: In B2 at")
+    before = _events(page)
+
+    assert _focus_again(page) == FOCUS_AGAIN_REFUSED
+    assert _events(page) == before

@@ -184,11 +184,14 @@ __all__ = [
     "CHOOSE_AGAIN_NAME",
     "DRIVE_LABEL",
     "DRIVE_ON",
+    "FOCUS_AGAIN_LABEL",
+    "FOCUS_AGAIN_NAME",
     "MARKS_HINT",
     "MOSAIC_TITLE",
     "RIGHT_VIEWS",
     "ToolView",
     "build",
+    "shows_focus_again",
     "shows_the_lock",
 ]
 
@@ -259,6 +262,9 @@ PLATE_NOT_NAMED = "Choose the plate in the list first: nothing has named it yet.
 QUESTION_CHANGED = (
     "The question changed while this page was open: read the screen again."
 )
+#: The second button at another well's plane question, and its CSS name (m5 §30.13.8 D89).
+FOCUS_AGAIN_NAME = "smc-tool-focus-again"
+FOCUS_AGAIN_LABEL = "Focus {first} again"
 #: A *Save* drawn for a choice that another tab replaced: nothing is written (m5 §34 D1).
 CHOICE_CHANGED = (
     "The choice of the fields changed while this page was open: read the screen again."
@@ -466,6 +472,19 @@ def shows_the_lock(ask: str | None) -> bool:
     operator's to lock.
     """
     return ask == _ASK_KEY_LOCK or (ask or "").startswith(_ASK_PREFIX_PLANE)
+
+
+def shows_focus_again(ask: str | None, first: str | None) -> bool:
+    """Whether the question ``ask`` offers *Focus {first} again* (m5 §30.13.8 D89).
+
+    Another well's plane only: what may be wrong there is the first well's focus, the
+    reference every other well is measured from (Ti2-E 2026-12-15, F11), and the button is
+    the way back to it. At the first well's own question going back is going on, and at
+    every other question there is no reference to take again.
+    """
+    if first is None or not (ask or "").startswith(_ASK_PREFIX_PLANE):
+        return False
+    return (ask or "")[len(_ASK_PREFIX_PLANE) :] != first
 
 
 #: What ``_mosaic_drawn`` holds once the well's words (no picture yet) are on the image.
@@ -718,6 +737,9 @@ class ToolView:
         #: A press on the focus screen that found Live going: Live is told to end, and the
         #: recipe runs at the first tick that finds nothing going (D6). Never a wait in a handler.
         self._go_on_after_live = False
+        #: The same for *Focus {first} again* (m5 §30.13.8 D89): the press is carried out by
+        #: ``_follow_live`` as a focus again, not as the recipe's *Run*.
+        self._again_after_live = False
         self._syncing_plate = False
         self._syncing_recipe = False
         #: The question the last tick drew, as ``(step, ask)``: a press or a lock is refused
@@ -1006,6 +1028,15 @@ class ToolView:
             step: pn.widgets.Button(label=f"Z {step:+d}") for step in JOG_STEPS_UM
         }
         self.lock_button = pn.widgets.Button(label="Lock the autofocus", visible=False)
+        #: Beside the one button at another well's plane question only (m5 §30.13.8 D89): the
+        #: way back to the first well's focus, which every other well is measured from.
+        self.focus_again_button = pn.widgets.Button(
+            label=FOCUS_AGAIN_LABEL,
+            visible=False,
+            sizing_mode="stretch_width",
+            height=48,
+            css_classes=[FOCUS_AGAIN_NAME],
+        )
         self.ended_title = _prose(styles={"font-weight": "bold"})
         self.ended_outcome = _prose()
         self.ended_link = pn.pane.HTML(_link(OPEN_THE_BENCH), margin=(10, 10))
@@ -1154,6 +1185,9 @@ class ToolView:
             self._guarded(lambda event: self.page.live(False))
         )
         self.lock_button.on_click(self._guarded(lambda event: self.on_lock()))
+        self.focus_again_button.on_click(
+            self._guarded(lambda event: self.on_focus_again())
+        )
         self.clear_button.on_click(self._guarded(lambda event: self.on_clear()))
         self.plate_select.param.watch(
             self._guarded(lambda event: self.on_choose_plate(event.new)), "value"
@@ -1237,9 +1271,14 @@ class ToolView:
             sizing_mode="stretch_width",
             visible=False,
         )
+        # The one button and *Focus {first} again* side by side (m5 §30.13.8 D89): the second
+        # is hidden at every other question, and the first then takes the row's width.
+        self.button_row = pn.Row(
+            self.button, self.focus_again_button, sizing_mode="stretch_width"
+        )
         self.left = pn.Column(
             self.lead,
-            self.button,
+            self.button_row,
             self.files_line,
             self.focus_line,
             self.condenser_row,
@@ -1459,6 +1498,8 @@ class ToolView:
             self._post_the_question()
         elif state.screen in ("focus", "marks") and self.page.is_live:
             self.page.live(False)
+            # The latest press is the one carried out: a focus again pressed before is dropped.
+            self._again_after_live = False
             self._go_on_after_live = True
         else:
             if state.screen == "plate" and state.label == LABEL_PLATE_ON:
@@ -1625,6 +1666,53 @@ class ToolView:
             self.tick()
             return
         self.page.autofocus(True)
+
+    def on_focus_again(self) -> None:
+        """*Focus {first} again*: the first well's focus taken again, at another well's plane question only (m5 §30.13.8 D89).
+
+        The state is read again here, on the server (FM-169): a tab that fell behind still
+        draws the button at a question where it means nothing, and a press there warns and
+        redraws. Pressed during Live, Live is told to end and the focus again is carried out at
+        the first tick that finds nothing going (``_follow_live``), as the one button does. The
+        page's session decides the rest and says what it refuses on the strip; a refusal that
+        started nothing is said on the warning line too, where the operator looks.
+        """
+        status, _timeline, state = self._read()
+        if state.screen != "focus" or not shows_focus_again(
+            state.ask, self._first_well()
+        ):
+            self._warn(QUESTION_CHANGED)
+            self.refresh()
+            self.tick()
+            return
+        if status.halted:
+            self._warn(SCAN_HALTED)
+            return
+        if self.page.is_live:
+            self.page.live(False)
+            self._go_on_after_live = False
+            self._again_after_live = True
+        else:
+            self._focus_again_now()
+        self.tick()
+
+    def _focus_again_now(self) -> None:
+        """Ask the page to focus the first well again, and say on the warning line a refusal that started nothing."""
+        ended = self.page.activities_ended
+        self.page.focus_first_again()
+        status = self.page.status()
+        if (
+            status.running is None
+            and self.page.activities_ended == ended
+            and status.outcome
+        ):
+            # Nothing started: the session's refusal is the strip's outcome (``say``).
+            self._warn(status.outcome)
+
+    def _first_well(self) -> str | None:
+        """The first well clicked: the reference of ``well-planes``, the recipe's restart subject (D94)."""
+        selection = self.page.selection
+        return selection[0] if selection else None
 
     def on_condenser(self) -> None:
         """*Set condenser*: the select's label, sent as it is, on the focus screen only (m5 §31 D2, D6, FM-169).
@@ -2646,6 +2734,7 @@ class ToolView:
         self._last_frame = None
         self._going_drew = False
         self._go_on_after_live = False
+        self._again_after_live = False
         self._imaged_drawn = None
         self._imaged_fields = ()
         self._zoom_well = None
@@ -2820,7 +2909,11 @@ class ToolView:
         than Live goes (another tab pressed first and the recipe runs already, and a second
         *Run* at its next question would answer it for an operator who never saw it), and when
         the stand is halted (a STOP pressed while Live ended is the operator's last word).
+        *Focus {first} again* pressed during Live is carried out the same way, as a focus again
+        (``_follow_live_again``).
         """
+        if self._again_after_live:
+            return self._follow_live_again(status, state)
         if not self._go_on_after_live:
             return False
         if (
@@ -2840,6 +2933,29 @@ class ToolView:
             and not fresh.blocked
         ):
             self._guarded(lambda: self._run_recipe(timeline))()
+            return True
+        return False
+
+    def _follow_live_again(self, status: PageStatus, state: ToolState) -> bool:
+        """Carry out *Focus {first} again* pressed during Live, at the first tick that finds nothing going (m5 §30.13.8 D89).
+
+        Dropped as ``_follow_live`` drops the one button's press, and when the question is no
+        longer another well's plane (another tab answered or focused again first): the state
+        is read again before the press is carried out (FM-169).
+        """
+        if (
+            status.halted
+            or state.screen != "focus"
+            or status.running not in (None, LIVE_ACTIVITY)
+        ):
+            self._again_after_live = False
+            return False
+        if status.running is not None:
+            return False
+        self._again_after_live = False
+        _status, _timeline, fresh = self._read()
+        if fresh.screen == "focus" and shows_focus_again(fresh.ask, self._first_well()):
+            self._guarded(self._focus_again_now)()
             return True
         return False
 
@@ -2997,7 +3113,10 @@ class ToolView:
 
     def _draw_lead(self, status: PageStatus, state: ToolState) -> None:
         """The line above the button: what the operator does, or what is going on."""
-        if self._go_on_after_live and state.screen in ("focus", "marks"):
+        if (self._go_on_after_live or self._again_after_live) and state.screen in (
+            "focus",
+            "marks",
+        ):
             text = ENDING_LIVE
         elif state.screen in ("plate", "focus", "marks", "choice"):
             if not status.connected:
@@ -3059,6 +3178,12 @@ class ToolView:
             button.visible = state.screen == "focus"
         self.lock_button.visible = shows_the_lock(state.ask)
         self.lock_button.disabled = not connected or not (idle or live)
+        first = self._first_well()
+        again = state.screen == "focus" and shows_focus_again(state.ask, first)
+        self.focus_again_button.visible = again
+        if again:
+            self.focus_again_button.label = FOCUS_AGAIN_LABEL.format(first=first)
+        self.focus_again_button.disabled = not connected or not (idle or live)
         self.clear_button.disabled = state.screen != "plate"
 
     def _draw_condenser(self, status: PageStatus, state: ToolState) -> None:

@@ -38,7 +38,7 @@ own next *Run*; the tool adds no step. (Its one control that is not the button, 
 | Screen | When | You see | The button |
 |---|---|---|---|
 | **Plate** | the stand is closed, or the recipe asks for the plate | first the **folder row** (*Where the plate's files go*, below), then the plate (a *Plate* select), the large map: **tap the wells to scan**, *Clear the wells* | *Connect the stand* (the stand is closed) or *Begin* (the stand is open and nothing was asked yet), then *The plate is on: go on* (waits for the plate and a well) |
-| **Focus** | the recipe asks for a focus | two halves: on the left the question, how to see single pixels, on a stand with a condenser its row (*Condenser*, a select and *Set condenser*, and under it the line of the last press), then under one *Whole plate* the whole plate and a zoom on the well being imaged, side by side; on the right the live frame, as large as the window allows, with *Enlarge*, and under it *Live*, *End Live* and *Z +10 +1 -1 -10*; at the first focus and at each well's plane also *Lock the autofocus* | *In focus: go on* |
+| **Focus** | the recipe asks for a focus | two halves: on the left the question, how to see single pixels, on a stand with a condenser its row (*Condenser*, a select and *Set condenser*, and under it the line of the last press), then under one *Whole plate* the whole plate and a zoom on the well being imaged, side by side; on the right the live frame, as large as the window allows, with *Enlarge*, and under it *Live*, *End Live* and *Z +10 +1 -1 -10*; at the first focus and at each well's plane also *Lock the autofocus* | *In focus: go on*; at another well's plane than the first's, beside it, *Focus B2 again* (the first well's name) |
 | **Going** | the recipe runs | the same two halves: on the left the step it is on (`Step 9 of 17, ...`), *Whole plate*, the whole plate and the zoom, the fields already imaged turning green as the scan goes; on the right each frame the stand takes | none |
 | **Choice** | the recipe asks to check the fields (`choice`, after the fields are chosen) | on the left a narrow column: the question, the band left out along the wall and *Choose again*, what the choice holds and what the list adds; on the right the well, as large as the window allows, with the objects found, the fields, the route and the band drawn over it (*The choice of the fields*) | *Save the list for NIS-Elements* |
 | **Ended** | a step stopped, failed or was refused | the step's title and the words it ended with, the line `Files: <folder>` (whole), *Open the bench* | *Try again* |
@@ -356,9 +356,20 @@ by `D:\Data\plate-<date>-1`, never by a folder inside `run-A`), and the row show
    from B2's plane: check the cells with Live; ...`: look, and if the cells are not sharp, lock
    the autofocus and turn the **focus knob** (the Z buttons move a drive the lock undoes); or
    `smc found no sharp plane of cells in B3 ...`: lock the autofocus and focus with the knob.
-   Press *In focus: go on*: the plane under the lock is taken, and the next well is swept. Do
-   not move Z with the autofocus off before the press: the lock would leave that plane, and the
-   recipe asks you to lock and focus again. It then scans the
+   When the sharpest plane is at the end of the sweep, the question says which way the cells
+   likely are (`the cells are likely higher up` or `... lower down`). The stage is already in
+   the well when the question comes, and the autofocus is still locked: the drive before it
+   moves nothing. Press *In focus: go on*: the plane under the lock is taken, and the next well
+   is swept. Do not move Z with the autofocus off before the press: the lock would leave that
+   plane, and the recipe asks you to lock and focus again.
+   **If the first well's focus was wrong** (every other well is measured from it, so they all
+   come out at the edge, or far off), press **Focus B2 again** (the first well's name), beside
+   *In focus: go on* at every other well's question. The question you were at is set aside,
+   unanswered; the recipe drives back to the first well and locks there at your first focus:
+   `In B2 at <map>, lock the autofocus if it is not locked, turn the focus knob to the cells,
+   then go on: ...`. Turn the knob under the lock to the cells and press *In focus: go on*
+   (refused while the autofocus is not locked): that plane is the new reference, and each other
+   well is swept and asked again from it. It then scans the
    **focus map** in the wells you chose, each well at its own plane: the frames and the green fields show it going, and at
    its end the right half shows each well as one picture (*The well on the right half*). It then
    turns to the **scan objective** and drives to the first well, and asks you to **focus there**,

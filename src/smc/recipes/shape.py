@@ -200,11 +200,21 @@ class AskFor:
     the run waits for no well), and ``text`` words the question for that well. ``key`` names the
     question in the timeline: its ``asked`` and ``answered`` events' action is ``ask <key>
     <well>`` (``asked_for``).
+
+    ``refuse_when`` (m5 §30.13.8 D95) reads the facts and the well at the answer's click and
+    refuses it with a text, as an ``Ask``'s does (m5 §28.13 D85): nothing is stamped, nothing
+    moves. ``restart`` names the subject from whose question the run's questions start again
+    (``None``: none; D94): the answers stand only since that subject's latest question.
+    ``restart_pairs`` are added after the recipe's own pairs to the one run that goes back to
+    that subject, the press of the tool's second button (D90).
     """
 
     key: str
     subject: Callable[[RecipeFacts], str | None]  # the well waited for; None: none
     text: Callable[[RecipeFacts, str], str]  # the question, for that well
+    refuse_when: Callable[[RecipeFacts, str], str | None] | None = None  # D95
+    restart: Callable[[RecipeFacts], str | None] | None = None  # D94
+    restart_pairs: tuple[str, ...] = ()  # D90
 
 
 @dataclass(frozen=True, slots=True)
@@ -424,27 +434,57 @@ def next_position(recipe: Recipe, timeline: RecipeTimeline | None) -> Position |
 
 
 def asked_for(asks: AskFor, subject: str) -> Ask:
-    """The ``Ask`` of ``asks`` for ``subject``: its key ``<key> <subject>``, so ``action_name`` gives ``ask <key> <subject>`` (m5 §28.9.3)."""
-    return Ask(f"{asks.key} {subject}", lambda facts: asks.text(facts, subject))
+    """The ``Ask`` of ``asks`` for ``subject``: its key ``<key> <subject>``, so ``action_name`` gives ``ask <key> <subject>`` (m5 §28.9.3).
+
+    The ``AskFor``'s ``refuse_when`` is bound to the subject as the ``Ask``'s (m5 §30.13.8
+    D95), so that ``pending_ask``'s ``Ask`` refuses an answer as any ``Ask`` does.
+    """
+    refuse = asks.refuse_when
+    return Ask(
+        f"{asks.key} {subject}",
+        lambda facts: asks.text(facts, subject),
+        None if refuse is None else (lambda facts: refuse(facts, subject)),
+    )
 
 
 def ask_after(
-    step: Step, action: Run, subject: str | None, timeline: RecipeTimeline | None
+    step: Step,
+    action: Run,
+    subject: str | None,
+    timeline: RecipeTimeline | None,
+    *,
+    restart: str | None = None,
 ) -> Ask | None:
     """The question ``action`` ends with for ``subject``, or ``None`` (m5 §28.9 D17).
 
     ``None`` when the run asks nothing, waits for no well, or when the step's history already
     holds the operator's answer for that well: the answers stand (D6), so a run that fails again
     for a well answered fails on the plugin's own words, which say what to do first.
+
+    ``restart`` (m5 §30.13.8 D94) is the subject from whose question the run's questions start
+    again: when the step's events hold an ``asked`` of ``ask <key> <restart>``, only the
+    answers after the latest of them stand, so that after a focus again every well is asked
+    again once, and an answer the run refuses still ends the step on its words. A step with no
+    such question reads as before.
     """
     if action.asks is None or subject is None:
         return None
     ask = asked_for(action.asks, subject)
     name = action_name(ask)
-    if any(
-        event.kind == "answered" and event.action == name
-        for event in _step_events(step, timeline)
-    ):
+    events = _step_events(step, timeline)
+    if restart is not None:
+        again = f"ask {action.asks.key} {restart}"
+        latest = max(
+            (
+                index
+                for index, event in enumerate(events)
+                if event.kind == "asked" and event.action == again
+            ),
+            default=None,
+        )
+        if latest is not None:
+            events = events[latest + 1 :]
+    if any(event.kind == "answered" and event.action == name for event in events):
         return None
     return ask
 

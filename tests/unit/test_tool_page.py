@@ -138,6 +138,8 @@ from smc.ui.tool_page import (
     DONE_FALLBACK,
     DRIVE_LABEL,
     DRIVE_ON,
+    FOCUS_AGAIN_LABEL,
+    FOCUS_AGAIN_NAME,
     FOCUS_HINT,
     FRAME_BELOW_PX,
     FRAME_MIN_PX,
@@ -164,6 +166,7 @@ from smc.ui.tool_page import (
     WELL_VIEW,
     ZOOM_HINT,
     ToolView,
+    shows_focus_again,
     shows_the_lock,
 )
 from smc.ui.well_choice import CHOICE_LAYERS
@@ -657,6 +660,189 @@ def test_the_lock_is_offered_at_the_map_focus_and_at_each_wells_plane_only() -> 
         "well-planes",
     ):
         assert not shows_the_lock(other), other
+
+
+def _ask_plane(page: PlatePage, well: str) -> None:
+    """The map step's ``well-planes`` ended waiting in ``well`` and asked there (m5 §30.13 D63), with B2 then B3 clicked."""
+    page.choose_plate("96-well")
+    page.toggle("B2")
+    page.toggle("B3")
+    reach(page, "map")
+    stamp(page, "started", "map")
+    (step,) = [s for s in PLATE_TO_NIS.steps if s.key == "map"]
+    for action in step.actions:
+        name = action_name(action)
+        stamp(page, "started", "map", name)
+        if name == "well-planes":
+            stamp(page, "ended", "map", name, how="failed")
+            break
+        stamp(page, "ended", "map", name, how="done")
+    stamp(page, "asked", "map", f"ask well-plane {well}", text=f"In {well}.")
+
+
+def _spy_focus_again(page: PlatePage, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Count the page's ``focus_first_again`` calls, which start nothing."""
+    calls: list[int] = []
+    monkeypatch.setattr(page, "focus_first_again", lambda: calls.append(1))
+    return calls
+
+
+def test_focus_again_shows_at_another_wells_plane_only(page: PlatePage) -> None:
+    # m5 §30.13.8 D89: the way back to the first well's focus, beside *In focus: go on*.
+    assert shows_focus_again("well-plane B3", "B2")
+    assert shows_focus_again("well-plane H12", "B2")
+    for ask_key, first in (
+        ("well-plane B2", "B2"),
+        ("well-plane B3", None),
+        ("focus-map", "B2"),
+        ("focus-scan", "B2"),
+        (None, "B2"),
+        ("well-planes", "B2"),
+    ):
+        assert not shows_focus_again(ask_key, first), (ask_key, first)
+
+    connect(page)
+    _ask_plane(page, "B3")
+    view = shown(page)
+
+    assert view.state is not None
+    assert (view.state.screen, view.state.ask) == ("focus", "well-plane B3")
+    assert view.focus_again_button.visible
+    assert view.focus_again_button.label == FOCUS_AGAIN_LABEL.format(first="B2")
+    assert view.focus_again_button.label == "Focus B2 again"
+    assert view.focus_again_button.css_classes == [FOCUS_AGAIN_NAME]
+    assert not view.focus_again_button.disabled
+    assert seen_buttons(view, "Focus B2 again") == 1
+    # Beside the one button, in its row.
+    assert view.button_row.objects == [view.button, view.focus_again_button]
+    # Enabled as the lock is: not while another activity goes.
+    page.run("slow", [])
+    assert Slow.started.wait(WAIT_S)
+    view.tick()
+    assert view.focus_again_button.disabled
+    assert view.lock_button.disabled
+
+
+def test_focus_again_is_hidden_at_the_first_wells_question_and_at_focus_map(
+    page: PlatePage,
+) -> None:
+    connect(page)
+    _ask_plane(page, "B2")
+    view = shown(page)
+
+    assert view.state is not None
+    assert view.state.ask == "well-plane B2"
+    assert view.lock_button.visible
+    assert not view.focus_again_button.visible
+
+    advance(page, "map", "focus-scan", "focus-scan", "Focus at the 40x.")
+    update(view)
+    assert view.state.ask == "focus-scan"
+    assert not view.focus_again_button.visible
+
+
+def test_a_stale_focus_again_press_warns_and_starts_nothing(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    _ask_plane(page, "B3")
+    view = shown(page)
+    assert view.focus_again_button.visible
+    calls = _spy_focus_again(page, monkeypatch)
+    # Another tab answered B3: the recipe went on and asks the 40x's focus.
+    advance(page, "map", "focus-scan", "focus-scan", "Focus at the 40x.")
+    before = events(page)
+
+    view.focus_again_button.clicks += 1
+
+    assert view.message.object == QUESTION_CHANGED
+    assert calls == []
+    assert events(page) == before
+    assert view.state is not None
+    assert view.state.ask == "focus-scan"
+    assert not view.focus_again_button.visible
+
+
+def test_a_focus_again_press_on_a_halted_stand_is_refused(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    _ask_plane(page, "B3")
+    view = shown(page)
+    calls = _spy_focus_again(page, monkeypatch)
+    page.stop()
+    view.tick()
+
+    view.focus_again_button.clicks += 1
+
+    assert view.message.object == SCAN_HALTED
+    assert calls == []
+
+
+def test_a_focus_again_the_session_refuses_is_said_on_the_warning_line(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    _ask_plane(page, "B3")
+    view = shown(page)
+    monkeypatch.setattr(
+        page, "focus_first_again", lambda: page.session.say("not now, said the session")
+    )
+
+    view.focus_again_button.clicks += 1
+
+    assert view.message.object == "not now, said the session"
+
+
+def test_focus_again_during_live_ends_live_then_focuses_again(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    _ask_plane(page, "B3")
+    view = shown(page)
+    page.live(True)
+    view.tick()
+    assert page.is_live
+    assert not view.focus_again_button.disabled
+    calls = _spy_focus_again(page, monkeypatch)
+    runs = spy_run_recipe(page, monkeypatch)
+
+    view.focus_again_button.clicks += 1
+
+    # Live is told to end and nothing is pressed yet: the focus again follows at the first
+    # tick that finds nothing going, never by a wait in the handler (m5 §30 D6).
+    assert view.lead.object == ENDING_LIVE
+    assert calls == []
+    settle(page)
+    for _ in range(5):
+        view.tick()
+
+    assert calls == [1]
+    # As a focus again, never as the recipe's *Run*, which would answer B3's question.
+    assert runs == []
+    assert view.lead.object != ENDING_LIVE
+    assert not page.is_live
+
+
+def test_a_focus_again_that_waited_for_live_is_dropped_when_a_stop_was_pressed(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(page)
+    _ask_plane(page, "B3")
+    view = shown(page)
+    page.live(True)
+    view.tick()
+    calls = _spy_focus_again(page, monkeypatch)
+    view.focus_again_button.clicks += 1
+    assert view.lead.object == ENDING_LIVE
+
+    page.stop()
+    settle(page)
+    for _ in range(5):
+        view.tick()
+
+    assert calls == []
+    assert view.lead.object != ENDING_LIVE
 
 
 def test_a_press_at_the_focus_question_with_live_going_ends_live_and_goes_on_at_the_tick_that_finds_nothing(
@@ -1750,7 +1936,7 @@ def test_the_focus_and_going_screens_are_two_halves_and_the_others_one_column(
     # plate's folder line right under the button (m5 §33 D3).
     assert view.left.objects[:7] == [
         view.lead,
-        view.button,
+        view.button_row,
         view.files_line,
         view.focus_line,
         view.condenser_row,
@@ -2454,9 +2640,10 @@ def test_every_handler_the_tool_registers_is_guarded(page: PlatePage) -> None:
     # tap, and the well's: the two views, the well list, Back to the well and the click on the
     # picture, then the plate's folder (m5 §33): *Use this folder* and the typed text's watcher,
     # then the choice's (m5 §34): its own *Save* button, *Choose again*, the band's typed number,
-    # the well select and the layers' toggles, then the recipe's select (timelapse D35).
+    # the well select and the layers' toggles, then the recipe's select (timelapse D35), and
+    # *Focus {first} again* (m5 §30.13.8 D89).
     # A handler lost from the walk (a container, a screen) goes under it.
-    assert len(ours) == 29
+    assert len(ours) == 30
     assert [
         getattr(fn, "__qualname__", repr(fn))
         for fn in ours

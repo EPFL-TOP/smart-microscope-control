@@ -115,7 +115,11 @@ answer, read under the lock. The map's scan then engages each well at its own of
 (``well_offsets``), and refuses with ``PLANES_MISSING`` without them. A dry run skips the step
 (``SKIP_PLANES``) and maps at one offset. The first ask and the turns are unchanged: the step
 turns nothing. Seventeen steps; one more operator answer per well clicked after the first. A
-timeline of version 9 is another recipe's.
+timeline of version 9 is another recipe's. A wrong first focus is gone back to from another
+well's question (m5 §30.13.8, #1046): the tool's *Focus {first} again* runs ``well-planes`` once
+with ``REFOCUS_PAIRS``, which asks in the first well (``ASK_FOCUS_AGAIN``, refused without a
+lock), and every other well is asked again from the new reference; no step, key or order
+changes, so the version stays 10.
 
 The objectives are the profile's ``[recipe]`` (D5) and the rule's (D27); the calibrations are the stand's kept ones
 (``from_kept``, m3 §30.6, D4). **The registration's wells are smc's** in a real run (m5 §28.2
@@ -171,6 +175,7 @@ from smc.run import RunDocument, StageStatus
 
 __all__ = [
     "ASK_CHOICE",
+    "ASK_FOCUS_AGAIN",
     "ASK_FOCUS_LEFT_OUT",
     "ASK_FOCUS_MAP",
     "ASK_FOCUS_SCAN",
@@ -197,6 +202,7 @@ __all__ = [
     "OFFSET_NOT_MEASURED",
     "PLANES_MISSING",
     "PLATE_TO_NIS",
+    "REFOCUS_PAIRS",
     "SELECTOR",
     "SHIFT_WELLS",
     "SKIP_CALIBRATE_MAP",
@@ -283,6 +289,17 @@ FOCUS_PLANE_BY_HAND: Final = (
     "smc found no sharp plane of cells in {well} at {map} ({why}): lock the autofocus, "
     "focus on the cells with the focus knob, then go on."
 )
+#: The question in the first well after the operator pressed *Focus {first} again* at another
+#: well's question (m5 §30.13.8 D91): ``well-planes`` locked there at the first focus's offset,
+#: and the operator corrects it with the knob under the lock (a focus by eye and a lock would
+#: be undone on the Ti2-E). ``{first}`` the first well clicked, ``{map}`` the map objective.
+ASK_FOCUS_AGAIN: Final = (
+    "In {first} at {map}, lock the autofocus if it is not locked, turn the focus knob to "
+    "the cells, then go on: smc measures the other wells again from there."
+)
+#: What the press of *Focus {first} again* adds to ``well-planes``' pairs, for that run only
+#: (D90).
+REFOCUS_PAIRS: Final = ("refocus_first=true",)
 #: The map's scan with no usable ``well-planes`` record (D69): *Try again* restarts the step,
 #: which measures them.
 PLANES_MISSING: Final = "the wells' planes were not measured: press Try again"
@@ -767,6 +784,9 @@ def _ask_plane(facts: RecipeFacts, well: str) -> str:
     """The question for ``well``, by why it was asked (D63): confirm the plane, or focus by hand."""
     saved = _planes_checkpoint(facts.document)
     first = _well(facts)
+    if saved is not None and saved.refocus and saved.asked_well == well:
+        # m5 §30.13.8 D91: the operator went back to the first well from another's question.
+        return ASK_FOCUS_AGAIN.format(first=well, map=_map(facts))
     if saved is None or saved.asked is None or saved.asked_well != well:
         # The checkpoint changed between the subject and the text: the hand's words hold.
         return FOCUS_PLANE_BY_HAND.format(
@@ -780,8 +800,25 @@ def _ask_plane(facts: RecipeFacts, well: str) -> str:
     return FOCUS_PLANE_BY_HAND.format(
         well=well,
         map=_map(facts),
-        why=why_words(asked, range_um=saved.range_um, first=first),
+        why=why_words(asked, range_um=saved.range_um, first=first, edge=saved.edge),
     )
+
+
+def _first_well(facts: RecipeFacts) -> str | None:
+    """The restart subject of ``well-plane`` (m5 §30.13.8 D94): the first well clicked, the reference."""
+    return facts.wells[0] if facts.wells else None
+
+
+def _refuse_plane(facts: RecipeFacts, well: str) -> str | None:
+    """Why *go on* at a ``well-plane`` question is refused at the click; ``None``: taken (D95).
+
+    Only the first well's question, after a focus again, is refused without a lock: its answer
+    is the operator's own lock, read with no engage (D92). Another well's question refuses
+    nothing here: the tool decides on resume, as before (D64).
+    """
+    if well != _first_well(facts):
+        return None
+    return _not_locked(facts)
 
 
 def asked_well(document: RunDocument) -> str | None:
@@ -1153,8 +1190,16 @@ PLATE_TO_NIS = Recipe(
                 Run(
                     "well-planes",
                     _planes_pairs,
+                    # m5 §30.13.8 (#1046): the first well's question after a focus again
+                    # refuses an answer without a lock, the questions start again from it,
+                    # and the press runs the tool once with REFOCUS_PAIRS.
                     asks=AskFor(
-                        "well-plane", lambda f: asked_plane(f.document), _ask_plane
+                        "well-plane",
+                        lambda f: asked_plane(f.document),
+                        _ask_plane,
+                        refuse_when=_refuse_plane,
+                        restart=_first_well,
+                        restart_pairs=REFOCUS_PAIRS,
                     ),
                     skip_when=_no_planes_in_a_dry_run,
                 ),
