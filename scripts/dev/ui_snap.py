@@ -38,9 +38,11 @@ so the server and every step of the chain keep it in ``<work>/stand-data`` (``SM
 whatever the caller's environment says): the developer's own store is never written (FM-293).
 
 The operator's tool, served at ``/`` beside the bench, is walked on three servers of its own after
-the bench's (#859, #888, #927, #861): its five scan states (``tool-focus-enlarged``, ``tool-going-scan``,
-``tool-well-mosaic``, the well on the right half once the map's scan ended, and the two of the
-choice of the fields, ``tool-choice`` and ``tool-choice-band``, m5 §34 D13) on one that is
+the bench's (#859, #888, #927, #861): its seven scan states (``tool-focus-enlarged``, ``tool-ask-plane``,
+the question of B3's plane at 1280 x 620 before it is confirmed, ``tool-going-scan``,
+``tool-well-mosaic``, the well on the right half once the map's scan ended, ``tool-going-offline``,
+the fields' going screen that says the stand does not move, and the two of the
+choice of the fields, ``tool-choice`` and ``tool-choice-band``, m5 §34 D13, m5 §30.15 D108) on one that is
 **not** in dry run (a dry run's scan takes no frame), and its states of the design (``tool-closed``, ``tool-closed-short``,
 ``tool-recipe``, ``tool-wells``, ``tool-folder-refused``, ``tool-folder-used``, ``tool-focus``,
 ``tool-focus-short``, ``tool-focus-condenser``, ``tool-dry-end``) on one in dry run, and the
@@ -148,16 +150,22 @@ FAILED_STATES = ("stand-failed-620",)
 #: the middle of the map's scan, then the well's mosaic on the right half once the scan the first
 #: STOP interrupted has been resumed and has ended (m5 §30.11 D49, #927). The recipe then turns to
 #: the scan objective and asks its focus (version 9, #988: ``tool-well-mosaic`` waits for the
-#: question and ``tool-choice`` answers it), goes on by itself, and stops at the choice of the
-#: fields (version 8): the two choice states (m5 §34 D13, #947) photograph that screen, then
+#: question and ``tool-going-offline`` answers it), goes on by itself, and stops at the choice of
+#: the fields (version 8): the two choice states (m5 §34 D13, #947) photograph that screen, then
 #: again after a band of
-#: ``TOOL_BAND_UM`` um was typed and *Choose again* pressed. ``demo-sample`` only (the plain demo
+#: ``TOOL_BAND_UM`` um was typed and *Choose again* pressed. ``tool-ask-plane`` (m5 §30.15 D108,
+#: #1042) photographs B3's plane question at 1280 x 620 before it is confirmed, between
+#: ``tool-focus-enlarged`` and ``tool-going-scan``; ``tool-going-offline`` photographs the going
+#: screen of the ``fields`` step, while ``route`` runs and the page says the stand does not move,
+#: between ``tool-well-mosaic`` and ``tool-choice``. ``demo-sample`` only (the plain demo
 #: has nothing to register), served with its cells dark (``ui_snap_dark.py``).
 TOOL_CHOICE_STATES = ("tool-choice", "tool-choice-band")
 TOOL_SCAN_STATES = (
     "tool-focus-enlarged",
+    "tool-ask-plane",
     "tool-going-scan",
     "tool-well-mosaic",
+    "tool-going-offline",
     *TOOL_CHOICE_STATES,
 )
 #: The tool's five states of m5 §30.2 D11 (#859) and the focus screen at the stand's height
@@ -196,7 +204,12 @@ TOOL_LAPSE_STATES = ("tool-marks",)
 #: Every state of the tool, in the order of the servers that take them.
 TOOL_STATES = (*TOOL_SCAN_STATES, *TOOL_DRY_STATES, *TOOL_LAPSE_STATES)
 #: The tool states photographed at ``SHORT_VIEWPORT_HEIGHT_PX``: the viewport goes back after each.
-TOOL_SHORT_STATES = ("tool-closed-short", "tool-focus-short", "tool-focus-condenser")
+TOOL_SHORT_STATES = (
+    "tool-ask-plane",
+    "tool-closed-short",
+    "tool-focus-short",
+    "tool-focus-condenser",
+)
 #: The dry-run states that need no recipe step: the stand is closed (reached on both stands).
 #: ``tool-recipe`` is the closed plate screen with the second recipe chosen in its select; the
 #: press that goes on is the next state's, which chooses the first again before it connects.
@@ -205,8 +218,10 @@ TOOL_CLOSED_STATES = ("tool-closed", "tool-closed-short", "tool-recipe")
 #: the other ended). A state that is in no key is independent: a failed ``tool-closed-short``
 #: blocks nothing, since ``tool-wells`` connects by itself.
 TOOL_NEEDS = {
-    "tool-going-scan": "tool-focus-enlarged",
+    "tool-ask-plane": "tool-focus-enlarged",
+    "tool-going-scan": "tool-ask-plane",
     "tool-well-mosaic": "tool-going-scan",
+    "tool-going-offline": "tool-well-mosaic",
     "tool-choice": "tool-well-mosaic",
     "tool-choice-band": "tool-choice",
     "tool-folder-refused": "tool-wells",
@@ -483,11 +498,29 @@ TOOL_WELL_MAP_NAME = "smc-tool-well"
 #: The bound of every wait of the tool's walk that waits for the stand (D22): the map's step took
 #: 64 s at the demo's own stage speed, which a server that is not the tests' keeps.
 TOOL_SCAN_TIMEOUT_S = 240
-#: ``tool-going-scan`` is photographed once the note reads ``scan: n/72`` with ``n`` at least this.
+#: ``tool-going-scan`` is photographed once the working panel's words read ``n of 72: ...`` with
+#: ``n`` at least this.
 TOOL_MIN_FIELDS = 10
-#: How the question of the second well's plane starts on the focus screen
-#: (``plate_to_nis.CONFIRM_PLANE``, #926): the walk taps B2 then B3.
-TOOL_PLANE_ASKED = "smc focused B3 at "
+#: How the question of the second well's plane starts on the focus screen: its headline
+#: (``plate_to_nis.CONFIRM_PLANE``, #926, m5 §30.15 D101, which a test pins this to): the walk
+#: taps B2 then B3. The page draws the headline in a pane of its own, so a wait for the
+#: question reads a pane that *starts* with these words.
+TOOL_PLANE_ASKED = "Check the focus in B3 at "
+#: The other-well button beside the plane question's one button (``FOCUS_AGAIN_LABEL`` with B2,
+#: m5 §30.13.8 D89), and the chip and the working panel's CSS classes (m5 §30.15 D98, D103).
+TOOL_FOCUS_AGAIN = "Focus B2 again"
+TOOL_MODE_CHIP_CLASS = "smc-tool-mode"
+TOOL_STATE_PANEL_CLASS = "smc-tool-state-panel"
+#: The four words of the chip (``smc.ui.tool.MODE_WORDS``, pinned): the chip is a ``pre`` before
+#: the strip, which ``_panes`` leaves out so that the strip stays the first pane.
+TOOL_CHIP_WORDS = frozenset(
+    {"smc is working", "smc is waiting for you", "smc stopped", "smc is done"}
+)
+#: What the working panel says of an activity that never drives the stand
+#: (``smc.ui.tool.STILL_LINE``, pinned) and the part of the going screen's headline that names the
+#: ``fields`` step (``plate_to_nis``'s title, pinned): ``tool-going-offline`` waits for both.
+TOOL_STILL_LINE = "The stand does not move: smc is working on what it already measured."
+TOOL_FIELDS_TITLE_PART = "fields and their route"
 #: The tool's servers' logs, beside the bench's ``server.log``: the scan states', the dry-run
 #: states' (#859) and the time-lapse's (#861).
 TOOL_SERVER_LOG = "tool-server.log"
@@ -501,11 +534,13 @@ TOOL_RECIPE_CLASS = "smc-tool-recipe"
 TOOL_RECIPE_NIS = "From the plate to the NIS list"
 TOOL_RECIPE_LAPSE = "From the plate to a tracked time-lapse"
 #: The button of the marks screen once an object is marked (``smc.ui.tool.LABEL_MARKED``, pinned),
-#: and how the marks question starts (``plate_to_timelapse.ASK_MARKS``, pinned the same way).
+#: and how the marks question starts: its headline (``plate_to_timelapse.ASK_MARKS``, pinned the
+#: same way).
 TOOL_MARKED = "Marked: go on"
-TOOL_MARKS_ASKED = "Click each object to follow"
-#: What the note says while the map's scan runs (``plate_page.run_text``: ``scan: 12/72 B3_0011``).
-TOOL_SCAN_NOTE = re.compile(r"\bscan: (\d+)/(\d+)")
+TOOL_MARKS_ASKED = "Mark the objects to follow"
+#: What the working panel's words say while the map's scan runs (``smc.ui.tool.progress_words``:
+#: ``12 of 72: B3_0011 (0:20 so far)``, m5 §30.15 D103).
+TOOL_SCAN_NOTE = re.compile(r"^(\d+) of (\d+): ")
 #: The rest before the going screen is read at the short height: the layout follows the viewport
 #: at once, and the scan it reads goes on (about seven seconds on the demo), so it is short.
 TOOL_SHORT_SETTLE_MS = 400
@@ -3071,7 +3106,7 @@ def _act_tool_focus_enlarged(page: Any, stand: Stand) -> list[tuple[str, str]]:
 
 
 def _after_tool_focus_enlarged(page: Any, stand: Stand) -> list[tuple[str, str]]:
-    """After the photograph: the Z row and the lock in view, two new frames and whether the wheel's zoom was kept; then *Reduce*, the lock and *In focus: go on* (D22)."""
+    """After the photograph: the Z row and the lock in view, two new frames and whether the wheel's zoom was kept; then *Reduce*, the lock, *In focus: go on* and the wait for B3's plane question, which is **not** answered here (``tool-ask-plane`` photographs it first, m5 §30.15 D108)."""
     z_row = _in_view(page, _tool_button(page, TOOL_Z_UP_1))
     lock = _in_view(page, _tool_button(page, TOOL_LOCK))
     before = stand.tool_image or {}
@@ -3092,7 +3127,7 @@ def _after_tool_focus_enlarged(page: Any, stand: Stand) -> list[tuple[str, str]]
     # (#1045's review), and the recipe then refuses the answer. Wait for the lock.
     _wait_for_the_lock(page, stand)
     _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
-    _confirm_the_plane(page)
+    _wait_for_the_plane(page)
     return [
         ("Z +1 in the window", z_row),
         ("Lock the autofocus in the window", lock),
@@ -3129,30 +3164,103 @@ def _wait_for_the_lock(page: Any, stand: Stand) -> None:
         page.wait_for_timeout(TOOL_DRY_POLL_MS)
 
 
-def _confirm_the_plane(page: Any) -> None:
-    """Wait for well-planes' question in the second well and confirm it with *In focus: go on*: the map's scan follows (#926).
+def _wait_for_the_plane(page: Any) -> bool:
+    """Wait for well-planes' question in the second well, drawn as the card's headline; ``False`` when the recipe ended first (#926, m5 §30.15 D108).
 
     The press before registered the plate and measured B3's plane at B2's offset, which takes as
     long as the walls; the recipe then asks the operator to confirm it, on the focus screen. A
     recipe that ended before (``demo-zeiss``: the focus map's lock is refused) draws *Try again*:
-    nothing is pressed, and ``tool-going-scan`` says why. A poll of the page's own texts, bounded
-    by ``TOOL_SCAN_TIMEOUT_S``, never a fixed delay (FM-162).
+    nothing is pressed and ``False`` is returned, for the caller to say why. A poll of the page's
+    own texts, bounded by ``TOOL_SCAN_TIMEOUT_S``, never a fixed delay (FM-162).
     """
     deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
     while not any(t.startswith(TOOL_PLANE_ASKED) for t in _panes(page)):
         if _is_visible(page, TOOL_TRY_AGAIN):
-            return
+            return False
         if time.monotonic() >= deadline:
             raise ChainFailedError(
                 f"the question of B3's plane did not appear within {TOOL_SCAN_TIMEOUT_S} s "
                 "(the panes: " + _ended_words(_panes(page)) + ")"
             )
         page.wait_for_timeout(TOOL_DRY_POLL_MS)
+    return True
+
+
+def _confirm_the_plane(page: Any) -> None:
+    """Wait for well-planes' question in the second well and confirm it with *In focus: go on*: the map's scan follows (#926); nothing is pressed when the recipe ended first (the walk then says why where it waits next)."""
+    if _wait_for_the_plane(page):
+        _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
+
+
+def _card_lines(page: Any) -> list[str]:
+    """The request card or the working panel as the page draws it now, line by line: the panes inside the state panel that is shown (m5 §30.15 D99, D103)."""
+    panel = page.locator(f".{TOOL_STATE_PANEL_CLASS}:visible")
+    if panel.count() == 0:
+        return []
+    return [
+        text.strip()
+        for text in panel.first.locator("pre").all_inner_texts()
+        if text.strip()
+    ]
+
+
+def _chip_words(page: Any) -> str:
+    """What the header's state chip says now: its text, or ``not on the page``.
+
+    The words are in the ``pre`` inside the pane's shadow root: ``inner_text`` of the pane's
+    host element reads nothing of it (the first ``/ui-check`` of #1042 printed ``chip:`` empty).
+    """
+    chip = page.locator(f".{TOOL_MODE_CHIP_CLASS}")
+    if chip.count() == 0:
+        return "not on the page"
+    return " ".join(
+        text.strip()
+        for text in chip.first.locator("pre").all_inner_texts()
+        if text.strip()
+    )
+
+
+def _act_tool_ask_plane(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """B3's plane question at 1280 x 620, before it is confirmed: the card, both buttons and the two maps, read as the stand's window draws them (m5 §30.15 D108, #1042).
+
+    ``_after_tool_focus_enlarged`` waited for the question and answered nothing. The viewport
+    shrinks to the stand's height and the card must lie in it with its two buttons and the maps
+    (D107); *Focus B2 again* is drawn because it is another well's question (§30.13.8 D89). A
+    recipe that ended before (``demo-zeiss``: the focus map's lock is refused) draws *Try again*:
+    the state is not reached and says so with the ended screen's words. A failure after the
+    question was seen confirms it all the same, so that the next state finds the scan going.
+    """
+    if not _wait_for_the_plane(page):
+        raise ChainFailedError(
+            "the tool's recipe ended on its ended screen before B3's plane question: "
+            + _ended_words(_panes(page))
+        )
+    try:
+        _short_page(page)
+        page.wait_for_timeout(TOOL_SHORT_SETTLE_MS)
+        _mouse_away(page)
+        return [
+            ("chip", _chip_words(page)),
+            ("card", " | ".join(_card_lines(page))),
+            (TOOL_FOCUSED, _tool_button_state(page, TOOL_FOCUSED)),
+            (TOOL_FOCUS_AGAIN, _tool_button_state(page, TOOL_FOCUS_AGAIN)),
+        ]
+    except BaseException:
+        with contextlib.suppress(Exception):
+            _after_short(page, stand)
+            _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
+        raise
+
+
+def _after_tool_ask_plane(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The viewport back, then *In focus: go on*: B3's plane is confirmed and the map's scan follows (``tool-going-scan``)."""
+    _after_short(page, stand)
     _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
+    return []
 
 
 def _act_tool_going_scan(page: Any, stand: Stand) -> list[tuple[str, str]]:
-    """Wait, on the going screen, until the note reads ``scan: n/72`` with ``n`` at least ``TOOL_MIN_FIELDS`` and the image's title begins with ``scan`` (D22).
+    """Wait, on the going screen, until the working panel's words read ``n of 72: ...`` with ``n`` at least ``TOOL_MIN_FIELDS`` and the image's title begins with ``scan`` (D22, m5 §30.15 D103).
 
     A poll of the page's own texts, bounded by ``TOOL_SCAN_TIMEOUT_S`` (the map step took 64 s
     at the demo's speed, the walls included), never a fixed delay (FM-162).
@@ -3547,15 +3655,54 @@ def _is_disabled(page: Any, label: str) -> bool:
     return not _tool_button(page, label).first.is_enabled()
 
 
-def _act_tool_choice(page: Any, stand: Stand) -> list[tuple[str, str]]:
-    """Press *In focus: go on* at the question of the scan objective's focus, wait for the question of the fields to be drawn, then read it (m5 §34 D13, §30.14 D77).
+def _act_tool_going_offline(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """Press *In focus: go on* at the question of the scan objective's focus and wait for the going screen of the ``fields`` step, while ``route`` runs, to say the stand does not move (m5 §30.15 D103, D108).
 
     The recipe waits at ``focus-scan`` (version 9, #988) where ``tool-well-mosaic`` left it: the
-    press answers it, and the recipe goes on by itself, the 40x's calibration checked, the shift
-    measured, the objects found and the fields chosen (a minute or two on the demo). The state is
-    the screen as the operator first sees it, at the stand's band.
+    press answers it, and the recipe goes on by itself. ``cells`` and ``route`` never drive the
+    stand: the working panel then says so, draws a bar and the time it has run. The wait is a
+    poll of the page's own texts for the still line **and** the step's title (``route`` takes
+    about 11 s on the demo, so the photograph, a rest later, is of it), bounded by
+    ``TOOL_SCAN_TIMEOUT_S`` and never a fixed delay (FM-162); the ended screen is a failure said
+    with its words. Returns the chip and the panel's lines as the page drew them.
     """
     _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
+    deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
+    while True:
+        panes = _panes(page)
+        if TOOL_STILL_LINE in panes and any(TOOL_FIELDS_TITLE_PART in t for t in panes):
+            break
+        if _is_visible(page, TOOL_TRY_AGAIN):
+            raise ChainFailedError(
+                "the tool's recipe ended on its ended screen while the page waited for the "
+                "fields' going screen: " + _ended_words(panes)
+            )
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                f"the going screen of the fields' step did not say {TOOL_STILL_LINE!r} "
+                f"within {TOOL_SCAN_TIMEOUT_S} s (the panes: {_ended_words(panes)})"
+            )
+        page.wait_for_timeout(TOOL_DRY_POLL_MS)
+    return [("chip", _chip_words(page)), ("panel", " | ".join(_card_lines(page)))]
+
+
+def _after_tool_going_offline(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The panel's lines again, a tick later: the words change at every tick, which is what shows that smc works, or the step ended meanwhile and the line says so (m5 §30.15 D103)."""
+    page.wait_for_timeout(SETTLE_MS)
+    return [("panel a tick later", " | ".join(_card_lines(page)) or "none")]
+
+
+def _act_tool_choice(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """Wait for the question of the fields to be drawn, then read it (m5 §34 D13, §30.14 D77).
+
+    The recipe went on by itself since ``tool-going-offline`` answered the scan objective's focus
+    question: the 40x's calibration checked, the shift measured, the objects found and the
+    fields chosen (a minute or two on the demo). A page that still shows the question (that
+    state did not run) is answered here. The state is the screen as the operator first sees it,
+    at the stand's band.
+    """
+    if _is_visible(page, TOOL_FOCUSED):
+        _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
     _wait_for_the_choice(page, band=None)
     return _choice_readings(page)
 
@@ -3591,8 +3738,18 @@ def _after_tool_choice(page: Any, stand: Stand) -> list[tuple[str, str]]:
 
 
 def _panes(page: Any) -> list[str]:
-    """The page's text panes that say something, as the page draws them (the tool's lines are ``pre`` elements)."""
-    return [t.strip() for t in page.locator("pre").all_inner_texts() if t.strip()]
+    """The page's text panes that say something, as the page draws them (the tool's lines are ``pre`` elements), the header's state chip left out.
+
+    The chip is a pane before the strip (m5 §30.15 D98), and the walks read the strip as the
+    first pane (``_wait_for_the_lock``) and the recipe's own words as those after it
+    (``_ended_words``): with the chip in the list the lock was waited for 240 s in the chip's
+    words (this state's first run under #1042).
+    """
+    return [
+        text
+        for text in (t.strip() for t in page.locator("pre").all_inner_texts())
+        if text and text not in TOOL_CHIP_WORDS
+    ]
 
 
 def _is_visible(page: Any, label: str) -> bool:
@@ -3988,8 +4145,10 @@ def _act_tool_focus_condenser(page: Any, stand: Stand) -> list[tuple[str, str]]:
 
 TOOL_ACTIONS = {
     "tool-focus-enlarged": _act_tool_focus_enlarged,
+    "tool-ask-plane": _act_tool_ask_plane,
     "tool-going-scan": _act_tool_going_scan,
     "tool-well-mosaic": _act_tool_well_mosaic,
+    "tool-going-offline": _act_tool_going_offline,
     "tool-choice": _act_tool_choice,
     "tool-choice-band": _act_tool_choice_band,
     "tool-closed": _act_tool_closed,
@@ -4010,8 +4169,10 @@ TOOL_ACTIONS = {
 #: ones put the viewport back.
 TOOL_AFTER_ACTIONS = {
     "tool-focus-enlarged": _after_tool_focus_enlarged,
+    "tool-ask-plane": _after_tool_ask_plane,
     "tool-going-scan": _after_tool_going_scan,
     "tool-well-mosaic": _after_tool_well_mosaic,
+    "tool-going-offline": _after_tool_going_offline,
     "tool-choice": _after_tool_choice,
     "tool-choice-band": _after_tool_choice,
     "tool-closed": _after_tool_dry,
@@ -4045,9 +4206,38 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
             ("Z +1", _tool_button(page, TOOL_Z_UP_1)),
             ("Lock the autofocus", _tool_button(page, TOOL_LOCK)),
         ]
+    chip = ("state chip", page.locator(f".{TOOL_MODE_CHIP_CLASS}").first)
+    panel = ("state panel", page.locator(f".{TOOL_STATE_PANEL_CLASS}:visible").first)
+    if state == "tool-ask-plane":
+        # The chip and the card above the two buttons and the two maps, and the Z row and the
+        # lock beside the frame: all of it in the stand's 620 px window, no scroll (m5 §30.15 D107).
+        return [
+            stop,
+            chip,
+            panel,
+            (TOOL_FOCUSED, _tool_button(page, TOOL_FOCUSED)),
+            (TOOL_FOCUS_AGAIN, _tool_button(page, TOOL_FOCUS_AGAIN)),
+            ("whole plate", figures.nth(0)),
+            ("zoom", figures.nth(1)),
+            ("image", figures.nth(2)),
+            ("Z +1", _tool_button(page, TOOL_Z_UP_1)),
+            ("Lock the autofocus", _tool_button(page, TOOL_LOCK)),
+        ]
+    if state == "tool-going-offline":
+        # The working panel: the recipe's line, the still line, the bar and the words.
+        return [
+            stop,
+            chip,
+            panel,
+            ("whole plate", figures.nth(0)),
+            ("zoom", figures.nth(1)),
+            ("image", figures.nth(2)),
+        ]
     if state == "tool-going-scan":
         return [
             stop,
+            chip,
+            panel,
             ("Whole plate button", _tool_button(page, WHOLE_PLATE_LABEL)),
             (ENLARGE_LABEL, _tool_button(page, ENLARGE_LABEL)),
             ("whole plate", figures.nth(0)),
@@ -4094,12 +4284,16 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
     if state in TOOL_CLOSED_STATES:
         return [
             stop,
+            chip,
+            panel,
             (TOOL_CONNECT, _tool_button(page, TOOL_CONNECT)),
             ("map", figures.first),
         ]
     if state == "tool-wells":
         return [
             stop,
+            chip,
+            panel,
             (TOOL_PLATE_ON, _tool_button(page, TOOL_PLATE_ON)),
             ("map", figures.first),
         ]
@@ -4118,6 +4312,8 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
         # line takes its height only once it holds a text (m5 §31 D6).
         return [
             stop,
+            chip,
+            panel,
             ("condenser select", page.locator(f".{TOOL_CONDENSER_CLASS}").first),
             (TOOL_SET_CONDENSER, _tool_button(page, TOOL_SET_CONDENSER)),
             (
@@ -4132,6 +4328,8 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
     if state in ("tool-focus", "tool-focus-short"):
         return [
             stop,
+            chip,
+            panel,
             (TOOL_FOCUSED, _tool_button(page, TOOL_FOCUSED)),
             ("Whole plate button", _tool_button(page, WHOLE_PLATE_LABEL)),
             ("condenser select", page.locator(f".{TOOL_CONDENSER_CLASS}").first),
