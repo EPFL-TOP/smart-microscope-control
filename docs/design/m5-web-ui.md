@@ -14010,6 +14010,357 @@ records; D72 changes words only).
 - No choice screen for a plate where no field was chosen (D74).
 - No Z or autofocus offset in the NIS list (§30.12 D56).
 
+### 30.15 The tool says which of three states it is in, asks as a request, and says when the stand does not move (#1042)
+
+Fixed by #1042's plan (design session, 2026-12-17), from Ti2-E session 10 (2026-12-15). The owner, while `well-planes`
+waited for an answer in B3: "The questions and the requests must be shown more clearly, apart from the standard
+outputs"; and later, while the cells step ran: "I see `cells: 32/109 B3 B3_0037`, but nothing moves on the plate's
+picture: is that normal?" The question was one sentence among the status lines, holding three things (what smc found,
+why, what to do), and the two offline steps of the run (`Count the cells`, 101.5 s; the choice of the fields, 142.1 s)
+showed a counter and a still stage.
+
+#### 30.15.1 What is known (`main` `83ecb2f`, read in the code, measured with the worktree's `.venv` (Panel 1.11.2), and photographed by `/ui-check` on `demo-sample`: 33 of 33 states, 0 errors)
+
+- **A question is drawn as a status.** It reaches the screen as the `asked` event's one-line `text` (`RecipeEvent.text`,
+  at most `RECIPE_TEXT_CHARS`, 600) and is drawn in `ToolView.lead`, a 1.15 em line that the going screen uses for the
+  recipe's line and the ended screen for `This step did not finish.`; the `Files:` line, the hint and the note follow in
+  the same face. Photographed at 1280 x 620 (`tool-focus-short`): the question is two plain lines above the button, the
+  same weight as the hint under it; on the plate screen (`tool-wells`) the first question is three. The only distinct thing
+  on either screen is the button.
+- **The going screen is the recipe's line, `Files:` and the progress, all plain text** (`tool-going-scan`: `Step 9 of 17,
+  The focus map at Nikon 10X S Fluor: scan…`, `scan: 36/72 B3_0035`); what moves is the stage's cross and the zoom's
+  green fields. Where nothing moves (an offline step) nothing on the screen says so.
+- **Which activities never drive the stand** is declared by the plugin: the class attribute `offline = True` (`api.py`,
+  read with `getattr`), measured with `discover()`: `cells`, `density`, `nis-export`, `report`, `route`. The recipe's
+  `objects`, `fields` and `export` steps run `cells`, `route` and `nis-export`, and a `Run`'s activity is named for its
+  plugin (`_begin_tool(plugin)`), so `status.running` is `cells` during `objects`. Progress: `cells` reports
+  `done/len(frames)` with `<well> <frame>`, `route` one report per well, `nis-export` none. The route took 11.3 s in the
+  demo's walk (`tool-server.log`), 142.1 s at the Ti2-E.
+- **`RunClock.elapsed_s` is the recipe's, not the action's**: `_begin_tool` leaves it ("stays the chain's"). The time an
+  action has run is read from its own `started` stamp in the timeline (`RecipeEvent.utc`).
+- **The hint contradicts the question at a plane question.** `FOCUS_HINT` (`Enlarge fills the window: ... focus with the Z
+  buttons ...`) is drawn at every `focus` screen, and at a `well-plane` question the autofocus is locked and the way to
+  focus is the knob (D63): the screen says both.
+- **The 620 px budget.** At 1280 x 620 the left column's last box ends 48 px above the window at `tool-focus-short` (the
+  maps end at 572) and 21 px above it at `tool-focus-condenser` (599); the question takes 50 px of it (46 to 96), the
+  hint about 44 (read on the photograph: two lines and their margin). The tall screens have room: `tool-going-scan` ends at 436 of 800.
+- **The timeline** is `extra="forbid"`; an optional field is left out of the file when unset and `SCHEMA_VERSION` stays 1
+  (`plate`, `wells`, §30.10 D33: an older smc refuses a timeline that holds one). `smc.data.scrub` rewrites paths in each
+  event's `text` only. Five of the planned sentences of D101 (the longest among them) pass `scrub_text` unchanged (measured).
+- **The widest sentence** of D101's words, built with the Ti2-E's three labels and a registration objective, is 409
+  characters (the plate question); the plane questions 193 to 218.
+
+#### 30.15.2 Decisions
+
+- **D98. Three states and a fourth that rests, said by one chip in the header row.** `smc.ui.tool.ToolMode =
+  Literal["working", "waiting", "stopped", "done"]` and `tool_mode(state, *, halted) -> ToolMode` (pure): `done` when the
+  screen is `done`; else `stopped` when the stand is `halted` (STOP is pressed and nothing runs until *Resume*) or the
+  screen is `ended`; else `working` on `going`; else `waiting` (`plate`, `focus`, `marks`, `choice`: smc asks and nothing
+  runs). The chip is the first widget of the header row, left of the strip, one `TextPane` whose words are `MODE_WORDS`
+  (ASCII): `smc is working`, `smc is waiting for you`, `smc stopped`, `smc is done`. It is on every screen: the header is
+  the one place that no screen replaces (ADR-0006 principle 4). The colour never carries
+  the state alone: the words do. The colours are the view's (`_MODE_STYLES`): working `#1565c0` with white text, waiting
+  `#ffb300` with `#2b1d00`, stopped `#c62828` with white, done `#2e7d32` with white (each 4.5:1 or better), the same four
+  as the border of the panel and, tinted (`#e8f0fb`, `#fff6dc`, `#fdeaea`, `#e9f5ea`), its background. The whole `styles`
+  dict is written at every draw (FM-161: a browser keeps an inline key a changed dict dropped). The chip is drawn from
+  the same state as the screen at every tick, per tab (FM-151), never from the words of a line (FM-155).
+- **D99. A request has its own place, form and text, and nothing else is drawn in it.** On `plate`, `focus` and `marks`
+  the left column's first element, and on `choice` the first of the choice column, is the **request card**, replacing the
+  `lead` line there: a box with a coloured left border and a tinted background (D98's waiting colours), at the width of
+  its column, holding in this order: the headline (bold, 1.3 em); the steps, one numbered line each (1.1 em); the closing
+  step, bold, always the press of the one button, `Press "<label>"`, numbered last, from `ToolState.label` (the recipe never
+  types a button's name: one source, FM-155); and under them the reason, `Why: <why>` (0.9 em, grey `#444`), when there is
+  one. A step list may be empty (then the closing step is numbered 1). The status lines (`Files:`, the hint, the
+  condenser's line, the note) stay plain text **below** the button, and the red `message` line stays where it is: a
+  refusal is a warning about a press, not a question. No status, progress or warning text is drawn in the card. The
+  headline and the steps are the recipe's words; the first letter of a step is capitalised by `request_card`.
+- **D100. The recipe writes a question in parts, and the sentence is derived from them.** `smc.run.document.AskText`
+  (pydantic, frozen, `extra="forbid"`; exported from `smc.run` and re-exported by `smc.recipes.shape`): `headline: str`
+  (non-empty), `steps: tuple[str, ...] = ()` (each non-empty), `why: str = ""`, every part one line (no newline), and
+  `sentence()`: the headline; then, with steps, `": "` and the steps joined by `"; "`; then `"."`; then, with a why, a blank
+  and the why. `Ask` and `AskFor` each gain, last, `request` (`Callable[[RecipeFacts], AskText] | None` and
+  `Callable[[RecipeFacts, str], AskText] | None`, default `None`); `AskTemplate` (below) is how a recipe module writes the
+  parts once, with `{placeholders}`; `parts_ask(key, request, *, refuse_when=None) -> Ask` and
+  `parts_ask_for(key, subject, request, *, refuse_when=None, restart=None, restart_pairs=()) -> AskFor` build one whose
+  `text` is `request(...).sentence()`, so the words are written once; `asked_for` binds the subject to `request` as it binds
+  `text` and `refuse_when`. An ask with no `request` (a third party's, an older recipe) is unchanged. `RecipeEvent` gains
+  `ask: AskText | None = None`: on an `asked` event only (any other kind with one is refused), left out of the file when
+  `None` (FM-107), `text` keeping its role (the sentence: the strip, the bench's line and every reader of a timeline are
+  unchanged). The writer (`append_recipe_event`) cuts each part as it cuts `text` (one line, `_cut_text`). The session
+  stamps `ask=request(facts)` and `text=request(facts).sentence()` at both places it writes an `asked` (the `Ask`'s and
+  `_recipe_ask_after`'s), and a question with no `request` stamps `text` alone. The recipe's version stays 10 (D109). The
+  scrub is unchanged: the words carry no path (a test runs `scrub_text` on every part of every ask, with the widest
+  facts).
+- **D101. The words of every question of `plate-to-nis` and `plate-to-timelapse`.** `{well}` the first well clicked (or the
+  asked well), `{map}`, `{scan}` and `{first}` as today, `{dz}` the signed difference, `{why}` one of `WHY_WORDS` or
+  `EDGE_WORDS` (§30.13.8 D96), `{turns}` `_turns`' words. Each is an `AskText` template under the constant's present name
+  (`ASK_PLATE_ON`, `ASK_FOCUS_MAP`, `ASK_FOCUS_SCAN`, `ASK_FOCUS_LEFT_OUT`, `CONFIRM_PLANE`, `FOCUS_PLANE_BY_HAND`,
+  `ASK_FOCUS_AGAIN`, `ASK_CHOICE`, `ASK_MARKS`), with `.format(...)` giving the `AskText`:
+
+  | Constant | Headline | Steps | Why |
+  |---|---|---|---|
+  | `ASK_PLATE_ON` | `Put the plate on the stage` | `choose the plate in the list`; `put it on the stage with A1 at the back left`; `click the wells to scan on the map` | `Going on confirms every turn the recipe makes: it {turns}.` |
+  | `ASK_FOCUS_MAP` | `Focus on the cells in {well} at {map}` | `find the cells with Live and the Z buttons`; `lock the autofocus there` | `smc locks the autofocus again only where you lock it now.` |
+  | `ASK_FOCUS_SCAN` | `Focus on the cells in {well} at {scan}` | `focus up from below to the first sharp plane of cells, with Live and the Z buttons` | `The camera check and the shift between the objectives are measured at this focus.` |
+  | `ASK_FOCUS_LEFT_OUT` (version 6) | `Focus on the cells in {well} at {scan}` | `focus up from below to the first sharp plane of cells, with Live and the Z buttons` | `smc did not find the cells in {well}.` |
+  | `CONFIRM_PLANE` | `Check the focus in {well} at {map}` | `look at the cells with Live`; `if they are not sharp, lock the autofocus and turn the focus knob until they are` | `smc focused {well} at {map}, {dz} µm from {first}'s plane.` |
+  | `FOCUS_PLANE_BY_HAND` | `Focus on the cells in {well} at {map}` | `lock the autofocus`; `turn the focus knob until the cells are sharp` | `smc found no sharp plane of cells in {well} ({why}).` |
+  | `ASK_FOCUS_AGAIN` | `Focus on the cells in {first} again, at {map}` | `lock the autofocus if it is not locked`; `turn the focus knob until the cells are sharp` | `smc then measures the other wells again from this focus.` |
+  | `ASK_CHOICE` | `Check the {scan} fields on each well` | `look at the fields drawn on each well`; `change the band along the wall if needed` | none |
+  | `ASK_MARKS` | `Mark the objects to follow` | `click each object to follow on its well's mosaic`; `with Drive on, a click on a mark takes the stage to it` | none |
+
+  The old sentence's closing `then go on` is the card's closing step (D99). The first ask's why keeps FM-14: the answer
+  confirms every turn, named. A question's sentence is at most 600 characters with the widest facts (the Ti2-E's three
+  labels and a registration objective, a two-letter well); a test builds them. Words that tell the operator to press a
+  button other than the one button (the lock) name it by what the screen draws (`Lock the autofocus`), as today.
+- **D102. What the card draws when there are no parts.** The last `asked` event with no `ask` (an older document, a third
+  party's recipe) is drawn as a card whose headline is its `text` and which has no steps and no why; the closing step
+  and the colours are the same. When no question waits the view builds the card's parts itself, in `smc.ui.tool`
+  (`request_card`, pure): a closed stand, headline `CONNECT_FIRST`; a held stand with no stamp (`LABEL_BEGIN`), headline
+  `Begin` and why `The recipe asks for the plate and the wells first, and names every turn it will make.`; otherwise the
+  headline `CHOOSE_AND_CLICK`. `ENDING_LIVE` is drawn as the note under the button, not in the card.
+- **D103. `working` shows the recipe's line, whether the stand moves, and the progress, in one panel.** On `going` the
+  left column's first element is the **working panel** (D98's blue), the same widget as the card (D99), holding: the
+  recipe's line as today (`status.recipe.text`, the headline); for an offline activity the sentence `STILL_LINE`, `The
+  stand does not move: smc is working on what it already measured.`, and nothing for any other activity (smc claims no
+  move it does not know of); a bar (`pn.indicators.Progress`), determinate from the progress `done/total` and
+  indeterminate (`value=-1`) when the activity reports no total or no report yet; and under it `progress_words`: `{done}
+  of {total}: {message} ({m:ss} so far)`, `{done}: {message} ({m:ss} so far)` without a total, `{m:ss} so far` without a
+  report, with the time since the timeline's last event (the action's own `started`, or the answer that began the
+  run; §30.15.1): one tick later the words change, which is what shows that smc works. The note under the button on `going` keeps the outcome and
+  the stop's words and drops the progress line (`run_text`'s first line): it is in the panel now. The bench's `run_text` is
+  unchanged.
+- **D104. The offline set is the plugins' own.** `StandSession.offline_tools() -> frozenset[str]`: the names in the
+  registry whose class says `offline = True` (read with `getattr`, cached with the registry). The view reads it once at
+  its construction. A third party's plugin that declares it is covered; a step's plugin that does not declare it is
+  never said to be still.
+- **D105. `stopped` and `done` restyle the columns they have.** The ended screen's column (`ended_title`, `ended_outcome`,
+  the bench link) and the done screen's column get D98's stopped and done border and tint, nothing else changes in them:
+  the words are the recipe's, the button is *Try again* or none. A `halted` stand on any other screen is the chip's
+  `smc stopped` and nothing more: the strip says `HALTED` and the *Resume* button is where it is.
+- **D106. The focus hint is said where the Z buttons are the way to focus.** `FOCUS_HINT` is drawn at `focus-map`,
+  `focus-scan` and the version 6 question of a left-out well (the questions whose card says to focus with Live and the Z
+  buttons), and not at a `well-plane <well>` question, where the autofocus is locked and the card says to turn the knob
+  (§30.13 D63). `marks` keeps `MARKS_HINT`.
+- **D107. The layout makes room, measured, and no screen scrolls that did not.** The card replaces the `lead` line, which is
+  50 px at 620 px, with about 157 px at a plane question (headline 1 line, two steps, the closing step, a two-line why:
+  an estimate from the page's line heights, 27 px for a 1.3 em line, 22 for a 1.1 em one, 19 for a 0.9 em one, 16 of
+  padding and 10 between boxes; the widget does not exist yet, so it is not a measure); D106 gives back the hint's 44 px
+  at that question; the two maps give back the rest: `PLATE_MAP_PX` and `WELL_MAP_PX` fall
+  from 270 to the largest value (not under 200) with which the last box of the left column ends at or above the window's
+  bottom at `tool-focus-short`, `tool-focus-condenser` and `tool-ask-plane` (D108), and `LEFT_ABOVE_MAPS_PX` takes the
+  card's budget (`REQUEST_CARD_PX`). The chip takes about 210 px of the header row's width, so the strip may wrap to a second
+  line: `FRAME_BELOW_PX` already holds the room of one more line of the strip (§30.9). On `plate` the big map takes what the card leaves (`BIG_MAP_PX`, not under 330) so that *Clear the wells*
+  and the wells line stay above the fold at 1280 x 800 as they are today. A card that cannot fit at these sizes without a
+  scroll is a plan deviation, not a smaller font.
+- **D108. `/ui-check` photographs the new states.** `tool-ask-plane` at 1280 x 620 (the viewport put back after it), on the
+  scan server between `tool-focus-enlarged` and `tool-going-scan`: B3's plane question, with both buttons (it is another
+  well's question: *Focus B2 again* is drawn, which §30.13.8 D89 asked to be photographed and #1100 item 10 repeats), read
+  before it is confirmed; and `tool-going-offline` at 1280 x 800 between `tool-well-mosaic` and `tool-choice`: the
+  `fields` step's going screen while `route` runs (11.3 s on the demo), read through the page's own texts (`STILL_LINE`),
+  never a fixed delay (FM-162). The stopped look is photographed by `demo-zeiss`'s `tool-going-scan` (its ended screen)
+  and the done look by `tool-dry-end`: no state is added for them. The walks that waited for a question's words wait for
+  its headline (`TOOL_PLANE_ASKED`, `TOOL_MARKS_ASKED`).
+- **D109. Version stays 10.** No step, key or order of the recipe changes; a document written before D100 reads as it did
+  (D102), and one written after it carries `ask` on its `asked` events only.
+- **D110. Checked by a person who has not used the tool.** After the build, a person who has not used it is shown the
+  demo stand's screens in this order, five seconds each, and asked what smc wants of them: the plate question, a plane
+  question (B3), the going screen during `fields`, the ended screen after a STOP, the choice. What they said is written on
+  #1042 and the issue is closed by hand after it. The develop session reads the PNGs of D108 as such a person would
+  (what it takes in at a glance) and says so, and does not stand in for the check.
+
+The three states and the plane question, as the screen draws them at the stand's 1280 x 620 (ASCII sketch; the colours
+and the exact sizes are D98 to D107's):
+
+```text
+[smc is waiting for you] demo-sample | XY (...) | Z ... | ... | autofocus locked        [Resume] [STOP]  Bench (experts)
++--------------------------------------------------------+   +------------------------------------------------+
+| Focus on the cells in B3 at 2-Plan Fluor 10x           |   |  the live frame                                |
+| 1. Lock the autofocus                                  |   |                                                |
+| 2. Turn the focus knob until the cells are sharp       |   |                                                |
+| 3. Press "In focus: go on"                             |   |                                                |
+| Why: smc found no sharp plane of cells in B3 (the      |   |                                                |
+| cells are likely lower down).                          |   +------------------------------------------------+
++--------------------------------------------------------+    Live  End Live  Z+10 Z+1 Z-1 Z-10  Lock the autofocus
+[ In focus: go on ] [ Focus B2 again ]
+Files: .../plate-2026-12-17-1
+(the whole plate)  (the zoom on B3)
+
+[smc is working] ...
++--------------------------------------------------------+
+| Step 13 of 17, The objects on the 2-Plan Fluor 10x frames: cells...
+| The stand does not move: smc is working on what it already measured.
+| [=====================>                    ]
+| 32 of 109: B3 B3_0037 (1:41 so far)
++--------------------------------------------------------+
+
+[smc stopped] ...    the step's title, the words it ended with, Try again, Open the bench   (red border)
+```
+
+#### 30.15.3 Interface
+
+```python
+# smc/run/document.py (exported by smc.run; re-exported by smc.recipes.shape)
+class AskText(BaseModel):  # frozen, extra="forbid"; every part one line (D100)
+    headline: str  # non-empty
+    steps: tuple[str, ...] = ()  # each non-empty
+    why: str = ""
+
+    def sentence(self) -> str: ...  # headline[: steps joined by "; "]. [ why]
+
+
+# RecipeEvent gains, last; left out of a dump when None (FM-107); on an `asked` event only
+ask: AskText | None = None
+```
+
+```python
+# smc/recipes/shape.py
+# Ask gains, last:    request: Callable[[RecipeFacts], AskText] | None = None
+# AskFor gains, last: request: Callable[[RecipeFacts, str], AskText] | None = None
+def parts_ask(
+    key: str,
+    request: Callable[[RecipeFacts], AskText],
+    *,
+    refuse_when: Callable[[RecipeFacts], str | None] | None = None,
+) -> Ask: ...  # text = request(facts).sentence()
+
+
+def parts_ask_for(
+    key: str,
+    subject: Callable[[RecipeFacts], str | None],
+    request: Callable[[RecipeFacts, str], AskText],
+    *,
+    refuse_when: Callable[[RecipeFacts, str], str | None] | None = None,
+    restart: Callable[[RecipeFacts], str | None] | None = None,
+    restart_pairs: tuple[str, ...] = (),
+) -> AskFor: ...  # text = request(facts, subject).sentence()
+```
+
+```python
+# smc/recipes/shape.py: how a recipe module writes the parts of a question once
+@dataclass(frozen=True, slots=True)
+class AskTemplate:
+    headline: str  # each part a str.format template
+    steps: tuple[str, ...] = ()
+    why: str = ""
+
+    # a part with no placeholder is returned as it is
+    def format(self, **kwargs: str) -> AskText: ...
+
+
+# plate_to_nis.py, plate_to_timelapse.py: the constants of D101 become AskTemplate values under their names
+```
+
+```python
+# smc/ui/tool.py (pure)
+ToolMode = Literal["working", "waiting", "stopped", "done"]
+MODE_WORDS: Final[dict[ToolMode, str]]  # D98
+STILL_LINE: Final[str]  # D103
+
+
+def tool_mode(state: ToolState, *, halted: bool) -> ToolMode: ...
+
+
+@dataclass(frozen=True, slots=True)
+class RequestCard:
+    headline: str
+    # steps: numbered by the view, first letter capitalised by request_card
+    steps: tuple[str, ...]
+    press: str  # `Press "<label>"`, "" with no button
+    why: str  # `Why: ...`, "" when none
+
+
+def request_card(
+    asked: AskText | None, text: str, state: ToolState, *, connected: bool
+) -> RequestCard: ...  # D99, D102: `text` the last asked event's text, the headline of a card with no parts
+
+
+# STILL_LINE or ""
+def still_line(running: str | None, offline: frozenset[str]) -> str: ...
+
+
+# D103
+def progress_words(progress: Progress | None, elapsed_s: float | None) -> str: ...
+```
+
+```python
+# smc/ui/session.py
+# StandSession, D104
+def offline_tools(self) -> frozenset[str]: ...
+
+
+# the two places that write an `asked` event pass ask=request(facts) and text=its sentence (D100)
+# _recipe_event gains: ask: AskText | None = None (keyword, last)
+```
+
+```python
+# smc/ui/tool_page.py
+# the chip (header row, first), `ToolView.mode_chip`; the card and the working panel are one widget, `_StatePanel`,
+# two instances (the left column's and the choice column's: a Panel object is in one place only, FM-174)
+REQUEST_CARD_PX: Final[int]  # D107
+# ToolView._now: Callable[[], datetime], UTC, so that a test sets the clock
+```
+
+#### 30.15.4 Tests
+
+- `tests/unit/test_tool_mode.py` (new, pure): `tool_mode` on each screen, with and without `halted`, `done` never `stopped`;
+  `request_card` (steps numbered by the view's rule, first letter capitalised, `press` from the label and empty with none,
+  `why` prefixed, a card with no parts, a closed stand, `Begin`); `still_line` for the five offline names, for `scan`,
+  `Run the recipe` and `None`; `progress_words` with a total, without, without a report; the module imports with Panel
+  and Bokeh barred (`test_tool_state.py`'s test covers it).
+- `tests/unit/test_run_document.py`: `ask` round trip, a document with no `ask` dumped exactly as before, a part with a
+  newline or an empty step refused, `ask` on a non-`asked` event refused, `append_recipe_event` cutting each part.
+- `tests/unit/test_recipe_shape.py`: `AskText.sentence()` with and without steps and why, `parts_ask`'s text derived from
+  its parts, `asked_for` binding `request` to the subject.
+- `tests/unit/test_recipe_plate_to_nis.py` and `test_recipe_plate_to_timelapse.py`: every `Ask` and `AskFor` of both
+  recipes carries a `request`; the words of D101 for each, with the edge's side and with `why` words; each sentence at
+  most 600 characters with the widest facts; no part changed by `scrub_text` (the tests that pinned the old sentences
+  change deliberately).
+- `tests/unit/test_plate_page_recipe.py` (or the session's own): both stamping places write `ask`, and an ask with no
+  `request` writes none; `offline_tools()` holds `cells`, `route` and `nis-export` and every offline step of the recipe.
+- `tests/unit/test_tool_page_states.py` (new, Panel): the chip's words and colours on each screen, every style key set
+  at every draw (A to B to A leaves no key of B); the card on the focus, plate, marks and choice screens (and in the choice
+  column only on `choice`); a card for a document with no parts; the hint missing at a `well-plane` question and present at
+  `focus-map`; the working panel with an offline activity (the still line, the bar, the words) and with `scan` (no still
+  line); the bar indeterminate with no total; the elapsed time from the `started` stamp with the view's clock set; the
+  note without the progress line; a second view drawing the same chip and card (FM-151); the stopped and done columns'
+  style. `tests/unit/test_tool_page.py` and `test_tool_page_condenser.py` change where they pinned the lead's words, the
+  sum of `LEFT_ABOVE_MAPS_PX` or the maps' height (FM-338).
+- `tests/test_tool_demo.py`: the walk reaches the waiting, working and stopped states (the chip's words at a question, at
+  the scan, after a STOP) and `Try again` continues the scan as before; `tests/test_recipe_well_planes_demo.py`: the
+  plane questions' `asked` events carry their parts, `edge` side included.
+- `tests/test_dev_ui_snap.py`: the two new states' names and order, `TOOL_NEEDS`, `TOOL_PLANE_ASKED` and
+  `TOOL_MARKS_ASKED` pinned to the templates' headlines, the new still-line constant pinned to `STILL_LINE`.
+
+#### 30.15.5 Docs
+
+`docs/ui/tool.md`: the three states and the card (an example of each), the screens table's *You see* column, the hint
+and the going screen's panel. `.claude/skills/ui-check/SKILL.md`: the two states and the count, from
+`ui_snap.STATE_NAMES`. `docs/design/failure-modes.md`: two entries of a new kind, named by their texts below.
+
+#### 30.15.6 Failure modes
+
+FM-14 (the first ask's why still names every turn), FM-98 (a handler's exception stays a line), FM-107 (`ask` left out at
+its default), FM-125 (a part read from a document is validated), FM-139 and FM-271 (every part is drawn by the escaping
+`TextPane`, never HTML), FM-145 (the elapsed time is computed from the timeline the last refresh read; a tick reads no
+file), FM-151 (chip, card and panel drawn per tab from the document and the status), FM-155 (the still line and the
+chip are decided from the plugin's `offline` and the state, never from a line's words), FM-161 (every `styles` key set at
+every draw; the states are photographed in a real browser), FM-169 (no handler changes), FM-171 (the progress bar, a
+Bokeh model, is written from the tick's callback), FM-174 (one widget in one place: two panels), FM-205 (a card's text
+and the sentence bound), FM-259 (no path in a part), FM-338 (the full suite is run: the constants' pins), and two new
+entries: *a request drawn in the form of a status* (the question was one sentence among the lines, with three things in
+it, so the operator had to read the status to find what to do) and *a step that moves nothing, silent* (the plate's
+picture is the only sign of work, and an offline step of minutes shows none).
+
+#### 30.15.7 What this does not do
+
+- No change of a question's meaning, of a refusal's words (the red `message` line) or of any step, key or order.
+- No bench change: the bench's recipe line says the question's sentence, and its `run_text` its progress, as before.
+- No sound, no change of the browser tab's title, no notification when smc waits: a tab in the background is not told.
+- No progress drawn on the picture of an offline step (the counted fields on the mosaic): the panel's bar and words only.
+- No estimate of how long a step will take (#806, #1072).
+- No stopped-state advice written by the tool: the ended screen's words are the recipe's, as before (#1024).
+
 ## 31. The condenser on the page (#745)
 
 Fixed by #745's plan (design session, 2026-12-10). The owner asked on 2026-12-02 for the condenser to be
