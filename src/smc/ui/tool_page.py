@@ -166,6 +166,7 @@ from smc.ui.well_mosaic import (
     WellPicture,
     drawn_grey,
     drawn_point,
+    frame_tilt_deg,
     missing_boxes,
     picture_point,
     read_field,
@@ -337,6 +338,13 @@ MOSAIC_IMAGING_TITLE = "{well} (imaging): {placed} of {planned} fields"
 MOSAIC_MISSING = "{count} missing"
 MOSAIC_MISSING_OUTLINED = "{count} missing, outlined in red"
 MOSAIC_CLICK_HINT = "click a field to open its frame"
+#: The note under the title for a camera that sits off the stage's axes (#1048): the frames are
+#: turned back by its matrix, so the tiles' edges are tilted and the picture is right. From half a
+#: degree, which is 13 µm across a 1412 px frame at 1.1 µm (a staircase of two canvas pixels at
+#: the 10x). A one-line title holds about 90 characters at 545 px, so the sentence has a line of
+#: its own (``ImageView.show``'s ``note``).
+MOSAIC_TILT_NOTE_FROM_DEG = 0.5
+MOSAIC_TILTED = "Camera {deg:.1f}° off the stage's axes: each frame is turned back, so its edges tilt"
 #: The image's title in *Well* before the first frame of the well arrived.
 MOSAIC_NO_PICTURE = "The well appears when its first frame arrives"
 #: A click's answers (D43): the field's frame whole, or why nothing changed.
@@ -540,6 +548,20 @@ def _mosaic_title(picture: WellPicture) -> str:
         )
     notes.append(MOSAIC_CLICK_HINT)
     return "; ".join(notes)
+
+
+def _mosaic_note(picture: WellPicture) -> str:
+    """The camera's tilt as the line under the well's title when the frames' edges lie off the stage's axes by half a degree or more, else ``""`` (#1048).
+
+    The picture is not changed: the note says why the tiles' edges are tilted, so that nobody
+    takes the picture for wrong or the plate's turn for uncorrected. A matrix that cannot say
+    (``nan``) gives no note. It is the view's second title, so a click's sentence, which goes
+    on the first, leaves it where it is.
+    """
+    tilt = abs(frame_tilt_deg(picture.matrix_um_per_px))
+    if not tilt >= MOSAIC_TILT_NOTE_FROM_DEG:
+        return ""
+    return MOSAIC_TILTED.format(deg=tilt)
 
 
 def _pixel_um(matrix: Matrix2) -> float:
@@ -2096,6 +2118,7 @@ class ToolView:
             pixel_size_um=picture.canvas.um_per_px,
             boxes=missing_boxes(picture, flips),
             title=_mosaic_title(picture),
+            note=_mosaic_note(picture),
             max_side_px=LIVE_MAX_SIDE_PX if picture.imaging else STILL_MAX_SIDE_PX,
             # The picture is the 8 bits the builder stretched, its dark grey the pixels no frame
             # reached: a second stretch by the view would turn that grey white (D39).

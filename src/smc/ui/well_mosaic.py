@@ -69,6 +69,7 @@ __all__ = [
     "drawn_grey",
     "drawn_point",
     "field_of",
+    "frame_tilt_deg",
     "missing_boxes",
     "picture_point",
     "read_field",
@@ -725,6 +726,26 @@ def drawn_point(
     if flips.y:
         row = canvas.height_px - row
     return (row, col)
+
+
+def frame_tilt_deg(matrix: Matrix2) -> float:
+    """How far a frame's edges lie from the stage's axes on the picture, in ``(-45, 45]`` degrees; ``nan`` when the matrix cannot say.
+
+    The mosaic turns each frame back into place by the camera's matrix, so a camera that
+    sits off the stage's axes gives tiles with tilted edges (a Ti2-E's 2.47 degrees, #1048):
+    the picture is right, and the tilt is only the camera's. The direction of the frame's
+    columns on the stage is ``atan2(m10, m00)``; an edge is as square to the axes at 180 or
+    -90 degrees as at 0, so the angle is taken from the nearest axis. A mirror does not move
+    the columns, and a matrix that is not finite, or whose columns are zero, says nothing:
+    unknown beats guessed.
+    """
+    (m00, m01), (m10, m11) = matrix
+    if not all(math.isfinite(value) for value in (m00, m01, m10, m11)):
+        return math.nan
+    if m00 == 0.0 and m10 == 0.0:
+        return math.nan
+    angle = math.degrees(math.atan2(m10, m00))
+    return 45.0 - ((45.0 - angle) % 90.0)
 
 
 def drawn_grey(picture: WellPicture, flips: MapFlips) -> npt.NDArray[np.uint8]:

@@ -13505,13 +13505,22 @@ objective in place (`no objective` without a turret), `<label>` is `kept_label`,
      (<max turn:g>° and <max scale:g> % allowed): an expert redoes it`.
 7. **The result** is the kept calibration, through `CameraCalibration.model_validate`
    (never `model_copy`), with `reused_from = <label>`, `return_error_um = None`, and
-   `assumed` the kept result's lines, then `_REUSE_LINE` with `where` the label and
+   `assumed` the kept result's lines **each as `measured <date>: <line>`** (`<date>` the
+   UTC date of `measured_utc`, `at an unknown time` when it is not known), then, when
+   the kept result has a `well`, `measured <date>: well <W> and fields_tried are of that
+   measurement; this run searched no field` (#1048: the lines of the measurement of
+   2026-12-07 read as this run's in B3 on 2026-12-15, and a stage in the wrong well was
+   suspected), then `_REUSE_LINE` with `where` the label and
    `when` `measured_utc.isoformat(timespec="seconds")` (so that
    `measured_of_a_reuse` reads it, and a later `from_run_doc` of this run keeps the
    measurement's date, #735), then `checked on the plate: turned <turn:+.2f>°,
    pixel size <scale:+.2f> % since measured (<max turn:g>° and <max scale:g> %
    allowed)`. The kept calibration, not the check's matrix, is the result: it was
-   measured on a field an expert chose; the check says only that it still holds.
+   measured on a field an expert chose; the check says only that it still holds. The
+   reuse line and the check's line are this run's, unlabelled and last; the labelled
+   lines are the measurement's, and a reuse of a reuse (`from_run_doc` of a document
+   whose calibration has `reused_from`) keeps the lines it was given and labels none
+   again, so that `measured_of_a_reuse` reads only reuse lines.
 
 Every text above stays under 160 characters with the Ti2-E's longest objective
 label (FM-205), except a `<reason>` of step 1, which is cut to 60 characters with
@@ -14050,7 +14059,11 @@ A reuse (`from_run_doc`, `from_kept`) rebuilds its result from the reused one
 through `model_validate` and so **keeps the field its measurement was made on**, as
 it keeps the measurement's date (#735): the record describes the measurement, not
 the reuse. The kept record (§30.2) holds the result, so a search's fields are in the
-store too.
+store too. **A reuse names them as the measurement's** (#1048): its `assumed` carries
+`measured <date>: well <W> and fields_tried are of that measurement; this run
+searched no field`, and the lines the measurement wrote carry the same label (§30.5
+step 7), so that a result read on another day does not speak of a well it did not
+look in.
 
 ### 32.5 The plugin — `plugin.py`
 

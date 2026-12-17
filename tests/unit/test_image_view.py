@@ -380,6 +380,42 @@ def test_the_title_given_at_construction_is_the_figures() -> None:
     assert ImageView(title="no frame yet").figure.title.text == "no frame yet"
 
 
+def test_a_note_is_a_title_of_its_own_under_the_figures_and_is_empty_until_one_is_given() -> (
+    None
+):
+    # A newline in the figure's own title is not laid out again when it changes after the
+    # first draw (measured in the tool's Well view, #1048): the note is a second title.
+    view = ImageView()
+    assert view.note_title in view.figure.above
+    assert view.note_title.text == ""
+    _shown(view, title="B2: 4 of 4 fields", note="Camera 2.5° off the stage's axes")
+    assert view.figure.title.text == "B2: 4 of 4 fields"
+    assert view.note_title.text == "Camera 2.5° off the stage's axes"
+
+
+def test_a_frame_shown_without_a_note_and_a_clear_leave_no_note_behind() -> None:
+    view = ImageView()
+    _shown(view, note="Camera 2.5° off the stage's axes")
+    _shown(view, title="a frame")
+    assert view.note_title.text == ""
+    _shown(view, note="Camera 2.5° off the stage's axes")
+    view.clear("no frame yet")
+    assert view.note_title.text == ""
+
+
+def test_a_frame_that_is_refused_keeps_the_note_it_had() -> None:
+    view = ImageView()
+    _shown(view, note="Camera 2.5° off the stage's axes")
+    with pytest.raises(ValueError, match="is not shown"):
+        view.show(
+            np.zeros((3, 3, 3), dtype=np.uint8),
+            bit_depth=8,
+            pixel_size_um=1.0,
+            note="another",
+        )
+    assert view.note_title.text == "Camera 2.5° off the stage's axes"
+
+
 def test_enlarge_sets_the_class_relabels_and_calls_back() -> None:
     view = ImageView(enlargeable=True)
     asked: list[bool] = []

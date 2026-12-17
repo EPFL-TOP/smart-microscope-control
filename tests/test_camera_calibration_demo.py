@@ -285,8 +285,14 @@ def _write_calibration(
     shape: tuple[int, int],
     status: StageStatus = StageStatus.done,
     dry_run: bool = False,
+    timed: bool = True,
+    at: datetime | None = None,
 ) -> CameraCalibration:
-    """A ``camera-calibration`` record as an earlier run of the stage would have left it."""
+    """A ``camera-calibration`` record as an earlier run of the stage would have left it.
+
+    ``timed`` False leaves the record no ``finished_utc``: the measurement's time is unknown;
+    ``at`` is the time it says it finished (2026-10-27 09:30 UTC by default).
+    """
     result = CameraCalibration(
         objective=objective,
         image_shape_px=shape,
@@ -300,7 +306,7 @@ def _write_calibration(
         step_um=48.0,
         assumed=("an earlier assumption",),
     )
-    then = datetime(2026, 10, 27, 9, 30, tzinfo=timezone.utc)
+    then = at or datetime(2026, 10, 27, 9, 30, tzinfo=timezone.utc)
     write_stage(
         path,
         StageRecord(
@@ -309,7 +315,7 @@ def _write_calibration(
             attempt="a1",
             status=status,
             started_utc=then,
-            finished_utc=then,
+            finished_utc=then if timed else None,
             profile=profile,
             dry_run=dry_run,
             smc_version="0",
@@ -639,12 +645,45 @@ def test_reuse_copies_a_done_calibration_and_says_so(
     assert result.return_error_um is None
     assert result.matrix_um_per_px == earlier.matrix_um_per_px
     assert (result.pixel_size_um, result.step_um, result.response) == (0.5, 48.0, 0.97)
-    assert result.assumed[:-1] == earlier.assumed
+    # The source's line is the measurement's, said so; the reuse's own line is not.
+    assert earlier.assumed == ("an earlier assumption",)
+    assert result.assumed[:-1] == ("measured 2026-10-27: an earlier assumption",)
     assert result.assumed[-1] == (
         f"camera calibration reused from {source.as_posix()}, "
         "measured 2026-10-27T09:30:00+00:00"
     )
     assert _here(microscope) == start  # nothing moved
+
+
+def test_the_label_is_the_utc_date_of_the_measurement_not_the_local_one(
+    demo_microscope: Microscope, tmp_path: Path
+) -> None:
+    # 23:30 UTC is already the next day anywhere east of Greenwich: a label taken from the local
+    # time says 2026-10-28 there, and the suite would pass or fail by the hour it runs at.
+    objective = demo_microscope.require(ObjectiveTurret).current()
+    source = tmp_path / "earlier.json"
+    late = datetime(2026, 10, 27, 23, 30, tzinfo=timezone.utc)
+    _write_calibration(source, objective=objective, shape=(512, 512), at=late)
+
+    result = _result(_run(demo_microscope, tmp_path, from_run_doc=source))
+
+    assert result.assumed[0] == "measured 2026-10-27: an earlier assumption"
+    assert result.assumed[-1].endswith("measured 2026-10-27T23:30:00+00:00")
+
+
+def test_a_reuse_whose_measurement_time_is_unknown_labels_its_lines_at_an_unknown_time(
+    demo_microscope: Microscope, tmp_path: Path
+) -> None:
+    objective = demo_microscope.require(ObjectiveTurret).current()
+    source = tmp_path / "earlier.json"
+    _write_calibration(source, objective=objective, shape=(512, 512), timed=False)
+
+    result = _result(_run(demo_microscope, tmp_path, from_run_doc=source))
+
+    assert result.assumed == (
+        "measured at an unknown time: an earlier assumption",
+        f"camera calibration reused from {source.as_posix()}, measured at an unknown time",
+    )
 
 
 def test_a_reuse_of_a_reuse_is_dated_by_the_original_measurement_on_both_of_its_lines(
@@ -672,7 +711,10 @@ def test_a_reuse_of_a_reuse_is_dated_by_the_original_measurement_on_both_of_its_
     )
 
     measured = "2026-10-27T09:30:00+00:00"
-    assert _result(second_record).assumed[-2:] == (
+    # The measurement's line is labelled once, by the first reuse: the second keeps it as it was
+    # given, and its own reuse line goes after the first's.
+    assert _result(second_record).assumed == (
+        "measured 2026-10-27: an earlier assumption",
         f"camera calibration reused from {original.as_posix()}, measured {measured}",
         f"camera calibration reused from {first.as_posix()}, measured {measured}",
     )

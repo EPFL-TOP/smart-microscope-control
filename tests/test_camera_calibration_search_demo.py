@@ -838,6 +838,14 @@ def test_a_field_found_by_the_search_is_kept_and_a_reuse_keeps_its_fields(
     assert reused.reused_from is not None
     assert reused.well == "A1"
     assert reused.fields_tried == measured.fields_tried
+    # #1048: the search's line and the well are the measurement's, and the reuse says so.
+    on = kept.measured_utc.date().isoformat()
+    assert measured.assumed[0].startswith("field search in A1")
+    assert reused.assumed[0] == f"measured {on}: {measured.assumed[0]}"
+    assert (
+        f"measured {on}: well A1 and fields_tried are of that measurement; "
+        "this run searched no field"
+    ) in reused.assumed
 
 
 def test_the_search_gives_the_calibration_a_plain_run_gives_on_that_field(

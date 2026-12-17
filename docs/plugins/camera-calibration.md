@@ -276,7 +276,7 @@ The slot `camera-calibration` holds a `CameraCalibration`
 | `return_error_um` | How far the stage came back from where it started, measured on the last frame; `null` (unknown, not zero) when that frame did not correlate, when the second look read the probes (the check is blind there, below) or when the calibration was reused. |
 | `step_um` | The probe distance used. |
 | `reused_from` | The run document this was copied from, as typed but written with forward slashes (`as_posix()`), and never resolved; `null` for a measurement. |
-| `well`, `fields_tried` | Only when a search chose the field ([below](#letting-smc-find-the-field)): the well it looked in, and each field it tried in order with the stage's readback there (`x_um`, `y_um`) and `why` it was passed over (`dark or flat`, `saturated`, `left the sample`, `no usable shift`, and for a measurement that went through and was read weakly `sparse field`, `scales differ`, `no return check`); the last is where it calibrated and has no `why`. **Left out of the dump when there was no search**, so a calibration without one is written exactly as before; a reuse keeps those of the measurement it copies. |
+| `well`, `fields_tried` | Only when a search chose the field ([below](#letting-smc-find-the-field)): the well it looked in, and each field it tried in order with the stage's readback there (`x_um`, `y_um`) and `why` it was passed over (`dark or flat`, `saturated`, `left the sample`, `no usable shift`, and for a measurement that went through and was read weakly `sparse field`, `scales differ`, `no return check`); the last is where it calibrated and has no `why`. **Left out of the dump when there was no search**, so a calibration without one is written exactly as before; a reuse keeps those of the measurement it copies, **and says so**: its `assumed` has `measured <date>: well <W> and fields_tried are of that measurement; this run searched no field` (a reuse searches no field and knows no well). |
 | `assumed` | What it rests on that was not measured: see below. |
 
 `assumed` can hold: `field search in B2 took the stage's start as the well's centre, not
@@ -298,6 +298,15 @@ repeatability limits the scan's stitching` (reported, not refused: above the
 larger of 2 µm and four pixels); `camera calibration reused from <path>, measured
 <time>` (the time of the **measurement**, whatever the chain of reuses between: see
 [A reuse keeps the date of its measurement](#a-reuse-keeps-the-date-of-its-measurement)).
+
+**A reuse labels what its measurement wrote** (#1048). On a reuse, `assumed` is the lines the
+measurement wrote, each as `measured <date>: <line>` (`<date>` the UTC date of the measurement,
+`at an unknown time` when the record cannot say), then this run's two lines, unlabelled and last:
+`camera calibration reused from <path or kept:...>, measured <time>` and the check's `checked on the
+plate: ...` (a dry run's `not checked on the plate: ...`). So `measured 2026-12-07: field search in
+C3 took the stage's start as the well's centre, not read from a plate: field 4 calibrated, 3 passed
+over` is a statement about the measurement of 2026-12-07, and a reuse made in B3 on 2026-12-15 is
+not a stage standing in C3. A reuse of a reuse keeps the lines it was given, labelled once.
 
 **A probe that fits poorly is named, not refused** (F6, Ti2-E session 3). At the
 4x, with no pixel size in the profile, the 50 µm fallback is 18 px of a 1412 px

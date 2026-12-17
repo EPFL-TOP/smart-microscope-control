@@ -36,6 +36,7 @@ from smc.ui.well_mosaic import (
     drawn_grey,
     drawn_point,
     field_of,
+    frame_tilt_deg,
     missing_boxes,
     picture_point,
     read_field,
@@ -487,6 +488,48 @@ def test_field_of_a_record_is_field_at_of_the_live_mosaic(tmp_path: Path) -> Non
             seen.add(None if live is None else live.name)
     # The grid crossed every field and the space off them: the comparison is not vacuous.
     assert seen == {None, *(f"B2_{k:04d}" for k in range(8))}
+
+
+@pytest.mark.parametrize(
+    ("rotation_deg", "mirrored", "tilt_deg"),
+    [
+        (0.0, False, 0.0),
+        (90.0, False, 0.0),
+        (180.0, False, 0.0),
+        (-90.0, True, 0.0),
+        # The Ti2-E's kept calibration of 2026-12-07 (#1048): 2.47 degrees from the stage's axes.
+        (177.53, False, -2.47),
+        (-177.53, False, 2.47),
+        (2.5, False, 2.5),
+        (30.0, False, 30.0),
+        (30.0, True, 30.0),
+        (44.0, False, 44.0),
+        (46.0, False, -44.0),
+    ],
+)
+def test_frame_tilt_is_the_angle_of_the_frames_columns_from_the_nearest_stage_axis(
+    rotation_deg: float, mirrored: bool, tilt_deg: float
+) -> None:
+    # The numbers are written out: a camera upright at 180 degrees is as square to the stage as
+    # one at 0, a mirror turns nothing, and 45 degrees is the farthest an edge can be from an axis.
+    assert frame_tilt_deg(_camera(rotation_deg, mirrored)) == pytest.approx(
+        tilt_deg, abs=1e-9
+    )
+
+
+def test_frame_tilt_of_a_matrix_that_is_not_finite_is_not_a_number() -> None:
+    nan = float("nan")
+
+    assert math.isnan(frame_tilt_deg(((nan, 0.0), (nan, 1.0))))
+    assert math.isnan(frame_tilt_deg(((math.inf, 0.0), (0.0, 1.0))))
+    # Every entry is looked at, the second column's too: a matrix with a hole says nothing.
+    assert math.isnan(frame_tilt_deg(((1.0, nan), (0.0, 1.0))))
+    assert math.isnan(frame_tilt_deg(((1.0, 0.0), (0.0, nan))))
+
+
+def test_frame_tilt_of_a_matrix_whose_columns_are_zero_is_not_a_number() -> None:
+    # atan2(0, 0) is 0 degrees: an upright camera by accident. A frame with no direction has no tilt.
+    assert math.isnan(frame_tilt_deg(((0.0, 1.0), (0.0, 1.0))))
 
 
 @pytest.mark.parametrize("flips", FLIPS)

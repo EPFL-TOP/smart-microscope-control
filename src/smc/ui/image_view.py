@@ -41,6 +41,7 @@ from bokeh.models import (
     LinearColorMapper,
     MetricLength,
     ScaleBar,
+    Title,
 )
 from bokeh.palettes import Greys256
 from bokeh.plotting import figure
@@ -207,7 +208,7 @@ class Overlay:
 class ImageView:
     """A frame as the page and a notebook show it, with its boxes over it (m5 §24.3).
 
-    ``figure``, ``source``, ``boxes_source``, ``scale_bar`` and ``enlarge_toggle`` are
+    ``figure``, ``source``, ``boxes_source``, ``scale_bar``, ``note_title`` and ``enlarge_toggle`` are
     public because the page's tests and ``/ui-check`` read them; the view is fed through
     ``show`` and ``clear`` only. Bokeh models are touched by the thread that owns the
     document: the page's callbacks, a notebook's cell.
@@ -218,6 +219,7 @@ class ImageView:
     boxes_source: Any
     spots_source: Any
     scale_bar: Any
+    note_title: Any
     enlarge_toggle: pn.widgets.Toggle
 
     def __init__(
@@ -354,6 +356,12 @@ class ImageView:
             visible=False,
         )
         self.figure.add_layout(self.scale_bar)
+        # A second line under the title, in a title of its own: a newline in the figure's title
+        # is not laid out again when the text changes after the first draw, and its first line
+        # was drawn over the bar above the figure (measured in the tool's Well view, #1048). An
+        # empty one takes no room.
+        self.note_title = Title(text="")
+        self.figure.add_layout(self.note_title, "above")
         self.figure.on_event(Tap, self._tapped)
         self.enlarge_toggle = pn.widgets.Toggle(
             label=ENLARGE_LABEL,
@@ -437,6 +445,7 @@ class ImageView:
         stretch: bool = True,
         spots: Sequence[Spot] = (),
         overlays: Sequence[Overlay] = (),
+        note: str = "",
     ) -> None:
         """Draw ``image`` and ``boxes``, ``spots`` and ``overlays`` over it, and say in the title what the view could not.
 
@@ -446,7 +455,9 @@ class ImageView:
         says, and the picture is stretched as ``display_image`` does, unless ``stretch`` is
         ``False``: an 8-bit picture whose greys are its own (a well's mosaic, m5 §30.11) is
         drawn as it is. The title is ``title``, then ``NO_SCALE_TEXT`` when there is no
-        scale, then how many boxes were not drawn, each after a ``"; "``. The view is left
+        scale, then how many boxes were not drawn, each after a ``"; "``. ``note`` is a second
+        line under it (``note_title``), left empty by every ``show`` that gives none: a frame
+        shown after a well carries nothing of the well's. The view is left
         as it was when the frame is refused. A spot that is not finite is left out, and
         each ``show`` draws only the spots it is given: a frame shown after a mosaic has none.
 
@@ -512,6 +523,7 @@ class ImageView:
         }
         self.scale_bar.visible = known
         self.figure.title.text = "; ".join(notes)
+        self.note_title.text = note
 
     def clear(self, title: str) -> None:
         """Show no frame, no box, no spot and no overlay, with ``title`` saying why."""
@@ -521,6 +533,7 @@ class ImageView:
         self._draw_overlays({}, 1.0)
         self.scale_bar.visible = False
         self.figure.title.text = title
+        self.note_title.text = ""
 
     def set_overlays_visible(self, names: Collection[str]) -> None:
         """Show the overlays whose name is in ``names`` and hide the others, now and across every later ``show``.

@@ -108,6 +108,11 @@ frame:
   list follows the well being imaged until you choose one; your choice holds until the next scan.
   The title says how many of the well's fields are on it; **a field that did not arrive is a red
   box** over the dark grey of the pixels no frame reached, and the title counts the boxes.
+  **When the camera sits off the stage's axes by half a degree or more** (the Ti2-E's is 2.5°), the
+  view has a line under its title, `Camera 2.5° off the stage's axes: each frame is turned back, so
+  its edges tilt`: the tiles' edges are tilted because each frame is turned back by the camera's
+  calibration, and the fibres and the well's edge join across the seams. The plate's own turn is
+  not corrected on the picture: it is already in the stage positions the frames were taken at.
 
 When the focus map's scan ends, the right half switches to **Well** once, on the well the zoom
 shows (the picture is in memory: a second or two after the last frame). The screen does not

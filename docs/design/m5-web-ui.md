@@ -12582,7 +12582,19 @@ scan only. Nothing else of §30 changes. **Merging this section decides it.**
   dropped, or not reached when a STOP ended the run). The view draws each as a red box (`MISSING_COLOUR = "#ff4040"`)
   around its footprint (the axis-aligned box of `footprint`, in the picture's pixels after the flips) with its index as
   text, and the title counts them: `B3: 107 of 109 fields; 2 missing, outlined in red`. No neighbour is stretched
-  over it: frames are placed at their stage positions, never moved to close a gap.
+  over it: frames are placed at their stage positions, never moved to close a gap. **A camera off the stage's axes
+  says so (#1048).** The tiles of a camera turned 2.47 degrees (the Ti2-E's kept calibration of 2026-12-07) have
+  tilted edges, and the owner asked whether the plate's rotation was uncorrected: the picture is right (fibres and
+  the well's edge join across the seams), the tilt is the camera's. When `frame_tilt_deg(matrix)` (the direction of
+  the frame's columns on the stage from the nearest axis, in (-45, 45]) is half a degree or more, a line under the
+  title (`ImageView.note_title`, a second `Title` of the figure, fed by `show(..., note=...)` and empty for every
+  other picture) says `Camera 2.5° off the stage's axes: each frame is turned back, so its edges tilt`; a click's
+  sentence stays on the title. Not chosen: *a crop of each tile to the axes* (it drops picture and breaks the frames-at-
+  their-positions rule above) and *a blend of the seams* (a cost on every frame, D37, and it hides the seams an
+  operator reads). A one-line title holds about 90 characters at 545 px (measured, Bokeh 3.10), so the sentence has
+  its own line; that line is a title of its own because a newline in the figure's title is not laid out again when
+  the text changes after the first draw (measured on the 2.5-degree stand: the first line was drawn over the bar
+  above), while an empty second `Title` takes no room and grows when it is given a text.
 - **D42. Written at the run's end, recorded in the run document.** `WellMosaics.finish(ended)` runs on the activity's
   thread after `_run_plugin` returns, on every path (in a `finally`). For a run that ended `done` it writes every well
   that received a frame; for one stopped or failed, the finished wells only (the interrupted one is scanned again by the

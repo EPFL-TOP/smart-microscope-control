@@ -1561,9 +1561,48 @@ def _reuse(
             **found.model_dump(),
             "reused_from": where,
             "return_error_um": None,
-            "assumed": [*found.assumed, line],
+            "assumed": [*_of_the_measurement(found, dated.measured), line],
         }
     )
+
+
+def _measured_on(measured: str) -> str:
+    """The date of a measurement's time, or ``at an unknown time`` when the record could not say.
+
+    ``measured`` is what ``_REUSE_LINE`` carries: an ISO time to the second, or
+    ``UNKNOWN_TIME``. The date is the UTC one, as every date of a kept record's refusals is.
+    """
+    try:
+        return datetime.fromisoformat(measured).date().isoformat()
+    except ValueError:
+        return UNKNOWN_TIME
+
+
+def _of_the_measurement(found: CameraCalibration, measured: str) -> list[str]:
+    """The lines of the calibration being reused, each said to be the measurement's and not this run's (#1048).
+
+    A reuse's ``assumed`` is what the measurement wrote, then the reuse's own two lines
+    (``_REUSE_LINE`` and the check's). Unlabelled, the first lines read as this run's: on
+    2026-12-15 in B3 a Ti2-E result said ``field search in C3 took the stage's start as the
+    well's centre`` and ``the return could not be checked``, both of the measurement of
+    2026-12-07, and the write-up took them for a stage standing in the wrong well. Each is
+    ``measured <date>: <line>``; ``well`` and ``fields_tried`` stay the measurement's (m3
+    §32.4: the record describes the measurement), and one more line says so when it has them.
+
+    A calibration that is itself a reuse (``reused_from`` set) is given back as it is: its
+    lines were labelled when it was made, and its reuse lines must stay unlabelled for
+    ``measured_of_a_reuse`` to read them.
+    """
+    if found.reused_from is not None:
+        return list(found.assumed)
+    on = _measured_on(measured)
+    lines = [f"measured {on}: {line}" for line in found.assumed]
+    if found.well is not None:
+        lines.append(
+            f"measured {on}: well {found.well} and fields_tried are of that "
+            "measurement; this run searched no field"
+        )
+    return lines
 
 
 #: A kept record dated this far after the PC's clock is refused: a clock set back,
@@ -1705,12 +1744,13 @@ def _reuse_kept(
             "redoes it",
         )
 
-    reuse_line = _REUSE_LINE.format(
-        where=label, when=record.measured_utc.isoformat(timespec="seconds")
-    )
+    measured = record.measured_utc.isoformat(timespec="seconds")
+    reuse_line = _REUSE_LINE.format(where=label, when=measured)
     # 4. A dry run moves nothing: the kept calibration, unchecked, and said so.
     if ctx.dry_run:
-        return _kept_result(kept, label, (reuse_line, _NOT_CHECKED_LINE))
+        return _kept_result(
+            kept, label, (reuse_line, _NOT_CHECKED_LINE), measured=measured
+        )
 
     # 5 and 6. The check on the plate, then its judgement.
     turn_deg, scale_pct = _check_on_the_plate(microscope, params, ctx, kept, date, at)
@@ -1721,7 +1761,7 @@ def _reuse_kept(
         f"{scale_pct:+.2f} % since measured ({max_turn:g}° and {max_scale:g} % allowed)"
     )
     # 7. The kept calibration, with the date of its measurement (#735).
-    return _kept_result(kept, label, (reuse_line, checked))
+    return _kept_result(kept, label, (reuse_line, checked), measured=measured)
 
 
 def _matrix_problem(kept: CameraCalibration) -> str | None:
@@ -1915,20 +1955,22 @@ def _check_on_the_plate(
 
 
 def _kept_result(
-    kept: CameraCalibration, label: str, lines: tuple[str, ...]
+    kept: CameraCalibration, label: str, lines: tuple[str, ...], *, measured: str
 ) -> CameraCalibration:
-    """The kept calibration as this run's result: reused from ``label``, its lines after the kept ones.
+    """The kept calibration as this run's result: reused from ``label``, its lines after the kept ones, which are labelled as the measurement's.
 
-    The reuse line comes first among the new ones, with the measurement's time, so
-    that ``measured_of_a_reuse`` reads it and a later ``from_run_doc`` of this run
-    keeps the measurement's date (#735). Through validation, never ``model_copy``.
+    The reuse line comes first among the new ones, with the measurement's time
+    (``measured``, an ISO time to the second), so that ``measured_of_a_reuse`` reads it and
+    a later ``from_run_doc`` of this run keeps the measurement's date (#735). The kept
+    ones are the measurement's and say so (``_of_the_measurement``, #1048). Through
+    validation, never ``model_copy``.
     """
     return CameraCalibration.model_validate(
         {
             **kept.model_dump(),
             "reused_from": label,
             "return_error_um": None,
-            "assumed": [*kept.assumed, *lines],
+            "assumed": [*_of_the_measurement(kept, measured), *lines],
         }
     )
 
