@@ -102,22 +102,29 @@ def test_no_failure_mode_id_is_defined_twice_in_the_checklist(fm) -> None:
     assert len(bullets) == len(fm._ID.findall(on_disk)) > 0
 
 
-@pytest.mark.skipif(
-    not (ROOT / ".git").exists(),
-    reason="needs the repository's history: mutant.py's scratch copies have no .git (#14)",
-)
-def test_the_script_prints_an_id_beyond_the_checklist_on_disk() -> None:
-    # `--local`: a test of the default suite never reaches GitHub.
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_the_script_prints_an_id_beyond_the_checklist_on_disk(tmp_path) -> None:
+    # The script, run as a command, in a repository that holds the real checklist on its
+    # `main`: `--local`, so that a test of the default suite never reaches GitHub. Not the
+    # checkout the suite runs in: on a branch that defines the highest id itself, the answer
+    # is that id, by design (#1055), and "beyond the checklist" would be false there.
+    repo = tmp_path / "repo"
+    (repo / "scripts" / "dev").mkdir(parents=True)
+    (repo / "docs" / "design").mkdir(parents=True)
+    shutil.copy(SCRIPT, repo / "scripts" / "dev" / SCRIPT.name)
+    checklist = ROOT / "docs" / "design" / "failure-modes.md"
+    shutil.copy(checklist, repo / "docs" / "design" / checklist.name)
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "the checklist")
     out = subprocess.run(
-        [sys.executable, str(SCRIPT), "--local"],
+        [sys.executable, str(repo / "scripts" / "dev" / SCRIPT.name), "--local"],
         capture_output=True,
         text=True,
         encoding="utf-8",
         check=True,
     ).stdout.strip()
-    on_disk = (ROOT / "docs" / "design" / "failure-modes.md").read_text(
-        encoding="utf-8"
-    )
+    on_disk = checklist.read_text(encoding="utf-8")
     highest = max(int(n) for n in re.findall(r"\bFM-(\d+)\b", on_disk))
     assert out.startswith("FM-")
     assert int(out[3:]) > highest
@@ -234,6 +241,27 @@ def _plain_output(monkeypatch) -> None:
     # `::error::` is for a run under GitHub Actions; these tests read the plain form
     # unless they set it.
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+
+
+@pytest.fixture(scope="module")
+def real_current_branch(fm):
+    """The script's own ``current_branch``, for the tests that read a repository's branch.
+
+    Module-scoped, so that it is read before any test's patch: a function-scoped fixture
+    of an earlier test is undone by the time it is first asked for.
+    """
+    return fm.current_branch
+
+
+@pytest.fixture(autouse=True)
+def _no_branch(fm, monkeypatch, real_current_branch) -> None:
+    # The branch the tests run on is not the branch of any pull request they make up.
+    monkeypatch.setattr(fm, "current_branch", lambda: "")
+
+
+def fake_local(fm, history=(), disk=""):
+    """``local_texts`` for the tests: what this repository holds, apart."""
+    return lambda: fm.Local("\n".join(history), disk)
 
 
 def test_an_entry_edited_in_a_patch_is_not_a_new_definition(fm) -> None:
@@ -361,7 +389,9 @@ def test_a_pr_that_has_to_be_skipped_is_never_compared_with_itself(fm) -> None:
 
 
 def test_the_next_id_counts_main_and_the_open_prs(fm, monkeypatch, capsys) -> None:
-    monkeypatch.setattr(fm, "local_texts", lambda: ["- **FM-313 A**\n", entry(314)])
+    monkeypatch.setattr(
+        fm, "local_texts", fake_local(fm, history=["- **FM-313 A**\n", entry(314)])
+    )
     main = entry(314) + "\n"
     with_pr = FakeGh(main, {7: pr(7, patch_of(adds=[entry(316)]))})
     assert fm.main([], gh=with_pr) == 0
@@ -375,7 +405,7 @@ def test_the_next_id_counts_main_and_the_open_prs(fm, monkeypatch, capsys) -> No
 
 
 def test_no_network_gives_the_local_answer_and_says_so(fm, monkeypatch, capsys) -> None:
-    monkeypatch.setattr(fm, "local_texts", lambda: [entry(314)])
+    monkeypatch.setattr(fm, "local_texts", fake_local(fm, history=[entry(314)]))
     assert fm.main([], gh=FakeGh(None, {})) == 0
     captured = capsys.readouterr()
     assert captured.out.strip() == "FM-315"
@@ -384,7 +414,7 @@ def test_no_network_gives_the_local_answer_and_says_so(fm, monkeypatch, capsys) 
 
 
 def test_gh_that_is_not_installed_is_the_same_note(fm, monkeypatch, capsys) -> None:
-    monkeypatch.setattr(fm, "local_texts", lambda: [entry(314)])
+    monkeypatch.setattr(fm, "local_texts", fake_local(fm, history=[entry(314)]))
     monkeypatch.setattr(fm.subprocess, "run", _no_gh)
     assert fm.main([]) == 0
     captured = capsys.readouterr()
@@ -399,7 +429,7 @@ def _no_gh(*args, **kwargs):
 def test_an_open_pr_that_cannot_be_read_is_named_and_the_rest_counted(
     fm, monkeypatch, capsys
 ) -> None:
-    monkeypatch.setattr(fm, "local_texts", lambda: [entry(314)])
+    monkeypatch.setattr(fm, "local_texts", fake_local(fm, history=[entry(314)]))
     gh = FakeGh(
         entry(314),
         {6: pr(6, None, error="HTTP 500"), 7: pr(7, patch_of(adds=[entry(320)]))},
@@ -411,13 +441,265 @@ def test_an_open_pr_that_cannot_be_read_is_named_and_the_rest_counted(
 
 
 def test_local_asks_gh_nothing(fm, monkeypatch, capsys) -> None:
-    monkeypatch.setattr(fm, "local_texts", lambda: [entry(314)])
+    monkeypatch.setattr(fm, "local_texts", fake_local(fm, history=[entry(314)]))
 
     def boom(args):
         raise AssertionError(f"--local asked gh: {args}")
 
     assert fm.main(["--local"], gh=boom) == 0
     assert capsys.readouterr().out.strip() == "FM-315"
+
+
+# --- The branch's own entry is not counted against it (#1055).
+#
+# `/develop` asks for an id to draft an entry and again at the last moment before the PR;
+# the second answer counted the first one's entry (FM-349 on the branch that defines
+# FM-348, FM-350 on the one that defines FM-349: #973's and #1013's Reports).
+
+BASE = "".join(entry(n) + "\n" for n in (1, 2, 3, 4))
+
+
+def test_the_ids_a_branch_adds_are_the_disk_less_what_main_defines(fm) -> None:
+    assert fm.own_ids(BASE + entry(5) + "\n", [BASE]) == {5}
+    # An id that `main` defines is not the branch's, whoever wrote it first.
+    assert fm.own_ids(BASE + entry(5) + "\n", [BASE + entry(5) + "\n"]) == set()
+    # A checkout behind `main` holds less than it: nothing of its own.
+    assert fm.own_ids(BASE, [BASE + entry(5) + "\n"]) == set()
+    # Several texts of `main`: an id that any of them holds is not the branch's.
+    assert fm.own_ids(BASE + entry(5) + "\n", [BASE, BASE + entry(5) + "\n"]) == set()
+
+
+def test_the_own_ids_are_left_out_of_the_local_texts_and_of_those_only(fm) -> None:
+    local = ["- **FM-4 A**\n- **FM-5 B**\n"]
+    assert fm.next_id([], local, own={5}) == "FM-05"
+    assert fm.next_id([], local) == "FM-06"
+    # What `main` or a pull request names counts in full: the id is taken.
+    assert fm.next_id([entry(5)], local, own={5}) == "FM-06"
+    assert fm.next_id([], ["- **FM-5 B**\n"], own={5}) == "FM-01"
+
+
+def test_a_branch_that_defines_its_own_entry_gets_the_answer_main_would_give(
+    fm, monkeypatch, tmp_path, capsys
+) -> None:
+    repo = tmp_path / "repo"
+    path = repo / CHECKLIST
+    path.parent.mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    path.write_text(BASE, encoding="utf-8", newline="\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "base")
+    monkeypatch.setattr(fm, "ROOT", repo)
+    main_now = BASE  # `main` on GitHub, which the fake `gh` reads
+
+    def asked() -> tuple[str, str]:
+        assert fm.main([], gh=FakeGh(main_now)) == 0
+        captured = capsys.readouterr()
+        return captured.out.strip(), captured.err
+
+    def put(text: str) -> None:
+        # LF whatever the platform: the ids do not depend on it, a diff of a CRLF file would.
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+    assert asked() == ("FM-05", "")
+    # The branch drafts its entry with the id it was given, and commits it.
+    _git(repo, "switch", "-q", "-c", "feat/1-x")
+    put(BASE + entry(5, " By the branch.") + "\n")
+    _git(repo, "commit", "-q", "-a", "-m", "its entry")
+    out, err = asked()
+    assert out == "FM-05"
+    assert "FM-5 defined by this branch itself" in err
+    assert "main on GitHub" in err
+    # A second entry drafted on disk and not committed yet is the branch's too.
+    put(BASE + entry(5) + "\n" + entry(6) + "\n")
+    assert asked()[0] == "FM-05"
+    # `main` took FM-5 meanwhile (another PR merged): the branch's FM-5 is no longer its
+    # own, and the answer moves past both.
+    put(BASE + entry(5, " By the branch.") + "\n")
+    main_now = BASE + entry(5, " By the other PR.") + "\n"
+    assert asked()[0] == "FM-06"
+    # A branch that is behind `main` holds less than it, and counts what `main` added.
+    _git(repo, "switch", "-q", "-c", "feat/2-y", "main")
+    assert asked()[0] == "FM-06"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_local_refs_that_are_older_than_main_never_make_a_taken_id_look_free(
+    fm, monkeypatch, tmp_path, capsys
+) -> None:
+    # Measured 2026-12-17: a worktree's `main` and `origin/main` were hours old and its
+    # branch held the three entries that `main` had added since; comparing with those refs
+    # took them for the branch's own and `--local` answered FM-362, a taken id. The refs
+    # are never the comparison: `main` is read through GitHub, and with no GitHub nothing is
+    # left out.
+    repo = tmp_path / "repo"
+    path = repo / CHECKLIST
+    path.parent.mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    path.write_text(BASE, encoding="utf-8", newline="\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "base")
+    # The branch started from a `main` that took FM-5 since: the local `main` ref is behind.
+    _git(repo, "switch", "-q", "-c", "feat/1-x")
+    path.write_text(BASE + entry(5) + "\n", encoding="utf-8", newline="\n")
+    _git(repo, "commit", "-q", "-a", "-m", "FM-5, merged in from main")
+    monkeypatch.setattr(fm, "ROOT", repo)
+    # Offline: all counted, a higher id than main would give, with the note that says so.
+    assert fm.main(["--local"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "FM-06"
+    assert "main on GitHub was not read" in captured.err
+    # Online, `main` has FM-5: it is taken, not the branch's.
+    assert fm.main([], gh=FakeGh(BASE + entry(5) + "\n")) == 0
+    assert capsys.readouterr().out.strip() == "FM-06"
+
+
+def test_an_id_that_another_open_pr_takes_still_counts_against_the_branch(
+    fm, monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(
+        fm,
+        "local_texts",
+        fake_local(fm, history=[BASE, entry(5)], disk=BASE + entry(5) + "\n"),
+    )
+    gh = FakeGh(BASE, {8: pr(8, patch_of(adds=[entry(5, " Another branch's.")]))})
+    assert fm.main([], gh=gh) == 0
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "FM-06"
+    assert "FM-5 defined by this branch itself" in captured.err
+    assert "main on GitHub" in captured.err
+
+
+def test_the_open_pr_of_this_branch_is_not_counted_against_it(
+    fm, monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(
+        fm,
+        "local_texts",
+        fake_local(fm, history=[BASE, entry(5)], disk=BASE + entry(5) + "\n"),
+    )
+    gh9 = FakeGh(BASE, {9: pr(9, patch_of(adds=[entry(5)]), ref="chore/1-x")})
+    # Asked on the branch of PR 9 (a fix round, the PR open): the FM-5 it holds is its own.
+    monkeypatch.setattr(fm, "current_branch", lambda: "chore/1-x")
+    assert fm.main([], gh=gh9) == 0
+    assert capsys.readouterr().out.strip() == "FM-05"
+    # On another branch, or detached, PR 9 is somebody else's and its FM-5 is taken.
+    monkeypatch.setattr(fm, "current_branch", lambda: "chore/2-y")
+    assert fm.main([], gh=gh9) == 0
+    assert capsys.readouterr().out.strip() == "FM-06"
+    monkeypatch.setattr(fm, "current_branch", lambda: "")
+    assert fm.main([], gh=gh9) == 0
+    assert capsys.readouterr().out.strip() == "FM-06"
+    # A third pull request is somebody else's whatever the branch.
+    gh_two = FakeGh(
+        BASE,
+        {
+            9: pr(9, patch_of(adds=[entry(5)]), ref="chore/1-x"),
+            8: pr(8, patch_of(adds=[entry(6)])),
+        },
+    )
+    monkeypatch.setattr(fm, "current_branch", lambda: "chore/1-x")
+    assert fm.main([], gh=gh_two) == 0
+    assert capsys.readouterr().out.strip() == "FM-07"
+
+
+def _repo_on(tmp_path: Path, branch: str) -> Path:
+    """A repository with the base checklist committed on ``main``, then switched to ``branch``."""
+    repo = tmp_path / "repo"
+    path = repo / CHECKLIST
+    path.parent.mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    path.write_text(BASE, encoding="utf-8", newline="\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "base")
+    if branch != "main":
+        _git(repo, "switch", "-q", "-c", branch)
+    return repo
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_the_branch_is_read_from_git_and_a_detached_head_or_no_repository_is_none(
+    fm, real_current_branch, monkeypatch, tmp_path
+) -> None:
+    # The other tests replace `current_branch`; a flag that git does not know, or a wrong
+    # folder, would make `skip_ref` empty for ever with all of them green (FM-260).
+    repo = _repo_on(tmp_path, "feat/1-x")
+    monkeypatch.setattr(fm, "ROOT", repo)
+    assert real_current_branch() == "feat/1-x"
+    _git(repo, "switch", "-q", "--detach")
+    assert real_current_branch() == ""
+    monkeypatch.setattr(fm, "ROOT", tmp_path)
+    assert real_current_branch() == ""
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_a_fix_round_with_the_pr_open_gets_the_id_the_branch_holds(
+    fm, real_current_branch, monkeypatch, tmp_path, capsys
+) -> None:
+    # The whole path with the real branch reader: PR 9 is this branch's, it adds FM-5, and
+    # so does the branch on disk. Asked again, the answer is FM-5, not the next one.
+    repo = _repo_on(tmp_path, "chore/1-x")
+    path = repo / CHECKLIST
+    path.write_text(BASE + entry(5) + "\n", encoding="utf-8", newline="\n")
+    _git(repo, "commit", "-q", "-a", "-m", "its entry")
+    monkeypatch.setattr(fm, "ROOT", repo)
+    monkeypatch.setattr(fm, "current_branch", real_current_branch)
+    gh = FakeGh(BASE, {9: pr(9, patch_of(adds=[entry(5)]), ref="chore/1-x")})
+    assert fm.main([], gh=gh) == 0
+    assert capsys.readouterr().out.strip() == "FM-05"
+
+
+def test_the_own_entry_is_left_out_when_only_the_pr_listing_failed(
+    fm, monkeypatch, capsys
+) -> None:
+    # `main` was read; the listing of the open pull requests answered a 502. The note says
+    # so, and what the branch added is still told from the `main` that was read.
+    monkeypatch.setattr(
+        fm,
+        "local_texts",
+        fake_local(fm, history=[BASE, entry(5)], disk=BASE + entry(5) + "\n"),
+    )
+
+    class ListingDown(FakeGh):
+        def __call__(self, args):
+            if "pulls?state=open" in args[-1]:
+                raise self.error("HTTP 502")
+            return super().__call__(args)
+
+    assert fm.main([], gh=ListingDown(BASE)) == 0
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "FM-05"
+    assert "GitHub could not be read (HTTP 502)" in captured.err
+    assert "FM-5 defined by this branch itself" in captured.err
+
+
+def test_with_no_main_read_the_old_answer_and_a_note(fm, monkeypatch, capsys) -> None:
+    # `--local`, or GitHub down: everything on disk would look like the branch's own, so
+    # nothing is left out. A higher id, never a taken one.
+    monkeypatch.setattr(
+        fm,
+        "local_texts",
+        fake_local(fm, history=[BASE, entry(5)], disk=BASE + entry(5) + "\n"),
+    )
+    assert fm.main(["--local"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "FM-06"
+    assert "main on GitHub was not read" in captured.err
+    assert fm.main([], gh=FakeGh(None)) == 0
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "FM-06"
+    assert "GitHub could not be read" in captured.err
+    assert "main on GitHub was not read" in captured.err
+
+
+def test_git_that_cannot_run_is_no_answer_not_a_traceback(
+    fm, monkeypatch, capsys
+) -> None:
+    def no_git(*args, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory: 'git'")
+
+    monkeypatch.setattr(fm.subprocess, "run", no_git)
+    assert fm.main(["--local"]) == 2
+    assert "git did not run" in capsys.readouterr().err
 
 
 def test_recheck_reruns_only_completed_runs_on_the_head_sha_of_prs_that_touch_the_checklist(
@@ -558,7 +840,7 @@ def test_two_branches_that_take_the_same_id_are_red_through_their_real_patches(
     assert fm.main(["--check", "2"], gh=gh) == 0
     # A third session asks for its id: it counts the entry of the open PR #1 that its own
     # refs (here, `base`) do not hold.
-    monkeypatch.setattr(fm, "local_texts", lambda: [base])
+    monkeypatch.setattr(fm, "local_texts", fake_local(fm, history=[base]))
     capsys.readouterr()
     assert fm.main([], gh=gh) == 0
     assert capsys.readouterr().out.strip() == "FM-06"

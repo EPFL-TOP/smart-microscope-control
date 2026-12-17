@@ -22,8 +22,23 @@ track, and "the owner" in the stand's Point. Everything you list is of this
 track; the other track's issues are named in one place only, *Asks to the other
 track*.
 
-1. **Facts.** Run `python scripts/dev/point.py` (`--track analysis` for the
-   analysis track) and read only its Markdown:
+1. **Facts.** First the checkout (the Point of 2026-12-16 ran from a main
+   checkout 47 commits behind `origin/main`: its list of ADRs not accepted was
+   empty while two were proposed, and the skill it followed was the old text, #1055).
+   When `git branch --show-current` prints `main` and `git status --porcelain`
+   prints nothing, bring the main checkout to `origin/main`: `git fetch
+   https://github.com/EPFL-TOP/smart-microscope-control.git main`, then `git
+   merge --ff-only FETCH_HEAD` (the https form, as an agent shell may have no SSH
+   key; a fast-forward, never a switch of branch, never a pull that makes a merge
+   commit). If it moved the checkout, read this file again: the text you were
+   given at the start is the old one. In any other state (another branch, a dirty
+   tree, a fast-forward refused) leave the checkout alone.
+   Then run `python scripts/dev/point.py` (`--track analysis` for the
+   analysis track) and read only its Markdown. Its **first line**, `Checkout:`,
+   says how far the checkout is behind `origin/main`; a line that says BEHIND,
+   DIVERGED or could not tell goes, in one sentence, at the top of the Point you
+   post, since the script, the skills and the ADR list you read are that older
+   checkout's. Then:
    first the **CI that stops the merges** (a red `main`, an open `CI nightly
    red` issue, a failed nightly run with no issue: ADR-0009), then open PRs with checks and the latest design
    verdict (the PRs whose paths are this track's; one marked `crossing` belongs

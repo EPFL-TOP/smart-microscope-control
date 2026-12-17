@@ -141,16 +141,38 @@ them if it is not the one you run on.
     change touches the CLI or its tests, run them once more as CI does,
     `GITHUB_ACTIONS=1 .venv/bin/pytest tests/test_cli.py` (FM-72: typer then
     forces colour; #84's first push failed every CI job on this).
-    **The full suite takes 3 to 4 minutes**, and the sandbox moves a
-    foreground command to the background after 180 s, which a subagent is not
-    woken by (#712, #628, #547, #732, #740): run `.venv/bin/pytest -n auto -q
-    > pytest-run.txt` with `run_in_background`, its output in a file of the
-    worktree (the name is in `.gitignore`; not the scratchpad, whose path the
-    sandbox refuses next to a redirection), then read `tail -n 5
-    pytest-run.txt` with one plain call at a time until the summary line is
-    there. No Monitor (an event is delivered only between calls, #547), no
-    `pgrep -f` (it matches its own command line and never ends: write
-    `[p]ytest`, #732) and no `timeout` (the macOS sandbox has none, #716).
+    **The full suite takes 4 to 8 minutes** (measured 2026-12-17 with `-n auto`
+    on an 18-core Mac: 16152 passed, 154 skipped, 2 xfailed in 478.90 s, 7 min
+    59 s, on `main` at 4b7143b at a load of 3, and 16197 passed in 261.57 s, 4
+    min 21 s, on a branch of it an hour later at another load; 5 min 20 s in
+    #926's Report and 7 min 21 s in #973's: it grows with the suite and moves with
+    the machine's load, so plan for 8).
+    **A foreground call ends, whatever it is doing, at 120 s, or at 180 s when
+    it carries an explicit `timeout`: the harness then moves it to the
+    background** (measured 2026-12-17: a 150 s call with no `timeout`, a 200 s
+    call with `timeout: 600000`), and a subagent is not woken when a background
+    command ends (#712, #628, #547, #732, #740). So run `.venv/bin/pytest -n
+    auto -q > pytest-run.txt` with `run_in_background`, its output in a file of
+    the worktree (the name is in `.gitignore`; not the scratchpad, whose path
+    the sandbox refuses next to a redirection), and wait for it with **the
+    bounded call**, which ends by itself at 100 s, under both limits, whatever
+    the suite is doing: `python scripts/dev/wait_for_run.py --log
+    pytest-run.txt --every 5 --timeout 100`. Exit 0 and the summary line: the
+    suite passed. Exit 1: it failed or errored (its summary line says how).
+    Exit 2 and a line that starts `log ...: still`: it is not over, call it
+    again (about five calls for 8 minutes, not a hundred `tail` calls, #988). A
+    log whose size is the same in two calls in a row is a run that died and has
+    no summary line to wait for: say so, never a third call. No Monitor (an
+    event is delivered only between calls, #547), no `pgrep -f` (it matches its
+    own command line and never ends: write `[p]ytest`, #732) and no `timeout`
+    command (the macOS sandbox has none, #716).
+    **A run on GitHub** (CI, a repeat-test run) is waited for with the same
+    bounded call: `python scripts/dev/wait_for_run.py <run-id> --every 30
+    --timeout 100`, again while it exits 2 with a line that starts `run ...:
+    still` (a line that starts `wait_for_run:` is a `gh` failure: once more, then
+    say so). A top-level session is woken when a background command ends, so
+    step 13 starts the same script with `run_in_background` and no `--timeout`
+    (its default is 3600 s; started again when it ends `still`).
     **Can each new test fail?** For a test that guards a claim, run one mutant
     of the line it guards: `.venv/bin/python scripts/dev/mutant.py <file>
     <old> <new> <test-id>`, from the worktree root. It copies the working tree
@@ -175,9 +197,10 @@ them if it is not the one you run on.
     count=50 -f os=<the job's os> -f python=<its python> -f mode=<parallel; serial
     for a wallclock test>`, the run found with `gh run list --workflow
     repeat-test.yml --branch <branch> --event workflow_dispatch --limit 1 --json
-    databaseId,url`, waited for with `python scripts/dev/wait_for_run.py <id> --timeout
-    18000` in the background (not in a lane: a subagent is not woken by it, so start
-    the run, put its URL in the Report under *Not verified* and stop there). The
+    databaseId,url`, waited for with `python scripts/dev/wait_for_run.py <id>` in the
+    background, started again when it ends `still` (not in a lane: a subagent is not
+    woken by it, so start the run, put its URL in the Report under *Not verified* and
+    stop there). The
     Report carries `<F> failed of <N>` with the run's URL. When the failure rate is
     not known, the same run on `main` first (`--ref main`, the baseline): 0 of 50
     after a fix says little when `main` also gives 0 of 50, and the Report says so.
@@ -219,8 +242,10 @@ them if it is not the one you run on.
     conflicts with `main`, below, stays empty), then one Bash call with
     `run_in_background`: `python scripts/dev/wait_for_run.py <id>` (it polls
     every 60 s and prints one line with the conclusion; the sandbox refuses
-    an `until` loop with `$(...)`, #342, #380), and read `gh pr checks N`
-    when it returns. **The
+    an `until` loop with `$(...)`, #342, #380; a top-level session only, which
+    is woken when it returns, and started again when it ends `still`: a subagent
+    uses the bounded call of step 10 or, in a lane, reads the checks once as *In
+    a lane* says), and read `gh pr checks N` when it returns. **The
     label**: when the plan's *Definition of done* has the line `the PR carries
     the label ci: full`, open the PR with `--label "ci: full"` (the CI reads
     the label when a run starts, so the first run already has the full
@@ -309,6 +334,11 @@ stop and say what you need.
   `git -c url…insteadOf` form of the SSH workaround: write the https URL out
   (`git fetch https://github.com/<owner>/<repo>.git main`, then `git merge
   --ff-only FETCH_HEAD`).
+- **Waiting** (steps 10 and 13): a subagent is not woken when a background
+  command ends, and a foreground call lasts 120 s at most (180 s with an explicit
+  `timeout`, measured 2026-12-17). Every wait that is longer than one call, the suite
+  above all, is the bounded call of step 10 (`--timeout 100`), called again while it
+  ends `still`.
 - **CI** (step 13): do not rely on a background wait, a subagent is not woken
   by one. Open the PR, read `gh pr checks N` once, and say in the Report that
   the checks were running; the lane waits for them itself and stops for the

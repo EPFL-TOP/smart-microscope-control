@@ -26,6 +26,25 @@ def point():
     return module
 
 
+@pytest.fixture(scope="module")
+def real_checkout_head(point):
+    """The script's own ``checkout_head``, read before any test's patch."""
+    return point.checkout_head
+
+
+@pytest.fixture(autouse=True)
+def _checkout(point, monkeypatch, real_checkout_head) -> None:
+    # The checkout the suite runs in is not what a test of the report is about: it is a
+    # known commit on `main`, unless a test says otherwise (`checkout_head` is the one
+    # call that reads the real repository).
+    monkeypatch.setattr(point, "checkout_head", lambda: ("4b7143bbe547ee1f", "main"))
+
+
+def _heading(out: str) -> str:
+    """The report's ``# Point facts`` line: the first line is the checkout's (#1055)."""
+    return next(line for line in out.splitlines() if line.startswith("# Point facts"))
+
+
 def test_depends_on_reads_the_plan_line(point) -> None:
     plan = "## Plan\n\n**Depends on**: #5, #6, #7 merged into `main`\n**Risk**: pure"
     assert point.depends_on(plan) == [5, 6, 7]
@@ -581,17 +600,28 @@ def _canned(
     refs: dict | None = None,
     jobs: list | None = None,
     jobs_down: bool = False,
+    compare: dict | None = None,
+    compare_down: bool = False,
 ):
     """A stand-in for ``gh_json``: the listings, and the state of a referenced issue.
 
     ``refs`` maps an issue number to what ``gh api repos/<repo>/issues/<n>`` answers
     (open by default); ``jobs`` is what the jobs of a run are (``gh api
     repos/<repo>/actions/runs/<id>/jobs``), and ``jobs_down`` makes that call end the
-    process, as ``gh`` does; any other ``api`` call answers ``[]`` (the milestones).
+    process, as ``gh`` does; ``compare`` is the answer to the comparison of the
+    checkout's HEAD with ``main`` (the checkout is the tip of ``main`` by default),
+    ``compare_down`` makes it end the process (a HEAD GitHub does not know is a 404);
+    any other ``api`` call answers ``[]`` (the milestones).
     """
 
     def fake(*args: str):
         seen.append(args)
+        if args[0] == "api" and re.fullmatch(
+            r"repos/[^/]+/[^/]+/compare/[0-9a-f]+\.\.\.main", args[1]
+        ):
+            if compare_down:
+                raise SystemExit("gh api failed (1)")
+            return compare or {"status": "identical", "ahead_by": 0, "behind_by": 0}
         if args[0] == "api" and re.fullmatch(
             r"repos/[^/]+/[^/]+/actions/runs/\d+/jobs(\?per_page=\d+)?", args[1]
         ):
@@ -916,7 +946,7 @@ def test_the_report_lists_the_lanes_right_after_the_open_prs(
     assert point.main() == 0
     out = capsys.readouterr().out
     # the window starts at the last Point, whatever was posted after it
-    assert "since 2026-11-11T08:00:00Z" in out.splitlines()[0]
+    assert "since 2026-11-11T08:00:00Z" in _heading(out)
     headings = [line for line in out.splitlines() if line.startswith("## ")]
     assert headings[1:3] == ["## Open pull requests", "## Lanes since the last point"]
     lanes = out.split("## Lanes since the last point")[1].split("\n## ")[0]
@@ -1131,7 +1161,7 @@ def test_a_tracking_issue_with_more_than_100_comments_gives_its_since_from_the_n
     monkeypatch.setattr(sys, "argv", ["point.py"])
     assert point.main() == 0
     out = capsys.readouterr().out
-    assert "since 2026-11-18T20:17:58Z" in out.splitlines()[0]
+    assert "since 2026-11-18T20:17:58Z" in _heading(out)
     # the lane note after the newest Point is listed, in the lanes' and the For /point section
     assert "- S1 (2026-11-18T21:00:00Z): x / y" in out
     assert (
@@ -1151,7 +1181,7 @@ def test_an_issue_under_the_listing_cap_is_not_read_again(
     monkeypatch.setattr(sys, "argv", ["point.py"])
     assert point.main() == 0
     assert seen == []
-    assert "since 2026-11-13T19:23:40Z" in capsys.readouterr().out.splitlines()[0]
+    assert "since 2026-11-13T19:23:40Z" in _heading(capsys.readouterr().out)
 
 
 def test_every_listing_the_report_reads_is_read_again_where_it_is_cut(
@@ -1585,7 +1615,7 @@ def test_the_analysis_report_lists_the_analysis_issues_and_none_of_the_stands(
         track="analysis",
         refs=CLOSED_REFS,
     )
-    assert out.splitlines()[0].startswith("# Point facts (analysis track, ")
+    assert _heading(out).startswith("# Point facts (analysis track, ")
     status = _section(out, "Open issues by status").strip().splitlines()
     assert status == [
         "- in-progress: #636",
@@ -1620,7 +1650,7 @@ def test_the_stand_report_names_the_analysis_issues_only_among_the_asks(
         [*TODAY, waiting],
         refs=CLOSED_REFS,
     )
-    assert out.splitlines()[0].startswith("# Point facts (stand track, ")
+    assert _heading(out).startswith("# Point facts (stand track, ")
     for number in (632, 654, 600, 670):
         assert not _mentions(out, number), number
     before_asks, asks = out.split("## Asks to the other track")
@@ -1844,8 +1874,8 @@ def test_each_report_reads_the_lanes_of_its_own_tracking_issue(
         point, monkeypatch, capsys, tmp_path, issues, since=None, track="analysis"
     )
     # each window opens at the last Point of its own tracking issue (FM-220)
-    assert "since 2026-11-11T08:00:00Z" in stand.splitlines()[0]
-    assert "since 2026-11-14T08:00:00Z" in analysis.splitlines()[0]
+    assert "since 2026-11-11T08:00:00Z" in _heading(stand)
+    assert "since 2026-11-14T08:00:00Z" in _heading(analysis)
     stand_lanes = _section(stand, "Lanes since the last point")
     assert "- S1 (2026-11-11T09:00:00Z): S1.1 stand / S1.2 next" in stand_lanes
     assert "A1" not in stand_lanes
@@ -1973,3 +2003,240 @@ def test_a_blocked_line_with_no_dependency_keeps_its_words(point) -> None:
     )
     # the same issue seen by its own track is an ordinary dependency
     assert point.blocked_line(issue, {7: "open"}, "analysis", other) == "- #9: #7 open"
+
+
+# --- The first line: how far the checkout is behind origin/main (#1055).
+#
+# The Point of 2026-12-16 ran from a checkout 47 commits behind: its section *ADRs not
+# accepted* was empty while two ADRs were proposed, and the skill text itself was old.
+
+SHA = "4b7143bbe547ee1f"
+
+
+def _compare(missing: int, extra: int) -> dict:
+    """What GitHub answers: ``ahead_by`` is what main has and the checkout lacks."""
+    status = {(0, 0): "identical", (0, 1): "behind", (1, 0): "ahead"}.get(
+        (min(missing, 1), min(extra, 1)), "diverged"
+    )
+    return {"status": status, "ahead_by": missing, "behind_by": extra}
+
+
+def test_a_checkout_at_the_tip_of_main_is_said_up_to_date(point) -> None:
+    line = point.checkout_line(SHA, "main", _compare(0, 0))
+    assert line == "Checkout: up to date with origin/main (HEAD 4b7143b, branch main)."
+
+
+def test_a_checkout_behind_main_says_how_many_commits_and_what_to_do(point) -> None:
+    # Measured 2026-12-17: a checkout three commits behind is `ahead_by: 3, behind_by: 0`.
+    line = point.checkout_line(SHA, "main", _compare(47, 0))
+    assert line.startswith("Checkout: BEHIND origin/main by 47 commits (HEAD 4b7143b")
+    assert "Fast-forward it" in line
+    assert "ADR list" in line
+    assert "by 1 commit (" in point.checkout_line(SHA, "main", _compare(1, 0))
+
+
+def test_a_checkout_with_commits_main_lacks_is_not_called_behind(point) -> None:
+    line = point.checkout_line(SHA, "feat/1-x", _compare(0, 2))
+    assert "BEHIND" not in line
+    assert line.startswith("Checkout: up to date with origin/main, plus 2 commits that")
+    assert "branch feat/1-x" in line
+    assert "plus 1 commit that is not on it" in point.checkout_line(
+        SHA, "feat/1-x", _compare(0, 1)
+    )
+
+
+def test_a_diverged_checkout_gives_both_counts(point) -> None:
+    line = point.checkout_line(SHA, "feat/1-x", _compare(5, 2))
+    assert line.startswith("Checkout: DIVERGED from origin/main, 5 commits behind it")
+    assert "2 commits not on it" in line
+    assert "Say so in the Point" in line
+
+
+def test_a_detached_head_is_named_so(point) -> None:
+    assert "detached HEAD" in point.checkout_line(SHA, "", _compare(0, 0))
+
+
+def test_a_checkout_that_could_not_be_compared_says_why_and_that_unknown_is_not_fresh(
+    point,
+) -> None:
+    line = point.checkout_unknown_line("git did not run: no git")
+    assert line.startswith("Checkout: could not tell how far it is behind origin/main")
+    assert "git did not run: no git" in line
+    assert "possibly stale" in line
+
+
+def test_the_report_starts_with_the_checkout_line_and_the_heading_follows(
+    point, monkeypatch, capsys, tmp_path
+) -> None:
+    out = _report(point, monkeypatch, capsys, tmp_path, TODAY)
+    lines = out.splitlines()
+    assert (
+        lines[0] == "Checkout: up to date with origin/main (HEAD 4b7143b, branch main)."
+    )
+    assert lines[1] == ""
+    assert lines[2].startswith("# Point facts (stand track, ")
+
+
+def test_a_report_from_a_checkout_that_is_behind_says_so_on_its_first_line(
+    point, monkeypatch, capsys, tmp_path
+) -> None:
+    out = _report(point, monkeypatch, capsys, tmp_path, TODAY, compare=_compare(47, 0))
+    assert out.splitlines()[0].startswith(
+        "Checkout: BEHIND origin/main by 47 commits (HEAD 4b7143b, branch main)"
+    )
+    analysis = _report(
+        point,
+        monkeypatch,
+        capsys,
+        tmp_path,
+        TODAY,
+        track="analysis",
+        compare=_compare(47, 0),
+    )
+    assert analysis.splitlines()[0].startswith("Checkout: BEHIND origin/main by 47")
+
+
+def test_a_comparison_that_fails_is_a_line_and_does_not_end_the_point(
+    point, monkeypatch, capsys, tmp_path
+) -> None:
+    # A HEAD GitHub does not know (never pushed) is a 404, which `gh` turns into the end
+    # of the process: the rest of the report is still there.
+    out = _report(point, monkeypatch, capsys, tmp_path, TODAY, compare_down=True)
+    first = out.splitlines()[0]
+    assert first.startswith("Checkout: could not tell how far it is behind origin/main")
+    assert "never pushed" in first
+    assert "## Milestones" in out
+    assert "## Asks to the other track" in out
+
+
+def test_a_comparison_in_an_unexpected_shape_is_a_line_too(
+    point, monkeypatch, capsys, tmp_path
+) -> None:
+    out = _report(
+        point, monkeypatch, capsys, tmp_path, TODAY, compare={"status": "ahead"}
+    )
+    assert "not the expected one" in out.splitlines()[0]
+
+
+def test_a_checkout_whose_git_cannot_say_is_a_line_and_does_not_end_the_point(
+    point, monkeypatch, capsys, tmp_path
+) -> None:
+    def no_head() -> tuple[str, str]:
+        raise RuntimeError("git did not run: no git")
+
+    monkeypatch.setattr(point, "checkout_head", no_head)
+    out = _report(point, monkeypatch, capsys, tmp_path, TODAY)
+    assert "git did not run: no git" in out.splitlines()[0]
+    assert "## Milestones" in out
+
+
+def test_the_head_is_read_from_the_checkout_the_script_lives_in(
+    point, tmp_path
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.org"]
+    subprocess.run([*git, "init", "-q", "-b", "main"], cwd=repo, check=True)
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    subprocess.run([*git, "add", "."], cwd=repo, check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "a"], cwd=repo, check=True)
+    sha, branch = point._git_head(repo)
+    assert re.fullmatch(r"[0-9a-f]{40}", sha)
+    assert branch == "main"
+    subprocess.run([*git, "switch", "-q", "--detach"], cwd=repo, check=True)
+    assert point._git_head(repo) == (sha, "")
+
+
+def test_a_folder_that_is_not_a_repository_is_a_reason_not_a_traceback(
+    point, tmp_path, monkeypatch
+) -> None:
+    # git's message in English whatever the PC's language (Git for Windows ships its
+    # catalogs), and the search for a repository stops at the temporary folder.
+    monkeypatch.setenv("LC_ALL", "C")
+    monkeypatch.setenv("LANGUAGE", "C")
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    with pytest.raises(RuntimeError, match="not a git repository"):
+        point._git_head(tmp_path)
+
+
+def test_the_checkout_is_the_one_the_script_lives_in_not_the_working_directory(
+    point, real_checkout_head, monkeypatch, tmp_path
+) -> None:
+    # A Point launched from another folder must not report that folder's repository: the
+    # script, the skills and the ADR list it reads are those of `ROOT`.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.org"]
+    subprocess.run([*git, "init", "-q", "-b", "trunk"], cwd=repo, check=True)
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    subprocess.run([*git, "add", "."], cwd=repo, check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "a"], cwd=repo, check=True)
+    monkeypatch.setattr(point, "ROOT", repo)
+    monkeypatch.chdir(elsewhere)
+    sha, branch = real_checkout_head()
+    assert re.fullmatch(r"[0-9a-f]{40}", sha)
+    assert branch == "trunk"
+
+
+def test_a_git_that_is_not_installed_is_a_reason_not_a_traceback(
+    point, monkeypatch, tmp_path
+) -> None:
+    def no_git(*args, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory: 'git'")
+
+    monkeypatch.setattr(point.subprocess, "run", no_git)
+    with pytest.raises(RuntimeError, match="git did not run"):
+        point._git_head(tmp_path)
+
+
+def test_a_comparison_asks_github_for_main_against_the_head_and_reads_three_fields(
+    point, monkeypatch
+) -> None:
+    seen: list[tuple[str, ...]] = []
+
+    def fake(*args: str):
+        seen.append(args)
+        return {"status": "ahead", "ahead_by": 3, "behind_by": 0}
+
+    monkeypatch.setattr(point, "gh_json", fake)
+    answer = point.compare_with_main("EPFL-TOP/smart-microscope-control", "a7f9945")
+    assert answer["ahead_by"] == 3
+    assert seen[0][:2] == (
+        "api",
+        "repos/EPFL-TOP/smart-microscope-control/compare/a7f9945...main",
+    )
+    # The field names GitHub gives are written here and nowhere else: `_canned` answers
+    # the dict whole, so a misspelled one would be read by no other test (FM-258).
+    jq = seen[0][seen[0].index("--jq") + 1]
+    for field in ("status", "ahead_by", "behind_by"):
+        assert f".{field}" in jq
+
+
+def test_the_point_skill_brings_a_clean_main_to_origin_main_before_the_script() -> None:
+    skill = (ROOT / ".claude" / "skills" / "point" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    # The skill is wrapped: its words are compared with the line breaks taken out.
+    step1 = " ".join(
+        skill.split("1. **Facts.**")[1].split("2. **Field feedback**")[0].split()
+    )
+    # The fast-forward comes first, in the main checkout only when it is safe to.
+    assert "git branch --show-current" in step1
+    assert "git status --porcelain" in step1
+    assert "git merge --ff-only FETCH_HEAD" in step1
+    assert step1.index("git merge --ff-only") < step1.index("scripts/dev/point.py")
+    # Never a switch, a pull or a merge commit.
+    assert "never a switch" in step1
+    # The skill the session was given is the old one: read it again after the move.
+    assert "read this file again" in step1
+    # The https form: an agent shell may have no SSH key, and `git fetch origin` would fail.
+    assert "git fetch https://github.com/" in step1
+    assert "git fetch origin" not in step1
+    # And what the script's first line asks of the session.
+    assert "`Checkout:`" in step1
+    assert (
+        "BEHIND, DIVERGED or could not tell goes, in one sentence, at the top of"
+        in step1
+    )

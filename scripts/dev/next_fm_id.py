@@ -15,6 +15,16 @@ FM-277, #714; #874 and #872: FM-314, `main` red from 11:17 to 13:32 on
 ``--check`` is red on a pull request that defines an id which ``main`` or another
 open pull request defines, before its merge.
 
+The answer is **the one ``main`` would give**: the entry that the branch asking has
+itself added (committed or not) is left out of the count, with the open pull request of
+that branch, so that asking again at the last moment before the PR gives the id the
+branch holds and not the next one (FM-349 on the branch that defines FM-348, FM-350 on
+the one that defines FM-349: #973's and #1013's Reports, #1055). An id that ``main`` or
+another open pull request defines too still counts: it is taken. The entry is told
+from ``main`` as GitHub holds it, so with ``--local`` or no network nothing is left out
+and the answer is the old one, a higher id than ``main`` would give and never a taken
+one: the local ``main`` refs are not a comparison, they can be hours old.
+
 Everything about GitHub is read through ``gh api``, never through the checkout:
 a worktree cannot refresh its refs (#837), and a re-run of a check replays the
 checkout of its first run, so only the API shows the ``main`` of now. Ids are
@@ -38,9 +48,9 @@ import re
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECKLIST = "docs/design/failure-modes.md"
@@ -65,9 +75,35 @@ class GhError(RuntimeError):
     """``gh`` did not run, did not answer in time, or answered with an error."""
 
 
-def next_id(texts: list[str]) -> str:
-    """The id after the highest one named in ``texts``; ``FM-01`` for none."""
-    ids = [int(n) for text in texts for n in _ID.findall(text)]
+def defined_ids(texts: Sequence[str]) -> set[int]:
+    """The ids that a definition line of any of ``texts`` carries."""
+    return {int(n) for text in texts for n in _ID.findall(text)}
+
+
+def own_ids(disk: str, main_texts: Sequence[str]) -> set[int]:
+    """The ids that the checklist on disk defines and no text of ``main`` does: the branch's own.
+
+    ``/develop`` asks for the next id once to draft an entry and again at the last moment
+    before the PR, and the second answer counted the first one's entry: FM-349 on the
+    branch that defines FM-348, FM-350 on the one that defines FM-349 (#973's and #1013's
+    Reports). What this branch adds is read from the file on disk (committed or not)
+    against ``main``, never from a range of commits: a worktree's ``origin/main`` can be
+    older than ``main`` (#837), and a range would then hold what ``main`` itself added.
+    """
+    return defined_ids([disk]) - defined_ids(main_texts)
+
+
+def next_id(
+    texts: Sequence[str], local: Sequence[str] = (), own: Collection[int] = ()
+) -> str:
+    """The id after the highest one named in ``texts`` and in ``local``; ``FM-01`` for none.
+
+    ``own`` are the ids the branch itself defines: they are left out of ``local`` (this
+    repository's refs and disk, where the branch's own entry is) and still count where
+    ``texts`` (``main``, the open pull requests) name them, because an id that ``main``
+    took meanwhile is not free for the branch whoever wrote it first.
+    """
+    ids = defined_ids(texts) | (defined_ids(local) - set(own))
     return f"FM-{max(ids, default=0) + 1:02d}"
 
 
@@ -247,18 +283,20 @@ def checklist_patch(gh: Gh, number: int) -> str | None:
 
 
 def open_pr_patches(
-    gh: Gh, skip: int | None = None
+    gh: Gh, skip: int | None = None, skip_ref: str = ""
 ) -> tuple[dict[int, str], list[str]]:
     """The checklist patch of every open pull request that touches it, and what could not be read.
 
-    ``skip`` is the pull request being checked. A pull request whose patch fails
-    is a line of the second item and the others are still read: one unreadable
+    ``skip`` is the pull request being checked, ``skip_ref`` the branch the answer is
+    asked on: its own pull request holds its own entry, which is not a reason to take
+    another id (a fix round asks again with the PR open). A pull request whose patch
+    fails is a line of the second item and the others are still read: one unreadable
     pull request must not hide a collision with the rest.
     """
     patches: dict[int, str] = {}
     problems: list[str] = []
     for pr in open_prs(gh):
-        if pr["number"] == skip:
+        if pr["number"] == skip or (skip_ref and pr["ref"] == skip_ref):
             continue
         try:
             patch = checklist_patch(gh, pr["number"])
@@ -385,40 +423,86 @@ def recheck(gh: Gh) -> int:
     return 0
 
 
-def local_texts() -> list[str]:
-    """The checklist's whole history on every local ref, and the file on disk."""
-    proc = subprocess.run(
-        ["git", "log", "--all", "-p", "--", CHECKLIST],
+class Local(NamedTuple):
+    """What this repository holds of the checklist, in two parts, so that the branch's own entry can be told from the rest."""
+
+    history: str  # every revision of the file on every local ref (`git log --all -p`)
+    disk: str  # the file in the working tree, committed or not
+
+
+def _git(*args: str) -> subprocess.CompletedProcess[str]:
+    """``git <args>`` in the repository; a child with a timeout (FM-31), stdout decoded as UTF-8 whatever the console's code page (FM-20)."""
+    return subprocess.run(
+        ["git", *args],
         cwd=ROOT,
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=_GH_TIMEOUT_S,
+        stdin=subprocess.DEVNULL,
+        check=False,
     )
+
+
+def local_texts() -> Local:
+    """The checklist as this repository holds it: its history and its file on disk.
+
+    ``RuntimeError`` when ``git`` cannot read the history (not a repository, no
+    ``git``, a hang): the caller prints it and gives no answer, since an id taken from
+    nothing would be ``FM-01``.
+    """
+    try:
+        proc = _git("log", "--all", "-p", "--", CHECKLIST)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"git did not run: {exc}") from exc
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr)
     on_disk = ROOT / CHECKLIST
-    local = on_disk.read_text(encoding="utf-8") if on_disk.is_file() else ""
-    return [proc.stdout, local]
+    disk = on_disk.read_text(encoding="utf-8") if on_disk.is_file() else ""
+    return Local(proc.stdout, disk)
+
+
+def current_branch() -> str:
+    """The branch the working tree is on; empty when it is detached or ``git`` cannot say."""
+    try:
+        proc = _git("branch", "--show-current")
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
 def next_free(gh: Gh | None) -> int:
     """Print the next free id: local refs, and with ``gh`` also ``main`` and the open pull requests.
+
+    The answer is the one ``main`` would give: an entry that this branch itself has
+    already added (committed or not) is left out of the count, and so is the open pull
+    request of this branch (#1055). What is the branch's own is told against ``main`` as
+    GitHub holds it, never against the local ``origin/main`` or ``main`` refs: a worktree
+    starts from a ``HEAD`` and a ``main`` that can be hours old (#837), and measured on
+    2026-12-17 ``--local`` took the three entries that ``main`` had added since for
+    this branch's own and answered FM-362, a taken id. With no ``main`` read (``--local``,
+    no network) nothing is left out: the answer is the old one, a higher id and never a
+    taken one.
 
     Any failure to read GitHub gives the local answer with a note on stderr that
     says what was not counted: a session with no network still gets an id, and
     knows it may have to ask again before it opens its pull request.
     """
     try:
-        texts = local_texts()
+        local = local_texts()
     except RuntimeError as exc:
         sys.stderr.write(str(exc))
         return 2
+    main_texts: list[str] = []
+    others: list[str] = []
     if gh is not None:
         try:
-            texts.append(read_main(gh))
-            patches, problems = open_pr_patches(gh)
-            texts.extend(patches.values())
+            main_text = read_main(gh)
+            others.append(main_text)
+            main_texts.append(main_text)
+            patches, problems = open_pr_patches(gh, skip_ref=current_branch())
+            others.extend(patches.values())
             for problem in problems:
                 sys.stderr.write(
                     f"note: the open pull requests were counted without {problem}\n"
@@ -428,7 +512,21 @@ def next_free(gh: Gh | None) -> int:
                 f"note: GitHub could not be read ({exc}): this is the local answer only"
                 " (this repository's refs); ask again before you open the pull request.\n"
             )
-    print(next_id(texts))
+    # With no `main` to compare with, everything on disk would be the branch's own: nothing
+    # is left out, which is the old answer (a higher id, never a taken one).
+    own = own_ids(local.disk, main_texts) if main_texts else set()
+    if own:
+        names = ", ".join(f"FM-{n}" for n in sorted(own))
+        sys.stderr.write(
+            f"note: {names} defined by this branch itself, left out of the count"
+            " (compared with main on GitHub), so that the answer is the one main gives.\n"
+        )
+    elif not main_texts:
+        sys.stderr.write(
+            "note: main on GitHub was not read, so this branch's own entries count too:"
+            " the answer is a higher id than main would give, never a taken one.\n"
+        )
+    print(next_id(others, [local.history, local.disk], own))
     return 0
 
 
