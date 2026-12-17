@@ -26,8 +26,14 @@ def point():
     return module
 
 
+@pytest.fixture(scope="module")
+def real_checkout_head(point):
+    """The script's own ``checkout_head``, read before any test's patch."""
+    return point.checkout_head
+
+
 @pytest.fixture(autouse=True)
-def _checkout(point, monkeypatch) -> None:
+def _checkout(point, monkeypatch, real_checkout_head) -> None:
     # The checkout the suite runs in is not what a test of the report is about: it is a
     # known commit on `main`, unless a test says otherwise (`checkout_head` is the one
     # call that reads the real repository).
@@ -2142,10 +2148,36 @@ def test_the_head_is_read_from_the_checkout_the_script_lives_in(
 
 
 def test_a_folder_that_is_not_a_repository_is_a_reason_not_a_traceback(
-    point, tmp_path
+    point, tmp_path, monkeypatch
 ) -> None:
+    # git's message in English whatever the PC's language (Git for Windows ships its
+    # catalogs), and the search for a repository stops at the temporary folder.
+    monkeypatch.setenv("LC_ALL", "C")
+    monkeypatch.setenv("LANGUAGE", "C")
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
     with pytest.raises(RuntimeError, match="not a git repository"):
         point._git_head(tmp_path)
+
+
+def test_the_checkout_is_the_one_the_script_lives_in_not_the_working_directory(
+    point, real_checkout_head, monkeypatch, tmp_path
+) -> None:
+    # A Point launched from another folder must not report that folder's repository: the
+    # script, the skills and the ADR list it reads are those of `ROOT`.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.org"]
+    subprocess.run([*git, "init", "-q", "-b", "trunk"], cwd=repo, check=True)
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    subprocess.run([*git, "add", "."], cwd=repo, check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "a"], cwd=repo, check=True)
+    monkeypatch.setattr(point, "ROOT", repo)
+    monkeypatch.chdir(elsewhere)
+    sha, branch = real_checkout_head()
+    assert re.fullmatch(r"[0-9a-f]{40}", sha)
+    assert branch == "trunk"
 
 
 def test_a_git_that_is_not_installed_is_a_reason_not_a_traceback(
@@ -2175,7 +2207,11 @@ def test_a_comparison_asks_github_for_main_against_the_head_and_reads_three_fiel
         "api",
         "repos/EPFL-TOP/smart-microscope-control/compare/a7f9945...main",
     )
-    assert "--jq" in seen[0]
+    # The field names GitHub gives are written here and nowhere else: `_canned` answers
+    # the dict whole, so a misspelled one would be read by no other test (FM-258).
+    jq = seen[0][seen[0].index("--jq") + 1]
+    for field in ("status", "ahead_by", "behind_by"):
+        assert f".{field}" in jq
 
 
 def test_the_point_skill_brings_a_clean_main_to_origin_main_before_the_script() -> None:
@@ -2195,5 +2231,12 @@ def test_the_point_skill_brings_a_clean_main_to_origin_main_before_the_script() 
     assert "never a switch" in step1
     # The skill the session was given is the old one: read it again after the move.
     assert "read this file again" in step1
+    # The https form: an agent shell may have no SSH key, and `git fetch origin` would fail.
+    assert "git fetch https://github.com/" in step1
+    assert "git fetch origin" not in step1
     # And what the script's first line asks of the session.
     assert "`Checkout:`" in step1
+    assert (
+        "BEHIND, DIVERGED or could not tell goes, in one sentence, at the top of"
+        in step1
+    )

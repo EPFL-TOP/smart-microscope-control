@@ -141,10 +141,12 @@ them if it is not the one you run on.
     change touches the CLI or its tests, run them once more as CI does,
     `GITHUB_ACTIONS=1 .venv/bin/pytest tests/test_cli.py` (FM-72: typer then
     forces colour; #84's first push failed every CI job on this).
-    **The full suite takes about 8 minutes** (measured 2026-12-17, `main` at
-    4b7143b, `-n auto` on an 18-core Mac at a load of 3: 16152 passed, 154
-    skipped, 2 xfailed in 478.90 s, 7 min 59 s; 5 min 20 s in #926's Report and
-    7 min 21 s in #973's: it grows with the suite and with the load).
+    **The full suite takes 4 to 8 minutes** (measured 2026-12-17 with `-n auto`
+    on an 18-core Mac: 16152 passed, 154 skipped, 2 xfailed in 478.90 s, 7 min
+    59 s, on `main` at 4b7143b at a load of 3, and 16197 passed in 261.57 s, 4
+    min 21 s, on a branch of it an hour later at another load; 5 min 20 s in
+    #926's Report and 7 min 21 s in #973's: it grows with the suite and moves with
+    the machine's load, so plan for 8).
     **A foreground call ends, whatever it is doing, at 120 s, or at 180 s when
     it carries an explicit `timeout`: the harness then moves it to the
     background** (measured 2026-12-17: a 150 s call with no `timeout`, a 200 s

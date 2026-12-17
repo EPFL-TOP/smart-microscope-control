@@ -243,8 +243,18 @@ def _plain_output(monkeypatch) -> None:
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
 
 
+@pytest.fixture(scope="module")
+def real_current_branch(fm):
+    """The script's own ``current_branch``, for the tests that read a repository's branch.
+
+    Module-scoped, so that it is read before any test's patch: a function-scoped fixture
+    of an earlier test is undone by the time it is first asked for.
+    """
+    return fm.current_branch
+
+
 @pytest.fixture(autouse=True)
-def _no_branch(fm, monkeypatch) -> None:
+def _no_branch(fm, monkeypatch, real_current_branch) -> None:
     # The branch the tests run on is not the branch of any pull request they make up.
     monkeypatch.setattr(fm, "current_branch", lambda: "")
 
@@ -590,6 +600,76 @@ def test_the_open_pr_of_this_branch_is_not_counted_against_it(
     monkeypatch.setattr(fm, "current_branch", lambda: "chore/1-x")
     assert fm.main([], gh=gh_two) == 0
     assert capsys.readouterr().out.strip() == "FM-07"
+
+
+def _repo_on(tmp_path: Path, branch: str) -> Path:
+    """A repository with the base checklist committed on ``main``, then switched to ``branch``."""
+    repo = tmp_path / "repo"
+    path = repo / CHECKLIST
+    path.parent.mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    path.write_text(BASE, encoding="utf-8", newline="\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "base")
+    if branch != "main":
+        _git(repo, "switch", "-q", "-c", branch)
+    return repo
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_the_branch_is_read_from_git_and_a_detached_head_or_no_repository_is_none(
+    fm, real_current_branch, monkeypatch, tmp_path
+) -> None:
+    # The other tests replace `current_branch`; a flag that git does not know, or a wrong
+    # folder, would make `skip_ref` empty for ever with all of them green (FM-260).
+    repo = _repo_on(tmp_path, "feat/1-x")
+    monkeypatch.setattr(fm, "ROOT", repo)
+    assert real_current_branch() == "feat/1-x"
+    _git(repo, "switch", "-q", "--detach")
+    assert real_current_branch() == ""
+    monkeypatch.setattr(fm, "ROOT", tmp_path)
+    assert real_current_branch() == ""
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_a_fix_round_with_the_pr_open_gets_the_id_the_branch_holds(
+    fm, real_current_branch, monkeypatch, tmp_path, capsys
+) -> None:
+    # The whole path with the real branch reader: PR 9 is this branch's, it adds FM-5, and
+    # so does the branch on disk. Asked again, the answer is FM-5, not the next one.
+    repo = _repo_on(tmp_path, "chore/1-x")
+    path = repo / CHECKLIST
+    path.write_text(BASE + entry(5) + "\n", encoding="utf-8", newline="\n")
+    _git(repo, "commit", "-q", "-a", "-m", "its entry")
+    monkeypatch.setattr(fm, "ROOT", repo)
+    monkeypatch.setattr(fm, "current_branch", real_current_branch)
+    gh = FakeGh(BASE, {9: pr(9, patch_of(adds=[entry(5)]), ref="chore/1-x")})
+    assert fm.main([], gh=gh) == 0
+    assert capsys.readouterr().out.strip() == "FM-05"
+
+
+def test_the_own_entry_is_left_out_when_only_the_pr_listing_failed(
+    fm, monkeypatch, capsys
+) -> None:
+    # `main` was read; the listing of the open pull requests answered a 502. The note says
+    # so, and what the branch added is still told from the `main` that was read.
+    monkeypatch.setattr(
+        fm,
+        "local_texts",
+        fake_local(fm, history=[BASE, entry(5)], disk=BASE + entry(5) + "\n"),
+    )
+
+    class ListingDown(FakeGh):
+        def __call__(self, args):
+            if "pulls?state=open" in args[-1]:
+                raise self.error("HTTP 502")
+            return super().__call__(args)
+
+    assert fm.main([], gh=ListingDown(BASE)) == 0
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "FM-05"
+    assert "GitHub could not be read (HTTP 502)" in captured.err
+    assert "FM-5 defined by this branch itself" in captured.err
 
 
 def test_with_no_main_read_the_old_answer_and_a_note(fm, monkeypatch, capsys) -> None:

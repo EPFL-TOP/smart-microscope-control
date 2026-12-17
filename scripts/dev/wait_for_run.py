@@ -48,6 +48,11 @@ from pathlib import Path
 # How much of the end of a log is read at each poll: a suite's summary is its last
 # line, and a run that printed megabytes is not read whole every few seconds.
 _TAIL_BYTES = 16384
+# One `gh` call is given at most this long, and at most what is left of the timeout, but
+# never less than `_GH_FLOOR_S`: a call of `--timeout 100` ends within a few seconds of it,
+# under the 120 s of a foreground call.
+_GH_TIMEOUT_S = 30.0
+_GH_FLOOR_S = 5.0
 _LAST_LINE_CHARS = 120
 # pytest's last line: `16152 passed, 154 skipped, 2 xfailed in 478.90s (0:07:58)`, with
 # an `=` rule around it when the run is not `-q`, or `no tests ran in 0.01s`.
@@ -60,15 +65,29 @@ _COUNT = re.compile(r"(\d+) ([a-z]+)")
 _BAD = {"failed", "error", "errors"}
 
 
-def _view(run_id: str) -> dict[str, str]:
-    proc = subprocess.run(
-        ["gh", "run", "view", run_id, "--json", "status,conclusion,url"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+def _view(run_id: str, timeout: float = _GH_TIMEOUT_S) -> dict[str, str]:
+    """``gh run view``'s answer; ``RuntimeError`` when ``gh`` does not run, hangs or fails.
+
+    A child with a timeout (FM-31): the docstring's promise that a call ends at its
+    ``--timeout`` holds only if a ``gh`` that stalls cannot hold the call past it, and
+    a ``gh`` that is not installed is an error of the wait (exit 2), not a traceback
+    with exit 1, which a caller reads as a run that failed.
+    """
+    try:
+        proc = subprocess.run(
+            ["gh", "run", "view", run_id, "--json", "status,conclusion,url"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"gh did not answer in {timeout:.0f} s") from None
+    except OSError as exc:
+        raise RuntimeError(f"gh did not run: {exc}") from exc
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.strip() or f"gh exited {proc.returncode}")
     data: dict[str, str] = json.loads(proc.stdout)
@@ -89,10 +108,13 @@ def summary_verdict(last_line: str) -> bool | None:
 
 
 def _tail(path: Path) -> tuple[str, int] | None:
-    """The end of ``path`` as text and the file's size, or ``None`` when it is not there yet.
+    """The end of ``path`` as text and the file's size, or ``None`` when it is not there or not readable yet.
 
     Decoded leniently: a console that writes cp1252 must not end the wait, and the
-    summary is ASCII.
+    summary is ASCII; a UTF-8 BOM (an editor's, a PowerShell 7 ``Out-File``) is not
+    part of the first line. A Windows sharing violation on a log that the redirecting
+    program has just created is ``PermissionError``, a wait like a file not there yet;
+    any other ``OSError`` is the caller's.
     """
     try:
         with path.open("rb") as handle:
@@ -100,9 +122,9 @@ def _tail(path: Path) -> tuple[str, int] | None:
             size = handle.tell()
             handle.seek(max(0, size - _TAIL_BYTES))
             data = handle.read()
-    except FileNotFoundError:
+    except (FileNotFoundError, PermissionError):
         return None
-    return data.decode("utf-8", errors="replace"), size
+    return data.decode("utf-8-sig", errors="replace"), size
 
 
 def _last_line(text: str) -> str:
@@ -118,8 +140,9 @@ def _nap(every: float, deadline: float) -> None:
 def wait_run(run_id: str, every: float, timeout: float) -> int:
     deadline = time.monotonic() + timeout
     while True:
+        left = deadline - time.monotonic()
         try:
-            data = _view(run_id)
+            data = _view(run_id, max(_GH_FLOOR_S, min(_GH_TIMEOUT_S, left)))
         except (RuntimeError, json.JSONDecodeError) as exc:
             print(f"wait_for_run: {exc}", file=sys.stderr)
             return 2
@@ -139,7 +162,11 @@ def wait_run(run_id: str, every: float, timeout: float) -> int:
 def wait_log(path: Path, every: float, timeout: float) -> int:
     deadline = time.monotonic() + timeout
     while True:
-        tail = _tail(path)
+        try:
+            tail = _tail(path)
+        except OSError as exc:
+            print(f"wait_for_run: {exc}", file=sys.stderr)
+            return 2
         if tail is not None:
             line = _last_line(tail[0])
             verdict = summary_verdict(line)
@@ -149,7 +176,7 @@ def wait_log(path: Path, every: float, timeout: float) -> int:
         if time.monotonic() >= deadline:
             if tail is None:
                 print(
-                    f"log {path}: still not there after {timeout:.0f} s",
+                    f"log {path}: still not there or not readable after {timeout:.0f} s",
                     file=sys.stderr,
                 )
             else:

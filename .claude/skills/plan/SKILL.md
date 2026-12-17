@@ -208,8 +208,8 @@ the plan, do what it unlocks (labels, dependents), and end the session.
   --timeout 100`, called again while it ends `still`). A foreground call is moved
   to the background at 120 s, or at 180 s with an explicit `timeout` (measured
   2026-12-17), and a lane's subagent is not woken by a background command, so
-  #977's plan, which named a `--timeout` of 540 s, could not be followed in the
-  foreground and its Report polled with a `--timeout` of 130 s about twelve
+  #977's plan, which named a `--timeout` of nine minutes, could not be followed in
+  the foreground and its Report polled with one of two minutes about twelve
   times. The number is `/develop`'s, never the plan's, and no plan, skill or
   agent file names one above 100.
 - **A plan for a test that failed on CI only puts the repeat run in its
