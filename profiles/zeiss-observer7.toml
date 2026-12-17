@@ -50,10 +50,11 @@ max_z_segment_um = 100.0 # chosen as m2 §11.12 D1: equal to max_z_jog_um; not m
 z_away_from_sample = "decreasing"
 # What follows is UNSET on purpose: unknown, not assumed (m4 §13.6). A soft limit that is
 # guessed either protects nothing or refuses valid moves.
-# z_soft_limits_um: not before #968. Until the first turn after a power-on, smc's Z is counted
-#   from where the axis stood at power-on; after it, a new process reads an absolute Z (session
-#   3, #1036). A limit in the absolute frame would be about 6 mm wrong before that turn, so it
-#   waits for the layer to know which frame it reads.
+# z_soft_limits_um: until the first turn after a power-on, smc's Z is counted from where the
+#   axis stood at power-on; after it, a new process reads an absolute Z (session 3, #1036). The
+#   layer now knows which frame it reads (m4 section 15): while it is in doubt, absolute Z moves
+#   are refused and the limits are not in force. The limits are written in the absolute frame,
+#   and wait for the clearance measured with a plate on.
 # xy_soft_limits_um: the stage's travel was not measured (MTB's axis range, +-350000 µm, is
 #   no limit), and XY restarts at each power-on (#1038).
 # max_engage_excursion_um: at the 10x three stabilizes brought Z back within 0.4 µm of the
@@ -61,7 +62,8 @@ z_away_from_sample = "decreasing"
 #   stabilize can move Z is still not measured, so no bound is set (m4 §12).
 # turret_turn_z_um and turn_z_step_um: one turn each way read +-14.99 µm between the 5x and
 #   the 10x, and nothing was learnt about the clearance under the 10x or the 40x with a plate
-#   on. Unlocked by a measured turn at each objective, and #968 for the frame.
+#   on. Unlocked by a measured turn at each objective; a turn Z key is refused while the frame
+#   is in doubt (m4 section 15).
 
 [camera]
 # Pixel sizes, for binning 1 and a magnification factor of 1.0. An objective with no entry

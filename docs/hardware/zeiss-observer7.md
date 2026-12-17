@@ -199,9 +199,24 @@ MTB's focus axis (`IMTBAxis`), at every read.
   up, whether smc or the touch screen asks for it.
 - The absolute Z survives an MTB restart exactly, a power cycle to 0.9 µm, and
   five days to 4.1 µm.
-- smc does not know yet which frame it reads, so no absolute Z is stored or
-  used until #968 is closed. At a visit, make one turn first, with nothing on
-  the stage; every Z after it is in the absolute frame.
+- **smc's Z is MTB's `GetPosition`, never converted** (m4 §15): the power-on
+  frame until the first turn, absolute in every process started after it. The
+  focus device reads `GetMeasurementOrigin` live at each check and declares
+  `Frame = "in doubt"` while it reads 0.0, `"absolute"` otherwise.
+- **While the frame is in doubt**, smc refuses every absolute Z move (`smc z
+  move`, a z-stack, the page's Z, a focus sweep), dry run included, with the
+  advice: make one objective turn with nothing on the stage (from smc or the
+  touch screen), then start smc again. A process open during the turn, the
+  page included, keeps the old frame: Disconnect then Connect is not enough.
+  Jogs (`smc z jog`) stay allowed within `max_z_jog_um`, a forced longer one is
+  refused, and the Z soft limits are not in force (their targets are not
+  compared). The turn itself and a DF2 stabilize are not refused, unless the
+  profile sets `turret_turn_z_um`: a height in the absolute frame, so that turn
+  is refused and is made from the touch screen.
+- `smc z get` prints the frame and the touch screen's value, `Z - origin`:
+  `Z 6266.94 µm, absolute; the stand's display: 14.99 µm`. At a visit, make one
+  turn first, with nothing on the stage, then start smc again; every Z after it
+  is in the absolute frame.
 
 **XY restarts at each power-on (#1038).** It is counted from where the stage
 stands at that moment, and the first read is (5.1, 26.8) µm. This was found by
@@ -291,7 +306,9 @@ stand (list at the end).
   left-handed: the stage's axes are mirrored against `useq`'s layout, so with
   A1 at the back left the plate's rows run toward **+Y**, and every plate tool
   takes that from these two keys (m3 §35).
-- **What stays unset, and why**: the Z soft limits (**#968**: two frames), the
+- **What stays unset, and why**: the Z soft limits (the clearance with a plate
+  on was not measured; smc now knows the frame, m4 §15, and they are written in
+  the absolute frame once measured), the
   XY soft limits (the travel was not measured, and XY restarts at each
   power-on, **#1038**), `max_engage_excursion_um` (**#970**), the turret's Z
   keys (the clearance under the 10× and the 40× with a plate on), the 40×'s

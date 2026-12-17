@@ -4492,7 +4492,7 @@ class MMObjectiveTurret:
             # The height is written in the absolute frame and Z is read in the
             # power-on one: which side of it Z lies on is not known, and
             # skipping the lowering could swing the turret with the objective
-            # near the plate (m4 §15.2 D5, FM-360).
+            # near the plate (m4 §15.2 D5, FM-361).
             raise HardwareError(
                 f"objective_turret: not turned to {label!r}: the frame of Z is in "
                 f"doubt ({frame.cause}), and the profile's [safety] "
