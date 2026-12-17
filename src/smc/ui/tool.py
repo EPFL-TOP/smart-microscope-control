@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import PurePath, PureWindowsPath
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
 from smc.recipes.shape import (
     CHOICE_ASK,
@@ -22,12 +22,16 @@ from smc.recipes.shape import (
     next_position,
     pending_ask,
 )
-from smc.run.document import RecipeEvent, RecipeTimeline
+from smc.run.document import AskText, RecipeEvent, RecipeTimeline
 from smc.ui.guide import RUN_THE_RECIPE, TRY_AGAIN
+
+if TYPE_CHECKING:
+    from smc.plugins.api import Progress
 
 __all__ = [
     "BENCH_LINK",
     "CHOICE_NOT_USABLE",
+    "CHOOSE_AND_CLICK",
     "CONNECT_FIRST",
     "ENDING_LIVE",
     "LABEL_BEGIN",
@@ -40,18 +44,46 @@ __all__ = [
     "LABEL_SAVE_LIST",
     "LABEL_TRY_AGAIN",
     "LIVE_ACTIVITY",
+    "MODE_WORDS",
     "NO_MARK_YET",
     "OPEN_THE_BENCH",
     "PLATE_STEPS",
     "STAND_STEP",
+    "STILL_LINE",
+    "RequestCard",
+    "ToolMode",
     "ToolScreen",
     "ToolState",
     "folder_is_open",
+    "progress_words",
+    "request_card",
     "short_folder",
+    "still_line",
+    "tool_mode",
     "tool_state",
 ]
 
 ToolScreen = Literal["plate", "focus", "marks", "choice", "going", "ended", "done"]
+
+#: The tool's state in one word (m5 §30.15 D98): ``working`` while the recipe runs, ``waiting``
+#: where smc asks and nothing runs, ``stopped`` when the stand is halted or a step did not
+#: finish, ``done`` when the recipe is over.
+ToolMode = Literal["working", "waiting", "stopped", "done"]
+
+#: What the chip in the header row says of each mode, ASCII (FM-20). The colour never carries
+#: the state alone: these words do.
+MODE_WORDS: Final[dict[ToolMode, str]] = {
+    "working": "smc is working",
+    "waiting": "smc is waiting for you",
+    "stopped": "smc stopped",
+    "done": "smc is done",
+}
+
+#: What an activity that never drives the stand says, and only such an activity (D103): the
+#: stage and the zoom do not move, and the screen's picture is no sign of work.
+STILL_LINE: Final = (
+    "The stand does not move: smc is working on what it already measured."
+)
 
 LABEL_CONNECT: Final = "Connect the stand"
 #: A held stand and a document that holds no stamp: the press posts the plate's question and
@@ -79,6 +111,12 @@ LABEL_END_LIVE: Final = "End Live"
 LABEL_NEW_PLATE: Final = "Start a new plate"
 ENDING_LIVE: Final = "Ending Live, then going on"
 CONNECT_FIRST: Final = "Connect the stand to begin"
+#: The plate screen's card when no question waits (D102): the headline of the card.
+CHOOSE_AND_CLICK: Final = "Choose the plate and click the wells to scan."
+#: The card of a held stand with nothing stamped (m5 §30.10 D29): *Begin* only posts the plate's
+#: question, which names every turn the recipe makes, and the next press answers it.
+BEGIN_HEADLINE: Final = "Begin"
+BEGIN_WHY: Final = "The recipe asks for the plate and the wells first, and names every turn it will make."
 BENCH_LINK: Final = "Bench (experts)"
 OPEN_THE_BENCH: Final = "Open the bench"
 
@@ -212,6 +250,102 @@ def tool_state(
         label,
         blocked,
     )
+
+
+def tool_mode(state: ToolState, *, halted: bool) -> ToolMode:
+    """The one word of the tool's state (m5 §30.15 D98), from the screen and whether the stand is halted.
+
+    ``done`` when the recipe is over, and never ``stopped``: a halt after the end changes
+    nothing the operator has to do. Else ``stopped`` when the stand is halted (STOP is pressed
+    and nothing runs until *Resume*) or the screen is ``ended`` (a step did not finish); else
+    ``working`` on ``going``; else ``waiting``: the screens where smc asks and nothing runs.
+    Decided from the state, never from the words of a line (FM-155).
+    """
+    if state.screen == "done":
+        return "done"
+    if halted or state.screen == "ended":
+        return "stopped"
+    if state.screen == "going":
+        return "working"
+    return "waiting"
+
+
+@dataclass(frozen=True, slots=True)
+class RequestCard:
+    """What the request card holds, as words (m5 §30.15 D99): the view numbers the steps and draws each part in its own face.
+
+    ``steps`` have their first letter capitalised; ``press`` is the closing step,
+    ``Press "<label>"`` from the state's own button (``""`` with no button); ``why`` has its
+    ``Why: `` prefix (``""`` when there is none).
+    """
+
+    headline: str
+    steps: tuple[str, ...]
+    press: str
+    why: str
+
+
+def request_card(
+    asked: AskText | None, text: str, state: ToolState, *, connected: bool
+) -> RequestCard:
+    """The card for the question that waits, or for what the plate screen asks when none does (m5 §30.15 D99, D102).
+
+    ``asked`` is the last ``asked`` event's parts and ``text`` its sentence (``""`` when the
+    last event is not a question). A closed stand says to connect first whatever the document
+    holds: a restart's question cannot be answered until the stand is open. A held stand with
+    nothing stamped says *Begin*; a question with no parts (an older document, a recipe of a
+    third party) is its text as the headline; the closing step is the state's button, always:
+    the recipe never types a button's name (FM-155).
+    """
+    press = "" if state.label is None else f'Press "{state.label}"'
+    if not connected:
+        return RequestCard(CONNECT_FIRST, (), press, "")
+    if state.label == LABEL_BEGIN:
+        return RequestCard(BEGIN_HEADLINE, (), press, f"Why: {BEGIN_WHY}")
+    if asked is not None:
+        return RequestCard(
+            asked.headline,
+            tuple(step[:1].upper() + step[1:] for step in asked.steps),
+            press,
+            f"Why: {asked.why}" if asked.why else "",
+        )
+    return RequestCard(text or CHOOSE_AND_CLICK, (), press, "")
+
+
+def still_line(running: str | None, offline: frozenset[str]) -> str:
+    """``STILL_LINE`` for an activity the plugins say never drives the stand, else ``""`` (m5 §30.15 D103).
+
+    The activity of a recipe ``Run`` is the plugin's name, so ``status.running`` is ``cells``
+    during the objects step. An activity that is not in ``offline`` gets no claim at all: smc
+    says the stand does not move only where a plugin says so itself.
+    """
+    return STILL_LINE if running is not None and running in offline else ""
+
+
+def progress_words(progress: Progress | None, elapsed_s: float | None) -> str:
+    """The progress of the activity as words, with the time it has run: ``32 of 109: B3 B3_0037 (1:41 so far)`` (m5 §30.15 D103).
+
+    The words change at every tick, which is what shows the operator that smc is working
+    where nothing on the picture moves. ``{done} of {total}`` with a total, ``{done}`` without,
+    the time alone with no report yet, and nothing when neither is known. The time is minutes
+    and seconds, minutes unbounded, and never negative.
+    """
+    since = "" if elapsed_s is None else _clock(elapsed_s) + " so far"
+    if progress is None:
+        return since
+    counted = (
+        str(progress.done)
+        if progress.total is None
+        else f"{progress.done} of {progress.total}"
+    )
+    said = f"{counted}: {progress.message}" if progress.message else counted
+    return f"{said} ({since})" if since else said
+
+
+def _clock(seconds: float) -> str:
+    """``m:ss`` for ``seconds``, rounded down, never below ``0:00``."""
+    whole = max(0, int(seconds))
+    return f"{whole // 60}:{whole % 60:02d}"
 
 
 def folder_is_open(recipe: Recipe, timeline: RecipeTimeline | None) -> bool:
