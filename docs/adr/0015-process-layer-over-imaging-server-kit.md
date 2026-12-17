@@ -1,6 +1,6 @@
 # 0015 — The process layer: any frame process local or served, ordered targets, local catch-up, the server's code kept in step
 
-- **Status**: proposed
+- **Status**: **accepted** 2026-12-16 by the owner (note on #1019: "Accepted as written.")
 - **Date**: 2026-12-14
 - **Issue**: #1019
 - **Amends**: [0011](0011-where-the-models-run.md) (the bullet "No fallback
