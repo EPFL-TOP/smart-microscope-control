@@ -253,25 +253,30 @@ Produce a one-page checklist for the operator:
       stand for it: about 12 s per command (#966, F7). The time plan counts
       it.
     - A logout can hang MTB (#966, F8, #967). The Python process then does
-      not exit, and Ctrl-C does not reach it. MTB accepts no new client.
-    - **A console that has not come back 2 min after its last line** goes
-      to the checklist's recovery block, in an administrator PowerShell. The
-      guide reads each result over SSH:
-      1. `Get-Process ZISProtocolServerx64`, then `Stop-Process -Id <pid>
-         -Force`, with the pid the guide reads.
-      2. `Get-Service MTBService_3.14.10.0` until it reads `Stopped`, then a
-         loop until the pipe is gone. `Stopped` comes about 15 s before the
-         old process and its pipe end (session 3, #1036):
-         `while ([System.IO.Directory]::GetFiles('\\.\pipe\') -match
-         'MTBServer') { Start-Sleep 2 }`
-      3. Only then `Start-Service MTBService_3.14.10.0`, never
-         `Restart-Service`. In session 2 the new instance crashed on the old
-         pipe (`Pipename … already exists`, exit 1067), and the recovery took
-         15 min.
-    - **`exit code 1` after a correct result is a hang** (#980's ERROR). The
-      guide asks for the last line of every command, not only for its
-      result: the next command waits on the stuck server with no message
-      (#1039). Session 3 missed the first one.
+      not exit, and Ctrl-C does not reach it. MTB accepts no new client. A
+      login to such a server is bounded too (#1039): it gives up after 60 s.
+    - **`MTB STUCK` in a command's output is the sign.** The guide searches
+      every command's output, whole and not only its last line, for those words:
+      the ERROR of a hung logout comes 20 s after a correct result, as the last
+      of many lines, and a redirected log hides it (session 3 missed the first
+      one, #1039). smc prints, after `MTB STUCK`, the recovery block (the same
+      block is in `docs/hardware/zeiss-observer7.md`), which is pasted **as it
+      is** into an administrator PowerShell on the stand's PC: it stops
+      `ZISProtocolServerx64` and the service, waits for the service, the process
+      and the pipe to be gone (1 to 2 min: `Stopped` comes about 15 s before the
+      old process and its pipe end, #1036), then starts the service. Never
+      `Restart-Service`: the new instance crashed on the old pipe (exit 1067) and
+      the recovery took 15 min in session 2. The guide reads each result over
+      SSH. A service that was already `Stopped` (the diagnosis of a refused
+      login) is started by hand. The block has not been run at a stand yet: the
+      first time it is, the write-up says what changed.
+    - **A console that has not come back 2 min after its last line** is
+      treated as a hang too, whatever it printed.
+    - **`exit code 1` after a correct result is a hang** (#980's ERROR, and the
+      stuck login's, #1039): look for `MTB STUCK` in what it printed. After a
+      hang the next command on the PC says `MTB STUCK` before it connects (a note
+      left by the process that met it, cleared by a login that returns), and
+      waits at most a minute for a stuck server.
     - **After a hang, nothing is typed or pasted in the stand's console until
       the recovery is over**: a line that waits there runs as soon as the
       console comes back. In session 3 a `smc stage move` ran during the

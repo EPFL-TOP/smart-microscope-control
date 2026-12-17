@@ -405,7 +405,10 @@ class MTBSession:
 
 
 LOGOUT_TIMEOUT_S: float  # 20.0
-MTB_RECOVERY: str  # one line: what to do at the stand's PC
+LOGIN_TIMEOUT_S: float  # 60.0 (#1039)
+MTB_STUCK: str  # "MTB STUCK": the words every text about a stuck MTB starts with
+MTB_RECOVERY_LINES: tuple[str, ...]  # PowerShell, one command a line, pasted as it is
+MTB_RECOVERY: str  # a header line ending with a colon, then MTB_RECOVERY_LINES
 
 
 def shared() -> MTBSession: ...
@@ -434,8 +437,10 @@ def take_unreachable_diagnosis() -> str | None: ...
   a normal logout takes no more than about 3 s). A logout that has not returned
   is one ERROR, which says that MTB is stuck in it and accepts no client until
   it is restarted, whether the light was cut, and the recovery
-  (`MTB_RECOVERY`: stop `ZISProtocolServerx64`, wait for the service to stop and
-  its pipe to go, `Start-Service`, never `Restart-Service`). Every path that logs
+  (`MTB_RECOVERY`, below). The ERROR starts with `MTB STUCK` (`MTB_STUCK`), as
+  does every text an operator reads about a stuck MTB, so that a search of a
+  command's output finds it however many lines follow (#1039: the first ERROR was
+  missed, 20 s after a correct result, as the last of many lines). Every path that logs
   out is bounded, a fake stand's close included; only the handler registered for
   the interpreter's exit (`_at_interpreter_exit`) ends the process, through
   `os._exit(1)`, after the log and the streams are flushed. It does skip the
@@ -447,10 +452,75 @@ def take_unreachable_diagnosis() -> str | None: ...
   ERROR (which then says "may be stuck": a healthy logout can be interrupted
   too), and the process still ends. An interpreter that refuses a new thread at
   shutdown gets a WARNING and the logout on the calling thread, without a bound.
-  A **login** that hangs is not bounded here, and neither are the darkeners and
-  the LED switch-offs that run before the logout.
+  The darkeners and the LED switch-offs that run before the logout are not
+  bounded (follow-up of #967).
+- **The login is bounded too (#1039).** The next command after a stuck logout
+  connected to the pipe, which still existed, and waited for more than 2 min each
+  time with no message, until Ctrl-C (Zeiss session 3, F11). `shared()` still
+  holds the module lock while it logs in, so that devices that initialise at
+  the same time log in once, but `api.login()` runs on a daemon thread
+  (`mtb-login`) that it waits for, in slices of 0.5 s (FM-83), for
+  `LOGIN_TIMEOUT_S` (60 s: a normal open takes about 12 s, 24 s was seen once,
+  so 2.5 times the slowest seen; read at call time). The bound covers the whole
+  of `api.login()` (the connection, `Login`, `GetRoot`, which initialises the
+  stand), not the factory's local DLL load. A failure the thread kept is raised
+  on the calling thread and classified as before (a refused login stays one
+  line). A thread that cannot be started is a WARNING and the login runs inline,
+  without a bound. The hand-over between the thread and the caller is decided
+  under one small lock: a login that returns at the instant of the bound is
+  adopted, and one that returns later is logged out again by its own thread
+  (best effort, a WARNING), never adopted and never lost.
+- **A login that did not return is final for the process.** `shared()` sets the
+  one line `MTB STUCK: MTB's login did not return within 60 s ...`, leaves a note
+  (below), registers `_end_process_after_stuck_login` with `atexit`, and raises it
+  as an `MTBSessionError`; every later `shared()` of the process raises the same
+  line at once, with no wait and no new login, so that a load of ten devices
+  waits one bound and not ten (a refused login keeps its ten retries: it is
+  quick, and a stand that comes back during the load is reached). The page's next
+  *Connect* fails at once too, and needs a new `smc ui` after the recovery: that
+  is the price of a thread still in .NET, and a retry on top of it would wait out
+  a second bound for nothing. At interpreter exit the process ends through
+  `os._exit(1)` after the log and the streams are flushed, as a stuck logout's
+  does (the same `_end_process`, with `"login"` in its ERROR): a daemon thread
+  stuck in .NET is what hung a stuck logout's finalisation for 4 min, and the
+  same is assumed here (not measurable offline). Nothing was lit: no device
+  initialised. A Ctrl-C into the wait is raised after the same state is set
+  (`MTB STUCK (not confirmed)`: a healthy login can be interrupted, and no note
+  is left for it); a Ctrl-C met after the login returned is raised once the
+  session exists (FM-71). `use_api_factory`'s exit forgets the state and
+  unregisters the handler, so that a fake stand never ends pytest (FM-46).
+- **The recovery is a block.** `MTB_RECOVERY_LINES` is a tuple of ASCII PowerShell
+  lines, plain literals, to be pasted as they are into an administrator
+  PowerShell on the stand's PC: take the running `MTBService*`, stop
+  `ZISProtocolServerx64` and the service, loop until the service, the process and
+  the pipe `MTBServer` are all gone (`Get-Service` reads `Stopped` about 15 s
+  before the old process and its pipe, #1036: 2 min instead of the 5 of the hand
+  recovery), start the service. `MTB_RECOVERY` is a one-line header that ends with
+  a colon (and says never `Restart-Service`), then those lines and nothing after
+  them. The diagnosis (`take_unreachable_diagnosis`, for a stuck login or a
+  refused one) is a first line that starts with `MTB STUCK`, then the block, so a
+  `CoreError` is more than one line: the CLI's `_fail` prints it as it is, and the
+  page's `pre-wrap` panes keep the breaks. The same lines are in
+  `docs/hardware/zeiss-observer7.md`, and a test compares them.
+- **A note of a stuck MTB (#1039).** The only thing that tells a stuck server from
+  a healthy one before connecting is what the process that left it knew (MTB's pipe
+  is there while MTB is healthy). A process whose logout, or whose login, did not
+  return (not a Ctrl-C) writes `<stand data>/zeiss-mtb-stuck.json` (`stuck_note`:
+  `kind`, `at_utc`, `pid`, `process`), where `<stand data>` is the folder the
+  calibrations are kept in (`$SMC_STAND_DATA`, else `~/.smc/stand-data`; the rule
+  is copied from `smc.plugins.kept` and a test pins that they agree), which a
+  stand's PC sets for both accounts. It is written to a sibling file and replaced
+  into place (FM-38), and never raises (FM-49). The next login of a process says it
+  once, before it connects, as a WARNING that starts with `MTB STUCK`, with the
+  block; the command is **not refused** (the login is bounded, and the operator may
+  have done the recovery already). A login that returns clears the note; one that
+  fails keeps it. A note that cannot be read is said with its path. Only the real
+  connection reads, writes or clears it (a fake stand, even on the stand's own PC,
+  never does). On a PC where `SMC_STAND_DATA` is set for one account only the hang
+  is read only by that account.
 - A login that fails leaves no session: the next `shared()` tries again (the
-  stand was off; it is now on). Only a logout is final.
+  stand was off; it is now on). Only a logout, and a login that did not return,
+  are final.
 - **A login MTB refuses with `Not possible to connect to MTB server`** (its
   service is not running, or an earlier client is stuck in its logout) is one
   line: .NET's text is about 100 lines per attempt and ten devices try, so the
@@ -687,6 +757,18 @@ def fake_stand_config(profile_cfg: Path, out_dir: Path) -> Path: ...
   `logout_released` in a `finally`, so that no thread outlives it, and patches
   `session._hard_exit` and `session.LOGOUT_TIMEOUT_S` before it reaches the
   exit handler: unpatched, the handler ends pytest with `os._exit`.
+- Two more for the next command's side of the same hang (#1039): `login_hangs`
+  with its `login_released`, a `threading.Event` (`login` records its call, then
+  blocks until the event is set, and goes on as it does otherwise: a released
+  login succeeds and counts one). A test that sets `login_hangs` sets
+  `login_released` in a `finally` and joins the `mtb-login` thread, so that a late
+  login logs nothing into the next test, and patches `session._hard_exit`,
+  `logging.shutdown` and `session.LOGIN_TIMEOUT_S` (and captures what
+  `session.atexit` is given) before it reaches a stuck login: the handler a stuck
+  login registers ends pytest with `os._exit` too. The note is tested through a
+  fake served as `session._default_factory`, with no `use_api_factory` block
+  (the real connection's path); a block is a fake stand, which never reads,
+  writes or clears it.
 - `fake_stand_config` writes the profile's `.cfg` with every line that is
   not a `#py` line or a `Property,Core,Initialize` line dropped: the
   contract stand runs **the profile's own device lines**, without the PVCAM
@@ -1254,6 +1336,20 @@ stand that never engages, and the "engage it again" texts of D2.
   stabilize runs unattended), whether a reference holds after an objective
   change, and the `piezo_focus_usage` reading. The stand check is the
   one-shot contracts on `hardware` (learn, a 2 µm move down, a stabilize).
+- The login's bound and the hard exit that follows a stuck one (#1039), against a
+  real stuck MTB server: only a visit shows them. Three assumptions stand: that a
+  daemon thread stuck in .NET's `MTBConnection()` hangs the interpreter's
+  finalisation as a stuck logout's did (the exit through `os._exit` assumes it);
+  that pythonnet releases the GIL in that call (the logout's did, #980 at the
+  stand); and that 60 s is enough for a first login after a power-on (the
+  diagnosis says to wait a minute and run the command again; if a stand shows it
+  is not, the bound becomes a profile key, a design change).
+- That `MTB_RECOVERY_LINES` runs as it stands in Windows PowerShell 5.1 (it was
+  written with no PowerShell at hand): the `-match` of an array in a boolean, the
+  `$svc` of a service that was already stopped, and `Stop-Service` on a service
+  that stops itself are read, not run. The first visit that needs it runs it once
+  and says what changed. Also that a note written by one account is read by the
+  other (`SMC_STAND_DATA` set machine-wide, `docs/hardware/microscope-pc-setup.md`).
 
 ## 13. A lit frame, the stand's channels, and the profile after session 2 (#862)
 
