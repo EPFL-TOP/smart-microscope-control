@@ -119,6 +119,7 @@ from smc.hardware.safety import (
     SegmentPlan,
     Step,
     StopLink,
+    ZFrame,
     _named,
     line_coords_um,
     segment_targets_um,
@@ -146,6 +147,10 @@ __all__ = [
     "MAX_LOCK_TIMEOUT_S",
     "TURN_Z_SETTLE_S",
     "TURN_Z_STILL_UM",
+    "Z_FRAME_ABSOLUTE",
+    "Z_FRAME_ADVICE_PROPERTY",
+    "Z_FRAME_PROPERTY",
+    "Z_ORIGIN_PROPERTY",
     "Z_STOP_OUTCOME_WAIT_S",
     "MMAutofocus",
     "MMCamera",
@@ -160,6 +165,7 @@ __all__ = [
     "ZInterlock",
     "as_hardware_errors",
     "autofocus_offset_motion",
+    "read_z_frame",
 ]
 
 #: How long a lock is waited for when the profile sets no ``[autofocus]
@@ -599,6 +605,71 @@ class ZInterlock(Protocol):
         ...
 
 
+#: The focus device's property that says the frame of its Z (m4 §15.2 D3);
+#: a device without it declares none, and its Z is taken as absolute.
+Z_FRAME_PROPERTY = "Frame"
+#: The one ``Frame`` value the layer reads as absolute; any other is in doubt.
+Z_FRAME_ABSOLUTE = "absolute"
+#: Where the stand's own display reads 0, in the drive's frame, in µm.
+Z_ORIGIN_PROPERTY = "MeasurementOrigin-um"
+#: What to do while the frame is in doubt, as the device words it.
+Z_FRAME_ADVICE_PROPERTY = "FrameAdvice"
+
+
+def read_z_frame(core: CMMCorePlus, label: str) -> ZFrame | None:
+    """The frame the focus device ``label`` declares for its Z, read live (m4 §15.2 D3).
+
+    By property name, never by vendor: a future bridge that declares
+    ``Frame`` gets the same guard, and no plugin names the Zeiss. ``None``
+    when the device declares no frame. A ``Frame`` read that raises is in
+    doubt with its cause (unknown beats guessed, FM-19), logged at DEBUG
+    only: the refusal carries it. The origin is ``None`` when it is absent,
+    its read raises or it is not finite; unicore returns a float and FakeCore
+    a str, so it goes through ``float()``. The advice is ``""`` when absent or
+    its read raises.
+    """
+    if not core.hasProperty(label, Z_FRAME_PROPERTY):
+        return None
+    origin_um: float | None = None
+    try:
+        if core.hasProperty(label, Z_ORIGIN_PROPERTY):
+            origin_um = float(core.getProperty(label, Z_ORIGIN_PROPERTY))
+    except Exception as exc:
+        logger.debug("%s: %s could not be read: %s", label, Z_ORIGIN_PROPERTY, exc)
+        origin_um = None
+    if origin_um is not None and not math.isfinite(origin_um):
+        origin_um = None
+    advice = ""
+    try:
+        if core.hasProperty(label, Z_FRAME_ADVICE_PROPERTY):
+            advice = str(core.getProperty(label, Z_FRAME_ADVICE_PROPERTY))
+    except Exception as exc:
+        logger.debug(
+            "%s: %s could not be read: %s", label, Z_FRAME_ADVICE_PROPERTY, exc
+        )
+        advice = ""
+    try:
+        value = str(core.getProperty(label, Z_FRAME_PROPERTY))
+    except Exception as exc:
+        logger.debug("%s: %s could not be read: %s", label, Z_FRAME_PROPERTY, exc)
+        return ZFrame(
+            absolute=False,
+            origin_um=origin_um,
+            cause=(
+                f"{label}: its frame could not be read: {type(exc).__name__}: {exc}"
+            ),
+            advice=advice,
+        )
+    if value == Z_FRAME_ABSOLUTE:
+        return ZFrame(absolute=True, origin_um=origin_um, cause="", advice=advice)
+    return ZFrame(
+        absolute=False,
+        origin_um=origin_um,
+        cause=f"{label} reports {Z_FRAME_PROPERTY} = {value!r}",
+        advice=advice,
+    )
+
+
 class MMZStage:
     """``ZStage`` over one Micro-Manager stage (focus) device.
 
@@ -664,10 +735,12 @@ class MMZStage:
         Returns where the drive landed, once it reports idle (§13), as for
         ``XYStage.move_to_um``. Under an engaged autofocus, the readback is
         the one taken before the relock: once it holds focus again, the drive
-        reads where the autofocus holds it.
+        reads where the autofocus holds it. Refused while the drive declares
+        the frame of its Z in doubt, whatever the caller computed the target
+        from: a jog is ``move_by_um`` (m4 §15.2 D5).
         """
         z_um = float(z_um)
-        self._safety.check_z_target_um(z_um)
+        self._safety.check_z_absolute_target_um(z_um)
         description = f"z: move_to {line_coords_um((z_um,))} µm"
         return self._interlocked(
             description,
@@ -686,16 +759,34 @@ class MMZStage:
         target, read inside the action, and cannot be forced. Under an
         autofocus, the anchor is read before the suspend and the move sent is
         absolute, so a drive that settles after PFS lets go cannot shift it.
+        While the drive declares the frame of its Z in doubt, a jog stays
+        allowed within the jog limit, its target is not compared with the soft
+        limits (they are written in the other frame), and its line says so
+        when limits are declared (m4 §15.2 D5).
         """
         dz_um = float(dz_um)
         self._safety.check_z_jog_um(dz_um, force=force)
-        description = f"z: move_by {line_coords_um((dz_um,))} µm"
+        base = f"z: move_by {line_coords_um((dz_um,))} µm"
+        unjudged = ""
+        if self._safety.declared_z_soft_limits_um is not None:
+            frame = self._safety.read_z_frame()
+            if frame is not None and not frame.absolute:
+                unjudged = (
+                    "; the frame of Z is in doubt: the soft limits are not compared"
+                )
+        description = f"{base}{unjudged}"
 
         def target() -> tuple[float, str, float]:
             here = self._read_position()
             z_um = here + dz_um
-            self._safety.check_z_target_um(z_um)
-            return here, f"{description} to {line_coords_um((z_um,))} µm", z_um
+            if unjudged or self._safety.declared_z_soft_limits_um is None:
+                self._safety.check_z_target_um(z_um)
+            else:
+                # The line said the limits judge it: a frame that reads in doubt
+                # now (a read that failed in between) refuses the jog rather than
+                # sending it unjudged under a line that says otherwise (FM-155).
+                self._safety.check_z_absolute_target_um(z_um)
+            return here, f"{base} to {line_coords_um((z_um,))} µm{unjudged}", z_um
 
         def relative() -> Step[float]:
             _, log, z_um = target()
@@ -819,7 +910,7 @@ class MMZStage:
         self._executor.stop(self._motion)
 
     def limits_um(self) -> Limits | None:
-        """The configured soft limits; ``None`` when none are configured."""
+        """The soft limits in force; ``None`` when none are configured or the frame is in doubt."""
         limits = self._safety.z_soft_limits_um
         return None if limits is None else Limits(*limits)
 
@@ -4168,11 +4259,14 @@ class MMObjectiveTurret:
         turn_z_um: float | None = None,
         turn_z_for: Callable[[float], float | None] = lambda z_um: None,
         turn_z_step: Callable[[str, str, float], TurnZStep] = _step_as_read,
+        z_frame: Callable[[], ZFrame | None] = lambda: None,
         autofocus: Callable[[], Autofocus | None] = lambda: None,
         z_stage: Callable[[], ZStage | None] = lambda: None,
         condenser: Callable[[], Condenser | None] = lambda: None,
     ) -> None:
         self._core = as_hardware_errors(core, Role.objective_turret.value)
+        #: The frame of the focus's Z, read live at a turn that would lower Z.
+        self._z_frame = z_frame
         self._label = label
         self._executor = executor
         self._requires_confirm = requires_confirm
@@ -4392,6 +4486,20 @@ class MMObjectiveTurret:
                 f"objective_turret: not turned to {label!r}: Z could not be read "
                 f"before the turn, and the profile's [safety] turret_turn_z_um "
                 f"lowers it to {_um(self._turn_z_um)} µm first; {ended}"
+            )
+        frame = self._z_frame()
+        if frame is not None and not frame.absolute:
+            # The height is written in the absolute frame and Z is read in the
+            # power-on one: which side of it Z lies on is not known, and
+            # skipping the lowering could swing the turret with the objective
+            # near the plate (m4 §15.2 D5, FM-360).
+            raise HardwareError(
+                f"objective_turret: not turned to {label!r}: the frame of Z is in "
+                f"doubt ({frame.cause}), and the profile's [safety] "
+                f"turret_turn_z_um lowers Z to {_um(self._turn_z_um)} µm first, a "
+                f"height in the absolute frame; make this turn from the stand's "
+                f"touch screen with nothing on the stage, then start smc again; "
+                f"{ended}"
             )
         height = self._turn_z_for(z_before)
         if height is None:
