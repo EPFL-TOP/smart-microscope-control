@@ -55,6 +55,7 @@ from smc.plugins.slots import (
 from smc.recipes import (
     Ask,
     AskFor,
+    AskText,
     Connect,
     Engage,
     GoTo,
@@ -63,6 +64,8 @@ from smc.recipes import (
     Run,
     Step,
     Turn,
+    parts_ask,
+    parts_ask_for,
 )
 from smc.recipes.plate_to_nis import (
     ASK_FOCUS_LEFT_OUT,
@@ -100,7 +103,7 @@ FORTY = "Nikon 40X Plan Fluor ELWD"
 #: What the first ask of ``PLATE_TO_NIS`` names after "the recipe then": a toy's words, so that
 #: the ask is the recipe's own text (D36) and not a copy that fell behind it.
 TURNS = "turns to the scan objective"
-ASK = ASK_PLATE_ON.format(turns=TURNS)
+ASK = ASK_PLATE_ON.format(turns=TURNS).sentence()
 #: When set, every read of the run document through the page answers as a held file (FM-24).
 HELD: dict[str, bool] = {"on": False}
 
@@ -2255,7 +2258,7 @@ WAITING: dict[str, str | None] = {"well": None}
 
 def ask_well(well: str) -> str:
     """The question the toy scan asks: the recipe's own words, at the toy profile's scan objective (D36)."""
-    return ASK_FOCUS_LEFT_OUT.format(well=well, scan=FORTY)
+    return ASK_FOCUS_LEFT_OUT.format(well=well, scan=FORTY).sentence()
 
 
 def _waiting_well(facts: RecipeFacts) -> str | None:
@@ -2282,7 +2285,7 @@ ASKING_RECIPE = Recipe(
                         _waiting_well,
                         lambda f, well: ASK_FOCUS_LEFT_OUT.format(
                             well=well, scan=f.scan_objective
-                        ),
+                        ).sentence(),
                     ),
                 ),
             ),
@@ -2721,6 +2724,147 @@ def test_focus_again_while_halted_is_refused_with_nothing_written(
     assert planes_page.status().outcome == f"Run the recipe: {SCAN_HALTED}"
     assert run_doc.read_bytes() == before
     assert PLANES_RAN == [(0, False)]
+
+
+# --- a question in parts (m5 §30.15 D100, D104, #1042) ---------------------------------------
+
+
+def _plate_request(facts: RecipeFacts) -> AskText:
+    return AskText(
+        headline=f"Put the plate on: {facts.plate}",
+        steps=("choose it", "click the wells"),
+        why="Going on confirms the turn.",
+    )
+
+
+def _well_request(facts: RecipeFacts, well: str) -> AskText:
+    return AskText(
+        headline=f"Focus on the cells in {well} at {facts.scan_objective}",
+        steps=("lock the autofocus",),
+        why=f"smc found no cells in {well}.",
+    )
+
+
+#: A question of each kind, both written in parts: the Ask at the plate and the AskFor the scan ends with.
+PARTS_RECIPE = Recipe(
+    name="test-parts",
+    version=1,
+    title="A test of the questions in parts",
+    steps=(
+        RECIPE.steps[0],
+        Step(
+            "plate-on",
+            lambda f: "The plate",
+            (parts_ask("plate-on", _plate_request),),
+            lambda f: None,
+        ),
+        Step(
+            "scan",
+            lambda f: "The scan",
+            (
+                Run(
+                    "scan",
+                    asks=parts_ask_for("focus-well", _waiting_well, _well_request),
+                ),
+            ),
+            lambda f: f.unusable("scan"),
+        ),
+    ),
+)
+
+
+def test_both_stamping_places_write_the_ask(
+    waiting_page: PlatePage, run_doc: Path
+) -> None:
+    page = waiting_page
+
+    # The Ask's place: the parts, and the text as their sentence.
+    first = _click(page, PARTS_RECIPE)
+    asked = _events(run_doc)[-1]
+    assert asked.kind == "asked"
+    assert asked.ask == AskText(
+        headline="Put the plate on: 96-well",
+        steps=("choose it", "click the wells"),
+        why="Going on confirms the turn.",
+    )
+    assert asked.text == asked.ask.sentence()
+    assert first == f"Run the recipe: {asked.text}"
+
+    # The AskFor's place (a run that ended waiting in a well): the well's parts.
+    second = _click(page, PARTS_RECIPE)
+    asked = _events(run_doc)[-1]
+    assert (asked.kind, asked.action) == ("asked", "ask focus-well D5")
+    assert asked.ask == AskText(
+        headline=f"Focus on the cells in D5 at {FORTY}",
+        steps=("lock the autofocus",),
+        why="smc found no cells in D5.",
+    )
+    assert asked.text == asked.ask.sentence()
+    assert second == f"Run the recipe: {asked.text}"
+    # The status line the tool reads is the same sentence (the strip and the bench keep it).
+    status = page.status()
+    assert status.recipe is not None
+    assert status.recipe.text == f"Step 3 of 3, The scan: {asked.text}"
+
+
+def test_an_ask_with_no_request_writes_none(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    page = make_page()
+    _to_the_ask(page)
+
+    asked = _events(run_doc)[-1]
+
+    assert (asked.kind, asked.text) == ("asked", ASK)
+    assert asked.ask is None
+    # Left out of the file, so that a document of this recipe is what it was (FM-107).
+    assert '"ask"' not in run_doc.read_text(encoding="ascii")
+
+
+def test_offline_tools_hold_cells_route_and_nis_export(
+    run_doc: Path, tmp_path: Path
+) -> None:
+    # m5 §30.15 D104: the plugins say it themselves (`offline = True`), and a name a plugin
+    # does not declare is never said to be still (FM-155). The installed registry's own.
+    page = PlatePage.closed(_profile(), run_doc, dry_run=True)
+    try:
+        offline = page.session.offline_tools()
+
+        assert isinstance(offline, frozenset)
+        assert {"cells", "route", "nis-export"} <= offline
+        # The tools that drive the stand are not in it.
+        assert not offline & {"scan", "well-planes", "goto-well", "camera-calibration"}
+        assert page.session.offline_tools() is offline
+    finally:
+        page.close()
+
+
+class Still(_Stub):
+    """A plugin that never drives the stand, as ``cells`` and ``route`` say of themselves."""
+
+    name = provides = "still"
+    offline = True
+
+
+class NotQuiteStill(_Stub):
+    name = provides = "not-quite-still"
+    offline = "yes"  # only True counts, as the CLI reads it (``is True``)
+
+
+def test_offline_tools_come_from_the_plugins_attribute_and_nothing_else(
+    run_doc: Path,
+) -> None:
+    entry_points = [
+        EntryPoint(name=cls.name, value=f"{__name__}:{cls.__name__}", group=GROUP)
+        for cls in (Alpha, Still, NotQuiteStill)
+    ]
+    page = PlatePage.closed(_profile(), run_doc, entry_points=entry_points)
+    try:
+        # `alpha` says nothing, `not-quite-still` says something that is not True: neither
+        # is ever told to the operator as a step in which the stand does not move.
+        assert page.session.offline_tools() == frozenset({"still"})
+    finally:
+        page.close()
 
 
 # --- the registration objective, the map objective and a skipped Run (m5 §28.12, #846) ------
