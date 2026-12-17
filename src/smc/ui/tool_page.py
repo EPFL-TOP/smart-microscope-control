@@ -338,10 +338,11 @@ MOSAIC_IMAGING_TITLE = "{well} (imaging): {placed} of {planned} fields"
 MOSAIC_MISSING = "{count} missing"
 MOSAIC_MISSING_OUTLINED = "{count} missing, outlined in red"
 MOSAIC_CLICK_HINT = "click a field to open its frame"
-#: The title's second line for a camera that sits off the stage's axes (#1048): the frames are
+#: The note under the title for a camera that sits off the stage's axes (#1048): the frames are
 #: turned back by its matrix, so the tiles' edges are tilted and the picture is right. From half a
 #: degree, which is 13 µm across a 1412 px frame at 1.1 µm (a staircase of two canvas pixels at
-#: the 10x). A one-line title holds about 90 characters at 545 px, so the sentence has its own line.
+#: the 10x). A one-line title holds about 90 characters at 545 px, so the sentence has a line of
+#: its own (``ImageView.show``'s ``note``).
 MOSAIC_TILT_NOTE_FROM_DEG = 0.5
 MOSAIC_TILTED = "Camera {deg:.1f}° off the stage's axes: each frame is turned back, so its edges tilt"
 #: The image's title in *Well* before the first frame of the well arrived.
@@ -549,17 +550,18 @@ def _mosaic_title(picture: WellPicture) -> str:
     return "; ".join(notes)
 
 
-def _with_tilt(picture: WellPicture, title: str) -> str:
-    """``title``, then the camera's tilt on a second line when the frames' edges lie off the stage's axes by half a degree or more (#1048).
+def _mosaic_note(picture: WellPicture) -> str:
+    """The camera's tilt as the line under the well's title when the frames' edges lie off the stage's axes by half a degree or more, else ``""`` (#1048).
 
     The picture is not changed: the note says why the tiles' edges are tilted, so that nobody
     takes the picture for wrong or the plate's turn for uncorrected. A matrix that cannot say
-    (``nan``) gives no note. The sentence of a click goes on the first line, before the note.
+    (``nan``) gives no note. It is the view's second title, so a click's sentence, which goes
+    on the first, leaves it where it is.
     """
     tilt = abs(frame_tilt_deg(picture.matrix_um_per_px))
     if not tilt >= MOSAIC_TILT_NOTE_FROM_DEG:
-        return title
-    return f"{title}\n{MOSAIC_TILTED.format(deg=tilt)}"
+        return ""
+    return MOSAIC_TILTED.format(deg=tilt)
 
 
 def _pixel_um(matrix: Matrix2) -> float:
@@ -1842,9 +1844,7 @@ class ToolView:
             return
         field = mosaics.field_at(well, stage_x, stage_y)
         if field is None:
-            self.image_view.figure.title.text = _with_tilt(
-                picture, f"{title}; {MOSAIC_NO_FIELD}"
-            )
+            self.image_view.figure.title.text = f"{title}; {MOSAIC_NO_FIELD}"
             return
         run_dir = self.page.run_doc.parent
         try:
@@ -1865,9 +1865,7 @@ class ToolView:
             # A file of the run folder is data (FM-125): any failure is a line, by its words.
             words = words_of(exc, run_dir)
             log.warning("the field %s could not be opened (%s)", field.name, words)
-            self.image_view.figure.title.text = _with_tilt(
-                picture, f"{title}; {field.name}: {words}"
-            )
+            self.image_view.figure.title.text = f"{title}; {field.name}: {words}"
             return
         self._right = "field"
         self.mosaic_back.visible = True
@@ -2119,7 +2117,8 @@ class ToolView:
             bit_depth=8,
             pixel_size_um=picture.canvas.um_per_px,
             boxes=missing_boxes(picture, flips),
-            title=_with_tilt(picture, _mosaic_title(picture)),
+            title=_mosaic_title(picture),
+            note=_mosaic_note(picture),
             max_side_px=LIVE_MAX_SIDE_PX if picture.imaging else STILL_MAX_SIDE_PX,
             # The picture is the 8 bits the builder stretched, its dark grey the pixels no frame
             # reached: a second stretch by the view would turn that grey white (D39).

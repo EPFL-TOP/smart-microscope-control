@@ -109,8 +109,8 @@ frame:
   The title says how many of the well's fields are on it; **a field that did not arrive is a red
   box** over the dark grey of the pixels no frame reached, and the title counts the boxes.
   **When the camera sits off the stage's axes by half a degree or more** (the Ti2-E's is 2.5°), the
-  title has a second line, `Camera 2.5° off the stage's axes: each frame is turned back, so its
-  edges tilt`: the tiles' edges are tilted because each frame is turned back by the camera's
+  view has a line under its title, `Camera 2.5° off the stage's axes: each frame is turned back, so
+  its edges tilt`: the tiles' edges are tilted because each frame is turned back by the camera's
   calibration, and the fibres and the well's edge join across the seams. The plate's own turn is
   not corrected on the picture: it is already in the stage positions the frames were taken at.
 
