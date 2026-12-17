@@ -93,6 +93,15 @@ class MTBAxis(Protocol):
         """A synchronous absolute move; returns MTB's own return value."""
         ...
 
+    def measurement_origin_um(self) -> float:
+        """MTB's ``GetMeasurementOrigin`` of the axis, in µm, read live.
+
+        On the Zeiss's focus drive it reads 0.0 until the first objective turn
+        after the stand's power-on, and the stand's display's zero in MTB's
+        absolute frame in every process started after it (m4 §15.1).
+        """
+        ...
+
 
 class MTBChanger(Protocol):
     """A discrete-position MTB changer (turret, sideport, shutter)."""

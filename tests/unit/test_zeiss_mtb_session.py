@@ -633,6 +633,19 @@ def test_after_logout_every_call_is_refused_with_a_session_error() -> None:
         assert fake.logins == 1
 
 
+def test_measurement_origin_is_refused_once_logged_out() -> None:
+    fake = FakeMTB(focus_origin_um=6251.949)
+    with session.use_api_factory(lambda: fake):
+        mtb = session.shared()
+        axis = mtb.axis("MTBFocus")
+        assert axis.measurement_origin_um() == 6251.949
+        mtb._close_at_exit()
+        with pytest.raises(MTBSessionError, match="cannot log in twice"):
+            axis.measurement_origin_um()
+    origin_reads = [c for c in fake.calls if c[1] == "measurement_origin_um"]
+    assert len(origin_reads) == 1  # the refused read never reached MTB
+
+
 def test_use_api_factory_refuses_while_another_session_exists() -> None:
     first, second = FakeMTB(), FakeMTB()
     with session.use_api_factory(lambda: first):

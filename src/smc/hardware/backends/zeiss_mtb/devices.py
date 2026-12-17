@@ -41,6 +41,7 @@ from __future__ import annotations
 import base64
 import binascii
 import logging
+import math
 import threading
 from collections.abc import Callable
 from typing import ClassVar, TypeVar
@@ -72,6 +73,8 @@ from smc.hardware.backends.zeiss_mtb.api import (
 from smc.hardware.backends.zeiss_mtb.session import LIGHT_MAY_STILL_BE_ON
 
 __all__ = [
+    "FRAME_ABSOLUTE",
+    "FRAME_IN_DOUBT",
     "IDLE",
     "LEARN",
     "OFF",
@@ -79,6 +82,7 @@ __all__ = [
     "RESTORE",
     "STABILIZE_NOW",
     "STOP",
+    "Z_FRAME_ADVICE",
     "MTBColibri",
     "MTBCondenserChanger",
     "MTBDefiniteFocus",
@@ -106,6 +110,16 @@ IDLE, LEARN, STABILIZE_NOW, STOP = "Idle", "Learn", "StabilizeNow", "Stop"
 RESTORE = "Restore"
 #: ``PiezoFocusUsage`` and ``Periodic``.
 ON, OFF = "On", "Off"
+#: ``MTBFocus``'s ``Frame`` values (m4 §15.2 D2).
+FRAME_ABSOLUTE, FRAME_IN_DOUBT = "absolute", "in doubt"
+#: What to do while the focus's frame is in doubt, as ``FrameAdvice`` says it.
+Z_FRAME_ADVICE = (
+    "Until the first objective turn after the stand's power-on, the Zeiss counts "
+    "Z from where it stood at power-on. Make one objective turn with nothing on "
+    "the stage (from smc or the touch screen), then start smc again: a process "
+    "that was open during the turn, the page included, keeps the old frame, and "
+    "Disconnect then Connect is not enough."
+)
 
 
 def arrived(target_um: float, read_um: float, info: AxisInfo) -> bool:
@@ -402,9 +416,62 @@ class _MTBZAxis(StageDevice):
 
 
 class MTBFocus(_MTBZAxis):
-    """The motorised focus drive (``MTBFocus``), ±14 000 µm."""
+    """The motorised focus drive (``MTBFocus``), ±14 000 µm.
+
+    **The frame of its Z** (m4 §15): until the first objective turn after the
+    stand's power-on, MTB counts Z from where it stood at power-on and
+    ``GetMeasurementOrigin`` reads 0.0; every process started after that turn
+    reads Z in MTB's absolute frame, and the origin is the stand's display's
+    zero in it. ``Frame``, ``MeasurementOrigin-um`` and ``FrameAdvice`` say
+    which, read live at every get and never cached: a power cycle while smc
+    runs would show. The layer reads them by name and refuses an absolute Z
+    move while ``Frame`` is not ``"absolute"`` (m4 §15.2 D3 to D5).
+    """
 
     MTB_ID: ClassVar[str] = "MTBFocus"
+
+    def __init__(self) -> None:
+        super().__init__()
+        cls = type(self)
+        self.register_property(
+            "Frame",
+            default_value=FRAME_IN_DOUBT,
+            allowed_values=[FRAME_ABSOLUTE, FRAME_IN_DOUBT],
+            getter=cls._get_frame,
+            is_read_only=True,
+        )
+        self.register_property(
+            "MeasurementOrigin-um",
+            default_value=0.0,
+            getter=cls._get_origin,
+            is_read_only=True,
+        )
+        self.register_property(
+            "FrameAdvice",
+            default_value=Z_FRAME_ADVICE,
+            getter=cls._get_frame_advice,
+            is_read_only=True,
+        )
+
+    def _origin_um(self) -> float:
+        axis, _ = self._ready()
+        return float(
+            _seam(f"{self._name}: GetMeasurementOrigin", axis.measurement_origin_um)
+        )
+
+    def _get_frame(self) -> str:
+        origin_um = self._origin_um()
+        # Exactly 0.0 is the stand before its first turn; a value that is not
+        # finite is no frame anyone can trust (FM-19).
+        if origin_um == 0.0 or not math.isfinite(origin_um):
+            return FRAME_IN_DOUBT
+        return FRAME_ABSOLUTE
+
+    def _get_origin(self) -> float:
+        return self._origin_um()
+
+    def _get_frame_advice(self) -> str:
+        return Z_FRAME_ADVICE
 
 
 class MTBPiezo(_MTBZAxis):

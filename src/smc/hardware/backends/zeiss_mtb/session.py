@@ -610,6 +610,10 @@ class _GuardedAxis:
         self._session._check()
         return self._raw.move_um(target_um, timeout_ms)
 
+    def measurement_origin_um(self) -> float:
+        self._session._check()
+        return self._raw.measurement_origin_um()
+
 
 class _GuardedChanger:
     """A changer that refuses every call once the session has logged out."""

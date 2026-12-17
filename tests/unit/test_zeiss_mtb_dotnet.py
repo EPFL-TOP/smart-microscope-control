@@ -262,6 +262,124 @@ class ReflectiveLED:
         return "%"
 
 
+class OriginAxis(FakeContinual):
+    """The focus with ``IMTBAxis.GetMeasurementOrigin`` of the given overloads (m4 §15)."""
+
+    def __init__(
+        self,
+        *overloads: tuple[str, ...],
+        iface: str = "IMTBAxis",
+        origin: Any = 6251.949,
+    ) -> None:
+        super().__init__(position=6266.94)
+        self._overloads = overloads
+        self._iface = iface
+        self._origin = origin
+        self.origin_calls: list[tuple[Any, ...]] = []
+
+    def GetType(self) -> Any:
+        methods = [
+            FakeMethod(
+                "GetMeasurementOrigin",
+                [FakeParam(t, f"p{i}") for i, t in enumerate(params)],
+            )
+            for params in self._overloads
+        ] + [FakeMethod("GetPosition", [FakeParam("String", "unit")])]
+        interfaces = [
+            SimpleNamespace(Name="IMTBContinual", GetMethods=lambda: []),
+            SimpleNamespace(Name=self._iface, GetMethods=lambda: methods),
+        ]
+        return SimpleNamespace(GetInterfaces=lambda: interfaces)
+
+    def GetMeasurementOrigin(self, *args: Any) -> Any:
+        self.origin_calls.append(args)
+        if isinstance(self._origin, BaseException):
+            raise self._origin
+        return self._origin
+
+
+def test_measurement_origin_takes_the_unit_when_it_takes_a_string() -> None:
+    raw = OriginAxis((), ("String",))
+    axis = dotnet.DotNetAxis("MTBFocus", raw, _namespace())
+    assert axis.measurement_origin_um() == 6251.949
+    assert axis.measurement_origin_um() == 6251.949
+    assert raw.origin_calls == [("µm",), ("µm",)]
+
+
+def test_measurement_origin_takes_no_argument_when_it_takes_none() -> None:
+    raw = OriginAxis(())
+    axis = dotnet.DotNetAxis("MTBFocus", raw, _namespace())
+    assert axis.measurement_origin_um() == 6251.949
+    assert raw.origin_calls == [()]
+
+
+def test_a_measurement_origin_of_another_signature_is_an_mtb_error() -> None:
+    raw = OriginAxis(("Double", "String"))
+    axis = dotnet.DotNetAxis("MTBFocus", raw, _namespace())
+    with pytest.raises(MTBError, match=r"MTBFocus: .*found: \(Double, String\)"):
+        axis.measurement_origin_um()
+    assert raw.origin_calls == []
+    with pytest.raises(MTBError, match=r"MTBFocus: .*found: no such method"):
+        dotnet.DotNetAxis(
+            "MTBFocus", OriginAxis(), _namespace()
+        ).measurement_origin_um()
+    with pytest.raises(
+        MTBError, match=r"implements no IMTBAxis.*IMTBContinual, IMTBFocus"
+    ):
+        dotnet.DotNetAxis(
+            "MTBFocus", OriginAxis((), iface="IMTBFocus"), _namespace()
+        ).measurement_origin_um()
+
+    def refuses(obj: Any) -> Any:
+        raise TypeError("cannot cast")
+
+    with pytest.raises(
+        MTBError, match=r"does not take the IMTBAxis cast \(TypeError: cannot cast\)"
+    ):
+        dotnet.DotNetAxis(
+            "MTBFocus", OriginAxis(()), _namespace(IMTBAxis=refuses)
+        ).measurement_origin_um()
+
+
+def test_measurement_origin_is_cast_and_reflected_from_the_raw_component() -> None:
+    # As the session's probe did (#1036): the IMTBContinual wrapper may expose
+    # neither GetType nor the IMTBAxis cast under pythonnet 3.
+    class Wrapper:
+        def __init__(self, raw: Any) -> None:
+            self._raw = raw
+
+        def __getattr__(self, name: str) -> Any:
+            if name in ("GetType", "GetMeasurementOrigin"):
+                raise AttributeError(name)
+            return getattr(self._raw, name)
+
+    def axis_cast(obj: Any) -> Any:
+        if not isinstance(obj, OriginAxis):
+            raise TypeError("only the raw component takes IMTBAxis")
+        return obj
+
+    raw = OriginAxis(("String",))
+    axis = dotnet.DotNetAxis(
+        "MTBFocus", raw, _namespace(IMTBContinual=Wrapper, IMTBAxis=axis_cast)
+    )
+    assert isinstance(axis._c, Wrapper)
+    assert axis.measurement_origin_um() == 6251.949
+    assert raw.origin_calls == [("µm",)]
+
+
+def test_a_measurement_origin_that_raises_is_an_mtb_error() -> None:
+    class FakeDotNetError(Exception):
+        """pythonnet's .NET exceptions are no RuntimeError (FM-113)."""
+
+    raw = OriginAxis(("String",), origin=FakeDotNetError("MTBException: no origin"))
+    axis = dotnet.DotNetAxis("MTBFocus", raw, _namespace())
+    with pytest.raises(
+        MTBError, match=r"MTBFocus: GetMeasurementOrigin\(µm\) failed: .*no origin"
+    ) as caught:
+        axis.measurement_origin_um()
+    assert isinstance(caught.value.__cause__, FakeDotNetError)
+
+
 def test_set_on_off_arguments_follow_the_reflected_signature() -> None:
     raw = ReflectiveLED()
     led = dotnet.DotNetLED("MTBFLLEDController", raw, _namespace(), FakeEnum)
