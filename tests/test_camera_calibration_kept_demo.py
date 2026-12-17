@@ -53,6 +53,7 @@ from smc.plugins.kept import (
     stand_data_root,
 )
 from smc.plugins.slots import CameraCalibration
+from smc.plugins.slots.camera_calibration import FieldTried
 from smc.run import RunDocument, StageRecord, StageStatus
 from smc.testing.fixtures import SampleMicroscopeFactory
 from smc.testing.synthetic import Blob, PlateSample, SampleCamera
@@ -401,7 +402,10 @@ def test_the_kept_calibration_is_checked_and_copied_with_the_date_of_its_measure
     assert result.matrix_um_per_px == measured.matrix_um_per_px
     assert result.step_um == measured.step_um
     when = record.measured_utc.isoformat(timespec="seconds")
-    assert result.assumed[:-2] == measured.assumed
+    on = record.measured_utc.date().isoformat()
+    assert result.assumed[:-2] == tuple(
+        f"measured {on}: {line}" for line in measured.assumed
+    )
     assert result.assumed[-2] == (
         f"camera calibration reused from {label}, measured {when}"
     )
@@ -418,6 +422,120 @@ def test_the_kept_calibration_is_checked_and_copied_with_the_date_of_its_measure
         (2, 3, "+Y check"),
         (3, 3, "return"),
     ]
+
+
+#: What a search's measurement said in B3's neighbour well on an earlier day: the lines
+#: of the Ti2-E's 2026-12-07 calibration that read as today's in a reuse of 2026-12-15 (#1048).
+SEARCH_LINE = (
+    "field search in C3 took the stage's start as the well's centre, not read from "
+    "a plate: field 2 calibrated, 1 passed over"
+)
+RETURN_LINE = (
+    "the return could not be checked: the frame after it did not correlate (0.4)"
+)
+
+
+def _searched(objective: str | None) -> CameraCalibration:
+    """``_upright``'s calibration as a search in C3 leaves it: two fields tried, and the two lines above."""
+    return CameraCalibration.model_validate(
+        {
+            **_upright(objective).model_dump(),
+            "assumed": [SEARCH_LINE, RETURN_LINE],
+            "well": "C3",
+            "fields_tried": [
+                FieldTried(x_um=1000.0, y_um=2000.0, why="dark or flat").model_dump(),
+                FieldTried(x_um=1200.0, y_um=2100.0).model_dump(),
+            ],
+        }
+    )
+
+
+def test_a_kept_reuse_labels_the_measurements_lines_with_its_date_and_leaves_its_own_unlabelled(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    # #1048: in B3 on 2026-12-15 the result said "field search in C3 took the stage's start
+    # as the well's centre" and "the return could not be checked", the words of the
+    # measurement of 2026-12-07, and the write-up took them for a stage in the wrong well.
+    microscope = _textured(demo_microscope_with_sample)
+    then = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=8)
+    _seed(_searched(_objective(microscope)), measured_utc=then)
+
+    result = _result(_run(microscope, tmp_path / "run.json", from_kept=True))
+
+    on = then.date().isoformat()
+    label = kept_label(KIND, "demo", _objective(microscope))
+    assert result.assumed[:-2] == (
+        f"measured {on}: {SEARCH_LINE}",
+        f"measured {on}: {RETURN_LINE}",
+        f"measured {on}: well C3 and fields_tried are of that measurement; "
+        "this run searched no field",
+    )
+    # Today's are the reuse's and the check's, unlabelled and last as the design has them.
+    assert result.assumed[-2] == (
+        f"camera calibration reused from {label}, "
+        f"measured {then.isoformat(timespec='seconds')}"
+    )
+    assert result.assumed[-1].startswith("checked on the plate: turned ")
+    assert measured_of_a_reuse(result.assumed) == then.isoformat(timespec="seconds")
+
+
+def test_a_kept_reuse_of_a_search_names_well_and_fields_tried_as_the_measurements(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    microscope = _textured(demo_microscope_with_sample)
+    kept = _searched(_objective(microscope))
+    record = _seed(kept)
+
+    result = _result(_run(microscope, tmp_path / "run.json", from_kept=True))
+
+    # The record describes the measurement (m3 §32.4): the fields are its own, unchanged, and
+    # one line names them as such, with the keys the result's reader sees them under.
+    assert result.well == "C3"
+    assert result.fields_tried == kept.fields_tried
+    assert (
+        f"measured {record.measured_utc.date().isoformat()}: well C3 and fields_tried "
+        "are of that measurement; this run searched no field"
+    ) in result.assumed
+    # No line speaks of the search or of the well without saying whose it is.
+    for line in result.assumed:
+        if "field search in" in line or "well C3" in line:
+            assert line.startswith("measured "), line
+
+
+def test_a_calibration_measured_where_the_stage_stood_names_no_well_when_reused(
+    demo_microscope_with_sample: SampleMicroscopeFactory, tmp_path: Path
+) -> None:
+    microscope = _textured(demo_microscope_with_sample)
+    plain = CameraCalibration.model_validate(
+        {**_upright(_objective(microscope)).model_dump(), "assumed": [RETURN_LINE]}
+    )
+    then = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=1)
+    _seed(plain, measured_utc=then)
+
+    result = _result(_run(microscope, tmp_path / "run.json", from_kept=True))
+
+    on = then.date().isoformat()
+    assert result.well is None
+    assert result.assumed[:-2] == (f"measured {on}: {RETURN_LINE}",)
+
+
+def test_a_dry_run_reuse_of_the_kept_calibration_labels_the_lines_too(
+    demo_microscope_dry: Microscope, tmp_path: Path
+) -> None:
+    demo_microscope_dry.override(
+        Camera,
+        SampleCamera(
+            demo_microscope_dry, PlateSample(), pixel_size_um=1.0, shape=SHAPE
+        ),
+    )
+    then = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=2)
+    _seed(_searched(_objective(demo_microscope_dry)), measured_utc=then)
+
+    result = _result(_run(demo_microscope_dry, tmp_path / "run.json", from_kept=True))
+
+    on = then.date().isoformat()
+    assert result.assumed[0] == f"measured {on}: {SEARCH_LINE}"
+    assert result.assumed[-1] == "not checked on the plate: a dry run moves nothing"
 
 
 def test_a_reuse_of_a_checked_reuse_keeps_the_measurement_date(
