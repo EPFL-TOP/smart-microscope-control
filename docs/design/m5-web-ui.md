@@ -15914,14 +15914,17 @@ On `main` `bb23d19`, Python 3.13, with throwaway scripts outside the repository.
 - **D5. Nothing is stamped before the stand is open and its needs are read.** In `_recipe_steps`, after the
   checks of the run document, of the timeline's recipe and of a press with nothing to go back from (D90), and after
   the recipe found done, in this order:
-  1. **the stand closed at a `Connect`**: when the stand is closed and the action at `next_position` is a `Connect`,
+  1. **the needs, as the stand is**: the facts are read (`_recipe_facts()`; a document that cannot be read ends
+     with its words, as at every action) and `lacks(recipe.needs, facts.stand_side())` is judged: on a closed stand
+     the profile's needs only (D3), so that a profile that lacks one is refused **before the stand is opened**. Any
+     lack ends the press with `lacks_line(recipe.title, lacks)` (`_recipe_end`): **nothing is stamped, nothing
+     moves**, and the run document holds no timeline, so the tool's *Recipe* select still offers the recipe this
+     stand can run.
+  2. **the stand closed at a `Connect`**: when the stand is closed and the action at `next_position` is a `Connect`,
      the worker opens the stand with `_recipe_connect(event)`, **unstamped**. A connect that does not open the stand
-     ends the press with its words (`_recipe_end`) and writes nothing; today it ends the `stand` step `failed`.
-  2. **the needs**: the facts are read (`_recipe_facts()`, a document that cannot be read ends with its words as
-     at every action) and `lacks(recipe.needs, facts.stand_side())` is judged; any lack ends the press with
-     `lacks_line(recipe.title, lacks)`: **nothing is stamped, nothing moves**, the stand stays held, and the run
-     document holds no timeline, so the tool's *Recipe* select still offers the recipe this stand can run.
-  3. **the connect's stamps, written with their times**: after a connect of step 1 and needs met, the worker writes
+     ends the press with its words and writes nothing; today it ends the `stand` step `failed`. Once open, the facts
+     are read again and the needs judged again, held: a lack ends the press as in 1, the stand left held.
+  3. **the connect's stamps, written with their times**: after a connect of step 2 and needs met, the worker writes
      `started <step>` (when the step is not open) and `started connect` at the press's `clicked`, and `ended connect`
      `done` at the connect's end with its outcome, then goes on as before (`_recipe_drops_a_checkpoint`, the halted
      stand, the answer, the loop, whose `Connect` is then done). The timeline's minutes stay those of today.
@@ -15944,7 +15947,7 @@ On `main` `bb23d19`, Python 3.13, with throwaway scripts outside the repository.
   stand: nothing of this recipe has run.`) while the run document holds no stamp, else `LACKS_WHY_STARTED` (`Why:
   This plate's run follows this recipe: ask an expert to complete the stand.`). On `ended` the lead is
   `lacks_line(...)`. `PROFILE_INCOMPLETE` and `ToolView._recipe_named` go. A closed stand whose profile lacks nothing
-  keeps *Connect the stand*: its press connects (D5, step 1), and the card follows when the stand lacks a need.
+  keeps *Connect the stand*: its press connects (D5, step 2), and the card follows when the stand lacks a need.
   `tool_mode` is unchanged: the plate screen with no button is `waiting` (for a recipe chosen, or an expert), the
   ended screen `stopped`.
 - **D7. The CLI: `smc recipes check NAME [--profile P] [--no-stand]`.** A typer group `recipes` with one command,
