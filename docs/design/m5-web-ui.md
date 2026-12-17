@@ -13517,6 +13517,250 @@ needed only for a picture that loses the measurement*.
 visit); #1031's items on `well-planes` (the checkpoint's objective, resume checks, a raw `HardwareError` outside
 the sweep).
 
+#### 30.13.8 Focus the first well again, and the question with the lock kept (#1046)
+
+Fixed by #1046's plan (design session, 2026-12-17), from Ti2-E session 10 (2026-12-15, F8, F11). In C3 the
+operator had locked about 56 µm under the cells; it showed only at the question in B3, whose sweep (4113.9 to
+4173.9) rightly said *at its edge* with the sharp plane at 4199.8. Nothing on the tool went back to the first
+well: Ctrl-C, the floor typed by hand and a new run from the plate question took about 6 min. And the question
+came with the autofocus off, although `well-planes` had locked it so that Live shows the well at the first
+well's plane (D60).
+
+**What is known** (`main` `b7b7b4e`, the worktree's `.venv`, `well_planes_stand`'s variant of `demo-sample`: B2's
+cells at 0, B3's at +15 µm, the lock following the offset at 10 units/µm):
+
+- **F11 reproduced.** The lock in B2, then four locked `focus_by_um(-10)` (the knob, 40 µm under the cells:
+  one of 40 is refused by the offset's jog limit of 100 units): B3's sweep runs from -70 to -10 µm and the run
+  ends `waiting for the operator in B3: the sharpest plane at the sweep's edge`, the checkpoint `at-edge`.
+- **The side is in the smoothed curve.** On that sweep the smoothed maximum (`find_peak`'s mean of three) is at
+  index 28 of 29, the last: `find_peak` says `at-edge` when the run of the smoothed maximum reaches the first or
+  the last smoothed plane (`first == 0 or last == n - 3`), and the two cannot both hold, for such a curve is
+  `flat`. `Peak` keeps neither index: the side must be read from the scores.
+- **F8 reproduced.** After the question the stage stands at B3's centre, the autofocus engaged and locked (D60
+  step 5). `goto-well` to B3 from there ends `done` with the autofocus off: `the autofocus was switched off before
+  the move, so that no lock crossed a well's wall: engage it again in B3` (m3 §5.6 D1: before every move, the
+  same well's too). `_recipe_ask_after` runs exactly that drive before every question of an `AskFor`.
+- **The timeline already reads a question in the first well.** After a `well-planes` run that ended `failed`,
+  an `asked` of `ask well-plane B2` (B2 the first well) as the last event makes `pending_ask` return the `Ask`
+  `well-plane B2` at the map step's `Run`: `pending_ask` takes any subject after the `AskFor`'s prefix. The
+  first well is never asked otherwise (it is the reference), so the subject alone says which question it is.
+- **The answers stand for the whole step** (`ask_after`, §28.9 D17): a well answered once in the step is never
+  asked again in it, so that a run that refuses an answer (`Z_MOVED_UNLOCKED`, no lock) ends the step on its own
+  words rather than ask the same question in a loop. Starting the planes again measures every well again, so
+  this rule would end the step at the first well already answered.
+- **The step cannot be gone back to.** `focus-map` is several steps before `map` (the map objective's
+  calibration, the turn to the registration objective, its calibration, the registration), and `next_position`
+  goes on from the first step not ended `done`: a timeline has no way to reopen a step. The registration must
+  be kept anyway (the issue's criterion): the focus again is made inside the map step.
+- **`well-planes` ends after one well each time** (a run sweeps the next well and ends asking), and its
+  checkpoint is the only state between two runs (FM-70: replaced whole).
+- **The question texts** are bounded at 200 characters with the strip's prefix, the Ti2-E's 10x label
+  (`2-Plan Fluor 10x`) and the widest wells (FM-205): the longest is 193 today; *the sharpest plane at the
+  sweep's edge* is 37 characters, so a side can add at most 7.
+
+**Decisions:**
+
+- **D89. *Focus {first} again*, a second button at another well's plane question.** On the tool's focus screen,
+  at a question whose key is `well-plane <well>` with `<well>` not the first well clicked, a button
+  `Focus {first} again` (`FOCUS_AGAIN_LABEL`, CSS name `smc-tool-focus-again`) stands beside *In focus: go on*.
+  It is hidden at every other question, the first well's included (D91), and on every other screen. It is
+  enabled as the lock button is (connected, nothing running or Live). Pressed during Live it ends Live and then
+  focuses again, as the main button goes on after Live (§30 D6). The state is read again on the server at the
+  press (FM-169): a press that finds another question does nothing but warn `QUESTION_CHANGED` and redraw.
+- **D90. The press runs the recipe from the question, starting the questions again.** `StandSession.
+  focus_first_again(*, page)` (and `PlatePage.focus_first_again()`) refuses as `choose_again` does, in words on
+  the strip (`say`), nothing started: an activity going raises as `run_recipe` does; a run document that cannot
+  be read; a stand held by STOP (`SCAN_HALTED`); the recipe not waiting at a question of an `AskFor` that has a
+  `restart`, or waiting at its restart subject's own question (`FOCUS_AGAIN_REFUSED`). Otherwise it starts the
+  recipe's worker, `RUN_THE_RECIPE`, with `again=True`. The worker checks the same again on the facts it reads
+  (a second tab may have answered since). With `again`, the pending question is **not answered**: no stamp, no
+  `refuse_when` (going back needs no lock); its `asked` stays without an answer in the timeline, a question the
+  operator set aside. The worker goes on at the position, the map step's `well-planes` `Run`, with the `AskFor`'s
+  `restart_pairs` (`refocus_first=true`) added after the recipe's own pairs **for that run only**; the next
+  resume runs with the recipe's pairs alone. When that run ends `failed` waiting in the restart subject (the
+  first well), its question is written at once (`asked_for`, never `ask_after`) after a drive that is never
+  skipped (D93). When it ends any other way, the step ends on its words as any failed run does.
+- **D91. `well-planes` with `refocus_first=true` moves nothing and asks in the first well.** `WellPlanesParams.
+  refocus_first: bool = False`. With it, a run needs a checkpoint (`resume=True` and one saved), else it is
+  refused before anything moves: `nothing to focus again: no well's question waits; run well-planes without
+  refocus_first`. The checkpoint is checked as today (`_check_saved`), then saved again whole: the planes as they
+  are (kept until the answer, so that a STOP or a refusal loses nothing), `asked_well` the first well, `asked`
+  `None`, `refocus=True`, the `replaced` so far, `left_z_um` read now, no sweep. The run then ends `failed` with
+  `waiting for the operator in {first}: focus on its cells again and lock the autofocus there; the other wells
+  are measured again from it`. It moves no axis and leaves the autofocus as it is: the recipe's drive to the
+  first well switches it off (m3 §5.6 D1), so that the operator focuses with Live and the Z buttons and then
+  locks, as at `focus-map`. A second `refocus_first` on a checkpoint that already has `refocus` saves the same
+  checkpoint again and ends the same way. The question that waited (its well, why, its sweep) is not kept in
+  the new checkpoint: it is in the timeline's `asked` text, in the log and in `<well>.tif`, which the next sweep
+  of that well writes again.
+- **D92. The answer takes a new reference and measures every other well again.** A resume (without
+  `refocus_first`) on a checkpoint with `refocus`, before anything else: the stage must read inside the first well
+  in the frame of the objective in place (else `the stage is not in {first} (it is at (x, y) µm): go to {first},
+  lock the autofocus on its cells, then press Try again`, the checkpoint kept), and the autofocus must read on and
+  locked (`_locked`, FM-19; else `_LOCK_IN_WELL` for the first well, the checkpoint kept). **No `engage()` is
+  sent**: the reference is the operator's own lock, and an engage would lock at the offset in place, which may be
+  the wrong one (FM-118). `left_z_um` is not compared: the operator moved Z, as asked. The new reference is read
+  under the lock (`WellPlane`, source `reference`); the old planes, the old reference first, go to
+  `replaced`, after the `replaced` already there; the checkpoint is saved with `planes=(new reference,)`, no
+  question, and a WARNING names the wells replaced and the offset they were taken from: `well-planes: {first}
+  focused again: the planes of {wells} taken from offset {offset} are replaced and measured again`. The next
+  well is then swept at the new reference's offset, as in D60. **Every** later save carries `replaced` on (FM-70:
+  a save that drops it loses the record), and the result holds it (`WellPlanesResult.replaced`). No plane
+  measured from an earlier reference is used: each well is swept again, for a plane confirmed under a wrong
+  first focus may be the same wrong layer (the issue's second criterion).
+- **D93. The drive before a question is skipped when the stage already stands in the well.** `goto-well` gains
+  `unless_inside: bool = False` (m3 §5.6 D2): it moves nothing, and switches nothing off, when the XY read is
+  inside the well in the frame of the objective in place. `_recipe_ask_after(..., unless_inside: bool)` passes
+  `unless_inside=true` with the click's pairs for the question `ask_after` gives after a run that ended waiting
+  (the plugin's lock in that well holds: F8), and `false` for the restart subject's question of D90, which the
+  operator focuses again with the autofocus off. The action's events are written as before (`goto-well`
+  `started`, `ended` `done`), the outcome being `goto-well`'s with its first `assumed` line, `the stage was
+  already in {well}: nothing moved, and the autofocus was left as it was`. Every other `goto-well` (the recipe's
+  `GoTo`, a click on the map, the bench, `smc run`) sends no `unless_inside` and is unchanged.
+- **D94. The answers stand since the restart subject's latest question.** `AskFor` gains `restart:
+  Callable[[RecipeFacts], str | None] | None = None` (the subject from whose question the run's questions start
+  again; `None`: none) and `restart_pairs: tuple[str, ...] = ()`. `ask_after(step, action, subject, timeline, *,
+  restart: str | None = None)`: when `restart` is given and the step's events hold an `asked` of `ask <key>
+  <restart>`, only the `answered` events after the latest of them stand; otherwise the whole step's, as today.
+  The session passes `restart=action.asks.restart(facts)` on the facts read after the run. So, after a focus
+  again, every well is asked again once, and an answer the run refuses still ends the step on its words, the
+  first well's own answer included (it comes after its question). A step with no restart question reads as
+  before: nothing changes for a timeline that never went back.
+- **D95. A question of an `AskFor` may refuse its answer.** `AskFor` gains `refuse_when: Callable[[RecipeFacts,
+  str], str | None] | None = None`; `asked_for` binds it to the subject as the `Ask`'s `refuse_when` (§28.13 D85),
+  so that `pending_ask`'s `Ask` refuses as an `Ask` does, before the stamp, nothing moved (FM-353).
+  `plate-to-nis`'s `well-plane` refuses only the first well's question, with `_not_locked(facts)` (§28.13 D86's
+  words, `FOCUS_NOT_LOCKED`): D92's answer relies on the operator's lock. Another well's question refuses
+  nothing at the click: D64 decides on resume, as today.
+- **D96. An *at its edge* says on which side.** `well_planes/algorithm.py` (pure): `edge_side(scores:
+  Sequence[float]) -> EdgeSide | None` reads the scores of the planes that landed as `find_peak` smooths them:
+  `up` when the run of the smoothed maximum reaches the last smoothed plane, `down` when it reaches the first,
+  `None` otherwise or with fewer than three scores. `EdgeSide = Literal["up", "down"]` (slots). `_measure`
+  calls it for an `at-edge` outcome and the checkpoint keeps it (`WellPlanesCheckpoint.edge`); `why_words(asked, *,
+  range_um, first, edge=None)` gives `EDGE_WORDS[edge]` for `at-edge` with a side, else `WHY_WORDS` as today (a
+  checkpoint written before this has none). The words are the operator's, up being higher Z (the stands that run
+  `well-planes` engage a lock: the Ti2-E, where the issue's numbers put the cells above the sweep at higher Z):
+  `up`: `the cells are likely higher up`; `down`: `the cells are likely lower down`. With the Ti2-E's labels
+  the longest question is 183 characters (measured), under FM-205's 200.
+- **D97. Version stays 10.** No step, key or order changes: a timeline of version 10 continues, and one that never
+  went back reads exactly as before (D94).
+
+The texts (`{first}` the first well clicked, `{map}` the map objective's label):
+
+- `ASK_FOCUS_AGAIN` (the restart subject's question): `Focus on the cells in {first} at {map} again with Live and
+  the Z buttons, lock the autofocus there, then go on: smc measures the other wells again from it.` (178
+  characters with the strip's prefix and `H12`, measured.)
+- `FOCUS_AGAIN_LABEL`: `Focus {first} again`.
+- `FOCUS_AGAIN_REFUSED`: `Focus again: the recipe is not asking for another well's plane now`.
+
+**Interface:**
+
+```python
+# smc/recipes/shape.py: AskFor gains, last
+refuse_when: Callable[[RecipeFacts, str], str | None] | None = None  # D95
+restart: Callable[[RecipeFacts], str | None] | None = None  # D94
+restart_pairs: tuple[str, ...] = ()  # D90
+
+
+def ask_after(
+    step: Step,
+    action: Run,
+    subject: str | None,
+    timeline: RecipeTimeline | None,
+    *,
+    restart: str | None = None,  # D94
+) -> Ask | None: ...
+```
+
+```python
+# smc/plugins/slots/well_planes.py
+EdgeSide = Literal["up", "down"]
+EDGE_WORDS: Final[dict[str, str]]
+
+
+def why_words(
+    asked: AskedWhy, *, range_um: float, first: str, edge: EdgeSide | None = None
+) -> str: ...
+
+
+# WellPlanesCheckpoint gains, last, each left out of a dump at its default (FM-107)
+refocus: bool = False  # D91
+replaced: tuple[WellPlane, ...] = ()  # D92
+edge: EdgeSide | None = None  # D96
+
+
+# WellPlanesResult gains, left out of a dump when empty (FM-107)
+replaced: tuple[WellPlane, ...] = ()
+```
+
+```python
+# smc/plugins/well_planes/algorithm.py (pure)
+def edge_side(scores: Sequence[float]) -> EdgeSide | None: ...
+
+
+# smc/plugins/well_planes/plugin.py: WellPlanesParams gains
+refocus_first: bool = False
+```
+
+```python
+# smc/recipes/plate_to_nis.py
+ASK_FOCUS_AGAIN: Final[str]
+REFOCUS_PAIRS: Final = ("refocus_first=true",)
+# the map step's AskFor("well-plane", ...) gains
+# refuse_when=_refuse_plane, restart=_first_well, restart_pairs=REFOCUS_PAIRS
+```
+
+```python
+# smc/ui/session.py
+def focus_first_again(
+    self, *, page: PageHooks = NO_PAGE
+) -> None: ...  # StandSession, D90
+
+
+# run_recipe, _run_recipe and _recipe_steps gain again: bool = False (keyword)
+# _recipe_ask_after and _recipe_goto gain unless_inside: bool = False (keyword)
+```
+
+```python
+# smc/ui/controller.py
+def focus_first_again(self) -> None: ...  # PlatePage, delegates
+
+
+# smc/ui/tool_page.py
+FOCUS_AGAIN_NAME = "smc-tool-focus-again"
+FOCUS_AGAIN_LABEL = "Focus {first} again"
+
+
+def shows_focus_again(ask: str | None, first: str | None) -> bool: ...
+```
+
+`goto-well`: `GotoWellParams.unless_inside: bool = False` (m3 §5.6 D2); the result's fields are unchanged.
+
+**Tests:** the pure side on scores (up, down, a plateau reaching either end, none inside, fewer than three); the
+slot's dumps unchanged at the defaults; `ask_after` with and without a restart question, the restart subject's own
+answer standing; `asked_for` binding `refuse_when`; `goto-well` with `unless_inside` in the well, from another
+well, with a wall side and with no registered plate; `well-planes` on the variant: a wrong first focus asked
+`at-edge` `up`, `refocus_first` moving nothing and asking in B2, the answer refused without a lock and kept, the
+answer taking a new reference and every well swept again, `replaced` in the result after three wells, a STOP in
+the sweep after the new reference keeping `replaced`; the recipe through the page on the variant: the question
+in B3 with the lock still on and `goto-well`'s *already in B3*, the walk of the issue (a wrong first focus, the
+question, back, a right one, the map), three wells asked again after a focus again, the press refused where it
+does not apply, `refocus_first` passed to the run after the press only; the tool's button shown at another well's
+plane only, a stale press warned, a press during Live.
+
+**Failure modes:** FM-12 and FM-223 (D93: a lock is kept only within the well it was taken in; the drive to the
+first well switches it off), FM-19 (D92's lock read), FM-64, FM-70 (D92's `replaced` carried on every save),
+FM-107 (the new fields left out at their defaults), FM-118 (D92: no engage at the offset in place for the new
+reference), FM-169 (D89, D90: the state read again at the press and in the worker), FM-172 (no checkpoint
+discarded: D91 keeps the planes until the answer, D92 keeps the replaced ones in the record), FM-205 (D96, the
+texts), FM-207 (each well measured again from the new reference), FM-353 (D95), and two new entries: *a question
+that can only be answered forward when what is wrong is an earlier answer* (F11), and *a move made before a
+question that undoes what the step left for it* (F8).
+
+**Not done here:** the questions' look (#1042); D64's case 1 after a *Try again* (#1030); the operator minutes of
+a question set aside by a focus again (its `asked` has no answer, so `timeline_summary` counts none for it); a
+focus again at the scan objective or after the map.
+
 ### 30.14 Version 9: the focus at the scan objective before its check and the shift, and the run's end on a plate with nothing to list (#988)
 
 Fixed by #988's plan (design session, 2026-12-14), from the review of #987 (version 7) and the Report of #947

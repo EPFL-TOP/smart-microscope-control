@@ -2550,6 +2550,24 @@ stage where it was; on the Ti2-E fake, Z not following into a well whose
 plane lies 60 µm higher. **Failure modes**: FM-19, FM-64, FM-98, FM-129,
 FM-215, FM-223.
 
+**D2 (#1046, m5 §30.13.8 D93). `unless_inside`: no move, and no switch-off,
+when the stage already stands in the well.** `GotoWellParams.unless_inside:
+bool = False`. With it, after every refusal of §5 and after
+`ctx.raise_if_stopped()`, the XY read is tested against the well's geometry in
+the frame of the objective in place (`well_geometry(framed.to_plan(), well)
+.contains(x, y)`); inside, nothing is sent: no switch-off, no move, and the
+result is the read with the centre as its target, `autofocus_switched_off`
+false, and its first `assumed` line `the stage was already in {well}: nothing
+moved, and the autofocus was left as it was`. Outside, the run is D1's. It is
+refused with a wall side (`unless_inside needs side=centre`) and with no usable
+plate (`unless_inside needs a registered plate: the holder's estimate can be a
+few hundred µm off`), before anything moves. The recipe's drive before a
+question of an `AskFor` passes it (the plugin's lock in that well holds, Ti2-E
+session 10, F8); nothing else does, so D1 holds for every other caller. The
+not-chosen *scan's rule only when the target lies in another well* above stays
+not chosen for those: only the recipe knows that a lock in the well was left
+for the question.
+
 ### 5.7 PFS across a well's wall: `plate-walls`, `objective-offsets`, `scan` with `autofocus=off` (#478)
 
 **Merging this section decides it** (the follow-up §5.6 names; FM-223, *Not
