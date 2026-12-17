@@ -95,6 +95,45 @@ def test_a_40x_frame_is_drawn_over_the_demos_own_glass_and_a_10x_frame_over_the_
     assert (sample.texture_std, sample.noise_std) == (20.0, 55.0)
 
 
+def test_the_threshold_between_the_glasses_lies_between_the_demo_stands_two_pixel_sizes(
+    dark: ModuleType,
+) -> None:
+    # The glass is chosen by the pixel size that ``render`` receives, and a test that feeds it
+    # literal sizes does not say what the stand hands it. The profile's sizes are the camera's
+    # before the demo core's magnification factor (measured: 0.65 reaches ``render`` as 1.0 and
+    # 0.1625 as 0.25, through ``StandSampleCamera.snap``): the factor scales both, so a threshold
+    # between the profile's two is between the two that arrive, and a threshold that is not
+    # sends the 40x back to the survey's glass or the 10x to the fine one without a test going red.
+    from smc.hardware.profile import Profile
+
+    loaded = Profile.load(ROOT / "profiles" / "demo-sample.toml")
+    sizes = loaded.camera.pixel_size_um
+    ten_um = sizes[str(loaded.recipe.map_label)]
+    forty_um = sizes[str(loaded.recipe.scan_objective)]
+
+    assert forty_um < dark.FINE_PIXEL_UM <= ten_um
+
+
+def test_smoothing_the_glass_twice_in_a_process_replaces_the_first_and_does_not_stack(
+    dark: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ``smooth_glass`` subclasses the sample's own class, not what the name is bound to now: a
+    # second call that took the first's ``functools.partial`` for a base raised ``TypeError``.
+    from smc.testing import sample_stand, synthetic
+
+    monkeypatch.setattr(sample_stand, "PlateSample", sample_stand.PlateSample)
+
+    dark.smooth_glass()
+    first = sample_stand.PlateSample
+    dark.smooth_glass()
+    second = sample_stand.PlateSample
+
+    assert isinstance(second, functools.partial)
+    assert second is not first
+    assert second.func.__mro__[1] is synthetic.PlateSample
+    assert second.keywords == {"texture_std": 20.0, "noise_std": 55.0}
+
+
 def test_a_40x_frame_that_cannot_be_rendered_leaves_the_smooth_glass_in_place(
     dark: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -128,6 +167,9 @@ def test_the_checks_probes_read_a_40x_frame_of_the_walks_glass_with_room_over_th
     # sample's noise, each a reference frame and the two probes of the walk's kept calibration
     # (a 0.25 um pixel, 32 um probes: 128 px), must all read at twice the bound. Over the survey's
     # glass the least of six stands at about 1.4, so this test fails if the 40x is drawn over it.
+    # The sample is seeded, so these are the same twelve ratios on every run (the least, 5.9); the
+    # margin over other draws was measured apart (#1025: 5.0 over 100 draws, and 5.5 over 200 at
+    # other offsets of the generator), which a pin over a fixed sequence does not repeat.
     import useq
 
     from smc.hardware.profile import Profile

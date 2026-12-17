@@ -59,13 +59,13 @@ def smooth_glass() -> None:
     ``sample_stand.PlateSample`` is replaced by a subclass whose ``render`` takes the fine glass
     for the one call of a frame with a pixel under ``FINE_PIXEL_UM``. The texture is the same
     tiles of the same seed either way: only its amplitude and the noise differ, so a feature
-    stays where it is and the plate's walls and cells are as they were.
+    stays where it is and the plate's walls and cells are as they were. The subclass is of the
+    sample's own class and not of what ``sample_stand.PlateSample`` is bound to now, so that a
+    second call replaces the first and never subclasses its ``functools.partial``.
     """
-    from smc.testing import sample_stand
+    from smc.testing import sample_stand, synthetic
 
-    real = sample_stand.PlateSample
-
-    class Glass(real):  # type: ignore[valid-type, misc]
+    class Glass(synthetic.PlateSample):
         def render(self, *args: Any, pixel_size_um: float, **kwargs: Any) -> Any:
             if pixel_size_um >= FINE_PIXEL_UM:
                 return super().render(*args, pixel_size_um=pixel_size_um, **kwargs)
