@@ -36,6 +36,7 @@ else:
 from bokeh.events import Tap
 from test_well_mosaic import SHAPE as MOSAIC_SHAPE
 from test_well_mosaic import TOKEN as MOSAIC_TOKEN
+from test_well_mosaic import _camera as _mosaic_camera
 from test_well_mosaic import _plan as _mosaic_plan
 from test_well_mosaic import _shown as _mosaic_shown
 
@@ -3335,6 +3336,18 @@ def _title(view: ToolView) -> str:
     return str(view.image_view.figure.title.text)
 
 
+#: The second line of the well's title for the builders of this module, whose camera is turned 30
+#: degrees (and mirrored): written out, never read back from the page's own constant (FM-124).
+TILT_30 = (
+    "Camera 30.0° off the stage's axes: each frame is turned back, so its edges tilt"
+)
+
+
+def _counts(view: ToolView) -> str:
+    """The first line of the well's title: its fields, what is missing, and what a click said."""
+    return _title(view).split("\n")[0]
+
+
 def _show_calls(
     view: ToolView, monkeypatch: pytest.MonkeyPatch
 ) -> list[dict[str, Any]]:
@@ -3466,6 +3479,7 @@ def test_the_well_view_draws_the_picture_flipped_as_the_maps_with_its_red_boxes(
     ]
     assert _title(view) == (
         "B2: 3 of 4 fields; 1 missing, outlined in red; click a field to open its frame"
+        f"\n{TILT_30}"
     )
     data = view.image_view.boxes_source.data
     assert data["colour"] == [MISSING_COLOUR]
@@ -3496,7 +3510,7 @@ def test_a_well_read_back_from_its_record_says_how_many_fields_are_missing_and_o
 
     _choose_well_view(view)
 
-    assert _title(view) == (
+    assert _counts(view) == (
         "B2: 3 of 4 fields; 1 missing; click a field to open its frame"
     )
     assert view.image_view.boxes_source.data["colour"] == []
@@ -3515,7 +3529,7 @@ def test_a_well_with_no_missing_field_is_drawn_with_no_red_box_and_none_in_its_t
     _choose_well_view(view)
 
     assert view.image_view.boxes_source.data["colour"] == []
-    assert _title(view) == "B2: 4 of 4 fields; click a field to open its frame"
+    assert _counts(view) == "B2: 4 of 4 fields; click a field to open its frame"
 
 
 def test_the_view_switches_to_the_well_once_when_the_maps_scan_ends_on_the_zooms_well(
@@ -4003,6 +4017,64 @@ def test_choosing_a_well_from_a_field_is_the_way_back_too(
     assert not view.mosaic_back.visible
 
 
+@pytest.mark.parametrize(
+    ("rotation_deg", "mirrored", "said"),
+    [
+        (0.0, False, None),
+        (180.0, False, None),
+        (-90.0, True, None),
+        (0.4, False, None),
+        (0.6, False, "0.6°"),
+        # The Ti2-E's kept calibration of 2026-12-07 (#1048): the owner saw tilted tiles.
+        (177.53, False, "2.5°"),
+        (30.0, True, "30.0°"),
+    ],
+)
+def test_the_well_title_has_a_second_line_when_the_camera_is_turned_off_the_axes_and_none_otherwise(
+    page: PlatePage,
+    monkeypatch: pytest.MonkeyPatch,
+    rotation_deg: float,
+    mirrored: bool,
+    said: str | None,
+) -> None:
+    view, held = _focus_view(page, monkeypatch)
+    plan = _mosaic_plan(matrix=_mosaic_camera(rotation_deg, mirrored))
+    builder = WellMosaics(page.run_doc.parent, plan, max_px=400)
+    _put(builder, plan, *_fields_of(plan, "B2"))
+    builder.finish("done", page.run_doc)
+    held.builder = builder
+    view.tick()
+
+    _choose_well_view(view)
+
+    counts = "B2: 4 of 4 fields; click a field to open its frame"
+    if said is None:
+        assert _title(view) == counts
+    else:
+        assert _title(view) == (
+            f"{counts}\nCamera {said} off the stage's axes: each frame is turned "
+            "back, so its edges tilt"
+        )
+
+
+def test_the_second_line_follows_a_well_being_imaged_and_the_picture_is_the_one_drawn_before(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The note is about the camera, so it is there from the first frame, and it changes no pixel.
+    view, held = _focus_view(page, monkeypatch)
+    builder, plan = _scan(page)
+    _put(builder, plan, "B2_0000", "B2_0001")
+    held.builder = builder
+    view.tick()
+
+    _choose_well_view(view)
+
+    assert _title(view) == f"B2 (imaging): 2 of 4 fields\n{TILT_30}"
+    picture = builder.picture("B2")
+    assert picture is not None
+    assert np.array_equal(_drawn(view), drawn_grey(picture, view._flips()))
+
+
 def test_a_click_off_every_field_or_on_an_unreadable_file_changes_no_picture(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4017,11 +4089,12 @@ def test_a_click_off_every_field_or_on_an_unreadable_file_changes_no_picture(
     picture = builder.picture("B2")
     assert picture is not None
     before = _drawn(view).copy()
-    well_title = _title(view)
+    well_title = _counts(view)
 
-    # A corner of the canvas: no field there.
+    # A corner of the canvas: no field there. The sentence goes on the counts' line and the
+    # camera's note stays the second (#1048).
     view.on_mosaic_tap(1.0, 1.0)
-    assert _title(view) == f"{well_title}; {MOSAIC_NO_FIELD}"
+    assert _title(view) == f"{well_title}; {MOSAIC_NO_FIELD}\n{TILT_30}"
     assert np.array_equal(_drawn(view), before)
     assert view._right == "well"
     assert not view.mosaic_back.visible
@@ -4034,6 +4107,7 @@ def test_a_click_off_every_field_or_on_an_unreadable_file_changes_no_picture(
     gone.unlink()
     view.on_mosaic_tap(x, y)
     assert _title(view).startswith(f"{well_title}; B2_0001: ")
+    assert _title(view).endswith(f"\n{TILT_30}")
     assert str(page.run_doc.parent) not in _title(view)
     assert np.array_equal(_drawn(view), before)
     assert view._right == "well"
@@ -4073,7 +4147,7 @@ def test_a_click_on_a_field_the_scan_gave_no_file_or_a_file_outside_the_run_fold
     click(names[1])
     assert _title(view) == (
         "B2 (imaging): 2 of 4 fields; B2_0001: '../outside.tif' has a '..' part; "
-        "run-folder paths stay inside the run folder"
+        f"run-folder paths stay inside the run folder\n{TILT_30}"
     )
     assert str(page.run_doc.parent) not in _title(view)
     assert view._right == "well"
