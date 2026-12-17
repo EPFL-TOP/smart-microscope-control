@@ -1,6 +1,6 @@
 # 0014 — SSH to the stands: read-only first, then steps opened one at a time
 
-- **Status**: proposed
+- **Status**: **accepted** 2026-12-16 by the owner (note on #1010: "Accepted as written. Both stands stay at step 0; step 1 opens per stand only after the gate and the `command=` measurement at the stand.")
 - **Date**: 2026-12-14
 - **Issue**: #1010
 
