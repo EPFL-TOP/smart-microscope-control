@@ -1423,6 +1423,31 @@ def test_join_says_that_a_worker_is_still_alive(page: PlatePage) -> None:
     assert page.join(10.0)
 
 
+def test_join_with_no_time_reads_the_worker_and_never_waits_on_it(
+    page: PlatePage,
+) -> None:
+    # What a test's loop that ticks while a worker runs relies on (#977): a timed
+    # ``Thread.join`` once did not return on Windows py3.14 until the worker ended, so the loop
+    # asks ``join(0)``, which must not make that call, on a live worker or on an ended one.
+    page.run("slow", [])
+    assert Slow.started.wait(5)
+    worker = page.session._worker
+    assert worker is not None
+    waits: list[float | None] = []
+
+    def spy(timeout: float | None = None) -> None:
+        waits.append(timeout)
+        raise AssertionError(f"join(0) waited on the thread: {timeout}")
+
+    with _replaced(worker, "join", spy):
+        assert not page.join(0.0)
+    Slow.release.set()
+    assert page.join(10.0)
+    with _replaced(worker, "join", spy):
+        assert page.join(0.0)
+    assert waits == []
+
+
 def test_join_waits_in_short_slices(
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:

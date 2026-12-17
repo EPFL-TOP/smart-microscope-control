@@ -440,6 +440,26 @@ def _held_at(total: int) -> list[int]:
     return [*range(1, 13), total - 1, total]
 
 
+# The period of the loop's ticks in ``_press``: the value of the timed ``join`` it replaces, so the
+# cadence of the ticks (and with it the load the page sees) does not change.
+_TICK_S = 0.05
+
+
+def _ended_after_a_tick_period(page: PlatePage) -> bool:
+    """Sleep one tick period, then whether the worker has ended, without waiting on it.
+
+    A timed ``Thread.join(0.05)`` did not return on Windows py3.14.10 until the worker it
+    waited for ended, fourteen minutes later (three stalls, #977; the stack is in the Report
+    of its first PR). The loop of ``_press`` therefore paces itself with ``time.sleep`` and
+    reads the end of the worker with ``join(0)``, which makes no wait on the thread
+    (``StandSession.join`` checks its deadline before it joins: pinned in
+    ``test_join_with_no_time_reads_the_worker_and_never_waits_on_it``). The order is the old
+    one, wait then ask, so the first tick still comes one period after the press.
+    """
+    time.sleep(_TICK_S)
+    return page.join(0)
+
+
 def _press(
     view: ToolView,
     samples: list[Sample] | None = None,
@@ -459,7 +479,7 @@ def _press(
         assert view.state is not None
         seen = [view.state.screen]
         deadline = time.monotonic() + WAIT_S
-        while not view.page.join(0.05):
+        while not _ended_after_a_tick_period(view.page):
             view.tick()
             view.frame_tick()
             assert view.state is not None
@@ -947,6 +967,46 @@ def test_a_press_whose_loop_ticked_after_a_hold_ran_out_fails_with_the_count_and
 
     assert "no tick drew the count of [5]" in str(raised.value)
     assert "hold at 5" in str(raised.value)
+
+
+def test_a_press_paces_its_ticks_with_a_sleep_and_only_reads_the_end_of_the_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The stall of #977 was one timed ``Thread.join`` that did not return until the worker
+    # ended. The loop no longer waits on the thread at all: it sleeps one tick period and asks
+    # ``join(0)``, which reads the worker's end and waits on nothing (the production half is
+    # pinned in tests/unit/test_plate_page_controller.py).
+    events: list[str] = []
+    joins: list[float] = []
+    sleeps: list[float] = []
+    answers = iter([False, False, True])
+
+    def join(timeout: float) -> bool:
+        events.append("join")
+        joins.append(timeout)
+        return next(answers)
+
+    def sleep(seconds: float) -> None:
+        events.append("sleep")
+        sleeps.append(seconds)
+
+    view = _a_view(join)
+    view.tick = lambda: events.append("tick")
+    # Read before the patch below: the module's ``time`` is the stub afterwards.
+    real_monotonic = time.monotonic
+    # Not the default 0.05: a period written as a literal in the helper must fail here.
+    monkeypatch.setattr(f"{__name__}._TICK_S", 0.0125)
+    # The module's name, not the shared ``time.sleep``: other threads sleep on that one (FM-44).
+    monkeypatch.setattr(
+        f"{__name__}.time", SimpleNamespace(sleep=sleep, monotonic=real_monotonic)
+    )
+
+    assert _press(view) == ["going"]
+
+    assert joins == [0, 0, 0]
+    assert sleeps == [0.0125] * 3
+    # Sleep, ask, tick; the last tick is the one after the loop.
+    assert events == ["sleep", "join", "tick"] * 3
 
 
 def test_a_press_with_no_pace_or_a_pace_that_held_cleanly_returns_its_screens(
