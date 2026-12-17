@@ -45,7 +45,9 @@
   choice shown on the well, large (a question before the list, the band along the wall and *Choose again*, the
   mosaic's layers of objects, 40x fields, route and band) fixed by #947's plan (§34, 2026-12-11); an answer the
   next step relies on, refused without the operator's lock, and the map's relock that takes no first lock fixed by
-  #1045's plan (§28.13, 2026-12-16).
+  #1045's plan (§28.13, 2026-12-16); what a recipe needs of a stand, said before its first step (four needs, a
+  press that stamps nothing on a stand that lacks one, the tool's card, `smc recipes check`, a step skipped whole)
+  fixed by #868's plan (§35, 2026-12-17).
 - **Owner**: the design session. **Executors**: `/develop` sessions, one per issue.
 - **Rule**: as in M1 to M3, this document is the contract between issues.
   Names, module paths and signatures below are fixed; an executor who needs to
@@ -13932,7 +13934,7 @@ The alternatives are written under it, so that a merge with "changes requested" 
   stand where it would be set is the Zeiss's, whose recipe is #868's. #868's plan carries the skip of
   `scan-objective`, `focus-scan` and `calibrate-scan` with the key (a step-level skip, which `Step` lacks today),
   and the first ask's words without the turn. Until then a profile that sets it pays one turn, one focus and one
-  check that nothing reads, which is said in `profiles/README.md`.
+  check that nothing reads, which is said in `profiles/README.md`. Fixed by §35 D8: `Step.skip_when`.
 - **D77. `/ui-check` answers the new question.** `scripts/dev/ui_snap.py`'s tool states that walk the recipe past
   the map answer `focus-scan` with the focus screen's button. `tool-well-mosaic` waits for that question (the
   well is on the right half then, as before version 7), and `tool-choice` presses the button before it waits for
@@ -14006,7 +14008,7 @@ records; D72 changes words only).
 
 - No focus found by smc at the scan objective (#760); no lock there (#539).
 - No sharpness gate in `objective-shift` before the stand has measured the blur (D73).
-- No skip of the scan objective's steps with `measure_objective_shift = false` (D76, #868).
+- No skip of the scan objective's steps with `measure_objective_shift = false` (D76, #868: §35 D8).
 - No choice screen for a plate where no field was chosen (D74).
 - No Z or autofocus offset in the NIS list (§30.12 D56).
 
@@ -15825,3 +15827,229 @@ review confirms them: *a list saved from a choice other than the one shown*, *a 
 
 **Not verified (for the owner and the collaborator)**: at the Ti2-E, on a real well, whether the glue's bubbles are
 out of every field at 800 um; the time of a choice on the stand's PC; the layers' colours over a real 10x mosaic.
+
+## 35. A recipe says what it needs of a stand, and the page says what this stand lacks before the first step (#868)
+
+Fixed by #868's plan (design session, 2026-12-17). Until this section a recipe met what a stand lacks where it read
+it: `plate-to-nis` and `plate-to-timelapse` on `demo-zeiss` ended at the map, their seventh step, with `autofocus
+engage: AutofocusUnsupportedError` (Definite Focus 2 holds focus one shot at a time), and a profile with no
+`[recipe]` ended the first step `failed` with a *Try again* that fails the same way (§30.10 D32). The owner's rule of
+2026-12-08 is the same tools on every stand; a tool that cannot run on a stand says so before it starts, in the
+stand's words. This section adds **one field to the recipe shape** (`Recipe.needs`, ADR-0012's data: no ADR), one
+pure module that judges it, one rule of the recipe's worker, one card on the tool, one command, and the step-level
+skip that §30.14 D76 left to this issue. It changes no plugin and no step of either recipe. **Merging this section
+decides it.**
+
+### 35.1 What is known (2026-12-17, planning #868)
+
+On `main` `bb23d19`, Python 3.13, with throwaway scripts outside the repository.
+
+- **What each recipe reads of a stand.** `plate-to-nis` reads the profile's `[recipe] map_objective` and
+  `scan_objective` (`NO_RECIPE_OBJECTIVES`, the `stand` step's check and five pairs) and `[holder] plate_centre_xy_um`
+  (`NO_HOLDER`: `plate-walls`' pairs in a real run, `registration_refs` in a dry run), and its map's `Engage` and
+  the `focus-map` question need an autofocus that holds focus (§28.13 D86, D87). `plate-to-timelapse` reads
+  `[recipe] map_objective` (`NO_MAP_OBJECTIVE`) and takes seven of the NIS recipe's steps as the very objects
+  (timelapse D29), `register`, `focus-map` and `map` included: it needs the holder and the autofocus too. The
+  turret's labels are compared with `[recipe]` by the `stand` step's check, after Connect.
+- **The autofocus, measured** (`Microscope.open(Profile.load(name), dry_run=...)`, `Autofocus.can_engage()`):
+  `demo-sample` `MMAutofocus`, `True`; `demo-zeiss` `MMFocusStabilizer`, `False`; `demo` `MMAutofocus`, `True`; the
+  same with `dry_run=True` and `False`. `can_engage()` is a constant of the autofocus that reads no device (m4
+  §11.9); `StandSession.autofocus_engage_lacks()` reads it inside `reading()` at every tick of the bench already.
+- **The profiles, measured.** `demo-sample` and `demo-zeiss` name both objectives and a holder centre; `demo` names
+  none of the three; `zeiss-observer7` names both objectives and **no holder centre** (its XY restarts at each
+  power-on, #1038); `nikon-ti2` names all three. A profile with `[recipe]` and no holder is
+  `Profile.load("demo-sample").model_copy(update={"holder": HolderSection()})` (measured: `plate_centre_xy_um` is
+  `None`).
+- **Where a press is judged.** `StandSession._recipe_steps` refuses before any stamp a run document it cannot read,
+  a timeline of another recipe, a halted stand at a question and an answer its question refuses (§28.13 D85), each
+  with `_recipe_end` (`Run the recipe: <text>`), which the tool says for a press that wrote no stamp
+  (`_report_a_refusal`). The first press on a closed stand runs the `stand` step's `Connect`, stamped: `started
+  stand`, `started connect`, `ended connect`, then the step's check. A timeline fixes the recipe: the tool's
+  *Recipe* select shows only while the run document holds none (timelapse D35), and `choose_recipe` refuses after.
+- **The strict `xfail`.** `tests/test_recipe_demo.py`'s walk on `demo-zeiss` is `xfail(strict=True,
+  raises=WalkStopped)` with the reason that refusing the recipe before its first step is #868's (m4 §11.9's table).
+  `tests/test_recipe_timelapse_demo.py` does not walk `demo-zeiss`, for the same reason. `/ui-check` names on
+  `demo-zeiss` the tool's states after the focus map not reached, and on `demo` the tool's states
+  `NO_RECIPE_OBJECTIVES`.
+
+### 35.2 Decisions
+
+- **D1. A need is one of four, named, judged on the stand's side and said in its own words.** `smc.recipes.needs`
+  holds `NeedKey = Literal["map-objective", "scan-objective", "holder-centre", "autofocus-holds"]` and one `Need`
+  constant for each: its key, whether it is judged only on a held stand (`on_the_stand`), and the words said when it
+  is lacking (`lacking`), which name what is missing and where it is set:
+
+  | Constant | Judged | Lacking when | Words (`lacking`) |
+  |---|---|---|---|
+  | `MAP_OBJECTIVE` | always | `map_objective is None` | `no map objective: an expert names it in the profile, [recipe] map_objective` |
+  | `SCAN_OBJECTIVE` | always | `scan_objective is None` | `no scan objective: an expert names it in the profile, [recipe] scan_objective` |
+  | `HOLDER_CENTRE` | always | `holder_centre_um is None` | `no position of the plate holder: an expert measures it and writes it in the profile, [holder] plate_centre_xy_um` |
+  | `AUTOFOCUS_HOLDS` | a held stand | `not autofocus_can_engage` | `no autofocus that holds focus: this recipe keeps the autofocus locked while it maps the wells, and this stand's autofocus focuses one shot at a time or is missing (the stand's autofocus device)` |
+
+  The capability is `Autofocus.can_engage()`, never a class, a device label or a vendor (ADR-0003). A new need is a
+  new member, its words and its line in `_has`, with a test; a recipe of a third party declares none and is judged
+  as before.
+  - Not chosen: *a need as a callable on the facts*: the CLI and the tool, which hold no run document, could not
+    judge it, and a recipe could ask anything without a word for it.
+  - Not chosen: *a need as a profile key path*: it names where a value is read, not the capability, and the
+    autofocus is not a profile key.
+- **D2. What each recipe declares, truthfully.** `PLATE_TO_NIS.needs = (MAP_OBJECTIVE, SCAN_OBJECTIVE, HOLDER_CENTRE,
+  AUTOFOCUS_HOLDS)`; `PLATE_TO_TIMELAPSE.needs = (MAP_OBJECTIVE, HOLDER_CENTRE, AUTOFOCUS_HOLDS)`: it shares `focus-map`
+  and `map`, whose `Engage` a one-shot autofocus refuses. **Both recipes are therefore refused on `demo-zeiss`**, and
+  on `zeiss-observer7` for its holder too, which is what is true today: the issue's "both accepted on the Zeiss-like
+  demo profile" is #1067's, which makes `plate-to-timelapse` run at a one-shot stand and changes its needs with it.
+  Not declared: the turret's labels (a device read the `stand` step's check says after Connect), the kept camera
+  calibrations (a state an expert makes on the bench while the service runs, §30.14 D72), `[suggest.*]` (the plugins
+  run at their defaults without it), a light source or a condenser (no step reads them).
+- **D3. A stand need is judged only on a held stand.** `lacks(needs, stand)` gives the `lacking` words of every need
+  `stand` does not meet, in the recipe's order; a need `on_the_stand` is skipped when `stand.connected` is false:
+  what a closed stand's autofocus can do is not known, and unknown is not lacking. `StandSide` holds the five facts
+  the needs read. The worker builds it from its facts (`RecipeFacts.stand_side()`), and the tool and the CLI from
+  the profile and the stand (`drive.recipe_stand_side(profile, stand)`), so that the three judge one value with one
+  function.
+- **D4. One sentence for the refusal.** `LACKS_HEADLINE = "{title} cannot run on this stand"` and `lacks_line(title,
+  lacks)` = the headline, `": "`, and the lacks joined by `"; "`. The worker's outcome is `Run the recipe:
+  <lacks_line>`, the CLI prints the headline and each lack on its own line, and the tool's card holds the headline and
+  each lack as a step. ASCII (FM-20).
+- **D5. Nothing is stamped before the stand is open and its needs are read.** In `_recipe_steps`, after the
+  checks of the run document, of the timeline's recipe and of a press with nothing to go back from (D90), and after
+  the recipe found done, in this order:
+  1. **the stand closed at a `Connect`**: when the stand is closed and the action at `next_position` is a `Connect`,
+     the worker opens the stand with `_recipe_connect(event)`, **unstamped**. A connect that does not open the stand
+     ends the press with its words (`_recipe_end`) and writes nothing; today it ends the `stand` step `failed`.
+  2. **the needs**: the facts are read (`_recipe_facts()`, a document that cannot be read ends with its words as
+     at every action) and `lacks(recipe.needs, facts.stand_side())` is judged; any lack ends the press with
+     `lacks_line(recipe.title, lacks)`: **nothing is stamped, nothing moves**, the stand stays held, and the run
+     document holds no timeline, so the tool's *Recipe* select still offers the recipe this stand can run.
+  3. **the connect's stamps, written with their times**: after a connect of step 1 and needs met, the worker writes
+     `started <step>` (when the step is not open) and `started connect` at the press's `clicked`, and `ended connect`
+     `done` at the connect's end with its outcome, then goes on as before (`_recipe_drops_a_checkpoint`, the halted
+     stand, the answer, the loop, whose `Connect` is then done). The timeline's minutes stay those of today.
+
+  A dry run is judged the same: a dry run's `Engage` on a one-shot autofocus fails as a real one does (measured: the
+  tool's dry run on `demo-zeiss` ends at the map). The bench's *Run the recipe* takes the same rule, since it is the
+  same worker.
+  - Not chosen: *the needs as the `stand` step's check*: the step's stamps fix the recipe, so the operator could no
+    longer choose the one the stand can run, and *Try again* is a dead end there (D32).
+  - Not chosen: *the tool connects outside the recipe before its first press*: the bench's press would still stamp
+    on a stand that lacks, and two surfaces would keep two rules.
+- **D6. The tool says what is lacking before the press, with no button.** The view reads
+  `StandSession.recipe_lacks(recipe)` at each refresh and tick, for the recipe it follows (`recipe_for(timeline)`):
+  a profile read and `can_engage()` inside `reading()`, as the bench's `autofocus_engage_lacks()` is read at every
+  tick; no file and no device (FM-145). `tool_state(..., lacking: bool = False)` **replaces `recipe_named`** (D32,
+  generalised): when `lacking`, the screens `plate`, `focus`, `marks`, `choice` and `ended` have **no button**
+  (`label` `None`); `going` and `done` are unchanged. On the four screens with a card, the card is
+  `lacks_card(title, lacks, stamped=...)`: the headline, each lack as a step (first letter capitalised), no `Press`
+  line, and the why `LACKS_WHY_CHOOSE` (`Why: Choose another recipe in the list, or ask an expert to complete the
+  stand: nothing of this recipe has run.`) while the run document holds no stamp, else `LACKS_WHY_STARTED` (`Why:
+  This plate's run follows this recipe: ask an expert to complete the stand.`). On `ended` the lead is
+  `lacks_line(...)`. `PROFILE_INCOMPLETE` and `ToolView._recipe_named` go. A closed stand whose profile lacks nothing
+  keeps *Connect the stand*: its press connects (D5, step 1), and the card follows when the stand lacks a need.
+  `tool_mode` is unchanged: the plate screen with no button is `waiting` (for a recipe chosen, or an expert), the
+  ended screen `stopped`.
+- **D7. The CLI: `smc recipes check NAME [--profile P] [--no-stand]`.** A typer group `recipes` with one command,
+  `check`: a name that is no recipe's is refused with the known names (exit 2); the profile is loaded and its needs
+  judged on a closed stand; then, unless `--no-stand`, the stand is opened as `smc devices` opens it
+  (`Microscope.open`) and judged again, held. Lacks: the headline with `_fail`, each lack on its own line, **exit 2**
+  (`_EXIT_REFUSED`). None: `_ok("<title>: this stand has what the recipe needs")`, exit 0; with `--no-stand` the
+  line ends `; the stand itself was not opened (--no-stand)`. A stand that does not open is `_Reported`'s (exit 1).
+  The words are the page's (D4). `--no-stand` lets an expert check a profile at a desk, away from its stand.
+- **D8. A step may be skipped whole (§30.14 D76).** `Step.skip_when: Callable[[RecipeFacts], str | None] | None =
+  None` (last field). At a step that is not open, on the facts the loop read, a text writes `started` and `ended`
+  `done` with the text `not needed: <text>` and runs no action and no check, as `Run.skip_when` ends one action
+  (§28.12 D32); a step already open is not skipped (it goes on where it was). `plate-to-nis`'s `scan-objective`,
+  `focus-scan` and `calibrate-scan` take `skip_when=_nothing_at_the_scan`, whose text is `SKIP_AT_THE_SCAN` (`the
+  profile's [recipe] measure_objective_shift is false, so nothing is measured at {scan}`) when
+  `measure_objective_shift` is false: `shift` is skipped then (`SKIP_SHIFT`), and `route` takes the scan objective's
+  pixel size from the turret or the profile, not from `calibrate-scan`'s document. The first ask then names no turn
+  to the scan objective (FM-14): `_turns` gives, with the key false, the very words of `plate-to-timelapse`'s, which
+  move to `plate_to_nis.map_turns` and are imported by the time-lapse. The version stays 10: no step, key or order
+  changes, and no profile sets the key today (§28.13 D88's rule).
+- **D9. The walks and the photographs say what is true.** The strict `xfail` of `demo-zeiss` goes:
+  `tests/test_recipe_demo.py` asserts on `demo-zeiss` the refusal at the first press (the outcome is `lacks_line`
+  with `LACK_AUTOFOCUS_HOLDS`, the document holds no timeline and no `plate-walls` record, the turret reads the
+  objective it read at open), and `tests/test_recipe_timelapse_demo.py` the same for the time-lapse. `/ui-check`
+  gains the state `tool-lacks`: the tool on `demo` before any press (the profile's three lacks) and on `demo-zeiss`
+  after *Connect the stand* (the autofocus), photographed with the card; on `demo-sample` it is named not reached
+  (`demo-sample lacks nothing the recipe needs`). The tool's later states on `demo-zeiss` and `demo` are named not
+  reached with the reason `NEEDS_REFUSED` (`the recipe is refused before its first step on this stand (#868)`),
+  replacing the focus map's and `NO_RECIPE_OBJECTIVES`.
+
+### 35.3 Interface
+
+```python
+# smc/recipes/needs.py (new; pure: the standard library only)
+NeedKey = Literal["map-objective", "scan-objective", "holder-centre", "autofocus-holds"]
+
+
+@dataclass(frozen=True, slots=True)
+class Need:
+    key: NeedKey
+    on_the_stand: bool  # judged only on a held stand (D3)
+    lacking: str  # what is missing and where it is set (D1)
+
+
+@dataclass(frozen=True, slots=True)
+class StandSide:
+    connected: bool
+    map_objective: str | None
+    scan_objective: str | None
+    holder_centre_um: tuple[float, float] | None
+    autofocus_can_engage: bool
+
+
+MAP_OBJECTIVE: Final[Need]
+SCAN_OBJECTIVE: Final[Need]
+HOLDER_CENTRE: Final[Need]
+AUTOFOCUS_HOLDS: Final[Need]
+LACKS_HEADLINE: Final = "{title} cannot run on this stand"
+
+
+def lacks(needs: Sequence[Need], stand: StandSide) -> tuple[str, ...]: ...
+def lacks_line(title: str, lacks: Sequence[str]) -> str: ...
+```
+
+- `smc/recipes/shape.py`: `Recipe.needs: tuple[Need, ...] = ()` and `Step.skip_when` (D8), each the last field;
+  `RecipeFacts.stand_side() -> StandSide`. `smc/recipes/__init__.py` exports the module's names.
+- `smc/recipes/plate_to_nis.py`: `PLATE_TO_NIS.needs`, `SKIP_AT_THE_SCAN`, `_nothing_at_the_scan`, `map_turns`
+  (exported). `smc/recipes/plate_to_timelapse.py`: `PLATE_TO_TIMELAPSE.needs`; its `_turns` is `map_turns`.
+- `smc/drive.py`: `recipe_stand_side(profile: Profile, stand: Microscope | None) -> StandSide`.
+- `smc/ui/session.py`: D5 in `_recipe_steps`; `StandSession.recipe_lacks(recipe: Recipe) -> tuple[str, ...]`
+  (D6); D8 in the loop.
+- `smc/ui/tool.py`: `tool_state(..., lacking: bool = False)` instead of `recipe_named`; `lacks_card(title: str,
+  lacks: Sequence[str], *, stamped: bool) -> RequestCard`; `LACKS_WHY_CHOOSE`, `LACKS_WHY_STARTED`.
+- `smc/ui/tool_page.py`: the lacks read at refresh and tick, the card, the lead; `PROFILE_INCOMPLETE` and
+  `_recipe_named` removed.
+- `smc/cli.py`: `recipes_app`, `smc recipes check` (D7).
+
+### 35.4 Tests
+
+Named in #868's plan: the judge on pure values (`tests/unit/test_recipe_needs.py`, new), the declarations and the
+skip on pure facts (`test_recipe_plate_to_nis.py`, `test_recipe_plate_to_timelapse.py`, `test_recipe_shape.py`), the
+worker's press that writes nothing and moves nothing, and its connect stamped after the needs
+(`test_plate_page_recipe.py`), the tool's state and card (`test_tool_state.py`, `test_tool_page.py`), the command
+(`tests/test_cli_recipes.py`, new), the walks (`tests/test_recipe_demo.py`, `tests/test_recipe_timelapse_demo.py`)
+and the photographs (`tests/test_dev_ui_snap.py`).
+
+### 35.5 Docs
+
+`docs/ui/tool.md` (the card of a stand that lacks, and the press that connects), `profiles/README.md` (what each
+recipe needs of a profile; `measure_objective_shift = false` skips the three steps, replacing D76's sentence),
+`.claude/skills/ui-check/SKILL.md` (`tool-lacks`, the reasons and the counts on `demo` and `demo-zeiss`), and the
+command's help.
+
+### 35.6 Failure modes
+
+FM-14 (the first ask names the turns the recipe makes, and none it skips: D8), FM-20 (ASCII words), FM-98 (a lack
+and a failed connect are text), FM-145 (the tick reads no file and no device for the lacks), FM-151 and FM-169 (the
+press is judged on the server, on facts read there), FM-326 (the card is drawn from the lacks read at that tick,
+not from a press's line), FM-353 (nothing is stamped that the operator could not undo: the recipe can still be
+chosen). A new entry, named by its text and written by the build when the adversarial review confirms it: *a
+refusal written into the record it refuses, which fixes the choice the refusal asks the user to make again*.
+
+### 35.7 What this does not do
+
+- No need of a turret label, a kept calibration, a light source by wavelength or a condenser (D2); no needs of a
+  plugin run from the bench.
+- No recipe made to run at a one-shot autofocus (#1067), no plate position for a stand whose XY restarts (#1038).
+- No change of a plugin, of a step's actions or order, or of the recipe's version.
