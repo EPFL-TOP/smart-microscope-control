@@ -59,7 +59,7 @@ from smc.plugins.plate_finding.algorithm import (
     survey_points,
 )
 from smc.plugins.slots import PlateResult
-from smc.plugins.slots.plate import PlateOrientation
+from smc.plugins.slots.plate import PlateOrientation, layout_assumed
 
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
@@ -176,8 +176,10 @@ class PlateFindingParams(PluginParams):
     orientation: PlateOrientation = Field(
         "not-turned",
         description=(
-            "Which way the plate lies in its holder: not-turned (A1 at the "
-            "stage's -X +Y corner) or turned-180 (A1 at the +X -Y corner)."
+            "Which way the plate lies in its holder: not-turned (A1 at the stage's "
+            "-X side, columns toward +X: at -X +Y, or at -X -Y on a stand whose "
+            "[holder] back and right say its axes are mirrored) or turned-180 (that "
+            "plate turned 180°)."
         ),
     )
 
@@ -432,14 +434,25 @@ class PlateFindingPlugin:
             f"orientation {params.orientation} given by the operator: a plate "
             "turned 180° lands on itself, so the survey cannot see it"
         )
+        # A uniform grid lands on itself under the mirror as under the turn, so the
+        # survey cannot see the layout either: the stand says it (m3 §35 D6), or the
+        # result says it was assumed.
+        mirrored = microscope.profile.holder.stage_mirrored
+        if mirrored is None:
+            assumed.append(layout_assumed("the plate's survey"))
         ctx.logger.info(best.describe())
-        return best.to_result(
+        found = best.to_result(
             runner_up=runner_up.plate if runner_up is not None else None,
             margin=best.score - runner_up.score if runner_up is not None else None,
             notes=notes,
             assumed=assumed,
             objective=objective,
-        ).with_orientation(params.orientation)
+        )
+        # In this order: the rows renamed on the fit's own lattice, then the turn,
+        # which moves A1 through the plan that already carries the mirror.
+        if mirrored is True:
+            found = found.rows_reversed()
+        return found.with_orientation(params.orientation)
 
 
 def _plan(

@@ -722,6 +722,8 @@ def test_the_zeiss_replay_holder_puts_b4_on_the_rim_the_frames_show() -> None:
             "greiner-662892-24-well",
             profile.holder.plate_centre_xy_um,
             "not-turned",
+            # The replay's directions are unset (m3 §35 D14): today's layout.
+            mirrored=False,
         ).all_well_positions
     }["B4"]
     cache: dict[str, Any] = {}
@@ -752,7 +754,9 @@ def test_the_zeiss_replay_holder_puts_b4_on_the_well_the_wall_fit_found() -> Non
     centre = profile.holder.plate_centre_xy_um
     assert centre is not None
 
-    plan = holder_estimate("greiner-662892-24-well", centre, "not-turned")
+    plan = holder_estimate(
+        "greiner-662892-24-well", centre, "not-turned", mirrored=False
+    )
 
     positions = {p.name: (p.x, p.y) for p in plan.all_well_positions}
     # The centre of the circle fitted to the wall through the refitted camera (#1040), as the

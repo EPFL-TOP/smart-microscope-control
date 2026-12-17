@@ -324,6 +324,8 @@ def test_the_profile_keeps_the_unmeasured_safety_keys_unset() -> None:
     assert profile.safety.max_engage_excursion_um is None
     assert profile.safety.turret_turn_z_um is None
     assert profile.safety.turn_z_step_um == {}
+    # The holder says the stand's sides (#1037), never a plate position (#1038).
+    assert profile.holder.plate_centre_xy_um is None
     code = " ".join(_uncommented(TOML))
     comments = "\n".join(_comments(TOML))
     for unset, reason in (
@@ -332,11 +334,12 @@ def test_the_profile_keeps_the_unmeasured_safety_keys_unset() -> None:
         ("max_engage_excursion_um", "#970"),
         ("turret_turn_z_um", "clearance"),
         ("turn_z_step_um", "clearance"),
+        ("plate_centre_xy_um", "#1038"),
     ):
         assert unset not in code, unset
         # The reason is in the key's own comment, not in a neighbour's.
         assert reason in _comment_block(TOML, unset), (unset, reason)
-    for table in ("[holder", "[condenser", "[focus_plane", "[kept"):
+    for table in ("[condenser", "[focus_plane", "[kept"):
         assert table not in code, table
         assert f"{table}]" in comments, table
 

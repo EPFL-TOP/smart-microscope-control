@@ -18,6 +18,11 @@ decides, because every later stage places its fields by the plate it writes:
   plate turned 180° lands on itself, so only the well names show the turn. The fit
   is checked against the declaration, and a fit that turns the plate the other way
   is refused with the words that say so.
+* **The stand says which way the rows run** (m3 §35): its profile's ``[holder]
+  back`` and ``right`` give the layout, which the fit takes and the result keeps
+  (``mirrored``). No parameter, so the command line cannot contradict the stand.
+  A stand that does not say is fitted with rows toward -Y, and the result says so
+  when the references could not tell.
 * **A seed is a result, not a fit.** One reference sets A1 and takes its
   rotation from the declared orientation; it says so in ``assumed`` and has no
   residual, so nothing reads it as a measured registration.
@@ -62,7 +67,7 @@ from smc.plugins.slots import (
     normalise_well,
     well_geometry,
 )
-from smc.plugins.slots.plate import PlateOrientation
+from smc.plugins.slots.plate import LAYOUT_CLAUSE, PlateOrientation
 
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
@@ -95,7 +100,8 @@ class PlateRegistrationParams(PluginParams):
             'walls=[{"well": "B2", "side": "+X", "x_um": 0, "y_um": 0}]. '
             "A side is a stage direction, the wall that the stage reaches by going "
             "that way from the well's centre: -X or +X, -Y or +Y (+Y is towards "
-            "row A on a plate that is not turned); the plate page's left, right, "
+            "row A on a plate that is not turned on a stand whose rows run toward "
+            "-Y, and away from it on a mirrored one); the plate page's left, right, "
             "top and bottom are sides on the "
             "image, which it maps with the camera calibration, and are refused "
             "here. Each well needs one -X or +X and one -Y or +Y; an opposite pair "
@@ -115,8 +121,10 @@ class PlateRegistrationParams(PluginParams):
     orientation: PlateOrientation = Field(
         "not-turned",
         description=(
-            "Which way the plate lies in its holder: not-turned (A1 at the "
-            "stage's -X +Y corner) or turned-180 (A1 at the +X -Y corner)."
+            "Which way the plate lies in its holder: not-turned (A1 at the stage's "
+            "-X side, columns toward +X: at -X +Y, or at -X -Y on a stand whose "
+            "[holder] back and right say its axes are mirrored) or turned-180 (that "
+            "plate turned 180°)."
         ),
     )
     objective: str | None = Field(
@@ -186,6 +194,8 @@ class PlateRegistrationPlugin:
                 "see docs/plugins/plate-registration.md",
             )
 
+        # The stand's layout, read once (m3 §35 D7): None when it does not say.
+        mirrored = microscope.profile.holder.stage_mirrored
         problem = ""
         edges: dict[str, EdgeCentre] = {}
         fitted: PlateResult | None = None
@@ -201,6 +211,7 @@ class PlateRegistrationPlugin:
                 references,
                 max_rotation_deg=params.max_rotation_deg,
                 orientation=params.orientation,
+                mirrored=mirrored,
             )
         except ValueError as exc:
             problem = str(exc) or "the registration was refused"
@@ -219,7 +230,9 @@ class PlateRegistrationPlugin:
             raise PluginRunError(
                 _NAME,
                 f"{worst} is {distance:.0f} µm from where the others put it: "
-                f"centre it again",
+                f"centre it again" + (LAYOUT_CLAUSE if mirrored is None else ""),
+                # A mirrored plate fitted as one that is not leaves a pitch-sized
+                # residual on references off one line (m3 §35 D7).
             )
 
         plan = fitted.to_plan()

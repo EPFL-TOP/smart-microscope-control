@@ -54,6 +54,7 @@ from smc.hardware.profile import SampleSection
 from smc.hardware.roles import Role
 from smc.plugins.plate_registration.algorithm import suggested_refs
 from smc.plugins.slots import WellRef, normalise_well, well_geometry
+from smc.plugins.slots.plate import plate_definition
 from smc.testing.synthetic import TEXTURE_TILE_UM, Blob, PlateSample
 
 if TYPE_CHECKING:
@@ -89,29 +90,42 @@ DOUBLET_OFFSET = 0.8
 _DEMO_CAMERA_LIBRARY = "DemoCamera"
 
 
-def centred_a1_um(plate: str) -> tuple[float, float]:
+def centred_a1_um(plate: str, *, mirrored: bool = False) -> tuple[float, float]:
     """Where A1's centre lies when the plate is centred on the stage origin, in µm.
 
     The demo stage starts at (0, 0), so a plate centred there puts a frame at
     the origin over plastic and the first move onto a well in reach. 96 wells
-    give (-49 500, 31 500) and 384 wells (-51 750, 33 750), as measured.
-    ``useq`` keeps the pitch in mm, hence the factor.
+    give (-49 500, 31 500) and 384 wells (-51 750, 33 750), as measured; on a
+    mirrored layout, whose rows run toward +Y, A1 is at -Y of the centre instead
+    (m3 §35 D10). ``useq`` keeps the pitch in mm, hence the factor.
     """
-    wells = useq.WellPlate.from_str(plate)
+    wells = plate_definition(plate, mirrored=mirrored)
     pitch_x_um, pitch_y_um = (v * 1000.0 for v in wells.well_spacing)
+    # The pitch is signed: negative on Y for a mirrored layout.
     return (
         -(wells.columns - 1) / 2.0 * pitch_x_um,
         (wells.rows - 1) / 2.0 * pitch_y_um,
     )
 
 
-def _a1_of(section: SampleSection) -> tuple[float, float]:
+def _a1_of(section: SampleSection, mirrored: bool) -> tuple[float, float]:
     if section.a1_center_xy_um is not None:
         return section.a1_center_xy_um
-    return centred_a1_um(section.plate)
+    return centred_a1_um(section.plate, mirrored=mirrored)
 
 
-def scatter_cells(section: SampleSection) -> tuple[Blob, ...]:
+def _plan_of(section: SampleSection, mirrored: bool) -> useq.WellPlatePlan:
+    """The plan the sample draws its plate in: the one source of the cells, the pixels and the references."""
+    return useq.WellPlatePlan(
+        plate=plate_definition(section.plate, mirrored=mirrored),
+        a1_center_xy=_a1_of(section, mirrored),
+        rotation=section.rotation_deg,
+    )
+
+
+def scatter_cells(
+    section: SampleSection, *, mirrored: bool = False
+) -> tuple[Blob, ...]:
     """The cells of the sample as bright round spots, one or two per cell, inside their wells.
 
     Deterministic in ``section.seed`` (``numpy.random.default_rng``). Wells are
@@ -131,14 +145,11 @@ def scatter_cells(section: SampleSection) -> tuple[Blob, ...]:
     The numbers are drawn in a fixed order per cell (the radius, the angle, the
     doublet draw, then the doublet's angle when it is one), so the same seed
     gives the same cells; the tests check properties, not positions, which a
-    numpy release that changed the stream would move.
+    numpy release that changed the stream would move. ``mirrored`` lays the rows
+    toward +Y, as the stand's ``[holder]`` says (m3 §35 D10).
     """
     rng = np.random.default_rng(section.seed)
-    plan = useq.WellPlatePlan(
-        plate=section.plate,  # type: ignore[arg-type]
-        a1_center_xy=_a1_of(section),
-        rotation=section.rotation_deg,
-    )
+    plan = _plan_of(section, mirrored)
     wells = plan.plate
     # `well_size` is in mm, as the plate's pitch.
     half_x_um, half_y_um = (v * 500.0 for v in wells.well_size)
@@ -178,18 +189,24 @@ def scatter_cells(section: SampleSection) -> tuple[Blob, ...]:
     return tuple(blobs)
 
 
-def sample_of(section: SampleSection) -> PlateSample:
-    """The ``PlateSample`` a ``[sample]`` table describes, its cells scattered."""
+def sample_of(section: SampleSection, *, mirrored: bool = False) -> PlateSample:
+    """The ``PlateSample`` a ``[sample]`` table describes, its cells scattered.
+
+    ``mirrored`` is the stand's layout: a demo stand cannot say one layout to the
+    tools and draw another (m3 §35 D10).
+    """
     return PlateSample(
-        section.plate,
-        _a1_of(section),
+        plate_definition(section.plate, mirrored=mirrored),
+        _a1_of(section, mirrored),
         section.rotation_deg,
-        blobs=scatter_cells(section),
+        blobs=scatter_cells(section, mirrored=mirrored),
         seed=section.seed,
     )
 
 
-def sample_refs(section: SampleSection) -> tuple[WellRef, ...]:
+def sample_refs(
+    section: SampleSection, *, mirrored: bool = False
+) -> tuple[WellRef, ...]:
     """The centres of the wells plate registration asks for, where this sample puts them.
 
     These are the wells of ``suggested_refs`` (A1 and the two far corners), in
@@ -198,13 +215,9 @@ def sample_refs(section: SampleSection) -> tuple[WellRef, ...]:
     truth, so ``calibrate`` fits A1 and the rotation of the sample back exactly
     (m5 §8.2). The plate page registers the plate from them in one click on a
     stand whose profile has a ``[sample]``; they are *known*, not measured, and
-    the page says so.
+    the page says so. ``mirrored`` is the stand's layout, as ``sample_of``'s.
     """
-    plan = useq.WellPlatePlan(
-        plate=section.plate,  # type: ignore[arg-type]
-        a1_center_xy=_a1_of(section),
-        rotation=section.rotation_deg,
-    )
+    plan = _plan_of(section, mirrored)
     refs: list[WellRef] = []
     for well in suggested_refs(section.plate):
         x_um, y_um = well_geometry(plan, well).center_um
@@ -212,15 +225,16 @@ def sample_refs(section: SampleSection) -> tuple[WellRef, ...]:
     return tuple(refs)
 
 
-def sample_lines(section: SampleSection) -> tuple[str, ...]:
+def sample_lines(section: SampleSection, *, mirrored: bool = False) -> tuple[str, ...]:
     """What ``smc doctor`` says about the sample: what it is and what it is not.
 
     Three lines, and a fourth when the objectives are offset (``[sample]
     objective_shift_um``), printed with ``_say`` and never as markup (FM-36).
     ASCII apart from ``µ`` and ``°``, which cp1252 has: a redirected doctor on
-    Windows prints them (FM-20).
+    Windows prints them (FM-20). ``mirrored`` is the stand's layout, which places
+    A1 when the table does not (m3 §35 D10).
     """
-    x_um, y_um = _a1_of(section)
+    x_um, y_um = _a1_of(section, mirrored)
     # m1 §9's one flat plane holds for a profile that names no well's plane (m5 §30.13 D66).
     planes = (
         "one flat plane at z = 0"
@@ -690,7 +704,8 @@ def install_sample(microscope: Microscope, section: SampleSection) -> StandSampl
     require_demo_camera(microscope, "[sample]")
     camera = StandSampleCamera(
         microscope,
-        sample_of(section),
+        # The plate laid as the stand's [holder] says its rows run (m3 §35 D10).
+        sample_of(section, mirrored=microscope.profile.holder.stage_mirrored is True),
         microscope.require(Camera),
         camera_rotation_deg=section.camera_rotation_deg,
         mirrored=section.mirrored,

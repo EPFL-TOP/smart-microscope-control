@@ -26,7 +26,7 @@ from pymmcore_plus import CMMCorePlus
 
 from smc.hardware import Microscope
 from smc.hardware.capabilities import Camera, XYStage
-from smc.hardware.profile import Profile
+from smc.hardware.profile import HolderSection, Profile
 from smc.plugins.api import PluginParams, PluginResult, RunContext
 from smc.plugins.params import parse_params
 from smc.plugins.registry import GROUP
@@ -507,6 +507,47 @@ def test_the_plate_card_says_the_refs_are_the_samples(
     assert card.assumed[-1] == SAMPLE_REFS_LINE
     # The step said it before the click, with the same text.
     assert step.why[1] == SAMPLE_REFS_LINE
+
+
+def test_on_a_mirrored_stand_the_step_and_the_card_take_the_samples_refs_with_its_layout(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # m3 §35 D10: the sample is drawn with the stand's rows, so its references are too; the
+    # Zeiss's sides make A1, A12 and H1 those of a plate whose rows run toward +Y
+    # (adversarial review of #1037).
+    profile = _profile(sample={}).model_copy(
+        update={
+            "holder": HolderSection(
+                back="-Y", right="+X", directions_measured="a test: the Zeiss's"
+            )
+        }
+    )
+    assert profile.sample is not None
+    mirrored = sample_refs(profile.sample, mirrored=True)
+    assert mirrored != sample_refs(profile.sample)
+    step = make_page(profile).view().next_step
+    assert step is not None
+    assert parse_params(RegistrationParams, step.params).refs == mirrored
+    # The card names a registration made from them as the sample's.
+    result = PlateResult(
+        plate="96-well",
+        a1_center_xy_um=(mirrored[0].x_um, mirrored[0].y_um),
+        rotation_deg=0.0,
+        method="references",
+        residual_um=0.0,
+        scale_error=None,
+        n_refs=3,
+        mirrored=True,
+    ).model_dump(mode="json")
+    _seed(
+        run_doc,
+        "plate-registration",
+        "plate",
+        result=result,
+        params={"refs": [ref.model_dump(mode="json") for ref in mirrored]},
+    )
+    card = make_page(profile).view().cards["plate-registration"]
+    assert card.assumed[-1] == SAMPLE_REFS_LINE
 
 
 def test_the_plate_card_keeps_what_the_result_assumed_and_adds_the_source_last(

@@ -317,7 +317,7 @@ def test_the_estimated_map_and_the_drive_share_holder_estimate(
     holder_page.choose_orientation(orientation)
     view = holder_page.view()
     assert view.pose.kind == "estimated"
-    plan = holder_estimate("96-well", HOLDER_CENTRE, orientation)
+    plan = holder_estimate("96-well", HOLDER_CENTRE, orientation, mirrored=False)
     assert len(view.wells) == 96
     for well in view.wells:
         assert well.center_um == well_geometry(plan, well.well).center_um

@@ -52,9 +52,9 @@ DEMO_ZEISS_TOML = PROFILES / "demo-zeiss.toml"
 DEMO_ZEISS_CFG = PROFILES / "demo-zeiss.cfg"
 ZEISS_TOML = PROFILES / "zeiss-observer7.toml"
 ZEISS_CFG = PROFILES / "zeiss-observer7.cfg"
-#: B4 of the centred 24-well plate: A1 at (-47 500, 28 500) um, 19 mm pitch, three
-#: columns across and one row down.
-B4_UM = (9500.0, 9500.0)
+#: B4 of the centred 24-well plate: A1 at (-47 500, -28 500) um, as the Zeiss's rows run
+#: toward +Y (#1037), 19 mm pitch, three columns across and one row on.
+B4_UM = (9500.0, -9500.0)
 
 runner = CliRunner(env={"COLUMNS": "200", "SMC_PROFILE": None, "SMC_PROFILES": None})
 #: `smc.hardware.microscope` as a module: `smc.hardware` names a `microscope` of its own.
@@ -642,7 +642,10 @@ def test_the_suggested_coverage_lays_at_most_25_fields_in_a_well_at_the_forty(
     suggestion = profile.suggest["scan-plan"]
     run_doc = tmp_path / "run.json"
     registration = load("plate-registration")
-    refs = json.dumps([ref.model_dump() for ref in sample_refs(profile.sample)])
+    # The wells where the stand draws them: its rows run toward +Y (#1037).
+    refs = json.dumps(
+        [ref.model_dump() for ref in sample_refs(profile.sample, mirrored=True)]
+    )
     registered = run_plugin(
         registration.plugin,
         demo_zeiss_microscope,

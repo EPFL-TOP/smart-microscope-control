@@ -35,6 +35,8 @@ from smc.plugins.slots.base import SlotValue
 
 __all__ = [
     "IMAGE_SIDES",
+    "LAYOUT_ASSUMED_PREFIX",
+    "LAYOUT_CLAUSE",
     "ORIENTATION_DEG",
     "ImageSide",
     "LatticeFit",
@@ -49,20 +51,51 @@ __all__ = [
     "WellPassedOver",
     "WellRef",
     "holder_estimate",
+    "layout_assumed",
     "normalise_well",
+    "plate_definition",
     "refuse_image_side",
+    "reversed_row_well",
     "turned_well",
     "well_geometry",
 ]
 
 _WELL = re.compile(r"([A-Za-z]+)\s*([0-9]+)")
 
-#: Which way the plate lies in its holder, in the stage's terms (m3 §24 D1).
-#: ``not-turned`` is ``useq``'s layout on the stage: A1 at the -X +Y corner,
-#: columns towards +X, rows towards -Y. ``turned-180`` is that plate turned 180°:
-#: A1 at the +X -Y corner. Text, not ``0``/``180``: a number literal cannot be
-#: given on the command line (pydantic does not turn "180" into an int literal).
+#: Which way the plate lies in its holder, in the stage's terms (m3 §24 D1, §35 D4).
+#: ``not-turned`` is A1 at the stage's -X side with columns towards +X: ``useq``'s
+#: layout, A1 at the -X +Y corner and rows towards -Y, on a stand whose axes are not
+#: mirrored; A1 at the -X -Y corner and rows towards +Y on a mirrored one (the Zeiss,
+#: whose ``[holder] back`` and ``right`` say so). ``turned-180`` is that plate turned
+#: 180°. Text, not ``0``/``180``: a number literal cannot be given on the command
+#: line (pydantic does not turn "180" into an int literal).
 PlateOrientation = Literal["not-turned", "turned-180"]
+
+#: How a fit on a stand that does not say its layout begins its ``assumed`` line
+#: (m3 §35.4 text 6); ``plate-walls`` finds the line in its fit by it.
+LAYOUT_ASSUMED_PREFIX = "rows taken to run toward -Y from A1"
+
+#: The clause a refusal ends with on a stand that does not say its layout (m3 §35.4
+#: text 7), so that ``turned-180`` is never the only advice a mirrored plate gets.
+LAYOUT_CLAUSE = (
+    "; or this stand's rows run toward +Y, which its profile's [holder] back and "
+    "right would say"
+)
+
+
+def layout_assumed(why: str) -> str:
+    """The ``assumed`` line of a fit whose stand does not say its layout (m3 §35.4 text 6).
+
+    ``why`` is one of ``"one reference well"``, ``"the references lie on one line of
+    the plate"``, ``"the plate's survey"`` and ``"the holder's estimate"``: what could
+    not tell a mirrored plate from one that is not (FM-165, FM-217).
+    """
+    return (
+        f"{LAYOUT_ASSUMED_PREFIX} on a plate that is not turned ({why}): this "
+        "stand's profile sets no [holder] back and right, and a mirrored stand's "
+        "rows run toward +Y"
+    )
+
 
 #: The rotation each orientation stands for; a fit's tilt is measured from it.
 ORIENTATION_DEG: Mapping[str, float] = MappingProxyType(
@@ -89,21 +122,46 @@ def _turned(offset: tuple[float, float], rotation_deg: float) -> tuple[float, fl
     return (cos * x - sin * y, sin * x + cos * y)
 
 
-@functools.lru_cache(maxsize=8)
-def _grid_centre_offset(plate: str) -> tuple[float, float]:
+def plate_definition(plate: str, *, mirrored: bool) -> useq.WellPlate:
+    """``useq``'s plate, with its Y pitch negative when the layout is mirrored (m3 §35 D2).
+
+    ``useq`` lays rows toward -Y from A1. On a stand whose axes are mirrored seen
+    from above (the Zeiss, #1037) the rows run toward +Y, which no rotation gives;
+    a negative ``well_spacing`` on Y carries that through every plan built from
+    the plate, and ``well_geometry`` (``dy = -row * pitch_y``) follows it with no
+    branch of its own. Measured on useq-schema 0.9.0 and 0.9.2: the negative pitch
+    is accepted, keeps the plate's name, and round-trips through a plan's JSON.
+    The one place a mirrored plate is built, so no reader re-derives the sign.
+
+    Raises:
+        ValueError: ``useq`` does not know the plate.
+    """
+    definition = useq.WellPlate.from_str(plate)
+    if not mirrored:
+        return definition
+    pitch_x, pitch_y = definition.well_spacing
+    return useq.WellPlate.model_validate(
+        {**definition.model_dump(), "well_spacing": (pitch_x, -pitch_y)}
+    )
+
+
+@functools.lru_cache(maxsize=16)
+def _grid_centre_offset(plate: str, mirrored: bool) -> tuple[float, float]:
     """The centre of ``plate``'s grid of wells, as an offset from A1 (the mean of the wells' positions).
 
     A holder's point is the centre of the grid and a plan is placed by A1, so the
     estimate needs this offset: ``(49 500, -31 500)`` µm for 96 wells, whose 12 by 8
-    grid is not square, so a swapped axis or a sign shows (FM-73). Kept per plate:
-    the positions of 1536 wells cost 5 ms, small but paid by every refresh.
+    grid is not square, so a swapped axis or a sign shows (FM-73); ``(49 500,
+    +31 500)`` on a mirrored layout, whose rows run toward +Y (m3 §35 D8). Kept per
+    plate and layout: the positions of 1536 wells cost 5 ms, small but paid by every
+    refresh.
 
     Raises:
         ValueError: ``useq`` does not know the plate, or one of its wells has no
             position.
     """
     plan = useq.WellPlatePlan(
-        plate=useq.WellPlate.from_str(plate), a1_center_xy=(0.0, 0.0)
+        plate=plate_definition(plate, mirrored=mirrored), a1_center_xy=(0.0, 0.0)
     )
     xs: list[float] = []
     ys: list[float] = []
@@ -121,6 +179,8 @@ def holder_estimate(
     plate: str,
     centre_xy_um: tuple[float, float],
     orientation: PlateOrientation,
+    *,
+    mirrored: bool,
 ) -> useq.WellPlatePlan:
     """The plate as the stand's holder puts it: the grid's centre on ``centre_xy_um`` (m3 §5.5 D2).
 
@@ -131,14 +191,18 @@ def holder_estimate(
     grid's centre stays on the holder, and a turn renames the wells in place. It is
     a place to draw and to drive to by eye, never a registration: it fills no slot.
 
+    ``mirrored`` is the stand's layout (``HolderSection.stage_mirrored is True``),
+    required so that a caller that forgets it fails ``mypy`` rather than put every
+    row but the middle on the wrong side of the holder (m3 §35 D8).
+
     Raises:
         ValueError: ``useq`` does not know the plate (its own text passes), or a
             well of it has no position.
     """
     rotation = ORIENTATION_DEG[orientation]
-    turned_x, turned_y = _turned(_grid_centre_offset(plate), rotation)
+    turned_x, turned_y = _turned(_grid_centre_offset(plate, mirrored), rotation)
     return useq.WellPlatePlan(
-        plate=useq.WellPlate.from_str(plate),
+        plate=plate_definition(plate, mirrored=mirrored),
         a1_center_xy=(centre_xy_um[0] - turned_x, centre_xy_um[1] - turned_y),
         rotation=rotation,
     )
@@ -162,6 +226,26 @@ def turned_well(plate: str, well: str) -> str:
     rows, cols = names.shape
     row, col = int(found[0][0]), int(found[0][1])
     return str(names[rows - 1 - row, cols - 1 - col])
+
+
+def reversed_row_well(plate: str, well: str) -> str:
+    """The name of the well at ``well``'s place once the rows run the other way.
+
+    Row ``r`` becomes ``R-1-r`` and the column is kept (B3 is C3 on a 24-well): a
+    uniform grid lands on itself under the mirror as under a turn, so a survey that
+    fitted the lattice under one layout only renames its wells under the other
+    (m3 §35 D6). Names from ``useq``, as ``turned_well``.
+
+    Raises:
+        ValueError: The plate is unknown to ``useq`` or the well is not on it.
+    """
+    names = np.asarray(useq.WellPlate.from_str(plate).all_well_names)
+    found = np.argwhere(names == normalise_well(well))
+    if len(found) == 0:
+        raise ValueError(f"well {well!r} is not on the {plate} plate")
+    rows = names.shape[0]
+    row, col = int(found[0][0]), int(found[0][1])
+    return str(names[rows - 1 - row, col])
 
 
 #: A wall of a well by the stage direction that reaches it from the well's centre.
@@ -397,6 +481,14 @@ class PlateResult(PluginResult):
     (about 180° on a turned plate); the validator refuses one more than 90° from
     the orientation's, so the two fields never contradict each other.
 
+    ``mirrored`` is the layout the plate was fitted with (m3 §35 D3): ``True`` when
+    its rows run toward +Y from A1 on a plate that is not turned, as on a stand whose
+    ``[holder] back`` and ``right`` say its axes are mirrored (the Zeiss). A consumer
+    reads it here, never from the profile, so a saved plate keeps its layout whatever
+    the profile says later. It is left out of the written result when ``False``, so an
+    older smc still reads every plate that is not mirrored (FM-107), and a result
+    written before it existed reads ``False``, which every earlier fit assumed.
+
     ``focus_z_um`` is the Z ``plate-walls`` ran at, under ``objective``: the
     operator's focus at the registration (m3 §29). ``None`` is *not recorded*:
     every other method, a registration that switched an autofocus off (Z was then
@@ -417,20 +509,27 @@ class PlateResult(PluginResult):
     walls: WallImages | None = None
     objective: str | None = None
     orientation: PlateOrientation = "not-turned"
+    #: The layout the plate was fitted with: True when its rows run toward +Y
+    #: (m3 §35 D3). Left out of the written result when False (FM-107).
+    mirrored: bool = False
     #: The Z plate-walls ran at, under `objective`: the operator's focus at the
     #: registration (m3 §29). None: not recorded.
     focus_z_um: float | None = None
 
     @model_serializer(mode="wrap")
-    def _leave_out_a_z_not_recorded(
+    def _leave_out_what_older_smc_lacks(
         self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
     ) -> dict[str, Any]:
-        # A plate without a Z is written exactly as before the field existed, so
-        # an older smc still reads it: its model refuses a key it does not know
-        # (FM-107), as ``ScanResult`` leaves out a check it did not make.
+        # A plate without a Z, or not mirrored, is written exactly as before the
+        # field existed, so an older smc still reads it: its model refuses a key it
+        # does not know (FM-107), as ``ScanResult`` leaves out a check it did not
+        # make. A mirrored plate is refused by an older smc, as intended: it would
+        # put every row but one on the wrong side.
         data: dict[str, Any] = handler(self)
         if self.focus_z_um is None:
             data.pop("focus_z_um", None)
+        if not self.mirrored:
+            data.pop("mirrored", None)
         return data
 
     @model_validator(mode="after")
@@ -454,9 +553,10 @@ class PlateResult(PluginResult):
         so each well position stays and only its name changes (m3 §24 D6). Every
         well name the result holds is renamed (``refs``, ``walls.wells``,
         ``walls.passed_over``);
-        ``residual_um``, ``scale_error``, ``fit``, ``objective``, ``focus_z_um`` and
-        ``method`` are kept, because nothing is measured again and nothing moved. ``assumed`` keeps its lines and
-        says that their well names are the fit's.
+        ``residual_um``, ``scale_error``, ``fit``, ``objective``, ``focus_z_um``,
+        ``mirrored`` and ``method`` are kept, because nothing is measured again and
+        nothing moved (a turn is a rotation on either layout, m3 §35 D3).
+        ``assumed`` keeps its lines and says that their well names are the fit's.
         """
         names = useq.WellPlate.from_str(self.plate).all_well_names
         last = str(names[-1][-1])
@@ -514,6 +614,59 @@ class PlateResult(PluginResult):
         """
         return self if orientation == self.orientation else self.turned()
 
+    def rows_reversed(self) -> PlateResult:
+        """The same lattice under the other layout: every row renamed, nothing moved (m3 §35 D6).
+
+        A1 moves to the old centre of well (R-1, 0) and the rotation is kept, so each
+        well position stays and row ``r`` is named ``R-1-r``; ``mirrored`` flips.
+        Every well name the result holds is renamed (``refs``, ``walls.wells``,
+        ``walls.passed_over``), as ``turned()`` renames them, and ``assumed`` gains
+        the line that says so. Calling it twice gives the result back, the line
+        aside. ``plate-finding`` calls it when its stand says its rows run toward
+        +Y: a uniform grid fits the same under either layout, so only the stand
+        tells which names are right.
+        """
+        names = useq.WellPlate.from_str(self.plate).all_well_names
+        new_a1 = self.well_center_um(str(names[-1][0]))
+        refs = tuple(
+            ref.model_copy(update={"well": reversed_row_well(self.plate, ref.well)})
+            for ref in self.refs
+        )
+        walls = self.walls
+        if walls is not None:
+            walls = walls.model_copy(
+                update={
+                    "wells": tuple(
+                        fit.model_copy(
+                            update={"well": reversed_row_well(self.plate, fit.well)}
+                        )
+                        for fit in walls.wells
+                    ),
+                    "passed_over": tuple(
+                        passed.model_copy(
+                            update={"well": reversed_row_well(self.plate, passed.well)}
+                        )
+                        for passed in walls.passed_over
+                    ),
+                }
+            )
+        line = (
+            "rows renamed after the survey (row r to R-1-r), as this stand's "
+            "[holder] back and right say its rows run toward +Y; nothing measured "
+            "again"
+        )
+        # Validated again, not `model_copy`, as `turned()`.
+        return type(self).model_validate(
+            {
+                **{name: getattr(self, name) for name in type(self).model_fields},
+                "a1_center_xy_um": new_a1,
+                "mirrored": not self.mirrored,
+                "refs": refs,
+                "walls": walls,
+                "assumed": (*self.assumed, line),
+            }
+        )
+
     @field_validator("plate")
     @classmethod
     def _plate_is_one_useq_knows(cls, value: str) -> str:
@@ -529,10 +682,12 @@ class PlateResult(PluginResult):
         """The registration as a ``useq`` plan; ``kwargs`` add the wells and the grid.
 
         ``selected_wells`` and ``grid_plan`` are the scan plan's to give: the
-        plate result says where the plate is, not which wells to image.
+        plate result says where the plate is, not which wells to image. The plan's
+        plate carries the result's own layout (``plate_definition``), so every
+        consumer of the plan follows a mirrored plate with no branch of its own.
         """
         return useq.WellPlatePlan(
-            plate=useq.WellPlate.from_str(self.plate),
+            plate=plate_definition(self.plate, mirrored=self.mirrored),
             a1_center_xy=self.a1_center_xy_um,
             rotation=self.rotation_deg,
             **kwargs,

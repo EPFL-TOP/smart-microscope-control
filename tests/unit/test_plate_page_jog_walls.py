@@ -50,7 +50,7 @@ SWITCHED = (
 
 
 def _geometries() -> tuple[WellGeometry, ...]:
-    plan = holder_estimate("96-well", (0.0, 0.0), "not-turned")
+    plan = holder_estimate("96-well", (0.0, 0.0), "not-turned", mirrored=False)
     return tuple(
         well_geometry(plan, str(name))
         for name in np.asarray(plan.all_well_names).ravel()

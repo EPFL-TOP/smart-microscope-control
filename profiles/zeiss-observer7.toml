@@ -77,9 +77,18 @@ z_away_from_sample = "decreasing"
 "Fluar 5x/0.25 M27" = 2.127
 "Fluar 10x/0.50 M27" = 1.073
 
-# [holder], [condenser], [focus_plane] and [kept] are UNSET. [holder]: XY restarts at each
-# power-on from where the stage stands (#1038), so no fixed position of the plate can be
-# written. No condenser or focus-plane position was measured.
+[holder]
+# The sides of the stand (m5 section 16 D1), MEASURED. With A1 at the back left the plate's
+# columns run toward +X and its rows toward +Y: the stage's axes are mirrored against useq's
+# layout, and every plate tool takes that from these two keys (m3 section 35, #1037).
+# plate_centre_xy_um: UNSET. XY restarts at each power-on from where the stage stands
+#   (#1038), so no fixed position of the plate can be written.
+back = "-Y"
+right = "+X"
+directions_measured = "2026-12-15, Zeiss session 3 (#1036): C4's back wall, on row B's side, read the lower Y (10999.99 against 25926.71 um), so the back is -Y; 2026-12-16 (#1037): the owner confirmed column 6 at the operator's right with row A at the back, so the right is +X"
+
+# [condenser], [focus_plane] and [kept] are UNSET: no condenser or focus-plane position was
+# measured.
 
 [recipe]
 # The objectives the recipe from the plate to the NIS list turns to (m5 section 28), by the

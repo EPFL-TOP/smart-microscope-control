@@ -1683,7 +1683,7 @@ def test_holder_estimate_puts_the_grids_centre_on_the_holder(
     a1: tuple[float, float],
     h12: tuple[float, float],
 ) -> None:
-    plan = holder_estimate("96-well", _HOLDER_XY_UM, orientation)
+    plan = holder_estimate("96-well", _HOLDER_XY_UM, orientation, mirrored=False)
     assert plan.rotation == ORIENTATION_DEG[orientation]
     assert well_geometry(plan, "A1").center_um == pytest.approx(a1, abs=0.01)
     assert well_geometry(plan, "H12").center_um == pytest.approx(h12, abs=0.01)
@@ -1701,10 +1701,10 @@ def test_holder_estimate_puts_the_grids_centre_on_the_holder(
 
 def test_holder_estimate_refuses_an_unknown_plate() -> None:
     with pytest.raises(ValueError, match=r"\AUnknown plate name 'bogus'"):
-        holder_estimate("bogus", _HOLDER_XY_UM, "not-turned")
+        holder_estimate("bogus", _HOLDER_XY_UM, "not-turned", mirrored=False)
     # Names are exact, as useq's.
     with pytest.raises(ValueError, match=r"\AUnknown plate name '96-WELL'"):
-        holder_estimate("96-WELL", _HOLDER_XY_UM, "not-turned")
+        holder_estimate("96-WELL", _HOLDER_XY_UM, "not-turned", mirrored=False)
 
 
 # --- the scan ------------------------------------------------------------------

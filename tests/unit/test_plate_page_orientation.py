@@ -792,9 +792,11 @@ def stand_on(fake_core: FakeCore) -> Iterator[Any]:
         (("-Y", "-X"), "turned-180"),
         # The demo's: useq's layout already has A1 at the back left.
         (("+Y", "+X"), "not-turned"),
-        # A mirrored stand has no turn that does it; no sides name no corner.
-        (("+Y", "-X"), "not-turned"),
+        # A mirrored stand lays its rows toward +Y (m3 §35 D9): on the Zeiss's sides A1 at
+        # the back left is not turned, on the other mirrored pair turned 180°.
+        (("+Y", "-X"), "turned-180"),
         (("-Y", "+X"), "not-turned"),
+        # No sides name no corner.
         (None, "not-turned"),
     ],
 )
@@ -1024,3 +1026,71 @@ def test_every_pose_says_whether_the_map_faces_the_operator(
         "estimated": facing,
         "unplaced": facing,
     }
+
+
+# --- a stand whose rows run toward +Y (m3 §35 D9) ----------------------------------------
+
+
+def test_the_estimate_on_a_mirrored_stand_lays_row_b_toward_plus_y(
+    stand_on: Any, run_doc: Path
+) -> None:
+    # The Zeiss's sides: back -Y, right +X. A1 at the back left is not turned, at the
+    # stage's -X -Y corner of the grid, and the grid's centre stays on the holder.
+    page = _page(stand_on(back="-Y", right="+X"), run_doc)
+    try:
+        page.choose_plate("96-well")
+        assert page.orientation == "not-turned"
+        view = page.view()
+        cx, cy = HOLDER_CENTRE
+        centres = _centres(view)
+        assert view.pose.kind == "estimated"
+        assert view.pose.mirrored is True
+        assert view.pose.a1_corner == "the back left"
+        assert _close(centres["A1"], (cx - 5.5 * 9000.0, cy - 3.5 * 9000.0))
+        assert _close(centres["B1"], (centres["A1"][0], centres["A1"][1] + 9000.0))
+        assert _close(centres["A2"], (centres["A1"][0] + 9000.0, centres["A1"][1]))
+    finally:
+        page.close()
+
+
+def test_a_registered_mirrored_plate_names_its_corner_from_its_own_layout(
+    stand_on: Any, run_doc: Path
+) -> None:
+    # The demo sample's sides (not mirrored), and a saved plate that was fitted mirrored:
+    # the plate keeps its layout (m3 §35 D3), and its corner is its own, not the stand's.
+    _registered(run_doc, _fit(rotation_deg=0.0).model_copy(update={"mirrored": True}))
+    page = _page(stand_on(back="+Y", right="+X"), run_doc)
+    try:
+        view = page.view()
+        assert view.pose.kind == "registered"
+        assert view.pose.mirrored is True
+        # A1 at the stage's -X -Y: the front left of this stand, not its back left.
+        assert view.pose.a1_corner == "the front left"
+        centres = _centres(view)
+        assert centres["B1"][1] > centres["A1"][1]
+    finally:
+        page.close()
+
+
+def test_a_registered_mirrored_plate_on_an_estimates_a1_is_not_drawn_from_the_cache(
+    stand_on: Any, run_doc: Path
+) -> None:
+    # The geometry cache is keyed by the layout too: a mirrored plate whose A1 and
+    # rotation are the estimate's lays its rows the other way.
+    page = _page(stand_on(back="+Y", right="+X"), run_doc)
+    try:
+        page.choose_plate("96-well")
+        estimate = page.view()
+        a1 = _centres(estimate)["A1"]
+        b1_estimated = _centres(estimate)["B1"]
+        assert b1_estimated[1] < a1[1]
+        _registered(
+            run_doc,
+            _fit(a1=a1, rotation_deg=0.0).model_copy(update={"mirrored": True}),
+        )
+        registered = page.view()
+        assert registered.pose.kind == "registered"
+        assert _close(_centres(registered)["A1"], a1)
+        assert _close(_centres(registered)["B1"], (a1[0], a1[1] + 9000.0))
+    finally:
+        page.close()

@@ -21,11 +21,12 @@ from dataclasses import dataclass
 from datetime import timezone
 from pathlib import Path, PurePath
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 from urllib.parse import quote
 
 import numpy.typing as npt
 
+from smc.hardware.profile import axes_mirrored
 from smc.plugins.frame_signal import carries_signal, saturated
 from smc.plugins.frames import image_direction_of_stage_step, stage_side_of_image_side
 from smc.plugins.objective_offsets.algorithm import MAX_TARGETS
@@ -42,6 +43,7 @@ from smc.ui.plate_drawing import MAP_CELLS_UP_TO, map_frame, operator_flips
 if TYPE_CHECKING:
     from datetime import datetime
 
+    from smc.hardware.profile import StageDirection
     from smc.plugins.api import Progress
     from smc.plugins.cells.live import LiveSnapshot
     from smc.plugins.geometry import Matrix2
@@ -1121,6 +1123,7 @@ def _reachable_centres(
     holder_centre_um: tuple[float, float] | None,
     orientation: PlateOrientation,
     xy_limits_um: tuple[tuple[float, float], tuple[float, float]] | None,
+    mirrored: bool,
 ) -> tuple[str, ...] | None:
     """The reachable far corners the rows would be, ``()`` when no well is inside, ``None`` when nothing is cut.
 
@@ -1128,13 +1131,15 @@ def _reachable_centres(
     cut* (no soft limits) or *the corners are all inside* (the reachable ones are the
     corners): the two public functions then fall back to ``suggested_refs``, and the
     note is empty (m5 §19.2 D2, D5). The plate is checked first so that every path
-    raises ``useq``'s own error for a plate it does not know.
+    raises ``useq``'s own error for a plate it does not know. ``mirrored`` is the
+    stand's layout, which places the holder's estimate (m3 §35 D8).
     """
     corners = suggested_refs(plate)
     if holder_centre_um is None or xy_limits_um is None:
         return None
     reachable = reachable_refs(
-        holder_estimate(plate, holder_centre_um, orientation), xy_limits_um
+        holder_estimate(plate, holder_centre_um, orientation, mirrored=mirrored),
+        xy_limits_um,
     )
     return None if reachable == corners else reachable
 
@@ -1152,6 +1157,7 @@ def suggested_centres(
     holder_centre_um: tuple[float, float] | None = None,
     orientation: PlateOrientation = "not-turned",
     xy_limits_um: tuple[tuple[float, float], tuple[float, float]] | None = None,
+    mirrored: bool = False,
 ) -> tuple[str, ...]:
     """The wells the Plate screen suggests centring: the plate's far corners, or the far corners of what the stage reaches (m5 §17.4.2, §19).
 
@@ -1169,12 +1175,15 @@ def suggested_centres(
     estimate: the far corners of the wells inside the travel, with a margin. Without
     either, or when no well is inside, it is the corners (D2, D4): the layer's refusal
     stays the guard and this list is a courtesy (FM-169), built from the profile and
-    never from the connected stand.
+    never from the connected stand. ``mirrored`` is the stand's layout (its
+    ``[holder]``'s ``stage_mirrored is True``), which places the estimate (m3 §35 D8).
 
     Raises:
         ValueError: ``plate`` is not a plate of ``useq``'s registry.
     """
-    reachable = _reachable_centres(plate, holder_centre_um, orientation, xy_limits_um)
+    reachable = _reachable_centres(
+        plate, holder_centre_um, orientation, xy_limits_um, mirrored
+    )
     return reachable if reachable else suggested_refs(plate)
 
 
@@ -1184,6 +1193,7 @@ def centres_reach_note(
     holder_centre_um: tuple[float, float] | None = None,
     orientation: PlateOrientation = "not-turned",
     xy_limits_um: tuple[tuple[float, float], tuple[float, float]] | None = None,
+    mirrored: bool = False,
 ) -> str:
     """The line that says why the rows are not the plate's far corners, or ``""`` when they are (m5 §19.2 D5).
 
@@ -1196,7 +1206,9 @@ def centres_reach_note(
     Raises:
         ValueError: ``plate`` is not a plate of ``useq``'s registry.
     """
-    reachable = _reachable_centres(plate, holder_centre_um, orientation, xy_limits_um)
+    reachable = _reachable_centres(
+        plate, holder_centre_um, orientation, xy_limits_um, mirrored
+    )
     if reachable is None:
         return ""
     if not reachable:
@@ -1527,20 +1539,31 @@ def walls_card_lines(result: PlateResult) -> tuple[str, ...]:
     return tuple(lines)
 
 
-#: A1's corner in the stage's terms for each orientation (m3 §24 D1): ``useq``'s layout
-#: puts A1 at -X +Y, and a plate turned 180° has it at +X -Y.
-_A1_STAGE_CORNER: Mapping[PlateOrientation, tuple[str, str]] = {
-    "not-turned": ("-X", "+Y"),
-    "turned-180": ("+X", "-Y"),
+#: The four stage directions a ``[holder] back`` or ``right`` may be.
+_STAGE_DIRECTIONS: tuple[str, ...] = ("+X", "-X", "+Y", "-Y")
+
+#: The two orientations, in ``ORIENTATION_DEG``'s order: the order of *Plate lies*.
+_ORIENTATIONS: tuple[PlateOrientation, ...] = ("not-turned", "turned-180")
+
+#: A1's corner in the stage's terms for each orientation and layout (m3 §24 D1, §35 D9):
+#: ``useq``'s layout puts A1 at -X +Y, and a plate turned 180° has it at +X -Y; on a
+#: mirrored layout (rows toward +Y) A1 is at -X -Y, and turned 180° at +X +Y.
+_A1_STAGE_CORNER: Mapping[tuple[PlateOrientation, bool], tuple[str, str]] = {
+    ("not-turned", False): ("-X", "+Y"),
+    ("turned-180", False): ("+X", "-Y"),
+    ("not-turned", True): ("-X", "-Y"),
+    ("turned-180", True): ("+X", "+Y"),
 }
 
 #: Where A1 is on the map **in the stage's axes** (X right, Y up), which is how the map is
 #: drawn when the profile names no sides, or names them on the other axes (m5 §26 D2).
 #: With the sides on the usual axes the map faces the operator and A1's corner is the
 #: stand's words (``a1_corner``).
-_A1_MAP_CORNER: Mapping[str, str] = {
-    "not-turned": "top left",
-    "turned-180": "bottom right",
+_A1_MAP_CORNER: Mapping[tuple[PlateOrientation, bool], str] = {
+    ("not-turned", False): "top left",
+    ("turned-180", False): "bottom right",
+    ("not-turned", True): "bottom left",
+    ("turned-180", True): "top right",
 }
 
 #: What the note under *Plate lies* says while the profile names no side of the stand
@@ -1591,16 +1614,22 @@ def side_words(back: str | None, right: str | None) -> dict[str, str]:
 
 
 def a1_corner(
-    orientation: PlateOrientation, back: str | None, right: str | None
+    orientation: PlateOrientation,
+    back: str | None,
+    right: str | None,
+    *,
+    mirrored: bool,
 ) -> str:
     """The corner A1 is at, in the operator's words when the stand says its sides (m5 §16 D3).
 
     ``the back left``, back-or-front first, from the stage corner of the orientation
-    and the profile's directions; each word is found by the direction, never by its
-    axis, so a stand whose back is +X says it right (FM-73). Without the directions,
-    ``stage -X +Y``.
+    and the layout, and the profile's directions; each word is found by the direction,
+    never by its axis, so a stand whose back is +X says it right (FM-73). Without the
+    directions, ``stage -X +Y``. ``mirrored`` is the plate's own layout: a registered
+    plate's or a seed's ``PlateResult.mirrored``, the stand's for an estimate (m3 §35
+    D9), so that a saved plate names its corner as it was fitted.
     """
-    x, y = _A1_STAGE_CORNER[orientation]
+    x, y = _A1_STAGE_CORNER[(orientation, mirrored)]
     if back is None or right is None:
         return f"stage {x} {y}"
     # The corner's direction on the back's axis, and the one on the right's: the
@@ -1618,15 +1647,31 @@ def usual_orientation(back: str | None, right: str | None) -> PlateOrientation:
     On the Ti2-E (``back = "-Y"``, ``right = "-X"``) that is ``turned-180``, which is why the
     page opened on the other choice in every session until #613: the stage's default is not
     the operator's upright. The first of the orientations (in ``ORIENTATION_DEG``'s order)
-    whose corner is ``the back left``; ``not-turned``, the stage's default, when the stand
-    names no side or when neither turn does it (a mirrored stand: m3 §24).
+    whose corner is ``the back left`` on the stand's own layout (``axes_mirrored``: on the
+    Zeiss, ``not-turned``, m3 §35 D9); ``not-turned``, the stage's default, when the stand
+    names no side.
     """
     if back is None or right is None:
         return "not-turned"
-    for orientation in _A1_STAGE_CORNER:
-        if a1_corner(orientation, back, right) == "the back left":
+    mirrored = _stand_mirrored(back, right)
+    for orientation in _ORIENTATIONS:
+        if a1_corner(orientation, back, right, mirrored=mirrored) == "the back left":
             return orientation
     return "not-turned"
+
+
+def _stand_mirrored(back: str | None, right: str | None) -> bool:
+    """Whether the stand whose sides these are lays its rows toward +Y (m3 §35 D1).
+
+    The page passes the profile's ``[holder]`` words as text; a word that is no stage
+    direction (the profile refuses one) is read as a stand that does not say.
+    """
+    if back not in _STAGE_DIRECTIONS or right not in _STAGE_DIRECTIONS:
+        return False
+    return (
+        axes_mirrored(cast("StageDirection", back), cast("StageDirection", right))
+        is True
+    )
 
 
 def orientation_order(
@@ -1634,7 +1679,7 @@ def orientation_order(
 ) -> tuple[PlateOrientation, ...]:
     """Both orientations, the usual one first: the order of *Plate lies*, whose first option is the page's start (m5 §26 D3, D4)."""
     usual = usual_orientation(back, right)
-    return (usual, *(o for o in _A1_STAGE_CORNER if o != usual))
+    return (usual, *(o for o in _ORIENTATIONS if o != usual))
 
 
 def orientation_note(back: str | None, right: str | None) -> str:
@@ -1662,7 +1707,10 @@ def orientation_label(
     sides the stage's terms are the only ones there are, both labelled, since "A1 at stage
     -X +Y" alone does not say it is the plate as ``useq`` lays it.
     """
-    corner = f"A1 at {a1_corner(orientation, back, right)}"
+    corner = (
+        f"A1 at "
+        f"{a1_corner(orientation, back, right, mirrored=_stand_mirrored(back, right))}"
+    )
     if back is not None and right is not None:
         return corner
     if orientation == "turned-180":
@@ -1722,7 +1770,7 @@ def map_title(plate: str, pose: MapPose) -> str:
         return (
             f"{plate}: estimated from the stand's holder, not registered: "
             f"{where}declared {turned}, A1 at the "
-            f"{_A1_MAP_CORNER[pose.orientation]} of this map"
+            f"{_A1_MAP_CORNER[(pose.orientation, pose.mirrored)]} of this map"
         )
     return (
         f"{plate}: not registered, and this stand does not say where its plate lies: "

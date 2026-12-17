@@ -74,6 +74,7 @@ __all__ = [
     "SuggestSection",
     "TurnZStep",
     "ZeissSection",
+    "axes_mirrored",
     "check_pairs",
     "list_profiles",
     "profile_text",
@@ -155,6 +156,34 @@ MAX_HOLDER_CENTRE_UM = 150_000.0
 #: A direction of the stage, as ``XYStage.position_um()`` counts it: the way the
 #: stage moves towards a side of the stand (m5 §16 D1).
 StageDirection = Literal["+X", "-X", "+Y", "-Y"]
+
+#: Each direction as a unit vector of the stage's own axes.
+_DIRECTION_VECTOR: dict[str, tuple[int, int]] = {
+    "+X": (1, 0),
+    "-X": (-1, 0),
+    "+Y": (0, 1),
+    "-Y": (0, -1),
+}
+
+
+def axes_mirrored(
+    back: StageDirection | None, right: StageDirection | None
+) -> bool | None:
+    """Whether the stage's axes are mirrored seen from above against useq's layout.
+
+    ``useq`` lays a plate with its columns toward +X and its rows toward -Y, a
+    right-handed frame seen from above. A stage whose ``right`` and ``back`` make a
+    left-handed pair (the Zeiss Observer 7: back -Y, right +X, #1037) cannot be turned
+    into it by any rotation, so its rows run toward +Y once A1 is at the back left.
+    The sign of the cross product ``right x back`` tells the two apart; ``None``
+    says that the stand does not say, which a fit must then label as assumed
+    (m3 §35 D1, D5).
+    """
+    if back is None or right is None:
+        return None
+    rx, ry = _DIRECTION_VECTOR[right]
+    bx, by = _DIRECTION_VECTOR[back]
+    return rx * by - ry * bx < 0
 
 
 def _no_boolean(name: str, value: Any) -> Any:
@@ -1313,14 +1342,26 @@ class HolderSection(_Section):
     #: When and in which session, as an objective's offset says it (m2 §13.3).
     measured: str = ""
     #: The stage direction towards the back of the stand, and towards the operator's
-    #: right, seen by the operator at the front (m5 §16 D1). Only the page's words
-    #: read them ("A1 at the back left"): a plate's orientation is in stage terms,
-    #: and the stage's axes may be mirrored seen from above, so neither is derived
-    #: from the other. Both or neither, on different axes.
+    #: right, seen by the operator at the front (m5 §16 D1). The page's words read
+    #: them ("A1 at the back left"), and the pair also places the wells (m3 §35): a
+    #: plate's orientation is in stage terms, and when the two make a left-handed
+    #: pair the stage's axes are mirrored seen from above, so the plate's rows run
+    #: toward +Y (``stage_mirrored``). Neither direction is derived from the other.
+    #: Both or neither, on different axes.
     back: StageDirection | None = None
     right: StageDirection | None = None
     #: Where ``back`` and ``right`` come from: a session, or an inference said as one.
     directions_measured: str = ""
+
+    @property
+    def stage_mirrored(self) -> bool | None:
+        """Whether this stand's plate rows run toward +Y; ``None`` when it does not say.
+
+        Derived from ``back`` and ``right`` (``axes_mirrored``), never written to a
+        profile: a key of its own could contradict the two directions it follows
+        from (m3 §35 D1).
+        """
+        return axes_mirrored(self.back, self.right)
 
     @field_validator("plate_centre_xy_um", mode="before")
     @classmethod

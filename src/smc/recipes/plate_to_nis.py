@@ -555,7 +555,12 @@ def registration_refs(facts: RecipeFacts) -> tuple[WellRef, ...] | str:
     if not facts.wells:
         return NO_WELLS
     try:
-        plan = holder_estimate(facts.plate, facts.holder_centre_um, facts.orientation)
+        plan = holder_estimate(
+            facts.plate,
+            facts.holder_centre_um,
+            facts.orientation,
+            mirrored=facts.mirrored,
+        )
         chosen = [well_geometry(plan, well) for well in facts.wells[:MAX_REFS]]
         if len(chosen) == 1:
             only = chosen[0]

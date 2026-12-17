@@ -111,6 +111,7 @@ from smc.plugins.slots import (
 from smc.plugins.slots.plate import (
     ORIENTATION_DEG,
     PlateOrientation,
+    plate_definition,
     turned_well,
 )
 from smc.recipes import (
@@ -640,7 +641,9 @@ class MapPose:
     ``guide.a1_corner`` (``""``: nothing to say, as on an *unplaced* map). ``facing`` is
     true when the map is drawn as the operator faces the plate (``operator_flips`` found
     flips, none included: the demo's), where the estimate's title says A1's corner in the
-    stand's words and not the map's own (m5 §26 D5).
+    stand's words and not the map's own (m5 §26 D5). ``mirrored`` is the plate's layout:
+    a registered plate's or a seed's own, the stand's for an estimate (m3 §35 D9), which
+    the title reads to name A1's corner of the map.
     """
 
     kind: PoseKind
@@ -649,6 +652,7 @@ class MapPose:
     orientation: PlateOrientation = "not-turned"
     a1_corner: str = ""
     facing: bool = False
+    mirrored: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1640,7 +1644,7 @@ class PlatePage:
         # ``_lock``, as the plate and the selection are (m5 §10.5).
         self._preset: LoadedPreset | None = None
         self._geometry: dict[
-            tuple[str, tuple[float, float], float], tuple[WellGeometry, ...]
+            tuple[str, tuple[float, float], float, bool], tuple[WellGeometry, ...]
         ] = {}
         self._names: dict[str, frozenset[str]] = {}
         # The page's choice of recipe (timelapse D34): the profile's ``[recipe] default``, else
@@ -2398,6 +2402,7 @@ class PlatePage:
             holder_centre_um=centre,
             orientation=self.orientation,
             xy_limits_um=limits,
+            mirrored=self.holder.stage_mirrored is True,
         )
 
     def centres_reach_note(self) -> str:
@@ -2408,6 +2413,7 @@ class PlatePage:
             holder_centre_um=centre,
             orientation=self.orientation,
             xy_limits_um=limits,
+            mirrored=self.holder.stage_mirrored is True,
         )
 
     @property
@@ -4715,7 +4721,8 @@ class PlatePage:
         # profile that names a sample (m5 §8.2).
         from smc.testing.sample_stand import sample_refs
 
-        refs = sample_refs(sample)
+        # The sample is drawn with the stand's layout (m3 §35 D10).
+        refs = sample_refs(sample, mirrored=self.holder.stage_mirrored is True)
         why.append(_sample_refs_text(refs))
         return self._registration_pairs(refs, ()), None
 
@@ -4743,7 +4750,7 @@ class PlatePage:
             return cards
         from smc.testing.sample_stand import sample_refs
 
-        refs = sample_refs(sample)
+        refs = sample_refs(sample, mirrored=self.holder.stage_mirrored is True)
         if not _are_the_refs(record.params.get("refs"), refs):
             return cards
         said = replace(card, assumed=(*card.assumed, _sample_refs_text(refs)))
@@ -4854,19 +4861,29 @@ class PlatePage:
         document is not read for it, it fills no slot, and only a deliberate drive
         (``goto``) acts on it.
 
-        Built once per ``(plate, a1_center_xy_um, rotation_deg)`` and kept: 1536
+        Built once per ``(plate, a1_center_xy_um, rotation_deg, mirrored)`` and kept: 1536
         wells cost 339 ms, which a click or a refresh must not pay again. The estimate's
         A1 is a pure function of the plate, the profile and the orientation, and a
-        turned estimate has another A1 and rotation: another key, never a stale one.
+        turned estimate has another A1 and rotation: another key, never a stale one. The
+        layout is in the key: a registered mirrored plate whose A1 and rotation equal an
+        estimate's lays its rows the other way (m3 §35 D9).
+
+        The layout is the registered plate's own (``PlateResult.mirrored``), never the
+        profile's, so a saved plate is drawn as it was fitted; an estimate and an
+        unplaced plate take the stand's.
         """
         holder = self._session.profile.holder
+        stand_mirrored = holder.stage_mirrored is True
         # Whether the map is drawn as the operator faces the plate (m5 §26 D5): each pose
         # says so, since the estimate's title words A1's corner by it.
         facing = operator_flips(holder.back, holder.right) is not None
         if registered is not None and registered.plate == self._plate:
             a1, rotation = registered.a1_center_xy_um, registered.rotation_deg
             orientation: PlateOrientation = registered.orientation
-            corner = a1_corner(orientation, holder.back, holder.right)
+            mirrored = registered.mirrored
+            corner = a1_corner(
+                orientation, holder.back, holder.right, mirrored=mirrored
+            )
             if registered.method == "seed":
                 pose = MapPose(
                     "seed",
@@ -4874,6 +4891,7 @@ class PlatePage:
                     orientation=orientation,
                     a1_corner=corner,
                     facing=facing,
+                    mirrored=mirrored,
                 )
             else:
                 pose = MapPose(
@@ -4881,33 +4899,45 @@ class PlatePage:
                     orientation=orientation,
                     a1_corner=corner,
                     facing=facing,
+                    mirrored=mirrored,
                 )
         else:
             orientation = self._orientation
+            mirrored = stand_mirrored
             centre = holder.plate_centre_xy_um
             if centre is None:
                 a1, rotation = (0.0, 0.0), 0.0
-                pose = MapPose("unplaced", orientation=orientation, facing=facing)
+                pose = MapPose(
+                    "unplaced",
+                    orientation=orientation,
+                    facing=facing,
+                    mirrored=mirrored,
+                )
             else:
                 # The one estimate the drive goes to as well (m3 §5.5 D2).
-                estimate = holder_estimate(self._plate, centre, orientation)
+                estimate = holder_estimate(
+                    self._plate, centre, orientation, mirrored=mirrored
+                )
                 a1 = estimate.a1_center_xy
                 rotation = ORIENTATION_DEG[orientation]
                 pose = MapPose(
                     "estimated",
                     holder_centre_um=centre,
                     orientation=orientation,
-                    a1_corner=a1_corner(orientation, holder.back, holder.right),
+                    a1_corner=a1_corner(
+                        orientation, holder.back, holder.right, mirrored=mirrored
+                    ),
                     facing=facing,
+                    mirrored=mirrored,
                 )
-        key = (self._plate, a1, rotation)
+        key = (self._plate, a1, rotation, mirrored)
         found = self._geometry.get(key)
         if found is None:
             plan = (
                 registered.to_plan()
                 if pose.kind in ("registered", "seed") and registered is not None
                 else useq.WellPlatePlan(
-                    plate=useq.WellPlate.from_str(self._plate),
+                    plate=plate_definition(self._plate, mirrored=mirrored),
                     a1_center_xy=a1,
                     rotation=rotation,
                 )
