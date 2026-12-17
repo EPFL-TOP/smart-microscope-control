@@ -329,7 +329,8 @@ def test_the_profile_keeps_the_unmeasured_safety_keys_unset() -> None:
     code = " ".join(_uncommented(TOML))
     comments = "\n".join(_comments(TOML))
     for unset, reason in (
-        ("z_soft_limits_um", "#968"),
+        # #968 is closed: the layer knows the frame (m4 §15); the clearance is the reason.
+        ("z_soft_limits_um", "clearance measured with a plate on"),
         ("xy_soft_limits_um", "not measured"),
         ("max_engage_excursion_um", "#970"),
         ("turret_turn_z_um", "clearance"),

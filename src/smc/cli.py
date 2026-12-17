@@ -55,7 +55,7 @@ from smc.drive import (
     set_objective,
     switch_light,
     xy_text,
-    z_text,
+    z_frame_text,
 )
 from smc.hardware import core as core_mod
 from smc.hardware.backends import nikon
@@ -1708,10 +1708,11 @@ def stage_jog(
 
 @z_app.command("get")
 def z_get(ctx: typer.Context, profile: ProfileOption = DEMO_NAME) -> None:
-    """Print where the focus drive reports it is, in µm."""
+    """Print where the focus drive reports it is, in µm, and the stand's own display."""
     with _Reported(ctx), Microscope.open(profile) as microscope:
         z_um = microscope.require(ZStage).position_um()
-    _say(z_text(z_um))
+        frame = microscope.z_frame()
+    _say(z_frame_text(z_um, frame))
 
 
 @z_app.command("move", context_settings=_NUMBERS)

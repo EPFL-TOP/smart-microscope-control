@@ -246,7 +246,12 @@ class ZStage(Protocol):
         ...
 
     def move_to_um(self, z_um: float, *, keep_autofocus: bool = True) -> float:
-        """Move to an absolute position; return the readback once it has arrived."""
+        """Move to an absolute position; return the readback once it has arrived.
+
+        Refused, never forceable, while the drive declares the frame of its Z
+        in doubt (the Zeiss before its first objective turn after a power-on,
+        m4 §15), whatever the caller computed the target from.
+        """
         ...
 
     def move_by_um(
@@ -257,6 +262,8 @@ class ZStage(Protocol):
         Refuses ``|dz_um| > max_z_jog_um`` with ``SafetyRefusedError`` unless
         ``force``. ``force`` passes the jog guard only: the soft limits still
         apply to the target, and a non-finite distance is never forceable.
+        While the drive's frame is in doubt ``force`` is refused too, since no
+        soft limit is in force then (m4 §15).
         """
         ...
 
@@ -273,7 +280,11 @@ class ZStage(Protocol):
         ...
 
     def limits_um(self) -> Limits | None:
-        """The soft limits; ``None`` means unknown, not unlimited."""
+        """The soft limits; ``None`` means unknown, not unlimited.
+
+        ``None`` also while the drive's frame is in doubt: the limits are
+        written in a frame its Z is not read in then (m4 §15).
+        """
         ...
 
 

@@ -38,6 +38,12 @@ gave: ``UNREACHABLE_TEXT``), and ``logout_hangs`` (``logout`` blocks until
 that sets ``logout_hangs`` sets ``logout_released`` in a ``finally``, so that
 no thread outlives it.
 
+The frame of the focus's Z (#968, m4 §15): an axis's ``origin_um`` is what its
+``measurement_origin_um`` reads (``origin_fails`` makes it raise), and
+``FakeMTB(focus_origin_um=0.0, first_turn_origin_um=...)`` with
+``next_process()`` reproduces the stand's first objective turn after a
+power-on, which only the next process sees.
+
 A profile with a ``[fake_mtb]`` table (``profiles/demo-zeiss.toml``, m1 §8) is
 the stand of these devices over the demo camera: ``Microscope.open`` enters
 ``fake_mtb_session`` for it and ``smc doctor`` prints ``fake_mtb_lines``.
@@ -48,7 +54,7 @@ from __future__ import annotations
 import math
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -131,6 +137,10 @@ class FakeAxis:
         self.false_next = False
         self.fail_next = False
         self.deviation_um = 0.0
+        #: What ``measurement_origin_um`` returns: MTB's ``GetMeasurementOrigin``.
+        self.origin_um = 0.0
+        #: While set, ``measurement_origin_um`` raises an ``MTBError``.
+        self.origin_fails = False
 
     @property
     def moves(self) -> list[float]:
@@ -202,6 +212,12 @@ class FakeAxis:
         self.glide(target_um + self.deviation_um, self.move_s)
         return answer
 
+    def measurement_origin_um(self) -> float:
+        self._calls.add(self.mtb_id, "measurement_origin_um")
+        if self.origin_fails:
+            raise MTBError(f"{self.mtb_id}: GetMeasurementOrigin raised (fake)")
+        return self.origin_um
+
 
 class FakeChanger:
     """One MTB changer: 1-based positions, a synchronous move, the failure knobs."""
@@ -224,6 +240,8 @@ class FakeChanger:
         self.fail_next = False
         #: Where a move lands instead of its target, for the readback check.
         self.lands_at: int | None = None
+        #: Called with the position before and after each move that landed.
+        self.on_moved: Callable[[int, int], None] | None = None
 
     def elements(self) -> tuple[ChangerElement, ...]:
         self._calls.add(self.mtb_id, "elements")
@@ -249,7 +267,10 @@ class FakeChanger:
             raise MTBError(f"{self.mtb_id}: no position {position} (fake)")
         if self.move_s > 0:
             time.sleep(self.move_s)
+        before = self._position
         self._position = self.lands_at if self.lands_at is not None else position
+        if self.on_moved is not None:
+            self.on_moved(before, self._position)
         return True
 
 
@@ -446,12 +467,28 @@ class FakeMTB:
     ``[fake_mtb]`` table of a demo profile puts it on its sample's plane (m4
     §9.3).
 
+    ``focus_origin_um`` is what the focus axis's ``measurement_origin_um``
+    reads: by default 6251.949, the value read at the stand once its frame
+    was absolute (#1036), so that every fake flow keeps an absolute frame
+    and keeps moving; 0.0 is the stand after a power-on, before its first
+    objective turn (m4 §15.1). ``first_turn_origin_um``, when given, is the
+    origin that ``next_process`` finds after an objective turn made while
+    the origin read 0.0.
+
     Raises:
         ValueError: ``focus_um`` is not a finite number within the focus
-            axis's travel.
+            axis's travel, ``focus_origin_um`` or ``first_turn_origin_um`` is
+            not finite, or ``first_turn_origin_um`` is 0.0.
     """
 
-    def __init__(self, *, move_s: float = 0.0, focus_um: float = 1000.0) -> None:
+    def __init__(
+        self,
+        *,
+        move_s: float = 0.0,
+        focus_um: float = 1000.0,
+        focus_origin_um: float = 6251.949,
+        first_turn_origin_um: float | None = None,
+    ) -> None:
         focus_range = AxisInfo(-14_000.0, 14_000.0, 0.01, 0.02, 0.1)
         if not (
             math.isfinite(focus_um)
@@ -462,6 +499,22 @@ class FakeMTB:
                 f"travel [{focus_range.min_um:g}, {focus_range.max_um:g}], got "
                 f"{focus_um}"
             )
+        if not math.isfinite(focus_origin_um):
+            raise ValueError(
+                f"focus_origin_um must be a finite number of µm, got {focus_origin_um}"
+            )
+        if first_turn_origin_um is not None and not (
+            math.isfinite(first_turn_origin_um) and first_turn_origin_um != 0.0
+        ):
+            raise ValueError(
+                "first_turn_origin_um must be a finite number of µm other than 0.0 "
+                f"(0.0 is the frame in doubt), got {first_turn_origin_um}"
+            )
+        self._move_s = move_s
+        self._first_turn_origin_um = first_turn_origin_um
+        #: Whether the objective changer moved to another position while the
+        #: focus origin read 0.0: the stand's first turn after its power-on.
+        self._turned_in_doubt = False
         self._calls = _Calls()
         self.logins = 0
         self.logouts = 0
@@ -533,6 +586,42 @@ class FakeMTB:
         self.stabilizer = FakeFocusStabilizer(
             self.axes["MTBFocus"], self._calls, move_s=move_s
         )
+        self.axes["MTBFocus"].origin_um = focus_origin_um
+        self.changers["MTBObjectiveChanger"].on_moved = self._objective_moved
+
+    def _objective_moved(self, before: int, after: int) -> None:
+        """Note the first turn: the stand changes its frame then, read by the next process only."""
+        if after != before and self.axes["MTBFocus"].origin_um == 0.0:
+            self._turned_in_doubt = True
+
+    def next_process(self) -> FakeMTB:
+        """The stand as the next process finds it (m4 §15.2 D8).
+
+        A new fake with the same ``move_s``, focus position, focus origin,
+        objective position and ``first_turn_origin_um``; nothing else is
+        carried. After a first turn made in doubt with ``first_turn_origin_um``
+        set, the new fake reads the absolute frame: its origin is
+        ``first_turn_origin_um`` and its focus position the old one plus that
+        origin, since the stand's display reads ``Z - origin`` in both
+        processes (m4 §15.1 fact 1). A second turn changes nothing: the origin
+        no longer reads 0.0.
+        """
+        focus = self.axes["MTBFocus"]
+        position_um = focus.position_um()
+        origin_um = focus.origin_um
+        if self._turned_in_doubt and self._first_turn_origin_um is not None:
+            origin_um = self._first_turn_origin_um
+            position_um += self._first_turn_origin_um
+        nxt = FakeMTB(
+            move_s=self._move_s,
+            focus_um=position_um,
+            focus_origin_um=origin_um,
+            first_turn_origin_um=self._first_turn_origin_um,
+        )
+        nxt.changers["MTBObjectiveChanger"].set_position(
+            self.changers["MTBObjectiveChanger"].position()
+        )
+        return nxt
 
     @property
     def calls(self) -> list[tuple[object, ...]]:

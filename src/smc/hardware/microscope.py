@@ -39,6 +39,7 @@ Hardware behaviour encoded here:
 
 from __future__ import annotations
 
+import functools
 import logging
 import sys
 import threading
@@ -52,6 +53,7 @@ from types import TracebackType
 from typing import TYPE_CHECKING, TypeVar, cast
 
 from smc.hardware.backends.mm import (
+    Z_FRAME_PROPERTY,
     MMAutofocus,
     MMCamera,
     MMChannels,
@@ -65,6 +67,7 @@ from smc.hardware.backends.mm import (
     ZInterlock,
     as_hardware_errors,
     autofocus_offset_motion,
+    read_z_frame,
 )
 from smc.hardware.backends.mm_stabilizer import MMFocusStabilizer
 from smc.hardware.capabilities import (
@@ -114,6 +117,7 @@ from smc.hardware.safety import (
     Executor,
     SafeCall,
     Safety,
+    ZFrame,
     _named,
 )
 
@@ -528,6 +532,28 @@ class Microscope:
                 profile.microscope.name,
                 DEFAULT_MAX_Z_JOG_UM,
             )
+        # The focus drive's frame is read by property name at each check
+        # (m4 §15.2 D3, D4); offline or without a focus there is none to read.
+        # A loaded device's properties do not change, so a focus that declares
+        # no frame is known here, once: a later fault of its drive is then a
+        # fault of the move, never a "frame in doubt" (adversarial review of
+        # #968). A focus that cannot say whether it declares one is read at
+        # each check, and reads in doubt (FM-19).
+        focus_label = self.roles.get(Role.focus)
+        z_frame: Callable[[], ZFrame | None] | None = None
+        if core is not None and focus_label is not None:
+            try:
+                declares = bool(core.hasProperty(focus_label, Z_FRAME_PROPERTY))
+            except Exception as exc:
+                log.warning(
+                    "focus %r: whether it declares the frame of its Z could not be "
+                    "read (%s); absolute Z moves are refused while it cannot",
+                    focus_label,
+                    exc,
+                )
+                declares = True
+            if declares:
+                z_frame = functools.partial(read_z_frame, core, focus_label)
         self._safety = Safety(
             max_jog_um=safety.max_jog_um,
             max_z_jog_um=safety.max_z_jog_um,
@@ -543,6 +569,7 @@ class Microscope:
             max_segment_um=safety.max_segment_um,
             max_z_segment_um=safety.max_z_segment_um,
             z_landing_wait_s=safety.z_landing_wait_s,
+            z_frame=z_frame,
         )
         self._lock = threading.RLock()
         # FM-15: waiting for the lock is bounded like a device call.
@@ -789,6 +816,15 @@ class Microscope:
         """Whether mutations are logged and skipped; fixed when the facade is built."""
         return self._executor.dry_run
 
+    def z_frame(self) -> ZFrame | None:
+        """The frame the focus drive declares for its Z, read live (m4 §15.2 D7).
+
+        ``None`` on every stand whose focus declares none (its Z is taken as
+        absolute), offline, or without a focus. Never raises: a read that
+        fails is a frame in doubt naming the failure.
+        """
+        return self._safety.read_z_frame()
+
     # --- capabilities ------------------------------------------------------
 
     def has(self, capability: type[T]) -> bool:
@@ -994,6 +1030,10 @@ class Microscope:
                 turn_z_for=self.profile.safety.turn_z_for,
                 # The same for the stand's steps per pair of objectives (m2 §16 D7).
                 turn_z_step=self.profile.safety.turn_z_step,
+                # The frame of Z, read live (m4 §15.2 D5): the turn's height is
+                # written in the absolute frame. Safety holds the core, never this
+                # facade (FM-92).
+                z_frame=self._safety.read_z_frame,
                 autofocus=lambda: cast(
                     "Autofocus | None",
                     _owned(owner, "ObjectiveTurret")._lookup(Autofocus),

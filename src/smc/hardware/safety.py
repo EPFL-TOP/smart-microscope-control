@@ -16,6 +16,11 @@ them (CLAUDE.md, architecture rules):
   and cannot be forced: the limits describe where the objective or the
   holder would collide, and no tool knows better at run time. No limits
   configured means no check, not a default range.
+* **The frame of Z** (m4 §15). A focus drive that declares its frame in
+  doubt (the Zeiss before its first objective turn after a power-on) reads Z
+  6 mm away from the frame its limits are written in: while it does, an
+  absolute Z move is refused, the Z soft limits are not in force, and a Z jog
+  beyond its limit cannot be forced.
 * **Non-finite targets** (``nan``, ``inf``) are refused whatever the limits:
   ``nan`` compares false against every bound and would otherwise slip
   through each check and reach the stage driver.
@@ -82,6 +87,7 @@ __all__ = [
     "SegmentPlan",
     "Step",
     "StopLink",
+    "ZFrame",
     "line_coords_um",
     "segment_cap_below_floor",
     "segment_targets_um",
@@ -245,6 +251,31 @@ def _check_range(name: str, bounds: tuple[float, float]) -> tuple[float, float]:
     return (float(low), float(high))
 
 
+def _check_z_within(z_um: float, limits: tuple[float, float] | None) -> None:
+    """Refuse ``z_um`` outside ``limits`` (``None``: no check); never forceable."""
+    if limits is None:
+        return
+    low, high = limits
+    if not low <= z_um <= high:
+        raise SafetyRefusedError(
+            f"Z target {z_um} µm is outside the soft limits [{low}, {high}] µm; "
+            f"change [safety] in the profile if the limits are wrong"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ZFrame:
+    """What the focus drive says of the frame its Z is read in (m4 §15)."""
+
+    absolute: bool
+    #: Where the stand's own display reads 0, in the drive's frame; None: not read.
+    origin_um: float | None
+    #: Why it is in doubt, naming the device; "" when absolute.
+    cause: str
+    #: What to do, as the device words it; "" when it says nothing.
+    advice: str
+
+
 class Safety:
     """The guards for one microscope, built from plain numbers.
 
@@ -270,7 +301,11 @@ class Safety:
         max_segment_um: float | None = None,
         max_z_segment_um: float | None = None,
         z_landing_wait_s: float | None = None,
+        z_frame: Callable[[], ZFrame | None] | None = None,
     ) -> None:
+        #: Reads the frame of the focus's Z live; ``None``: no stand to read it
+        #: from (offline, no focus), and Z is taken as absolute (m4 §15.2 D4).
+        self._z_frame = z_frame
         #: The roles' values whose device refuses ``stop()`` (``"xy_stage"``):
         #: the backends set ``Motion.stop_refused`` from it (m2 §11.3).
         self.stop_refused_by = frozenset(stop_refused_by)
@@ -368,7 +403,9 @@ class Safety:
         self.max_z_jog_um = (
             DEFAULT_MAX_Z_JOG_UM if max_z_jog_um is None else float(max_z_jog_um)
         )
-        self.z_soft_limits_um = (
+        #: The profile's Z soft limits, as given, whatever the frame; what is in
+        #: force is ``z_soft_limits_um`` (m4 §15.2 D4).
+        self.declared_z_soft_limits_um = (
             None
             if z_soft_limits_um is None
             else _check_range("z_soft_limits_um", z_soft_limits_um)
@@ -404,6 +441,47 @@ class Safety:
         #: For messages: the profile's unit, or "device units" when unknown.
         self._offset_unit = offset_unit.strip() or "device units"
 
+    @property
+    def z_soft_limits_um(self) -> tuple[float, float] | None:
+        """The Z soft limits in force: ``None`` while the frame of Z is in doubt (m4 §15.2 D4).
+
+        The profile's limits are written in the drive's absolute frame; a Z
+        read in the frame of the Zeiss's power-on is 6 mm away from it
+        (#968), so no comparison may mix the two. Every comparison of a Z with
+        the soft limits in the layer reads this property: while it is
+        ``None`` the limits are unknown, not absent. No frame is read when no
+        limit is declared.
+        """
+        declared = self.declared_z_soft_limits_um
+        if declared is None:
+            return None
+        frame = self.read_z_frame()
+        if frame is None or frame.absolute:
+            return declared
+        return None
+
+    def read_z_frame(self) -> ZFrame | None:
+        """The frame of the focus's Z, read live; never raises (m4 §15.2 D4).
+
+        ``None`` when the stand declares no frame (every stand but the Zeiss)
+        or nothing can be read. A source that raises is a frame in doubt
+        naming the failure: unknown beats guessed (FM-19).
+        """
+        source = self._z_frame
+        if source is None:
+            return None
+        try:
+            return source()
+        except Exception as exc:
+            return ZFrame(
+                absolute=False,
+                origin_um=None,
+                cause=(
+                    f"the frame of Z could not be read: {type(exc).__name__}: {exc}"
+                ),
+                advice="",
+            )
+
     def check_jog_um(self, dx_um: float, dy_um: float, *, force: bool) -> None:
         """Refuse a relative XY move above ``max_jog_um`` unless forced.
 
@@ -425,17 +503,21 @@ class Safety:
     def check_z_jog_um(self, dz_um: float, *, force: bool) -> None:
         """Refuse a relative Z move above ``max_z_jog_um`` unless forced.
 
-        The check depends only on the distance, so it can run before the
-        action takes the lock or reads a position. ``force`` unlocks this
-        guard only: the soft limits still apply to the target.
+        Within the limit the check depends only on the distance, so it can
+        run before the action takes the lock or reads a position. ``force``
+        unlocks this guard only: the soft limits still apply to the target.
+        Beyond the limit the frame of Z is read: while it is in doubt the soft
+        limits are not in force and nothing else bounds a forced jog, so the
+        jog is refused, forced or not (m4 §15.2 D4).
 
         Raises:
-            SafetyRefusedError: The jog is too large (forceable), or not finite
-                (never forceable).
+            SafetyRefusedError: The jog is too large (forceable in an absolute
+                frame, never while the frame is in doubt), or not finite (never
+                forceable).
         """
         if not math.isfinite(dz_um):
             raise SafetyRefusedError(f"Z jog {dz_um} µm is not a finite distance")
-        if abs(dz_um) > self.max_z_jog_um and not force:
+        if abs(dz_um) > self.max_z_jog_um:
             # A default nobody chose is named as such, so that an operator who
             # reads the refusal knows the number is not the stand's.
             assumed = (
@@ -443,6 +525,16 @@ class Safety:
                 if self.z_jog_assumed
                 else ""
             )
+            frame = self.read_z_frame()
+            if frame is not None and not frame.absolute:
+                raise SafetyRefusedError(
+                    f"Z jog {dz_um} µm exceeds the Z jog limit of "
+                    f"{self.max_z_jog_um} µm{assumed}, and it cannot be forced while "
+                    f"the frame of Z is in doubt ({frame.cause}): no soft limit "
+                    f"bounds it."
+                )
+            if force:
+                return
             raise SafetyRefusedError(
                 f"Z jog {dz_um} µm exceeds the Z jog limit of "
                 f"{self.max_z_jog_um} µm{assumed}",
@@ -477,14 +569,33 @@ class Safety:
         """
         if not math.isfinite(z_um):
             raise SafetyRefusedError(f"Z target {z_um} µm is not a finite position")
-        if self.z_soft_limits_um is None:
-            return
-        low, high = self.z_soft_limits_um
-        if not low <= z_um <= high:
+        _check_z_within(z_um, self.z_soft_limits_um)
+
+    def check_z_absolute_target_um(self, z_um: float) -> None:
+        """Refuse an absolute Z target while the frame of Z is in doubt; never forceable.
+
+        Every absolute Z the layer sends goes through ``ZStage.move_to_um``,
+        whatever its caller computed it from (m4 §15.2 D5): a Z stored in the
+        absolute frame lands 6 mm away when the drive reads the power-on one
+        (#968). In a frame that is absolute, or on a stand that declares
+        none, the soft limits judge it as ``check_z_target_um`` does. The
+        frame is read once, so the refusal and the limits agree.
+
+        Raises:
+            SafetyRefusedError: The frame is in doubt (the text says what to
+                do), or the target is outside the limits or not finite.
+        """
+        if not math.isfinite(z_um):
+            raise SafetyRefusedError(f"Z target {z_um} µm is not a finite position")
+        frame = self.read_z_frame()
+        if frame is not None and not frame.absolute:
+            advice = f"{frame.advice} " if frame.advice else ""
             raise SafetyRefusedError(
-                f"Z target {z_um} µm is outside the soft limits [{low}, {high}] µm; "
-                f"change [safety] in the profile if the limits are wrong"
+                f"Z move to {line_coords_um((z_um,))} µm refused: the frame of Z is "
+                f"in doubt ({frame.cause}). {advice}Jogs (smc z jog) stay allowed "
+                f"within [safety] max_z_jog_um."
             )
+        _check_z_within(z_um, self.declared_z_soft_limits_um)
 
     def check_offset_jog_native(self, delta: float, *, force: bool) -> None:
         """Refuse a relative autofocus-offset change above the profile's limit unless forced.

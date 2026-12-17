@@ -22,7 +22,13 @@ from pymmcore_plus import CMMCorePlus
 from smc.hardware import Microscope
 from smc.hardware.backends.zeiss_mtb import session
 from smc.hardware.backends.zeiss_mtb.api import AxisInfo, ChangerElement, MTBError
-from smc.hardware.backends.zeiss_mtb.devices import arrived, changer_labels
+from smc.hardware.backends.zeiss_mtb.devices import (
+    FRAME_ABSOLUTE,
+    FRAME_IN_DOUBT,
+    Z_FRAME_ADVICE,
+    arrived,
+    changer_labels,
+)
 from smc.hardware.capabilities import ZStage
 from smc.hardware.core import CoreError, close_core, open_core
 from smc.hardware.errors import HardwareError
@@ -613,6 +619,195 @@ def test_an_unloaded_light_leaves_no_darkener_for_the_exit(
     assert set(session.shared()._darkeners) == {"TLShutter", "Colibri"}
     core.unloadAllDevices()
     assert session.shared()._darkeners == {}
+
+
+# -- the frame of the focus's Z (#968, m4 §15) ---------------------------------
+
+#: The origin read at the stand once its frame was absolute, and a Z of the
+#: power-on frame, both far from every default (FM-289).
+ORIGIN_UM = 6251.949
+POWER_ON_Z_UM = 14.991
+
+
+def test_focus_frame_is_in_doubt_when_the_origin_reads_zero(
+    core: CMMCorePlus, fake: FakeMTB
+) -> None:
+    fake.axes["MTBFocus"].origin_um = 0.0
+    assert core.getProperty("Focus", "Frame") == FRAME_IN_DOUBT
+    assert float(core.getProperty("Focus", "MeasurementOrigin-um")) == 0.0
+    assert core.getProperty("Focus", "FrameAdvice") == Z_FRAME_ADVICE
+
+
+def test_focus_frame_is_absolute_and_reads_its_origin(
+    core: CMMCorePlus, fake: FakeMTB
+) -> None:
+    fake.axes["MTBFocus"].origin_um = ORIGIN_UM
+    assert core.getProperty("Focus", "Frame") == FRAME_ABSOLUTE
+    assert float(core.getProperty("Focus", "MeasurementOrigin-um")) == ORIGIN_UM
+    assert core.isPropertyReadOnly("Focus", "Frame")
+    assert core.isPropertyReadOnly("Focus", "MeasurementOrigin-um")
+    assert core.isPropertyReadOnly("Focus", "FrameAdvice")
+
+
+@pytest.mark.parametrize("origin", [-250.0, 1e-9])
+def test_any_origin_but_zero_is_absolute(
+    core: CMMCorePlus, fake: FakeMTB, origin: float
+) -> None:
+    # The owner's rule: exactly 0.0 is in doubt, not "small" nor "negative".
+    fake.axes["MTBFocus"].origin_um = origin
+    assert core.getProperty("Focus", "Frame") == FRAME_ABSOLUTE
+
+
+def test_the_frame_advice_says_what_to_do_and_what_is_not_enough() -> None:
+    # The operator's only guide (m4 §15.2 D2), pinned apart from the constant.
+    for words in (
+        "first objective turn after the stand's power-on",
+        "Make one objective turn with nothing on the stage",
+        "then start smc again",
+        "the page included, keeps the old frame",
+        "Disconnect then Connect is not enough",
+    ):
+        assert words in Z_FRAME_ADVICE, words
+
+
+def test_focus_frame_is_read_live_at_each_get(core: CMMCorePlus, fake: FakeMTB) -> None:
+    focus = fake.axes["MTBFocus"]
+    focus.origin_um = 0.0
+    before = [c for c in fake.calls if c == ("MTBFocus", "measurement_origin_um")]
+    assert core.getProperty("Focus", "Frame") == FRAME_IN_DOUBT
+    focus.origin_um = ORIGIN_UM  # a power cycle, or a later login, while smc runs
+    assert core.getProperty("Focus", "Frame") == FRAME_ABSOLUTE
+    after = [c for c in fake.calls if c == ("MTBFocus", "measurement_origin_um")]
+    assert len(after) - len(before) == 2
+
+
+@pytest.mark.parametrize("origin", [math.nan, math.inf, -math.inf])
+def test_a_non_finite_origin_is_in_doubt(
+    core: CMMCorePlus, fake: FakeMTB, origin: float
+) -> None:
+    fake.axes["MTBFocus"].origin_um = origin
+    assert core.getProperty("Focus", "Frame") == FRAME_IN_DOUBT
+
+
+def test_a_failing_origin_read_raises_from_the_frame_property(
+    core: CMMCorePlus, fake: FakeMTB
+) -> None:
+    fake.axes["MTBFocus"].origin_fails = True
+    with pytest.raises(MTBError, match="GetMeasurementOrigin raised"):
+        core.getProperty("Focus", "Frame")
+    with pytest.raises(MTBError, match="GetMeasurementOrigin raised"):
+        core.getProperty("Focus", "MeasurementOrigin-um")
+
+
+def test_the_piezo_declares_no_frame(core: CMMCorePlus) -> None:
+    assert not core.hasProperty("Piezo", "Frame")
+    assert not core.hasProperty("Piezo", "MeasurementOrigin-um")
+    assert not core.hasProperty("Piezo", "FrameAdvice")
+
+
+def _turn(core: CMMCorePlus) -> None:
+    """One objective turn, through the core as the layer sends it."""
+    here = core.getProperty("Objective", "Label")
+    other = "Plan-Apochromat 40x/0.95" if here == "Fluar 10x/0.50" else "Fluar 10x/0.50"
+    core.setProperty("Objective", "Label", other)
+    core.waitForDevice("Objective")
+    assert core.getProperty("Objective", "Label") == other
+
+
+def test_the_next_process_after_a_first_turn_reads_the_absolute_frame(
+    stand_cfg: Path,
+) -> None:
+    fake = FakeMTB(
+        focus_um=POWER_ON_Z_UM, focus_origin_um=0.0, first_turn_origin_um=ORIGIN_UM
+    )
+    with session.use_api_factory(lambda: fake):
+        core = open_core(stand_cfg)
+        try:
+            _turn(core)
+            # The process that turned keeps the old frame (m4 §15.1).
+            assert core.getProperty("Focus", "Frame") == FRAME_IN_DOUBT
+            assert core.getPosition("Focus") == pytest.approx(POWER_ON_Z_UM, abs=1e-9)
+            objective = core.getProperty("Objective", "Label")
+        finally:
+            close_core(core)
+    nxt = fake.next_process()
+    with session.use_api_factory(lambda: nxt):
+        core = open_core(stand_cfg)
+        try:
+            assert core.getProperty("Focus", "Frame") == FRAME_ABSOLUTE
+            assert float(core.getProperty("Focus", "MeasurementOrigin-um")) == ORIGIN_UM
+            assert core.getPosition("Focus") == pytest.approx(6266.940, abs=1e-9)
+            assert core.getProperty("Objective", "Label") == objective
+        finally:
+            close_core(core)
+
+
+def test_the_next_process_without_a_turn_keeps_the_power_on_frame() -> None:
+    fake = FakeMTB(
+        focus_um=POWER_ON_Z_UM, focus_origin_um=0.0, first_turn_origin_um=ORIGIN_UM
+    )
+    fake.axes["MTBFocus"].move_um(POWER_ON_Z_UM + 20.0, 1000)  # a jog changes nothing
+    nxt = fake.next_process()
+    assert nxt.axes["MTBFocus"].origin_um == 0.0
+    assert nxt.axes["MTBFocus"].position_um() == pytest.approx(POWER_ON_Z_UM + 20.0)
+
+
+def test_a_process_without_a_turn_passes_the_first_turn_on_to_the_next() -> None:
+    fake = FakeMTB(
+        move_s=0.002,
+        focus_um=POWER_ON_Z_UM,
+        focus_origin_um=0.0,
+        first_turn_origin_um=ORIGIN_UM,
+    )
+    second = fake.next_process()  # no turn: still in doubt
+    assert second.axes["MTBFocus"].origin_um == 0.0
+    assert second.axes["MTBFocus"].move_s == 0.002
+    second.changers["MTBObjectiveChanger"].move(4, 1000)
+    third = second.next_process()
+    assert third.axes["MTBFocus"].origin_um == ORIGIN_UM
+    assert third.axes["MTBFocus"].position_um() == pytest.approx(6266.940, abs=1e-9)
+
+
+def test_a_turn_back_to_the_same_position_is_no_turn() -> None:
+    fake = FakeMTB(focus_origin_um=0.0, first_turn_origin_um=ORIGIN_UM)
+    nosepiece = fake.changers["MTBObjectiveChanger"]
+    nosepiece.move(nosepiece.position(), 1000)
+    assert fake.next_process().axes["MTBFocus"].origin_um == 0.0
+
+
+def test_a_second_turn_does_not_change_the_origin() -> None:
+    fake = FakeMTB(
+        focus_um=POWER_ON_Z_UM, focus_origin_um=0.0, first_turn_origin_um=ORIGIN_UM
+    )
+    fake.changers["MTBObjectiveChanger"].move(4, 1000)
+    second = fake.next_process()
+    second.changers["MTBObjectiveChanger"].move(2, 1000)
+    third = second.next_process()
+    assert third.axes["MTBFocus"].origin_um == ORIGIN_UM
+    assert third.axes["MTBFocus"].position_um() == pytest.approx(6266.940, abs=1e-9)
+    assert third.changers["MTBObjectiveChanger"].position() == 2
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"focus_origin_um": math.nan}, "focus_origin_um"),
+        ({"focus_origin_um": math.inf}, "focus_origin_um"),
+        ({"first_turn_origin_um": math.nan}, "first_turn_origin_um"),
+        ({"first_turn_origin_um": -math.inf}, "first_turn_origin_um"),
+        ({"first_turn_origin_um": 0.0}, "other than 0.0"),
+    ],
+)
+def test_fake_mtb_refuses_an_origin_that_is_not_finite_or_a_first_turn_origin_of_zero(
+    kwargs: dict[str, float], match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        FakeMTB(**kwargs)
+
+
+def test_the_fakes_default_frame_is_absolute() -> None:
+    # Every existing fake and demo-zeiss flow keeps moving (m4 §15.2 D8).
+    assert FakeMTB().axes["MTBFocus"].origin_um == ORIGIN_UM
 
 
 # -- errors and imports --------------------------------------------------------

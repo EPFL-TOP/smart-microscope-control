@@ -9,7 +9,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from smc.hardware.errors import SafetyRefusedError
-from smc.hardware.safety import DEFAULT_MAX_Z_JOG_UM, Safety
+from smc.hardware.safety import DEFAULT_MAX_Z_JOG_UM, Safety, ZFrame
 
 finite = st.floats(min_value=-1e6, max_value=1e6, allow_nan=False)
 
@@ -322,3 +322,172 @@ def test_safety_refuses_a_first_lock_rise_above_the_excursion() -> None:
     assert equal.first_lock_max_rise_um == 50.0
     # Without E, R alone is accepted: a first lock needs E anyway.
     assert _offset_safety(first_lock_max_rise_um=80.0).first_lock_max_rise_um == 80.0
+
+
+# -- the frame of Z (#968, m4 §15) ----------------------------------------------
+
+#: Limits written in the Zeiss's absolute frame, and its display's zero there.
+LIMITS = (6000.0, 6500.0)
+ORIGIN_UM = 6251.949
+ADVICE = "Make one objective turn with nothing on the stage, then start smc again."
+IN_DOUBT = ZFrame(False, 0.0, "Focus reports Frame = 'in doubt'", ADVICE)
+ABSOLUTE = ZFrame(True, ORIGIN_UM, "", ADVICE)
+
+
+class _Source:
+    """A frame source that counts its reads."""
+
+    def __init__(self, frame: ZFrame | BaseException | None) -> None:
+        self.frame = frame
+        self.reads = 0
+
+    def __call__(self) -> ZFrame | None:
+        self.reads += 1
+        if isinstance(self.frame, BaseException):
+            raise self.frame
+        return self.frame
+
+
+def _framed(
+    frame: ZFrame | BaseException | None,
+    *,
+    limits: tuple[float, float] | None = LIMITS,
+) -> tuple[Safety, _Source]:
+    source = _Source(frame)
+    return (
+        Safety(
+            max_jog_um=100.0,
+            max_z_jog_um=100.0,
+            z_soft_limits_um=limits,
+            z_frame=source,
+        ),
+        source,
+    )
+
+
+def test_z_soft_limits_are_the_declared_ones_when_no_frame_is_declared() -> None:
+    safety, _ = _framed(None)
+    assert safety.z_soft_limits_um == LIMITS
+    unsourced = Safety(max_jog_um=100.0, z_soft_limits_um=LIMITS)
+    assert unsourced.z_soft_limits_um == LIMITS
+    assert unsourced.read_z_frame() is None
+
+
+def test_z_soft_limits_are_none_while_the_frame_is_in_doubt() -> None:
+    safety, _ = _framed(IN_DOUBT)
+    assert safety.z_soft_limits_um is None
+    assert safety.declared_z_soft_limits_um == LIMITS
+    # A Z of the power-on frame is not compared with the absolute limits.
+    safety.check_z_target_um(34.991)
+
+
+def test_z_soft_limits_are_the_declared_ones_in_an_absolute_frame() -> None:
+    safety, _ = _framed(ABSOLUTE)
+    assert safety.z_soft_limits_um == LIMITS
+    with pytest.raises(SafetyRefusedError, match="outside the soft limits"):
+        safety.check_z_target_um(34.991)
+
+
+def test_no_frame_is_read_when_no_z_soft_limit_is_declared() -> None:
+    safety, source = _framed(IN_DOUBT, limits=None)
+    assert safety.z_soft_limits_um is None
+    safety.check_z_target_um(34.991)
+    assert source.reads == 0
+
+
+def test_an_absolute_z_target_is_refused_in_doubt_and_cannot_be_forced() -> None:
+    safety, _ = _framed(IN_DOUBT)
+    with pytest.raises(SafetyRefusedError) as refused:
+        safety.check_z_absolute_target_um(6250.0)  # inside the limits: only the frame
+    assert refused.value.how_to_force == ""
+    assert str(refused.value) == (
+        "Z move to 6250.0 µm refused: the frame of Z is in doubt (Focus reports "
+        f"Frame = 'in doubt'). {ADVICE} Jogs (smc z jog) stay allowed within "
+        "[safety] max_z_jog_um."
+    )
+    # Without limits too: the stand has none today, and the refusal is its guard.
+    unlimited, _ = _framed(IN_DOUBT, limits=None)
+    with pytest.raises(SafetyRefusedError, match="Jogs \\(smc z jog\\) stay allowed"):
+        unlimited.check_z_absolute_target_um(6250.0)
+
+
+def test_an_absolute_z_refusal_without_advice_leaves_no_double_space() -> None:
+    safety, _ = _framed(ZFrame(False, None, "Focus reports Frame = 'x'", ""))
+    with pytest.raises(SafetyRefusedError) as refused:
+        safety.check_z_absolute_target_um(6250.0)
+    assert "Frame = 'x'). Jogs (smc z jog)" in str(refused.value)
+
+
+def test_an_absolute_z_target_in_an_absolute_frame_meets_the_soft_limits() -> None:
+    safety, source = _framed(ABSOLUTE)
+    safety.check_z_absolute_target_um(6250.0)
+    assert source.reads == 1  # read once: the refusal and the limits agree
+    with pytest.raises(SafetyRefusedError) as refused:
+        safety.check_z_absolute_target_um(6600.0)
+    assert str(refused.value) == (
+        "Z target 6600.0 µm is outside the soft limits [6000.0, 6500.0] µm; change "
+        "[safety] in the profile if the limits are wrong"
+    )
+    # A stand that declares no frame keeps today's behaviour.
+    undeclared, _ = _framed(None)
+    undeclared.check_z_absolute_target_um(6250.0)
+    with pytest.raises(SafetyRefusedError, match="outside the soft limits"):
+        undeclared.check_z_absolute_target_um(6600.0)
+
+
+def test_a_z_jog_within_the_limit_reads_no_frame() -> None:
+    safety, source = _framed(IN_DOUBT)
+    safety.check_z_jog_um(60.0, force=False)
+    safety.check_z_jog_um(-100.0, force=True)
+    assert source.reads == 0
+
+
+@pytest.mark.parametrize("limits", [LIMITS, None], ids=["limits", "no-limits"])
+@pytest.mark.parametrize("force", [False, True])
+def test_a_forced_z_jog_beyond_the_limit_is_refused_in_doubt(
+    force: bool, limits: tuple[float, float] | None
+) -> None:
+    # Without limits too: the Zeiss profile declares none today (adversarial review).
+    safety, _ = _framed(IN_DOUBT, limits=limits)
+    with pytest.raises(SafetyRefusedError) as refused:
+        safety.check_z_jog_um(150.0, force=force)
+    assert refused.value.how_to_force == ""
+    assert str(refused.value) == (
+        "Z jog 150.0 µm exceeds the Z jog limit of 100.0 µm, and it cannot be forced "
+        "while the frame of Z is in doubt (Focus reports Frame = 'in doubt'): no soft "
+        "limit bounds it."
+    )
+
+
+def test_a_forced_z_jog_beyond_the_limit_passes_in_an_absolute_frame() -> None:
+    safety, _ = _framed(ABSOLUTE)
+    safety.check_z_jog_um(150.0, force=True)
+    with pytest.raises(SafetyRefusedError) as refused:
+        safety.check_z_jog_um(150.0, force=False)
+    assert refused.value.how_to_force == "pass force=True"
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+@pytest.mark.parametrize(
+    "frame", [ABSOLUTE, IN_DOUBT, None], ids=["abs", "doubt", "none"]
+)
+@pytest.mark.parametrize("limits", [LIMITS, None], ids=["limits", "no-limits"])
+def test_a_non_finite_absolute_z_target_is_refused_before_the_frame(
+    bad: float, frame: ZFrame | None, limits: tuple[float, float] | None
+) -> None:
+    safety, source = _framed(frame, limits=limits)
+    with pytest.raises(SafetyRefusedError, match="is not a finite position"):
+        safety.check_z_absolute_target_um(bad)
+    assert source.reads == 0
+
+
+def test_a_frame_source_that_raises_is_in_doubt_with_its_cause() -> None:
+    safety, _ = _framed(RuntimeError("the CAN bus did not answer"))
+    frame = safety.read_z_frame()
+    assert frame is not None
+    assert not frame.absolute
+    assert frame.origin_um is None
+    assert "RuntimeError: the CAN bus did not answer" in frame.cause
+    assert safety.z_soft_limits_um is None
+    with pytest.raises(SafetyRefusedError, match="the CAN bus did not answer"):
+        safety.check_z_absolute_target_um(6250.0)

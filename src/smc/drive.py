@@ -45,7 +45,7 @@ from smc.hardware.microscope import (
     autofocus_known,
     describe_autofocus,
 )
-from smc.hardware.safety import SEGMENT_END_TOLERANCE_UM
+from smc.hardware.safety import SEGMENT_END_TOLERANCE_UM, ZFrame
 
 if TYPE_CHECKING:
     from smc.hardware.microscope import Microscope
@@ -71,6 +71,7 @@ __all__ = [
     "switch_light",
     "um_text",
     "xy_text",
+    "z_frame_text",
     "z_text",
 ]
 
@@ -144,6 +145,29 @@ def xy_text(position: XY) -> str:
 def z_text(z_um: float) -> str:
     """``Z z µm``, as ``smc z`` prints it."""
     return f"Z {um_text(z_um)} µm"
+
+
+def z_frame_text(z_um: float, frame: ZFrame | None) -> str:
+    """``smc z get``'s line: Z, its frame and the stand's own display (m4 §15.2 D7).
+
+    The display reads ``Z - origin`` (#1036), so the operator can compare it
+    with the touch screen; a stand whose focus declares no frame prints
+    ``z_text`` unchanged.
+    """
+    if frame is None:
+        return z_text(z_um)
+    display = (
+        "not read"
+        if frame.origin_um is None
+        else f"{um_text(z_um - frame.origin_um)} µm"
+    )
+    if frame.absolute:
+        return f"Z {um_text(z_um)} µm, absolute; the stand's display: {display}"
+    advice = f" {frame.advice}" if frame.advice else ""
+    return (
+        f"Z {um_text(z_um)} µm, frame in doubt; the stand's display: {display}. "
+        f"Absolute Z moves are refused.{advice}"
+    )
 
 
 def jog_xy(

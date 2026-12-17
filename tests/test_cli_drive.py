@@ -7,6 +7,7 @@ starts from: the demo's shutter reads open on some opens (FM-47).
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
 from collections.abc import Iterator
@@ -18,8 +19,10 @@ from typer.testing import CliRunner
 import smc.cli as cli
 import smc.drive as drive
 import smc.hardware.backends.mm as mm
+import smc.testing.fake_mtb as fake_mtb
 from smc.cli import app
 from smc.drive import AutofocusReading, DriveResult
+from smc.hardware.backends.zeiss_mtb.devices import Z_FRAME_ADVICE
 
 runner = CliRunner(env={"COLUMNS": "200", "SMC_PROFILE": None, "SMC_PROFILES": None})
 
@@ -894,3 +897,74 @@ def test_autofocus_offset_dry_run_sends_nothing(offset_limits_profile: Path) -> 
     assert result.output.splitlines()[-1] == (
         "[dry-run] would set the offset to 5000 device units; it is at 0 device units"
     )
+
+
+# -- the frame of the Zeiss's Z (#968, m4 §15.2 D6, D7) -------------------------
+
+DEMO_ZEISS = Path(__file__).resolve().parents[1] / "profiles" / "demo-zeiss.toml"
+
+
+@pytest.fixture
+def zeiss_in_doubt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """demo-zeiss after a power-on: its fake's focus origin reads 0.0.
+
+    ``fake_mtb_session`` looks ``FakeMTB`` up at each call, so the patch reaches
+    the stand ``Microscope.open`` builds.
+    """
+    monkeypatch.setattr(
+        fake_mtb, "FakeMTB", functools.partial(fake_mtb.FakeMTB, focus_origin_um=0.0)
+    )
+
+
+def _one_line(output: str) -> str:
+    """The output as one line: rich wraps a long line at the terminal's width."""
+    return " ".join(output.split())
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
+def test_z_get_on_demo_zeiss_shows_the_stands_display() -> None:
+    # The fake's default frame is absolute (origin 6251.949), its focus at 0.
+    result = runner.invoke(app, ["z", "get", "-p", str(DEMO_ZEISS)])
+
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines()[-1] == (
+        "Z 0.00 µm, absolute; the stand's display: -6251.95 µm"
+    )
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
+def test_z_get_on_demo_sample_is_unchanged() -> None:
+    result = runner.invoke(app, ["z", "get"])
+
+    assert result.exit_code == 0, result.output
+    assert re.fullmatch(r"Z -?\d+\.\d\d µm", result.output.splitlines()[-1])
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo", "zeiss_in_doubt")
+def test_z_get_in_doubt_says_so() -> None:
+    result = runner.invoke(app, ["z", "get", "-p", str(DEMO_ZEISS)])
+
+    assert result.exit_code == 0, result.output
+    assert _one_line(result.output).endswith(
+        "Z 0.00 µm, frame in doubt; the stand's display: 0.00 µm. Absolute Z moves "
+        f"are refused. {Z_FRAME_ADVICE}"
+    )
+
+
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo", "zeiss_in_doubt")
+def test_z_move_in_doubt_is_refused_with_the_advice() -> None:
+    result = runner.invoke(app, ["z", "move", "10", "-p", str(DEMO_ZEISS)])
+
+    # Exit 2, as for any SafetyRefusedError, and no --force hint: it cannot be forced.
+    assert result.exit_code == 2, result.output
+    text = _one_line(result.output)
+    assert (
+        "✗ Z move to 10.0 µm refused: the frame of Z is in doubt (Focus reports Frame "
+        f"= 'in doubt'). {Z_FRAME_ADVICE} Jogs (smc z jog) stay allowed within "
+        "[safety] max_z_jog_um."
+    ) in text
+    assert "--force" not in result.output

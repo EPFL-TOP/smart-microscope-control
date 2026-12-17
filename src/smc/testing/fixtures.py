@@ -28,6 +28,7 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, cast
 
@@ -59,6 +60,7 @@ __all__ = [
     "fake_mtb",
     "hardware_microscope",
     "mm_available",
+    "open_zeiss_fake",
     "pytest_addoption",
     "replay_microscope",
     "replay_profile",
@@ -631,30 +633,40 @@ def fake_mtb() -> FakeMTB:
     return FakeMTB()
 
 
-@pytest.fixture
-def zeiss_fake_microscope(fake_mtb: FakeMTB, tmp_path: Path) -> Iterator[Microscope]:
-    """The ``zeiss-observer7`` profile on ``FakeMTB``, opened as a tool opens it (m4 §9.2).
+@contextmanager
+def open_zeiss_fake(
+    fake: FakeMTB,
+    tmp_path: Path,
+    *,
+    z_soft_limits_um: tuple[float, float] | None = None,
+    dry_run: bool = False,
+) -> Iterator[Microscope]:
+    """The ``zeiss-observer7`` profile on ``fake``, opened as a tool opens it (m4 §9.2, §15.2 D8).
 
     The profile's own ``.cfg`` runs, without its PVCAM camera
     (``fake_stand_config``), inside ``session.use_api_factory``, so the stand
     needs neither pythonnet nor a Micro-Manager adapter and leaves no MTB
-    session behind (FM-46). It has no camera. Its autofocus is Definite Focus
-    2 (``MMFocusStabilizer``, m4 §11.7), one shot at a time: it refuses
-    ``engage()`` and a non-zero offset.
+    session behind (FM-46). ``z_soft_limits_um``, when given, replaces the
+    profile's ``[safety] z_soft_limits_um``. A test opens two processes in
+    turn with it (``fake`` then ``fake.next_process()``); a second block
+    nested inside the first is refused, as a second session is.
     """
     profile = Profile.load(ZEISS_PROFILE)
     cfg = profile.config_path()
     assert cfg is not None, f"{ZEISS_PROFILE} names no .cfg"
     stand_cfg = fake_stand_config(cfg, tmp_path)
-    fake_profile = profile.model_copy(
-        update={
-            "micromanager": profile.micromanager.model_copy(
-                update={"config": str(stand_cfg)}
-            )
-        }
-    )
-    with mtb_session.use_api_factory(lambda: fake_mtb):
-        microscope = Microscope.open(fake_profile, dry_run=False)
+    update: dict[str, object] = {
+        "micromanager": profile.micromanager.model_copy(
+            update={"config": str(stand_cfg)}
+        )
+    }
+    if z_soft_limits_um is not None:
+        update["safety"] = profile.safety.model_copy(
+            update={"z_soft_limits_um": tuple(z_soft_limits_um)}
+        )
+    fake_profile = profile.model_copy(update=update)
+    with mtb_session.use_api_factory(lambda: fake):
+        microscope = Microscope.open(fake_profile, dry_run=dry_run)
         try:
             # The Colibri lights nothing until an LED is chosen (m4 §7.6), as
             # an operator does before imaging; the contracts open the shutter.
@@ -662,6 +674,18 @@ def zeiss_fake_microscope(fake_mtb: FakeMTB, tmp_path: Path) -> Iterator[Microsc
             yield microscope
         finally:
             microscope.close()
+
+
+@pytest.fixture
+def zeiss_fake_microscope(fake_mtb: FakeMTB, tmp_path: Path) -> Iterator[Microscope]:
+    """The ``zeiss-observer7`` profile on ``FakeMTB``, opened as a tool opens it (m4 §9.2).
+
+    ``open_zeiss_fake`` with the profile as it is. It has no camera. Its
+    autofocus is Definite Focus 2 (``MMFocusStabilizer``, m4 §11.7), one shot
+    at a time: it refuses ``engage()`` and a non-zero offset.
+    """
+    with open_zeiss_fake(fake_mtb, tmp_path) as microscope:
+        yield microscope
 
 
 def demo_zeiss_toml() -> Path:

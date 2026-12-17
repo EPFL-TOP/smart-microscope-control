@@ -139,6 +139,8 @@ class DotNetAxis:
                 f"{mtb_id}: the component exposes no position interface (tried {', '.join(self._IFACES)})"
             )
         self._c = continual
+        #: The concrete MTB object, which ``IMTBAxis`` is cast from (m4 §15).
+        self._component = component
         units = _units(mtb_id, continual)
         unit = next((u for u in units if u.strip().lower() in _UM_ALIASES), None)
         if unit is None:
@@ -146,6 +148,8 @@ class DotNetAxis:
                 f"{mtb_id}: no micrometre unit among the units it offers {units!r}"
             )
         self.unit = unit
+        #: ``GetMeasurementOrigin``'s parameter types, reflected at its first read.
+        self._origin_shape: tuple[str, ...] | None = None
 
     def _deviation(self, call: str) -> float:
         """A declared deviation; 0.0 when the axis does not declare it (the predecessor's rule)."""
@@ -189,6 +193,102 @@ class DotNetAxis:
             ),
         )
         return answer is not False
+
+    def _origin_overloads(self) -> list[tuple[str, ...]]:
+        """``GetMeasurementOrigin``'s parameter type names on ``IMTBAxis``, one tuple per overload.
+
+        Read by reflection, as the session's probe read it (#1036): the
+        member is ``IMTBAxis``'s, which the concrete component implements, and
+        its parameter list was not written down at the stand.
+        """
+        # The raw component first, as the probe read it; the IMTBContinual
+        # wrapper if pythonnet will not reflect on the raw object.
+        failure: Exception | None = None
+        for source in (self._component, self._c):
+            try:
+                interfaces = list(source.GetType().GetInterfaces())
+                names = [str(i.Name or "") for i in interfaces]
+                break
+            except Exception as exc:
+                failure = exc
+        else:
+            raise MTBError(
+                f"{self.mtb_id}: its interfaces could not be read for "
+                f"GetMeasurementOrigin: {type(failure).__name__}: {failure}"
+            ) from failure
+        iface = next(
+            (i for i, n in zip(interfaces, names, strict=True) if n == "IMTBAxis"),
+            None,
+        )
+        if iface is None:
+            raise MTBError(
+                f"{self.mtb_id}: it implements no IMTBAxis, so it has no "
+                f"GetMeasurementOrigin (its interfaces: {', '.join(names) or 'none'})"
+            )
+        try:
+            return [
+                tuple(str(p.ParameterType.Name) for p in m.GetParameters())
+                for m in iface.GetMethods()
+                if str(m.Name) == "GetMeasurementOrigin"
+            ]
+        except Exception as exc:
+            raise MTBError(
+                f"{self.mtb_id}: IMTBAxis's methods could not be read for "
+                f"GetMeasurementOrigin: {type(exc).__name__}: {exc}"
+            ) from exc
+
+    def measurement_origin_um(self) -> float:
+        """``IMTBAxis.GetMeasurementOrigin``, in the axis's µm unit when it takes one (m4 §15).
+
+        The overload is chosen once from the reflected parameter lists: one
+        ``String`` takes the µm unit, none takes no argument. Any other shape
+        is an ``MTBError`` naming what was found, so that the next visit
+        knows what to write here.
+        """
+        axis: Any = None
+        refused = "it gave None"
+        for source in (self._component, self._c):
+            try:
+                axis = self._ns.IMTBAxis(source)
+            except Exception as exc:
+                refused = f"{type(exc).__name__}: {exc}"
+                continue
+            if axis is not None:
+                break
+        if axis is None:
+            raise MTBError(
+                f"{self.mtb_id}: the component does not take the IMTBAxis cast "
+                f"({refused}), so GetMeasurementOrigin cannot be read"
+            )
+        shape = self._origin_shape
+        if shape is None:
+            overloads = self._origin_overloads()
+            if ("String",) in overloads:
+                shape = ("String",)
+            elif () in overloads:
+                shape = ()
+            else:
+                found = (
+                    ", ".join(f"({', '.join(o)})" for o in overloads)
+                    if overloads
+                    else "no such method"
+                )
+                raise MTBError(
+                    f"{self.mtb_id}: IMTBAxis.GetMeasurementOrigin has no overload "
+                    f"smc can call (it takes () or (String)); found: {found}"
+                )
+            self._origin_shape = shape
+        if shape:
+            return _net(
+                self.mtb_id,
+                f"GetMeasurementOrigin({self.unit})",
+                lambda: float(axis.GetMeasurementOrigin(self.unit)),
+            )
+        return _net(
+            self.mtb_id,
+            "GetMeasurementOrigin()",
+            lambda: float(axis.GetMeasurementOrigin()),
+        )
 
 
 class DotNetChanger:

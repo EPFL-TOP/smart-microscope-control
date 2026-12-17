@@ -49,6 +49,7 @@ from smc.hardware.errors import (
 from smc.hardware.microscope import MicroscopeState, autofocus_known, describe_autofocus
 from smc.hardware.profile import CondenserSection, Profile
 from smc.hardware.roles import Role
+from smc.hardware.safety import ZFrame
 from smc.plugins.objectives import TurnCeiling
 from smc.testing import FakeCore, FakeDevice, FakeProperty
 
@@ -295,6 +296,43 @@ def test_the_formatters_show_minus_zero_as_zero() -> None:
     assert drive.um_text(-0.005) == "-0.01"
     assert drive.xy_text(XY(-0.0, 1.0)) == "XY (0.00, 1.00) µm"
     assert drive.z_text(-0.0) == "Z 0.00 µm"
+
+
+_FRAME_ADVICE = (
+    "Make one objective turn with nothing on the stage, then start smc again."
+)
+
+
+def test_z_frame_text_without_a_frame_is_z_text() -> None:
+    assert drive.z_frame_text(12.344, None) == drive.z_text(12.344) == "Z 12.34 µm"
+
+
+def test_z_frame_text_absolute_names_the_display() -> None:
+    frame = ZFrame(True, 6251.949, "", _FRAME_ADVICE)
+    assert drive.z_frame_text(6266.940, frame) == (
+        "Z 6266.94 µm, absolute; the stand's display: 14.99 µm"
+    )
+
+
+def test_z_frame_text_in_doubt_says_moves_are_refused_and_the_advice() -> None:
+    frame = ZFrame(False, 0.0, "Focus reports Frame = 'in doubt'", _FRAME_ADVICE)
+    assert drive.z_frame_text(14.991, frame) == (
+        "Z 14.99 µm, frame in doubt; the stand's display: 14.99 µm. Absolute Z moves "
+        f"are refused. {_FRAME_ADVICE}"
+    )
+    silent = ZFrame(False, 0.0, "Focus reports Frame = 'in doubt'", "")
+    assert drive.z_frame_text(14.991, silent).endswith("Absolute Z moves are refused.")
+
+
+def test_z_frame_text_without_an_origin_says_not_read() -> None:
+    absolute = ZFrame(True, None, "", "")
+    assert drive.z_frame_text(6266.94, absolute) == (
+        "Z 6266.94 µm, absolute; the stand's display: not read"
+    )
+    in_doubt = ZFrame(False, None, "Focus: its frame could not be read", "")
+    assert "the stand's display: not read. Absolute Z" in drive.z_frame_text(
+        14.991, in_doubt
+    )
 
 
 _DRY_RUN_CASES: list[tuple[str, Callable[[Microscope], DriveResult], str]] = [
