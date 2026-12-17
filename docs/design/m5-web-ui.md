@@ -15593,9 +15593,15 @@ with throwaway scripts outside the repository.
   40 over noise 20) every tile of a 10x frame reads rough, and `low-mag-survey` "chose no field in any well (21
   dark-object cells found)" on the served `demo-sample` (measured). The glass is not a profile key, so the scan
   states are served through `scripts/dev/ui_snap_dark.py` (dev tooling, not under `src/`): `serve` runs `python -m
-  smc.cli` over a smoother glass (`texture_std` 20 over `noise_std` 60, the values of
-  `tests/test_recipe_ten_x_end_demo.py`), and `seed` keeps a camera calibration at the map objective and at the
-  scan objective over that glass, since the recipe checks the scan objective's kept calibration (§30.12 D50). The
+  smc.cli` over a smoother glass (`texture_std` 20 over `noise_std` 55, the values of
+  `tests/test_recipe_ten_x_end_demo.py` since #1044), and `seed` keeps a camera calibration at the map objective and
+  at the scan objective over that glass, since the recipe checks the scan objective's kept calibration (§30.12 D50).
+  The smooth glass is drawn for the 10x's frames only, which are the ones the survey reads; a frame with a pixel under
+  0.5 µm (the 40x's 0.25 µm) is drawn over the demo's own glass, texture 40 over noise 20 (#1025). Measured over 120
+  draws of the noise at B2's centre, the check of the kept calibration (§30.14 D71) read the 40x over the smooth glass
+  with its two peaks at 1.3 to 2.0 times the next, 1.5 asked, and 8 draws in 120 under the bound: one `ui_snap` run in
+  several lost `tool-choice` and `tool-choice-band` to it. Over the demo's own glass the peaks stand at 5.0 times the
+  next at the least (100 draws), and 3.3 times when the stage is 10 µm out of focus. The
   profile served is a copy of `demo-sample.toml` with the two keys set (`ui_snap.dark_profile`, refused when a line
   it edits is not there exactly once). `demo-zeiss` keeps its own profile and glass. `tool-well-mosaic` was
   rewritten for version 7 in the same build, so that the state is reached again (#988's item 6).

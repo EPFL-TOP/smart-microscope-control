@@ -6,9 +6,11 @@ are bright, and the glass (texture 40 over noise 20) reads rough on every tile o
 the survey bans every field (measured for #947: ``chose no field in any well (21 dark-object cells
 found)``). ``tests/test_recipe_ten_x_end_demo.py`` adjusts the sample, never the algorithm's
 defaults: the cells dark (the profile's ``[sample] cell_intensity``) and the glass smoother
-(``texture_std`` 20 over ``noise_std`` 55, which the profile cannot say). The server and the seed
-of the camera calibrations that ``ui_snap`` runs for its scan states are started through this
-file so that the glass is the same in both, and in the calibrations the recipe checks.
+(``texture_std`` 20 over ``noise_std`` 55, which the profile cannot say) on the 10x's frames, the
+only ones the survey reads; the 40x's frames keep the demo's own glass, over which the recipe's
+check of the scan objective's kept calibration reads the field with room (#1025). The server and
+the seed of the camera calibrations that ``ui_snap`` runs for its scan states are started through
+this file so that the glass is the same in both, and in the calibrations the recipe checks.
 
     python scripts/dev/ui_snap_dark.py serve <smc.cli arguments>
     python scripts/dev/ui_snap_dark.py seed <profile> <scratch.json>
@@ -28,23 +30,54 @@ from __future__ import annotations
 import functools
 import sys
 from pathlib import Path
+from typing import Any
 
 #: The glass the survey reads as smooth (``tests/test_recipe_ten_x_end_demo.py``'s ``TEXTURE_STD``
 #: and ``NOISE_STD``: a texture of 20 over a noise of 60 reads 0.25 against the 0.32 limit; the
-#: walks draw 55 since #1044, which their docstring explains).
+#: walks draw 55 since #1044, which their docstring explains). The survey reads the 10x's frames.
 TEXTURE_STD = 20.0
 NOISE_STD = 55.0
+#: The glass of a frame the survey never reads: a pixel under ``FINE_PIXEL_UM`` is the scan
+#: objective's (the demo's 40x draws 0.25 um, its 10x 1.0 um), and the demo's own glass is drawn
+#: there. The 40x's check of the kept calibration correlates a frame with itself moved by 128 px;
+#: over the survey's glass at B2's centre its peaks stood 1.3 to 2.0 times the next for 1.5 asked
+#: (measured for #1025: 8 draws of 120 under the bound, and the turn it read reached 0.5 degrees),
+#: which cost a run in several the states after it. Over this glass they stand 3.3 to 7 times the
+#: next, turned within 0.2 degrees, up to 10 um out of focus.
+FINE_PIXEL_UM = 0.5
+FINE_TEXTURE_STD = 40.0
+FINE_NOISE_STD = 20.0
 USAGE = (
     "usage: ui_snap_dark.py serve <smc.cli arguments> | seed <profile> <scratch.json>"
 )
 
 
 def smooth_glass() -> None:
-    """Draw the demo's glass with the texture and the noise the survey reads as smooth: in this process only."""
+    """Draw the demo's glass the survey reads as smooth on the 10x's frames and its own on the 40x's: in this process only.
+
+    The glass is the sample's ``texture_std`` and ``noise_std``, which a profile cannot say, so
+    ``sample_stand.PlateSample`` is replaced by a subclass whose ``render`` takes the fine glass
+    for the one call of a frame with a pixel under ``FINE_PIXEL_UM``. The texture is the same
+    tiles of the same seed either way: only its amplitude and the noise differ, so a feature
+    stays where it is and the plate's walls and cells are as they were.
+    """
     from smc.testing import sample_stand
 
+    real = sample_stand.PlateSample
+
+    class Glass(real):  # type: ignore[valid-type, misc]
+        def render(self, *args: Any, pixel_size_um: float, **kwargs: Any) -> Any:
+            if pixel_size_um >= FINE_PIXEL_UM:
+                return super().render(*args, pixel_size_um=pixel_size_um, **kwargs)
+            coarse = self.texture_std, self.noise_std
+            self.texture_std, self.noise_std = FINE_TEXTURE_STD, FINE_NOISE_STD
+            try:
+                return super().render(*args, pixel_size_um=pixel_size_um, **kwargs)
+            finally:
+                self.texture_std, self.noise_std = coarse
+
     sample_stand.PlateSample = functools.partial(  # type: ignore[misc]
-        sample_stand.PlateSample, texture_std=TEXTURE_STD, noise_std=NOISE_STD
+        Glass, texture_std=TEXTURE_STD, noise_std=NOISE_STD
     )
 
 

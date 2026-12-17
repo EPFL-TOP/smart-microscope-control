@@ -110,7 +110,9 @@ for `tool-focus-enlarged`, `tool-ask-plane`, `tool-going-scan`, `tool-well-mosai
 the seed is `ui_snap_dark.py seed`: a camera calibration at the map objective **and** at the scan objective
 (the recipe checks the scan objective's kept one), over a smoother glass than the demo's own
 (`texture_std` 20 over `noise_std` 55, #1044: the demo's glass makes the survey ban every field, `chose no
-field in any well`, measured, #947). The cells then read dark on the 10x frames, `dark-objects` finds
+field in any well`, measured, #947) on the 10x's frames, the ones the survey reads; the 40x's frames keep the
+demo's own glass, so that the check of the scan objective's kept calibration at B2 reads its field with room
+(over the smooth glass its peaks stood at the bound on 8 draws in 120, #1025). The cells then read dark on the 10x frames, `dark-objects` finds
 them and `low-mag-survey` keeps fields: the recipe goes on by itself after the map to the question of the
 fields. `demo-zeiss` serves its own profile and glass as they were. It adds about 4 minutes (the map's scan at the
 demo's speed, which the third resumes and ends, then the recipe up to the choice and a second choice). Then (m5 §30.2 D11, #859): a **server in dry run**, like the bench's, in `<work>/tool-dry/`,
