@@ -1572,3 +1572,83 @@ def test_goto_well_leaves_z_where_pfs_held_it_when_the_next_wells_plane_lies_60_
         assert _result(record).autofocus_switched_off is True
     finally:
         microscope.close()
+
+
+# ---------------------------------------------------------------- unless_inside (m3 §5.6 D2)
+
+ALREADY_LINE = (
+    "the stage was already in B2: nothing moved, and the autofocus was left as it was"
+)
+
+
+def test_unless_inside_in_the_well_moves_nothing_and_leaves_the_lock(
+    demo_microscope: Microscope, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The recipe's drive before a question: the tool that asks left its lock in this well
+    # (the Ti2-E's F8, session 10), and a switch-off would undo it.
+    _seed(tmp_path)
+    stage = demo_microscope.require(XYStage)
+    # Off the centre but inside the well: the operator may have looked around under lock.
+    stage.move_to_um(*_at("B2", 1500.0, -800.0))
+    before = _where(demo_microscope)
+    af = RecordingAutofocus(engaged=True)
+    demo_microscope.override(Autofocus, af)
+    moves: list[tuple[float, float]] = []
+    monkeypatch.setattr(
+        stage, "move_to_um", lambda x_um, y_um: moves.append((x_um, y_um))
+    )
+
+    result = _result(_run(demo_microscope, tmp_path, well="b2", unless_inside=True))
+
+    assert moves == []
+    assert af.calls == []
+    assert af.engaged is True
+    assert result.autofocus_switched_off is False
+    assert (result.x_um, result.y_um) == pytest.approx(before, abs=0.02)
+    assert (result.target_x_um, result.target_y_um) == pytest.approx(
+        _at("B2", 0.0, 0.0), abs=0.02
+    )
+    assert result.assumed[0] == ALREADY_LINE
+    assert _where(demo_microscope) == pytest.approx(before, abs=0.02)
+
+
+def test_unless_inside_from_another_well_moves_and_switches_the_lock_off(
+    demo_microscope: Microscope, tmp_path: Path
+) -> None:
+    _seed(tmp_path)
+    demo_microscope.require(XYStage).move_to_um(*_at("B3", 0.0, 0.0))
+    af = RecordingAutofocus(engaged=True)
+    demo_microscope.override(Autofocus, af)
+
+    result = _result(_run(demo_microscope, tmp_path, well="B2", unless_inside=True))
+
+    # m3 §5.6 D1 holds outside the well: no lock crosses a wall.
+    assert af.calls == ["is_engaged", "disengage", "is_engaged"]
+    assert result.autofocus_switched_off is True
+    assert result.assumed[0] == _switched_off_line("B2")
+    assert _where(demo_microscope) == pytest.approx(_at("B2", 0.0, 0.0), abs=0.02)
+
+
+def test_unless_inside_with_a_wall_side_is_refused() -> None:
+    with pytest.raises(ValueError, match="unless_inside needs side=centre"):
+        GotoWellParams(well="B2", side="+X", unless_inside=True)
+    assert GotoWellParams(well="B2", unless_inside=True).side == "centre"
+    assert GotoWellParams(well="B2", side="+X").unless_inside is False
+
+
+def test_unless_inside_with_no_registered_plate_is_refused_before_anything_moves(
+    holder_stand: Microscope, tmp_path: Path
+) -> None:
+    af = RecordingAutofocus(engaged=True)
+    holder_stand.override(Autofocus, af)
+    before = _where(holder_stand)
+
+    with pytest.raises(PluginRunError) as raised:
+        _run(holder_stand, tmp_path, well="a1", plate="96-well", unless_inside=True)
+
+    assert raised.value.reason == (
+        "unless_inside needs a registered plate: the holder's estimate can be a few "
+        "hundred µm off"
+    )
+    assert af.calls == []
+    assert _where(holder_stand) == before

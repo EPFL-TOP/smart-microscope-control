@@ -41,13 +41,18 @@ the first stage that moves the stand on a position computed from a measurement:
   first; the operator engages it again in the well. A switch-off that fails or
   does not hold fails the run before anything moves (FM-19). Not in a dry run:
   nothing moves, and a switch-off would act on the stand.
+* **Unless the stage already stands in the well, when asked** (``unless_inside``,
+  m3 §5.6 D2): the recipe's drive before a question passes it, because the tool
+  that asks left its lock in that well for the question (the Ti2-E's F8,
+  session 10). Only at the centre and on a registered plate; every other caller
+  keeps the rule above.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from smc.hardware.capabilities import Autofocus, ObjectiveTurret, XYStage
 from smc.hardware.errors import HardwareError, MicroscopeHaltedError, MotionStoppedError
@@ -122,10 +127,29 @@ class GotoWellParams(PluginParams):
         ),
     )
 
+    unless_inside: bool = Field(
+        False,
+        description=(
+            "Move nothing, and leave the autofocus as it is, when the stage already "
+            "stands in the well (its read inside the well, on the registered plate in "
+            "the frame of the objective in use). The recipe's drive before a question "
+            "passes it, so that a lock a tool left in the well for the question holds "
+            "(m3 §5.6 D2). Needs side=centre and a registered plate."
+        ),
+    )
+
     @field_validator("side", mode="before")
     @classmethod
     def _side_is_not_an_image_side(cls, value: Any) -> Any:
         return refuse_image_side(value)
+
+    @model_validator(mode="after")
+    def _unless_inside_at_the_centre(self) -> GotoWellParams:
+        # A wall point is a place in the well, not the well: a stage inside the well is
+        # not at its wall, so "already there" would skip a move that was asked for.
+        if self.unless_inside and self.side != "centre":
+            raise ValueError("unless_inside needs side=centre")
+        return self
 
 
 class GotoWellResult(PluginResult):
@@ -201,6 +225,14 @@ class GotoWellPlugin:
         """
         plate = ctx.upstream_or_none("plate", PlateResult)
         if plate is None:
+            if params.unless_inside:
+                # m3 §5.6 D2: whether the stage stands in the well is read on a
+                # registration; an estimate's well can be off by more than a wall.
+                raise PluginRunError(
+                    _NAME,
+                    "unless_inside needs a registered plate: the holder's estimate can "
+                    "be a few hundred µm off",
+                )
             estimate = _estimate_target(microscope, params, ctx)
             ctx.logger.warning(
                 "%s: driving to %s of the %s estimated from the stand's holder, not "
@@ -261,6 +293,31 @@ class GotoWellPlugin:
             raise PluginRunError(_NAME, problem)
 
         ctx.raise_if_stopped()
+        if params.unless_inside:
+            here = microscope.require(XYStage).position_um()
+            if well_geometry(framed.to_plan(), well).contains(here.x_um, here.y_um):
+                # m3 §5.6 D2: a tool left its lock in this well for a question (the
+                # Ti2-E's F8, session 10); a switch-off here would undo it, and no wall
+                # is crossed.
+                inside = [
+                    f"the stage was already in {well}: nothing moved, and the "
+                    "autofocus was left as it was"
+                ]
+                inside.extend(f"plate: {line}" for line in plate.assumed)
+                inside.extend(frame.assumed)
+                return GotoWellResult(
+                    well=well,
+                    side=params.side,
+                    target_x_um=target[0],
+                    target_y_um=target[1],
+                    x_um=here.x_um,
+                    y_um=here.y_um,
+                    objective=objective,
+                    plate_objective=plate.objective,
+                    shift_um=frame.shift_um,
+                    autofocus_switched_off=False,
+                    assumed=tuple(inside),
+                )
         switched_off = switch_off_before_move(microscope, ctx, well)
         landed = microscope.require(XYStage).move_to_um(*target)
 
