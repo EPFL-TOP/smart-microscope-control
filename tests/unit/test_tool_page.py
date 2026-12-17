@@ -98,7 +98,7 @@ from smc.ui.image_view import LIVE_MAX_SIDE_PX, STILL_MAX_SIDE_PX
 from smc.ui.marks import NO_FRAME_HERE
 from smc.ui.plate_drawing import MapFlips
 from smc.ui.plate_map import WHOLE_PLATE_LABEL
-from smc.ui.plate_page import PlatePageView, plate_drawing
+from smc.ui.plate_page import PlatePageView, TextPane, plate_drawing
 from smc.ui.session import RunClock, _map_frames
 from smc.ui.tool import (
     BEGIN_HEADLINE,
@@ -298,13 +298,13 @@ def connect(page: PlatePage) -> None:
 def stamp(
     page: PlatePage, kind: str, step: str, action: str | None = None, **fields: Any
 ) -> None:
-    """One event of the recipe's timeline, written as the worker writes it."""
+    """One event of the recipe's timeline, written as the worker writes it (``utc=`` sets its stamp: now when it is not given)."""
+    fields.setdefault("utc", datetime.now(timezone.utc))
     append_recipe_event(
         page.run_doc,
         recipe=PLATE_TO_NIS.name,
         version=PLATE_TO_NIS.version,
         event=RecipeEvent(
-            utc=datetime.now(timezone.utc),
             kind=kind,  # type: ignore[arg-type]
             step=step,
             action=action,
@@ -6866,12 +6866,32 @@ MODE_COLOURS = {
     "stopped": "#c62828",
     "done": "#2e7d32",
 }
+#: The rest of each mode's look, written out as well (D98): the chip's text, white on the three
+#: dark backgrounds and dark brown on amber (4.5:1 or better), and the tint of the panel that
+#: says the state. A change of either is a decision of the design, not a line of the view.
+MODE_TEXT_AND_TINT = {
+    "working": ("#ffffff", "#e8f0fb"),
+    "waiting": ("#2b1d00", "#fff6dc"),
+    "stopped": ("#ffffff", "#fdeaea"),
+    "done": ("#ffffff", "#e9f5ea"),
+}
 TEN_LABEL = "the 10x"
 
 
 def chip(view: ToolView) -> tuple[str, str]:
-    """What the chip says and the colour behind it: the state as a tab shows it."""
-    return str(view.mode_chip.object), str(view.mode_chip.styles["background"])
+    """What the chip says and the colour behind it: the state as a tab shows it.
+
+    The whole ``styles`` dict is checked at every read (FM-161): a draw that wrote fewer keys
+    than another leaves the last mode's text colour, padding and shape in a browser, which
+    keeps an inline key that a changed dict dropped.
+    """
+    styles = view.mode_chip.styles
+    assert set(styles) == set(_chip_styles("waiting")), styles
+    (mode,) = [
+        m for m, colour in MODE_COLOURS.items() if colour == styles["background"]
+    ]
+    assert styles["color"] == MODE_TEXT_AND_TINT[mode][0], (mode, styles)
+    return str(view.mode_chip.object), str(styles["background"])
 
 
 def parts_at_focus_map(well: str = "B2") -> AskText:
@@ -6910,6 +6930,10 @@ def test_the_chip_says_waiting_where_smc_asks_and_done_at_the_end(
     assert view.state is not None
     assert view.state.screen == "focus"
     assert chip(view) == (MODE_WORDS["waiting"], MODE_COLOURS["waiting"])
+    # The request card takes the waiting tint (amber, with the dark text of the chip).
+    assert (
+        view.state_panel.panel.styles["background"] == MODE_TEXT_AND_TINT["waiting"][1]
+    )
 
     finish(page)
     update(view)
@@ -6927,6 +6951,13 @@ def test_the_chip_says_working_while_the_recipe_runs(
     assert view.state is not None
     assert view.state.screen == "going"
     assert chip(view) == (MODE_WORDS["working"], MODE_COLOURS["working"])
+    # The working panel takes the working tint and the border of the chip's colour.
+    assert (
+        view.state_panel.panel.styles["background"] == MODE_TEXT_AND_TINT["working"][1]
+    )
+    assert view.state_panel.panel.styles["border-left"] == (
+        f"6px solid {MODE_COLOURS['working']}"
+    )
 
 
 def test_the_chip_says_stopped_for_a_step_that_did_not_finish(
@@ -6982,6 +7013,8 @@ def test_the_screens_that_end_the_work_carry_the_colour_of_their_state(
         == f"6px solid {MODE_COLOURS['stopped']}"
     )
     assert view.done_screen.styles["border-left"] == f"6px solid {MODE_COLOURS['done']}"
+    assert view.ended_screen.styles["background"] == MODE_TEXT_AND_TINT["stopped"][1]
+    assert view.done_screen.styles["background"] == MODE_TEXT_AND_TINT["done"][1]
     # Every key a panel's look sets is set whatever the mode, so that none stays behind in
     # a browser that keeps an inline key a changed dict dropped (FM-161).
     looks = [
@@ -7063,13 +7096,12 @@ def test_the_focus_question_is_a_card_with_numbered_steps_the_press_and_the_why(
     # The card is the left column's first row, above the button.
     assert view.left.objects[0] is view.state_panel.panel
     assert view.lead.object == ""
-    # The old sentence is not drawn anywhere on the page.
-    drawn = [
-        str(pane.object)
-        for pane in view.layout.select(pn.pane.HTML)
-        if hasattr(pane, "object")
-    ]
-    assert not any("; lock the autofocus there." in line for line in drawn)
+    # The old sentence is not drawn anywhere on the page: every line of the tool is a TextPane
+    # (a ``pn.pane.Str``, which is no ``pn.pane.HTML``: a select of that class finds the links
+    # only), and the card's own steps are among the lines read.
+    drawn = [str(pane.object) for pane in view.layout.select(TextPane)]
+    assert any("1. Find the cells with Live" in text for text in drawn), drawn
+    assert not any("; lock the autofocus there." in text for text in drawn)
 
 
 def test_the_plate_question_is_a_card_that_names_the_turns_in_its_why(
@@ -7158,8 +7190,14 @@ def test_the_working_panel_shows_how_far_the_activity_is_and_how_long_it_has_run
     page: PlatePage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     say = _scan_status(page, monkeypatch)
+    # The steps before began an hour earlier than the action that runs now (stamped as a step
+    # that began again does): the time is the last stamp's, not the first's and not the run's,
+    # so a second tab and a restart show the same value (FM-366).
+    first = events(page)[0].utc
+    stamp(page, "started", "map", utc=first + timedelta(hours=1))
     view = shown(page)
     started = events(page)[-1].utc
+    assert started - first >= timedelta(hours=1)
     view._now = lambda: started + timedelta(seconds=125)
     panel = view.state_panel
 
@@ -7196,6 +7234,25 @@ def test_the_working_panel_shows_how_far_the_activity_is_and_how_long_it_has_run
     view._now = lambda: started - timedelta(seconds=30)
     view.tick()
     assert panel.words.object == "0:00 so far"
+
+
+def test_the_bar_never_leaves_its_range_whatever_the_count_says(
+    page: PlatePage,
+) -> None:
+    # A resumed scan adds the checkpoint's fields back, and a report can say more done than the
+    # total: the bar stays within 0 to 100 and -1 is kept for the bar that cannot say how far.
+    panel = shown(page).state_panel
+    for percent, drawn in (
+        (130, 100),
+        (100, 100),
+        (0, 0),
+        (-5, 0),
+        (42, 42),
+        (None, -1),
+    ):
+        panel.show_work("Going on", "", percent, "words")
+        assert panel.bar.value == drawn, percent
+        assert panel.bar.visible
 
 
 def test_a_second_view_draws_the_same_chip_card_and_working_panel(

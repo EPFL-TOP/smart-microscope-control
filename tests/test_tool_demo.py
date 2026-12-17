@@ -1051,6 +1051,9 @@ def test_the_tool_walks_the_recipe_with_five_answers_and_a_link_to_the_nis_list(
             continue
         claims = sampled.still == STILL_LINE
         assert claims == (sampled.running in OFFLINE_ACTIVITIES), sampled
+    # The walk saw an offline step go (cells, density or route last tens of seconds on the
+    # demo): without one the loop above would hold for any rule.
+    assert any(s.running in OFFLINE_ACTIVITIES for s in samples), samples
     assert view.state is not None
     assert (view.state.screen, view.state.ask) == ("choice", "choice")
     assert view.choice_button.label == LABEL_SAVE_LIST
