@@ -449,10 +449,11 @@ def _ended_after_a_tick_period(page: PlatePage) -> bool:
     """Sleep one tick period, then whether the worker has ended, without waiting on it.
 
     A timed ``Thread.join(0.05)`` did not return on Windows py3.14.10 until the worker it
-    waited for ended, fourteen minutes later (three stalls, #977; the stack is in the Report
-    of its first PR). The loop of ``_press`` therefore paces itself with ``time.sleep`` and
-    reads the end of the worker with ``join(0)``, which makes no wait on the thread
-    (``StandSession.join`` checks its deadline before it joins: pinned in
+    waited for ended (three failures with the same signature, #977; the one that has the
+    stack waited fourteen minutes, see the Report of its first PR). The loop of ``_press``
+    therefore paces itself with ``time.sleep`` and reads the end of the worker with
+    ``join(0)``, which makes no wait on the thread (``StandSession.join`` checks its
+    deadline before it joins: pinned in
     ``test_join_with_no_time_reads_the_worker_and_never_waits_on_it``). The order is the old
     one, wait then ask, so the first tick still comes one period after the press.
     """
@@ -992,6 +993,10 @@ def test_a_press_paces_its_ticks_with_a_sleep_and_only_reads_the_end_of_the_work
 
     view = _a_view(join)
     view.tick = lambda: events.append("tick")
+    # The period is the old wait's: a faster loop calls the page's ``tick`` and ``frame_tick``
+    # (Panel and Bokeh code) more often than before, and the proof of the fix is made at the
+    # old cadence. Read before the patch below.
+    assert _TICK_S == 0.05
     # Read before the patch below: the module's ``time`` is the stub afterwards.
     real_monotonic = time.monotonic
     # Not the default 0.05: a period written as a literal in the helper must fail here.
