@@ -1294,9 +1294,13 @@ def test_a_load_where_mtb_accepts_no_client_names_the_cause_and_the_recovery_onc
         "DefiniteFocus",
     ):
         assert label in message
-    assert message.count("ZISProtocolServerx64") == 1
-    assert "Not possible to connect to MTB server" in message
-    assert "\n" not in message
+    # The diagnosis is one line, with the recovery block on the lines after it
+    # (#1039): once, however many devices failed.
+    assert message.count(session.MTB_RECOVERY) == 1
+    first, _, block = message.partition("\n")
+    assert session.MTB_STUCK in first
+    assert "Not possible to connect to MTB server" in first
+    assert block == session.MTB_RECOVERY
     refused = [e for e in _errors(caplog) if "did not initialise" in e]
     assert len(refused) == 10
     for line in refused:
@@ -1374,8 +1378,11 @@ def test_the_text_an_operator_reads_at_a_stuck_mtb_is_ascii() -> None:
     assert session.MTB_RECOVERY.isascii()
     assert diagnosis.isascii()
     assert str(caught.value).isascii()
-    assert "\n" not in session.MTB_RECOVERY
-    assert "\n" not in diagnosis
+    # One line of cause, then the block, which has a line for each command (#1039).
+    first, _, block = diagnosis.partition("\n")
+    assert first.startswith(session.MTB_STUCK)
+    assert block == session.MTB_RECOVERY
+    assert "\n" not in str(caught.value)
 
 
 def test_the_one_line_error_keeps_mtb_s_words_when_dotnet_wraps_them() -> None:

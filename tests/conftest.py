@@ -93,6 +93,11 @@ def no_mtb_api_dll_outlives_its_test() -> Iterator[None]:
         module._runtime_config = None
         module._dll_loaded = False
         module._last_login_unreachable = False
+        # A login that did not return is final for a process (#1039): a test that
+        # made one outside a ``use_api_factory`` block must not fail the next
+        # test's login, nor have it say a note that was read already.
+        module._login_stuck = None
+        module._stuck_note_said = False
     # What a test's fake pythonnet "loaded": the file coreclr was set up from
     # (dotnet.connect remembers it for the process, #878).
     dotnet = sys.modules.get("smc.hardware.backends.zeiss_mtb.dotnet")
