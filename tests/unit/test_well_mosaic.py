@@ -51,6 +51,28 @@ FLIPS = [
     MapFlips(y=True),
     MapFlips(True, True),
 ]
+LOGGER = "smc.ui.well_mosaic"
+#: What the restart says once of B3's PNG, held at its first read (the error is built by the test).
+REFUSED_B3 = "the recorded mosaic of B3 could not be read back: Permission denied"
+
+
+def _said(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The lines the mosaic's own logger wrote, at any level the test lets through, and no other logger's.
+
+    ``caplog.records`` holds every record of every logger of the call phase, and the root
+    is left at DEBUG once a core was opened in the process (pymmcore-plus): the stats line a
+    Bokeh server writes every 15 s (``bokeh.server.tornado``, three DEBUG records) fell into
+    the count of a test of this module on the Windows py3.11 nightly (#1053: 4 where 1 was
+    expected). The claim of these tests is the mosaic's lines (FM-178), a DEBUG one too (a
+    read that a loop repeats wrote one per failure, FM-178), so the name is the filter and
+    each test sets its logger's level to the lowest line it means to see.
+    """
+    return [r.getMessage() for r in caplog.records if r.name == LOGGER]
+
+
+def _stray(level: int, text: str) -> None:
+    """A record of another logger: what a library, or a server of another test, writes in the window of the running one."""
+    logging.getLogger("stray.library").log(level, text)
 
 
 def _camera(rotation_deg: float = 30.0, mirrored: bool = True) -> Matrix2:
@@ -249,10 +271,11 @@ def test_a_frame_not_in_the_plan_of_another_shape_or_of_a_finished_well_is_dropp
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     mosaics, plan = _builder(tmp_path)
-    caplog.set_level(logging.DEBUG, logger="smc.ui.well_mosaic")
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
     _feed(mosaics, plan, ("B2",), skip=("B2_0002",))
     mosaics.put(_shown(plan, "B3_0000"))  # B2 is finished from here
     assert mosaics.dropped == 0
+    _stray(logging.WARNING, "another logger's warning, in the window of the test")
 
     mosaics.put(_shown(plan, "B2_0002", label="Z9_0000"))  # not a field of the plan
     # A frame of a finished well, even a field it was missing: the scan visits each well once.
@@ -266,9 +289,8 @@ def test_a_frame_not_in_the_plan_of_another_shape_or_of_a_finished_well_is_dropp
     assert done.placed == 3
     assert [f.name for f in done.missing] == ["B2_0002"]
     # Said once, never per frame (FM-62, FM-178).
-    warned = [r for r in caplog.records if r.levelno >= logging.WARNING]
-    assert len(warned) == 1
-    assert "Z9_0000" in warned[0].getMessage()
+    (warned,) = _said(caplog)
+    assert "Z9_0000" in warned
 
 
 @pytest.mark.parametrize(
@@ -947,8 +969,14 @@ def test_a_recorded_png_refused_at_the_first_read_is_read_again_and_its_well_joi
     records = _recorded_two_wells(tmp_path)
     held = {"B3.png"}
     opened, waits = _hold_png(monkeypatch, held)
+    # The root is at DEBUG once a core was opened in the process (pymmcore-plus), and a library
+    # writes into the window of whichever test runs: the nightly of 2026-12-14 found three DEBUG
+    # lines of a Bokeh server's stats beside the one warning (#1053). One of each, on purpose:
+    # the test reads the mosaic's own lines, so a record of another logger changes nothing.
+    caplog.set_level(logging.DEBUG)
+    _stray(logging.DEBUG, "a server's stats line, before the restart's first read")
 
-    with caplog.at_level(logging.WARNING, logger="smc.ui.well_mosaic"):
+    with caplog.at_level(logging.DEBUG, logger=LOGGER):
         restored = WellMosaics.from_records(tmp_path, records)
         assert (restored.wells(), restored.unread()) == (("B2",), ("B3",))
         # The restart's first read is the server's loop's: one attempt, no wait (a locked file
@@ -959,10 +987,11 @@ def test_a_recorded_png_refused_at_the_first_read_is_read_again_and_its_well_joi
         # Still held: one attempt each time, no wait, no new line, and the gap stays a gap.
         for _ in range(3):
             assert restored.read_again() == ()
+        _stray(logging.WARNING, "a library's warning, between two ticks")
         assert opened.count("B3.png") == 4
         assert waits == []
         assert restored.unread() == ("B3",)
-        assert len(caplog.records) == 1
+        assert _said(caplog) == [REFUSED_B3]
 
         # Released: the well is read, joins the others and stops being unread.
         held.clear()
@@ -973,7 +1002,7 @@ def test_a_recorded_png_refused_at_the_first_read_is_read_again_and_its_well_joi
     assert picture.placed == 4
     assert restored.read_again() == ()
     assert opened.count("B3.png") == 5
-    assert len(caplog.records) == 1
+    assert _said(caplog) == [REFUSED_B3]
 
 
 def test_a_resume_seeds_its_wells_with_the_patient_read_of_the_scans_thread(
