@@ -22,6 +22,7 @@ from smc.run import (
     RECIPE_TEXT_CHARS,
     RECIPE_TEXT_TAIL_CHARS,
     SCHEMA_VERSION,
+    AskText,
     Mark,
     MosaicField,
     ReadRecord,
@@ -1219,6 +1220,130 @@ def test_a_naive_recipe_stamp_is_refused(tmp_path: Path) -> None:
         ),
     )
     assert _error_of(path).reason.startswith("recipe.events.0.utc: ")
+
+
+# --- a question in parts (m5 §30.15 D100) ------------------------------------------------
+
+
+def _ask_text(**fields: Any) -> AskText:
+    values: dict[str, Any] = {
+        "headline": "Focus on the cells in B3 at the 10x",
+        "steps": (
+            "lock the autofocus",
+            "turn the focus knob until the cells are sharp",
+        ),
+        "why": "smc found no sharp plane of cells in B3.",
+    }
+    values.update(fields)
+    return AskText(**values)
+
+
+def test_an_ask_text_says_its_sentence_from_its_parts() -> None:
+    assert _ask_text().sentence() == (
+        "Focus on the cells in B3 at the 10x: lock the autofocus; "
+        "turn the focus knob until the cells are sharp. "
+        "smc found no sharp plane of cells in B3."
+    )
+    # Steps and why are each optional: the sentence closes at the headline's full stop.
+    assert _ask_text(why="").sentence() == (
+        "Focus on the cells in B3 at the 10x: lock the autofocus; "
+        "turn the focus knob until the cells are sharp."
+    )
+    assert _ask_text(steps=()).sentence() == (
+        "Focus on the cells in B3 at the 10x. smc found no sharp plane of cells in B3."
+    )
+    assert AskText(headline="Mark the objects").sentence() == "Mark the objects."
+
+
+def test_an_asked_event_round_trips_its_ask(tmp_path: Path) -> None:
+    path = tmp_path / "run.json"
+    ask = _ask_text()
+    append_recipe_event(
+        path,
+        recipe="plate-to-nis",
+        version=10,
+        event=_event("asked", action="ask well-plane B3", text=ask.sentence(), ask=ask),
+    )
+
+    loaded = RunDocument.load(path)
+
+    assert loaded.recipe is not None
+    [asked] = loaded.recipe.events
+    assert asked.ask == ask
+    assert asked.text == ask.sentence()
+    stored = json.loads(path.read_text(encoding="ascii"))["recipe"]["events"][0]
+    assert stored["ask"] == {
+        "headline": ask.headline,
+        "steps": list(ask.steps),
+        "why": ask.why,
+    }
+
+
+def test_a_document_with_no_ask_is_dumped_as_before(tmp_path: Path) -> None:
+    # FM-107: an event with no `ask` is written with the six keys it had before the field
+    # existed, so an older smc (extra="forbid") still reads every document that has none.
+    asked = _event("asked", action="ask plate-on", text="Choose the plate")
+    assert asked.ask is None
+    assert asked.model_dump(mode="json").keys() == EVENT_KEYS
+
+    path = tmp_path / "run.json"
+    append_recipe_event(path, recipe="plate-to-nis", version=10, event=asked)
+    assert '"ask"' not in path.read_text(encoding="ascii")
+
+
+def test_an_ask_on_another_event_is_refused() -> None:
+    # A reader takes the last `asked` event's parts as the question on the screen: an end's
+    # or an answer's would be read as a question.
+    for kind, fields in (
+        ("started", {}),
+        ("ended", {"how": "done"}),
+        ("answered", {}),
+    ):
+        with pytest.raises(ValidationError, match="only an asked one"):
+            _event(kind, ask=_ask_text(), **fields)
+
+
+def test_a_part_with_a_newline_or_an_empty_step_is_refused() -> None:
+    with pytest.raises(ValidationError):
+        AskText(headline="")
+    with pytest.raises(ValidationError, match="one line"):
+        AskText(headline="two\nlines")
+    with pytest.raises(ValidationError, match="one line"):
+        AskText(headline="A", steps=("fine", "two\nlines"))
+    with pytest.raises(ValidationError, match="one line"):
+        AskText(headline="A", why="two\r\nlines")
+    with pytest.raises(ValidationError, match="empty"):
+        AskText(headline="A", steps=("fine", ""))
+    with pytest.raises(ValidationError, match="empty"):
+        AskText(headline="A", steps=("   ",))
+    with pytest.raises(ValidationError):
+        AskText(headline="A", surprise="x")  # type: ignore[call-arg]
+
+
+def test_append_recipe_event_cuts_each_part(tmp_path: Path) -> None:
+    # The bound of `text` is the bound of every part, and each is cut as `text` is: both of
+    # its ends, whole words, on one line (m5 §28.11 D25).
+    path = tmp_path / "run.json"
+    long = _words(150)
+    assert len(long) > RECIPE_TEXT_CHARS
+    ask = AskText(headline=long, steps=("short", long), why=long)
+
+    append_recipe_event(
+        path,
+        recipe="plate-to-nis",
+        version=10,
+        event=_event("asked", action="ask plate-on", text="x", ask=ask),
+    )
+
+    loaded = RunDocument.load(path)
+    assert loaded.recipe is not None
+    kept = loaded.recipe.events[0].ask
+    assert kept is not None
+    assert kept.steps[0] == "short"
+    for part in (kept.headline, kept.steps[1], kept.why):
+        assert len(part) <= RECIPE_TEXT_CHARS
+        assert " … " in part
+        assert part.endswith("w149")
 
 
 # --- the wells' mosaics (m5 §30.11 D44) --------------------------------------------------

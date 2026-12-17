@@ -51,6 +51,7 @@ __all__ = [
     "RECIPE_TEXT_CHARS",
     "RECIPE_TEXT_TAIL_CHARS",
     "SCHEMA_VERSION",
+    "AskText",
     "Mark",
     "MosaicField",
     "ReadRecord",
@@ -158,6 +159,47 @@ RecipeEventKind = Literal["started", "ended", "asked", "answered"]
 RecipeEnd = Literal["done", "failed", "stopped", "refused"]
 
 
+class AskText(BaseModel):
+    """A question to the operator, in the parts the screen draws (m5 §30.15 D100).
+
+    The question used to reach the screen as one sentence among the status lines, with
+    three things in it (what smc found, why, what to do), so the operator had to read it
+    to find the step. The recipe writes the parts once, the view draws each in its own
+    place (the headline, the numbered steps, the closing press, the why), and the
+    one-line ``sentence()`` is derived from them for every reader that wants a line: the
+    strip, the bench's recipe line and a timeline read by another smc. Every part is one
+    line so that the card never has to guess where a step ends (FM-139: it is drawn as
+    text, never as HTML).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    headline: str
+    steps: tuple[str, ...] = ()
+    why: str = ""
+
+    @model_validator(mode="after")
+    def _every_part_is_one_line(self) -> AskText:
+        if not self.headline.strip():
+            raise ValueError("a question has a headline: it is empty")
+        for part in (self.headline, *self.steps, self.why):
+            if "\n" in part or "\r" in part:
+                raise ValueError(f"every part of a question is one line: {part!r}")
+        if any(not step.strip() for step in self.steps):
+            raise ValueError("a step of a question is never empty")
+        return self
+
+    def sentence(self) -> str:
+        """The question as one line: ``headline: step; step. why`` (the old ask text's shape)."""
+        said = self.headline
+        if self.steps:
+            said += ": " + "; ".join(self.steps)
+        said += "."
+        if self.why:
+            said += " " + self.why
+        return said
+
+
 class RecipeEvent(BaseModel):
     """One stamp of a recipe's timeline (m5 §28.3, ADR-0012 *The time budget*).
 
@@ -186,6 +228,11 @@ class RecipeEvent(BaseModel):
     #: written before the fields, is written exactly as before.
     plate: str | None = None
     wells: tuple[str, ...] = ()
+    #: The question's parts on an ``asked`` event (m5 §30.15 D100), ``text`` keeping their
+    #: sentence. ``None`` for a question that has no parts (an older document, a recipe
+    #: that never wrote any): the view then draws ``text`` as the headline. On an ``asked``
+    #: event only and left out of the file when ``None``, as ``plate`` and ``wells`` are.
+    ask: AskText | None = None
 
     @model_validator(mode="after")
     def _how_on_an_end_only(self) -> RecipeEvent:
@@ -210,18 +257,31 @@ class RecipeEvent(BaseModel):
             raise ValueError("wells need a plate: the plate says what their names mean")
         return self
 
+    @model_validator(mode="after")
+    def _parts_are_a_questions(self) -> RecipeEvent:
+        # A reader takes the last asked event's parts as the question on the screen: an
+        # end's or an answer's would be drawn as one.
+        if self.kind != "asked" and self.ask is not None:
+            raise ValueError(
+                f"a {self.kind} event holds no question's parts; only an asked one does"
+            )
+        return self
+
     @model_serializer(mode="wrap")
     def _leave_out_what_is_not_set(
         self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
     ) -> dict[str, Any]:
-        # An event with no choice is written exactly as before the fields existed, and
-        # SCHEMA_VERSION stays 1 (m5 §28.2 D10): an older smc refuses a timeline that holds
-        # them (extra="forbid", FM-107), as it refuses any timeline. Each key on its own.
+        # An event with no choice and no parts is written exactly as before the fields
+        # existed, and SCHEMA_VERSION stays 1 (m5 §28.2 D10): an older smc refuses a
+        # timeline that holds them (extra="forbid", FM-107), as it refuses any timeline.
+        # Each key on its own.
         data: dict[str, Any] = handler(self)
         if self.plate is None:
             data.pop("plate", None)
         if not self.wells:
             data.pop("wells", None)
+        if self.ask is None:
+            data.pop("ask", None)
         return data
 
 
@@ -715,7 +775,10 @@ def append_recipe_event(
             f"this run document holds the timeline of {timeline.recipe} "
             f"v{timeline.version}",
         )
-    added = event.model_copy(update={"text": _cut_text(" ".join(event.text.split()))})
+    update: dict[str, Any] = {"text": _cut_text(" ".join(event.text.split()))}
+    if event.ask is not None:
+        update["ask"] = _cut_ask(event.ask)
+    added = event.model_copy(update=update)
     written = current.model_copy(
         update={
             "recipe": timeline.model_copy(update={"events": (*timeline.events, added)})
@@ -723,6 +786,23 @@ def append_recipe_event(
     )
     _write_document(path, written)
     return written
+
+
+def _cut_ask(ask: AskText) -> AskText:
+    """``ask`` with each part put on one line and cut as ``text`` is (m5 §30.15 D100).
+
+    A part is the recipe's own words and is far under the bound; the cut is the writer's
+    seatbelt, so that a recipe of a third party cannot put a path of any length into a
+    run document that goes to the lab's share. A part that is empty after the cut keeps
+    its place: ``model_copy`` does not validate, and the parts were validated whole.
+    """
+    return ask.model_copy(
+        update={
+            "headline": _cut_text(" ".join(ask.headline.split())),
+            "steps": tuple(_cut_text(" ".join(step.split())) for step in ask.steps),
+            "why": _cut_text(" ".join(ask.why.split())),
+        }
+    )
 
 
 def _cut_text(text: str) -> str:
