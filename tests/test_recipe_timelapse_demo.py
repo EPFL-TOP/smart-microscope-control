@@ -63,11 +63,14 @@ from test_recipe_demo import (
 pytestmark = pytest.mark.demo
 
 CHANNELS = ("DAPI", "FITC")
+#: What each ask says as a sentence: the strip's and the timeline's words (m5 §30.15 D100).
 ASKS = {
-    "plate-on": ASK_PLATE_ON.format(turns=f"turns to {TEN}"),
-    "focus-map": ASK_FOCUS_MAP.format(well="B2", map=TEN),
-    "well-plane": CONFIRM_PLANE.format(well="B3", map=TEN, dz="+0.0", first="B2"),
-    "marks": ASK_MARKS,
+    "plate-on": ASK_PLATE_ON.format(turns=f"turns to {TEN}").sentence(),
+    "focus-map": ASK_FOCUS_MAP.format(well="B2", map=TEN).sentence(),
+    "well-plane": CONFIRM_PLANE.format(
+        well="B3", map=TEN, dz="+0.0", first="B2"
+    ).sentence(),
+    "marks": ASK_MARKS.format().sentence(),
 }
 
 
@@ -489,7 +492,7 @@ LOWER_ASKS = {
     **ASKS,
     "plate-on": ASK_PLATE_ON.format(
         turns=f"turns to {TEN}, to {LOWER} to register the plate and back to {TEN}"
-    ),
+    ).sentence(),
 }
 
 

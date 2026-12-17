@@ -43,8 +43,11 @@ pytestmark = pytest.mark.demo
 #: How far a frame of the map may be from its well's plane: the sweep's 2 µm step, as the
 #: plugin's own tests allow the plane itself one (``PLANE_TOLERANCE_UM``).
 FRAME_TOLERANCE_UM = 2.0
-#: How the question of B3's plane starts: its words follow the measured difference.
-B3_ASKED = f"Run the recipe: smc focused B3 at {TEN}, +"
+#: How the question of B3's plane starts: its headline, then its steps and, last, the measured
+#: difference in its why (m5 §30.15 D101).
+B3_ASKED = (
+    f"Run the recipe: Check the focus in B3 at {TEN}: look at the cells with Live; "
+)
 
 
 @pytest.fixture
@@ -130,6 +133,13 @@ def test_two_wells_ask_b3s_plane_and_map_each_well_at_its_own(
 
     # The plane B3's sweep found, 15 µm above B2's: the operator confirms it in B3 (D61).
     assert asked.startswith(B3_ASKED), asked
+    # The question is in parts on the timeline, its difference signed in the why (D100, D101).
+    parts = _events(page)[-1].ask
+    assert parts is not None
+    assert parts.headline == f"Check the focus in B3 at {TEN}"
+    assert parts.steps[0] == "look at the cells with Live"
+    assert parts.why.startswith(f"smc focused B3 at {TEN}, +")
+    assert parts.why.endswith("µm from B2's plane.")
     record = RunDocument.load(page.run_doc).stages["well-planes"]
     assert record.status is StageStatus.failed
     assert record.checkpoint is not None
@@ -307,13 +317,25 @@ def test_a_wrong_first_focus_is_focused_again_from_the_tool_and_each_well_mapped
     asked = _click(page)
 
     assert asked.startswith(
-        "Run the recipe: smc found no sharp plane of cells in B3"
+        f"Run the recipe: Focus on the cells in B3 at {TEN}: lock the autofocus; "
     ), asked
+    assert "smc found no sharp plane of cells in B3" in asked
     assert "the cells are likely higher up" in asked
+    # The timeline holds the question in parts, with the edge side in the why (D100, D96).
+    parts = _events(page)[-1].ask
+    assert parts is not None
+    assert parts.headline == f"Focus on the cells in B3 at {TEN}"
+    assert parts.steps == (
+        "lock the autofocus",
+        "turn the focus knob until the cells are sharp",
+    )
+    assert "the cells are likely higher up" in parts.why
 
     again = _focus_again(page)
 
-    assert again == "Run the recipe: " + ASK_FOCUS_AGAIN.format(first="B2", map=TEN)
+    assert again == "Run the recipe: " + (
+        ASK_FOCUS_AGAIN.format(first="B2", map=TEN).sentence()
+    )
     assert _drive_found_it_in(page, "B2")
     assert _locked(page)
     saved = WellPlanesCheckpoint.model_validate(
@@ -359,7 +381,9 @@ def test_three_wells_after_a_focus_again_are_each_asked_again(
 
     assert _click(page).startswith(B3_ASKED)
     assert "B4" in _click(page)
-    assert _focus_again(page).startswith("Run the recipe: In B2 at")
+    assert _focus_again(page).startswith(
+        "Run the recipe: Focus on the cells in B2 again, at"
+    )
 
     assert _click(page).startswith(B3_ASKED)
     assert "B4" in _click(page)
@@ -386,7 +410,9 @@ def test_focus_again_is_refused_at_the_first_wells_own_question_and_before_the_m
     assert _events(page) == before
 
     assert _click(page).startswith(B3_ASKED)
-    assert _focus_again(page).startswith("Run the recipe: In B2 at")
+    assert _focus_again(page).startswith(
+        "Run the recipe: Focus on the cells in B2 again, at"
+    )
     before = _events(page)
 
     assert _focus_again(page) == FOCUS_AGAIN_REFUSED

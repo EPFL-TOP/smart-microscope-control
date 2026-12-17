@@ -62,7 +62,7 @@ from smc.recipes.plate_to_nis import (
 )
 from smc.recipes.plate_to_timelapse import ASK_MARKS
 from smc.recipes.shape import MARKS_ASK
-from smc.run import RecipeEvent, RunDocument, StageStatus
+from smc.run import AskText, RecipeEvent, RunDocument, StageStatus
 from smc.ui.controller import PlatePage
 from smc.ui.guide import RECIPE_CHOICE_FOLLOWS, RECIPE_DRY_RUN_END, SCAN_HALTED
 from smc.ui.plate_drawing import MapFlips
@@ -76,6 +76,8 @@ from smc.ui.tool import (
     LABEL_PLATE_ON,
     LABEL_SAVE_LIST,
     LABEL_TRY_AGAIN,
+    MODE_WORDS,
+    STILL_LINE,
 )
 from smc.ui.tool_page import (
     FRAMES_VIEW,
@@ -95,6 +97,9 @@ FORTY = "Nikon 40X Plan Fluor ELWD"
 WAIT_S = 600.0
 #: The day the next plates' folders are named for: read once, never twice (#858, D12).
 DAY = date(2026, 12, 9)
+#: The built-in tools that never drive the stand (``offline = True``), spelled out so that the
+#: test does not read them from the page's own list: the working panel's still line is theirs.
+OFFLINE_ACTIVITIES = {"cells", "density", "route", "nis-export"}
 
 
 @pytest.fixture(autouse=True)
@@ -195,6 +200,12 @@ class Sample:
     #: The right half's view the radio said at the tick (m5 §30.11 D45): *Frames* until the map's
     #: scan ends, *Well* from then on.
     right: str = ""
+    #: The header's state chip, and the working panel's still line, bar and words, at the tick
+    #: (m5 §30.15 D98, D103).
+    chip: str = ""
+    still: str = ""
+    bar: int = 0
+    words: str = ""
 
 
 def _sample(view: ToolView) -> Sample:
@@ -215,6 +226,10 @@ def _sample(view: ToolView) -> Sample:
         framed=view.well_map.framed_well,
         title=str(view.image_view.figure.title.text),
         right=str(view.right_view.value),
+        chip=str(view.mode_chip.object),
+        still=str(view.state_panel.still.object),
+        bar=int(view.state_panel.bar.value),
+        words=str(view.state_panel.words.object),
     )
 
 
@@ -945,6 +960,20 @@ def test_a_press_with_no_pace_or_a_pace_that_held_cleanly_returns_its_screens(
     assert _press(view, [], ScanPace(monkeypatch)) == ["going"]
 
 
+def _shows(view: ToolView, parts: AskText) -> None:
+    """The request card draws ``parts`` as the operator reads them: the headline, the steps numbered, the press, the why (m5 §30.15 D99)."""
+    panel = view.state_panel
+    assert panel.panel.visible
+    assert panel.headline.object == parts.headline
+    assert panel.steps.object == "\n".join(
+        f"{n}. {step[:1].upper()}{step[1:]}" for n, step in enumerate(parts.steps, 1)
+    )
+    assert panel.press.object == f'{len(parts.steps) + 1}. Press "{view.button.label}"'
+    assert panel.why.object == (f"Why: {parts.why}" if parts.why else "")
+    # What the operator no longer reads: the question as one sentence with "then go on".
+    assert view.lead.object == ""
+
+
 def test_the_tool_walks_the_recipe_with_five_answers_and_a_link_to_the_nis_list(
     make_page: Callable[..., PlatePage],
 ) -> None:
@@ -954,15 +983,21 @@ def test_the_tool_walks_the_recipe_with_five_answers_and_a_link_to_the_nis_list(
     assert view.button.label == LABEL_CONNECT
     assert view.state is not None
     assert view.state.screen == "plate"
+    # The closed stand asks the operator to connect: the one word is *waiting* (m5 §30.15 D98).
+    assert view.mode_chip.object == MODE_WORDS["waiting"]
 
     # 1. The stand is closed: the first press runs the recipe's own first step, which opens
     # it, and the recipe asks for the plate.
     assert _press(view) == ["going", "plate"]
     assert page.connected
+    assert view.mode_chip.object == MODE_WORDS["waiting"]
     assert view.button.label == LABEL_PLATE_ON
-    assert view.lead.object == ASK_PLATE_ON.format(
-        turns=f"turns to {TEN} and later to {FORTY}, turning between {TEN} and "
-        f"{FORTY} to measure the shift between them"
+    _shows(
+        view,
+        ASK_PLATE_ON.format(
+            turns=f"turns to {TEN} and later to {FORTY}, turning between {TEN} and "
+            f"{FORTY} to measure the shift between them"
+        ),
     )
     # No well is chosen: the press says so and runs nothing.
     assert view.button.disabled
@@ -980,8 +1015,8 @@ def test_the_tool_walks_the_recipe_with_five_answers_and_a_link_to_the_nis_list(
     assert _press(view) == ["going", "focus"]
     assert view.state is not None
     assert view.state.ask == "focus-map"
-    assert view.lead.object == ASK_FOCUS_MAP.format(well="B2", map=TEN)
     assert view.button.label == LABEL_FOCUSED
+    _shows(view, ASK_FOCUS_MAP.format(well="B2", map=TEN))
     assert view.lock_button.visible
     assert view.right.visible
     assert view.layout.visible
@@ -994,22 +1029,28 @@ def test_the_tool_walks_the_recipe_with_five_answers_and_a_link_to_the_nis_list(
     assert _press(view) == ["going", "focus"]
     assert view.state is not None
     assert view.state.ask == "well-plane B3"
-    assert view.lead.object == CONFIRM_PLANE.format(
-        well="B3", map=TEN, dz="+0.0", first="B2"
-    )
     assert view.button.label == LABEL_FOCUSED
+    _shows(view, CONFIRM_PLANE.format(well="B3", map=TEN, dz="+0.0", first="B2"))
     assert view.lock_button.visible
     # 3 bis. The map, then the turn to the scan objective and the question of its focus in the
     # first well (m5 §30.14 D71), with no lock button: the lock is the map's.
     assert _press(view) == ["going", "focus"]
     assert view.state is not None
     assert view.state.ask == "focus-scan"
-    assert view.lead.object == ASK_FOCUS_SCAN.format(well="B2", scan=FORTY)
     assert view.button.label == LABEL_FOCUSED
+    _shows(view, ASK_FOCUS_SCAN.format(well="B2", scan=FORTY))
     assert not view.lock_button.visible
     # 3 ter. The focus at the scan objective is answered: the check, the shift, the objects and
     # the fields, and the one question left is the choice of the fields (m5 §34).
-    assert _press(view) == ["going", "choice"]
+    samples: list[Sample] = []
+    assert _press(view, samples) == ["going", "choice"]
+    # The still line is drawn for the steps that never drive the stand and for none other
+    # (m5 §30.15 D103): a stage that moves needs no such claim, and one that does not needs it.
+    for sampled in samples:
+        if sampled.running is None:
+            continue
+        claims = sampled.still == STILL_LINE
+        assert claims == (sampled.running in OFFLINE_ACTIVITIES), sampled
     assert view.state is not None
     assert (view.state.screen, view.state.ask) == ("choice", "choice")
     assert view.choice_button.label == LABEL_SAVE_LIST
@@ -1024,6 +1065,8 @@ def test_the_tool_walks_the_recipe_with_five_answers_and_a_link_to_the_nis_list(
     # smc scans nothing at the 40x: the one scan is the map's.
     assert doc.stages["scan"].params["autofocus"] == "required"
     assert not view.button.visible
+    assert view.mode_chip.object == MODE_WORDS["done"]
+    assert not view.state_panel.panel.visible
     assert view.done_line.object.startswith("Done in ")
     # Each answer is one operator action in ``timeline_summary``: the plate's, the two focuses',
     # B3's plane and the choice's, the press of *Save* (m5 §34, §30.14, §30.13).
@@ -1052,9 +1095,12 @@ def test_the_tool_walks_the_recipe_with_five_answers_and_a_link_to_the_nis_list(
     assert old.read_bytes() == first_plate
     assert view.state is not None
     assert (view.state.screen, view.state.ask) == ("plate", "plate-on")
-    assert view.lead.object == ASK_PLATE_ON.format(
-        turns=f"turns to {TEN} and later to {FORTY}, turning between {TEN} and "
-        f"{FORTY} to measure the shift between them"
+    _shows(
+        view,
+        ASK_PLATE_ON.format(
+            turns=f"turns to {TEN} and later to {FORTY}, turning between {TEN} and "
+            f"{FORTY} to measure the shift between them"
+        ),
     )
     assert view.wells_line.object == "No well chosen yet."
     # The last plate's list is not served for this one, and its map is not this plate's.
@@ -1065,7 +1111,7 @@ def test_the_tool_walks_the_recipe_with_five_answers_and_a_link_to_the_nis_list(
     _tap(view, "B2")
     assert _press(view) == ["going", "focus"]
     assert view.state.ask == "focus-map"
-    assert view.lead.object == ASK_FOCUS_MAP.format(well="B2", map=TEN)
+    _shows(view, ASK_FOCUS_MAP.format(well="B2", map=TEN))
     assert page.connected
     assert "camera-calibration" not in RunDocument.load(new).stages
     assert old.read_bytes() == first_plate
@@ -1129,6 +1175,23 @@ def test_the_going_screen_of_the_maps_scan_draws_its_frames_marks_its_fields_and
     # behind the scan's count (#911) is pinned by the walk, whose long scan the pace does not
     # hold between its reports, and by the unit test of ``progress_field``, not by this test.
     assert _zoom_wells(samples) == ["B3", "B2"]
+    # The working panel (m5 §30.15 D98, D103): the chip says *working* at every tick of the going
+    # screen, the words count the fields as the scan reports them over a bar that fills, and no
+    # still line is drawn: the stage moves, and the zoom and the images are the sign of it.
+    going = [s for s in samples if s.screen == "going"]
+    assert going
+    assert {s.chip for s in going} == {MODE_WORDS["working"]}
+    counted = [s for s in samples if s.running == "scan" and s.done]
+    assert counted
+    for sampled in counted:
+        found = re.match(r"^(\d+) of (\d+): ", sampled.words)
+        assert found is not None, sampled
+        assert int(found.group(1)) == sampled.done, sampled
+        assert 0 <= sampled.bar <= 100, sampled
+        assert sampled.still == "", sampled
+    bars = [s.bar for s in counted]
+    assert bars == sorted(bars)
+    assert bars[-1] > bars[0]
 
 
 def test_a_stop_in_the_maps_scan_is_the_ended_screen_and_try_again_continues_the_scan_after_resume(
@@ -1174,6 +1237,8 @@ def test_a_stop_in_the_maps_scan_is_the_ended_screen_and_try_again_continues_the
     assert view.button.label == LABEL_TRY_AGAIN
     assert "Scan stopped" in view.ended_outcome.object
     assert view.resume_button.visible
+    # The chip says it in red words, not only by the button (m5 §30.15 D98).
+    assert view.mode_chip.object == MODE_WORDS["stopped"]
     stopped = RunDocument.load(page.run_doc).stages["scan"]
     assert stopped.status is StageStatus.stopped
     first = calls[0].removeprefix(" at well ")
@@ -1192,6 +1257,7 @@ def test_a_stop_in_the_maps_scan_is_the_ended_screen_and_try_again_continues_the
     assert not page.status().halted
     samples: list[Sample] = []
     assert _press(view, samples)[-1] == "focus"
+    assert view.mode_chip.object == MODE_WORDS["waiting"]
     # The continued scan's marks start from the checkpoint's well (36 of the 72 fields), never
     # from 0: the page's count adds the checkpoint's fields back (m5 §30.8 D17).
     drawn = [m for m in _scan_marks(samples) if m > 0]
@@ -1244,9 +1310,12 @@ def test_two_plates_in_a_row_through_the_tool_each_have_their_own_run_document_a
         assert page.connected
         assert view.message.object == ""
         # The question is on the screen after one press, with the turns it names (FM-14).
-        assert view.lead.object == ASK_PLATE_ON.format(
-            turns=f"turns to {TEN} and later to {FORTY}, turning between {TEN} and "
-            f"{FORTY} to measure the shift between them"
+        _shows(
+            view,
+            ASK_PLATE_ON.format(
+                turns=f"turns to {TEN} and later to {FORTY}, turning between {TEN} and "
+                f"{FORTY} to measure the shift between them"
+            ),
         )
         _plate_to_done(view)
         plates.append(page.run_doc)
@@ -1569,7 +1638,7 @@ def test_the_tool_offers_the_two_recipes_and_runs_the_one_chosen(
     # The first press runs the chosen recipe: its first ask names the turn to the map objective
     # and none to a scan objective (FM-14), and the select gave way to the line that names it.
     assert _press(view) == ["going", "plate"]
-    assert view.lead.object == ASK_PLATE_ON.format(turns=f"turns to {TEN}")
+    _shows(view, ASK_PLATE_ON.format(turns=f"turns to {TEN}"))
     assert not view.recipe_select.visible
     assert view.recipe_line.object == RECIPE_LINE.format(title=PLATE_TO_TIMELAPSE.title)
     # The first stamp fixed it: another choice is refused in the page's words, on the server.
@@ -1594,7 +1663,7 @@ def test_the_tool_walks_plate_to_timelapse_with_its_presses(
     assert _press(view) == ["going", "marks"]
     assert view.state is not None
     assert (view.state.screen, view.state.ask) == ("marks", MARKS_ASK)
-    assert view.lead.object == ASK_MARKS
+    _shows(view, ASK_MARKS.format())
     # Nothing marked, nothing to follow: the press is refused in the screen's words.
     assert view.button.disabled
     _mark_a_field(view, "B2")
