@@ -153,6 +153,7 @@ from smc.recipes.plate_to_timelapse import PLATE_TO_TIMELAPSE, timelapse_compani
 from smc.recipes.register_objective import NOTHING_KEPT as REGISTER_NOTHING_KEPT
 from smc.recipes.shape import CHOICE_ASK
 from smc.run import (
+    AskText,
     Mark,
     MosaicField,
     RecipeEvent,
@@ -1255,6 +1256,20 @@ def _first_ask(timeline: RecipeTimeline | None) -> str | None:
     )
 
 
+def _ask_words(ask: Ask, facts: RecipeFacts) -> tuple[AskText | None, str]:
+    """The parts of ``ask`` for ``facts`` and its one-line text: what an ``asked`` event holds (m5 §30.15 D100).
+
+    The text of a question written in parts is their sentence, taken from the parts read
+    here and not from a second call of ``ask.text``, so that the two cannot differ if the
+    facts moved between them. A question with no ``request`` (an older recipe, a third
+    party's) has no parts and its ``text`` alone, as before.
+    """
+    if ask.request is None:
+        return None, ask.text(facts)
+    parts = ask.request(facts)
+    return parts, parts.sentence()
+
+
 def _names(text: str, label: str) -> bool:
     """Whether ``text`` names ``label`` whole: ``Objective-2`` is not named by ``Objective-20``."""
     return re.search(rf"(?<![\w-]){re.escape(label)}(?![\w-])", text) is not None
@@ -1966,6 +1981,7 @@ class StandSession:
         # A list, so that a generator handed in is not spent by the first use.
         self._entry_points = None if entry_points is None else list(entry_points)
         self._registry_found: Registry | None = None
+        self._offline_found: frozenset[str] | None = None
         # Checked once, against the registry, before any tool is described: a tool's
         # form starts with a suggested value (m5 §8.3).
         self._suggested, self._suggest_problems = self._check_suggestions(profile)
@@ -5509,9 +5525,9 @@ class StandSession:
                 )
                 return f"{RUN_THE_RECIPE} stopped before {name}: STOP was pressed"
             if isinstance(action, Ask):
-                text = action.text(facts)
+                parts, text = _ask_words(action, facts)
                 timeline = self._recipe_event(
-                    recipe, "asked", step.key, name, text=text
+                    recipe, "asked", step.key, name, text=text, ask=parts
                 )
                 # The activity ends here (D7): the stand is the operator's until the next click.
                 self._publish_recipe(recipe, at, text, asking=True)
@@ -5625,8 +5641,10 @@ class StandSession:
         at.action = None
         if how != "done":
             return self._recipe_stopped(recipe, at, how, outcome)
-        text = ask.text(facts)
-        self._recipe_event(recipe, "asked", at.key, action_name(ask), text=text)
+        parts, text = _ask_words(ask, facts)
+        self._recipe_event(
+            recipe, "asked", at.key, action_name(ask), text=text, ask=parts
+        )
         # The activity ends here (D7): the stand is the operator's until the next click.
         self._publish_recipe(recipe, at, text, asking=True)
         return f"{RUN_THE_RECIPE}: {text}"
@@ -6922,13 +6940,15 @@ class StandSession:
         utc: datetime | None = None,
         plate: str | None = None,
         wells: tuple[str, ...] = (),
+        ask: AskText | None = None,
     ) -> RecipeTimeline:
         """Append one stamp to the recipe's timeline in the run document (FM-38); the timeline written.
 
         Stamped now unless ``utc`` is given (an answer carries its click's). ``plate`` and
         ``wells`` are what the operator had chosen at an answer, which a restart reads back
-        (m5 §30.10 D33). Only the recipe's worker writes the timeline, between plugin runs:
-        one writer at a time (m3 §1.13).
+        (m5 §30.10 D33). ``ask`` is the question's parts on an ``asked`` event, ``text``
+        keeping their sentence (m5 §30.15 D100). Only the recipe's worker writes the
+        timeline, between plugin runs: one writer at a time (m3 §1.13).
 
         Raises:
             RunDocumentError: The document cannot be read or written, or holds another
@@ -6947,6 +6967,7 @@ class StandSession:
                 text=text,
                 plate=plate,
                 wells=wells,
+                ask=ask,
             ),
         )
         if written.recipe is None:  # unreachable: the writer just wrote one
@@ -7374,6 +7395,23 @@ class StandSession:
         if self._registry_found is None:
             self._registry_found = discover(self._entry_points)
         return self._registry_found
+
+    def offline_tools(self) -> frozenset[str]:
+        """The names of the plugins that never drive the stand: those whose class says ``offline = True`` (m5 §30.15 D104).
+
+        Read with ``getattr`` as the CLI reads it (``offline`` is no member of the ``Plugin``
+        protocol) and kept with the registry, which is found once. The tool says *the stand
+        does not move* only of an activity in this set: a plugin that does not declare it is
+        never said to be still, so a third party's tool that moves the stand is not claimed
+        to leave it (FM-155).
+        """
+        if self._offline_found is None:
+            self._offline_found = frozenset(
+                name
+                for name, entry in self.registry().plugins.items()
+                if getattr(entry.plugin, "offline", False) is True
+            )
+        return self._offline_found
 
     def document(self) -> tuple[RunDocument, str | None]:
         """The run document as it is now, or a new one and why the file could not be read.

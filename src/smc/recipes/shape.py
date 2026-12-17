@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Final, Literal, TypeAlias
 
 from smc.plugins.slots.plate import PlateOrientation
-from smc.run import RecipeEvent, RecipeTimeline, RunDocument
+from smc.run import AskText, RecipeEvent, RecipeTimeline, RunDocument
 
 __all__ = [
     "CHOICE_ASK",
@@ -34,6 +34,8 @@ __all__ = [
     "Action",
     "Ask",
     "AskFor",
+    "AskTemplate",
+    "AskText",
     "Connect",
     "Engage",
     "GoTo",
@@ -53,6 +55,8 @@ __all__ = [
     "merge_pairs",
     "next_position",
     "no_pairs",
+    "parts_ask",
+    "parts_ask_for",
     "pending_ask",
     "timeline_summary",
 ]
@@ -157,11 +161,17 @@ class Ask:
     which is then not stamped, so the question stays asked and nothing after it runs (m5 §28.13
     D85). A question whose next step relies on what the operator did (the lock at the first
     focus) says so at once, rather than let a later step fail with another cause.
+
+    ``request`` (m5 §30.15 D100) gives the question in the parts the tool draws as a card (the
+    headline, the steps, the why); ``parts_ask`` builds an ``Ask`` whose ``text`` is derived
+    from it, so the words are written once. ``None``: a question with no parts (an older
+    recipe, a third party's), drawn as its ``text`` alone.
     """
 
     key: str
     text: Callable[[RecipeFacts], str]
     refuse_when: Callable[[RecipeFacts], str | None] | None = None
+    request: Callable[[RecipeFacts], AskText] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,6 +217,9 @@ class AskFor:
     (``None``: none; D94): the answers stand only since that subject's latest question.
     ``restart_pairs`` are added after the recipe's own pairs to the one run that goes back to
     that subject, the press of the tool's second button (D90).
+
+    ``request`` (m5 §30.15 D100) is the question's parts for that well, as ``Ask.request``'s
+    for an ``Ask``; ``parts_ask_for`` builds an ``AskFor`` whose ``text`` is derived from it.
     """
 
     key: str
@@ -215,6 +228,7 @@ class AskFor:
     refuse_when: Callable[[RecipeFacts, str], str | None] | None = None  # D95
     restart: Callable[[RecipeFacts], str | None] | None = None  # D94
     restart_pairs: tuple[str, ...] = ()  # D90
+    request: Callable[[RecipeFacts, str], AskText] | None = None  # D100
 
 
 @dataclass(frozen=True, slots=True)
@@ -440,10 +454,70 @@ def asked_for(asks: AskFor, subject: str) -> Ask:
     D95), so that ``pending_ask``'s ``Ask`` refuses an answer as any ``Ask`` does.
     """
     refuse = asks.refuse_when
+    request = asks.request
     return Ask(
         f"{asks.key} {subject}",
         lambda facts: asks.text(facts, subject),
         None if refuse is None else (lambda facts: refuse(facts, subject)),
+        None if request is None else (lambda facts: request(facts, subject)),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class AskTemplate:
+    """The parts of a question written once, with ``{placeholders}`` (m5 §30.15 D100).
+
+    A recipe module holds each of its questions as one of these under the constant's name,
+    and ``format`` gives the ``AskText`` for the facts at hand. Each part is a ``str.format``
+    template: a part with no ``{`` is returned as written, so that a plain step needs no
+    escaping and a ``why`` of ``""`` stays empty.
+    """
+
+    headline: str
+    steps: tuple[str, ...] = ()
+    why: str = ""
+
+    def format(self, **kwargs: str) -> AskText:
+        """The question for ``kwargs``; a placeholder with no keyword is a ``KeyError`` (the recipe's mistake)."""
+
+        def fill(part: str) -> str:
+            return part.format(**kwargs) if "{" in part else part
+
+        return AskText(
+            headline=fill(self.headline),
+            steps=tuple(fill(step) for step in self.steps),
+            why=fill(self.why),
+        )
+
+
+def parts_ask(
+    key: str,
+    request: Callable[[RecipeFacts], AskText],
+    *,
+    refuse_when: Callable[[RecipeFacts], str | None] | None = None,
+) -> Ask:
+    """An ``Ask`` whose ``text`` is the sentence of its parts (m5 §30.15 D100), so that the words are written once."""
+    return Ask(key, lambda facts: request(facts).sentence(), refuse_when, request)
+
+
+def parts_ask_for(
+    key: str,
+    subject: Callable[[RecipeFacts], str | None],
+    request: Callable[[RecipeFacts, str], AskText],
+    *,
+    refuse_when: Callable[[RecipeFacts, str], str | None] | None = None,
+    restart: Callable[[RecipeFacts], str | None] | None = None,
+    restart_pairs: tuple[str, ...] = (),
+) -> AskFor:
+    """An ``AskFor`` whose ``text`` is the sentence of its parts for that well (m5 §30.15 D100)."""
+    return AskFor(
+        key,
+        subject,
+        lambda facts, well: request(facts, well).sentence(),
+        refuse_when,
+        restart,
+        restart_pairs,
+        request,
     )
 
 

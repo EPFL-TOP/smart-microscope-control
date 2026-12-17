@@ -17,6 +17,8 @@ from smc.recipes import (
     Action,
     Ask,
     AskFor,
+    AskTemplate,
+    AskText,
     Connect,
     Engage,
     GoTo,
@@ -33,6 +35,8 @@ from smc.recipes import (
     asked_for,
     merge_pairs,
     next_position,
+    parts_ask,
+    parts_ask_for,
     pending_ask,
     timeline_summary,
 )
@@ -436,9 +440,10 @@ def test_failed_words_is_runs_last_field_and_none_by_default() -> None:
 
 
 def test_an_ask_refuses_no_answer_by_default() -> None:
-    # m5 §28.13 D85: the refusal is Ask's last field, so every question of the recipes before
-    # it takes its answer as it did.
-    assert [f.name for f in fields(Ask)][-1] == "refuse_when"
+    # m5 §28.13 D85: the refusal is a field of Ask after its text (m5 §30.15 D100 added
+    # `request` after it), so every question of the recipes before it takes its answer as
+    # it did.
+    assert [f.name for f in fields(Ask)][-2] == "refuse_when"
     assert Ask("plate-on", lambda f: "Put it on.").refuse_when is None
 
 
@@ -557,12 +562,114 @@ def test_asked_for_binds_refuse_when_to_its_subject() -> None:
     assert seen == [("facts", "B2"), ("facts", "B3")]
     # Without one, the Ask refuses nothing; the three fields are AskFor's last, defaulted.
     assert asked_for(ASKS, "B2").refuse_when is None
-    assert [f.name for f in fields(AskFor)][-3:] == [
+    assert [f.name for f in fields(AskFor)][-4:-1] == [
         "refuse_when",
         "restart",
         "restart_pairs",
     ]
     assert (ASKS.refuse_when, ASKS.restart, ASKS.restart_pairs) == (None, None, ())
+
+
+# --- a question in parts (m5 §30.15 D100) ------------------------------------------------
+
+
+def test_the_sentence_of_a_question_has_its_parts_in_order() -> None:
+    parts = AskText(
+        headline="Focus on the cells in B3",
+        steps=("lock the autofocus", "turn the knob"),
+        why="smc found no plane.",
+    )
+    assert parts.sentence() == (
+        "Focus on the cells in B3: lock the autofocus; turn the knob. smc found no plane."
+    )
+    assert AskText(headline="Mark the objects").sentence() == "Mark the objects."
+
+
+def test_ask_template_fills_each_part_and_returns_a_part_with_no_placeholder_as_it_is() -> (
+    None
+):
+    template = AskTemplate(
+        "Focus on the cells in {well}",
+        ("lock the autofocus", "turn the knob at {well} until {{sharp}}"),
+        "smc is at {dz} um.",
+    )
+
+    parts = template.format(well="B3", dz="+15")
+
+    assert parts == AskText(
+        headline="Focus on the cells in B3",
+        steps=("lock the autofocus", "turn the knob at B3 until {sharp}"),
+        why="smc is at +15 um.",
+    )
+    # A template with no placeholder needs no keywords, and a part with none is returned
+    # as it was written (a closing brace in it is not an escape).
+    assert AskTemplate("Mark objects").format() == AskText(headline="Mark objects")
+    assert AskTemplate("Mark objects", ("a }} b",)).format().steps == ("a }} b",)
+    # A placeholder nobody fills is the recipe's mistake, said at once and not as a blank.
+    with pytest.raises(KeyError):
+        template.format(well="B3")
+
+
+def test_parts_ask_derives_its_text_from_its_parts() -> None:
+    def request(facts: Any) -> AskText:
+        return AskText(headline="Put the plate on", steps=("choose it",), why="Turns.")
+
+    ask = parts_ask("plate-on", request)
+
+    assert (ask.key, ask.request) == ("plate-on", request)
+    assert ask.text(None) == request(None).sentence()  # type: ignore[arg-type]
+    assert ask.text(None) == "Put the plate on: choose it. Turns."  # type: ignore[arg-type]
+    assert ask.refuse_when is None
+    refusing = parts_ask("plate-on", request, refuse_when=lambda f: "no")
+    assert refusing.refuse_when is not None
+    assert refusing.refuse_when(None) == "no"  # type: ignore[arg-type]
+    # An Ask written the old way has no parts: its text alone, as before.
+    assert Ask("plate-on", lambda f: "Put it on.").request is None
+    assert [f.name for f in fields(Ask)][-1] == "request"
+
+
+def test_parts_ask_for_derives_its_text_from_its_parts() -> None:
+    def request(facts: Any, well: str) -> AskText:
+        return AskText(headline=f"Focus in {well}", steps=("lock",))
+
+    asks = parts_ask_for(
+        "focus-well",
+        lambda f: "B3",
+        request,
+        refuse_when=lambda f, well: f"no {well}",
+        restart=lambda f: "B2",
+        restart_pairs=("refocus_first=true",),
+    )
+
+    assert asks.text(None, "B3") == "Focus in B3: lock."  # type: ignore[arg-type]
+    assert asks.request is request
+    assert asks.subject(None) == "B3"  # type: ignore[arg-type]
+    assert asks.refuse_when is not None
+    assert asks.refuse_when(None, "B3") == "no B3"  # type: ignore[arg-type]
+    assert asks.restart is not None
+    assert asks.restart(None) == "B2"  # type: ignore[arg-type]
+    assert asks.restart_pairs == ("refocus_first=true",)
+    # The old way: no parts, and `request` is the field after the three of D94 and D95.
+    assert AskFor("k", lambda f: None, lambda f, w: "x").request is None
+    assert [f.name for f in fields(AskFor)][-1] == "request"
+
+
+def test_asked_for_binds_the_request_to_the_subject() -> None:
+    def request(facts: Any, well: str) -> AskText:
+        return AskText(headline=f"Focus in {well}", steps=("lock",))
+
+    asks = parts_ask_for("focus-well", lambda f: None, request)
+
+    b2 = asked_for(asks, "B2")
+    b3 = asked_for(asks, "B3")
+
+    assert b2.request is not None
+    assert b3.request is not None
+    assert b2.request(None).headline == "Focus in B2"  # type: ignore[arg-type]
+    assert b3.request(None).headline == "Focus in B3"  # type: ignore[arg-type]
+    assert b3.text(None) == "Focus in B3: lock."  # type: ignore[arg-type]
+    # An AskFor with no parts binds none: the Ask's request stays None, its text as before.
+    assert asked_for(ASKS, "B2").request is None
 
 
 def test_pending_ask_returns_the_question_a_run_ended_with() -> None:

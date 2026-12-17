@@ -33,7 +33,7 @@ from smc.hardware import Microscope
 from smc.hardware.profile import Profile
 from smc.plugins.scan import plugin as scan_plugin
 from smc.recipes.plate_to_nis import ASK_PLATE_ON
-from smc.run import RunDocument, StageStatus
+from smc.run import AskText, RunDocument, StageStatus
 from smc.run.files import temporary_path
 from smc.ui.controller import PlatePage
 from smc.ui.plate_folder import (
@@ -108,8 +108,8 @@ def make_page(mm_available: bool, tmp_path: Path) -> Iterator[Callable[..., Plat
 SPARE_CHARS = 20
 
 
-def _the_plates_question() -> str:
-    """The plate's question with the turns the demo-sample recipe names (as ``test_tool_demo``)."""
+def _the_plates_question() -> AskText:
+    """The plate's question with the turns the demo-sample recipe names (as ``test_tool_demo``), in parts."""
     return ASK_PLATE_ON.format(
         turns=f"turns to {TEN} and later to {FORTY}, turning between {TEN} and "
         f"{FORTY} to measure the shift between them"
@@ -188,7 +188,9 @@ def test_every_file_of_the_plate_is_in_the_chosen_folder_and_none_in_the_folder_
     assert page.connected
     assert view.state is not None
     assert (view.state.screen, view.state.ask) == ("plate", "plate-on")
-    assert view.lead.object == _the_plates_question()
+    question = _the_plates_question()
+    assert view.state_panel.headline.object == question.headline
+    assert view.state_panel.why.object == f"Why: {question.why}"
     assert view.folder_input.value == str(chosen)
     assert str(chosen) in view.folder_line.object
     # What the folder opened on holds is what the first press wrote there, and no more: the

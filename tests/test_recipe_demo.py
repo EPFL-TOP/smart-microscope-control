@@ -74,7 +74,7 @@ from smc.recipes.plate_to_nis import (
     CONFIRM_PLANE,
     MAP_AGAIN,
 )
-from smc.run import RecipeEvent, RunDocument, StageStatus
+from smc.run import AskText, RecipeEvent, RunDocument, StageStatus
 from smc.run.files import retry_on_permission_error
 from smc.ui import session as session_module
 from smc.ui.controller import PlatePage
@@ -106,8 +106,8 @@ def _the_stand_ins(monkeypatch: pytest.MonkeyPatch) -> None:
     put_the_stand_ins(monkeypatch)
 
 
-def _asks(map_objective: str, scan_objective: str) -> dict[str, str]:
-    """What the recipe's five asks say, for a stand whose recipe turns to these two objectives.
+def _ask_parts(map_objective: str, scan_objective: str) -> dict[str, AskText]:
+    """The parts of the recipe's five asks, for a stand whose recipe turns to these two objectives.
 
     The plane of B3 is confirmed at B2's: every well of the shipped demo-sample is at Z 0 (m5
     §30.13 D66), so the sweep finds B3's cells where the lock at B2's offset holds.
@@ -124,6 +124,14 @@ def _asks(map_objective: str, scan_objective: str) -> dict[str, str]:
         ),
         "focus-scan": ASK_FOCUS_SCAN.format(well="B2", scan=scan_objective),
         "choice": ASK_CHOICE.format(scan=scan_objective),
+    }
+
+
+def _asks(map_objective: str, scan_objective: str) -> dict[str, str]:
+    """What the recipe's five asks say as a sentence: the strip's and the timeline's words (m5 §30.15 D100)."""
+    return {
+        key: parts.sentence()
+        for key, parts in _ask_parts(map_objective, scan_objective).items()
     }
 
 
@@ -192,7 +200,7 @@ SAMPLE_WALK = Walk.of(DEMO_SAMPLE, ("A1", "H12", "A9"))
 PLATE_ON_LOWER = ASK_PLATE_ON.format(
     turns=f"turns to {TEN}, to {LOWER} to register the plate, back to {TEN} and later "
     f"to {FORTY}, turning between {TEN} and {FORTY} to measure the shift between them"
-)
+).sentence()
 
 
 def _lower_profile(folder: Path) -> Path:

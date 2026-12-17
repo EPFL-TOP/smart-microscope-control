@@ -71,8 +71,8 @@ from smc.recipes.plate_to_nis import (
     fields_pairs,
     wells_named,
 )
-from smc.recipes.shape import CHOICE_ASK, AskFor, asked_for
-from smc.run import RECIPE_TEXT_CHARS, RunDocument, StageRecord, StageStatus
+from smc.recipes.shape import CHOICE_ASK, AskFor, AskTemplate, asked_for
+from smc.run import RECIPE_TEXT_CHARS, AskText, RunDocument, StageRecord, StageStatus
 from smc.ui.guide import FOCUS_MAP_NONE, MAP_NO_LOCKED_FRAME, MAP_NOT_COPIED
 
 FOUR_X = "1-Plan Fluor 4x"
@@ -288,11 +288,20 @@ def test_the_focus_at_the_scan_objective_drives_to_the_first_well_then_asks() ->
     assert isinstance(ask, Ask)
     assert ask.key == "focus-scan"
     facts = _facts(wells=("B12", "B2"))
-    assert ask.text(facts) == (
-        f"At {FORTY_X}, focus up from below to the first sharp plane of cells in B12 with "
-        "Live and the Z buttons, then go on."
+    assert ask.request is not None
+    assert ask.request(facts) == AskText(
+        headline=f"Focus on the cells in B12 at {FORTY_X}",
+        steps=(
+            "focus up from below to the first sharp plane of cells, with Live and the "
+            "Z buttons",
+        ),
+        why=(
+            "The camera check and the shift between the objectives are measured at this "
+            "focus."
+        ),
     )
-    assert ask.text(facts) == ASK_FOCUS_SCAN.format(well="B12", scan=FORTY_X)
+    assert ask.text(facts) == ask.request(facts).sentence()
+    assert ask.text(facts) == ASK_FOCUS_SCAN.format(well="B12", scan=FORTY_X).sentence()
     assert step.title(facts) == f"The focus at {FORTY_X}"
     assert step.closed(facts) is None
     assert step.closed(_facts(document=_document())) is None
@@ -300,19 +309,25 @@ def test_the_focus_at_the_scan_objective_drives_to_the_first_well_then_asks() ->
     assert "the first well clicked" in ask.text(_facts(wells=()))
 
 
-def test_the_scan_objectives_question_is_under_200_characters_with_the_ti2_labels() -> (
+def test_the_scan_objectives_question_is_one_line_under_the_bound_with_the_ti2_labels() -> (
     None
 ):
-    # FM-205: one line under the button, with the Ti2-E's 40x and the plate's widest names.
+    # FM-205: the timeline keeps one line of RECIPE_TEXT_CHARS, with the Ti2-E's 40x and the
+    # plate's widest names; every part is one line, so the card never guesses a step's end.
     ask = _step("focus-scan").actions[1]
     assert isinstance(ask, Ask)
+    assert ask.request is not None
     for well in ("C5", "H12"):
-        text = ask.text(_facts(wells=(well,)))
+        facts = _facts(wells=(well,))
+        text = ask.text(facts)
+        parts = ask.request(facts)
         assert "\n" not in text
-        assert ASK_FOCUS_SCAN.isascii()
-        assert len(STRIP + text) < 200, (len(STRIP + text), text)
-    # Measured: 146 characters with the strip's prefix and the widest well.
-    assert len(STRIP + ask.text(_facts(wells=("H12",)))) == 146
+        assert all(
+            "\n" not in part for part in (parts.headline, *parts.steps, parts.why)
+        )
+        assert len(text) <= RECIPE_TEXT_CHARS, (len(text), text)
+    # Measured with the widest well (the sentence the strip and the bench show).
+    assert len(ask.text(_facts(wells=("H12",)))) == 220
 
 
 def test_the_first_ask_names_the_same_turns_as_version_9() -> None:
@@ -325,8 +340,11 @@ def test_the_first_ask_names_the_same_turns_as_version_9() -> None:
     assert turns == ["map", "register", "map", "scan"]
     ask = _step("plate-on").actions[0]
     assert isinstance(ask, Ask)
-    assert ask.text(_facts()) == ASK_PLATE_ON.format(
-        turns=f"turns to {TEN_X} and later to {FORTY_X}{SHIFT_TURNS}"
+    assert (
+        ask.text(_facts())
+        == ASK_PLATE_ON.format(
+            turns=f"turns to {TEN_X} and later to {FORTY_X}{SHIFT_TURNS}"
+        ).sentence()
     )
     assert not any(isinstance(a, Turn) for a in _step("focus-scan").actions)
     assert [type(a) for a in _step("map").actions].count(Turn) == 1
@@ -404,10 +422,20 @@ def test_the_choice_step_asks_between_fields_and_export() -> None:
         for a in s.actions
         if isinstance(a, Ask)
     }
-    assert ask.text(_facts()) == ASK_CHOICE.format(scan=FORTY_X)
-    # ASCII (FM-20), one line, and the words the tool's button answers.
-    assert ASK_CHOICE.isascii()
+    assert ask.text(_facts()) == ASK_CHOICE.format(scan=FORTY_X).sentence()
+    assert ask.request is not None
+    assert ask.request(_facts()) == AskText(
+        headline=f"Check the {FORTY_X} fields on each well",
+        steps=(
+            "look at the fields drawn on each well",
+            "change the band along the wall if needed",
+        ),
+    )
+    # ASCII (FM-20), one line; the button the card closes with is the tool's own (*Save the
+    # list for NIS-Elements*, from its state), never typed in the recipe's words.
+    assert ask.text(_facts()).isascii()
     assert "\n" not in ask.text(_facts())
+    assert "save the list" not in ask.text(_facts())
     # Closed on a usable route record, as the fields step is: a choice that stopped or failed is
     # the latest record, and the list is not exported from it.
     assert step.closed(_facts()) is not None
@@ -1011,12 +1039,16 @@ def test_a_well_with_no_plane_taken_is_asked_by_hand_with_its_why(
     assert planes.asks is not None
     facts = _facts(wells=("C12", "H12"), document=_planes_asked(asked, dz_um=None))
     assert planes.asks.subject(facts) == "H12"
-    text = planes.asks.text(facts, "H12")
-    assert text == FOCUS_PLANE_BY_HAND.format(well="H12", map=TEN_X, why=why)
-    assert text == (
-        f"smc found no sharp plane of cells in H12 at {TEN_X} ({why}): lock the autofocus, "
-        "focus on the cells with the focus knob, then go on."
+    assert planes.asks.request is not None
+    parts = planes.asks.request(facts, "H12")
+    assert parts == AskText(
+        headline=f"Focus on the cells in H12 at {TEN_X}",
+        steps=("lock the autofocus", "turn the focus knob until the cells are sharp"),
+        why=f"smc found no sharp plane of cells in H12 ({why}).",
     )
+    assert parts == FOCUS_PLANE_BY_HAND.format(well="H12", map=TEN_X, why=why)
+    # The sentence the strip and the bench show is derived from the parts.
+    assert planes.asks.text(facts, "H12") == parts.sentence()
 
 
 def test_a_well_with_a_peak_is_asked_to_confirm_with_its_signed_difference() -> None:
@@ -1024,49 +1056,53 @@ def test_a_well_with_a_peak_is_asked_to_confirm_with_its_signed_difference() -> 
     assert isinstance(planes, Run)
     assert planes.asks is not None
     facts = _facts(wells=("C12", "H12"), document=_planes_asked("confirm"))
-    assert planes.asks.text(facts, "H12") == (
-        f"smc focused H12 at {TEN_X}, -30.0 µm from C12's plane: check the cells with Live; "
-        "if they are not sharp, lock the autofocus and turn the focus knob, then go on."
+    assert planes.asks.request is not None
+    parts = planes.asks.request(facts, "H12")
+    assert parts == AskText(
+        headline=f"Check the focus in H12 at {TEN_X}",
+        steps=(
+            "look at the cells with Live",
+            "if they are not sharp, lock the autofocus and turn the focus knob until "
+            "they are",
+        ),
+        why=f"smc focused H12 at {TEN_X}, -30.0 µm from C12's plane.",
     )
+    assert planes.asks.text(facts, "H12") == parts.sentence()
     up = _facts(wells=("C12", "H12"), document=_planes_asked("confirm", dz_um=4.04))
-    assert "+4.0 µm from C12's plane" in planes.asks.text(up, "H12")
+    assert "+4.0 µm from C12's plane" in planes.asks.request(up, "H12").why
     # A well at the first one's plane, read a few nm below it, is not "-0.0 µm" away: the
     # demo-sample walk asked exactly that before the sign was dropped from a zero.
     level = _facts(
         wells=("C12", "H12"), document=_planes_asked("confirm", dz_um=-0.004)
     )
-    assert ", +0.0 µm from C12's plane" in planes.asks.text(level, "H12")
+    assert ", +0.0 µm from C12's plane" in planes.asks.request(level, "H12").why
 
 
-def test_the_wells_planes_questions_are_at_most_200_characters_with_the_ti2_labels() -> (
-    None
-):
-    # FM-205: with the strip's prefix, the Ti2-E's 10x label, the widest wells and the worst
-    # difference.
+def test_each_sentence_is_at_most_600_characters_with_the_widest_facts() -> None:
+    # FM-205: the timeline keeps one line of RECIPE_TEXT_CHARS, cut by the writer; a question
+    # is written whole under it, with the Ti2-E's labels, the widest wells and the worst
+    # difference. The strip is not counted: the card has no strip, and the bound is the text's.
     planes = _step("map").actions[3]
     assert isinstance(planes, Run)
     assert planes.asks is not None
     lengths = {}
     for asked in ("confirm", "flat", "at-edge", "two-peaks", "no-lock", "off-target"):
         facts = _facts(wells=("C12", "H12"), document=_planes_asked(asked))
-        text = STRIP + planes.asks.text(facts, "H12")
+        text = planes.asks.text(facts, "H12")
         assert "\n" not in text
-        assert len(text) <= 200, (len(text), text)
         lengths[asked] = len(text)
     # m5 §30.13.8 D96: at its edge with each side; D91: the first well's question.
     for side in ("up", "down"):
         facts = _facts(
             wells=("C12", "H12"), document=_planes_asked("at-edge", edge=side)
         )
-        lengths[f"at-edge {side}"] = len(STRIP + planes.asks.text(facts, "H12"))
+        lengths[f"at-edge {side}"] = len(planes.asks.text(facts, "H12"))
     again = _facts(wells=("H12", "C12"), document=_planes_refocus("H12"))
-    lengths["focus again"] = len(STRIP + planes.asks.text(again, "H12"))
-    assert all(length <= 200 for length in lengths.values()), lengths
-    assert (lengths["at-edge up"], lengths["at-edge down"]) == (182, 183), lengths
-    assert lengths["focus again"] == 176, lengths
-    # Measured, so that a longer word is seen here first: the longest is 7 below the limit.
-    assert max(lengths.values()) == 193, lengths
-    assert len(STRIP + Z_MOVED_UNLOCKED.format(well="H12")) <= 200
+    lengths["focus again"] = len(planes.asks.text(again, "H12"))
+    assert all(length <= RECIPE_TEXT_CHARS for length in lengths.values()), lengths
+    # Measured, so that a longer word is seen here first.
+    assert max(lengths.values()) == 218, lengths
+    assert len(Z_MOVED_UNLOCKED.format(well="H12")) <= RECIPE_TEXT_CHARS
 
 
 def _planes_refocus(first: str) -> RunDocument:
@@ -1093,11 +1129,17 @@ def test_the_first_wells_question_asks_to_turn_the_knob_there() -> None:
     asks = _planes_asks()
     facts = _facts(wells=("B2", "B3"), document=_planes_refocus("B2"))
     assert asks.subject(facts) == "B2"
-    assert asks.text(facts, "B2") == ASK_FOCUS_AGAIN.format(first="B2", map=TEN_X)
-    assert asks.text(facts, "B2") == (
-        f"In B2 at {TEN_X}, lock the autofocus if it is not locked, turn the focus knob to "
-        "the cells, then go on: smc measures the other wells again from there."
+    assert asks.request is not None
+    assert asks.request(facts, "B2") == ASK_FOCUS_AGAIN.format(first="B2", map=TEN_X)
+    assert asks.request(facts, "B2") == AskText(
+        headline=f"Focus on the cells in B2 again, at {TEN_X}",
+        steps=(
+            "lock the autofocus if it is not locked",
+            "turn the focus knob until the cells are sharp",
+        ),
+        why="smc then measures the other wells again from this focus.",
     )
+    assert asks.text(facts, "B2") == asks.request(facts, "B2").sentence()
     # The questions start again from the first well, and the press adds refocus_first.
     assert asks.restart is not None
     assert asks.restart(facts) == "B2"
@@ -1144,9 +1186,11 @@ def test_at_edge_says_higher_up_or_lower_down() -> None:
         facts = _facts(
             wells=("C12", "H12"), document=_planes_asked("at-edge", edge=side)
         )
-        assert asks.text(facts, "H12") == FOCUS_PLANE_BY_HAND.format(
+        assert asks.request is not None
+        assert asks.request(facts, "H12") == FOCUS_PLANE_BY_HAND.format(
             well="H12", map=TEN_X, why=words
         )
+        assert f"({words})" in asks.text(facts, "H12")
     # A checkpoint written before #1046 has no side: the old words.
     old = _facts(wells=("C12", "H12"), document=_planes_asked("at-edge"))
     assert "the sharpest plane at the sweep's edge" in asks.text(old, "H12")
@@ -1310,20 +1354,31 @@ def test_asked_well_reads_only_a_failed_scans_checkpoint() -> None:
     assert asked_well(RunDocument(created_utc=T0)) is None
 
 
-def test_the_left_out_question_is_under_200_characters_with_the_ti2_labels() -> None:
-    # m5 §28.9 D18, word for word, and FM-205's bound: one line under the button.
-    assert ASK_FOCUS_LEFT_OUT == (
-        "smc did not find the cells in {well}: at {scan}, focus up from below to the "
-        "first sharp plane of cells in {well}, then go on."
+def test_the_left_out_question_says_what_to_do_and_why_in_its_parts() -> None:
+    # m5 §28.9 D18's words in the parts of m5 §30.15 D101: what to do is the headline and the
+    # step, why smc asks is the why; FM-205's bound is the sentence's.
+    assert (
+        AskTemplate(
+            "Focus on the cells in {well} at {scan}",
+            (
+                "focus up from below to the first sharp plane of cells, with Live and the Z "
+                "buttons",
+            ),
+            "smc did not find the cells in {well}.",
+        )
+        == ASK_FOCUS_LEFT_OUT
     )
     for well in ("C5", "C12"):
-        text = ASK_FOCUS_LEFT_OUT.format(well=well, scan=FORTY_X)
+        parts = ASK_FOCUS_LEFT_OUT.format(well=well, scan=FORTY_X)
+        assert parts.headline == f"Focus on the cells in {well} at {FORTY_X}"
+        assert parts.why == f"smc did not find the cells in {well}."
+        text = parts.sentence()
         assert "\n" not in text
-        assert len(STRIP + text) < 200, (len(STRIP + text), text)
-    # m5 §28.9.1 measured 176 and 178 characters with "end Live, then press Run the
-    # recipe."; "then go on." (m5 §30 D7) is 25 shorter.
-    assert len(STRIP + ASK_FOCUS_LEFT_OUT.format(well="C5", scan=FORTY_X)) == 151
-    assert len(STRIP + ASK_FOCUS_LEFT_OUT.format(well="C12", scan=FORTY_X)) == 153
+        assert len(text) <= RECIPE_TEXT_CHARS, (len(text), text)
+        # "then go on" is the card's closing line now, not a part of the question.
+        assert "go on" not in text
+    # Measured, so that a longer word is seen here first.
+    assert len(ASK_FOCUS_LEFT_OUT.format(well="C5", scan=FORTY_X).sentence()) == 171
 
 
 def test_registration_refs_are_the_clicked_wells_at_the_holders_estimate() -> None:
@@ -1609,17 +1664,20 @@ def test_each_check_says_what_it_could_not_read() -> None:
     assert fields.pairs(_facts(scan_objective=None)) == NO_RECIPE_OBJECTIVES
 
 
-def test_the_asks_fit_under_200_characters_with_the_ti2_labels() -> None:
-    # FM-205: an ask is one line under the button, at the stand's labels.
+def test_the_asks_are_written_in_parts_at_the_ti2_labels() -> None:
+    # m5 §30.15 D100, D101: each ask of the recipe carries its parts, and its sentence (the
+    # strip's and the timeline's) is derived from them, under FM-205's bound.
     facts = _facts(wells=("B12",))
     asks = {
-        action.key: action.text(facts)
+        action.key: action
         for step in PLATE_TO_NIS.steps
         for action in step.actions
         if isinstance(action, Ask)
     }
+    parts = {key: ask.request(facts) for key, ask in asks.items() if ask.request}
+    assert set(parts) == set(asks) == {"plate-on", "focus-map", "focus-scan", "choice"}
 
-    assert asks == {
+    assert parts == {
         "plate-on": ASK_PLATE_ON.format(
             turns=f"turns to {TEN_X} and later to {FORTY_X}{SHIFT_TURNS}"
         ),
@@ -1627,37 +1685,56 @@ def test_the_asks_fit_under_200_characters_with_the_ti2_labels() -> None:
         "focus-scan": ASK_FOCUS_SCAN.format(well="B12", scan=FORTY_X),
         "choice": ASK_CHOICE.format(scan=FORTY_X),
     }
-    assert asks["choice"] == (
-        f"Check the {FORTY_X} fields on each well, change the band along the wall if "
-        "needed, then save the list"
+    assert parts["choice"] == AskText(
+        headline=f"Check the {FORTY_X} fields on each well",
+        steps=(
+            "look at the fields drawn on each well",
+            "change the band along the wall if needed",
+        ),
     )
-    assert asks["plate-on"] == (
-        "Choose the plate, put it on the stage with A1 at the back left and click the "
-        f"wells to scan; the recipe then turns to {TEN_X} and later to {FORTY_X}"
-        f"{SHIFT_TURNS}."
+    assert parts["plate-on"].headline == "Put the plate on the stage"
+    assert parts["plate-on"].steps == (
+        "choose the plate in the list",
+        "put it on the stage with A1 at the back left",
+        "click the wells to scan on the map",
     )
-    # m5 §28.8.2 D12 with m5 §30 D7's words: the lock at the 10x, and the tool's one button
-    # ends Live itself, so no ask tells the operator to. Versions 7 and 8 asked for no 40x
-    # focus; version 9 asks for it again, before the check and the shift that run there (m5
-    # §30.14 D71), with no lock: that is the map's alone.
-    assert asks["focus-scan"] == (
-        f"At {FORTY_X}, focus up from below to the first sharp plane of cells in B12 with "
-        "Live and the Z buttons, then go on."
+    assert parts["plate-on"].why == (
+        f"Going on confirms every turn the recipe makes: it turns to {TEN_X} and later "
+        f"to {FORTY_X}{SHIFT_TURNS}."
     )
-    assert asks["focus-map"] == (
-        f"Focus on the cells in B12 at {TEN_X} with Live and the Z buttons, lock the "
-        "autofocus there, then go on."
+    # m5 §28.8.2 D12 with m5 §30.15 D101's words: the lock at the 10x, and the tool's one
+    # button ends Live itself, so no ask tells the operator to. Versions 7 and 8 asked for
+    # no 40x focus; version 9 asks for it again, before the check and the shift that run
+    # there (m5 §30.14 D71), with no lock: that is the map's alone.
+    assert parts["focus-scan"] == AskText(
+        headline=f"Focus on the cells in B12 at {FORTY_X}",
+        steps=(
+            "focus up from below to the first sharp plane of cells, with Live and the Z "
+            "buttons",
+        ),
+        why="The camera check and the shift between the objectives are measured at this "
+        "focus.",
     )
-    for text in asks.values():
+    assert parts["focus-map"] == AskText(
+        headline=f"Focus on the cells in B12 at {TEN_X}",
+        steps=(
+            "find the cells with Live and the Z buttons",
+            "lock the autofocus there",
+        ),
+        why="smc locks the autofocus again only where you lock it now.",
+    )
+    for key, ask in asks.items():
+        text = ask.text(facts)
+        assert text == parts[key].sentence()
         assert "\n" not in text
-        # The first ask names every turn (FM-14), so at the Ti2-E's labels it is longer
-        # than one line under the button (D31's words, m3 §34 D9's clause); the others
-        # are one line.
-        bound = RECIPE_TEXT_CHARS if text is asks["plate-on"] else 200
-        assert len(STRIP + text) < bound, (len(STRIP + text), text)
-        # The bench has no button of that name any more (m5 §30 D7).
+        # The first ask names every turn (FM-14), so at the Ti2-E's labels it is the longest
+        # (D31's words, m3 §34 D9's clause).
+        assert len(text) <= RECIPE_TEXT_CHARS, (len(text), text)
+        # The bench has no button of that name any more (m5 §30 D7), and the card's last
+        # line says what to press, so no part does.
         assert "Run the recipe" not in text
         assert "end Live" not in text
+        assert "then go on" not in text
 
 
 # --- focus-map refuses an answer without the operator's lock (m5 §28.13 D86, #1045) ------
@@ -1769,23 +1846,24 @@ def test_the_first_ask_names_every_turn() -> None:
     # objective, the turn to the registration objective and back otherwise.
     ask = _step("plate-on").actions[0]
     assert isinstance(ask, Ask)
-    head = (
-        "Choose the plate, put it on the stage with A1 at the back left and click the "
-        "wells to scan; the recipe then "
+    assert ask.request is not None
+    head = "Going on confirms every turn the recipe makes: it "
+    assert ask.request(_facts()).why == (
+        f"{head}turns to {TEN_X} and later to {FORTY_X}{SHIFT_TURNS}."
     )
-    assert (
-        ask.text(_facts())
-        == f"{head}turns to {TEN_X} and later to {FORTY_X}{SHIFT_TURNS}."
-    )
-    lower = ask.text(_facts(register_objective=FOUR_X))
+    lower_facts = _facts(register_objective=FOUR_X)
+    lower = ask.request(lower_facts).why
     assert lower == (
         f"{head}turns to {TEN_X}, to {FOUR_X} to register the plate, back to {TEN_X} "
         f"and later to {FORTY_X}{SHIFT_TURNS}."
     )
-    # One line; with the Ti2-E's labels it is longer than the other asks (D31's words).
-    assert "\n" not in lower
-    assert len(STRIP + lower) == 353
-    assert len(STRIP + lower) <= RECIPE_TEXT_CHARS
+    # The sentence the timeline and the first-ask check read holds the turns: one line, and
+    # with the Ti2-E's labels the longest of the recipe's (D31's words).
+    sentence = ask.text(lower_facts)
+    assert lower in sentence
+    assert "\n" not in sentence
+    assert len(sentence) == 419
+    assert len(sentence) <= RECIPE_TEXT_CHARS
 
 
 def test_the_first_ask_names_the_turns_between_the_map_and_the_scan_objectives() -> (
@@ -1802,6 +1880,65 @@ def test_the_first_ask_names_the_turns_between_the_map_and_the_scan_objectives()
     skipped = ask.text(_facts(measure_objective_shift=False))
     assert "shift" not in skipped
     assert skipped.endswith(f"turns to {TEN_X} and later to {FORTY_X}.")
+    # The turns are the why's: a headline or a step naming one would be read as an order.
+    assert ask.request is not None
+    parts = ask.request(_facts())
+    assert "turn" not in parts.headline
+    assert not any("turn" in step for step in parts.steps)
+
+
+def _every_request(facts: RecipeFacts) -> dict[str, AskText]:
+    """The parts of each question the recipe can ask, the well-planes' six included."""
+    found: dict[str, AskText] = {}
+    for step in PLATE_TO_NIS.steps:
+        for action in step.actions:
+            if isinstance(action, Ask):
+                assert action.request is not None, action.key
+                found[action.key] = action.request(facts)
+            elif isinstance(action, Run) and action.asks is not None:
+                assert action.asks.request is not None, action.asks.key
+                for asked in (
+                    "confirm",
+                    "flat",
+                    "at-edge",
+                    "two-peaks",
+                    "no-lock",
+                    "off-target",
+                ):
+                    where = _facts(wells=("C12", "H12"), document=_planes_asked(asked))
+                    found[f"{action.asks.key}:{asked}"] = action.asks.request(
+                        where, "H12"
+                    )
+                again = _facts(wells=("H12", "C12"), document=_planes_refocus("H12"))
+                found[f"{action.asks.key}:again"] = action.asks.request(again, "H12")
+    return found
+
+
+def test_every_ask_of_the_recipe_carries_a_request() -> None:
+    # m5 §30.15 D100: a question with no parts is drawn from its sentence, as a headline,
+    # which is the form this issue ends. The recipe has none of them left.
+    requests = _every_request(_facts(wells=("B12",)))
+
+    assert len(requests) >= 11
+    for key, parts in requests.items():
+        assert parts.headline, key
+        assert parts.headline[0].isupper(), key
+        assert not parts.headline.endswith((".", ":")), key
+        # What to do is in the headline and the steps; the closing line is the card's.
+        assert "then go on" not in parts.sentence(), key
+        assert len(parts.sentence()) <= RECIPE_TEXT_CHARS, key
+        # A step is a command, at most a short line: it is numbered on the card.
+        assert all(step[0].islower() for step in parts.steps), key
+
+
+def test_no_part_is_changed_by_scrub_text() -> None:
+    # FM-259: the run document is scrubbed on its way out; a part holding a slash that the
+    # scrub reads as a path would be written as its last component.
+    from smc.data.scrub import scrub_text
+
+    for key, parts in _every_request(_facts(wells=("B12",))).items():
+        for part in (parts.headline, *parts.steps, parts.why):
+            assert scrub_text(part) == part, (key, part)
 
 
 def test_the_recipe_modules_import_no_ui_and_no_backend() -> None:

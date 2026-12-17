@@ -521,7 +521,7 @@ def test_the_tools_server_is_served_without_dry_run_on_the_guarded_profile(
     assert "--dry-run" in snap.server_command("py", profile, Path("/r.json"), 1)
 
 
-def test_the_tool_states_are_the_sixteen_in_the_order_of_their_servers(snap) -> None:
+def test_the_tool_states_are_the_eighteen_in_the_order_of_their_servers(snap) -> None:
     # m5 §30.8 D22 (#888): the scan states, on a server that is not in dry run, and §30.11 D49
     # (#927): the well's mosaic after the going screen, which the STOP of the going screen
     # interrupted; §30.2 D11 (#859): the five of the dry-run server, `tool-closed-short` second
@@ -533,11 +533,16 @@ def test_the_tool_states_are_the_sixteen_in_the_order_of_their_servers(snap) -> 
     # states after the well's mosaic, on the same server: the recipe goes on by itself after
     # the map and stops at the choice of the fields; timelapse D36 (#861): `tool-recipe` on the
     # closed plate screen after `tool-closed-short`, and the time-lapse's `tool-marks` on a
-    # server of its own, last.
+    # server of its own, last; §30.15 D108 (#1042): `tool-ask-plane` between
+    # `tool-focus-enlarged` and `tool-going-scan` (B3's plane question, photographed before it
+    # is confirmed) and `tool-going-offline` between `tool-well-mosaic` and `tool-choice` (the
+    # fields' going screen, which says the stand does not move).
     assert snap.TOOL_SCAN_STATES == (
         "tool-focus-enlarged",
+        "tool-ask-plane",
         "tool-going-scan",
         "tool-well-mosaic",
+        "tool-going-offline",
         "tool-choice",
         "tool-choice-band",
     )
@@ -560,12 +565,14 @@ def test_the_tool_states_are_the_sixteen_in_the_order_of_their_servers(snap) -> 
         *snap.TOOL_DRY_STATES,
         *snap.TOOL_LAPSE_STATES,
     ) == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-16:] == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-17] == "stand-failed-620"
-    assert len(snap.STATE_NAMES) == 33
+    assert snap.STATE_NAMES[-18:] == snap.TOOL_STATES
+    assert snap.STATE_NAMES[-19] == "stand-failed-620"
+    assert len(snap.STATE_NAMES) == 35
     # The short ones put the viewport back: the condenser's state photographs the focus screen
-    # at the stand's height, where the row, the line and the maps must all lie (§31 D6, D12).
+    # at the stand's height, where the row, the line and the maps must all lie (§31 D6, D12),
+    # and the plane question's the card above them (§30.15 D107, D108).
     assert snap.TOOL_SHORT_STATES == (
+        "tool-ask-plane",
         "tool-closed-short",
         "tool-focus-short",
         "tool-focus-condenser",
@@ -581,8 +588,10 @@ def test_the_tool_states_are_the_sixteen_in_the_order_of_their_servers(snap) -> 
     # The folder states are independent of each other (the refusal changes nothing, the use
     # keeps the wells) and each needs only the plate screen `tool-wells` reaches.
     assert snap.TOOL_NEEDS == {
-        "tool-going-scan": "tool-focus-enlarged",
+        "tool-ask-plane": "tool-focus-enlarged",
+        "tool-going-scan": "tool-ask-plane",
         "tool-well-mosaic": "tool-going-scan",
+        "tool-going-offline": "tool-well-mosaic",
         "tool-choice": "tool-well-mosaic",
         "tool-choice-band": "tool-choice",
         "tool-folder-refused": "tool-wells",
@@ -598,7 +607,7 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
     snap,
 ) -> None:
     sample = snap.plan_states("demo-sample", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in sample[-16:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in sample[-18:]] == [
         (name, True, None) for name in snap.TOOL_STATES
     ]
     # The plain demo has no sample to register the plate from, and its profile names no
@@ -607,10 +616,12 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
     # the condenser's and the two folder states (§33 D13) among them (§31 D12: "not reached"
     # with the reason, by itself).
     demo = snap.plan_states("demo", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in demo[-16:]] == [
+    assert [(p.name, p.reachable, p.reason) for p in demo[-18:]] == [
         ("tool-focus-enlarged", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-ask-plane", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-going-scan", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-well-mosaic", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-going-offline", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-choice", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-choice-band", False, snap.NO_SAMPLE_TO_REGISTER),
         ("tool-closed", True, None),
@@ -633,9 +644,11 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
     )
     skipped = snap.plan_states("demo-sample", results=False)
     for plans in (failed, skipped):
-        assert [p.reachable for p in plans[-14:]] == [True] * 14
+        assert [p.reachable for p in plans[-16:]] == [True] * 16
     skipped_demo = snap.plan_states("demo", results=False)
-    assert [p.reachable for p in skipped_demo[-14:]] == [
+    assert [p.reachable for p in skipped_demo[-16:]] == [
+        False,
+        False,
         False,
         False,
         False,
@@ -684,9 +697,22 @@ def test_the_tools_names_are_the_pages_own(snap) -> None:
     # The question of B3's plane, as the recipe asks it on the walk's two wells (#926).
     from smc.recipes.plate_to_nis import CONFIRM_PLANE
 
-    assert CONFIRM_PLANE.format(well="B3", map="10x", dz="+0.0", first="B2").startswith(
-        snap.TOOL_PLANE_ASKED
-    )
+    assert CONFIRM_PLANE.format(
+        well="B3", map="10x", dz="+0.0", first="B2"
+    ).headline.startswith(snap.TOOL_PLANE_ASKED)
+    # The other-well button of that question (D89) and the two classes the state's parts are
+    # found by (§30.15 D98, D103); the still line is the tool's own.
+    assert tool_page.FOCUS_AGAIN_LABEL.format(first="B2") == snap.TOOL_FOCUS_AGAIN
+    assert snap.TOOL_MODE_CHIP_CLASS == tool_page.MODE_CHIP_NAME
+    assert snap.TOOL_STATE_PANEL_CLASS == tool_page.STATE_PANEL_NAME
+    assert snap.TOOL_STILL_LINE == tool.STILL_LINE
+    assert frozenset(tool.MODE_WORDS.values()) == snap.TOOL_CHIP_WORDS
+    # The going screen of the fields' step is found by the title the recipe gives that step: the
+    # script reads the recipe's own words, so the source must still hold them.
+    from smc.recipes import plate_to_nis
+
+    nis_source = Path(plate_to_nis.__file__).read_text(encoding="utf-8")
+    assert snap.TOOL_FIELDS_TITLE_PART in nis_source
     assert snap.TOOL_BUTTON_LABELS == (
         tool.LABEL_CONNECT,
         tool.LABEL_BEGIN,
@@ -718,7 +744,7 @@ def test_the_tools_names_are_the_pages_own(snap) -> None:
     assert PLATE_TO_NIS.title == snap.TOOL_RECIPE_NIS
     assert PLATE_TO_TIMELAPSE.title == snap.TOOL_RECIPE_LAPSE
     assert snap.TOOL_MARKED == tool.LABEL_MARKED
-    assert ASK_MARKS.startswith(snap.TOOL_MARKS_ASKED)
+    assert ASK_MARKS.headline.startswith(snap.TOOL_MARKS_ASKED)
     # The plate screen's folder row (m5 §33 D13, #950): the input and the line by their class
     # names, the button by its label, and the words the states wait for by the sentences the
     # page says (the refusal's phrase is in the one the check gives, the success begins with
@@ -811,8 +837,10 @@ def test_the_tool_focus_facts_say_the_canvas_the_controls_in_view_and_the_pixels
     ]
     facts = snap.state_facts("tool-focus-enlarged", [], readings)
     assert facts == [f"{label}: {text}" for label, text in readings]
-    going = snap.state_facts("tool-going-scan", [], [("note", "scan: 12/72 B3_0011")])
-    assert going == ["note: scan: 12/72 B3_0011"]
+    going = snap.state_facts(
+        "tool-going-scan", [], [("note", "12 of 72: B3_0011 (0:20 so far)")]
+    )
+    assert going == ["note: 12 of 72: B3_0011 (0:20 so far)"]
 
 
 def test_the_child_does_not_inherit_the_operators_profile(snap) -> None:
@@ -1076,9 +1104,14 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         # then its five states of m5 §30.2 D11 (#859) on a third, in dry run, and the focus
         # screen at the stand's height after `tool-focus` (m5 §30.9 D27, #911).
         "tool-focus-enlarged",
+        # B3's plane question as a request card, photographed before it is confirmed (m5
+        # §30.15 D98 to D100, D108, #1042).
+        "tool-ask-plane",
         "tool-going-scan",
         # The well's mosaic after the going screen's STOP, resumed (m5 §30.11 D49, #927).
         "tool-well-mosaic",
+        # The fields' going screen: a step that moves nothing says so (m5 §30.15 D103, #1042).
+        "tool-going-offline",
         # The choice of the fields, at the stand's band and at another (m5 §34 D13, #947).
         "tool-choice",
         "tool-choice-band",
@@ -1132,16 +1165,17 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     no_sample = [False, False, False, False]
     # The failed calibration is seeded by a step that fails on both stands and reads no result
     # of the chain: reached on both, with the chain, without it and after one that failed.
-    # The tool's five scan states register the plate through the recipe: `demo-sample` only (the
-    # two of the choice, m5 §34 D13, among them). Its dry-run states (#859): the two closed screens
+    # The tool's seven scan states register the plate through the recipe: `demo-sample` only (the
+    # two of the choice, m5 §34 D13, among them, and the plane question and the fields' going
+    # screen of m5 §30.15 D108). Its dry-run states (#859): the two closed screens
     # and the one with the second recipe chosen (timelapse D36) need no recipe's objectives, so
     # both stands reach them; the seven that go on from Connect (the condenser's among them,
     # #745, and the two folder states, #950) need a recipe's objectives, `demo-sample` only; the
     # time-lapse's marks screen, on its own server, needs the sample to register too.
-    failed_seed = [True] * 17
+    failed_seed = [True] * 19
     failed_seed_demo = [
         *[True],
-        *[False] * 5,
+        *[False] * 7,
         *[True, True, True],
         *[False] * 7,
         *[False],
@@ -1184,7 +1218,7 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         *failed_seed,
     ]
     assert {p.reason for p in skipped[5:10]} == {"skipped by --no-results"}
-    assert [p.reason for p in skipped[12:]] == [None] * 21
+    assert [p.reason for p in skipped[12:]] == [None] * 23
 
     failed = snap.plan_states(
         "demo-sample", results=True, chain_failure="cells exited 1: no detector"
@@ -3735,9 +3769,14 @@ def test_a_tool_state_that_fails_leaves_the_next_one_needing_it(
     )
     assert [(r.name, r.reached, r.reason) for r in records] == [
         ("tool-focus-enlarged", False, "the plate list was not found"),
-        ("tool-going-scan", False, "needs tool-focus-enlarged"),
+        # B3's question goes on from the enlarged focus screen, the going screen from the
+        # question (it answers it, §30.15 D108).
+        ("tool-ask-plane", False, "needs tool-focus-enlarged"),
+        ("tool-going-scan", False, "needs tool-ask-plane"),
         # The well's mosaic goes on from the going screen, which was not reached.
         ("tool-well-mosaic", False, "needs tool-going-scan"),
+        # The fields' going screen goes on from the mosaic, which was not reached.
+        ("tool-going-offline", False, "needs tool-well-mosaic"),
         # The choice goes on from the well's mosaic (it stops the scan, and photographs the
         # choice), and the band's state from the choice.
         ("tool-choice", False, "needs tool-well-mosaic"),
@@ -4443,14 +4482,15 @@ def test_the_plane_of_b3_is_confirmed_once_its_question_is_drawn_and_never_befor
     # focus: go on* once it is drawn, not while the registration and the sweep still go.
     clock = _Clock()
     monkeypatch.setattr(snap, "time", clock.namespace())
-    asked = (
-        "smc focused B3 at Nikon 10X S Fluor, +0.0 µm from B2's plane: check the cells"
-    )
+    # The question is the card's headline, a pane of its own that *starts* with these words
+    # (m5 §30.15 D99); the card's other lines and an earlier pane that merely mentions B3 are
+    # not it.
+    asked = "Check the focus in B3 at Nikon 10X S Fluor"
     page = _ToolPage(
         clock=clock,
         shown={snap.TOOL_FOCUSED},
         panes=[
-            ["strip", "plate-walls: going"],
+            ["strip", "plate-walls: going", "Focus B3: the plane of B3 is measured"],
             ["strip", "well-planes: going"],
             ["strip", asked],
         ],
@@ -4477,6 +4517,174 @@ def test_the_plane_of_b3_is_confirmed_once_its_question_is_drawn_and_never_befor
     assert "still going" in str(caught.value)
     assert stuck.order == []
     assert slow.now == pytest.approx(240.0, abs=0.5)
+
+
+class _CardPage(_ToolPage):
+    """A tool page that also draws the header's state chip and the state panel's lines (m5 §30.15 D98, D99), found by their class names as the script finds them."""
+
+    def __init__(
+        self,
+        *,
+        chip: str = "Waiting for you",
+        card: tuple[str, ...] = (),
+        **kw: Any,
+    ) -> None:
+        super().__init__(**kw)
+        self.chip = chip
+        self.card = list(card)
+
+    def locator(self, selector: str) -> Any:
+        if selector == ".smc-tool-mode":
+            # The words are in the pane's ``pre``; the host's own ``inner_text`` reads nothing
+            # of its shadow root (the first ``/ui-check`` of #1042 printed ``chip:`` empty).
+            host = SimpleNamespace(
+                locator=lambda inner: SimpleNamespace(
+                    all_inner_texts=lambda: [self.chip] if inner == "pre" else []
+                ),
+                inner_text=lambda: "",
+            )
+            return SimpleNamespace(count=lambda: 1, first=host)
+        if selector == ".smc-tool-state-panel:visible":
+            panel = SimpleNamespace(
+                locator=lambda inner: SimpleNamespace(
+                    all_inner_texts=lambda: [*self.card, "   "]
+                )
+            )
+            return SimpleNamespace(count=lambda: 1, first=panel)
+        return super().locator(selector)
+
+
+_PLANE_CARD = (
+    "Check the focus in B3 at Nikon 10X S Fluor",
+    "1. look at the cells with Live",
+    "2. if they are not sharp, lock the autofocus and turn the focus knob until they are",
+    'Press "In focus: go on" when the cells are sharp.',
+    "Why: smc focused B3 at Nikon 10X S Fluor, +0.0 µm from B2's plane.",
+)
+
+
+def test_b3s_plane_question_is_read_at_620_as_a_chip_a_card_and_two_buttons_and_answered_after(
+    snap,
+) -> None:
+    # m5 §30.15 D108 (#1042): the question is photographed before it is answered, at the stand's
+    # height, with the card's lines, the chip's words and both buttons read as the page draws them.
+    page = _CardPage(
+        shown={snap.TOOL_FOCUSED, snap.TOOL_FOCUS_AGAIN},
+        panes=[["strip", _PLANE_CARD[0]]],
+        card=_PLANE_CARD,
+    )
+    readings = snap._act_tool_ask_plane(page, _fake_stand())
+    assert readings == [
+        ("chip", "Waiting for you"),
+        ("card", " | ".join(_PLANE_CARD)),
+        ("In focus: go on", "enabled"),
+        ("Focus B2 again", "enabled"),
+    ]
+    # Nothing is pressed, the page is only made short and the mouse rests by the corner.
+    assert page.order == ["viewport:1280x620", "move:1270,790"]
+    assert page.waits == [snap.TOOL_SHORT_SETTLE_MS]
+    # Only the after-hook answers: the run's viewport comes back, then *In focus: go on*, and the
+    # map's scan follows (`tool-going-scan` waits for it).
+    assert snap._after_tool_ask_plane(page, _fake_stand()) == []
+    assert page.order[2:] == ["viewport:1280x800", f"click:{snap.TOOL_FOCUSED}"]
+
+
+def test_b3s_plane_question_says_a_recipe_that_ended_before_it_and_presses_nothing(
+    snap,
+) -> None:
+    # demo-zeiss: the focus map's lock is refused and the recipe ends: the state is not reached,
+    # with the ended screen's words, and the page is left as it was.
+    page = _CardPage(
+        shown={snap.TOOL_TRY_AGAIN},
+        panes=[["strip", "This step did not finish.", "The focus map\nlock refused"]],
+    )
+    with pytest.raises(snap.ChainFailedError) as caught:
+        snap._act_tool_ask_plane(page, _fake_stand())
+    assert "ended on its ended screen before B3's plane question" in str(caught.value)
+    assert "This step did not finish. | The focus map / lock refused" in str(
+        caught.value
+    )
+    assert page.order == []
+
+
+def test_b3s_plane_question_is_confirmed_all_the_same_when_its_reading_fails(
+    snap, monkeypatch
+) -> None:
+    # The next state waits for the scan this answer starts: a reading that failed must not leave
+    # the question open, or the failure would be a second one (D108).
+    page = _CardPage(
+        shown={snap.TOOL_FOCUSED, snap.TOOL_FOCUS_AGAIN},
+        panes=[["strip", _PLANE_CARD[0]]],
+        card=_PLANE_CARD,
+    )
+
+    def refused() -> str:
+        raise RuntimeError("the chip is gone")
+
+    monkeypatch.setattr(snap, "_chip_words", lambda page: refused())
+    with pytest.raises(RuntimeError, match="the chip is gone"):
+        snap._act_tool_ask_plane(page, _fake_stand())
+    assert page.order == [
+        "viewport:1280x620",
+        "move:1270,790",
+        "viewport:1280x800",
+        f"click:{snap.TOOL_FOCUSED}",
+    ]
+
+
+def test_the_chip_and_the_card_read_as_not_on_the_page_when_the_page_draws_neither(
+    snap,
+) -> None:
+    page = MagicMock()
+    page.locator.return_value.count.return_value = 0
+    assert snap._chip_words(page) == "not on the page"
+    assert snap._card_lines(page) == []
+    drawn = _CardPage(chip="  Working \n", card=("A", "  ", "B"))
+    assert snap._chip_words(drawn) == "Working"
+    assert snap._card_lines(drawn) == ["A", "B"]
+
+
+def test_the_plane_question_comes_between_the_enlarged_focus_screen_and_the_going_screen(
+    snap,
+) -> None:
+    assert snap.TOOL_ACTIONS["tool-ask-plane"] is snap._act_tool_ask_plane
+    assert snap.TOOL_AFTER_ACTIONS["tool-ask-plane"] is snap._after_tool_ask_plane
+    assert snap.TOOL_NEEDS["tool-ask-plane"] == "tool-focus-enlarged"
+    assert snap.TOOL_NEEDS["tool-going-scan"] == "tool-ask-plane"
+    assert "tool-ask-plane" in snap.TOOL_SHORT_STATES
+    # The enlarged state's after-hook waited for the question and answered it: it only waits now.
+    source = Path(snap.__file__).read_text(encoding="utf-8")
+    start = source.index("def _after_tool_focus_enlarged")
+    body = source[start : source.index("\ndef ", start + 1)]
+    assert "_wait_for_the_plane(page)" in body
+    assert "_confirm_the_plane" not in body
+
+
+def test_the_header_chip_is_no_pane_so_the_strip_stays_the_first_one_and_the_lock_is_read_in_it(
+    snap, monkeypatch
+) -> None:
+    # #1042's first /ui-check: the chip is a `pre` before the strip, `_wait_for_the_lock` read it
+    # as the strip and waited the whole 240 s for `autofocus locked` in `smc is waiting for you`.
+    page = _ToolPage(
+        panes=[
+            ["smc is waiting for you", "XY (0, 0) µm | Z 0 µm | autofocus locked", " "]
+        ]
+    )
+    assert snap._panes(page) == ["XY (0, 0) µm | Z 0 µm | autofocus locked"]
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    snap._wait_for_the_lock(page, _fake_stand())
+    assert page.waits == []
+    # The words of an ended screen are those after the strip, whatever the chip says.
+    ended = _ToolPage(
+        panes=[["smc stopped", "strip", "This step did not finish.", "route: no field"]]
+    )
+    assert snap._ended_words(snap._panes(ended)) == (
+        "This step did not finish. | route: no field"
+    )
+    # Only the chip's four words are left out: a card that says one of them in a longer line stays.
+    other = _ToolPage(panes=[["strip", "smc is done with the map", "smc is done"]])
+    assert snap._panes(other) == ["strip", "smc is done with the map"]
 
 
 def test_the_walk_goes_on_only_once_the_lock_was_run_never_while_it_is_handed_to_live(
@@ -4610,9 +4818,12 @@ def _parts_page() -> MagicMock:
 
 #: The focus screen's parts, in the order of the screen: the one *Whole plate* above the two
 #: maps and the image's *Enlarge* are in the window too (#911), and the condenser's select and
-#: button between them (m5 §31 D12, #745).
+#: button between them (m5 §31 D12, #745), under the header's state chip and the request card or
+#: working panel that follows it (m5 §30.15 D98, D99).
 FOCUS_PARTS = [
     "STOP",
+    "state chip",
+    "state panel",
     "In focus: go on",
     "Whole plate button",
     "condenser select",
@@ -4645,11 +4856,29 @@ def test_the_dry_run_states_name_the_parts_that_must_be_in_the_window_on_the_fig
     parts = {state: snap._tool_parts(page, state) for state in snap.TOOL_DRY_STATES}
     names = {state: [name for name, _ in found] for state, found in parts.items()}
     assert names == {
-        "tool-closed": ["STOP", "Connect the stand", "map"],
-        "tool-closed-short": ["STOP", "Connect the stand", "map"],
+        "tool-closed": [
+            "STOP",
+            "state chip",
+            "state panel",
+            "Connect the stand",
+            "map",
+        ],
+        "tool-closed-short": [
+            "STOP",
+            "state chip",
+            "state panel",
+            "Connect the stand",
+            "map",
+        ],
         # The recipe's select over the closed screen's button and map (timelapse D35).
         "tool-recipe": ["STOP", "recipe select", "Connect the stand", "map"],
-        "tool-wells": ["STOP", "The plate is on: go on", "map"],
+        "tool-wells": [
+            "STOP",
+            "state chip",
+            "state panel",
+            "The plate is on: go on",
+            "map",
+        ],
         # The folder row, its button and its line over the plate screen's own button and map
         # (m5 §33 D13): the row must not push the button or the map out of the window.
         "tool-folder-refused": FOLDER_PARTS,
@@ -4660,6 +4889,8 @@ def test_the_dry_run_states_name_the_parts_that_must_be_in_the_window_on_the_fig
         # lie in the stand's window together (m5 §31 D6, D12).
         "tool-focus-condenser": [
             "STOP",
+            "state chip",
+            "state panel",
             "condenser select",
             "Set condenser",
             "condenser line",
@@ -4753,8 +4984,43 @@ def test_the_scan_states_name_their_parts_as_before_the_dry_run_states(snap) -> 
     # the stand's height too (#911): the parts of the screen that went under the fold.
     assert [name for name, _ in going] == [
         "STOP",
+        "state chip",
+        "state panel",
         "Whole plate button",
         "Enlarge",
+        "whole plate",
+        "zoom",
+        "image",
+    ]
+    # B3's question at the stand's height: the chip and the card over both buttons and the two
+    # maps and the frame, with the Z row and the lock beside it (m5 §30.15 D107, D108).
+    asked = snap._tool_parts(page, "tool-ask-plane")
+    assert [name for name, _ in asked] == [
+        "STOP",
+        "state chip",
+        "state panel",
+        "In focus: go on",
+        "Focus B2 again",
+        "whole plate",
+        "zoom",
+        "image",
+        "Z +1",
+        "Lock the autofocus",
+    ]
+    by_name = dict(asked)
+    assert by_name["state chip"].selector == f".{snap.TOOL_MODE_CHIP_CLASS}"
+    # The panel counted is the one drawn: the page holds the others hidden (FM-174).
+    assert by_name["state panel"].selector == f".{snap.TOOL_STATE_PANEL_CLASS}:visible"
+    assert (by_name["Focus B2 again"].name, by_name["Focus B2 again"].exact) == (
+        "Focus B2 again",
+        True,
+    )
+    # The fields' going screen (the stand does not move) reads the panel and the three figures.
+    offline = snap._tool_parts(page, "tool-going-offline")
+    assert [name for name, _ in offline] == [
+        "STOP",
+        "state chip",
+        "state panel",
         "whole plate",
         "zoom",
         "image",
@@ -4807,7 +5073,7 @@ def _going_page(snap) -> tuple[_ToolPage, list[str]]:
     """A going screen with its scan note, one *Whole plate* and a STOP that records its click."""
     page = _ToolPage(
         shown={snap.WHOLE_PLATE_LABEL},
-        panes=[["strip", "scan: 12/72 B3_0011\nwaiting for the stage"]],
+        panes=[["strip", "12 of 72: B3_0011 (0:20 so far)"]],
     )
     events: list[str] = []
     by_role = page.get_by_role
@@ -4884,7 +5150,11 @@ def test_the_going_scan_reads_its_note_and_title_from_the_poll_and_rests_before_
     order: list[str] = []
     page = SimpleNamespace()
     page.locator = lambda selector: SimpleNamespace(
-        all_inner_texts=lambda: ["strip", "scan: 12/72 B3_0011\nrunning"]
+        all_inner_texts=lambda: [
+            "strip",
+            "The map's scan",
+            "12 of 72: B3_0011 (0:20 so far)",
+        ]
     )
 
     def evaluate(script: str, arg: list[Any]) -> dict[str, Any]:
@@ -4905,7 +5175,7 @@ def test_the_going_scan_reads_its_note_and_title_from_the_poll_and_rests_before_
         "evaluate:zoom",
     ]
     assert readings[:2] == [
-        ("note", "scan: 12/72 B3_0011 | running"),
+        ("note", "12 of 72: B3_0011 (0:20 so far)"),
         ("image title", "scan B3_0011: 512x512 uint16"),
     ]
     assert readings[2][0] == "zoom map ranges"
@@ -4928,12 +5198,14 @@ def test_the_going_screen_is_read_at_620_while_the_scan_goes_then_the_viewport_a
 
     assert readings[:2] == [
         ("Whole plate buttons", "1"),
-        ("at 1280 x 620 the note", "scan: 12/72 B3_0011 | waiting for the stage"),
+        ("at 1280 x 620 the note", "12 of 72: B3_0011 (0:20 so far)"),
     ]
     assert readings[2:] == [
         ("at 1280 x 620", f"{name}: yes")
         for name in (
             "STOP",
+            "state chip",
+            "state panel",
             "Whole plate button",
             "Enlarge",
             "whole plate",
@@ -5601,16 +5873,26 @@ def test_the_picture_fills_the_height_when_its_drawn_height_is_the_frames_within
     assert snap.picture_fills_height(found).startswith(verdict)
 
 
-def test_the_choice_state_answers_the_scan_objectives_focus_then_waits_for_the_question_and_reads_the_screen(
+def test_the_choice_state_answers_the_scan_objectives_focus_only_when_no_state_did_then_waits_and_reads_the_screen(
     snap,
 ) -> None:
+    # The recipe waits at the focus question of the scan objective (version 9, #988). The state
+    # `tool-going-offline` presses *In focus: go on* since #1042 (m5 §30.15 D108): the choice
+    # presses it only when the page still draws it, that state having not run.
+    page = _ChoicePage(
+        snap,
+        shown={snap.TOOL_FOCUSED, snap.TOOL_SAVE_LIST, snap.TOOL_CHOOSE_AGAIN},
+        panes=[["strip", COUNTS_800, BAND_LINE_800, SHIFT_LINE]],
+    )
+    snap._act_tool_choice(page, _fake_stand())
+    assert page.order == [f"click:{snap.TOOL_FOCUSED}"]
+
     page = _ChoicePage(snap, panes=[["strip", COUNTS_800, BAND_LINE_800, SHIFT_LINE]])
 
     readings = snap._act_tool_choice(page, _fake_stand())
 
-    # The recipe waits at the focus question of the scan objective (version 9, #988): the
-    # state presses *In focus: go on* before it waits for the question of the fields.
-    assert page.order == [f"click:{snap.TOOL_FOCUSED}"]
+    # The focus question was answered by the going screen's state: nothing is pressed.
+    assert page.order == []
     # No poll when the screen is there at the first look: the picture's rest alone.
     assert page.waits == [snap.TOOL_SHORT_SETTLE_MS]
     assert readings == [
@@ -5704,6 +5986,96 @@ def test_the_choice_state_that_never_comes_says_what_the_page_held(
         "(the panes: Step 12 of 17)"
     )
     assert clock.now == pytest.approx(snap.TOOL_SCAN_TIMEOUT_S, abs=1.0)
+
+
+FIELDS_TITLE = "The 72 fields and their route"
+STILL = "The stand does not move: smc is working on what it already measured."
+
+
+def test_the_going_offline_state_answers_the_focus_then_waits_for_the_still_line_and_the_fields_title(
+    snap, monkeypatch
+) -> None:
+    # m5 §30.15 D103, D108 (#1042): the step that moves nothing says so. The state presses the
+    # scan objective's focus question and polls until the working panel says it **and** the
+    # step is the fields' one (the line is also the cells step's, and `route` is the one that
+    # lasts), never a fixed delay (FM-162).
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _CardPage(
+        shown={snap.TOOL_FOCUSED},
+        clock=clock,
+        chip="Working",
+        card=(FIELDS_TITLE, STILL, "12 s so far"),
+        panes=[
+            ["strip", "Check the cells", STILL],
+            ["strip", FIELDS_TITLE],
+            ["strip", FIELDS_TITLE, STILL, "12 s so far"],
+        ],
+    )
+
+    readings = snap._act_tool_going_offline(page, _fake_stand())
+
+    assert page.order == [f"click:{snap.TOOL_FOCUSED}"]
+    assert page.waits == [snap.TOOL_DRY_POLL_MS] * 2
+    assert page.polls == 3
+    assert readings == [
+        ("chip", "Working"),
+        ("panel", f"{FIELDS_TITLE} | {STILL} | 12 s so far"),
+    ]
+
+
+def test_the_going_offline_state_says_the_words_of_an_ended_screen_at_once(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _CardPage(
+        shown={snap.TOOL_FOCUSED, snap.TOOL_TRY_AGAIN},
+        clock=clock,
+        panes=[["strip", "This step did not finish.", "route: chose no field"]],
+    )
+    with pytest.raises(snap.ChainFailedError) as caught:
+        snap._act_tool_going_offline(page, _fake_stand())
+    assert str(caught.value) == (
+        "the tool's recipe ended on its ended screen while the page waited for the "
+        "fields' going screen: This step did not finish. | route: chose no field"
+    )
+    assert page.waits == []
+
+
+def test_the_going_offline_state_that_never_says_the_still_line_names_it_and_what_the_page_held(
+    snap, monkeypatch
+) -> None:
+    clock = _Clock(limit=2000)
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _CardPage(
+        shown={snap.TOOL_FOCUSED}, clock=clock, panes=[["strip", FIELDS_TITLE]]
+    )
+    with pytest.raises(snap.ChainFailedError) as caught:
+        snap._act_tool_going_offline(page, _fake_stand())
+    words = str(caught.value)
+    assert snap.TOOL_STILL_LINE in words
+    assert f"within {snap.TOOL_SCAN_TIMEOUT_S} s" in words
+    assert f"(the panes: {FIELDS_TITLE})" in words
+    assert clock.now == pytest.approx(snap.TOOL_SCAN_TIMEOUT_S, abs=1.0)
+
+
+def test_the_going_offline_state_reads_the_panel_again_a_tick_later(snap) -> None:
+    page = _CardPage(card=(FIELDS_TITLE, STILL, "13 s so far"))
+    assert snap._after_tool_going_offline(page, _fake_stand()) == [
+        ("panel a tick later", f"{FIELDS_TITLE} | {STILL} | 13 s so far")
+    ]
+    assert page.waits == [snap.SETTLE_MS]
+    # A step that ended meanwhile leaves no panel: the line says so.
+    ended = MagicMock()
+    ended.locator.return_value.count.return_value = 0
+    assert snap._after_tool_going_offline(ended, _fake_stand()) == [
+        ("panel a tick later", "none")
+    ]
+    assert snap.TOOL_ACTIONS["tool-going-offline"] is snap._act_tool_going_offline
+    assert (
+        snap.TOOL_AFTER_ACTIONS["tool-going-offline"] is snap._after_tool_going_offline
+    )
 
 
 def test_the_band_state_types_the_band_with_no_enter_and_presses_the_button_the_way_a_hand_does(

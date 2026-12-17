@@ -37,12 +37,47 @@ own next *Run*; the tool adds no step. (Its one control that is not the button, 
 
 | Screen | When | You see | The button |
 |---|---|---|---|
-| **Plate** | the stand is closed, or the recipe asks for the plate | first the **folder row** (*Where the plate's files go*, below), then the plate (a *Plate* select), the large map: **tap the wells to scan**, *Clear the wells* | *Connect the stand* (the stand is closed) or *Begin* (the stand is open and nothing was asked yet), then *The plate is on: go on* (waits for the plate and a well) |
-| **Focus** | the recipe asks for a focus | two halves: on the left the question, how to see single pixels, on a stand with a condenser its row (*Condenser*, a select and *Set condenser*, and under it the line of the last press), then under one *Whole plate* the whole plate and a zoom on the well being imaged, side by side; on the right the live frame, as large as the window allows, with *Enlarge*, and under it *Live*, *End Live* and *Z +10 +1 -1 -10*; at the first focus and at each well's plane also *Lock the autofocus* | *In focus: go on*; at another well's plane than the first's, beside it, *Focus B2 again* (the first well's name) |
-| **Going** | the recipe runs | the same two halves: on the left the step it is on (`Step 9 of 17, ...`), *Whole plate*, the whole plate and the zoom, the fields already imaged turning green as the scan goes; on the right each frame the stand takes | none |
+| **Plate** | the stand is closed, or the recipe asks for the plate | first the **request card** (*The state in a word, the request and the working panel*, below), then the **folder row** (*Where the plate's files go*, below), then the plate (a *Plate* select), the large map: **tap the wells to scan**, *Clear the wells* | *Connect the stand* (the stand is closed) or *Begin* (the stand is open and nothing was asked yet), then *The plate is on: go on* (waits for the plate and a well) |
+| **Focus** | the recipe asks for a focus | two halves: on the left the **request card** (headline, numbered steps, the press, the why), how to see single pixels, on a stand with a condenser its row (*Condenser*, a select and *Set condenser*, and under it the line of the last press), then under one *Whole plate* the whole plate and a zoom on the well being imaged, side by side; on the right the live frame, as large as the window allows, with *Enlarge*, and under it *Live*, *End Live* and *Z +10 +1 -1 -10*; at the first focus and at each well's plane also *Lock the autofocus* | *In focus: go on*; at another well's plane than the first's, beside it, *Focus B2 again* (the first well's name) |
+| **Going** | the recipe runs | the same two halves: on the left the **working panel** (the step it is on, `Step 9 of 17, ...`, a bar, the count and the time so far; the still line for a step that does not move the stand), *Whole plate*, the whole plate and the zoom, the fields already imaged turning green as the scan goes; on the right each frame the stand takes | none |
 | **Choice** | the recipe asks to check the fields (`choice`, after the fields are chosen) | on the left a narrow column: the question, the band left out along the wall and *Choose again*, what the choice holds and what the list adds; on the right the well, as large as the window allows, with the objects found, the fields, the route and the band drawn over it (*The choice of the fields*) | *Save the list for NIS-Elements* |
 | **Ended** | a step stopped, failed or was refused | the step's title and the words it ended with, the line `Files: <folder>` (whole), *Open the bench* | *Try again* |
 | **Done** | the recipe has no step left, or a dry run ended after the focus map | how long it took and how many actions were yours, under it one line for each thing the list does not carry (*What the done screen says*), `Written to <folder>`, the list for NIS-Elements as a **full path in a box with *Copy*** and as a link (a dry run: its one sentence, with a full stop, no path and no link); on the right the same picture as the choice's, read only, with the band the list was saved with | none; under the link, *Start a new plate* (a dry run's too) |
+
+### The state in a word, the request and the working panel
+
+One chip in the header says what smc is doing, in a colour, decided from the screen and from
+whether the stand is halted (m5 §30.15 D98), never from the words of a line:
+
+| Chip | When | Colour |
+|---|---|---|
+| *smc is waiting for you* | a question is on the screen (the plate, a focus, the choice, the marks) | amber |
+| *smc is working* | the recipe runs (the Going screen) | blue |
+| *smc stopped* | the Ended screen, or the stand is halted (STOP is pressed and nothing runs until *Resume*) | red |
+| *smc is done* | the recipe has no step left (a halt after the end changes nothing, so the chip stays *done*) | green |
+
+**A question is a request card.** Where smc waits for you, the top of the left half is the
+request, in four parts, each in its own face: the **headline** (bold, large: what to do, for
+example `Check the focus in B3 at Nikon 10X S Fluor`), the **numbered steps** (`1. Look at the
+cells with Live`, `2. If they are not sharp, lock the autofocus and turn the focus knob until
+they are`), the closing step `3. Press "In focus: go on"` (the label is the button's own, read
+from the screen: the recipe never types a button's name), and under them a grey **why**
+(`Why: smc focused B3 at Nikon 10X S Fluor, +0.0 µm from B2's plane.`). The recipe writes each
+question once, in its parts, and the sentence the run document and the bench show is derived
+from them (`AskText`, `AskTemplate`; a run document written before this change has the sentence
+only, and the card then shows it as its headline). A closed stand says `Connect the stand to
+begin` whatever the document holds; an open stand with nothing asked yet says `Begin`.
+
+**Working is a panel.** While the recipe runs, the same place holds the recipe's own line
+(`Step 9 of 17, ...`), a **progress bar** (filling when the tool reports a count of fields,
+moving without a value otherwise, so that a screen that does not change still shows that smc
+works) and one line of words that changes at every tick: `12 of 72: B3_0011 (0:20 so far)`
+while a scan runs, the time alone (`0:20 so far`) when the step reports no count. A step that
+**never drives the stand** (`cells`, `density`, `route`, `nis-export`: the plugins that say
+`offline`) adds `The stand does not move: smc is working on what it already measured.`, because
+the stage and the zoom, the usual signs of work, do not change then and a still screen looks
+like a hang. The **Ended** and **Done** columns are tinted in the chip's red and green, so that
+the state reads before a word does.
 
 A recipe that asks for **marks** (the time-lapse's, #861) has one screen more, **Marks**: the
 mosaic of a well on the right, where you click each object to follow (*The marks*, below). Its
@@ -352,10 +387,12 @@ by `D:\Data\plate-<date>-1`, never by a folder inside `run-A`), and the row show
    there. It then turns back to the map objective and locks again in the first well. With more
    than one well, it then **finds each other well's plane** of cells (`well-planes`): it sweeps
    the well at the first well's offset, moves the lock to the sharpest plane, and stops in that
-   well with the focus screen and *Lock the autofocus*. Either `smc focused B3 at <map>, +15.0 µm
-   from B2's plane: check the cells with Live; ...`: look, and if the cells are not sharp, lock
-   the autofocus and turn the **focus knob** (the Z buttons move a drive the lock undoes); or
-   `smc found no sharp plane of cells in B3 ...`: lock the autofocus and focus with the knob.
+   well with the focus screen and *Lock the autofocus*. Either the card `Check the focus in B3 at
+   <map>` (1. look at the cells with Live; 2. if they are not sharp, lock the autofocus and turn
+   the **focus knob**, the Z buttons move a drive the lock undoes; 3. press *In focus: go on*;
+   why: `smc focused B3 at <map>, +15.0 µm from B2's plane`); or `Focus on the cells in B3 at
+   <map>` (why: `smc found no sharp plane of cells in B3 ...`): lock the autofocus and focus
+   with the knob.
    When the sharpest plane is at the end of the sweep, the question says which way the cells
    likely are (`the cells are likely higher up` or `... lower down`). The stage is already in
    the well when the question comes, and the autofocus is still locked: the drive before it
@@ -366,8 +403,9 @@ by `D:\Data\plate-<date>-1`, never by a folder inside `run-A`), and the row show
    come out at the edge, or far off), press **Focus B2 again** (the first well's name), beside
    *In focus: go on* at every other well's question. The question you were at is set aside,
    unanswered; the recipe drives back to the first well and locks there at your first focus:
-   `In B2 at <map>, lock the autofocus if it is not locked, turn the focus knob to the cells,
-   then go on: ...`. Turn the knob under the lock to the cells and press *In focus: go on*
+   the card `Focus on the cells in B2 again, at <map>` (lock the autofocus if it is not locked,
+   turn the focus knob until the cells are sharp; why: smc then measures the other wells again
+   from this focus). Turn the knob under the lock to the cells and press *In focus: go on*
    (refused while the autofocus is not locked): that plane is the new reference, and each other
    well is swept and asked again from it. It then scans the
    **focus map** in the wells you chose, each well at its own plane: the frames and the green fields show it going, and at
@@ -577,9 +615,24 @@ profile and restarts the service, or works on the bench with *Open the bench*.
   `WellMosaics.mark_checkpointed` finishes the wells the scan's checkpoint lists before `finish`
   writes them. `ToolView` keeps `_right` (*frames*, *well* or *field*), the well chosen and
   what it drew last, and draws the well again only when its count of placed fields changed (FM-145).
-- `/ui-check` photographs sixteen states of the tool: `tool-focus-enlarged`, `tool-going-scan`,
+- `smc.ui.tool` also holds the words of the state (m5 §30.15, #1042): `tool_mode(state, halted=)`
+  is the chip's one word, `request_card(asked, text, state, connected=)` the card's four parts as
+  words (`RequestCard`), `still_line(running, offline)` the claim of a step that moves nothing and
+  `progress_words(progress, elapsed_s)` the working panel's line. The question's parts are
+  `AskText` on the `asked` event (`smc.run`; the sentence is derived from them), written once by
+  each recipe as an `AskTemplate` (`smc.recipes.shape`: `parts_ask`, `parts_ask_for`) and stamped
+  by `StandSession` beside the sentence. `ToolView` draws the chip (`MODE_CHIP_NAME`) and one
+  `_StatePanel` per column (`STATE_PANEL_NAME`: the card, or the working panel with its
+  `pn.indicators.Progress`), each a Panel object in one place only (FM-174) with every `styles`
+  key written whole at every draw (FM-161). A plugin that never drives the stand says so with the
+  class attribute `offline = True`, which `StandSession.offline_tools()` reads. Tested without a
+  browser in `tests/unit/test_tool_mode.py` and `tests/unit/test_tool_page.py` (the last section),
+  and walked on the demo stand in `tests/test_tool_demo.py`.
+- `/ui-check` photographs eighteen states of the tool: `tool-focus-enlarged`, `tool-ask-plane`
+  (B3's plane question as a request card at 1280 x 620, before it is answered), `tool-going-scan`,
   `tool-well-mosaic` (the scan that `tool-going-scan`'s STOP interrupted, resumed and ended: the
-  well on the right half, a click on a field, *Back to the well*), `tool-choice` (the recipe goes
+  well on the right half, a click on a field, *Back to the well*), `tool-going-offline` (the going
+  screen of the fields' step: the still line, the bar and the words), `tool-choice` (the recipe goes
   on by itself to the question of the fields: the counts, the band in use, the layers, the picture's
   drawn size against its frame's inner height, the shift's line) and `tool-choice-band` (1500 um
   typed with no Enter and *Choose again* pressed with the mouse, as a hand does) on a server of the
