@@ -45,6 +45,8 @@ from smc.recipes.plate_to_timelapse import (
 )
 from smc.recipes.shape import MARKS_ASK
 from smc.run import (
+    RECIPE_TEXT_CHARS,
+    AskText,
     Mark,
     RecipeEvent,
     RecipeTimeline,
@@ -215,13 +217,16 @@ def test_the_first_ask_names_the_turn_to_the_map_and_never_a_scan_objective(
     ask = _step("plate-on").actions[0]
     assert isinstance(ask, Ask)
 
+    assert ask.request is not None
+    parts = ask.request(facts)
     text = ask.text(facts)
 
     assert FORTY_X not in text
+    assert text == parts.sentence()
     if register == TEN_X:
-        assert text == ASK_PLATE_ON.format(turns=f"turns to {TEN_X}")
+        assert parts == ASK_PLATE_ON.format(turns=f"turns to {TEN_X}")
     else:
-        assert text == ASK_PLATE_ON.format(
+        assert parts == ASK_PLATE_ON.format(
             turns=f"turns to {TEN_X}, to {FOUR_X} to register the plate and back to "
             f"{TEN_X}"
         )
@@ -261,13 +266,46 @@ def test_the_marks_step_is_closed_only_with_a_mark() -> None:
     [ask] = marks.actions
     assert isinstance(ask, Ask)
     assert ask.key == MARKS_ASK
-    assert ask.text(_facts()) == ASK_MARKS
+    # m5 §30.15 D101: the marks' question in parts, and its sentence derived from them.
+    assert ask.request is not None
+    assert ask.request(_facts()) == ASK_MARKS.format()
+    assert ask.request(_facts()) == AskText(
+        headline="Mark the objects to follow",
+        steps=(
+            "click each object to follow on its well's mosaic",
+            "with Drive on, a click on a mark takes the stage to it",
+        ),
+    )
+    assert ask.text(_facts()) == ASK_MARKS.format().sentence()
+    assert len(ask.text(_facts())) <= RECIPE_TEXT_CHARS
 
     none = _facts()
     one = _facts(document=_document(marks=(_mark("B2", 1, 10.0, 20.0, 30.0),)))
 
     assert marks.closed(none) == NO_MARK
     assert marks.closed(one) is None
+
+
+def test_every_ask_of_the_timelapse_recipe_carries_parts_the_scrub_leaves_alone() -> (
+    None
+):
+    # m5 §30.15 D100: no question is drawn from its sentence alone, and (FM-259) no part holds
+    # a slash the scrub of the run document would cut to a last component.
+    from smc.data.scrub import scrub_text
+
+    asks = [
+        action
+        for step in PLATE_TO_TIMELAPSE.steps
+        for action in step.actions
+        if isinstance(action, Ask)
+    ]
+    assert [ask.key for ask in asks] == ["plate-on", "focus-map", MARKS_ASK]
+    for ask in asks:
+        assert ask.request is not None, ask.key
+        parts = ask.request(_facts())
+        assert ask.text(_facts()) == parts.sentence()
+        for part in (parts.headline, *parts.steps, parts.why):
+            assert scrub_text(part) == part, (ask.key, part)
 
 
 def _pairs(facts: RecipeFacts) -> tuple[str, ...] | str:
@@ -467,7 +505,8 @@ def test_the_recipe_waits_at_the_marks_after_the_map_and_asks_the_marks_question
             kind="asked",
             step="marks",
             action=f"ask {MARKS_ASK}",
-            text=ASK_MARKS,
+            text=ASK_MARKS.format().sentence(),
+            ask=ASK_MARKS.format(),
         )
     )
     timeline = RecipeTimeline(

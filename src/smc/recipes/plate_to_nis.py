@@ -160,8 +160,8 @@ from smc.plugins.slots import (
 )
 from smc.recipes.shape import (
     CHOICE_ASK,
-    Ask,
-    AskFor,
+    AskTemplate,
+    AskText,
     Connect,
     Engage,
     GoTo,
@@ -170,6 +170,8 @@ from smc.recipes.shape import (
     Run,
     Step,
     Turn,
+    parts_ask,
+    parts_ask_for,
 )
 from smc.run import RunDocument, StageStatus
 
@@ -221,19 +223,30 @@ __all__ = [
     "wells_named",
 ]
 
+#: The questions below are written in parts (m5 §30.15 D100, D101): a headline, the steps to
+#: do, and why. The tool draws them as a card and closes the steps with the press of its one
+#: button, whose label it reads from its own state (never typed here, FM-155), so no question
+#: says *then go on*. The sentence the strip and the bench show is derived: ``AskText.sentence``.
+#:
 #: The first stop (D2): the plate, the wells and every turn it confirms (D5, FM-14); ``turns``
 #: is ``_turns``' (m5 §28.12 D31).
-ASK_PLATE_ON = (
-    "Choose the plate, put it on the stage with A1 at the back left and click the wells to "
-    "scan; the recipe then {turns}."
+ASK_PLATE_ON = AskTemplate(
+    "Put the plate on the stage",
+    (
+        "choose the plate in the list",
+        "put it on the stage with A1 at the back left",
+        "click the wells to scan on the map",
+    ),
+    "Going on confirms every turn the recipe makes: it {turns}.",
 )
 #: The second stop: the focus by eye at the map objective, and the lock there: the layer
 #: engages only at an offset it has seen locked (m2 §12.2 D1), so ``map``'s engage relocks at
 #: the operator's (m5 §28.8 D12, §28.10 D20, §28.12 D33). The operator's tool ends Live itself,
 #: so the ask does not say to (m5 §30 D6).
-ASK_FOCUS_MAP = (
-    "Focus on the cells in {well} at {map} with Live and the Z buttons, lock the "
-    "autofocus there, then go on."
+ASK_FOCUS_MAP = AskTemplate(
+    "Focus on the cells in {well} at {map}",
+    ("find the cells with Live and the Z buttons", "lock the autofocus there"),
+    "smc locks the autofocus again only where you lock it now.",
 )
 #: Why *go on* at ``focus-map`` is refused (m5 §28.13 D86): the map's ``Engage`` only repeats
 #: the operator's lock (m2 §12.15 D27), so an answer with no lock at the map objective would
@@ -256,46 +269,64 @@ SKIP_CALIBRATE_MAP = (
 #: nearest locked frame, m3 §21.12.8 D25). Version 7 runs no 40x scan and asks it no more;
 #: the words and ``asked_well`` stay, as the reading of a version 6 scan's checkpoint and the
 #: words the session's walk of ``AskFor`` is tested with.
-ASK_FOCUS_LEFT_OUT = (
-    "smc did not find the cells in {well}: at {scan}, focus up from below to the first "
-    "sharp plane of cells in {well}, then go on."
+ASK_FOCUS_LEFT_OUT = AskTemplate(
+    "Focus on the cells in {well} at {scan}",
+    (
+        "focus up from below to the first sharp plane of cells, with Live and the Z buttons",
+    ),
+    "smc did not find the cells in {well}.",
 )
 #: The last stop of version 8 (m5 §34 D1): the operator checks the scan objective's fields on each
 #: well and saves the list; the tool's own button says *Save the list* for it
 #: (``smc.ui.tool.LABEL_SAVE_LIST``), and the band along the wall is changed on the screen.
-ASK_CHOICE = (
-    "Check the {scan} fields on each well, change the band along the wall if needed, "
-    "then save the list"
+ASK_CHOICE = AskTemplate(
+    "Check the {scan} fields on each well",
+    (
+        "look at the fields drawn on each well",
+        "change the band along the wall if needed",
+    ),
 )
 #: The question after the turn to the scan objective (m5 §30.14 D71): the plane of the cells at
 #: the scan objective is the operator's, found from below (the one wrong plane seen lay above
 #: the right one, FM-287), in the first well clicked, where ``calibrate-scan`` then checks and
 #: ``shift`` images the walls. No lock: the 40x's first lock from the floor is #539's.
-ASK_FOCUS_SCAN = (
-    "At {scan}, focus up from below to the first sharp plane of cells in {well} with Live "
-    "and the Z buttons, then go on."
+ASK_FOCUS_SCAN = AskTemplate(
+    "Focus on the cells in {well} at {scan}",
+    (
+        "focus up from below to the first sharp plane of cells, with Live and the Z buttons",
+    ),
+    "The camera check and the shift between the objectives are measured at this focus.",
 )
 #: The question after ``well-planes`` found a peak in a well and moved the lock to it (m5 §30.13
 #: D63): the stage is in that well, Live shows it at that plane, and the operator confirms it or
 #: focuses with the knob, the autofocus locked (the Z buttons move a drive the relock undoes,
 #: #839). ``{dz}`` the sweep's difference from the first well's plane, signed, one decimal.
-CONFIRM_PLANE: Final = (
-    "smc focused {well} at {map}, {dz} µm from {first}'s plane: check the cells with Live; "
-    "if they are not sharp, lock the autofocus and turn the focus knob, then go on."
+CONFIRM_PLANE: Final = AskTemplate(
+    "Check the focus in {well} at {map}",
+    (
+        "look at the cells with Live",
+        "if they are not sharp, lock the autofocus and turn the focus knob until they are",
+    ),
+    "smc focused {well} at {map}, {dz} µm from {first}'s plane.",
 )
 #: The question when ``well-planes`` found no plane it could take in a well (D63): ``{why}`` is
-#: one of ``smc.plugins.well_planes.plugin.WHY_WORDS``.
-FOCUS_PLANE_BY_HAND: Final = (
-    "smc found no sharp plane of cells in {well} at {map} ({why}): lock the autofocus, "
-    "focus on the cells with the focus knob, then go on."
+#: one of ``smc.plugins.well_planes.plugin.WHY_WORDS`` (or ``EDGE_WORDS``).
+FOCUS_PLANE_BY_HAND: Final = AskTemplate(
+    "Focus on the cells in {well} at {map}",
+    ("lock the autofocus", "turn the focus knob until the cells are sharp"),
+    "smc found no sharp plane of cells in {well} ({why}).",
 )
 #: The question in the first well after the operator pressed *Focus {first} again* at another
 #: well's question (m5 §30.13.8 D91): ``well-planes`` locked there at the first focus's offset,
 #: and the operator corrects it with the knob under the lock (a focus by eye and a lock would
 #: be undone on the Ti2-E). ``{first}`` the first well clicked, ``{map}`` the map objective.
-ASK_FOCUS_AGAIN: Final = (
-    "In {first} at {map}, lock the autofocus if it is not locked, turn the focus knob to "
-    "the cells, then go on: smc measures the other wells again from there."
+ASK_FOCUS_AGAIN: Final = AskTemplate(
+    "Focus on the cells in {first} again, at {map}",
+    (
+        "lock the autofocus if it is not locked",
+        "turn the focus knob until the cells are sharp",
+    ),
+    "smc then measures the other wells again from this focus.",
 )
 #: What the press of *Focus {first} again* adds to ``well-planes``' pairs, for that run only
 #: (D90).
@@ -780,7 +811,7 @@ def asked_plane(document: RunDocument) -> str | None:
     return None if saved is None else saved.asked_well
 
 
-def _ask_plane(facts: RecipeFacts, well: str) -> str:
+def _request_plane(facts: RecipeFacts, well: str) -> AskText:
     """The question for ``well``, by why it was asked (D63): confirm the plane, or focus by hand."""
     saved = _planes_checkpoint(facts.document)
     first = _well(facts)
@@ -1093,7 +1124,7 @@ PLATE_TO_NIS = Recipe(
         Step(
             "plate-on",
             lambda f: "The plate and the wells",
-            (Ask("plate-on", lambda f: ASK_PLATE_ON.format(turns=_turns(f))),),
+            (parts_ask("plate-on", lambda f: ASK_PLATE_ON.format(turns=_turns(f))),),
             _plate_on_closed,
         ),
         Step(
@@ -1107,7 +1138,7 @@ PLATE_TO_NIS = Recipe(
             lambda f: f"The focus at {_map(f)}",
             (
                 GoTo(),
-                Ask(
+                parts_ask(
                     "focus-map",
                     lambda f: ASK_FOCUS_MAP.format(well=_well(f), map=_map(f)),
                     refuse_when=_not_locked,
@@ -1193,10 +1224,10 @@ PLATE_TO_NIS = Recipe(
                     # m5 §30.13.8 (#1046): the first well's question after a focus again
                     # refuses an answer without a lock, the questions start again from it,
                     # and the press runs the tool once with REFOCUS_PAIRS.
-                    asks=AskFor(
+                    asks=parts_ask_for(
                         "well-plane",
                         lambda f: asked_plane(f.document),
-                        _ask_plane,
+                        _request_plane,
                         refuse_when=_refuse_plane,
                         restart=_first_well,
                         restart_pairs=REFOCUS_PAIRS,
@@ -1225,7 +1256,7 @@ PLATE_TO_NIS = Recipe(
             lambda f: f"The focus at {_scan(f)}",
             (
                 GoTo(),
-                Ask(
+                parts_ask(
                     "focus-scan",
                     lambda f: ASK_FOCUS_SCAN.format(well=_well(f), scan=_scan(f)),
                 ),
@@ -1298,7 +1329,7 @@ PLATE_TO_NIS = Recipe(
         Step(
             "choice",
             lambda f: "The fields checked on each well",
-            (Ask(CHOICE_ASK, lambda f: ASK_CHOICE.format(scan=_scan(f))),),
+            (parts_ask(CHOICE_ASK, lambda f: ASK_CHOICE.format(scan=_scan(f))),),
             lambda f: f.unusable("route"),
         ),
         Step(

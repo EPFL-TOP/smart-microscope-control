@@ -45,12 +45,13 @@ from smc.recipes.plate_to_nis import (
 )
 from smc.recipes.shape import (
     MARKS_ASK,
-    Ask,
+    AskTemplate,
     Connect,
     Recipe,
     RecipeFacts,
     Run,
     Step,
+    parts_ask,
 )
 from smc.run import RunDocument, StageStatus
 
@@ -68,10 +69,14 @@ __all__ = [
 ]
 
 #: The marks question (D30): the tool draws its ``marks`` screen for the key ``MARKS_ASK``, and
-#: says these words above the picture. Drive is the toggle of that screen.
-ASK_MARKS: Final = (
-    "Click each object to follow on its well's mosaic; with Drive on, a click on a mark takes "
-    "the stage to it. Then go on."
+#: says these words above the picture, as a card (m5 §30.15 D101). Drive is the toggle of that
+#: screen.
+ASK_MARKS: Final = AskTemplate(
+    "Mark the objects to follow",
+    (
+        "click each object to follow on its well's mosaic",
+        "with Drive on, a click on a mark takes the stage to it",
+    ),
 )
 #: Why ``marks`` is not closed, and why the time-lapse has nothing to visit.
 NO_MARK: Final = "mark at least one object on a well's mosaic"
@@ -309,7 +314,7 @@ PLATE_TO_TIMELAPSE = Recipe(
         Step(
             "plate-on",
             lambda f: "The plate and the wells",
-            (Ask("plate-on", lambda f: ASK_PLATE_ON.format(turns=_turns(f))),),
+            (parts_ask("plate-on", lambda f: ASK_PLATE_ON.format(turns=_turns(f))),),
             _plate_on_closed,
         ),
         *(_shared(key) for key in SHARED_STEPS),
@@ -318,7 +323,7 @@ PLATE_TO_TIMELAPSE = Recipe(
         Step(
             "marks",
             lambda f: "The objects marked",
-            (Ask(MARKS_ASK, lambda f: ASK_MARKS),),
+            (parts_ask(MARKS_ASK, lambda f: ASK_MARKS.format()),),
             _marked,
         ),
         # D32: the calibration first, from the stand's kept one unless the run document holds
