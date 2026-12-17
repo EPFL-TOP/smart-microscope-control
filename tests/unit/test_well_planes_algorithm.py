@@ -16,6 +16,7 @@ from smc.plugins.well_planes.algorithm import (
     SAME_OFFSET_NATIVE,
     asked_for_peak,
     correction_steps,
+    edge_side,
     left_out_near_peak,
     next_correction,
     source_of,
@@ -226,6 +227,50 @@ def test_the_why_words_are_the_designs() -> None:
     )
     with pytest.raises(ValueError, match="confirmation"):
         why_words("confirm", range_um=30.0, first="B2")
+
+
+def _gaussian(centre_um: float, planes: int = 31, step_um: float = 2.0) -> list[float]:
+    """The scores of a sweep of ``planes`` from -30 µm, a Gaussian of 6 µm at ``centre_um``."""
+    return [
+        0.1 + math.exp(-(((-30.0 + k * step_um) - centre_um) ** 2) / (2 * 6.0**2))
+        for k in range(planes)
+    ]
+
+
+def test_edge_side_reads_up_when_the_sharpest_run_reaches_the_last_plane() -> None:
+    # The issue's case: the cells above the sweep (the sharp plane beyond its highest Z).
+    scores = _gaussian(40.0)
+    z = [-30.0 + 2.0 * k for k in range(31)]
+    assert find_peak(z, scores).outcome == "at-edge"
+    assert edge_side(scores) == "up"
+    # A rise that ends one plane short of the end still makes the last smoothed plane best.
+    assert edge_side([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]) == "up"
+
+
+def test_edge_side_reads_down_when_it_reaches_the_first() -> None:
+    scores = _gaussian(-40.0)
+    z = [-30.0 + 2.0 * k for k in range(31)]
+    assert find_peak(z, scores).outcome == "at-edge"
+    assert edge_side(scores) == "down"
+    assert edge_side([6.0, 5.0, 4.0, 3.0, 2.0, 1.0]) == "down"
+
+
+def test_edge_side_reads_a_plateau_by_the_end_it_reaches() -> None:
+    # The run of the smoothed maximum, not its middle, as find_peak reads it: a plateau
+    # whose middle is inside but that reaches an end is at that end.
+    assert edge_side([0.0, 0.0, 1.0, 5.0, 5.0, 5.0, 5.0, 5.0]) == "up"
+    assert edge_side([5.0, 5.0, 5.0, 5.0, 5.0, 1.0, 0.0, 0.0]) == "down"
+    # A plateau that reaches both ends is find_peak's flat: no side.
+    assert edge_side([5.0] * 8) is None
+
+
+def test_edge_side_is_none_inside_or_with_fewer_than_three_scores() -> None:
+    assert edge_side(_gaussian(0.0)) is None
+    assert edge_side([]) is None
+    assert edge_side([1.0, 2.0]) is None
+    # Three scores make one smoothed plane, which is both the first and the last.
+    assert edge_side([1.0, 2.0, 3.0]) is None
+    assert edge_side([1.0, math.nan, 3.0, 4.0]) is None
 
 
 def test_the_params_take_the_wells_as_json_normalised_and_once() -> None:

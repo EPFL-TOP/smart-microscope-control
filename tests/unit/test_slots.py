@@ -25,6 +25,7 @@ from pydantic import BaseModel, ValidationError
 import smc
 from smc.plugins import slots
 from smc.plugins.slots import (
+    EDGE_WORDS,
     IMAGE_SIDES,
     AlgorithmUse,
     AnchorTry,
@@ -85,6 +86,7 @@ from smc.plugins.slots import (
     holder_estimate,
     refuse_image_side,
     well_geometry,
+    why_words,
 )
 from smc.plugins.slots.plate import ORIENTATION_DEG, PlateOrientation
 
@@ -1878,6 +1880,63 @@ def test_a_checkpoint_without_a_failed_sweep_is_dumped_as_before() -> None:
     assert WellPlanesCheckpoint.model_validate(full.model_dump(mode="json")) == full
 
 
+def test_a_checkpoint_with_no_refocus_replaced_or_edge_is_written_as_before() -> None:
+    # An older smc refuses a key it does not know (FM-107): at their defaults the three
+    # fields of #1046 are left out of every dump.
+    checkpoint = WellPlanesCheckpoint.model_validate(_WELL_PLANES_CHECKPOINT)
+    assert (checkpoint.refocus, checkpoint.replaced, checkpoint.edge) == (
+        False,
+        (),
+        None,
+    )
+    for mode in ("python", "json"):
+        dumped = checkpoint.model_dump(mode=mode)
+        assert set(dumped) == set(_WELL_PLANES_CHECKPOINT)
+    for key in ("refocus", "replaced", "edge"):
+        assert f'"{key}"' not in checkpoint.model_dump_json()
+    # Each one set is written and read back whole, on its own.
+    for extra in (
+        {"refocus": True, "asked": None, "sweep": None, "dz_um": None},
+        {"replaced": [_WELL_PLANE_REFERENCE, _WELL_PLANE]},
+        {"edge": "up", "asked": "at-edge"},
+    ):
+        full = WellPlanesCheckpoint.model_validate({**_WELL_PLANES_CHECKPOINT, **extra})
+        dumped = full.model_dump(mode="json")
+        assert set(dumped) == set(_WELL_PLANES_CHECKPOINT) | set(extra)
+        assert WellPlanesCheckpoint.model_validate(dumped) == full
+    assert _error_types(
+        WellPlanesCheckpoint, {**_WELL_PLANES_CHECKPOINT, "edge": "left"}
+    ) == ["literal_error"]
+
+
+def test_a_result_with_nothing_replaced_is_written_as_before() -> None:
+    result = WellPlanesResult.model_validate(_WELL_PLANES)
+    assert result.replaced == ()
+    for mode in ("python", "json"):
+        assert "replaced" not in result.model_dump(mode=mode)
+    assert '"replaced"' not in result.model_dump_json()
+    with_replaced = WellPlanesResult.model_validate(
+        {**_WELL_PLANES, "replaced": [_WELL_PLANE_REFERENCE, _WELL_PLANE]}
+    )
+    dumped = with_replaced.model_dump(mode="json")
+    assert [p["well"] for p in dumped["replaced"]] == ["B2", "B3"]
+    assert WellPlanesResult.model_validate(dumped) == with_replaced
+
+
+def test_why_words_at_edge_name_the_side_and_keep_the_old_words_without_one() -> None:
+    kw: dict[str, Any] = {"range_um": 30.0, "first": "B2"}
+    assert why_words("at-edge", edge="up", **kw) == "the cells are likely higher up"
+    assert why_words("at-edge", edge="down", **kw) == "the cells are likely lower down"
+    assert EDGE_WORDS == {
+        "up": "the cells are likely higher up",
+        "down": "the cells are likely lower down",
+    }
+    # A checkpoint written before #1046 has no side: the old words.
+    assert why_words("at-edge", **kw) == "the sharpest plane at the sweep's edge"
+    # The side belongs to at-edge only: another outcome keeps its own words.
+    assert why_words("flat", edge="up", **kw) == "no peak within 30 µm of B2's plane"
+
+
 def test_a_sweep_so_far_refuses_readbacks_and_scores_of_different_lengths() -> None:
     assert _error_types(SweepSoFar, {**_SWEEP_SO_FAR, "scores": [0.1, 0.2]}) == [
         "value_error"
@@ -2515,6 +2574,9 @@ SLOTS_MAP = {
     "why_words",
     # m5 §30.13.7: the curve a failed sweep had read, kept in the checkpoint (#1044).
     "SweepSoFar",
+    # m5 §30.13.8 D96: an at-edge question's side, in the operator's words (#1046).
+    "EdgeSide",
+    "EDGE_WORDS",
     # timelapse §2.9: a visit's line, the checkpoint and the result (#989).
     "CorrectionRecord",
     "TimelapseCheckpoint",

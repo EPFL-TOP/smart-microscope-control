@@ -81,9 +81,11 @@ from smc.plugins.slots.timelapse import (
 )
 from smc.plugins.slots.timings import TimingsResult
 from smc.plugins.slots.well_planes import (
+    EDGE_WORDS,
     WHY_WORDS,
     Z_MOVED_UNLOCKED,
     AskedWhy,
+    EdgeSide,
     PlaneSource,
     SweepSoFar,
     WellPlane,
@@ -94,6 +96,7 @@ from smc.plugins.slots.well_planes import (
 )
 
 __all__ = [
+    "EDGE_WORDS",
     "IMAGE_SIDES",
     "WHY_WORDS",
     "Z_MOVED_UNLOCKED",
@@ -109,6 +112,7 @@ __all__ = [
     "CorrectionRecord",
     "DensityResult",
     "DensityWell",
+    "EdgeSide",
     "EdgeTexture",
     "FailedField",
     "FieldFocus",
