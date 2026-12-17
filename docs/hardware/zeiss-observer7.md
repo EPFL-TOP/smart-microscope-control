@@ -172,14 +172,16 @@ Three behaviours to know before driving the stand:
   block, which is pasted **as it is** into an administrator PowerShell on the
   stand's PC (it stops `ZISProtocolServerx64` and the service, waits for the
   service, the process and the pipe `zrpc_1.7.4.0\MTBServer_3.14.10` to be gone,
-  1 to 2 min, then starts the service). The service is found by its wildcard
-  name, as it carries MTB's version (`MTBService_3.14.10.0`):
+  1 to 2 min, a dot a turn, then starts the service). First check that no
+  other client is using the stand (ZEN, another smc command, `smc ui`): the block
+  stops MTB under it. The service is found by its wildcard name, as it carries
+  MTB's version (`MTBService_3.14.10.0`):
 
   ```powershell
   $svc = Get-Service 'MTBService*' | Where-Object Status -eq 'Running'
   Stop-Process -Name ZISProtocolServerx64 -Force -ErrorAction SilentlyContinue
   $svc | Stop-Service -Force -ErrorAction SilentlyContinue
-  while ((Get-Service 'MTBService*' | Where-Object Status -ne 'Stopped') -or (Get-Process ZISProtocolServerx64 -ErrorAction SilentlyContinue) -or ([System.IO.Directory]::GetFiles('\\.\pipe\') -match 'MTBServer')) { Start-Sleep -Seconds 2 }
+  while ((Get-Service 'MTBService*' | Where-Object Status -ne 'Stopped') -or (Get-Process ZISProtocolServerx64 -ErrorAction SilentlyContinue) -or ([System.IO.Directory]::GetFiles('\\.\pipe\') -match 'MTBServer')) { Write-Host -NoNewline '.'; Start-Sleep -Seconds 2 }
   $svc | Start-Service
   ```
 

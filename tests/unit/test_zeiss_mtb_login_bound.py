@@ -63,10 +63,11 @@ def at_exit(monkeypatch: pytest.MonkeyPatch) -> _AtExit:
 def process_end(monkeypatch: pytest.MonkeyPatch, at_exit: _AtExit) -> list[str]:
     """What the exit handler did to end the process, in order, instead of ending pytest (#967, FM-332).
 
-    It also cuts the login's bound to 0.2 s, for the tests whose login hangs on
-    purpose (a test whose login returns sets a long one: a thread late by 0.2 s
-    on a loaded runner would read as stuck, FM-44), and keeps ``logging.shutdown``
-    from closing pytest's own handlers.
+    It keeps ``logging.shutdown`` from closing pytest's own handlers. It leaves
+    the login's bound alone: only a test whose login hangs on purpose cuts it
+    (``hung_login``, or the test itself), and every other login runs under the
+    real 60 s, so that a thread late by 0.2 s on a loaded runner is not read as
+    stuck (FM-44).
     """
     events: list[str] = []
     monkeypatch.setattr(
@@ -75,7 +76,6 @@ def process_end(monkeypatch: pytest.MonkeyPatch, at_exit: _AtExit) -> list[str]:
     monkeypatch.setattr(
         session.logging, "shutdown", lambda: events.append("logging.shutdown")
     )
-    monkeypatch.setattr(session, "LOGIN_TIMEOUT_S", 0.2)
     return events
 
 
@@ -100,10 +100,11 @@ def _join_login_threads() -> None:
 
 
 @pytest.fixture
-def hung_login() -> Iterator[FakeMTB]:
-    """A fake whose login blocks; released at the end, and its threads joined so that a late login logs nothing into the next test."""
+def hung_login(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeMTB]:
+    """A fake whose login blocks, under a bound of 0.2 s; released at the end, and its threads joined so that a late login logs nothing into the next test."""
     fake = FakeMTB()
     fake.login_hangs = True
+    monkeypatch.setattr(session, "LOGIN_TIMEOUT_S", 0.2)
     try:
         yield fake
     finally:
@@ -335,8 +336,12 @@ class _LogoutSignals(FakeMTB):
 
 
 def test_a_login_that_returns_after_the_bound_is_ignored_and_logged_out_again(
-    caplog: pytest.LogCaptureFixture, process_end: list[str], at_exit: _AtExit
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    process_end: list[str],
+    at_exit: _AtExit,
 ) -> None:
+    monkeypatch.setattr(session, "LOGIN_TIMEOUT_S", 0.2)
     fake = _LogoutSignals()
     fake.login_hangs = True
     try:
@@ -429,10 +434,19 @@ def test_a_ctrl_c_during_the_login_wait_is_raised_and_the_process_still_ends(
         # A healthy login can be interrupted too: no fault is asserted.
         assert "may be stuck" in error
         assert session.MTB_RECOVERY in error
+        assert "did not return within" not in error
         assert len(at_exit.stuck_login_handlers()) == 1
         # Every later call of the process fails at once.
         with pytest.raises(MTBSessionError, match="not confirmed"):
             session.shared()
+        # The diagnosis a failed load carries does not say what the Ctrl-C cut
+        # short: that the login lasted the bound, or that the server is stuck.
+        diagnosis = session.take_unreachable_diagnosis()
+        assert diagnosis is not None
+        assert diagnosis.startswith(f"{session.MTB_STUCK} (not confirmed)")
+        assert "did not return within" not in diagnosis
+        assert "makes no other login" in diagnosis
+        assert diagnosis.partition("\n")[2] == session.MTB_RECOVERY
     assert hung_login.calls.count(LOGIN_CALL) == 1
     assert process_end == []
 
@@ -605,6 +619,73 @@ def test_a_refused_login_s_diagnosis_is_still_taken_once_and_forgotten() -> None
         assert diagnosis.startswith(session.MTB_STUCK)
         assert diagnosis.partition("\n")[2] == session.MTB_RECOVERY
         assert session.take_unreachable_diagnosis() is None
+
+
+class _LateFailure(_LogoutSignals):
+    """A fake whose login, once released, fails: a login that failed after the bound."""
+
+    def login(self) -> None:
+        self.login_released.wait()
+        raise MTBError("the login failed after the bound (fake)")
+
+
+def test_a_login_that_fails_after_the_bound_is_not_logged_out(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    process_end: list[str],
+) -> None:
+    # A logout of a connection that never logged in would be a second error on top
+    # of the first, and its WARNING would say that a login returned.
+    monkeypatch.setattr(session, "LOGIN_TIMEOUT_S", 0.2)
+    fake = _LateFailure()
+    try:
+        with (
+            session.use_api_factory(lambda: fake),
+            caplog.at_level(logging.DEBUG, logger="smc.hardware.zeiss_mtb"),
+        ):
+            _, error = _shared_on_a_thread()
+            assert isinstance(error, MTBSessionError)
+            fake.login_released.set()
+            _join_login_threads()
+    finally:
+        fake.login_released.set()
+        _join_login_threads()
+    assert not fake.logged_out.is_set()
+    assert fake.logouts == 0
+    assert not any("returned after the bound" in w for w in _warnings(caplog))
+    assert any(
+        "failed after the bound" in r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.DEBUG
+    )
+
+
+def test_a_fake_stand_opened_after_a_real_login_hung_does_not_inherit_it_and_gives_it_back(
+    monkeypatch: pytest.MonkeyPatch,
+    process_end: list[str],
+    at_exit: _AtExit,
+    hung_login: FakeMTB,
+) -> None:
+    # The real connection's login hung (no block: `_default_factory`), then the page
+    # opened a demo stand in the same process (FM-46 in reverse): the demo stand
+    # logs in as if none had hung, and its block's exit leaves the real state, and
+    # the exit handler that ends the process, as it found them.
+    monkeypatch.setattr(session, "_default_factory", lambda: hung_login)
+    _, error = _shared_on_a_thread()
+    assert isinstance(error, MTBSessionError)
+    stuck = session._login_stuck
+    assert stuck is not None
+    assert len(at_exit.stuck_login_handlers()) == 1
+    demo = FakeMTB()
+    with session.use_api_factory(lambda: demo):
+        assert isinstance(session.shared(), session.MTBSession)
+        assert demo.logins == 1
+        assert session.take_unreachable_diagnosis() is None
+    assert session._login_stuck == stuck
+    assert len(at_exit.stuck_login_handlers()) == 1
+    _, again = _shared_on_a_thread()
+    assert str(again) == stuck
+    assert hung_login.calls.count(LOGIN_CALL) == 1
 
 
 # --- a process whose login hangs ------------------------------------------------

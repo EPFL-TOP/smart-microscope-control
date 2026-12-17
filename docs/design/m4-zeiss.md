@@ -486,18 +486,22 @@ def take_unreachable_diagnosis() -> str | None: ...
   same is assumed here (not measurable offline). Nothing was lit: no device
   initialised. A Ctrl-C into the wait is raised after the same state is set
   (`MTB STUCK (not confirmed)`: a healthy login can be interrupted, and no note
-  is left for it); a Ctrl-C met after the login returned is raised once the
-  session exists (FM-71). `use_api_factory`'s exit forgets the state and
-  unregisters the handler, so that a fake stand never ends pytest (FM-46).
+  is left for it; its text says that this process makes no other login, to run the
+  command again in a new one, and the recovery only if that one hangs too); a
+  Ctrl-C met after the login returned is raised once the session exists (FM-71).
+  A fake stand opened with `use_api_factory` starts with a clean state, and its
+  exit gives back the state it found, so that a fake stand never ends pytest
+  (FM-46) and never forgets, or inherits, a real login that is stuck.
 - **The recovery is a block.** `MTB_RECOVERY_LINES` is a tuple of ASCII PowerShell
   lines, plain literals, to be pasted as they are into an administrator
   PowerShell on the stand's PC: take the running `MTBService*`, stop
   `ZISProtocolServerx64` and the service, loop until the service, the process and
   the pipe `MTBServer` are all gone (`Get-Service` reads `Stopped` about 15 s
   before the old process and its pipe, #1036: 2 min instead of the 5 of the hand
-  recovery), start the service. `MTB_RECOVERY` is a one-line header that ends with
-  a colon (and says never `Restart-Service`), then those lines and nothing after
-  them. The diagnosis (`take_unreachable_diagnosis`, for a stuck login or a
+  recovery; one dot a turn shows that it waits), start the service. `MTB_RECOVERY`
+  is a one-line header that ends with a colon (it says to check first that no
+  other client uses the stand, since the block stops MTB under it, and never
+  `Restart-Service`), then those lines and nothing after them. The diagnosis (`take_unreachable_diagnosis`, for a stuck login or a
   refused one) is a first line that starts with `MTB STUCK`, then the block, so a
   `CoreError` is more than one line: the CLI's `_fail` prints it as it is, and the
   page's `pre-wrap` panes keep the breaks. The same lines are in

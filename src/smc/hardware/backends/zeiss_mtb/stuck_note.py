@@ -23,6 +23,7 @@ WARNING with its reason, and the text an operator reads is ASCII (FM-20).
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import sys
@@ -78,6 +79,14 @@ def note_path() -> Path | None:
         return None
 
 
+def _is_there(path: Path) -> bool:
+    """Whether ``path`` is an entry that can be seen; ``False`` when even that cannot be asked."""
+    try:
+        return path.exists()
+    except OSError:
+        return False
+
+
 def leave(kind: Literal["logout", "login"]) -> Path | None:
     """Write the note for a ``kind`` that did not return; the file, or ``None`` with a WARNING saying why.
 
@@ -93,6 +102,7 @@ def leave(kind: Literal["logout", "login"]) -> Path | None:
             _STAND_DATA_ENV,
         )
         return None
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
         note = StuckNote(
             kind=kind,
@@ -101,12 +111,18 @@ def leave(kind: Literal["logout", "login"]) -> Path | None:
             process=Path(sys.argv[0]).name if sys.argv and sys.argv[0] else "",
         )
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         temporary.write_text(note.model_dump_json(), encoding="utf-8")
         os.replace(temporary, path)
     except Exception as exc:
+        # On Windows a note another process holds open refuses the replace
+        # (PermissionError): the sibling file must not stay in the shared folder,
+        # under a name that carries this process's pid and is never reused.
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
         log.warning(
-            "could not leave a note of the stuck MTB in %s: %s", _ascii(str(path)), exc
+            "could not leave a note of the stuck MTB in %s: %s",
+            _ascii(str(path)),
+            _ascii(str(exc)),
         )
         return None
     return path
@@ -128,6 +144,12 @@ def describe() -> str | None:
         # No note, or a stand data folder that is a file: nothing can be kept there.
         return None
     except (OSError, ValueError) as exc:  # pydantic's ValidationError is a ValueError
+        if isinstance(exc, OSError) and not _is_there(path):
+            # A drive that is not ready, a name Windows refuses: no note was
+            # ever read, and "MTB STUCK" with a block that stops the server
+            # would be a false alarm on every command of the PC.
+            log.debug("the stuck-MTB note %s cannot be looked for: %s", path, exc)
+            return None
         return (
             f"a note of a stuck MTB is in {_ascii(str(path))} and cannot be read "
             f"({type(exc).__name__}): an earlier smc process probably left MTB stuck, "

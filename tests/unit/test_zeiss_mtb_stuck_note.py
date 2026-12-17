@@ -14,6 +14,7 @@ import io
 import json
 import logging
 import os
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -55,7 +56,13 @@ def at_exit(monkeypatch: pytest.MonkeyPatch) -> _AtExit:
 
 @pytest.fixture
 def process_end(monkeypatch: pytest.MonkeyPatch, at_exit: _AtExit) -> list[str]:
-    """What the exit handler did to end the process, in order, instead of ending pytest (FM-332); both bounds cut to 0.2 s."""
+    """What the exit handler did to end the process, in order, instead of ending pytest (FM-332); the logout's bound cut to 0.2 s.
+
+    The login's bound is left alone (``short_login_bound`` cuts it for a test
+    whose login hangs on purpose): a login that must return runs under the real
+    60 s, so that a thread late by 0.2 s on a loaded runner is not read as stuck
+    (FM-44).
+    """
     events: list[str] = []
     monkeypatch.setattr(
         session, "_hard_exit", lambda code: events.append(f"exit {code}")
@@ -63,9 +70,14 @@ def process_end(monkeypatch: pytest.MonkeyPatch, at_exit: _AtExit) -> list[str]:
     monkeypatch.setattr(
         session.logging, "shutdown", lambda: events.append("logging.shutdown")
     )
-    monkeypatch.setattr(session, "LOGIN_TIMEOUT_S", 0.2)
     monkeypatch.setattr(session, "LOGOUT_TIMEOUT_S", 0.2)
     return events
+
+
+@pytest.fixture
+def short_login_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The login's bound cut to 0.2 s, for a test whose login hangs on purpose."""
+    monkeypatch.setattr(session, "LOGIN_TIMEOUT_S", 0.2)
 
 
 @pytest.fixture
@@ -192,7 +204,9 @@ def test_a_ctrl_c_in_the_login_wait_leaves_no_note(
 
 
 def test_a_login_that_does_not_return_leaves_a_note_that_replaces_an_older_one(
-    process_end: list[str], default_factory_stand: FakeMTB
+    process_end: list[str],
+    short_login_bound: None,
+    default_factory_stand: FakeMTB,
 ) -> None:
     stuck_note.leave("logout")
     default_factory_stand.login_hangs = True
@@ -313,7 +327,9 @@ def test_an_unreadable_note_is_said_with_its_path_and_never_raises(
         mtb = session.shared()
     assert isinstance(mtb, session.MTBSession)
     (said,) = [w for w in _warnings(caplog) if session.MTB_STUCK in w]
-    assert str(path) in said
+    # The path as an operator reads it: ASCII, so that a folder with an accent in
+    # its name is escaped and not a UnicodeEncodeError on a cp1252 console (FM-20).
+    assert stuck_note._ascii(str(path)) in said
     assert "cannot be read" in said
     assert said.isascii()
     # The login returned, so the note, readable or not, is cleared.
@@ -366,6 +382,120 @@ def test_a_note_leaves_no_temporary_file_and_is_replaced_whole() -> None:
     assert json.loads(first.read_text(encoding="utf-8"))["kind"] == "login"
 
 
+def test_a_note_is_left_in_a_stand_data_folder_that_does_not_exist_yet(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The default folder is only made by a first calibration: on a fresh PC the
+    # first hang meets none, and a note that is not written says nothing next time.
+    folder = tmp_path / "not" / "yet"
+    monkeypatch.setenv("SMC_STAND_DATA", str(folder))
+    written = stuck_note.leave("logout")
+    assert written == folder / stuck_note.NOTE_NAME
+    assert written.is_file()
+
+
+def test_the_note_names_the_process_that_left_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    process_end: list[str],
+    default_factory_stand: FakeMTB,
+) -> None:
+    monkeypatch.setattr(session, "LOGIN_TIMEOUT_S", 30.0)
+    monkeypatch.setattr(sys, "argv", [str(tmp_path / "bin" / "smc.exe"), "z", "get"])
+    written = stuck_note.leave("logout")
+    assert written is not None
+    assert json.loads(written.read_text(encoding="utf-8"))["process"] == "smc.exe"
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        session.shared()
+    (said,) = [w for w in _warnings(caplog) if session.MTB_STUCK in w]
+    assert f"(smc.exe, pid {os.getpid()})" in said
+
+
+def test_a_note_that_cannot_be_put_in_place_leaves_no_temporary_file_and_an_ascii_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # On Windows a note another process holds open refuses the replace; the
+    # sibling file must not stay in the shared folder, under a pid-named file.
+    folder = _the_note().parent
+
+    def refused(source: object, destination: object) -> None:
+        raise PermissionError(13, f"Access is denied: '{chr(233)}'")
+
+    monkeypatch.setattr(stuck_note.os, "replace", refused)
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert stuck_note.leave("logout") is None
+    assert list(folder.iterdir()) == []
+    (warning,) = _warnings(caplog)
+    assert "could not leave a note" in warning
+    assert warning.isascii()
+
+
+def test_a_stand_data_folder_that_cannot_be_looked_into_is_no_note_and_a_file_that_cannot_be_read_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A drive that is not ready, a name Windows refuses: nothing was found, and
+    # "MTB STUCK" with a block that stops the server would be a false alarm on
+    # every command of the PC. A file that is there and cannot be read is said.
+    def not_ready(self: Path, *args: object, **kwargs: object) -> str:
+        raise OSError(21, "The device is not ready (fake)")
+
+    monkeypatch.setattr(Path, "read_text", not_ready)
+    assert stuck_note.describe() is None
+    path = _the_note()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"{}")
+    said = stuck_note.describe()
+    assert said is not None
+    assert "cannot be read" in said
+
+
+def test_a_ctrl_c_in_the_note_write_of_a_stuck_login_still_leaves_the_exit_handler(
+    monkeypatch: pytest.MonkeyPatch,
+    process_end: list[str],
+    short_login_bound: None,
+    at_exit: _AtExit,
+    default_factory_stand: FakeMTB,
+) -> None:
+    # The note's write can be slow (an antivirus on Windows): a Ctrl-C in it must
+    # not leave a stuck flag and no exit that ends the process.
+    default_factory_stand.login_hangs = True
+
+    def interrupted(kind: str) -> Path | None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(stuck_note, "leave", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        session.shared()
+    assert session._login_stuck is not None
+    assert [
+        h for h in at_exit.registered if h is session._end_process_after_stuck_login
+    ]
+
+
+def test_a_ctrl_c_in_the_note_write_of_a_stuck_logout_is_raised_after_the_error_and_the_process_ends(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    process_end: list[str],
+    default_factory_stand: FakeMTB,
+) -> None:
+    default_factory_stand.logout_hangs = True
+    session.shared()
+
+    def interrupted(kind: str) -> Path | None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(stuck_note, "leave", interrupted)
+    with (
+        caplog.at_level(logging.ERROR, logger=LOGGER),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        _exit_the_process()
+    hung = next(e for e in _errors(caplog) if "did not return" in e)
+    assert "will say so" not in hung
+    assert process_end == ["logging.shutdown", "exit 1"]
+
+
 # --- where the note is ----------------------------------------------------------
 
 
@@ -415,7 +545,9 @@ def test_a_home_the_os_cannot_name_gives_no_path_and_no_exception(
 
 
 def test_a_fake_stand_never_reads_writes_or_clears_the_note(
-    caplog: pytest.LogCaptureFixture, process_end: list[str]
+    caplog: pytest.LogCaptureFixture,
+    process_end: list[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # A demo stand run on the stand's own PC must not clear what a real hang left.
     stuck_note.leave("logout")
@@ -431,6 +563,7 @@ def test_a_fake_stand_never_reads_writes_or_clears_the_note(
             with session.use_api_factory(lambda: hanging_logout):
                 session.shared()
             assert _the_note().read_bytes() == before
+            monkeypatch.setattr(session, "LOGIN_TIMEOUT_S", 0.2)  # this one hangs
             with (
                 session.use_api_factory(lambda: hanging_login),
                 pytest.raises(MTBSessionError),
@@ -521,6 +654,7 @@ def test_the_cli_prints_the_recovery_block_line_for_line(
 def test_every_text_about_a_stuck_mtb_starts_with_the_words_to_look_for_and_is_ascii(
     caplog: pytest.LogCaptureFixture,
     process_end: list[str],
+    short_login_bound: None,
     default_factory_stand: FakeMTB,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -541,6 +675,7 @@ def test_every_text_about_a_stuck_mtb_starts_with_the_words_to_look_for_and_is_a
     other.logout_hangs = True
     session._login_stuck = None
     session._stuck_note_said = False
+    monkeypatch.setattr(session, "LOGIN_TIMEOUT_S", 30.0)  # this login returns
     monkeypatch.setattr(session, "_default_factory", lambda: other)
     try:
         session.shared()
