@@ -57,19 +57,17 @@ REFUSED_B3 = "the recorded mosaic of B3 could not be read back: Permission denie
 
 
 def _said(caplog: pytest.LogCaptureFixture) -> list[str]:
-    """The lines the mosaic's own logger wrote at WARNING or above, and no other logger's.
+    """The lines the mosaic's own logger wrote, at any level the test lets through, and no other logger's.
 
-    ``caplog.records`` holds every record of every logger since the test began, and the root
+    ``caplog.records`` holds every record of every logger of the call phase, and the root
     is left at DEBUG once a core was opened in the process (pymmcore-plus): the stats line a
     Bokeh server writes every 15 s (``bokeh.server.tornado``, three DEBUG records) fell into
     the count of a test of this module on the Windows py3.11 nightly (#1053: 4 where 1 was
-    expected). The claim of these tests is the mosaic's lines (FM-178), so only those are read.
+    expected). The claim of these tests is the mosaic's lines (FM-178), a DEBUG one too (a
+    read that a loop repeats wrote one per failure, FM-178), so the name is the filter and
+    each test sets its logger's level to the lowest line it means to see.
     """
-    return [
-        r.getMessage()
-        for r in caplog.records
-        if r.name == LOGGER and r.levelno >= logging.WARNING
-    ]
+    return [r.getMessage() for r in caplog.records if r.name == LOGGER]
 
 
 def _stray(level: int, text: str) -> None:
@@ -273,7 +271,7 @@ def test_a_frame_not_in_the_plan_of_another_shape_or_of_a_finished_well_is_dropp
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     mosaics, plan = _builder(tmp_path)
-    caplog.set_level(logging.DEBUG, logger="smc.ui.well_mosaic")
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
     _feed(mosaics, plan, ("B2",), skip=("B2_0002",))
     mosaics.put(_shown(plan, "B3_0000"))  # B2 is finished from here
     assert mosaics.dropped == 0
@@ -978,7 +976,7 @@ def test_a_recorded_png_refused_at_the_first_read_is_read_again_and_its_well_joi
     caplog.set_level(logging.DEBUG)
     _stray(logging.DEBUG, "a server's stats line, before the restart's first read")
 
-    with caplog.at_level(logging.WARNING, logger=LOGGER):
+    with caplog.at_level(logging.DEBUG, logger=LOGGER):
         restored = WellMosaics.from_records(tmp_path, records)
         assert (restored.wells(), restored.unread()) == (("B2",), ("B3",))
         # The restart's first read is the server's loop's: one attempt, no wait (a locked file
