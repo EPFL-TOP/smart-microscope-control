@@ -617,9 +617,15 @@ class SampleLock:
         """The stand's autofocus's answer."""
         return self._inner.is_in_range()
 
-    def engage(self, timeout_s: float | None = None) -> bool:
-        """The stand's engage; a lock then puts Z at the offset's plane."""
-        locked = self._inner.engage(timeout_s)
+    def engage(
+        self, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> bool:
+        """The stand's engage; a lock then puts Z at the offset's plane.
+
+        ``first_lock`` goes to the stand's own (m2 §12.15 D27): the stand's
+        autofocus is the one that knows which offsets were seen locked.
+        """
+        locked = self._inner.engage(timeout_s, first_lock=first_lock)
         if locked:
             self._follow()
         return locked

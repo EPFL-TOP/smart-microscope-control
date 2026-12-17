@@ -253,8 +253,10 @@ class MMFocusStabilizer:
 
     # --- switching ---------------------------------------------------------------
 
-    def engage(self, timeout_s: float | None = None) -> bool:
-        """Refused: it holds focus one shot at a time (m4 §11.6).
+    def engage(
+        self, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> bool:
+        """Refused: it holds focus one shot at a time (m4 §11.6), whatever ``first_lock`` says.
 
         Raises:
             AutofocusUnsupportedError: Always, before anything is sent.

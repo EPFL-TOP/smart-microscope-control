@@ -388,7 +388,9 @@ class Autofocus(Protocol):
         """
         ...
 
-    def engage(self, timeout_s: float | None = None) -> bool:
+    def engage(
+        self, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> bool:
         """Switch it on and wait for the lock; ``False``: no lock, and it is off.
 
         ``timeout_s`` defaults to the profile's ``lock_timeout_s``, else 5 s
@@ -406,6 +408,15 @@ class Autofocus(Protocol):
         direction (D12). It refuses otherwise (``SafetyRefusedError``, not
         forceable). Z is guarded while it engages: out of its bound, it is
         switched off and ``AutofocusExcursionError`` is raised (m2 §12).
+
+        ``first_lock=False`` only repeats a lock (m2 §12.15 D27): a caller
+        that means "lock again where the operator locked" (the recipe's map
+        step) must never get a first lock instead, whose plane at the floor
+        can lie a millimetre from the cells (Ti2-E, 2026-12-09). There, on a
+        declared stand, no seed is written, an offset not seen locked is
+        refused as a relock's is, and an offset at or below the floor is
+        refused whether or not it was seen; nothing else changes. The default
+        is the engage every other caller has always had.
         """
         ...
 

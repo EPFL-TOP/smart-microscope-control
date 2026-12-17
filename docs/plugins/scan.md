@@ -179,6 +179,16 @@ them with the registered centres moved into the plan's objective's frame. It is
   during the check ends the scan as it would anywhere (`stopped` stays `stopped`), and
   after that switch-off a WARNING says that nothing engaged PFS again: lock it on the
   sample before the next scan, since no frame of the attempt records that it was used.
+- **Walls imaged at another Z than the registration's** (m3 §27.10, #1045): a check
+  that would refuse under the registration's objective, whose wall frames' median Z lies
+  more than 50 µm from the registration's, says that first, in
+  [`plate-check`](plate-check.md#what-it-says)'s words (`the walls were imaged at Z
+  3064.8 µm, 1186.9 µm from the 4251.7 µm plate-walls imaged them at under <objective>,
+  so this check cannot tell whether the plate moved: focus on the cells again, then check
+  again; out of focus it measured ...`), and never that the plate moved. The scan passes
+  it as the verdict: no frame, the autofocus's sentence after a switch-off, and **no**
+  `check_plate=false`, since scanning without the check would take every field out of
+  focus (109 at the map of 2026-12-09).
 - **A check that could not measure** (no wall in view: a light path that shows none, a
   fluorescence one say, or a plate moved by more than the search of 1000 µm; a wall lost
   in the frame centred on it; walls that fit no circle) ends the scan `failed`, with no

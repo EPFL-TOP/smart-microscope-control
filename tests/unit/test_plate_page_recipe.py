@@ -382,13 +382,20 @@ def make_page(run_doc: Path) -> Iterator[Callable[..., PlatePage]]:
     stands: list[Microscope] = []
 
     def make(
-        *, connect: bool = True, dry_run: bool = False, profile: Profile | None = None
+        *,
+        connect: bool = True,
+        dry_run: bool = False,
+        profile: Profile | None = None,
+        core: FakeCore | None = None,
     ) -> PlatePage:
+        """``core``: the core the stand opens on; ``FakeCore.demo_like()`` when ``None``."""
         profile = _profile() if profile is None else profile
 
         def open_stand() -> Microscope:
             stand = Microscope.from_core(
-                cast("Any", FakeCore.demo_like()), profile, dry_run=dry_run
+                cast("Any", FakeCore.demo_like() if core is None else core),
+                profile,
+                dry_run=dry_run,
             )
             stands.append(stand)
             return stand
@@ -742,6 +749,78 @@ def test_a_click_on_a_halted_stand_is_refused_before_the_answer_is_written(
     page.resume()
     assert _click(page).startswith("Run the recipe: done in ")
     assert sum(1 for e in _events(run_doc) if e.kind == "answered") == 1
+
+
+# --- an ask that refuses its answer (m5 §28.13 D85, #1045) -------------------------------
+
+NOT_LOCKED_YET = "the autofocus does not read locked: lock it, then go on"
+LOCK_ASK = "Lock the autofocus, then go on."
+
+
+def _unless_locked(facts: RecipeFacts) -> str | None:
+    return None if facts.autofocus_locked else NOT_LOCKED_YET
+
+
+#: A question whose next step relies on the operator's lock, then a tool.
+LOCK_ASK_RECIPE = Recipe(
+    name="test-lock-ask",
+    version=1,
+    title="A test question that needs a lock",
+    steps=(
+        RECIPE.steps[0],
+        Step(
+            "focus",
+            lambda f: "The focus",
+            (Ask("focus", lambda f: LOCK_ASK, refuse_when=_unless_locked),),
+            lambda f: None,
+        ),
+        Step(
+            "work", lambda f: "The work", (Run("alpha"),), lambda f: f.unusable("alpha")
+        ),
+    ),
+)
+
+
+def test_an_answer_the_question_refuses_is_not_stamped_and_nothing_after_it_runs(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2")
+    assert _click(page, LOCK_ASK_RECIPE) == f"Run the recipe: {LOCK_ASK}"
+    autofocus = page.session._stand().require(Autofocus)
+    assert autofocus.is_locked() is False
+    before = run_doc.read_bytes()
+
+    outcome = _click(page, LOCK_ASK_RECIPE)
+
+    assert outcome == f"Run the recipe: {NOT_LOCKED_YET}"
+    assert run_doc.read_bytes() == before
+    events = _events(run_doc)
+    assert (events[-1].kind, events[-1].action) == ("asked", "ask focus")
+    assert not [e for e in events if e.kind == "answered"]
+    assert _Stub.ran == []
+
+    # Locked (the fake locks at once), the next press answers and goes on.
+    assert autofocus.engage() is True
+    assert _click(page, LOCK_ASK_RECIPE).startswith("Run the recipe: done in ")
+    assert [e.action for e in _events(run_doc) if e.kind == "answered"] == ["ask focus"]
+    assert _Stub.ran == ["alpha"]
+
+
+def test_a_halted_stand_is_refused_before_the_lock_is_read(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # The halt is the operator's last word (D17, D20): its words, not the lock's.
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2")
+    _click(page, LOCK_ASK_RECIPE)
+    page.stop()
+    assert page.status().halted
+
+    assert _click(page, LOCK_ASK_RECIPE) == f"Run the recipe: {SCAN_HALTED}"
+    assert not [e for e in _events(run_doc) if e.kind == "answered"]
 
 
 def test_a_timeline_of_another_recipe_is_the_outcome(
@@ -1807,7 +1886,9 @@ def test_an_engage_that_does_not_lock_fails_with_the_one_thing_to_do(
     page.select_text("B2,B3")
     seen: list[str | None] = []
 
-    def no_lock(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+    def no_lock(
+        stand: Microscope, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> DriveResult:
         # The activity is named for the engage while it goes (the strip, STOP).
         seen.append(page.status().running)
         return DriveResult("autofocus did not lock; it is off", reached=False)
@@ -1852,7 +1933,9 @@ def test_an_engage_refusal_as_long_as_the_stands_keeps_the_one_thing_to_do_under
     said = _words_of(length)
     assert len(said) == length
 
-    def engage(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+    def engage(
+        stand: Microscope, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> DriveResult:
         if ending == "refused":
             raise SafetyRefusedError(said)
         return DriveResult(said, reached=False)
@@ -1903,7 +1986,9 @@ def test_an_engage_hardware_error_with_a_100_character_cause_keeps_its_advice_in
         f"stand, then resume()"
     )
 
-    def engage(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+    def engage(
+        stand: Microscope, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> DriveResult:
         raise HardwareError(said)
 
     page = make_page()
@@ -1957,7 +2042,9 @@ def test_a_halt_during_the_engage_is_the_stands_and_not_a_refusal(
     page.choose_plate("96-well")
     page.select_text("B2")
 
-    def halted(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+    def halted(
+        stand: Microscope, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> DriveResult:
         if stopped:
             current = page.session._current_run
             assert current is not None
@@ -1988,7 +2075,9 @@ def test_a_hardware_error_of_the_engage_fails_with_its_line(
     page.choose_plate("96-well")
     page.select_text("B2")
 
-    def broken(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+    def broken(
+        stand: Microscope, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> DriveResult:
         raise CoreError("PFS does not answer")
 
     monkeypatch.setattr(session_module.drive, "engage_autofocus", broken)
@@ -2012,7 +2101,7 @@ def test_an_engage_that_locks_is_done(
     monkeypatch.setattr(
         session_module.drive,
         "engage_autofocus",
-        lambda stand, timeout_s=None: DriveResult("autofocus locked"),
+        lambda stand, timeout_s=None, first_lock=True: DriveResult("autofocus locked"),
     )
 
     assert _click(page, ENGAGE_RECIPE).startswith("Run the recipe: done in ")
@@ -2032,7 +2121,9 @@ def test_an_engage_with_the_turret_at_another_objective_is_refused_before_it_mov
     page.select_text("B2")
     engaged: list[str] = []
 
-    def engage(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+    def engage(
+        stand: Microscope, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> DriveResult:
         engaged.append("engage")
         return DriveResult("autofocus locked")
 
@@ -2053,6 +2144,78 @@ def test_an_engage_with_the_turret_at_another_objective_is_refused_before_it_mov
     page.session._stand().require(ObjectiveTurret).select(TEN, confirm=True)
     assert _click(page, ENGAGE_RECIPE).startswith("Run the recipe: done in ")
     assert engaged == ["engage"]
+
+
+def test_the_recipe_engage_asks_for_no_first_lock(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # m5 §28.13 D87: the map's engage repeats the operator's lock, and only the layer knows
+    # what that refuses (m2 §12.15 D27).
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2")
+    asked: list[dict[str, Any]] = []
+
+    def engage(
+        stand: Microscope, timeout_s: float | None = None, **kw: Any
+    ) -> DriveResult:
+        asked.append(kw)
+        return DriveResult("autofocus locked")
+
+    monkeypatch.setattr(session_module.drive, "engage_autofocus", engage)
+
+    assert _click(page, ENGAGE_RECIPE).startswith("Run the recipe: done in ")
+    assert asked == [{"first_lock": False}]
+
+
+#: Z by eye at the Ti2-E on 2026-12-09, and the floor's plane the lock took there.
+EYE_Z_UM = 4251.62
+FLOOR_PLANE_UM = 3065.0
+
+
+def _ti2e_keys() -> Profile:
+    """The demo's recipe profile with the Ti2-E's engage keys (m2 §12.15.1)."""
+    profile = _profile()
+    safety = profile.safety.model_copy(
+        update={
+            "z_soft_limits_um": (0.0, 6000.0),
+            "max_engage_excursion_um": 50.0,
+            "first_lock_max_rise_um": 5.0,
+            "autofocus_offset_soft_limits": (0.0, 20000.0),
+            "z_away_from_sample": "decreasing",
+        }
+    )
+    autofocus = profile.autofocus.model_copy(update={"engage_drives_z_to_offset": True})
+    return profile.model_copy(update={"safety": safety, "autofocus": autofocus})
+
+
+def test_the_recipe_engage_at_the_floor_on_a_ti2e_stand_leaves_z_where_it_is(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # 2026-12-09: the operator went on with no lock, the offset at its floor, and the map's
+    # engage locked from the floor 1.19 mm under the cells (Z 3065.0 measured on main here).
+    core = FakeCore.demo_like()
+    core.setPosition("Z", EYE_Z_UM)
+    core.autofocus_target_um = lambda: (
+        FLOOR_PLANE_UM + 0.1575 * (core.getAutoFocusOffset())
+    )
+    page = make_page(profile=_ti2e_keys(), core=core)
+    page.choose_plate("96-well")
+    page.select_text("B2")
+    core.log.clear()
+
+    _click(page, ENGAGE_RECIPE)
+
+    how, text = _engage_end(run_doc)
+    assert how == "failed"
+    assert text.startswith(
+        f"autofocus engage: lock the autofocus on the cells in B2 at {TEN} "
+    )
+    assert "at the offset's floor (0" in text
+    assert core.getPosition("Z") == EYE_Z_UM
+    assert "enableContinuousFocus(True)" not in core.log
 
 
 # --- a Run that ends waiting for the operator in one well (m5 §28.9, #804) -----------------
@@ -2579,7 +2742,9 @@ def test_engage_refuses_at_another_objective_than_the_maps(
     page.select_text("B2")
     engaged: list[str] = []
 
-    def engage(stand: Microscope, timeout_s: float | None = None) -> DriveResult:
+    def engage(
+        stand: Microscope, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> DriveResult:
         engaged.append("engage")
         return DriveResult("autofocus locked")
 

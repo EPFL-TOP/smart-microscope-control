@@ -137,7 +137,9 @@ class _Autofocus:
     def is_in_range(self) -> bool | None:
         return None
 
-    def engage(self, timeout_s: float | None = None) -> bool:
+    def engage(
+        self, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> bool:
         self.calls.append("engage")
         if not self._can_engage:
             raise AutofocusUnsupportedError("engage() on the stub: one shot at a time")

@@ -400,7 +400,9 @@ def test_a_fresh_run_whose_lock_cannot_be_read_is_refused_as_not_locked(
 def test_a_well_where_no_lock_comes_is_asked_before_any_sweep(
     stand: _Stand, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(stand.af, "engage", lambda timeout_s=None: False)
+    monkeypatch.setattr(
+        stand.af, "engage", lambda timeout_s=None, first_lock=True: False
+    )
 
     stand.asked("B2", "B3")
 
@@ -417,7 +419,9 @@ def test_an_answer_with_no_lock_in_the_asked_well_is_refused_and_kept(
     stand.asked("B2", "B3")
     before = stand.checkpoint()
     stand.af.disengage()
-    monkeypatch.setattr(stand.af, "engage", lambda timeout_s=None: False)
+    monkeypatch.setattr(
+        stand.af, "engage", lambda timeout_s=None, first_lock=True: False
+    )
 
     question = stand.asked("B2", "B3", resume=True)
 

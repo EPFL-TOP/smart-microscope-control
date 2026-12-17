@@ -1287,8 +1287,8 @@ def test_an_autofocus_switched_off_from_outside_is_not_switched_on_again(
     real = fake_microscope.require(Autofocus)
     _engaged(fake_core)
 
-    def engage(timeout_s: float | None = None) -> bool:
-        locked = real.engage(timeout_s)
+    def engage(timeout_s: float | None = None, *, first_lock: bool = True) -> bool:
+        locked = real.engage(timeout_s, first_lock=first_lock)
         fake_core.enableContinuousFocus(False)  # someone else, right after the lock
         return locked
 
@@ -1320,7 +1320,7 @@ def test_a_refused_engage_ends_the_section_with_the_reason(
     _engaged(fake_core)
     engages = 0
 
-    def engage(timeout_s: float | None = None) -> bool:
+    def engage(timeout_s: float | None = None, *, first_lock: bool = True) -> bool:
         nonlocal engages
         engages += 1
         raise SafetyRefusedError("the offset was not seen locked with this objective")
@@ -1352,7 +1352,7 @@ def test_a_halt_during_the_engage_propagates(
     _engaged(fake_core)
     engages = 0
 
-    def engage(timeout_s: float | None = None) -> bool:
+    def engage(timeout_s: float | None = None, *, first_lock: bool = True) -> bool:
         nonlocal engages
         engages += 1
         raise MicroscopeHaltedError
@@ -1411,8 +1411,8 @@ def test_a_stop_between_the_lock_section_and_the_switch_off_moves_and_switches_n
     stop = threading.Event()
     real_engage = fake_microscope.require(Autofocus).engage
 
-    def engage(timeout_s: float | None = None) -> bool:
-        locked = real_engage(timeout_s)
+    def engage(timeout_s: float | None = None, *, first_lock: bool = True) -> bool:
+        locked = real_engage(timeout_s, first_lock=first_lock)
         stop.set()  # after the last sample of the section, before the switch-off
         return locked
 
@@ -1482,8 +1482,8 @@ def test_an_engage_that_raises_after_it_switched_on_says_the_autofocus_is_still_
     real = fake_microscope.require(Autofocus)
     _engaged(fake_core)
 
-    def engage(timeout_s: float | None = None) -> bool:
-        real.engage(timeout_s)
+    def engage(timeout_s: float | None = None, *, first_lock: bool = True) -> bool:
+        real.engage(timeout_s, first_lock=first_lock)
         raise HardwareError("search stopped; Z may still be moving")
 
     _patch_autofocus(fake_microscope, engage=engage)
@@ -1536,7 +1536,7 @@ def test_an_engage_that_fails_with_the_autofocus_off_says_it_is_left_off(
     """A plain fault of the engage, with the real switch-off done: the old, true, message."""
     _engaged(fake_core)
 
-    def engage(timeout_s: float | None = None) -> bool:
+    def engage(timeout_s: float | None = None, *, first_lock: bool = True) -> bool:
         raise HardwareError("the autofocus did not answer")
 
     _patch_autofocus(fake_microscope, engage=engage)
@@ -1727,8 +1727,8 @@ def test_an_outside_switch_off_during_the_lock_section_is_not_undone_and_the_pro
     _engaged(fake_core)
     real_engage = fake_microscope.require(Autofocus).engage
 
-    def engage(timeout_s: float | None = None) -> bool:
-        locked = real_engage(timeout_s)
+    def engage(timeout_s: float | None = None, *, first_lock: bool = True) -> bool:
+        locked = real_engage(timeout_s, first_lock=first_lock)
         fake_core.enableContinuousFocus(False)  # someone else, right after the lock
         return locked
 

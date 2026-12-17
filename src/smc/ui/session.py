@@ -5324,6 +5324,19 @@ class StandSession:
                 # recipe is not refused here: its first action fails on the halt with the
                 # words that say to press Resume (D20, #814), and the step runs again.
                 return self._recipe_end(recipe, at, SCAN_HALTED)
+            if asked.refuse_when is not None:
+                # m5 §28.13 D85: a question whose next step relies on what the operator did
+                # refuses an answer given without it, on facts read at the click, on the
+                # server (FM-169). Nothing is stamped, so the question stays asked and the
+                # next press answers it again; nothing moves (FM-353).
+                facts_now = self._recipe_facts()
+                if isinstance(facts_now, str):
+                    return self._recipe_end(
+                        recipe, at, f"run document: {_flat(facts_now)}"
+                    )
+                refused = asked.refuse_when(facts_now)
+                if refused is not None:
+                    return self._recipe_end(recipe, at, refused)
             # The answer carries what the operator had chosen at the click: a restart reads
             # the plate and the wells back from it (m5 §30.10 D33). A page with no plate (a
             # notebook) has none to carry, nor has a page that was not asked for one.
@@ -5513,9 +5526,12 @@ class StandSession:
 
         ``plate-walls`` switched the autofocus off for the walls and left it off (FM-223); the
         step's ``GoTo`` brought the stage back to the first well, where the operator locked, so
-        PFS drives Z to that offset's plane there (FM-118). A lock that is refused (no offset
-        seen at the map objective: the operator did not lock, or the stand was
-        connected again since) or that does not come ends ``failed`` with the one thing to do
+        PFS drives Z to that offset's plane there (FM-118). It asks the layer for no first lock
+        (m5 §28.13 D87, m2 §12.15 D27): with no offset of the operator's to repeat, a first lock
+        from the floor took Z 1.19 mm under the cells at the Ti2-E (2026-12-09). A lock that is
+        refused (no offset seen at the map objective: the operator did not lock, or the stand
+        was connected again since; or the offset is at its floor) or that does not come ends
+        ``failed`` with the one thing to do
         and then the layer's words; the next click runs the step again from its ``GoTo`` (D6).
         The thing to do goes first because the timeline's cut (``RECIPE_TEXT_CHARS``) keeps the
         head of a long text and the Ti2-E's refusal alone is about 600 characters (#813,
@@ -5553,7 +5569,7 @@ class StandSession:
         # the timeline names (#777's review).
         self._begin_tool(action_name(Engage()), event)
         try:
-            done = drive.engage_autofocus(self._stand())
+            done = drive.engage_autofocus(self._stand(), first_lock=False)
         except Exception as exc:
             if isinstance(exc, MotionStoppedError | MicroscopeHaltedError):
                 if event.is_set():
@@ -6336,6 +6352,7 @@ class StandSession:
             profile=self._profile.microscope.name,
             objective_labels=labels,
             autofocus_locked=self._autofocus_locked(),
+            autofocus_can_engage=self._autofocus_can_engage(),
             focus_map_problem=self._focus_map_problem(map_label, doc),
             register_why=why,
             map_calibration_problem=self._objective_calibration_problem(
@@ -6527,6 +6544,19 @@ class StandSession:
                 return False
         self._lock_read_failure_logged = False
         return locked
+
+    def _autofocus_can_engage(self) -> bool:
+        """Whether the autofocus holds focus continuously, for the recipe's facts (m5 §28.13 D86).
+
+        ``Autofocus.can_engage()`` is a constant of the autofocus that reads no device and never
+        raises (m4 §11.9); ``False`` with no stand or no autofocus, so that the focus question
+        does not ask a stand that holds focus one shot at a time for a lock it cannot take.
+        """
+        with self.reading() as microscope:
+            if microscope is None:
+                return False
+            autofocus = microscope.get(Autofocus)
+            return autofocus is not None and bool(autofocus.can_engage())
 
     def _focus_map_problem(self, register: str | None, doc: RunDocument) -> str | None:
         """Why the page's kept focus map cannot be the 40x scan's, in the words the ``map`` step closes with; ``None`` when it can (m5 §28.8.3, §28.10.3).

@@ -1195,7 +1195,15 @@ Live, the Z buttons and the map are yours (the fourth is the choice of the field
    *Autofocus on*, or the stand's own button) once the cells are sharp. The layer engages again
    only at an offset it has seen locked at that objective, so this lock is what the recipe relocks
    at after the registration, and what the focus map is taken under. Live may be going when you
-   press *In focus: go on*: the tool ends it and goes on.
+   press *In focus: go on*: the tool ends it and goes on. **Going on without that lock is
+   refused** (m5 §28.13, #1045), before anything is written or moved, on the focus screen and on
+   the bench's strip: `the autofocus does not read locked: lock the autofocus on the cells in B2
+   at <the 10x>, then go on; smc locks it again only where you locked it`, with `the turret
+   reads <label>, not <the 10x>` in place of the first clause when the turret is elsewhere, and
+   `the stand is not connected` when it is closed. The question stays asked: lock, then press
+   again. A dry run, and a stand whose autofocus holds focus one shot at a time, are not refused
+   here. On 2026-12-09 at the Ti2-E an answer with no lock let the map lock from the offset's
+   floor 1.2 mm under the cells; the map now only repeats your lock (below).
 3. *At <the 40x>, focus up from below to the first sharp plane of cells in B2 with Live and the Z
    buttons, then go on* (version 9, m5 §30.14 D71): the recipe has turned to the scan objective
    and driven to the first well clicked. Focus **from below**: the one wrong plane seen lay above
@@ -1250,7 +1258,10 @@ the cells in B2 at <the 10x> by hand, then press Try again; the stand said: the 
 engages only at an offset seen locked ...`, or `... the stand said: autofocus did not lock`): the
 thing to do comes first and the stand's words after it, so that the run document, which cuts a
 long text at its end, keeps it. You did not lock at the second stop, the stand was connected again
-since, or the lock did not come. Focus on the cells in the first well at the 10× (the bench's
+since, the offset is at its floor, or the lock did not come. The map's lock **only repeats yours**
+(m2 §12.15): it never takes a first lock, so an offset at its floor (`at the offset's floor (0
+PFSOffset units), and this engage only repeats a lock ...`) or one never read locked at the 10× is
+refused with nothing sent, and Z stays where it is. Focus on the cells in the first well at the 10× (the bench's
 *Live*, the tool's *Open the bench*), lock the autofocus by hand, end Live, and press *Try
 again*: it drives back to the well and engages again.
 

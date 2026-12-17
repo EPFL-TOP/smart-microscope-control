@@ -44,6 +44,7 @@ from plate_check_stand import (
     move_well,
     open_stand,
     profile,
+    set_registration_z,
 )
 from recording_autofocus import RecordingAutofocus
 from smc.hardware import Microscope
@@ -1215,6 +1216,38 @@ def test_a_refused_check_after_the_switch_off_says_the_autofocus_was_left_off(
     assert refused.reason.endswith(AGAIN + AUTOFOCUS_LEFT_OFF)
     assert "engage" not in af.calls
     assert af.engaged is False
+
+
+#: The head of the check's refusal of walls imaged at another Z (m3 §27.10 D6).
+AT_ANOTHER_Z = re.compile(
+    r"the walls were imaged at Z -?\d+\.\d µm, \d+\.\d µm from the -?\d+\.\d µm "
+    rf"plate-walls imaged them at under {re.escape(TEN)}, so this check cannot tell "
+    r"whether the plate moved: focus on the cells again, then check again; out of focus "
+    r"it measured A1 lies \d+\.\d µm from its registered centre "
+)
+
+
+@pytest.mark.parametrize(
+    "switched_off", [False, True], ids=["no-autofocus", "left-off"]
+)
+def test_the_scan_passes_a_check_at_another_z_with_its_own_words_and_no_way_past_it(
+    stands: list[Microscope], documents: Documents, tmp_path: Path, switched_off: bool
+) -> None:
+    # m3 §27.10 D7: scanning without the check would take every field out of focus (109 at
+    # the map of 2026-12-09), so check_plate=false is not offered; the switch-off is said.
+    af = RecordingAutofocus(engaged=True, locked=True) if switched_off else None
+    rig = _rig(stands, documents, tmp_path, autofocus=af)
+    move_registration(rig.run_doc, slide_um=(50.0, 0.0))
+    z_um = rig.stand.require(ZStage).position_um()
+    set_registration_z(rig.run_doc, z_um + 1186.6)
+
+    refused = _refused(rig)
+
+    assert AT_ANOTHER_Z.match(refused.reason), refused.reason
+    assert "the plate moved since" not in refused.reason
+    assert "check_plate" not in refused.reason
+    assert refused.reason.endswith(AUTOFOCUS_LEFT_OFF) is switched_off
+    assert _frames_written(rig) == []
 
 
 def test_a_check_that_finds_no_wall_after_the_switch_off_ends_with_the_way_past_then_the_autofocus_sentence(

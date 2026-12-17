@@ -243,7 +243,9 @@ class _Autofocus:
         self.calls.append("is_in_range")
         return None
 
-    def engage(self, timeout_s: float | None = None) -> bool:
+    def engage(
+        self, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> bool:
         self.calls.append("engage")
         self.engaged = True
         return True

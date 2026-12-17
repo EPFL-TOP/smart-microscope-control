@@ -187,6 +187,24 @@ def test_the_shared_steps_are_plate_to_nis_version_10s_own_objects() -> None:
     )
 
 
+def test_the_timelapse_focus_question_refuses_an_answer_without_a_lock() -> None:
+    # m5 §28.13 D86: the same step object, so the same refusal, and its words name no scan
+    # objective (D29).
+    ask = _step("focus-map").actions[1]
+    assert isinstance(ask, Ask)
+    assert ask.refuse_when is not None
+    refused = ask.refuse_when(_facts(autofocus_can_engage=True, autofocus_locked=False))
+    assert refused == (
+        f"the autofocus does not read locked: lock the autofocus on the cells in B2 at "
+        f"{TEN_X}, then go on; smc locks it again only where you locked it"
+    )
+    assert FORTY_X not in refused
+    assert (
+        ask.refuse_when(_facts(autofocus_can_engage=True, autofocus_locked=True))
+        is None
+    )
+
+
 @pytest.mark.parametrize("register", [TEN_X, FOUR_X])
 def test_the_first_ask_names_the_turn_to_the_map_and_never_a_scan_objective(
     register: str,

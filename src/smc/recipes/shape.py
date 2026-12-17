@@ -106,6 +106,9 @@ class RecipeFacts:
     objective_labels: tuple[str, ...]
     #: The autofocus reads locked; ``False`` without one, or on a read that failed (m5 §28.8.3).
     autofocus_locked: bool = False
+    #: The autofocus can hold focus continuously (``Autofocus.can_engage()``, never a device
+    #: read); ``False`` without a stand or an autofocus (m5 §28.13 D86).
+    autofocus_can_engage: bool = False
     #: ``None``: the page's kept focus map is readable and was scanned at the map objective;
     #: else why not, in the words the ``map`` step closes with.
     focus_map_problem: str | None = None
@@ -149,10 +152,16 @@ class Ask:
 
     The activity ends at the ask, so that the operator can use Live, the Z buttons and the
     map (m5 §28.2 D7); the next click is the answer, stamped at the click.
+
+    ``refuse_when`` reads the facts at that click, before the stamp: a text refuses the answer,
+    which is then not stamped, so the question stays asked and nothing after it runs (m5 §28.13
+    D85). A question whose next step relies on what the operator did (the lock at the first
+    focus) says so at once, rather than let a later step fail with another cause.
     """
 
     key: str
     text: Callable[[RecipeFacts], str]
+    refuse_when: Callable[[RecipeFacts], str | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)

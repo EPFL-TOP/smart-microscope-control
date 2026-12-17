@@ -168,7 +168,9 @@ class NeverLocks:
     def is_in_range(self) -> bool | None:
         return None
 
-    def engage(self, timeout_s: float | None = None) -> bool:
+    def engage(
+        self, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> bool:
         return False
 
     def disengage(self) -> None:
@@ -953,10 +955,35 @@ class RecordsItsTimeout(NeverLocks):
 
     def __init__(self) -> None:
         self.timeouts: list[float | None] = []
+        self.first_locks: list[bool] = []
 
-    def engage(self, timeout_s: float | None = None) -> bool:
+    def engage(
+        self, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> bool:
         self.timeouts.append(timeout_s)
+        self.first_locks.append(first_lock)
         return False
+
+
+@pytest.mark.parametrize(
+    ("asked", "passed"),
+    [(False, [False]), (True, [True]), (None, [True])],
+    ids=["relock-only", "first-lock", "default"],
+)
+def test_engage_autofocus_passes_first_lock_on(
+    fake_microscope: Microscope, asked: bool | None, passed: list[bool]
+) -> None:
+    # m2 §12.15 D27: the recipe's map step asks for no first lock, and only the
+    # layer knows what that refuses; the drive passes it as it is.
+    autofocus = RecordsItsTimeout()
+    fake_microscope.override(Autofocus, autofocus)
+
+    if asked is None:
+        drive.engage_autofocus(fake_microscope)
+    else:
+        drive.engage_autofocus(fake_microscope, first_lock=asked)
+
+    assert autofocus.first_locks == passed
 
 
 @pytest.mark.parametrize(
@@ -998,7 +1025,9 @@ class LocksAfterTwelveSeconds(NeverLocks):
     def __init__(self, clock: list[float]) -> None:
         self._clock = clock
 
-    def engage(self, timeout_s: float | None = None) -> bool:
+    def engage(
+        self, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> bool:
         self._clock[0] += 12.34
         return True
 
@@ -1053,7 +1082,9 @@ class OneShot(NeverLocks):
     def can_engage(self) -> bool:
         return self._can_engage
 
-    def engage(self, timeout_s: float | None = None) -> bool:
+    def engage(
+        self, timeout_s: float | None = None, *, first_lock: bool = True
+    ) -> bool:
         self.calls.append("engage")
         if not self._can_engage:
             raise AutofocusUnsupportedError("engage() on the stub: one shot at a time")

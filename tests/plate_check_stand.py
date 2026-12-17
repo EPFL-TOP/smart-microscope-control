@@ -23,7 +23,7 @@ reversed.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -185,6 +185,31 @@ def move_registration(
         )
     for fit in result["walls"]["wells"]:
         fit["center_xy_um"] = _moved(fit["center_xy_um"], turn_deg, slide_um)
+    write_stage(path, StageRecord.model_validate(dumped))
+
+
+def set_registration_z(path: Path, z_um: float | None) -> None:
+    """Rewrite the ``z_um`` of every wall frame of ``plate-walls``' record; ``None`` removes it.
+
+    The walls as if registered at another Z (m3 §27.10, #1045), or by a record
+    from before #837, which held no Z.
+    """
+    set_registration_frame_z(path, lambda well, n: z_um)
+
+
+def set_registration_frame_z(
+    path: Path, z_of: Callable[[str, int], float | None]
+) -> None:
+    """Rewrite each wall frame's ``z_um`` to ``z_of(well, n)``, ``n`` its index in the well; ``None`` removes it."""
+    record = RunDocument.load(path).stages["plate-walls"]
+    dumped = record.model_dump(mode="json")
+    for fit in dumped["result"]["walls"]["wells"]:
+        for n, wall in enumerate(fit["walls"]):
+            z_um = z_of(fit["well"], n)
+            if z_um is None:
+                wall.pop("z_um", None)
+            else:
+                wall["z_um"] = z_um
     write_stage(path, StageRecord.model_validate(dumped))
 
 

@@ -31,11 +31,13 @@ The decisions that keep the check from lying:
 from __future__ import annotations
 
 import math
+import statistics
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Final
 
 import useq
 
@@ -70,8 +72,10 @@ from smc.plugins.slots import (
 )
 
 __all__ = [
+    "Z_APART_UM",
     "CheckSetup",
     "PlateMovedError",
+    "WallsAtAnotherZError",
     "check_setup_paths",
     "checked_line",
     "objective_text",
@@ -82,6 +86,12 @@ __all__ = [
 
 _MIN_WELLS = 2
 _NO_TURRET = "no turret"
+#: How far apart the median Z of a check's wall frames and of the registration's may lie
+#: before a check that would refuse says the Z instead of the plate (m3 §27.10 D6). Chosen,
+#: not measured: above every normal difference (the eye against a lock about 12 µm, the
+#: bottom between wells up to 31 µm, an engage's band 50 µm, a late Z read 8 µm), and the
+#: case met at the Ti2-E on 2026-12-09 lay 1186 µm away.
+Z_APART_UM: Final = 50.0
 
 
 class PlateMovedError(PluginRunError):
@@ -98,6 +108,19 @@ class PlateMovedError(PluginRunError):
     """
 
 
+class WallsAtAnotherZError(PluginRunError):
+    """A check that would refuse, whose walls were imaged far from the registration's Z (m3 §27.10 D6).
+
+    Blurred walls fit circles off their centres, so the distances say nothing of
+    the plate: on 2026-12-09 the check imaged walls 1.19 mm under the
+    registration's after a lock from the offset's floor, and said three times
+    that a plate that had not moved had moved. Not a ``PlateMovedError``: the
+    scan answers that one by registering again, which is not the answer here;
+    focusing on the cells again is. A ``PluginRunError`` only, so that the
+    runner and every ``except PluginRunError`` see no change.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class CheckSetup:
     """What one check measures and holds it to, fixed before the first move.
@@ -106,7 +129,10 @@ class CheckSetup:
     the order measured, ``registered_xy_um`` the registered ones in the same
     order. ``again`` ends the refusal: what the operator does about a plate that
     moved, which differs between the scan and the tool. ``assumed`` is the soft
-    limits' line, or nothing.
+    limits' line, or nothing. ``registered_z_um`` is the median Z of the
+    registration's wall frames of the chosen wells, ``None`` when none holds one
+    (a record from before #837, a stand with no focus drive): unknown, never
+    guessed (m3 §27.10 D6).
     """
 
     plate: str
@@ -120,6 +146,7 @@ class CheckSetup:
     max_shift_um: float
     again: str
     assumed: tuple[str, ...]
+    registered_z_um: float | None
 
 
 def objective_text(objective: str | None) -> str:
@@ -228,6 +255,9 @@ def prepare_check(
         max_shift_um=max_shift_um,
         again=again,
         assumed=tuple(assumed),
+        # The chosen wells' frames only (m3 §27.10 D6): the bottom differs between the
+        # wells of one plate by up to 31 µm (#777).
+        registered_z_um=_median_z(fit for fit in walls.wells if fit.well in chosen),
     )
 
 
@@ -355,6 +385,9 @@ def run_check(
         )
         worst_um = max(w.distance_um for w in checked)
         if worst_um > setup.max_shift_um:
+            at_another_z = _at_another_z(setup, checked)
+            if at_another_z is not None:
+                raise WallsAtAnotherZError(stage, at_another_z)
             raise PlateMovedError(stage, _moved(setup, checked, turn_deg, slide))
     except BaseException:
         # A stop, a halt, a fault or a refusal: the stage stays where it is, the
@@ -399,6 +432,49 @@ def _moved(
     the reader is told why (the text under the registration's own objective is
     unchanged).
     """
+    return (
+        f"the plate moved since plate-walls registered it: {_wells_clause(setup, checked)} "
+        f"under {objective_text(setup.objective)}, more than {setup.max_shift_um:g} µm; it "
+        f"turned about {turn_deg + 0.0:+.3f}° and slid about ({slide[0] + 0.0:+.1f}, "
+        f"{slide[1] + 0.0:+.1f}) µm: {setup.again}"
+    )
+
+
+def _median_z(fits: Iterable[WellFit]) -> float | None:
+    """The median ``z_um`` of the wall frames of ``fits``; ``None`` when none holds one.
+
+    The median, so that one late Z read among the frames moves nothing (m3
+    §27.10 D6; a late read is 8 µm, #838).
+    """
+    zs = [frame.z_um for fit in fits for frame in fit.walls if frame.z_um is not None]
+    return statistics.median(zs) if zs else None
+
+
+def _at_another_z(setup: CheckSetup, checked: list[CheckedWell]) -> str | None:
+    """The refusal of a check whose walls were imaged far from the registration's Z; ``None``: the verdict stands.
+
+    Judged only under the registration's objective (under another, Z differs by
+    the turn) and only when both sides hold a Z (m3 §27.10 D6).
+    """
+    if setup.objective != setup.plate_objective or setup.registered_z_um is None:
+        return None
+    check_z_um = _median_z(well.fit for well in checked)
+    if check_z_um is None:
+        return None
+    apart_um = abs(check_z_um - setup.registered_z_um)
+    if not apart_um > Z_APART_UM:
+        return None
+    return (
+        f"the walls were imaged at Z {check_z_um:.1f} µm, {apart_um:.1f} µm from the "
+        f"{setup.registered_z_um:.1f} µm plate-walls imaged them at under "
+        f"{objective_text(setup.objective)}, so this check cannot tell whether the plate "
+        f"moved: focus on the cells again, then check again; out of focus it measured "
+        f"{_wells_clause(setup, checked)}"
+    )
+
+
+def _wells_clause(setup: CheckSetup, checked: list[CheckedWell]) -> str:
+    """Every well's distance and difference, as one clause: the verdict's and the Z refusal's, so the two cannot differ."""
     parts = []
     for n, well in enumerate(checked):
         dx, dy = well.difference_xy_um
@@ -413,12 +489,7 @@ def _moved(
             f"{well.well}{lies} {well.distance_um:.1f} µm{whose} "
             f"({dx + 0.0:+.1f}, {dy + 0.0:+.1f})"
         )
-    return (
-        f"the plate moved since plate-walls registered it: {_listed(parts)} under "
-        f"{objective_text(setup.objective)}, more than {setup.max_shift_um:g} µm; it "
-        f"turned about {turn_deg + 0.0:+.3f}° and slid about ({slide[0] + 0.0:+.1f}, "
-        f"{slide[1] + 0.0:+.1f}) µm: {setup.again}"
-    )
+    return _listed(parts)
 
 
 def _listed(parts: list[str]) -> str:

@@ -252,6 +252,9 @@ ONE_SHOT_NO_TIME_LINE = (
 #: The tool's states that go on past the focus question are not here: the page says why itself, on
 #: its ended screen (``_wait_dry``, ``_act_tool_going_scan``).
 STAND_CANNOT = {"demo-zeiss": {"wells-timed": ONE_SHOT_NO_TIME_LINE}}
+#: The stands whose autofocus holds focus one shot at a time and is never locked (m4 §11.9): the
+#: tool's walk does not wait for the strip to read the lock there (``_wait_for_the_lock``).
+ONE_SHOT_STANDS = frozenset({"demo-zeiss"})
 
 #: The viewport the page is designed for (m5 §17.3): the strip, the step bar, both
 #: figures and the drive bar are on screen at 1280 x 800, the floor of a stand PC.
@@ -450,6 +453,9 @@ TOOL_WRITTEN_TO = "Written to "
 #: tool makes it (one level, D6) and the plate's next steps are written there.
 TOOL_FOLDER_NEW = "plate-folder-used"
 TOOL_LOCK = "Lock the autofocus"
+#: The strip's autofocus part once the lock took (``microscope.describe_autofocus``):
+#: ``_wait_for_the_lock`` waits for it before *In focus: go on*.
+TOOL_LOCKED = "autofocus locked"
 TOOL_Z_UP_1 = "Z +1"
 TOOL_NO_FRAME_YET = "Press Live to see the cells"
 #: The label of the tool's plate list (``tool_page``'s ``plate_select``): the control is found by
@@ -1344,6 +1350,8 @@ class Stand:
     images_sample: bool = True
     #: The plate that camera images, for the states that register it and choose its wells.
     sample: StandSample = DEMO_SAMPLE
+    #: Whether the stand's autofocus can read locked (not in ``ONE_SHOT_STANDS``).
+    holds_a_lock: bool = True
     #: The image figure's box before *Enlarge*, which ``enlarged`` gives back after *Reduce*
     #: (m5 §24.6); ``None`` when the browser gave none.
     image_box: dict[str, float] | None = None
@@ -3079,8 +3087,10 @@ def _after_tool_focus_enlarged(page: Any, stand: Stand) -> list[tuple[str, str]]
         state="detached"
     )
     _tool_button(page, TOOL_LOCK).click()
-    # The lock is an activity: the button waits, disabled, until it ended (Playwright waits for
-    # an enabled control); the press then ends Live and goes on at the next tick (m5 §30 D6).
+    # Live runs here, so the lock is handed to the live worker and the button is not disabled
+    # meanwhile: a press of *go on* before the worker took the engage ends Live and drops it
+    # (#1045's review), and the recipe then refuses the answer. Wait for the lock.
+    _wait_for_the_lock(page, stand)
     _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
     _confirm_the_plane(page)
     return [
@@ -3089,6 +3099,34 @@ def _after_tool_focus_enlarged(page: Any, stand: Stand) -> list[tuple[str, str]]
         ("screen px per camera px after two new frames", _ppc_text(after)),
         ("wheel zoom kept across two new frames", kept),
     ]
+
+
+def _wait_for_the_lock(page: Any, stand: Stand) -> None:
+    """Wait until the press of *Lock the autofocus* was run: the strip reads ``autofocus locked`` (``describe_autofocus``).
+
+    A stand whose autofocus holds focus one shot at a time (``ONE_SHOT_STANDS``) never reads
+    locked: its press is refused at once, before the next press reaches the server, and the tool
+    draws no line of it on the focus screen (measured on ``demo-zeiss``, 2026-12-17: the strip
+    read ``autofocus off`` for the whole bound). The walk goes on there, and the recipe ends at the
+    focus map as before (``tool-going-scan`` says it in the ended screen's words). A poll of the
+    page's own texts, bounded by ``TOOL_SCAN_TIMEOUT_S``, never a fixed delay (FM-162).
+    """
+    if not stand.holds_a_lock:
+        return
+    deadline = time.monotonic() + TOOL_SCAN_TIMEOUT_S
+    while True:
+        panes = _panes(page)
+        strip = panes[0] if panes else ""
+        if TOOL_LOCKED in strip:
+            return
+        if _is_visible(page, TOOL_TRY_AGAIN):
+            return
+        if time.monotonic() >= deadline:
+            raise ChainFailedError(
+                f"the strip did not read {TOOL_LOCKED!r} within {TOOL_SCAN_TIMEOUT_S} s "
+                f"after {TOOL_LOCK} (the strip: {strip!r})"
+            )
+        page.wait_for_timeout(TOOL_DRY_POLL_MS)
 
 
 def _confirm_the_plane(page: Any) -> None:
@@ -3393,6 +3431,9 @@ def _act_tool_marks(page: Any, stand: Stand) -> list[tuple[str, str]]:
     _tool_button(page, TOOL_PLATE_ON).click()
     _tool_button(page, TOOL_FOCUSED).wait_for(timeout=_tool_timeout_ms())
     _tool_button(page, TOOL_LOCK).click()
+    # No Live here, so the lock is an activity of its own; the button is disabled only once the
+    # server drew the press, and a click in between is refused (`<activity> is running`): wait.
+    _wait_for_the_lock(page, stand)
     _tool_button(page, TOOL_FOCUSED).click(timeout=_tool_timeout_ms())
     _confirm_the_plane(page)
     _wait_for_the_marks(page)
@@ -4319,6 +4360,7 @@ def _serve_and_drive(
         (args.width, args.height),
         images_sample=args.stand in SAMPLES,
         sample=SAMPLES.get(args.stand, DEMO_SAMPLE),
+        holds_a_lock=args.stand not in ONE_SHOT_STANDS,
     )
     all_plans = plan_states(args.stand, results=not args.no_results)
     # The bench's states on the dry-run server; the tool's on servers of their own after it: the
@@ -4513,6 +4555,7 @@ def _serve_tool(
         (args.width, args.height),
         images_sample=sample,
         sample=SAMPLES.get(args.stand, DEMO_SAMPLE),
+        holds_a_lock=args.stand not in ONE_SHOT_STANDS,
     )
     if sample:
         try:

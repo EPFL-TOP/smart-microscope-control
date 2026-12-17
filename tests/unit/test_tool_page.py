@@ -43,6 +43,7 @@ from select_fields_seed import SHAPE as SEED_SHAPE
 from select_fields_seed import UPRIGHT, Seed, cell_at, seed_run
 from smc.data.draw import UNPLACED_GREY, canvas_of
 from smc.hardware import Microscope
+from smc.hardware.capabilities import Autofocus
 from smc.hardware.profile import HolderSection, Profile, RecipeSection
 from smc.plugins.api import PluginParams, PluginResult, Progress, RunContext
 from smc.plugins.registry import GROUP
@@ -68,6 +69,7 @@ from smc.recipes import (
 )
 from smc.recipes.plate_to_nis import (
     ASK_PLATE_ON,
+    FOCUS_NOT_LOCKED,
     NO_RECIPE_OBJECTIVES,
     NO_Z,
     OFFSET_NOT_MEASURED,
@@ -321,6 +323,13 @@ def shown(page: PlatePage) -> ToolView:
     view = ToolView(page)
     view.tick()
     return view
+
+
+def lock(view: ToolView) -> None:
+    """*Lock the autofocus* on the focus screen, and its end: the lock *go on* needs (m5 §28.13 D86)."""
+    view.lock_button.clicks += 1
+    assert view.page.join(WAIT_S), "the lock did not end"
+    assert view.page.session._stand().require(Autofocus).is_locked()
 
 
 def update(view: ToolView) -> None:
@@ -652,6 +661,7 @@ def test_a_press_at_the_focus_question_with_live_going_ends_live_and_goes_on_at_
     connect(page)
     ask(page, "focus-map", "focus-map")
     view = shown(page)
+    lock(view)  # go on needs the operator's lock (m5 §28.13 D86)
     page.live(True)
     view.tick()
     assert page.is_live
@@ -2120,12 +2130,48 @@ def test_a_press_on_a_halted_stand_is_refused_and_writes_no_answer(
     assert view.message.object == SCAN_HALTED
     assert events(page) == before
     assert page.status().running is None
-    # Resume clears the halt, and the same press then answers.
+    # Resume clears the halt, and the same press then answers, once locked again: STOP
+    # switched the autofocus off (m5 §28.13 D86).
     view.resume_button.clicks += 1
     assert not page.status().halted
+    lock(view)
     view.button.clicks += 1
     assert page.join(WAIT_S), "the recipe did not end"
     assert ("answered", "focus-map") in [(e.kind, e.step) for e in events(page)]
+
+
+def test_go_on_at_the_focus_question_without_a_lock_says_why_on_the_focus_screen(
+    page: PlatePage,
+) -> None:
+    # m5 §28.13 D85, D86: the answer needs the operator's lock; refused, it is said where the
+    # press was, nothing is stamped, and the question stays asked.
+    connect(page)
+    ask(page, "focus-map", "focus-map")
+    view = shown(page)
+    assert page.session._stand().require(Autofocus).is_locked() is False
+    before = events(page)
+
+    view.button.clicks += 1
+    assert page.join(WAIT_S), "the recipe did not end"
+    view.tick()
+
+    said = FOCUS_NOT_LOCKED.format(
+        why="the autofocus does not read locked",
+        well="the first well clicked",
+        map="the map objective",
+    )
+    assert view.message.object == said
+    assert events(page) == before
+    assert view.state is not None
+    assert (view.state.screen, view.state.ask) == ("focus", "focus-map")
+
+    # Locked, the same press answers and the recipe goes on past the question.
+    lock(view)
+    view.button.clicks += 1
+    assert page.join(WAIT_S), "the recipe did not end"
+    assert ("answered", "focus-map") in [(e.kind, e.step) for e in events(page)]
+    update(view)
+    assert view.state.ask != "focus-map"
 
 
 def test_a_stop_pressed_while_live_ends_cancels_the_press_that_waited_for_it(
