@@ -474,14 +474,16 @@ def _put_share(put_s: Sequence[float], scan_s: float) -> float:
 
 
 #: ``(put seconds, scan seconds, share, passes)`` of each case, the share and the verdict
-#: written out (FM-124). Measured on a quiet macOS arm64 machine, Python 3.13.0, ``demo-sample`` through
-#: ``run_plugin``, B2 and B3 at 5 x 5 fields (#1110, planning): the as-built listener put
-#: 8 us (median) in a scan of 1.48 s; with the cost the ratio was written for put into
-#: ``LiveCells._put`` by hand, the scan took 2.09 s with a 10 ms sleep (the median ``put``
-#: 12.449 ms), 1.70 s with a 3 ms sleep (3.774 ms) and 1.68 s with the blob detection run
-#: there (4.285 ms), where the ratio of two scans read 1.41, 1.15 and 1.13 against a
-#: bound of 1.15. The digest in ``put`` is 179 us and 0.6 % of the scan: this share does
-#: not see it, ``test_the_callers_thread_runs_none_of_the_workers_steps`` does.
+#: written out (FM-124). Measured on a quiet macOS arm64 machine, Python 3.13.0,
+#: ``demo-sample`` through ``run_plugin``, B2 and B3 at 5 x 5 fields (#1110, planning):
+#: the as-built listener put 8 us (median) in a scan of 1.48 s; with the cost the ratio
+#: was written for put into ``LiveCells._put`` by hand, the scan took 2.09 s with a 10 ms
+#: sleep (the median ``put`` 12.449 ms), 1.70 s with a 3 ms sleep (3.774 ms) and 1.68 s
+#: with the blob detection run there (4.285 ms), where the ratio of two scans read 1.41,
+#: 1.15 and 1.13 against a bound of 1.15. The digest in ``put`` is 179 us and 0.6 % of the
+#: scan: this share does not see it, ``test_the_callers_thread_runs_none_of_the_workers_steps``
+#: does. The last two cases are written by hand, not measured: a majority of slowed
+#: ``put`` calls moves the median (and fails), a minority does not (and passes).
 _SHARES = [
     pytest.param([8e-6] * 50, 1.48, 0.0003, True, id="the-listener-as-built"),
     pytest.param([12.449e-3] * 50, 2.09, 0.298, False, id="a-10-ms-sleep-in-put"),
@@ -490,6 +492,12 @@ _SHARES = [
     pytest.param([8e-6] * 49 + [0.5], 1.48, 0.0003, True, id="one-stalled-put"),
     pytest.param([8e-6] * 50, 12.0, 0.00003, True, id="a-stalled-scan"),
     pytest.param([179e-6] * 50, 1.49, 0.006, True, id="a-digest-in-put"),
+    pytest.param(
+        [8e-6] * 10 + [12e-3] * 40, 1.5, 0.4, False, id="most-of-the-puts-slowed"
+    ),
+    pytest.param(
+        [8e-6] * 40 + [12e-3] * 10, 1.5, 0.0003, True, id="a-fifth-of-the-puts-slowed"
+    ),
 ]
 
 
@@ -525,10 +533,15 @@ def test_the_listeners_own_time_in_the_scans_thread_is_a_small_share_of_the_scan
     10 ms one. The share reads 0.128, 0.111 and 0.298 for the same three, over 0.05, and
     0.0003 for the listener as built (a ``put`` of 8 us): ``_put_share``'s own cases are
     those figures, with no clock. Quiet macOS arm64, Python 3.13.0; the runner's figures
-    are not known, and a failure's message gives them.
+    are not known, and a failure's message gives them. The bound is a median ``put`` of
+    1 ms for each second of the scan, so it moves with the machine: a scan of 4 to 5.6 s,
+    as the removed ratio's own record gives for 50 frames on ``windows-latest`` py3.14,
+    makes it 4 to 5.6 ms, which the 3 ms sleep and the blob detection (3.8 and 4.3 ms) do
+    not cross there; the 10 ms sleep does, and the unit test kills the detection on
+    every runner.
 
     What it no longer catches: a cheap step that nobody spies (a copy, a digest: 0.6 %
-    of the scan, which the unit test of the thread of each step kills), more than half of
+    of the scan, which the unit test of the thread of each step kills), fewer than half of
     the ``put`` calls slowed while the rest are not (the median), and the worker's
     competition with the scan for the GIL and the cores, which is outside ``put`` (a
     worker that holds the GIL left ``put`` at 17 us) and which only the stand's real model
@@ -546,6 +559,9 @@ def test_the_listeners_own_time_in_the_scans_thread_is_a_small_share_of_the_scan
     record = _scan(rig, live, on_frame=timed)
     assert record.status is StageStatus.done, record.error
     scan_s = (record.finished_utc - record.started_utc).total_seconds()
+    assert scan_s > 0.0, (
+        f"the scan's two UTC stamps gave {scan_s} s"
+    )  # a clock stepped back
     snapshot = live.finish(timeout_s=PATIENCE_S)
     assert snapshot.detected == FIELDS  # the worker did its work beside the scan
     assert live.wait_ended(5.0)

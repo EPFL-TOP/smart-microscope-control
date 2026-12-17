@@ -1232,8 +1232,10 @@ class LiveCells:
   own time inside one scan. The second is `@pytest.mark.wallclock`: a timer round each `put`
   of one scan of §10.1's 50 fields, and the median `put` times the frames is at most 5 % of
   that scan's seconds (a third of the design's 15 %; measured 0.03 %, §10.1's 2 % being the
-  whole cost); `_put_share`, its statistic, is tested with no clock on the figures of a
-  sleep, of the detection and of a stall put into `put` by hand. Neither sees the worker's
+  whole cost; the bound is a median `put` of 1 ms for each second of the scan, so a slower
+  machine tolerates a longer `put`); `_put_share`, its statistic, is tested with no clock on
+  the figures of a sleep, of the detection and of a stall put into `put` by hand, measured
+  on a quiet macOS arm64 machine. Neither sees the worker's
   competition with the scan for the GIL and the cores: §10.7.
 
 ### 10.7 Not decided here
