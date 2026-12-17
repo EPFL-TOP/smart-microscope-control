@@ -6,6 +6,12 @@ are the session's.
 
     python scripts/dev/point.py [--track {stand,analysis}] [--since YYYY-MM-DD]
 
+The first line of the output is ``Checkout: ...``: how far the checkout this script lives
+in is behind ``origin/main`` (up to date, BEHIND by N commits, DIVERGED, or could not
+tell). The issues and pull requests are read from GitHub and are always current; this
+script, the skills, the ADR list and CODEOWNERS are the checkout's files, and a Point read
+from a checkout 47 commits old listed no proposed ADR while two were (#1055).
+
 The report is one track's (ADR-0010; ``--track`` defaults to the stand): the issues that
 carry its label, the pull requests whose paths are its own (``.github/CODEOWNERS``, read by
 ``tracks.py``), its tracking issue, and a last section, *Asks to the other track*, which is
@@ -655,6 +661,127 @@ def gh_json(*args: str) -> Any:
     return json.loads(gh(*args) or "null")
 
 
+def _git_head(root: Path) -> tuple[str, str]:
+    """``root``'s HEAD commit and the branch it is on (empty when detached).
+
+    ``RuntimeError`` with the reason when ``git`` cannot say: the caller turns it into
+    the report's first line, never into the end of the Point.
+    """
+    try:
+        sha = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            timeout=GH_TIMEOUT_S,
+            creationflags=_NO_WINDOW,
+            check=False,
+        )
+        branch = subprocess.run(
+            ["git", "branch", "--show-current"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            timeout=GH_TIMEOUT_S,
+            creationflags=_NO_WINDOW,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"git did not run: {exc}") from exc
+    if sha.returncode != 0:
+        raise RuntimeError(clip(sha.stderr or "git could not read HEAD", 100))
+    return sha.stdout.strip(), branch.stdout.strip()
+
+
+def checkout_head() -> tuple[str, str]:
+    """The HEAD and the branch of the checkout this script lives in."""
+    return _git_head(ROOT)
+
+
+def compare_with_main(repo: str, sha: str) -> dict[str, Any]:
+    """How ``sha`` stands against ``main`` on GitHub: ``status``, ``ahead_by``, ``behind_by``.
+
+    Asked of the API, never of the checkout: an agent shell may have no SSH key to fetch
+    with, and a worktree's refs cannot be refreshed (#837, as ``next_fm_id.py`` reads
+    ``main``). Measured 2026-12-17: for a checkout three commits behind,
+    ``{"ahead_by": 3, "behind_by": 0, "status": "ahead"}``: ``ahead_by`` is what ``main``
+    has that the checkout lacks, ``behind_by`` what the checkout has that ``main`` lacks
+    (a base that is the checkout, a head that is ``main``). A sha GitHub does not know is
+    a 404, which ``gh`` turns into the end of the process: caught here (``SystemExit``,
+    as ``failed_nightly_jobs`` does), because a detail must not end the Point.
+    """
+    try:
+        answer = gh_json(
+            "api",
+            f"repos/{repo}/compare/{sha}...main",
+            "--jq",
+            "{status: .status, ahead_by: .ahead_by, behind_by: .behind_by}",
+        )
+    except (SystemExit, ValueError):
+        raise RuntimeError(
+            f"GitHub did not compare HEAD {sha[:7]} with main (a HEAD that was never"
+            " pushed is one reason)"
+        ) from None
+    if (
+        not isinstance(answer, dict)
+        or not isinstance(answer.get("ahead_by"), int)
+        or not isinstance(answer.get("behind_by"), int)
+    ):
+        raise RuntimeError("GitHub's answer to the comparison was not the expected one")
+    return answer
+
+
+def _commits(n: int) -> str:
+    return f"{n} commit{'' if n == 1 else 's'}"
+
+
+def checkout_line(sha: str, branch: str, compare: dict[str, Any]) -> str:
+    """The first line of the report: how far the checkout is behind ``origin/main``.
+
+    The Point of 2026-12-16 ran from a checkout 47 commits behind: the section *ADRs not
+    accepted* was empty while two were proposed, and the skill text itself was the old
+    one (#1055). Everything below that is read from files (this script, the ADR list,
+    CODEOWNERS) is the checkout's, so the line says it, loudly, when the checkout is not
+    the tip of ``main``.
+    """
+    where = f"HEAD {sha[:7]}, {'branch ' + branch if branch else 'detached HEAD'}"
+    missing = int(compare["ahead_by"])  # on main, not in the checkout
+    extra = int(compare["behind_by"])  # in the checkout, not on main
+    if missing == 0 and extra == 0:
+        return f"Checkout: up to date with origin/main ({where})."
+    if missing == 0:
+        return (
+            f"Checkout: up to date with origin/main, plus {_commits(extra)} that"
+            f" {'is' if extra == 1 else 'are'} not on it ({where})."
+        )
+    if extra == 0:
+        return (
+            f"Checkout: BEHIND origin/main by {_commits(missing)} ({where}): the script,"
+            " the skills and the ADR list of this report are those of the older checkout."
+            " Fast-forward it (step 1 of /point) and run this again."
+        )
+    return (
+        f"Checkout: DIVERGED from origin/main, {_commits(missing)} behind it and"
+        f" {_commits(extra)} not on it ({where}): the script, the skills and the ADR list of"
+        " this report are those of this branch, not of main. Say so in the Point."
+    )
+
+
+def checkout_unknown_line(reason: str) -> str:
+    """The first line when the checkout could not be compared with ``main``: unknown beats guessed."""
+    return (
+        "Checkout: could not tell how far it is behind origin/main"
+        f" ({clip(reason, 160)}): treat the script, the skills and the ADR list of this"
+        " report as possibly stale."
+    )
+
+
 def failed_nightly_jobs(
     repo: str, runs: list[dict[str, Any]], issues: list[dict[str, Any]]
 ) -> list[dict[str, Any]] | None:
@@ -856,7 +983,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     nightly_jobs = failed_nightly_jobs(repo, runs, issues)
 
+    # The very first line, above the heading: a Point written from a stale checkout says so.
+    try:
+        sha, branch = checkout_head()
+        first = checkout_line(sha, branch, compare_with_main(repo, sha))
+    except RuntimeError as exc:
+        first = checkout_unknown_line(str(exc))
     out = [
+        first,
+        "",
         f"# Point facts ({track} track, {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC,"
         f" since {stamp})",
         "",
