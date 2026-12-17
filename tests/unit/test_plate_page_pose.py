@@ -338,6 +338,7 @@ def test_goto_on_an_estimated_map_passes_the_plate_and_the_orientation(
         "side": "centre",
         "plate": "greiner-24-well",
         "orientation": "turned-180",
+        "unless_inside": False,
     }
     # The Greiner 24-well's pitch is 19 450 µm, its grid 6 by 4: turned 180° about the
     # holder, B3 lies where C4 does on the plate not turned, written here by hand.

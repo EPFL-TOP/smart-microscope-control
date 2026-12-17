@@ -490,6 +490,8 @@ CASES: dict[str, list[dict[str, Any]]] = {
         {"well": "B2", "side": "-X"},
         # An estimated drive's (#462): whether a preset should keep these is open.
         {"well": "A1", "plate": "greiner-24-well", "orientation": "turned-180"},
+        # The drive before a recipe's question (m3 §5.6 D2).
+        {"well": "B3", "unless_inside": True},
     ],
     "nis-export": [{"out": "/tmp/x y/out.xml", "overwrite": True}],
     "objective-offsets": [
@@ -642,7 +644,10 @@ CASES: dict[str, list[dict[str, Any]]] = {
             "range_um": 20.0,
             "step_um": 1.0,
             "score": "gradient-energy",
-        }
+        },
+        # A focus again's run (m5 §30.13.8 D91): a preset should not keep it, but the
+        # round trip must carry it as any field.
+        {"wells": ["B2", "B3"], "refocus_first": True},
     ],
     # Positions as JSON with an ROI: the nested tracker's dataclass comes back too.
     "timelapse": [

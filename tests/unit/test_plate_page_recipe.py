@@ -2658,6 +2658,13 @@ def test_focus_again_is_refused_when_no_other_wells_plane_is_asked(
     # No question at all: a fresh plate.
     assert _focus_again(planes_page) == refused
     assert not run_doc.exists()
+    # The same reaching the worker, a press the session's check did not see (FM-169): the
+    # worker refuses it before it writes or runs anything, never as a *Run the recipe*.
+    planes_page.session.run_recipe(PLANES_RECIPE, again=True)
+    assert planes_page.join(WAIT_S)
+    assert planes_page.status().outcome == f"Run the recipe: {refused}"
+    assert not run_doc.exists()
+    assert PLANES_RAN == []
     _register(run_doc, planes_page)
     PLANES_WAITS[:] = ["B3", "B2"]
     _click(planes_page, PLANES_RECIPE)

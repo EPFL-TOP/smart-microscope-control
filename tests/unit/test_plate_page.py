@@ -3792,6 +3792,8 @@ def test_a_drive_tap_goes_to_the_wall_the_side_select_says(
         "side": "+X",
         "plate": None,
         "orientation": "not-turned",
+        # A tap of the map always moves (m3 §5.6 D2: only a recipe's question asks for it).
+        "unless_inside": False,
     }
     assert record.status is StageStatus.done
 

@@ -24,6 +24,7 @@ from smc.hardware.capabilities import Autofocus, Camera, XYStage, ZStage
 from smc.hardware.errors import CoreError
 from smc.hardware.profile import Profile
 from smc.plugins import PluginRunError, load, parse_params, run_plugin
+from smc.plugins.api import StopRequested
 from smc.plugins.plate_registration.plugin import (
     PlateRegistrationParams,
     PlateRegistrationPlugin,
@@ -35,6 +36,7 @@ from smc.plugins.slots import (
     WellPlanesResult,
     well_geometry,
 )
+from smc.plugins.well_planes import plugin as planes_plugin
 from smc.plugins.well_planes.algorithm import PLANE_TOLERANCE_UM
 from smc.plugins.well_planes.plugin import (
     _FOCUS_AGAIN_WAITING,
@@ -743,6 +745,88 @@ def test_replaced_reaches_the_result_after_three_wells(
     assert [plane.well for plane in result.replaced] == ["B2", "B3"]
     assert result.replaced[0].source == "reference"
     assert "replaced" in result.model_dump(mode="json")
+
+
+def test_a_second_focus_again_keeps_the_planes_the_first_replaced(
+    stand: _Stand,
+) -> None:
+    # FM-70: each batch of planes replaced is carried on, the first focus's and the second's.
+    stand.asked("B2", "B3")
+    first = stand.checkpoint().planes
+    stand.asked("B2", "B3", resume=True, refocus_first=True)
+    _turn_the_knob(stand, 10.0)
+    assert stand.asked("B2", "B3", resume=True).startswith(
+        "waiting for the operator in B3"
+    )
+    second = stand.checkpoint().planes
+    assert second[0].pfs_offset != pytest.approx(first[0].pfs_offset)
+
+    stand.asked("B2", "B3", resume=True, refocus_first=True)
+
+    # The second focus again's own save carries the first batch (its planes are kept until
+    # the answer).
+    assert stand.checkpoint().replaced == first
+    _turn_the_knob(stand, -10.0)
+    assert stand.asked("B2", "B3", resume=True).startswith(
+        "waiting for the operator in B3"
+    )
+    assert stand.checkpoint().replaced == (*first, *second)
+    result = _result(stand.run("B2", "B3", resume=True))
+    assert result.replaced == (*first, *second)
+
+
+def test_a_stop_before_the_focus_again_moves_nothing_and_keeps_the_question(
+    stand: _Stand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stand.asked("B2", "B3")
+    before = stand.checkpoint()
+    here = stand.xy.position_um()
+    stop = threading.Event()
+    real_check = planes_plugin._check_saved
+
+    def checked_then_stopped(*args: Any, **kwargs: Any) -> None:
+        real_check(*args, **kwargs)
+        stop.set()
+
+    monkeypatch.setattr(planes_plugin, "_check_saved", checked_then_stopped)
+
+    record = stand.run("B2", "B3", resume=True, refocus_first=True, stop=stop)
+
+    assert record.status is StageStatus.stopped
+    assert stand.xy.position_um() == here
+    assert stand.af.is_locked()
+    assert stand.checkpoint() == before
+
+
+def test_a_stop_after_the_focus_agains_move_waits_in_the_first_well_and_asks_b3_again(
+    stand: _Stand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The adversarial review of #1046: B3's checkpoint left behind a STOP after the move would
+    # be taken by the next resume as B3's answer, from the old reference and with no question.
+    stand.asked("B2", "B3")
+    before = stand.checkpoint()
+
+    def stopped(*args: Any, **kwargs: Any) -> bool:
+        raise StopRequested()
+
+    with monkeypatch.context() as patched:
+        patched.setattr(planes_plugin, "_engage", stopped)
+        record = stand.run("B2", "B3", resume=True, refocus_first=True)
+
+    assert record.status is StageStatus.stopped
+    saved = stand.checkpoint()
+    assert saved.refocus
+    assert saved.asked_well == "B2"
+    assert saved.planes == before.planes
+    here = stand.xy.position_um()
+    assert well_geometry(stand.plate.to_plan(), "B2").contains(here.x_um, here.y_um)
+    # The restart of the step locks again in B2, as the map step's Engage does.
+    stand.af.engage()
+
+    question = stand.asked("B2", "B3", resume=True)
+
+    assert question.startswith("waiting for the operator in B3"), question
+    assert stand.checkpoint().replaced == before.planes
 
 
 def test_a_stop_in_the_sweep_after_the_new_reference_keeps_replaced_and_resumes_without_asking_b2_again(

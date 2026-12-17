@@ -621,15 +621,34 @@ def _refocus_first(
     (D95), and the resume refuses it too (D92). The planes are kept as they are until the
     answer, so that a STOP or a refusal loses nothing; the question that waited is not kept.
 
+    The refocus checkpoint is saved once before anything moves, and again once locked: a STOP,
+    a halt or a refusal after the first save leaves a checkpoint that waits in the first well,
+    never the other well's question with the lock switched off. That question's checkpoint
+    left behind would be taken by the next resume as the other well's answer, from the old
+    reference and with no question (the adversarial review of #1046). A resume from the first
+    save takes the reference under the lock the recipe's restart of the step makes in the
+    first well, as a fresh run does, and every other well is swept and asked again.
+
     Raises:
         PluginRunError: Always: ``waiting for the operator in {first}: ...``, the checkpoint
             saved; or the autofocus would not switch off, or the landing was outside the
-            first well, the checkpoint as it was.
+            first well, the checkpoint waiting in the first well.
         MicroscopeHaltedError, MotionStoppedError, SafetyRefusedError, StopRequested:
-            Passed as they are (FM-64), the checkpoint as it was.
+            Passed as they are (FM-64), the checkpoint as it was when the STOP came before
+            anything moved, else waiting in the first well.
     """
     first = geometry.well
     ctx.raise_if_stopped()
+    ctx.save_checkpoint(
+        WellPlanesCheckpoint(
+            planes=saved.planes,
+            asked_well=first,
+            left_z_um=z.position_um(),
+            range_um=params.range_um,
+            refocus=True,
+            replaced=saved.replaced,
+        )
+    )
     _move_into(xy, af, geometry)
     old = saved.planes[0].pfs_offset
     # The autofocus is off: setting the offset moves no Z, and the lock then comes at the
