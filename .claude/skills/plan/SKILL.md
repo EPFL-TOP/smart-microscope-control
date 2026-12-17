@@ -203,6 +203,15 @@ the plan, do what it unlocks (labels, dependents), and end the session.
   installed in it, so no entry point exists and the run ends `no plugin named
   'cells'` (#741). A script that imports the modules directly, like
   `scripts/dev/cells_check.py`, needs no entry point and keeps its own recipe.
+- **A step that waits for a long run names no `--timeout`.** It says "wait for
+  the run with the bounded call of `/develop` step 10" (`wait_for_run.py ...
+  --timeout 100`, called again while it ends `still`). A foreground call is moved
+  to the background at 120 s, or at 180 s with an explicit `timeout` (measured
+  2026-12-17), and a lane's subagent is not woken by a background command, so
+  #977's plan, which named a `--timeout` of 540 s, could not be followed in the
+  foreground and its Report polled with a `--timeout` of 130 s about twelve
+  times. The number is `/develop`'s, never the plan's, and no plan, skill or
+  agent file names one above 100.
 - **A plan for a test that failed on CI only puts the repeat run in its
   *Definition of done*** (#974): a line `the fix is run where the test failed:
   repeat-test.yml, os <the job's>, python <its>, mode <parallel, or serial for a

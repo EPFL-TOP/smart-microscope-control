@@ -95,6 +95,15 @@ tracking issue (where the lane is). Memory keeps nothing of it.
    Exit 3 is the timeout: post "still waiting for <what> after 8 h; resume with
    `/lane <S>`" and end. A call that ended with no output at all was killed by
    the harness: go to 1, `lane.py` is cheap to run again.
+   **That background call is the one long wait a lane makes itself**: this
+   session is a top-level one, woken when it ends (a foreground call is moved to
+   the background at 120 s, or at 180 s with an explicit `timeout`, measured
+   2026-12-17). A step's subagent is not woken by a background command, so the
+   waits inside a step (the suite, a run on GitHub) are the bounded call of
+   `/develop` step 10, `wait_for_run.py ... --timeout 100`, which ends by itself
+   under the limit and is called again while it ends `still`: you never wait
+   for a step's run yourself, and you never write another `--timeout` into a
+   brief (the brief is `lane.py`'s text, verbatim).
 4. `NEXT: owner <what>`: post the note whose **Next** reads `you: <what>`, then
    how to resume: the `RESUME:` line that follows it (`/lane <S> from <step>`;
    without one, the lane has no later step). End.
