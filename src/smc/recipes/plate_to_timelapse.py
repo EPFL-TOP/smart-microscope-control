@@ -37,11 +37,13 @@ from typing import Final
 from pydantic import ValidationError
 
 from smc.plugins.slots import CameraCalibration, TimelapseResult
+from smc.recipes.needs import AUTOFOCUS_HOLDS, HOLDER_CENTRE, MAP_OBJECTIVE
 from smc.recipes.plate_to_nis import (
     ASK_PLATE_ON,
     NO_PLATE,
     NO_WELLS,
     PLATE_TO_NIS,
+    map_turns,
 )
 from smc.recipes.shape import (
     MARKS_ASK,
@@ -117,27 +119,6 @@ SHARED_STEPS: Final = (
 
 def _map(facts: RecipeFacts) -> str:
     return facts.map_objective or "the map objective"
-
-
-def _registers_at_the_map(facts: RecipeFacts) -> bool:
-    return facts.register_objective in (None, facts.map_objective)
-
-
-def _turns(facts: RecipeFacts) -> str:
-    """Every turn this recipe makes, by name, and no other (FM-14).
-
-    The turn to the map objective; and, when the plate is registered at another objective, the
-    turn there and back. It never turns to the scan objective, so the first ask does not name
-    one: an operator's answer confirms the turns it reads, and one it does not name would be
-    made unconfirmed.
-    """
-    if _registers_at_the_map(facts):
-        return f"turns to {_map(facts)}"
-    register = facts.register_objective or "the registration objective"
-    return (
-        f"turns to {_map(facts)}, to {register} to register the plate and back to "
-        f"{_map(facts)}"
-    )
 
 
 def _stand_closed(facts: RecipeFacts) -> str | None:
@@ -314,7 +295,7 @@ PLATE_TO_TIMELAPSE = Recipe(
         Step(
             "plate-on",
             lambda f: "The plate and the wells",
-            (parts_ask("plate-on", lambda f: ASK_PLATE_ON.format(turns=_turns(f))),),
+            (parts_ask("plate-on", lambda f: ASK_PLATE_ON.format(turns=map_turns(f))),),
             _plate_on_closed,
         ),
         *(_shared(key) for key in SHARED_STEPS),
@@ -347,4 +328,7 @@ PLATE_TO_TIMELAPSE = Recipe(
     ),
     # A dry-run scan writes no frame, so no mosaic exists to mark (D14).
     dry_run_ends_after="map",
+    # m5 §35 D2: it shares `focus-map` and `map`, whose Engage a one-shot autofocus refuses,
+    # and `register`'s holder; it never turns to the scan objective, so needs no scan objective.
+    needs=(MAP_OBJECTIVE, HOLDER_CENTRE, AUTOFOCUS_HOLDS),
 )

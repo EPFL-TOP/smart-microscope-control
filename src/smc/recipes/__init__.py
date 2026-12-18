@@ -8,6 +8,22 @@ which turns each action into a run, and nothing here imports ``smc.ui``, a backe
 ``smc.hardware`` or Panel.
 """
 
+from smc.recipes.needs import (
+    AUTOFOCUS_HOLDS,
+    HOLDER_CENTRE,
+    LACK_AUTOFOCUS_HOLDS,
+    LACK_HOLDER_CENTRE,
+    LACK_MAP_OBJECTIVE,
+    LACK_SCAN_OBJECTIVE,
+    LACKS_HEADLINE,
+    MAP_OBJECTIVE,
+    SCAN_OBJECTIVE,
+    Need,
+    NeedKey,
+    StandSide,
+    lacks,
+    lacks_line,
+)
 from smc.recipes.plate_to_nis import PLATE_TO_NIS, registration_refs
 from smc.recipes.plate_to_timelapse import PLATE_TO_TIMELAPSE
 from smc.recipes.register_objective import (
@@ -59,9 +75,18 @@ def recipe_named(name: str) -> Recipe | None:
 
 
 __all__ = [
+    "AUTOFOCUS_HOLDS",
+    "HOLDER_CENTRE",
+    "LACKS_HEADLINE",
+    "LACK_AUTOFOCUS_HOLDS",
+    "LACK_HOLDER_CENTRE",
+    "LACK_MAP_OBJECTIVE",
+    "LACK_SCAN_OBJECTIVE",
+    "MAP_OBJECTIVE",
     "PLATE_TO_NIS",
     "PLATE_TO_TIMELAPSE",
     "RECIPES",
+    "SCAN_OBJECTIVE",
     "Action",
     "Ask",
     "AskFor",
@@ -70,6 +95,8 @@ __all__ = [
     "Connect",
     "Engage",
     "GoTo",
+    "Need",
+    "NeedKey",
     "ObjectiveCandidate",
     "ObjectiveRole",
     "Position",
@@ -78,6 +105,7 @@ __all__ = [
     "RecipeFacts",
     "RegisterChoice",
     "Run",
+    "StandSide",
     "Step",
     "StepTime",
     "TimelineSummary",
@@ -86,6 +114,8 @@ __all__ = [
     "ask_after",
     "asked_for",
     "choose_register_objective",
+    "lacks",
+    "lacks_line",
     "merge_pairs",
     "next_position",
     "no_pairs",
