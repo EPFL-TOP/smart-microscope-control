@@ -1211,7 +1211,10 @@ class LiveCells:
   backlog (`LIVE_MAX_BACKLOG_BYTES` set small); `finish` after the backlog, at its timeout and
   at a stop, and no line written after it; the read-only view; a store that cannot be
   written; `cells_since`'s stage µm; a served model's check as the `message`
-  (`FakeModelServer`).
+  (`FakeModelServer`). **The thread of each step** (#1110): the model's resolution, the
+  digest, the detection, the suppression, the cells and the line's encoding each run on
+  `smc-live-cells` and never on the thread that called `put` (the names `live.py` imports,
+  wrapped; no clock, so it holds on every runner).
 - **`tests/test_cells_demo.py`** (amended): `cells` uses a hit and calls the detector for the
   rest; a hit of another identity, another threshold or another digest (a frame rewritten
   since) is not used; the `assumed` line, `seconds_per_frame`, `model_runs_on` and `device`
@@ -1222,9 +1225,18 @@ class LiveCells:
   stage run again with the stores removed, and the first `cells` made no detector call; a
   detector that raises on one frame, and one that never answers, leave the scan `done` and
   the missed frames named; a scan stopped in its second well and resumed with a second
-  `LiveCells` leaves `cells` no frame to detect. **The bound** (`@pytest.mark.wallclock`):
-  five scans with the listener and five without, in alternating pairs, of §10.1's 50
-  fields; the median of the five ratios (with / without) is at most 1.15 (measured: 2 %).
+  `LiveCells` leaves `cells` no frame to detect. **The bound** is held without comparing two
+  scans (#1110, FM-318: a ratio of two scans failed four times on a runner, where one scan
+  varies by more than the 15 % it bounded, and on a quiet machine it could not fail the cost
+  it was written for): by the unit test of the thread of each step, and by the listener's
+  own time inside one scan. The second is `@pytest.mark.wallclock`: a timer round each `put`
+  of one scan of §10.1's 50 fields, and the median `put` times the frames is at most 5 % of
+  that scan's seconds (a third of the design's 15 %; measured 0.03 %, §10.1's 2 % being the
+  whole cost; the bound is a median `put` of 1 ms for each second of the scan, so a slower
+  machine tolerates a longer `put`); `_put_share`, its statistic, is tested with no clock on
+  the figures of a sleep, of the detection and of a stall put into `put` by hand, measured
+  on a quiet macOS arm64 machine. Neither sees the worker's
+  competition with the scan for the GIL and the cores: §10.7.
 
 ### 10.7 Not decided here
 
@@ -1237,3 +1249,9 @@ class LiveCells:
 - **A deadline for the whole served call** (#711): until then a slow trickle can hold the
   worker longer than `DETECT_TIMEOUT_S`; the scan does not wait for it, and `finish()`'s
   timeout bounds the wait after it.
+- **The cost of the real model beside the scan** (#1110): its competition with the scan for
+  the GIL and the cores, which §10.1's 2 % did not measure (the blob detector, a dev
+  machine) and which no test holds (a worker that holds the GIL left `put` at 17 µs). It is
+  read at the stand, by running one plan twice through the tool, counting on and off, and
+  comparing the two `scan` records' seconds; the owner takes it into a `/hardware-session`
+  when one is open.

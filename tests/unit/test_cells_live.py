@@ -12,7 +12,6 @@ from __future__ import annotations
 import gc
 import logging
 import threading
-import time
 import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -236,6 +235,13 @@ def _names(snapshot: LiveSnapshot, kind: str) -> list[str]:
 def test_put_returns_at_once_while_the_detector_is_blocked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The 19 puts run on a thread of their own that the test gives a deadline, not a duration (FM-44).
+
+    A ``put`` that waited for the detector would wait for the gate, which only the test
+    opens: the thread is still alive at the deadline, and the test says so after it has
+    let the gate go, so that nothing is left behind. A ``put`` that returns does so in
+    microseconds, far inside five seconds on any runner: no stall can fail this.
+    """
     plan = _plan(fields_per_well=10)
     gate = _Gate()
     _install(monkeypatch, StubDetector(SCRIPT, on_frame=gate))
@@ -243,16 +249,87 @@ def test_put_returns_at_once_while_the_detector_is_blocked(
     live.put(_shown(plan, 0))
     assert gate.entered.wait(5.0)  # the worker is inside the call, and stays there
 
-    started = time.perf_counter()
-    for position in range(1, 20):
-        live.put(_shown(plan, position))
-    took = time.perf_counter() - started
+    def put_the_other_frames() -> None:
+        for position in range(1, 20):
+            live.put(_shown(plan, position))
+
+    scan = threading.Thread(target=put_the_other_frames, name="the-scan", daemon=True)
+    scan.start()
+    scan.join(5.0)
+    if scan.is_alive():
+        gate.release.set()
+        scan.join(5.0)
+        live.finish(timeout_s=0.0)
+        pytest.fail("a put waited for the blocked detector")
 
     snapshot = live.snapshot()
     assert (snapshot.handed, snapshot.waiting, snapshot.detected) == (20, 20, 0)
-    assert took < 0.5, f"19 puts took {took:.3f} s with the detector blocked"
     live.finish(timeout_s=0.0)
     _end(live, gate.release)
+
+
+def _spy(
+    monkeypatch: pytest.MonkeyPatch, name: str, ran_on: dict[str, list[str]]
+) -> None:
+    """Replace ``live_mod.<name>`` by a wrapper that notes the thread it ran on and calls the real one."""
+    real = getattr(live_mod, name)
+
+    def spied(*args: Any, **kwargs: Any) -> Any:
+        ran_on.setdefault(name, []).append(threading.current_thread().name)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(live_mod, name, spied)
+
+
+def test_the_callers_thread_runs_none_of_the_workers_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The model's resolution, the digest, the detection, the suppression, the cells and the line's encoding run on the worker (§10.5).
+
+    This is what the scan-time ratio of the demo test was written to protect, held with
+    no clock: a step moved into ``put`` runs on the thread that called it, on every
+    runner. The steps are the names ``live.py`` imports, so a rename there fails the
+    ``setattr`` and not the assertion. The first frame is put alone and the test waits
+    for the detector to be called (the model is resolved and the detector set), because
+    before that a ``put`` that detects inline finds no detector and returns at once: the
+    mutant would survive (measured).
+    """
+    plan = _plan(fields_per_well=3)
+    worker = "smc-live-cells"
+    ran_on: dict[str, list[str]] = {}
+    entered = threading.Event()
+
+    def detected_on(key: int) -> None:
+        ran_on.setdefault("detect", []).append(threading.current_thread().name)
+        entered.set()
+
+    for step in (
+        "resolve_model",
+        "frame_digest",
+        "suppress_in_frame",
+        "to_cells",
+        "encode_record",
+    ):
+        _spy(monkeypatch, step, ran_on)
+    _install(monkeypatch, StubDetector(SCRIPT, on_frame=detected_on))
+    live = _live(tmp_path, plan).start()
+
+    live.put(_shown(plan, 0))
+    assert entered.wait(5.0)  # the worker has its detector: later frames meet it
+    for position in range(1, 6):
+        live.put(_shown(plan, position))
+    snapshot = live.finish(timeout_s=PATIENCE_S)
+
+    assert snapshot.detected == 6
+    assert ran_on == {
+        "resolve_model": [worker],
+        "frame_digest": [worker] * 6,
+        "detect": [worker] * 6,
+        "suppress_in_frame": [worker] * 6,
+        "to_cells": [worker] * 6,
+        "encode_record": [worker] * 6,
+    }, f"each step of the worker, and the threads it ran on: {ran_on}"
+    assert live.wait_ended(5.0)
 
 
 def test_frames_are_detected_in_the_order_they_were_handed(

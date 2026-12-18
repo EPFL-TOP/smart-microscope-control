@@ -20,7 +20,8 @@ import logging
 import shutil
 import statistics
 import threading
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,7 @@ from smc.inference.errors import ModelError
 from smc.inference.models import ResolvedModel
 from smc.inference.preprocessing import ModelPreprocessing
 from smc.plugins import Progress, run_plugin
+from smc.plugins.api import ShownFrame
 from smc.plugins.cells import plugin as plugin_mod
 from smc.plugins.cells.live import LiveCells, LiveSnapshot
 from smc.plugins.cells.plugin import CellsParams, CellsPlugin
@@ -122,8 +124,13 @@ def _scan(
     resume: bool = False,
     stop: threading.Event | None = None,
     on_progress: Callable[[Progress], None] | None = None,
+    on_frame: Callable[[ShownFrame], None] | None = None,
 ) -> StageRecord:
-    """``scan`` of the rig's plan on the demo stand, handing its frames to ``live`` when it is given."""
+    """``scan`` of the rig's plan on the demo stand, handing its frames to ``live`` when it is given.
+
+    ``on_frame`` replaces ``live.put`` as the scan's listener: a test that times the
+    ``put`` of its ``live`` hands the scan a wrapper of it.
+    """
     with opened(profile()) as stand:
         return run_plugin(
             ScanPlugin(),
@@ -133,7 +140,9 @@ def _scan(
             resume=resume,
             stop=stop,
             on_progress=on_progress,
-            on_frame=live.put if live is not None else None,
+            on_frame=on_frame
+            if on_frame is not None
+            else (live.put if live is not None else None),
         )
 
 
@@ -443,122 +452,124 @@ def test_a_resumed_scan_resumes_its_detections(rig: Rig) -> None:
 # ------------------------------------------------------------------------ the bound
 
 #: The design's bound (§10.6): the listener may not slow the scan by more than 15 %.
-LIVE_SLOWDOWN_BOUND = 1.15
+LIVE_COST_BOUND = 0.15
+#: What the listener's own time in the scan's thread may take of the scan: a third of the
+#: design's 15 % (#1110, D2). The rest is left to the contention of the worker with the
+#: scan for the GIL and the cores, which is outside ``put`` and which only the stand's
+#: model shows (§10.7). Measured 0.03 %, so the margin is about 170.
+LIVE_PUT_SHARE_BOUND = LIVE_COST_BOUND / 3
 
 
-def _paired_median(
-    without: list[float], with_live: list[float]
-) -> tuple[float, list[float]]:
-    """The median of the per-pair ratios (with / without) and the ratios, in the order of the pairs.
+def _put_share(put_s: Sequence[float], scan_s: float) -> float:
+    """The listener's own time in the scan's thread, as a share of the scan it was measured in: the median ``put`` times the frames, over the scan's seconds.
 
-    A function of its own so that the statistic is tested with no clock (FM-44): the
-    scan test below can only fail on a runner, which is where the statistic is wrong.
-    ``strict`` because a pair with a side missing must stop the test, not shift the pairs.
+    The median and not the sum: a stall only ever adds time, to one ``put`` (a context
+    switch inside the timer) or to the whole scan (a slow runner), and one stalled ``put``
+    of fifty must not fail a listener whose ``put`` takes microseconds (FM-318). A stalled
+    scan only shrinks the share, so it cannot fail it either. A function of its own so
+    that the statistic is tested with no clock (as the paired median was): the scan test
+    below can only fail on a runner, which is where a statistic is wrong.
     """
-    ratios = [w / wo for w, wo in zip(with_live, without, strict=True)]
-    return statistics.median(ratios), ratios
+    return statistics.median(put_s) * len(put_s) / scan_s
 
 
-#: Scan seconds of the two runs that broke the statistics before this one (the docstring
-#: of the scan test below): ``main`` of 2026-12-10 (the best of five read 1.173) and the
-#: nightly of 2026-12-08 (the median of three read 1.16), both Windows py3.14.
-_BROKE_THE_BEST = (
-    [5.36, 5.60, 5.43, 4.90, 4.04],
-    [5.98, 4.93, 5.28, 4.88, 4.74],
-    0.996,
-)
-_BROKE_THE_MEDIAN = ([4.51, 12.18, 4.13], [5.24, 5.50, 4.48], 1.085)
+#: ``(put seconds, scan seconds, share, passes)`` of each case, the share and the verdict
+#: written out (FM-124). Measured on a quiet macOS arm64 machine, Python 3.13.0,
+#: ``demo-sample`` through ``run_plugin``, B2 and B3 at 5 x 5 fields (#1110, planning):
+#: the as-built listener put 8 us (median) in a scan of 1.48 s; with the cost the ratio
+#: was written for put into ``LiveCells._put`` by hand, the scan took 2.09 s with a 10 ms
+#: sleep (the median ``put`` 12.449 ms), 1.70 s with a 3 ms sleep (3.774 ms) and 1.68 s
+#: with the blob detection run there (4.285 ms), where the ratio of two scans read 1.41,
+#: 1.15 and 1.13 against a bound of 1.15. The digest in ``put`` is 179 us and 0.6 % of the
+#: scan: this share does not see it, ``test_the_callers_thread_runs_none_of_the_workers_steps``
+#: does. The last two cases are written by hand, not measured: a majority of slowed
+#: ``put`` calls moves the median (and fails), a minority does not (and passes).
+_SHARES = [
+    pytest.param([8e-6] * 50, 1.48, 0.0003, True, id="the-listener-as-built"),
+    pytest.param([12.449e-3] * 50, 2.09, 0.298, False, id="a-10-ms-sleep-in-put"),
+    pytest.param([3.774e-3] * 50, 1.70, 0.111, False, id="a-3-ms-sleep-in-put"),
+    pytest.param([4.285e-3] * 50, 1.68, 0.128, False, id="detection-run-in-put"),
+    pytest.param([8e-6] * 49 + [0.5], 1.48, 0.0003, True, id="one-stalled-put"),
+    pytest.param([8e-6] * 50, 12.0, 0.00003, True, id="a-stalled-scan"),
+    pytest.param([179e-6] * 50, 1.49, 0.006, True, id="a-digest-in-put"),
+    pytest.param(
+        [8e-6] * 10 + [12e-3] * 40, 1.5, 0.4, False, id="most-of-the-puts-slowed"
+    ),
+    pytest.param(
+        [8e-6] * 40 + [12e-3] * 10, 1.5, 0.0003, True, id="a-fifth-of-the-puts-slowed"
+    ),
+]
 
 
-@pytest.mark.parametrize(
-    ("without", "with_live", "median"),
-    [
-        pytest.param(*_BROKE_THE_BEST, id="the-best-of-five-broke-on-a-fast-outlier"),
-        pytest.param(*_BROKE_THE_MEDIAN, id="the-median-of-three-broke-on-a-stall"),
-    ],
-)
-def test_the_paired_median_passes_the_runs_that_broke_the_older_statistics(
-    without: list[float], with_live: list[float], median: float
+@pytest.mark.parametrize(("put_s", "scan_s", "share", "passes"), _SHARES)
+def test_the_put_share_reads_work_in_put_and_not_a_stall(
+    put_s: list[float], scan_s: float, share: float, passes: bool
 ) -> None:
-    got, _ = _paired_median(without, with_live)
-    assert got == pytest.approx(median, abs=0.001)
-    assert got <= LIVE_SLOWDOWN_BOUND
+    """A sleep or the detection in ``put`` is over the bound; the listener as built, a stalled ``put`` and a stalled scan are under it.
 
+    The digest in ``put`` is under it too: that cost is the unit test's (the thread of
+    each step), and a share of 0.6 % is not one this wall clock can tell from the noise.
+    """
+    got = _put_share(put_s, scan_s)
 
-def test_the_paired_median_fails_a_listener_that_slows_every_scan() -> None:
-    got, _ = _paired_median([5.0] * 5, [6.5] * 5)  # 30 % slower, as a sleep in `put` is
-    assert got == pytest.approx(1.3)
-    assert got > LIVE_SLOWDOWN_BOUND
-
-
-def test_a_fast_outlier_does_not_hide_a_slowdown() -> None:
-    """The best of the ratios would read 0.45 here and pass a listener 30 % slower in four pairs of five."""
-    got, ratios = _paired_median([10.0, 5.0, 5.0, 5.0, 5.0], [4.5, 6.5, 6.5, 6.5, 6.5])
-    assert min(ratios) == pytest.approx(0.45)
-    assert got > LIVE_SLOWDOWN_BOUND
-
-
-def test_the_paired_median_cancels_a_drift_of_the_runner_across_the_test() -> None:
-    """A runner that slows from 4 to 8 s over the test, the listener changing nothing: every pair reads 1.0."""
-    drift = [4.0, 5.0, 6.0, 7.0, 8.0]
-    got, ratios = _paired_median(drift, drift)
-    assert ratios == [1.0] * 5
-    assert got <= LIVE_SLOWDOWN_BOUND
-
-
-def test_a_pair_with_a_side_missing_is_an_error_and_not_a_shifted_pairing() -> None:
-    with pytest.raises(ValueError, match="zip"):
-        _paired_median([5.0, 5.0, 5.0], [5.0, 5.0])
+    assert got == pytest.approx(share, abs=0.001)
+    assert (got <= LIVE_PUT_SHARE_BOUND) is passes
 
 
 @pytest.mark.wallclock
-def test_the_scan_takes_no_longer_with_live_cells(
+def test_the_listeners_own_time_in_the_scans_thread_is_a_small_share_of_the_scan(
     registered: Registered, tmp_path: Path
 ) -> None:
-    """AC1: five pairs of scans, each without then with the listener; the median of the five ratios (with / without) is at most 1.15 (measured: 2 %, §10.1).
+    """AC1: the median ``put`` times the 50 frames is at most 5 % of the scan it was timed in (measured: 0.03 %, §10.1's 2 % being the whole cost).
 
-    Pairs, because the same scan varies by about 20 % on a shared Windows runner and one
-    sample of one side is not a measure: the two scans of a pair run back to back, so they
-    share the runner's state of that moment, and the ratio of a pair cancels a drift of the
-    runner across the test. The median of the five ratios ignores up to two pairs that a
-    stall (which only adds time) or a fast outlier (which only subtracts it) spoiled, on
-    either side. The bound is the design's, unchanged (#889, #976).
+    One scan, and the listener's cost taken from inside it: a timer round each ``put``,
+    on the thread that calls it, against the seconds of that same scan. A ratio of two
+    scans was here first and could not do this (#1110): on a runner one scan varies by
+    more than the 15 % it bounded (2.73 to 3.28 s on ``ubuntu-latest`` py3.13, one at
+    4.86 s, the pairs from 0.90 to 1.48), so four statistics failed on it (#889, #974,
+    #976 and the nightly of 2026-12-17); and on a quiet machine it could not fail the
+    cost it was written for, which put into ``put`` by hand read 1.13 for the blob
+    detection (4.3 ms a frame, a bound of 1.15), 1.15 for a 3 ms sleep and 1.41 for a
+    10 ms one. The share reads 0.128, 0.111 and 0.298 for the same three, over 0.05, and
+    0.0003 for the listener as built (a ``put`` of 8 us): ``_put_share``'s own cases are
+    those figures, with no clock. Quiet macOS arm64, Python 3.13.0; the runner's figures
+    are not known, and a failure's message gives them. The bound is a median ``put`` of
+    1 ms for each second of the scan, so it moves with the machine: a scan of 4 to 5.6 s,
+    as the removed ratio's own record gives for 50 frames on ``windows-latest`` py3.14,
+    makes it 4 to 5.6 ms, which the 3 ms sleep and the blob detection (3.8 and 4.3 ms) do
+    not cross there; the 10 ms sleep does, and the unit test kills the detection on
+    every runner.
 
-    Two statistics failed on a runner before this one. The median of three on each side
-    read 1.16 on the nightly of 2026-12-08, Windows py3.14 (without 4.51, 12.18 and
-    4.13 s, with 5.24, 5.50 and 4.48 s): one stalled scan moved the median. The best of
-    five on each side (#898) read 1.173 on ``main`` of 2026-12-10, Windows py3.14: the
-    scan without the listener took 4.04 s once and 4.90 to 5.60 s the four other times,
-    the best with it 4.74 s, so one fast outlier broke the best. The ratios of the five
-    pairs of that run were 1.116, 0.880, 0.972, 0.996 and 1.173 (median 0.996), and the
-    three pairs of the nightly 1.162, 0.452 and 1.085 (median 1.085): both pass this
-    statistic, and ``_paired_median``'s own tests run it on those two runs, on a fast
-    outlier beside a true slowdown and on a drift, with no clock. Measured on a quiet dev
-    machine over ten alternating pairs: 1.62 to 1.66 s without, 1.55 to 1.59 s with (a
-    ratio of 0.95).
+    What it no longer catches: a cheap step that nobody spies (a copy, a digest: 0.6 %
+    of the scan, which the unit test of the thread of each step kills), fewer than half of
+    the ``put`` calls slowed while the rest are not (the median), and the worker's
+    competition with the scan for the GIL and the cores, which is outside ``put`` (a
+    worker that holds the GIL left ``put`` at 17 us) and which only the stand's real model
+    shows (§10.7).
     """
-    without: list[float] = []
-    with_live: list[float] = []
-    for k in range(5):
-        for listened in (False, True):
-            rig = _rig(
-                registered, tmp_path / f"{'with' if listened else 'without'}-{k}"
-            )
-            live = _live(rig, _blobs()) if listened else None
-            assert (live is not None) is listened  # the with side runs a listener
-            record = _scan(rig, live)
-            assert record.status is StageStatus.done, record.error
-            seconds = (record.finished_utc - record.started_utc).total_seconds()
-            if live is not None:
-                snapshot = live.finish(timeout_s=PATIENCE_S)
-                assert snapshot.detected == FIELDS  # the worker did its work beside it
-                assert live.wait_ended(5.0)
-            (with_live if listened else without).append(seconds)
+    rig = _rig(registered, tmp_path)
+    live = _live(rig, _blobs())
+    puts_s: list[float] = []
 
-    median, ratios = _paired_median(without, with_live)
-    assert len(ratios) == 5
-    assert median <= LIVE_SLOWDOWN_BOUND, (
-        f"scans without the listener took {[f'{s:.2f}' for s in without]} s, with it "
-        f"{[f'{s:.2f}' for s in with_live]} s, ratios (with / without) "
-        f"{[f'{r:.2f}' for r in ratios]}, median {median:.2f}"
+    def timed(shown: ShownFrame) -> None:
+        started = time.perf_counter()
+        live.put(shown)
+        puts_s.append(time.perf_counter() - started)
+
+    record = _scan(rig, live, on_frame=timed)
+    assert record.status is StageStatus.done, record.error
+    scan_s = (record.finished_utc - record.started_utc).total_seconds()
+    assert scan_s > 0.0, (
+        f"the scan's two UTC stamps gave {scan_s} s"
+    )  # a clock stepped back
+    snapshot = live.finish(timeout_s=PATIENCE_S)
+    assert snapshot.detected == FIELDS  # the worker did its work beside the scan
+    assert live.wait_ended(5.0)
+
+    assert len(puts_s) == FIELDS
+    share = _put_share(puts_s, scan_s)
+    assert share <= LIVE_PUT_SHARE_BOUND, (
+        f"the median put took {statistics.median(puts_s) * 1e6:.0f} us and the largest "
+        f"{max(puts_s) * 1e6:.0f} us, in a scan of {scan_s:.2f} s: the listener's own "
+        f"time in the scan's thread was {share:.1%} of it, over {LIVE_PUT_SHARE_BOUND:.1%}"
     )
