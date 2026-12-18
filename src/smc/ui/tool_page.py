@@ -76,7 +76,7 @@ from smc.data.draw import UNPLACED_GREY, canvas_of
 from smc.plugins.geometry import Matrix2
 from smc.plugins.nis_export.plugin import offset_for
 from smc.plugins.slots import NisExportResult, ObjectiveShiftResult, RouteResult
-from smc.recipes import RECIPES, timeline_summary
+from smc.recipes import RECIPES, lacks_line, timeline_summary
 from smc.recipes.plate_to_nis import WALL_MARGIN_UM, done_notes
 from smc.recipes.plate_to_timelapse import (
     PLATE_TO_TIMELAPSE,
@@ -139,11 +139,11 @@ from smc.ui.tool import (
     LIVE_ACTIVITY,
     MODE_WORDS,
     OPEN_THE_BENCH,
-    STAND_STEP,
     RequestCard,
     ToolMode,
     ToolScreen,
     ToolState,
+    lacks_card,
     progress_words,
     request_card,
     short_folder,
@@ -264,12 +264,6 @@ JOG_STEPS_UM = (10, 1, -1, -10)
 #: What the lines say where the recipe's own words do not reach (the plate screen's card, when
 #: no question waits, is ``smc.ui.tool.CHOOSE_AND_CLICK``).
 NO_WELLS_YET = "Click the wells to scan on the map, then go on."
-#: The ended screen of a stand whose profile names no ``[recipe]`` objectives (D32): the
-#: recipe's own words say what is missing, and no press of this tool can supply it.
-PROFILE_INCOMPLETE = (
-    "This stand's profile does not name the recipe's objectives, so the tool cannot run "
-    "its recipe here."
-)
 #: The list's first entry while nothing named the plate, and the line of a press that finds it so.
 CHOOSE_THE_PLATE = "Choose the plate"
 PLATE_NOT_NAMED = "Choose the plate in the list first: nothing has named it yet."
@@ -913,9 +907,12 @@ class ToolView:
 
     def __init__(self, page: PlatePage) -> None:
         self.page = page
-        #: Whether the profile names the recipe's objectives (D32): the profile does not change
-        #: while the service runs, so this is read once.
-        self._recipe_named = page.session.profile.recipe.map_label is not None
+        #: What this stand lacks of the recipe the tool follows, and that recipe's title, as the
+        #: last ``_state_of`` read them (m5 §35 D6): the card and the ended screen's lead are
+        #: drawn from them, so that a tick reads no more than the profile and the autofocus's
+        #: capability (FM-145) and a card says what this tick read (FM-326).
+        self._lacks: tuple[str, ...] = ()
+        self._lacks_title = ""
         #: The activities that never drive the stand (m5 §30.15 D104), read once from the
         #: plugins' own ``offline`` attribute: the working panel says *the stand does not move*
         #: of these and of no other.
@@ -1623,16 +1620,22 @@ class ToolView:
         timeline: RecipeTimeline | None,
         route_problem: str | None,
     ) -> ToolState:
-        """The state the status, the timeline and the route's usability make, with the two facts only the view holds: whether this process ran the recipe and whether the profile names it (D30, D32).
+        """The state the status, the timeline and the route's usability make, with the two facts only the view holds: whether this process ran the recipe and what this stand lacks of it (D30, m5 §35 D6).
 
         ``route_problem`` is why the latest ``route`` record cannot be listed, ``None`` when it
-        can: the choice screen's button waits on it (m5 §34 D2).
+        can: the choice screen's button waits on it (m5 §34 D2). The lacks are read here, at
+        every read and every tick, for the recipe the timeline fixes or the one chosen: the
+        profile and the autofocus's capability, no file and no device (FM-145), and never kept
+        across a Connect, since a reconnected stand may be another device.
         """
         recipe = self.page.recipe_for(timeline)
         if recipe is None:
             # A timeline of a recipe this smc does not know (a newer smc wrote it): the tool
             # cannot read where it stands, and offers nothing for it (timelapse D34).
+            self._lacks, self._lacks_title = (), ""
             return ToolState("ended", None, None, None)
+        self._lacks = self.page.session.recipe_lacks(recipe)
+        self._lacks_title = recipe.title
         return tool_state(
             recipe,
             timeline,
@@ -1640,7 +1643,7 @@ class ToolView:
             dry_run=status.dry_run,
             running=status.running,
             recipe_pressed=status.recipe is not None,
-            recipe_named=self._recipe_named,
+            lacking=bool(self._lacks),
             marked=bool(self.page.marks()),
             route_problem=route_problem,
         )
@@ -3358,7 +3361,14 @@ class ToolView:
         self.mode_chip.styles = _chip_styles(mode)
         screen = state.screen
         asked, text = self._asked()
-        card = request_card(asked, text, state, connected=status.connected)
+        if self._lacks:
+            # A stand that lacks something the recipe needs: the card names each lack and
+            # there is no button (m5 §35 D6); the run document's stamp says what the operator
+            # can still do about it.
+            stamped = self._timeline is not None and bool(self._timeline.events)
+            card = lacks_card(self._lacks_title, self._lacks, stamped=stamped)
+        else:
+            card = request_card(asked, text, state, connected=status.connected)
         left, other = self.state_panel, self.choice_panel
         if screen == "choice":
             left, other = other, left
@@ -3406,13 +3416,11 @@ class ToolView:
     def _draw_lead(self, status: PageStatus, state: ToolState) -> None:
         """The ended screen's line above its button; every other screen's first line is the card or the working panel (``_draw_state``)."""
         if state.screen == "ended":
-            # The profile's words only for a stand that is held, as the button's (D32): a
-            # stand that did not connect offers *Connect the stand* again, a retry that may work.
+            # A stand that lacks something the recipe needs says so, in the words of the card
+            # and of ``smc recipes check`` (m5 §35 D4, D6); no press could change it.
             text = (
-                PROFILE_INCOMPLETE
-                if status.connected
-                and not self._recipe_named
-                and state.step == STAND_STEP
+                lacks_line(self._lacks_title, self._lacks)
+                if self._lacks
                 else "This step did not finish."
             )
         else:

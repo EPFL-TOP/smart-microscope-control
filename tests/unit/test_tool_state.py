@@ -78,7 +78,7 @@ def state(
     dry_run: bool = False,
     running: str | None = None,
     recipe_pressed: bool = True,
-    recipe_named: bool = True,
+    lacking: bool = False,
 ) -> ToolState:
     return tool_state(
         PLATE_TO_NIS,
@@ -87,7 +87,7 @@ def state(
         dry_run=dry_run,
         running=running,
         recipe_pressed=recipe_pressed,
-        recipe_named=recipe_named,
+        lacking=lacking,
     )
 
 
@@ -394,40 +394,58 @@ def test_the_recipe_running_is_going_whether_or_not_it_was_pressed_in_this_proce
     assert state(None, running=RUN_THE_RECIPE, recipe_pressed=False).screen == "going"
 
 
-def test_a_profile_with_no_recipe_has_no_button_on_the_stand_step_only() -> None:
-    failed = (
-        Stamps()
-        .add("started", "stand")
-        .add("ended", "stand", how="failed", text="no [recipe] objectives")
-        .timeline()
-    )
-
-    # The stand step ended failed and the profile names no objectives: *Try again* would
-    # fail the same way, for the profile does not change while the service runs (D32).
-    assert state(failed, recipe_named=False) == ToolState("ended", "stand", None, None)
-    assert state(failed, recipe_named=True).label == LABEL_TRY_AGAIN
-    # A closed stand's first press connects, whatever the profile names.
-    assert state(failed, connected=False, recipe_named=False).label == LABEL_CONNECT
-    # No other ended step loses its button.
-    map_failed = (
+def test_a_stand_that_lacks_a_need_has_no_button_on_any_screen_but_going_and_done() -> (
+    None
+):
+    # m5 §35 D6: a stand that lacks something the recipe needs would fail the same way at
+    # every press (the profile does not change while the service runs) or write what the
+    # operator could not undo, so no screen but the two that are not a place to press has a
+    # button, a closed stand included: its *Connect the stand* is the stand's, not the
+    # recipe's.
+    focus = asking("focus-map", "focus-map", ("goto-well", None))
+    ended = (
         before("map")
         .add("started", "map")
         .add("ended", "map", how="failed", text="why")
         .timeline()
     )
-    assert state(map_failed, recipe_named=False).label == LABEL_TRY_AGAIN
-    for step in ("plate-on", "register"):
-        stopped = (
-            before(step)
-            .add("started", step)
-            .add("ended", step, how="stopped", text="why")
-            .timeline()
-        )
-        assert state(stopped, recipe_named=False).label == LABEL_TRY_AGAIN
-    # The screens that are not the ended one keep their labels.
-    assert state(None, recipe_named=False).label == LABEL_BEGIN
-    asked = asking("plate-on", "plate-on")
-    assert state(asked, recipe_named=False).label == LABEL_PLATE_ON
+    for connected in (True, False):
+        for screen, found, plain in (
+            ("plate", state(None, connected=connected, lacking=True), state(None)),
+            (
+                "plate",
+                state(
+                    asking("plate-on", "plate-on"), connected=connected, lacking=True
+                ),
+                state(asking("plate-on", "plate-on")),
+            ),
+            ("focus", state(focus, connected=connected, lacking=True), state(focus)),
+            (
+                "marks",
+                _at_the_marks(marked=True, connected=connected, lacking=True),
+                _at_the_marks(marked=True),
+            ),
+            (
+                "choice",
+                _at_the_choice(connected=connected, lacking=True),
+                _at_the_choice(),
+            ),
+            ("ended", state(ended, connected=connected, lacking=True), state(ended)),
+        ):
+            assert found.screen == screen, (screen, connected)
+            assert found.label is None, (screen, connected)
+            assert found.blocked == "", (screen, connected)
+            # The same position with nothing lacking has its button, as before.
+            assert plain.label is not None, screen
+    # ``going`` and ``done`` are not a place to press and are unchanged.
+    assert state(None, running=RUN_THE_RECIPE, lacking=True).screen == "going"
+    finished = Stamps().done(*KEYS).timeline()
+    assert state(finished, lacking=True).screen == "done"
+    # A question that waits keeps its key on the screen that has no button.
+    assert state(focus, lacking=True).ask == "focus-map"
+    # A held stand that lacks nothing is as before: one press of the recipe, a closed one connects.
+    assert state(None).label == LABEL_BEGIN
+    assert state(None, connected=False).label == LABEL_CONNECT
 
 
 def test_a_closed_stand_after_a_restart_asks_to_connect_before_any_answer() -> None:
@@ -533,7 +551,11 @@ def _marks_recipe() -> Recipe:
 
 
 def _at_the_marks(
-    *, marked: bool, running: str | None = None, connected: bool = True
+    *,
+    marked: bool,
+    running: str | None = None,
+    connected: bool = True,
+    lacking: bool = False,
 ) -> ToolState:
     recipe = _marks_recipe()
     keys = [step.key for step in recipe.steps]
@@ -549,6 +571,7 @@ def _at_the_marks(
         dry_run=False,
         running=running,
         marked=marked,
+        lacking=lacking,
     )
 
 
@@ -579,6 +602,7 @@ def _at_the_choice(
     running: str | None = None,
     connected: bool = True,
     dry_run: bool = False,
+    lacking: bool = False,
 ) -> ToolState:
     """The real ``PLATE_TO_NIS`` at the question of the fields: every step before ``choice`` done, the ask asked."""
     timeline = asking("choice", CHOICE_ASK)
@@ -589,6 +613,7 @@ def _at_the_choice(
         dry_run=dry_run,
         running=running,
         route_problem=route_problem,
+        lacking=lacking,
     )
 
 
