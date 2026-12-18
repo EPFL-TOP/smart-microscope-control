@@ -2192,6 +2192,201 @@ it assumes an autofocus that engages is marked
 `xfail(strict=True, reason="#583: ...")`, so that #583's fix turns it red
 until the mark goes.
 
+### The rough demo-sample stand (`profiles/demo-sample-rough.toml`, #1066)
+
+`demo-sample` is kind: Z always lands, every read is fresh, a turn leaves Z
+and the offset alone, a stop stops. The Ti2-E does none of that, and the
+recipe went from version 5 to version 10 on the kind stand before session 10
+(#1049) found one p0 and three p1 at first contact. Each misbehaviour measured
+at the Ti2-E already has a knob on `FakeCore`, one test at a time. The
+**rough stand** switches every one of them on at once, under the same launcher
+as `demo-sample`, so that a person, `/ui-check` and the recipe's walk meet them
+together before a visit does (the skeleton of #1054's form A). It models
+nothing new: #912's rejection of a faithful simulated Ti2-E (2026-12-09) holds;
+the misbehaviours that no knob shows yet are #1070's.
+
+**Decided by `/plan 1066` (2026-12-18):**
+
+- **D1. A profile of its own**, `profiles/demo-sample-rough.toml`: a copy of
+  `demo-sample.toml` with its own `[microscope]`, a `[rough]` table and the
+  Ti2-E's stop refusal in `[safety]` (D5). `smc ui -p demo-sample-rough`,
+  `smc run ... -p demo-sample-rough` and `smc doctor -p demo-sample-rough`
+  reach it as they reach `demo-sample`, and `demo-sample.toml` does not
+  change. A test keeps the copy equal to `demo-sample.toml` but for those three
+  tables. Rejected: a table in `demo-sample.toml` switched by a key or an
+  environment variable (the kind stand's file and tests would change, and a
+  person would edit a file to walk the rough one); an `extends` key (new
+  profile machinery for one stand).
+- **D2. Over `FakeCore.demo_like()`, not the demo adapters.** The knobs live in
+  `FakeCore`'s own read and write paths; a wrapper around a `CMMCorePlus` would
+  re-model each of them and drift from the fake the unit tests use. A
+  `[rough]` profile's `Microscope.open` builds the core with
+  `smc.testing.rough_stand.rough_core` (imported inside the branch, as
+  `[sample]`'s and `[fake_mtb]`'s modules are) in place of `open_core`, and
+  hands it to `from_core`, which loads the demo condenser and installs the
+  sample as on `demo-sample`. `demo_like()` is the demo's copy, kept equal to
+  it by `tests/test_fake_core_demo.py`; its moves take no time and its XY has
+  no `Velocity` property, so a caller that hurries the demo's stage sets it
+  only where the device has it. No adapter is loaded: the stand opens where
+  Micro-Manager is not installed.
+- **D3. One catalogue, the one place each misbehaviour is named.**
+  `smc.testing.rough_stand.NIKON_TI2` is a tuple of `Misbehaviour` entries,
+  each with its name, what the stand does, where it was measured (the session
+  and the issue) and what of its shape is assumed. `rough_core` starts from
+  `demo_like()` with the Nikon quirk off (the demo's own behaviour) and applies
+  every entry the profile does not name in `off`.
+- **D4. How often, not only what.** Measured on 2026-12-18 (below): with a late
+  Z read and a stale one both owed after **every** Z move, each move reads
+  wrong twice and `well-planes` loses all 31 planes of its sweep, which no
+  session ever saw; at the stand they were 1 move in 8 and 1 in 504. So
+  `make_landings_off` and `make_positions_stale` gain `every`: only every
+  `every`-th set of the device, counted from the call, owes the misbehaviour.
+  It is a shape of the existing knobs, not a new behaviour.
+- **D5. The profile declares what the Ti2-E's profile declares** for a
+  misbehaviour it switches on: `stop_refused_by = ["xy_stage", "focus"]`,
+  `max_segment_um = 5000.0` and `max_z_segment_um = 100.0`, as
+  `nikon-ti2.toml` has them (its `autofocus_offset` is left out: the demo has
+  no such role). Nothing else of the Ti2-E's profile is copied: the rough
+  stand is `demo-sample` that misbehaves, not a second Ti2-E profile.
+- **D6. `[rough] off`** names entries left off, for a walk that isolates one
+  misbehaviour or a rehearsal that needs one gone; the shipped profile leaves
+  it empty.
+
+**Measured 2026-12-18** (pymmcore-plus 0.19.0, Python 3.13.0, macOS), by
+`/plan 1066`, with `tests/test_recipe_demo.py`'s `_open` replaced by a
+`Microscope.from_core(FakeCore.demo_like(), ...)` of `demo-sample.toml`:
+
+- The recipe's walk (`test_the_recipe_runs_from_connect_to_the_nis_file_with_five_answers`,
+  every assertion) passes over `FakeCore.demo_like()` in 4-5 s; over the demo
+  adapters it takes 22.8 s. The walk makes 32 Z moves, 132 XY moves (243 with
+  the segments of D5), 5 turns and 161 snaps, and writes no device property.
+- Each knob alone, on every move: the walk passes, but for a landing two reads
+  off on every Z move, where `well-planes` ends with "only 0 of 31 planes of
+  the sweep landed on their target, fewer than 9". The late and the stale Z
+  read together on every move end the same way.
+- With the catalogue below (the late read every 8th Z move, the stale one every
+  31st, emulated by a subclass) and D5's declarations, the walk and six other
+  walks of the module (the stop in the map's scan and its resume, the map's
+  copy refused and scanned again, the missing kept calibration, the dry run,
+  the operator who did not lock, the shift and a stop in it) pass. Today's
+  recipe, after the fixes of #1044, #1045 and #1046, breaks nowhere on the
+  misbehaviours that have a fake.
+
+```python
+# smc/hardware/profile.py
+class RoughSection(_Section):
+    """The Ti2-E's misbehaviours that have a fake, on at once (m1 §8, "The rough demo-sample stand")."""
+
+    #: The catalogue: the stand whose measured misbehaviours are switched on.
+    like: Literal["nikon-ti2"]
+    #: Entries of the catalogue left off, by name; each name at most once.
+    off: tuple[str, ...] = ()
+
+
+# in Profile, after ``replay``: ``_rough_only_on_the_sample_stand`` reads
+# ``micromanager``, ``fake_mtb``, ``sample`` and ``replay`` from ``info.data``.
+rough: RoughSection | None = None
+```
+
+```python
+# smc/testing/fakes.py: one keyword more, None keeps every call as it is
+def make_landings_off(
+    self,
+    label: str,
+    offset_um: float,
+    *,
+    reads: int | None,
+    sets: int | None = None,
+    every: int | None = None,
+) -> None: ...
+def make_positions_stale(
+    self, label: str, *, reads: int, every: int | None = None
+) -> None: ...
+```
+
+```python
+# smc/testing/rough_stand.py
+@dataclass(frozen=True)
+class Misbehaviour:
+    name: str  # kebab-case: what [rough] off names
+    does: str  # what the stand does, one line
+    measured: str  # where, at the stand: the session and the issue
+    assumed: str  # what of the knob's shape is the test's; "" when nothing
+    apply: Callable[[FakeCore], None]
+
+
+NIKON_TI2: tuple[Misbehaviour, ...]
+CATALOGUES: Mapping[str, tuple[Misbehaviour, ...]]  # {"nikon-ti2": NIKON_TI2}
+
+
+def rough_core(section: RoughSection) -> FakeCore:
+    """FakeCore.demo_like(), the Nikon quirk off, then every entry not in section.off.
+
+    Raises:
+        ProfileError: section.off names no entry of the catalogue (the message lists them).
+    """
+
+
+def rough_lines(section: RoughSection) -> tuple[str, ...]:
+    """What smc doctor says: no adapter is loaded, each entry on or off with its source, what is not faked yet."""
+```
+
+**The catalogue** (`NIKON_TI2`, in this order; `TEN` and `FORTY` are the demo
+turret's `Nikon 10X S Fluor` and `Nikon 40X Plan Fluor ELWD`):
+
+| name | knob | measured at the Ti2-E | assumed |
+|---|---|---|---|
+| `z-move-unlocks` | `quirk_z_move_disables_autofocus = True` | a Z move switches PFS off: FM-12, session 2 (#330) | |
+| `z-lands-off` | `make_landings_off("Z", 8.0, reads=2, every=8)` | end reads 7.28-8.06 µm off on 19 moves of 163, some 40-60 s late: session 8 (#838 F5, F6, F21); one sweep move of 32: session 10 (#1044) | one Z move in 8, two reads |
+| `z-read-stale` | `make_positions_stale("Z", reads=1, every=31)` | one read in 504 moves gave the plane before: session 6 (#622 F17) | one move in 31, so that a walk of 32 Z moves meets it once |
+| `turn-reads-500` | `move_z_on_turn(label, 0.0, escape_um=500.0, escape_reads=1)` for `TEN` and `FORTY` | a turn's return read 500 µm, the next read the start: session 2 (#330), session 3 (#401), FM-188 | Z itself does not move: the stand's parfocal step (-47.5 µm to the 40x) keeps the focus there, and the synthetic plate is one plane (#1070) |
+| `turn-sets-offset` | `set_offset_on_turn(TEN, 9370.0)`, `set_offset_on_turn(FORTY, 17794.0)` | session 3 (#405 F3, #407) | |
+| `offset-whole-units` | `hold_whole_units("Autofocus")` | 7927.5 read back 7927: session 1 (#207), FM-119 | |
+| `stop-refused` | `stop_refused = {"XY", "Z"}` | "Unsupported device command (11)": session 1 (#208), m2 §11.8 | |
+| `property-read-stale` | `make_reads_stale("Camera", "Exposure", reads=1)` | DiaLamp `Intensity` read 210 9 ms after a set of 501: session 2 (#330), FM-188 | the demo has no lamp intensity: the camera's exposure, which the tool writes, stands in |
+
+**Not here, and why:** `busy_devices` (the Ti2-E never reads busy, #334; the
+fake's default already is the stand's); `failing` (a device that fails every
+call; the Ti2-E's failed loads, #411 F10, are intermittent and have no fake);
+`autofocus_lockable`, `autofocus_target_um` and `[sample]`'s `well_plane_um`
+and `lock_follows_offset` (a lock that does not come, an offset constant per
+plate, a 40x sharp only near the plane: #1070, which turns them on here);
+`[sample] objective_shift_um` (no measured value yet, #1043); `setConfig`'s
+7.1 s (no fake).
+
+Rules:
+
+1. **The profile.** `[rough]` is refused unless `[micromanager] config = ""`
+   (D2 builds the demo's copy) and `[sample]` is present (the camera renders
+   the plate), and refused beside `[replay]` or `[fake_mtb]`. A name twice in
+   `off` is refused at load; a name that is no entry is refused at open by
+   `rough_core`, before anything is built, with the catalogue's names.
+2. **The open.** `Microscope.open` calls `rough_core(loaded.rough)` in place of
+   `open_core` and passes the core to `from_core` (cast to `CMMCorePlus`, as
+   `smc.testing.fixtures` does). A failure of `from_core` closes it as any
+   core (`close_core`; `detach_callbacks` leaves a `FakeCore` alone). Each open
+   gets a new core: a Disconnect and a Connect start from the knobs' start. It
+   logs one INFO line naming the stand and the entries on.
+3. **`smc doctor -p demo-sample-rough`** prints `rough_lines` after the
+   sample's lines, and passes.
+4. **The launcher and `/ui-check`.** `smc ui -p demo-sample-rough` serves the
+   operator's tool on it. `scripts/dev/ui_snap.py` accepts
+   `--stand demo-sample-rough` and treats it as `demo-sample` (the same plate,
+   the same dark copy for the scan server); its `seed` and the recipe walk's
+   `_open` set the demo XY's `Velocity` only where the device has the property.
+5. **A break is red, never silent.** Where a walk on the rough stand fails, the
+   step is a strict `xfail` that names the open issue, so that the fix turns it
+   red until the mark goes; no failure is skipped or caught.
+
+**Tests.** The `every` keyword on both knobs (unit); the profile's refusals and
+the copy kept equal to `demo-sample.toml` but for D1's three tables (unit);
+each catalogue entry observable on `rough_core`'s core, each left off by its
+name, an unknown name refused (unit); `Microscope.open` of the shipped profile
+with `open_core` made to raise (no adapter is loaded); `rough_lines` and
+`smc doctor -p demo-sample-rough`; the recipe's end-to-end walk, the stop in the
+map's scan and its resume, and the map's copy refused and scanned again, each on
+`demo-sample` and on `demo-sample-rough` (`tests/test_recipe_demo.py`).
+
 ## 9. CLI — `smc/cli.py` (#11)
 
 *Revised 2026-09-30* (plan of #11), after measuring typer 0.27 and
