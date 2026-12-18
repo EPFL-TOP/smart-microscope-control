@@ -56,8 +56,171 @@ def test_smoothing_the_glass_wraps_the_plate_sample_in_this_process(
 
     drawn = sample_stand.PlateSample
     assert isinstance(drawn, functools.partial)
-    assert drawn.func is real
+    assert issubclass(drawn.func, real)
     assert drawn.keywords == {"texture_std": 20.0, "noise_std": 55.0}
+
+
+def test_a_40x_frame_is_drawn_over_the_demos_own_glass_and_a_10x_frame_over_the_smooth_one(
+    dark: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The survey reads the 10x's frames only; the 40x's check of the kept calibration reads the
+    # glass of its own frames (#1025). The sample is the same object for both, and the pixel
+    # size of the frame says which glass the call draws, so a run that turns the turret back
+    # and forth gets each objective's glass every time and not the last one's.
+    import numpy as np
+
+    from smc.testing import sample_stand
+
+    real = sample_stand.PlateSample
+    monkeypatch.setattr(sample_stand, "PlateSample", real)  # restored at the end
+    seen: list[tuple[float, float, float]] = []
+
+    def spy(self: Any, *args: Any, pixel_size_um: float, **kwargs: Any) -> Any:
+        seen.append((pixel_size_um, self.texture_std, self.noise_std))
+        return np.zeros((2, 2), dtype=np.uint16)
+
+    monkeypatch.setattr(real, "render", spy)
+    dark.smooth_glass()
+    sample = sample_stand.PlateSample("96-well")
+
+    for pixel_um in (1.0, 0.25, 1.0, 0.25):
+        sample.render(0.0, 0.0, 0.0, shape=(8, 8), pixel_size_um=pixel_um)
+
+    assert seen == [
+        (1.0, 20.0, 55.0),
+        (0.25, 40.0, 20.0),
+        (1.0, 20.0, 55.0),
+        (0.25, 40.0, 20.0),
+    ]
+    assert (sample.texture_std, sample.noise_std) == (20.0, 55.0)
+
+
+def test_the_threshold_between_the_glasses_lies_between_the_demo_stands_two_pixel_sizes(
+    dark: ModuleType,
+) -> None:
+    # The glass is chosen by the pixel size that ``render`` receives, and a test that feeds it
+    # literal sizes does not say what the stand hands it. The profile's sizes are the camera's
+    # before the demo core's magnification factor (measured: 0.65 reaches ``render`` as 1.0 and
+    # 0.1625 as 0.25, through ``StandSampleCamera.snap``): the factor scales both, so a threshold
+    # between the profile's two is between the two that arrive, and a threshold that is not
+    # sends the 40x back to the survey's glass or the 10x to the fine one without a test going red.
+    from smc.hardware.profile import Profile
+
+    loaded = Profile.load(ROOT / "profiles" / "demo-sample.toml")
+    sizes = loaded.camera.pixel_size_um
+    ten_um = sizes[str(loaded.recipe.map_label)]
+    forty_um = sizes[str(loaded.recipe.scan_objective)]
+
+    assert forty_um < dark.FINE_PIXEL_UM <= ten_um
+
+
+def test_smoothing_the_glass_twice_in_a_process_replaces_the_first_and_does_not_stack(
+    dark: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ``smooth_glass`` subclasses the sample's own class, not what the name is bound to now: a
+    # second call that took the first's ``functools.partial`` for a base raised ``TypeError``.
+    from smc.testing import sample_stand, synthetic
+
+    monkeypatch.setattr(sample_stand, "PlateSample", sample_stand.PlateSample)
+
+    dark.smooth_glass()
+    first = sample_stand.PlateSample
+    dark.smooth_glass()
+    second = sample_stand.PlateSample
+
+    assert isinstance(second, functools.partial)
+    assert second is not first
+    assert second.func.__mro__[1] is synthetic.PlateSample
+    assert second.keywords == {"texture_std": 20.0, "noise_std": 55.0}
+
+
+def test_a_40x_frame_that_cannot_be_rendered_leaves_the_smooth_glass_in_place(
+    dark: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The sample is shared by every frame of the server: a render that raised (a blur too large
+    # for the frame, a pixel size out of range) must not leave the next 10x frame over the 40x's
+    # glass, which the survey would read as rough and ban.
+    from smc.testing import sample_stand
+
+    real = sample_stand.PlateSample
+    monkeypatch.setattr(sample_stand, "PlateSample", real)  # restored at the end
+
+    def refuse(self: Any, *args: Any, **kwargs: Any) -> Any:
+        raise ValueError("a frame too large")
+
+    monkeypatch.setattr(real, "render", refuse)
+    dark.smooth_glass()
+    sample = sample_stand.PlateSample("96-well")
+
+    with pytest.raises(ValueError, match="too large"):
+        sample.render(0.0, 0.0, 0.0, shape=(8, 8), pixel_size_um=0.25)
+
+    assert (sample.texture_std, sample.noise_std) == (20.0, 55.0)
+
+
+def test_the_checks_probes_read_a_40x_frame_of_the_walks_glass_with_room_over_the_bound(
+    dark: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # What failed a run in several (#1025): after the focus question at the scan objective the
+    # recipe checks the kept calibration at B2's centre, and over the survey's glass its two
+    # peaks stood 1.3 to 2.0 times the next for 1.5 asked, on 8 draws of 120. Six draws of the
+    # sample's noise, each a reference frame and the two probes of the walk's kept calibration
+    # (a 0.25 um pixel, 32 um probes: 128 px), must all read at twice the bound. Over the survey's
+    # glass the least of six stands at about 1.4, so this test fails if the 40x is drawn over it.
+    # The sample is seeded, so these are the same twelve ratios on every run (the least, 5.9); the
+    # margin over other draws was measured apart (#1025: 5.0 over 100 draws, and 5.5 over 200 at
+    # other offsets of the generator), which a pin over a fixed sequence does not repeat.
+    import useq
+
+    from smc.hardware.profile import Profile
+    from smc.plugins.camera_calibration.algorithm import (
+        MIN_PEAK_RATIO,
+        check_window_px,
+        measure_shift_near,
+    )
+    from smc.plugins.slots import well_geometry
+    from smc.plugins.slots.plate import plate_definition
+    from smc.testing import sample_stand
+
+    monkeypatch.setattr(sample_stand, "PlateSample", sample_stand.PlateSample)
+    dark.smooth_glass()
+    section = Profile.load(ROOT / "profiles" / "demo-sample.toml").sample
+    assert section is not None
+    sample = sample_stand.sample_of(section)
+    plan = useq.WellPlatePlan(
+        plate=plate_definition(section.plate, mirrored=False),
+        a1_center_xy=sample_stand.centred_a1_um(section.plate),
+    )
+    centre_x_um, centre_y_um = well_geometry(plan, "B2").center_um
+    probe_um, pixel_um, shape = 32.0, 0.25, (512, 512)
+    # The content moves against the stage: the shifts of an upright camera of that pixel.
+    probes = (
+        ((probe_um, 0.0), (-probe_um / pixel_um, 0.0)),
+        ((0.0, probe_um), (0.0, probe_um / pixel_um)),
+    )
+
+    def frame(dx_um: float, dy_um: float) -> Any:
+        return sample.render(
+            centre_x_um + dx_um,
+            centre_y_um + dy_um,
+            0.0,
+            shape=shape,
+            pixel_size_um=pixel_um,
+        )
+
+    ratios: list[float] = []
+    for _draw in range(6):
+        reference = frame(0.0, 0.0)
+        for (dx_um, dy_um), expected_px in probes:
+            near = measure_shift_near(
+                reference,
+                frame(dx_um, dy_um),
+                expected_px,
+                radius_px=check_window_px(expected_px),
+            )
+            ratios.append(near.peak_ratio)
+
+    assert min(ratios) >= 2 * MIN_PEAK_RATIO, ratios
 
 
 def test_serving_runs_the_cli_with_the_arguments_after_the_glass_is_smoothed(

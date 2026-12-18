@@ -639,7 +639,8 @@ profile and restarts the service, or works on the bench with *Open the bench*.
   demo-sample stand without dry run (m5 §30.8 D22, §30.11 D49, §34 D13). That server serves
   `scripts/dev/ui_snap_dark.py`, which gives the demo's cells the dark look the survey reads
   (`[sample] cell_intensity = -2500` and `cell_radius_um = 6` in a copy of the profile, over a
-  smoother glass) and keeps a camera calibration at both objectives. On a server in dry run,
+  smoother glass for the 10x's frames, and the demo's own for the 40x's, #1025) and keeps a camera
+  calibration at both objectives. On a server in dry run,
   `tool-closed`, `tool-closed-short` (1280 x 620), `tool-recipe` (the closed plate screen with the
   time-lapse recipe chosen in the select, timelapse D36), `tool-wells`, `tool-folder-refused` (the
   stand's own data folder typed and used: the red line, the folder it suggests, the document in

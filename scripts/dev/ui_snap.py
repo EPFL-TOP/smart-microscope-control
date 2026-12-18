@@ -58,8 +58,9 @@ is the input's ``value_input``: a folder that holds files (the red line, the sug
 in use unchanged) and a new one (the line with the free space, the row showing the new folder).
 The scan server of ``demo-sample`` serves a copy of the profile with its cells dark
 (``[sample] cell_radius_um = 6.0`` and ``cell_intensity = -2500.0``) through ``ui_snap_dark.py``,
-which also draws the glass the survey reads as smooth and keeps the camera calibrations at both
-objectives: the recipe then goes on after the map by itself to the choice of the fields, which
+which also draws the glass the survey reads as smooth (the 10x's frames; the 40x's keep the demo's
+own, so that the recipe's check of the scan objective's kept calibration reads its field, #1025)
+and keeps the camera calibrations at both objectives: the recipe then goes on after the map by itself to the choice of the fields, which
 ``tool-choice`` photographs at the stand's band and ``tool-choice-band`` again after a band of
 ``TOOL_BAND_UM`` um was typed and *Choose again* pressed with the mouse (the press commits the
 number), reading for each the counts, the band in use, the well select, the figure's title and
