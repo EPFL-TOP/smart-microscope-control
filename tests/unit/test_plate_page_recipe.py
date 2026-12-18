@@ -11,6 +11,7 @@ bound, never on a sleep (FM-44). The whole of ``PLATE_TO_NIS`` runs on the demo 
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import threading
 from collections.abc import Callable, Iterator
@@ -25,7 +26,8 @@ from pydantic import BaseModel
 import smc.ui.session as session_module
 from smc.drive import DriveResult
 from smc.hardware import Microscope
-from smc.hardware.capabilities import Autofocus, ObjectiveTurret, XYStage
+from smc.hardware.backends import mm
+from smc.hardware.capabilities import Autofocus, ObjectiveTurret, XYStage, ZStage
 from smc.hardware.errors import (
     CoreError,
     HardwareError,
@@ -53,17 +55,23 @@ from smc.plugins.slots import (
     well_geometry,
 )
 from smc.recipes import (
+    AUTOFOCUS_HOLDS,
+    HOLDER_CENTRE,
+    LACK_AUTOFOCUS_HOLDS,
+    LACK_HOLDER_CENTRE,
     Ask,
     AskFor,
     AskText,
     Connect,
     Engage,
     GoTo,
+    Need,
     Recipe,
     RecipeFacts,
     Run,
     Step,
     Turn,
+    lacks_line,
     parts_ask,
     parts_ask_for,
 )
@@ -3542,3 +3550,301 @@ def test_the_scan_objective_is_never_the_registrations(
     assert (
         facts.register_why == "the map's objective: no lower objective has a pixel size"
     )
+
+
+# --- what a recipe needs of a stand, judged before anything is stamped (m5 §35, #868) -----------
+
+
+def _needing(*needs: Need) -> Recipe:
+    """The test recipe, declaring ``needs``: its stand, its ask, its turn, its work and its calibration."""
+    return dataclasses.replace(RECIPE, name="test-needy", needs=needs)
+
+
+def _holds_one_shot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake stand's autofocus holds focus one shot at a time, as the Zeiss's DF2 does (a constant of the autofocus, m4 §11.9)."""
+    monkeypatch.setattr(mm.MMAutofocus, "can_engage", lambda self: False)
+
+
+def _no_timeline(run_doc: Path) -> bool:
+    """Whether the run document holds no recipe timeline: nothing was stamped, so the recipe is still to choose."""
+    return not run_doc.exists() or RunDocument.load(run_doc).recipe is None
+
+
+def _where_the_stand_is(page: PlatePage) -> tuple[Any, float, str | None]:
+    """XY, Z and the turret as the stand reads them: nothing a refused press does may change them."""
+    stand = page.session._stand()
+    return (
+        stand.require(XYStage).position_um(),
+        stand.require(ZStage).position_um(),
+        stand.require(ObjectiveTurret).current(),
+    )
+
+
+def test_a_profile_that_lacks_a_need_is_refused_before_the_stand_is_opened(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # D5, step 1: the profile's needs are judged on a closed stand, so the profile that lacks
+    # one is refused with its words before the stand is opened: nothing stamped, no connect.
+    profile = _profile().model_copy(update={"holder": HolderSection()})
+    needy = _needing(HOLDER_CENTRE)
+    page = make_page(connect=False, profile=profile)
+    page.choose_plate("96-well")
+    page.select_text("B2,B3")
+
+    outcome = _click(page, needy)
+
+    assert (
+        outcome == f"Run the recipe: {lacks_line(needy.title, (LACK_HOLDER_CENTRE,))}"
+    )
+    assert not page.connected
+    assert _no_timeline(run_doc)
+    # The line on the strip is the same words, said once (``_recipe_end``).
+    status = page.status()
+    assert status.recipe is not None
+    assert status.recipe.text == lacks_line(needy.title, (LACK_HOLDER_CENTRE,))
+    # A recipe that declares nothing is judged as before: the same profile runs it.
+    assert _click(page) == f"Run the recipe: {ASK}"
+    assert page.connected
+
+
+def test_a_held_stand_that_lacks_a_need_writes_nothing_and_moves_nothing(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _holds_one_shot(monkeypatch)
+    needy = _needing(AUTOFOCUS_HOLDS)
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2,B3")
+    before = _where_the_stand_is(page)
+
+    outcome = _click(page, needy)
+
+    assert (
+        outcome == f"Run the recipe: {lacks_line(needy.title, (LACK_AUTOFOCUS_HOLDS,))}"
+    )
+    assert _no_timeline(run_doc)
+    assert _where_the_stand_is(page) == before
+    assert _Stub.ran == []
+    # The stand is left held, for the tool to name what it lacks and for the next recipe.
+    assert page.connected
+
+
+def test_a_closed_stand_is_connected_then_refused_and_left_held_with_no_stamp(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # D5, step 2: the stand's own need is judged on the stand as it is, so the press connects
+    # it, unstamped, and refuses. The stand stays open: the tool then says what it lacks.
+    _holds_one_shot(monkeypatch)
+    needy = _needing(AUTOFOCUS_HOLDS)
+    page = make_page(connect=False)
+    assert not page.connected
+
+    outcome = _click(page, needy)
+
+    assert (
+        outcome == f"Run the recipe: {lacks_line(needy.title, (LACK_AUTOFOCUS_HOLDS,))}"
+    )
+    assert page.connected
+    assert _no_timeline(run_doc)
+    assert page.session.recipe_lacks(needy) == (LACK_AUTOFOCUS_HOLDS,)
+    # Another press is refused the same way, and still writes nothing.
+    assert _click(page, needy) == outcome
+    assert _no_timeline(run_doc)
+
+
+def test_the_connect_before_the_needs_is_stamped_after_them_with_its_own_times(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # D5, step 3: a press whose needs are met stamps the stand's three events as it did when
+    # the connect ran inside the loop: the two starts at the click, the end when the stand
+    # opened, then the step's own check, in this order.
+    needy = _needing(AUTOFOCUS_HOLDS)
+    page = make_page(connect=False)
+    page.choose_plate("96-well")
+    page.select_text("B2,B3")
+    monkeypatch.setattr(session_module, "datetime", _Ticking)
+    _Ticking.given = []
+    _Ticking.last = None
+
+    assert _click(page, needy) == f"Run the recipe: {ASK}"
+
+    events = _events(run_doc)
+    assert _of(events, "stand") == [
+        ("started", None, None),
+        ("started", "connect", None),
+        ("ended", "connect", "done"),
+        ("ended", None, "done"),
+    ]
+    started, connecting, connected, closed = events[:4]
+    clicked = _Ticking.given[0]
+    assert started.utc == connecting.utc == clicked
+    assert connected.utc > clicked
+    assert connected.text.startswith("connect: demo connected, ")
+    # The times never go back along the timeline.
+    assert closed.utc >= connected.utc
+    assert [e.utc for e in events] == sorted(e.utc for e in events)
+
+
+def test_a_connect_that_fails_writes_nothing_and_says_why(
+    run_doc: Path,
+) -> None:
+    # D5, step 2: a stand that does not open ends the press with its words and no stamp,
+    # where it used to end the ``stand`` step ``failed``.
+    def refuses() -> Microscope:
+        raise RuntimeError("the Micro-Manager server does not answer")
+
+    page = PlatePage.closed(
+        _profile(),
+        run_doc,
+        dry_run=False,
+        opener=refuses,
+        entry_points=_entry_points(),
+    )
+    try:
+        outcome = _click(page, _needing(AUTOFOCUS_HOLDS))
+
+        assert outcome == (
+            "Run the recipe: connect: RuntimeError: the Micro-Manager server does not answer"
+        )
+        assert not page.connected
+        assert _no_timeline(run_doc)
+    finally:
+        page.close()
+
+
+def test_a_question_that_waits_stays_unanswered_when_the_stand_lacks_a_need(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # FM-353: the needs are judged before the answer is stamped, so a refusal leaves the
+    # question that waits asked and the next press, once the stand is complete, answers it.
+    needy = _needing(AUTOFOCUS_HOLDS)
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2,B3")
+    assert _click(page, needy) == f"Run the recipe: {ASK}"
+    asked = _events(run_doc)
+    assert asked[-1].kind == "asked"
+    _holds_one_shot(monkeypatch)
+
+    refused = _click(page, needy)
+
+    assert (
+        refused == f"Run the recipe: {lacks_line(needy.title, (LACK_AUTOFOCUS_HOLDS,))}"
+    )
+    assert _events(run_doc) == asked
+    assert [e for e in _events(run_doc) if e.kind == "answered"] == []
+    monkeypatch.undo()
+    _click(page, needy)
+    assert [e.kind for e in _events(run_doc) if e.kind == "answered"] == ["answered"]
+
+
+def _skipping_recipe(checks: list[str]) -> Recipe:
+    """The stand, then a step that skips whole with a ``Run`` that would run and a check that would fail, then an empty step."""
+
+    def check(facts: RecipeFacts) -> str | None:
+        checks.append("read")
+        return "this check would fail"
+
+    return Recipe(
+        name="test-skip",
+        version=1,
+        title="A skipping test",
+        steps=(
+            RECIPE.steps[0],
+            Step(
+                "skipped",
+                lambda f: "The skipped step",
+                (Run("alpha", _alpha_pairs),),
+                check,
+                skip_when=lambda f: "nothing is measured here",
+            ),
+            Step("after", lambda f: "The step after", (), lambda f: None),
+        ),
+    )
+
+
+def test_a_step_skipped_whole_runs_no_action_and_reads_no_check(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    checks: list[str] = []
+    page = make_page()
+
+    outcome = _click(page, _skipping_recipe(checks))
+
+    # D8: ended ``done`` with the words, no action run, no check read, no record written.
+    assert outcome.startswith("Run the recipe: done in ")
+    events = _events(run_doc)
+    assert _of(events, "skipped") == [("started", None, None), ("ended", None, "done")]
+    [ended] = [e for e in events if e.step == "skipped" and e.kind == "ended"]
+    assert ended.text == "not needed: nothing is measured here"
+    assert _Stub.ran == []
+    assert checks == []
+    assert "alpha" not in RunDocument.load(run_doc).stages
+    # The step after it ran: a skip is a step that ended done, which every reader reads.
+    assert _of(events, "after") == [("started", None, None), ("ended", None, "done")]
+
+
+def test_a_step_that_is_already_open_is_not_skipped(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # D8: only a step not yet open is skipped; one that is open goes on where it was.
+    checks: list[str] = []
+    recipe = _skipping_recipe(checks)
+    page = make_page()
+    for kind, step, how in (
+        ("started", "stand", None),
+        ("ended", "stand", "done"),
+        ("started", "skipped", None),
+    ):
+        append_recipe_event(
+            run_doc,
+            recipe=recipe.name,
+            version=recipe.version,
+            event=RecipeEvent(
+                utc=datetime.now(timezone.utc),
+                kind=kind,  # type: ignore[arg-type]
+                step=step,
+                how=how,  # type: ignore[arg-type]
+            ),
+        )
+
+    outcome = _click(page, recipe)
+
+    assert (
+        outcome == "Run the recipe stopped at The skipped step: this check would fail"
+    )
+    assert _Stub.ran == ["alpha"]
+    assert checks == ["read"]
+    assert all(
+        e.text != "not needed: nothing is measured here" for e in _events(run_doc)
+    )
+
+
+def test_recipe_lacks_reads_the_profile_on_a_closed_stand_and_the_autofocus_on_a_held_one(
+    make_page: Callable[..., PlatePage], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # D6: the tool asks at every tick, for the recipe it follows, and nothing is kept across
+    # a Connect: the same call answers differently once the stand is held.
+    needy = _needing(HOLDER_CENTRE, AUTOFOCUS_HOLDS)
+    bare = _profile().model_copy(update={"holder": HolderSection()})
+    page = make_page(connect=False, profile=bare)
+    assert page.session.recipe_lacks(needy) == (LACK_HOLDER_CENTRE,)
+    assert page.session.recipe_lacks(RECIPE) == ()
+
+    _holds_one_shot(monkeypatch)
+    page.connect()
+    assert page.join(WAIT_S), "connect did not end"
+
+    assert page.session.recipe_lacks(needy) == (
+        LACK_HOLDER_CENTRE,
+        LACK_AUTOFOCUS_HOLDS,
+    )
+    assert page.session.recipe_lacks(RECIPE) == ()

@@ -142,6 +142,8 @@ from smc.recipes import (
     ask_after,
     asked_for,
     choose_register_objective,
+    lacks,
+    lacks_line,
     merge_pairs,
     next_position,
     pending_ask,
@@ -5415,6 +5417,15 @@ class StandSession:
                 f"done: {self._recipe_file(recipe, doc)}{self._left_out(recipe, doc)}; "
                 "start a new plate on the operator's tool",
             )
+        # m5 §35 D5: the needs, before anything is stamped, moved or answered, so that a stand
+        # that lacks one is refused with its words and the recipe stays to choose again
+        # (FM-353); the stand closed at its connect is opened here, unstamped, so that the
+        # stand's own needs are judged on the stand it is.
+        timeline, refused_outright = self._recipe_needs(
+            recipe, start, clicked, event, at, timeline
+        )
+        if refused_outright is not None:
+            return refused_outright
         dropped = self._recipe_drops_a_checkpoint(recipe, start, doc)
         if dropped is not None:
             # A recipe is one click over tools the operator does not name, as a chain is: it
@@ -5495,6 +5506,19 @@ class StandSession:
                 return self._recipe_end(recipe, at, f"run document: {_flat(facts)}")
             at.step, at.key, at.title = position.step, step.key, step.title(facts)
             if not _step_open(step.key, timeline):
+                skipped = None if step.skip_when is None else step.skip_when(facts)
+                if skipped is not None:
+                    # m5 §35 D8 (§30.14 D76): a step skipped whole is stamped as an action
+                    # skipped is (D32): started, then ended done with the words, no action
+                    # run and no check read. Only a step not yet open is skipped: one that
+                    # is open goes on where it was.
+                    timeline = self._recipe_event(recipe, "started", step.key)
+                    note = f"not needed: {skipped}"
+                    timeline = self._recipe_event(
+                        recipe, "ended", step.key, how="done", text=note
+                    )
+                    self._publish_recipe(recipe, at, note)
+                    continue
                 timeline = self._recipe_event(recipe, "started", step.key)
                 at.open = True
                 continue
@@ -5580,6 +5604,87 @@ class StandSession:
                 if how == "failed" and isinstance(action, Run):
                     outcome = self._failed_run_words(action, outcome)
                 return self._recipe_stopped(recipe, at, how, outcome)
+
+    def _recipe_needs(
+        self,
+        recipe: Recipe,
+        start: Position,
+        clicked: datetime,
+        event: threading.Event,
+        at: _RecipeAt,
+        timeline: RecipeTimeline | None,
+    ) -> tuple[RecipeTimeline | None, str | None]:
+        """D5's three rules, in order: the timeline as it stands and the outcome that ends the press, ``None`` when it goes on (m5 §35).
+
+        1. The needs, on the stand as it is: a closed stand is judged on the profile's needs
+           alone (``lacks``), so that a profile that lacks one is refused before the stand is
+           opened. Any lack ends the press with ``lacks_line``: nothing is stamped, nothing
+           moves, and the run document holds no timeline, so the tool's *Recipe* select still
+           offers the recipe this stand can run.
+        2. A stand closed at a ``Connect``: opened here, **unstamped**, then the needs judged
+           again, on the stand held. A connect that fails ends the press with its words and
+           writes nothing, where it used to end the ``stand`` step ``failed``; the stand is
+           left held when it lacks a need, so that the tool can name it.
+        3. The connect's stamps, written after the needs with their own times: ``started`` of
+           the step (when it is not open) and of ``connect`` at the click, ``ended`` of
+           ``connect`` at the moment the stand opened. The timeline reads as it did when the
+           connect was stamped as it ran.
+
+        Reads the facts twice on a closed stand (one turret read each); no wait is added.
+        """
+        facts = self._recipe_facts()
+        if isinstance(facts, str):
+            return timeline, self._recipe_end(
+                recipe, at, f"run document: {_flat(facts)}"
+            )
+        lacking = lacks(recipe.needs, facts.stand_side())
+        if lacking:
+            return timeline, self._recipe_end(
+                recipe, at, lacks_line(recipe.title, lacking)
+            )
+        step = recipe.steps[start.step]
+        at_connect = start.action < len(step.actions) and isinstance(
+            step.actions[start.action], Connect
+        )
+        if self._microscope is not None or not at_connect:
+            return timeline, None
+        self._publish_recipe(recipe, at, f"{action_name(Connect())}…")
+        how, outcome = self._recipe_connect(event)
+        opened = datetime.now(timezone.utc)
+        if how != "done":
+            return timeline, self._recipe_end(recipe, at, outcome)
+        held = self._recipe_facts()
+        if isinstance(held, str):
+            return timeline, self._recipe_end(
+                recipe, at, f"run document: {_flat(held)}"
+            )
+        lacking = lacks(recipe.needs, held.stand_side())
+        if lacking:
+            return timeline, self._recipe_end(
+                recipe, at, lacks_line(recipe.title, lacking)
+            )
+        name = action_name(Connect())
+        if not _step_open(step.key, timeline):
+            timeline = self._recipe_event(recipe, "started", step.key, utc=clicked)
+        self._recipe_event(recipe, "started", step.key, name, utc=clicked)
+        timeline = self._recipe_event(
+            recipe, "ended", step.key, name, how=how, text=outcome, utc=opened
+        )
+        return timeline, None
+
+    def recipe_lacks(self, recipe: Recipe) -> tuple[str, ...]:
+        """What this stand lacks of ``recipe``'s needs, read now (m5 §35 D6); ``()`` when nothing, or when the recipe declares none.
+
+        The profile's needs always, the stand's only on a held stand (``lacks``). Read inside
+        ``reading()`` so that a Disconnect that dropped the stand waits for it (FM-92); the
+        autofocus is read through ``can_engage()``, a constant that reads no device, and the
+        profile is in memory: the tool asks at every refresh and tick (FM-145), and a
+        reconnected stand may be another device, so nothing is cached.
+        """
+        with self.reading() as microscope:
+            return lacks(
+                recipe.needs, drive.recipe_stand_side(self._profile, microscope)
+            )
 
     def _failed_run_words(self, action: Run, words: str) -> str:
         """The step's words for a ``Run`` that ended ``failed``: the recipe's ``failed_words`` on facts read after the run, else the plugin's (m5 §30.14 D72).
