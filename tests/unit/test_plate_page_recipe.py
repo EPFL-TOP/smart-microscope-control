@@ -98,6 +98,7 @@ from smc.ui.guide import (
     MAP_NO_LOCKED_FRAME,
     MAP_NOT_COPIED,
     RECIPE_DRY_RUN_END,
+    RUN_THE_RECIPE,
     SCAN_HALTED,
     KeptMap,
     calibration_file,
@@ -1391,7 +1392,9 @@ def test_a_flagged_scan_stopped_inside_is_continued_not_run_afresh(
 
 
 def test_the_checkpoint_guard_counts_a_flagged_run_that_will_run_again(
-    make_page: Callable[..., PlatePage], run_doc: Path
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # FM-297: the guard asks what the run asks. A calibration the step made, which its check
     # refuses, will run again on the click, and a stopped scan reads it: the click is
@@ -1424,6 +1427,16 @@ def test_the_checkpoint_guard_counts_a_flagged_run_that_will_run_again(
         ),
     )
     before = run_doc.read_bytes()
+
+    # D5: the needs come first. A stand that lacks one is refused with its lacks, not with the
+    # checkpoint's words, and the document is the same either way.
+    with monkeypatch.context() as one_shot:
+        _holds_one_shot(one_shot)
+        needy = dataclasses.replace(recipe, needs=(AUTOFOCUS_HOLDS,))
+        assert _click(page, needy) == (
+            f"Run the recipe: {lacks_line(recipe.title, (LACK_AUTOFOCUS_HOLDS,))}"
+        )
+    assert run_doc.read_bytes() == before
 
     outcome = _click(page, recipe)
 
@@ -3691,6 +3704,97 @@ def test_the_connect_before_the_needs_is_stamped_after_them_with_its_own_times(
     assert [e.utc for e in events] == sorted(e.utc for e in events)
 
 
+def test_a_closed_stand_whose_recipe_is_past_its_connect_is_not_opened_by_the_worker(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # D5: the worker opens a closed stand only for a press whose next action is the recipe's
+    # ``Connect``. A document past it (the process restarted at the plate's question) is the
+    # tool's *Connect the stand* business, which never runs the recipe from there (FM-169).
+    needy = _needing(AUTOFOCUS_HOLDS)
+    page = make_page(connect=False)
+    _stamp_rows(
+        run_doc,
+        needy,
+        (
+            ("started", "stand", None, None),
+            ("started", "stand", "connect", None),
+            ("ended", "stand", "connect", "done"),
+            ("ended", "stand", None, "done"),
+            ("started", "plate-on", None, None),
+            ("asked", "plate-on", "ask plate-on", None),
+        ),
+    )
+
+    _click(page, needy)
+
+    assert not page.connected
+
+
+def test_the_activity_stays_the_recipes_while_the_stand_opens_unstamped(
+    run_doc: Path,
+) -> None:
+    # FM-326: the press's connect is unstamped, so the tool has no stamp to read the recipe
+    # going from; the activity must stay ``Run the recipe`` (read as going) and not become
+    # ``connect`` (read as the plate screen with a button that waits) for the tens of seconds
+    # a real stand takes to open.
+    opening = threading.Event()
+    release = threading.Event()
+    opened: list[Microscope] = []
+
+    def slow_opener() -> Microscope:
+        opening.set()
+        assert release.wait(WAIT_S)
+        stand = Microscope.from_core(
+            cast("Any", FakeCore.demo_like()), _profile(), dry_run=False
+        )
+        opened.append(stand)
+        return stand
+
+    page = PlatePage.closed(
+        _profile(),
+        run_doc,
+        dry_run=False,
+        opener=slow_opener,
+        entry_points=_entry_points(),
+    )
+    try:
+        page.run_recipe(_needing(AUTOFOCUS_HOLDS))
+        assert opening.wait(WAIT_S), "the stand was never opened"
+
+        assert page.status().running == RUN_THE_RECIPE
+        assert _no_timeline(run_doc)
+
+        release.set()
+        assert page.join(WAIT_S)
+        assert page.connected
+    finally:
+        release.set()
+        page.close()
+        for stand in opened:
+            stand.close()
+
+
+def test_a_connect_that_was_under_way_when_the_process_ended_does_not_start_its_step_twice(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # D5, step 3: the step is open, so the connect's stamps add no second ``started`` of it.
+    needy = _needing(AUTOFOCUS_HOLDS)
+    page = make_page(connect=False)
+    page.choose_plate("96-well")
+    page.select_text("B2,B3")
+    _stamp_rows(
+        run_doc,
+        needy,
+        (("started", "stand", None, None), ("started", "stand", "connect", None)),
+    )
+
+    assert _click(page, needy) == f"Run the recipe: {ASK}"
+
+    own = [e for e in _events(run_doc) if e.step == "stand" and e.action is None]
+    assert [(e.kind, e.how) for e in own] == [("started", None), ("ended", "done")]
+    assert page.connected
+
+
 def test_a_connect_that_fails_writes_nothing_and_says_why(
     run_doc: Path,
 ) -> None:
@@ -3746,6 +3850,31 @@ def test_a_question_that_waits_stays_unanswered_when_the_stand_lacks_a_need(
     assert [e.kind for e in _events(run_doc) if e.kind == "answered"] == ["answered"]
 
 
+def test_a_halted_stand_that_lacks_a_need_is_refused_with_the_lacks_and_nothing_is_written(
+    make_page: Callable[..., PlatePage],
+    run_doc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # D5: the needs come before the halt's refusal, as before the answer: the lacks are the
+    # truer words (a Resume does not give the stand an autofocus), and the document is as it was.
+    needy = _needing(AUTOFOCUS_HOLDS)
+    page = make_page()
+    page.choose_plate("96-well")
+    page.select_text("B2,B3")
+    assert _click(page, needy) == f"Run the recipe: {ASK}"
+    _holds_one_shot(monkeypatch)
+    page.stop()
+    assert page.status().halted
+    before = run_doc.read_bytes()
+
+    outcome = _click(page, needy)
+
+    assert (
+        outcome == f"Run the recipe: {lacks_line(needy.title, (LACK_AUTOFOCUS_HOLDS,))}"
+    )
+    assert run_doc.read_bytes() == before
+
+
 def _skipping_recipe(checks: list[str]) -> Recipe:
     """The stand, then a step that skips whole with a ``Run`` that would run and a check that would fail, then an empty step."""
 
@@ -3792,18 +3921,13 @@ def test_a_step_skipped_whole_runs_no_action_and_reads_no_check(
     assert _of(events, "after") == [("started", None, None), ("ended", None, "done")]
 
 
-def test_a_step_that_is_already_open_is_not_skipped(
-    make_page: Callable[..., PlatePage], run_doc: Path
+def _stamp_rows(
+    run_doc: Path,
+    recipe: Recipe,
+    rows: tuple[tuple[str, str, str | None, str | None], ...],
 ) -> None:
-    # D8: only a step not yet open is skipped; one that is open goes on where it was.
-    checks: list[str] = []
-    recipe = _skipping_recipe(checks)
-    page = make_page()
-    for kind, step, how in (
-        ("started", "stand", None),
-        ("ended", "stand", "done"),
-        ("started", "skipped", None),
-    ):
+    """Write ``(kind, step, action, how)`` events as a process that died there would have left them."""
+    for kind, step, action, how in rows:
         append_recipe_event(
             run_doc,
             recipe=recipe.name,
@@ -3812,9 +3936,30 @@ def test_a_step_that_is_already_open_is_not_skipped(
                 utc=datetime.now(timezone.utc),
                 kind=kind,  # type: ignore[arg-type]
                 step=step,
+                action=action,
                 how=how,  # type: ignore[arg-type]
             ),
         )
+
+
+def test_a_step_that_is_already_open_and_has_begun_an_action_is_not_skipped(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # D8: a step that is open goes on where it was; an action of it has begun, so what
+    # the facts say now does not undo it.
+    checks: list[str] = []
+    recipe = _skipping_recipe(checks)
+    page = make_page()
+    _stamp_rows(
+        run_doc,
+        recipe,
+        (
+            ("started", "stand", None, None),
+            ("ended", "stand", None, "done"),
+            ("started", "skipped", None, None),
+            ("started", "skipped", "alpha", None),
+        ),
+    )
 
     outcome = _click(page, recipe)
 
@@ -3826,6 +3971,38 @@ def test_a_step_that_is_already_open_is_not_skipped(
     assert all(
         e.text != "not needed: nothing is measured here" for e in _events(run_doc)
     )
+
+
+def test_the_half_of_a_skip_is_ended_by_the_next_press_and_its_first_action_never_runs(
+    make_page: Callable[..., PlatePage], run_doc: Path
+) -> None:
+    # FM-14, FM-24: the ``started`` of a skipped step was written and its ``ended`` was not
+    # (the run document was held). The step is open with no action begun; the next press
+    # judges ``skip_when`` again and ends it, where it ran the step's first action, which
+    # may be a turn that no ask named.
+    checks: list[str] = []
+    recipe = _skipping_recipe(checks)
+    page = make_page()
+    _stamp_rows(
+        run_doc,
+        recipe,
+        (
+            ("started", "stand", None, None),
+            ("ended", "stand", None, "done"),
+            ("started", "skipped", None, None),
+        ),
+    )
+
+    outcome = _click(page, recipe)
+
+    assert outcome.startswith("Run the recipe: done in ")
+    assert _Stub.ran == []
+    assert checks == []
+    events = _events(run_doc)
+    # One ``started`` only, ended ``done`` with the words of the skip.
+    assert _of(events, "skipped") == [("started", None, None), ("ended", None, "done")]
+    [ended] = [e for e in events if e.step == "skipped" and e.kind == "ended"]
+    assert ended.text == "not needed: nothing is measured here"
 
 
 def test_recipe_lacks_reads_the_profile_on_a_closed_stand_and_the_autofocus_on_a_held_one(

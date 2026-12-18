@@ -1364,6 +1364,12 @@ def test_drive_reaches_the_stand_only_through_the_facade() -> None:
         # The landing tolerance a Z move's text compares with (m2 §16 D5): a
         # constant of the pure layer, which imports no Micro-Manager code.
         "smc.hardware.safety",
+        # The five facts a recipe's needs read (m5 §35 D3): ``recipe_stand_side`` builds
+        # them for the tool and the CLI, from the profile and the facade. ``smc.recipes.needs``
+        # is a pure module (words and a rule, no device and no Micro-Manager code).
+        "smc.recipes.needs",
+        # Under TYPE_CHECKING only: the type of the profile ``recipe_stand_side`` reads.
+        "smc.hardware.profile",
         # Under TYPE_CHECKING only: the type of the ceiling a turn is given
         # (m2 §15.7); the drive reaches nothing of a plugin at run time.
         "smc.plugins.objectives",
@@ -1377,7 +1383,8 @@ def test_drive_reaches_the_stand_only_through_the_facade() -> None:
         for node in block.body
         if isinstance(node, ast.ImportFrom)
     }
-    assert "smc.plugins.objectives" in type_checking_only
+    assert {"smc.plugins.objectives", "smc.hardware.profile"} <= type_checking_only
+    assert "smc.recipes.needs" not in type_checking_only
 
 
 class StaysEngaged(NeverLocks):

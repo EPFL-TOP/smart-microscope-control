@@ -150,6 +150,36 @@ def test_lacks_line_is_the_headline_then_the_lacks_joined() -> None:
     )
 
 
+def test_the_words_are_the_designs_own_and_say_what_is_missing_and_where_it_is_set() -> (
+    None
+):
+    # A typed copy of m5 §35 D1's table, not the constants: a card that no longer says what
+    # is missing or who acts must fail here (FM-98).
+    assert LACK_MAP_OBJECTIVE == (
+        "no map objective: an expert names it in the profile, [recipe] map_objective"
+    )
+    assert LACK_SCAN_OBJECTIVE == (
+        "no scan objective: an expert names it in the profile, [recipe] scan_objective"
+    )
+    assert LACK_HOLDER_CENTRE == (
+        "no position of the plate holder: an expert measures it and writes it in the "
+        "profile, [holder] plate_centre_xy_um"
+    )
+    assert LACK_AUTOFOCUS_HOLDS == (
+        "no autofocus that holds focus: this recipe keeps the autofocus locked while it "
+        "maps the wells, and this stand's autofocus focuses one shot at a time or is "
+        "missing (the stand's autofocus device)"
+    )
+
+
+def test_a_need_no_rule_judges_is_an_error_and_not_the_autofocus() -> None:
+    # A new ``NeedKey`` without its line in ``_has`` must fail loudly: read as the autofocus
+    # it would be met on every stand whose autofocus holds focus.
+    unjudged = Need("light-source", True, "no light source")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="light-source"):
+        lacks((unjudged,), HELD)
+
+
 def test_every_word_is_ascii() -> None:
     # FM-20: the words reach a Windows console, a log and a run document.
     words = [need.lacking for need in ALL] + [LACKS_HEADLINE]

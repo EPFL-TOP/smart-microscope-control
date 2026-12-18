@@ -1195,6 +1195,25 @@ def _step_open(key: str, timeline: RecipeTimeline | None) -> bool:
     return bool(own) and own[-1].kind == "started"
 
 
+def _an_action_began(key: str, timeline: RecipeTimeline | None) -> bool:
+    """Whether an action of the step has an event since the step's latest ``started`` (m5 §35 D8).
+
+    An open step that has begun none is the half of a skip, or a step stopped before its first
+    action: ``skip_when`` is judged on it again, so that the first action of a step the facts
+    skip never runs because a write failed between the two stamps of its skip (FM-14, FM-24).
+    """
+    if timeline is None:
+        return False
+    since = 0
+    for index, event in enumerate(timeline.events):
+        if event.step == key and event.action is None:
+            since = index
+    return any(
+        event.step == key and event.action is not None
+        for event in timeline.events[since:]
+    )
+
+
 def _restart_of(
     recipe: Recipe, timeline: RecipeTimeline | None, facts: RecipeFacts
 ) -> tuple[str, ...] | None:
@@ -5505,20 +5524,26 @@ class StandSession:
                 # document's words and writes nothing; the next one goes on from here.
                 return self._recipe_end(recipe, at, f"run document: {_flat(facts)}")
             at.step, at.key, at.title = position.step, step.key, step.title(facts)
-            if not _step_open(step.key, timeline):
+            is_open = _step_open(step.key, timeline)
+            if not is_open or not _an_action_began(step.key, timeline):
                 skipped = None if step.skip_when is None else step.skip_when(facts)
                 if skipped is not None:
                     # m5 §35 D8 (§30.14 D76): a step skipped whole is stamped as an action
                     # skipped is (D32): started, then ended done with the words, no action
-                    # run and no check read. Only a step not yet open is skipped: one that
-                    # is open goes on where it was.
-                    timeline = self._recipe_event(recipe, "started", step.key)
+                    # run and no check read. A step that is open and has begun an action goes
+                    # on where it was; one that is open with no action begun is the half of a
+                    # skip (the ``ended`` write failed after the ``started`` one, FM-24) and
+                    # is ended here, not run: its first action may be a turn that no ask named
+                    # (FM-14).
+                    if not is_open:
+                        timeline = self._recipe_event(recipe, "started", step.key)
                     note = f"not needed: {skipped}"
                     timeline = self._recipe_event(
                         recipe, "ended", step.key, how="done", text=note
                     )
                     self._publish_recipe(recipe, at, note)
                     continue
+            if not is_open:
                 timeline = self._recipe_event(recipe, "started", step.key)
                 at.open = True
                 continue
@@ -5649,7 +5674,7 @@ class StandSession:
         if self._microscope is not None or not at_connect:
             return timeline, None
         self._publish_recipe(recipe, at, f"{action_name(Connect())}…")
-        how, outcome = self._recipe_connect(event)
+        how, outcome = self._recipe_connect(event, named=False)
         opened = datetime.now(timezone.utc)
         if how != "done":
             return timeline, self._recipe_end(recipe, at, outcome)
@@ -5844,12 +5869,21 @@ class StandSession:
             return "failed", f"{name}: {by_hand}; the stand said: {done.text}"
         return "done", f"{name}: {done.text}"
 
-    def _recipe_connect(self, event: threading.Event) -> tuple[RecipeEnd, str]:
-        """``Connect``: the body ``connect()`` starts, when the stand is closed; done when it is open."""
+    def _recipe_connect(
+        self, event: threading.Event, *, named: bool = True
+    ) -> tuple[RecipeEnd, str]:
+        """``Connect``: the body ``connect()`` starts, when the stand is closed; done when it is open.
+
+        ``named=False`` is the press's connect before the needs are judged (m5 §35 D5): it is
+        unstamped, so the tool has no stamp to read the recipe going from, and the activity
+        stays ``Run the recipe`` (which the tool reads as going) while the stand opens; named
+        ``connect`` it would read as the plate screen with a button that waits (FM-326).
+        """
         stand = self._profile.microscope.name
         if self._microscope is not None:
             return "done", f"connect: {stand} is already connected"
-        self._begin_tool("connect", event)
+        if named:
+            self._begin_tool("connect", event)
         outcome = self._connect(event)
         return ("done" if self._microscope is not None else "failed"), outcome
 

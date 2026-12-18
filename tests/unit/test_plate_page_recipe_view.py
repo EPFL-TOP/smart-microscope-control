@@ -26,7 +26,13 @@ from smc.hardware import Microscope
 from smc.hardware.profile import Profile
 from smc.plugins.api import PluginParams, PluginResult, RunContext
 from smc.plugins.registry import GROUP
-from smc.recipes.plate_to_nis import NO_RECIPE_OBJECTIVES
+from smc.recipes.needs import (
+    LACK_HOLDER_CENTRE,
+    LACK_MAP_OBJECTIVE,
+    LACK_SCAN_OBJECTIVE,
+    lacks_line,
+)
+from smc.recipes.plate_to_nis import PLATE_TO_NIS
 from smc.testing import FakeCore
 from smc.ui.controller import PlatePage
 from smc.ui.guide import RUN_THE_RECIPE
@@ -132,15 +138,18 @@ def test_the_bench_has_no_recipe_button_and_its_line_draws_the_recipes_status(
     assert page.join(WAIT_S), "the recipe did not end"
     view.tick()
 
-    # The recipe connected the stand (its first step), and the demo's profile names no
-    # objectives for it: the first step says so, in the line and on the strip.
-    assert page.connected
-    expected = f"Step 1 of 17, The stand: stopped: {NO_RECIPE_OBJECTIVES}"
-    assert view.recipe_text.object == expected
-    assert view.recipe_text.visible
-    assert page.status().outcome == (
-        f"Run the recipe stopped at The stand: {NO_RECIPE_OBJECTIVES}"
+    # The demo's profile names no objectives and no holder centre, so the recipe is refused
+    # before its first step (m5 §35 D5): the stand is not opened for it, nothing is stamped,
+    # the line says what the stand lacks, with no step to name, and the outcome says it as the
+    # press's refusal.
+    assert not page.connected
+    refusal = lacks_line(
+        PLATE_TO_NIS.title,
+        (LACK_MAP_OBJECTIVE, LACK_SCAN_OBJECTIVE, LACK_HOLDER_CENTRE),
     )
+    assert view.recipe_text.object == refusal
+    assert view.recipe_text.visible
+    assert page.status().outcome == f"Run the recipe: {refusal}"
     assert view.message.object == ""
 
 

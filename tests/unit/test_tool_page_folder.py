@@ -650,8 +650,11 @@ def test_the_wells_tapped_before_a_use_are_still_chosen_after_it(
 
 
 def test_a_refused_answer_writes_no_stamp(
-    page: PlatePage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    recipe_page: PlatePage, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The profile names the recipe's objectives and a holder: a stand that lacks one has no
+    # button on its card (m5 §35 D6), and this test presses the plate's.
+    page = recipe_page
     connect(page)
     page.choose_plate("24-well")
     page.select_text("A1")

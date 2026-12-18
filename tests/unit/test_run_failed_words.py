@@ -260,8 +260,10 @@ def test_a_hook_that_is_given_no_facts_keeps_the_plugins_words(
 
     def facts_then_none() -> Any:
         reads["n"] += 1
-        # The loop reads the facts at the step's start, at the action, and once after the run.
-        return original() if reads["n"] < 3 else "run document: held by another process"
+        # The press reads the facts once for the recipe's needs (m5 §35 D5), then the loop
+        # reads them at the step's start, at the action, and once after the run: the fourth
+        # read is the one the hook is given.
+        return original() if reads["n"] < 4 else "run document: held by another process"
 
     session._recipe_facts = facts_then_none  # type: ignore[method-assign]
 

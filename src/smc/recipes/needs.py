@@ -106,7 +106,11 @@ def _has(need: Need, stand: StandSide) -> bool:
         return stand.scan_objective is not None
     if need.key == "holder-centre":
         return stand.holder_centre_um is not None
-    return stand.autofocus_can_engage
+    if need.key == "autofocus-holds":
+        return stand.autofocus_can_engage
+    # A key with no line above would otherwise read as the autofocus and never refuse (a
+    # stand with a holding autofocus would meet a need nobody judged).
+    raise ValueError(f"no rule judges the need {need.key!r}")
 
 
 def lacks(needs: Sequence[Need], stand: StandSide) -> tuple[str, ...]:

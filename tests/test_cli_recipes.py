@@ -47,6 +47,19 @@ def _lines(result: Result) -> list[str]:
     return [line.rstrip() for line in _text(result).splitlines() if line.strip()]
 
 
+@pytest.fixture(autouse=True)
+def _in_the_repository(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A profile name (``demo-sample``) is searched in ``<cwd>/profiles``: run from the repository, wherever pytest started."""
+    monkeypatch.chdir(REPO)
+
+
+@pytest.fixture
+def demo(mm_available: bool) -> None:
+    """Skips where Micro-Manager's demo adapters are absent, as every test that opens a demo stand does (CI fails instead under SMC_REQUIRE_MM)."""
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+
+
 @pytest.fixture
 def no_holder(tmp_path: Path) -> Path:
     """The ``demo-sample`` profile without its plate holder's centre: what a stand whose XY restarts at each power-on has (#1038)."""
@@ -76,6 +89,8 @@ def test_check_exits_two_with_the_pages_words_on_a_profile_with_no_holder(
     assert "[holder] plate_centre_xy_um" in _text(result)
 
 
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
 def test_check_on_demo_zeiss_names_the_autofocus_and_exits_two() -> None:
     # The stand is opened (the demo's, nothing moves) and judged as it is: DF2 holds focus
     # one shot at a time, which the recipe's map cannot use.
@@ -89,6 +104,8 @@ def test_check_on_demo_zeiss_names_the_autofocus_and_exits_two() -> None:
         ], recipe.name
 
 
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
 def test_check_on_demo_sample_says_the_stand_has_what_the_recipe_needs() -> None:
     for recipe in RECIPES:
         result = _check(recipe.name, "--profile", "demo-sample")
@@ -99,6 +116,8 @@ def test_check_on_demo_sample_says_the_stand_has_what_the_recipe_needs() -> None
         ), recipe.name
 
 
+@pytest.mark.demo
+@pytest.mark.usefixtures("demo")
 def test_check_names_every_lack_in_the_order_the_recipe_declares_on_the_demo_profile() -> (
     None
 ):
