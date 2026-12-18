@@ -13,8 +13,8 @@ D26), ``Engage`` (the autofocus locked again at the offset the operator's lock m
 §28.8) and ``Run`` (a plugin, with its pairs, which the facts may skip). A step
 is closed by its check, read once at its end on facts read then (m5 §28.2 D6).
 
-Pure: it imports ``smc.run``, ``smc.plugins.slots`` and the standard library, never a backend
-of ``smc.hardware``, ``smc.ui`` or Panel (a test reads its imports).
+Pure: it imports ``smc.run``, ``smc.plugins.slots``, ``smc.recipes.needs`` and the standard
+library, never a backend of ``smc.hardware``, ``smc.ui`` or Panel (a test reads its imports).
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Final, Literal, TypeAlias
 
 from smc.plugins.slots.plate import PlateOrientation
+from smc.recipes.needs import Need, StandSide
 from smc.run import AskText, RecipeEvent, RecipeTimeline, RunDocument
 
 __all__ = [
@@ -138,6 +139,16 @@ class RecipeFacts:
     def unusable(self, slot: str) -> str | None:
         """Why ``slot`` of the document cannot be read on this stand now, with the fix; ``None``: usable."""
         return self.document.unusable(slot, profile=self.profile, dry_run=self.dry_run)
+
+    def stand_side(self) -> StandSide:
+        """The five facts a recipe's needs read (m5 §35 D3), so that the worker judges them as the tool and the command do."""
+        return StandSide(
+            connected=self.connected,
+            map_objective=self.map_objective,
+            scan_objective=self.scan_objective,
+            holder_centre_um=self.holder_centre_um,
+            autofocus_can_engage=self.autofocus_can_engage,
+        )
 
 
 def no_pairs(facts: RecipeFacts) -> tuple[str, ...]:
@@ -297,6 +308,11 @@ class Step:
 
     ``closed`` is ``None`` when the step is closed, else the text that says why not, with what
     to do.
+
+    ``skip_when`` (m5 §35 D8, §30.14 D76) skips the step whole: at a step that is not open, a
+    text read from the facts writes ``started`` and ``ended``, ``done`` with ``not needed:
+    <text>``, runs no action and reads no check, as ``Run.skip_when`` ends one action. A step
+    already open goes on where it was. ``None``: the step runs.
     """
 
     key: str
@@ -304,6 +320,7 @@ class Step:
     actions: tuple[Action, ...]
     closed: Callable[[RecipeFacts], str | None]
     reuses: str = ""
+    skip_when: Callable[[RecipeFacts], str | None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -312,6 +329,10 @@ class Recipe:
 
     ``dry_run_ends_after`` is the key of the last step a dry run can make: after it, a dry run
     ends with a line that says why (m5 §28.2 D9).
+
+    ``needs`` (m5 §35 D2) is what the recipe needs of a stand, one of the four ``Need``
+    constants of ``smc.recipes.needs``; the page says what a stand lacks of it before the first
+    step. A recipe that declares none (a third party's) is judged as before.
     """
 
     name: str
@@ -319,6 +340,7 @@ class Recipe:
     title: str
     steps: tuple[Step, ...]
     dry_run_ends_after: str | None = None
+    needs: tuple[Need, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

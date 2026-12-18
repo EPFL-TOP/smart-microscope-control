@@ -44,15 +44,18 @@ the question of B3's plane at 1280 x 620 before it is confirmed, ``tool-going-sc
 the fields' going screen that says the stand does not move, and the two of the
 choice of the fields, ``tool-choice`` and ``tool-choice-band``, m5 §34 D13, m5 §30.15 D108) on one that is
 **not** in dry run (a dry run's scan takes no frame), and its states of the design (``tool-closed``, ``tool-closed-short``,
-``tool-recipe``, ``tool-wells``, ``tool-folder-refused``, ``tool-folder-used``, ``tool-focus``,
-``tool-focus-short``, ``tool-focus-condenser``, ``tool-dry-end``) on one in dry run, and the
-time-lapse recipe's marks screen (``tool-marks``, timelapse D36) on a third that is not in dry run
-either, each with its run document,
+``tool-recipe``, ``tool-lacks``, ``tool-wells``, ``tool-folder-refused``, ``tool-folder-used``,
+``tool-focus``, ``tool-focus-short``, ``tool-focus-condenser``, ``tool-dry-end``) on one in dry run,
+and the time-lapse recipe's marks screen (``tool-marks``, timelapse D36) on a third that is not in
+dry run either, each with its run document,
 stand data and log (``tool-server.log``, ``tool-dry-server.log``, ``tool-lapse-server.log``) and, on ``demo-sample``, a real
 calibration seeded beside it, since the recipe reads the stand's kept one. ``tool-focus-condenser``
 picks another position of the focus screen's condenser select at 1280 x 620 and presses *Set
 condenser*; the bench's ``snap`` says whether the Drive bar draws the condenser's select (m5 §31 D12,
-#745). The two folder states (m5 §33 D13, #950) type a folder in the plate screen's row **without
+#745). A stand whose recipe is refused before its first step (the plain demo's profile lacks what
+the recipe reads, ``demo-zeiss``'s autofocus focuses one shot at a time) reaches ``tool-lacks``, the
+card that names the lack with no button, and the tool's other states are named not reached
+(``NEEDS_REFUSED``, m5 §35 D9, #868); ``demo-sample`` lacks nothing and does not reach it. The two folder states (m5 §33 D13, #950) type a folder in the plate screen's row **without
 Enter** and press *Use this folder*, as an operator does, so that the text that reaches the server
 is the input's ``value_input``: a folder that holds files (the red line, the suggestion, the folder
 in use unchanged) and a new one (the line with the free space, the row showing the new folder).
@@ -179,6 +182,11 @@ TOOL_SCAN_STATES = (
 #: puts the viewport back, so that ``tool-dry-end`` presses its button where the others did.
 #: ``tool-focus-condenser`` (m5 §31 D12, #745) follows ``tool-focus-short``: at the short height again
 #: it picks another position of the condenser's select, presses *Set condenser* and waits for the line.
+#: ``tool-lacks`` (m5 §35 D9, #868) follows ``tool-recipe``: the tool of a stand whose recipe is
+#: refused before its first step, with the card that names what the stand lacks and no button
+#: (on the plain demo, the page as it opens; on ``demo-zeiss``, after *Connect the stand*, whose
+#: press opens the stand and judges the recipe on it). It is the last state a stand of that kind
+#: reaches: every state after it needs a press the page no longer offers there.
 #: The two folder states (m5 §33 D13, #950) follow ``tool-wells``, on the plate screen: the folder
 #: is open only until the plate's question is answered, which ``tool-focus`` does; the refusal is
 #: first because it changes nothing, and the use is second because it switches the document (the
@@ -187,6 +195,7 @@ TOOL_DRY_STATES = (
     "tool-closed",
     "tool-closed-short",
     "tool-recipe",
+    "tool-lacks",
     "tool-wells",
     "tool-folder-refused",
     "tool-folder-used",
@@ -198,9 +207,8 @@ TOOL_DRY_STATES = (
 #: The time-lapse recipe's marks screen (timelapse D36, #861) on a fourth server of its own, **not**
 #: in dry run (a dry run's map takes no frame, so no mosaic exists to mark): the recipe chosen in
 #: the plate screen's select, the plate, the lock, B3's plane, the map's scan, then a mark on each
-#: of B2 and B3 by a click on the well's mosaic. ``demo-sample`` only in effect: on ``demo-zeiss``
-#: the recipe's shared steps stop at the focus map (#868), and the state is named not reached with
-#: the page's words.
+#: of B2 and B3 by a click on the well's mosaic. ``demo-sample`` only in effect: the recipe is
+#: refused before its first step on ``demo-zeiss`` (#868, ``NEEDS_REFUSED``).
 TOOL_LAPSE_STATES = ("tool-marks",)
 #: Every state of the tool, in the order of the servers that take them.
 TOOL_STATES = (*TOOL_SCAN_STATES, *TOOL_DRY_STATES, *TOOL_LAPSE_STATES)
@@ -247,12 +255,26 @@ SHORT_PAGE_STATES = (*SHORT_STATES, *FAILED_STATES)
 #: Why the guided states are not reached on the plain demo (m5 §17.10.4): its plate has no
 #: references to register from, and a registration from three centres by eye is a hand's work.
 NO_SAMPLE_TO_REGISTER = "the demo has no sample to register from"
-#: Why the tool's recipe goes no further than its closed screens on the plain demo (measured in a
-#: dry run, #859): the profile names no ``[recipe]`` objectives, so the first step, *The stand*,
-#: ends ``failed`` and the tool shows its ended screen with *Try again*.
-NO_RECIPE_OBJECTIVES = (
-    "the demo profile names no [recipe] objectives: the recipe stops at its first step; "
-    "use --stand demo-sample"
+#: Why the tool goes no further than its lacks card on a stand whose recipe is refused (m5 §35 D9,
+#: #868): the recipe judges what it needs before its first step, the page then draws the card that
+#: names the lack and no button, so no state that goes on from a press can be reached. The plain
+#: demo's profile names none of the three things the recipe reads there (``[recipe]``'s two
+#: objectives and ``[holder]``'s centre), and ``demo-zeiss``'s autofocus focuses one shot at a
+#: time (m4 §11.9), which the recipe, locking it for the map's scan, cannot use (both measured with
+#: ``smc recipes check``). ``tool-lacks`` photographs the refusal.
+NEEDS_REFUSED = "the recipe is refused before its first step on this stand (#868)"
+#: The stands the recipe is refused on, by what their profile or their autofocus lacks (above); a
+#: test pins each fact, so that a stand that gains what it lacked turns this red.
+REFUSED_STANDS = frozenset({"demo", "demo-zeiss"})
+#: Why ``tool-lacks`` is not reached on ``demo-sample``: its profile and its autofocus give the
+#: recipe everything it needs, so the card is never drawn there.
+NOTHING_LACKS = "demo-sample lacks nothing the recipe needs"
+#: Why the tool's three closed screens are not reached on the plain demo: its profile lacks what
+#: the recipe reads, so the page opens on the lacks card, with no *Connect the stand* button for
+#: them to show (``tool-lacks`` photographs that page).
+LACKS_AT_THE_START = (
+    "the demo profile lacks what the recipe needs, so the page opens on the card that says "
+    "so, with no Connect button: see tool-lacks"
 )
 #: Why ``wells-timed`` is not taken on ``demo-zeiss`` (measured, #893): its autofocus holds focus
 #: one shot at a time and is never locked (m4 §11.9), so ``timing`` has no lock time to measure
@@ -534,6 +556,10 @@ TOOL_LAPSE_SERVER_LOG = "tool-lapse-server.log"
 TOOL_RECIPE_CLASS = "smc-tool-recipe"
 TOOL_RECIPE_NIS = "From the plate to the NIS list"
 TOOL_RECIPE_LAPSE = "From the plate to a tracked time-lapse"
+#: What the headline of the card of a stand that lacks something the recipe needs says after the
+#: recipe's title (``smc.recipes.LACKS_HEADLINE``, which a test pins this to, m5 §35 D4): the card
+#: is found by it, and ``tool-lacks`` waits for it.
+TOOL_LACKS_PART = "cannot run on this stand"
 #: The button of the marks screen once an object is marked (``smc.ui.tool.LABEL_MARKED``, pinned),
 #: and how the marks question starts: its headline (``plate_to_timelapse.ASK_MARKS``, pinned the
 #: same way).
@@ -975,6 +1001,33 @@ def plan_states(
     ]
 
 
+def _tool_plan(name: str, stand: str) -> StatePlan:
+    """Whether the tool's state ``name`` is reached on ``stand``, and the reason when it is not (m5 §35 D9, #868).
+
+    The recipe is refused before its first step on a stand in ``REFUSED_STANDS``: the page then
+    draws the card that says what the stand lacks and no button, so ``tool-lacks`` is the one
+    state that stand reaches past its closed screens, and every state that goes on from a press
+    is named ``NEEDS_REFUSED``. The plain demo's profile lacks what the recipe reads, so it
+    opens on that card too and its closed screens have no *Connect the stand* to show
+    (``LACKS_AT_THE_START``); it also has no sample, which the scan and time-lapse servers
+    register the plate from. ``demo-sample`` lacks nothing: it reaches every state but
+    ``tool-lacks``.
+    """
+    if name == "tool-lacks":
+        if stand in REFUSED_STANDS:
+            return StatePlan(name, True)
+        return StatePlan(name, False, NOTHING_LACKS)
+    if name in TOOL_CLOSED_STATES:
+        if stand == "demo":
+            return StatePlan(name, False, LACKS_AT_THE_START)
+        return StatePlan(name, True)
+    if name not in TOOL_DRY_STATES and stand not in SAMPLES:
+        return StatePlan(name, False, NO_SAMPLE_TO_REGISTER)
+    if stand in REFUSED_STANDS:
+        return StatePlan(name, False, NEEDS_REFUSED)
+    return StatePlan(name, True)
+
+
 def _plan_states(
     stand: str, *, results: bool, chain_failure: str | None = None
 ) -> list[StatePlan]:
@@ -1000,41 +1053,8 @@ def _plan_states(
         )
         for name in GUIDED_STATES
     ]
-    # The tool's three scan states run on their own server after the bench's, and register the plate
-    # through the recipe from the sample: ``demo-sample`` only, and nothing of the chain. Its five
-    # dry-run states (#859) follow on a third: the two closed screens need no recipe and are
-    # reached on both stands; the three that go on from Connect need the profile's ``[recipe]``
-    # objectives, which the plain demo has none of (measured), and the last a calibration that the
-    # plain demo's camera cannot make either.
-    failed = [
-        *failed,
-        *(
-            StatePlan(
-                name,
-                stand in SAMPLES,
-                None if stand in SAMPLES else NO_SAMPLE_TO_REGISTER,
-            )
-            for name in TOOL_SCAN_STATES
-        ),
-        *(
-            StatePlan(
-                name,
-                stand in SAMPLES or name in TOOL_CLOSED_STATES,
-                None
-                if stand in SAMPLES or name in TOOL_CLOSED_STATES
-                else NO_RECIPE_OBJECTIVES,
-            )
-            for name in TOOL_DRY_STATES
-        ),
-        *(
-            StatePlan(
-                name,
-                stand in SAMPLES,
-                None if stand in SAMPLES else NO_SAMPLE_TO_REGISTER,
-            )
-            for name in TOOL_LAPSE_STATES
-        ),
-    ]
+    # The tool's states run on three servers of their own after the bench's (``_tool_plan``).
+    failed = [*failed, *(_tool_plan(name, stand) for name in TOOL_STATES)]
     if stand not in SAMPLES:
         reason: str | None = (
             "the demo camera images no sample: no cells, no density; "
@@ -3871,6 +3891,67 @@ def _after_tool_recipe(page: Any, stand: Stand) -> list[tuple[str, str]]:
     return readings
 
 
+def _is_lacks_headline(text: str) -> bool:
+    """Whether a pane is the card's headline, ``<title> cannot run on this stand``, and not the press's outcome line, which says the same words and a colon after them (``Run the recipe: ...``)."""
+    return text.strip().endswith(TOOL_LACKS_PART)
+
+
+def _lacks_headline(page: Any) -> Any:
+    """The card's headline pane, found by what ends it (``_is_lacks_headline``): the outcome line of a refused press holds the same words in the middle."""
+    return page.locator("pre").filter(
+        has_text=re.compile(rf"{re.escape(TOOL_LACKS_PART)}\s*$")
+    )
+
+
+def _act_tool_lacks(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """The tool of a stand whose recipe is refused (m5 §35 D6, #868): the card that names what the stand lacks, and no button.
+
+    The plain demo's profile lacks what the recipe reads, so its page opened on the card and
+    there is nothing to press. On a stand that lacks only what its devices say (``demo-zeiss``'s
+    one-shot autofocus), the page offers *Connect the stand*, whose press opens the stand and
+    judges the recipe on it; the card then follows on the next refresh. The wait is for the
+    card's own headline (FM-162), bounded by ``TOOL_DRY_TIMEOUT_S``; the ended screen is a
+    failure said with its words. Returns the card's lines: the headline, each lack and the why.
+    """
+    if _is_visible(page, TOOL_CONNECT):
+        _tool_button(page, TOOL_CONNECT).click()
+    panes = _wait_dry(
+        page,
+        f"the card that says what the stand lacks ({TOOL_LACKS_PART!r})",
+        lambda found: any(_is_lacks_headline(text) for text in found),
+    )
+    at = next(i for i, text in enumerate(panes) if _is_lacks_headline(text))
+    _mouse_away(page)
+    return [
+        (
+            "lacks card",
+            " | ".join(" / ".join(text.splitlines()) for text in panes[at : at + 3]),
+        )
+    ]
+
+
+def _after_tool_lacks(page: Any, stand: Stand) -> list[tuple[str, str]]:
+    """After the card's photograph: the buttons the page drew (none: nothing could change what the stand lacks) and whether the recipe select still offers choosing (the run document holds no stamp)."""
+    return [
+        *_after_tool_dry(page, stand),
+        (
+            "recipe select",
+            _tool_widget_state(page, f".{TOOL_RECIPE_CLASS}"),
+        ),
+    ]
+
+
+def _tool_widget_state(page: Any, selector: str) -> str:
+    """``shown``, ``hidden`` or ``not on the page`` for the first element ``selector`` finds."""
+    try:
+        found = page.locator(selector)
+        if found.count() == 0:
+            return "not on the page"
+        return "shown" if found.first.is_visible() else "hidden"
+    except Exception:
+        return "?"
+
+
 def _act_tool_wells(page: Any, stand: Stand) -> None:
     """*Connect the stand*, ``96-well`` in the list, ``TOOL_DRY_WELLS`` tapped on the large map, the mouse moved off it (D11).
 
@@ -4155,6 +4236,7 @@ TOOL_ACTIONS = {
     "tool-closed": _act_tool_closed,
     "tool-closed-short": _act_tool_closed_short,
     "tool-recipe": _act_tool_recipe,
+    "tool-lacks": _act_tool_lacks,
     "tool-wells": _act_tool_wells,
     "tool-folder-refused": _act_tool_folder_refused,
     "tool-folder-used": _act_tool_folder_used,
@@ -4179,6 +4261,7 @@ TOOL_AFTER_ACTIONS = {
     "tool-closed": _after_tool_dry,
     "tool-closed-short": _after_tool_closed_short,
     "tool-recipe": _after_tool_recipe,
+    "tool-lacks": _after_tool_lacks,
     "tool-wells": _after_tool_dry,
     "tool-folder-refused": _after_tool_folder,
     "tool-folder-used": _after_tool_folder,
@@ -4282,6 +4365,17 @@ def _tool_parts(page: Any, state: str) -> list[tuple[str, Any]]:
             ("whole plate", figures.nth(0)),
             ("picture", figures.last),
         ]
+    if state == "tool-lacks":
+        # The card's headline over the recipe select and the plate's map: there is no button to
+        # find (m5 §35 D6).
+        return [
+            stop,
+            chip,
+            panel,
+            ("lacks headline", _lacks_headline(page)),
+            ("recipe select", page.locator(f".{TOOL_RECIPE_CLASS}").first),
+            ("map", figures.first),
+        ]
     if state in TOOL_CLOSED_STATES:
         return [
             stop,
@@ -4380,7 +4474,10 @@ def drive_tool(
     page.on("console", on_console)
     try:
         page.goto(f"http://localhost:{port}/")
-        _tool_button(page, TOOL_CONNECT).wait_for(state="visible")
+        # The page opens on *Connect the stand*, or, on a stand whose profile lacks what the
+        # recipe reads, on the card that says so and has no button (m5 §35 D6).
+        ready = _tool_button(page, TOOL_CONNECT).or_(_lacks_headline(page))
+        ready.first.wait_for(state="visible")
         page.wait_for_load_state("networkidle")
     except pw.Error as exc:
         raise PageNotReadyError(_first_line(str(exc))) from exc
@@ -4737,8 +4834,8 @@ def _serve_tool(
     sample = args.stand in SAMPLES
     # The scan server of ``demo-sample`` serves a copy of the profile with its cells dark and
     # over the glass the survey reads as smooth, and keeps the calibrations at both objectives
-    # (m5 §34 D13): the recipe then reaches the choice of the fields. ``demo-zeiss`` serves its
-    # own profile as it was (the choice states are then named not reached, with the page's words).
+    # (m5 §34 D13): the recipe then reaches the choice of the fields. ``demo-zeiss`` has no scan
+    # server: its recipe is refused before its first step (``NEEDS_REFUSED``, #868).
     dark = not dry_run and not lapse and args.stand == DARK_STAND
     try:
         if dark:

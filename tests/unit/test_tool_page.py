@@ -44,6 +44,7 @@ from select_fields_seed import SHAPE as SEED_SHAPE
 from select_fields_seed import UPRIGHT, Seed, cell_at, seed_run
 from smc.data.draw import UNPLACED_GREY, Canvas, canvas_of
 from smc.hardware import Microscope
+from smc.hardware.backends import mm
 from smc.hardware.capabilities import Autofocus
 from smc.hardware.profile import HolderSection, Profile, RecipeSection
 from smc.plugins.api import PluginParams, PluginResult, Progress, RunContext
@@ -62,12 +63,18 @@ from smc.plugins.slots import (
 )
 from smc.plugins.timelapse.companion import COMPANION_NAME
 from smc.recipes import (
+    LACK_AUTOFOCUS_HOLDS,
+    LACK_HOLDER_CENTRE,
+    LACK_MAP_OBJECTIVE,
+    LACK_SCAN_OBJECTIVE,
+    LACKS_HEADLINE,
     PLATE_TO_NIS,
     PLATE_TO_TIMELAPSE,
     RECIPES,
     Ask,
     Recipe,
     Step,
+    lacks_line,
 )
 from smc.recipes.plate_to_nis import (
     ASK_FOCUS_MAP,
@@ -115,6 +122,8 @@ from smc.ui.tool import (
     LABEL_PLATE_ON,
     LABEL_SAVE_LIST,
     LABEL_TRY_AGAIN,
+    LACKS_WHY_CHOOSE,
+    LACKS_WHY_STARTED,
     MODE_WORDS,
     NO_MARK_YET,
     STILL_LINE,
@@ -168,7 +177,6 @@ from smc.ui.tool_page import (
     NO_WELLS_YET,
     PLATE_MAP_PX,
     PLATE_NOT_NAMED,
-    PROFILE_INCOMPLETE,
     QUESTION_CHANGED,
     RECIPE_LINE,
     RIGHT_VIEWS,
@@ -259,20 +267,31 @@ def _fresh_state() -> Iterator[None]:
         Slow.release.set()
 
 
-@pytest.fixture
-def page(tmp_path: Path) -> Iterator[PlatePage]:
-    """A closed page over a fake stand whose profile (the demo's) names no ``[recipe]`` objectives."""
+def _recipe_profile() -> Profile:
+    """The demo's profile with the two objectives of the recipe and a holder: a stand that lacks nothing either recipe needs (m5 §35)."""
+    return Profile.demo().model_copy(
+        update={
+            "recipe": RecipeSection(register_objective=TEN, scan_objective=FORTY),
+            "holder": HolderSection(
+                plate_centre_xy_um=(0.0, 0.0), measured="by construction, a test"
+            ),
+        }
+    )
+
+
+def _closed_page(tmp_path: Path, profile: Profile) -> Iterator[PlatePage]:
+    """A closed page over a fake stand of ``profile``, with the two test plugins; the fixtures' body."""
     opened: list[Microscope] = []
 
     def opener() -> Microscope:
         microscope = Microscope.from_core(
-            cast("Any", FakeCore.demo_like()), Profile.demo(), dry_run=False
+            cast("Any", FakeCore.demo_like()), profile, dry_run=False
         )
         opened.append(microscope)
         return microscope
 
     controller = PlatePage.closed(
-        Profile.demo(),
+        profile,
         tmp_path / "run.json",
         opener=opener,
         entry_points=[
@@ -287,6 +306,18 @@ def page(tmp_path: Path) -> Iterator[PlatePage]:
         controller.release()
         for microscope in opened:
             microscope.close()
+
+
+@pytest.fixture
+def page(tmp_path: Path) -> Iterator[PlatePage]:
+    """A closed page over a fake stand whose profile names what both recipes need of it: the tool has its button (m5 §35)."""
+    yield from _closed_page(tmp_path, _recipe_profile())
+
+
+@pytest.fixture
+def bare_page(tmp_path: Path) -> Iterator[PlatePage]:
+    """A closed page over a fake stand whose profile (the demo's) names no ``[recipe]`` objectives and no holder: the stand lacks what both recipes need."""
+    yield from _closed_page(tmp_path, Profile.demo())
 
 
 def connect(page: PlatePage) -> None:
@@ -460,39 +491,164 @@ def test_a_closed_stand_is_the_plate_screen_with_one_button_to_connect(
     assert BENCH_LINK in view.bench_link.object
 
 
-def test_the_first_press_on_a_profile_with_no_recipe_ends_with_the_profiles_words_and_no_button(
-    page: PlatePage,
+def _bare_lacks() -> tuple[str, ...]:
+    """What the demo's profile lacks of ``PLATE_TO_NIS`` before the stand is opened: the profile's three needs, in the recipe's order."""
+    return (LACK_MAP_OBJECTIVE, LACK_SCAN_OBJECTIVE, LACK_HOLDER_CENTRE)
+
+
+def _capitalised(lack: str) -> str:
+    return lack[:1].upper() + lack[1:]
+
+
+def test_the_card_names_each_lack_and_offers_choosing_another_recipe_before_any_stamp(
+    bare_page: PlatePage,
 ) -> None:
+    page = bare_page
     view = shown(page)
 
+    # A stand that lacks something the recipe needs, before any press: the card names each
+    # lack (the profile's three, the stand's autofocus not judged while it is closed) and
+    # where it is set, there is no button, and the recipe is still the operator's to choose
+    # (m5 §35 D6).
+    assert view.state is not None
+    assert (view.state.screen, view.state.step, view.state.label) == (
+        "plate",
+        "stand",
+        None,
+    )
+    assert not view.button.visible
+    assert seen_buttons(view, LABEL_CONNECT) == 0
+    assert card_lines(view) == [
+        LACKS_HEADLINE.format(title=PLATE_TO_NIS.title),
+        *(f"{n}. {_capitalised(lack)}" for n, lack in enumerate(_bare_lacks(), 1)),
+        f"Why: {LACKS_WHY_CHOOSE}",
+    ]
+    assert view.recipe_select.visible
+    assert view.mode_chip.object == MODE_WORDS["waiting"]
+    # A press that a stale tab still sends does nothing: no stamp, no connect.
     view.on_button()
-    assert page.join(WAIT_S), "the recipe did not end"
-    view.tick()
+    assert events(page) == []
+    assert not page.connected
+    assert page.status().running is None
 
-    # The recipe's own first step connected the stand and, the demo's profile naming no
-    # objectives, stopped there: the tool says which step and the words it ended with, and
-    # offers no *Try again*, which would fail the same way (m5 §30.10 D32).
-    assert page.connected
+
+def test_the_card_after_a_stamp_says_the_run_follows_this_recipe(
+    bare_page: PlatePage,
+) -> None:
+    page = bare_page
+    stamp(page, "started", "stand")
+    stamp(page, "ended", "stand", how="done")
+    view = shown(page)
+
+    # The first stamp fixed the recipe: choosing another is no longer offered, and the why
+    # says what is left to do, which is the expert's.
+    assert view.state is not None
+    assert (view.state.screen, view.state.label) == ("plate", None)
+    assert card_lines(view) == [
+        LACKS_HEADLINE.format(title=PLATE_TO_NIS.title),
+        *(f"{n}. {_capitalised(lack)}" for n, lack in enumerate(_bare_lacks(), 1)),
+        f"Why: {LACKS_WHY_STARTED}",
+    ]
+    assert not view.recipe_select.visible
+    # The same card on the focus screen, where a question waits: no button there either.
+    other = view.page
+    ask(other, "focus-map", "focus-map")
+    update(view)
+    assert view.state.screen == "focus"
+    assert view.state.ask == "focus-map"
+    assert not view.button.visible
+    assert card_lines(view)[0] == LACKS_HEADLINE.format(title=PLATE_TO_NIS.title)
+    assert card_lines(view)[-1] == f"Why: {LACKS_WHY_STARTED}"
+
+
+def test_the_ended_lead_is_the_lacks_line(bare_page: PlatePage) -> None:
+    page = bare_page
+    stamp(page, "started", "stand")
+    stamp(
+        page,
+        "ended",
+        "stand",
+        how="failed",
+        text=f"connect: {NO_RECIPE_OBJECTIVES}",
+    )
+    view = shown(page)
+
+    # The recipe's own words say which step ended and how; the lead says the stand lacks
+    # what the recipe needs, in the words of the card and of ``smc recipes check``; and no
+    # press could change it, so there is no *Try again* and no *Connect the stand* (D6).
     assert view.state is not None
     assert (view.state.screen, view.state.step) == ("ended", "stand")
     assert view.state.label is None
     assert visible_screens(view) == ["ended"]
     assert not view.button.visible
     assert seen_buttons(view, LABEL_TRY_AGAIN) == 0
-    assert view.ended_title.object == "The stand"
+    assert seen_buttons(view, LABEL_CONNECT) == 0
     assert NO_RECIPE_OBJECTIVES in view.ended_outcome.object
     assert BENCH_URL in view.ended_link.object
-    assert view.lead.object == PROFILE_INCOMPLETE
-    # A press that a stale tab still sends does nothing.
-    before = events(page)
+    assert view.lead.object == lacks_line(PLATE_TO_NIS.title, _bare_lacks())
+
+
+def test_choosing_a_recipe_the_stand_has_what_it_needs_for_brings_the_button_back(
+    bare_page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = bare_page
+    easy = dataclasses.replace(PLATE_TO_TIMELAPSE, name="toy-needs-nothing", needs=())
+    monkeypatch.setattr("smc.recipes.RECIPES", (*RECIPES, easy))
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.label is None
+
+    assert page.choose_recipe(easy.name) == ""
+    update(view)
+
+    # The lacks are read again at each tick for the recipe chosen: nothing is kept (D6).
+    assert view.state.label == LABEL_CONNECT
+    assert view.button.visible
+    assert card_lines(view) == [CONNECT_FIRST, f'1. Press "{LABEL_CONNECT}"']
+    # Choosing the first again brings the card back, whose select was never hidden.
+    assert page.choose_recipe(PLATE_TO_NIS.name) == ""
+    update(view)
+    assert view.state.label is None
+    assert not view.button.visible
+    assert view.recipe_select.visible
+
+
+def test_a_stand_that_is_held_and_whose_autofocus_cannot_engage_has_the_card_after_the_press(
+    page: PlatePage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A closed stand lacks nothing the profile can say, so the tool offers *Connect the
+    # stand*; its press opens the stand without a stamp, judges the autofocus on the stand as
+    # it is, and the card follows: the same words as ``smc recipes check`` (m5 §35 D5, D6).
+    monkeypatch.setattr(mm.MMAutofocus, "can_engage", lambda self: False)
+    view = shown(page)
+    assert view.state is not None
+    assert view.state.label == LABEL_CONNECT
+
     view.on_button()
-    assert events(page) == before
+    assert page.join(WAIT_S), "the recipe did not end"
+    view.tick()
+
+    assert page.connected
+    assert events(page) == []
+    assert view.state.label is None
+    assert not view.button.visible
+    assert card_lines(view) == [
+        LACKS_HEADLINE.format(title=PLATE_TO_NIS.title),
+        f"1. {_capitalised(LACK_AUTOFOCUS_HOLDS)}",
+        f"Why: {LACKS_WHY_CHOOSE}",
+    ]
+    # The refusal of a press that wrote no stamp is said once on the warning line (FM-326).
+    assert view.message.object == lacks_line(
+        PLATE_TO_NIS.title, (LACK_AUTOFOCUS_HOLDS,)
+    )
+    # The recipe is still the operator's to choose: nothing of it was stamped.
+    assert view.recipe_select.visible
 
 
-def test_a_step_after_the_stand_that_stopped_keeps_try_again_even_on_a_profile_with_no_recipe(
+def test_a_failed_step_keeps_try_again_on_a_stand_that_lacks_nothing(
     page: PlatePage,
 ) -> None:
-    # D32 is the stand step's alone: another step's failure may pass at the next press.
+    # Another step's failure may pass at the next press: *Try again* stays.
     connect(page)
     reach(page, "register")
     stamp(page, "started", "register")
@@ -1078,8 +1234,8 @@ def test_the_done_screen_draws_the_notes_under_the_done_line(page: PlatePage) ->
 
     assert view.state is not None
     assert view.state.screen == "done"
-    # The demo's profile names no [recipe] objectives: the notes say them in words.
-    names = {"map": "the map objective", "scan": "the scan objective"}
+    # The notes name the profile's [recipe] objectives.
+    names = {"map": TEN, "scan": FORTY}
     assert view.done_notes.object.split("\n") == [
         OFFSET_NOT_MEASURED.format(**names),
         NO_Z.format(**names),
@@ -2450,7 +2606,7 @@ def test_go_on_at_the_focus_question_without_a_lock_says_why_on_the_focus_screen
     said = FOCUS_NOT_LOCKED.format(
         why="the autofocus does not read locked",
         well="the first well clicked",
-        map="the map objective",
+        map=TEN,
     )
     assert view.message.object == said
     assert events(page) == before
@@ -3562,12 +3718,12 @@ def test_a_begin_press_on_a_run_document_that_cannot_be_read_says_why_and_writes
     assert view.message.object.startswith("run document: ")
 
 
-def test_a_stand_that_failed_to_connect_on_a_profile_with_no_recipe_still_offers_connect_and_says_the_step_failed(
+def test_a_stand_that_failed_to_connect_still_offers_connect_and_says_the_step_failed(
     page: PlatePage,
 ) -> None:
-    # D32 takes the button away for a stand that is held and whose profile names no objectives.
-    # A stand that did not connect is not held: its retry is a connect that may work, and the
-    # lead must not tell the operator that the tool cannot run here (adversarial review of #892).
+    # A stand that lacks nothing and did not connect is not held: its retry is a connect that
+    # may work, and the lead must not tell the operator that the tool cannot run here (the
+    # adversarial review of #892; the card and the lead of a stand that lacks are m5 §35 D6's).
     stamp(page, "started", "stand")
     stamp(
         page,

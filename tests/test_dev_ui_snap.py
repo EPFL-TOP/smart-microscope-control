@@ -521,7 +521,7 @@ def test_the_tools_server_is_served_without_dry_run_on_the_guarded_profile(
     assert "--dry-run" in snap.server_command("py", profile, Path("/r.json"), 1)
 
 
-def test_the_tool_states_are_the_eighteen_in_the_order_of_their_servers(snap) -> None:
+def test_the_tool_states_are_the_nineteen_in_the_order_of_their_servers(snap) -> None:
     # m5 §30.8 D22 (#888): the scan states, on a server that is not in dry run, and §30.11 D49
     # (#927): the well's mosaic after the going screen, which the STOP of the going screen
     # interrupted; §30.2 D11 (#859): the five of the dry-run server, `tool-closed-short` second
@@ -536,7 +536,8 @@ def test_the_tool_states_are_the_eighteen_in_the_order_of_their_servers(snap) ->
     # server of its own, last; §30.15 D108 (#1042): `tool-ask-plane` between
     # `tool-focus-enlarged` and `tool-going-scan` (B3's plane question, photographed before it
     # is confirmed) and `tool-going-offline` between `tool-well-mosaic` and `tool-choice` (the
-    # fields' going screen, which says the stand does not move).
+    # fields' going screen, which says the stand does not move); §35 D9 (#868): `tool-lacks`
+    # after `tool-recipe`, before the states that need a press a stand that lacks no longer offers.
     assert snap.TOOL_SCAN_STATES == (
         "tool-focus-enlarged",
         "tool-ask-plane",
@@ -551,6 +552,7 @@ def test_the_tool_states_are_the_eighteen_in_the_order_of_their_servers(snap) ->
         "tool-closed",
         "tool-closed-short",
         "tool-recipe",
+        "tool-lacks",
         "tool-wells",
         "tool-folder-refused",
         "tool-folder-used",
@@ -565,9 +567,9 @@ def test_the_tool_states_are_the_eighteen_in_the_order_of_their_servers(snap) ->
         *snap.TOOL_DRY_STATES,
         *snap.TOOL_LAPSE_STATES,
     ) == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-18:] == snap.TOOL_STATES
-    assert snap.STATE_NAMES[-19] == "stand-failed-620"
-    assert len(snap.STATE_NAMES) == 35
+    assert snap.STATE_NAMES[-19:] == snap.TOOL_STATES
+    assert snap.STATE_NAMES[-20] == "stand-failed-620"
+    assert len(snap.STATE_NAMES) == 36
     # The short ones put the viewport back: the condenser's state photographs the focus screen
     # at the stand's height, where the row, the line and the maps must all lie (§31 D6, D12),
     # and the plane question's the card above them (§30.15 D107, D108).
@@ -603,40 +605,22 @@ def test_the_tool_states_are_the_eighteen_in_the_order_of_their_servers(snap) ->
     }
 
 
-def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_the_plain_demo(
+def test_the_tool_states_are_reached_on_demo_sample_but_tool_lacks_which_nothing_there_draws(
     snap,
 ) -> None:
+    # m5 §35 D9 (#868): `demo-sample` gives the recipe everything it needs, so the card that
+    # says what a stand lacks is never drawn there: `tool-lacks` is named with that reason, and
+    # every other tool state is reached.
     sample = snap.plan_states("demo-sample", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in sample[-18:]] == [
-        (name, True, None) for name in snap.TOOL_STATES
+    assert [(p.name, p.reachable, p.reason) for p in sample[-19:]] == [
+        (
+            name,
+            name != "tool-lacks",
+            None if name != "tool-lacks" else snap.NOTHING_LACKS,
+        )
+        for name in snap.TOOL_STATES
     ]
-    # The plain demo has no sample to register the plate from, and its profile names no
-    # `[recipe]` objectives (measured in a dry run: the recipe's first step fails): the two
-    # closed screens need neither, the six that go on from Connect are named, never skipped,
-    # the condenser's and the two folder states (§33 D13) among them (§31 D12: "not reached"
-    # with the reason, by itself).
-    demo = snap.plan_states("demo", results=True)
-    assert [(p.name, p.reachable, p.reason) for p in demo[-18:]] == [
-        ("tool-focus-enlarged", False, snap.NO_SAMPLE_TO_REGISTER),
-        ("tool-ask-plane", False, snap.NO_SAMPLE_TO_REGISTER),
-        ("tool-going-scan", False, snap.NO_SAMPLE_TO_REGISTER),
-        ("tool-well-mosaic", False, snap.NO_SAMPLE_TO_REGISTER),
-        ("tool-going-offline", False, snap.NO_SAMPLE_TO_REGISTER),
-        ("tool-choice", False, snap.NO_SAMPLE_TO_REGISTER),
-        ("tool-choice-band", False, snap.NO_SAMPLE_TO_REGISTER),
-        ("tool-closed", True, None),
-        ("tool-closed-short", True, None),
-        ("tool-recipe", True, None),
-        ("tool-wells", False, snap.NO_RECIPE_OBJECTIVES),
-        ("tool-folder-refused", False, snap.NO_RECIPE_OBJECTIVES),
-        ("tool-folder-used", False, snap.NO_RECIPE_OBJECTIVES),
-        ("tool-focus", False, snap.NO_RECIPE_OBJECTIVES),
-        ("tool-focus-short", False, snap.NO_RECIPE_OBJECTIVES),
-        ("tool-focus-condenser", False, snap.NO_RECIPE_OBJECTIVES),
-        ("tool-dry-end", False, snap.NO_RECIPE_OBJECTIVES),
-        ("tool-marks", False, snap.NO_SAMPLE_TO_REGISTER),
-    ]
-    assert "[recipe] objectives" in snap.NO_RECIPE_OBJECTIVES
+    assert snap.NOTHING_LACKS == "demo-sample lacks nothing the recipe needs"
     # A chain that failed, and `--no-results`, leave the tool's states as they were: they read
     # none of it.
     failed = snap.plan_states(
@@ -644,42 +628,119 @@ def test_the_tool_states_are_reached_on_demo_sample_and_only_the_closed_ones_on_
     )
     skipped = snap.plan_states("demo-sample", results=False)
     for plans in (failed, skipped):
-        assert [p.reachable for p in plans[-16:]] == [True] * 16
-    skipped_demo = snap.plan_states("demo", results=False)
-    assert [p.reachable for p in skipped_demo[-16:]] == [
-        False,
-        False,
-        False,
-        False,
-        False,
-        True,
-        True,
-        True,
-        False,
-        False,
-        False,
-        False,
-        False,
-        False,
-        False,
-        False,
-    ]
+        assert [(p.name, p.reachable, p.reason) for p in plans[-19:]] == [
+            (p.name, p.reachable, p.reason) for p in sample[-19:]
+        ]
 
 
-def test_the_plain_demo_names_no_recipe_objectives_and_the_sample_stand_names_both(
+def test_the_plain_demo_reaches_tool_lacks_and_names_every_other_tool_state_with_its_reason(
     snap,
 ) -> None:
-    # `NO_RECIPE_OBJECTIVES` is a fact about `profiles/demo.toml` (measured in a dry run on
-    # 2026-12-09: the recipe stops at its first step): a profile that gains the objectives must
-    # turn this red, or `--stand demo` would skip three states with a false reason.
-    from smc.hardware.profile import Profile
+    # The plain demo has no sample to register the plate from, and its profile lacks what the
+    # recipe reads, so the page opens on the card that says so, with no Connect button: its
+    # three closed screens have none to show, `tool-lacks` photographs the page, and every
+    # state that goes on from a press is named `NEEDS_REFUSED` (the condenser's and the two
+    # folder states among them, never skipped). The scan and time-lapse servers register the
+    # plate from a sample the demo has not: their reason is the older one.
+    demo = snap.plan_states("demo", results=True)
+    assert [(p.name, p.reachable, p.reason) for p in demo[-19:]] == [
+        ("tool-focus-enlarged", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-ask-plane", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-going-scan", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-well-mosaic", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-going-offline", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-choice", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-choice-band", False, snap.NO_SAMPLE_TO_REGISTER),
+        ("tool-closed", False, snap.LACKS_AT_THE_START),
+        ("tool-closed-short", False, snap.LACKS_AT_THE_START),
+        ("tool-recipe", False, snap.LACKS_AT_THE_START),
+        ("tool-lacks", True, None),
+        ("tool-wells", False, snap.NEEDS_REFUSED),
+        ("tool-folder-refused", False, snap.NEEDS_REFUSED),
+        ("tool-folder-used", False, snap.NEEDS_REFUSED),
+        ("tool-focus", False, snap.NEEDS_REFUSED),
+        ("tool-focus-short", False, snap.NEEDS_REFUSED),
+        ("tool-focus-condenser", False, snap.NEEDS_REFUSED),
+        ("tool-dry-end", False, snap.NEEDS_REFUSED),
+        ("tool-marks", False, snap.NO_SAMPLE_TO_REGISTER),
+    ]
+    skipped = snap.plan_states("demo", results=False)
+    assert [(p.name, p.reachable, p.reason) for p in skipped[-19:]] == [
+        (p.name, p.reachable, p.reason) for p in demo[-19:]
+    ]
+    assert snap.NEEDS_REFUSED == (
+        "the recipe is refused before its first step on this stand (#868)"
+    )
 
-    demo = Profile.load(snap.PROFILES_DIR / "demo.toml")
-    sample = Profile.load(snap.PROFILES_DIR / "demo-sample.toml")
-    assert demo.recipe.map_objective is None
-    assert demo.recipe.scan_objective is None
-    assert sample.recipe.map_objective
-    assert sample.recipe.scan_objective
+
+def test_demo_zeiss_reaches_tool_lacks_after_its_closed_screens_and_nothing_that_needs_a_press(
+    snap,
+) -> None:
+    # m5 §35 D9 (#868): the Zeiss-like stand's autofocus focuses one shot at a time, so the
+    # recipe is refused on it once the stand is open: its closed screens are as on `demo-sample`
+    # (nothing is judged on a closed stand's autofocus), `tool-lacks` presses Connect and
+    # photographs the refusal, and every state that goes on from a press, on the three servers,
+    # is named `NEEDS_REFUSED`.
+    zeiss = snap.plan_states("demo-zeiss", results=True)
+    assert [(p.name, p.reachable, p.reason) for p in zeiss[-19:]] == [
+        ("tool-focus-enlarged", False, snap.NEEDS_REFUSED),
+        ("tool-ask-plane", False, snap.NEEDS_REFUSED),
+        ("tool-going-scan", False, snap.NEEDS_REFUSED),
+        ("tool-well-mosaic", False, snap.NEEDS_REFUSED),
+        ("tool-going-offline", False, snap.NEEDS_REFUSED),
+        ("tool-choice", False, snap.NEEDS_REFUSED),
+        ("tool-choice-band", False, snap.NEEDS_REFUSED),
+        ("tool-closed", True, None),
+        ("tool-closed-short", True, None),
+        ("tool-recipe", True, None),
+        ("tool-lacks", True, None),
+        ("tool-wells", False, snap.NEEDS_REFUSED),
+        ("tool-folder-refused", False, snap.NEEDS_REFUSED),
+        ("tool-folder-used", False, snap.NEEDS_REFUSED),
+        ("tool-focus", False, snap.NEEDS_REFUSED),
+        ("tool-focus-short", False, snap.NEEDS_REFUSED),
+        ("tool-focus-condenser", False, snap.NEEDS_REFUSED),
+        ("tool-dry-end", False, snap.NEEDS_REFUSED),
+        ("tool-marks", False, snap.NEEDS_REFUSED),
+    ]
+    assert {"demo", "demo-zeiss"} == snap.REFUSED_STANDS
+
+
+def test_the_stands_the_recipe_is_refused_on_are_the_ones_that_lack_something_and_the_sample_stand_lacks_nothing(
+    snap, demo_zeiss_microscope
+) -> None:
+    # `REFUSED_STANDS` and the reasons of `tool-lacks` are facts about the profiles and about
+    # the autofocus of the stand (measured with `smc recipes check`, #868): a profile that gains
+    # what it lacked, or an autofocus that gains a lock, must turn this red, or `--stand demo`
+    # and `--stand demo-zeiss` would skip states with a false reason, and `demo-sample`, which
+    # lacks nothing, would no longer be the one that reaches them.
+    from smc.drive import recipe_stand_side
+    from smc.hardware.profile import Profile
+    from smc.recipes import (
+        LACK_HOLDER_CENTRE,
+        LACK_MAP_OBJECTIVE,
+        LACK_SCAN_OBJECTIVE,
+        PLATE_TO_NIS,
+        lacks,
+    )
+
+    def on_a_closed_stand(name: str) -> tuple[str, ...]:
+        profile = Profile.load(snap.PROFILES_DIR / f"{name}.toml")
+        return lacks(PLATE_TO_NIS.needs, recipe_stand_side(profile, None))
+
+    assert on_a_closed_stand("demo") == (
+        LACK_MAP_OBJECTIVE,
+        LACK_SCAN_OBJECTIVE,
+        LACK_HOLDER_CENTRE,
+    )
+    assert on_a_closed_stand("demo-sample") == ()
+    assert on_a_closed_stand("demo-zeiss") == ()
+    from smc.hardware.capabilities import Autofocus
+
+    # The Zeiss-like stand's lack is the one only an opened stand says.
+    assert demo_zeiss_microscope.require(Autofocus).can_engage() is False
+    assert {"demo", "demo-zeiss"} == snap.REFUSED_STANDS
+    assert "demo-sample" not in snap.REFUSED_STANDS
 
 
 def test_the_tools_names_are_the_pages_own(snap) -> None:
@@ -745,6 +806,16 @@ def test_the_tools_names_are_the_pages_own(snap) -> None:
     assert PLATE_TO_TIMELAPSE.title == snap.TOOL_RECIPE_LAPSE
     assert snap.TOOL_MARKED == tool.LABEL_MARKED
     assert ASK_MARKS.headline.startswith(snap.TOOL_MARKS_ASKED)
+    # The card of a stand that lacks something the recipe needs (m5 §35 D4, D6, #868): found by
+    # the words its headline ends with, after the recipe's title.
+    from smc.recipes import LACKS_HEADLINE
+
+    assert LACKS_HEADLINE.format(title=PLATE_TO_NIS.title).endswith(
+        snap.TOOL_LACKS_PART
+    )
+    assert tool.lacks_card(PLATE_TO_NIS.title, ("a lack",), stamped=False).headline == (
+        LACKS_HEADLINE.format(title=PLATE_TO_NIS.title)
+    )
     # The plate screen's folder row (m5 §33 D13, #950): the input and the line by their class
     # names, the button by its label, and the words the states wait for by the sentences the
     # page says (the refusal's phrase is in the one the check gives, the success begins with
@@ -1016,41 +1087,65 @@ def test_the_chain_registers_and_scans_the_plate_of_the_stand_it_runs_on(snap) -
 # --- the states ------------------------------------------------------------
 
 
-def test_demo_zeiss_reaches_the_states_demo_sample_reaches_and_names_wells_timed(
+def test_demo_zeiss_reaches_the_bench_states_demo_sample_reaches_and_names_wells_timed(
     snap,
 ) -> None:
-    # #893: the Zeiss-like stand's camera images a sample, so the chain, the guided screens and
-    # the tool's states are taken as on `demo-sample`; the one state it cannot give is named with
-    # its measured reason, never dropped. The tool's states past the focus question are tried:
-    # the page says why on its ended screen.
+    # #893: the Zeiss-like stand's camera images a sample, so the chain and the guided screens
+    # are taken as on `demo-sample`; the one state of the bench it cannot give is named with its
+    # measured reason, never dropped. The tool's states are not: the recipe is refused there
+    # before its first step (#868), which the test of `tool-lacks` on `demo-zeiss` above pins
+    # state by state.
     zeiss = snap.plan_states("demo-zeiss", results=True)
     sample = snap.plan_states("demo-sample", results=True)
     assert [p.name for p in zeiss] == list(snap.STATE_NAMES)
     assert [p.name for p in zeiss] == [p.name for p in sample]
-    assert [(p.name, p.reason) for p in zeiss if not p.reachable] == [
+    bench = [p for p in zeiss if p.name not in snap.TOOL_STATES]
+    assert [(p.name, p.reason) for p in bench if not p.reachable] == [
         ("wells-timed", snap.ONE_SHOT_NO_TIME_LINE)
     ]
-    assert sum(p.reachable for p in zeiss) == len(snap.STATE_NAMES) - 1
+    assert sum(p.reachable for p in bench) == len(bench) - 1
+    assert [p.name for p in zeiss if p.name in snap.TOOL_STATES and p.reachable] == [
+        "tool-closed",
+        "tool-closed-short",
+        "tool-recipe",
+        "tool-lacks",
+    ]
     assert snap.STAND_CANNOT == {
         "demo-zeiss": {"wells-timed": snap.ONE_SHOT_NO_TIME_LINE}
     }
     # Without the chain, and after a chain that failed, the rest is as on `demo-sample`.
     for results, failure in ((False, None), (True, "cells exited 1: no detector")):
-        zeiss = snap.plan_states("demo-zeiss", results=results, chain_failure=failure)
+        again = snap.plan_states("demo-zeiss", results=results, chain_failure=failure)
         sample = snap.plan_states("demo-sample", results=results, chain_failure=failure)
-        assert [(p.name, p.reachable) for p in zeiss if p.name != "wells-timed"] == [
-            (p.name, p.reachable) for p in sample if p.name != "wells-timed"
+        outside = [p for p in again if p.name not in snap.TOOL_STATES]
+        assert [(p.name, p.reachable) for p in outside if p.name != "wells-timed"] == [
+            (p.name, p.reachable)
+            for p in sample
+            if p.name not in snap.TOOL_STATES and p.name != "wells-timed"
         ]
-        assert [p.reason for p in zeiss if p.name != "wells-timed"] == [
-            p.reason for p in sample if p.name != "wells-timed"
+        assert [p.reason for p in outside if p.name != "wells-timed"] == [
+            p.reason
+            for p in sample
+            if p.name not in snap.TOOL_STATES and p.name != "wells-timed"
         ]
-        wells_timed = next(p for p in zeiss if p.name == "wells-timed")
+        wells_timed = next(p for p in again if p.name == "wells-timed")
         assert (wells_timed.reachable, wells_timed.reason) == (
             False,
             snap.ONE_SHOT_NO_TIME_LINE,
         )
-    # No other stand is affected.
-    assert all(p.reachable for p in snap.plan_states("demo-sample", results=True))
+        # The tool's states do not read the chain: as with its results.
+        assert [
+            (p.name, p.reachable, p.reason) for p in again if p.name in snap.TOOL_STATES
+        ] == [
+            (p.name, p.reachable, p.reason) for p in zeiss if p.name in snap.TOOL_STATES
+        ]
+    # No other stand is affected: `demo-sample` reaches everything but `tool-lacks`, which
+    # nothing there draws.
+    assert [
+        (p.name, p.reason)
+        for p in snap.plan_states("demo-sample", results=True)
+        if not p.reachable
+    ] == [("tool-lacks", snap.NOTHING_LACKS)]
     plain = snap.plan_states("demo", results=True)
     assert next(p for p in plain if p.name == "wells-timed").reason == (
         snap.NO_SAMPLE_TO_REGISTER
@@ -1119,6 +1214,8 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         "tool-closed-short",
         # The closed plate screen with the second recipe chosen in its select (timelapse D36).
         "tool-recipe",
+        # The card that says what a stand lacks, with no button (m5 §35 D6, D9, #868).
+        "tool-lacks",
         "tool-wells",
         # A folder typed in the plate screen's row and used: refused for holding files, then a
         # new one (m5 §33 D13, #950); before `tool-focus`, which answers the plate's question.
@@ -1168,22 +1265,28 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
     # The tool's seven scan states register the plate through the recipe: `demo-sample` only (the
     # two of the choice, m5 §34 D13, among them, and the plane question and the fields' going
     # screen of m5 §30.15 D108). Its dry-run states (#859): the two closed screens
-    # and the one with the second recipe chosen (timelapse D36) need no recipe's objectives, so
-    # both stands reach them; the seven that go on from Connect (the condenser's among them,
-    # #745, and the two folder states, #950) need a recipe's objectives, `demo-sample` only; the
-    # time-lapse's marks screen, on its own server, needs the sample to register too.
-    failed_seed = [True] * 19
+    # and the one with the second recipe chosen (timelapse D36) need no sample and no objectives,
+    # so a stand whose profile lacks nothing reaches them; `tool-lacks` (§35 D9, #868) is the
+    # card of a stand that lacks something, which `demo-sample` never draws, and the plain demo,
+    # whose profile lacks, reaches it instead of the closed ones; the seven that go on from
+    # Connect (the condenser's among them, #745, and the two folder states, #950) need a recipe
+    # that is not refused, `demo-sample` only; the time-lapse's marks screen, on its own
+    # server, needs the sample to register too.
+    failed_seed = [*[True] * 11, False, *[True] * 8]
     failed_seed_demo = [
         *[True],
         *[False] * 7,
-        *[True, True, True],
+        *[False] * 3,
+        *[True],
         *[False] * 7,
         *[False],
     ]
+    assert len(failed_seed) == len(failed_seed_demo) == 20
 
     full = snap.plan_states("demo-sample", results=True)
     assert [p.name for p in full] == names
-    assert all(p.reachable and p.reason is None for p in full)
+    assert [p.name for p in full if not p.reachable] == ["tool-lacks"]
+    assert all(p.reason is None for p in full if p.reachable)
 
     demo = snap.plan_states("demo", results=True)
     assert [p.name for p in demo] == names
@@ -1218,7 +1321,11 @@ def test_a_state_that_cannot_be_reached_is_named_with_its_reason(snap) -> None:
         *failed_seed,
     ]
     assert {p.reason for p in skipped[5:10]} == {"skipped by --no-results"}
-    assert [p.reason for p in skipped[12:]] == [None] * 23
+    assert [p.reason for p in skipped[12:]] == [
+        *[None] * 15,
+        snap.NOTHING_LACKS,
+        *[None] * 8,
+    ]
 
     failed = snap.plan_states(
         "demo-sample", results=True, chain_failure="cells exited 1: no detector"
@@ -3483,7 +3590,11 @@ def test_the_tools_states_and_its_servers_stop_are_in_the_summary_of_a_clean_run
 ) -> None:
     code, summary, _ = _serve_all(snap, monkeypatch, tmp_path)
     for name in snap.TOOL_STATES:
-        assert f"== {name} ==\nreached" in summary
+        if name == "tool-lacks":
+            # `demo-sample` lacks nothing: the card is never drawn there (m5 §35 D9, #868).
+            assert f"== {name} ==\nnot reached: {snap.NOTHING_LACKS}" in summary
+        else:
+            assert f"== {name} ==\nreached" in summary
     # In the order of the servers: the scan states' first, the dry-run states' after.
     where = [summary.index(f"== {name} ==") for name in snap.TOOL_STATES]
     assert where == sorted(where)
@@ -3495,7 +3606,10 @@ def test_the_tools_states_and_its_servers_stop_are_in_the_summary_of_a_clean_run
     # The bench's one warning, the scan server's two, the dry-run server's four and the
     # time-lapse server's one.
     assert "browser warnings: 8" in summary
-    assert code == 0
+    # A run that names a state not reached ends exit 3, whatever the reason (the skill says
+    # so): `tool-lacks` is the one `demo-sample` names, and nothing else there needs reading.
+    assert summary.count("\nnot reached: ") == 1
+    assert code == 3
 
 
 def test_a_traceback_a_browser_error_or_an_unclean_stop_of_either_tool_server_is_to_read(
@@ -3550,6 +3664,15 @@ def test_a_traceback_a_browser_error_or_an_unclean_stop_of_either_tool_server_is
         assert code == 3
 
 
+def _assert_reached_on_demo_sample(snap: Any, summary: str, names: Any) -> None:
+    """Every state of ``names`` is in the summary as reached, but ``tool-lacks``, which nothing on `demo-sample` draws and which says so (m5 §35 D9, #868)."""
+    for name in names:
+        if name == "tool-lacks":
+            assert f"== {name} ==\nnot reached: {snap.NOTHING_LACKS}" in summary
+        else:
+            assert f"== {name} ==\nreached" in summary
+
+
 def test_a_scan_seed_or_server_that_fails_names_the_scan_states_not_reached(
     snap, monkeypatch, tmp_path
 ) -> None:
@@ -3570,8 +3693,8 @@ def test_a_scan_seed_or_server_that_fails_names_the_scan_states_not_reached(
         assert (
             f"== {name} ==\nnot reached: the tool's calibration seed failed" in summary
         )
-    for name in (*snap.TOOL_DRY_STATES, *snap.TOOL_LAPSE_STATES):
-        assert f"== {name} ==\nreached" in summary
+    _assert_reached_on_demo_sample(snap, summary, snap.TOOL_DRY_STATES)
+    _assert_reached_on_demo_sample(snap, summary, snap.TOOL_LAPSE_STATES)
     assert code == 3
 
     serving = tmp_path / "serving"
@@ -3581,8 +3704,8 @@ def test_a_scan_seed_or_server_that_fails_names_the_scan_states_not_reached(
     )
     for name in snap.TOOL_SCAN_STATES:
         assert f"== {name} ==\nnot reached: the server exited 1\n" in summary
-    for name in (*snap.TOOL_DRY_STATES, *snap.TOOL_LAPSE_STATES):
-        assert f"== {name} ==\nreached" in summary
+    _assert_reached_on_demo_sample(snap, summary, snap.TOOL_DRY_STATES)
+    _assert_reached_on_demo_sample(snap, summary, snap.TOOL_LAPSE_STATES)
     assert code == 3
 
 
@@ -3602,12 +3725,17 @@ def test_a_dry_run_seed_or_server_that_fails_names_the_five_states_not_reached(
         ["run", "camera-calibration"],
         ["ui", "plate"],
     ]
+    # `tool-lacks` keeps the reason it is not planned with: nothing there lacks (§35 D9).
     for name in snap.TOOL_DRY_STATES:
-        assert (
-            f"== {name} ==\nnot reached: the tool's calibration seed failed" in summary
-        )
-    for name in (*snap.TOOL_SCAN_STATES, *snap.TOOL_LAPSE_STATES):
-        assert f"== {name} ==\nreached" in summary
+        if name == "tool-lacks":
+            assert f"== {name} ==\nnot reached: {snap.NOTHING_LACKS}" in summary
+        else:
+            assert (
+                f"== {name} ==\nnot reached: the tool's calibration seed failed"
+                in summary
+            )
+    _assert_reached_on_demo_sample(snap, summary, snap.TOOL_SCAN_STATES)
+    _assert_reached_on_demo_sample(snap, summary, snap.TOOL_LAPSE_STATES)
     assert code == 3
 
     serving = tmp_path / "serving"
@@ -3616,11 +3744,14 @@ def test_a_dry_run_seed_or_server_that_fails_names_the_five_states_not_reached(
         snap, monkeypatch, serving, dry_failure="the server exited 1\nTraceback"
     )
     for name in snap.TOOL_DRY_STATES:
-        assert f"== {name} ==\nnot reached: the server exited 1\n" in summary
+        if name == "tool-lacks":
+            assert f"== {name} ==\nnot reached: {snap.NOTHING_LACKS}" in summary
+        else:
+            assert f"== {name} ==\nnot reached: the server exited 1\n" in summary
     assert code == 3
 
 
-def test_the_plain_demo_serves_the_dry_run_server_for_its_closed_screens_with_no_seed(
+def test_the_plain_demo_serves_the_dry_run_server_for_its_lacks_card_with_no_seed(
     snap, monkeypatch, tmp_path
 ) -> None:
     code, summary, commands = _serve_all(snap, monkeypatch, tmp_path, stand="demo")
@@ -3633,21 +3764,28 @@ def test_the_plain_demo_serves_the_dry_run_server_for_its_closed_screens_with_no
     assert commands[1][commands[1].index("--run-doc") + 1] == str(
         tmp_path / "work" / "tool-dry" / "run.json"
     )
+    # The page opens on the card that says what its profile lacks (m5 §35 D9, #868): that is the
+    # state the server is for; the closed screens have no Connect button to show, and the states
+    # that go on from a press are named.
+    assert "== tool-lacks ==\nreached" in summary
     for name in snap.TOOL_CLOSED_STATES:
-        assert f"== {name} ==\nreached" in summary
+        assert f"== {name} ==\nnot reached: {snap.LACKS_AT_THE_START}" in summary
     for name in ("tool-wells", "tool-focus", "tool-dry-end"):
-        assert f"== {name} ==\nnot reached: {snap.NO_RECIPE_OBJECTIVES}" in summary
+        assert f"== {name} ==\nnot reached: {snap.NEEDS_REFUSED}" in summary
     for name in snap.TOOL_SCAN_STATES:
         assert f"== {name} ==\nnot reached: {snap.NO_SAMPLE_TO_REGISTER}" in summary
     assert code == 3
 
 
-def test_the_zeiss_like_demo_walks_every_server_with_its_own_plate_and_the_same_seven_commands(
+def test_the_zeiss_like_demo_serves_the_bench_and_the_dry_run_server_with_its_own_plate(
     snap, monkeypatch, tmp_path
 ) -> None:
-    # #893: the bench's server and each of the tool's three are served on `demo-zeiss` as on
-    # `demo-sample` (its camera images a sample: the seeds run), and each server's `Stand` carries
-    # the 24-well plate the states register and choose their wells on.
+    # #893, #868: the bench's server and the tool's dry-run one are served on `demo-zeiss` as on
+    # `demo-sample` (its camera images a sample: the seed runs), and each server's `Stand`
+    # carries the 24-well plate the states register and choose their wells on. The scan and
+    # time-lapse servers are not served: every state they take needs a press the page no longer
+    # offers, since the recipe is refused on this stand before its first step, and a server
+    # for states that are all named not reached would start for nothing.
     real = snap.Stand
     made: list[Any] = []
 
@@ -3663,24 +3801,18 @@ def test_the_zeiss_like_demo_walks_every_server_with_its_own_plate_and_the_same_
     assert [(c[3:5], "--dry-run" in c) for c in commands] == [
         (["ui", "plate"], True),
         (["run", "camera-calibration"], False),
-        (["ui", "plate"], False),
-        (["run", "camera-calibration"], False),
         (["ui", "plate"], True),
-        (["run", "camera-calibration"], False),
-        (["ui", "plate"], False),
     ]
-    assert len(made) == 4
-    assert [s.run_doc.parent.name for s in made] == [
-        "work",
-        "tool",
-        "tool-dry",
-        "tool-lapse",
-    ]
+    assert [s.run_doc.parent.name for s in made] == ["work", "tool-dry"]
     assert all(s.sample is snap.DEMO_ZEISS_SAMPLE for s in made)
     assert all(s.images_sample for s in made)
+    reached = ("tool-closed", "tool-closed-short", "tool-recipe", "tool-lacks")
     for name in snap.TOOL_STATES:
-        assert f"== {name} ==\nreached" in summary
-    assert code == 0
+        if name in reached:
+            assert f"== {name} ==\nreached" in summary
+        else:
+            assert f"== {name} ==\nnot reached: {snap.NEEDS_REFUSED}" in summary
+    assert code == 3
 
 
 def test_drive_and_drive_tool_read_each_state_for_the_plate_of_their_stand(
@@ -3788,6 +3920,7 @@ _DRY_STATES_SPELLED_OUT = (
     "tool-closed",
     "tool-closed-short",
     "tool-recipe",
+    "tool-lacks",
     "tool-wells",
     "tool-folder-refused",
     "tool-folder-used",
@@ -3801,7 +3934,7 @@ _DRY_STATES_SPELLED_OUT = (
 def _dry_records(
     changes: dict[str, tuple[bool, str | None]],
 ) -> list[tuple[str, bool, str | None]]:
-    """What the dry-run server's ten states give back when each is reached except those named in ``changes`` (``(reached, reason)``)."""
+    """What the dry-run server's eleven states give back when each is reached except those named in ``changes`` (``(reached, reason)``)."""
     return [
         (name, *changes.get(name, (True, None))) for name in _DRY_STATES_SPELLED_OUT
     ]
@@ -3814,6 +3947,13 @@ def _dry_records(
         (
             "tool-closed-short",
             _dry_records({"tool-closed-short": (False, "boom")}),
+        ),
+        # The card of a stand that lacks goes on from nothing, and nothing goes on from it: a
+        # stand that is refused reaches no state after it (they are named in the plan), and one
+        # that is not never plans it.
+        (
+            "tool-lacks",
+            _dry_records({"tool-lacks": (False, "boom")}),
         ),
         (
             "tool-wells",
@@ -4149,6 +4289,130 @@ def test_the_folder_states_read_the_row_and_the_button_after_their_photograph(
     page.disabled.add(snap.TOOL_USE_FOLDER)
     assert snap._tool_button_state(page, snap.TOOL_USE_FOLDER) == "disabled"
     assert snap._tool_button_state(page, snap.TOOL_NEW_PLATE) == "not on the page"
+
+
+LACKS_HEADLINE = "From the plate to the NIS list cannot run on this stand"
+LACKS_STEP = "1. No autofocus that holds focus: this recipe keeps the autofocus locked"
+LACKS_WHY = (
+    "Why: Choose another recipe in the list, or ask an expert to complete the stand"
+)
+
+
+def test_the_tool_lacks_state_presses_connect_when_the_page_offers_it_and_reads_the_card(
+    snap,
+) -> None:
+    # m5 §35 D6, D9 (#868), `demo-zeiss`: the page opens on *Connect the stand*; its press opens
+    # the stand and judges the recipe on it, and the card follows. The refused press leaves a
+    # line of its own that holds the same words with a colon after them: the state waits for the
+    # card's headline, which ends with them, and reads the card from there (headline, the lacks
+    # and the why), never the outcome line.
+    outcome = f"{LACKS_HEADLINE}: no autofocus that holds focus"
+    page = _ToolPage(
+        shown={snap.TOOL_CONNECT},
+        panes=[
+            ["strip"],
+            ["strip", outcome],
+            ["strip", outcome, LACKS_HEADLINE, LACKS_STEP, LACKS_WHY],
+        ],
+    )
+
+    readings = snap._act_tool_lacks(page, _fake_stand())
+
+    assert page.order == ["click:Connect the stand", "move:1270,790"]
+    assert readings == [
+        ("lacks card", f"{LACKS_HEADLINE} | {LACKS_STEP} | {LACKS_WHY}")
+    ]
+    # A wait for the card's own words, polled at the dry run's pace.
+    assert page.waits == [snap.TOOL_DRY_POLL_MS] * 2
+
+
+def test_the_tool_lacks_state_presses_nothing_on_a_page_that_opened_on_the_card(
+    snap,
+) -> None:
+    # The plain demo's profile lacks what the recipe reads, so there is no button to press.
+    page = _ToolPage(panes=[["strip", LACKS_HEADLINE, LACKS_STEP, LACKS_WHY]])
+
+    readings = snap._act_tool_lacks(page, _fake_stand())
+
+    assert page.order == ["move:1270,790"]
+    assert readings == [
+        ("lacks card", f"{LACKS_HEADLINE} | {LACKS_STEP} | {LACKS_WHY}")
+    ]
+
+
+def test_the_tool_lacks_state_joins_the_lines_of_a_card_that_lists_several_lacks(
+    snap,
+) -> None:
+    # The steps' pane holds one line for each lack: its lines are joined by ` / `.
+    steps = "1. No map objective: x\n2. No scan objective: y"
+    page = _ToolPage(panes=[["strip", LACKS_HEADLINE, steps, LACKS_WHY]])
+
+    [(label, text)] = snap._act_tool_lacks(page, _fake_stand())
+
+    assert label == "lacks card"
+    assert text == (
+        f"{LACKS_HEADLINE} | 1. No map objective: x / 2. No scan objective: y | {LACKS_WHY}"
+    )
+
+
+def test_the_tool_lacks_state_does_not_take_the_outcome_line_for_the_card(
+    snap, monkeypatch
+) -> None:
+    # The outcome line says the headline's words and a colon after them: a page that drew it and
+    # no card (a stand that lacked nothing the recipe checks, a card that did not come) is not
+    # the state, and the wait is bounded (FM-44).
+    clock = _Clock()
+    monkeypatch.setattr(snap, "time", clock.namespace())
+    page = _ToolPage(
+        shown={snap.TOOL_CONNECT},
+        panes=[["strip", f"{LACKS_HEADLINE}: no autofocus that holds focus"]],
+        clock=clock,
+    )
+
+    with pytest.raises(snap.ChainFailedError, match="did not appear within"):
+        snap._act_tool_lacks(page, _fake_stand())
+
+    assert sum(page.waits) / 1000.0 >= snap.TOOL_DRY_TIMEOUT_S
+
+
+def test_the_tool_lacks_state_says_the_ended_screen_instead_of_waiting_for_the_card(
+    snap,
+) -> None:
+    # A stand that did not open ends the page on its ended screen (*Try again*): said at once,
+    # with the panes the page draws, never a wait of the whole bound.
+    page = _ToolPage(
+        shown={snap.TOOL_CONNECT, snap.TOOL_TRY_AGAIN},
+        panes=[["strip", "connect: RuntimeError: the server does not answer"]],
+    )
+
+    with pytest.raises(snap.ChainFailedError, match="ended on its ended screen"):
+        snap._act_tool_lacks(page, _fake_stand())
+
+    assert page.waits == []
+
+
+def test_the_tool_lacks_state_reads_the_buttons_drawn_and_whether_the_recipe_select_is_still_there(
+    snap,
+) -> None:
+    # No button: nothing the operator could press changes what the stand lacks; the select
+    # still offers choosing, since nothing was stamped (m5 §35 D5, D6).
+    page = _ToolPage()
+    found = MagicMock()
+    found.count.return_value = 1
+    found.first.is_visible.return_value = True
+    page.locator = lambda selector: found  # type: ignore[method-assign]
+    readings = snap.TOOL_AFTER_ACTIONS["tool-lacks"](page, _fake_stand())
+    assert readings == [("button", "none"), ("recipe select", "shown")]
+    found.first.is_visible.return_value = False
+    assert snap._tool_widget_state(page, ".x") == "hidden"
+    found.count.return_value = 0
+    assert snap._tool_widget_state(page, ".x") == "not on the page"
+    # A page that draws *Connect the stand* here is a finding the summary says.
+    page.shown.add(snap.TOOL_CONNECT)
+    assert snap.TOOL_AFTER_ACTIONS["tool-lacks"](page, _fake_stand())[0] == (
+        "button",
+        "Connect the stand (enabled)",
+    )
 
 
 def test_the_tool_focus_enlarged_state_picks_the_plate_of_the_stand_it_serves(
@@ -4872,6 +5136,16 @@ def test_the_dry_run_states_name_the_parts_that_must_be_in_the_window_on_the_fig
         ],
         # The recipe's select over the closed screen's button and map (timelapse D35).
         "tool-recipe": ["STOP", "recipe select", "Connect the stand", "map"],
+        # The card of a stand that lacks something, which has no button (m5 §35 D6): its
+        # headline, the select that still offers choosing, and the plate's map.
+        "tool-lacks": [
+            "STOP",
+            "state chip",
+            "state panel",
+            "lacks headline",
+            "recipe select",
+            "map",
+        ],
         "tool-wells": [
             "STOP",
             "state chip",
@@ -4948,6 +5222,22 @@ def test_the_dry_run_states_name_the_parts_that_must_be_in_the_window_on_the_fig
         "pre",
         "filter",
         snap.TOOL_DRY_END,
+    )
+    # The card's headline is the pane that *ends* with the lacks' words: the outcome line of a
+    # refused press holds them too, with the first lack after, and is not the card (m5 §35 D6).
+    headline = by_name["tool-lacks"]["lacks headline"]
+    assert (headline.selector, headline.which) == ("pre", "filter")
+    assert headline.has_text.search(
+        "From the plate to the NIS list cannot run on this stand"
+    )
+    assert not headline.has_text.search(
+        "From the plate to the NIS list cannot run on this stand: no autofocus that holds focus"
+    )
+    assert snap._is_lacks_headline(
+        "From the plate to the NIS list cannot run on this stand"
+    )
+    assert not snap._is_lacks_headline(
+        "From the plate to the NIS list cannot run on this stand: no autofocus that holds focus"
     )
     # The condenser's select is found by the page's class, its button by the page's words (and
     # exactly, so that no other button is it), and its line by what every outcome begins with.
@@ -6386,6 +6676,9 @@ def test_every_dry_run_state_says_the_button_the_page_drew_as_a_fact_of_the_summ
             "tool-recipe",
             ["recipe options: a pane", "recipe shown: ?", button],
         ),
+        # The card's state says the buttons drawn and whether the recipe select is still there
+        # (the fake page's holds no element of that class: the reading says so).
+        ("tool-lacks", [button, "recipe select: not on the page"]),
         ("tool-wells", [button]),
         # The two folder states say the row's text and whether *Use this folder* can be pressed
         # (m5 §33 D13).

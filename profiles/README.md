@@ -183,7 +183,7 @@ reference = ""                 # "" = no offsets: the objective every offset is 
 | `focus_plane.glass_under_focus_of` / `focus_plane.measured` | Objective label (as the objective turret names it) -> the label of the objective under whose focus its glass plane lies: a lower Z, as the focus drive reads it. `scan` at a key's objective refuses a start Z above the Z `plate-walls` ran at under the value's, before anything moves; at or under it, it runs and says that the plane is not proven to be the glass's. No key and no value is blank, a key is not its own value, and a map needs a `measured` that is not blank. The labels are not checked against the stand: a label that names no objective is never matched, and `scan` says so. Empty (the default): no objective is checked, and `scan` says nothing about it. See [`[focus_plane]`](#focus_plane-which-focus-the-glass-plane-lies-under). |
 | `holder.plate_centre_xy_um` / `holder.measured` | The stage XY, in µm, of the centre of a plate's grid of wells when the plate sits in its holder: exactly two numbers, finite, not booleans, each within ±150 000 µm (a stage is not longer: a larger value is a unit mistake). It needs a `measured` that is not blank. Omitted: the stand does not say where its plate lies. An **estimate**, never a registration: see [`[holder]`](#holder-where-the-holder-puts-a-plate). |
 | `holder.back` / `holder.right` / `holder.directions_measured` | The stage directions (`"+X"`, `"-X"`, `"+Y"`, `"-Y"`) towards the back of the stand and towards the operator's right, seen from the front. Both or neither, on different axes, with a `directions_measured` that is not blank. Omitted: the plate page speaks in stage terms. See [`back`, `right`](#back-right-the-sides-of-the-stand). |
-| `recipe.measure_objective_shift` | `true` (the default): the recipe's step `shift` (*The shift between* the two objectives) runs `objective-shift` on the first two wells clicked, turning between the two objectives over the loaded plate (its first ask names those turns), and `nis-export` corrects the list by the plate's shift when the positions were found at the map objective. `false`: the step is `not needed`, the first ask does not name those turns, and the list says it is not corrected; the recipe **still turns to the scan objective, asks its focus and checks its kept calibration** there, which nothing then reads (m5 §30.14 D76: the skip of those steps is the Zeiss recipe's, #868). See [`objective-shift`](../docs/plugins/objective-shift.md). |
+| `recipe.measure_objective_shift` | `true` (the default): the recipe's step `shift` (*The shift between* the two objectives) runs `objective-shift` on the first two wells clicked, turning between the two objectives over the loaded plate (its first ask names those turns), and `nis-export` corrects the list by the plate's shift when the positions were found at the map objective. `false`: the step is `not needed`, the first ask does not name those turns, and the list says it is not corrected; the recipe **skips the three steps that only serve the shift** too: the turn to the scan objective, the question of its focus and the check of its kept calibration each end `not needed: the profile's [recipe] measure_objective_shift is false, so nothing is measured at <objective>` (m5 §35 D8, #868). See [`objective-shift`](../docs/plugins/objective-shift.md). |
 | `recipe.default` | The recipe the operator's tool offers first on a plate whose run document holds no step yet: its name, `"plate-to-nis"` or `"plate-to-timelapse"` (timelapse D34). Omitted: the first of the tool's list (`plate-to-nis`). A name that matches no recipe of this smc is said in the page's problems and the first one is offered; the operator can still choose the other in the *Recipe* select until the first press of the plate. A smc older than this key refuses the whole profile (its `[recipe]` models forbid a key they do not know, FM-107): remove the line before going back to one. |
 | `suggest.<plugin>` | What this stand suggests for that plugin's run, shown by the plate page's next step: see [`[suggest]`](#suggest-what-the-stand-suggests-for-a-run). Allowed on every stand. |
 
@@ -386,6 +386,30 @@ directions_measured = "2026-11-17, session 5 (#198, #540), at the stand: the joy
   stage's drawing turned by 180° and a plate with A1 at the back left is its first choice;
   `demo-sample` sets `+Y` and `+X`, by construction (its map's +Y is up and +X right, the
   stage's own drawing); `demo` and `nikon-tie` neither.
+
+## What a recipe needs of a profile
+
+A recipe declares what it needs of a stand (`Recipe.needs`, m5 §35), and the operator's tool and
+`smc recipes check <recipe> --profile <name>` say what a stand lacks **before the first step**.
+Three needs are read in this file, so they are known with the stand closed; the fourth is read on
+the stand once it is open.
+
+| Need | Where it is set | `plate-to-nis` | `plate-to-timelapse` |
+| --- | --- | --- | --- |
+| a map objective | `[recipe] map_objective` | yes | yes |
+| a scan objective | `[recipe] scan_objective` | yes | no (it scans nothing at the scan objective) |
+| the holder's centre | `[holder] plate_centre_xy_um` (with its `measured`) | yes | yes |
+| an autofocus that holds focus | the stand's autofocus (`Autofocus.can_engage()`): not a profile key | yes | yes (it shares the map's steps) |
+
+A profile that lacks one of the first three is refused before the stand is opened; a stand whose
+autofocus focuses one shot at a time (Definite Focus 2) is refused once it is open, and the
+stand is left open. Not declared: the turret's labels (said once the stand is connected), the
+kept camera calibrations (made on the bench while the service runs) and `[suggest.*]` (the
+plugins run at their defaults without them). Of the shipped profiles, as `smc recipes check
+plate-to-nis -p <name> --no-stand` reads them: `demo-sample`, `demo-zeiss` and `nikon-ti2` lack
+nothing in the file; `demo` and `nikon-tie` name none of the three keys; `zeiss-observer7` has no
+`[holder] plate_centre_xy_um` (its XY restarts at each power-on, #1038). Once the stand is open,
+`demo-zeiss` and the Zeiss lack the autofocus, until #1067 gives them a recipe of their own.
 
 ## Shipped profiles
 

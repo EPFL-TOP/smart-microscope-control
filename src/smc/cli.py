@@ -50,6 +50,7 @@ from smc.drive import (
     read_autofocus,
     read_autofocus_offset,
     read_in_range,
+    recipe_stand_side,
     set_autofocus_offset,
     set_condenser,
     set_objective,
@@ -124,6 +125,7 @@ from smc.plugins.presets import (
     registered_plate,
     save_preset,
 )
+from smc.recipes import LACKS_HEADLINE, RECIPES, lacks, recipe_named
 from smc.run import RunDocument, RunDocumentError, StageRecord, StageStatus
 
 app = typer.Typer(
@@ -2949,6 +2951,64 @@ def _parse_params_of(name: str, model: type[P], pairs: Sequence[str]) -> P:
         return parse_params(model, pairs)
     except ParamsError as exc:
         raise ParamsError(name, exc.problems) from None
+
+
+recipes_app = typer.Typer(
+    help="The operator's recipes: what each one needs of a stand.",
+    no_args_is_help=True,
+    rich_markup_mode="rich",
+)
+app.add_typer(recipes_app, name="recipes")
+
+
+@recipes_app.command("check")
+def recipes_check(
+    ctx: typer.Context,
+    name: Annotated[
+        str,
+        typer.Argument(
+            help="The recipe's name, as the operator's tool lists it: "
+            + ", ".join(recipe.name for recipe in RECIPES)
+            + "."
+        ),
+    ],
+    profile: ProfileOption = DEMO_NAME,
+    no_stand: Annotated[
+        bool,
+        typer.Option(
+            "--no-stand",
+            help="Judge the profile alone and do not open the stand: for an expert "
+            "who checks a profile at a desk, away from its stand.",
+        ),
+    ] = False,
+) -> None:
+    """Say what this stand lacks of what a recipe needs, in the words the operator's tool says.
+
+    The profile is judged first (the objectives and the plate holder's position the
+    recipe needs, which the profile names); then the stand is opened, as smc devices
+    opens it, and judged as it is (an autofocus that holds focus). Exits 2 when
+    something is lacking, 1 when the stand does not open, 0 when the stand has what the
+    recipe needs. Moves nothing.
+    """
+    found = recipe_named(name)
+    if found is None:
+        known = ", ".join(recipe.name for recipe in RECIPES)
+        _fail(f"no recipe is called {name!r}; the recipes are: {known}")
+        raise typer.Exit(code=_EXIT_REFUSED)
+    with _Reported(ctx):
+        loaded = Profile.load(profile)
+        lacking = lacks(found.needs, recipe_stand_side(loaded, None))
+        if not no_stand:
+            # The held judgment holds the profile's needs too, so it is the whole answer.
+            with Microscope.open(loaded) as microscope:
+                lacking = lacks(found.needs, recipe_stand_side(loaded, microscope))
+    if lacking:
+        _fail(LACKS_HEADLINE.format(title=found.title))
+        for lack in lacking:
+            _say(f"  {lack}")
+        raise typer.Exit(code=_EXIT_REFUSED)
+    unopened = "; the stand itself was not opened (--no-stand)" if no_stand else ""
+    _ok(f"{found.title}: this stand has what the recipe needs{unopened}")
 
 
 presets_app = typer.Typer(

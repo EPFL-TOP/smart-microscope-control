@@ -7,7 +7,7 @@ by stamp, as the worker would write them, so that each rule of ``next_position``
 
 from __future__ import annotations
 
-from dataclasses import fields
+from dataclasses import fields, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, get_args
 
@@ -27,6 +27,7 @@ from smc.recipes import (
     Recipe,
     RecipeFacts,
     Run,
+    StandSide,
     Step,
     StepTime,
     Turn,
@@ -40,7 +41,7 @@ from smc.recipes import (
     pending_ask,
     timeline_summary,
 )
-from smc.run import RecipeEvent, RecipeTimeline
+from smc.run import RecipeEvent, RecipeTimeline, RunDocument
 
 T0 = datetime(2026, 12, 4, 9, 0, tzinfo=timezone.utc)
 
@@ -158,6 +159,63 @@ def test_engage_is_an_action_and_the_new_facts_default_to_unknown() -> None:
     assert defaults["measure_objective_shift"] is True
     # The map objective is a required fact, beside the two others.
     assert names.index("map_objective") < names.index("register_objective")
+
+
+def test_the_facts_stand_side_carries_the_five_facts_the_needs_read() -> None:
+    # m5 §35 D3: the worker judges a recipe's needs on what its facts hold, as the tool and
+    # the command do on the profile and the stand, so each of the five is read from its own
+    # field: five distinct values, none taken from another.
+    facts = RecipeFacts(
+        connected=True,
+        dry_run=False,
+        document=RunDocument(created_utc=T0),
+        plate=None,
+        orientation="not-turned",
+        wells=(),
+        holder_centre_um=(12.5, -7.0),
+        reachable_corners=(),
+        objective="the turret's own",
+        map_objective="the map's",
+        register_objective="the registration's",
+        scan_objective="the scan's",
+        scan_calibration_problem=None,
+        profile="a-profile",
+        objective_labels=(),
+        autofocus_can_engage=True,
+    )
+
+    assert facts.stand_side() == StandSide(
+        connected=True,
+        map_objective="the map's",
+        scan_objective="the scan's",
+        holder_centre_um=(12.5, -7.0),
+        autofocus_can_engage=True,
+    )
+    # Each fact follows its field when it changes.
+    closed = replace(
+        facts,
+        connected=False,
+        map_objective=None,
+        scan_objective=None,
+        holder_centre_um=None,
+        autofocus_can_engage=False,
+    )
+    assert closed.stand_side() == StandSide(
+        connected=False,
+        map_objective=None,
+        scan_objective=None,
+        holder_centre_um=None,
+        autofocus_can_engage=False,
+    )
+
+
+def test_a_recipe_declares_no_need_and_a_step_skips_nothing_until_told() -> None:
+    # A recipe of a third party, or of before #868, is judged as it was (m5 §35 D1), and a
+    # step skips whole only with its own ``skip_when`` (D8): both are the last field.
+    assert RECIPE.needs == ()
+    assert all(step.skip_when is None for step in RECIPE.steps)
+    assert [f.name for f in fields(Recipe)][-1] == "needs"
+    assert [f.name for f in fields(Step)][-1] == "skip_when"
 
 
 def test_merge_pairs_lets_the_later_layer_win_and_keeps_order() -> None:
