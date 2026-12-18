@@ -461,7 +461,9 @@ a stand with nothing lower than the map objective, the registration is at the ma
 nothing more is turned there. A profile with `[recipe] measure_objective_shift = false` skips the
 shift: the plate's question does not name its turns, the step says `not needed`, and the list
 says it is not corrected for the shift; the turn to the scan objective, the question of its focus
-and the check of its calibration still run (nothing reads that check then). The objects are found by the detector registered as
+and the check of its calibration are skipped with it (each of the three steps says `not needed:
+the profile's [recipe] measure_objective_shift is false, so nothing is measured at <objective>`,
+m5 §35 D8), since nothing would read them. The objects are found by the detector registered as
 `dark-objects` and the fields chosen by the selector registered as `low-mag-survey`, at their own
 defaults, with the stand's wall margin (800 µm): neither the profile's `[suggest]` nor a preset
 changes them in the recipe. The bench still runs a scan at the scan objective, with its own
@@ -567,22 +569,50 @@ calibration at each objective, made on the bench. [The plate page's recipe secti
 and what to do when it stops. In a **dry run** the tool ends on **Done** after the focus map
 (`a dry run ends after the focus map ...`).
 
+Each recipe **declares what it needs of a stand** (`Recipe.needs`, m5 §35), and the tool says what
+this stand lacks **before the first step**, in the stand's words. `plate-to-nis` needs the map
+objective, the scan objective, the holder's centre and an autofocus that holds focus;
+`plate-to-timelapse` the same but the scan objective (it shares the map's steps). The first three
+are read in the profile (`[recipe] map_objective` and `scan_objective`, `[holder]
+plate_centre_xy_um`), so the page knows them before anything is connected; the autofocus is read on
+the stand (`Autofocus.can_engage()`: Definite Focus 2 focuses one shot at a time and cannot hold),
+so it is judged once the stand is open, and a closed stand is never refused for what only its
+devices can say.
+
+A stand that lacks one shows a **card** in the place of the request: `<recipe> cannot run on this
+stand`, each lack as a step with where it is set (`No map objective: an expert names it in the
+profile, [recipe] map_objective`), and the why, and **no button**: nothing the operator could press
+changes what the stand lacks. While nothing of the recipe has run, the *Recipe* select is still
+there and the why says so (`Choose another recipe in the list, or ask an expert to complete the
+stand: nothing of this recipe has run.`); once a step was stamped, the plate's run follows that
+recipe and the why says to ask an expert. The screens that have a button (the plate, the focus, the
+marks, the choice of the fields and the ended screen) show the card and none; the going and done
+screens are unchanged. On the ended screen the line above is the same sentence the command says.
+
+The first press of a **closed** stand connects it, judges the recipe on the stand as it is and, if
+the stand lacks something, ends there: the stand stays open, nothing is stamped in the run
+document and no step is made (the recipe can still be chosen), and the card follows at the next
+refresh. A stand that does not open ends the press with its words, and nothing is stamped either.
+`smc recipes check <recipe> --profile <name>` says the same at a desk, before anyone walks to the
+stand (`--no-stand` judges the profile alone).
+
 A profile that names **no `[recipe]` objectives** (`demo`, `nikon-tie`, `zeiss-observer7`) cannot
-run the recipe: the first press connects the stand and ends on the **Ended** screen of *The
-stand* with the profile's own words (`This stand's profile does not name the recipe's
-objectives ...`) and **no button**, for *Try again* would fail the same way (the profile does not
-change while the service runs). A stand that did **not** connect keeps *Connect the stand* and the
-generic line, for that retry may work. An expert adds `map_objective` and `scan_objective` to the
-profile and restarts the service, or works on the bench with *Open the bench*.
+run the recipe, and says so on the first screen, with no *Connect the stand*: an expert adds
+`map_objective` and `scan_objective` to the profile (and, for `zeiss-observer7`, a holder centre)
+and restarts the service, or works on the bench with *Open the bench*. A recipe a stand can run
+and another it cannot is the operator's to choose in the *Recipe* select.
 
 ## For the next developer
 
 - `smc.ui.tool` is the pure part (no Panel): `tool_state(recipe, timeline, connected=, dry_run=,
-  running=, recipe_pressed=, recipe_named=, marked=)` returns the screen, the step, the pending
+  running=, recipe_pressed=, lacking=, marked=)` returns the screen, the step, the pending
   ask, the button's label and why it waits. Tested with hand-written timelines
   (`tests/unit/test_tool_state.py`). The three last keywords are facts only the view holds: whether
-  this process pressed the recipe (`status.recipe is not None`), whether the profile names it, and
-  whether the run document holds a mark (`page.marks()`).
+  this process pressed the recipe (`status.recipe is not None`), whether the stand lacks something
+  the recipe needs (`lacking`: the view reads `StandSession.recipe_lacks(recipe)` at each refresh
+  and tick, a profile read and `can_engage()` inside `reading()`, no file and no device, FM-145;
+  `lacks_card` draws it, `smc.recipes.lacks` judges it) and whether the run document holds a mark
+  (`page.marks()`).
 - `smc.ui.tool_page` is the Panel view, `ToolView`, built once per browser session by `build(page)`
   over the server's one `PlatePage`. It keeps view state only and re-reads the server's state at
   each press, since a button Panel draws disabled still calls its handler (FM-169).
@@ -642,7 +672,10 @@ profile and restarts the service, or works on the bench with *Open the bench*.
   smoother glass for the 10x's frames, and the demo's own for the 40x's, #1025) and keeps a camera
   calibration at both objectives. On a server in dry run,
   `tool-closed`, `tool-closed-short` (1280 x 620), `tool-recipe` (the closed plate screen with the
-  time-lapse recipe chosen in the select, timelapse D36), `tool-wells`, `tool-folder-refused` (the
+  time-lapse recipe chosen in the select, timelapse D36), `tool-lacks` (the card of a stand whose
+  recipe is refused, with no button: on the plain demo the page as it opens, on `demo-zeiss`
+  after *Connect the stand*; named not reached on `demo-sample`, which lacks nothing; m5 §35 D9),
+  `tool-wells`, `tool-folder-refused` (the
   stand's own data folder typed and used: the red line, the folder it suggests, the document in
   use unchanged), `tool-folder-used` (a new folder in the run folder typed and used: the line with
   the free space; m5 §33 D13), `tool-focus`, `tool-focus-short`
@@ -653,8 +686,10 @@ profile and restarts the service, or works on the bench with *Open the bench*.
   whole). The going screen at 1280 x 620 is read, not
   photographed, in `tool-going-scan` (the scan lasts about seven seconds on the demo). A third
   server, not in dry run, serves `tool-marks`: the time-lapse recipe chosen, walked to its marks
-  screen with a mark clicked in each of B2 and B3; on `demo-zeiss` it is named not reached with
-  the ended screen's words, as the recipe's shared steps stop at the focus map there (#868).
+  screen with a mark clicked in each of B2 and B3. On `demo-zeiss` and on the plain demo every
+  state that goes on from a press is named not reached (`the recipe is refused before its first
+  step on this stand (#868)`): both recipes are refused there, and the page has no button to go
+  on with.
 - The done screen's notes are `done_notes(document, map_objective=, scan_objective=)` of
   `smc.recipes.plate_to_nis` (pure, m5 §30.12 D57), read when the view reads the document and
   drawn by `ToolView._draw_done` in one `TextPane` line under the time (FM-139: a well's or an
