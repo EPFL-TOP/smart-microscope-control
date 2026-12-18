@@ -64,7 +64,12 @@ from smc.plugins.slots import (
     ScanResult,
     WellPlanesResult,
 )
-from smc.recipes import PLATE_TO_NIS, timeline_summary
+from smc.recipes import (
+    LACK_AUTOFOCUS_HOLDS,
+    PLATE_TO_NIS,
+    lacks_line,
+    timeline_summary,
+)
 from smc.recipes.plate_to_nis import (
     ASK_CHOICE,
     ASK_FOCUS_MAP,
@@ -145,7 +150,6 @@ class Walk:
     The plate and the two objectives are read from the profile, so that a stand's walk is its
     own and not ``demo-sample``'s with other labels; ``chosen`` is what the rule of m3 §33 makes
     of that plate, written out here (never read off the code under test).
-    ``stops_at_the_map`` is a stand whose recipe is known to end at its focus map (D8).
     """
 
     profile: Path
@@ -153,12 +157,9 @@ class Walk:
     map_objective: str
     scan_objective: str
     chosen: tuple[str, ...]
-    stops_at_the_map: bool = False
 
     @classmethod
-    def of(
-        cls, path: Path, chosen: tuple[str, ...], *, stops_at_the_map: bool = False
-    ) -> Walk:
+    def of(cls, path: Path, chosen: tuple[str, ...]) -> Walk:
         loaded = Profile.load(path)
         assert loaded.sample is not None
         assert loaded.recipe.map_objective is not None
@@ -169,28 +170,11 @@ class Walk:
             loaded.recipe.map_objective,
             loaded.recipe.scan_objective,
             chosen,
-            stops_at_the_map,
         )
 
     @property
     def asks(self) -> dict[str, str]:
         return _asks(self.map_objective, self.scan_objective)
-
-    @property
-    def stop(self) -> str:
-        """What the outcome of the click that stops at the map says: the step, the action, the error."""
-        return (
-            f"stopped at The focus map at {self.map_objective}: autofocus engage: "
-            "AutofocusUnsupportedError: the autofocus holds focus one shot at a time"
-        )
-
-
-class WalkStopped(Exception):  # noqa: N818 (not an error: where a stand's walk is known to end)
-    """The recipe ended where its stand is known to end it (D8), and for no other cause.
-
-    The ``xfail`` of such a walk takes this and only this: an assertion that fails before the
-    stop, or a stop worded otherwise, fails the test instead of passing as the expected one.
-    """
 
 
 #: The corner A1, the opposite corner, then the third well the rule picks (68.5 mm from the
@@ -355,8 +339,6 @@ def _to_the_list(page: PlatePage, walk: Walk = SAMPLE_WALK) -> str:
     assert _click(page) == f"Run the recipe: {asks['focus-map']}"
     _lock_by_hand(page)
     outcome = _click(page)
-    if walk.stops_at_the_map and walk.stop in outcome:
-        raise WalkStopped(outcome)
     assert outcome == f"Run the recipe: {asks['well-plane']}", outcome
     outcome = _click(page)
     assert outcome == f"Run the recipe: {asks['focus-scan']}", outcome
@@ -386,28 +368,12 @@ def _ended_text(page: PlatePage, step: str, action: str) -> list[str]:
     ]
 
 
-#: The stands the walk runs on (#867): the Nikon-shaped demo and the Zeiss-shaped one. The
-#: second stops at its map (D8): the recipe has the operator lock the autofocus and engages it
-#: for the map's scan, which Definite Focus 2 cannot do. Its wells are the 96-well rule's on a
-#: 24-well plate: A1, the opposite corner D6, then A5 (the same 3.2 pitches from the nearer of
-#: the two as D2, and A5 first in the plate's order).
-WALKS = [
-    pytest.param(SAMPLE_WALK, id="demo-sample"),
-    pytest.param(
-        Walk.of(DEMO_ZEISS, ("A1", "D6", "A5"), stops_at_the_map=True),
-        id="demo-zeiss",
-        marks=pytest.mark.xfail(
-            strict=True,
-            raises=WalkStopped,
-            reason="#868, #861: the walk stops at the step map (the focus map at the 10x): "
-            "autofocus engage: AutofocusUnsupportedError: the autofocus holds focus one shot "
-            "at a time, so there is nothing to switch on. The recipe has the operator lock "
-            "the autofocus by hand and engages it for the map's scan, and Definite Focus 2 "
-            "never engages (m4 sections 11.7 and 11.9); refusing the recipe on such a stand "
-            "before its first step is #868's, and the Zeiss's own recipe is #861's",
-        ),
-    ),
-]
+#: The stands the walk runs on (#867): the Nikon-shaped demo. The Zeiss-shaped one is no longer
+#: walked here: the recipe has the operator lock the autofocus and engages it for the map's
+#: scan, which Definite Focus 2 cannot do, so the recipe is refused on it before its first
+#: step (#868, ``test_the_recipe_is_refused_on_demo_zeiss_before_its_first_step``), and its own
+#: recipe is #1067's.
+WALKS = [pytest.param(SAMPLE_WALK, id="demo-sample")]
 
 
 @pytest.fixture(params=WALKS)
@@ -570,6 +536,43 @@ def test_the_recipe_runs_from_connect_to_the_nis_file_with_five_answers(
     }
     assert under == {"map": f"  {map_line}"}
     assert sum(1 for line in printed if "own time" in line) == 1
+
+
+def _nothing_stamped(run_doc: Path) -> bool:
+    """Whether the run holds no timeline and no stage: a refused recipe leaves the document as it found it (D5)."""
+    if not run_doc.exists():
+        return True
+    document = RunDocument.load(run_doc)
+    return document.recipe is None and not document.stages
+
+
+def test_the_recipe_is_refused_on_demo_zeiss_before_its_first_step(
+    make_page: Callable[..., PlatePage], opened: list[Microscope]
+) -> None:
+    # #868, m5 §35 D5: the Zeiss-shaped stand's autofocus focuses one shot at a time, and the
+    # recipe locks it for the map's scan. The press opens the stand, judges the recipe's needs
+    # on it and refuses with the stand's words: no step is stamped, nothing is measured and
+    # the turret stays where the stand opened it. (It used to run to its seventh step and fail
+    # there with AutofocusUnsupportedError.)
+    reference = _open(profile=DEMO_ZEISS)
+    try:
+        at_open = reference.require(ObjectiveTurret).current()
+    finally:
+        reference.close()
+    assert at_open is not None
+    page = make_page(profile=DEMO_ZEISS)
+
+    outcome = _click(page)
+
+    assert outcome == (
+        f"Run the recipe: {lacks_line(PLATE_TO_NIS.title, (LACK_AUTOFOCUS_HOLDS,))}"
+    )
+    assert page.connected
+    assert len(opened) == 1
+    assert _nothing_stamped(page.run_doc)
+    assert page.session.turret_reading()[0] == at_open
+    # The page offers choosing again: the timeline is not stamped, so the recipe is not fixed.
+    assert _click(page) == outcome
 
 
 def _recipe_times() -> ModuleType:

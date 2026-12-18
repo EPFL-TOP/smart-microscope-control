@@ -12,8 +12,8 @@ What this proves that the unit tests cannot: that the marks become the plugin's 
 the Z the map's scan read, that the profile's suggestion, a preset and the recipe's own pair
 reach the plugin in the order of D31, that the files are LiLiTTool's layout with both companions,
 and that a STOP inside the time-lapse ends its step ``stopped`` and a press continues it from its
-checkpoint. ``demo-zeiss`` is not walked: the shared steps stop at the focus map there, as the NIS
-recipe's walk does (#868).
+checkpoint. ``demo-zeiss`` is not walked: the recipe is refused there before its first step, as
+the NIS recipe is (#868); the Zeiss's own walk is #1067's.
 """
 
 from __future__ import annotations
@@ -33,7 +33,12 @@ from smc.hardware.capabilities import ObjectiveTurret
 from smc.hardware.profile import Profile
 from smc.plugins.slots import ScanResult, TimelapseResult
 from smc.plugins.timelapse.companion import COMPANION_NAME
-from smc.recipes import PLATE_TO_TIMELAPSE, timeline_summary
+from smc.recipes import (
+    LACK_AUTOFOCUS_HOLDS,
+    PLATE_TO_TIMELAPSE,
+    lacks_line,
+    timeline_summary,
+)
 from smc.recipes.plate_to_nis import (
     ASK_FOCUS_MAP,
     ASK_PLATE_ON,
@@ -50,6 +55,7 @@ from smc.ui.guide import RECIPE_DRY_RUN_END_TIMELAPSE
 from smc.ui.marks import MAX_MARKS, TOO_MANY_MARKS
 from test_recipe_demo import (
     DEMO_SAMPLE,
+    DEMO_ZEISS,
     FORTY,
     LOWER,
     TEN,
@@ -57,6 +63,7 @@ from test_recipe_demo import (
     _keep_calibrations,
     _lock_by_hand,
     _lower_profile,
+    _nothing_stamped,
     _open,
 )
 
@@ -231,6 +238,40 @@ def test_the_recipe_runs_from_connect_to_the_files_on_disk(
     assert "nis-export" not in doc.stages
     # The turret stayed at the map objective: the time-lapse made no turn of its own.
     assert page.session.turret_reading()[0] == TEN
+
+
+def test_the_timelapse_is_refused_on_demo_zeiss_before_its_first_step(
+    mm_available: bool, tmp_path: Path
+) -> None:
+    # #868, m5 §35 D5: the shared steps lock the autofocus for the map's scan, and the Zeiss-shaped
+    # stand's focuses one shot at a time. The press opens the stand and refuses with its words,
+    # with nothing stamped (it used to end at the focus map, the seventh action of the step).
+    if not mm_available:
+        pytest.skip("Micro-Manager demo adapters not installed")
+    opened: list[Microscope] = []
+    run_doc = tmp_path / "run" / "run.json"
+    run_doc.parent.mkdir()
+
+    def opener() -> Microscope:
+        stand = _open(profile=DEMO_ZEISS)
+        opened.append(stand)
+        return stand
+
+    page = PlatePage.closed(Profile.load(DEMO_ZEISS), run_doc, opener=opener)
+    try:
+        assert page.choose_recipe(PLATE_TO_TIMELAPSE.name) == ""
+
+        outcome = _click(page)
+
+        assert outcome == (
+            f"Run the recipe: {lacks_line(PLATE_TO_TIMELAPSE.title, (LACK_AUTOFOCUS_HOLDS,))}"
+        )
+        assert page.connected
+        assert _nothing_stamped(run_doc)
+    finally:
+        page.close()
+        for stand in opened:
+            stand.close()
 
 
 def test_a_dry_run_ends_after_the_map_and_asks_for_no_mark(
